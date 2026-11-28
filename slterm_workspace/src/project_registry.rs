@@ -88,6 +88,7 @@ pub enum AddProjectOutcome {
 pub enum ProjectRegistryError {
     DuplicateProject,
     DuplicateRoot(ProjectId),
+    DuplicateDisplayName(ProjectId),
     DuplicatePanelGroup(PanelGroupId),
     ProjectNotFound,
     EmptyName,
@@ -133,6 +134,12 @@ impl ProjectRegistry {
                 .find(|existing| existing.root == project.root)
             {
                 return Err(ProjectRegistryError::DuplicateRoot(existing.id));
+            }
+            if let Some(existing) = self.projects[..index]
+                .iter()
+                .find(|existing| display_names_equal(&existing.display_name, &project.display_name))
+            {
+                return Err(ProjectRegistryError::DuplicateDisplayName(existing.id));
             }
             for group_id in project.layout.group_ids() {
                 if !panel_groups.insert(group_id) {
@@ -230,13 +237,23 @@ impl ProjectRegistry {
         id: ProjectId,
         name: &str,
     ) -> Result<(), ProjectRegistryError> {
+        if !self.projects.iter().any(|project| project.id == id) {
+            return Err(ProjectRegistryError::ProjectNotFound);
+        }
+        let name = name.trim();
+        validate_display_name(name)?;
+        if let Some(existing) = self
+            .projects
+            .iter()
+            .find(|project| project.id != id && display_names_equal(&project.display_name, name))
+        {
+            return Err(ProjectRegistryError::DuplicateDisplayName(existing.id));
+        }
         let project = self
             .projects
             .iter_mut()
             .find(|project| project.id == id)
-            .ok_or(ProjectRegistryError::ProjectNotFound)?;
-        let name = name.trim();
-        validate_display_name(name)?;
+            .expect("项目存在性已在上方校验");
         project.display_name = name.to_owned();
         Ok(())
     }
@@ -314,7 +331,7 @@ impl ProjectRegistry {
         while self
             .projects
             .iter()
-            .any(|project| project.display_name == display_name)
+            .any(|project| display_names_equal(&project.display_name, &display_name))
         {
             display_name = format!("{base_name} ({suffix})");
             suffix = suffix.checked_add(1).expect("项目重名序号耗尽");
@@ -330,6 +347,10 @@ impl ProjectRegistry {
         self.active = Some(id);
         Ok(AddProjectOutcome::Added(id))
     }
+}
+
+fn display_names_equal(left: &str, right: &str) -> bool {
+    left.to_lowercase() == right.to_lowercase()
 }
 
 fn validate_display_name(name: &str) -> Result<(), ProjectRegistryError> {

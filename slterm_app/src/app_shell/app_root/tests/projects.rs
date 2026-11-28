@@ -70,7 +70,7 @@ fn project_rename_and_reorder_preserve_identity_layout_and_instances(cx: &mut Te
             CommandId::RenameProject,
             PROJECT_B,
             CommandParameters::RenameProject {
-                name: "shared-name".to_owned(),
+                name: "shared-name-b".to_owned(),
             },
         )
         .unwrap(),

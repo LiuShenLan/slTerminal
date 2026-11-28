@@ -189,6 +189,12 @@ pub(crate) fn open_initial_window(cx: &mut App, initial: InitialWindowSpec) {
             if should_open_initial {
                 root.open_initial_project(initial_root, window, cx);
             }
+            if let Ok(executable) = std::env::current_exe()
+                && let Some(directory) = executable.parent()
+                && let Err(error) = root.open_build_directory_notice_at(directory, window, cx)
+            {
+                log::warn!("应用目录项目提示打开失败: {error:?}");
+            }
             root.start_shell_event_pump(shell_rx, window.window_handle(), cx);
         });
         cx.new(|cx| Root::new(root, window, cx))

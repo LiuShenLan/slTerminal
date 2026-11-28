@@ -6,6 +6,7 @@ mod agent_files_ops;
 mod agent_roots_ui;
 mod application_close_receipts;
 mod batch_close;
+mod build_directory_notice;
 mod close;
 mod commit;
 mod diff;

@@ -5,6 +5,7 @@ mod agent_files_ops;
 mod agent_files_roots;
 mod application_close;
 mod batch_close;
+mod build_directory_notice;
 pub(crate) mod close_coordinator;
 mod close_decision;
 mod command_registry;
@@ -326,6 +327,7 @@ pub(crate) struct AppRoot {
     nav_history: Vec<nav::NavHistoryRow>,
     nav_history_generation: u64,
     nav_restore_confirm: Option<nav::NavRestoreConfirm>,
+    build_directory_notice: Option<build_directory_notice::BuildDirectoryNotice>,
     /// 历史隔离批次、隐藏来源与隔离根；状态只来自持久记录与清单。
     quarantine: crate::history_quarantine::persist::QuarantineSnapshot,
     quarantine_root: Option<std::path::PathBuf>,
@@ -841,6 +843,7 @@ impl AppRoot {
             nav_history: Vec::new(),
             nav_history_generation: 0,
             nav_restore_confirm: None,
+            build_directory_notice: None,
             quarantine,
             quarantine_root,
             quarantine_dialog: None,

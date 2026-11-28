@@ -69,7 +69,7 @@ fn sample_registry() -> ProjectRegistry {
     let project_b = Project::restore(
         id(PROJECT_B),
         root("D:/work/b"),
-        "same".to_owned(),
+        "same-b".to_owned(),
         ProjectLayout::empty(id(PROJECT_B)),
         ProjectRootStatus::RelocationRequired,
         7,
@@ -176,7 +176,7 @@ fn versioned_snapshot(version: &str) -> ProjectSnapshot {
             Project::restore(
                 project_id,
                 root(&format!("D:/work/{index}")),
-                version.to_owned(),
+                format!("{version}-{index}"),
                 layout,
                 ProjectRootStatus::Ready,
                 1,
@@ -1173,7 +1173,7 @@ fn project_registry_store_save_rejects_missing_retained_layout() {
             [PROJECT_B],
             |row| row.get::<_, String>(0),
         ),
-        Ok("same".to_owned())
+        Ok("same-b".to_owned())
     );
 }
 
@@ -1202,7 +1202,7 @@ fn project_registry_store_save_rejects_retained_group_mismatch() {
             [PROJECT_B],
             |row| row.get::<_, String>(0),
         ),
-        Ok("same".to_owned())
+        Ok("same-b".to_owned())
     );
 }
 

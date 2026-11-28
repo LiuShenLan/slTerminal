@@ -360,7 +360,42 @@ fn shutdown_local_control_service(
     }
 }
 
+/// 路径身份比较：真实目录经规范化后按 Windows 大小写不敏感比较。
+fn same_directory(left: &Path, right: &Path) -> bool {
+    let canonical = |path: &Path| dunce::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let left = canonical(left);
+    let right = canonical(right);
+    left.to_string_lossy()
+        .eq_ignore_ascii_case(&right.to_string_lossy())
+}
+
+/// 启动根回退：当前目录与 exe 所在目录相同时，改用用户主目录。
+fn fallback_startup_root(
+    current_dir: &Path,
+    executable_dir: Option<&Path>,
+    home_dir: Option<&Path>,
+) -> std::io::Result<PathBuf> {
+    let launched_from_app_directory =
+        executable_dir.is_some_and(|directory| same_directory(current_dir, directory));
+    if launched_from_app_directory && let Some(home) = home_dir.filter(|home| home.is_dir()) {
+        log::info!("当前目录是应用所在目录，初始项目改用用户主目录");
+        return Ok(home.to_path_buf());
+    }
+    Ok(current_dir.to_path_buf())
+}
+
+/// 进程级回退上下文只在此组装，纯决策留在 [`fallback_startup_root`]。
+fn fallback_startup_root_from_process() -> std::io::Result<PathBuf> {
+    let current_dir = std::env::current_dir()?;
+    let executable_dir = std::env::current_exe()
+        .ok()
+        .and_then(|executable| executable.parent().map(Path::to_path_buf));
+    let home_dir = crate::platform::dirs::home_dir();
+    fallback_startup_root(&current_dir, executable_dir.as_deref(), home_dir.as_deref())
+}
+
 /// 初始项目根：CLI 指定恒优先；设置启动目录必须是真实目录，失效回退当前目录。
+/// 当前目录就是应用 exe 所在目录时，回退改用用户主目录。
 fn startup_root(
     initial_cwd: Option<PathBuf>,
     configured: Option<&Path>,
@@ -372,9 +407,9 @@ fn startup_root(
         Some(directory) if directory.is_dir() => Ok(directory.to_path_buf()),
         Some(_) => {
             log::warn!("配置的启动目录不可用，回退当前目录");
-            std::env::current_dir()
+            fallback_startup_root_from_process()
         }
-        None => std::env::current_dir(),
+        None => fallback_startup_root_from_process(),
     }
 }
 
@@ -1827,7 +1862,37 @@ mod shell_event_tests {
 mod startup_shell_tests {
     use slterm_settings::json::Value;
 
-    use super::{frozen_startup_paths, startup_root};
+    use super::{fallback_startup_root, frozen_startup_paths, startup_root};
+
+    /// 资源管理器双击构建产物时，不得把 exe 所在目录当成项目根。
+    #[test]
+    fn startup_root_avoids_the_executable_directory() {
+        let temp = tempfile::tempdir().unwrap();
+        let release = temp.path().join("target/release");
+        let home = temp.path().join("home");
+        std::fs::create_dir_all(&release).unwrap();
+        std::fs::create_dir_all(&home).unwrap();
+
+        let chosen = fallback_startup_root(&release, Some(&release), Some(&home)).unwrap();
+
+        assert_eq!(chosen, home);
+    }
+
+    /// 从其他目录（例如项目内终端）启动时仍保留该目录。
+    #[test]
+    fn startup_root_keeps_a_shell_working_directory_outside_the_application_directory() {
+        let temp = tempfile::tempdir().unwrap();
+        let release = temp.path().join("target/release");
+        let project = temp.path().join("work/project");
+        let home = temp.path().join("home");
+        std::fs::create_dir_all(&release).unwrap();
+        std::fs::create_dir_all(&project).unwrap();
+        std::fs::create_dir_all(&home).unwrap();
+
+        let chosen = fallback_startup_root(&project, Some(&release), Some(&home)).unwrap();
+
+        assert_eq!(chosen, project);
+    }
 
     /// 启动目录设置只在无 CLI 根且目录真实存在时生效。
     #[test]

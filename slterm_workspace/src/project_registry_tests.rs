@@ -85,6 +85,64 @@ fn project_registry_add_activates_new_and_focuses_duplicate_root() {
     assert_eq!(registry.projects(), original);
 }
 
+/// 目录名仅大小写不同也必须消歧，显示名忽略大小写唯一。
+#[test]
+fn project_registry_disambiguates_names_case_insensitively() {
+    let mut registry = ProjectRegistry::new();
+    registry
+        .add_project(id(PROJECT_A), root("D:/work/Alpha"))
+        .unwrap();
+    registry
+        .add_project(id(PROJECT_B), root("D:/else/alpha"))
+        .unwrap();
+
+    assert_eq!(registry.projects()[1].display_name(), "alpha (2)");
+}
+
+/// 项目可以修改自己显示名的大小写，不受唯一性检查误伤。
+#[test]
+fn project_registry_rename_allows_changing_own_name_case() {
+    let mut registry = ProjectRegistry::new();
+    registry
+        .add_project(id(PROJECT_A), root("D:/work/alpha"))
+        .unwrap();
+
+    assert_eq!(registry.rename_project(id(PROJECT_A), "ALPHA"), Ok(()));
+
+    assert_eq!(
+        registry.project(id(PROJECT_A)).unwrap().display_name(),
+        "ALPHA"
+    );
+}
+
+/// 持久恢复同样受显示名忽略大小写唯一约束。
+#[test]
+fn project_registry_rejects_case_insensitive_duplicate_names_on_restore() {
+    let alpha = Project::restore(
+        id(PROJECT_A),
+        root("D:/work/alpha"),
+        "Alpha".to_owned(),
+        ProjectLayout::empty(id(PROJECT_A)),
+        ProjectRootStatus::Ready,
+        0,
+    )
+    .unwrap();
+    let beta = Project::restore(
+        id(PROJECT_B),
+        root("D:/work/beta"),
+        "alpha".to_owned(),
+        ProjectLayout::empty(id(PROJECT_B)),
+        ProjectRootStatus::Ready,
+        0,
+    )
+    .unwrap();
+
+    assert_eq!(
+        ProjectRegistry::restore(vec![alpha, beta], Some(id(PROJECT_A))),
+        Err(ProjectRegistryError::DuplicateDisplayName(id(PROJECT_A)))
+    );
+}
+
 /// 激活只切换身份；移除活跃项先取下一个、再取上一个，全部移除进入无项目态。
 #[test]
 fn project_registry_activation_and_ordered_removal() {
@@ -158,7 +216,11 @@ fn project_registry_rename_validates_without_touching_identity() {
     assert_eq!(renamed.id(), original.id());
     assert_eq!(renamed.root(), original.root());
     assert_eq!(renamed.layout(), original.layout());
-    assert_eq!(registry.rename_project(id(PROJECT_B), "renamed"), Ok(()));
+    assert_eq!(
+        registry.rename_project(id(PROJECT_B), "ReNaMeD"),
+        Err(ProjectRegistryError::DuplicateDisplayName(id(PROJECT_A)))
+    );
+    assert_eq!(registry.project(id(PROJECT_B)).unwrap().display_name(), "b");
 
     assert_eq!(
         registry.rename_project(id(PROJECT_A), " \t "),
@@ -388,7 +450,7 @@ fn project_registry_restore_preserves_metadata_and_rejects_invalid_relations() {
     let restored_b = Project::restore(
         id(PROJECT_B),
         root("D:/work/b"),
-        "custom".to_owned(),
+        "custom-b".to_owned(),
         ProjectLayout::empty(id(PROJECT_B)),
         ProjectRootStatus::RelocationRequired,
         7,
@@ -497,7 +559,7 @@ fn project_registry_restore_preserves_metadata_and_rejects_invalid_relations() {
             } else {
                 "D:/work/b"
             }),
-            "custom".to_owned(),
+            format!("custom-{project}"),
             layout,
             ProjectRootStatus::Ready,
             0,
