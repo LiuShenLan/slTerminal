@@ -1085,3 +1085,52 @@ fn closing_settings_panel_releases_hooks_drafts(cx: &mut TestAppContext) {
         );
     });
 }
+
+/// Hooks 事件节点可逐事件折叠，折叠只隐藏组内容而不删除模型。
+#[gpui::test]
+fn hooks_event_nodes_collapse_and_expand(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let claude_dir = temp.path().join("claude");
+    write_claude_settings(
+        &claude_dir,
+        r#"{"hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"echo pre"}]}]}}"#,
+    );
+    let project_dir = temp.path().join("project");
+    std::fs::create_dir_all(&project_dir).unwrap();
+
+    let (root, mut window, _state) = open_root(cx);
+    root.update(cx, |root, _| {
+        root.replace_hooks_claude_dir_for_test(claude_dir)
+    });
+    add_project(&root, &mut window, PROJECT_A, project_dir.to_str().unwrap());
+    open_hooks_page(&root, &mut window);
+    switch_to_form(&mut window);
+    assert!(
+        window
+            .debug_bounds("settings-hooks-matcher-PreToolUse-0")
+            .is_some(),
+        "前置事件组必须渲染"
+    );
+
+    click_selector(&mut window, "settings-hooks-event-header-PreToolUse");
+    assert!(
+        window
+            .debug_bounds("settings-hooks-matcher-PreToolUse-0")
+            .is_none(),
+        "折叠后事件组内容必须隐藏"
+    );
+    assert!(
+        window
+            .debug_bounds("settings-hooks-event-PreToolUse")
+            .is_some(),
+        "折叠后事件节点仍保留"
+    );
+
+    click_selector(&mut window, "settings-hooks-event-header-PreToolUse");
+    assert!(
+        window
+            .debug_bounds("settings-hooks-matcher-PreToolUse-0")
+            .is_some(),
+        "再次点击必须恢复事件组内容"
+    );
+}

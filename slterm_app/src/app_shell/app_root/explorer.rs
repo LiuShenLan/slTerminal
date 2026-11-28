@@ -739,6 +739,31 @@ impl SideView {
         cx.notify();
     }
 
+    /// 单击目录：切换展开；读取请求仍经同一树模型入口。
+    pub(super) fn explorer_toggle_directory_at(
+        &mut self,
+        path: &CanonicalPath,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let Some(runtime) = &mut self.explorer else {
+            return;
+        };
+        if runtime.tree.kind_of(path) != Some(FileTreeEntryKind::Directory) {
+            return;
+        }
+        runtime.dirty = true;
+        let outcome = if runtime.tree.is_expanded(path) {
+            runtime.tree.collapse(path).map(|_| None)
+        } else {
+            runtime.tree.expand(path)
+        };
+        if let Ok(Some(request)) = outcome {
+            runtime.pending_reads.push_back(request);
+        }
+        self.start_explorer_reads(cx);
+        cx.notify();
+    }
+
     /// Ctrl 点击：在当前行之外切换多选集合，瞬态不写盘。
     pub(super) fn explorer_toggle_multi_selection(
         &mut self,

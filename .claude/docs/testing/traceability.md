@@ -219,6 +219,7 @@
 | 验收场景 | 目标测试例名 | 状态 |
 |---|---|---|
 | 导航移除项目经统一守卫与删除意图 | `navigation_project_remove_uses_workspace_guard` | 已自动化 |
+| 项目 × 不升级为项目激活 | `nav_remove_does_not_activate_project` | 已自动化 |
 | 根重定位检查冲突与 Hooks 且保持既有 PTY cwd | `navigation_relocation_guards_and_reassigns_history` | 已自动化 |
 | 嵌套或暂不可访问根仍按词法最深匹配归属 | `navigation_history_lexical_deepest_match` | 已自动化 |
 | 未归属历史恢复新项目前先确认目标根 | `navigation_unowned_restore_requires_project_confirmation`、`unowned_history_requires_explicit_confirmation`、`unowned_history_confirm_creates_project_and_terminal` | 已自动化 |
@@ -268,6 +269,8 @@
 | Hooks 外部修改时不覆盖文件或静默丢草稿 | `hooks_external_modification_guard` | 已自动化 |
 | 注入提交后清理失败显示已提交与重试 | `hooks_post_commit_cleanup_failure_is_visible`、`agent_hooks_cleanup_failure_offers_cleanup_only_retry`、`cleanup_reports_leftover_materials_instead_of_swallowing_errors` | 已自动化 |
 | 导入拒绝凭据／高版本且恢复默认不删凭据 Hooks | `settings_import_and_reset_preserve_secrets` | 已自动化 |
+| 设置导航分组方向指示与折叠 | `settings_group_headers_show_collapse_indicator` | 已自动化 |
+| Hooks 事件节点按事件折叠且不改草稿 | `hooks_event_nodes_collapse_and_expand` | 已自动化 |
 
 ### Commit
 
@@ -285,6 +288,7 @@
 | RepoRoot 只读与另一可写根按能力并集判定 | `commit_rollback_capability_union` | 已自动化 |
 | 菜单打开后状态变化会在写前重检并中止 | `commit_rechecks_state_before_rollback` | 已自动化 |
 | 折叠、ignored 和滚动恢复且过滤与错误清除 | `commit_view_state_restore` | 已自动化 |
+| 选中行可见且 Enter 复用激活链 | `commit_selected_row_is_visible_and_enter_opens` | 已自动化 |
 
 ### Markdown
 
@@ -309,6 +313,7 @@
 | 跨根剪切和目录粘贴到后代逐项拒绝 | `explorer_rejects_cross_root_cut_and_descendant_paste` | 已自动化 |
 | 显式 cwd 失效时在终端打开拒绝且不留空 Panel | `explorer_terminal_open_rejects_invalid_cwd` | 已自动化 |
 | 过滤与多选清除而展开、滚动和忽略开关恢复 | `explorer_view_state_restore` | 已自动化 |
+| 目录单击切换展开且双击不二次切换 | `explorer_single_click_directory_toggles_and_selects`、`explorer_directory_double_click_does_not_open_terminal` | 已自动化 |
 | 关闭视图不自动提交未确认内联编辑 | `explorer_inline_edit_not_committed_on_destroy` | 已自动化 |
 | 粘贴冲突取消零修改且部分失败不回滚成功项 | `explorer_paste_conflict_and_partial_success` | 已自动化 |
 | 不可见期间文件事件重新可见只合并复核 | `explorer_hidden_refresh_coalesced` | 已自动化 |
@@ -327,6 +332,7 @@
 | 根层过滤不读取被隐藏内容且不是授权 | `agent_files_filter_is_not_authorization` | 已自动化 |
 | 从 Agent 树打开同一文件仍复用共享 Document | `agent_files_open_reuses_document` | 已自动化 |
 | 展开、当前行和滚动恢复而多选与错误清除 | `agent_files_view_state_restore` | 已自动化 |
+| 目录箭头跟随真实展开态 | `agent_files_directory_arrow_tracks_expansion` | 已自动化 |
 | 根改路径后旧授权与相对视图状态不套用 | `agent_root_path_change_resets_state_and_authorization` | 已自动化 |
 | 不可见或根收起时释放监听且无过期结果回填 | `agent_files_visibility_controls_watchers` | 已自动化 |
 

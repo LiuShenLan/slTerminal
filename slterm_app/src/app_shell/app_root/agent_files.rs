@@ -525,6 +525,10 @@ pub(super) fn render_agent_files(
                 all_rows
                     .into_iter()
                     .filter(|row| root.path_visible(&row.path))
+                    .map(|row| {
+                        let expanded = root.tree.is_expanded(&row.path);
+                        (row, expanded)
+                    })
                     .collect::<Vec<_>>(),
                 root.tree.directory_status(&root.path),
             )
@@ -1034,7 +1038,7 @@ pub(super) fn render_agent_files(
             }
             continue;
         }
-        for (row_index, row) in rows.into_iter().enumerate() {
+        for (row_index, (row, is_expanded)) in rows.into_iter().enumerate() {
             let path = row.path.clone();
             let left_path = path.clone();
             let right_path = path.clone();
@@ -1042,9 +1046,15 @@ pub(super) fn render_agent_files(
             let in_multi = multi_selection.contains(&row.path);
             let kind = row.kind;
             let label = match kind {
-                FileTreeEntryKind::Directory => format!("▸ {}", row.name),
+                FileTreeEntryKind::Directory => {
+                    format!("{} {}", if is_expanded { "▾" } else { "▸" }, row.name)
+                }
                 FileTreeEntryKind::File => format!("  {}", row.name),
             };
+            let arrow_selector = format!(
+                "agent-files-arrow-{root_index}-{row_index}-{}",
+                if is_expanded { "expanded" } else { "collapsed" }
+            );
             let row_name = row.name.clone();
             list = list.child(
                 div()
@@ -1081,7 +1091,11 @@ pub(super) fn render_agent_files(
                             view.agent_files_open_menu(root_id, right_path.clone(), kind, cx);
                         }),
                     )
-                    .child(label),
+                    .child(
+                        div()
+                            .debug_selector(move || arrow_selector.clone())
+                            .child(label),
+                    ),
             );
         }
     }

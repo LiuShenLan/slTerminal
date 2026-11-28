@@ -814,3 +814,41 @@ fn unowned_history_confirm_creates_project_and_terminal(cx: &mut TestAppContext)
         });
     });
 }
+
+/// 点击项目 × 只移除该项目，不得把项目激活事件一并派发。
+#[gpui::test]
+fn nav_remove_does_not_activate_project(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let project_a = temp.path().join("nav-a");
+    let project_b = temp.path().join("nav-b");
+    std::fs::create_dir_all(&project_a).unwrap();
+    std::fs::create_dir_all(&project_b).unwrap();
+    let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
+    let (events, _event_rx) = std::sync::mpsc::sync_channel(64);
+    let runtime = WorkspaceWriterRuntime::start_at(&paths, events).unwrap();
+    let persistence =
+        AppRootPersistence::load_with_previous_run(&paths, Some(runtime.client()), None);
+    let (root, mut window, _) = open_root_with_persistence(cx, persistence);
+    add_project(&root, &mut window, PROJECT_A, project_a.to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_B, project_b.to_str().unwrap());
+    let _view = open_nav(&root, &mut window, cx);
+    draw_frame(&mut window);
+    assert_eq!(
+        root.read_with(cx, |root, _| root.snapshot().registry().active()),
+        Some(project_id(PROJECT_B)),
+        "前置活跃项目必须是最后添加的项目"
+    );
+
+    let remove = window
+        .debug_bounds("nav-remove-0")
+        .expect("项目移除按钮必须渲染");
+    window.simulate_mouse_down(remove.center(), MouseButton::Left, Modifiers::default());
+    window.simulate_mouse_up(remove.center(), MouseButton::Left, Modifiers::default());
+    window.run_until_parked();
+    assert_eq!(
+        root.read_with(cx, |root, _| root.snapshot().registry().active()),
+        Some(project_id(PROJECT_B)),
+        "点击 × 必须隔离项目行激活事件"
+    );
+    runtime.shutdown(ControlPlaneCleanup::Succeeded).unwrap();
+}

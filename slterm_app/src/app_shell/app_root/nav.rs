@@ -119,6 +119,8 @@ pub(super) fn render_nav(view: &mut SideView, cx: &mut Context<'_, SideView>) ->
                         .on_mouse_down(
                             MouseButton::Left,
                             cx.listener(move |view, _, window, cx| {
+                                // 移除按钮独占命中：不得把同一点击升级为项目激活。
+                                cx.stop_propagation();
                                 view.nav_remove(id, window, cx);
                             }),
                         )

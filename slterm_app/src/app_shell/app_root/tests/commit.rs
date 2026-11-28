@@ -939,3 +939,42 @@ fn commit_untracked_permanent_delete_requires_confirmation(cx: &mut TestAppConte
         "显式确认后永久删除"
     );
 }
+
+/// Commit 行单选必须有可见选中态，Enter 必须走同一行激活链。
+#[gpui::test]
+fn commit_selected_row_is_visible_and_enter_opens(cx: &mut TestAppContext) {
+    let (_temp, repository, _binding) = super::gitshow::repository();
+    std::fs::write(repository.join("first.txt"), "changed\n").unwrap();
+    let (root, mut window, _) = open_root(cx);
+    add_project(&root, &mut window, PROJECT_A, repository.to_str().unwrap());
+    open_commit(&root, &mut window, cx);
+    window.run_until_parked();
+    draw_frame(&mut window);
+    window.run_until_parked();
+
+    let row = window
+        .debug_bounds("commit-row-first.txt")
+        .expect("Commit 行必须渲染");
+    window.simulate_click(row.center(), Modifiers::default());
+    draw_frame(&mut window);
+    assert!(
+        window
+            .debug_bounds("commit-row-selected-first.txt")
+            .is_some(),
+        "单击行必须显示选中态"
+    );
+
+    window.simulate_keystrokes("enter");
+    window.run_until_parked();
+    draw_frame(&mut window);
+    root.read_with(cx, |root, cx| {
+        assert!(
+            root.projects[&project_id(PROJECT_A)]
+                .read(cx)
+                .panels
+                .values()
+                .any(|panel| matches!(panel.content, PanelContent::Diff(_))),
+            "Enter 必须打开选中行的 Diff"
+        );
+    });
+}

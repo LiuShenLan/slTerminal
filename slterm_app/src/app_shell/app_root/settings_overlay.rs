@@ -1163,31 +1163,42 @@ impl Render for SettingsView {
             if pages.is_empty() {
                 continue;
             }
-            page_list = page_list.child(
-                div()
-                    .id(selector)
-                    .debug_selector(move || selector.to_owned())
-                    .pt_1()
-                    .px_2()
-                    .text_xs()
-                    .cursor_pointer()
-                    .text_color(cx.theme().muted_foreground)
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |view, _, _, cx| {
-                            match group {
-                                crate::settings_state::SettingsPageGroup::Global => {
-                                    view.global_group_collapsed = !view.global_group_collapsed;
-                                }
-                                crate::settings_state::SettingsPageGroup::Agent => {
-                                    view.agent_group_collapsed = !view.agent_group_collapsed;
-                                }
-                            }
-                            cx.notify();
-                        }),
-                    )
-                    .child(language.text(title)),
+            let state_selector = format!(
+                "{selector}-{}",
+                if collapsed { "collapsed" } else { "expanded" }
             );
+            page_list =
+                page_list.child(
+                    div()
+                        .id(selector)
+                        .debug_selector(move || selector.to_owned())
+                        .pt_1()
+                        .px_2()
+                        .text_xs()
+                        .cursor_pointer()
+                        .text_color(cx.theme().muted_foreground)
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |view, _, _, cx| {
+                                match group {
+                                    crate::settings_state::SettingsPageGroup::Global => {
+                                        view.global_group_collapsed = !view.global_group_collapsed;
+                                    }
+                                    crate::settings_state::SettingsPageGroup::Agent => {
+                                        view.agent_group_collapsed = !view.agent_group_collapsed;
+                                    }
+                                }
+                                cx.notify();
+                            }),
+                        )
+                        .child(div().debug_selector(move || state_selector.clone()).child(
+                            format!(
+                                "{} {}",
+                                if collapsed { "▸" } else { "▾" },
+                                language.text(title)
+                            ),
+                        )),
+                );
             if !collapsed {
                 for page in pages {
                     page_list = page_list.child(page_row(page));

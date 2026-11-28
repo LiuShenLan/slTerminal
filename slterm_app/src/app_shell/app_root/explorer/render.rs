@@ -143,15 +143,19 @@ pub(crate) fn render_explorer(view: &mut SideView, cx: &mut Context<'_, SideView
                 MouseButton::Left,
                 cx.listener(move |view, event: &MouseDownEvent, window, cx| {
                     if event.click_count >= 2 {
-                        // 双击只走激活：目录切换展开，文件打开；多选序列不得打开。
-                        view.explorer_double_click_at(&path, window, cx);
+                        // 目录的展开已由首击完成；双击只对文件执行打开。
+                        if !is_directory {
+                            view.explorer_double_click_at(&path, window, cx);
+                        }
                     } else if event.modifiers.control {
                         view.explorer_note_single_click();
                         view.explorer_toggle_multi_selection(&path, cx);
                     } else {
                         view.explorer_note_single_click();
-                        // 单击只单选，不展开目录、不打开文件。
                         view.explorer_select_at(&path, cx);
+                        if is_directory {
+                            view.explorer_toggle_directory_at(&path, cx);
+                        }
                     }
                 }),
             )

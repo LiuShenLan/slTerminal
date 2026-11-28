@@ -516,9 +516,9 @@ fn explorer_watcher_follows_sidebar_visibility(cx: &mut TestAppContext) {
     });
 }
 
-/// 单击只单选；目录双击只切换展开；多选时 Enter 不打开文件。
+/// 单击目录同时选中并切换展开；双击目录不再二次切换；多选时 Enter 不打开文件。
 #[gpui::test]
-fn explorer_click_and_enter_follow_selection_contract(cx: &mut TestAppContext) {
+fn explorer_single_click_directory_toggles_and_selects(cx: &mut TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
     let project_root = temp.path().join("project");
     let docs = project_root.join("docs");
@@ -538,7 +538,7 @@ fn explorer_click_and_enter_follow_selection_contract(cx: &mut TestAppContext) {
     let explorer = open_explorer(&root, &mut window, cx);
     draw_frame(&mut window);
 
-    // 单击目录只改为单选，不展开。
+    // 单击目录同时选中并展开。
     let bounds = window
         .debug_bounds("explorer-row-docs")
         .expect("目录行必须渲染");
@@ -546,27 +546,34 @@ fn explorer_click_and_enter_follow_selection_contract(cx: &mut TestAppContext) {
     draw_frame(&mut window);
     explorer.read_with(cx, |view, _| {
         assert_eq!(view.explorer_selected(), Some(&docs), "单击必须选中目录");
-        assert!(!view.explorer_is_expanded(&docs), "单击不得展开目录");
+        assert!(view.explorer_is_expanded(&docs), "单击必须展开目录");
     });
 
-    // 目录双击只切换展开，不得启动终端。
-    window.simulate_event(gpui::MouseDownEvent {
-        position: bounds.center(),
-        modifiers: Modifiers::default(),
-        button: MouseButton::Left,
-        click_count: 2,
-        first_mouse: false,
-    });
-    window.run_until_parked();
+    // 再次单击同一目录必须折叠。
+    let doc_row = window
+        .debug_bounds("explorer-row-docs")
+        .expect("目录行必须保持渲染");
+    window.simulate_click(doc_row.center(), Modifiers::default());
     draw_frame(&mut window);
     explorer.read_with(cx, |view, _| {
-        assert!(view.explorer_is_expanded(&docs), "双击目录必须展开");
+        assert_eq!(view.explorer_selected(), Some(&docs), "折叠后仍保持选中");
+        assert!(!view.explorer_is_expanded(&docs), "再次单击必须折叠目录");
     });
-    assert_eq!(state.borrow().attempts, 0, "双击目录不得启动终端");
+
+    // 恢复展开，后续文件行与多选契约继续验证。
+    let doc_row = window
+        .debug_bounds("explorer-row-docs")
+        .expect("目录行必须保持渲染");
+    window.simulate_click(doc_row.center(), Modifiers::default());
+    draw_frame(&mut window);
+    explorer.read_with(cx, |view, _| {
+        assert!(view.explorer_is_expanded(&docs), "第三次单击必须重新展开");
+    });
+    assert_eq!(state.borrow().attempts, 0, "目录单击不得启动终端");
     assert_eq!(
         root.read_with(cx, |root, _| root.snapshot().terminals().count()),
         0,
-        "双击目录不得留下终端"
+        "目录单击不得留下终端"
     );
 
     // 多选后 Enter 不打开文件。
@@ -643,15 +650,18 @@ fn explorer_directory_double_click_does_not_open_terminal(cx: &mut TestAppContex
     let bounds = window
         .debug_bounds("explorer-row-docs")
         .expect("目录行必须渲染");
-    window.simulate_event(gpui::MouseDownEvent {
-        position: bounds.center(),
-        modifiers: Modifiers::default(),
-        button: MouseButton::Left,
-        click_count: 2,
-        first_mouse: false,
-    });
-    window.run_until_parked();
-    draw_frame(&mut window);
+    // 真实双击序列：第一次单击切换展开，第二次不得二次切换。
+    for click_count in [1, 2] {
+        window.simulate_event(gpui::MouseDownEvent {
+            position: bounds.center(),
+            modifiers: Modifiers::default(),
+            button: MouseButton::Left,
+            click_count,
+            first_mouse: false,
+        });
+        window.run_until_parked();
+        draw_frame(&mut window);
+    }
     explorer.read_with(cx, |view, _| {
         assert!(view.explorer_is_expanded(
             &CanonicalPath::new(dunce::canonicalize(&docs).unwrap()).unwrap()

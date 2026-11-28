@@ -1108,3 +1108,46 @@ fn settings_learning_persistence_failure_offers_retry_and_reset(cx: &mut TestApp
     });
     assert_eq!(format!("{state:?}"), "ResetFailed");
 }
+
+/// 设置导航分组标题必须有折叠方向指示，并与真实折叠状态一致。
+#[gpui::test]
+fn settings_group_headers_show_collapse_indicator(cx: &mut TestAppContext) {
+    let (root, mut window, _state) = open_root(cx);
+    focus_workspace(&root, &mut window);
+    open_settings(&mut window);
+    draw_frame(&mut window);
+    assert!(
+        window
+            .debug_bounds("settings-nav-group-global-expanded")
+            .is_some(),
+        "默认展开的组标题必须显示展开指示"
+    );
+
+    let header = window
+        .debug_bounds("settings-nav-group-global")
+        .expect("组标题必须渲染");
+    window.simulate_click(header.center(), Modifiers::default());
+    draw_frame(&mut window);
+    assert!(
+        window
+            .debug_bounds("settings-nav-group-global-collapsed")
+            .is_some(),
+        "折叠后组标题必须显示折叠指示"
+    );
+    assert!(
+        window.debug_bounds("settings-page-shortcuts").is_none(),
+        "折叠组必须隐藏页行"
+    );
+
+    let header = window
+        .debug_bounds("settings-nav-group-global")
+        .expect("组标题必须保持渲染");
+    window.simulate_click(header.center(), Modifiers::default());
+    draw_frame(&mut window);
+    assert!(
+        window
+            .debug_bounds("settings-nav-group-global-expanded")
+            .is_some(),
+        "再次点击后必须恢复展开指示"
+    );
+}

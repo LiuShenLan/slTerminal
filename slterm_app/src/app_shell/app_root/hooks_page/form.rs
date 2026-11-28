@@ -4,7 +4,7 @@
 //! 字段声明与保存校验共用 `slterm_hooks` 的单一目录；非法输入只留行内诊断，
 //! 不改写草稿，也不另建文件写通道。
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[cfg(all(test, feature = "gpui-test-support"))]
 use gpui::Focusable as _;
@@ -85,6 +85,8 @@ pub(in crate::app_shell::app_root) struct HooksFormState {
     errors: BTreeMap<FormInputKey, String>,
     pending: Option<PendingHandler>,
     pending_error: Option<String>,
+    /// 事件节点折叠只是表单瞬态；不进入草稿或持久状态。
+    collapsed_events: BTreeSet<String>,
     synced_key: Option<HooksDraftKey>,
     synced_generation: u64,
 }
@@ -97,8 +99,19 @@ impl HooksFormState {
         self.errors.clear();
         self.pending = None;
         self.pending_error = None;
+        self.collapsed_events.clear();
         self.synced_key = None;
         self.synced_generation = 0;
+    }
+
+    pub(in crate::app_shell::app_root) fn event_collapsed(&self, event: &str) -> bool {
+        self.collapsed_events.contains(event)
+    }
+
+    pub(in crate::app_shell::app_root) fn toggle_event_collapsed(&mut self, event: &str) {
+        if !self.collapsed_events.remove(event) {
+            self.collapsed_events.insert(event.to_owned());
+        }
     }
 
     /// 模式切换：只要求下一次渲染重新同步，不销毁输入。
@@ -389,18 +402,34 @@ fn render_event_node(
         .unwrap_or_default();
     let supports_matcher = HookEvent::parse(event).is_some_and(HookEvent::supports_matcher);
     let event_owned = event.to_owned();
+    let collapsed = view.hooks_event_collapsed(event);
+    let header_selector = format!("settings-hooks-event-header-{event}");
+    let header_event = event_owned.clone();
     let remove_selector = format!("settings-hooks-remove-event-{event}");
     let event_for_remove = event_owned.clone();
     let header = div()
+        .id(SharedString::from(header_selector.clone()))
+        .debug_selector(move || header_selector.clone())
+        .cursor_pointer()
         .flex()
         .justify_between()
         .items_center()
         .gap_2()
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |view, _, _, cx| {
+                view.toggle_hooks_event_collapsed(&header_event);
+                cx.notify();
+            }),
+        )
         .child(
             div()
                 .text_sm()
                 .text_color(cx.theme().foreground)
-                .child(SharedString::from(event.to_owned())),
+                .child(SharedString::from(format!(
+                    "{} {event}",
+                    if collapsed { "▸" } else { "▾" }
+                ))),
         )
         .child(
             action_button(
@@ -430,31 +459,33 @@ fn render_event_node(
             move || selector.clone()
         })
         .child(header);
-    for (group_index, group) in groups.iter().enumerate() {
-        node = node.child(render_group_node(
-            view,
-            group,
-            event,
-            group_index,
-            supports_matcher,
-            sync,
-            language,
-            window,
-            cx,
-        ));
+    if !collapsed {
+        for (group_index, group) in groups.iter().enumerate() {
+            node = node.child(render_group_node(
+                view,
+                group,
+                event,
+                group_index,
+                supports_matcher,
+                sync,
+                language,
+                window,
+                cx,
+            ));
+        }
+        let event_for_group = event_owned.clone();
+        node = node.child(
+            action_button(
+                format!("settings-hooks-add-group-{event}"),
+                language.text(Message::SettingsAgentsFormAddGroup).into(),
+                cx.theme().border,
+            )
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |view, _, _, cx| view.add_form_group(event_for_group.clone(), cx)),
+            ),
+        );
     }
-    let event_for_group = event_owned.clone();
-    node = node.child(
-        action_button(
-            format!("settings-hooks-add-group-{event}"),
-            language.text(Message::SettingsAgentsFormAddGroup).into(),
-            cx.theme().border,
-        )
-        .on_mouse_down(
-            MouseButton::Left,
-            cx.listener(move |view, _, _, cx| view.add_form_group(event_for_group.clone(), cx)),
-        ),
-    );
     node.into_any_element()
 }
 

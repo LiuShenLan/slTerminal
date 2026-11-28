@@ -755,3 +755,60 @@ fn integration_path_capability_union(cx: &mut TestAppContext) {
         );
     });
 }
+
+/// Agent 文件树目录箭头必须跟随真实展开状态，单击切换一次。
+#[gpui::test]
+fn agent_files_directory_arrow_tracks_expansion(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let agent_work = temp.path().join("agent-work");
+    std::fs::create_dir_all(agent_work.join("skills")).unwrap();
+    std::fs::write(agent_work.join("note.txt"), "note\n").unwrap();
+    let project_root = temp.path().join("project");
+    std::fs::create_dir(&project_root).unwrap();
+
+    let (root, mut window, _) = open_root(cx);
+    root.update(cx, |root, _| {
+        root.replace_agent_global_dirs_for_test(agent_dirs(&agent_work, &agent_work));
+    });
+    add_project(
+        &root,
+        &mut window,
+        PROJECT_A,
+        project_root.to_str().unwrap(),
+    );
+    let _view = open_agent_files(&root, &mut window, cx);
+    draw_frame(&mut window);
+    window.run_until_parked();
+
+    assert!(
+        window
+            .debug_bounds("agent-files-arrow-0-0-collapsed")
+            .is_some(),
+        "初始目录箭头必须指向折叠态"
+    );
+    let row = window
+        .debug_bounds("agent-files-row-0-0-skills")
+        .expect("目录行必须渲染");
+    window.simulate_click(row.center(), Modifiers::default());
+    draw_frame(&mut window);
+    window.run_until_parked();
+    assert!(
+        window
+            .debug_bounds("agent-files-arrow-0-0-expanded")
+            .is_some(),
+        "单击展开后箭头必须指向展开态"
+    );
+
+    let row = window
+        .debug_bounds("agent-files-row-0-0-skills")
+        .expect("目录行必须保持渲染");
+    window.simulate_click(row.center(), Modifiers::default());
+    draw_frame(&mut window);
+    window.run_until_parked();
+    assert!(
+        window
+            .debug_bounds("agent-files-arrow-0-0-collapsed")
+            .is_some(),
+        "再次单击折叠后箭头必须复位"
+    );
+}

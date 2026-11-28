@@ -103,6 +103,14 @@ impl SettingsView {
         &mut self.hooks_form
     }
 
+    pub(in crate::app_shell::app_root) fn hooks_event_collapsed(&self, event: &str) -> bool {
+        self.hooks_form.event_collapsed(event)
+    }
+
+    pub(in crate::app_shell::app_root) fn toggle_hooks_event_collapsed(&mut self, event: &str) {
+        self.hooks_form.toggle_event_collapsed(event);
+    }
+
     #[cfg(all(test, feature = "gpui-test-support"))]
     pub(in crate::app_shell::app_root) fn hooks_form_ref(
         &self,

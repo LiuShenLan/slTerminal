@@ -6,11 +6,9 @@
 use std::collections::BTreeSet;
 
 use gpui::{
-    AnyElement, AppContext as _, Context, FocusHandle, InteractiveElement as _, IntoElement,
-    KeyDownEvent, MouseButton, MouseDownEvent, ParentElement as _, StatefulInteractiveElement as _,
-    Styled as _, Task, WeakEntity, Window, div, px,
+    AppContext as _, Context, FocusHandle, InteractiveElement as _, KeyDownEvent, Styled as _,
+    Task, WeakEntity, Window, div, px,
 };
-use gpui_component::ActiveTheme as _;
 use slterm_document::DocumentId;
 use slterm_path::CanonicalPath;
 use slterm_sidebar::SideViewState;
@@ -23,6 +21,8 @@ use super::side_view::SideView;
 use super::task_service::{CancellationToken, TaskId};
 
 mod confirm;
+mod render;
+pub(super) use render::render_commit;
 
 pub(super) use confirm::render_commit_confirmation;
 
@@ -669,6 +669,22 @@ impl SideView {
         cx.notify();
     }
 
+    /// 键盘入口：Enter 与双击共用同一行激活链。
+    pub(super) fn commit_activate_selected(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let Some(path) = self
+            .commit
+            .as_ref()
+            .and_then(|runtime| runtime.selected.clone())
+        else {
+            return;
+        };
+        self.commit_activate_row(&path, window, cx);
+    }
+
     /// 键盘入口：对选中行请求回滚。
     pub(super) fn commit_rollback_selected(
         &mut self,
@@ -820,179 +836,6 @@ impl SideView {
             });
         });
     }
-}
-
-/// 分组标题与行列表；折叠标题可点击切换。
-pub(super) fn render_commit(view: &mut SideView, cx: &mut Context<'_, SideView>) -> AnyElement {
-    let scroll_handle = view.commit_scroll_handle().cloned();
-    let Some(runtime) = &view.commit else {
-        return div().size_full().into_any_element();
-    };
-    let Some(scroll_handle) = scroll_handle else {
-        return div().size_full().into_any_element();
-    };
-    let visible = runtime
-        .visible_rows()
-        .into_iter()
-        .cloned()
-        .collect::<Vec<_>>();
-    let collapsed = runtime.collapsed;
-    let counts = CommitGroup::ALL.map(|group| {
-        runtime
-            .rows
-            .iter()
-            .filter(|row| {
-                row.group == group && (group != CommitGroup::Ignored || runtime.show_ignored)
-            })
-            .filter(|row| runtime.matches_filter(row))
-            .count()
-    });
-    let show_ignored = runtime.show_ignored;
-    let filter_input = runtime.filter_input.clone();
-    let loading = runtime.loading;
-    let stale = runtime.stale;
-
-    let mut list = div()
-        .id("commit-list")
-        .flex()
-        .flex_col()
-        .flex_grow(1.0)
-        .min_h_0()
-        .overflow_y_scroll()
-        .track_scroll(&scroll_handle)
-        .text_sm();
-
-    if loading && runtime.rows.is_empty() {
-        list = list.child(
-            div()
-                .px_2()
-                .py_1()
-                .text_color(cx.theme().muted_foreground)
-                .debug_selector(|| "commit-loading".to_owned())
-                .child("加载中…"),
-        );
-    }
-    if stale {
-        list = list.child(
-            div()
-                .px_2()
-                .py_1()
-                .text_color(cx.theme().muted_foreground)
-                .debug_selector(|| "commit-stale".to_owned())
-                .child("列表可能已过期"),
-        );
-    }
-
-    for group in CommitGroup::ALL {
-        if group == CommitGroup::Ignored && !show_ignored {
-            continue;
-        }
-        let index = CommitRuntime::group_index(group);
-        let is_collapsed = collapsed[index];
-        let selector = format!("commit-group-{}", index);
-        list = list.child(
-            div()
-                .id(("commit-group", index))
-                .h(px(22.0))
-                .px_2()
-                .flex()
-                .items_center()
-                .text_color(cx.theme().foreground)
-                .debug_selector(move || selector.clone())
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(move |view, _, _, cx| {
-                        view.commit_toggle_group(group, cx);
-                    }),
-                )
-                .child(format!(
-                    "{} {} ({})",
-                    if is_collapsed { "▸" } else { "▾" },
-                    group.title(),
-                    counts[index]
-                )),
-        );
-        if is_collapsed {
-            continue;
-        }
-        for (row_index, row) in visible.iter().filter(|row| row.group == group).enumerate() {
-            let path = row.path.clone();
-            let relative = row.repo_relative.clone();
-            let selector = format!("commit-row-{relative}");
-            let mut label = format!("{} {} — {}", row.status_label, row.name, relative);
-            if runtime.pending_permanent.as_ref() == Some(&row.path) {
-                label.push_str("（回收站不可用，按 Delete 永久删除）");
-            }
-            list = list.child(
-                div()
-                    .id(("commit-row", index * 1024 + row_index))
-                    .h(px(22.0))
-                    .pl(px(16.0))
-                    .text_color(cx.theme().muted_foreground)
-                    .debug_selector(move || selector.clone())
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |view, event: &MouseDownEvent, window, cx| {
-                            if event.click_count >= 2 {
-                                view.commit_activate_row(&path, window, cx);
-                            } else {
-                                view.commit_select_at(&path, cx);
-                            }
-                        }),
-                    )
-                    .child(label),
-            );
-        }
-    }
-
-    let mut header = div()
-        .id("commit-header")
-        .flex()
-        .items_center()
-        .gap(px(4.0))
-        .px_2()
-        .py_1();
-    if let Some(input) = filter_input {
-        header = header.child(
-            div()
-                .flex_grow(1.0)
-                .min_w_0()
-                .child(gpui_component::input::Input::new(&input)),
-        );
-    }
-    header = header.child(
-        div()
-            .id("commit-show-ignored")
-            .flex_none()
-            .cursor_pointer()
-            .debug_selector(|| "commit-show-ignored".to_owned())
-            .text_color(cx.theme().muted_foreground)
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|view, _, _, cx| {
-                    let next = view
-                        .commit
-                        .as_ref()
-                        .is_some_and(|runtime| !runtime.show_ignored);
-                    view.commit_set_show_ignored(next, cx);
-                }),
-            )
-            .child(if show_ignored {
-                "ignored: on"
-            } else {
-                "ignored: off"
-            }),
-    );
-
-    div()
-        .id("commit-panel")
-        .flex()
-        .flex_col()
-        .size_full()
-        .min_h_0()
-        .child(header)
-        .child(list)
-        .into_any_element()
 }
 
 impl AppRoot {
