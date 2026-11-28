@@ -3,10 +3,10 @@
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, Context, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _,
-    Render, Styled as _, Window, div, px, relative,
+    Render, SharedString, Styled as _, Window, div, px, relative,
 };
 use gpui_component::ActiveTheme as _;
-use slterm_split::{DIVIDER_GAP, SplitDirection, SplitTree};
+use slterm_split::{DIVIDER_GAP, HIT_SLOP, SplitDirection, SplitTree};
 use slterm_workspace::{LogicalSize, PanelGroupId, ProjectLayout, ViewKey};
 
 use super::command_registry::{
@@ -79,7 +79,15 @@ impl AppRoot {
                 ..
             } => {
                 let direction = *direction;
-                let ratio = *ratio;
+                let committed_ratio = *ratio;
+                let ratio = self
+                    .split_drag
+                    .as_ref()
+                    .filter(|drag| {
+                        drag.project_id == project_id && drag.path.as_slice() == path.as_slice()
+                    })
+                    .map(|drag| drag.preview)
+                    .unwrap_or(committed_ratio);
                 path.push(false);
                 let first = self.render_split_node(first, project_id, layout, project, path, cx);
                 path.pop();
@@ -98,29 +106,97 @@ impl AppRoot {
                 let right_path = split_path.clone();
                 let up_path = split_path.clone();
                 let down_path = split_path.clone();
+                let hit_path = split_path.clone();
+                let hit_debug_path = divider_path.clone();
+                let hit_id = SharedString::from(format!("split-divider-hit-{divider_path}"));
+                let hit = div()
+                    .id(hit_id)
+                    .map(|hit| match direction {
+                        SplitDirection::LeftRight => hit
+                            .top_0()
+                            .bottom_0()
+                            .left(px(-HIT_SLOP))
+                            .w(px(HIT_SLOP * 2.0 + DIVIDER_GAP))
+                            .cursor_col_resize(),
+                        SplitDirection::TopBottom => hit
+                            .left_0()
+                            .right_0()
+                            .top(px(-HIT_SLOP))
+                            .h(px(HIT_SLOP * 2.0 + DIVIDER_GAP))
+                            .cursor_row_resize(),
+                    })
+                    .absolute()
+                    .hover(|style| style.bg(cx.theme().accent.opacity(0.25)))
+                    .debug_selector(move || format!("app-root-divider-hit-{hit_debug_path}"))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, event, window, cx| {
+                            this.begin_split_drag(
+                                super::SplitDragTarget {
+                                    project_id,
+                                    path: hit_path.clone(),
+                                    direction,
+                                    ratio: committed_ratio,
+                                },
+                                event,
+                                window,
+                                cx,
+                            );
+                        }),
+                    )
+                    .on_mouse_up(
+                        MouseButton::Left,
+                        cx.listener(|this, _, window, cx| this.finish_split_drag(window, cx)),
+                    );
                 let divider = div()
+                    .relative()
                     .flex_shrink_0()
                     .track_focus(&divider_focus)
                     .key_context(super::layout::SPLIT_DIVIDER_KEY_CONTEXT)
                     .focus_visible(|style| style.bg(cx.theme().accent))
                     .on_action(cx.listener(move |this, _: &AdjustSplitLeft, window, cx| {
-                        this.resize_split_action(left_path.clone(), ratio, -0.02, window, cx);
+                        this.resize_split_action(
+                            left_path.clone(),
+                            committed_ratio,
+                            -0.02,
+                            window,
+                            cx,
+                        );
                     }))
                     .on_action(cx.listener(move |this, _: &AdjustSplitRight, window, cx| {
-                        this.resize_split_action(right_path.clone(), ratio, 0.02, window, cx);
+                        this.resize_split_action(
+                            right_path.clone(),
+                            committed_ratio,
+                            0.02,
+                            window,
+                            cx,
+                        );
                     }))
                     .on_action(cx.listener(move |this, _: &AdjustSplitUp, window, cx| {
-                        this.resize_split_action(up_path.clone(), ratio, -0.02, window, cx);
+                        this.resize_split_action(
+                            up_path.clone(),
+                            committed_ratio,
+                            -0.02,
+                            window,
+                            cx,
+                        );
                     }))
                     .on_action(cx.listener(move |this, _: &AdjustSplitDown, window, cx| {
-                        this.resize_split_action(down_path.clone(), ratio, 0.02, window, cx);
+                        this.resize_split_action(
+                            down_path.clone(),
+                            committed_ratio,
+                            0.02,
+                            window,
+                            cx,
+                        );
                     }))
                     .debug_selector(move || format!("app-root-divider-{divider_path}"))
                     .map(|bar| match direction {
                         SplitDirection::LeftRight => bar.w(px(DIVIDER_GAP)).h_full(),
                         SplitDirection::TopBottom => bar.h(px(DIVIDER_GAP)).w_full(),
                     })
-                    .bg(cx.theme().border.opacity(0.35));
+                    .bg(cx.theme().border.opacity(0.35))
+                    .child(hit);
                 div()
                     .size_full()
                     .min_w_0()
@@ -455,6 +531,7 @@ impl Render for AppRoot {
             .child(self.render_titlebar(window, cx))
             .child(
                 div()
+                    .relative()
                     .h(px(super::content_viewport_size(window).height))
                     .flex_shrink_0()
                     .flex()
@@ -467,8 +544,10 @@ impl Render for AppRoot {
                             .min_w_0()
                             .h_full()
                             .child(self.render_active_project(cx)),
-                    ),
+                    )
+                    .children(self.render_sidebar_width_overlay(window, cx)),
             )
+            .children(self.render_split_drag_overlay(cx))
             .children(self.render_sidebar_drag_overlay(cx))
             .children(self.render_nav_project_menu())
             .children(self.render_nav_history_menu())

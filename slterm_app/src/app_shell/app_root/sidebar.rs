@@ -1026,6 +1026,24 @@ impl AppRoot {
         Ok(())
     }
 
+    /// 宽度分隔栏命中区跨出侧栏边界；设置浮层未遮挡指针命中，打开时不部署该层。
+    pub(super) fn render_sidebar_width_overlay(
+        &self,
+        window: &Window,
+        cx: &Context<'_, Self>,
+    ) -> Option<AnyElement> {
+        (self.sidebar_has_open_view() && self.settings_overlay.is_none())
+            .then(|| self.render_sidebar_width_divider(window, cx))
+    }
+
+    fn sidebar_has_open_view(&self) -> bool {
+        let state = self.side_views.state();
+        state.is_visible()
+            && SideSlot::ALL
+                .into_iter()
+                .any(|slot| state.open_view(slot).is_some())
+    }
+
     fn render_sidebar_width_divider(&self, window: &Window, cx: &Context<'_, Self>) -> AnyElement {
         let focus = self.side_dividers[&SidebarDivider::Width].handle.clone();
         let language = cx.global::<crate::app_shell::config::Settings>().language;
@@ -1089,8 +1107,12 @@ impl AppRoot {
             .absolute()
             .top_0()
             .bottom_0()
-            .right_0()
-            .w(px(slterm_split::DIVIDER_GAP))
+            .left(px(
+                ACTIVITY_BAR_WIDTH + visible_width - slterm_split::DIVIDER_GAP
+            ))
+            .w(px(slterm_split::HIT_SLOP + slterm_split::DIVIDER_GAP))
+            .cursor_col_resize()
+            .hover(|style| style.bg(cx.theme().accent.opacity(0.25)))
             .track_focus(&focus)
             .focus_visible(|_| side_button_focus_style(cx.theme().accent))
             .debug_selector(|| "app-root-sidebar-width-divider".to_owned())
@@ -1172,6 +1194,7 @@ impl AppRoot {
                     cx,
                 );
             }))
+            .relative()
             .h(px(slterm_split::DIVIDER_GAP))
             .w_full()
             .flex_shrink_0()
@@ -1179,19 +1202,30 @@ impl AppRoot {
             .focus_visible(|_| side_button_focus_style(cx.theme().accent))
             .debug_selector(|| "app-root-sidebar-ratio-divider".to_owned())
             .bg(cx.theme().border)
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, event: &MouseDownEvent, window, cx| {
-                    this.begin_sidebar_drag(SidebarDivider::Ratio, event, window, cx);
-                }),
-            )
-            .on_mouse_up(
-                MouseButton::Left,
-                cx.listener(|this, _, _, cx| this.finish_sidebar_drag(cx)),
-            )
-            .on_mouse_up_out(
-                MouseButton::Left,
-                cx.listener(|this, _, _, cx| this.finish_sidebar_drag(cx)),
+            .child(
+                div()
+                    .absolute()
+                    .left_0()
+                    .right_0()
+                    .top(px(-slterm_split::HIT_SLOP))
+                    .h(px(slterm_split::HIT_SLOP * 2.0 + slterm_split::DIVIDER_GAP))
+                    .cursor_row_resize()
+                    .hover(|style| style.bg(cx.theme().accent.opacity(0.25)))
+                    .debug_selector(|| "app-root-sidebar-ratio-divider-hit".to_owned())
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                            this.begin_sidebar_drag(SidebarDivider::Ratio, event, window, cx);
+                        }),
+                    )
+                    .on_mouse_up(
+                        MouseButton::Left,
+                        cx.listener(|this, _, _, cx| this.finish_sidebar_drag(cx)),
+                    )
+                    .on_mouse_up_out(
+                        MouseButton::Left,
+                        cx.listener(|this, _, _, cx| this.finish_sidebar_drag(cx)),
+                    ),
             )
             .into_any_element()
     }
@@ -1259,6 +1293,8 @@ impl AppRoot {
         Some(
             div()
                 .id("sidebar")
+                .relative()
+                .debug_selector(|| "app-root-sidebar".to_owned())
                 .w(px(self.visible_sidebar_width(viewport.width)))
                 .h_full()
                 .flex_shrink_0()
@@ -1266,7 +1302,7 @@ impl AppRoot {
                 .border_r_1()
                 .border_color(cx.theme().sidebar_border)
                 .bg(cx.theme().sidebar)
-                .child(column.child(self.render_sidebar_width_divider(window, cx)))
+                .child(column)
                 .into_any_element(),
         )
     }

@@ -1510,6 +1510,57 @@ fn closing_cancels_and_rejects_sidebar_drag(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn closing_cancels_and_rejects_split_drag(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
+    let (events, _event_rx) = std::sync::mpsc::sync_channel(64);
+    let runtime = WorkspaceWriterRuntime::start_at(&paths, events).unwrap();
+    let persistence =
+        AppRootPersistence::load_with_previous_run(&paths, Some(runtime.client()), None);
+    let (root, mut window, _) = open_root_with_persistence(cx, persistence);
+    add_project(&root, &mut window, PROJECT_A, "D:/work/a");
+    new_terminal(&root, &mut window, PROJECT_A, GROUP_A, TERMINAL_A);
+    split_terminal(&root, &mut window);
+    draw_frame(&mut window);
+    let divider = window
+        .debug_bounds("app-root-divider-hit-[]")
+        .expect("主区分隔栏命中区必须绘制");
+    let start = divider.center();
+    window.simulate_mouse_down(start, MouseButton::Left, Modifiers::default());
+    window.simulate_mouse_move(
+        gpui::point(start.x + gpui::px(40.0), start.y),
+        MouseButton::Left,
+        Modifiers::default(),
+    );
+    root.read_with(cx, |root, _| assert!(root.split_drag.is_some()));
+    let fault = rusqlite::Connection::open(paths.workspace_db_path()).unwrap();
+    fault.execute_batch("BEGIN EXCLUSIVE").unwrap();
+
+    window.update(|window, cx| root.update(cx, |root, cx| root.request_close(window, cx)));
+    window.simulate_mouse_move(
+        gpui::point(start.x + gpui::px(80.0), start.y),
+        MouseButton::Left,
+        Modifiers::default(),
+    );
+
+    root.read_with(cx, |root, _| {
+        assert!(root.split_drag.is_none());
+        let project = root
+            .snapshot()
+            .registry()
+            .project(project_id(PROJECT_A))
+            .expect("测试项目必须存在");
+        assert!(matches!(
+            project.layout().tree(),
+            Some(SplitTree::Split { ratio, .. }) if (*ratio - 0.5).abs() <= f32::EPSILON
+        ));
+    });
+    fault.execute_batch("ROLLBACK").unwrap();
+    window.run_until_parked();
+    runtime.shutdown(ControlPlaneCleanup::Succeeded).unwrap();
+}
+
+#[gpui::test]
 fn close_stopped_writer_keeps_window(cx: &mut TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
     let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();

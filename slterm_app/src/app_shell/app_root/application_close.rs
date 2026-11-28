@@ -208,6 +208,7 @@ impl AppRoot {
         });
         self.close_in_progress = true;
         self.sidebar_drag = None;
+        self.split_drag = None;
         let snapshot = self.snapshot.clone();
         if let Err(error) =
             self.side_view_persistence

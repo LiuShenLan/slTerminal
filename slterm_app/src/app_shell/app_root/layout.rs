@@ -2,10 +2,11 @@
 
 use gpui::{
     AnyElement, App, Context, DismissEvent, Entity, Focusable as _, InteractiveElement as _,
-    IntoElement, ParentElement as _, WeakEntity, Window, anchored, deferred, div, px,
+    IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement as _, Styled as _,
+    WeakEntity, Window, anchored, deferred, div, px,
 };
 use gpui_component::menu::{PopupMenu, PopupMenuItem};
-use slterm_split::{SplitDirection, SplitTree};
+use slterm_split::{DIVIDER_GAP, SplitDirection, SplitTree, commit_ratio, preview_ratio};
 use slterm_workspace::{
     LayoutError, LogicalSize, PanelGroupId, PanelId, ProjectId, ProjectRegistryError,
     ProjectSnapshot, ViewKey,
@@ -143,6 +144,200 @@ impl AppRoot {
         ) {
             log::warn!("分隔线键盘调整失败: {error}");
         }
+    }
+
+    /// 分隔节点在窗口坐标系中的内容矩形；拖拽比例与预览共用同一铺陈口径。
+    fn split_drag_viewport(
+        &self,
+        project_id: ProjectId,
+        path: &[bool],
+        direction: SplitDirection,
+        window: &Window,
+    ) -> Option<slterm_split::Rect> {
+        let tree = self
+            .snapshot
+            .registry()
+            .project(project_id)?
+            .layout()
+            .tree()?;
+        let viewport = self.project_viewport(window);
+        let origin_x = super::sidebar::ACTIVITY_BAR_WIDTH
+            + self.visible_sidebar_width(f32::from(window.viewport_size().width));
+        let origin_y = super::titlebar::TITLE_BAR_HEIGHT;
+        let layout = tree.layout(
+            slterm_split::Rect::new(origin_x, origin_y, viewport.width, viewport.height),
+            1.0,
+            1.0,
+            DIVIDER_GAP,
+            false,
+        );
+        layout
+            .dividers
+            .iter()
+            .find(|divider| divider.path == path && divider.direction == direction)
+            .map(|divider| divider.viewport)
+    }
+
+    fn split_drag_extent(direction: SplitDirection, viewport: slterm_split::Rect) -> f32 {
+        match direction {
+            SplitDirection::LeftRight => viewport.w,
+            SplitDirection::TopBottom => viewport.h,
+        }
+    }
+
+    pub(super) fn begin_split_drag(
+        &mut self,
+        target: super::SplitDragTarget,
+        event: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let super::SplitDragTarget {
+            project_id,
+            path,
+            direction,
+            ratio: committed_ratio,
+        } = target;
+        if self.close_in_progress || self.application_close.is_some() {
+            self.split_drag = None;
+            cx.notify();
+            return;
+        }
+        let Some(divider) = self.split_dividers.get(&(project_id, path.clone())) else {
+            return;
+        };
+        let token = divider.registration.token();
+        if let Err(error) = self.focus_manager.request_focus(token, window, cx) {
+            log::warn!("分隔线送焦失败: {error:?}");
+        }
+        if event.click_count >= 2 {
+            self.split_drag = None;
+            let viewport = self.project_viewport(window);
+            if let Err(error) = self.execute_command(
+                CommandId::ResizeSplitLeft,
+                CommandSource::Pointer,
+                CommandTarget::Focused,
+                Some(CommandParameters::ResizeSplit {
+                    path,
+                    ratio: 0.5,
+                    viewport,
+                }),
+                window,
+                cx,
+            ) {
+                log::warn!("分隔线双击复位失败: {error}");
+            }
+            return;
+        }
+        let Some(viewport) = self.split_drag_viewport(project_id, &path, direction, window) else {
+            return;
+        };
+        let start_position = match direction {
+            SplitDirection::LeftRight => f32::from(event.position.x),
+            SplitDirection::TopBottom => f32::from(event.position.y),
+        };
+        self.split_drag = Some(super::SplitDrag {
+            project_id,
+            path,
+            direction,
+            viewport,
+            start_position,
+            start_ratio: committed_ratio,
+            preview: committed_ratio,
+        });
+        cx.notify();
+    }
+
+    fn update_split_drag(
+        &mut self,
+        event: &MouseMoveEvent,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if self.close_in_progress || self.application_close.is_some() {
+            self.split_drag = None;
+            cx.notify();
+            return;
+        }
+        let Some(drag) = self.split_drag.as_mut() else {
+            return;
+        };
+        if event.pressed_button != Some(MouseButton::Left) {
+            self.finish_split_drag(window, cx);
+            return;
+        }
+        let pointer = match drag.direction {
+            SplitDirection::LeftRight => f32::from(event.position.x),
+            SplitDirection::TopBottom => f32::from(event.position.y),
+        };
+        let usable =
+            (Self::split_drag_extent(drag.direction, drag.viewport) - DIVIDER_GAP).max(1.0);
+        let raw = drag.start_ratio + (pointer - drag.start_position) / usable;
+        drag.preview = preview_ratio(raw);
+        cx.notify();
+    }
+
+    pub(super) fn finish_split_drag(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        let Some(drag) = self.split_drag.take() else {
+            return;
+        };
+        cx.notify();
+        if self.close_in_progress
+            || self.application_close.is_some()
+            || self.snapshot.registry().active() != Some(drag.project_id)
+        {
+            return;
+        }
+        if (drag.preview - drag.start_ratio).abs() <= f32::EPSILON {
+            return;
+        }
+        let ratio = commit_ratio(
+            drag.preview,
+            Self::split_drag_extent(drag.direction, drag.viewport),
+            DIVIDER_GAP,
+            1.0,
+        );
+        let viewport = self.project_viewport(window);
+        if let Err(error) = self.execute_command(
+            CommandId::ResizeSplitLeft,
+            CommandSource::Pointer,
+            CommandTarget::Focused,
+            Some(CommandParameters::ResizeSplit {
+                path: drag.path,
+                ratio,
+                viewport,
+            }),
+            window,
+            cx,
+        ) {
+            log::warn!("分隔线拖动提交失败: {error}");
+        }
+    }
+
+    pub(super) fn render_split_drag_overlay(&self, cx: &Context<'_, Self>) -> Option<AnyElement> {
+        let drag = self.split_drag.as_ref()?;
+        let overlay = div()
+            .absolute()
+            .inset_0()
+            .occlude()
+            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| {
+                this.update_split_drag(event, window, cx);
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _, window, cx| this.finish_split_drag(window, cx)),
+            )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|this, _, window, cx| this.finish_split_drag(window, cx)),
+            );
+        Some(
+            match drag.direction {
+                SplitDirection::LeftRight => overlay.cursor_col_resize(),
+                SplitDirection::TopBottom => overlay.cursor_row_resize(),
+            }
+            .into_any_element(),
+        )
     }
 
     pub(super) fn focus_split_divider_from_request(

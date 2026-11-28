@@ -249,6 +249,7 @@
 | 未知、重复和非法布局字段分别归一与回退 | `sideview_restore_normalizes_invalid_layout` | 已自动化 |
 | 激活项目不关闭无项目设置浮层 | `app_overlay_does_not_close_on_project_activation` | 已自动化 |
 | 临时窗口压缩不覆盖用户保存的侧栏宽度 | `sidebar_temporary_compression_does_not_overwrite` | 已自动化 |
+| 分隔栏 8 像素命中与主区拖拽预览提交 | `sidebar_width_divider_hit_zone_extends_eight_pixels_into_content`、`sidebar_ratio_divider_hit_zone_is_eight_pixels_on_both_sides`、`split_divider_hit_zone_is_eight_pixels_on_both_sides`、`split_divider_mouse_drag_previews_and_commits`、`split_divider_double_click_resets_ratio`、`split_divider_drag_keeps_ratio_when_geometry_cannot_fit`、`split_drag_uses_content_height_not_window_height`、`closing_cancels_and_rejects_split_drag` | 已自动化 |
 | 视图状态写失败保留内存并在后续重试 | `view_state_save_failure_retains_memory` | 已自动化 |
 
 ### Settings 面板

@@ -89,6 +89,7 @@ use gpui::{
 use gpui_component::menu::PopupMenu;
 use slterm_document::{DocumentPageCache, DocumentRegistry};
 use slterm_path::{CanonicalPath, PathGrant};
+use slterm_split::SplitDirection;
 use slterm_workspace::{
     LogicalSize, PanelGroupId, PanelId, PanelIdAllocator, ProjectId, ProjectSnapshot, SideViewId,
 };
@@ -177,6 +178,25 @@ enum SidebarDivider {
 enum SidebarDrag {
     Width { start_x: f32, start_width: f32 },
     Ratio { start_y: f32, start_ratio: f32 },
+}
+
+/// 分隔栏按下时冻结的稳定目标；预览与提交都绑定同一项目路径。
+struct SplitDragTarget {
+    project_id: ProjectId,
+    path: Vec<bool>,
+    direction: SplitDirection,
+    ratio: f32,
+}
+
+/// 主区分隔栏拖拽：预览只改本帧几何，松手才经布局命令提交。
+struct SplitDrag {
+    project_id: ProjectId,
+    path: Vec<bool>,
+    direction: SplitDirection,
+    viewport: slterm_split::Rect,
+    start_position: f32,
+    start_ratio: f32,
+    preview: f32,
 }
 
 /// 分隔线焦点独立于 SideView 实例，显隐资格由实际槽位布局决定。
@@ -479,6 +499,7 @@ pub(crate) struct AppRoot {
     panel_subscriptions: BTreeMap<PanelId, Subscription>,
     panel_focus: BTreeMap<PanelId, FocusRegistration>,
     split_dividers: BTreeMap<(ProjectId, Vec<bool>), SplitDividerFocus>,
+    split_drag: Option<SplitDrag>,
     tab_scrolls: BTreeMap<(ProjectId, PanelGroupId), ScrollHandle>,
     workspace_focus: FocusHandle,
     tasks: TaskService,
@@ -956,6 +977,7 @@ impl AppRoot {
             panel_subscriptions: BTreeMap::new(),
             panel_focus: BTreeMap::new(),
             split_dividers: BTreeMap::new(),
+            split_drag: None,
             tab_scrolls: BTreeMap::new(),
             workspace_focus,
             tasks: TaskService::new(),
@@ -1041,6 +1063,7 @@ impl AppRoot {
 
     /// 快照只在候选提交后进入既有写队列；关闭屏障期间仅更新内存并延期发布。
     fn commit_project_snapshot(&mut self, snapshot: ProjectSnapshot, cx: &mut App) {
+        self.split_drag = None;
         self.snapshot_generation = self.snapshot_generation.wrapping_add(1);
         let previous = std::mem::replace(&mut self.snapshot, snapshot);
         self.reconcile_document_registry(cx);

@@ -10,6 +10,7 @@ mod build_directory_notice;
 mod close;
 mod commit;
 mod diff;
+mod divider;
 mod documents;
 mod explorer;
 mod gitshow;
