@@ -71,6 +71,7 @@ pub(super) fn render_nav(
     };
     let query = runtime.query();
     let filter_input = runtime.filter_input.clone();
+    let language = cx.global::<crate::app_shell::config::Settings>().language;
     let rows = runtime
         .projects
         .iter()
@@ -102,6 +103,21 @@ pub(super) fn render_nav(
         .min_h_0()
         .overflow_y_scroll()
         .text_sm();
+    if rows.is_empty() {
+        let message = if query.is_empty() {
+            Message::SidebarNavEmptyProjects
+        } else {
+            Message::SidebarNavNoMatches
+        };
+        list = list.child(
+            div()
+                .px_2()
+                .py_1()
+                .text_color(cx.theme().muted_foreground)
+                .debug_selector(|| "nav-empty".to_owned())
+                .child(language.text(message)),
+        );
+    }
     for (index, (id, display_name, active)) in rows.into_iter().enumerate() {
         list = list.child(
             div()

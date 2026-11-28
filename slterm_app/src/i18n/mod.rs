@@ -119,6 +119,42 @@ mod i18n_tests {
         );
     }
 
+    /// 侧栏与页签的人类文案：两种语言都非空、占位符完整替换且开关文案可区分。
+    #[test]
+    fn sidebar_and_panel_labels_have_complete_translations() {
+        for language in [UiLanguage::EnUs, UiLanguage::ZhCn] {
+            let terminal = language.format(Message::PanelTerminal, &[("number", "7")]);
+            assert!(terminal.contains('7'));
+            assert!(!terminal.contains('{'));
+            let diff = language.format(Message::PanelDiff, &[("name", "main.rs")]);
+            assert!(diff.contains("main.rs"));
+            assert!(!diff.contains('{'));
+            let git_show = language.format(Message::PanelGitShow, &[("name", "main.rs")]);
+            assert!(git_show.contains("main.rs"));
+            assert!(!git_show.contains('{'));
+            assert!(!language.text(Message::PanelSettings).is_empty());
+
+            assert_ne!(
+                language.text(Message::ExplorerShowIgnoredOn),
+                language.text(Message::ExplorerShowIgnoredOff)
+            );
+            for message in [
+                Message::ExplorerEmpty,
+                Message::ExplorerErrorRootUnavailable,
+                Message::ExplorerErrorDirectoryRead,
+                Message::SidebarCommitLoading,
+                Message::SidebarCommitStale,
+                Message::SidebarCommitNoChanges,
+                Message::SidebarNavEmptyProjects,
+                Message::SidebarNavNoMatches,
+                Message::SidebarAgentTruncated,
+                Message::AgentHistoryEmpty,
+            ] {
+                assert!(!language.text(message).is_empty(), "{message:?} 不得为空");
+            }
+        }
+    }
+
     /// format 只替换命名占位符;参数值绝不二次解析为占位符。
     #[test]
     fn format_inserts_arguments_literally() {

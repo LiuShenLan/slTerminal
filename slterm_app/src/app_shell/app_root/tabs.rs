@@ -387,6 +387,7 @@ impl AppRoot {
     }
 
     pub(super) fn tab_title(&self, view: &ViewKey, cx: &App) -> String {
+        let language = cx.global::<crate::app_shell::config::Settings>().language;
         match view {
             ViewKey::Terminal {
                 project_id,
@@ -402,20 +403,44 @@ impl AppRoot {
                 self.terminal_panel(*project_id, *terminal_id, cx)
                     .map(|(_, terminal)| terminal.read(cx).title.clone())
                     .filter(|title| !title.is_empty())
-                    .unwrap_or_else(|| format!("terminal-{}", record.number()))
+                    .unwrap_or_else(|| {
+                        let number = record.number().to_string();
+                        language.format(Message::PanelTerminal, &[("number", &number)])
+                    })
             }
             ViewKey::Editor { document_id, .. } | ViewKey::Markdown { document_id, .. } => self
-                .snapshot
-                .document(*document_id)
-                .and_then(|location| {
-                    location
-                        .canonical_path()
-                        .as_path()
-                        .file_name()
-                        .map(|name| name.to_string_lossy().into_owned())
-                })
+                .document_file_name(*document_id)
                 .expect("布局中的文档必须有规范位置"),
-            _ => view.kind_str().to_owned(),
+            ViewKey::Diff { document_id, .. } => {
+                let name = self
+                    .document_file_name(*document_id)
+                    .expect("布局中的差异文档必须有规范位置");
+                language.format(Message::PanelDiff, &[("name", &name)])
+            }
+            ViewKey::GitShow { repo_path, .. } => {
+                let name = repo_path
+                    .as_str()
+                    .rsplit('/')
+                    .next()
+                    .unwrap_or(repo_path.as_str());
+                language.format(Message::PanelGitShow, &[("name", name)])
+            }
+            ViewKey::Settings { .. } | ViewKey::AppSettingsOverlay => {
+                language.text(Message::PanelSettings).to_owned()
+            }
+            ViewKey::SideView { side_view_id } => language
+                .text(super::sidebar::side_view_descriptor(*side_view_id).label)
+                .to_owned(),
         }
+    }
+
+    fn document_file_name(&self, document_id: slterm_document::DocumentId) -> Option<String> {
+        self.snapshot.document(document_id).and_then(|location| {
+            location
+                .canonical_path()
+                .as_path()
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+        })
     }
 }

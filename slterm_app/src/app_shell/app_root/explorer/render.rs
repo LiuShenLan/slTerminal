@@ -12,6 +12,7 @@ pub(crate) fn render_explorer(view: &mut SideView, cx: &mut Context<'_, SideView
     let inline_input = view.explorer_inline_edit_input();
     let scroll_handle = view.explorer_scroll_handle().cloned();
     let multi_selection = view.explorer_multi_selection().cloned().unwrap_or_default();
+    let language = cx.global::<crate::app_shell::config::Settings>().language;
     let Some(runtime) = &view.explorer else {
         return div().size_full().into_any_element();
     };
@@ -60,8 +61,8 @@ pub(crate) fn render_explorer(view: &mut SideView, cx: &mut Context<'_, SideView
         .text_sm();
     if let Some(error) = error {
         let message = match error {
-            ExplorerError::RootUnavailable => "无法读取项目根目录",
-            ExplorerError::DirectoryRead => "无法读取目录",
+            ExplorerError::RootUnavailable => Message::ExplorerErrorRootUnavailable,
+            ExplorerError::DirectoryRead => Message::ExplorerErrorDirectoryRead,
         };
         list = list.child(
             div()
@@ -69,11 +70,20 @@ pub(crate) fn render_explorer(view: &mut SideView, cx: &mut Context<'_, SideView
                 .py_1()
                 .text_color(cx.theme().muted_foreground)
                 .debug_selector(|| "explorer-error".to_owned())
-                .child(message),
+                .child(language.text(message)),
+        );
+    }
+    if rows.is_empty() && !filter_active && error.is_none() && !runtime.reading {
+        list = list.child(
+            div()
+                .px_2()
+                .py_1()
+                .text_color(cx.theme().muted_foreground)
+                .debug_selector(|| "explorer-empty".to_owned())
+                .child(language.text(Message::ExplorerEmpty)),
         );
     }
     if rows.is_empty() && filter_active {
-        let language = cx.global::<crate::app_shell::config::Settings>().language;
         list = list.child(
             div()
                 .px_2()
@@ -218,7 +228,6 @@ pub(crate) fn render_explorer(view: &mut SideView, cx: &mut Context<'_, SideView
         );
     }
     if truncated {
-        let language = cx.global::<crate::app_shell::config::Settings>().language;
         let count = EXPLORER_DIRECTORY_ENTRY_LIMIT.to_string();
         header = header.child(
             div()
@@ -243,9 +252,9 @@ pub(crate) fn render_explorer(view: &mut SideView, cx: &mut Context<'_, SideView
                 }),
             )
             .child(if show_ignored {
-                "ignored: on"
+                language.text(Message::ExplorerShowIgnoredOn)
             } else {
-                "ignored: off"
+                language.text(Message::ExplorerShowIgnoredOff)
             }),
     );
 
@@ -258,7 +267,6 @@ pub(crate) fn render_explorer(view: &mut SideView, cx: &mut Context<'_, SideView
         .min_h_0()
         .child(header);
     if let Some(notice) = notice {
-        let language = cx.global::<crate::app_shell::config::Settings>().language;
         panel = panel.child(
             div()
                 .px_2()

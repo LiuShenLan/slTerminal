@@ -898,3 +898,18 @@ fn explorer_f2_action_starts_inline_rename(cx: &mut TestAppContext) {
         "F2 必须经目录动作打开内联重命名"
     );
 }
+
+/// 空目录必须渲染 typed 空态，而不是留下一片无说明的空白。
+#[gpui::test]
+fn explorer_empty_directory_renders_typed_empty_state(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let (root, mut window, _) = open_root(cx);
+    add_project(&root, &mut window, PROJECT_A, temp.path().to_str().unwrap());
+    open_explorer(&root, &mut window, cx);
+    wait_explorer(&mut window);
+
+    assert!(
+        window.debug_bounds("explorer-empty").is_some(),
+        "空目录必须显示空态"
+    );
+}

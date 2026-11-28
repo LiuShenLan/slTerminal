@@ -223,6 +223,7 @@
 | 根重定位检查冲突与 Hooks 且保持既有 PTY cwd | `navigation_relocation_guards_and_reassigns_history` | 已自动化 |
 | 嵌套或暂不可访问根仍按词法最深匹配归属 | `navigation_history_lexical_deepest_match` | 已自动化 |
 | Agent 历史独立视图、项目分组与未归属、项目搜索与状态点 | `agent_history_is_a_registered_side_view`、`agent_history_groups_by_project_with_unassigned_node`、`nav_project_search_filters_projects` | 已自动化 |
+| 空项目导航与空历史显示 typed 空态 | `empty_nav_and_agent_history_render_typed_empty_states` | 已自动化 |
 | 历史双击与 Enter 共用恢复入口 | `agent_history_double_click_restores_row` | 已自动化 |
 | 相对时间六档与无效时间显示 | `relative_labels_cover_six_tiers_including_calendar_dates` | 已自动化 |
 | 未归属历史恢复新项目前先确认目标根 | `navigation_unowned_restore_requires_project_confirmation`、`unowned_history_requires_explicit_confirmation`、`unowned_history_confirm_creates_project_and_terminal` | 已自动化 |
@@ -296,6 +297,7 @@
 | 菜单打开后状态变化会在写前重检并中止 | `commit_rechecks_state_before_rollback` | 已自动化 |
 | 折叠、ignored 和滚动恢复且过滤与错误清除 | `commit_view_state_restore` | 已自动化 |
 | 选中行可见且 Enter 复用激活链 | `commit_selected_row_is_visible_and_enter_opens` | 已自动化 |
+| 无变更时显示 typed 空态而非残留加载态 | `commit_empty_project_renders_typed_empty_state` | 已自动化 |
 
 ### Markdown
 
@@ -321,6 +323,7 @@
 | 显式 cwd 失效时在终端打开拒绝且不留空 Panel | `explorer_terminal_open_rejects_invalid_cwd` | 已自动化 |
 | 过滤与多选清除而展开、滚动和忽略开关恢复 | `explorer_view_state_restore` | 已自动化 |
 | 目录单击切换展开且双击不二次切换 | `explorer_single_click_directory_toggles_and_selects`、`explorer_directory_double_click_does_not_open_terminal` | 已自动化 |
+| 空目录显示 typed 空态 | `explorer_empty_directory_renders_typed_empty_state` | 已自动化 |
 | 关闭视图不自动提交未确认内联编辑 | `explorer_inline_edit_not_committed_on_destroy` | 已自动化 |
 | 粘贴冲突取消零修改且部分失败不回滚成功项 | `explorer_paste_conflict_and_partial_success` | 已自动化 |
 | 不可见期间文件事件重新可见只合并复核 | `explorer_hidden_refresh_coalesced` | 已自动化 |
@@ -340,6 +343,7 @@
 | 从 Agent 树打开同一文件仍复用共享 Document | `agent_files_open_reuses_document` | 已自动化 |
 | 展开、当前行和滚动恢复而多选与错误清除 | `agent_files_view_state_restore` | 已自动化 |
 | 目录箭头跟随真实展开态 | `agent_files_directory_arrow_tracks_expansion` | 已自动化 |
+| 无 Agent 根时显示 typed 空态 | `empty_agent_files_renders_typed_empty_state` | 已自动化 |
 | 根改路径后旧授权与相对视图状态不套用 | `agent_root_path_change_resets_state_and_authorization` | 已自动化 |
 | 不可见或根收起时释放监听且无过期结果回填 | `agent_files_visibility_controls_watchers` | 已自动化 |
 
@@ -373,6 +377,7 @@
 | 模态子控件销毁或隐藏后恢复存活模态根 | `focus_modal_restores_after_focused_child_destroyed`、`focus_modal_restores_after_focused_child_hidden` | 已自动化 |
 | 布局操作保留实例与焦点 | `move_view_reuses_panel_and_focuses_moved_terminal`、`merge_groups_preserves_instances_and_focuses_actual_active`、`split_existing_view_moves_panel_without_starting_another_terminal`、`resize_split_changes_only_geometry`、`layout_menu_moves_active_view_to_next_group`、`layout_menu_splits_and_merges_existing_view`、`split_divider_keyboard_resize_preserves_focus`、`layout_focus_failure_does_not_commit_candidate`、`layout_request_focus_failure_does_not_commit_candidate`、`closing_terminal_with_focused_collapsing_divider_restores_remaining_panel`、`layout_menu_shortcut_is_scoped_to_project_content`、`single_view_group_does_not_open_empty_layout_menu`、`modal_layout_command_is_rejected_without_side_effects`、`invalid_layout_target_preserves_snapshot_instances_and_focus` | 已自动化 |
 | 页签横向溢出与完整列表不丢失视图且焦点跟随激活项 | `clicking_a_tab_reuses_its_panel_and_restores_real_focus`、`complete_list_activates_every_view_without_recreating_panels`、`dismissing_complete_list_preserves_active_and_restores_real_focus`、`narrow_tab_bar_scrolls_horizontally_without_losing_views`、`view_activation_candidate_is_independent_of_view_kind` | 已自动化 |
+| 页签与侧栏使用人类可读 typed 标题且随语言热切换 | `tab_titles_use_human_labels`、`sidebar_and_panel_labels_have_complete_translations` | 已自动化 |
 | 项目重命名与排序保持身份、布局、实例和活跃关系 | `project_rename_and_reorder_preserve_identity_layout_and_instances` | 已自动化 |
 | 项目打开完成重入不重复创建任务 | `project_open_completion_reentry_does_not_duplicate_tasks` | 已自动化 |
 | 关闭或窗口销毁前排空待处理项目打开移交 | `closing_drains_pending_project_open_handovers`、`destroyed_window_drains_pending_project_open_handovers` | 已自动化 |

@@ -228,6 +228,11 @@
     "diff_unavailable": "无法打开差异；列表行保持不变，可重试。"
   },
   "explorer": {
+    "empty": "此文件夹为空",
+    "error_root_unavailable": "无法读取项目根目录",
+    "error_directory_read": "无法读取文件夹",
+    "show_ignored_on": "显示已忽略",
+    "show_ignored_off": "隐藏已忽略",
     "menu_open": "打开",
     "menu_open_terminal": "在终端中打开",
     "menu_new_file": "新建文件",
@@ -257,6 +262,13 @@
     "truncated": "仅显示前 {count} 项"
   },
   "sidebar": {
+    "commit_loading": "正在加载变更…",
+    "commit_stale": "列表可能已过期",
+    "commit_no_changes": "没有未提交的变更",
+    "commit_permanent_hint": "回收站不可用；按 Delete 永久删除",
+    "agent_truncated": "部分文件夹超出条目上限，仅显示前若干项",
+    "nav_empty_projects": "没有项目",
+    "nav_no_matches": "没有匹配的项目",
     "view_nav": "导航树",
     "view_agent_history": "Agent 历史",
     "view_explorer": "文件浏览器",
@@ -1014,7 +1026,14 @@
     "retry": "重试启动",
     "exit": "退出"
   },
+  "panel": {
+    "terminal": "终端 {number}",
+    "diff": "差异：{name}",
+    "git_show": "历史版本：{name}",
+    "settings": "设置"
+  },
   "agent_history": {
+    "empty": "没有历史会话",
     "search_placeholder": "搜索历史会话",
     "unassigned": "未归属会话"
   },

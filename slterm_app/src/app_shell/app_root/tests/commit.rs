@@ -978,3 +978,24 @@ fn commit_selected_row_is_visible_and_enter_opens(cx: &mut TestAppContext) {
         );
     });
 }
+
+/// 非仓库项目没有变更时显示 typed 空态，而不是停在加载态。
+#[gpui::test]
+fn commit_empty_project_renders_typed_empty_state(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let (root, mut window, _) = open_root(cx);
+    add_project(&root, &mut window, PROJECT_A, temp.path().to_str().unwrap());
+    open_commit(&root, &mut window, cx);
+    for _ in 0..20 {
+        window.run_until_parked();
+        draw_frame(&mut window);
+    }
+    assert!(
+        window.debug_bounds("commit-empty").is_some(),
+        "无变更时必须显示空态"
+    );
+    assert!(
+        window.debug_bounds("commit-loading").is_none(),
+        "读取结算后不得残留加载态"
+    );
+}

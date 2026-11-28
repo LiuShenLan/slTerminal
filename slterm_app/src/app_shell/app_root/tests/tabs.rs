@@ -290,3 +290,111 @@ fn narrow_tab_bar_scrolls_horizontally_without_losing_views(cx: &mut TestAppCont
         *panels.last().unwrap(),
     );
 }
+
+/// 页签标题必须使用人类可读文案，不暴露 `terminal-N` 等技术名，并随语言热切换。
+#[gpui::test]
+fn tab_titles_use_human_labels(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let (root, mut window, _) = open_root(cx);
+    add_project(&root, &mut window, PROJECT_A, temp.path().to_str().unwrap());
+    let panel = new_terminal(&root, &mut window, PROJECT_A, GROUP_A, TERMINAL_A);
+    draw_frame(&mut window);
+    // 清空运行视图标题，验证无 CLI/OSC 标题时的编号回退。
+    let terminal = root.read_with(cx, |root, cx| {
+        root.terminal_panel(project_id(PROJECT_A), terminal_id(TERMINAL_A), cx)
+            .unwrap()
+            .1
+    });
+    window.update(|_, cx| {
+        terminal.update(cx, |view, _| view.title.clear());
+    });
+    assert_eq!(
+        panel,
+        root.read_with(cx, |root, cx| {
+            root.terminal_panel(project_id(PROJECT_A), terminal_id(TERMINAL_A), cx)
+                .unwrap()
+                .0
+        })
+    );
+
+    let (number, before, settings, history, language) = root.read_with(cx, |root, cx| {
+        let number = root
+            .snapshot()
+            .terminal(terminal_id(TERMINAL_A))
+            .unwrap()
+            .number();
+        (
+            number,
+            root.tab_title(
+                &ViewKey::Terminal {
+                    project_id: project_id(PROJECT_A),
+                    terminal_id: terminal_id(TERMINAL_A),
+                },
+                cx,
+            ),
+            root.tab_title(
+                &ViewKey::Settings {
+                    project_id: project_id(PROJECT_A),
+                },
+                cx,
+            ),
+            root.tab_title(
+                &ViewKey::SideView {
+                    side_view_id: slterm_workspace::SideViewId::AgentHistory,
+                },
+                cx,
+            ),
+            cx.global::<crate::app_shell::config::Settings>().language,
+        )
+    });
+    let number = number.to_string();
+    assert_eq!(
+        before,
+        language.format(crate::i18n::Message::PanelTerminal, &[("number", &number)])
+    );
+    assert_ne!(before, format!("terminal-{number}"));
+    assert_eq!(settings, language.text(crate::i18n::Message::PanelSettings));
+    assert_eq!(
+        history,
+        language.text(crate::i18n::Message::SidebarViewAgentHistory)
+    );
+
+    // 语言热切换后，同一页签标题即时改用目标语言，不重建工作区。
+    let (target_setting, target_language) = match language {
+        crate::i18n::UiLanguage::EnUs => ("zh-CN", crate::i18n::UiLanguage::ZhCn),
+        _ => ("en-US", crate::i18n::UiLanguage::EnUs),
+    };
+    root.update(cx, |root, cx| {
+        root.apply_settings_field(
+            "language",
+            slterm_settings::json::Value::String(target_setting.to_owned()),
+            cx,
+        );
+    });
+    window.run_until_parked();
+    let after = root.read_with(cx, |root, cx| {
+        (
+            root.tab_title(
+                &ViewKey::Terminal {
+                    project_id: project_id(PROJECT_A),
+                    terminal_id: terminal_id(TERMINAL_A),
+                },
+                cx,
+            ),
+            root.tab_title(
+                &ViewKey::Settings {
+                    project_id: project_id(PROJECT_A),
+                },
+                cx,
+            ),
+        )
+    });
+    assert_eq!(
+        after.0,
+        target_language.format(crate::i18n::Message::PanelTerminal, &[("number", &number)])
+    );
+    assert_eq!(
+        after.1,
+        target_language.text(crate::i18n::Message::PanelSettings)
+    );
+}

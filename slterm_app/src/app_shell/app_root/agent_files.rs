@@ -570,7 +570,7 @@ pub(super) fn render_agent_files(
                 .text_xs()
                 .text_color(cx.theme().muted_foreground)
                 .debug_selector(|| "agent-files-truncated".to_owned())
-                .child("部分目录超过条目上限，仅显示前若干项"),
+                .child(language.text(Message::SidebarAgentTruncated)),
         );
     }
 
@@ -982,6 +982,21 @@ pub(super) fn render_agent_files(
         );
     }
 
+    if roots.is_empty() {
+        let message = if runtime.filter.is_empty() {
+            Message::SidebarAgentEmpty
+        } else {
+            Message::SidebarAgentFilterEmpty
+        };
+        list = list.child(
+            div()
+                .px_2()
+                .py_1()
+                .text_color(cx.theme().muted_foreground)
+                .debug_selector(|| "agent-files-empty".to_owned())
+                .child(language.text(message)),
+        );
+    }
     for (root_index, (root_id, display_name, expanded, hidden, raw_top_level, rows, status)) in
         roots.into_iter().enumerate()
     {

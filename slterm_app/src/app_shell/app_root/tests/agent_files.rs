@@ -812,3 +812,22 @@ fn agent_files_directory_arrow_tracks_expansion(cx: &mut TestAppContext) {
         "再次单击折叠后箭头必须复位"
     );
 }
+
+/// 无 Agent 根时文件树显示 typed 空态。
+#[gpui::test]
+fn empty_agent_files_renders_typed_empty_state(cx: &mut TestAppContext) {
+    let (root, mut window, _) = open_root(cx);
+    root.update(cx, |root, _| {
+        root.replace_agent_global_dirs_for_test(Vec::new());
+        root.replace_custom_agent_roots_for_test(Vec::new());
+    });
+    open_agent_files(&root, &mut window, cx);
+    for _ in 0..20 {
+        window.run_until_parked();
+        draw_frame(&mut window);
+    }
+    assert!(
+        window.debug_bounds("agent-files-empty").is_some(),
+        "无 Agent 根时必须显示空态"
+    );
+}

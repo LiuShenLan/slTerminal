@@ -389,6 +389,7 @@ pub(super) fn render_agent_history(
             None => unassigned.push((index, row)),
         }
     }
+    let has_visible_rows = !groups.is_empty() || !unassigned.is_empty();
     for (project_id, project_name, group_rows) in groups {
         let manually_expanded = state
             .project(project_id)
@@ -431,6 +432,16 @@ pub(super) fn render_agent_history(
         }
     }
 
+    if !has_visible_rows {
+        list = list.child(
+            div()
+                .px_2()
+                .py_1()
+                .text_color(cx.theme().muted_foreground)
+                .debug_selector(|| "agent-history-empty".to_owned())
+                .child(language.text(Message::AgentHistoryEmpty)),
+        );
+    }
     panel.child(list).into_any_element()
 }
 

@@ -228,6 +228,11 @@
     "diff_unavailable": "The diff could not be opened; the row is unchanged. Try again."
   },
   "explorer": {
+    "empty": "This folder is empty",
+    "error_root_unavailable": "Could not read the project root",
+    "error_directory_read": "Could not read the folder",
+    "show_ignored_on": "Show ignored",
+    "show_ignored_off": "Hide ignored",
     "menu_open": "Open",
     "menu_open_terminal": "Open in terminal",
     "menu_new_file": "New file",
@@ -257,6 +262,13 @@
     "truncated": "Showing the first {count} items"
   },
   "sidebar": {
+    "commit_loading": "Loading changes…",
+    "commit_stale": "The list may be stale",
+    "commit_no_changes": "No uncommitted changes",
+    "commit_permanent_hint": "Recycle bin unavailable; press Delete to remove permanently",
+    "agent_truncated": "Some folders exceed the entry limit; showing the first entries",
+    "nav_empty_projects": "No projects",
+    "nav_no_matches": "No matching projects",
     "view_nav": "Navigation",
     "view_agent_history": "Agent History",
     "view_explorer": "File Explorer",
@@ -1014,7 +1026,14 @@
     "retry": "Retry startup",
     "exit": "Exit"
   },
+  "panel": {
+    "terminal": "Terminal {number}",
+    "diff": "Diff: {name}",
+    "git_show": "Version: {name}",
+    "settings": "Settings"
+  },
   "agent_history": {
+    "empty": "No conversation history",
     "search_placeholder": "Search history",
     "unassigned": "Unassigned sessions"
   },

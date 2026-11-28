@@ -38,6 +38,7 @@ pub(in crate::app_shell::app_root) fn render_commit(
             .filter(|row| runtime.matches_filter(row))
             .count()
     });
+    let language = cx.global::<crate::app_shell::config::Settings>().language;
     let show_ignored = runtime.show_ignored;
     let filter_input = runtime.filter_input.clone();
     let loading = runtime.loading;
@@ -60,7 +61,7 @@ pub(in crate::app_shell::app_root) fn render_commit(
                 .py_1()
                 .text_color(cx.theme().muted_foreground)
                 .debug_selector(|| "commit-loading".to_owned())
-                .child("加载中…"),
+                .child(language.text(crate::i18n::Message::SidebarCommitLoading)),
         );
     }
     if stale {
@@ -70,10 +71,20 @@ pub(in crate::app_shell::app_root) fn render_commit(
                 .py_1()
                 .text_color(cx.theme().muted_foreground)
                 .debug_selector(|| "commit-stale".to_owned())
-                .child("列表可能已过期"),
+                .child(language.text(crate::i18n::Message::SidebarCommitStale)),
         );
     }
 
+    if runtime.rows.is_empty() && !loading {
+        list = list.child(
+            div()
+                .px_2()
+                .py_1()
+                .text_color(cx.theme().muted_foreground)
+                .debug_selector(|| "commit-empty".to_owned())
+                .child(language.text(crate::i18n::Message::SidebarCommitNoChanges)),
+        );
+    }
     for group in CommitGroup::ALL {
         if group == CommitGroup::Ignored && !show_ignored {
             continue;
@@ -117,7 +128,7 @@ pub(in crate::app_shell::app_root) fn render_commit(
             );
             let mut label = format!("{} {} — {}", row.status_label, row.name, relative);
             if runtime.pending_permanent.as_ref() == Some(&row.path) {
-                label.push_str("（回收站不可用，按 Delete 永久删除）");
+                label.push_str(language.text(crate::i18n::Message::SidebarCommitPermanentHint));
             }
             list = list.child(
                 div()

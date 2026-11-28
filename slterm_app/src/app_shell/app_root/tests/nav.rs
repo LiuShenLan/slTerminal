@@ -1090,3 +1090,28 @@ fn agent_history_double_click_restores_row(cx: &mut TestAppContext) {
         "双击必须恢复会话终端"
     );
 }
+
+/// 空项目导航与空历史各自渲染 typed 空态。
+#[gpui::test]
+fn empty_nav_and_agent_history_render_typed_empty_states(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let (root, mut window, _) = open_root(cx);
+    root.update(cx, |root, _| {
+        root.set_session_home_for_test(temp.path().to_path_buf());
+    });
+    open_nav(&root, &mut window, cx);
+    assert!(
+        window.debug_bounds("nav-empty").is_some(),
+        "无项目时导航必须显示空态"
+    );
+
+    open_agent_history(&root, &mut window, cx);
+    for _ in 0..20 {
+        window.run_until_parked();
+        draw_frame(&mut window);
+    }
+    assert!(
+        window.debug_bounds("agent-history-empty").is_some(),
+        "无历史会话时必须显示空态"
+    );
+}
