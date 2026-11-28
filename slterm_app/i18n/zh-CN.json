@@ -258,6 +258,7 @@
   },
   "sidebar": {
     "view_nav": "导航树",
+    "view_agent_history": "Agent 历史",
     "view_explorer": "文件浏览器",
     "view_commit": "Commit",
     "view_agent_files": "Agent 全局文件",
@@ -306,6 +307,7 @@
     "button_move_lower": "移到下区",
     "button_hide": "隐藏按钮",
     "button_reset_order": "重置按钮顺序",
+    "button_restore_hidden": "恢复隐藏按钮",
     "width_divider": "侧栏宽度",
     "ratio_divider": "侧栏分割比例"
   },

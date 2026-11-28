@@ -548,6 +548,7 @@ impl Render for AppRoot {
                     .children(self.render_sidebar_width_overlay(window, cx)),
             )
             .children(self.render_split_drag_overlay(cx))
+            .children(self.render_side_button_drag_overlay(window, cx))
             .children(self.render_sidebar_drag_overlay(cx))
             .children(self.render_nav_project_menu())
             .children(self.render_nav_history_menu())

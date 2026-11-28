@@ -189,6 +189,14 @@ struct SplitDragTarget {
     ratio: f32,
 }
 
+/// 活动栏按钮拖拽：超过阈值才进入落点状态，松手经统一组织命令提交。
+struct SideButtonDrag {
+    view: SideViewId,
+    start_y: f32,
+    moved: bool,
+    target: Option<slterm_sidebar::SideSlot>,
+}
+
 /// 主区分隔栏拖拽：预览只改本帧几何，松手才经布局命令提交。
 struct SplitDrag {
     project_id: ProjectId,
@@ -512,6 +520,7 @@ pub(crate) struct AppRoot {
     side_buttons: BTreeMap<SideViewId, SideButtonFocus>,
     side_dividers: BTreeMap<SidebarDivider, SideDividerFocus>,
     sidebar_drag: Option<SidebarDrag>,
+    side_button_drag: Option<SideButtonDrag>,
     side_button_menu: Option<SideButtonMenu>,
     layout_menu: Option<LayoutMenu>,
     tab_list_menu: Option<TabListMenu>,
@@ -990,6 +999,7 @@ impl AppRoot {
             side_buttons,
             side_dividers,
             sidebar_drag: None,
+            side_button_drag: None,
             side_button_menu: None,
             layout_menu: None,
             tab_list_menu: None,

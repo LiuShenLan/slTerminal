@@ -258,6 +258,7 @@
   },
   "sidebar": {
     "view_nav": "Navigation",
+    "view_agent_history": "Agent History",
     "view_explorer": "File Explorer",
     "view_commit": "Commit",
     "view_agent_files": "Agent Files",
@@ -306,6 +307,7 @@
     "button_move_lower": "Move to Lower Section",
     "button_hide": "Hide Button",
     "button_reset_order": "Reset Button Order",
+    "button_restore_hidden": "Restore Hidden Buttons",
     "width_divider": "Sidebar width",
     "ratio_divider": "Sidebar split ratio"
   },

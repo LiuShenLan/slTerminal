@@ -1799,3 +1799,159 @@ fn production_sidebar_button_replaces_visible_view(cx: &mut TestAppContext) {
         Some(SideViewId::Explorer)
     );
 }
+
+/// 拖动未打开图标到下半区：按钮换组并直接在空目标槽打开，形成上下分栏。
+#[gpui::test]
+fn dragging_side_button_to_lower_slot_creates_vertical_split(cx: &mut TestAppContext) {
+    let (root, mut window, _) = open_root(cx);
+    draw_frame(&mut window);
+    let button = window
+        .debug_bounds("app-root-side-button-explorer")
+        .expect("文件浏览器按钮必须渲染");
+    let content = content_viewport(&mut window);
+    let target = gpui::point(
+        button.center().x,
+        gpui::px(super::super::titlebar::TITLE_BAR_HEIGHT + content.height * 0.75),
+    );
+    window.simulate_mouse_down(button.center(), MouseButton::Left, Modifiers::default());
+    draw_frame(&mut window);
+    window.simulate_mouse_move(target, MouseButton::Left, Modifiers::default());
+    draw_frame(&mut window);
+    window.simulate_mouse_up(target, MouseButton::Left, Modifiers::default());
+    draw_frame(&mut window);
+
+    root.read_with(cx, |root, _| {
+        assert_eq!(
+            root.side_views.state().button_slot(SideViewId::Explorer),
+            slterm_sidebar::SideSlot::Lower
+        );
+        assert_eq!(
+            root.side_views
+                .state()
+                .open_view(slterm_sidebar::SideSlot::Upper),
+            Some(SideViewId::Nav)
+        );
+        assert_eq!(
+            root.side_views
+                .state()
+                .open_view(slterm_sidebar::SideSlot::Lower),
+            Some(SideViewId::Explorer)
+        );
+        assert!(
+            root.side_views.instance(SideViewId::Explorer).is_some(),
+            "落点为空槽时必须创建目标视图实例"
+        );
+    });
+    assert!(
+        window.debug_bounds("app-root-side-view-nav").is_some(),
+        "上半区导航必须保持打开"
+    );
+    assert!(
+        window.debug_bounds("app-root-side-view-explorer").is_some(),
+        "下半区文件浏览器必须打开"
+    );
+    assert!(
+        window
+            .debug_bounds("app-root-sidebar-ratio-divider")
+            .is_some(),
+        "双槽必须出现可拖动比例分隔线"
+    );
+}
+
+/// 拖动已打开视图换区：实例跟随移动，不复制也不关闭。
+#[gpui::test]
+fn dragging_open_view_moves_instead_of_duplicating(cx: &mut TestAppContext) {
+    let (root, mut window, _) = open_root(cx);
+    draw_frame(&mut window);
+    let original = root.read_with(cx, |root, _| {
+        root.side_views
+            .instance(SideViewId::Nav)
+            .expect("默认导航视图必须打开")
+            .entity_id()
+    });
+    let button = window
+        .debug_bounds("app-root-side-button-nav")
+        .expect("导航按钮必须渲染");
+    let content = content_viewport(&mut window);
+    let target = gpui::point(
+        button.center().x,
+        gpui::px(super::super::titlebar::TITLE_BAR_HEIGHT + content.height * 0.75),
+    );
+    window.simulate_mouse_down(button.center(), MouseButton::Left, Modifiers::default());
+    draw_frame(&mut window);
+    window.simulate_mouse_move(target, MouseButton::Left, Modifiers::default());
+    draw_frame(&mut window);
+    window.simulate_mouse_up(target, MouseButton::Left, Modifiers::default());
+    draw_frame(&mut window);
+
+    root.read_with(cx, |root, _| {
+        assert_eq!(
+            root.side_views
+                .state()
+                .open_view(slterm_sidebar::SideSlot::Upper),
+            None
+        );
+        assert_eq!(
+            root.side_views
+                .state()
+                .open_view(slterm_sidebar::SideSlot::Lower),
+            Some(SideViewId::Nav)
+        );
+        assert_eq!(
+            root.side_views
+                .instance(SideViewId::Nav)
+                .expect("导航视图必须保留")
+                .entity_id(),
+            original,
+            "换区不得重建实例"
+        );
+    });
+}
+
+/// 菜单可恢复被隐藏的入口按钮，已卸载/保活实例不受影响。
+#[gpui::test]
+fn hidden_side_button_can_be_restored(cx: &mut TestAppContext) {
+    let (root, mut window, _) = open_root(cx);
+    draw_frame(&mut window);
+    open_side_button_menu(&root, &mut window, cx, SideViewId::Explorer);
+    choose_side_button_menu_item(&mut window, 5);
+    assert!(
+        window
+            .debug_bounds("app-root-side-button-explorer")
+            .is_none(),
+        "隐藏后入口按钮必须消失"
+    );
+
+    open_side_button_menu(&root, &mut window, cx, SideViewId::Nav);
+    choose_side_button_menu_item(&mut window, 7);
+    assert!(
+        window
+            .debug_bounds("app-root-side-button-explorer")
+            .is_some(),
+        "恢复隐藏按钮后入口必须重新出现"
+    );
+    root.read_with(cx, |root, _| {
+        assert!(
+            root.side_views
+                .state()
+                .button_is_visible(SideViewId::Explorer)
+        );
+    });
+}
+
+/// 视图描述表覆盖全部封闭 SideViewId，图标与标签只登记一次。
+#[test]
+fn side_view_descriptors_cover_all_registered_views() {
+    let descriptors = super::super::sidebar::SIDE_VIEW_DESCRIPTORS;
+    let ids = descriptors
+        .iter()
+        .map(|descriptor| descriptor.id)
+        .collect::<Vec<_>>();
+    assert_eq!(ids, SideViewId::ALL);
+    for descriptor in descriptors {
+        assert_eq!(
+            super::super::sidebar::side_view_descriptor(descriptor.id).label,
+            descriptor.label
+        );
+    }
+}

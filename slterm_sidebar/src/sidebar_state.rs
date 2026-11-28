@@ -262,6 +262,17 @@ impl SidebarState {
         self.transition_with(was_visible, Vec::new(), closed, None)
     }
 
+    /// 恢复全部隐藏按钮；不打开、不关闭任何视图。
+    pub fn restore_hidden_buttons(&mut self) -> SidebarTransition {
+        let was_visible = self.is_visible();
+        self.hidden_buttons.clear();
+        self.transition(was_visible)
+    }
+
+    pub fn has_hidden_buttons(&self) -> bool {
+        !self.hidden_buttons.is_empty()
+    }
+
     /// 隐藏按钮不影响对应视图或槽位。
     pub fn set_button_hidden(&mut self, view: SideViewId, hidden: bool) {
         if hidden {
@@ -297,6 +308,17 @@ impl SidebarState {
         target: SideSlot,
         target_index: usize,
     ) -> Result<SidebarTransition, SidebarError> {
+        self.place_button(view, target, target_index, false)
+    }
+
+    /// 拖拽落点：移动按钮；目标槽为空且请求时打开未打开视图，形成双槽分栏。
+    pub fn place_button(
+        &mut self,
+        view: SideViewId,
+        target: SideSlot,
+        target_index: usize,
+        open_if_empty: bool,
+    ) -> Result<SidebarTransition, SidebarError> {
         let source = self.button_slot(view);
         let source_index = self.buttons[source.index()]
             .iter()
@@ -312,15 +334,31 @@ impl SidebarState {
         }
 
         let was_visible = self.is_visible();
+        let target_was_empty = self.open_views[target.index()].is_none();
+        let was_open = self.open_slot(view);
         let button = self.buttons[source.index()].remove(source_index);
         self.buttons[target.index()].insert(target_index, button);
         if source != target
-            && let Some(open_source) = self.open_slot(view)
+            && let Some(open_source) = was_open
             && open_source != target
         {
             self.open_views.swap(open_source.index(), target.index());
         }
-        Ok(self.transition(was_visible))
+
+        let mut opened = Vec::new();
+        let mut focus = None;
+        if open_if_empty
+            && source != target
+            && was_open.is_none()
+            && target_was_empty
+            && was_visible
+        {
+            let replaced = self.open_in_button_slot(view);
+            debug_assert_eq!(replaced, None);
+            opened.push(view);
+            focus = Some(view);
+        }
+        Ok(self.transition_with(was_visible, opened, Vec::new(), focus))
     }
 
     /// 仅恢复各组内注册顺序，保留分组、显隐和打开视图。

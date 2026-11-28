@@ -492,3 +492,49 @@ fn sidebar_errors_describe_rejected_requests() {
         "侧栏分割比例不是有限数值"
     );
 }
+
+#[test]
+fn placing_unopened_button_in_empty_slot_opens_view_without_closing_upper() {
+    let mut state = SidebarState::default();
+    let transition = state
+        .place_button(SideViewId::Explorer, SideSlot::Lower, 0, true)
+        .unwrap();
+    assert_transition(
+        &transition,
+        &[SideViewId::Explorer],
+        &[],
+        Some(SideViewId::Explorer),
+        true,
+        true,
+    );
+    assert_eq!(state.open_view(SideSlot::Upper), Some(SideViewId::Nav));
+    assert_eq!(state.open_view(SideSlot::Lower), Some(SideViewId::Explorer));
+    assert_eq!(
+        state.buttons(SideSlot::Lower),
+        [SideViewId::Explorer],
+        "拖入下半区的按钮必须落在下半区"
+    );
+}
+
+#[test]
+fn placing_open_view_moves_slot_without_duplicating_or_closing() {
+    let mut state = SidebarState::default();
+    let transition = state
+        .place_button(SideViewId::Nav, SideSlot::Lower, 0, true)
+        .unwrap();
+    assert_transition(&transition, &[], &[], None, true, true);
+    assert_eq!(state.open_view(SideSlot::Upper), None);
+    assert_eq!(state.open_view(SideSlot::Lower), Some(SideViewId::Nav));
+}
+
+#[test]
+fn restoring_hidden_buttons_does_not_open_or_close_views() {
+    let mut state = SidebarState::default();
+    state.set_button_hidden(SideViewId::Explorer, true);
+    state.set_button_hidden(SideViewId::Commit, true);
+    let transition = state.restore_hidden_buttons();
+    assert_transition(&transition, &[], &[], None, true, true);
+    assert!(state.button_is_visible(SideViewId::Explorer));
+    assert!(state.button_is_visible(SideViewId::Commit));
+    assert_eq!(state.open_view(SideSlot::Upper), Some(SideViewId::Nav));
+}

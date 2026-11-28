@@ -147,6 +147,29 @@ impl<T> SideViewHost<T> {
         Ok(self.apply_transition(transition, &mut control))
     }
 
+    /// 拖拽落点：可把未打开视图放入空目标槽并立即打开，形成双槽分栏。
+    pub fn place_button(
+        &mut self,
+        view: SideViewId,
+        target: SideSlot,
+        target_index: usize,
+        open_if_empty: bool,
+        mut control: impl SideViewControl<T>,
+    ) -> Result<SidebarTransition, SidebarError> {
+        let transition = self
+            .state
+            .place_button(view, target, target_index, open_if_empty)?;
+        Ok(self.apply_transition(transition, &mut control))
+    }
+
+    pub fn restore_hidden_buttons(
+        &mut self,
+        mut control: impl SideViewControl<T>,
+    ) -> SidebarTransition {
+        let transition = self.state.restore_hidden_buttons();
+        self.apply_transition(transition, &mut control)
+    }
+
     #[cfg(test)]
     pub fn restore_default_buttons(
         &mut self,

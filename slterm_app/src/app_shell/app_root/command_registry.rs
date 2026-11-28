@@ -8,7 +8,7 @@ use gpui::{
 };
 use slterm_document::DocumentId;
 use slterm_path::CanonicalPath;
-use slterm_sidebar::ButtonMovement;
+use slterm_sidebar::{ButtonMovement, SideSlot};
 use slterm_split::SplitDirection;
 use slterm_workspace::{
     CloseDecision, LogicalSize, PanelGroupId, PanelId, ProjectId, SideViewId, TerminalId,
@@ -95,6 +95,8 @@ pub(crate) enum CommandId {
     ResetSidebarRatio,
     ReorderSideButton,
     MoveSideButtonToOtherSlot,
+    MoveSideButtonToSlot,
+    RestoreHiddenSideButtons,
     HideSideButton,
     ResetSideButtonOrder,
     EditorSave,
@@ -172,6 +174,8 @@ impl CommandId {
             Self::ResetSidebarRatio => "command.reset-sidebar-ratio",
             Self::ReorderSideButton => "command.reorder-side-button",
             Self::MoveSideButtonToOtherSlot => "command.move-side-button-to-other-slot",
+            Self::MoveSideButtonToSlot => "command.move-side-button-to-slot",
+            Self::RestoreHiddenSideButtons => "command.restore-hidden-side-buttons",
             Self::HideSideButton => "command.hide-side-button",
             Self::ResetSideButtonOrder => "command.reset-side-button-order",
             Self::EditorSave => "command.editor-save",
@@ -248,6 +252,8 @@ impl CommandId {
             "command.reset-sidebar-ratio" => Some(Self::ResetSidebarRatio),
             "command.reorder-side-button" => Some(Self::ReorderSideButton),
             "command.move-side-button-to-other-slot" => Some(Self::MoveSideButtonToOtherSlot),
+            "command.move-side-button-to-slot" => Some(Self::MoveSideButtonToSlot),
+            "command.restore-hidden-side-buttons" => Some(Self::RestoreHiddenSideButtons),
             "command.hide-side-button" => Some(Self::HideSideButton),
             "command.reset-side-button-order" => Some(Self::ResetSideButtonOrder),
             "command.editor-save" => Some(Self::EditorSave),
@@ -358,6 +364,11 @@ pub(crate) enum CommandParameters {
         new_index: usize,
     },
     SideButtonMovement(ButtonMovement),
+    SideButtonPlacement {
+        slot: SideSlot,
+        index: usize,
+        open_if_empty: bool,
+    },
     SideButtonMenuPosition(Point<Pixels>),
 }
 
@@ -1503,6 +1514,34 @@ fn execute_sidebar_command(
         }
         (CommandId::MoveSideButtonToOtherSlot, CommandTarget::SideButton(view), None) => {
             root.organize_side_button(view, SideButtonCommand::MoveToOtherSlot, window, cx)?;
+        }
+        (
+            CommandId::MoveSideButtonToSlot,
+            CommandTarget::SideButton(view),
+            Some(CommandParameters::SideButtonPlacement {
+                slot,
+                index,
+                open_if_empty,
+            }),
+        ) => {
+            root.organize_side_button(
+                view,
+                SideButtonCommand::MoveToSlot {
+                    slot,
+                    index,
+                    open_if_empty,
+                },
+                window,
+                cx,
+            )?;
+        }
+        (CommandId::RestoreHiddenSideButtons, CommandTarget::SideButton(_), None) => {
+            root.organize_side_button(
+                SideViewId::Nav,
+                SideButtonCommand::RestoreHidden,
+                window,
+                cx,
+            )?;
         }
         (CommandId::HideSideButton, CommandTarget::SideButton(view), None) => {
             root.organize_side_button(view, SideButtonCommand::Hide, window, cx)?;
