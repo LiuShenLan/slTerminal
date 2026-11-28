@@ -440,6 +440,7 @@ impl SidebarState {
     fn default_button_slot(view: SideViewId) -> SideSlot {
         match view {
             SideViewId::Nav
+            | SideViewId::AgentHistory
             | SideViewId::Explorer
             | SideViewId::Commit
             | SideViewId::AgentFiles => SideSlot::Upper,

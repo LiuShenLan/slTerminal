@@ -1012,7 +1012,12 @@
     "retry": "重试启动",
     "exit": "退出"
   },
+  "agent_history": {
+    "search_placeholder": "搜索历史会话",
+    "unassigned": "未归属会话"
+  },
   "nav": {
+    "search_placeholder": "搜索项目",
     "project_menu_relocate": "重定位根…",
     "relocate_pending_title": "重定位项目根？",
     "relocate_hooks_pending": "该项目有未提交的 Hooks 草稿；重定位前必须先丢弃。",

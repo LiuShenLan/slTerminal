@@ -286,6 +286,10 @@ mod view_state_tests {
                     serde_json::from_str(text).map_err(|_| InvalidViewState)?;
                 serde_json::to_value(state).map_err(|_| InvalidViewState)
             }
+            SideViewId::AgentHistory => {
+                let state: NavState = serde_json::from_str(text).map_err(|_| InvalidViewState)?;
+                serde_json::to_value(state).map_err(|_| InvalidViewState)
+            }
             SideViewId::Commit | SideViewId::AgentFiles => Err(InvalidViewState),
         }
     }

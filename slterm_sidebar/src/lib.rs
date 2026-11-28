@@ -28,8 +28,8 @@ pub use file_tree::{
     FileTreeModel, FileTreeRoot, FileTreeRow,
 };
 pub use side_view_state::{
-    AgentFilesState, CommitState, ExplorerProjectState, ExplorerState, SideViewPath, SideViewState,
-    side_view_state_schema,
+    AgentFilesState, AgentHistoryProjectState, AgentHistoryState, CommitState,
+    ExplorerProjectState, ExplorerState, SideViewPath, SideViewState, side_view_state_schema,
 };
 pub use sidebar_state::{
     ButtonMovement, SideSlot, SidebarDtoError, SidebarError, SidebarRecovery, SidebarRecoveryError,

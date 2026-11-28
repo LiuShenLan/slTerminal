@@ -161,10 +161,9 @@ fn nav_state(scroll: f64) -> ViewState {
         &side_view_key(SideViewId::Nav),
         json!({
             "projects": [
-                {"project_id": PROJECT_A, "expanded": true, "history_expanded": false},
-                {"project_id": PROJECT_B, "expanded": false, "history_expanded": true}
+                {"project_id": PROJECT_A, "expanded": true},
+                {"project_id": PROJECT_B, "expanded": false}
             ],
-            "unassigned_expanded": true,
             "scroll": scroll
         }),
         &project_cleanup_registry(),

@@ -796,6 +796,7 @@ impl AppRoot {
         let focus = self.side_buttons[&view].handle.clone();
         let icon = match view {
             SideViewId::Nav => IconName::FolderOpen,
+            SideViewId::AgentHistory => IconName::Calendar,
             SideViewId::Explorer => IconName::File,
             SideViewId::Commit => IconName::Github,
             SideViewId::AgentFiles => IconName::Bot,

@@ -405,10 +405,9 @@ mod view_state_store_tests {
     fn nav_partitions() -> Value {
         json!({
             "projects": [
-                {"project_id": PROJECT_A, "expanded": true, "history_expanded": false},
-                {"project_id": PROJECT_B, "expanded": false, "history_expanded": true}
+                {"project_id": PROJECT_A, "expanded": true},
+                {"project_id": PROJECT_B, "expanded": false}
             ],
-            "unassigned_expanded": true,
             "scroll": 12.0
         })
     }

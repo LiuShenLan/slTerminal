@@ -1012,7 +1012,12 @@
     "retry": "Retry startup",
     "exit": "Exit"
   },
+  "agent_history": {
+    "search_placeholder": "Search history",
+    "unassigned": "Unassigned sessions"
+  },
   "nav": {
+    "search_placeholder": "Search projects",
     "project_menu_relocate": "Relocate Root…",
     "relocate_pending_title": "Relocate project root?",
     "relocate_hooks_pending": "This project has unsaved Hooks drafts; discard them before relocating.",

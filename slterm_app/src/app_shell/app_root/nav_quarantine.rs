@@ -74,17 +74,16 @@ struct DeleteBatchDone {
 
 impl AppRoot {
     pub(super) fn sync_nav_quarantine(&mut self, cx: &mut Context<'_, Self>) {
-        let Some(view) = self.side_views.instance(SideViewId::Nav).cloned() else {
+        let Some(view) = self.side_views.instance(SideViewId::AgentHistory).cloned() else {
             return;
         };
-        let now = SystemTime::now();
-        let batches = self
-            .quarantine
-            .records
-            .iter()
-            .map(|record| batch_view(record, now))
-            .collect::<Vec<_>>();
-        view.update(cx, |view, cx| view.nav_set_quarantine(batches, cx));
+        let count = self.quarantine.records.len();
+        view.update(cx, |view, cx| {
+            if view.agent_history_quarantine_count != count {
+                view.agent_history_quarantine_count = count;
+                cx.notify();
+            }
+        });
     }
 
     pub(super) fn open_nav_quarantine(
@@ -173,7 +172,7 @@ impl AppRoot {
         if self.ensure_not_closing().is_err() {
             return Ok(());
         }
-        let Some(row) = self.nav_history.get(index).cloned() else {
+        let Some(row) = self.agent_history.get(index).cloned() else {
             return Err(super::commands::AppRootError::MissingPanel);
         };
         let Some(root) = self.quarantine_root.clone() else {
@@ -249,9 +248,9 @@ impl AppRoot {
         match result {
             Ok(done) => {
                 self.quarantine = done.snapshot;
-                self.nav_history
+                self.agent_history
                     .retain(|row| !self.quarantine.hidden_sources.contains(&row.source_path));
-                self.sync_nav_history(cx);
+                self.sync_agent_history(cx);
                 if !done.failed_orders.is_empty() {
                     if let Err(error) = self.open_nav_quarantine(window, cx) {
                         log::debug!("隔离区打开失败: {error}");
@@ -514,7 +513,7 @@ impl AppRoot {
         };
         self.quarantine = result.snapshot();
         result.apply(self, cx);
-        self.sync_nav_history(cx);
+        self.sync_agent_history(cx);
         cx.notify();
     }
 

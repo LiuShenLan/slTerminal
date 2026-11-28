@@ -5,11 +5,13 @@
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, Context, DismissEvent, FocusHandle, Focusable as _, InteractiveElement as _,
-    IntoElement, MouseButton, ParentElement as _, StatefulInteractiveElement as _, Styled as _,
-    Window, anchored, deferred, div, point, px,
+    AnyElement, AppContext as _, Context, DismissEvent, FocusHandle, Focusable as _,
+    InteractiveElement as _, IntoElement, MouseButton, ParentElement as _,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Window, anchored, deferred, div,
+    point, px,
 };
 use gpui_component::ActiveTheme as _;
+use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::menu::{PopupMenu, PopupMenuItem};
 use slterm_path::CanonicalPath;
 use slterm_workspace::ProjectId;
@@ -26,24 +28,11 @@ pub(super) struct NavProjectRow {
     pub(super) active: bool,
 }
 
-/// 导航历史行：cwd 归属与恢复命令在扫描回投时确定，不进入持久状态。
-#[derive(Clone, Debug)]
-pub(super) struct NavHistoryRow {
-    pub(super) title: String,
-    pub(super) cli: String,
-    pub(super) project: Option<ProjectId>,
-    pub(super) project_name: String,
-    pub(super) cwd: Option<CanonicalPath>,
-    pub(super) resume: Option<String>,
-    pub(super) modified: std::time::SystemTime,
-    /// 来源文件：删除隔离的唯一输入，不按标题或其他行猜测。
-    pub(super) source_path: std::path::PathBuf,
-}
-
 pub(super) struct NavRuntime {
     pub(super) projects: Vec<NavProjectRow>,
-    sessions: Vec<NavHistoryRow>,
-    quarantine_batches: Vec<super::nav_quarantine::NavQuarantineBatch>,
+    filter: String,
+    filter_input: Option<gpui::Entity<InputState>>,
+    _filter_change: Option<Subscription>,
 }
 
 /// 未归属会话创建项目前的显式确认；只描述目标根，不预建项目或终端。
@@ -59,23 +48,52 @@ impl NavRuntime {
     pub(super) fn new() -> Self {
         Self {
             projects: Vec::new(),
-            sessions: Vec::new(),
-            quarantine_batches: Vec::new(),
+            filter: String::new(),
+            filter_input: None,
+            _filter_change: None,
         }
+    }
+
+    fn query(&self) -> String {
+        self.filter.trim().to_lowercase()
     }
 }
 
 /// 项目行 + 移除按钮；点击项目激活，点击 × 走统一移除命令。
-pub(super) fn render_nav(view: &mut SideView, cx: &mut Context<'_, SideView>) -> gpui::AnyElement {
+pub(super) fn render_nav(
+    view: &mut SideView,
+    window: &mut Window,
+    cx: &mut Context<'_, SideView>,
+) -> gpui::AnyElement {
+    view.ensure_nav_filter_input(window, cx);
     let Some(runtime) = &view.nav else {
         return div().size_full().into_any_element();
     };
+    let query = runtime.query();
+    let filter_input = runtime.filter_input.clone();
     let rows = runtime
         .projects
         .iter()
+        .filter(|row| query.is_empty() || row.display_name.to_lowercase().contains(&query))
         .map(|row| (row.id, row.display_name.clone(), row.active))
         .collect::<Vec<_>>();
 
+    let mut panel = div()
+        .id("nav-panel")
+        .flex()
+        .flex_col()
+        .size_full()
+        .min_h_0()
+        .debug_selector(|| "nav-panel".to_owned());
+    if let Some(input) = filter_input {
+        panel = panel.child(
+            div()
+                .px_2()
+                .py_1()
+                .debug_selector(|| "nav-filter".to_owned())
+                .child(Input::new(&input)),
+        );
+    }
     let mut list = div()
         .id("nav-list")
         .flex()
@@ -128,101 +146,7 @@ pub(super) fn render_nav(view: &mut SideView, cx: &mut Context<'_, SideView>) ->
                 ),
         );
     }
-    let sessions = runtime
-        .sessions
-        .iter()
-        .enumerate()
-        .map(|(index, row)| (index, row.clone()))
-        .collect::<Vec<_>>();
-    let mut history = div()
-        .id("nav-history")
-        .flex()
-        .flex_col()
-        .text_sm()
-        .debug_selector(|| "nav-history".to_owned());
-    for (index, row) in sessions {
-        let project_hint = if row.project.is_some() {
-            row.project_name.clone()
-        } else {
-            "未归属".to_owned()
-        };
-        let label = format!(
-            "{} · {} · {} · {}",
-            row.title,
-            row.cli,
-            project_hint,
-            crate::ai_sessions::relative_label(row.modified)
-        );
-        history = history.child(
-            div()
-                .id(("nav-history-row", index))
-                .debug_selector(move || format!("nav-history-row-{index}"))
-                .h(px(22.0))
-                .px_2()
-                .flex()
-                .items_center()
-                .text_color(cx.theme().muted_foreground)
-                .when(row.project.is_some(), |element| element.cursor_pointer())
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(move |view, event: &gpui::MouseDownEvent, window, cx| {
-                        if event.click_count == 2 {
-                            view.nav_restore_history(index, window, cx);
-                        }
-                    }),
-                )
-                .on_mouse_down(
-                    MouseButton::Right,
-                    cx.listener(move |view, event: &gpui::MouseDownEvent, window, cx| {
-                        view.nav_open_history_menu(index, Some(event.position), window, cx);
-                    }),
-                )
-                .child(label),
-        );
-    }
-    let quarantine_entry = (!runtime.quarantine_batches.is_empty()).then(|| {
-        let language = cx.global::<crate::app_shell::config::Settings>().language;
-        div()
-            .id("nav-quarantine-open")
-            .debug_selector(|| "nav-quarantine-open".to_owned())
-            .h(px(22.0))
-            .px_2()
-            .flex()
-            .items_center()
-            .cursor_pointer()
-            .text_color(cx.theme().muted_foreground)
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|view, _, window, cx| {
-                    view.nav_open_quarantine(window, cx);
-                }),
-            )
-            .child(format!(
-                "{} ({})",
-                language.text(Message::NavQuarantineOpen),
-                runtime.quarantine_batches.len()
-            ))
-    });
-    let list = list
-        .children(quarantine_entry)
-        .children((!runtime.sessions.is_empty()).then(|| {
-            div()
-                .px_2()
-                .pt_2()
-                .text_xs()
-                .text_color(cx.theme().muted_foreground)
-                .child("历史会话")
-        }))
-        .child(history);
-    div()
-        .id("nav-panel")
-        .flex()
-        .flex_col()
-        .size_full()
-        .min_h_0()
-        .debug_selector(|| "nav-panel".to_owned())
-        .child(list)
-        .into_any_element()
+    panel.child(list).into_any_element()
 }
 
 impl SideView {
@@ -273,87 +197,42 @@ impl SideView {
         });
     }
 
-    pub(super) fn nav_set_history(
-        &mut self,
-        sessions: Vec<NavHistoryRow>,
-        cx: &mut Context<'_, Self>,
-    ) {
+    pub(super) fn nav_set_filter(&mut self, text: &str, cx: &mut Context<'_, Self>) {
         let Some(runtime) = &mut self.nav else {
             return;
         };
-        runtime.sessions = sessions;
+        if runtime.filter == text {
+            return;
+        }
+        runtime.filter = text.to_owned();
         cx.notify();
     }
 
-    pub(super) fn nav_set_quarantine(
-        &mut self,
-        batches: Vec<super::nav_quarantine::NavQuarantineBatch>,
-        cx: &mut Context<'_, Self>,
-    ) {
-        let Some(runtime) = &mut self.nav else {
+    fn ensure_nav_filter_input(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        if self
+            .nav
+            .as_ref()
+            .is_none_or(|runtime| runtime.filter_input.is_some())
+        {
             return;
-        };
-        runtime.quarantine_batches = batches;
-        cx.notify();
-    }
-
-    fn nav_open_history_menu(
-        &mut self,
-        index: usize,
-        position: Option<gpui::Point<gpui::Pixels>>,
-        window: &mut Window,
-        cx: &mut Context<'_, Self>,
-    ) {
-        let Some(root_handle) = self.root_handle.clone() else {
-            return;
-        };
-        let window_handle = window.window_handle();
-        cx.defer(move |cx| {
-            let _ = window_handle.update(cx, |_, window, cx| {
-                let _ = root_handle.update(cx, |root, cx| {
-                    if let Err(error) = root.open_nav_history_menu(index, position, window, cx) {
-                        log::debug!("导航历史菜单打开失败: {error:?}");
-                    }
-                });
-            });
+        }
+        let placeholder = cx
+            .global::<crate::app_shell::config::Settings>()
+            .language
+            .text(Message::NavSearchPlaceholder)
+            .to_owned();
+        let input = cx
+            .new(|cx| gpui_component::input::InputState::new(window, cx).placeholder(placeholder));
+        let change = cx.subscribe_in(&input, window, |view, input, event: &InputEvent, _, cx| {
+            if matches!(event, InputEvent::Change) {
+                let text = input.read(cx).value().to_string();
+                view.nav_set_filter(&text, cx);
+            }
         });
-    }
-
-    fn nav_open_quarantine(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
-        let Some(root_handle) = self.root_handle.clone() else {
-            return;
-        };
-        let window_handle = window.window_handle();
-        cx.defer(move |cx| {
-            let _ = window_handle.update(cx, |_, window, cx| {
-                let _ = root_handle.update(cx, |root, cx| {
-                    if let Err(error) = root.open_nav_quarantine(window, cx) {
-                        log::debug!("隔离区打开失败: {error}");
-                    }
-                });
-            });
-        });
-    }
-
-    fn nav_restore_history(
-        &mut self,
-        index: usize,
-        window: &mut Window,
-        cx: &mut Context<'_, Self>,
-    ) {
-        let Some(root_handle) = self.root_handle.clone() else {
-            return;
-        };
-        let window_handle = window.window_handle();
-        cx.defer(move |cx| {
-            let _ = window_handle.update(cx, |_, window, cx| {
-                let _ = root_handle.update(cx, |root, cx| {
-                    if let Err(error) = root.handle_nav_restore_history(index, window, cx) {
-                        log::debug!("导航历史恢复未开始: {error}");
-                    }
-                });
-            });
-        });
+        if let Some(runtime) = &mut self.nav {
+            runtime.filter_input = Some(input);
+            runtime._filter_change = Some(change);
+        }
     }
 
     fn nav_activate(&mut self, id: ProjectId, window: &mut Window, cx: &mut Context<'_, Self>) {
@@ -388,33 +267,31 @@ impl SideView {
 impl AppRoot {
     /// 项目列表同步：名称与活跃项来自唯一快照。
     pub(super) fn sync_nav_projects(&mut self, cx: &mut Context<'_, Self>) {
-        let Some(view) = self
+        if let Some(view) = self
             .side_views
             .instance(slterm_workspace::SideViewId::Nav)
             .cloned()
-        else {
-            return;
-        };
-        let active = self.snapshot.registry().active();
-        let projects = self
-            .snapshot
-            .registry()
-            .projects()
-            .iter()
-            .map(|project| {
-                (
-                    project.id(),
-                    project.display_name().to_owned(),
-                    Some(project.id()) == active,
-                )
-            })
-            .collect::<Vec<_>>();
-        view.update(cx, |view, cx| {
-            view.ensure_nav();
-            view.nav_set_projects(projects, cx);
-        });
-        self.sync_nav_quarantine(cx);
-        self.refresh_nav_history(cx);
+        {
+            let active = self.snapshot.registry().active();
+            let projects = self
+                .snapshot
+                .registry()
+                .projects()
+                .iter()
+                .map(|project| {
+                    (
+                        project.id(),
+                        project.display_name().to_owned(),
+                        Some(project.id()) == active,
+                    )
+                })
+                .collect::<Vec<_>>();
+            view.update(cx, |view, cx| {
+                view.ensure_nav();
+                view.nav_set_projects(projects, cx);
+            });
+        }
+        self.sync_agent_history(cx);
     }
 
     /// 导航激活入口：与命令目录共用同一激活链。
@@ -524,7 +401,7 @@ impl AppRoot {
             self.close_nav_history_menu(window, cx)?;
         }
         let Some(source) = self
-            .nav_history
+            .agent_history
             .get(index)
             .map(|row| row.source_path.clone())
         else {
@@ -543,7 +420,7 @@ impl AppRoot {
                                 log::warn!("导航历史菜单关闭失败: {error:?}");
                             }
                             let Some(index) = this
-                                .nav_history
+                                .agent_history
                                 .iter()
                                 .position(|row| row.source_path == source)
                             else {
@@ -607,9 +484,19 @@ impl AppRoot {
         self.session_home_for_test = Some(home);
     }
 
-    /// 扫描入口：同一时刻至多一个在途扫描；旧代次回执丢弃。
+    /// 扫描入口：仅历史视图可见时扫描；同一时刻至多一个在途扫描。
     pub(super) fn refresh_nav_history(&mut self, cx: &mut Context<'_, Self>) {
-        if self.tasks.is_registered(TaskId::NavHistoryScan) {
+        let visible = self
+            .side_views
+            .instance(slterm_workspace::SideViewId::AgentHistory)
+            .is_some()
+            && self.side_views.state().is_visible()
+            && self
+                .side_views
+                .state()
+                .open_slot(slterm_workspace::SideViewId::AgentHistory)
+                .is_some();
+        if !visible || self.tasks.is_registered(TaskId::NavHistoryScan) {
             return;
         }
         self.nav_history_generation = self.nav_history_generation.wrapping_add(1);
@@ -666,7 +553,7 @@ impl AppRoot {
                 )
             })
             .collect::<Vec<_>>();
-        self.nav_history = sessions
+        self.agent_history = sessions
             .into_iter()
             .map(|session| {
                 let resume = session.resume_command();
@@ -682,7 +569,7 @@ impl AppRoot {
                     })
                     .unwrap_or_default();
                 let source_path = session.source_path().to_path_buf();
-                NavHistoryRow {
+                super::agent_history::AgentHistoryRow {
                     title: session.title.clone(),
                     cli: session.source.display_name().to_owned(),
                     project: attributed,
@@ -691,24 +578,34 @@ impl AppRoot {
                     resume,
                     modified: session.modified,
                     source_path,
+                    status: super::agent_history::AgentHistoryStatus::Unknown,
                 }
             })
             .filter(|row| !self.quarantine.hidden_sources.contains(&row.source_path))
             .collect();
-        self.sync_nav_history(cx);
+        self.sync_agent_history_rows(cx);
     }
 
-    pub(super) fn sync_nav_history(&mut self, cx: &mut Context<'_, Self>) {
+    fn sync_agent_history_rows(&mut self, cx: &mut Context<'_, Self>) {
         let Some(view) = self
             .side_views
-            .instance(slterm_workspace::SideViewId::Nav)
+            .instance(slterm_workspace::SideViewId::AgentHistory)
             .cloned()
         else {
             return;
         };
-        let rows = self.nav_history.clone();
-        view.update(cx, |view, cx| view.nav_set_history(rows, cx));
+        let rows = self.agent_history.clone();
+        view.update(cx, |view, cx| {
+            view.ensure_agent_history();
+            view.agent_history_set_rows(rows, cx);
+        });
         self.sync_nav_quarantine(cx);
+    }
+
+    /// 历史视图同步入口：投影扫描行并确保可见时启动扫描。
+    pub(super) fn sync_agent_history(&mut self, cx: &mut Context<'_, Self>) {
+        self.sync_agent_history_rows(cx);
+        self.refresh_nav_history(cx);
     }
 
     /// 导航历史恢复：已归属会话直接复用项目；未归属会话需要显式确认。
@@ -718,7 +615,7 @@ impl AppRoot {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> Result<(), super::commands::AppRootError> {
-        let Some(row) = self.nav_history.get(index).cloned() else {
+        let Some(row) = self.agent_history.get(index).cloned() else {
             return Err(super::commands::AppRootError::MissingPanel);
         };
         let Some(project_id) = row.project else {

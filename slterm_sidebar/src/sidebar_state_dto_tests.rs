@@ -6,6 +6,7 @@ fn default_canonical_json() -> &'static str {
     concat!(
         r#"{"buttons":["#,
         r#"{"slot":"upper","view":"nav"},"#,
+        r#"{"slot":"upper","view":"agent_history"},"#,
         r#"{"slot":"upper","view":"explorer"},"#,
         r#"{"slot":"upper","view":"commit"},"#,
         r#"{"slot":"upper","view":"agent_files"}],"#,
@@ -19,6 +20,7 @@ fn custom_canonical_json() -> &'static str {
     concat!(
         r#"{"buttons":["#,
         r#"{"slot":"upper","view":"nav"},"#,
+        r#"{"slot":"upper","view":"agent_history"},"#,
         r#"{"slot":"upper","view":"commit"},"#,
         r#"{"slot":"upper","view":"agent_files"},"#,
         r#"{"slot":"lower","view":"explorer"}],"#,

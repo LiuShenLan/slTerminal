@@ -39,7 +39,7 @@ impl AppRoot {
                         }
                         None => view.clear_commit_root(cx),
                     },
-                    SideViewId::Nav | SideViewId::AgentFiles => {}
+                    SideViewId::Nav | SideViewId::AgentHistory | SideViewId::AgentFiles => {}
                 }
             });
         }

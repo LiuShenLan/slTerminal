@@ -21,6 +21,7 @@ pub fn side_view_state_schema() -> ViewStateSchema {
 #[derive(Clone, Debug)]
 pub enum SideViewState {
     Nav(NavigationState),
+    AgentHistory(AgentHistoryState),
     Explorer(ExplorerState),
     Commit(CommitState),
     AgentFiles(AgentFilesState),
@@ -30,6 +31,7 @@ impl SideViewState {
     pub fn new(id: SideViewId) -> Self {
         match id {
             SideViewId::Nav => Self::Nav(NavigationState::default()),
+            SideViewId::AgentHistory => Self::AgentHistory(AgentHistoryState::default()),
             SideViewId::Explorer => Self::Explorer(ExplorerState::default()),
             SideViewId::Commit => Self::Commit(CommitState::default()),
             SideViewId::AgentFiles => Self::AgentFiles(AgentFilesState::default()),
@@ -39,6 +41,7 @@ impl SideViewState {
     pub const fn id(&self) -> SideViewId {
         match self {
             Self::Nav(_) => SideViewId::Nav,
+            Self::AgentHistory(_) => SideViewId::AgentHistory,
             Self::Explorer(_) => SideViewId::Explorer,
             Self::Commit(_) => SideViewId::Commit,
             Self::AgentFiles(_) => SideViewId::AgentFiles,
@@ -49,6 +52,7 @@ impl SideViewState {
     pub fn to_view_state(&self, registry: &ViewStateRegistry) -> Result<ViewState, ViewStateError> {
         let value = match self {
             Self::Nav(state) => serde_json::to_value(state),
+            Self::AgentHistory(state) => serde_json::to_value(state),
             Self::Explorer(state) => serde_json::to_value(state),
             Self::Commit(state) => serde_json::to_value(state),
             Self::AgentFiles(state) => serde_json::to_value(state),
@@ -71,6 +75,7 @@ impl SideViewState {
         let value = state.into_state();
         match id {
             SideViewId::Nav => serde_json::from_value(value).map(Self::Nav),
+            SideViewId::AgentHistory => serde_json::from_value(value).map(Self::AgentHistory),
             SideViewId::Explorer => serde_json::from_value(value).map(Self::Explorer),
             SideViewId::Commit => serde_json::from_value(value).map(Self::Commit),
             SideViewId::AgentFiles => serde_json::from_value(value).map(Self::AgentFiles),
@@ -82,6 +87,13 @@ impl SideViewState {
     pub fn remove_project(&mut self, project_id: ProjectId) -> bool {
         match self {
             Self::Nav(state) => {
+                let previous = state.projects.len();
+                state
+                    .projects
+                    .retain(|project| project.project_id != project_id);
+                state.projects.len() != previous
+            }
+            Self::AgentHistory(state) => {
                 let previous = state.projects.len();
                 state
                     .projects
@@ -127,6 +139,7 @@ fn decode_side_view_state(key: &ViewKey, text: &str) -> Result<Value, InvalidVie
     };
     match side_view_id {
         SideViewId::Nav => decode::<NavigationState>(text),
+        SideViewId::AgentHistory => decode::<AgentHistoryState>(text),
         SideViewId::Explorer => decode::<ExplorerState>(text),
         SideViewId::Commit => decode::<CommitState>(text),
         SideViewId::AgentFiles => decode::<AgentFilesState>(text),
@@ -150,7 +163,6 @@ trait Normalize {
 #[serde(deny_unknown_fields)]
 pub struct NavigationState {
     projects: Vec<NavigationProjectState>,
-    unassigned_expanded: bool,
     scroll: f64,
 }
 
@@ -170,7 +182,99 @@ struct NavigationProjectState {
     )]
     project_id: ProjectId,
     expanded: bool,
-    history_expanded: bool,
+}
+
+/// Agent 历史视图的项目分组展开与滚动；查询与选中是瞬态。
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AgentHistoryState {
+    projects: Vec<AgentHistoryProjectState>,
+    unassigned_expanded: bool,
+    scroll: f64,
+}
+
+impl AgentHistoryState {
+    /// 按项目身份读取分组；缺失表示默认展开。
+    pub fn project(&self, project_id: ProjectId) -> Option<&AgentHistoryProjectState> {
+        self.projects
+            .iter()
+            .find(|project| project.project_id == project_id)
+    }
+
+    /// 按需创建分组；插入后保持稳定身份排序。
+    pub fn project_mut(&mut self, project_id: ProjectId) -> &mut AgentHistoryProjectState {
+        let index = match self
+            .projects
+            .binary_search_by_key(&project_id, |project| project.project_id)
+        {
+            Ok(index) => index,
+            Err(index) => {
+                self.projects
+                    .insert(index, AgentHistoryProjectState::new(project_id));
+                index
+            }
+        };
+        &mut self.projects[index]
+    }
+
+    pub fn projects(&self) -> &[AgentHistoryProjectState] {
+        &self.projects
+    }
+
+    pub fn unassigned_expanded(&self) -> bool {
+        self.unassigned_expanded
+    }
+
+    pub fn set_unassigned_expanded(&mut self, expanded: bool) {
+        self.unassigned_expanded = expanded;
+    }
+
+    pub fn scroll(&self) -> f64 {
+        self.scroll
+    }
+
+    pub fn set_scroll(&mut self, scroll: f64) {
+        self.scroll = scroll;
+    }
+}
+
+impl Normalize for AgentHistoryState {
+    fn normalize(&mut self) -> Result<(), InvalidViewState> {
+        canonical_unique_by(&mut self.projects, |project| project.project_id)?;
+        normalize_scroll(&mut self.scroll)
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AgentHistoryProjectState {
+    #[serde(
+        serialize_with = "serialize_stable_id",
+        deserialize_with = "deserialize_stable_id"
+    )]
+    project_id: ProjectId,
+    expanded: bool,
+}
+
+impl AgentHistoryProjectState {
+    fn new(project_id: ProjectId) -> Self {
+        Self {
+            project_id,
+            expanded: true,
+        }
+    }
+
+    pub fn project_id(&self) -> ProjectId {
+        self.project_id
+    }
+
+    pub fn expanded(&self) -> bool {
+        self.expanded
+    }
+
+    pub fn set_expanded(&mut self, expanded: bool) {
+        self.expanded = expanded;
+    }
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]

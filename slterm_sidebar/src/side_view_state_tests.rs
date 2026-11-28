@@ -28,11 +28,21 @@ fn restore_raw(view: SideViewId, state: &str) -> Result<ViewState, ViewStateErro
 fn nav_state() -> Value {
     json!({
         "projects": [
-            {"project_id": PROJECT_B, "expanded": false, "history_expanded": true},
-            {"project_id": PROJECT_A, "expanded": true, "history_expanded": false}
+            {"project_id": PROJECT_B, "expanded": false},
+            {"project_id": PROJECT_A, "expanded": true}
+        ],
+        "scroll": 12.5
+    })
+}
+
+fn agent_history_state() -> Value {
+    json!({
+        "projects": [
+            {"project_id": PROJECT_B, "expanded": true},
+            {"project_id": PROJECT_A, "expanded": false}
         ],
         "unassigned_expanded": true,
-        "scroll": 12.5
+        "scroll": 18.0
     })
 }
 
@@ -72,6 +82,7 @@ fn agent_files_state() -> Value {
 fn persistent_state(view: SideViewId) -> Value {
     match view {
         SideViewId::Nav => nav_state(),
+        SideViewId::AgentHistory => agent_history_state(),
         SideViewId::Explorer => explorer_state(),
         SideViewId::Commit => commit_state(),
         SideViewId::AgentFiles => agent_files_state(),
@@ -85,7 +96,7 @@ fn set_scroll(state: &mut Value, view: SideViewId, scroll: Value) {
     }
 }
 
-/// 四种视图只保存各自声明的持久字段，并按稳定身份与路径生成确定顺序。
+/// 五种视图只保存各自声明的持久字段，并按稳定身份与路径生成确定顺序。
 #[test]
 fn side_view_schemas_accept_and_canonicalize_persistent_fields() {
     let nav = create(SideViewId::Nav, nav_state()).unwrap();
@@ -94,6 +105,14 @@ fn side_view_schemas_accept_and_canonicalize_persistent_fields() {
         Value::String(PROJECT_A.to_owned())
     );
     assert_eq!(nav.state()["scroll"], json!(12.5));
+
+    let history = create(SideViewId::AgentHistory, agent_history_state()).unwrap();
+    assert_eq!(
+        history.state()["projects"][0]["project_id"],
+        Value::String(PROJECT_A.to_owned())
+    );
+    assert_eq!(history.state()["unassigned_expanded"], json!(true));
+    assert_eq!(history.state()["scroll"], json!(18.0));
 
     let explorer = create(SideViewId::Explorer, explorer_state()).unwrap();
     assert_eq!(
@@ -117,6 +136,7 @@ fn side_view_schemas_accept_and_canonicalize_persistent_fields() {
 
     for (view, state) in [
         (SideViewId::Nav, nav),
+        (SideViewId::AgentHistory, history),
         (SideViewId::Explorer, explorer),
         (SideViewId::Commit, commit),
         (SideViewId::AgentFiles, agent),
@@ -177,8 +197,22 @@ fn side_view_partition_removal_is_precise_and_clears_deleted_current_row() {
     let nav = nav.to_view_state(&registry()).unwrap();
     assert_eq!(nav.state()["projects"].as_array().unwrap().len(), 1);
     assert_eq!(nav.state()["projects"][0]["project_id"], json!(PROJECT_B));
-    assert_eq!(nav.state()["unassigned_expanded"], json!(true));
     assert_eq!(nav.state()["scroll"], json!(12.5));
+
+    let mut history = SideViewState::from_view_state(
+        SideViewId::AgentHistory,
+        create(SideViewId::AgentHistory, agent_history_state()).unwrap(),
+    )
+    .unwrap();
+    assert!(history.remove_project(project_a));
+    assert!(!history.remove_project(project_a));
+    let history = history.to_view_state(&registry()).unwrap();
+    assert_eq!(history.state()["projects"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        history.state()["projects"][0]["project_id"],
+        json!(PROJECT_B)
+    );
+    assert_eq!(history.state()["unassigned_expanded"], json!(true));
 
     let mut explorer_value = explorer_state();
     let mut project_b_state = explorer_value["projects"][0].clone();
@@ -317,7 +351,16 @@ fn side_view_schemas_reject_duplicate_partitions_and_paths() {
         restore_raw(
             SideViewId::Nav,
             &format!(
-                r#"{{"projects":[{{"project_id":"{PROJECT_A}","expanded":false,"expanded":true,"history_expanded":false}}],"unassigned_expanded":false,"scroll":0.0}}"#
+                r#"{{"projects":[{{"project_id":"{PROJECT_A}","expanded":false,"expanded":true}}],"scroll":0.0}}"#
+            ),
+        ),
+        Err(ViewStateError::InvalidState)
+    );
+    assert_eq!(
+        restore_raw(
+            SideViewId::AgentHistory,
+            &format!(
+                r#"{{"projects":[{{"project_id":"{PROJECT_A}","expanded":true,"expanded":false}}],"unassigned_expanded":false,"scroll":0.0}}"#
             ),
         ),
         Err(ViewStateError::InvalidState)

@@ -3,6 +3,7 @@
 mod agent_files;
 mod agent_files_ops;
 mod agent_files_roots;
+mod agent_history;
 mod application_close;
 mod batch_close;
 mod build_directory_notice;
@@ -360,7 +361,7 @@ pub(crate) struct AppRoot {
     nav_project_menu: Option<NavProjectMenu>,
     nav_history_menu: Option<NavHistoryMenu>,
     /// 导航历史行：扫描结果与词法归属，不进入持久状态。
-    nav_history: Vec<nav::NavHistoryRow>,
+    agent_history: Vec<agent_history::AgentHistoryRow>,
     nav_history_generation: u64,
     nav_restore_confirm: Option<nav::NavRestoreConfirm>,
     build_directory_notice: Option<build_directory_notice::BuildDirectoryNotice>,
@@ -881,7 +882,7 @@ impl AppRoot {
             project_open_draining: false,
             nav_project_menu: None,
             nav_history_menu: None,
-            nav_history: Vec::new(),
+            agent_history: Vec::new(),
             nav_history_generation: 0,
             nav_restore_confirm: None,
             build_directory_notice: None,

@@ -705,6 +705,7 @@ fn activity_bar_tab_and_arrow_keys_follow_visual_order(cx: &mut TestAppContext) 
     draw_frame(&mut window);
     assert_side_button_focused(&root, &mut window, cx, SideViewId::Nav);
     for (keys, view) in [
+        ("down", SideViewId::AgentHistory),
         ("down", SideViewId::Explorer),
         ("down", SideViewId::Commit),
         ("end", SideViewId::AgentFiles),
@@ -789,8 +790,9 @@ fn side_button_menu_reorders_within_group(cx: &mut TestAppContext) {
         (
             0,
             vec![
-                SideViewId::Explorer,
                 SideViewId::Nav,
+                SideViewId::Explorer,
+                SideViewId::AgentHistory,
                 SideViewId::Commit,
                 SideViewId::AgentFiles,
             ],
@@ -799,6 +801,7 @@ fn side_button_menu_reorders_within_group(cx: &mut TestAppContext) {
             1,
             vec![
                 SideViewId::Nav,
+                SideViewId::AgentHistory,
                 SideViewId::Explorer,
                 SideViewId::Commit,
                 SideViewId::AgentFiles,
@@ -808,6 +811,7 @@ fn side_button_menu_reorders_within_group(cx: &mut TestAppContext) {
             3,
             vec![
                 SideViewId::Nav,
+                SideViewId::AgentHistory,
                 SideViewId::Commit,
                 SideViewId::AgentFiles,
                 SideViewId::Explorer,
@@ -818,6 +822,7 @@ fn side_button_menu_reorders_within_group(cx: &mut TestAppContext) {
             vec![
                 SideViewId::Explorer,
                 SideViewId::Nav,
+                SideViewId::AgentHistory,
                 SideViewId::Commit,
                 SideViewId::AgentFiles,
             ],
@@ -947,8 +952,9 @@ fn right_click_opens_same_side_button_menu(cx: &mut TestAppContext) {
                 .state()
                 .buttons(slterm_sidebar::SideSlot::Upper),
             [
-                SideViewId::Explorer,
                 SideViewId::Nav,
+                SideViewId::Explorer,
+                SideViewId::AgentHistory,
                 SideViewId::Commit,
                 SideViewId::AgentFiles
             ]
@@ -984,8 +990,9 @@ fn clicking_menu_item_does_not_activate_trigger_button(cx: &mut TestAppContext) 
                 .state()
                 .buttons(slterm_sidebar::SideSlot::Upper),
             [
-                SideViewId::Explorer,
                 SideViewId::Nav,
+                SideViewId::Explorer,
+                SideViewId::AgentHistory,
                 SideViewId::Commit,
                 SideViewId::AgentFiles
             ]
@@ -1032,7 +1039,7 @@ fn side_button_menu_hides_button_without_closing_view(cx: &mut TestAppContext) {
             "隐藏按钮不得销毁已打开视图"
         );
     });
-    assert_side_button_focused(&root, &mut window, cx, SideViewId::Explorer);
+    assert_side_button_focused(&root, &mut window, cx, SideViewId::AgentHistory);
 }
 
 #[gpui::test]
@@ -1054,6 +1061,7 @@ fn side_button_menu_hiding_only_button_focuses_workspace(cx: &mut TestAppContext
     let mut sidebar = slterm_sidebar::SidebarState::default();
     for view in [
         SideViewId::Explorer,
+        SideViewId::AgentHistory,
         SideViewId::Commit,
         SideViewId::AgentFiles,
     ] {
@@ -1107,7 +1115,12 @@ fn side_button_menu_reset_order_preserves_other_organization(cx: &mut TestAppCon
         let state = root.side_views.state();
         assert_eq!(
             state.buttons(slterm_sidebar::SideSlot::Upper),
-            [SideViewId::Nav, SideViewId::Commit, SideViewId::AgentFiles]
+            [
+                SideViewId::Nav,
+                SideViewId::AgentHistory,
+                SideViewId::Commit,
+                SideViewId::AgentFiles
+            ]
         );
         assert_eq!(
             state.buttons(slterm_sidebar::SideSlot::Lower),
@@ -1146,8 +1159,9 @@ fn side_button_menu_organization_edit_persists(cx: &mut TestAppContext) {
     assert_eq!(
         restored.buttons(slterm_sidebar::SideSlot::Upper),
         [
-            SideViewId::Explorer,
             SideViewId::Nav,
+            SideViewId::Explorer,
+            SideViewId::AgentHistory,
             SideViewId::Commit,
             SideViewId::AgentFiles
         ]
@@ -1275,7 +1289,7 @@ fn focus_activity_bar_skips_hidden_buttons(cx: &mut TestAppContext) {
 
     window.simulate_keystrokes("ctrl-shift-l");
     draw_frame(&mut window);
-    assert_side_button_focused(&root, &mut window, cx, SideViewId::Explorer);
+    assert_side_button_focused(&root, &mut window, cx, SideViewId::AgentHistory);
 }
 
 /// 测试根预置空 Agent 根快照，任何后台加载都不得读取真实 home。

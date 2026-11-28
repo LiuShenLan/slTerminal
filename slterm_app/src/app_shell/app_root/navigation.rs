@@ -138,7 +138,7 @@ mod tests {
             .collect::<std::collections::BTreeSet<_>>();
         assert_eq!(
             keys,
-            std::collections::BTreeSet::from(["projects", "scroll", "unassigned_expanded"]),
+            std::collections::BTreeSet::from(["projects", "scroll"]),
             "搜索、选中与错误等瞬态不得进入持久状态"
         );
 

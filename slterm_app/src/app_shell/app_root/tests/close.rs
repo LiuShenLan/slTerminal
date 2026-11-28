@@ -113,7 +113,7 @@ fn fill_view_state_queue(
     let state = |scroll: f64| {
         slterm_workspace::ViewState::new(
             key,
-            serde_json::json!({"projects": [], "unassigned_expanded": true, "scroll": scroll}),
+            serde_json::json!({"projects": [], "scroll": scroll}),
             registry,
         )
         .unwrap()
@@ -1137,7 +1137,7 @@ fn close_queue_full_retries_without_external_flush(cx: &mut TestAppContext) {
     };
     let updated = slterm_workspace::ViewState::new(
         &key,
-        serde_json::json!({"projects": [], "unassigned_expanded": true, "scroll": 84.0}),
+        serde_json::json!({"projects": [], "scroll": 84.0}),
         &registry,
     )
     .unwrap();
@@ -1216,7 +1216,7 @@ fn close_retry_reconciles_side_view_with_project_recovery_barrier(cx: &mut TestA
 
     let updated = slterm_workspace::ViewState::new(
         &key,
-        serde_json::json!({"projects": [], "unassigned_expanded": true, "scroll": 84.0}),
+        serde_json::json!({"projects": [], "scroll": 84.0}),
         &registry,
     )
     .unwrap();
@@ -1280,7 +1280,7 @@ fn close_retry_persists_side_view_changes_after_failure(cx: &mut TestAppContext)
     };
     let updated = slterm_workspace::ViewState::new(
         &key,
-        serde_json::json!({"projects": [], "unassigned_expanded": true, "scroll": 84.0}),
+        serde_json::json!({"projects": [], "scroll": 84.0}),
         &registry,
     )
     .unwrap();

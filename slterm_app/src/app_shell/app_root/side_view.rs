@@ -587,6 +587,10 @@ pub(crate) struct SideView {
     pending_final_states: SideViewPendingFinalStates,
     /// Explorer 运行态；其它视图恒为 None。
     pub(super) explorer: Option<ExplorerRuntime>,
+    /// Agent 历史运行态；其它视图恒为 None。
+    pub(super) agent_history: Option<super::agent_history::AgentHistoryRuntime>,
+    /// 历史隔离区批次数；只由 AppRoot 同步，视图不读盘。
+    pub(super) agent_history_quarantine_count: usize,
     /// Commit 运行态；其它视图恒为 None。
     pub(super) commit: Option<super::commit::CommitRuntime>,
     /// Agent 全局文件树运行态；其它视图恒为 None。
@@ -622,6 +626,8 @@ impl SideView {
             write_barriers,
             pending_final_states,
             explorer: None,
+            agent_history: None,
+            agent_history_quarantine_count: 0,
             commit: None,
             agent_files: None,
             nav: None,
@@ -722,6 +728,7 @@ impl SideView {
         self.checkpoint_explorer_state();
         self.checkpoint_commit_state();
         self.checkpoint_agent_files_state();
+        self.checkpoint_agent_history_scroll();
         self.closed = true;
         let id = self.state.id();
         self.cache.borrow_mut().insert(id, self.state.clone());
@@ -824,14 +831,17 @@ pub(crate) fn workspace_view_state_registry() -> Arc<ViewStateRegistry> {
 }
 
 impl Render for SideView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         let id = self.state.id();
         let focus = self.focus_handle.clone();
         let content = match id {
             SideViewId::Explorer => Some(super::explorer::render_explorer(self, cx)),
             SideViewId::Commit => Some(super::commit::render_commit(self, cx)),
             SideViewId::AgentFiles => Some(super::agent_files::render_agent_files(self, cx)),
-            SideViewId::Nav => Some(super::nav::render_nav(self, cx)),
+            SideViewId::AgentHistory => {
+                Some(super::agent_history::render_agent_history(self, window, cx))
+            }
+            SideViewId::Nav => Some(super::nav::render_nav(self, window, cx)),
         };
         div()
             .size_full()
@@ -842,6 +852,11 @@ impl Render for SideView {
                     MouseButton::Left,
                     cx.listener(move |_, _, window, cx| focus.focus(window, cx)),
                 )
+            })
+            .when(id == SideViewId::AgentHistory, |element| {
+                element.on_key_down(cx.listener(|view, event: &gpui::KeyDownEvent, window, cx| {
+                    super::agent_history::agent_history_key_down(view, event, window, cx);
+                }))
             })
             .when(id == SideViewId::Commit, |element| {
                 element.on_key_down(cx.listener(|view, event: &gpui::KeyDownEvent, window, cx| {
@@ -954,7 +969,7 @@ mod side_view_state_persistence_tests {
             &ViewKey::SideView {
                 side_view_id: SideViewId::Nav,
             },
-            json!({"projects": [], "unassigned_expanded": true, "scroll": 42.0}),
+            json!({"projects": [], "scroll": 42.0}),
             registry,
         )
         .unwrap()
@@ -1027,10 +1042,9 @@ mod side_view_state_persistence_tests {
             },
             json!({
                 "projects": [
-                    {"project_id": project_a.to_string(), "expanded": true, "history_expanded": false},
-                    {"project_id": project_b.to_string(), "expanded": false, "history_expanded": true}
+                    {"project_id": project_a.to_string(), "expanded": true},
+                    {"project_id": project_b.to_string(), "expanded": false}
                 ],
-                "unassigned_expanded": true,
                 "scroll": 12.0
             }),
             &persistence.registry,
@@ -1341,12 +1355,7 @@ mod side_view_state_persistence_tests {
             side_view_id: SideViewId::Nav,
         };
         let state = |scroll| {
-            ViewState::new(
-                &key,
-                json!({"projects": [], "unassigned_expanded": true, "scroll": scroll}),
-                &registry,
-            )
-            .unwrap()
+            ViewState::new(&key, json!({"projects": [], "scroll": scroll}), &registry).unwrap()
         };
         let writer = WorkspaceWriter::start(paths.clone()).unwrap();
         let client = writer.client();
@@ -1391,12 +1400,7 @@ mod side_view_state_persistence_tests {
             side_view_id: SideViewId::Nav,
         };
         let state = |scroll| {
-            ViewState::new(
-                &key,
-                json!({"projects": [], "unassigned_expanded": true, "scroll": scroll}),
-                &registry,
-            )
-            .unwrap()
+            ViewState::new(&key, json!({"projects": [], "scroll": scroll}), &registry).unwrap()
         };
         let writer = WorkspaceWriter::start(paths.clone()).unwrap();
         let client = writer.client();
@@ -1470,7 +1474,7 @@ mod side_view_state_persistence_tests {
             &ViewKey::SideView {
                 side_view_id: SideViewId::Nav,
             },
-            json!({"projects": [], "unassigned_expanded": true, "scroll": 84.0}),
+            json!({"projects": [], "scroll": 84.0}),
             &registry,
         )
         .unwrap();
@@ -1563,12 +1567,8 @@ mod side_view_gpui_persistence_tests {
         let key = ViewKey::SideView {
             side_view_id: SideViewId::Nav,
         };
-        let state = ViewState::new(
-            &key,
-            json!({"projects": [], "unassigned_expanded": true, "scroll": scroll}),
-            registry,
-        )
-        .unwrap();
+        let state =
+            ViewState::new(&key, json!({"projects": [], "scroll": scroll}), registry).unwrap();
         SideViewState::from_view_state(SideViewId::Nav, state).unwrap()
     }
 

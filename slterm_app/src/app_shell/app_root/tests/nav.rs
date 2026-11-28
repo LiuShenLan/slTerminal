@@ -76,6 +76,27 @@ fn open_nav(
     })
 }
 
+fn open_agent_history(
+    root: &Entity<AppRoot>,
+    window: &mut VisualTestContext,
+    cx: &TestAppContext,
+) -> Entity<super::super::side_view::SideView> {
+    window.update(|window, cx| {
+        let _ = root.update(cx, |root, cx| {
+            root.activate_side_view(SideViewId::AgentHistory, window, cx)
+        });
+    });
+    window.run_until_parked();
+    draw_frame(window);
+    window.run_until_parked();
+    root.read_with(cx, |root, _| {
+        root.side_views
+            .instance(SideViewId::AgentHistory)
+            .cloned()
+            .unwrap()
+    })
+}
+
 #[gpui::test]
 fn navigation_project_remove_uses_workspace_guard(cx: &mut TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
@@ -254,15 +275,15 @@ fn nav_history_scan_attributes_sessions_to_projects(cx: &mut TestAppContext) {
         cx.run_until_parked();
     }
 
-    let _view = open_nav(&root, &mut window, cx);
+    let _view = open_agent_history(&root, &mut window, cx);
     draw_frame(&mut window);
     assert!(
-        window.debug_bounds("nav-history").is_some(),
+        window.debug_bounds("agent-history-panel").is_some(),
         "历史行必须出现在导航树中"
     );
     root.read_with(cx, |root, _| {
         let row = root
-            .nav_history
+            .agent_history
             .iter()
             .find(|row| row.title == "历史任务")
             .expect("扫描必须发现历史会话");
@@ -306,19 +327,20 @@ fn nav_history_restore_opens_terminal_with_resume_command(cx: &mut TestAppContex
         window.run_until_parked();
         cx.run_until_parked();
     }
-    let _view = open_nav(&root, &mut window, cx);
+    let _view = open_agent_history(&root, &mut window, cx);
     let index = root.read_with(cx, |root, _| {
-        root.nav_history
+        root.agent_history
             .iter()
             .position(|row| row.title == "恢复目标")
             .expect("扫描必须发现历史会话")
     });
 
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.handle_nav_restore_history(index, window, cx).unwrap();
-        });
-    });
+    let row_selector: &'static str =
+        Box::leak(format!("agent-history-row-{index}").into_boxed_str());
+    let row = window.debug_bounds(row_selector).expect("扫描行必须渲染");
+    window.simulate_click(row.center(), Modifiers::default());
+    draw_frame(&mut window);
+    window.simulate_keystrokes("enter");
     for _ in 0..6 {
         window.run_until_parked();
         cx.run_until_parked();
@@ -386,7 +408,7 @@ fn scan_unowned_session(
         window.run_until_parked();
         cx.run_until_parked();
     }
-    let _ = open_nav(&root, &mut window, cx);
+    let _ = open_agent_history(&root, &mut window, cx);
     (root, window, temp)
 }
 
@@ -394,10 +416,10 @@ fn scan_unowned_session(
 #[gpui::test]
 fn nav_history_delete_quarantines_and_hides_session(cx: &mut TestAppContext) {
     let (root, mut window, paths, _home, source, _runtime) = quarantine_fixture(cx);
-    let _view = open_nav(&root, &mut window, cx);
+    let _view = open_agent_history(&root, &mut window, cx);
     draw_frame(&mut window);
     let index = root.read_with(cx, |root, _| {
-        root.nav_history
+        root.agent_history
             .iter()
             .position(|row| row.source_path == source)
             .expect("扫描必须发现待删除会话")
@@ -421,13 +443,15 @@ fn nav_history_delete_quarantines_and_hides_session(cx: &mut TestAppContext) {
     );
     assert!(
         root.read_with(cx, |root, _| root
-            .nav_history
+            .agent_history
             .iter()
             .all(|row| row.source_path != source)),
         "已隔离会话必须从导航隐藏"
     );
     assert!(
-        window.debug_bounds("nav-quarantine-open").is_some(),
+        window
+            .debug_bounds("agent-history-quarantine-open")
+            .is_some(),
         "存在批次时必须显示已删除会话入口"
     );
     assert!(
@@ -444,10 +468,10 @@ fn nav_history_delete_quarantines_and_hides_session(cx: &mut TestAppContext) {
 #[gpui::test]
 fn nav_quarantine_undo_restores_deleted_session(cx: &mut TestAppContext) {
     let (root, mut window, paths, _home, source, _runtime) = quarantine_fixture(cx);
-    let _view = open_nav(&root, &mut window, cx);
+    let _view = open_agent_history(&root, &mut window, cx);
     draw_frame(&mut window);
     let index = root.read_with(cx, |root, _| {
-        root.nav_history
+        root.agent_history
             .iter()
             .position(|row| row.source_path == source)
             .expect("扫描必须发现待删除会话")
@@ -464,7 +488,7 @@ fn nav_quarantine_undo_restores_deleted_session(cx: &mut TestAppContext) {
     assert!(source.exists(), "撤销必须恢复来源");
     assert!(
         root.read_with(cx, |root, _| root
-            .nav_history
+            .agent_history
             .iter()
             .any(|row| row.source_path == source)),
         "撤销后会话必须重新出现在导航"
@@ -483,10 +507,10 @@ fn nav_quarantine_undo_restores_deleted_session(cx: &mut TestAppContext) {
 #[gpui::test]
 fn nav_quarantine_permanent_delete_requires_confirmation(cx: &mut TestAppContext) {
     let (root, mut window, paths, _home, source, _runtime) = quarantine_fixture(cx);
-    let _view = open_nav(&root, &mut window, cx);
+    let _view = open_agent_history(&root, &mut window, cx);
     draw_frame(&mut window);
     let index = root.read_with(cx, |root, _| {
-        root.nav_history
+        root.agent_history
             .iter()
             .position(|row| row.source_path == source)
             .expect("扫描必须发现待删除会话")
@@ -561,10 +585,10 @@ fn nav_quarantine_export_writes_zip_without_clearing_material(cx: &mut TestAppCo
     root.update(cx, |root, _| root.set_session_home_for_test(home.clone()));
     add_project(&root, &mut window, PROJECT_A, project_dir.to_str().unwrap());
     settle(&root, &mut window, cx);
-    let _view = open_nav(&root, &mut window, cx);
+    let _view = open_agent_history(&root, &mut window, cx);
     draw_frame(&mut window);
     let index = root.read_with(cx, |root, _| {
-        root.nav_history
+        root.agent_history
             .iter()
             .position(|row| row.source_path == source)
             .expect("扫描必须发现导出会话")
@@ -651,7 +675,7 @@ fn delete_via_history_menu(
     index: usize,
 ) {
     draw_frame(window);
-    let selector: &'static str = Box::leak(format!("nav-history-row-{index}").into_boxed_str());
+    let selector: &'static str = Box::leak(format!("agent-history-row-{index}").into_boxed_str());
     let bounds = window
         .debug_bounds(selector)
         .unwrap_or_else(|| panic!("缺少历史行 {selector}"));
@@ -674,7 +698,7 @@ fn invoke_delete(
     cx: &TestAppContext,
     index: usize,
 ) {
-    let selector: &'static str = Box::leak(format!("nav-history-row-{index}").into_boxed_str());
+    let selector: &'static str = Box::leak(format!("agent-history-row-{index}").into_boxed_str());
     assert!(selector_exists(window, selector), "导航行必须渲染");
     window.update(|window, cx| {
         root.update(cx, |root, cx| {
@@ -686,10 +710,10 @@ fn invoke_delete(
 
 fn open_quarantine(root: &Entity<AppRoot>, window: &mut VisualTestContext, cx: &TestAppContext) {
     assert!(
-        selector_exists(window, "nav-quarantine-open"),
+        selector_exists(window, "agent-history-quarantine-open"),
         "存在批次时必须渲染已删除会话入口"
     );
-    click_selector(window, "nav-quarantine-open");
+    click_selector(window, "agent-history-quarantine-open");
     settle(root, window, cx);
 }
 
@@ -717,7 +741,7 @@ fn settle(root: &Entity<AppRoot>, window: &mut VisualTestContext, cx: &TestAppCo
 fn unowned_history_requires_explicit_confirmation(cx: &mut TestAppContext) {
     let (root, mut window, _temp) = scan_unowned_session(cx);
     let index = root.read_with(cx, |root, _| {
-        root.nav_history
+        root.agent_history
             .iter()
             .position(|row| row.title == "未归属任务")
             .expect("扫描必须发现未归属会话")
@@ -769,7 +793,7 @@ fn unowned_history_confirm_creates_project_and_terminal(cx: &mut TestAppContext)
     let (root, mut window, temp) = scan_unowned_session(cx);
     let unowned = temp.path().join("unowned");
     let index = root.read_with(cx, |root, _| {
-        root.nav_history
+        root.agent_history
             .iter()
             .position(|row| row.title == "未归属任务")
             .expect("扫描必须发现未归属会话")
@@ -851,4 +875,218 @@ fn nav_remove_does_not_activate_project(cx: &mut TestAppContext) {
         "点击 × 必须隔离项目行激活事件"
     );
     runtime.shutdown(ControlPlaneCleanup::Succeeded).unwrap();
+}
+
+/// Agent 历史是独立侧栏视图，不再混入项目导航。
+#[gpui::test]
+fn agent_history_is_a_registered_side_view(cx: &mut TestAppContext) {
+    let (root, mut window, _) = open_root(cx);
+    let _view = open_agent_history(&root, &mut window, cx);
+    assert!(
+        window.debug_bounds("agent-history-panel").is_some(),
+        "历史视图必须真实渲染"
+    );
+    assert!(
+        window.debug_bounds("nav-history").is_none(),
+        "项目导航不得再渲染历史行"
+    );
+}
+
+/// 历史按项目分组并提供未归属节点，搜索只过滤展示。
+#[gpui::test]
+fn agent_history_groups_by_project_with_unassigned_node(cx: &mut TestAppContext) {
+    use crate::platform::windows_integration::FakeWindowsIntegration;
+    use std::sync::Arc;
+
+    let temp = tempfile::tempdir().unwrap();
+    let project_dir = temp.path().join("project");
+    std::fs::create_dir_all(&project_dir).unwrap();
+    let unowned_dir = temp.path().join("unowned");
+    std::fs::create_dir_all(&unowned_dir).unwrap();
+    let home = temp.path().join("home");
+    let claude = home.join(".claude").join("projects").join("D--project");
+    std::fs::create_dir_all(&claude).unwrap();
+    for (name, title, cwd) in [
+        ("project-session.jsonl", "项目会话", project_dir.as_path()),
+        ("unowned-session.jsonl", "未归属会话", unowned_dir.as_path()),
+    ] {
+        std::fs::write(
+            claude.join(name),
+            serde_json::json!({
+                "type": "summary",
+                "summary": title,
+                "cwd": cwd.to_str().unwrap(),
+            })
+            .to_string()
+                + "\n",
+        )
+        .unwrap();
+    }
+    let windows = Arc::new(FakeWindowsIntegration::default());
+    let (root, mut window) = open_root_with_windows(cx, AppRootPersistence::empty(None), windows);
+    root.update(cx, |root, _| root.set_session_home_for_test(home.clone()));
+    add_project(&root, &mut window, PROJECT_A, project_dir.to_str().unwrap());
+    for _ in 0..6 {
+        window.run_until_parked();
+        cx.run_until_parked();
+    }
+    let view = open_agent_history(&root, &mut window, cx);
+    draw_frame(&mut window);
+
+    let project_selector: &'static str =
+        Box::leak(format!("agent-history-group-{}", project_id(PROJECT_A)).into_boxed_str());
+    assert!(
+        window.debug_bounds(project_selector).is_some(),
+        "项目分组必须渲染"
+    );
+    let project_row = root.read_with(cx, |root, _| {
+        root.agent_history
+            .iter()
+            .position(|row| row.title == "项目会话")
+            .expect("项目会话必须被扫描")
+    });
+    let status_selector: &'static str =
+        Box::leak(format!("agent-history-status-{project_row}-unknown").into_boxed_str());
+    assert!(
+        window.debug_bounds(status_selector).is_some(),
+        "无法确认运行态的历史行必须显示未知状态点"
+    );
+    click_selector(&mut window, project_selector);
+    view.read_with(cx, |view, _| {
+        let slterm_sidebar::SideViewState::AgentHistory(state) = &view.state else {
+            panic!("历史视图必须持有 AgentHistory 状态");
+        };
+        assert!(
+            !state
+                .project(project_id(PROJECT_A))
+                .expect("项目分组必须已持久")
+                .expanded(),
+            "点击分组标题必须把折叠状态写入唯一 ViewState"
+        );
+    });
+    assert!(
+        window.debug_bounds("agent-history-unassigned").is_some(),
+        "未归属节点必须渲染"
+    );
+    assert!(
+        window.debug_bounds("agent-history-unassigned").is_some()
+            && window.debug_bounds("agent-history-row-1").is_none(),
+        "未归属节点默认收起"
+    );
+
+    click_selector(&mut window, "agent-history-unassigned");
+    assert!(
+        window.debug_bounds("agent-history-row-1").is_some(),
+        "展开未归属节点后必须显示历史行"
+    );
+
+    window.update(|_, cx| {
+        view.update(cx, |view, cx| {
+            view.agent_history_set_filter("项目会话", cx);
+        });
+    });
+    draw_frame(&mut window);
+    assert!(
+        window.debug_bounds("agent-history-unassigned").is_none(),
+        "搜索必须隐藏不匹配的未归属节点"
+    );
+    assert!(
+        window.debug_bounds(project_selector).is_some(),
+        "匹配的项目分组必须保留"
+    );
+}
+
+/// 项目导航搜索只过滤项目名，不读取历史数据。
+#[gpui::test]
+fn nav_project_search_filters_projects(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let alpha = temp.path().join("alpha-project");
+    let beta = temp.path().join("beta-project");
+    std::fs::create_dir_all(&alpha).unwrap();
+    std::fs::create_dir_all(&beta).unwrap();
+    let (root, mut window, _) = open_root(cx);
+    add_project(&root, &mut window, PROJECT_A, alpha.to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_B, beta.to_str().unwrap());
+    let view = open_nav(&root, &mut window, cx);
+    draw_frame(&mut window);
+    assert!(window.debug_bounds("nav-project-0").is_some());
+    assert!(window.debug_bounds("nav-project-1").is_some());
+
+    window.update(|_, cx| {
+        view.update(cx, |view, cx| view.nav_set_filter("alpha", cx));
+    });
+    draw_frame(&mut window);
+    assert!(
+        window.debug_bounds("nav-project-0").is_some(),
+        "匹配项目必须保留"
+    );
+    assert!(
+        window.debug_bounds("nav-project-1").is_none(),
+        "不匹配项目必须隐藏"
+    );
+}
+
+/// 双击历史行直接走恢复入口。
+#[gpui::test]
+fn agent_history_double_click_restores_row(cx: &mut TestAppContext) {
+    use crate::platform::windows_integration::FakeWindowsIntegration;
+    use std::sync::Arc;
+
+    let temp = tempfile::tempdir().unwrap();
+    let project_dir = temp.path().join("project");
+    std::fs::create_dir_all(&project_dir).unwrap();
+    let home = temp.path().join("home");
+    let claude = home.join(".claude").join("projects").join("D--project");
+    std::fs::create_dir_all(&claude).unwrap();
+    std::fs::write(
+        claude.join("double-session.jsonl"),
+        serde_json::json!({
+            "type": "summary",
+            "summary": "双击恢复",
+            "cwd": project_dir.to_str().unwrap(),
+        })
+        .to_string()
+            + "\n",
+    )
+    .unwrap();
+    let windows = Arc::new(FakeWindowsIntegration::default());
+    let (root, mut window) = open_root_with_windows(cx, AppRootPersistence::empty(None), windows);
+    root.update(cx, |root, _| root.set_session_home_for_test(home.clone()));
+    add_project(&root, &mut window, PROJECT_A, project_dir.to_str().unwrap());
+    for _ in 0..6 {
+        window.run_until_parked();
+        cx.run_until_parked();
+    }
+    let _view = open_agent_history(&root, &mut window, cx);
+    draw_frame(&mut window);
+    let index = root.read_with(cx, |root, _| {
+        root.agent_history
+            .iter()
+            .position(|row| row.title == "双击恢复")
+            .expect("扫描必须发现历史会话")
+    });
+    let selector: &'static str = Box::leak(format!("agent-history-row-{index}").into_boxed_str());
+    let bounds = window.debug_bounds(selector).expect("历史行必须渲染");
+    window.simulate_event(gpui::MouseDownEvent {
+        position: bounds.center(),
+        modifiers: Modifiers::default(),
+        button: MouseButton::Left,
+        click_count: 2,
+        first_mouse: false,
+    });
+    window.simulate_event(gpui::MouseUpEvent {
+        position: bounds.center(),
+        modifiers: Modifiers::default(),
+        button: MouseButton::Left,
+        click_count: 2,
+    });
+    for _ in 0..6 {
+        window.run_until_parked();
+        cx.run_until_parked();
+    }
+    assert_eq!(
+        root.read_with(cx, |root, _| root.snapshot().terminals().count()),
+        1,
+        "双击必须恢复会话终端"
+    );
 }

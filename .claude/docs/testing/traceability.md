@@ -222,6 +222,9 @@
 | 项目 × 不升级为项目激活 | `nav_remove_does_not_activate_project` | 已自动化 |
 | 根重定位检查冲突与 Hooks 且保持既有 PTY cwd | `navigation_relocation_guards_and_reassigns_history` | 已自动化 |
 | 嵌套或暂不可访问根仍按词法最深匹配归属 | `navigation_history_lexical_deepest_match` | 已自动化 |
+| Agent 历史独立视图、项目分组与未归属、项目搜索与状态点 | `agent_history_is_a_registered_side_view`、`agent_history_groups_by_project_with_unassigned_node`、`nav_project_search_filters_projects` | 已自动化 |
+| 历史双击与 Enter 共用恢复入口 | `agent_history_double_click_restores_row` | 已自动化 |
+| 相对时间六档与无效时间显示 | `relative_labels_cover_six_tiers_including_calendar_dates` | 已自动化 |
 | 未归属历史恢复新项目前先确认目标根 | `navigation_unowned_restore_requires_project_confirmation`、`unowned_history_requires_explicit_confirmation`、`unowned_history_confirm_creates_project_and_terminal` | 已自动化 |
 | 历史 cwd 失效可回退且注入失败不重复建终端 | `navigation_restore_fallback_and_injection_retry`、`nav_history_restore_opens_terminal_with_resume_command`、`explicit_agent_injection_reports_failure_without_a_worker` | 已自动化 |
 | 连续删除的隔离批次期限彼此独立 | `quarantine_batches_have_independent_deadlines` | 已自动化 |
@@ -252,6 +255,7 @@
 | 临时窗口压缩不覆盖用户保存的侧栏宽度 | `sidebar_temporary_compression_does_not_overwrite` | 已自动化 |
 | 分隔栏 8 像素命中与主区拖拽预览提交 | `sidebar_width_divider_hit_zone_extends_eight_pixels_into_content`、`sidebar_ratio_divider_hit_zone_is_eight_pixels_on_both_sides`、`split_divider_hit_zone_is_eight_pixels_on_both_sides`、`split_divider_mouse_drag_previews_and_commits`、`split_divider_double_click_resets_ratio`、`split_divider_drag_keeps_ratio_when_geometry_cannot_fit`、`split_drag_uses_content_height_not_window_height`、`closing_cancels_and_rejects_split_drag` | 已自动化 |
 | 视图状态写失败保留内存并在后续重试 | `view_state_save_failure_retains_memory` | 已自动化 |
+| Agent 历史 ViewState 独立分区与项目清理 | `side_view_partition_removal_is_precise_and_clears_deleted_current_row`、`typed_side_view_state_roundtrips_through_the_registered_schema` | 已自动化 |
 
 ### Settings 面板
 

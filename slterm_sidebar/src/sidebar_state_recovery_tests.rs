@@ -116,6 +116,9 @@ fn sideview_restore_normalizes_invalid_layout() {
         .replace(r#""ratio":0.25"#, r#""ratio":0.95"#);
     let mut expected = SidebarState::default();
     expected
+        .move_button_to_slot(SideViewId::AgentHistory, SideSlot::Upper, 2)
+        .unwrap();
+    expected
         .move_button_to_slot(SideViewId::Commit, SideSlot::Lower, 0)
         .unwrap();
     expected.set_button_hidden(SideViewId::Nav, true);
@@ -314,10 +317,14 @@ fn sidebar_recovery_invalid_button_slot_uses_default_slot() {
         ),
     );
 
+    let mut expected = SidebarState::default();
+    expected
+        .move_button_to_slot(SideViewId::AgentHistory, SideSlot::Upper, 4)
+        .unwrap();
     assert_eq!(
         SidebarRecovery::from_json(&json),
         Ok(recovered(
-            SidebarState::default(),
+            expected,
             &[SidebarRecoveryWarning::InvalidButtons],
         ))
     );

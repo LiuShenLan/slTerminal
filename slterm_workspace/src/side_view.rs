@@ -5,6 +5,7 @@ use std::str::FromStr;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum SideViewId {
     Nav,
+    AgentHistory,
     Explorer,
     Commit,
     AgentFiles,
@@ -16,12 +17,19 @@ pub struct UnknownSideViewId;
 
 impl SideViewId {
     /// 单一注册点与确定顺序。
-    pub const ALL: [Self; 4] = [Self::Nav, Self::Explorer, Self::Commit, Self::AgentFiles];
+    pub const ALL: [Self; 5] = [
+        Self::Nav,
+        Self::AgentHistory,
+        Self::Explorer,
+        Self::Commit,
+        Self::AgentFiles,
+    ];
 
     /// 返回规范持久文本。
     pub const fn id_str(self) -> &'static str {
         match self {
             Self::Nav => "nav",
+            Self::AgentHistory => "agent_history",
             Self::Explorer => "explorer",
             Self::Commit => "commit",
             Self::AgentFiles => "agent_files",
@@ -35,6 +43,7 @@ impl FromStr for SideViewId {
     fn from_str(text: &str) -> Result<Self, Self::Err> {
         match text {
             "nav" => Ok(Self::Nav),
+            "agent_history" => Ok(Self::AgentHistory),
             "explorer" => Ok(Self::Explorer),
             "commit" => Ok(Self::Commit),
             "agent_files" => Ok(Self::AgentFiles),
@@ -61,11 +70,12 @@ impl std::error::Error for UnknownSideViewId {}
 mod side_view_tests {
     use super::*;
 
-    /// 四种视图共用单一注册顺序与规范小写文本。
+    /// 五种视图共用单一注册顺序与规范小写文本。
     #[test]
     fn side_view_ids_round_trip_canonical_text() {
         let registered = [
             ("nav", SideViewId::Nav),
+            ("agent_history", SideViewId::AgentHistory),
             ("explorer", SideViewId::Explorer),
             ("commit", SideViewId::Commit),
             ("agent_files", SideViewId::AgentFiles),
@@ -74,6 +84,7 @@ mod side_view_tests {
             SideViewId::ALL,
             [
                 SideViewId::Nav,
+                SideViewId::AgentHistory,
                 SideViewId::Explorer,
                 SideViewId::Commit,
                 SideViewId::AgentFiles,

@@ -225,13 +225,13 @@ fn sidebar_empty_toggle_uses_navigation_then_first_visible_button() {
     first_visible.close_view(SideViewId::Nav);
     first_visible.set_button_hidden(SideViewId::Nav, true);
     let opened = first_visible.toggle_sidebar();
-    assert_transition(&opened, &[SideViewId::Explorer], &[], None, false, true);
+    assert_transition(&opened, &[SideViewId::AgentHistory], &[], None, false, true);
     assert_eq!(
         first_visible.open_view(SideSlot::Upper),
-        Some(SideViewId::Explorer)
+        Some(SideViewId::AgentHistory)
     );
 
-    first_visible.close_view(SideViewId::Explorer);
+    first_visible.close_view(SideViewId::AgentHistory);
     for view in SideViewId::ALL {
         first_visible.set_button_hidden(view, true);
     }
@@ -257,24 +257,44 @@ fn sidebar_reordering_preserves_groups_visibility_and_open_views() {
     state.reorder_button(SideViewId::Nav, ButtonMovement::Down);
     assert_eq!(
         state.buttons(SideSlot::Upper),
-        [SideViewId::Commit, SideViewId::Nav, SideViewId::AgentFiles]
+        [
+            SideViewId::AgentHistory,
+            SideViewId::Nav,
+            SideViewId::Commit,
+            SideViewId::AgentFiles,
+        ]
     );
     state.reorder_button(SideViewId::Nav, ButtonMovement::Bottom);
     assert_eq!(
         state.buttons(SideSlot::Upper),
-        [SideViewId::Commit, SideViewId::AgentFiles, SideViewId::Nav]
+        [
+            SideViewId::AgentHistory,
+            SideViewId::Commit,
+            SideViewId::AgentFiles,
+            SideViewId::Nav,
+        ]
     );
     state.reorder_button(SideViewId::Nav, ButtonMovement::Top);
     state.reorder_button(SideViewId::Nav, ButtonMovement::Up);
     assert_eq!(
         state.buttons(SideSlot::Upper),
-        [SideViewId::Nav, SideViewId::Commit, SideViewId::AgentFiles]
+        [
+            SideViewId::Nav,
+            SideViewId::AgentHistory,
+            SideViewId::Commit,
+            SideViewId::AgentFiles,
+        ]
     );
 
     state.reset_button_order();
     assert_eq!(
         state.buttons(SideSlot::Upper),
-        [SideViewId::Nav, SideViewId::Commit, SideViewId::AgentFiles]
+        [
+            SideViewId::Nav,
+            SideViewId::AgentHistory,
+            SideViewId::Commit,
+            SideViewId::AgentFiles,
+        ]
     );
     assert_eq!(state.buttons(SideSlot::Lower), [SideViewId::Explorer]);
     assert!(!state.button_is_visible(SideViewId::Commit));
@@ -284,7 +304,12 @@ fn sidebar_reordering_preserves_groups_visibility_and_open_views() {
     state.reorder_button(SideViewId::AgentFiles, ButtonMovement::Down);
     assert_eq!(
         state.buttons(SideSlot::Upper),
-        [SideViewId::Nav, SideViewId::Commit, SideViewId::AgentFiles]
+        [
+            SideViewId::Nav,
+            SideViewId::AgentHistory,
+            SideViewId::Commit,
+            SideViewId::AgentFiles,
+        ]
     );
 }
 
@@ -300,9 +325,10 @@ fn sidebar_same_group_move_uses_final_index_without_moving_views() {
     assert_eq!(
         state.buttons(SideSlot::Upper),
         [
+            SideViewId::AgentHistory,
             SideViewId::Explorer,
-            SideViewId::Commit,
             SideViewId::Nav,
+            SideViewId::Commit,
             SideViewId::AgentFiles,
         ]
     );
@@ -357,7 +383,12 @@ fn sidebar_restore_defaults_keeps_first_registered_open_view_and_closes_conflict
     state.set_button_hidden(SideViewId::AgentFiles, true);
     assert_eq!(
         state.buttons(SideSlot::Upper),
-        [SideViewId::Commit, SideViewId::AgentFiles, SideViewId::Nav]
+        [
+            SideViewId::AgentHistory,
+            SideViewId::Commit,
+            SideViewId::AgentFiles,
+            SideViewId::Nav,
+        ]
     );
     assert!(!state.button_is_visible(SideViewId::AgentFiles));
     state.toggle_sidebar();
@@ -438,7 +469,7 @@ fn sidebar_invalid_button_indices_leave_state_unchanged() {
     let before = state.clone();
 
     assert_eq!(
-        state.move_button_to_slot(SideViewId::Nav, SideSlot::Upper, 4),
+        state.move_button_to_slot(SideViewId::Nav, SideSlot::Upper, 5),
         Err(SidebarError::InvalidButtonIndex)
     );
     assert_eq!(state, before);

@@ -182,10 +182,9 @@ fn project_remove_commits_intent_before_destroy(cx: &mut TestAppContext) {
         &nav_key,
         serde_json::json!({
             "projects": [
-                {"project_id": PROJECT_A, "expanded": true, "history_expanded": false},
-                {"project_id": PROJECT_B, "expanded": false, "history_expanded": true}
+                {"project_id": PROJECT_A, "expanded": true},
+                {"project_id": PROJECT_B, "expanded": false}
             ],
-            "unassigned_expanded": true,
             "scroll": 12.0
         }),
         &registry,
