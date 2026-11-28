@@ -247,6 +247,7 @@ pub(crate) fn render_explorer(view: &mut SideView, cx: &mut Context<'_, SideView
 
     let mut panel = div()
         .id("explorer-panel")
+        .relative()
         .flex()
         .flex_col()
         .size_full()
@@ -280,6 +281,11 @@ fn render_explorer_menu(view: &mut SideView, cx: &mut Context<'_, SideView>) -> 
     let language = cx.global::<crate::app_shell::config::Settings>().language;
     let mut menu = div()
         .id("explorer-menu")
+        .absolute()
+        .right(px(8.0))
+        .bottom(px(8.0))
+        .max_h_full()
+        .overflow_y_scroll()
         .flex()
         .flex_col()
         .border_1()

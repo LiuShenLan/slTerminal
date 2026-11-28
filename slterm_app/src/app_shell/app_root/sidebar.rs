@@ -138,7 +138,7 @@ impl AppRoot {
     ) -> Result<(), super::commands::AppRootError> {
         let visible = effective_ratio(
             self.side_views.state(),
-            f32::from(window.viewport_size().height),
+            super::content_viewport_size(window).height,
         );
         self.change_sidebar_geometry(SidebarGeometryCommand::SetRatio(visible + delta), cx)
     }
@@ -906,7 +906,7 @@ impl AppRoot {
                 start_y: event.position.y.into(),
                 start_ratio: effective_ratio(
                     self.side_views.state(),
-                    f32::from(window.viewport_size().height),
+                    super::content_viewport_size(window).height,
                 ),
             },
         });
@@ -948,7 +948,9 @@ impl AppRoot {
                 start_y,
                 start_ratio,
             } => {
-                let height = f32::from(window.viewport_size().height).max(DUAL_SLOT_MIN_HEIGHT);
+                let height = super::content_viewport_size(window)
+                    .height
+                    .max(DUAL_SLOT_MIN_HEIGHT);
                 let ratio = start_ratio + (f32::from(event.position.y) - start_y) / height;
                 if let Err(error) =
                     self.change_sidebar_geometry(SidebarGeometryCommand::SetRatio(ratio), cx)
@@ -1114,7 +1116,7 @@ impl AppRoot {
         let language = cx.global::<crate::app_shell::config::Settings>().language;
         let visible_ratio = effective_ratio(
             self.side_views.state(),
-            f32::from(window.viewport_size().height),
+            super::content_viewport_size(window).height,
         );
         div()
             .id("sidebar-ratio-divider")
@@ -1210,8 +1212,8 @@ impl AppRoot {
         if open.is_empty() {
             return None;
         }
-        let viewport = window.viewport_size();
-        let viewport_height = f32::from(viewport.height);
+        let viewport = super::content_viewport_size(window);
+        let viewport_height = viewport.height;
         let dual_slots = open.len() == 2;
         let container_height = if dual_slots {
             viewport_height.max(DUAL_SLOT_MIN_HEIGHT)
@@ -1257,7 +1259,7 @@ impl AppRoot {
         Some(
             div()
                 .id("sidebar")
-                .w(px(self.visible_sidebar_width(f32::from(viewport.width))))
+                .w(px(self.visible_sidebar_width(viewport.width)))
                 .h_full()
                 .flex_shrink_0()
                 .overflow_y_scroll()

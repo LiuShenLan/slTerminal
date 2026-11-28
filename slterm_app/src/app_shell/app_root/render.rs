@@ -23,11 +23,11 @@ use super::{
 impl AppRoot {
     /// 分屏空间校验只使用项目内容区，不把活动栏和侧栏宽度算给面板。
     pub(super) fn project_viewport(&self, window: &Window) -> LogicalSize {
-        let viewport = window.viewport_size();
-        let width = f32::from(viewport.width)
+        let viewport = super::content_viewport_size(window);
+        let width = viewport.width
             - super::sidebar::ACTIVITY_BAR_WIDTH
-            - self.visible_sidebar_width(f32::from(viewport.width));
-        LogicalSize::new(width.max(0.0), viewport.height.into())
+            - self.visible_sidebar_width(viewport.width);
+        LogicalSize::new(width.max(0.0), viewport.height)
     }
 
     /// 只铺陈活跃项目；隐藏项目的实体仍由 ProjectView 强持。
@@ -451,15 +451,23 @@ impl Render for AppRoot {
             }))
             .bg(cx.theme().background)
             .flex()
-            .flex_row()
-            .child(self.render_activity_bar(cx))
-            .children(self.render_sidebar(window, cx))
+            .flex_col()
+            .child(self.render_titlebar(window, cx))
             .child(
                 div()
-                    .flex_1()
-                    .min_w_0()
-                    .h_full()
-                    .child(self.render_active_project(cx)),
+                    .h(px(super::content_viewport_size(window).height))
+                    .flex_shrink_0()
+                    .flex()
+                    .flex_row()
+                    .child(self.render_activity_bar(cx))
+                    .children(self.render_sidebar(window, cx))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .h_full()
+                            .child(self.render_active_project(cx)),
+                    ),
             )
             .children(self.render_sidebar_drag_overlay(cx))
             .children(self.render_nav_project_menu())

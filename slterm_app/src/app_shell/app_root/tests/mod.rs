@@ -49,6 +49,7 @@ mod terminal_cwd;
 mod terminal_reconnect;
 mod terminal_restore;
 mod theme_library;
+mod titlebar;
 mod tray_snapshot;
 mod update_prompt;
 mod view_tasks;
@@ -450,6 +451,11 @@ fn draw_frame(window: &mut VisualTestContext) {
     window.update(|window, cx| {
         window.draw(cx).clear(cx);
     });
+}
+
+/// 标题栏下方的内容区；侧栏与分屏测试必须使用同一口径。
+fn content_viewport(window: &mut VisualTestContext) -> LogicalSize {
+    window.update(|window, _| super::content_viewport_size(window))
 }
 
 fn open_side_menu_for_test(window: &mut VisualTestContext) {

@@ -49,6 +49,7 @@ pub(crate) mod session_end;
 pub(crate) mod startup;
 // 系统代理单点：更新请求与终端子进程环境共用同一解析。
 pub(crate) mod system_proxy;
+pub(crate) mod window_menu;
 pub(crate) mod windows_integration;
 // 安装器 handoff 的原生面:路径规范化/进程身份/helper 启动。
 pub(crate) mod update_installation;

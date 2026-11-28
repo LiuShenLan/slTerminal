@@ -4,6 +4,12 @@
     "choose": "Choose...",
     "copy_suffix": "Copy"
   },
+  "window": {
+    "minimize": "Minimize",
+    "maximize": "Maximize",
+    "restore": "Restore",
+    "close": "Close window"
+  },
   "gitshow": {
     "loading": "Loading the fixed version…",
     "read_failed": "The fixed-version object is unavailable.",

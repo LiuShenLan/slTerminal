@@ -72,6 +72,7 @@ mod terminal_close;
 mod terminal_events;
 #[cfg(all(test, feature = "gpui-test-support"))]
 mod tests;
+mod titlebar;
 mod update_install;
 mod update_prompt;
 mod window_geometry;
@@ -89,7 +90,7 @@ use gpui_component::menu::PopupMenu;
 use slterm_document::{DocumentPageCache, DocumentRegistry};
 use slterm_path::{CanonicalPath, PathGrant};
 use slterm_workspace::{
-    PanelGroupId, PanelId, PanelIdAllocator, ProjectId, ProjectSnapshot, SideViewId,
+    LogicalSize, PanelGroupId, PanelId, PanelIdAllocator, ProjectId, ProjectSnapshot, SideViewId,
 };
 
 use crate::app_shell::global_close::GlobalCloseClient;
@@ -107,6 +108,15 @@ pub(crate) use commands::TerminalPanelLauncher;
 
 /// Explorer 文件树键盘上下文；快捷键目录与视图动作共用。
 pub(crate) const EXPLORER_KEY_CONTEXT: &str = "ExplorerSideView";
+
+/// 标题栏下方的内容区尺寸；侧栏高度与分屏校验都必须扣除标题栏。
+pub(super) fn content_viewport_size(window: &Window) -> LogicalSize {
+    let viewport = window.viewport_size();
+    LogicalSize::new(
+        f32::from(viewport.width),
+        (f32::from(viewport.height) - titlebar::TITLE_BAR_HEIGHT).max(0.0),
+    )
+}
 
 gpui::actions!(
     slterm_app_root,
@@ -297,6 +307,12 @@ pub(crate) struct AppRoot {
     /// 测试注入的 home：导航会话扫描不读进程环境。
     #[cfg(all(test, feature = "gpui-test-support"))]
     session_home_for_test: Option<std::path::PathBuf>,
+    /// 虚拟窗口无法执行原生 NC 控制区；测试只记录标题栏命令。
+    #[cfg(all(test, feature = "gpui-test-support"))]
+    pub(crate) titlebar_commands: Vec<titlebar::TitleBarCommand>,
+    /// 虚拟窗口没有原生系统菜单；测试只记录请求次数。
+    #[cfg(all(test, feature = "gpui-test-support"))]
+    pub(crate) titlebar_system_menu_requests: usize,
     /// 最近一次 Explorer 根同步对应的快照代次；渲染只在差异时延迟接线。
     side_view_roots_generation: Option<u64>,
     project_writer: Option<WorkspaceWriterClient>,
@@ -816,6 +832,10 @@ impl AppRoot {
             update_install_arm_for_test: None,
             #[cfg(all(test, feature = "gpui-test-support"))]
             session_home_for_test: None,
+            #[cfg(all(test, feature = "gpui-test-support"))]
+            titlebar_commands: Vec::new(),
+            #[cfg(all(test, feature = "gpui-test-support"))]
+            titlebar_system_menu_requests: 0,
             side_view_roots_generation: None,
             project_writer,
             snapshot_client: None,

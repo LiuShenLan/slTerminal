@@ -168,6 +168,8 @@
 | 移交显式 cwd 未授权时拒绝且不改投项目 | `handover_rejects_unauthorized_cwd` | 已自动化 |
 | 最终退出提交失败后允许知情放弃状态 | `close_final_commit_failure_allows_explicit_abandon`、`application_exit_coordinator_allows_abandon_after_final_commit_failure`、`application_global_abandon_closes_without_clean_shutdown` | 已自动化 |
 | 异常启动先布局后对账且不重复 Panel 或 PTY | `workspace_startup_layout_before_snapshots` | 已自动化 |
+| 自绘标题栏提供拖动区、窗口控制与系统菜单且诊断窗同契约 | `titlebar_text_uses_brand_and_active_project`、`titlebar_renders_project_title_and_window_controls`、`titlebar_buttons_dispatch_window_commands`、`titlebar_right_click_requests_system_menu`、`diagnostic_window_renders_a_title_bar` | 已自动化 |
+| 从应用目录启动时初始根回退用户主目录且不静默删除应用目录项目 | `startup_root_avoids_the_executable_directory`、`startup_root_keeps_a_shell_working_directory_outside_the_application_directory`、`application_directory_project_notice_opens_and_keep_preserves_project`、`application_directory_project_notice_remove_uses_project_close_chain` | 已自动化 |
 | 启动维护失败只提供脱敏诊断与显式重试 | `diagnostic_messages_are_localized_and_sanitized`、`retry_button_returns_retry_without_starting_workspace`、`closing_diagnostic_returns_exit`、`retry_loop_reenters_same_startup_with_original_cwd`、`diagnostic_init_excludes_settings_recovery_and_background_effects`、`open_failure_requests_quit` | 已自动化 |
 
 ### Document

@@ -294,11 +294,11 @@ fn sidebar_ratio_divider_drag_and_double_click_reset(cx: &mut TestAppContext) {
         .debug_bounds("app-root-sidebar-ratio-divider")
         .unwrap();
     let start = divider.center();
-    let viewport_height = window.update(|window, _| window.viewport_size().height);
+    let viewport_height = content_viewport(&mut window).height;
 
     window.simulate_mouse_down(start, MouseButton::Left, Modifiers::default());
     draw_frame(&mut window);
-    let target = gpui::point(start.x, start.y + viewport_height * 0.1);
+    let target = gpui::point(start.x, start.y + gpui::px(viewport_height * 0.1));
     window.simulate_mouse_move(target, MouseButton::Left, Modifiers::default());
     draw_frame(&mut window);
     let ratio = root.read_with(cx, |root, _| root.side_views.state().ratio());
@@ -464,7 +464,7 @@ fn sidebar_clamped_ratio_keyboard_uses_visible_ratio(cx: &mut TestAppContext) {
     window.simulate_keystrokes("up");
     draw_frame(&mut window);
 
-    let expected = 478.0 / 600.0 - 0.02;
+    let expected = 442.0 / 564.0 - 0.02;
     let actual = root.read_with(cx, |root, _| root.side_views.state().ratio());
     assert!(
         (actual - expected).abs() <= 0.000_001,
@@ -546,7 +546,7 @@ fn sidebar_clamped_ratio_drag_uses_visible_ratio(cx: &mut TestAppContext) {
     window.simulate_mouse_up(target, MouseButton::Left, Modifiers::default());
     draw_frame(&mut window);
 
-    let expected = 478.0 / 600.0 - 0.1;
+    let expected = 382.0 / 564.0;
     let actual = root.read_with(cx, |root, _| root.side_views.state().ratio());
     assert!(
         (actual - expected).abs() <= 0.000_001,
@@ -670,7 +670,7 @@ fn activity_bar_lower_group_is_anchored_to_bottom(cx: &mut TestAppContext) {
     let settings = window
         .debug_bounds("app-root-settings-button")
         .expect("活动栏底部必须保留固定配置按钮");
-    let viewport = window.update(|window, _| window.viewport_size());
+    let window_height = window.update(|window, _| f32::from(window.viewport_size().height));
     assert!(lower.origin.y > upper.origin.y);
     // 固定配置按钮占底部：下按钮组与其相隔 4 像素上边距，按钮自身保留 8 像素窗底内边距。
     assert!(
@@ -680,9 +680,8 @@ fn activity_bar_lower_group_is_anchored_to_bottom(cx: &mut TestAppContext) {
         settings.origin.y
     );
     assert!(
-        (f32::from(viewport.height) - f32::from(settings.bottom()) - 8.0).abs() <= 1.0,
-        "配置按钮必须贴齐活动栏底部并保留 8 像素内边距（viewport={:?}, settings.bottom={}）",
-        viewport.height,
+        (window_height - f32::from(settings.bottom()) - 8.0).abs() <= 1.0,
+        "配置按钮必须贴齐窗口底部并保留 8 像素内边距（window={window_height}, settings.bottom={}）",
         settings.bottom()
     );
 
@@ -1614,14 +1613,13 @@ fn production_sidebar_dual_slots_preserve_instances_across_hide(cx: &mut TestApp
 
     let upper = window.debug_bounds("app-root-side-view-nav").unwrap();
     let lower = window.debug_bounds("app-root-side-view-explorer").unwrap();
-    let viewport = window.update(|window, _| window.viewport_size());
+    let viewport = content_viewport(&mut window);
     assert!(upper.origin.y < lower.origin.y);
     assert!(
-        (f32::from(upper.size.height) - f32::from(viewport.height) * 0.5).abs() <= 1.0,
+        (f32::from(upper.size.height) - viewport.height * 0.5).abs() <= 1.0,
         "上槽必须采用组织状态比例"
     );
-    let expected_lower =
-        f32::from(viewport.height) - f32::from(upper.size.height) - slterm_split::DIVIDER_GAP;
+    let expected_lower = viewport.height - f32::from(upper.size.height) - slterm_split::DIVIDER_GAP;
     assert!(
         (f32::from(lower.size.height) - expected_lower).abs() <= 1.0,
         "下槽必须接收扣除比例槽与分隔线后的空间"

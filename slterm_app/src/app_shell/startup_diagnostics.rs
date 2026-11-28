@@ -8,7 +8,7 @@ use gpui::{
     Render, Styled as _, Window, div, px,
 };
 use gpui_component::{
-    ActiveTheme as _, Root,
+    ActiveTheme as _, Root, TitleBar,
     button::{Button, ButtonVariants as _},
 };
 
@@ -209,15 +209,13 @@ impl Render for StartupDiagnosticView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         let language = cx.global::<Settings>().language;
         let running = self.abandon == AbandonState::Running;
-        let mut view = div()
-            .size_full()
+        let mut content = div()
+            .flex_1()
             .flex()
             .flex_col()
             .items_center()
             .justify_center()
             .gap(px(18.0))
-            .bg(cx.theme().background)
-            .text_color(cx.theme().foreground)
             .child(
                 div()
                     .debug_selector(|| "startup-diagnostics-title".to_owned())
@@ -233,30 +231,41 @@ impl Render for StartupDiagnosticView {
                     .child(diagnostic_message(&self.failure, language)),
             );
         if self.abandon_stage().is_some() && self.paths.is_some() {
-            view = view.child(self.abandon_controls(&language, cx));
+            content = content.child(self.abandon_controls(&language, cx));
         }
-        if running {
-            return view;
+        if !running {
+            content = content.child(
+                div()
+                    .flex()
+                    .gap(px(12.0))
+                    .child(
+                        Button::new("startup-diagnostics-retry")
+                            .debug_selector(|| "startup-diagnostics-retry".to_owned())
+                            .label(language.text(Message::StartupDiagnosticsRetry))
+                            .primary()
+                            .on_click(cx.listener(|this, _, window, _| this.retry(window))),
+                    )
+                    .child(
+                        Button::new("startup-diagnostics-exit")
+                            .debug_selector(|| "startup-diagnostics-exit".to_owned())
+                            .label(language.text(Message::StartupDiagnosticsExit))
+                            .ghost()
+                            .on_click(cx.listener(|_, _, window, _| window.remove_window())),
+                    ),
+            );
         }
-        view.child(
-            div()
-                .flex()
-                .gap(px(12.0))
-                .child(
-                    Button::new("startup-diagnostics-retry")
-                        .debug_selector(|| "startup-diagnostics-retry".to_owned())
-                        .label(language.text(Message::StartupDiagnosticsRetry))
-                        .primary()
-                        .on_click(cx.listener(|this, _, window, _| this.retry(window))),
-                )
-                .child(
-                    Button::new("startup-diagnostics-exit")
-                        .debug_selector(|| "startup-diagnostics-exit".to_owned())
-                        .label(language.text(Message::StartupDiagnosticsExit))
-                        .ghost()
-                        .on_click(cx.listener(|_, _, window, _| window.remove_window())),
-                ),
-        )
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(cx.theme().background)
+            .text_color(cx.theme().foreground)
+            .child(
+                div()
+                    .debug_selector(|| "startup-diagnostics-titlebar".to_owned())
+                    .child(TitleBar::new().child(div().text_sm().child(crate::brand::NAME))),
+            )
+            .child(content)
     }
 }
 
@@ -625,5 +634,19 @@ mod tests {
             .count();
         assert_eq!(archive, 1, "删除前必须留有整库诊断副本");
         drop(view);
+    }
+
+    /// 诊断窗与主窗口共享自绘标题栏契约，不再出现无拖动/无控制钮的窗口。
+    #[gpui::test]
+    fn diagnostic_window_renders_a_title_bar(cx: &mut TestAppContext) {
+        let (_view, mut window, _outcome) =
+            open_diagnostic(cx, StartupFailure::Domain(DomainRecoveryFailure::Database));
+        assert!(
+            window
+                .debug_bounds("startup-diagnostics-titlebar")
+                .is_some(),
+            "诊断窗必须渲染标题栏"
+        );
+        assert!(window.debug_bounds("startup-diagnostics-title").is_some());
     }
 }

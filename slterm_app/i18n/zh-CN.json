@@ -4,6 +4,12 @@
     "choose": "选择…",
     "copy_suffix": "副本"
   },
+  "window": {
+    "minimize": "最小化",
+    "maximize": "最大化",
+    "restore": "还原",
+    "close": "关闭窗口"
+  },
   "gitshow": {
     "loading": "正在加载固定版本…",
     "read_failed": "固定版本对象不可用。",
