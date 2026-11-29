@@ -129,6 +129,11 @@ fn restore_and_foreground(hwnd: isize) {
 fn restore_and_foreground(_hwnd: isize) {}
 
 /// 原生窗口句柄(单窗语义下进程级唯一);虚拟窗口(测试)返回 None。
+/// 任一 GPUI 窗口的原生句柄：主窗图标与诊断窗共用的显式入口。
+pub(crate) fn window_hwnd_for(window: &Window) -> Option<isize> {
+    native_window_hwnd(window)
+}
+
 fn native_window_hwnd(window: &Window) -> Option<isize> {
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
     let native = HasWindowHandle::window_handle(window).ok()?;

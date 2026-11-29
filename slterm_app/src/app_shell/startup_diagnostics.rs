@@ -349,6 +349,21 @@ pub(crate) fn run_domain(failure: DomainRecoveryFailure, paths: AppPaths) -> She
     run_failure(StartupFailure::Domain(failure), paths)
 }
 
+/// 诊断窗装配单点：生产传系统端口，测试传假端口，图标调用可被记录。
+fn prepare_diagnostic_window(
+    window: &mut Window,
+    cx: &mut App,
+    failure: StartupFailure,
+    paths: Option<AppPaths>,
+    outcome: Rc<Cell<ShellRunOutcome>>,
+    windows: &dyn crate::platform::windows_integration::WindowsIntegration,
+) -> gpui::Entity<StartupDiagnosticView> {
+    window.set_window_title(crate::brand::NAME);
+    super::windowing::apply_window_icon(window, windows);
+    install_window_close(window, cx);
+    cx.new(|cx| StartupDiagnosticView::new(failure, paths, outcome, cx))
+}
+
 fn run_failure(failure: StartupFailure, paths: AppPaths) -> ShellRunOutcome {
     let outcome = Rc::new(Cell::new(ShellRunOutcome::Exit));
     let view_outcome = outcome.clone();
@@ -360,11 +375,14 @@ fn run_failure(failure: StartupFailure, paths: AppPaths) -> ShellRunOutcome {
         let mut options = super::windowing::workspace_window_options(cx, true, None);
         let deferred_show = crate::platform::startup::first_frame::defer_show(&mut options);
         let result = cx.open_window(options, move |window, cx| {
-            window.set_window_title(crate::brand::NAME);
-            install_window_close(window, cx);
-            let view = cx.new(|cx| {
-                StartupDiagnosticView::new(failure, Some(paths), view_outcome.clone(), cx)
-            });
+            let view = prepare_diagnostic_window(
+                window,
+                cx,
+                failure,
+                Some(paths),
+                view_outcome.clone(),
+                &crate::platform::windows_integration::SystemWindowsIntegration,
+            );
             cx.new(|cx| Root::new(view, window, cx))
         });
         handle_open_result(
@@ -381,10 +399,11 @@ fn run_failure(failure: StartupFailure, paths: AppPaths) -> ShellRunOutcome {
 mod tests {
     use std::cell::Cell;
     use std::rc::Rc;
+    use std::sync::Arc;
 
-    use gpui::{
-        AppContext as _, Entity, Modifiers, MouseButton, TestAppContext, VisualTestContext,
-    };
+    use crate::platform::windows_integration::FakeWindowsIntegration;
+
+    use gpui::{Entity, Modifiers, MouseButton, TestAppContext, VisualTestContext};
     use gpui_component::Root;
 
     use super::{ShellRunOutcome, StartupDiagnosticView, StartupFailure, diagnostic_message};
@@ -413,6 +432,20 @@ mod tests {
         VisualTestContext,
         Rc<Cell<ShellRunOutcome>>,
     ) {
+        let fake = Arc::new(FakeWindowsIntegration::default());
+        open_diagnostic_with_port(cx, failure, paths, fake)
+    }
+
+    fn open_diagnostic_with_port(
+        cx: &mut TestAppContext,
+        failure: StartupFailure,
+        paths: Option<slterm_path::AppPaths>,
+        windows: Arc<FakeWindowsIntegration>,
+    ) -> (
+        Entity<StartupDiagnosticView>,
+        VisualTestContext,
+        Rc<Cell<ShellRunOutcome>>,
+    ) {
         cx.update(|cx| {
             gpui_component::init(cx);
             cx.set_global(crate::app_shell::config::Settings::default());
@@ -422,8 +455,14 @@ mod tests {
         let mut slot = None;
         let window_size = cx.update(|cx| gpui::Bounds::maximized(None, cx).size);
         let window = cx.open_window(window_size, |window, cx| {
-            super::install_window_close(window, cx);
-            let view = cx.new(|cx| StartupDiagnosticView::new(failure, paths, outcome.clone(), cx));
+            let view = super::prepare_diagnostic_window(
+                window,
+                cx,
+                failure,
+                paths,
+                outcome.clone(),
+                windows.as_ref(),
+            );
             slot = Some(view.clone());
             Root::new(view, window, cx)
         });
@@ -648,5 +687,22 @@ mod tests {
             "诊断窗必须渲染标题栏"
         );
         assert!(window.debug_bounds("startup-diagnostics-title").is_some());
+    }
+
+    /// 诊断窗与主窗共用图标端口；虚拟窗口无原生句柄也必须留下调用记录。
+    #[gpui::test]
+    fn diagnostic_window_applies_the_icon_through_the_platform_port(cx: &mut TestAppContext) {
+        let fake = Arc::new(FakeWindowsIntegration::default());
+        let (_view, _window, _outcome) = open_diagnostic_with_port(
+            cx,
+            StartupFailure::Domain(DomainRecoveryFailure::Database),
+            None,
+            fake.clone(),
+        );
+        assert_eq!(
+            fake.take_window_icon_calls(),
+            vec![None],
+            "诊断窗必须调用同一窗口图标端口"
+        );
     }
 }

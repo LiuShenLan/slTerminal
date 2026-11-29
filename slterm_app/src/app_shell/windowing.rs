@@ -13,6 +13,7 @@ use super::SltermShellEvent;
 use super::app_root::{AppRoot, AppRootServices};
 use crate::brand;
 use crate::platform::startup::first_frame;
+use crate::platform::windows_integration::WindowsIntegration;
 use slterm_path::CanonicalPath;
 use slterm_workspace::PanelIdAllocator;
 
@@ -134,6 +135,13 @@ pub(crate) struct InitialWindowSpec {
     pub(crate) regular_start: bool,
 }
 
+/// 任一窗口（主窗、诊断窗）的图标设置；不依赖已发布的主窗 HWND。
+pub(crate) fn apply_window_icon(window: &gpui::Window, windows: &dyn WindowsIntegration) {
+    if let Err(error) = windows.set_window_icon(crate::windowing::focus::window_hwnd_for(window)) {
+        log::warn!("窗口图标设置失败: {error}");
+    }
+}
+
 pub(crate) fn open_initial_window(cx: &mut App, initial: InitialWindowSpec) {
     let InitialWindowSpec {
         shell_rx,
@@ -151,10 +159,12 @@ pub(crate) fn open_initial_window(cx: &mut App, initial: InitialWindowSpec) {
     // 静默窗口不曝光,defer_show 自然返回 false,不进 present-then-show。
     let deferred_show = first_frame::defer_show(&mut options);
     let control_open = services.global_close.clone();
+    let windows_for_icon = services.windows.clone();
     let result = cx.open_window(options, move |window, cx| {
         window.set_window_title(brand::NAME);
         // HWND 发布单点:任务栏闪烁/进度经 facade 查询。
         crate::windowing::focus::publish_window(window);
+        apply_window_icon(window, windows_for_icon.as_ref());
         // 系统关机/注销取消本次会话结束并投递统一关闭链；保存完成后进程退出。
         if let Some(hwnd) = crate::windowing::focus::published_hwnd() {
             let session_events = shell_events.clone();

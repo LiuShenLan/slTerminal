@@ -165,6 +165,8 @@ rusqlite = { version = "=0.41.0", features = ["trace"] }
 [build-dependencies]
 # i18n 静态生成器:目录遍历由语言注册表驱动,故构建期依赖设置 crate。
 slterm-settings = { path = "../slterm_settings" }
+# Windows exe 资源嵌入；复用 gpui 已在依赖图中的同一资源编译器。
+embed-resource = "3"
 # 翻译目录 JSON 解析(嵌套键展平 + 类型拒绝)。
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

@@ -12,6 +12,24 @@ fn titlebar_text_uses_brand_and_active_project() {
     );
 }
 
+/// 图标设置接受目标窗口本身，不依赖已发布的主窗 HWND 或 WindowOptions.icon。
+#[gpui::test]
+fn window_icon_uses_the_target_window_handle(cx: &mut TestAppContext) {
+    let fake = std::sync::Arc::new(
+        crate::platform::windows_integration::FakeWindowsIntegration::default(),
+    );
+    let (_root, mut window) =
+        super::nav::open_root_with_windows(cx, AppRootPersistence::empty(None), fake.clone());
+    window.update(|window, _| {
+        crate::app_shell::windowing::apply_window_icon(window, fake.as_ref());
+    });
+    assert_eq!(
+        fake.take_window_icon_calls(),
+        vec![None],
+        "虚拟窗口无原生句柄也必须走同一端口；生产由平台实现落 WM_SETICON"
+    );
+}
+
 #[gpui::test]
 fn titlebar_renders_project_title_and_window_controls(cx: &mut TestAppContext) {
     let temp = tempfile::tempdir().unwrap();

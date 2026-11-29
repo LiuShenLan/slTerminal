@@ -19,4 +19,21 @@ fn main() {
         &Path::new(&env::var("OUT_DIR").unwrap()).join("translations.rs"),
     )
     .unwrap_or_else(|error| panic!("translation catalog validation failed: {error}"));
+
+    embed_windows_icon();
+}
+
+/// Windows exe 资源组 ID 固定为 1；GPUI class icon 与 WM_SETICON 都取同一帧集。
+fn embed_windows_icon() {
+    if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
+        return;
+    }
+    let root = Path::new(&env::var("CARGO_MANIFEST_DIR").unwrap()).join("..");
+    let resource = root.join("assets/app-icon.rc");
+    let icon = root.join("assets/app-icon.ico");
+    println!("cargo:rerun-if-changed={}", resource.display());
+    println!("cargo:rerun-if-changed={}", icon.display());
+    embed_resource::compile(resource, embed_resource::NONE)
+        .manifest_optional()
+        .unwrap_or_else(|error| panic!("Windows icon resource embed failed: {error}"));
 }

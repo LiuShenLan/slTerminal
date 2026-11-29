@@ -47,6 +47,15 @@ pub(crate) trait WindowsIntegration: Send + Sync {
     /// 任务栏进度；无原生窗口句柄时静默跳过。
     fn set_taskbar_progress(&self, hwnd: Option<isize>, progress: crate::taskbar::TaskProgress);
 
+    /// 从 exe 资源 ID 1 设置窗口大/小图标；无原生句柄或非 Windows 返回错误。
+    fn set_window_icon(&self, hwnd: Option<isize>) -> std::io::Result<()> {
+        let _ = hwnd;
+        Err(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "平台不支持窗口图标",
+        ))
+    }
+
     /// 另存为的原生目标选择；取消返回 None。只能在后台执行体调用。
     fn pick_save_target(
         &self,
@@ -242,6 +251,10 @@ impl WindowsIntegration for SystemWindowsIntegration {
         if let Some(hwnd) = hwnd {
             crate::taskbar::apply(hwnd, progress);
         }
+    }
+
+    fn set_window_icon(&self, hwnd: Option<isize>) -> std::io::Result<()> {
+        crate::platform::window_icon::apply(hwnd)
     }
 
     fn pick_save_target(
@@ -492,6 +505,7 @@ struct FakeState {
     fail_writes: bool,
     blur_support: BlurSupport,
     taskbar_progress: Vec<crate::taskbar::TaskProgress>,
+    window_icon_calls: Vec<Option<isize>>,
     save_target: Option<PathBuf>,
     folder_target: Option<PathBuf>,
     open_file_target: Option<PathBuf>,
@@ -511,6 +525,7 @@ impl Default for FakeState {
             fail_writes: false,
             blur_support: BlurSupport::Native,
             taskbar_progress: Vec::new(),
+            window_icon_calls: Vec::new(),
             save_target: None,
             folder_target: None,
             open_file_target: None,
@@ -535,6 +550,11 @@ impl FakeWindowsIntegration {
     /// 取走已投递的任务栏进度序列。
     pub(crate) fn take_taskbar_progress(&self) -> Vec<crate::taskbar::TaskProgress> {
         std::mem::take(&mut self.lock().taskbar_progress)
+    }
+
+    /// 取走窗口图标设置调用；None 表示虚拟窗口无原生句柄。
+    pub(crate) fn take_window_icon_calls(&self) -> Vec<Option<isize>> {
+        std::mem::take(&mut self.lock().window_icon_calls)
     }
 
     /// 设定另存为目标选择的固定答案；None = 用户取消。
@@ -644,6 +664,11 @@ impl WindowsIntegration for FakeWindowsIntegration {
 
     fn set_taskbar_progress(&self, _hwnd: Option<isize>, progress: crate::taskbar::TaskProgress) {
         self.lock().taskbar_progress.push(progress);
+    }
+
+    fn set_window_icon(&self, hwnd: Option<isize>) -> std::io::Result<()> {
+        self.lock().window_icon_calls.push(hwnd);
+        Ok(())
     }
 
     fn pick_save_target(

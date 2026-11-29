@@ -45,6 +45,11 @@ $script:SourceRoots = @(
     (Join-Path $script:RepoRoot 'vendor/tree-sitter-json5'),
     (Join-Path $script:RepoRoot 'vendor/tree-sitter-dockerfile'),
     (Join-Path $script:RepoRoot 'slterm_terminal/vendor/conpty'),
+    (Join-Path $script:RepoRoot 'assets/app-icon.ico'),
+    (Join-Path $script:RepoRoot 'assets/app-icon.png'),
+    (Join-Path $script:RepoRoot 'assets/app-icon.rc'),
+    (Join-Path $script:RepoRoot 'assets/icons'),
+    (Join-Path $script:RepoRoot 'assets/cli-svg'),
     (Join-Path $script:RepoRoot 'assets/runtime-api-v2.schema.json'),
     (Join-Path $script:RepoRoot 'rust-toolchain.toml'),
     (Join-Path $script:RepoRoot 'Cargo.toml'),
@@ -288,8 +293,45 @@ function Resolve-PackageSources([string] $BuildRoot) {
     return @($resolved)
 }
 
+# ICO 合同:七帧 PNG、尺寸固定、单帧不超过 256px;发布链不依赖未校验资产。
+function Assert-AppIcon {
+    $path = Join-Path $script:RepoRoot 'assets/app-icon.ico'
+    if (-not (Test-Path -LiteralPath $path -PathType Leaf)) {
+        throw "缺少应用图标资产:$path"
+    }
+    $bytes = [IO.File]::ReadAllBytes($path)
+    if ($bytes.Length -lt 6) { throw 'app-icon.ico 头部截断' }
+    $reserved = [BitConverter]::ToUInt16($bytes, 0)
+    $kind = [BitConverter]::ToUInt16($bytes, 2)
+    $count = [BitConverter]::ToUInt16($bytes, 4)
+    if ($reserved -ne 0 -or $kind -ne 1) { throw 'app-icon.ico 不是 ICO 容器' }
+    $expected = @(16, 24, 32, 48, 64, 128, 256)
+    if ($count -ne $expected.Count) {
+        throw "app-icon.ico 帧数必须是 $($expected.Count),当前 $count"
+    }
+    $pngMagic = [byte[]](0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A)
+    for ($index = 0; $index -lt $count; $index++) {
+        $entry = 6 + $index * 16
+        if ($entry + 16 -gt $bytes.Length) { throw 'app-icon.ico 目录截断' }
+        $width = if ($bytes[$entry] -eq 0) { 256 } else { [int]$bytes[$entry] }
+        if ($width -ne $expected[$index]) {
+            throw "app-icon.ico 帧顺序/尺寸错误:第 $index 帧为 $width"
+        }
+        $offset = [BitConverter]::ToUInt32($bytes, $entry + 12)
+        if ($offset + $pngMagic.Length -gt $bytes.Length) {
+            throw "app-icon.ico $width px 帧越界"
+        }
+        for ($byteIndex = 0; $byteIndex -lt $pngMagic.Length; $byteIndex++) {
+            if ($bytes[$offset + $byteIndex] -ne $pngMagic[$byteIndex]) {
+                throw "app-icon.ico $width px 帧不是 PNG 压缩"
+            }
+        }
+    }
+}
+
 # 加载即校验:脚本内成员表是新鲜度与哈希判据的输入,漂移必须立即报红。
 Assert-WorkspaceMembers
+Assert-AppIcon
 
 if ($LibraryOnly) {
     return

@@ -279,6 +279,28 @@ function Invoke-ManifestSelfTest {
     . (Join-Path $repoRoot 'scripts/build-windows-product.ps1') -LibraryOnly
     Assert-WorkspaceMembers
 
+    # 应用图标:清单校验存在,生成器合同可复现,图标输入全部参与新鲜度。
+    if ($null -eq (Get-Command 'Assert-AppIcon' -ErrorAction SilentlyContinue)) {
+        throw '缺少应用图标门禁函数:Assert-AppIcon'
+    }
+    Assert-AppIcon
+    & python (Join-Path $repoRoot 'scripts/generate-app-icon.py') '--check'
+    if ($LASTEXITCODE -ne 0) {
+        throw "应用图标生成器校验失败(exit $LASTEXITCODE)"
+    }
+    foreach ($name in @(
+            'assets/app-icon.png',
+            'assets/app-icon.ico',
+            'assets/app-icon.rc',
+            'assets/icons',
+            'assets/cli-svg'
+        )) {
+        $path = Join-Path $repoRoot $name
+        if ($script:SourceRoots -notcontains $path) {
+            throw "构建新鲜度输入缺少应用图标资产:$name"
+        }
+    }
+
     $sources = @(Resolve-PackageSources (Join-Path $repoRoot 'target/manifest-selftest-build'))
     $duplicates = @($sources | Group-Object PackagePath | Where-Object { $_.Count -gt 1 })
     if ($duplicates.Count -ne 0) {
