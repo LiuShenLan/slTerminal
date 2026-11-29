@@ -74,7 +74,8 @@ pub(crate) fn bridge_theme_accent(cx: &mut App) {
     let accent: Hsla = crate::gpui_terminal::colors::from_rgb8(settings.editor_theme.accent).into();
     let theme = Theme::global_mut(cx);
     theme.accent = accent;
-    theme.tokens.accent = accent.into();
+    // 只换颜色，保留组件库为 accent token 准备的弱化背景，避免 hover 变成实心块。
+    theme.tokens.accent.color = accent;
 }
 
 /// 按当前不透明度重算壳色 token。
@@ -131,10 +132,16 @@ mod accent_bridge_tests {
         cx.update(|cx| {
             gpui_component::init(cx);
             Theme::change(ThemeMode::Dark, None, cx);
+            let accent_background = cx.theme().tokens.accent.background;
             cx.set_global(settings);
             bridge_theme_accent(cx);
             assert_eq!(cx.theme().accent, expected);
             assert_eq!(cx.theme().tokens.accent.color, expected);
+            assert_eq!(
+                cx.theme().tokens.accent.background,
+                accent_background,
+                "桥接只换颜色，不得把组件 hover 背景变成实心 accent"
+            );
         });
     }
 }
