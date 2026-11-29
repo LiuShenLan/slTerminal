@@ -1131,34 +1131,39 @@ impl AppRoot {
         if self.project_relocation_in_flight.is_some() {
             return Err(AppRootError::ProjectRelocationInFlight);
         }
-        if !self.project_closes.is_empty()
-            || self.terminal_closes.values().any(|close| {
-                matches!(
-                    close.coordinator.phase(),
-                    slterm_workspace::ClosePhase::Running(
-                        slterm_workspace::CloseStage::Save
-                            | slterm_workspace::CloseStage::CommitState
-                    ) | slterm_workspace::ClosePhase::Failed(
-                        slterm_workspace::CloseStage::CommitState
-                    )
-                )
-            })
-            || self.terminal_close_batches.values().any(|close| {
-                matches!(
-                    close.coordinator.phase(),
-                    slterm_workspace::ClosePhase::Running(
-                        slterm_workspace::CloseStage::Save
-                            | slterm_workspace::CloseStage::CommitState
-                    ) | slterm_workspace::ClosePhase::Failed(
-                        slterm_workspace::CloseStage::CommitState
-                    )
-                )
-            })
-        {
+        if self.close_facts_block_snapshot_commands() {
             Err(AppRootError::ProjectSnapshotCommitInFlight)
         } else {
             Ok(())
         }
+    }
+
+    /// 只有仍在提交前序或结果未知的关闭事实阻塞项目快照命令；
+    /// 清理阶段失败只限制自身重试与同根冲突。
+    pub(super) fn close_facts_block_snapshot_commands(&self) -> bool {
+        self.project_closes.values().any(|close| {
+            matches!(
+                close.coordinator.phase(),
+                slterm_workspace::ClosePhase::Running(_)
+                    | slterm_workspace::ClosePhase::Failed(
+                        slterm_workspace::CloseStage::CommitState
+                    )
+            )
+        }) || self.terminal_closes.values().any(|close| {
+            matches!(
+                close.coordinator.phase(),
+                slterm_workspace::ClosePhase::Running(
+                    slterm_workspace::CloseStage::Save | slterm_workspace::CloseStage::CommitState
+                ) | slterm_workspace::ClosePhase::Failed(slterm_workspace::CloseStage::CommitState)
+            )
+        }) || self.terminal_close_batches.values().any(|close| {
+            matches!(
+                close.coordinator.phase(),
+                slterm_workspace::ClosePhase::Running(
+                    slterm_workspace::CloseStage::Save | slterm_workspace::CloseStage::CommitState
+                ) | slterm_workspace::ClosePhase::Failed(slterm_workspace::CloseStage::CommitState)
+            )
+        })
     }
 
     /// 项目快照命令与局部关闭共享启动恢复屏障，但显式目录打开不受此限制。

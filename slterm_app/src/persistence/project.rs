@@ -160,13 +160,20 @@ impl WorkspaceDatabase {
             .iter()
             .map(|project| project.id.as_str())
             .collect::<BTreeSet<_>>();
-        let retained_project_id = retained_project.map(|project_id| project_id.to_string());
+        // 未完成关闭事实的项目必须保留到显式清理或知情放弃；
+        // 初始关闭提交的目标尚未登记，由 retained_project 额外并入。
+        let mut retained_projects = unfinished_project_close_ids(transaction)?;
+        if let Some(project_id) = retained_project {
+            retained_projects.insert(project_id);
+        }
         for stale_id in stored_ids
             .iter()
             .filter(|id| !desired_ids.contains(id.as_str()))
         {
-            // 项目关闭的初始提交只保存其他项目，目标项目留待 cleanup 级联删除。
-            if retained_project_id.as_deref() == Some(stale_id.as_str()) {
+            if retained_projects
+                .iter()
+                .any(|project_id| project_id.to_string() == *stale_id)
+            {
                 continue;
             }
             transaction.execute("DELETE FROM projects WHERE project_id = ?1", [stale_id])?;
@@ -284,7 +291,7 @@ impl WorkspaceDatabase {
             .collect::<BTreeSet<_>>();
         let retained_terminal_ids = stored_snapshot
             .terminals()
-            .filter(|terminal| Some(terminal.project_id()) == retained_project)
+            .filter(|terminal| retained_projects.contains(&terminal.project_id()))
             .map(|terminal| terminal.id().to_string())
             .collect::<BTreeSet<_>>();
         let mut statement = transaction.prepare("SELECT terminal_id FROM terminals")?;
@@ -330,22 +337,17 @@ impl WorkspaceDatabase {
             .documents()
             .map(|(id, _)| id)
             .collect::<BTreeSet<_>>();
-        let retained_document_ids = retained_project
-            .and_then(|project_id| stored_snapshot.registry().project(project_id))
-            .map(|project| {
-                project
-                    .layout()
-                    .view_keys()
-                    .into_iter()
-                    .filter_map(|view| match view {
-                        slterm_workspace::ViewKey::Editor { document_id, .. }
-                        | slterm_workspace::ViewKey::Markdown { document_id, .. }
-                        | slterm_workspace::ViewKey::Diff { document_id, .. } => Some(document_id),
-                        _ => None,
-                    })
-                    .collect::<BTreeSet<_>>()
+        let retained_document_ids = retained_projects
+            .iter()
+            .filter_map(|project_id| stored_snapshot.registry().project(*project_id))
+            .flat_map(|project| project.layout().view_keys())
+            .filter_map(|view| match view {
+                slterm_workspace::ViewKey::Editor { document_id, .. }
+                | slterm_workspace::ViewKey::Markdown { document_id, .. }
+                | slterm_workspace::ViewKey::Diff { document_id, .. } => Some(document_id),
+                _ => None,
             })
-            .unwrap_or_default();
+            .collect::<BTreeSet<_>>();
         for (stored_id, _) in stored_snapshot.documents() {
             if !desired_document_ids.contains(&stored_id)
                 && !retained_document_ids.contains(&stored_id)
@@ -380,7 +382,9 @@ impl WorkspaceDatabase {
             .database
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let snapshot = load_project_snapshot_from(&transaction)?;
+        let (registry, terminals, documents) = decode_project_snapshot_from(&transaction)?;
+        let excluded = unfinished_project_close_ids(&transaction)?;
+        let snapshot = exclude_unfinished_projects(registry, terminals, documents, &excluded)?;
         transaction.commit()?;
         Ok(snapshot)
     }
@@ -393,6 +397,9 @@ impl WorkspaceDatabase {
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let (registry, terminals, documents) = decode_project_snapshot_from(&transaction)?;
+        let excluded = unfinished_project_close_ids(&transaction)?;
+        let (registry, terminals, documents) =
+            exclude_unfinished_project_facts(registry, terminals, documents, &excluded)?;
         let snapshot = ProjectSnapshot::recover_with_documents(registry, terminals, documents)?;
         transaction.commit()?;
         Ok(snapshot)
@@ -406,6 +413,88 @@ fn load_project_snapshot_from(
     Ok(ProjectSnapshot::restore_with_documents(
         registry, terminals, documents,
     )?)
+}
+
+/// 未完成项目关闭事实的目标身份；提交前意图不属于重启排除面。
+fn unfinished_project_close_ids(
+    connection: &Connection,
+) -> Result<BTreeSet<ProjectId>, ProjectStoreError> {
+    let mut statement = connection.prepare(
+        "SELECT project_id FROM close_intents \
+         WHERE scope = 'project' AND project_id IS NOT NULL \
+         AND commit_status NOT IN ('collected', 'completed')",
+    )?;
+    let rows = statement
+        .query_map([], |row| row.get::<_, String>(0))?
+        .collect::<Result<Vec<_>, _>>()?;
+    rows.into_iter()
+        .map(|id| ProjectId::from_str(&id).map_err(|_| ProjectStoreError::CorruptRecord))
+        .collect()
+}
+
+fn exclude_unfinished_projects(
+    registry: ProjectRegistry,
+    terminals: Vec<TerminalRecord>,
+    documents: Vec<(DocumentId, ResolvedPath)>,
+    excluded: &BTreeSet<ProjectId>,
+) -> Result<ProjectSnapshot, ProjectStoreError> {
+    let (registry, terminals, documents) =
+        exclude_unfinished_project_facts(registry, terminals, documents, excluded)?;
+    Ok(ProjectSnapshot::restore_with_documents(
+        registry, terminals, documents,
+    )?)
+}
+
+/// 从启动事实中剔除未完成关闭项目及其独占 Document；保留仍被其他项目引用的共享正文。
+fn exclude_unfinished_project_facts(
+    registry: ProjectRegistry,
+    terminals: Vec<TerminalRecord>,
+    documents: Vec<(DocumentId, ResolvedPath)>,
+    excluded: &BTreeSet<ProjectId>,
+) -> Result<DecodedProjectSnapshot, ProjectStoreError> {
+    if excluded.is_empty() {
+        return Ok((registry, terminals, documents));
+    }
+    let mut excluded_documents = BTreeSet::new();
+    let mut kept = Vec::new();
+    for project in registry.projects() {
+        if excluded.contains(&project.id()) {
+            excluded_documents.extend(document_ids_for(project.layout()));
+        } else {
+            kept.push(project.clone());
+        }
+    }
+    let remaining_documents = kept
+        .iter()
+        .flat_map(|project| document_ids_for(project.layout()))
+        .collect::<BTreeSet<_>>();
+    let active = registry
+        .active()
+        .filter(|id| kept.iter().any(|project| project.id() == *id))
+        .or_else(|| kept.first().map(slterm_workspace::Project::id));
+    let registry = ProjectRegistry::restore(kept, active)?;
+    let terminals = terminals
+        .into_iter()
+        .filter(|terminal| !excluded.contains(&terminal.project_id()))
+        .collect();
+    let documents = documents
+        .into_iter()
+        .filter(|(id, _)| !excluded_documents.contains(id) || remaining_documents.contains(id))
+        .collect();
+    Ok((registry, terminals, documents))
+}
+
+fn document_ids_for(layout: &ProjectLayout) -> BTreeSet<DocumentId> {
+    layout
+        .view_keys()
+        .into_iter()
+        .filter_map(|view| match view {
+            slterm_workspace::ViewKey::Editor { document_id, .. }
+            | slterm_workspace::ViewKey::Markdown { document_id, .. }
+            | slterm_workspace::ViewKey::Diff { document_id, .. } => Some(document_id),
+            _ => None,
+        })
+        .collect()
 }
 
 type DecodedProjectSnapshot = (

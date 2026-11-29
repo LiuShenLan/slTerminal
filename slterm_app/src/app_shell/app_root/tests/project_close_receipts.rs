@@ -180,8 +180,18 @@ fn project_unknown_commit_is_fail_closed_and_drop_cannot_delete_project(cx: &mut
             .unwrap()
             .registry()
             .project(project_id(PROJECT_B))
-            .is_some()
+            .is_none(),
+        "结果未知的关闭事实不得把目标项目重新载入工作区"
     );
+    let retained: i64 = rusqlite::Connection::open(paths.workspace_db_path())
+        .unwrap()
+        .query_row(
+            "SELECT COUNT(*) FROM projects WHERE project_id = ?1",
+            [PROJECT_B],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(retained, 1, "Drop 不得删除未完成关闭项目记录");
 }
 
 #[gpui::test]

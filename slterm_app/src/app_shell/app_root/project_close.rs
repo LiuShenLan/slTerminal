@@ -127,7 +127,14 @@ impl AppRoot {
         if self.hook_drafts.project_has_drafts(id) && !allow_hooks_discard {
             return Err(AppRootError::HooksDraftPending);
         }
-        if !self.project_closes.is_empty()
+        let other_project_close_in_flight = self.project_closes.iter().any(|(other, close)| {
+            *other != id
+                && matches!(
+                    close.coordinator.phase(),
+                    ClosePhase::Running(_) | ClosePhase::Failed(CloseStage::CommitState)
+                )
+        });
+        if other_project_close_in_flight
             || self
                 .terminal_closes
                 .values()

@@ -1197,30 +1197,7 @@ impl AppRoot {
         if self.project_snapshot_recovery_failed {
             return;
         }
-        if !self.project_closes.is_empty()
-            || self.terminal_closes.values().any(|close| {
-                matches!(
-                    close.coordinator.phase(),
-                    slterm_workspace::ClosePhase::Running(
-                        slterm_workspace::CloseStage::Save
-                            | slterm_workspace::CloseStage::CommitState
-                    ) | slterm_workspace::ClosePhase::Failed(
-                        slterm_workspace::CloseStage::CommitState
-                    )
-                )
-            })
-            || self.terminal_close_batches.values().any(|close| {
-                matches!(
-                    close.coordinator.phase(),
-                    slterm_workspace::ClosePhase::Running(
-                        slterm_workspace::CloseStage::Save
-                            | slterm_workspace::CloseStage::CommitState
-                    ) | slterm_workspace::ClosePhase::Failed(
-                        slterm_workspace::CloseStage::CommitState
-                    )
-                )
-            })
-        {
+        if self.close_facts_block_snapshot_commands() {
             self.pending_final_project_snapshot = Some(self.snapshot.clone());
             return;
         }

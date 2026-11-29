@@ -564,7 +564,8 @@ fn project_cleanup_failure_retries_without_rejoining_stopped_sessions(cx: &mut T
             .unwrap()
             .registry()
             .project(project_id(PROJECT_B))
-            .is_some()
+            .is_none(),
+        "未完成关闭项目不得进入启动快照"
     );
 
     fault
@@ -591,5 +592,72 @@ fn project_cleanup_failure_retries_without_rejoining_stopped_sessions(cx: &mut T
         ),
         "清理重试不得再次 join 已停止会话: {retry_message:?}"
     );
+    runtime.shutdown(ControlPlaneCleanup::Succeeded).unwrap();
+}
+
+/// 清理阶段失败的关闭事实不得阻塞其他项目的打开或关闭。
+#[gpui::test]
+fn failed_project_cleanup_does_not_block_other_project_commands(cx: &mut TestAppContext) {
+    const PROJECT_C: &str = "018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0e2c";
+    let temp = tempfile::tempdir().unwrap();
+    let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
+    let (events, _event_rx) = std::sync::mpsc::sync_channel(64);
+    let runtime = WorkspaceWriterRuntime::start_at(&paths, events).unwrap();
+    let persistence =
+        AppRootPersistence::load_with_previous_run(&paths, Some(runtime.client()), None);
+    let (root, mut window, _state) = open_root_with_persistence(cx, persistence);
+    add_project(&root, &mut window, PROJECT_A, "D:/work/a");
+    add_project(&root, &mut window, PROJECT_B, "D:/work/b");
+    new_terminal(&root, &mut window, PROJECT_B, GROUP_B, TERMINAL_B);
+    flush_when_ready(&runtime.client());
+    let fault = rusqlite::Connection::open(paths.workspace_db_path()).unwrap();
+    fault
+        .execute_batch(&format!(
+            "CREATE TRIGGER reject_project_cleanup BEFORE DELETE ON projects \
+             WHEN OLD.project_id = '{PROJECT_B}' \
+             BEGIN SELECT RAISE(ABORT, 'injected project cleanup failure'); END;"
+        ))
+        .unwrap();
+
+    assert!(remove_project(&root, &mut window, PROJECT_B).is_ok());
+    window.run_until_parked();
+    flush_when_ready(&runtime.client());
+    root.read_with(cx, |root, _| {
+        assert_eq!(
+            root.project_closes[&project_id(PROJECT_B)]
+                .coordinator
+                .phase(),
+            ClosePhase::Failed(CloseStage::Cleanup)
+        );
+    });
+
+    add_project(&root, &mut window, PROJECT_C, "D:/work/c");
+    assert!(remove_project(&root, &mut window, PROJECT_A).is_ok());
+    window.run_until_parked();
+    flush_when_ready(&runtime.client());
+    root.read_with(cx, |root, _| {
+        assert!(
+            root.snapshot()
+                .registry()
+                .project(project_id(PROJECT_A))
+                .is_none()
+        );
+        assert!(
+            root.snapshot()
+                .registry()
+                .project(project_id(PROJECT_C))
+                .is_some()
+        );
+        assert_eq!(
+            root.project_closes[&project_id(PROJECT_B)]
+                .coordinator
+                .phase(),
+            ClosePhase::Failed(CloseStage::Cleanup)
+        );
+    });
+
+    fault
+        .execute_batch("DROP TRIGGER reject_project_cleanup")
+        .unwrap();
     runtime.shutdown(ControlPlaneCleanup::Succeeded).unwrap();
 }

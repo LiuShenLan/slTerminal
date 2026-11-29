@@ -875,7 +875,10 @@ fn project_close_commit_retains_target_until_cleanup_and_persists_next_active() 
         assert_eq!(project_rows(&store, "terminals", other), 2);
         assert_eq!(active_project(&store).as_deref(), Some(other));
         let restored = store.load_project_snapshot().unwrap();
-        assert!(restored.registry().project(target_id).is_some());
+        assert!(
+            restored.registry().project(target_id).is_none(),
+            "未完成关闭项目不得进入启动快照"
+        );
         assert_eq!(
             restored
                 .registry()
@@ -902,6 +905,63 @@ fn project_close_commit_retains_target_until_cleanup_and_persists_next_active() 
         let completed = advance(&mut store, &cleaned, CloseCommitStatus::Completed);
         assert_eq!(completed.commit_status, CloseCommitStatus::Completed);
     }
+}
+
+/// 普通项目快照保存不得删除未完成关闭项目的布局、终端与独占 Document。
+#[test]
+fn ordinary_snapshot_save_preserves_unfinished_project_close_facts() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut store = store(&temp);
+    let original = document_project_snapshot();
+    store.save_project_snapshot(&original).unwrap();
+    let (candidate, _) = original.without_project(project_id(PROJECT_A)).unwrap();
+    let collected = project_registration(CLOSE_ID, project_id(PROJECT_A), &original);
+    let committed = store
+        .commit_project_close_intent(&candidate, &collected)
+        .unwrap();
+    let mut changed = candidate.clone();
+    changed
+        .registry_mut()
+        .rename_project(project_id(PROJECT_B), "其他项目保存后")
+        .unwrap();
+
+    store.save_project_snapshot(&changed).unwrap();
+
+    for table in ["projects", "project_layouts", "panel_groups"] {
+        assert_eq!(
+            project_rows(&store, table, PROJECT_A),
+            1,
+            "{table} 必须保留未完成关闭项目"
+        );
+    }
+    assert_eq!(project_rows(&store, "terminals", PROJECT_A), 2);
+    assert_eq!(
+        count(&store, "documents"),
+        2,
+        "目标项目独占与共享 Document 都不得被普通保存删除"
+    );
+    let live = store.load_project_snapshot().unwrap();
+    assert!(live.registry().project(project_id(PROJECT_A)).is_none());
+    assert_eq!(
+        live.registry()
+            .project(project_id(PROJECT_B))
+            .unwrap()
+            .display_name(),
+        "其他项目保存后"
+    );
+
+    let stopped = advance(&mut store, &committed, CloseCommitStatus::PtyStopped);
+    store
+        .cleanup_project_close(&stopped, &cleanup_view_registry())
+        .unwrap();
+    for table in ["projects", "project_layouts", "panel_groups", "terminals"] {
+        assert_eq!(project_rows(&store, table, PROJECT_A), 0);
+    }
+    assert_eq!(
+        count(&store, "documents"),
+        1,
+        "目标项目独占 Document 随清理删除，共享正文保留"
+    );
 }
 
 #[test]
