@@ -18,6 +18,8 @@
 - 确认两个产物的文件名、大小与 `SHA256SUMS` 一致，哈希由 `verify-release.ps1` 复算，未手抄。
 - 确认 `scripts/sync-release-notes.ps1 -Version <X.Y.Z>` 复跑后版本说明无差异；版本说明 SHA256 块与 `SHA256SUMS` 同源，不要求两种格式逐字节相等。
 - 确认构建产物、安装后 exe、zip 解压 exe 三处 `slterm.exe --version` 输出一致。
+- 确认 `python scripts/generate-app-icon.py --check` 通过；资源管理器、任务栏与 Alt-Tab 显示的 exe 图标同源，16px 仍可辨；安装器与快捷方式图标一致，托盘图标未变。
+- 确认主窗口与启动诊断窗口标题栏品牌标记使用同一应用图标母版，不出现手写 `>` 字符。
 - 确认 setup.exe 为 PE 文件（MZ 魔数）且静默安装退出码为 0。
 - 确认 `licenses/` 含 Maple Mono OFL、ConPTY、SQLite、dav1d 与 Latin Modern Math 文本；`python scripts/check_licenses.py` 与 `python scripts/check_bundled_runtime.py` 在发布机复跑通过。
 - 签名边界：本版不提供 Authenticode 签名；确认发布说明或发布记录已登记 SmartScreen 与“仅哈希校验、不证明发布者身份”的风险。

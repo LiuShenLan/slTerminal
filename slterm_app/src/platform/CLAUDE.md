@@ -5,6 +5,7 @@
 ## 决策与红线
 
 - **WindowsIntegration 端口**：application 只经 `windows_integration::WindowsIntegration` 访问托盘、登录启动，以及后续材质、窗口几何、系统通知与任务栏；业务模块不得直接调用 Win32 或读取注册表。原因：平台能力必须可注入替身，测试才能覆盖外部启动项变化与托盘不可用。边界：新增 Windows 能力先加端口方法、真实实现与假实现，再接入业务服务；托盘线程装配（初始化回调与收尾）仍归壳启动链，不属业务访问。
+- **窗口图标端口**：主窗口与启动诊断窗口创建后只经 `WindowsIntegration::set_window_icon` 设置大／小图标；真实实现从 exe 资源组 ID 1 用 `LoadImageW` 按 `SM_CXICON`／`SM_CXSMICON` 加载并发送 `WM_SETICON`，测试替身记录调用句柄。原因：GPUI 的 `WindowOptions.icon` 在 Windows 不生效，窗口图标必须走显式 Win32 路径且可注入验证。边界：`LoadImageW` 失败保持窗口可用的同时上抛错误；真实任务栏／Alt-Tab 呈现由构建产物人工验收。
 - **静默驻留依赖托盘可用**：静默启动 = 登录自启标记 `--autostart` ∧ 设置两条件 ∧ 端口托盘真实可用（已启用 ∧ 托盘窗口已创建 ∧ 图标已挂载）；手工启动不携带该标记，启动路径先把托盘设置交给端口，静默分支有界等待真实挂载，超时必须回退可见窗口。原因：隐藏窗口没有恢复入口，只看线程启动请求会掩盖建窗或 `NIM_ADD` 失败。边界：手动再次启动仍走单实例移交；产品不提供关闭到托盘；1 Hz 快照节拍在启用态重复请求挂载，成为失败后的实际重试者。
 - **登录启动对账**：设置值只表达意图，`launch_at_login` 实际状态以 Startup 快捷方式内容为准；外部改指向、删除或读取失败都不得伪造启用。设置页显示对账说明，读失败显示「实际状态未知」。原因：外部修改后设置值不再代表 Windows 启动项。边界：写入失败只记录脱敏诊断，不改实际状态；真实目录读写由构建产物核验。
 - **窗口材质能力**：`material::blur_support_for` 按系统构建号把材质档位折算为原生、经典模糊回退或无材质；设置页对不可用档位不提供点击入口，对回退档位显示说明，不改主题 token、不宣称静默生效。WCA AccentPolicy 与 DWM SYSTEMBACKDROP 双通道写入只在 `material::apply_window_appearance`，业务层只传档位与 GPUI 外观。原因：系统 backdrop 只在 22H2+ 原生存在，能力必须显式呈现，Win32 调用也不得散落到业务模块。边界：构建号获取集中在 `material::windows_build_number`（缓存 RtlGetVersion），壁纸与设置页共用同一判定。

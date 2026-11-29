@@ -7,7 +7,8 @@
 - **单入口发布**：正式发布只走 `release.ps1`（许可核验 → 共享构建 → 安装器 → 便携 zip → 钉测试（存在时）→ `verify-release`），逐失败即停；手工分步仅用于定位。
 - **发布构建纪律**：正式路径禁止 `-SkipBuild` / `-AllowStale`；两者只允许出现在脚本自测与发布彩排，且必须在命令中显式出现。发布包必须来自全新构建。
 - **清单即合同**：包内文件集唯一真值源 = `build-windows-product.ps1` 的 `$script:PackageEntries`；`package-release.ps1` 的 staging/zip 全等校验与 `installer.iss` 的 `[Files]` 必须与它同步，多一件少一件都红。目录条目只允许登记在 `$script:PackageDirectories`，展开后仍必须与安装器/便携 staging 全等。
-- **新鲜度判据**：`SourceRoots` 内 `.rs`/`.toml` 与根 `Cargo.lock` 以路径+内容摘要判定；共享构建前取摘要、成功后写 `.build-stamp`，打包重算比对。缺构建戳的旧目录回退源码/二进制 mtime。新增成员或构建输入必须登记 `SourceRoots`；不得退回纯 mtime 主判据。
+- **新鲜度判据**：`SourceRoots` 内 `.rs`/`.toml` 与根 `Cargo.lock` 以路径+内容摘要判定；共享构建前取摘要、成功后写 `.build-stamp`，打包重算比对。缺构建戳的旧目录回退源码/二进制 mtime。新增成员或构建输入必须登记 `SourceRoots`；不得退回纯 mtime 主判据。图标母版、生成 ICO、资源脚本、图标目录与 CLI SVG 同样登记，资产变更必须触发重建与打包校验。
+- **应用图标合同**：`scripts/generate-app-icon.py` 从 `assets/app-icon.png` 生成七帧 PNG 压缩 ICO（16/24/32/48/64/128/256），`--check` 校验尺寸、顺序、PNG 魔数与 RGBA；`build-windows-product.ps1` 的 `Assert-AppIcon` 与 `verify-release.ps1` 共用同一合同。原因：exe 资源、窗口图标、安装器与快捷方式必须同源且可复现。边界：脚本只改 `assets/app-icon.ico`，不重新设计母版；真实 16px 可辨性与任务栏呈现由构建产物人工验收。
 - **版本零硬编码**：版本缺省回读 `slterm_app/Cargo.toml`；`installer.iss` 的所有版本/布局参数经 ISCC `/D` 注入。产物命名合同：`slTerminal-v<version>-windows-x64-setup.exe` / `slTerminal-v<version>-windows-x64.zip`，`verify-release.ps1` 生成 `SHA256SUMS`。
 - **isl pin**：`ChineseSimplified.isl` 固定上游提交 + SHA256；缺失或哈希不符才下载，下载后仍不符则拒绝构建。
 - **GUID 永不变更**：`installer.iss` 的生产 AppId 与夹具 GUID 一经钉死即成为续装/升级/卸载标识；夹具模式必须与生产 AppId、AppName、输出名、注册表键隔离。
@@ -31,6 +32,7 @@
 - `build-installer.ps1`：新鲜度/版本回读/isl pin/ISCC 探测 → setup.exe。
 - `package-release.ps1`：staging 全等校验 + 安全清理边界 + 原子替换 → zip。
 - `installer.iss`：全参数化安装器定义。
-- `verify-release.ps1`：资产名集合 + 1 MiB 下限 + PE 魔数 + SHA256SUMS。
+- `verify-release.ps1`：资产名集合 + 1 MiB 下限 + PE 魔数 + SHA256SUMS，并先执行 ICO 合同校验。
+- `generate-app-icon.py`：从 PNG 母版生成 ICO（`--check` 只校验不写盘）。
 - `release.ps1`：薄编排入口。
 - `release-checklist.md`：人工核验清单；命令成功不等于发布核验完成。

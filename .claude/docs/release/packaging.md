@@ -9,6 +9,7 @@
 - **清单即合同**：包内文件集唯一真值源 = `build-windows-product.ps1` 的 `PackageEntries`；`package-release.ps1` 的 staging/zip 全等校验与 `installer.iss` 的 `[Files]` 必须同步，多一件少一件都红。原因：包内文件集是外部可见合同。边界：`package-release.tests.ps1 -SelfTest` 解析安装器 `[Files]`（含通配展开）并与共享清单做集合全等，新增/删除包内文件必须同时改两处并由自测拦截。
 - **新鲜度判据**：共享构建在构建前对 `SourceRoots` 登记的全部构建输入（源码、字体、i18n、hook 脚本、内嵌 schema、vendor 原生源与 ConPTY 二进制）按路径和内容生成摘要，成功后写入 `.build-stamp`；打包前重算比对，不一致即拒绝。缺构建戳的旧目录回退为二进制与最新输入的 mtime 比较。原因：按后缀猜测会漏掉非 `.rs` 资产；内容摘要可在重新执行共享构建后对齐，避免 mtime 假红。边界：新增 workspace 成员或构建输入必须登记 `SourceRoots`；mtime 仅是旧目录回退路径。
 - **SHA256 单一来源**：`verify-release.ps1` 生成的 `SHA256SUMS` 是唯一真值源；`scripts/sync-release-notes.ps1` 在发布链末尾据此重写版本说明的 SHA256 块，禁止手抄。原因：发布正文与校验文件必须同源，格式差异不得靠人眼比对。边界：人工清单只要求运行同步脚本后无差异，不要求 Markdown 列表与校验文件逐字节相等。
+- **应用图标发布合同**：`assets/app-icon.png` 是母版，`scripts/generate-app-icon.py` 生成七帧 PNG 压缩 ICO（16/24/32/48/64/128/256），构建产物按资源组 ID 1 嵌入 exe；`build-windows-product.ps1` 的 `Assert-AppIcon` 与 `verify-release.ps1` 的 `--check` 校验尺寸、顺序、PNG 魔数与 RGBA。`SourceRoots` 必须登记母版、ICO、RC 与图标目录。原因：exe 资源、窗口图标、安装器与快捷方式必须同源且可复现。边界：托盘 PNG 链路不变；16px 可辨性与真实任务栏／Alt-Tab 呈现由人工核验。
 - **签名边界**：首发不提供 Authenticode 签名；`verify-release` 只验证资产名、体积下限、PE 魔数与 SHA256，不证明发布者身份。原因：签名证书是发布机外部材料，未进入当前合同。边界：SmartScreen 警告与更新链仅依赖哈希的风险必须在发布清单登记；引入证书前不得把哈希校验描述成签名。
 - **版本与产物命名**：版本缺省回读 `slterm_app/Cargo.toml`；版本线续 `0.3.0`，更新链对 `< 0.3.0` 一律视为需手动重装。产物固定为 `slTerminal-v<version>-windows-x64-setup.exe` / `slTerminal-v<version>-windows-x64.zip`，`scripts/verify-release.ps1` 生成 `SHA256SUMS`。原因：资产命名与版本线是更新链的外部契约。边界：`verify-release` 校验资产名集合、1 MiB 下限、PE 魔数与 semver；任何重建都必须重新生成 SHA256。
 - **安装器形态**：Inno Setup，用户级安装（`PrivilegesRequired=lowest`），`MinVersion=10.0.17763`；生产 AppId `{D9D92995-C831-4610-87BC-4B82B43B3E71}` 与夹具 AppId `{45EED1CD-AE5E-4D5C-84F2-8D1949722E9E}` 一经钉死永不变更；夹具模式必须隔离 AppId、AppName、输出名与注册表键。原因：AppId 是续装/升级/卸载标识，变更会割裂用户安装基。边界：中文翻译文件 `ChineseSimplified.isl` 固定上游提交 + SHA256，缺失或哈希不符时下载后仍不符则拒绝构建。
@@ -22,7 +23,7 @@
 - 钉测试：`pwsh -File scripts/tests/package-release.tests.ps1 -SelfTest`（原生静态链接、profile 钉值、安装器全等清单、新鲜度含非 `.rs` 输入、体积预算、发布说明哈希同步）；`pwsh -File scripts/tests/windows-runtime.tests.ps1`（随包运行时准备，跨架构分支无归档时显式 SKIP 并登记豁免）。
 - 许可与随包二进制：`python scripts/check_licenses.py`、`python scripts/check_bundled_runtime.py`；CI 常驻执行。
 - 发布：`pwsh -File scripts/release.ps1 -Version <X.Y.Z>`。
-- 发布核验：`scripts/verify-release.ps1` 独立复跑；资产名集合、1 MiB 下限、PE 魔数与 SHA256SUMS 复算一致；`scripts/sync-release-notes.ps1 -Version <X.Y.Z>` 复跑后版本说明无差异。
+- 发布核验：`scripts/verify-release.ps1` 独立复跑；ICO 合同、资产名集合、1 MiB 下限、PE 魔数与 SHA256SUMS 复算一致；`scripts/sync-release-notes.ps1 -Version <X.Y.Z>` 复跑后版本说明无差异。
 - 2026-10-18 首发本机核验证据：
   - 环境：Windows 11 Pro build 26300，PowerShell 7.6.7。
   - 安装器 `slTerminal-v0.3.0-windows-x64-setup.exe`：17,901,111 字节（17.07 MiB），SHA256 `e0411229b44f20083ac74d222276c5405faa1e536bc8faa2f2d3d7045329d567`。
