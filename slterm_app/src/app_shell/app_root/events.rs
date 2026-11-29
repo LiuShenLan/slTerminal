@@ -864,6 +864,63 @@ pub(crate) fn notify_sidebar_layout_reset(cx: &mut App) {
     );
 }
 
+/// Agent 历史恢复失败的真实阶段；只用于 typed 提示，不携带路径或正文。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum AgentHistoryRestoreFailure {
+    PathUnavailable,
+    ProjectBusy,
+    SnapshotBusy,
+    FocusFailed,
+    TerminalFailed,
+    ProjectFailed,
+    Stale,
+}
+
+impl AgentHistoryRestoreFailure {
+    fn message(self) -> crate::i18n::Message {
+        match self {
+            Self::PathUnavailable => crate::i18n::Message::NotifyAgentHistoryRestorePathUnavailable,
+            Self::ProjectBusy => crate::i18n::Message::NotifyAgentHistoryRestoreProjectBusy,
+            Self::SnapshotBusy => crate::i18n::Message::NotifyAgentHistoryRestoreSnapshotBusy,
+            Self::FocusFailed => crate::i18n::Message::NotifyAgentHistoryRestoreFocusFailed,
+            Self::TerminalFailed => crate::i18n::Message::NotifyAgentHistoryRestoreTerminalFailed,
+            Self::ProjectFailed => crate::i18n::Message::NotifyAgentHistoryRestoreProjectFailed,
+            Self::Stale => crate::i18n::Message::NotifyAgentHistoryRestoreStale,
+        }
+    }
+}
+
+/// 历史恢复失败按真实阶段提示，已归属与未归属行共用。
+pub(crate) fn notify_agent_history_restore_failed(
+    failure: AgentHistoryRestoreFailure,
+    cx: &mut App,
+) {
+    let language = cx.global::<crate::app_shell::config::Settings>().language;
+    let text = language.text(failure.message()).to_owned();
+    crate::notify::deliver_startup_summary(
+        &crate::notify::Notification::ProcessAlert {
+            text,
+            severity: crate::notify::AlertSeverity::Error,
+        },
+        cx,
+    );
+}
+
+/// 成功判定为终端已创建且恢复命令已排队；随后立即提示。
+pub(crate) fn notify_agent_history_restore_succeeded(cx: &mut App) {
+    let language = cx.global::<crate::app_shell::config::Settings>().language;
+    let text = language
+        .text(crate::i18n::Message::NotifyAgentHistoryRestoreSucceeded)
+        .to_owned();
+    crate::notify::deliver_startup_summary(
+        &crate::notify::Notification::ProcessAlert {
+            text,
+            severity: crate::notify::AlertSeverity::Info,
+        },
+        cx,
+    );
+}
+
 /// 旧版 Agent 文件根身份按默认状态重置；独立提示，不与修复计数混淆。
 pub(crate) fn notify_agent_files_state_reset(cx: &mut App) {
     let language = cx.global::<crate::app_shell::config::Settings>().language;

@@ -394,6 +394,8 @@ pub(crate) struct AppRoot {
     nav_history_menu: Option<NavHistoryMenu>,
     /// 导航历史行：扫描结果与词法归属，不进入持久状态。
     agent_history: Vec<agent_history::AgentHistoryRow>,
+    /// 历史归属派生缓存；项目快照代次变化即失效。
+    agent_history_attribution: nav::AgentHistoryAttributionCache,
     nav_history_generation: u64,
     nav_restore_confirm: Option<nav::NavRestoreConfirm>,
     nav_remove_confirm: Option<NavRemoveConfirm>,
@@ -979,6 +981,7 @@ impl AppRoot {
             nav_project_menu: None,
             nav_history_menu: None,
             agent_history: Vec::new(),
+            agent_history_attribution: nav::AgentHistoryAttributionCache::default(),
             nav_history_generation: 0,
             nav_restore_confirm: None,
             nav_remove_confirm: None,

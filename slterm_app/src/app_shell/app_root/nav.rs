@@ -488,6 +488,57 @@ impl SideView {
     }
 }
 
+/// 历史归属派生缓存：按项目快照代次与 cwd 记忆化，代次变化立即失效。
+#[derive(Default)]
+pub(super) struct AgentHistoryAttributionCache {
+    generation: Option<u64>,
+    by_cwd: std::collections::BTreeMap<CanonicalPath, Option<(ProjectId, String)>>,
+}
+
+impl AgentHistoryAttributionCache {
+    /// 按当前项目事实生成渲染投影；代次变化清空 cwd 记忆化。
+    pub(super) fn derive(
+        &mut self,
+        generation: u64,
+        rows: &[super::agent_history::AgentHistoryRow],
+        projects: &[(ProjectId, CanonicalPath, String)],
+    ) -> Vec<super::agent_history::AgentHistoryEntry> {
+        if self.generation != Some(generation) {
+            self.by_cwd.clear();
+            self.generation = Some(generation);
+        }
+        rows.iter()
+            .map(|row| {
+                let attribution = row.cwd.as_ref().and_then(|cwd| {
+                    self.by_cwd
+                        .entry(cwd.clone())
+                        .or_insert_with(|| {
+                            let id = deepest_project_for_cwd(
+                                projects.iter().map(|(id, root, _)| (*id, root)),
+                                cwd,
+                            )?;
+                            let name = projects
+                                .iter()
+                                .find(|(project, _, _)| *project == id)
+                                .map(|(_, _, name)| name.clone())
+                                .unwrap_or_default();
+                            Some((id, name))
+                        })
+                        .clone()
+                });
+                let (project, project_name) = attribution
+                    .map(|(id, name)| (Some(id), name))
+                    .unwrap_or((None, String::new()));
+                super::agent_history::AgentHistoryEntry {
+                    row: row.clone(),
+                    project,
+                    project_name,
+                }
+            })
+            .collect()
+    }
+}
+
 impl AppRoot {
     /// 项目列表同步：名称与活跃项来自唯一快照。
     pub(super) fn sync_nav_projects(&mut self, cx: &mut Context<'_, Self>) {
@@ -812,6 +863,33 @@ impl AppRoot {
         if generation != self.nav_history_generation {
             return;
         }
+        self.agent_history = sessions
+            .into_iter()
+            .map(|session| {
+                let resume = session.resume_command();
+                let source_path = session.source_path().to_path_buf();
+                super::agent_history::AgentHistoryRow {
+                    title: session.title.clone(),
+                    kind: session.source,
+                    cwd: session.cwd,
+                    resume,
+                    modified: session.modified,
+                    source_path,
+                }
+            })
+            .filter(|row| !self.quarantine.hidden_sources.contains(&row.source_path))
+            .collect();
+        self.sync_agent_history_rows(cx);
+    }
+
+    pub(super) fn sync_agent_history_rows(&mut self, cx: &mut Context<'_, Self>) {
+        let Some(view) = self
+            .side_views
+            .instance(slterm_workspace::SideViewId::AgentHistory)
+            .cloned()
+        else {
+            return;
+        };
         let projects = self
             .snapshot
             .registry()
@@ -825,51 +903,13 @@ impl AppRoot {
                 )
             })
             .collect::<Vec<_>>();
-        self.agent_history = sessions
-            .into_iter()
-            .map(|session| {
-                let resume = session.resume_command();
-                let attributed = session.cwd.as_ref().and_then(|cwd| {
-                    deepest_project_for_cwd(projects.iter().map(|(id, root, _)| (*id, root)), cwd)
-                });
-                let project_name = attributed
-                    .and_then(|id| {
-                        projects
-                            .iter()
-                            .find(|(project, _, _)| *project == id)
-                            .map(|(_, _, name)| name.clone())
-                    })
-                    .unwrap_or_default();
-                let source_path = session.source_path().to_path_buf();
-                super::agent_history::AgentHistoryRow {
-                    title: session.title.clone(),
-                    cli: session.source.display_name().to_owned(),
-                    project: attributed,
-                    project_name,
-                    cwd: session.cwd,
-                    resume,
-                    modified: session.modified,
-                    source_path,
-                    status: super::agent_history::AgentHistoryStatus::Unknown,
-                }
-            })
-            .filter(|row| !self.quarantine.hidden_sources.contains(&row.source_path))
-            .collect();
-        self.sync_agent_history_rows(cx);
-    }
-
-    fn sync_agent_history_rows(&mut self, cx: &mut Context<'_, Self>) {
-        let Some(view) = self
-            .side_views
-            .instance(slterm_workspace::SideViewId::AgentHistory)
-            .cloned()
-        else {
-            return;
-        };
-        let rows = self.agent_history.clone();
+        let generation = self.snapshot_generation;
+        let entries =
+            self.agent_history_attribution
+                .derive(generation, &self.agent_history, &projects);
         view.update(cx, |view, cx| {
             view.ensure_agent_history();
-            view.agent_history_set_rows(rows, cx);
+            view.agent_history_set_rows(entries, cx);
         });
         self.sync_nav_quarantine(cx);
     }
@@ -880,6 +920,38 @@ impl AppRoot {
         self.refresh_nav_history(cx);
     }
 
+    /// 恢复失败的封闭阶段映射；不把非重定位错误伪装成项目根重定位失败。
+    fn agent_history_restore_failure(
+        error: &super::commands::AppRootError,
+    ) -> super::events::AgentHistoryRestoreFailure {
+        use super::commands::AppRootError;
+        use super::events::AgentHistoryRestoreFailure;
+
+        match error {
+            AppRootError::ProjectClosePending => AgentHistoryRestoreFailure::ProjectBusy,
+            AppRootError::ProjectSnapshotCommitInFlight
+            | AppRootError::ProjectRelocationInFlight
+            | AppRootError::ProjectSnapshotRecoveryFailed
+            | AppRootError::Closing => AgentHistoryRestoreFailure::SnapshotBusy,
+            AppRootError::Focus(_) => AgentHistoryRestoreFailure::FocusFailed,
+            AppRootError::Launch(_) | AppRootError::TerminalReconnect(_) => {
+                AgentHistoryRestoreFailure::TerminalFailed
+            }
+            AppRootError::ProjectPath(_) => AgentHistoryRestoreFailure::PathUnavailable,
+            _ => AgentHistoryRestoreFailure::ProjectFailed,
+        }
+    }
+
+    fn notify_agent_history_restore_failure(
+        error: &super::commands::AppRootError,
+        cx: &mut Context<'_, Self>,
+    ) {
+        super::events::notify_agent_history_restore_failed(
+            Self::agent_history_restore_failure(error),
+            cx,
+        );
+    }
+
     /// 导航历史恢复：已归属会话直接复用项目；未归属会话需要显式确认。
     pub(super) fn handle_nav_restore_history(
         &mut self,
@@ -888,10 +960,29 @@ impl AppRoot {
         cx: &mut Context<'_, Self>,
     ) -> Result<(), super::commands::AppRootError> {
         let Some(row) = self.agent_history.get(index).cloned() else {
+            super::events::notify_agent_history_restore_failed(
+                super::events::AgentHistoryRestoreFailure::Stale,
+                cx,
+            );
+            self.refresh_nav_history(cx);
             return Err(super::commands::AppRootError::MissingPanel);
         };
-        let Some(project_id) = row.project else {
+        let current_project = row.cwd.as_ref().and_then(|cwd| {
+            deepest_project_for_cwd(
+                self.snapshot
+                    .registry()
+                    .projects()
+                    .iter()
+                    .map(|project| (project.id(), project.root())),
+                cwd,
+            )
+        });
+        let Some(project_id) = current_project else {
             let Some(cwd) = row.cwd.clone() else {
+                super::events::notify_agent_history_restore_failed(
+                    super::events::AgentHistoryRestoreFailure::PathUnavailable,
+                    cx,
+                );
                 return Err(super::commands::AppRootError::MissingPanel);
             };
             match navigation::resolve_restore_project(None, &cwd) {
@@ -905,6 +996,10 @@ impl AppRoot {
             return Ok(());
         };
         let Some(saved) = row.cwd.clone() else {
+            super::events::notify_agent_history_restore_failed(
+                super::events::AgentHistoryRestoreFailure::PathUnavailable,
+                cx,
+            );
             return Err(super::commands::AppRootError::MissingPanel);
         };
         let Some(project_root) = self
@@ -913,9 +1008,17 @@ impl AppRoot {
             .project(project_id)
             .map(|project| project.root().clone())
         else {
+            super::events::notify_agent_history_restore_failed(
+                super::events::AgentHistoryRestoreFailure::Stale,
+                cx,
+            );
+            self.refresh_nav_history(cx);
             return Err(super::commands::AppRootError::MissingPanel);
         };
-        self.activate_project(project_id, window, cx)?;
+        if let Err(error) = self.activate_project(project_id, window, cx) {
+            Self::notify_agent_history_restore_failure(&error, cx);
+            return Err(error);
+        }
         let task = TaskId::NavHistoryRestore;
         if self.tasks.is_registered(task) {
             return Ok(());
@@ -1031,12 +1134,19 @@ impl AppRoot {
         let target = cwd.clone();
         let resume = confirm.resume;
         self.open_project_with_completion(cwd, window, cx, move |result, root, window, cx| {
-            let Ok(project_id) = result else {
-                log::warn!("未归属会话创建项目失败");
-                super::events::notify_project_relocation_failed(cx);
-                return;
+            let project_id = match result {
+                Ok(project_id) => project_id,
+                Err(error) => {
+                    log::warn!("未归属会话创建项目失败");
+                    Self::notify_agent_history_restore_failure(&error, cx);
+                    return;
+                }
             };
             let Some(window) = window else {
+                super::events::notify_agent_history_restore_failed(
+                    super::events::AgentHistoryRestoreFailure::TerminalFailed,
+                    cx,
+                );
                 return;
             };
             let panel = match root.new_terminal_from_request(
@@ -1056,20 +1166,44 @@ impl AppRoot {
                 Ok(panel) => panel,
                 Err(error) => {
                     log::warn!("未归属会话恢复建终端失败: {error}");
-                    super::events::notify_project_relocation_failed(cx);
+                    super::events::notify_agent_history_restore_failed(
+                        super::events::AgentHistoryRestoreFailure::TerminalFailed,
+                        cx,
+                    );
                     return;
                 }
             };
             let Some(command) = resume else {
+                super::events::notify_agent_history_restore_succeeded(cx);
                 return;
             };
             let Some(terminal_id) = root.terminal_identity(panel, cx) else {
+                super::events::notify_agent_history_restore_failed(
+                    super::events::AgentHistoryRestoreFailure::TerminalFailed,
+                    cx,
+                );
                 return;
             };
-            if let Some((_, view)) = root.terminal_panel(project_id, terminal_id, cx) {
-                view.update(cx, |view, cx| {
-                    view.schedule_agent_command(command, None, cx);
-                });
+            let Some((_, view)) = root.terminal_panel(project_id, terminal_id, cx) else {
+                super::events::notify_agent_history_restore_failed(
+                    super::events::AgentHistoryRestoreFailure::TerminalFailed,
+                    cx,
+                );
+                return;
+            };
+            let queued = view.update(cx, |view, cx| {
+                view.schedule_agent_command(command, None, cx)
+            });
+            match queued {
+                crate::gpui_terminal::AgentCommandQueueOutcome::Queued => {
+                    super::events::notify_agent_history_restore_succeeded(cx);
+                }
+                crate::gpui_terminal::AgentCommandQueueOutcome::Unavailable => {
+                    super::events::notify_agent_history_restore_failed(
+                        super::events::AgentHistoryRestoreFailure::TerminalFailed,
+                        cx,
+                    );
+                }
             }
         });
         Ok(())
@@ -1196,7 +1330,10 @@ impl AppRoot {
             | Ok(navigation::RestoreCwd::ProjectRootFallback(cwd)) => cwd,
             Err(_) => {
                 log::warn!("导航历史恢复失败：cwd 与项目根均不可用");
-                super::events::notify_project_relocation_failed(cx);
+                super::events::notify_agent_history_restore_failed(
+                    super::events::AgentHistoryRestoreFailure::PathUnavailable,
+                    cx,
+                );
                 return;
             }
         };
@@ -1210,20 +1347,44 @@ impl AppRoot {
             Ok(panel) => panel,
             Err(error) => {
                 log::warn!("导航历史恢复建终端失败: {error}");
-                super::events::notify_project_relocation_failed(cx);
+                super::events::notify_agent_history_restore_failed(
+                    super::events::AgentHistoryRestoreFailure::TerminalFailed,
+                    cx,
+                );
                 return;
             }
         };
         let Some(command) = resume else {
+            super::events::notify_agent_history_restore_succeeded(cx);
             return;
         };
         let Some(terminal_id) = self.terminal_identity(panel, cx) else {
+            super::events::notify_agent_history_restore_failed(
+                super::events::AgentHistoryRestoreFailure::TerminalFailed,
+                cx,
+            );
             return;
         };
-        if let Some((_, view)) = self.terminal_panel(project_id, terminal_id, cx) {
-            view.update(cx, |view, cx| {
-                view.schedule_agent_command(command, None, cx);
-            });
+        let Some((_, view)) = self.terminal_panel(project_id, terminal_id, cx) else {
+            super::events::notify_agent_history_restore_failed(
+                super::events::AgentHistoryRestoreFailure::TerminalFailed,
+                cx,
+            );
+            return;
+        };
+        let queued = view.update(cx, |view, cx| {
+            view.schedule_agent_command(command, None, cx)
+        });
+        match queued {
+            crate::gpui_terminal::AgentCommandQueueOutcome::Queued => {
+                super::events::notify_agent_history_restore_succeeded(cx);
+            }
+            crate::gpui_terminal::AgentCommandQueueOutcome::Unavailable => {
+                super::events::notify_agent_history_restore_failed(
+                    super::events::AgentHistoryRestoreFailure::TerminalFailed,
+                    cx,
+                );
+            }
         }
     }
 

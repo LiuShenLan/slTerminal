@@ -19,6 +19,13 @@ pub(crate) enum AgentCommandOutcome {
 /// 只回传成功或失败；丢弃回调表示无法证明注入结果。
 pub(crate) type AgentCommandCompletion = Box<dyn FnOnce(AgentCommandOutcome) + Send>;
 
+/// 恢复命令的排队结论：只表达任务已接管，不等于真实注入成功。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum AgentCommandQueueOutcome {
+    Queued,
+    Unavailable,
+}
+
 pub(crate) struct PendingResume {
     pub(super) command: String,
     completion: Option<AgentCommandCompletion>,
@@ -48,7 +55,7 @@ impl TerminalView {
         let Some(command) = agent.and_then(AgentSession::resume_command) else {
             return;
         };
-        self.schedule_agent_command(command, None, cx);
+        let _ = self.schedule_agent_command(command, None, cx);
     }
 
     /// 显式 Agent 启动／恢复／分支注入：不读 `resume_ai`，提示符或超时后只执行一次。
@@ -61,14 +68,14 @@ impl TerminalView {
         command: String,
         completion: Option<AgentCommandCompletion>,
         cx: &mut Context<'_, Self>,
-    ) {
+    ) -> AgentCommandQueueOutcome {
         // 被替换的旧回执不再兑现，等待方按结果不明处理。
         self.pending_resume = None;
         if self.exited.is_some() {
             if let Some(completion) = completion {
                 completion(AgentCommandOutcome::Failed);
             }
-            return;
+            return AgentCommandQueueOutcome::Unavailable;
         }
         let delay = restore_injection_timeout(restore_shell_from_program(
             self.exec_context
@@ -89,6 +96,7 @@ impl TerminalView {
             _timeout: timeout,
         });
         self.inject_agent_resume_if_ready();
+        AgentCommandQueueOutcome::Queued
     }
 
     /// 不可变帧中的真实提示符边界是唯一提前就绪证据。

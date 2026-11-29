@@ -183,7 +183,11 @@ pub(super) fn delete_project_view_states_in_transaction(
 ) -> Result<usize, ViewStateStoreError> {
     let scope = scope_text(ViewStateScope::Project(project_id));
     let deleted = connection.execute("DELETE FROM view_states WHERE scope = ?1", [scope])?;
-    for side_view_id in [SideViewId::Nav, SideViewId::Explorer] {
+    for side_view_id in [
+        SideViewId::Nav,
+        SideViewId::Explorer,
+        SideViewId::AgentHistory,
+    ] {
         let key = ViewKey::SideView { side_view_id };
         let Some(stored) = view_state_in(connection, &key, registry)? else {
             continue;
@@ -750,6 +754,22 @@ mod view_state_store_tests {
                 },
                 cleanup_side_state(SideViewId::Explorer, explorer_partitions()),
             ),
+            (
+                ViewKey::SideView {
+                    side_view_id: SideViewId::AgentHistory,
+                },
+                cleanup_side_state(
+                    SideViewId::AgentHistory,
+                    json!({
+                        "projects": [
+                            {"project_id": PROJECT_A, "expanded": true},
+                            {"project_id": PROJECT_B, "expanded": false}
+                        ],
+                        "unassigned_expanded": false,
+                        "scroll": 4.0
+                    }),
+                ),
+            ),
             (commit_key.clone(), commit.clone()),
         ] {
             store.save_view_state(&key, &state).unwrap();
@@ -769,6 +789,7 @@ mod view_state_store_tests {
         for (view, partition_field) in [
             (SideViewId::Nav, "projects"),
             (SideViewId::Explorer, "projects"),
+            (SideViewId::AgentHistory, "projects"),
         ] {
             let key = ViewKey::SideView { side_view_id: view };
             let stored = store.view_state(&key, &registry).unwrap().unwrap();

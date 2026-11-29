@@ -291,7 +291,17 @@ fn nav_history_scan_attributes_sessions_to_projects(cx: &mut TestAppContext) {
             .iter()
             .find(|row| row.title == "历史任务")
             .expect("扫描必须发现历史会话");
-        assert_eq!(row.project, Some(project_id(PROJECT_A)));
+        let attributed = row.cwd.as_ref().and_then(|cwd| {
+            super::super::navigation::deepest_project_for_cwd(
+                root.snapshot()
+                    .registry()
+                    .projects()
+                    .iter()
+                    .map(|project| (project.id(), project.root())),
+                cwd,
+            )
+        });
+        assert_eq!(attributed, Some(project_id(PROJECT_A)));
         assert_eq!(
             row.cwd.as_ref().map(|cwd| cwd.as_path()),
             Some(project_dir.as_path())
@@ -377,6 +387,16 @@ fn nav_history_restore_opens_terminal_with_resume_command(cx: &mut TestAppContex
             );
         });
     });
+    root.update(cx, |root, cx| root.poll_in_app_notices(cx));
+    let expected = language_text(cx, crate::i18n::Message::NotifyAgentHistoryRestoreSucceeded);
+    assert!(
+        root.read_with(cx, |root, _| {
+            root.in_app_notices
+                .iter()
+                .any(|notice| notice.text == expected)
+        }),
+        "终端创建且命令排队后必须立即反馈成功"
+    );
 }
 
 fn scan_unowned_session(
@@ -731,6 +751,15 @@ fn click_selector(window: &mut VisualTestContext, selector: &'static str) {
     draw_frame(window);
 }
 
+fn language_text(cx: &TestAppContext, message: crate::i18n::Message) -> String {
+    cx.update(|cx| {
+        cx.global::<crate::app_shell::config::Settings>()
+            .language
+            .text(message)
+            .to_owned()
+    })
+}
+
 fn settle(root: &Entity<AppRoot>, window: &mut VisualTestContext, cx: &TestAppContext) {
     for _ in 0..10 {
         window.run_until_parked();
@@ -949,11 +978,29 @@ fn agent_history_groups_by_project_with_unassigned_node(cx: &mut TestAppContext)
             .position(|row| row.title == "项目会话")
             .expect("项目会话必须被扫描")
     });
+    let logo_selector: &'static str =
+        Box::leak(format!("agent-history-logo-{project_row}").into_boxed_str());
+    let detail_selector: &'static str =
+        Box::leak(format!("agent-history-detail-{project_row}").into_boxed_str());
+    let time_selector: &'static str =
+        Box::leak(format!("agent-history-time-{project_row}").into_boxed_str());
+    assert!(
+        window.debug_bounds(logo_selector).is_some(),
+        "历史行必须显示 logo"
+    );
+    assert!(
+        window.debug_bounds(detail_selector).is_some(),
+        "历史行第二行必须显示项目与 CLI"
+    );
+    assert!(
+        window.debug_bounds(time_selector).is_some(),
+        "历史行必须显示相对时间"
+    );
     let status_selector: &'static str =
         Box::leak(format!("agent-history-status-{project_row}-unknown").into_boxed_str());
     assert!(
-        window.debug_bounds(status_selector).is_some(),
-        "无法确认运行态的历史行必须显示未知状态点"
+        window.debug_bounds(status_selector).is_none(),
+        "历史行不得渲染运行态状态点"
     );
     click_selector(&mut window, project_selector);
     view.read_with(cx, |view, _| {
@@ -975,7 +1022,19 @@ fn agent_history_groups_by_project_with_unassigned_node(cx: &mut TestAppContext)
     let unassigned_row = root.read_with(cx, |root, _| {
         root.agent_history
             .iter()
-            .position(|row| row.project.is_none())
+            .position(|row| {
+                row.cwd.as_ref().is_none_or(|cwd| {
+                    super::super::navigation::deepest_project_for_cwd(
+                        root.snapshot()
+                            .registry()
+                            .projects()
+                            .iter()
+                            .map(|project| (project.id(), project.root())),
+                        cwd,
+                    )
+                    .is_none()
+                })
+            })
             .expect("未归属会话必须被扫描")
     });
     let unassigned_selector: &'static str =
@@ -1445,5 +1504,276 @@ fn nav_project_menu_moves_project_between_neighbors(cx: &mut TestAppContext) {
         root.read_with(cx, |root, _| root.snapshot().registry().active()),
         Some(project_id(PROJECT_B)),
         "排序不得改变活跃项目"
+    );
+}
+
+/// 历史归属按项目快照代次实时派生：重命名与移除无需重扫即生效。
+#[test]
+fn agent_history_attribution_tracks_project_changes_by_generation() {
+    let project_root = CanonicalPath::new("C:/work/attribution-project").unwrap();
+    let cwd = CanonicalPath::new("C:/work/attribution-project/src").unwrap();
+    let row = super::super::agent_history::AgentHistoryRow {
+        title: "会话".to_owned(),
+        kind: crate::ai_agents::AgentKind::Claude,
+        cwd: Some(cwd),
+        resume: None,
+        modified: std::time::SystemTime::UNIX_EPOCH,
+        source_path: std::path::PathBuf::from("C:/sessions/a.jsonl"),
+    };
+    let mut cache = super::super::nav::AgentHistoryAttributionCache::default();
+
+    let entries = cache.derive(
+        1,
+        std::slice::from_ref(&row),
+        &[(
+            project_id(PROJECT_A),
+            project_root.clone(),
+            "Old".to_owned(),
+        )],
+    );
+    assert_eq!(entries[0].project, Some(project_id(PROJECT_A)));
+    assert_eq!(entries[0].project_name, "Old");
+
+    let entries = cache.derive(
+        2,
+        std::slice::from_ref(&row),
+        &[(
+            project_id(PROJECT_A),
+            project_root.clone(),
+            "Renamed".to_owned(),
+        )],
+    );
+    assert_eq!(entries[0].project_name, "Renamed", "项目重命名必须立即反映");
+
+    let entries = cache.derive(3, std::slice::from_ref(&row), &[]);
+    assert_eq!(entries[0].project, None);
+    assert_eq!(entries[0].project_name, "", "项目移除后落入未归属组");
+}
+
+/// 目录不可用时按真实阶段提示，不伪装成项目根重定位失败。
+#[gpui::test]
+fn agent_history_restore_reports_path_unavailable(cx: &mut TestAppContext) {
+    let (root, mut window, temp) = scan_unowned_session(cx);
+    let unowned = temp.path().join("unowned");
+    std::fs::remove_dir_all(&unowned).unwrap();
+    let index = root.read_with(cx, |root, _| {
+        root.agent_history
+            .iter()
+            .position(|row| row.title == "未归属任务")
+            .expect("扫描必须发现未归属会话")
+    });
+    window.update(|window, cx| {
+        root.update(cx, |root, cx| {
+            root.handle_nav_restore_history(index, window, cx).unwrap();
+        });
+    });
+    draw_frame(&mut window);
+    window.update(|window, cx| {
+        root.update(cx, |root, cx| {
+            root.accept_nav_restore_confirm(window, cx).unwrap();
+        });
+    });
+    for _ in 0..6 {
+        window.run_until_parked();
+        cx.run_until_parked();
+    }
+    root.update(cx, |root, cx| root.poll_in_app_notices(cx));
+    let expected = language_text(
+        cx,
+        crate::i18n::Message::NotifyAgentHistoryRestorePathUnavailable,
+    );
+    assert!(
+        root.read_with(cx, |root, _| {
+            root.in_app_notices
+                .iter()
+                .any(|notice| notice.text == expected)
+        }),
+        "目录不可用必须给出 typed 提示"
+    );
+    assert_eq!(
+        root.read_with(cx, |root, _| root.snapshot().registry().projects().len()),
+        1,
+        "失败不得创建项目"
+    );
+}
+
+/// 扫描行已被刷新淘汰时给出陈旧提示并触发刷新，不静默失败。
+#[gpui::test]
+fn agent_history_restore_reports_stale_row(cx: &mut TestAppContext) {
+    let (root, mut window, _temp) = scan_unowned_session(cx);
+    window.update(|window, cx| {
+        let result = root.update(cx, |root, cx| {
+            root.handle_nav_restore_history(usize::MAX, window, cx)
+        });
+        assert!(result.is_err(), "陈旧行不能静默成功");
+    });
+    root.update(cx, |root, cx| root.poll_in_app_notices(cx));
+    let expected = language_text(cx, crate::i18n::Message::NotifyAgentHistoryRestoreStale);
+    assert!(
+        root.read_with(cx, |root, _| {
+            root.in_app_notices
+                .iter()
+                .any(|notice| notice.text == expected)
+        }),
+        "陈旧行必须给出 typed 提示"
+    );
+}
+
+/// 项目重命名后历史分组名立即跟随当前项目事实。
+#[gpui::test]
+fn agent_history_attribution_follows_project_rename(cx: &mut TestAppContext) {
+    use crate::platform::windows_integration::FakeWindowsIntegration;
+    use std::sync::Arc;
+
+    let temp = tempfile::tempdir().unwrap();
+    let project_dir = temp.path().join("rename-project");
+    std::fs::create_dir_all(&project_dir).unwrap();
+    let home = temp.path().join("home");
+    let claude = home.join(".claude").join("projects").join("D--rename");
+    std::fs::create_dir_all(&claude).unwrap();
+    std::fs::write(
+        claude.join("rename-session.jsonl"),
+        serde_json::json!({
+            "type": "summary",
+            "summary": "重命名会话",
+            "cwd": project_dir.to_str().unwrap(),
+        })
+        .to_string()
+            + "
+",
+    )
+    .unwrap();
+    let windows = Arc::new(FakeWindowsIntegration::default());
+    let (root, mut window) = open_root_with_windows(cx, AppRootPersistence::empty(None), windows);
+    root.update(cx, |root, _| root.set_session_home_for_test(home));
+    add_project(&root, &mut window, PROJECT_A, project_dir.to_str().unwrap());
+    for _ in 0..6 {
+        window.run_until_parked();
+        cx.run_until_parked();
+    }
+    let view = open_agent_history(&root, &mut window, cx);
+    draw_frame(&mut window);
+    let old_name = root.read_with(cx, |root, _| {
+        root.snapshot()
+            .registry()
+            .project(project_id(PROJECT_A))
+            .unwrap()
+            .display_name()
+            .to_owned()
+    });
+    view.read_with(cx, |view, _| {
+        assert!(
+            view.agent_history_project_names_for_test()
+                .iter()
+                .any(|name| name == &old_name),
+            "初始分组名必须来自当前项目"
+        );
+    });
+
+    root.update(cx, |root, cx| {
+        root.rename_project_from_request(project_id(PROJECT_A), "Renamed".to_owned(), cx)
+            .unwrap();
+    });
+    for _ in 0..4 {
+        window.run_until_parked();
+        cx.run_until_parked();
+        draw_frame(&mut window);
+    }
+    view.read_with(cx, |view, _| {
+        let names = view.agent_history_project_names_for_test();
+        assert!(
+            names.iter().any(|name| name == "Renamed"),
+            "项目重命名必须立即反映: {names:?}"
+        );
+        assert!(!names.iter().any(|name| name == &old_name));
+    });
+}
+
+/// 无恢复命令时以终端创建且项目激活为成功，不等待注入回执。
+#[gpui::test]
+fn agent_history_restore_without_resume_succeeds_on_terminal_creation(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let project_dir = temp.path().join("no-resume-project");
+    std::fs::create_dir_all(&project_dir).unwrap();
+    let (root, mut window, _) = open_root(cx);
+    add_project(&root, &mut window, PROJECT_A, project_dir.to_str().unwrap());
+    root.update(cx, |root, _| {
+        root.agent_history = vec![super::super::agent_history::AgentHistoryRow {
+            title: "无恢复命令".to_owned(),
+            kind: crate::ai_agents::AgentKind::Claude,
+            cwd: Some(CanonicalPath::new(dunce::canonicalize(&project_dir).unwrap()).unwrap()),
+            resume: None,
+            modified: std::time::SystemTime::now(),
+            source_path: project_dir.join("session.jsonl"),
+        }];
+    });
+    window.update(|window, cx| {
+        root.update(cx, |root, cx| {
+            root.handle_nav_restore_history(0, window, cx).unwrap();
+        });
+    });
+    for _ in 0..6 {
+        window.run_until_parked();
+        cx.run_until_parked();
+    }
+    root.read_with(cx, |root, _| {
+        assert_eq!(
+            root.snapshot()
+                .terminals()
+                .filter(|terminal| terminal.project_id() == project_id(PROJECT_A))
+                .count(),
+            1,
+            "无恢复命令也必须创建终端"
+        );
+    });
+    root.update(cx, |root, cx| root.poll_in_app_notices(cx));
+    let expected = language_text(cx, crate::i18n::Message::NotifyAgentHistoryRestoreSucceeded);
+    assert!(
+        root.read_with(cx, |root, _| {
+            root.in_app_notices
+                .iter()
+                .any(|notice| notice.text == expected)
+        }),
+        "终端创建且项目激活后立即反馈成功"
+    );
+}
+
+/// 历史行固定两行信息布局，不再承载运行态状态点。
+#[gpui::test]
+fn agent_history_rows_use_two_line_layout_without_status_dot(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let project_dir = temp.path().join("layout-project");
+    std::fs::create_dir_all(&project_dir).unwrap();
+    let (root, mut window, _) = open_root(cx);
+    add_project(&root, &mut window, PROJECT_A, project_dir.to_str().unwrap());
+    let _view = open_agent_history(&root, &mut window, cx);
+    window.run_until_parked();
+    root.update(cx, |root, cx| {
+        root.agent_history = vec![super::super::agent_history::AgentHistoryRow {
+            title: "布局会话".to_owned(),
+            kind: crate::ai_agents::AgentKind::Claude,
+            cwd: Some(CanonicalPath::new(dunce::canonicalize(&project_dir).unwrap()).unwrap()),
+            resume: None,
+            modified: std::time::SystemTime::now(),
+            source_path: project_dir.join("layout.jsonl"),
+        }];
+        root.sync_agent_history_rows(cx);
+    });
+    draw_frame(&mut window);
+    for selector in [
+        "agent-history-logo-0",
+        "agent-history-detail-0",
+        "agent-history-time-0",
+    ] {
+        assert!(
+            window.debug_bounds(selector).is_some(),
+            "两行布局元素必须渲染: {selector}"
+        );
+    }
+    assert!(
+        window
+            .debug_bounds("agent-history-status-0-unknown")
+            .is_none(),
+        "历史行不得渲染运行态状态点"
     );
 }

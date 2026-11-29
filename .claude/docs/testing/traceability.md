@@ -235,6 +235,12 @@
 | 相对时间六档与无效时间显示 | `relative_labels_cover_six_tiers_including_calendar_dates` | 已自动化 |
 | 未归属历史恢复新项目前先确认目标根 | `navigation_unowned_restore_requires_project_confirmation`、`unowned_history_requires_explicit_confirmation`、`unowned_history_confirm_creates_project_and_terminal` | 已自动化 |
 | 历史 cwd 失效可回退且注入失败不重复建终端 | `navigation_restore_fallback_and_injection_retry`、`nav_history_restore_opens_terminal_with_resume_command`、`explicit_agent_injection_reports_failure_without_a_worker` | 已自动化 |
+| 历史行两行布局且无运行态状态点 | `agent_history_rows_use_two_line_layout_without_status_dot` | 已自动化 |
+| 历史归属按项目快照代次实时派生并随项目重命名立即更新 | `agent_history_attribution_tracks_project_changes_by_generation`、`agent_history_attribution_follows_project_rename` | 已自动化 |
+| 历史恢复失败按路径、占用与在途阶段给出 typed 提示 | `agent_history_restore_reports_path_unavailable` | 已自动化 |
+| 已刷新淘汰的历史行给出陈旧提示并触发刷新 | `agent_history_restore_reports_stale_row` | 已自动化 |
+| 无恢复命令时以终端创建且项目激活为成功并立即反馈 | `agent_history_restore_without_resume_succeeds_on_terminal_creation` | 已自动化 |
+| 项目清理同步删除 AgentHistory 项目分区 | `view_state_project_cleanup_preserves_other_side_view_partitions` | 已自动化 |
 | 连续删除的隔离批次期限彼此独立 | `quarantine_batches_have_independent_deadlines` | 已自动化 |
 | 撤销点击时重新检查绝对期限与批次状态 | `quarantine_undo_rechecks_deadline` | 已自动化 |
 | 删除后重启仍保留未到期撤销窗口 | `quarantine_restart_preserves_undo_window` | 已自动化 |

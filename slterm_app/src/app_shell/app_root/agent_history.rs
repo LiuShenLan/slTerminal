@@ -20,44 +20,30 @@ use slterm_workspace::ProjectId;
 use super::side_view::SideView;
 use crate::i18n::Message;
 
-/// 历史行状态；无法可靠确认运行态时保持未知，不猜测已完成。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[allow(dead_code)] // 运行与完成态需可靠关联后接线；当前扫描只产生未知。
-pub(super) enum AgentHistoryStatus {
-    Running,
-    Completed,
-    Unknown,
-}
-
-impl AgentHistoryStatus {
-    fn key(self) -> &'static str {
-        match self {
-            Self::Running => "running",
-            Self::Completed => "completed",
-            Self::Unknown => "unknown",
-        }
-    }
-}
-
-/// 扫描结果行：源文件身份稳定，恢复与删除都消费同一路径。
+/// 扫描结论：只保存扫描事实，项目归属在同步投影时按当前注册表派生。
 #[derive(Clone, Debug)]
 pub(super) struct AgentHistoryRow {
     pub(super) title: String,
-    pub(super) cli: String,
-    pub(super) project: Option<ProjectId>,
-    pub(super) project_name: String,
+    pub(super) kind: crate::ai_agents::AgentKind,
     pub(super) cwd: Option<CanonicalPath>,
     pub(super) resume: Option<String>,
     pub(super) modified: std::time::SystemTime,
     pub(super) source_path: PathBuf,
-    pub(super) status: AgentHistoryStatus,
 }
 
-type HistoryGroup = (ProjectId, String, Vec<(usize, AgentHistoryRow)>);
+/// 渲染投影：扫描事实 + 当前项目归属；不持久化，项目快照变化即重建。
+#[derive(Clone, Debug)]
+pub(super) struct AgentHistoryEntry {
+    pub(super) row: AgentHistoryRow,
+    pub(super) project: Option<ProjectId>,
+    pub(super) project_name: String,
+}
+
+type HistoryGroup = (ProjectId, String, Vec<(usize, AgentHistoryEntry)>);
 
 /// 视图运行态：扫描行快照 + 瞬态查询与选中。
 pub(super) struct AgentHistoryRuntime {
-    rows: Vec<AgentHistoryRow>,
+    rows: Vec<AgentHistoryEntry>,
     filter: String,
     filter_input: Option<gpui::Entity<InputState>>,
     _filter_change: Option<Subscription>,
@@ -83,22 +69,23 @@ impl AgentHistoryRuntime {
         self.filter.trim().to_lowercase()
     }
 
-    fn row_matches(&self, row: &AgentHistoryRow, query: &str) -> bool {
+    fn row_matches(&self, entry: &AgentHistoryEntry, query: &str) -> bool {
         if query.is_empty() {
             return true;
         }
-        let cwd = row
+        let cwd = entry
+            .row
             .cwd
             .as_ref()
             .map(|cwd| cwd.as_path().to_string_lossy().to_lowercase())
             .unwrap_or_default();
-        row.title.to_lowercase().contains(query)
-            || row.cli.to_lowercase().contains(query)
-            || row.project_name.to_lowercase().contains(query)
+        entry.row.title.to_lowercase().contains(query)
+            || entry.row.kind.display_name().to_lowercase().contains(query)
+            || entry.project_name.to_lowercase().contains(query)
             || cwd.contains(query)
     }
 
-    fn visible_rows(&self) -> Vec<(usize, AgentHistoryRow)> {
+    fn visible_rows(&self) -> Vec<(usize, AgentHistoryEntry)> {
         let query = self.query();
         self.rows
             .iter()
@@ -110,6 +97,14 @@ impl AgentHistoryRuntime {
 
     fn scroll(&self) -> f64 {
         (-(self.scroll_handle.offset().y.as_f32() as f64)).max(0.0)
+    }
+
+    #[cfg(all(test, feature = "gpui-test-support"))]
+    pub(super) fn project_names_for_test(&self) -> Vec<String> {
+        self.rows
+            .iter()
+            .map(|entry| entry.project_name.clone())
+            .collect()
     }
 }
 
@@ -127,14 +122,14 @@ impl SideView {
 
     pub(super) fn agent_history_set_rows(
         &mut self,
-        rows: Vec<AgentHistoryRow>,
+        rows: Vec<AgentHistoryEntry>,
         cx: &mut Context<'_, Self>,
     ) {
         let Some(runtime) = &mut self.agent_history else {
             return;
         };
         if let Some(selected) = runtime.selected.clone()
-            && !rows.iter().any(|row| row.source_path == selected)
+            && !rows.iter().any(|entry| entry.row.source_path == selected)
         {
             runtime.selected = None;
         }
@@ -230,7 +225,7 @@ impl SideView {
         runtime
             .rows
             .iter()
-            .position(|row| &row.source_path == selected)
+            .position(|entry| &entry.row.source_path == selected)
     }
 
     fn agent_history_restore_selected(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
@@ -376,17 +371,17 @@ pub(super) fn render_agent_history(
 
     // 项目分组按首行出现顺序；未归属固定末尾。
     let mut groups: Vec<HistoryGroup> = Vec::new();
-    let mut unassigned: Vec<(usize, AgentHistoryRow)> = Vec::new();
-    for (index, row) in rows {
-        match row.project {
+    let mut unassigned: Vec<(usize, AgentHistoryEntry)> = Vec::new();
+    for (index, entry) in rows {
+        match entry.project {
             Some(project_id) => {
                 if let Some(group) = groups.iter_mut().find(|group| group.0 == project_id) {
-                    group.2.push((index, row));
+                    group.2.push((index, entry));
                 } else {
-                    groups.push((project_id, row.project_name.clone(), vec![(index, row)]));
+                    groups.push((project_id, entry.project_name.clone(), vec![(index, entry)]));
                 }
             }
-            None => unassigned.push((index, row)),
+            None => unassigned.push((index, entry)),
         }
     }
     let has_visible_rows = !groups.is_empty() || !unassigned.is_empty();
@@ -488,30 +483,40 @@ fn render_group_header(
 
 fn render_history_row(
     index: usize,
-    row: AgentHistoryRow,
+    entry: AgentHistoryEntry,
     selected: Option<&std::path::Path>,
     cx: &mut Context<'_, SideView>,
 ) -> AnyElement {
-    let is_selected = selected == Some(row.source_path.as_path());
-    let relative = crate::ai_sessions::relative_label(row.modified);
+    let language = cx.global::<crate::app_shell::config::Settings>().language;
+    let is_selected = selected == Some(entry.row.source_path.as_path());
+    let relative = crate::ai_sessions::relative_label(entry.row.modified);
     let row_selector = format!("agent-history-row-{index}");
-    let status_selector = format!("agent-history-status-{index}-{}", row.status.key());
-    let title = row.title.clone();
-    let cli = row.cli.clone();
-    let left_source = row.source_path.clone();
-    let right_source = row.source_path.clone();
-    let status_color = match row.status {
-        AgentHistoryStatus::Running => cx.theme().success,
-        AgentHistoryStatus::Completed => cx.theme().muted_foreground,
-        AgentHistoryStatus::Unknown => cx.theme().muted_foreground,
+    let logo_selector = format!("agent-history-logo-{index}");
+    let detail_selector = format!("agent-history-detail-{index}");
+    let time_selector = format!("agent-history-time-{index}");
+    let title = entry.row.title.clone();
+    let cli = entry.row.kind.display_name().to_owned();
+    let project_label = if entry.project.is_some() {
+        entry.project_name.clone()
+    } else {
+        language.text(Message::AgentHistoryUnassigned).to_owned()
     };
+    let detail = format!("{project_label} · {cli}");
+    let tooltip = format!(
+        "{title}
+{detail}"
+    );
+    let left_source = entry.row.source_path.clone();
+    let right_source = entry.row.source_path.clone();
     div()
         .id(("agent-history-row", index))
-        .h(px(24.0))
+        .h(px(40.0))
         .px_2()
+        .py_1()
         .flex()
-        .items_center()
-        .gap_2()
+        .flex_col()
+        .justify_center()
+        .gap_0p5()
         .when(is_selected, |element| {
             element
                 .bg(cx.theme().list_active)
@@ -521,6 +526,9 @@ fn render_history_row(
             element.text_color(cx.theme().muted_foreground)
         })
         .debug_selector(move || row_selector.clone())
+        .tooltip(move |window, cx| {
+            gpui_component::tooltip::Tooltip::new(tooltip.clone()).build(window, cx)
+        })
         .on_mouse_down(
             MouseButton::Left,
             cx.listener(move |view, event: &MouseDownEvent, window, cx| {
@@ -539,17 +547,66 @@ fn render_history_row(
         )
         .child(
             div()
-                .debug_selector(move || status_selector.clone())
-                .text_color(status_color)
-                .child("●"),
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap_2()
+                .min_w_0()
+                .child(
+                    div()
+                        .debug_selector(move || logo_selector.clone())
+                        .size(px(16.0))
+                        .flex_shrink_0(),
+                )
+                .child(
+                    div()
+                        .flex_grow(1.0)
+                        .min_w_0()
+                        .truncate()
+                        .text_sm()
+                        .child(title),
+                ),
         )
-        .child(cli)
-        .child(div().flex_grow(1.0).min_w_0().child(title))
-        .child(relative)
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap_2()
+                .min_w_0()
+                .child(
+                    div()
+                        .debug_selector(move || detail_selector.clone())
+                        .flex_grow(1.0)
+                        .min_w_0()
+                        .truncate()
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(detail),
+                )
+                .child(
+                    div()
+                        .debug_selector(move || time_selector.clone())
+                        .w(px(72.0))
+                        .flex_shrink_0()
+                        .text_xs()
+                        .text_right()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(relative),
+                ),
+        )
         .into_any_element()
 }
 
 impl SideView {
+    #[cfg(all(test, feature = "gpui-test-support"))]
+    pub(super) fn agent_history_project_names_for_test(&self) -> Vec<String> {
+        self.agent_history
+            .as_ref()
+            .map(|runtime| runtime.project_names_for_test())
+            .unwrap_or_default()
+    }
+
     /// 关闭检查点前把滚动位置写回持久状态。
     pub(super) fn checkpoint_agent_history_scroll(&mut self) {
         let Some(runtime) = &self.agent_history else {
