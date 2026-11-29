@@ -248,10 +248,11 @@
 |---|---|---|
 | 同槽替换销毁旧实例并取消任务 | `sideview_same_slot_replacement_destroys_instance` | 已自动化 |
 | 隐藏整个侧栏再显示保留实例与运行态 | `sideview_hide_preserves_instance` | 已自动化 |
-| 隐藏按钮不移除内容或销毁实例 | `sideview_hide_button_preserves_instance` | 已自动化 |
-| 跨槽交换保留双方实例而同槽替换才销毁 | `sideview_cross_slot_swap_preserves_instances` | 已自动化 |
+| 移除入口关闭视图且恢复入口不重新打开视图 | `side_view_host_removing_entry_closes_instance_and_restore_never_reopens`、`sideview_remove_entry_destroys_instance_and_shortcut_reopens`、`side_button_menu_removes_entry_and_closes_view` | 已自动化 |
+| 跨槽移入非空槽收起源视图并保持目标实例 | `sideview_cross_slot_move_closes_source_and_keeps_target`、`side_view_host_moving_open_view_into_occupied_slot_closes_source_instance`、`side_button_menu_moves_open_view_closing_source_when_target_occupied` | 已自动化 |
+| 拖拽落点按真实槽比例与按钮中心锚点计算 | `drop_target_uses_button_centers_and_slot_ends`、`drop_target_slot_split_uses_effective_ratio`、`side_drag_threshold_uses_euclidean_distance` | 已自动化 |
 | 图标拖到下半区形成双槽分栏且已打开视图跟随移动 | `dragging_side_button_to_lower_slot_creates_vertical_split`、`dragging_open_view_moves_instead_of_duplicating` | 已自动化 |
-| 隐藏入口可从按钮菜单恢复且不改变视图生命周期 | `hidden_side_button_can_be_restored` | 已自动化 |
+| 已移除入口可从按钮菜单恢复且恢复只恢复入口 | `hidden_side_button_can_be_restored` | 已自动化 |
 | 侧栏视图图标与标签单表登记 | `side_view_descriptors_cover_all_registered_views` | 已自动化 |
 | 关闭重开与重启共享 ViewKey 状态并清除瞬态 | `sideview_close_and_restart_share_view_state` | 已自动化 |
 | 未知、重复和非法布局字段分别归一与回退 | `sideview_restore_normalizes_invalid_layout` | 已自动化 |

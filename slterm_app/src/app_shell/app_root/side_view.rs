@@ -11,7 +11,7 @@ use gpui::{
     App, AppContext as _, Context, Entity, FocusHandle, InteractiveElement as _, IntoElement,
     MouseButton, ParentElement as _, Render, Styled as _, WeakEntity, Window, div,
 };
-use slterm_sidebar::{SideViewState, SidebarState, side_view_state_schema};
+use slterm_sidebar::{SideViewState, SidebarRecoveryError, SidebarState, side_view_state_schema};
 use slterm_workspace::{
     ProjectId, ProjectSnapshot, SideViewId, ViewState, ViewStateError, ViewStateRegistry,
 };
@@ -65,6 +65,8 @@ pub(crate) struct AppRootPersistence {
     recovered_window_geometry: Option<crate::windowing::geometry::WindowGeometry>,
     /// 启动恢复中被跳过或修复的条目数；只作聚合提示，不含路径。
     recovery_warning_count: usize,
+    /// 旧版侧栏布局按无记录处理；独立类别提示，不计入损坏/修复计数。
+    sidebar_version_reset: bool,
     /// 历史隔离批次与隐藏来源；清单由启动维护先对账。
     quarantine: crate::history_quarantine::persist::QuarantineSnapshot,
     /// 本地数据根；隔离区动作只用它拼应用管理目录。
@@ -293,6 +295,13 @@ impl AppRootPersistence {
                 persistence.recovered_sidebar = Some(recovery.state);
             }
             Ok(None) => {}
+            Err(crate::persistence::sidebar::SidebarStateStoreError::Recovery(
+                SidebarRecoveryError::OutdatedVersion,
+            )) => {
+                // 旧版组织状态按无记录处理；默认布局不回写，独立类别提示。
+                persistence.sidebar_version_reset = true;
+                log::warn!("sidebar organization DTO version is outdated; using defaults");
+            }
             Err(error) => {
                 // 未发生显式组织编辑时不写回默认态，保留原始记录供诊断。
                 persistence.recovery_warning_count += 1;
@@ -328,6 +337,11 @@ impl AppRootPersistence {
         self.recovery_warning_count
     }
 
+    /// 旧版侧栏布局按默认重置；与损坏修复计数分开提示。
+    pub(crate) const fn sidebar_version_reset(&self) -> bool {
+        self.sidebar_version_reset
+    }
+
     pub(crate) fn empty(writer: Option<WorkspaceWriterClient>) -> Self {
         let registry = workspace_view_state_registry();
         let editor_views = EditorViewStateStore::new(registry.clone(), writer.clone());
@@ -351,6 +365,7 @@ impl AppRootPersistence {
             pending_final_sidebar: None,
             recovered_window_geometry: None,
             recovery_warning_count: 0,
+            sidebar_version_reset: false,
             quarantine: crate::history_quarantine::persist::QuarantineSnapshot::default(),
             local_root: None,
         }
@@ -1187,7 +1202,11 @@ mod side_view_state_persistence_tests {
         let mut persistence = AppRootPersistence::load(&paths, Some(writer.client()));
         let mut state = persistence.take_sidebar_state();
         state
-            .move_button_to_slot(SideViewId::Explorer, slterm_sidebar::SideSlot::Lower, 0)
+            .move_button_to_slot(
+                SideViewId::Explorer,
+                slterm_sidebar::SideSlot::Lower,
+                slterm_sidebar::ButtonPlacement::Start,
+            )
             .unwrap();
         state.click_button(SideViewId::Explorer).unwrap();
         state.set_button_hidden(SideViewId::Commit, true);
@@ -1233,21 +1252,34 @@ mod side_view_state_persistence_tests {
                 "invalid-json",
                 "not-json".to_owned(),
                 SidebarState::default(),
+                false,
+                1,
             ),
             (
                 "unknown-kind",
                 default_json.replace(r#""kind":"sidebar_state""#, r#""kind":"other""#),
                 SidebarState::default(),
+                false,
+                1,
+            ),
+            (
+                "outdated-version",
+                default_json.replace(r#""version":2"#, r#""version":1"#),
+                SidebarState::default(),
+                true,
+                0,
             ),
             (
                 "unsupported-version",
-                default_json.replace(r#""version":1"#, r#""version":2"#),
+                default_json.replace(r#""version":2"#, r#""version":3"#),
                 SidebarState::default(),
+                false,
+                1,
             ),
-            ("field-repair", invalid_width, repaired),
+            ("field-repair", invalid_width, repaired, false, 1),
         ];
 
-        for (name, raw, expected) in cases {
+        for (name, raw, expected, version_reset, repairs) in cases {
             let temp = tempfile::tempdir().unwrap();
             let paths = paths(&temp);
             let mut store = WorkspaceDatabase::open(&paths).unwrap();
@@ -1263,6 +1295,8 @@ mod side_view_state_persistence_tests {
 
             let writer = WorkspaceWriter::start(paths.clone()).unwrap();
             let mut persistence = AppRootPersistence::load(&paths, Some(writer.client()));
+            assert_eq!(persistence.sidebar_version_reset(), version_reset, "{name}");
+            assert_eq!(persistence.recovery_warning_count(), repairs, "{name}");
             assert_eq!(persistence.take_sidebar_state(), expected, "{name}");
             drop(persistence);
             writer.flush().unwrap();

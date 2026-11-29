@@ -8,7 +8,7 @@ use gpui::{
 };
 use slterm_document::DocumentId;
 use slterm_path::CanonicalPath;
-use slterm_sidebar::{ButtonMovement, SideSlot};
+use slterm_sidebar::{ButtonMovement, ButtonPlacement, SideSlot};
 use slterm_split::SplitDirection;
 use slterm_workspace::{
     CloseDecision, LogicalSize, PanelGroupId, PanelId, ProjectId, SideViewId, TerminalId,
@@ -366,7 +366,7 @@ pub(crate) enum CommandParameters {
     SideButtonMovement(ButtonMovement),
     SideButtonPlacement {
         slot: SideSlot,
-        index: usize,
+        placement: ButtonPlacement,
         open_if_empty: bool,
     },
     SideButtonMenuPosition(Point<Pixels>),
@@ -1520,7 +1520,7 @@ fn execute_sidebar_command(
             CommandTarget::SideButton(view),
             Some(CommandParameters::SideButtonPlacement {
                 slot,
-                index,
+                placement,
                 open_if_empty,
             }),
         ) => {
@@ -1528,7 +1528,7 @@ fn execute_sidebar_command(
                 view,
                 SideButtonCommand::MoveToSlot {
                     slot,
-                    index,
+                    placement,
                     open_if_empty,
                 },
                 window,

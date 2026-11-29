@@ -1,6 +1,6 @@
 //! 侧栏按钮组织、双槽与可见性的纯状态机。
 
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 use std::fmt;
 
 use slterm_workspace::SideViewId;
@@ -53,6 +53,25 @@ pub enum ButtonMovement {
     Bottom,
 }
 
+/// 拖拽落点相对目标槽内按钮的插入位置。
+///
+/// `Before`／`After` 以稳定按钮身份作为锚点，避免源按钮移除后索引偏移；
+/// 锚点必须属于目标槽且处于可见状态。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ButtonPlacement {
+    Start,
+    End,
+    Before(SideViewId),
+    After(SideViewId),
+}
+
+/// 已移除入口的最后槽位与相邻锚点；恢复时按锚点插回原顺序。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct HiddenButtonAnchor {
+    slot: SideSlot,
+    after: Option<SideViewId>,
+}
+
 /// 一次状态转换产生的实例、焦点与实际可见性效果。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SidebarTransition {
@@ -93,10 +112,13 @@ impl fmt::Display for SidebarError {
 impl std::error::Error for SidebarError {}
 
 /// 应用级侧栏的唯一组织状态；不包含视图运行实例或各视图的私有状态。
+///
+/// 不变量：每个登记视图恰好出现一次（可见按钮列表或已移除集合）；
+/// 打开视图必须属于其按钮所在槽且不可处于已移除状态。
 #[derive(Clone, Debug, PartialEq)]
 pub struct SidebarState {
     buttons: [Vec<SideViewId>; 2],
-    hidden_buttons: BTreeSet<SideViewId>,
+    hidden_buttons: BTreeMap<SideViewId, HiddenButtonAnchor>,
     open_views: [Option<SideViewId>; 2],
     visible_intent: bool,
     width: u16,
@@ -107,7 +129,7 @@ impl Default for SidebarState {
     fn default() -> Self {
         Self {
             buttons: Self::default_buttons(),
-            hidden_buttons: BTreeSet::new(),
+            hidden_buttons: BTreeMap::new(),
             open_views: [Some(SideViewId::Nav), None],
             visible_intent: true,
             width: Self::DEFAULT_WIDTH,
@@ -134,11 +156,30 @@ impl SidebarState {
             .iter()
             .flatten()
             .copied()
-            .filter(|view| !self.hidden_buttons.contains(view))
+            .filter(|view| !self.hidden_buttons.contains_key(view))
             .collect()
     }
 
+    /// 已移除入口按注册顺序返回。
+    pub fn hidden_buttons(&self) -> Vec<SideViewId> {
+        SideViewId::ALL
+            .into_iter()
+            .filter(|view| self.hidden_buttons.contains_key(view))
+            .collect()
+    }
+
+    /// 已移除入口的最后槽位与相邻锚点。
+    pub fn hidden_button_anchor(&self, view: SideViewId) -> Option<(SideSlot, Option<SideViewId>)> {
+        self.hidden_buttons
+            .get(&view)
+            .map(|anchor| (anchor.slot, anchor.after))
+    }
+
+    /// 可见按钮返回当前槽位；已移除入口返回其最后槽位。
     pub fn button_slot(&self, view: SideViewId) -> SideSlot {
+        if let Some(anchor) = self.hidden_buttons.get(&view) {
+            return anchor.slot;
+        }
         SideSlot::ALL
             .into_iter()
             .find(|slot| self.buttons[slot.index()].contains(&view))
@@ -146,7 +187,7 @@ impl SidebarState {
     }
 
     pub fn button_is_visible(&self, view: SideViewId) -> bool {
-        !self.hidden_buttons.contains(&view)
+        !self.hidden_buttons.contains_key(&view)
     }
 
     pub fn open_view(&self, slot: SideSlot) -> Option<SideViewId> {
@@ -201,10 +242,10 @@ impl SidebarState {
         Ok(self.transition_with(was_visible, opened, closed, focus))
     }
 
-    /// 快捷键可恢复隐藏按钮；`focused` 表示操作前该视图是否已聚焦。
+    /// 快捷键可恢复已移除入口，并按现有打开规则处理视图。
     pub fn activate_shortcut(&mut self, view: SideViewId, focused: bool) -> SidebarTransition {
         let was_visible = self.is_visible();
-        self.hidden_buttons.remove(&view);
+        self.restore_button(view);
         let mut opened = Vec::new();
         let mut closed = Vec::new();
         let mut focus = None;
@@ -262,10 +303,47 @@ impl SidebarState {
         self.transition_with(was_visible, Vec::new(), closed, None)
     }
 
-    /// 恢复全部隐藏按钮；不打开、不关闭任何视图。
+    /// 恢复全部已移除入口；不打开、不关闭任何视图。
     pub fn restore_hidden_buttons(&mut self) -> SidebarTransition {
         let was_visible = self.is_visible();
-        self.hidden_buttons.clear();
+        let mut pending = self.hidden_buttons();
+        loop {
+            let mut progressed = false;
+            let mut deferred = Vec::new();
+            for view in pending {
+                let anchor = self.hidden_buttons[&view];
+                let insertion = match anchor.after {
+                    None => Some((anchor.slot, 0)),
+                    Some(after) if after != view => self.buttons[anchor.slot.index()]
+                        .iter()
+                        .position(|candidate| *candidate == after)
+                        .map(|index| (anchor.slot, index + 1)),
+                    Some(_) => None,
+                };
+                match insertion {
+                    Some((slot, index)) => {
+                        self.hidden_buttons.remove(&view);
+                        self.buttons[slot.index()].insert(index, view);
+                        progressed = true;
+                    }
+                    None => deferred.push(view),
+                }
+            }
+            if deferred.is_empty() {
+                break;
+            }
+            if !progressed {
+                // 锚点邻居被移出原槽或没有可解析的插入点：回退描述符默认槽末位。
+                for view in deferred {
+                    self.hidden_buttons.remove(&view);
+                    let slot = Self::default_button_slot(view);
+                    let index = self.buttons[slot.index()].len();
+                    self.buttons[slot.index()].insert(index, view);
+                }
+                break;
+            }
+            pending = deferred;
+        }
         self.transition(was_visible)
     }
 
@@ -273,17 +351,40 @@ impl SidebarState {
         !self.hidden_buttons.is_empty()
     }
 
-    /// 隐藏按钮不影响对应视图或槽位。
-    pub fn set_button_hidden(&mut self, view: SideViewId, hidden: bool) {
+    /// 从活动栏移除入口同时关闭其打开视图；恢复入口不打开视图。
+    pub fn set_button_hidden(&mut self, view: SideViewId, hidden: bool) -> SidebarTransition {
+        let was_visible = self.is_visible();
         if hidden {
-            self.hidden_buttons.insert(view);
+            if self.hidden_buttons.contains_key(&view) {
+                return self.transition(was_visible);
+            }
+            let slot = self.button_slot(view);
+            let list = &mut self.buttons[slot.index()];
+            let index = list
+                .iter()
+                .position(|candidate| *candidate == view)
+                .expect("按钮必须属于其所在组");
+            let after = index.checked_sub(1).map(|previous| list[previous]);
+            list.remove(index);
+            self.hidden_buttons
+                .insert(view, HiddenButtonAnchor { slot, after });
+            let closed = if self.clear_open_view(view) {
+                vec![view]
+            } else {
+                Vec::new()
+            };
+            self.transition_with(was_visible, Vec::new(), closed, None)
         } else {
-            self.hidden_buttons.remove(&view);
+            if !self.restore_button(view) {
+                return self.transition(was_visible);
+            }
+            self.transition(was_visible)
         }
     }
 
     /// 同组排序只改变按钮顺序。
     pub fn reorder_button(&mut self, view: SideViewId, movement: ButtonMovement) {
+        assert!(self.button_is_visible(view), "已移除入口不能参与活动栏排序");
         let slot = self.button_slot(view);
         let group = &mut self.buttons[slot.index()];
         let index = group
@@ -300,65 +401,126 @@ impl SidebarState {
         group.insert(target, button);
     }
 
-    /// 跨组移动使用目标组插入索引，同组移动使用移除后的最终索引。
-    /// 已打开视图迁往目标槽；目标槽非空时交换双方视图而不销毁实例。
+    /// 跨组移动使用目标锚点；已打开视图迁往目标槽，
+    /// 目标槽非空时收起源视图并保持目标视图。
     pub fn move_button_to_slot(
         &mut self,
         view: SideViewId,
         target: SideSlot,
-        target_index: usize,
+        placement: ButtonPlacement,
     ) -> Result<SidebarTransition, SidebarError> {
-        self.place_button(view, target, target_index, false)
+        self.place_button(view, target, placement, false)
     }
 
-    /// 拖拽落点：移动按钮；目标槽为空且请求时打开未打开视图，形成双槽分栏。
+    /// 拖拽落点：移动按钮；目标槽为空、侧栏可见且视图未打开时可打开视图形成双槽分栏。
+    ///
+    /// 跨槽矩阵：目标槽为空且源视图已打开时迁移视图；目标槽非空且源视图已打开时
+    /// 经 `closed` 收起源视图；目标槽非空时目标视图保持。
     pub fn place_button(
         &mut self,
         view: SideViewId,
         target: SideSlot,
-        target_index: usize,
+        placement: ButtonPlacement,
         open_if_empty: bool,
     ) -> Result<SidebarTransition, SidebarError> {
+        if !self.button_is_visible(view) {
+            return Err(SidebarError::HiddenButton);
+        }
         let source = self.button_slot(view);
         let source_index = self.buttons[source.index()]
             .iter()
             .position(|candidate| *candidate == view)
             .expect("按钮必须属于其所在组");
-        let valid_index = if source == target {
-            target_index < self.buttons[target.index()].len()
-        } else {
-            target_index <= self.buttons[target.index()].len()
+        let target_len = self.buttons[target.index()].len();
+        let anchor_index = |anchor: SideViewId| -> Result<usize, SidebarError> {
+            if !self.button_is_visible(anchor) {
+                return Err(SidebarError::InvalidButtonIndex);
+            }
+            let position = self.buttons[target.index()]
+                .iter()
+                .position(|candidate| *candidate == anchor)
+                .ok_or(SidebarError::InvalidButtonIndex)?;
+            // 锚点以移除源之后的列表为基准。
+            if source == target && position > source_index {
+                Ok(position - 1)
+            } else {
+                Ok(position)
+            }
         };
-        if !valid_index {
+        let insertion = match placement {
+            ButtonPlacement::Start => 0,
+            ButtonPlacement::End => {
+                if source == target {
+                    target_len - 1
+                } else {
+                    target_len
+                }
+            }
+            ButtonPlacement::Before(anchor) => {
+                if anchor == view {
+                    if source == target {
+                        source_index
+                    } else {
+                        return Err(SidebarError::InvalidButtonIndex);
+                    }
+                } else {
+                    anchor_index(anchor)?
+                }
+            }
+            ButtonPlacement::After(anchor) => {
+                if anchor == view {
+                    if source == target {
+                        source_index
+                    } else {
+                        return Err(SidebarError::InvalidButtonIndex);
+                    }
+                } else {
+                    anchor_index(anchor)? + 1
+                }
+            }
+        };
+
+        let was_visible = self.is_visible();
+        if source == target && insertion == source_index {
+            // 拖回原位置：保持全部组织事实不变。
+            return Ok(self.transition(was_visible));
+        }
+        if source != target && insertion > target_len {
             return Err(SidebarError::InvalidButtonIndex);
         }
 
-        let was_visible = self.is_visible();
-        let target_was_empty = self.open_views[target.index()].is_none();
-        let was_open = self.open_slot(view);
+        let open_source = self.open_slot(view);
+        let target_was_empty = self.open_view(target).is_none();
         let button = self.buttons[source.index()].remove(source_index);
-        self.buttons[target.index()].insert(target_index, button);
-        if source != target
-            && let Some(open_source) = was_open
-            && open_source != target
-        {
-            self.open_views.swap(open_source.index(), target.index());
-        }
+        self.buttons[target.index()].insert(insertion, button);
 
         let mut opened = Vec::new();
+        let mut closed = Vec::new();
         let mut focus = None;
-        if open_if_empty
-            && source != target
-            && was_open.is_none()
-            && target_was_empty
-            && was_visible
-        {
-            let replaced = self.open_in_button_slot(view);
-            debug_assert_eq!(replaced, None);
-            opened.push(view);
-            focus = Some(view);
+        if source != target {
+            match open_source {
+                Some(_) => {
+                    debug_assert_eq!(open_source, Some(source));
+                    self.open_views[source.index()] = None;
+                    if target_was_empty {
+                        self.open_views[target.index()] = Some(view);
+                    } else {
+                        closed.push(view);
+                    }
+                }
+                None => {
+                    if open_if_empty && target_was_empty && was_visible {
+                        debug_assert!(self.open_view(target).is_none());
+                        self.open_views[target.index()] = Some(view);
+                        opened.push(view);
+                        focus = Some(view);
+                    }
+                }
+            }
         }
-        Ok(self.transition_with(was_visible, opened, Vec::new(), focus))
+        let transition = self.transition_with(was_visible, opened, closed, focus);
+        debug_assert!(self.invariants_hold());
+        Ok(transition)
     }
 
     /// 仅恢复各组内注册顺序，保留分组、显隐和打开视图。
@@ -415,41 +577,77 @@ impl SidebarState {
 
     fn from_persisted_parts(
         buttons: [Vec<SideViewId>; 2],
-        hidden_buttons: Vec<SideViewId>,
+        hidden_buttons: BTreeMap<SideViewId, HiddenButtonAnchor>,
         open_views: [Option<SideViewId>; 2],
         visible_intent: bool,
         width: u16,
         ratio: f32,
     ) -> Option<Self> {
-        let registered = buttons.iter().flatten().copied().collect::<BTreeSet<_>>();
-        let button_count = buttons.iter().map(Vec::len).sum::<usize>();
-        if button_count != SideViewId::ALL.len() || registered.len() != SideViewId::ALL.len() {
-            return None;
-        }
-        if hidden_buttons.iter().collect::<BTreeSet<_>>().len() != hidden_buttons.len() {
-            return None;
-        }
-        for slot in SideSlot::ALL {
-            if let Some(view) = open_views[slot.index()]
-                && !buttons[slot.index()].contains(&view)
-            {
-                return None;
-            }
-        }
         if !(Self::MIN_WIDTH..=Self::MAX_WIDTH).contains(&width)
             || !ratio.is_finite()
             || !(Self::MIN_RATIO..=Self::MAX_RATIO).contains(&ratio)
         {
             return None;
         }
-        Some(Self {
+        let state = Self {
             buttons,
-            hidden_buttons: hidden_buttons.into_iter().collect(),
+            hidden_buttons,
             open_views,
             visible_intent,
             width,
             ratio,
-        })
+        };
+        state.invariants_hold().then_some(state)
+    }
+
+    /// 组织不变量；规范编码与每次组织转换共用同一判定。
+    fn invariants_hold(&self) -> bool {
+        let mut registered = std::collections::BTreeSet::new();
+        for slot in SideSlot::ALL {
+            let list = &self.buttons[slot.index()];
+            for view in list {
+                if !registered.insert(*view) || self.hidden_buttons.contains_key(view) {
+                    return false;
+                }
+            }
+            if let Some(view) = self.open_views[slot.index()]
+                && (!list.contains(&view) || self.hidden_buttons.contains_key(&view))
+            {
+                return false;
+            }
+        }
+        for view in self.hidden_buttons.keys() {
+            if !registered.insert(*view) || !SideViewId::ALL.contains(view) {
+                return false;
+            }
+            if let Some(anchor) = self.hidden_buttons.get(view)
+                && anchor.after == Some(*view)
+            {
+                return false;
+            }
+        }
+        registered.len() == SideViewId::ALL.len()
+    }
+
+    /// 单条恢复入口：按锚点插回；锚点不可解析时回退默认槽末位。
+    fn restore_button(&mut self, view: SideViewId) -> bool {
+        let Some(anchor) = self.hidden_buttons.remove(&view) else {
+            return false;
+        };
+        let insertion = match anchor.after {
+            None => Some((anchor.slot, 0)),
+            Some(after) if after != view => self.buttons[anchor.slot.index()]
+                .iter()
+                .position(|candidate| *candidate == after)
+                .map(|index| (anchor.slot, index + 1)),
+            Some(_) => None,
+        };
+        let (slot, index) = insertion.unwrap_or_else(|| {
+            let slot = Self::default_button_slot(view);
+            (slot, self.buttons[slot.index()].len())
+        });
+        self.buttons[slot.index()].insert(index, view);
+        true
     }
 
     fn clear_open_view(&mut self, view: SideViewId) -> bool {

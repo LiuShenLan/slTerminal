@@ -1,6 +1,8 @@
 use slterm_workspace::SideViewId;
 
-use crate::{ButtonMovement, SideSlot, SidebarError, SidebarState, SidebarTransition};
+use crate::{
+    ButtonMovement, ButtonPlacement, SideSlot, SidebarError, SidebarState, SidebarTransition,
+};
 
 fn assert_transition(
     transition: &SidebarTransition,
@@ -21,7 +23,11 @@ fn assert_transition(
 fn state_with_two_open_views() -> SidebarState {
     let mut state = SidebarState::default();
     state
-        .move_button_to_slot(SideViewId::Explorer, SideSlot::Lower, 0)
+        .move_button_to_slot(
+            SideViewId::Explorer,
+            SideSlot::Lower,
+            ButtonPlacement::Start,
+        )
         .unwrap();
     let transition = state.click_button(SideViewId::Explorer).unwrap();
     assert_transition(
@@ -50,6 +56,7 @@ fn sidebar_defaults_match_first_use_contract() {
     assert!(state.is_visible());
     assert_eq!(state.width(), 250);
     assert_eq!(state.ratio(), 0.5);
+    assert!(state.hidden_buttons().is_empty());
     for view in SideViewId::ALL {
         assert_eq!(state.button_slot(view), SideSlot::Upper);
         assert!(state.button_is_visible(view));
@@ -139,9 +146,10 @@ fn sidebar_hidden_sidebar_button_click_reuses_open_instance() {
 }
 
 #[test]
-fn sidebar_hiding_button_preserves_view_and_rejects_mouse_activation() {
+fn sidebar_removing_entry_closes_view_and_rejects_mouse_activation() {
     let mut state = SidebarState::default();
-    state.set_button_hidden(SideViewId::Nav, true);
+    let transition = state.set_button_hidden(SideViewId::Nav, true);
+    assert_transition(&transition, &[], &[SideViewId::Nav], None, true, false);
     let before_click = state.clone();
 
     assert_eq!(
@@ -149,14 +157,15 @@ fn sidebar_hiding_button_preserves_view_and_rejects_mouse_activation() {
         Err(SidebarError::HiddenButton)
     );
     assert_eq!(state, before_click);
-    assert_eq!(state.open_view(SideSlot::Upper), Some(SideViewId::Nav));
-    assert!(state.is_visible());
+    assert_eq!(state.open_view(SideSlot::Upper), None);
+    assert!(!state.is_visible());
     assert!(!state.button_is_visible(SideViewId::Nav));
     assert!(!state.visible_buttons().contains(&SideViewId::Nav));
 
     state.set_button_hidden(SideViewId::Nav, false);
     assert!(state.button_is_visible(SideViewId::Nav));
-    assert_eq!(state.open_view(SideSlot::Upper), Some(SideViewId::Nav));
+    assert_eq!(state.open_view(SideSlot::Upper), None);
+    assert_eq!(state.buttons(SideSlot::Upper), SideViewId::ALL);
 }
 
 #[test]
@@ -164,20 +173,10 @@ fn sidebar_shortcut_restores_then_opens_shows_focuses_or_closes() {
     let mut state = SidebarState::default();
     state.set_button_hidden(SideViewId::Nav, true);
 
-    let restored_and_closed = state.activate_shortcut(SideViewId::Nav, true);
+    let restored_and_opened = state.activate_shortcut(SideViewId::Nav, true);
     assert!(state.button_is_visible(SideViewId::Nav));
     assert_transition(
-        &restored_and_closed,
-        &[],
-        &[SideViewId::Nav],
-        None,
-        true,
-        false,
-    );
-
-    let opened = state.activate_shortcut(SideViewId::Nav, false);
-    assert_transition(
-        &opened,
+        &restored_and_opened,
         &[SideViewId::Nav],
         &[],
         Some(SideViewId::Nav),
@@ -250,9 +249,12 @@ fn sidebar_empty_toggle_uses_navigation_then_first_visible_button() {
 fn sidebar_reordering_preserves_groups_visibility_and_open_views() {
     let mut state = SidebarState::default();
     state
-        .move_button_to_slot(SideViewId::Explorer, SideSlot::Lower, 0)
+        .move_button_to_slot(
+            SideViewId::Explorer,
+            SideSlot::Lower,
+            ButtonPlacement::Start,
+        )
         .unwrap();
-    state.set_button_hidden(SideViewId::Commit, true);
 
     state.reorder_button(SideViewId::Nav, ButtonMovement::Down);
     assert_eq!(
@@ -297,7 +299,6 @@ fn sidebar_reordering_preserves_groups_visibility_and_open_views() {
         ]
     );
     assert_eq!(state.buttons(SideSlot::Lower), [SideViewId::Explorer]);
-    assert!(!state.button_is_visible(SideViewId::Commit));
     assert_eq!(state.open_view(SideSlot::Upper), Some(SideViewId::Nav));
     assert_eq!(state.open_view(SideSlot::Lower), None);
 
@@ -314,11 +315,15 @@ fn sidebar_reordering_preserves_groups_visibility_and_open_views() {
 }
 
 #[test]
-fn sidebar_same_group_move_uses_final_index_without_moving_views() {
+fn sidebar_same_group_move_uses_stable_anchor_without_moving_views() {
     let mut state = SidebarState::default();
 
     let moved = state
-        .move_button_to_slot(SideViewId::Nav, SideSlot::Upper, 2)
+        .move_button_to_slot(
+            SideViewId::Nav,
+            SideSlot::Upper,
+            ButtonPlacement::Before(SideViewId::Commit),
+        )
         .unwrap();
 
     assert_transition(&moved, &[], &[], None, true, true);
@@ -340,7 +345,7 @@ fn sidebar_moving_open_view_to_empty_slot_migrates_without_lifecycle_effects() {
     let mut state = SidebarState::default();
 
     let moved = state
-        .move_button_to_slot(SideViewId::Nav, SideSlot::Lower, 0)
+        .move_button_to_slot(SideViewId::Nav, SideSlot::Lower, ButtonPlacement::Start)
         .unwrap();
 
     assert_transition(&moved, &[], &[], None, true, true);
@@ -350,18 +355,18 @@ fn sidebar_moving_open_view_to_empty_slot_migrates_without_lifecycle_effects() {
 }
 
 #[test]
-fn sidebar_moving_open_view_to_occupied_slot_swaps_without_lifecycle_effects() {
+fn sidebar_moving_open_view_to_occupied_slot_closes_source_view() {
     let mut state = state_with_two_open_views();
     assert_eq!(state.open_view(SideSlot::Upper), Some(SideViewId::Nav));
     assert_eq!(state.open_view(SideSlot::Lower), Some(SideViewId::Explorer));
 
     let moved = state
-        .move_button_to_slot(SideViewId::Nav, SideSlot::Lower, 1)
+        .move_button_to_slot(SideViewId::Nav, SideSlot::Lower, ButtonPlacement::End)
         .unwrap();
 
-    assert_transition(&moved, &[], &[], None, true, true);
-    assert_eq!(state.open_view(SideSlot::Upper), Some(SideViewId::Explorer));
-    assert_eq!(state.open_view(SideSlot::Lower), Some(SideViewId::Nav));
+    assert_transition(&moved, &[], &[SideViewId::Nav], None, true, true);
+    assert_eq!(state.open_view(SideSlot::Upper), None);
+    assert_eq!(state.open_view(SideSlot::Lower), Some(SideViewId::Explorer));
     assert_eq!(
         state.buttons(SideSlot::Lower),
         [SideViewId::Explorer, SideViewId::Nav]
@@ -373,7 +378,11 @@ fn sidebar_restore_defaults_keeps_first_registered_open_view_and_closes_conflict
     let mut state = SidebarState::default();
     state.close_view(SideViewId::Nav);
     state
-        .move_button_to_slot(SideViewId::Explorer, SideSlot::Lower, 0)
+        .move_button_to_slot(
+            SideViewId::Explorer,
+            SideSlot::Lower,
+            ButtonPlacement::Start,
+        )
         .unwrap();
     state.click_button(SideViewId::Explorer).unwrap();
     state.click_button(SideViewId::Commit).unwrap();
@@ -386,7 +395,6 @@ fn sidebar_restore_defaults_keeps_first_registered_open_view_and_closes_conflict
         [
             SideViewId::AgentHistory,
             SideViewId::Commit,
-            SideViewId::AgentFiles,
             SideViewId::Nav,
         ]
     );
@@ -464,20 +472,33 @@ fn sidebar_geometry_clamps_resets_and_rejects_non_finite_ratios() {
 }
 
 #[test]
-fn sidebar_invalid_button_indices_leave_state_unchanged() {
+fn sidebar_invalid_placements_leave_state_unchanged() {
     let mut state = SidebarState::default();
     let before = state.clone();
 
     assert_eq!(
-        state.move_button_to_slot(SideViewId::Nav, SideSlot::Upper, 5),
-        Err(SidebarError::InvalidButtonIndex)
+        state.move_button_to_slot(
+            SideViewId::AgentFiles,
+            SideSlot::Lower,
+            ButtonPlacement::Before(SideViewId::Commit),
+        ),
+        Err(SidebarError::InvalidButtonIndex),
+        "锚点必须属于目标槽"
     );
     assert_eq!(state, before);
+
+    state.set_button_hidden(SideViewId::Commit, true);
+    let after_hide = state.clone();
     assert_eq!(
-        state.move_button_to_slot(SideViewId::Nav, SideSlot::Lower, 1),
-        Err(SidebarError::InvalidButtonIndex)
+        state.place_button(
+            SideViewId::Commit,
+            SideSlot::Lower,
+            ButtonPlacement::Start,
+            false,
+        ),
+        Err(SidebarError::HiddenButton)
     );
-    assert_eq!(state, before);
+    assert_eq!(state, after_hide);
 }
 
 #[test]
@@ -497,7 +518,12 @@ fn sidebar_errors_describe_rejected_requests() {
 fn placing_unopened_button_in_empty_slot_opens_view_without_closing_upper() {
     let mut state = SidebarState::default();
     let transition = state
-        .place_button(SideViewId::Explorer, SideSlot::Lower, 0, true)
+        .place_button(
+            SideViewId::Explorer,
+            SideSlot::Lower,
+            ButtonPlacement::Start,
+            true,
+        )
         .unwrap();
     assert_transition(
         &transition,
@@ -520,7 +546,12 @@ fn placing_unopened_button_in_empty_slot_opens_view_without_closing_upper() {
 fn placing_open_view_moves_slot_without_duplicating_or_closing() {
     let mut state = SidebarState::default();
     let transition = state
-        .place_button(SideViewId::Nav, SideSlot::Lower, 0, true)
+        .place_button(
+            SideViewId::Nav,
+            SideSlot::Lower,
+            ButtonPlacement::Start,
+            true,
+        )
         .unwrap();
     assert_transition(&transition, &[], &[], None, true, true);
     assert_eq!(state.open_view(SideSlot::Upper), None);

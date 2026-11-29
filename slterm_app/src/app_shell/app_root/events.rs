@@ -849,6 +849,21 @@ pub(crate) fn notify_workspace_repairs(count: usize, cx: &mut App) {
     );
 }
 
+/// 旧版侧栏布局按无记录处理：独立类别提示，不计入损坏/修复计数。
+pub(crate) fn notify_sidebar_layout_reset(cx: &mut App) {
+    let language = cx.global::<crate::app_shell::config::Settings>().language;
+    let text = language
+        .text(crate::i18n::Message::NotifySidebarLayoutReset)
+        .to_owned();
+    crate::notify::deliver_startup_summary(
+        &crate::notify::Notification::ProcessAlert {
+            text,
+            severity: crate::notify::AlertSeverity::Info,
+        },
+        cx,
+    );
+}
+
 /// 设置页恢复命中当前宿主不可用页时的显式提示。
 pub(crate) fn notify_settings_page_fallback(cx: &mut App) {
     let language = cx.global::<crate::app_shell::config::Settings>().language;

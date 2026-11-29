@@ -1,6 +1,6 @@
 use slterm_workspace::SideViewId;
 
-use crate::{SideSlot, SidebarDtoError, SidebarState};
+use crate::{ButtonPlacement, SideSlot, SidebarDtoError, SidebarState};
 
 fn default_canonical_json() -> &'static str {
     concat!(
@@ -12,7 +12,7 @@ fn default_canonical_json() -> &'static str {
         r#"{"slot":"upper","view":"agent_files"}],"#,
         r#""hidden_buttons":[],"kind":"sidebar_state","#,
         r#""open_views":[{"slot":"upper","view":"nav"}],"#,
-        r#""ratio":0.5,"version":1,"visible_intent":true,"width":250}"#
+        r#""ratio":0.5,"version":2,"visible_intent":true,"width":250}"#
     )
 }
 
@@ -21,20 +21,23 @@ fn custom_canonical_json() -> &'static str {
         r#"{"buttons":["#,
         r#"{"slot":"upper","view":"nav"},"#,
         r#"{"slot":"upper","view":"agent_history"},"#,
-        r#"{"slot":"upper","view":"commit"},"#,
-        r#"{"slot":"upper","view":"agent_files"},"#,
-        r#"{"slot":"lower","view":"explorer"}],"#,
-        r#""hidden_buttons":["explorer","commit"],"kind":"sidebar_state","#,
-        r#""open_views":[{"slot":"upper","view":"nav"},"#,
-        r#"{"slot":"lower","view":"explorer"}],"#,
-        r#""ratio":0.25,"version":1,"visible_intent":false,"width":333}"#
+        r#"{"slot":"upper","view":"agent_files"}],"#,
+        r#""hidden_buttons":["#,
+        r#"{"after":null,"slot":"lower","view":"explorer"},"#,
+        r#"{"after":"agent_history","slot":"upper","view":"commit"}],"#,
+        r#""kind":"sidebar_state","open_views":[{"slot":"upper","view":"nav"}],"#,
+        r#""ratio":0.25,"version":2,"visible_intent":false,"width":333}"#
     )
 }
 
 fn custom_state() -> SidebarState {
     let mut state = SidebarState::default();
     state
-        .move_button_to_slot(SideViewId::Explorer, SideSlot::Lower, 0)
+        .move_button_to_slot(
+            SideViewId::Explorer,
+            SideSlot::Lower,
+            ButtonPlacement::Start,
+        )
         .unwrap();
     state.click_button(SideViewId::Explorer).unwrap();
     state.set_button_hidden(SideViewId::Explorer, true);
@@ -77,7 +80,7 @@ fn sidebar_dto_distinguishes_envelope_and_structure_damage() {
         1,
     );
     let unknown_field = default_canonical_json().replacen('{', r#"{"extra":true,"#, 1);
-    let duplicate_version = format!("{{\"version\":1,{}", &default_canonical_json()[1..]);
+    let duplicate_version = format!("{{\"version\":2,{}", &default_canonical_json()[1..]);
     let duplicate_width =
         default_canonical_json().replace(r#""width":250}"#, r#""width":250,"width":250}"#);
     let duplicate_record_field = default_canonical_json().replacen(
@@ -92,7 +95,8 @@ fn sidebar_dto_distinguishes_envelope_and_structure_damage() {
     );
     let wrong_field_type =
         default_canonical_json().replace(r#""visible_intent":true"#, r#""visible_intent":"true""#);
-    let unsupported = default_canonical_json().replace(r#""version":1"#, r#""version":2"#);
+    let unsupported = default_canonical_json().replace(r#""version":2"#, r#""version":3"#);
+    let outdated = default_canonical_json().replace(r#""version":2"#, r#""version":1"#);
     let unknown_kind =
         default_canonical_json().replace(r#""kind":"sidebar_state""#, r#""kind":"other""#);
 
@@ -108,6 +112,7 @@ fn sidebar_dto_distinguishes_envelope_and_structure_damage() {
         (invalid_slot, SidebarDtoError::InvalidStructure),
         (wrong_field_type, SidebarDtoError::InvalidStructure),
         (unsupported, SidebarDtoError::UnsupportedVersion),
+        (outdated, SidebarDtoError::UnsupportedVersion),
         (unknown_kind, SidebarDtoError::UnknownKind),
     ] {
         assert_eq!(
@@ -122,16 +127,23 @@ fn sidebar_dto_distinguishes_envelope_and_structure_damage() {
 fn sidebar_dto_rejects_unknown_ids_in_every_view_field() {
     let unknown_button =
         default_canonical_json().replacen(r#""view":"nav""#, r#""view":"future_view""#, 1);
-    let unknown_hidden = default_canonical_json().replace(
-        r#""hidden_buttons":[]"#,
-        r#""hidden_buttons":["future_view"]"#,
+    let unknown_hidden = custom_canonical_json().replace(
+        r#""after":null,"slot":"lower","view":"explorer""#,
+        r#""after":null,"slot":"lower","view":"future_view""#,
     );
+    let unknown_hidden_anchor =
+        custom_canonical_json().replace(r#""after":"agent_history""#, r#""after":"future_view""#);
     let unknown_open = default_canonical_json().replace(
         r#""open_views":[{"slot":"upper","view":"nav"}]"#,
         r#""open_views":[{"slot":"upper","view":"future_view"}]"#,
     );
 
-    for text in [unknown_button, unknown_hidden, unknown_open] {
+    for text in [
+        unknown_button,
+        unknown_hidden,
+        unknown_hidden_anchor,
+        unknown_open,
+    ] {
         assert_eq!(
             SidebarState::from_canonical_json(&text),
             Err(SidebarDtoError::UnknownView),
@@ -154,21 +166,33 @@ fn sidebar_dto_rejects_registry_slot_and_geometry_invariant_damage() {
     );
     let missing_button =
         default_canonical_json().replace(r#",{"slot":"upper","view":"agent_files"}"#, "");
-    let duplicate_hidden = default_canonical_json().replace(
-        r#""hidden_buttons":[]"#,
-        r#""hidden_buttons":["nav","nav"]"#,
+    let duplicate_hidden = custom_canonical_json().replace(
+        r#"{"after":null,"slot":"lower","view":"explorer"},"#,
+        r#"{"after":null,"slot":"lower","view":"explorer"},{"after":null,"slot":"lower","view":"explorer"},"#,
     );
-    let open_in_wrong_slot = custom_canonical_json().replace(
-        r#""open_views":[{"slot":"upper","view":"nav"},{"slot":"lower","view":"explorer"}]"#,
-        r#""open_views":[{"slot":"upper","view":"explorer"}]"#,
+    let hidden_also_visible = custom_canonical_json().replace(
+        r#"{"after":null,"slot":"lower","view":"explorer"},"#,
+        r#"{"after":null,"slot":"lower","view":"nav"},"#,
     );
-    let multiple_open_in_one_slot = custom_canonical_json().replace(
-        r#""open_views":[{"slot":"upper","view":"nav"},{"slot":"lower","view":"explorer"}]"#,
+    let self_anchor = custom_canonical_json().replace(
+        r#""after":null,"slot":"lower""#,
+        r#""after":"explorer","slot":"lower""#,
+    );
+    let open_in_wrong_slot = default_canonical_json().replace(
+        r#""open_views":[{"slot":"upper","view":"nav"}]"#,
+        r#""open_views":[{"slot":"lower","view":"nav"}]"#,
+    );
+    let multiple_open_in_one_slot = default_canonical_json().replace(
+        r#""open_views":[{"slot":"upper","view":"nav"}]"#,
         r#""open_views":[{"slot":"upper","view":"nav"},{"slot":"upper","view":"explorer"}]"#,
     );
-    let duplicate_open_view = custom_canonical_json().replace(
-        r#""open_views":[{"slot":"upper","view":"nav"},{"slot":"lower","view":"explorer"}]"#,
-        r#""open_views":[{"slot":"upper","view":"explorer"},{"slot":"lower","view":"explorer"}]"#,
+    let open_hidden_view = custom_canonical_json().replace(
+        r#""open_views":[{"slot":"upper","view":"nav"}]"#,
+        r#""open_views":[{"slot":"lower","view":"explorer"}]"#,
+    );
+    let duplicate_open_view = default_canonical_json().replace(
+        r#""open_views":[{"slot":"upper","view":"nav"}]"#,
+        r#""open_views":[{"slot":"upper","view":"nav"},{"slot":"lower","view":"nav"}]"#,
     );
     let narrow = default_canonical_json().replace(r#""width":250"#, r#""width":159"#);
     let wide = default_canonical_json().replace(r#""width":250"#, r#""width":721"#);
@@ -180,8 +204,11 @@ fn sidebar_dto_rejects_registry_slot_and_geometry_invariant_damage() {
         duplicate_and_missing_button,
         missing_button,
         duplicate_hidden,
+        hidden_also_visible,
+        self_anchor,
         open_in_wrong_slot,
         multiple_open_in_one_slot,
+        open_hidden_view,
         duplicate_open_view,
         narrow,
         wide,

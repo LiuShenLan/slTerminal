@@ -840,6 +840,9 @@ impl AppRoot {
         self.ensure_not_closing()?;
         self.ensure_project_snapshot_command_allowed()?;
         self.focus_manager.ensure_activation_allowed()?;
+        // 项目切换同时清除侧栏手势与插入线，避免落点跨项目残留。
+        self.side_button_drag = None;
+        self.sidebar_drag = None;
         self.sync_focus(window, cx);
         let mut candidate = self.snapshot.clone();
         candidate.registry_mut().activate_project(id)?;

@@ -5,7 +5,9 @@
 
 use std::collections::BTreeMap;
 
-use slterm_sidebar::{ButtonMovement, SideSlot, SidebarError, SidebarState, SidebarTransition};
+use slterm_sidebar::{
+    ButtonMovement, ButtonPlacement, SideSlot, SidebarError, SidebarState, SidebarTransition,
+};
 use slterm_workspace::SideViewId;
 
 /// 打开与关闭共用同一控制器；纯打开闭包保持默认的句柄释放行为。
@@ -88,10 +90,14 @@ impl<T> SideViewHost<T> {
         self.apply_transition(transition, &mut control)
     }
 
-    pub fn set_button_hidden(&mut self, view: SideViewId, hidden: bool) -> SidebarTransition {
-        let was_visible = self.state.is_visible();
-        self.state.set_button_hidden(view, hidden);
-        self.organization_transition(was_visible)
+    pub fn set_button_hidden(
+        &mut self,
+        view: SideViewId,
+        hidden: bool,
+        mut control: impl SideViewControl<T>,
+    ) -> SidebarTransition {
+        let transition = self.state.set_button_hidden(view, hidden);
+        self.apply_transition(transition, &mut control)
     }
 
     pub fn reorder_button(
@@ -140,10 +146,10 @@ impl<T> SideViewHost<T> {
         &mut self,
         view: SideViewId,
         target: SideSlot,
-        target_index: usize,
+        placement: ButtonPlacement,
         mut control: impl SideViewControl<T>,
     ) -> Result<SidebarTransition, SidebarError> {
-        let transition = self.state.move_button_to_slot(view, target, target_index)?;
+        let transition = self.state.move_button_to_slot(view, target, placement)?;
         Ok(self.apply_transition(transition, &mut control))
     }
 
@@ -152,13 +158,13 @@ impl<T> SideViewHost<T> {
         &mut self,
         view: SideViewId,
         target: SideSlot,
-        target_index: usize,
+        placement: ButtonPlacement,
         open_if_empty: bool,
         mut control: impl SideViewControl<T>,
     ) -> Result<SidebarTransition, SidebarError> {
         let transition = self
             .state
-            .place_button(view, target, target_index, open_if_empty)?;
+            .place_button(view, target, placement, open_if_empty)?;
         Ok(self.apply_transition(transition, &mut control))
     }
 
@@ -340,46 +346,68 @@ mod side_view_host_tests {
     }
 
     #[test]
-    fn side_view_host_hiding_button_preserves_instance() {
+    fn side_view_host_removing_entry_closes_instance_and_restore_never_reopens() {
         let (mut host, events, runtime) = harness(SidebarState::default());
         let nav = serial(&host, SideViewId::Nav);
         events.borrow_mut().clear();
 
-        host.set_button_hidden(SideViewId::Nav, true);
+        let transition = host.set_button_hidden(SideViewId::Nav, true, opener(&runtime));
+        assert_eq!(transition.closed, [SideViewId::Nav]);
         assert!(!host.state().button_is_visible(SideViewId::Nav));
-        assert_eq!(serial(&host, SideViewId::Nav), nav);
-        let transition = host.activate_shortcut(SideViewId::Nav, false, opener(&runtime));
-        assert_eq!(transition.focus, Some(SideViewId::Nav));
+        assert!(host.instance(SideViewId::Nav).is_none());
+
+        host.restore_hidden_buttons(opener(&runtime));
         assert!(host.state().button_is_visible(SideViewId::Nav));
-        assert_eq!(serial(&host, SideViewId::Nav), nav);
-        assert!(events.borrow().is_empty());
+        assert!(
+            host.instance(SideViewId::Nav).is_none(),
+            "恢复入口只恢复入口，不打开视图"
+        );
+        host.shutdown();
+        assert_eq!(
+            events.borrow().as_slice(),
+            [RuntimeEvent::Shutdown(SideViewId::Nav, nav)]
+        );
     }
 
     #[test]
-    fn side_view_host_cross_slot_swap_preserves_both_instances() {
+    fn side_view_host_moving_open_view_into_occupied_slot_closes_source_instance() {
         let (mut host, events, runtime) = harness(SidebarState::default());
-        host.move_button_to_slot(SideViewId::Explorer, SideSlot::Lower, 0, opener(&runtime))
-            .unwrap();
+        host.move_button_to_slot(
+            SideViewId::Explorer,
+            SideSlot::Lower,
+            ButtonPlacement::Start,
+            opener(&runtime),
+        )
+        .unwrap();
         host.click_button(SideViewId::Explorer, opener(&runtime))
             .unwrap();
         let nav = serial(&host, SideViewId::Nav);
         let explorer = serial(&host, SideViewId::Explorer);
         events.borrow_mut().clear();
 
-        host.reorder_button(SideViewId::Nav, ButtonMovement::Bottom);
-        host.move_button_to_slot(SideViewId::Explorer, SideSlot::Upper, 0, opener(&runtime))
+        let transition = host
+            .move_button_to_slot(
+                SideViewId::Nav,
+                SideSlot::Lower,
+                ButtonPlacement::End,
+                opener(&runtime),
+            )
             .unwrap();
-        assert_eq!(
-            host.state().open_view(SideSlot::Upper),
-            Some(SideViewId::Explorer)
-        );
+        assert_eq!(transition.closed, [SideViewId::Nav]);
+        assert!(host.instance(SideViewId::Nav).is_none());
         assert_eq!(
             host.state().open_view(SideSlot::Lower),
-            Some(SideViewId::Nav)
+            Some(SideViewId::Explorer)
         );
-        assert_eq!(serial(&host, SideViewId::Nav), nav);
         assert_eq!(serial(&host, SideViewId::Explorer), explorer);
-        assert!(events.borrow().is_empty());
+        host.shutdown();
+        assert_eq!(
+            events.borrow().as_slice(),
+            [
+                RuntimeEvent::Shutdown(SideViewId::Nav, nav),
+                RuntimeEvent::Shutdown(SideViewId::Explorer, explorer),
+            ]
+        );
     }
 
     #[test]
@@ -435,8 +463,13 @@ mod side_view_host_tests {
     #[test]
     fn side_view_host_restoring_defaults_closes_only_conflicting_instances() {
         let (mut host, events, runtime) = harness(SidebarState::default());
-        host.move_button_to_slot(SideViewId::Explorer, SideSlot::Lower, 0, opener(&runtime))
-            .unwrap();
+        host.move_button_to_slot(
+            SideViewId::Explorer,
+            SideSlot::Lower,
+            ButtonPlacement::Start,
+            opener(&runtime),
+        )
+        .unwrap();
         host.click_button(SideViewId::Explorer, opener(&runtime))
             .unwrap();
         let nav = serial(&host, SideViewId::Nav);
@@ -812,9 +845,9 @@ mod gpui_side_view_host_tests {
         window.update(|_, _| host.shutdown());
     }
 
-    /// 隐藏按钮不改变内容实例；快捷入口恢复按钮时仍复用原实例。
+    /// 从活动栏移除入口销毁内容实例；快捷入口恢复入口后重新创建视图。
     #[gpui::test]
-    fn sideview_hide_button_preserves_instance(cx: &mut TestAppContext) {
+    fn sideview_remove_entry_destroys_instance_and_shortcut_reopens(cx: &mut TestAppContext) {
         let window = dummy_window(cx);
         let events = Rc::new(RefCell::new(Vec::new()));
         let mut next_serial = 0;
@@ -827,17 +860,15 @@ mod gpui_side_view_host_tests {
         window.run_until_parked();
         fill_transient(window, &host, SideViewId::Nav);
         let nav = entity_id(&host, SideViewId::Nav);
-        let preserved_transient = transient(window, &host, SideViewId::Nav);
         events.borrow_mut().clear();
 
-        window.update(|_, _| host.set_button_hidden(SideViewId::Nav, true));
+        window.update(|_, cx| {
+            host.set_button_hidden(SideViewId::Nav, true, opener(cx, &events, &mut next_serial))
+        });
+        window.run_until_parked();
         assert!(!host.state().button_is_visible(SideViewId::Nav));
-        assert_eq!(entity_id(&host, SideViewId::Nav), nav);
-        assert_eq!(
-            transient(window, &host, SideViewId::Nav),
-            preserved_transient
-        );
-        assert!(events.borrow().is_empty());
+        assert!(host.instance(SideViewId::Nav).is_none());
+        assert_destroyed(&events, SideViewId::Nav, 1);
 
         let transition = window.update(|_, cx| {
             host.activate_shortcut(
@@ -849,19 +880,18 @@ mod gpui_side_view_host_tests {
         window.run_until_parked();
         assert_eq!(transition.focus, Some(SideViewId::Nav));
         assert!(host.state().button_is_visible(SideViewId::Nav));
-        assert_eq!(entity_id(&host, SideViewId::Nav), nav);
+        assert_ne!(entity_id(&host, SideViewId::Nav), nav);
         assert_eq!(
             transient(window, &host, SideViewId::Nav),
-            preserved_transient
+            TransientState::default()
         );
-        assert!(events.borrow().is_empty());
 
         window.update(|_, _| host.shutdown());
     }
 
-    /// 跨槽交换保留两个实体；随后同槽替换只销毁被替换的一侧。
+    /// 跨槽移入非空槽收起源视图并保持目标实例；同槽替换再销毁目标实例。
     #[gpui::test]
-    fn sideview_cross_slot_swap_preserves_instances(cx: &mut TestAppContext) {
+    fn sideview_cross_slot_move_closes_source_and_keeps_target(cx: &mut TestAppContext) {
         let window = dummy_window(cx);
         let events = Rc::new(RefCell::new(Vec::new()));
         let mut next_serial = 0;
@@ -871,9 +901,12 @@ mod gpui_side_view_host_tests {
                 opener(cx, &events, &mut next_serial),
             )
         });
-        host.move_button_to_slot(SideViewId::Explorer, SideSlot::Lower, 0, |_| {
-            unreachable!("移动 SideView 不得产生打开效果")
-        })
+        host.move_button_to_slot(
+            SideViewId::Explorer,
+            SideSlot::Lower,
+            ButtonPlacement::Start,
+            |_| unreachable!("移动 SideView 不得产生打开效果"),
+        )
         .unwrap();
         window
             .update(|_, cx| {
@@ -882,30 +915,32 @@ mod gpui_side_view_host_tests {
             .unwrap();
         window.run_until_parked();
         let nav = entity_id(&host, SideViewId::Nav);
-        let explorer = entity_id(&host, SideViewId::Explorer);
+        let _explorer = entity_id(&host, SideViewId::Explorer);
         let weak_nav = weak_instance(&host, SideViewId::Nav);
         let weak_explorer = weak_instance(&host, SideViewId::Explorer);
         events.borrow_mut().clear();
 
-        window.update(|_, _| {
+        window.update(|_, cx| {
             host.reorder_button(SideViewId::Nav, ButtonMovement::Bottom);
-            host.move_button_to_slot(SideViewId::Explorer, SideSlot::Upper, 0, |_| {
-                unreachable!("移动 SideView 不得产生打开效果")
-            })
+            host.move_button_to_slot(
+                SideViewId::Explorer,
+                SideSlot::Upper,
+                ButtonPlacement::Start,
+                opener(cx, &events, &mut next_serial),
+            )
             .unwrap();
         });
         window.run_until_parked();
         assert_eq!(
             host.state().open_view(SideSlot::Upper),
-            Some(SideViewId::Explorer)
+            Some(SideViewId::Nav),
+            "目标槽视图必须保持"
         );
-        assert_eq!(
-            host.state().open_view(SideSlot::Lower),
-            Some(SideViewId::Nav)
-        );
+        assert_eq!(host.state().open_view(SideSlot::Lower), None);
+        assert!(weak_explorer.upgrade().is_none());
         assert_eq!(entity_id(&host, SideViewId::Nav), nav);
-        assert_eq!(entity_id(&host, SideViewId::Explorer), explorer);
-        assert!(events.borrow().is_empty());
+        assert_destroyed(&events, SideViewId::Explorer, 2);
+        assert_not_destroyed(&events, SideViewId::Nav, 1);
 
         window
             .update(|_, cx| {
@@ -913,11 +948,12 @@ mod gpui_side_view_host_tests {
             })
             .unwrap();
         window.run_until_parked();
-        assert!(weak_explorer.upgrade().is_none());
-        assert!(weak_nav.upgrade().is_some());
-        assert_eq!(entity_id(&host, SideViewId::Nav), nav);
-        assert_destroyed(&events, SideViewId::Explorer, 2);
-        assert_not_destroyed(&events, SideViewId::Nav, 1);
+        assert!(weak_nav.upgrade().is_none());
+        assert_eq!(
+            host.state().open_view(SideSlot::Upper),
+            Some(SideViewId::Commit)
+        );
+        assert_destroyed(&events, SideViewId::Nav, 1);
 
         window.update(|_, _| host.shutdown());
     }

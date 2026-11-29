@@ -543,7 +543,11 @@ mod schema_tests {
         let mut state = SidebarState::default();
         state.click_button(SideViewId::Explorer).unwrap();
         state
-            .move_button_to_slot(SideViewId::AgentFiles, SideSlot::Lower, 0)
+            .move_button_to_slot(
+                SideViewId::AgentFiles,
+                SideSlot::Lower,
+                slterm_sidebar::ButtonPlacement::Start,
+            )
             .unwrap();
         state.click_button(SideViewId::AgentFiles).unwrap();
         state.set_width(312);
@@ -570,7 +574,7 @@ mod schema_tests {
           "active_tab": 0,
           "tabs": [],
           "sidebar": {
-            "version": 1,
+            "version": 2,
             "kind": "sidebar_state",
             "buttons": [
               {"slot":"upper","view":"nav"},
@@ -610,7 +614,7 @@ mod schema_tests {
           "active_tab": 0,
           "tabs": [],
           "sidebar": {
-            "version": 1,
+            "version": 2,
             "kind": "sidebar_state",
             "buttons": [
               {"slot":"upper","view":"nav"},
@@ -654,7 +658,7 @@ mod schema_tests {
         let json = r#"{
           "version":1,"active_tab":0,"tabs":[],
           "sidebar": {
-            "version":1,"kind":"sidebar_state",
+            "version":2,"kind":"sidebar_state",
             "buttons":[
               {"slot":"upper","view":"nav"},
               {"slot":"upper","view":"explorer"},

@@ -1,6 +1,6 @@
 //! 侧栏组织状态的容错恢复与结构损坏分流。
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use serde::de::{DeserializeOwned, MapAccess, SeqAccess, Visitor};
@@ -9,10 +9,11 @@ use serde_json::value::RawValue;
 use slterm_workspace::SideViewId;
 
 use super::dto::{SIDEBAR_STATE_KIND, SIDEBAR_STATE_VERSION};
-use super::{SideSlot, SidebarState};
+use super::{HiddenButtonAnchor, SideSlot, SidebarState};
 
 type RawField = Option<Box<RawValue>>;
 type RawRecords = Vec<Box<RawValue>>;
+type HiddenButtons = BTreeMap<SideViewId, HiddenButtonAnchor>;
 
 /// 恢复期间可聚合报告的字段修复与归一类型。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -25,7 +26,7 @@ pub enum SidebarRecoveryWarning {
     ConflictingOpenView,
     /// 按钮字段或记录非法，已回退或按默认槽位修复。
     InvalidButtons,
-    /// 隐藏按钮字段或元素非法，已回退或过滤。
+    /// 已移除入口字段或记录非法，已回退或过滤。
     InvalidHiddenButtons,
     /// 打开视图字段、记录或请求槽位非法，已回退或归一。
     InvalidOpenViews,
@@ -44,8 +45,10 @@ pub enum SidebarRecoveryError {
     InvalidStructure,
     /// 外层类型名不是侧栏组织状态。
     UnknownKind,
-    /// DTO 版本不是当前版本。
+    /// DTO 版本高于当前版本，必须保留原数据。
     UnsupportedVersion,
+    /// DTO 版本低于当前版本，按无记录处理并回退默认组织。
+    OutdatedVersion,
 }
 
 impl fmt::Display for SidebarRecoveryError {
@@ -54,6 +57,7 @@ impl fmt::Display for SidebarRecoveryError {
             Self::InvalidStructure => "侧栏恢复输入结构损坏",
             Self::UnknownKind => "未知侧栏恢复类型",
             Self::UnsupportedVersion => "不支持的侧栏恢复 DTO 版本",
+            Self::OutdatedVersion => "侧栏恢复 DTO 版本已过期",
         })
     }
 }
@@ -74,7 +78,10 @@ impl SidebarRecovery {
     pub fn from_json(text: &str) -> Result<Self, SidebarRecoveryError> {
         let envelope: RecoveryEnvelope =
             serde_json::from_str(text).map_err(|_| SidebarRecoveryError::InvalidStructure)?;
-        if envelope.version != SIDEBAR_STATE_VERSION {
+        if envelope.version < SIDEBAR_STATE_VERSION {
+            return Err(SidebarRecoveryError::OutdatedVersion);
+        }
+        if envelope.version > SIDEBAR_STATE_VERSION {
             return Err(SidebarRecoveryError::UnsupportedVersion);
         }
         if envelope.kind != SIDEBAR_STATE_KIND {
@@ -89,8 +96,15 @@ impl SidebarRecovery {
         let defaults = SidebarState::default();
         let mut warnings = BTreeSet::new();
         let buttons = recover_buttons(dto.buttons, &mut warnings);
-        let hidden_buttons = recover_hidden_buttons(dto.hidden_buttons, &defaults, &mut warnings);
-        let open_views = recover_open_views(dto.open_views, &buttons, &defaults, &mut warnings);
+        let hidden_buttons = recover_hidden_buttons(dto.hidden_buttons, &buttons, &mut warnings);
+        let (buttons, hidden_buttons) = complete_registry(buttons, hidden_buttons);
+        let open_views = recover_open_views(
+            dto.open_views,
+            &buttons,
+            &hidden_buttons,
+            &defaults,
+            &mut warnings,
+        );
         let visible_intent = recover_field(
             dto.visible_intent,
             defaults.visible_intent(),
@@ -159,6 +173,14 @@ struct RecoveryViewRecord {
     view: String,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RecoveryHiddenRecord {
+    slot: String,
+    view: String,
+    after: Option<String>,
+}
+
 fn recover_field<T>(
     raw: RawField,
     fallback: T,
@@ -182,7 +204,7 @@ fn decode_field<T: DeserializeOwned>(raw: RawField) -> Option<T> {
     serde_json::from_str(raw?.get()).ok()
 }
 
-fn decode_record(raw: &RawValue) -> Option<RecoveryViewRecord> {
+fn decode_record<T: DeserializeOwned>(raw: &RawValue) -> Option<T> {
     serde_json::from_str(raw.get()).ok()
 }
 
@@ -197,7 +219,7 @@ fn recover_buttons(
     let mut buttons: [Vec<SideViewId>; 2] = Default::default();
     let mut registered = BTreeSet::new();
     for raw in records {
-        let Some(record) = decode_record(&raw) else {
+        let Some(record) = decode_record::<RecoveryViewRecord>(&raw) else {
             warnings.insert(SidebarRecoveryWarning::InvalidButtons);
             continue;
         };
@@ -218,51 +240,81 @@ fn recover_buttons(
         };
         buttons[slot.index()].push(view);
     }
-
-    // 新增注册视图是正常演进，按默认槽位和注册顺序补齐，不报告损坏。
-    for view in SideViewId::ALL {
-        if !registered.contains(&view) {
-            buttons[SidebarState::default_button_slot(view).index()].push(view);
-        }
-    }
+    // 空按钮字段可以是全部入口已移除的合法状态；缺失视图随后按默认槽位补齐。
     buttons
 }
 
 fn recover_hidden_buttons(
     raw: RawField,
-    defaults: &SidebarState,
+    buttons: &[Vec<SideViewId>; 2],
     warnings: &mut BTreeSet<SidebarRecoveryWarning>,
-) -> Vec<SideViewId> {
+) -> HiddenButtons {
     let Some(raw_views) = decode_field::<RawRecords>(raw) else {
         warnings.insert(SidebarRecoveryWarning::InvalidHiddenButtons);
-        return SideViewId::ALL
-            .into_iter()
-            .filter(|view| !defaults.button_is_visible(*view))
-            .collect();
+        return HiddenButtons::new();
     };
-    let mut hidden = Vec::new();
-    let mut seen = BTreeSet::new();
+    let mut hidden = HiddenButtons::new();
     for raw in raw_views {
-        let Some(text) = decode_field::<String>(Some(raw)) else {
+        let Some(record) = decode_record::<RecoveryHiddenRecord>(&raw) else {
             warnings.insert(SidebarRecoveryWarning::InvalidHiddenButtons);
             continue;
         };
-        let Ok(view) = text.parse() else {
+        let Ok(view) = record.view.parse() else {
             warnings.insert(SidebarRecoveryWarning::UnknownView);
             continue;
         };
-        if !seen.insert(view) {
+        if buttons.iter().any(|list| list.contains(&view)) {
+            // 同一次恢复中可见按钮优先；重复登记按重复视图处理。
             warnings.insert(SidebarRecoveryWarning::DuplicateView);
             continue;
         }
-        hidden.push(view);
+        if hidden.contains_key(&view) {
+            warnings.insert(SidebarRecoveryWarning::DuplicateView);
+            continue;
+        }
+        let slot = match SideSlot::from_id_str(&record.slot) {
+            Some(slot) => slot,
+            None => {
+                warnings.insert(SidebarRecoveryWarning::InvalidHiddenButtons);
+                SidebarState::default_button_slot(view)
+            }
+        };
+        let after = match record.after {
+            None => None,
+            Some(text) => match text.parse::<SideViewId>() {
+                Ok(after) if after != view => Some(after),
+                Ok(_) => {
+                    warnings.insert(SidebarRecoveryWarning::InvalidHiddenButtons);
+                    None
+                }
+                Err(_) => {
+                    warnings.insert(SidebarRecoveryWarning::UnknownView);
+                    None
+                }
+            },
+        };
+        hidden.insert(view, HiddenButtonAnchor { slot, after });
     }
     hidden
+}
+
+/// 新增注册视图是正常演进，按默认槽位和注册顺序补齐可见按钮。
+fn complete_registry(
+    mut buttons: [Vec<SideViewId>; 2],
+    hidden: HiddenButtons,
+) -> ([Vec<SideViewId>; 2], HiddenButtons) {
+    for view in SideViewId::ALL {
+        if !hidden.contains_key(&view) && !buttons.iter().any(|list| list.contains(&view)) {
+            buttons[SidebarState::default_button_slot(view).index()].push(view);
+        }
+    }
+    (buttons, hidden)
 }
 
 fn recover_open_views(
     raw: RawField,
     buttons: &[Vec<SideViewId>; 2],
+    hidden: &HiddenButtons,
     defaults: &SidebarState,
     warnings: &mut BTreeSet<SidebarRecoveryWarning>,
 ) -> [Option<SideViewId>; 2] {
@@ -270,8 +322,10 @@ fn recover_open_views(
         warnings.insert(SidebarRecoveryWarning::InvalidOpenViews);
         let mut open_views = [None, None];
         for slot in SideSlot::ALL {
-            if let Some(view) = defaults.open_view(slot) {
-                let slot = normalized_button_slot(buttons, view);
+            if let Some(view) = defaults.open_view(slot)
+                && !hidden.contains_key(&view)
+            {
+                let slot = normalized_button_slot(buttons, hidden, view);
                 insert_open_view(&mut open_views, slot, view, warnings);
             }
         }
@@ -280,7 +334,7 @@ fn recover_open_views(
     let mut open_views = [None, None];
     let mut seen = BTreeSet::new();
     for raw in records {
-        let Some(record) = decode_record(&raw) else {
+        let Some(record) = decode_record::<RecoveryViewRecord>(&raw) else {
             warnings.insert(SidebarRecoveryWarning::InvalidOpenViews);
             continue;
         };
@@ -292,8 +346,13 @@ fn recover_open_views(
             warnings.insert(SidebarRecoveryWarning::DuplicateView);
             continue;
         }
+        if hidden.contains_key(&view) {
+            // 已移除入口必须同时关闭视图；持久矛盾按损坏打开请求丢弃。
+            warnings.insert(SidebarRecoveryWarning::InvalidOpenViews);
+            continue;
+        }
         let requested_slot = SideSlot::from_id_str(&record.slot);
-        let actual_slot = normalized_button_slot(buttons, view);
+        let actual_slot = normalized_button_slot(buttons, hidden, view);
         if requested_slot != Some(actual_slot) {
             warnings.insert(SidebarRecoveryWarning::InvalidOpenViews);
         }
@@ -315,11 +374,18 @@ fn insert_open_view(
     }
 }
 
-fn normalized_button_slot(buttons: &[Vec<SideViewId>; 2], view: SideViewId) -> SideSlot {
+fn normalized_button_slot(
+    buttons: &[Vec<SideViewId>; 2],
+    hidden: &HiddenButtons,
+    view: SideViewId,
+) -> SideSlot {
+    if let Some(anchor) = hidden.get(&view) {
+        return anchor.slot;
+    }
     SideSlot::ALL
         .into_iter()
         .find(|slot| buttons[slot.index()].contains(&view))
-        .expect("恢复按钮必须包含完整注册视图")
+        .unwrap_or_else(|| SidebarState::default_button_slot(view))
 }
 
 /// 只验证 JSON 结构与字段唯一性，不保留不可信内容。

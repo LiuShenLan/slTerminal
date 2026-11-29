@@ -1,18 +1,26 @@
 use slterm_workspace::SideViewId;
 
 use crate::{
-    SideSlot, SidebarRecovery, SidebarRecoveryError, SidebarRecoveryWarning, SidebarState,
+    ButtonPlacement, SideSlot, SidebarRecovery, SidebarRecoveryError, SidebarRecoveryWarning,
+    SidebarState,
 };
 
-const CUSTOM_HIDDEN: &str = r#""hidden_buttons":["explorer","commit"]"#;
-const CUSTOM_OPEN: &str =
-    r#""open_views":[{"slot":"upper","view":"nav"},{"slot":"lower","view":"explorer"}]"#;
+const CUSTOM_HIDDEN: &str = concat!(
+    r#""hidden_buttons":["#,
+    r#"{"after":null,"slot":"lower","view":"explorer"},"#,
+    r#"{"after":"agent_history","slot":"upper","view":"commit"}]"#
+);
+const CUSTOM_OPEN: &str = r#""open_views":[{"slot":"upper","view":"nav"}]"#;
 const DEFAULT_OPEN: &str = r#""open_views":[{"slot":"upper","view":"nav"}]"#;
 
 fn custom_state() -> SidebarState {
     let mut state = SidebarState::default();
     state
-        .move_button_to_slot(SideViewId::Explorer, SideSlot::Lower, 0)
+        .move_button_to_slot(
+            SideViewId::Explorer,
+            SideSlot::Lower,
+            ButtonPlacement::Start,
+        )
         .unwrap();
     state.click_button(SideViewId::Explorer).unwrap();
     state.set_button_hidden(SideViewId::Explorer, true);
@@ -61,9 +69,10 @@ fn sidebar_recovery_distinguishes_fatal_structure_and_envelope_damage() {
         r#"{"slot":"upper","slot":"lower","view":"nav"}"#,
         1,
     );
-    let duplicate_version = format!("{{\"version\":1,{}", &default_json()[1..]);
-    let unsupported = default_json().replace(r#""version":1"#, r#""version":2"#);
-    let unsupported_with_unknown = unknown_top.replace(r#""version":1"#, r#""version":2"#);
+    let duplicate_version = format!("{{\"version\":2,{}", &default_json()[1..]);
+    let unsupported = default_json().replace(r#""version":2"#, r#""version":3"#);
+    let unsupported_with_unknown = unknown_top.replace(r#""version":2"#, r#""version":3"#);
+    let outdated = default_json().replace(r#""version":2"#, r#""version":1"#);
     let unknown_kind = default_json().replace(r#""kind":"sidebar_state""#, r#""kind":"other""#);
 
     for (text, expected) in [
@@ -79,6 +88,7 @@ fn sidebar_recovery_distinguishes_fatal_structure_and_envelope_damage() {
             unsupported_with_unknown,
             SidebarRecoveryError::UnsupportedVersion,
         ),
+        (outdated, SidebarRecoveryError::OutdatedVersion),
         (unknown_kind, SidebarRecoveryError::UnknownKind),
     ] {
         assert_eq!(SidebarRecovery::from_json(&text), Err(expected), "{text}");
@@ -116,12 +126,17 @@ fn sideview_restore_normalizes_invalid_layout() {
         .replace(r#""ratio":0.25"#, r#""ratio":0.95"#);
     let mut expected = SidebarState::default();
     expected
-        .move_button_to_slot(SideViewId::AgentHistory, SideSlot::Upper, 2)
+        .move_button_to_slot(SideViewId::Commit, SideSlot::Lower, ButtonPlacement::Start)
         .unwrap();
     expected
-        .move_button_to_slot(SideViewId::Commit, SideSlot::Lower, 0)
+        .move_button_to_slot(
+            SideViewId::Explorer,
+            SideSlot::Upper,
+            ButtonPlacement::Before(SideViewId::AgentHistory),
+        )
         .unwrap();
-    expected.set_button_hidden(SideViewId::Nav, true);
+    expected.set_width(250);
+    expected.set_ratio(0.5).unwrap();
     expected.toggle_sidebar();
 
     assert_eq!(
@@ -150,7 +165,7 @@ fn sidebar_recovery_merges_missing_registered_views_without_damage_warning() {
     );
     let mut expected = SidebarState::default();
     expected
-        .move_button_to_slot(SideViewId::Commit, SideSlot::Lower, 0)
+        .move_button_to_slot(SideViewId::Commit, SideSlot::Lower, ButtonPlacement::Start)
         .unwrap();
     expected.close_view(SideViewId::Nav);
     expected.click_button(SideViewId::Commit).unwrap();
@@ -177,14 +192,19 @@ fn sidebar_recovery_falls_back_only_invalid_fields() {
     ratio_expected.reset_ratio();
     let mut visible_expected = custom_state();
     visible_expected.toggle_sidebar();
-    let mut hidden_expected = custom_state();
-    hidden_expected.set_button_hidden(SideViewId::Explorer, false);
-    hidden_expected.set_button_hidden(SideViewId::Commit, false);
-    let mut open_expected = custom_state();
-    open_expected.close_view(SideViewId::Explorer);
+    let mut hidden_expected = SidebarState::default();
+    // 已移除入口字段整体非法：缺失视图按默认槽位与注册顺序补到可见按钮末尾。
+    hidden_expected
+        .move_button_to_slot(SideViewId::Explorer, SideSlot::Upper, ButtonPlacement::End)
+        .unwrap();
+    hidden_expected
+        .move_button_to_slot(SideViewId::Commit, SideSlot::Upper, ButtonPlacement::End)
+        .unwrap();
+    hidden_expected.set_width(333);
+    hidden_expected.set_ratio(0.25).unwrap();
+    hidden_expected.toggle_sidebar();
+    let open_expected = custom_state();
     let mut buttons_expected = SidebarState::default();
-    buttons_expected.set_button_hidden(SideViewId::Explorer, true);
-    buttons_expected.set_button_hidden(SideViewId::Commit, true);
     buttons_expected.set_width(333);
     buttons_expected.set_ratio(0.25).unwrap();
     buttons_expected.toggle_sidebar();
@@ -219,9 +239,8 @@ fn sidebar_recovery_falls_back_only_invalid_fields() {
             invalid_buttons,
             buttons_expected,
             vec![
-                SidebarRecoveryWarning::ConflictingOpenView,
+                SidebarRecoveryWarning::DuplicateView,
                 SidebarRecoveryWarning::InvalidButtons,
-                SidebarRecoveryWarning::InvalidOpenViews,
             ],
         ),
     ] {
@@ -256,12 +275,22 @@ fn sidebar_recovery_open_view_follows_normalized_button_slot() {
 
 #[test]
 fn sidebar_recovery_filters_and_deduplicates_hidden_buttons() {
-    let json = default_json().replace(
-        r#""hidden_buttons":[]"#,
-        r#""hidden_buttons":["explorer","explorer","future_view"]"#,
+    let json = custom_json().replace(
+        CUSTOM_HIDDEN,
+        concat!(
+            r#""hidden_buttons":["#,
+            r#"{"after":"agent_history","slot":"upper","view":"explorer"},"#,
+            r#"{"after":"agent_history","slot":"upper","view":"explorer"},"#,
+            r#"{"after":"agent_history","slot":"upper","view":"commit"},"#,
+            r#"{"after":null,"slot":"upper","view":"future_view"}]"#
+        ),
     );
     let mut expected = SidebarState::default();
     expected.set_button_hidden(SideViewId::Explorer, true);
+    expected.set_button_hidden(SideViewId::Commit, true);
+    expected.set_width(333);
+    expected.set_ratio(0.25).unwrap();
+    expected.toggle_sidebar();
 
     assert_eq!(
         SidebarRecovery::from_json(&json),
@@ -319,7 +348,11 @@ fn sidebar_recovery_invalid_button_slot_uses_default_slot() {
 
     let mut expected = SidebarState::default();
     expected
-        .move_button_to_slot(SideViewId::AgentHistory, SideSlot::Upper, 4)
+        .move_button_to_slot(
+            SideViewId::AgentHistory,
+            SideSlot::Upper,
+            ButtonPlacement::End,
+        )
         .unwrap();
     assert_eq!(
         SidebarRecovery::from_json(&json),
@@ -334,7 +367,7 @@ fn sidebar_recovery_invalid_button_slot_uses_default_slot() {
 fn sidebar_recovery_default_open_fallback_uses_normalized_button_slot() {
     let mut expected = SidebarState::default();
     expected
-        .move_button_to_slot(SideViewId::Nav, SideSlot::Lower, 0)
+        .move_button_to_slot(SideViewId::Nav, SideSlot::Lower, ButtonPlacement::Start)
         .unwrap();
     let json = expected.to_canonical_json().unwrap().replace(
         r#""open_views":[{"slot":"lower","view":"nav"}]"#,
@@ -364,6 +397,10 @@ fn sidebar_recovery_errors_expose_stable_standard_error_messages() {
         (
             SidebarRecoveryError::UnsupportedVersion,
             "不支持的侧栏恢复 DTO 版本",
+        ),
+        (
+            SidebarRecoveryError::OutdatedVersion,
+            "侧栏恢复 DTO 版本已过期",
         ),
     ] {
         assert_eq!(error.to_string(), message);

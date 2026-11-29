@@ -3,7 +3,7 @@
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, Context, DismissEvent, Focusable as _, Hsla, InteractiveElement as _, IntoElement,
-    MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement as _,
+    MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement as _, Point,
     StatefulInteractiveElement as _, StyleRefinement, Styled as _, WeakEntity, Window, anchored,
     deferred, div, point, px,
 };
@@ -11,7 +11,7 @@ use gpui_component::{
     ActiveTheme as _, Icon, IconName,
     menu::{PopupMenu, PopupMenuItem},
 };
-use slterm_sidebar::{ButtonMovement, SideSlot, SidebarState, SidebarTransition};
+use slterm_sidebar::{ButtonMovement, ButtonPlacement, SideSlot, SidebarState, SidebarTransition};
 use slterm_workspace::SideViewId;
 
 use crate::i18n::{Message, UiLanguage};
@@ -82,6 +82,173 @@ fn effective_ratio(state: &SidebarState, viewport_height: f32) -> f32 {
     upper / container_height
 }
 
+const SIDE_BUTTON_SIZE: f32 = 34.0;
+const SIDE_BUTTON_GAP: f32 = 4.0;
+const ACTIVITY_BAR_PADDING: f32 = 8.0;
+const SIDE_DRAG_THRESHOLD: f32 = 4.0;
+
+/// 活动栏与侧栏内容区的真实拖拽几何；所有命中与高亮共用同一来源。
+#[derive(Clone, Copy, Debug)]
+pub(super) struct SideButtonDragGeometry {
+    pub(super) content_top: f32,
+    pub(super) content_height: f32,
+    pub(super) activity_bar_width: f32,
+    pub(super) sidebar_width: f32,
+}
+
+/// 拖拽落点：目标槽与槽内锚点/首末插入位置。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct SideButtonDropTarget {
+    pub(super) slot: SideSlot,
+    pub(super) placement: ButtonPlacement,
+}
+
+/// 以按下点为零点的欧氏距离阈值；按钮点击不受轻微抖动影响。
+pub(super) fn side_drag_threshold_passed(
+    start: Point<gpui::Pixels>,
+    current: Point<gpui::Pixels>,
+) -> bool {
+    let dx = f32::from(current.x) - f32::from(start.x);
+    let dy = f32::from(current.y) - f32::from(start.y);
+    dx * dx + dy * dy > SIDE_DRAG_THRESHOLD * SIDE_DRAG_THRESHOLD
+}
+
+fn side_slot_bounds(
+    state: &SidebarState,
+    geometry: SideButtonDragGeometry,
+    slot: SideSlot,
+) -> (f32, f32) {
+    let container = geometry.content_height.max(DUAL_SLOT_MIN_HEIGHT);
+    let boundary =
+        geometry.content_top + container * effective_ratio(state, geometry.content_height);
+    match slot {
+        SideSlot::Upper => (geometry.content_top, boundary - geometry.content_top),
+        SideSlot::Lower => (
+            boundary,
+            geometry.content_top + geometry.content_height - boundary,
+        ),
+    }
+}
+
+fn side_button_group_top(
+    state: &SidebarState,
+    geometry: SideButtonDragGeometry,
+    slot: SideSlot,
+) -> f32 {
+    let count = state.buttons(slot).len();
+    let group_height = if count == 0 {
+        0.0
+    } else {
+        count as f32 * SIDE_BUTTON_SIZE + (count - 1) as f32 * SIDE_BUTTON_GAP
+    };
+    match slot {
+        SideSlot::Upper => geometry.content_top + ACTIVITY_BAR_PADDING,
+        SideSlot::Lower => {
+            geometry.content_top + geometry.content_height
+                - ACTIVITY_BAR_PADDING
+                - SIDE_BUTTON_SIZE
+                - SIDE_BUTTON_GAP
+                - group_height
+        }
+    }
+}
+
+fn side_button_center(
+    state: &SidebarState,
+    geometry: SideButtonDragGeometry,
+    slot: SideSlot,
+    index: usize,
+) -> f32 {
+    side_button_group_top(state, geometry, slot)
+        + index as f32 * (SIDE_BUTTON_SIZE + SIDE_BUTTON_GAP)
+        + SIDE_BUTTON_SIZE * 0.5
+}
+
+fn side_button_chain_placement(
+    state: &SidebarState,
+    geometry: SideButtonDragGeometry,
+    slot: SideSlot,
+    pointer_y: f32,
+) -> ButtonPlacement {
+    let buttons = state.buttons(slot);
+    for (index, view) in buttons.iter().enumerate() {
+        if pointer_y < side_button_center(state, geometry, slot, index) {
+            return ButtonPlacement::Before(*view);
+        }
+    }
+    ButtonPlacement::End
+}
+
+/// 指针在有效侧栏区域内时返回目标槽与插入锚点；区域外返回 None 取消拖拽。
+pub(super) fn side_button_drop_target(
+    state: &SidebarState,
+    geometry: SideButtonDragGeometry,
+    pointer: Point<gpui::Pixels>,
+) -> Option<SideButtonDropTarget> {
+    let x = f32::from(pointer.x);
+    let y = f32::from(pointer.y);
+    let content_bottom = geometry.content_top + geometry.content_height;
+    if !(geometry.content_top..=content_bottom).contains(&y) {
+        return None;
+    }
+    let sidebar_edge = geometry.activity_bar_width + geometry.sidebar_width;
+    if !(0.0..=sidebar_edge).contains(&x) {
+        return None;
+    }
+    let container = geometry.content_height.max(DUAL_SLOT_MIN_HEIGHT);
+    let boundary =
+        geometry.content_top + container * effective_ratio(state, geometry.content_height);
+    let slot = if y < boundary {
+        SideSlot::Upper
+    } else {
+        SideSlot::Lower
+    };
+    let placement = if x < geometry.activity_bar_width {
+        side_button_chain_placement(state, geometry, slot, y)
+    } else {
+        let (slot_top, slot_height) = side_slot_bounds(state, geometry, slot);
+        if y < slot_top + slot_height * 0.5 {
+            ButtonPlacement::Start
+        } else {
+            ButtonPlacement::End
+        }
+    };
+    Some(SideButtonDropTarget { slot, placement })
+}
+
+/// 同槽插入线的窗口纵坐标；跨槽不回退为按钮链位置。
+fn side_button_insertion_y(
+    state: &SidebarState,
+    geometry: SideButtonDragGeometry,
+    slot: SideSlot,
+    placement: ButtonPlacement,
+) -> f32 {
+    let buttons = state.buttons(slot);
+    let group_top = side_button_group_top(state, geometry, slot);
+    if buttons.is_empty() {
+        return group_top;
+    }
+    let index_of = |anchor: SideViewId| buttons.iter().position(|candidate| *candidate == anchor);
+    match placement {
+        ButtonPlacement::Start => group_top - SIDE_BUTTON_GAP * 0.5,
+        ButtonPlacement::End => {
+            group_top
+                + (buttons.len() - 1) as f32 * (SIDE_BUTTON_SIZE + SIDE_BUTTON_GAP)
+                + SIDE_BUTTON_SIZE
+                + SIDE_BUTTON_GAP * 0.5
+        }
+        ButtonPlacement::Before(anchor) => index_of(anchor).map_or(group_top, |index| {
+            group_top + index as f32 * (SIDE_BUTTON_SIZE + SIDE_BUTTON_GAP) - SIDE_BUTTON_GAP * 0.5
+        }),
+        ButtonPlacement::After(anchor) => index_of(anchor).map_or(group_top, |index| {
+            group_top
+                + index as f32 * (SIDE_BUTTON_SIZE + SIDE_BUTTON_GAP)
+                + SIDE_BUTTON_SIZE
+                + SIDE_BUTTON_GAP * 0.5
+        }),
+    }
+}
+
 pub(super) fn divider_is_visible(state: &SidebarState, divider: SidebarDivider) -> bool {
     match divider {
         SidebarDivider::Width => state.is_visible(),
@@ -112,7 +279,7 @@ pub(super) enum SideButtonCommand {
     MoveToOtherSlot,
     MoveToSlot {
         slot: SideSlot,
-        index: usize,
+        placement: ButtonPlacement,
         open_if_empty: bool,
     },
     RestoreHidden,
@@ -129,13 +296,13 @@ fn side_button_command_parts(command: SideButtonCommand) -> (CommandId, Option<C
         SideButtonCommand::MoveToOtherSlot => (CommandId::MoveSideButtonToOtherSlot, None),
         SideButtonCommand::MoveToSlot {
             slot,
-            index,
+            placement,
             open_if_empty,
         } => (
             CommandId::MoveSideButtonToSlot,
             Some(CommandParameters::SideButtonPlacement {
                 slot,
-                index,
+                placement,
                 open_if_empty,
             }),
         ),
@@ -353,7 +520,7 @@ impl AppRoot {
                 SideButtonCommand::Reorder(ButtonMovement::Bottom),
             ),
             (move_message, SideButtonCommand::MoveToOtherSlot),
-            (Message::SidebarButtonHide, SideButtonCommand::Hide),
+            (Message::SidebarButtonRemove, SideButtonCommand::Hide),
         ] {
             menu = menu.item(Self::side_button_menu_item(
                 &root, language, message, view, command,
@@ -370,7 +537,7 @@ impl AppRoot {
             menu = menu.item(Self::side_button_menu_item(
                 &root,
                 language,
-                Message::SidebarButtonRestoreHidden,
+                Message::SidebarButtonRestoreRemoved,
                 view,
                 SideButtonCommand::RestoreHidden,
             ));
@@ -465,11 +632,12 @@ impl AppRoot {
                     SideSlot::Upper => SideSlot::Lower,
                     SideSlot::Lower => SideSlot::Upper,
                 };
-                let target_index = self.side_views.state().buttons(target).len();
-                match self
-                    .side_views
-                    .move_button_to_slot(view, target, target_index, control)
-                {
+                match self.side_views.move_button_to_slot(
+                    view,
+                    target,
+                    ButtonPlacement::End,
+                    control,
+                ) {
                     Ok(transition) => transition,
                     Err(error) => {
                         return Err(error.into());
@@ -478,13 +646,13 @@ impl AppRoot {
             }
             SideButtonCommand::MoveToSlot {
                 slot,
-                index,
+                placement,
                 open_if_empty,
             } => self
                 .side_views
-                .place_button(view, slot, index, open_if_empty, control)?,
+                .place_button(view, slot, placement, open_if_empty, control)?,
             SideButtonCommand::RestoreHidden => self.side_views.restore_hidden_buttons(control),
-            SideButtonCommand::Hide => self.side_views.set_button_hidden(view, true),
+            SideButtonCommand::Hide => self.side_views.set_button_hidden(view, true, control),
             SideButtonCommand::ResetOrder => self.side_views.reset_button_order(),
         };
         let button_return = matches!(command, SideButtonCommand::Hide).then_some(view);
@@ -913,6 +1081,12 @@ impl AppRoot {
                         .bg(cx.theme().accent),
                 )
             })
+            .when(
+                self.side_button_drag
+                    .as_ref()
+                    .is_some_and(|drag| drag.moved && drag.view == view),
+                |button| button.opacity(0.5),
+            )
             .hover(|button| button.bg(cx.theme().list_hover))
             .on_mouse_down(
                 MouseButton::Left,
@@ -921,10 +1095,6 @@ impl AppRoot {
                 }),
             )
             .on_mouse_up(
-                MouseButton::Left,
-                cx.listener(|this, _, window, cx| this.finish_side_button_drag(window, cx)),
-            )
-            .on_mouse_up_out(
                 MouseButton::Left,
                 cx.listener(|this, _, window, cx| this.finish_side_button_drag(window, cx)),
             )
@@ -956,6 +1126,15 @@ impl AppRoot {
             .into_any_element()
     }
 
+    pub(super) fn side_drag_geometry(&self, window: &Window) -> SideButtonDragGeometry {
+        SideButtonDragGeometry {
+            content_top: super::titlebar::TITLE_BAR_HEIGHT,
+            content_height: super::content_viewport_size(window).height,
+            activity_bar_width: ACTIVITY_BAR_WIDTH,
+            sidebar_width: self.visible_sidebar_width(f32::from(window.viewport_size().width)),
+        }
+    }
+
     fn begin_side_button_drag(
         &mut self,
         view: SideViewId,
@@ -967,7 +1146,8 @@ impl AppRoot {
         }
         self.side_button_drag = Some(super::SideButtonDrag {
             view,
-            start_y: f32::from(event.position.y),
+            start: event.position,
+            pointer: event.position,
             moved: false,
             target: None,
         });
@@ -985,26 +1165,30 @@ impl AppRoot {
             cx.notify();
             return;
         }
+        if event.pressed_button != Some(MouseButton::Left) {
+            self.cancel_side_button_drag(cx);
+            return;
+        }
+        let geometry = self.side_drag_geometry(window);
+        let state = self.side_views.state();
         let Some(drag) = self.side_button_drag.as_mut() else {
             return;
         };
-        if event.pressed_button != Some(MouseButton::Left) {
-            self.finish_side_button_drag(window, cx);
-            return;
-        }
-        if (f32::from(event.position.y) - drag.start_y).abs() > 4.0 {
+        drag.pointer = event.position;
+        if !drag.moved && side_drag_threshold_passed(drag.start, event.position) {
             drag.moved = true;
         }
         if drag.moved {
-            let height = super::content_viewport_size(window).height;
-            let middle = super::titlebar::TITLE_BAR_HEIGHT + height * 0.5;
-            drag.target = Some(if f32::from(event.position.y) < middle {
-                SideSlot::Upper
-            } else {
-                SideSlot::Lower
-            });
+            drag.target = side_button_drop_target(state, geometry, event.position);
         }
         cx.notify();
+    }
+
+    /// 拖出窗口、松开在窗口外或区域失效时取消，不提交最后一次落点。
+    pub(super) fn cancel_side_button_drag(&mut self, cx: &mut Context<'_, Self>) {
+        if self.side_button_drag.take().is_some() {
+            cx.notify();
+        }
     }
 
     pub(super) fn finish_side_button_drag(
@@ -1035,20 +1219,13 @@ impl AppRoot {
         let Some(target) = drag.target else {
             return;
         };
-        let source = self.side_views.state().button_slot(drag.view);
-        let len = self.side_views.state().buttons(target).len();
-        let index = if source == target {
-            len.saturating_sub(1)
-        } else {
-            len
-        };
         if let Err(error) = self.execute_command(
             CommandId::MoveSideButtonToSlot,
             CommandSource::Pointer,
             CommandTarget::SideButton(drag.view),
             Some(CommandParameters::SideButtonPlacement {
-                slot: target,
-                index,
+                slot: target.slot,
+                placement: target.placement,
                 open_if_empty: true,
             }),
             window,
@@ -1169,6 +1346,9 @@ impl AppRoot {
         cx: &Context<'_, Self>,
     ) -> Option<AnyElement> {
         let drag = self.side_button_drag.as_ref()?;
+        let state = self.side_views.state();
+        let geometry = self.side_drag_geometry(window);
+        let language = cx.global::<crate::app_shell::config::Settings>().language;
         let mut overlay = div()
             .absolute()
             .inset_0()
@@ -1183,26 +1363,67 @@ impl AppRoot {
             )
             .on_mouse_up_out(
                 MouseButton::Left,
-                cx.listener(|this, _, window, cx| this.finish_side_button_drag(window, cx)),
+                cx.listener(|this, _, _, cx| this.cancel_side_button_drag(cx)),
             );
         if drag.moved
             && let Some(target) = drag.target
         {
-            let height = super::content_viewport_size(window).height;
-            let half = height * 0.5;
-            let top = match target {
-                SideSlot::Upper => super::titlebar::TITLE_BAR_HEIGHT,
-                SideSlot::Lower => super::titlebar::TITLE_BAR_HEIGHT + half,
-            };
+            let (top, height) = side_slot_bounds(state, geometry, target.slot);
             overlay = overlay.child(
                 div()
+                    .debug_selector(|| "app-root-side-button-drag-target".to_owned())
                     .absolute()
                     .left_0()
                     .top(px(top))
-                    .w(px(ACTIVITY_BAR_WIDTH))
-                    .h(px(half))
-                    .bg(cx.theme().accent.opacity(0.16)),
+                    .w(px(geometry.activity_bar_width + geometry.sidebar_width))
+                    .h(px(height))
+                    .bg(cx.theme().accent.opacity(0.28))
+                    .border_1()
+                    .border_color(cx.theme().accent),
             );
+            let source_slot = state.button_slot(drag.view);
+            if source_slot == target.slot {
+                let line_y =
+                    side_button_insertion_y(state, geometry, target.slot, target.placement);
+                overlay = overlay.child(
+                    div()
+                        .absolute()
+                        .left_0()
+                        .top(px(line_y))
+                        .w(px(geometry.activity_bar_width))
+                        .h(px(2.0))
+                        .bg(cx.theme().accent),
+                );
+            } else if state.open_slot(drag.view).is_some()
+                && let Some(target_view) = state.open_view(target.slot)
+            {
+                // 跨槽落入非空槽：目标视图保持，源视图经关闭效果收起。
+                let target_label = language
+                    .text(side_view_descriptor(target_view).label)
+                    .to_owned();
+                let will_close = language.text(Message::SidebarDragWillClose).to_owned();
+                overlay = overlay.child(
+                    div()
+                        .absolute()
+                        .left(px(geometry.activity_bar_width + 8.0))
+                        .top(px(f32::from(drag.pointer.y) + 12.0))
+                        .px_2()
+                        .py_1()
+                        .rounded_md()
+                        .bg(cx.theme().popover)
+                        .border_1()
+                        .border_color(cx.theme().border)
+                        .text_sm()
+                        .text_color(cx.theme().popover_foreground)
+                        .child(target_label)
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(cx.theme().muted_foreground)
+                                .child(will_close),
+                        ),
+                );
+            }
         }
         Some(overlay.into_any_element())
     }
@@ -1545,5 +1766,145 @@ impl AppRoot {
                 .child(column)
                 .into_any_element(),
         )
+    }
+}
+
+#[cfg(test)]
+mod side_button_drag_geometry_tests {
+    use super::*;
+
+    fn drag_geometry(content_height: f32, sidebar_width: f32) -> SideButtonDragGeometry {
+        SideButtonDragGeometry {
+            content_top: 0.0,
+            content_height,
+            activity_bar_width: ACTIVITY_BAR_WIDTH,
+            sidebar_width,
+        }
+    }
+
+    fn pointer(x: f32, y: f32) -> Point<gpui::Pixels> {
+        point(px(x), px(y))
+    }
+
+    #[test]
+    fn side_drag_threshold_uses_euclidean_distance() {
+        let start = pointer(10.0, 10.0);
+        assert!(!side_drag_threshold_passed(start, pointer(13.0, 10.0)));
+        assert!(!side_drag_threshold_passed(start, pointer(10.0, 14.0)));
+        assert!(side_drag_threshold_passed(start, pointer(13.0, 13.0)));
+        assert!(side_drag_threshold_passed(start, pointer(10.0, 15.0)));
+    }
+
+    #[test]
+    fn drop_target_uses_button_centers_and_slot_ends() {
+        let state = SidebarState::default();
+        let geometry = drag_geometry(600.0, 250.0);
+        assert_eq!(
+            side_button_drop_target(&state, geometry, pointer(10.0, 24.0))
+                .map(|target| target.placement),
+            Some(ButtonPlacement::Before(SideViewId::Nav)),
+            "首个按钮上半区插入首位"
+        );
+        assert_eq!(
+            side_button_drop_target(&state, geometry, pointer(10.0, 26.0))
+                .map(|target| target.placement),
+            Some(ButtonPlacement::Before(SideViewId::AgentHistory)),
+            "首个按钮下半区插入第二个按钮之前"
+        );
+        assert_eq!(
+            side_button_drop_target(&state, geometry, pointer(10.0, 170.0))
+                .map(|target| target.placement),
+            Some(ButtonPlacement::Before(SideViewId::AgentFiles)),
+            "末个按钮上半区插到末位之前"
+        );
+        assert_eq!(
+            side_button_drop_target(&state, geometry, pointer(10.0, 220.0))
+                .map(|target| target.placement),
+            Some(ButtonPlacement::End),
+            "槽尾空白插入末位"
+        );
+    }
+
+    #[test]
+    fn drop_target_slot_split_uses_effective_ratio() {
+        let mut state = SidebarState::default();
+        state.set_ratio(0.25).unwrap();
+        let geometry = drag_geometry(600.0, 250.0);
+        assert_eq!(
+            side_button_drop_target(&state, geometry, pointer(10.0, 149.0))
+                .map(|target| target.slot),
+            Some(SideSlot::Upper)
+        );
+        assert_eq!(
+            side_button_drop_target(&state, geometry, pointer(10.0, 151.0))
+                .map(|target| target.slot),
+            Some(SideSlot::Lower)
+        );
+    }
+
+    #[test]
+    fn drop_target_content_area_uses_half_of_real_slot_bounds() {
+        let mut state = SidebarState::default();
+        state.set_ratio(0.25).unwrap();
+        let geometry = drag_geometry(600.0, 250.0);
+        assert_eq!(
+            side_button_drop_target(&state, geometry, pointer(100.0, 74.0))
+                .map(|target| target.placement),
+            Some(ButtonPlacement::Start)
+        );
+        assert_eq!(
+            side_button_drop_target(&state, geometry, pointer(100.0, 76.0))
+                .map(|target| target.placement),
+            Some(ButtonPlacement::End)
+        );
+        assert_eq!(
+            side_button_drop_target(&state, geometry, pointer(100.0, 200.0))
+                .map(|target| target.placement),
+            Some(ButtonPlacement::Start),
+            "下半槽内容区上半部插入首部"
+        );
+    }
+
+    #[test]
+    fn drop_target_cancels_outside_visible_sidebar_bounds() {
+        let state = SidebarState::default();
+        let geometry = drag_geometry(600.0, 250.0);
+        assert!(
+            side_button_drop_target(&state, geometry, pointer(297.0, 200.0)).is_none(),
+            "侧栏可见宽度之外必须取消"
+        );
+        assert!(
+            side_button_drop_target(&state, geometry, pointer(10.0, 601.0)).is_none(),
+            "内容区之外必须取消"
+        );
+        let narrow = drag_geometry(600.0, 0.0);
+        assert!(
+            side_button_drop_target(&state, narrow, pointer(60.0, 200.0)).is_none(),
+            "侧栏隐藏时内容区不接收落点"
+        );
+        assert!(side_button_drop_target(&state, narrow, pointer(10.0, 200.0)).is_some());
+    }
+
+    #[test]
+    fn insertion_line_follows_anchor_and_slot_bounds() {
+        let state = SidebarState::default();
+        let geometry = drag_geometry(600.0, 250.0);
+        assert_eq!(
+            side_button_insertion_y(&state, geometry, SideSlot::Upper, ButtonPlacement::Start),
+            ACTIVITY_BAR_PADDING - SIDE_BUTTON_GAP * 0.5
+        );
+        assert_eq!(
+            side_button_insertion_y(
+                &state,
+                geometry,
+                SideSlot::Upper,
+                ButtonPlacement::Before(SideViewId::Explorer),
+            ),
+            ACTIVITY_BAR_PADDING + 2.0 * (SIDE_BUTTON_SIZE + SIDE_BUTTON_GAP)
+                - SIDE_BUTTON_GAP * 0.5
+        );
+        let (lower_top, lower_height) = side_slot_bounds(&state, geometry, SideSlot::Lower);
+        assert!((lower_top + lower_height - 600.0).abs() < 0.001);
+        assert!(lower_top > 0.0);
     }
 }

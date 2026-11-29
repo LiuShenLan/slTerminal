@@ -188,7 +188,11 @@ fn sidebar_ratio_divider_keyboard_adjusts_resets_and_persists(cx: &mut TestAppCo
     let mut store = WorkspaceDatabase::open(&paths).unwrap();
     let mut sidebar = slterm_sidebar::SidebarState::default();
     sidebar
-        .move_button_to_slot(SideViewId::Explorer, slterm_sidebar::SideSlot::Lower, 0)
+        .move_button_to_slot(
+            SideViewId::Explorer,
+            slterm_sidebar::SideSlot::Lower,
+            slterm_sidebar::ButtonPlacement::Start,
+        )
         .unwrap();
     sidebar.click_button(SideViewId::Explorer).unwrap();
     store.save_sidebar_state(&sidebar).unwrap();
@@ -282,7 +286,11 @@ fn sidebar_ratio_divider_drag_and_double_click_reset(cx: &mut TestAppContext) {
     let mut store = WorkspaceDatabase::open(&paths).unwrap();
     let mut sidebar = slterm_sidebar::SidebarState::default();
     sidebar
-        .move_button_to_slot(SideViewId::Explorer, slterm_sidebar::SideSlot::Lower, 0)
+        .move_button_to_slot(
+            SideViewId::Explorer,
+            slterm_sidebar::SideSlot::Lower,
+            slterm_sidebar::ButtonPlacement::Start,
+        )
         .unwrap();
     sidebar.click_button(SideViewId::Explorer).unwrap();
     store.save_sidebar_state(&sidebar).unwrap();
@@ -382,7 +390,11 @@ fn sidebar_dual_slots_keep_minimum_height_without_overwriting_ratio(cx: &mut Tes
     let mut store = WorkspaceDatabase::open(&paths).unwrap();
     let mut sidebar = slterm_sidebar::SidebarState::default();
     sidebar
-        .move_button_to_slot(SideViewId::Explorer, slterm_sidebar::SideSlot::Lower, 0)
+        .move_button_to_slot(
+            SideViewId::Explorer,
+            slterm_sidebar::SideSlot::Lower,
+            slterm_sidebar::ButtonPlacement::Start,
+        )
         .unwrap();
     sidebar.click_button(SideViewId::Explorer).unwrap();
     sidebar.set_ratio(0.9).unwrap();
@@ -446,7 +458,11 @@ fn sidebar_clamped_ratio_keyboard_uses_visible_ratio(cx: &mut TestAppContext) {
     let mut store = WorkspaceDatabase::open(&paths).unwrap();
     let mut sidebar = slterm_sidebar::SidebarState::default();
     sidebar
-        .move_button_to_slot(SideViewId::Explorer, slterm_sidebar::SideSlot::Lower, 0)
+        .move_button_to_slot(
+            SideViewId::Explorer,
+            slterm_sidebar::SideSlot::Lower,
+            slterm_sidebar::ButtonPlacement::Start,
+        )
         .unwrap();
     sidebar.click_button(SideViewId::Explorer).unwrap();
     sidebar.set_ratio(0.9).unwrap();
@@ -519,7 +535,11 @@ fn sidebar_clamped_ratio_drag_uses_visible_ratio(cx: &mut TestAppContext) {
     let mut store = WorkspaceDatabase::open(&paths).unwrap();
     let mut sidebar = slterm_sidebar::SidebarState::default();
     sidebar
-        .move_button_to_slot(SideViewId::Explorer, slterm_sidebar::SideSlot::Lower, 0)
+        .move_button_to_slot(
+            SideViewId::Explorer,
+            slterm_sidebar::SideSlot::Lower,
+            slterm_sidebar::ButtonPlacement::Start,
+        )
         .unwrap();
     sidebar.click_button(SideViewId::Explorer).unwrap();
     sidebar.set_ratio(0.9).unwrap();
@@ -565,7 +585,11 @@ fn sidebar_dual_slots_scroll_when_window_is_short(cx: &mut TestAppContext) {
     let mut store = WorkspaceDatabase::open(&paths).unwrap();
     let mut sidebar = slterm_sidebar::SidebarState::default();
     sidebar
-        .move_button_to_slot(SideViewId::Explorer, slterm_sidebar::SideSlot::Lower, 0)
+        .move_button_to_slot(
+            SideViewId::Explorer,
+            slterm_sidebar::SideSlot::Lower,
+            slterm_sidebar::ButtonPlacement::Start,
+        )
         .unwrap();
     sidebar.click_button(SideViewId::Explorer).unwrap();
     store.save_sidebar_state(&sidebar).unwrap();
@@ -619,7 +643,11 @@ fn removed_ratio_divider_returns_focus_to_closed_view_button(cx: &mut TestAppCon
     let mut store = WorkspaceDatabase::open(&paths).unwrap();
     let mut sidebar = slterm_sidebar::SidebarState::default();
     sidebar
-        .move_button_to_slot(SideViewId::Explorer, slterm_sidebar::SideSlot::Lower, 0)
+        .move_button_to_slot(
+            SideViewId::Explorer,
+            slterm_sidebar::SideSlot::Lower,
+            slterm_sidebar::ButtonPlacement::Start,
+        )
         .unwrap();
     sidebar.click_button(SideViewId::Explorer).unwrap();
     store.save_sidebar_state(&sidebar).unwrap();
@@ -655,7 +683,11 @@ fn activity_bar_lower_group_is_anchored_to_bottom(cx: &mut TestAppContext) {
     let mut store = WorkspaceDatabase::open(&paths).unwrap();
     let mut sidebar = slterm_sidebar::SidebarState::default();
     sidebar
-        .move_button_to_slot(SideViewId::Explorer, slterm_sidebar::SideSlot::Lower, 0)
+        .move_button_to_slot(
+            SideViewId::Explorer,
+            slterm_sidebar::SideSlot::Lower,
+            slterm_sidebar::ButtonPlacement::Start,
+        )
         .unwrap();
     store.save_sidebar_state(&sidebar).unwrap();
     drop(store);
@@ -844,13 +876,17 @@ fn side_button_menu_reorders_within_group(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn side_button_menu_swaps_open_views_without_recreating(cx: &mut TestAppContext) {
+fn side_button_menu_moves_open_view_closing_source_when_target_occupied(cx: &mut TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
     let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
     let mut store = WorkspaceDatabase::open(&paths).unwrap();
     let mut sidebar = slterm_sidebar::SidebarState::default();
     sidebar
-        .move_button_to_slot(SideViewId::Explorer, slterm_sidebar::SideSlot::Lower, 0)
+        .move_button_to_slot(
+            SideViewId::Explorer,
+            slterm_sidebar::SideSlot::Lower,
+            slterm_sidebar::ButtonPlacement::Start,
+        )
         .unwrap();
     sidebar.click_button(SideViewId::Explorer).unwrap();
     store.save_sidebar_state(&sidebar).unwrap();
@@ -858,17 +894,11 @@ fn side_button_menu_swaps_open_views_without_recreating(cx: &mut TestAppContext)
     let persistence = AppRootPersistence::load(&paths, None);
     let (root, mut window, _) = open_root_with_persistence(cx, persistence);
     draw_frame(&mut window);
-    let original = root.read_with(cx, |root, _| {
-        (
-            root.side_views
-                .instance(SideViewId::Nav)
-                .unwrap()
-                .entity_id(),
-            root.side_views
-                .instance(SideViewId::Explorer)
-                .unwrap()
-                .entity_id(),
-        )
+    let explorer = root.read_with(cx, |root, _| {
+        root.side_views
+            .instance(SideViewId::Explorer)
+            .unwrap()
+            .entity_id()
     });
 
     open_side_button_menu(&root, &mut window, cx, SideViewId::Nav);
@@ -879,27 +909,24 @@ fn side_button_menu_swaps_open_views_without_recreating(cx: &mut TestAppContext)
             root.side_views
                 .state()
                 .open_view(slterm_sidebar::SideSlot::Upper),
-            Some(SideViewId::Explorer)
+            None,
+            "目标槽非空时源视图必须收起"
         );
         assert_eq!(
             root.side_views
                 .state()
                 .open_view(slterm_sidebar::SideSlot::Lower),
-            Some(SideViewId::Nav)
+            Some(SideViewId::Explorer),
+            "目标槽视图必须保持"
         );
+        assert!(root.side_views.instance(SideViewId::Nav).is_none());
         assert_eq!(
-            (
-                root.side_views
-                    .instance(SideViewId::Nav)
-                    .unwrap()
-                    .entity_id(),
-                root.side_views
-                    .instance(SideViewId::Explorer)
-                    .unwrap()
-                    .entity_id(),
-            ),
-            original,
-            "已打开视图跨槽交换必须保留双方实例"
+            root.side_views
+                .instance(SideViewId::Explorer)
+                .unwrap()
+                .entity_id(),
+            explorer,
+            "目标槽实例不得重建"
         );
     });
 }
@@ -1009,35 +1036,19 @@ fn clicking_menu_item_does_not_activate_trigger_button(cx: &mut TestAppContext) 
 }
 
 #[gpui::test]
-fn side_button_menu_hides_button_without_closing_view(cx: &mut TestAppContext) {
+fn side_button_menu_removes_entry_and_closes_view(cx: &mut TestAppContext) {
     let (root, mut window, _) = open_root(cx);
     draw_frame(&mut window);
-    let original = root.read_with(cx, |root, _| {
-        root.side_views
-            .instance(SideViewId::Nav)
-            .unwrap()
-            .entity_id()
-    });
 
     open_side_button_menu(&root, &mut window, cx, SideViewId::Nav);
     choose_side_button_menu_item(&mut window, 5);
 
     assert!(window.debug_bounds("app-root-side-button-nav").is_none());
-    assert!(window.debug_bounds("app-root-side-view-nav").is_some());
+    assert!(window.debug_bounds("app-root-side-view-nav").is_none());
     root.read_with(cx, |root, _| {
         assert!(!root.side_views.state().button_is_visible(SideViewId::Nav));
-        assert_eq!(
-            root.side_views.state().open_slot(SideViewId::Nav),
-            Some(slterm_sidebar::SideSlot::Upper)
-        );
-        assert_eq!(
-            root.side_views
-                .instance(SideViewId::Nav)
-                .unwrap()
-                .entity_id(),
-            original,
-            "隐藏按钮不得销毁已打开视图"
-        );
+        assert_eq!(root.side_views.state().open_slot(SideViewId::Nav), None);
+        assert!(root.side_views.instance(SideViewId::Nav).is_none());
     });
     assert_side_button_focused(&root, &mut window, cx, SideViewId::AgentHistory);
 }
@@ -1095,7 +1106,11 @@ fn side_button_menu_reset_order_preserves_other_organization(cx: &mut TestAppCon
     let mut sidebar = slterm_sidebar::SidebarState::default();
     sidebar.reorder_button(SideViewId::Nav, slterm_sidebar::ButtonMovement::Bottom);
     sidebar
-        .move_button_to_slot(SideViewId::Explorer, slterm_sidebar::SideSlot::Lower, 0)
+        .move_button_to_slot(
+            SideViewId::Explorer,
+            slterm_sidebar::SideSlot::Lower,
+            slterm_sidebar::ButtonPlacement::Start,
+        )
         .unwrap();
     sidebar.click_button(SideViewId::Explorer).unwrap();
     sidebar.set_button_hidden(SideViewId::Commit, true);
@@ -1118,9 +1133,9 @@ fn side_button_menu_reset_order_preserves_other_organization(cx: &mut TestAppCon
             [
                 SideViewId::Nav,
                 SideViewId::AgentHistory,
-                SideViewId::Commit,
                 SideViewId::AgentFiles
-            ]
+            ],
+            "已移除入口不参与可见按钮顺序"
         );
         assert_eq!(
             state.buttons(slterm_sidebar::SideSlot::Lower),
@@ -1602,7 +1617,11 @@ fn production_sidebar_dual_slots_preserve_instances_across_hide(cx: &mut TestApp
     let mut store = WorkspaceDatabase::open(&paths).unwrap();
     let mut sidebar = slterm_sidebar::SidebarState::default();
     sidebar
-        .move_button_to_slot(SideViewId::Explorer, slterm_sidebar::SideSlot::Lower, 0)
+        .move_button_to_slot(
+            SideViewId::Explorer,
+            slterm_sidebar::SideSlot::Lower,
+            slterm_sidebar::ButtonPlacement::Start,
+        )
         .unwrap();
     sidebar.click_button(SideViewId::Explorer).unwrap();
     store.save_sidebar_state(&sidebar).unwrap();
@@ -1817,6 +1836,12 @@ fn dragging_side_button_to_lower_slot_creates_vertical_split(cx: &mut TestAppCon
     draw_frame(&mut window);
     window.simulate_mouse_move(target, MouseButton::Left, Modifiers::default());
     draw_frame(&mut window);
+    assert!(
+        window
+            .debug_bounds("app-root-side-button-drag-target")
+            .is_some(),
+        "拖动过程必须显示目标槽高亮"
+    );
     window.simulate_mouse_up(target, MouseButton::Left, Modifiers::default());
     draw_frame(&mut window);
 

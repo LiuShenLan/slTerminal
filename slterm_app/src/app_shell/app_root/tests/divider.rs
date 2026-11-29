@@ -79,7 +79,7 @@ fn sidebar_ratio_divider_hit_zone_is_eight_pixels_on_both_sides(cx: &mut TestApp
         .move_button_to_slot(
             super::SideViewId::Explorer,
             slterm_sidebar::SideSlot::Lower,
-            0,
+            slterm_sidebar::ButtonPlacement::Start,
         )
         .unwrap();
     sidebar.click_button(super::SideViewId::Explorer).unwrap();

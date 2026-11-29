@@ -192,9 +192,10 @@ struct SplitDragTarget {
 /// 活动栏按钮拖拽：超过阈值才进入落点状态，松手经统一组织命令提交。
 struct SideButtonDrag {
     view: SideViewId,
-    start_y: f32,
+    start: gpui::Point<gpui::Pixels>,
+    pointer: gpui::Point<gpui::Pixels>,
     moved: bool,
-    target: Option<slterm_sidebar::SideSlot>,
+    target: Option<sidebar::SideButtonDropTarget>,
 }
 
 /// 主区分隔栏拖拽：预览只改本帧几何，松手才经布局命令提交。
@@ -1054,6 +1055,9 @@ impl AppRoot {
             cx.defer(move |cx| {
                 events::notify_workspace_repairs(repair_count, cx);
             });
+        }
+        if root.side_view_persistence.sidebar_version_reset() {
+            cx.defer(events::notify_sidebar_layout_reset);
         }
         root
     }
