@@ -321,6 +321,11 @@
     "button_reset_order": "重置按钮顺序",
     "button_restore_removed": "恢复活动栏按钮",
     "drag_will_close": "将收起",
+    "settings_button": "设置",
+    "organization_title": "活动栏按钮",
+    "organization_hidden_count": "已移除 {count} 个入口",
+    "organization_restore": "恢复活动栏按钮",
+    "organization_reset": "重置活动栏顺序",
     "width_divider": "侧栏宽度",
     "ratio_divider": "侧栏分割比例"
   },

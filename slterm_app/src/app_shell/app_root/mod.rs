@@ -60,9 +60,11 @@ mod settings_reset;
 mod settings_runtime_panel;
 mod settings_shell;
 mod settings_shortcuts_page;
+mod settings_sidebar_panel;
 mod settings_tasks_page;
 mod settings_theme_library;
 mod side_view;
+mod sidebar_drag;
 pub(crate) use side_view::workspace_view_state_registry;
 mod side_view_host;
 mod sidebar;
@@ -224,6 +226,14 @@ struct SplitDividerFocus {
 /// 当前按钮菜单与其锚点；菜单实体只由 AppRoot 持有。
 struct SideButtonMenu {
     view: SideViewId,
+    position: Option<Point<Pixels>>,
+    menu: Entity<PopupMenu>,
+    registration: FocusRegistration,
+    _dismiss: Subscription,
+}
+
+/// 固定设置按钮的右键菜单；与活动栏按钮菜单共用同一组织命令。
+struct SettingsButtonMenu {
     position: Option<Point<Pixels>>,
     menu: Entity<PopupMenu>,
     registration: FocusRegistration,
@@ -519,10 +529,13 @@ pub(crate) struct AppRoot {
     side_views: SideViewHost<Entity<SideView>>,
     side_view_focus: BTreeMap<SideViewId, FocusRegistration>,
     side_buttons: BTreeMap<SideViewId, SideButtonFocus>,
+    /// 固定设置按钮的焦点注册；位于视图按钮顺序之外但可单独到达。
+    settings_button_focus: SideButtonFocus,
     side_dividers: BTreeMap<SidebarDivider, SideDividerFocus>,
     sidebar_drag: Option<SidebarDrag>,
     side_button_drag: Option<SideButtonDrag>,
     side_button_menu: Option<SideButtonMenu>,
+    settings_button_menu: Option<SettingsButtonMenu>,
     layout_menu: Option<LayoutMenu>,
     tab_list_menu: Option<TabListMenu>,
     language_selector_menu: Option<language_selector::LanguageSelectorMenu>,
@@ -753,6 +766,15 @@ impl AppRoot {
                 },
             );
         }
+        // 固定设置按钮独立于视图按钮顺序，始终可经 Tab 到达。
+        let settings_handle = cx.focus_handle().tab_stop(true);
+        let settings_registration = focus_manager
+            .register(&settings_handle, parent, None, true)
+            .expect("设置按钮焦点注册必须唯一");
+        let settings_button_focus = SideButtonFocus {
+            handle: settings_handle,
+            registration: settings_registration,
+        };
         let mut side_dividers = BTreeMap::new();
         for divider in [SidebarDivider::Width, SidebarDivider::Ratio] {
             let eligible = sidebar::divider_is_visible(side_views.state(), divider);
@@ -998,10 +1020,12 @@ impl AppRoot {
             side_views,
             side_view_focus,
             side_buttons,
+            settings_button_focus,
             side_dividers,
             sidebar_drag: None,
             side_button_drag: None,
             side_button_menu: None,
+            settings_button_menu: None,
             layout_menu: None,
             tab_list_menu: None,
             language_selector_menu: None,

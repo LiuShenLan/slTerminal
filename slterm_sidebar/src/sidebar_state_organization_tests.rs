@@ -369,6 +369,19 @@ fn organization_hidden_sidebar_fallback_never_reopens_removed_entry() {
 }
 
 #[test]
+fn organization_restoring_all_removed_entries_preserves_registration_order() {
+    let mut state = SidebarState::default();
+    for view in SideViewId::ALL {
+        state.set_button_hidden(view, true);
+    }
+
+    state.restore_hidden_buttons();
+
+    assert_eq!(state.buttons(SideSlot::Upper), SideViewId::ALL);
+    assert!(state.hidden_buttons().is_empty());
+}
+
+#[test]
 fn organization_restore_defaults_clears_removed_entries() {
     let mut state = SidebarState::default();
     state.set_button_hidden(SideViewId::Nav, true);

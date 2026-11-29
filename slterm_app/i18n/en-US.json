@@ -321,6 +321,11 @@
     "button_reset_order": "Reset Button Order",
     "button_restore_removed": "Restore Activity Bar Buttons",
     "drag_will_close": "Will close",
+    "settings_button": "Settings",
+    "organization_title": "Activity Bar Buttons",
+    "organization_hidden_count": "{count} entry(ies) removed",
+    "organization_restore": "Restore Activity Bar Buttons",
+    "organization_reset": "Reset Activity Bar Order",
     "width_divider": "Sidebar width",
     "ratio_divider": "Sidebar split ratio"
   },

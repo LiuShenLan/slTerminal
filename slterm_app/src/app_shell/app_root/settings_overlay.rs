@@ -689,6 +689,8 @@ impl SettingsView {
             .flatten();
         let learning_panel = (self.selected_page == SettingsPageId::Terminal)
             .then(|| self.render_learning_panel(cx));
+        let sidebar_panel = (self.selected_page == SettingsPageId::Application)
+            .then(|| super::settings_sidebar_panel::render_sidebar_panel(&self.root, cx));
         div()
             .flex()
             .flex_col()
@@ -698,6 +700,7 @@ impl SettingsView {
             .children(runtime_panel)
             .children(plan_balance_panel)
             .children(children)
+            .children(sidebar_panel)
             .into_any_element()
     }
 

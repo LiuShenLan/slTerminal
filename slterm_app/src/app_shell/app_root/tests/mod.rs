@@ -41,6 +41,7 @@ mod runtime_reads;
 mod runtime_snapshot;
 mod settings_overlay;
 mod settings_pages;
+mod settings_sidebar;
 mod shared_edits;
 mod shortcuts;
 mod sidebar;

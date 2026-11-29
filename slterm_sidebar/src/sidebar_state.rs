@@ -304,15 +304,19 @@ impl SidebarState {
     }
 
     /// 恢复全部已移除入口；不打开、不关闭任何视图。
+    ///
+    /// 同锚点的多个入口按注册顺序连续插回：首锚点依次占槽首，邻居锚点
+    /// 依次排在邻居之后，避免全部移除后恢复成逆序。
     pub fn restore_hidden_buttons(&mut self) -> SidebarTransition {
         let was_visible = self.is_visible();
         let mut pending = self.hidden_buttons();
         loop {
             let mut progressed = false;
             let mut deferred = Vec::new();
+            let mut next_index: BTreeMap<(SideSlot, Option<SideViewId>), usize> = BTreeMap::new();
             for view in pending {
                 let anchor = self.hidden_buttons[&view];
-                let insertion = match anchor.after {
+                let base = match anchor.after {
                     None => Some((anchor.slot, 0)),
                     Some(after) if after != view => self.buttons[anchor.slot.index()]
                         .iter()
@@ -320,10 +324,16 @@ impl SidebarState {
                         .map(|index| (anchor.slot, index + 1)),
                     Some(_) => None,
                 };
-                match insertion {
-                    Some((slot, index)) => {
+                match base {
+                    Some((slot, base_index)) => {
+                        let key = (slot, anchor.after);
+                        let index = next_index
+                            .get(&key)
+                            .map_or(base_index, |previous| previous + 1);
                         self.hidden_buttons.remove(&view);
-                        self.buttons[slot.index()].insert(index, view);
+                        let list = &mut self.buttons[slot.index()];
+                        list.insert(index.min(list.len()), view);
+                        next_index.insert(key, index);
                         progressed = true;
                     }
                     None => deferred.push(view),
