@@ -357,6 +357,17 @@
 | 无 Agent 根时显示 typed 空态 | `empty_agent_files_renders_typed_empty_state` | 已自动化 |
 | 根改路径后旧授权与相对视图状态不套用 | `agent_root_path_change_resets_state_and_authorization` | 已自动化 |
 | 不可见或根收起时释放监听且无过期结果回填 | `agent_files_visibility_controls_watchers` | 已自动化 |
+| 缺失根只进未发现组、不读取不监听且过滤命中自动展开 | `agent_files_missing_roots_are_grouped_filtered_and_rescan_is_visible` | 已自动化 |
+| 手动与自动重扫合并请求，失败保留上次根基准 | `agent_files_manual_rescan_merges_and_keeps_roots_on_failure` | 已自动化 |
+| 首帧根设置读取失败保留内置根并显示专用错误 | `agent_files_initial_scan_failure_keeps_builtin_roots` | 已自动化 |
+| 暂时缺失根分区在普通保存中保留且重新出现后恢复 | `agent_files_missing_root_partition_survives_save_and_restores_on_discovery` | 已自动化 |
+| 视图未打开时设置删除根仍清理持久分区 | `agent_files_settings_removal_cleans_partition_without_open_view` | 已自动化 |
+| 根设置读取失败与未解析条目在设置页显示专用错误 | `agent_roots_dialog_surfaces_load_error_and_unresolved_items` | 已自动化 |
+| 旧版 Agent 文件根身份按无记录处理且不设损坏屏障 | `agent_files_outdated_state_resets_without_damage_barrier` | 已自动化 |
+| 旧版根身份没有可删除分区且清理不改写记录 | `view_state_agent_root_cleanup_ignores_outdated_root_identity` | 已自动化 |
+| 根身份版本先分类、同 id 改路径为新身份且按 id 删除全部分区 | `agent_files_state_version_is_classified_before_fields`、`agent_files_identity_allows_moved_root_partitions_and_removes_all_by_id` | 已自动化 |
+| 合法自定义根目录缺失与配置损坏分别归类 | `production_registry_classifies_missing_root_as_missing_not_unresolved` | 已自动化 |
+| 根路径身份只接受词法绝对路径 | `agent_files_root_path_rejects_relative_and_control_characters` | 已自动化 |
 
 ### GitShow
 

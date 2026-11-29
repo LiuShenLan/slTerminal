@@ -172,6 +172,94 @@ pub fn agent_roots_to_segment(roots: &[AgentRoot]) -> Value {
     )])
 }
 
+/// 宽容解码结果：有效根与无法解析项分开保留，不因单条失败丢弃整段。
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct AgentRootsDecoded {
+    pub roots: Vec<AgentRoot>,
+    pub unresolved: Vec<UnresolvedAgentRoot>,
+}
+
+/// 无法解析的自定义根条目；只保留可展示事实，不生成部分根或授权。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UnresolvedAgentRoot {
+    id: Option<AgentRootId>,
+    display_name: Option<String>,
+    path: Option<String>,
+    error: AgentRootError,
+}
+
+impl UnresolvedAgentRoot {
+    /// 已解码根在真实目录解析阶段失败时沿用根身份与名称。
+    pub fn from_root(root: &AgentRoot, error: AgentRootError) -> Self {
+        Self {
+            id: Some(root.id()),
+            display_name: Some(root.display_name().to_owned()),
+            path: Some(root.path().to_owned()),
+            error,
+        }
+    }
+
+    fn from_value(value: &Value, error: AgentRootError) -> Self {
+        let id = value
+            .get("id")
+            .and_then(Value::as_str)
+            .and_then(|id| id.parse::<AgentRootId>().ok());
+        let display_name = value
+            .get("name")
+            .and_then(Value::as_str)
+            .filter(|name| !name.trim().is_empty())
+            .map(str::to_owned);
+        let path = value.get("path").and_then(Value::as_str).map(str::to_owned);
+        Self {
+            id,
+            display_name,
+            path,
+            error,
+        }
+    }
+
+    pub fn id(&self) -> Option<AgentRootId> {
+        self.id
+    }
+
+    pub fn display_name(&self) -> Option<&str> {
+        self.display_name.as_deref()
+    }
+
+    pub fn path(&self) -> Option<&str> {
+        self.path.as_deref()
+    }
+
+    pub const fn error(&self) -> AgentRootError {
+        self.error
+    }
+}
+
+/// 宽容段解码：结构非法整段拒绝；单条非法保留为未解析项并继续解析其余条目。
+pub fn agent_roots_from_segment_lenient(
+    value: Option<&Value>,
+) -> Result<AgentRootsDecoded, AgentRootError> {
+    let Some(value) = value else {
+        return Ok(AgentRootsDecoded::default());
+    };
+    let Some(roots) = value.get("roots") else {
+        return Ok(AgentRootsDecoded::default());
+    };
+    let Value::Array(items) = roots else {
+        return Err(AgentRootError::MissingField);
+    };
+    let mut decoded = AgentRootsDecoded::default();
+    for item in items {
+        match AgentRoot::from_value(item) {
+            Ok(root) => decoded.roots.push(root),
+            Err(error) => decoded
+                .unresolved
+                .push(UnresolvedAgentRoot::from_value(item, error)),
+        }
+    }
+    Ok(decoded)
+}
+
 fn validate_name(name: &str) -> Result<(), AgentRootError> {
     if name.trim().is_empty() {
         return Err(AgentRootError::EmptyName);
@@ -293,6 +381,36 @@ mod tests {
     }
 
     /// 段往返保真；缺失段与缺失 roots 都视为空配置。
+    /// 单条非法不丢弃其余根；未解析项保留可展示事实供「未发现」组与设置页提示。
+    #[test]
+    fn agent_root_segment_lenient_preserves_valid_and_unresolved_items() {
+        use super::agent_roots_from_segment_lenient;
+
+        let valid =
+            AgentRoot::custom(root_id(), "工作区".to_owned(), r"C:\work".to_owned()).unwrap();
+        let segment = Value::Object(vec![(
+            "roots".to_owned(),
+            Value::Array(vec![
+                valid.to_value(),
+                Value::Object(vec![
+                    ("id".to_owned(), Value::String("not-an-id".to_owned())),
+                    ("name".to_owned(), Value::String("坏根".to_owned())),
+                    ("path".to_owned(), Value::String("relative".to_owned())),
+                ]),
+            ]),
+        )]);
+        let decoded = agent_roots_from_segment_lenient(Some(&segment)).unwrap();
+        assert_eq!(decoded.roots, vec![valid]);
+        assert_eq!(decoded.unresolved.len(), 1);
+        let unresolved = &decoded.unresolved[0];
+        assert_eq!(unresolved.display_name(), Some("坏根"));
+        assert_eq!(unresolved.path(), Some("relative"));
+        assert_eq!(unresolved.id(), None);
+
+        let invalid_shape = Value::Object(vec![("roots".to_owned(), Value::Bool(true))]);
+        assert!(agent_roots_from_segment_lenient(Some(&invalid_shape)).is_err());
+    }
+
     #[test]
     fn agent_root_segment_roundtrips_and_defaults_empty() {
         use super::{agent_roots_from_segment, agent_roots_to_segment};

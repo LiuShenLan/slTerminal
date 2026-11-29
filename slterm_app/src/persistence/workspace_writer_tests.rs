@@ -3,9 +3,9 @@ use std::{str::FromStr, time::Instant};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use slterm_workspace::{
-    CloseIntent, CloseScope, InvalidViewState, PanelGroup, PanelGroupId, ProjectId,
-    ProjectSnapshot, RunIntent, SideViewId, TerminalId, TerminalMetadata, TerminalRecord,
-    ViewKeyKind, ViewStateRegistry, ViewStateSchema,
+    CloseIntent, CloseScope, PanelGroup, PanelGroupId, ProjectId, ProjectSnapshot, RunIntent,
+    SideViewId, TerminalId, TerminalMetadata, TerminalRecord, ViewKeyKind, ViewStateRegistry,
+    ViewStateSchema,
 };
 use tempfile::TempDir;
 
@@ -22,9 +22,14 @@ struct PersistentState {
     position: u64,
 }
 
-fn decode_persistent_state(_key: &ViewKey, text: &str) -> Result<Value, InvalidViewState> {
-    let state: PersistentState = serde_json::from_str(text).map_err(|_| InvalidViewState)?;
-    serde_json::to_value(state).map_err(|_| InvalidViewState)
+fn decode_persistent_state(
+    _key: &ViewKey,
+    text: &str,
+) -> Result<Value, slterm_workspace::ViewStateDecodeError> {
+    use slterm_workspace::ViewStateDecodeError::Invalid;
+
+    let state: PersistentState = serde_json::from_str(text).map_err(|_| Invalid)?;
+    serde_json::to_value(state).map_err(|_| Invalid)
 }
 
 fn registry() -> ViewStateRegistry {

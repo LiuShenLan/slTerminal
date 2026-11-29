@@ -21,8 +21,9 @@ pub use agent_files::{
 };
 pub use agent_hooks::AgentHook;
 pub use agent_roots::{
-    AGENT_ROOTS_SEGMENT, AgentRoot, AgentRootCapabilities, AgentRootError,
-    agent_roots_from_segment, agent_roots_to_segment,
+    AGENT_ROOTS_SEGMENT, AgentRoot, AgentRootCapabilities, AgentRootError, AgentRootsDecoded,
+    UnresolvedAgentRoot, agent_roots_from_segment, agent_roots_from_segment_lenient,
+    agent_roots_to_segment,
 };
 mod cursor_motion;
 mod custom_theme;

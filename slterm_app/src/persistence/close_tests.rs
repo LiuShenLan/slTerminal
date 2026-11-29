@@ -7,10 +7,9 @@ use slterm_document::DocumentId;
 use slterm_path::{AppPaths, CanonicalPath, ResolvedPath};
 use slterm_sidebar::side_view_state_schema;
 use slterm_workspace::{
-    CloseDecision, CloseObject, CloseScope, InvalidViewState, PanelGroup, PanelGroupId, ProjectId,
-    ProjectRegistry, ProjectSnapshot, ProjectSnapshotError, RunIntent, SideViewId, TerminalId,
-    TerminalMetadata, TerminalRecord, ViewKey, ViewKeyKind, ViewState, ViewStateRegistry,
-    ViewStateSchema,
+    CloseDecision, CloseObject, CloseScope, PanelGroup, PanelGroupId, ProjectId, ProjectRegistry,
+    ProjectSnapshot, ProjectSnapshotError, RunIntent, SideViewId, TerminalId, TerminalMetadata,
+    TerminalRecord, ViewKey, ViewKeyKind, ViewState, ViewStateRegistry, ViewStateSchema,
 };
 use tempfile::TempDir;
 
@@ -233,12 +232,17 @@ fn document_project_snapshot() -> ProjectSnapshot {
         .0
 }
 
-fn decode_test_state(_key: &ViewKey, text: &str) -> Result<Value, InvalidViewState> {
-    let state: Value = serde_json::from_str(text).map_err(|_| InvalidViewState)?;
+fn decode_test_state(
+    _key: &ViewKey,
+    text: &str,
+) -> Result<Value, slterm_workspace::ViewStateDecodeError> {
+    use slterm_workspace::ViewStateDecodeError::Invalid;
+
+    let state: Value = serde_json::from_str(text).map_err(|_| Invalid)?;
     if state["position"].as_u64().is_some() {
         Ok(state)
     } else {
-        Err(InvalidViewState)
+        Err(Invalid)
     }
 }
 

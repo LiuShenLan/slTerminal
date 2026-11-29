@@ -155,8 +155,14 @@ impl WorkspaceDatabase {
         let key = ViewKey::SideView {
             side_view_id: SideViewId::AgentFiles,
         };
-        let Some(stored) = view_state_in(&transaction, &key, registry)? else {
-            return Ok(false);
+        let stored = match view_state_in(&transaction, &key, registry) {
+            Ok(Some(stored)) => stored,
+            Ok(None) => return Ok(false),
+            // 旧版根身份没有可删除分区；显式保存时以新版本覆盖。
+            Err(ViewStateStoreError::ViewState(ViewStateError::OutdatedVersion)) => {
+                return Ok(false);
+            }
+            Err(error) => return Err(error),
         };
         let mut state = SideViewState::from_view_state(SideViewId::AgentFiles, stored.state)
             .map_err(|_| ViewStateStoreError::CorruptRecord)?;
@@ -350,7 +356,7 @@ mod view_state_store_tests {
     use serde_json::{Value, json};
     use slterm_path::AppPaths;
     use slterm_sidebar::side_view_state_schema;
-    use slterm_workspace::{InvalidViewState, SideViewId, ViewKeyKind, ViewStateSchema};
+    use slterm_workspace::{SideViewId, ViewKeyKind, ViewStateSchema};
     use tempfile::TempDir;
 
     use super::*;
@@ -367,9 +373,14 @@ mod view_state_store_tests {
         position: u64,
     }
 
-    fn decode_test_state(_key: &ViewKey, text: &str) -> Result<Value, InvalidViewState> {
-        let state: TestState = serde_json::from_str(text).map_err(|_| InvalidViewState)?;
-        serde_json::to_value(state).map_err(|_| InvalidViewState)
+    fn decode_test_state(
+        _key: &ViewKey,
+        text: &str,
+    ) -> Result<Value, slterm_workspace::ViewStateDecodeError> {
+        use slterm_workspace::ViewStateDecodeError::Invalid;
+
+        let state: TestState = serde_json::from_str(text).map_err(|_| Invalid)?;
+        serde_json::to_value(state).map_err(|_| Invalid)
     }
 
     fn registry() -> ViewStateRegistry {
@@ -435,11 +446,12 @@ mod view_state_store_tests {
 
     fn agent_partitions() -> Value {
         json!({
+            "version": 2,
             "roots": [
-                {"agent_root_id": ROOT_A, "expanded": true, "directories": ["skills"]},
-                {"agent_root_id": ROOT_B, "expanded": false, "directories": []}
+                {"agent_root_id": ROOT_A, "root_path": "C:/agents/a", "expanded": true, "directories": ["skills"]},
+                {"agent_root_id": ROOT_B, "root_path": "C:/agents/b", "expanded": false, "directories": []}
             ],
-            "current_row": {"agent_root_id": ROOT_A, "path": "skills/run.md"},
+            "current_row": {"agent_root_id": ROOT_A, "root_path": "C:/agents/a", "path": "skills/run.md"},
             "scroll": 36.0
         })
     }
@@ -833,6 +845,37 @@ mod view_state_store_tests {
                 .unwrap()
         );
         assert_eq!(store.view_state(&key, &registry).unwrap(), Some(cleaned));
+    }
+
+    /// 旧版 AgentFiles 根身份没有可删除分区；读取按无记录处理且不改写。
+    #[test]
+    fn view_state_agent_root_cleanup_ignores_outdated_root_identity() {
+        let temp = tempfile::tempdir().unwrap();
+        let paths = fixture(&temp);
+        let mut store = WorkspaceDatabase::open(&paths).unwrap();
+        let registry = cleanup_registry();
+        let key = ViewKey::SideView {
+            side_view_id: SideViewId::AgentFiles,
+        };
+        let envelope = r#"{"kind":"side_view","state":{"roots":[],"current_row":null,"scroll":0.0},"version":1}"#;
+        insert_raw(&store, &key, 1, envelope, 0, "application");
+        let root_a = slterm_settings::AgentRootId::from_str(ROOT_A).unwrap();
+
+        assert!(
+            !store
+                .delete_agent_root_view_states(root_a, &registry)
+                .unwrap()
+        );
+        let persisted = store
+            .database
+            .connection
+            .query_row(
+                "SELECT dto_version, state_json FROM view_states WHERE view_key = ?1",
+                [key.to_canonical_json().unwrap()],
+                |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?)),
+            )
+            .unwrap();
+        assert_eq!(persisted, (1, envelope.to_owned()));
     }
 
     /// 项目作用域删除后的任一分区更新失败，整个清理事务必须回滚且可重试。

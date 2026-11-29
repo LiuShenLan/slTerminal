@@ -132,7 +132,8 @@ pub(crate) enum TaskId {
     CommitGitShow,
     CommitRollback,
     CommitDelete,
-    AgentRootsLoad,
+    /// Agent 根快照扫描：初始加载、手动重扫与可见性自动重扫共用。
+    AgentRootsScan,
     /// 设置页 AgentHooks 页的安装状态后台探测。
     AgentHooksInspect,
     /// 单个 agent 的 hook 安装/卸载后台执行。

@@ -777,8 +777,8 @@ mod shell_event_tests {
     };
     use slterm_settings::{RawSettings, RuntimeSettings};
     use slterm_workspace::{
-        CloseIntent, CloseScope, InvalidViewState, ProjectId, ProjectSnapshot, SideViewId, ViewKey,
-        ViewKeyKind, ViewState, ViewStateRegistry, ViewStateSchema,
+        CloseIntent, CloseScope, ProjectId, ProjectSnapshot, SideViewId, ViewKey, ViewKeyKind,
+        ViewState, ViewStateRegistry, ViewStateSchema,
     };
 
     use super::{
@@ -903,8 +903,11 @@ mod shell_event_tests {
     }
 
     fn view_state_registry() -> ViewStateRegistry {
-        fn decode(_key: &ViewKey, text: &str) -> Result<Value, InvalidViewState> {
-            serde_json::from_str(text).map_err(|_| InvalidViewState)
+        fn decode(
+            _key: &ViewKey,
+            text: &str,
+        ) -> Result<Value, slterm_workspace::ViewStateDecodeError> {
+            serde_json::from_str(text).map_err(|_| slterm_workspace::ViewStateDecodeError::Invalid)
         }
 
         ViewStateRegistry::new(&[ViewStateSchema::new(ViewKeyKind::SideView, decode)]).unwrap()

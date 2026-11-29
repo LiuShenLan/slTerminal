@@ -531,15 +531,10 @@ impl AppRoot {
             Ok((dirs, roots, registry)) => {
                 let capabilities_changed =
                     agent_root_capabilities_changed(&self.custom_agent_roots, &roots);
-                self.agent_global_dirs = Some(dirs);
-                self.custom_agent_roots = roots;
-                self.agent_root_registry = Some(registry);
-                self.agent_roots_error = None;
-                self.agent_roots_loaded = true;
                 if capabilities_changed {
                     crate::app_shell::authorization::advance_generation();
                 }
-                self.sync_agent_files_roots_after_load(cx);
+                self.apply_custom_agent_root_change(dirs, roots, registry, cx);
                 self.reconcile_fs_watch();
                 if let Some(dialog) = self.agent_roots_dialog.as_mut() {
                     dialog.busy = false;
@@ -601,7 +596,45 @@ impl AppRoot {
                 .text_sm()
                 .child(language.text(Message::SettingsAgentRootsTitle)),
         );
-        if self.custom_agent_roots.is_empty() {
+        if self.agent_roots_error.is_some() {
+            body = body.child(
+                div()
+                    .text_xs()
+                    .text_color(cx.theme().danger)
+                    .debug_selector(|| "agent-roots-load-error".to_owned())
+                    .child(language.text(Message::SettingsAgentRootsLoadFailed)),
+            );
+        }
+        if !self.unresolved_agent_roots.is_empty() {
+            let mut unresolved = div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .debug_selector(|| "agent-roots-unresolved".to_owned());
+            unresolved = unresolved.child(
+                div()
+                    .text_xs()
+                    .text_color(cx.theme().danger)
+                    .child(language.text(Message::SettingsAgentRootsUnresolved)),
+            );
+            for (index, root) in self.unresolved_agent_roots.iter().enumerate() {
+                let label = root
+                    .display_name()
+                    .map(str::to_owned)
+                    .or_else(|| root.path().map(str::to_owned))
+                    .or_else(|| root.id().map(|id| id.to_string()))
+                    .unwrap_or_default();
+                unresolved = unresolved.child(
+                    div()
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .debug_selector(move || format!("agent-roots-unresolved-{index}"))
+                        .child(label),
+                );
+            }
+            body = body.child(unresolved);
+        }
+        if self.custom_agent_roots.is_empty() && self.unresolved_agent_roots.is_empty() {
             body = body.child(
                 div()
                     .text_xs()

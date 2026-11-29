@@ -47,6 +47,8 @@ struct WatchState {
     dirty_renames: Vec<(PathBuf, PathBuf)>,
     /// 已产出但尚未完成前台对账的改名目标，允许连续 A→B→C 的 B 作为源。
     rename_targets: HashSet<PathBuf>,
+    /// 本轮树根建立失败；前台取走后按根存在性复核处理。
+    failed_tree_roots: HashSet<PathBuf>,
     /// Windows 将一次改名拆成相邻 From/To；只保留已登记文件或改名目标的 From。
     pending_rename_from: Option<PathBuf>,
 }
@@ -156,6 +158,13 @@ impl FsWatchHandle {
         }
     }
 
+    /// 取出本轮目录根监听失败；调用方据此复核 Agent 根是否仍存在。
+    pub(crate) fn take_failed_tree_roots(&self) -> Vec<PathBuf> {
+        std::mem::take(&mut lock_state(&self.state).failed_tree_roots)
+            .into_iter()
+            .collect()
+    }
+
     #[cfg(all(test, feature = "gpui-test-support"))]
     pub(crate) fn has_interest(&self) -> bool {
         let state = lock_state(&self.state);
@@ -208,8 +217,6 @@ pub(crate) struct FsWatch {
     watched_parents: HashSet<PathBuf>,
     /// 实际建立的递归树根；嵌套根由祖先覆盖，不重复 watch。
     watched_trees: HashSet<PathBuf>,
-    /// 本轮根集合中建立失败的根；根集合变化后才重试。
-    failed_tree_roots: HashSet<PathBuf>,
     /// 有界唤醒信号:只用于提示前台"有事件了";容量 1,满即丢。
     #[cfg(test)]
     wake_rx: Receiver<()>,
@@ -260,7 +267,6 @@ impl FsWatch {
             parent_refs: HashMap::new(),
             watched_parents: HashSet::new(),
             watched_trees: HashSet::new(),
-            failed_tree_roots: HashSet::new(),
             #[cfg(test)]
             wake_rx,
         }
@@ -277,7 +283,7 @@ impl FsWatch {
             // 先切换分类范围，迟到旧根事件不得污染新项目。
             state.tree_roots = next.clone();
         }
-        self.failed_tree_roots.clear();
+        lock_state(&self.state).failed_tree_roots.clear();
 
         let stale: Vec<PathBuf> = self
             .watched_trees
@@ -326,7 +332,9 @@ impl FsWatch {
                     self.watched_trees.insert(root);
                 }
                 Err(error) => {
-                    self.failed_tree_roots.insert(root.clone());
+                    lock_state(&self.state)
+                        .failed_tree_roots
+                        .insert(root.clone());
                     log::warn!(
                         "fs watch: cannot watch tree root {}: {error}",
                         root.display()

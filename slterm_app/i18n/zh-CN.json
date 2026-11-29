@@ -337,7 +337,15 @@
     "organization_restore": "恢复活动栏按钮",
     "organization_reset": "重置活动栏顺序",
     "width_divider": "侧栏宽度",
-    "ratio_divider": "侧栏分割比例"
+    "ratio_divider": "侧栏分割比例",
+    "agent_roots_load_failed": "Agent 根设置读取失败；已保留内置根，可重新扫描重试。",
+    "agent_missing_group": "未发现",
+    "agent_missing_custom": "自定义",
+    "agent_missing_unresolved": "无法解析的自定义根",
+    "agent_rescan": "重新扫描",
+    "agent_rescanning": "正在扫描…",
+    "agent_rescan_failed": "重新扫描失败，请重试。",
+    "agent_no_readable_roots": "当前没有可读取的 Agent 根。"
   },
   "layout": {
     "menu_move_previous": "移到上一组",
@@ -397,7 +405,9 @@
           "duplicate_builtin": "该目录已被内置根占用。",
           "invalid": "目录不可用或名称无效。",
           "save_failed": "保存失败。",
-          "name_required": "名称不能为空。"
+          "name_required": "名称不能为空。",
+          "load_failed": "自定义根设置无法读取；请修正设置后重试。",
+          "unresolved": "部分自定义根无法解析，已列入侧栏「未发现」组。"
     },
     "agent_files": {
           "title": "Agent 文件",
@@ -1003,6 +1013,7 @@
     "workspace_isolated": "工作区库及副本均不可恢复；原件已隔离，已打开空工作区。",
     "workspace_repairs": "部分工作区状态未完全恢复（跳过或修复 {count} 项）。",
     "sidebar_layout_reset": "侧栏布局版本已更新，已按默认布局重置。",
+    "agent_files_state_reset": "Agent 文件侧栏的持久格式已更新，已按默认状态重置。",
     "settings_page_fallback": "保存的设置页不可用；已显示首个可用页。",
     "terminal_cwd_fallback": "终端保存的目录不可用，已回退到所属项目根目录启动。",
     "hook_install_failed": "无法为 {agent} 安装 AI CLI hook",

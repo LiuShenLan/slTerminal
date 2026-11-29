@@ -286,3 +286,36 @@ fn agent_roots_dialog_adds_root_and_rejects_duplicate(cx: &mut TestAppContext) {
     );
     assert_eq!(saved.lock().unwrap().len(), 1, "重复候选不得写盘");
 }
+
+/// 根设置读取失败与未解析条目在设置页显示专用错误。
+#[gpui::test]
+fn agent_roots_dialog_surfaces_load_error_and_unresolved_items(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("unresolved-root");
+    std::fs::create_dir_all(&path).unwrap();
+    let (root, mut window, _) = open_root(cx);
+    open_agent_roots(&root, &mut window);
+    let bad = AgentRoot::custom(
+        root_id(7),
+        "Broken".to_owned(),
+        path.to_string_lossy().into_owned(),
+    )
+    .unwrap();
+    root.update(cx, |root, cx| {
+        root.agent_roots_error = Some(crate::agent_root_service::AgentRootLoadError::Invalid);
+        root.unresolved_agent_roots = vec![slterm_settings::UnresolvedAgentRoot::from_root(
+            &bad,
+            slterm_settings::AgentRootError::InvalidPath,
+        )];
+        cx.notify();
+    });
+    draw_frame(&mut window);
+    assert!(
+        window.debug_bounds("agent-roots-load-error").is_some(),
+        "根设置读取失败必须显示专用错误"
+    );
+    assert!(
+        window.debug_bounds("agent-roots-unresolved-0").is_some(),
+        "未解析自定义根必须进入设置页错误区"
+    );
+}

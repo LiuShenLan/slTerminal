@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use slterm_settings::json::Value;
 use slterm_settings::{RawSettings, RuntimeSettings, keys};
 use slterm_workspace::{
-    InvalidViewState, ViewKey, ViewKeyKind, ViewState, ViewStateError, ViewStateRegistry,
+    ViewKey, ViewKeyKind, ViewState, ViewStateDecodeError, ViewStateError, ViewStateRegistry,
     ViewStateSchema,
 };
 
@@ -271,13 +271,15 @@ impl SettingsViewStateStore {
 fn decode_settings_view_state(
     key: &ViewKey,
     text: &str,
-) -> Result<serde_json::Value, InvalidViewState> {
+) -> Result<serde_json::Value, ViewStateDecodeError> {
+    use ViewStateDecodeError::Invalid;
+
     match key {
         ViewKey::Settings { .. } | ViewKey::AppSettingsOverlay => {}
-        _ => return Err(InvalidViewState),
+        _ => return Err(Invalid),
     }
-    let state: SettingsViewState = serde_json::from_str(text).map_err(|_| InvalidViewState)?;
-    serde_json::to_value(state).map_err(|_| InvalidViewState)
+    let state: SettingsViewState = serde_json::from_str(text).map_err(|_| Invalid)?;
+    serde_json::to_value(state).map_err(|_| Invalid)
 }
 
 /// 自动保存延迟：停止编辑满 2 秒后落盘。

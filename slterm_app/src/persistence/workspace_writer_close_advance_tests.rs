@@ -4,9 +4,9 @@ use serde_json::{Value, json};
 use slterm_path::CanonicalPath;
 use slterm_sidebar::side_view_state_schema;
 use slterm_workspace::{
-    CloseIntent, CloseScope, InvalidViewState, PanelGroup, PanelGroupId, ProjectId,
-    ProjectRegistry, RunIntent, SideViewId, TerminalId, TerminalMetadata, TerminalRecord,
-    ViewKeyKind, ViewStateRegistry, ViewStateSchema,
+    CloseIntent, CloseScope, PanelGroup, PanelGroupId, ProjectId, ProjectRegistry, RunIntent,
+    SideViewId, TerminalId, TerminalMetadata, TerminalRecord, ViewKeyKind, ViewStateRegistry,
+    ViewStateSchema,
 };
 
 use super::workspace_writer_tests::{
@@ -120,12 +120,17 @@ fn project_close_registration(close_id: &str) -> PersistedCloseIntent {
     }
 }
 
-fn decode_settings_state(_key: &ViewKey, text: &str) -> Result<Value, InvalidViewState> {
-    let state: Value = serde_json::from_str(text).map_err(|_| InvalidViewState)?;
+fn decode_settings_state(
+    _key: &ViewKey,
+    text: &str,
+) -> Result<Value, slterm_workspace::ViewStateDecodeError> {
+    use slterm_workspace::ViewStateDecodeError::Invalid;
+
+    let state: Value = serde_json::from_str(text).map_err(|_| Invalid)?;
     if state["position"].as_u64().is_some() {
         Ok(state)
     } else {
-        Err(InvalidViewState)
+        Err(Invalid)
     }
 }
 

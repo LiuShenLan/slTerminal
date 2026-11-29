@@ -49,6 +49,6 @@ pub use side_view::{SideViewId, UnknownSideViewId};
 pub use terminal_record::{RunIntent, TerminalMetadata, TerminalRecord, TerminalRecordError};
 pub use view_key::{ViewKey, ViewKeyError, ViewKeyKind};
 pub use view_state::{
-    InvalidViewState, ViewState, ViewStateError, ViewStateRegistry, ViewStateRegistryError,
-    ViewStateSchema, ViewStateScope,
+    InvalidViewState, ViewState, ViewStateDecodeError, ViewStateError, ViewStateRegistry,
+    ViewStateRegistryError, ViewStateSchema, ViewStateScope,
 };

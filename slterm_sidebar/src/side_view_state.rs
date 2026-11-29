@@ -8,8 +8,8 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::Value;
 use slterm_settings::AgentRootId;
 use slterm_workspace::{
-    InvalidViewState, ProjectId, SideViewId, ViewKey, ViewKeyKind, ViewState, ViewStateError,
-    ViewStateRegistry, ViewStateSchema,
+    InvalidViewState, ProjectId, SideViewId, ViewKey, ViewKeyKind, ViewState, ViewStateDecodeError,
+    ViewStateError, ViewStateRegistry, ViewStateSchema,
 };
 
 /// 注册按完整 SideView ViewKey 分派的私有状态解码器。
@@ -133,26 +133,46 @@ impl SideViewState {
     }
 }
 
-fn decode_side_view_state(key: &ViewKey, text: &str) -> Result<Value, InvalidViewState> {
+fn decode_side_view_state(key: &ViewKey, text: &str) -> Result<Value, ViewStateDecodeError> {
     let ViewKey::SideView { side_view_id } = key else {
-        return Err(InvalidViewState);
+        return Err(ViewStateDecodeError::Invalid);
     };
     match side_view_id {
         SideViewId::Nav => decode::<NavigationState>(text),
         SideViewId::AgentHistory => decode::<AgentHistoryState>(text),
         SideViewId::Explorer => decode::<ExplorerState>(text),
         SideViewId::Commit => decode::<CommitState>(text),
-        SideViewId::AgentFiles => decode::<AgentFilesState>(text),
+        SideViewId::AgentFiles => decode_agent_files_state(text),
     }
 }
 
-fn decode<T>(text: &str) -> Result<Value, InvalidViewState>
+fn decode<T>(text: &str) -> Result<Value, ViewStateDecodeError>
 where
     T: DeserializeOwned + Normalize + Serialize,
 {
-    let mut state: T = serde_json::from_str(text).map_err(|_| InvalidViewState)?;
-    state.normalize()?;
-    serde_json::to_value(state).map_err(|_| InvalidViewState)
+    let mut state: T = serde_json::from_str(text).map_err(|_| ViewStateDecodeError::Invalid)?;
+    state
+        .normalize()
+        .map_err(|_| ViewStateDecodeError::Invalid)?;
+    serde_json::to_value(state).map_err(|_| ViewStateDecodeError::Invalid)
+}
+
+/// 根身份版本先分类：旧版本按无记录处理，未来版本保持不可覆盖。
+fn decode_agent_files_state(text: &str) -> Result<Value, ViewStateDecodeError> {
+    let probe: AgentFilesStateVersionProbe =
+        serde_json::from_str(text).map_err(|_| ViewStateDecodeError::Invalid)?;
+    if probe.version < AGENT_FILES_STATE_VERSION {
+        return Err(ViewStateDecodeError::OutdatedVersion);
+    }
+    if probe.version > AGENT_FILES_STATE_VERSION {
+        return Err(ViewStateDecodeError::UnsupportedVersion);
+    }
+    let mut state: AgentFilesState =
+        serde_json::from_str(text).map_err(|_| ViewStateDecodeError::Invalid)?;
+    state
+        .normalize()
+        .map_err(|_| ViewStateDecodeError::Invalid)?;
+    serde_json::to_value(state).map_err(|_| ViewStateDecodeError::Invalid)
 }
 
 trait Normalize {
@@ -441,11 +461,72 @@ impl Normalize for CommitState {
     }
 }
 
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+/// AgentFiles ViewState 版本；根身份（id＋路径）变更随此版本升级。
+pub const AGENT_FILES_STATE_VERSION: u64 = 2;
+
+/// 根分区路径：词法绝对路径，只作稳定身份，不做真实解析。
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[serde(transparent)]
+pub struct AgentRootPath(String);
+
+impl AgentRootPath {
+    pub fn new(text: String) -> Result<Self, InvalidViewState> {
+        let bytes = text.as_bytes();
+        let has_drive = bytes.len() >= 3
+            && bytes[0].is_ascii_alphabetic()
+            && bytes[1] == b':'
+            && matches!(bytes[2], b'\\' | b'/');
+        let rooted = text.starts_with('\\') || text.starts_with('/');
+        if text.is_empty() || text.chars().any(char::is_control) || (!has_drive && !rooted) {
+            return Err(InvalidViewState);
+        }
+        Ok(Self(text))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Display for AgentRootPath {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(&self.0)
+    }
+}
+
+impl<'de> Deserialize<'de> for AgentRootPath {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        Self::new(String::deserialize(deserializer)?).map_err(serde::de::Error::custom)
+    }
+}
+
+/// 根分区身份：稳定 id 与根目录路径共同定位，改路径即新身份。
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct AgentRootIdentity {
+    root_id: AgentRootId,
+    path: AgentRootPath,
+}
+
+impl AgentRootIdentity {
+    pub const fn new(root_id: AgentRootId, path: AgentRootPath) -> Self {
+        Self { root_id, path }
+    }
+
+    pub const fn root_id(&self) -> AgentRootId {
+        self.root_id
+    }
+
+    pub fn path(&self) -> &AgentRootPath {
+        &self.path
+    }
+}
+
+#[derive(Clone, Debug, Default)]
 pub struct AgentFilesState {
     roots: Vec<AgentRootState>,
-    #[serde(deserialize_with = "deserialize_required_option")]
     current_row: Option<AgentCurrentRow>,
     scroll: f64,
 }
@@ -454,7 +535,7 @@ impl AgentFilesState {
     /// 写入单根展开快照；目录排序并去重，与解码归一保持同一形态。
     pub fn set_root(
         &mut self,
-        agent_root_id: AgentRootId,
+        identity: &AgentRootIdentity,
         expanded: bool,
         mut directories: Vec<SideViewPath>,
     ) {
@@ -463,49 +544,62 @@ impl AgentFilesState {
         if let Some(root) = self
             .roots
             .iter_mut()
-            .find(|root| root.agent_root_id == agent_root_id)
+            .find(|root| root.identity() == *identity)
         {
             root.expanded = expanded;
             root.directories = directories;
         } else {
             self.roots.push(AgentRootState {
-                agent_root_id,
+                agent_root_id: identity.root_id,
+                root_path: identity.path.clone(),
                 expanded,
                 directories,
             });
         }
     }
 
-    /// `None` 表示该根没有持久记录（新根保持运行态默认展开）。
-    pub fn root_expanded(&self, agent_root_id: AgentRootId) -> Option<bool> {
+    /// `None` 表示该身份没有持久记录（新根保持运行态默认展开）。
+    pub fn root_expanded(&self, identity: &AgentRootIdentity) -> Option<bool> {
         self.roots
             .iter()
-            .find(|root| root.agent_root_id == agent_root_id)
+            .find(|root| root.identity() == *identity)
             .map(|root| root.expanded)
     }
 
     pub fn root_directories<'a>(
         &'a self,
-        agent_root_id: AgentRootId,
+        identity: &'a AgentRootIdentity,
     ) -> impl Iterator<Item = &'a SideViewPath> + 'a {
         self.roots
             .iter()
-            .filter(move |root| root.agent_root_id == agent_root_id)
+            .filter(move |root| root.identity() == *identity)
             .flat_map(|root| root.directories.iter())
     }
 
-    /// 当前行连同所属根返回；`Some((root, None))` 表示根自身为当前行。
-    pub fn current_row(&self) -> Option<(AgentRootId, Option<&SideViewPath>)> {
-        self.current_row
-            .as_ref()
-            .map(|current| (current.agent_root_id, current.path.as_ref()))
+    /// 全部分区快照；保留暂时缺失根的记录由调用方合并。
+    pub fn partitions(&self) -> impl Iterator<Item = (AgentRootIdentity, bool, &[SideViewPath])> {
+        self.roots
+            .iter()
+            .map(|root| (root.identity(), root.expanded, root.directories.as_slice()))
     }
 
-    pub fn set_current_row(&mut self, agent_root_id: AgentRootId, path: Option<SideViewPath>) {
+    /// 当前行连同所属根身份返回；`Some((identity, None))` 表示根自身。
+    pub fn current_row(&self) -> Option<(AgentRootIdentity, Option<&SideViewPath>)> {
+        self.current_row
+            .as_ref()
+            .map(|current| (current.identity(), current.path.as_ref()))
+    }
+
+    pub fn set_current_row(&mut self, identity: &AgentRootIdentity, path: Option<SideViewPath>) {
         self.current_row = Some(AgentCurrentRow {
-            agent_root_id,
+            agent_root_id: identity.root_id,
+            root_path: identity.path.clone(),
             path,
         });
+    }
+
+    pub fn clear_current_row(&mut self) {
+        self.current_row = None;
     }
 
     pub fn scroll(&self) -> f64 {
@@ -517,9 +611,50 @@ impl AgentFilesState {
     }
 }
 
+impl Serialize for AgentFilesState {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        AgentFilesStateRef {
+            version: AGENT_FILES_STATE_VERSION,
+            roots: &self.roots,
+            current_row: &self.current_row,
+            scroll: self.scroll,
+        }
+        .serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for AgentFilesState {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let wire = AgentFilesStateWire::deserialize(deserializer)?;
+        if wire.version != AGENT_FILES_STATE_VERSION {
+            return Err(serde::de::Error::custom(
+                "unsupported AgentFilesState version",
+            ));
+        }
+        Ok(Self {
+            roots: wire.roots,
+            current_row: wire.current_row,
+            scroll: wire.scroll,
+        })
+    }
+}
+
 impl Normalize for AgentFilesState {
     fn normalize(&mut self) -> Result<(), InvalidViewState> {
-        canonical_unique_by(&mut self.roots, |root| root.agent_root_id)?;
+        self.roots.sort_by_key(|left| left.identity());
+        if self
+            .roots
+            .windows(2)
+            .any(|pair| pair[0].identity() == pair[1].identity())
+        {
+            return Err(InvalidViewState);
+        }
         for root in &mut self.roots {
             canonical_unique(&mut root.directories)?;
         }
@@ -527,12 +662,37 @@ impl Normalize for AgentFilesState {
             !self
                 .roots
                 .iter()
-                .any(|root| root.agent_root_id == current.agent_root_id)
+                .any(|root| root.identity() == current.identity())
         }) {
             return Err(InvalidViewState);
         }
         normalize_scroll(&mut self.scroll)
     }
+}
+
+/// 状态版本只用于区分旧记录；字段解析在版本匹配后进行。
+#[derive(Deserialize)]
+struct AgentFilesStateVersionProbe {
+    #[serde(default)]
+    version: u64,
+}
+
+#[derive(Serialize)]
+struct AgentFilesStateRef<'a> {
+    version: u64,
+    roots: &'a [AgentRootState],
+    current_row: &'a Option<AgentCurrentRow>,
+    scroll: f64,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AgentFilesStateWire {
+    version: u64,
+    roots: Vec<AgentRootState>,
+    #[serde(deserialize_with = "deserialize_required_option")]
+    current_row: Option<AgentCurrentRow>,
+    scroll: f64,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -543,8 +703,15 @@ struct AgentRootState {
         deserialize_with = "deserialize_stable_id"
     )]
     agent_root_id: AgentRootId,
+    root_path: AgentRootPath,
     expanded: bool,
     directories: Vec<SideViewPath>,
+}
+
+impl AgentRootState {
+    fn identity(&self) -> AgentRootIdentity {
+        AgentRootIdentity::new(self.agent_root_id, self.root_path.clone())
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -555,8 +722,15 @@ struct AgentCurrentRow {
         deserialize_with = "deserialize_stable_id"
     )]
     agent_root_id: AgentRootId,
+    root_path: AgentRootPath,
     #[serde(deserialize_with = "deserialize_required_option")]
     path: Option<SideViewPath>,
+}
+
+impl AgentCurrentRow {
+    fn identity(&self) -> AgentRootIdentity {
+        AgentRootIdentity::new(self.agent_root_id, self.root_path.clone())
+    }
 }
 
 /// 视图状态内的根相对路径；空路径由根节点身份表达，不伪造为文件行。

@@ -9,7 +9,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use slterm_path::CanonicalPath;
-use slterm_settings::{AgentRoot, AgentRootId};
+use slterm_settings::{AgentRoot, AgentRootId, AgentRootsDecoded, UnresolvedAgentRoot};
 
 use crate::platform::project_paths::ProjectPathResolver;
 
@@ -66,6 +66,79 @@ fn decode_agent_roots(
     slterm_settings::agent_roots_from_segment(segment).map_err(|_| AgentRootLoadError::Invalid)
 }
 
+/// 自定义根宽容读取（生产设置路径）：单条非法保留为未解析项。
+pub(crate) fn load_agent_roots_lenient() -> Result<AgentRootsDecoded, AgentRootLoadError> {
+    let loaded = crate::settings_store::load_settings().map_err(|_| AgentRootLoadError::Io)?;
+    decode_agent_roots_lenient(
+        loaded
+            .data
+            .external_segment(slterm_settings::AGENT_ROOTS_SEGMENT),
+    )
+}
+
+/// 显式路径宽容读取（测试注入）。
+pub(crate) fn load_agent_roots_at_lenient(
+    path: &Path,
+) -> Result<AgentRootsDecoded, AgentRootLoadError> {
+    let loaded =
+        crate::settings_store::load_settings_at(path).map_err(|_| AgentRootLoadError::Io)?;
+    decode_agent_roots_lenient(
+        loaded
+            .data
+            .external_segment(slterm_settings::AGENT_ROOTS_SEGMENT),
+    )
+}
+
+fn decode_agent_roots_lenient(
+    segment: Option<&slterm_settings::json::Value>,
+) -> Result<AgentRootsDecoded, AgentRootLoadError> {
+    slterm_settings::agent_roots_from_segment_lenient(segment)
+        .map_err(|_| AgentRootLoadError::Invalid)
+}
+
+/// 一次完整根快照扫描：目录探测、自定义根宽容读取与真实目录登记。
+pub(crate) struct AgentRootsScan {
+    pub(crate) dirs: Vec<crate::agent_dirs::AgentGlobalDir>,
+    pub(crate) roots: Vec<AgentRoot>,
+    /// 解码或身份冲突失败；进入设置页错误区。
+    pub(crate) unresolved: Vec<UnresolvedAgentRoot>,
+    /// 词法合法但真实目录缺失；只进入「未发现」组，不产生错误提示。
+    pub(crate) missing_roots: Vec<AgentRoot>,
+    pub(crate) registry: AgentRootRegistry,
+    pub(crate) error: Option<AgentRootLoadError>,
+}
+
+/// 后台扫描入口：读取设置失败时保留内置根，单条非法不影响其余自定义根。
+pub(crate) fn scan_agent_roots() -> AgentRootsScan {
+    let dirs = crate::agent_dirs::agent_global_dirs();
+    match load_agent_roots_lenient() {
+        Ok(decoded) => {
+            let (registry, mut unresolved, missing_roots) =
+                build_agent_root_registry(&dirs, &decoded.roots);
+            unresolved.extend(decoded.unresolved);
+            AgentRootsScan {
+                dirs,
+                roots: decoded.roots,
+                unresolved,
+                missing_roots,
+                registry,
+                error: None,
+            }
+        }
+        Err(error) => {
+            let (registry, _, _) = build_agent_root_registry(&dirs, &[]);
+            AgentRootsScan {
+                dirs,
+                roots: Vec::new(),
+                unresolved: Vec::new(),
+                missing_roots: Vec::new(),
+                registry,
+                error: Some(error),
+            }
+        }
+    }
+}
+
 /// 自定义根保存（生产设置路径）：经统一设置写通道。
 pub(crate) fn save_agent_roots(roots: &[AgentRoot]) -> std::io::Result<()> {
     crate::settings_store::save_settings_blocking(&[(
@@ -85,12 +158,12 @@ pub(crate) fn save_agent_roots_at(path: &Path, roots: &[AgentRoot]) -> std::io::
     )
 }
 
-/// 生产加载：内置与自定义共用同一真实目录查重。自定义解析或身份冲突时
-/// 保留已登记的内置根并返回显式错误，不让损坏配置静默变成空根集合。
+/// 生产加载：内置与自定义共用同一真实目录查重。无法解析或身份冲突的
+/// 自定义根保留为未解析项，已解析根继续登记，不因单条失败清空整组。
 pub(crate) fn build_agent_root_registry(
     dirs: &[crate::agent_dirs::AgentGlobalDir],
     roots: &[AgentRoot],
-) -> (AgentRootRegistry, Option<AgentRootLoadError>) {
+) -> (AgentRootRegistry, Vec<UnresolvedAgentRoot>, Vec<AgentRoot>) {
     let mut registry = AgentRootRegistry::new(Arc::new(
         crate::platform::project_paths::SystemProjectPathResolver,
     ));
@@ -102,25 +175,33 @@ pub(crate) fn build_agent_root_registry(
         let Ok(lexical) = CanonicalPath::new(dir.path.clone()) else {
             continue;
         };
-        match registry.add_builtin(dir.root_id, dir.display_name.clone(), &lexical) {
-            Ok(_) | Err(AgentRootRegistryError::Unresolved) => {}
-            Err(_) => return (registry, Some(AgentRootLoadError::Invalid)),
-        }
+        // 内置根之间的真实目录冲突只保留首个；不影响自定义根读取。
+        let _ = registry.add_builtin(dir.root_id, dir.display_name.clone(), &lexical);
     }
+    let mut unresolved = Vec::new();
+    let mut missing_roots = Vec::new();
     for root in roots {
-        let result = CanonicalPath::new(root.path())
-            .map_err(|_| AgentRootLoadError::Invalid)
-            .and_then(|lexical| {
-                registry
-                    .register(root.clone(), &lexical)
-                    .map(|_| ())
-                    .map_err(|_| AgentRootLoadError::Invalid)
-            });
-        if result.is_err() {
-            return (registry, Some(AgentRootLoadError::Invalid));
+        let lexical = match CanonicalPath::new(root.path()) {
+            Ok(lexical) => lexical,
+            Err(_) => {
+                unresolved.push(UnresolvedAgentRoot::from_root(
+                    root,
+                    slterm_settings::AgentRootError::InvalidPath,
+                ));
+                continue;
+            }
+        };
+        match registry.register(root.clone(), &lexical) {
+            Ok(_) => {}
+            // 目录缺失/不可访问是「未发现」，不是配置损坏。
+            Err(AgentRootRegistryError::Unresolved) => missing_roots.push(root.clone()),
+            Err(_) => unresolved.push(UnresolvedAgentRoot::from_root(
+                root,
+                slterm_settings::AgentRootError::InvalidPath,
+            )),
         }
     }
-    (registry, None)
+    (registry, unresolved, missing_roots)
 }
 
 /// 编辑面候选根校验：重复类型必须可区分，供设置页给出封闭文案。
@@ -523,14 +604,31 @@ mod tests {
             exists: true,
         };
 
-        let (registry, error) = build_agent_root_registry(&[builtin], &[root(1, &alias)]);
+        let (registry, unresolved, missing_roots) =
+            build_agent_root_registry(&[builtin], &[root(1, &alias)]);
 
-        assert_eq!(error, Some(AgentRootLoadError::Invalid));
+        assert!(missing_roots.is_empty(), "冲突不是目录缺失");
+        assert_eq!(unresolved.len(), 1, "冲突的自定义根保留为未解析项");
+        assert_eq!(unresolved[0].id(), Some(id(1)));
         assert_eq!(registry.builtin_roots().count(), 1);
         assert!(
             registry.custom_roots().next().is_none(),
             "冲突的自定义根不得登记"
         );
+    }
+
+    /// 合法自定义根的真实目录缺失属于「未发现」，不是配置损坏。
+    #[test]
+    fn production_registry_classifies_missing_root_as_missing_not_unresolved() {
+        let temp = tempfile::tempdir().unwrap();
+        let missing = temp.path().join("not-installed");
+        let (registry, unresolved, missing_roots) =
+            build_agent_root_registry(&[], &[root(1, &missing)]);
+
+        assert!(unresolved.is_empty());
+        assert_eq!(missing_roots.len(), 1);
+        assert_eq!(missing_roots[0].id(), id(1));
+        assert_eq!(registry.custom_roots().count(), 0);
     }
 
     /// 新根默认可读但写与终端分别拒绝；开启写不隐含终端能力。

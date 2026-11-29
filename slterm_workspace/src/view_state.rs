@@ -23,18 +23,29 @@ impl fmt::Display for InvalidViewState {
 
 impl std::error::Error for InvalidViewState {}
 
+/// 所属视图 schema 的原始状态解码错误。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ViewStateDecodeError {
+    /// 字段集合、领域值或结构非法。
+    Invalid,
+    /// 状态自身 DTO 版本过旧；按无记录处理，不属于损坏。
+    OutdatedVersion,
+    /// 状态自身 DTO 版本超前；保持不可覆盖。
+    UnsupportedVersion,
+}
+
 /// 所属视图注册的精确状态 schema。
 #[derive(Clone, Copy, Debug)]
 pub struct ViewStateSchema {
     kind: ViewKeyKind,
-    decode: fn(&ViewKey, &str) -> Result<Value, InvalidViewState>,
+    decode: fn(&ViewKey, &str) -> Result<Value, ViewStateDecodeError>,
 }
 
 impl ViewStateSchema {
     /// 登记封闭视图类型及按完整 ViewKey 分派的原始 JSON 精确解码器。
     pub const fn new(
         kind: ViewKeyKind,
-        decode: fn(&ViewKey, &str) -> Result<Value, InvalidViewState>,
+        decode: fn(&ViewKey, &str) -> Result<Value, ViewStateDecodeError>,
     ) -> Self {
         Self { kind, decode }
     }
@@ -93,8 +104,10 @@ pub enum ViewStateError {
     InvalidStructure,
     /// 类型名未进入封闭 ViewKey 注册点。
     UnknownKind,
-    /// DTO 版本不是当前版本。
+    /// 信封 DTO 版本不是当前版本。
     UnsupportedVersion,
+    /// 所属视图状态自身版本过旧，按无记录处理。
+    OutdatedVersion,
     /// 已知视图没有声明持久状态 schema。
     UnregisteredKind,
     /// 所属 schema 拒绝状态字段或领域值。
@@ -111,6 +124,7 @@ impl fmt::Display for ViewStateError {
             Self::InvalidStructure => "ViewState 持久信封结构非法",
             Self::UnknownKind => "未知 ViewState 视图类型",
             Self::UnsupportedVersion => "不支持的 ViewState DTO 版本",
+            Self::OutdatedVersion => "视图状态版本过旧",
             Self::UnregisteredKind => "视图未注册 ViewState schema",
             Self::InvalidState => "ViewState 状态字段或领域值非法",
             Self::KeyMismatch => "ViewState 与 ViewKey 身份不匹配",
@@ -169,8 +183,11 @@ impl ViewState {
             return Err(ViewStateError::KeyMismatch);
         }
         let schema = registry.schema(kind)?;
-        let state =
-            (schema.decode)(key, dto.state.get()).map_err(|_| ViewStateError::InvalidState)?;
+        let state = (schema.decode)(key, dto.state.get()).map_err(|error| match error {
+            ViewStateDecodeError::Invalid => ViewStateError::InvalidState,
+            ViewStateDecodeError::OutdatedVersion => ViewStateError::OutdatedVersion,
+            ViewStateDecodeError::UnsupportedVersion => ViewStateError::UnsupportedVersion,
+        })?;
         Ok(Self {
             key: key.clone(),
             state,
@@ -267,30 +284,36 @@ mod view_state_tests {
         expanded: bool,
     }
 
-    fn decode_test_state(_key: &ViewKey, text: &str) -> Result<Value, InvalidViewState> {
-        let state: TestState = serde_json::from_str(text).map_err(|_| InvalidViewState)?;
-        serde_json::to_value(state).map_err(|_| InvalidViewState)
+    fn decode_test_state(_key: &ViewKey, text: &str) -> Result<Value, ViewStateDecodeError> {
+        let state: TestState =
+            serde_json::from_str(text).map_err(|_| ViewStateDecodeError::Invalid)?;
+        serde_json::to_value(state).map_err(|_| ViewStateDecodeError::Invalid)
     }
 
-    fn decode_side_view_test_state(key: &ViewKey, text: &str) -> Result<Value, InvalidViewState> {
+    fn decode_side_view_test_state(
+        key: &ViewKey,
+        text: &str,
+    ) -> Result<Value, ViewStateDecodeError> {
         let ViewKey::SideView { side_view_id } = key else {
-            return Err(InvalidViewState);
+            return Err(ViewStateDecodeError::Invalid);
         };
         match side_view_id {
             SideViewId::Nav => {
-                let state: NavState = serde_json::from_str(text).map_err(|_| InvalidViewState)?;
-                serde_json::to_value(state).map_err(|_| InvalidViewState)
+                let state: NavState =
+                    serde_json::from_str(text).map_err(|_| ViewStateDecodeError::Invalid)?;
+                serde_json::to_value(state).map_err(|_| ViewStateDecodeError::Invalid)
             }
             SideViewId::Explorer => {
                 let state: ExplorerState =
-                    serde_json::from_str(text).map_err(|_| InvalidViewState)?;
-                serde_json::to_value(state).map_err(|_| InvalidViewState)
+                    serde_json::from_str(text).map_err(|_| ViewStateDecodeError::Invalid)?;
+                serde_json::to_value(state).map_err(|_| ViewStateDecodeError::Invalid)
             }
             SideViewId::AgentHistory => {
-                let state: NavState = serde_json::from_str(text).map_err(|_| InvalidViewState)?;
-                serde_json::to_value(state).map_err(|_| InvalidViewState)
+                let state: NavState =
+                    serde_json::from_str(text).map_err(|_| ViewStateDecodeError::Invalid)?;
+                serde_json::to_value(state).map_err(|_| ViewStateDecodeError::Invalid)
             }
-            SideViewId::Commit | SideViewId::AgentFiles => Err(InvalidViewState),
+            SideViewId::Commit | SideViewId::AgentFiles => Err(ViewStateDecodeError::Invalid),
         }
     }
 
@@ -398,6 +421,26 @@ mod view_state_tests {
         assert_eq!(
             restored.into_state(),
             json!({"persistent":true,"position":7})
+        );
+    }
+
+    /// 所属状态自身版本过旧属于独立类别，不与信封版本或字段损坏混同。
+    #[test]
+    fn view_state_reports_outdated_state_schema_separately() {
+        fn decode_outdated(_key: &ViewKey, _text: &str) -> Result<Value, ViewStateDecodeError> {
+            Err(ViewStateDecodeError::OutdatedVersion)
+        }
+        let registry =
+            ViewStateRegistry::new(&[ViewStateSchema::new(ViewKeyKind::SideView, decode_outdated)])
+                .unwrap();
+        let text = r#"{"kind":"side_view","state":{},"version":1}"#;
+        assert_eq!(
+            ViewState::from_canonical_json(text, &side_view_key(SideViewId::AgentFiles), &registry),
+            Err(ViewStateError::OutdatedVersion)
+        );
+        assert_eq!(
+            ViewState::new(&side_view_key(SideViewId::AgentFiles), json!({}), &registry),
+            Err(ViewStateError::InvalidState)
         );
     }
 

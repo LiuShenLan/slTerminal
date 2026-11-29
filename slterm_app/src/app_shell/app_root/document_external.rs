@@ -93,8 +93,9 @@ impl AppRoot {
         }
         if self.side_views.instance(SideViewId::AgentFiles).is_some() {
             let visible = sidebar_visible && self.side_view_visible(SideViewId::AgentFiles);
-            for (root_id, _, path, _, _) in self.agent_files_roots() {
-                candidates.insert(FileTreeRoot::Agent(root_id), (path, visible));
+            // 只为存在根登记 watcher；缺失根不读取、不监听。
+            for root in self.agent_files_roots().existing {
+                candidates.insert(FileTreeRoot::Agent(root.root_id), (root.path, visible));
             }
         }
         candidates
@@ -192,6 +193,15 @@ impl AppRoot {
         }
         let ready = self.watcher_service.poll(now);
         self.refresh_watched_roots(ready, window, cx);
+        // 目录根监听失败的典型原因是运行期删除；复核一次存在性并归组。
+        let failed_roots = self
+            .fs_watch
+            .as_ref()
+            .map(crate::app_shell::fs_watch::FsWatchHandle::take_failed_tree_roots)
+            .unwrap_or_default();
+        if !failed_roots.is_empty() {
+            self.recheck_agent_roots_after_watch_failure(&failed_roots, cx);
+        }
         for path in pending.files {
             for key in self.hooks_keys_for_path(&path) {
                 if self.hooks_key_visible(key, cx) {

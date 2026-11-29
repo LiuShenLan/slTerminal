@@ -1,12 +1,16 @@
 use serde_json::{Value, json};
 use slterm_workspace::{SideViewId, ViewKey, ViewState, ViewStateError, ViewStateRegistry};
 
-use super::{SideViewState, side_view_state_schema};
+use super::side_view_state::{
+    AgentFilesState, AgentRootIdentity, AgentRootPath, SideViewState, side_view_state_schema,
+};
 
 const PROJECT_A: &str = "018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0e2a";
 const PROJECT_B: &str = "018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0e2b";
 const ROOT_A: &str = "018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0e2c";
 const ROOT_B: &str = "018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0e2d";
+const ROOT_PATH_A: &str = r"C:\agents\a";
+const ROOT_PATH_B: &str = r"C:\agents\b";
 
 fn registry() -> ViewStateRegistry {
     ViewStateRegistry::new(&[side_view_state_schema()]).unwrap()
@@ -70,13 +74,23 @@ fn commit_state() -> Value {
 
 fn agent_files_state() -> Value {
     json!({
+        "version": 2,
         "roots": [
-            {"agent_root_id": ROOT_B, "expanded": false, "directories": []},
-            {"agent_root_id": ROOT_A, "expanded": true, "directories": ["skills/a", "skills"]}
+            {"agent_root_id": ROOT_B, "root_path": ROOT_PATH_B, "expanded": false, "directories": []},
+            {"agent_root_id": ROOT_A, "root_path": ROOT_PATH_A, "expanded": true, "directories": ["skills/a", "skills"]}
         ],
-        "current_row": {"agent_root_id": ROOT_A, "path": "skills/a/run.md"},
+        "current_row": {"agent_root_id": ROOT_A, "root_path": ROOT_PATH_A, "path": "skills/a/run.md"},
         "scroll": 36.0
     })
+}
+
+fn root_identity(root_id: &str, path: &str) -> AgentRootIdentity {
+    use std::str::FromStr;
+
+    AgentRootIdentity::new(
+        slterm_settings::AgentRootId::from_str(root_id).unwrap(),
+        AgentRootPath::new(path.to_owned()).unwrap(),
+    )
 }
 
 fn persistent_state(view: SideViewId) -> Value {
@@ -125,10 +139,12 @@ fn side_view_schemas_accept_and_canonicalize_persistent_fields() {
     assert_eq!(commit.state()["show_ignored"], json!(true));
 
     let agent = create(SideViewId::AgentFiles, agent_files_state()).unwrap();
+    assert_eq!(agent.state()["version"], json!(2));
     assert_eq!(
         agent.state()["roots"][0]["agent_root_id"],
         Value::String(ROOT_A.to_owned())
     );
+    assert_eq!(agent.state()["roots"][0]["root_path"], json!(ROOT_PATH_A));
     assert_eq!(
         agent.state()["roots"][0]["directories"],
         json!(["skills", "skills/a"])
@@ -369,7 +385,7 @@ fn side_view_schemas_reject_duplicate_partitions_and_paths() {
         restore_raw(
             SideViewId::AgentFiles,
             &format!(
-                r#"{{"roots":[{{"agent_root_id":"{ROOT_A}","expanded":true,"directories":[],"directories":[]}}],"current_row":null,"scroll":0.0}}"#
+                r#"{{"version":2,"roots":[{{"agent_root_id":"{ROOT_A}","root_path":"C:/agents/a","expanded":true,"directories":[],"directories":[]}}],"current_row":null,"scroll":0.0}}"#
             ),
         ),
         Err(ViewStateError::InvalidState)
@@ -487,7 +503,11 @@ fn side_view_schemas_validate_scroll_and_agent_current_row() {
     );
 
     let mut root_row = agent_files_state();
-    root_row["current_row"] = json!({"agent_root_id": ROOT_A, "path": null});
+    root_row["current_row"] = json!({
+        "agent_root_id": ROOT_A,
+        "root_path": ROOT_PATH_A,
+        "path": null
+    });
     assert!(create(SideViewId::AgentFiles, root_row).is_ok());
 
     let mut missing_current = agent_files_state();
@@ -497,6 +517,7 @@ fn side_view_schemas_validate_scroll_and_agent_current_row() {
     let mut unknown_root = agent_files_state();
     unknown_root["current_row"] = json!({
         "agent_root_id": "018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0e2e",
+        "root_path": ROOT_PATH_A,
         "path": null
     });
     assert_eq!(
@@ -665,24 +686,98 @@ fn commit_state_typed_edits_roundtrip_through_the_schema() {
 
 #[test]
 fn agent_files_state_exposes_roots_and_current_row() {
-    use super::{AgentFilesState, SideViewPath};
+    use super::side_view_state::SideViewPath;
 
-    let root = ROOT_A.parse().unwrap();
+    let root = root_identity(ROOT_A, ROOT_PATH_A);
+    let moved = root_identity(ROOT_A, ROOT_PATH_B);
     let skills = SideViewPath::new("skills".to_owned()).unwrap();
     let mut state = AgentFilesState::default();
-    state.set_root(root, true, vec![skills.clone()]);
-    assert_eq!(state.root_expanded(root), Some(true));
+    state.set_root(&root, true, vec![skills.clone()]);
+    assert_eq!(state.root_expanded(&root), Some(true));
     assert_eq!(
-        state.root_directories(root).collect::<Vec<_>>(),
+        state.root_directories(&root).collect::<Vec<_>>(),
         vec![&skills]
     );
-    assert_eq!(state.root_expanded(ROOT_B.parse().unwrap()), None);
+    assert_eq!(state.root_expanded(&moved), None, "路径不同即不同身份");
 
-    state.set_current_row(root, Some(skills.clone()));
-    assert_eq!(state.current_row(), Some((root, Some(&skills))));
-    state.set_current_row(root, None);
-    assert_eq!(state.current_row(), Some((root, None)));
+    state.set_current_row(&root, Some(skills.clone()));
+    assert_eq!(state.current_row(), Some((root.clone(), Some(&skills))));
+    state.set_current_row(&root, None);
+    assert_eq!(state.current_row(), Some((root.clone(), None)));
 
     state.set_scroll(12.5);
     assert_eq!(state.scroll(), 12.5);
+}
+
+/// 旧版根身份按无记录处理；未来版本保持不可覆盖，两者都不伪装成字段损坏。
+#[test]
+fn agent_files_state_version_is_classified_before_fields() {
+    let old = json!({
+        "roots": [],
+        "current_row": null,
+        "scroll": 0.0
+    });
+    assert_eq!(
+        restore_raw(SideViewId::AgentFiles, &old.to_string()),
+        Err(ViewStateError::OutdatedVersion)
+    );
+    assert_eq!(
+        create(SideViewId::AgentFiles, old),
+        Err(ViewStateError::InvalidState)
+    );
+
+    let mut future = agent_files_state();
+    future["version"] = json!(3);
+    assert_eq!(
+        restore_raw(SideViewId::AgentFiles, &future.to_string()),
+        Err(ViewStateError::UnsupportedVersion)
+    );
+
+    let mut broken_new = agent_files_state();
+    broken_new["roots"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("root_path");
+    assert_eq!(
+        create(SideViewId::AgentFiles, broken_new),
+        Err(ViewStateError::InvalidState)
+    );
+}
+
+/// 同 id 不同路径是两个分区；按 id 删除全部身份并清空当前行。
+#[test]
+fn agent_files_identity_allows_moved_root_partitions_and_removes_all_by_id() {
+    let root = root_identity(ROOT_A, ROOT_PATH_A);
+    let moved = root_identity(ROOT_A, ROOT_PATH_B);
+    let mut files = AgentFilesState::default();
+    files.set_root(&root, true, Vec::new());
+    files.set_root(&moved, false, Vec::new());
+    files.set_current_row(&moved, None);
+    let mut state = SideViewState::AgentFiles(files);
+    assert_eq!(
+        state.to_view_state(&registry()).unwrap().state()["roots"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+
+    assert!(state.remove_agent_root(root.root_id()));
+    let encoded = state.to_view_state(&registry()).unwrap();
+    assert!(encoded.state()["roots"].as_array().unwrap().is_empty());
+    assert_eq!(encoded.state()["current_row"], Value::Null);
+}
+
+/// 根路径身份只接受词法绝对路径，不做有损或相对路径猜测。
+#[test]
+fn agent_files_root_path_rejects_relative_and_control_characters() {
+    for invalid in ["", "relative", "C:agents", "badpath"] {
+        assert!(
+            AgentRootPath::new(invalid.to_owned()).is_err(),
+            "{invalid:?}"
+        );
+    }
+    for valid in [r"C:\agents", "C:/agents", r"\\server\share", "/root"] {
+        assert!(AgentRootPath::new(valid.to_owned()).is_ok(), "{valid:?}");
+    }
 }

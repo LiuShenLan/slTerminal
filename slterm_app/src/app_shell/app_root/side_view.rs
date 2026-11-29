@@ -67,6 +67,8 @@ pub(crate) struct AppRootPersistence {
     recovery_warning_count: usize,
     /// 旧版侧栏布局按无记录处理；独立类别提示，不计入损坏/修复计数。
     sidebar_version_reset: bool,
+    /// 旧版 Agent 文件根身份按无记录处理；独立类别提示，不计入损坏/修复计数。
+    agent_files_version_reset: bool,
     /// 历史隔离批次与隐藏来源；清单由启动维护先对账。
     quarantine: crate::history_quarantine::persist::QuarantineSnapshot,
     /// 本地数据根；隔离区动作只用它拼应用管理目录。
@@ -322,6 +324,13 @@ impl AppRootPersistence {
                     }
                 },
                 Ok(None) => {}
+                Err(crate::persistence::view_state::ViewStateStoreError::ViewState(
+                    ViewStateError::OutdatedVersion,
+                )) if id == SideViewId::AgentFiles => {
+                    // 旧版根身份按无记录处理；不设写屏障，显式编辑以新版本覆盖。
+                    persistence.agent_files_version_reset = true;
+                    log::warn!("AgentFiles ViewState DTO version is outdated; using defaults");
+                }
                 Err(error) => {
                     persistence.recovery_warning_count += 1;
                     log::warn!("could not restore SideView ViewState: {error}");
@@ -340,6 +349,43 @@ impl AppRootPersistence {
     /// 旧版侧栏布局按默认重置；与损坏修复计数分开提示。
     pub(crate) const fn sidebar_version_reset(&self) -> bool {
         self.sidebar_version_reset
+    }
+
+    /// 旧版 Agent 文件根身份按无记录处理；与损坏修复计数分开提示。
+    pub(crate) const fn agent_files_version_reset(&self) -> bool {
+        self.agent_files_version_reset
+    }
+
+    /// 视图关闭时的显式状态编辑：复用同一 cache、屏障与写队列。
+    ///
+    /// 无恢复记录或解码失败时返回 `false`，不凭空生成空状态覆盖其他分区。
+    pub(crate) fn edit_side_view_state(
+        &self,
+        id: SideViewId,
+        edit: impl FnOnce(&mut SideViewState),
+    ) -> Result<bool, ViewStateError> {
+        let Some(mut state) = self.cache.borrow().get(&id).cloned() else {
+            return Ok(false);
+        };
+        edit(&mut state);
+        let view_state = state.to_view_state(&self.registry)?;
+        self.cache.borrow_mut().insert(id, state);
+        self.write_barriers.borrow_mut().remove(&id);
+        if let Some(writer) = &self.writer {
+            let key = slterm_workspace::ViewKey::SideView { side_view_id: id };
+            match writer.save_view_state(&key, &view_state) {
+                Ok(()) => {
+                    self.pending_final_states.borrow_mut().remove(&id);
+                }
+                Err(error) => {
+                    self.pending_final_states
+                        .borrow_mut()
+                        .insert(id, view_state);
+                    log::warn!("could not queue SideView ViewState: {error}");
+                }
+            }
+        }
+        Ok(true)
     }
 
     pub(crate) fn empty(writer: Option<WorkspaceWriterClient>) -> Self {
@@ -366,6 +412,7 @@ impl AppRootPersistence {
             recovered_window_geometry: None,
             recovery_warning_count: 0,
             sidebar_version_reset: false,
+            agent_files_version_reset: false,
             quarantine: crate::history_quarantine::persist::QuarantineSnapshot::default(),
             local_root: None,
         }
@@ -852,7 +899,7 @@ impl Render for SideView {
         let content = match id {
             SideViewId::Explorer => Some(super::explorer::render_explorer(self, cx)),
             SideViewId::Commit => Some(super::commit::render_commit(self, cx)),
-            SideViewId::AgentFiles => Some(super::agent_files::render_agent_files(self, cx)),
+            SideViewId::AgentFiles => Some(super::agent_files_render::render_agent_files(self, cx)),
             SideViewId::AgentHistory => {
                 Some(super::agent_history::render_agent_history(self, window, cx))
             }
@@ -1198,6 +1245,52 @@ mod side_view_state_persistence_tests {
                 .write_barriers
                 .borrow()
                 .contains(&SideViewId::Nav)
+        );
+    }
+
+    /// 旧版 Agent 文件根身份按无记录处理：不设写屏障、不计入修复计数。
+    #[test]
+    fn agent_files_outdated_state_resets_without_damage_barrier() {
+        let temp = tempfile::tempdir().unwrap();
+        let paths = paths(&temp);
+        let registry = workspace_view_state_registry();
+        let key = ViewKey::SideView {
+            side_view_id: SideViewId::AgentFiles,
+        };
+        let current = SideViewState::new(SideViewId::AgentFiles)
+            .to_view_state(&registry)
+            .unwrap();
+        let mut store = WorkspaceDatabase::open(&paths).unwrap();
+        store.save_view_state(&key, &current).unwrap();
+        drop(store);
+        let connection = rusqlite::Connection::open(paths.workspace_db_path()).unwrap();
+        connection
+            .execute(
+                "UPDATE view_states SET state_json = ?2 WHERE view_key = ?1",
+                rusqlite::params![
+                    key.to_canonical_json().unwrap(),
+                    r#"{"kind":"side_view","state":{"roots":[],"current_row":null,"scroll":0.0},"version":1}"#
+                ],
+            )
+            .unwrap();
+        drop(connection);
+
+        let persistence = AppRootPersistence::load(&paths, None);
+        assert!(persistence.agent_files_version_reset());
+        assert!(!persistence.sidebar_version_reset());
+        assert_eq!(persistence.recovery_warning_count(), 0);
+        assert!(
+            !persistence
+                .cache
+                .borrow()
+                .contains_key(&SideViewId::AgentFiles)
+        );
+        assert!(
+            !persistence
+                .write_barriers
+                .borrow()
+                .contains(&SideViewId::AgentFiles),
+            "旧版本按无记录处理，显式编辑可覆盖"
         );
     }
 

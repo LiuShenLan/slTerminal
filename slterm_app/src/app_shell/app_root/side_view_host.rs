@@ -502,9 +502,7 @@ mod gpui_side_view_host_tests {
     use serde::{Deserialize, Serialize};
     use serde_json::{Value, json};
     use slterm_path::AppPaths;
-    use slterm_workspace::{
-        InvalidViewState, ViewKey, ViewKeyKind, ViewState, ViewStateRegistry, ViewStateSchema,
-    };
+    use slterm_workspace::{ViewKey, ViewKeyKind, ViewState, ViewStateRegistry, ViewStateSchema};
     use tempfile::TempDir;
 
     use super::*;
@@ -614,9 +612,14 @@ mod gpui_side_view_host_tests {
         position: u64,
     }
 
-    fn decode_persistent_state(_key: &ViewKey, text: &str) -> Result<Value, InvalidViewState> {
-        let state: PersistentState = serde_json::from_str(text).map_err(|_| InvalidViewState)?;
-        serde_json::to_value(state).map_err(|_| InvalidViewState)
+    fn decode_persistent_state(
+        _key: &ViewKey,
+        text: &str,
+    ) -> Result<Value, slterm_workspace::ViewStateDecodeError> {
+        use slterm_workspace::ViewStateDecodeError::Invalid;
+
+        let state: PersistentState = serde_json::from_str(text).map_err(|_| Invalid)?;
+        serde_json::to_value(state).map_err(|_| Invalid)
     }
 
     fn registry() -> ViewStateRegistry {

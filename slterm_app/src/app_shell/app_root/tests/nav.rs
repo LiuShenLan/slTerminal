@@ -972,15 +972,23 @@ fn agent_history_groups_by_project_with_unassigned_node(cx: &mut TestAppContext)
         window.debug_bounds("agent-history-unassigned").is_some(),
         "未归属节点必须渲染"
     );
+    let unassigned_row = root.read_with(cx, |root, _| {
+        root.agent_history
+            .iter()
+            .position(|row| row.project.is_none())
+            .expect("未归属会话必须被扫描")
+    });
+    let unassigned_selector: &'static str =
+        Box::leak(format!("agent-history-row-{unassigned_row}").into_boxed_str());
     assert!(
         window.debug_bounds("agent-history-unassigned").is_some()
-            && window.debug_bounds("agent-history-row-1").is_none(),
+            && window.debug_bounds(unassigned_selector).is_none(),
         "未归属节点默认收起"
     );
 
     click_selector(&mut window, "agent-history-unassigned");
     assert!(
-        window.debug_bounds("agent-history-row-1").is_some(),
+        window.debug_bounds(unassigned_selector).is_some(),
         "展开未归属节点后必须显示历史行"
     );
 

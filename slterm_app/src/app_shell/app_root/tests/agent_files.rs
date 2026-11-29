@@ -17,6 +17,17 @@ fn canonical(path: std::path::PathBuf) -> CanonicalPath {
     CanonicalPath::new(dunce::canonicalize(path).unwrap()).unwrap()
 }
 
+fn agent_identity(
+    root_id: AgentRootId,
+    directory: &std::path::Path,
+) -> slterm_sidebar::AgentRootIdentity {
+    let path = canonical(directory.to_path_buf());
+    slterm_sidebar::AgentRootIdentity::new(
+        root_id,
+        slterm_sidebar::AgentRootPath::new(path.as_path().to_str().unwrap().to_owned()).unwrap(),
+    )
+}
+
 fn agent_dirs(path: &std::path::Path, second: &std::path::Path) -> Vec<AgentGlobalDir> {
     vec![
         AgentGlobalDir {
@@ -444,7 +455,7 @@ fn agent_root_path_change_resets_state_and_authorization(cx: &mut TestAppContext
             panic!("必须是 AgentFiles 状态");
         };
         assert_eq!(
-            state.root_expanded(agent_root_id()),
+            state.root_expanded(&agent_identity(agent_root_id(), &root_a_dir)),
             Some(true),
             "撤销前旧根分区必须真实存在"
         );
@@ -475,7 +486,7 @@ fn agent_root_path_change_resets_state_and_authorization(cx: &mut TestAppContext
             panic!("必须是 AgentFiles 状态");
         };
         assert_eq!(
-            state.root_expanded(agent_root_id()),
+            state.root_expanded(&agent_identity(agent_root_id(), &root_a_dir)),
             None,
             "改路径后旧根分区必须移除"
         );
@@ -575,7 +586,10 @@ fn agent_root_delete_preserves_document_and_pty(cx: &mut TestAppContext) {
         let slterm_sidebar::SideViewState::AgentFiles(state) = &view.state else {
             panic!("必须是 AgentFiles 状态");
         };
-        assert_eq!(state.root_expanded(agent_root_id()), None);
+        assert_eq!(
+            state.root_expanded(&agent_identity(agent_root_id(), &agent_dir)),
+            None
+        );
     });
 }
 

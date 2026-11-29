@@ -337,7 +337,15 @@
     "organization_restore": "Restore Activity Bar Buttons",
     "organization_reset": "Reset Activity Bar Order",
     "width_divider": "Sidebar width",
-    "ratio_divider": "Sidebar split ratio"
+    "ratio_divider": "Sidebar split ratio",
+    "agent_roots_load_failed": "Agent root settings could not be read; built-in roots are kept. Rescan to retry.",
+    "agent_missing_group": "Not found",
+    "agent_missing_custom": "Custom",
+    "agent_missing_unresolved": "Unresolved custom root",
+    "agent_rescan": "Rescan",
+    "agent_rescanning": "Scanning…",
+    "agent_rescan_failed": "Rescan failed; try again.",
+    "agent_no_readable_roots": "No readable Agent roots."
   },
   "layout": {
     "menu_move_previous": "Move to Previous Group",
@@ -397,7 +405,9 @@
           "duplicate_builtin": "That folder is already owned by a built-in root.",
           "invalid": "Folder unavailable or name invalid.",
           "save_failed": "Save failed.",
-          "name_required": "Name must not be empty."
+          "name_required": "Name must not be empty.",
+          "load_failed": "Custom root settings could not be read; fix the settings and retry.",
+          "unresolved": "Some custom roots could not be parsed and are listed under \"Not found\" in the sidebar."
     },
     "agent_files": {
           "title": "Agent files",
@@ -1003,6 +1013,7 @@
     "workspace_isolated": "Workspace database and copy were unrecoverable; originals were isolated and an empty workspace opened.",
     "workspace_repairs": "Some workspace state was not restored ({count} item(s) skipped or repaired).",
     "sidebar_layout_reset": "The sidebar layout format was updated and reset to defaults.",
+    "agent_files_state_reset": "The agent files sidebar format was updated and reset to defaults.",
     "settings_page_fallback": "The saved settings page is unavailable; showing the first available page.",
     "terminal_cwd_fallback": "A saved terminal directory was unavailable. The terminal was started at its project root.",
     "hook_install_failed": "Could not install AI CLI hooks for {agent}",

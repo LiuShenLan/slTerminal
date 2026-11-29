@@ -864,6 +864,21 @@ pub(crate) fn notify_sidebar_layout_reset(cx: &mut App) {
     );
 }
 
+/// 旧版 Agent 文件根身份按默认状态重置；独立提示，不与修复计数混淆。
+pub(crate) fn notify_agent_files_state_reset(cx: &mut App) {
+    let language = cx.global::<crate::app_shell::config::Settings>().language;
+    let text = language
+        .text(crate::i18n::Message::NotifyAgentFilesStateReset)
+        .to_owned();
+    crate::notify::deliver_startup_summary(
+        &crate::notify::Notification::ProcessAlert {
+            text,
+            severity: crate::notify::AlertSeverity::Info,
+        },
+        cx,
+    );
+}
+
 /// 设置页恢复命中当前宿主不可用页时的显式提示。
 pub(crate) fn notify_settings_page_fallback(cx: &mut App) {
     let language = cx.global::<crate::app_shell::config::Settings>().language;

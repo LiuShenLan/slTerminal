@@ -3,24 +3,19 @@
 //! 每根独立 `FileTreeModel`，渲染按根顺序拼接；根标题行可折叠。读取串行，
 //! 旧回执由各模型代次拒绝。运行态只消费目录读取与授权结果，不另建通道。
 
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::io;
 
-use gpui::prelude::FluentBuilder as _;
-use gpui::{
-    AppContext as _, Context, InteractiveElement as _, IntoElement, MouseButton,
-    ParentElement as _, ScrollHandle, StatefulInteractiveElement as _, Styled as _, Task, Window,
-    div, px,
-};
-use gpui_component::ActiveTheme as _;
-use gpui_component::input::{Input, InputState};
+use gpui::{AppContext as _, Context, ScrollHandle, Task, Window};
+use gpui_component::input::InputState;
 use slterm_path::CanonicalPath;
 use slterm_settings::{AgentRootCapabilities, AgentRootId, AgentRootVisibility};
 use slterm_sidebar::{
-    AgentFilesState, DirectoryReadRequest, DirectoryStatus, FileTreeEntryKind, FileTreeError,
-    FileTreeModel, FileTreeRoot, SideViewPath, SideViewState,
+    AgentFilesState, AgentRootIdentity, AgentRootPath, DirectoryReadRequest, DirectoryStatus,
+    FileTreeEntryKind, FileTreeError, FileTreeModel, FileTreeRoot, SideViewPath, SideViewState,
 };
 
+use super::agent_files_roots::{AgentMissingRootView, AgentRootsSnapshot};
 use super::explorer::{join_relative, persistent_path, read_directory};
 use super::side_view::SideView;
 use crate::i18n::Message;
@@ -29,6 +24,8 @@ use crate::i18n::Message;
 pub(super) struct AgentFilesRoot {
     pub(super) root_id: AgentRootId,
     pub(super) display_name: String,
+    /// 持久分区身份路径；与文件树真实路径分离。
+    pub(super) identity_path: String,
     pub(super) path: CanonicalPath,
     pub(super) tree: FileTreeModel,
     pub(super) expanded: bool,
@@ -42,6 +39,7 @@ impl AgentFilesRoot {
     fn new(
         root_id: AgentRootId,
         display_name: String,
+        identity_path: String,
         path: CanonicalPath,
         visibility: AgentRootVisibility,
         capabilities: AgentRootCapabilities,
@@ -49,12 +47,20 @@ impl AgentFilesRoot {
         Self {
             root_id,
             display_name,
+            identity_path,
             path: path.clone(),
             tree: FileTreeModel::new(FileTreeRoot::Agent(root_id), path),
             expanded: true,
             visibility,
             capabilities,
         }
+    }
+
+    /// 持久分区身份；非 Unicode 路径不做有损编码，跳过持久化。
+    fn identity(&self) -> Option<AgentRootIdentity> {
+        AgentRootPath::new(self.identity_path.clone())
+            .ok()
+            .map(|path| AgentRootIdentity::new(self.root_id, path))
     }
 
     /// 根层第一个路径组件（顶层条目名）；根自身与其外路径返回 None。
@@ -68,7 +74,7 @@ impl AgentFilesRoot {
     }
 
     /// 该路径的根层祖先是否可见；深层条目随其顶层目录一起隐藏。
-    fn path_visible(&self, path: &CanonicalPath) -> bool {
+    pub(super) fn path_visible(&self, path: &CanonicalPath) -> bool {
         if path == &self.path {
             return true;
         }
@@ -77,30 +83,49 @@ impl AgentFilesRoot {
     }
 }
 
+/// 暂时缺失根的持久分区：只用于保存与重新出现时恢复。
+struct RetainedRoot {
+    expanded: bool,
+    directories: Vec<SideViewPath>,
+    identity: AgentRootIdentity,
+}
+
 /// 多根运行态；根列表变化时保留同身份根的展开快照。
 pub(super) struct AgentFilesRuntime {
     pub(super) roots: Vec<AgentFilesRoot>,
+    /// 「未发现」组条目；只展示，不读取、不监听。
+    pub(super) missing: Vec<AgentMissingRootView>,
+    pub(super) missing_expanded: bool,
+    /// 运行期消失的存在根；重新出现时沿用展开与已读状态。
+    dormant: BTreeMap<AgentRootIdentity, AgentFilesRoot>,
+    /// 当前不存在的根分区；普通保存必须原样保留。
+    retained: BTreeMap<AgentRootIdentity, RetainedRoot>,
+    /// 指向暂时缺失根的当前行；存在根选中时清空。
+    retained_current_row: Option<(AgentRootIdentity, Option<SideViewPath>)>,
+    pub(super) scanning: bool,
+    pub(super) scan_failed: bool,
+    pub(super) roots_error: Option<crate::agent_root_service::AgentRootLoadError>,
     pending_reads: VecDeque<(AgentRootId, DirectoryReadRequest)>,
     pending_expanded: Vec<(AgentRootId, CanonicalPath)>,
-    restoring_row: Option<(AgentRootId, Option<SideViewPath>)>,
+    restoring_row: Option<(AgentRootIdentity, Option<SideViewPath>)>,
     restoring_scroll: Option<f64>,
-    selected: Option<CanonicalPath>,
-    multi_selection: BTreeSet<CanonicalPath>,
+    pub(super) selected: Option<CanonicalPath>,
+    pub(super) multi_selection: BTreeSet<CanonicalPath>,
     /// 行菜单与操作提示；瞬态，不进入 ViewState。
-    menu: Option<AgentFilesMenu>,
-    notice: Option<crate::i18n::Message>,
+    pub(super) menu: Option<AgentFilesMenu>,
+    pub(super) notice: Option<crate::i18n::Message>,
     /// 根层显示过滤：只影响渲染与读取调度，不是授权边界。
-    filter: String,
-    filter_input: Option<gpui::Entity<gpui_component::input::InputState>>,
+    pub(super) filter: String,
+    pub(super) filter_input: Option<gpui::Entity<gpui_component::input::InputState>>,
     _filter_change: Option<gpui::Subscription>,
     pub(super) scroll_handle: ScrollHandle,
     reading: bool,
     /// 最近一次目录读取是否因单目录上限被截断。
-    truncated: bool,
+    pub(super) truncated: bool,
     /// 用户动作产生的持久变更；恢复本身不写盘。
     dirty: bool,
     task: Option<Task<()>>,
-    error: Option<AgentFilesError>,
+    pub(super) error: Option<AgentFilesError>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -174,6 +199,14 @@ impl AgentFilesRuntime {
     pub(super) fn new(restored: Option<&AgentFilesState>) -> Self {
         let mut runtime = Self {
             roots: Vec::new(),
+            missing: Vec::new(),
+            missing_expanded: false,
+            dormant: BTreeMap::new(),
+            retained: BTreeMap::new(),
+            retained_current_row: None,
+            scanning: false,
+            scan_failed: false,
+            roots_error: None,
             pending_reads: VecDeque::new(),
             pending_expanded: Vec::new(),
             restoring_row: None,
@@ -193,76 +226,156 @@ impl AgentFilesRuntime {
             error: None,
         };
         if let Some(restored) = restored {
-            runtime.restoring_row = restored
+            for (identity, expanded, directories) in restored.partitions() {
+                runtime.retained.insert(
+                    identity.clone(),
+                    RetainedRoot {
+                        expanded,
+                        directories: directories.to_vec(),
+                        identity,
+                    },
+                );
+            }
+            runtime.retained_current_row = restored
                 .current_row()
-                .map(|(root, path)| (root, path.cloned()));
+                .map(|(identity, path)| (identity, path.cloned()));
+            runtime.restoring_row = runtime.retained_current_row.clone();
             runtime.restoring_scroll = Some(restored.scroll());
         }
         runtime
     }
 
-    /// 用最新根列表同步模型：保留同身份根的展开状态与已读批次。
-    pub(super) fn set_roots(
-        &mut self,
-        roots: Vec<(
-            AgentRootId,
-            String,
-            CanonicalPath,
-            AgentRootVisibility,
-            AgentRootCapabilities,
-        )>,
-    ) {
-        let previous = std::mem::take(&mut self.roots)
+    /// 用最新快照同步模型：存在根重排、缺失根进组，运行期消失根进入休眠。
+    pub(super) fn set_roots(&mut self, snapshot: AgentRootsSnapshot) {
+        let mut previous = std::mem::take(&mut self.roots)
             .into_iter()
             .map(Some)
             .collect::<Vec<_>>();
-        let mut previous = previous;
-        for (root_id, display_name, path, visibility, capabilities) in roots {
-            let reusable = previous.iter().position(|root| {
-                root.as_ref()
-                    .is_some_and(|root| root.root_id == root_id && root.path == path)
+        let missing_identities = snapshot
+            .missing
+            .iter()
+            .filter_map(|root| Some((root.root_id?, root.expected_path.clone()?)))
+            .collect::<BTreeSet<_>>();
+        for view in snapshot.existing {
+            let identity = AgentRootPath::new(view.identity_path.clone())
+                .ok()
+                .map(|path| AgentRootIdentity::new(view.root_id, path));
+            let reusable = identity.as_ref().and_then(|identity| {
+                previous.iter().position(|root| {
+                    root.as_ref().is_some_and(|root| {
+                        root.identity().as_ref() == Some(identity) && root.path == view.path
+                    })
+                })
             });
             if let Some(index) = reusable
                 && let Some(mut root) = previous[index].take()
             {
-                root.display_name = display_name;
-                root.visibility = visibility;
-                root.capabilities = capabilities;
+                root.display_name = view.display_name;
+                root.visibility = view.visibility;
+                root.capabilities = view.capabilities;
+                root.path = view.path;
                 self.roots.push(root);
                 continue;
             }
-            self.roots.push(AgentFilesRoot::new(
-                root_id,
-                display_name,
-                path,
-                visibility,
-                capabilities,
-            ));
+            let Some(identity) = identity else {
+                continue;
+            };
+            let mut root = if let Some(mut root) = self.dormant.remove(&identity) {
+                root.display_name = view.display_name;
+                root.visibility = view.visibility;
+                root.capabilities = view.capabilities;
+                root.path = view.path;
+                root
+            } else {
+                AgentFilesRoot::new(
+                    view.root_id,
+                    view.display_name,
+                    view.identity_path,
+                    view.path,
+                    view.visibility,
+                    view.capabilities,
+                )
+            };
+            // 新出现或重新出现的根才消费分区；已经存在的根不覆盖用户当前展开。
+            if let Some(retained) = self.retained.remove(&identity) {
+                root.expanded = retained.expanded;
+                for relative in retained.directories {
+                    if let Some(path) = join_relative(&root.path, relative.as_str()) {
+                        self.pending_expanded.push((view.root_id, path));
+                    }
+                }
+            }
+            if self
+                .retained_current_row
+                .as_ref()
+                .is_some_and(|(row_identity, _)| row_identity == &identity)
+            {
+                self.restoring_row = self.retained_current_row.take();
+            }
+            self.roots.push(root);
         }
+        // 仍被配置声明但当前不存在的根进入休眠，保留展开与已读树。
+        for root in previous.into_iter().flatten() {
+            let Some(identity) = root.identity() else {
+                continue;
+            };
+            if !missing_identities
+                .contains(&(identity.root_id(), identity.path().as_str().to_owned()))
+            {
+                continue;
+            }
+            if let Some((row_identity, path)) = self.current_row()
+                && row_identity == identity
+                && self.retained_current_row.is_none()
+            {
+                self.retained_current_row = Some((row_identity, path));
+            }
+            if self
+                .selected
+                .as_ref()
+                .is_some_and(|path| path.as_path().starts_with(root.path.as_path()))
+            {
+                self.selected = None;
+            }
+            self.multi_selection
+                .retain(|path| !path.as_path().starts_with(root.path.as_path()));
+            let directories = root
+                .tree
+                .expanded_paths()
+                .into_iter()
+                .filter_map(|path| persistent_path(&root.path, &path))
+                .collect::<Vec<_>>();
+            self.retained.insert(
+                identity.clone(),
+                RetainedRoot {
+                    expanded: root.expanded,
+                    directories,
+                    identity: identity.clone(),
+                },
+            );
+            self.dormant.insert(identity, root);
+        }
+        self.missing = snapshot.missing;
+        self.roots_error = snapshot.error;
         self.pending_reads
             .retain(|(root_id, _)| self.roots.iter().any(|root| root.root_id == *root_id));
     }
 
-    /// 恢复待展开目录与当前行；根批次回投后逐步推进。
-    pub(super) fn restore(&mut self, restored: Option<&AgentFilesState>) {
-        let Some(restored) = restored else {
-            return;
-        };
-        for root in &mut self.roots {
-            let root_id = root.root_id;
-            if let Some(expanded) = restored.root_expanded(root_id) {
-                root.expanded = expanded;
-            }
-            for relative in restored.root_directories(root_id) {
-                if let Some(path) = join_relative(&root.path, relative.as_str()) {
-                    self.pending_expanded.push((root_id, path));
-                }
-            }
-        }
-        self.restoring_row = restored
-            .current_row()
-            .map(|(root, path)| (root, path.cloned()));
-        self.restoring_scroll = Some(restored.scroll());
+    /// 当前运行态声明过的根身份：存在根、休眠根与保留分区。
+    fn configured_identities(&self) -> BTreeSet<(AgentRootId, String)> {
+        let roots = self
+            .roots
+            .iter()
+            .chain(self.dormant.values())
+            .filter_map(|root| {
+                let identity = root.identity()?;
+                Some((identity.root_id(), identity.path().as_str().to_owned()))
+            });
+        let retained = self
+            .retained
+            .keys()
+            .map(|identity| (identity.root_id(), identity.path().as_str().to_owned()));
+        roots.chain(retained).collect()
     }
 
     fn root_for_path(&self, path: &CanonicalPath) -> Option<&AgentFilesRoot> {
@@ -289,18 +402,67 @@ impl AgentFilesRuntime {
             .is_some_and(|root| root.expanded)
     }
 
-    pub(super) fn current_row(&self) -> Option<(AgentRootId, Option<SideViewPath>)> {
+    pub(super) fn current_row(&self) -> Option<(AgentRootIdentity, Option<SideViewPath>)> {
         let path = self.selected.as_ref()?;
         let root = self.root_for_path(path)?;
-        Some((root.root_id, persistent_path(&root.path, path)))
+        Some((root.identity()?, persistent_path(&root.path, path)))
     }
 
-    /// 根标题点击：折叠/展开整根。
-    /// 撤销单根：移除模型、在途请求与属于该根的分区状态，选中清空。
-    /// 只匹配根显示名（大小写不敏感）；空过滤显示全部根。
+    /// 只匹配存在根显示名（大小写不敏感）；空过滤显示全部根。
     pub(super) fn matches_root(&self, root: &AgentFilesRoot) -> bool {
         let filter = self.filter.trim().to_lowercase();
         filter.is_empty() || root.display_name.to_lowercase().contains(&filter)
+    }
+
+    /// 「未发现」组当前是否有可展示条目；过滤时只保留命中项。
+    pub(super) fn missing_group_visible(&self) -> bool {
+        self.missing.iter().any(|root| self.missing_matches(root))
+    }
+
+    /// 非空过滤命中缺失组时自动展开；不改写瞬态展开状态。
+    pub(super) fn missing_group_expanded_for_render(&self) -> bool {
+        !self.filter.trim().is_empty() && self.missing_group_visible() || self.missing_expanded
+    }
+
+    pub(super) fn missing_roots(&self) -> impl Iterator<Item = &AgentMissingRootView> {
+        self.missing
+            .iter()
+            .filter(|root| self.missing_matches(root))
+    }
+
+    fn missing_matches(&self, root: &AgentMissingRootView) -> bool {
+        let filter = self.filter.trim().to_lowercase();
+        if filter.is_empty() {
+            return true;
+        }
+        root.display_name.to_lowercase().contains(&filter)
+            || root
+                .expected_path
+                .as_deref()
+                .is_some_and(|path| path.to_lowercase().contains(&filter))
+    }
+
+    pub(super) fn toggle_missing_group(&mut self) {
+        self.missing_expanded = !self.missing_expanded;
+    }
+
+    pub(super) fn set_scanning(&mut self, scanning: bool) {
+        self.scanning = scanning;
+    }
+
+    pub(super) fn finish_scan(&mut self, failed: bool) {
+        self.scanning = false;
+        self.scan_failed = failed;
+    }
+
+    #[cfg(all(test, feature = "gpui-test-support"))]
+    pub(super) fn scan_failed(&self) -> bool {
+        self.scan_failed
+    }
+
+    #[cfg(all(test, feature = "gpui-test-support"))]
+    pub(super) fn roots_error(&self) -> Option<crate::agent_root_service::AgentRootLoadError> {
+        self.roots_error
     }
 
     pub(super) fn set_filter(&mut self, filter: &str) {
@@ -318,8 +480,21 @@ impl AgentFilesRuntime {
             .collect()
     }
 
+    /// 撤销单根：移除模型、休眠树、在途请求与全部身份的分区。
     pub(super) fn remove_root(&mut self, root_id: AgentRootId) {
         self.roots.retain(|root| root.root_id != root_id);
+        self.dormant
+            .retain(|identity, _| identity.root_id() != root_id);
+        self.retained
+            .retain(|identity, _| identity.root_id() != root_id);
+        if self
+            .retained_current_row
+            .as_ref()
+            .is_some_and(|(identity, _)| identity.root_id() == root_id)
+        {
+            self.retained_current_row = None;
+        }
+        self.missing.retain(|root| root.root_id != Some(root_id));
         self.pending_reads
             .retain(|(pending_root, _)| *pending_root != root_id);
         self.pending_expanded
@@ -335,7 +510,7 @@ impl AgentFilesRuntime {
         self.dirty = true;
     }
 
-    fn root_for_id(&self, root_id: AgentRootId) -> Option<&AgentFilesRoot> {
+    pub(super) fn root_for_id(&self, root_id: AgentRootId) -> Option<&AgentFilesRoot> {
         self.roots.iter().find(|root| root.root_id == root_id)
     }
 
@@ -423,6 +598,7 @@ impl AgentFilesRuntime {
             return;
         }
         self.selected = Some(path.clone());
+        self.retained_current_row = None;
         if !self.multi_selection.remove(path) {
             self.multi_selection.insert(path.clone());
         }
@@ -442,6 +618,7 @@ impl AgentFilesRuntime {
         };
         self.selected = Some(path.clone());
         self.multi_selection.clear();
+        self.retained_current_row = None;
         self.dirty = true;
         if kind != FileTreeEntryKind::Directory {
             return;
@@ -474,648 +651,33 @@ impl AgentFilesRuntime {
         }
         let mut state = AgentFilesState::default();
         for root in &self.roots {
+            let Some(identity) = root.identity() else {
+                continue;
+            };
             let directories = root
                 .tree
                 .expanded_paths()
                 .into_iter()
                 .filter_map(|path| persistent_path(&root.path, &path))
                 .collect();
-            state.set_root(root.root_id, root.expanded, directories);
+            state.set_root(&identity, root.expanded, directories);
         }
-        if let Some((root_id, path)) = self.current_row() {
-            state.set_current_row(root_id, path);
+        // 暂时缺失根的分区原样保留，普通保存不得删除。
+        for retained in self.retained.values() {
+            state.set_root(
+                &retained.identity,
+                retained.expanded,
+                retained.directories.clone(),
+            );
+        }
+        if let Some((identity, path)) = self.current_row() {
+            state.set_current_row(&identity, path);
+        } else if let Some((identity, path)) = &self.retained_current_row {
+            state.set_current_row(identity, path.clone());
         }
         state.set_scroll(scroll);
         Some(state)
     }
-}
-
-/// 渲染：根标题行 + 展开根的可见行，共享一个滚动区。
-pub(super) fn render_agent_files(
-    view: &mut SideView,
-    cx: &mut Context<'_, SideView>,
-) -> gpui::AnyElement {
-    let Some(runtime) = &view.agent_files else {
-        return div().size_full().into_any_element();
-    };
-    let language = cx.global::<crate::app_shell::config::Settings>().language;
-    let scroll_handle = runtime.scroll_handle.clone();
-    let filter_input = runtime.filter_input.clone();
-    let roots = runtime
-        .roots
-        .iter()
-        .filter(|root| runtime.matches_root(root))
-        .map(|root| {
-            let all_rows = root.tree.visible_rows();
-            let top_level = |row: &&slterm_sidebar::FileTreeRow| {
-                row.path.as_path().parent() == Some(root.path.as_path())
-            };
-            let raw_top_level = all_rows.iter().filter(top_level).count();
-            let hidden_top_level = all_rows
-                .iter()
-                .filter(top_level)
-                .filter(|row| !root.visibility.allows_entry(&row.name))
-                .count();
-            (
-                root.root_id,
-                root.display_name.clone(),
-                root.expanded,
-                hidden_top_level,
-                raw_top_level,
-                all_rows
-                    .into_iter()
-                    .filter(|row| root.path_visible(&row.path))
-                    .map(|row| {
-                        let expanded = root.tree.is_expanded(&row.path);
-                        (row, expanded)
-                    })
-                    .collect::<Vec<_>>(),
-                root.tree.directory_status(&root.path),
-            )
-        })
-        .collect::<Vec<_>>();
-    let selected = runtime.selected.clone();
-    let multi_selection = runtime.multi_selection.clone();
-    let has_error = runtime.error.is_some();
-    let notice = runtime.notice;
-    let clipboard_available = view
-        .root_handle
-        .as_ref()
-        .and_then(|root| root.upgrade())
-        .is_some_and(|root| root.read(cx).file_clipboard.is_some());
-
-    let mut panel = div()
-        .id("agent-files-panel")
-        .flex()
-        .flex_col()
-        .size_full()
-        .min_h_0()
-        .debug_selector(|| "agent-files-panel".to_owned());
-
-    // 树内搜索只过滤根名；显示过滤配置归设置中心，二者都不是授权边界。
-    if let Some(input) = filter_input {
-        panel = panel.child(
-            div()
-                .px_2()
-                .py_1()
-                .debug_selector(|| "agent-files-filter".to_owned())
-                .child(Input::new(&input)),
-        );
-    }
-
-    if runtime.truncated {
-        panel = panel.child(
-            div()
-                .px_2()
-                .text_xs()
-                .text_color(cx.theme().muted_foreground)
-                .debug_selector(|| "agent-files-truncated".to_owned())
-                .child(language.text(Message::SidebarAgentTruncated)),
-        );
-    }
-
-    if let Some(message) = notice {
-        let root = view.root_handle.clone();
-        panel = panel.child(
-            div()
-                .px_2()
-                .text_xs()
-                .text_color(cx.theme().danger)
-                .debug_selector(|| "agent-files-notice".to_owned())
-                .flex()
-                .items_center()
-                .gap_2()
-                .child(language.text(message))
-                .child(
-                    div()
-                        .id("agent-files-notice-dismiss")
-                        .debug_selector(|| "agent-files-notice-dismiss".to_owned())
-                        .cursor_pointer()
-                        .text_color(cx.theme().muted_foreground)
-                        .child("×")
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(move |view, _, _, cx| {
-                                let _ = &root;
-                                if let Some(runtime) = &mut view.agent_files {
-                                    runtime.set_notice(None);
-                                }
-                                cx.notify();
-                            }),
-                        ),
-                ),
-        );
-    }
-
-    if runtime.menu.is_some() {
-        let mut menu_panel = div()
-            .px_2()
-            .py_1()
-            .flex()
-            .flex_col()
-            .gap_1()
-            .border_1()
-            .border_color(cx.theme().border)
-            .debug_selector(|| "agent-files-menu".to_owned());
-        match runtime.menu.as_ref() {
-            Some(AgentFilesMenu::Actions {
-                root_id,
-                path,
-                kind,
-            }) => {
-                let root_id = *root_id;
-                let path = path.clone();
-                let kind = *kind;
-                let capabilities = runtime
-                    .root_for_id(root_id)
-                    .map(|root| root.capabilities)
-                    .unwrap_or(AgentRootCapabilities::READ_ONLY);
-                let name = path
-                    .as_path()
-                    .file_name()
-                    .map(|name| name.to_string_lossy().into_owned())
-                    .unwrap_or_else(|| path.as_path().to_string_lossy().into_owned());
-                menu_panel = menu_panel.child(
-                    div()
-                        .text_xs()
-                        .text_color(cx.theme().foreground)
-                        .child(name),
-                );
-                let mut actions = div().flex().flex_wrap().gap_2();
-                let button = |id: &'static str, label: Message| {
-                    div()
-                        .id(gpui::ElementId::Name(id.into()))
-                        .debug_selector(move || id.to_owned())
-                        .px_1()
-                        .text_xs()
-                        .cursor_pointer()
-                        .text_color(cx.theme().accent)
-                        .child(language.text(label))
-                };
-                if kind == FileTreeEntryKind::File {
-                    let open_path = path.clone();
-                    actions = actions.child(
-                        button("agent-files-menu-open", Message::SidebarAgentMenuOpen)
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(move |view, _, window, cx| {
-                                    view.agent_files_open_at(&open_path, window, cx);
-                                    view.agent_files_close_menu(cx);
-                                }),
-                            ),
-                    );
-                }
-                let terminal_allowed = capabilities.allows_terminal();
-                let terminal_cwd = if kind == FileTreeEntryKind::Directory {
-                    Some(path.clone())
-                } else {
-                    path.as_path()
-                        .parent()
-                        .and_then(|parent| CanonicalPath::new(parent.to_path_buf()).ok())
-                };
-                if let Some(cwd) = terminal_cwd {
-                    let mut item = button(
-                        "agent-files-menu-open-terminal",
-                        Message::SidebarAgentMenuOpenTerminal,
-                    );
-                    if terminal_allowed {
-                        item = item.on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(move |view, _, window, cx| {
-                                view.agent_files_open_terminal(root_id, cwd.clone(), window, cx);
-                            }),
-                        );
-                    } else {
-                        item = item.text_color(cx.theme().muted_foreground);
-                    }
-                    actions = actions.child(item);
-                }
-                let write_allowed = capabilities.allows_write();
-                if kind == FileTreeEntryKind::Directory {
-                    for (input_kind, id, label) in [
-                        (
-                            AgentFilesInputKind::NewFile,
-                            "agent-files-menu-new-file",
-                            Message::SidebarAgentMenuNewFile,
-                        ),
-                        (
-                            AgentFilesInputKind::NewFolder,
-                            "agent-files-menu-new-folder",
-                            Message::SidebarAgentMenuNewFolder,
-                        ),
-                    ] {
-                        let mut item = button(id, label);
-                        if write_allowed {
-                            let directory = path.clone();
-                            item = item.on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(move |view, _, window, cx| {
-                                    view.agent_files_begin_input(
-                                        input_kind,
-                                        root_id,
-                                        directory.clone(),
-                                        None,
-                                        window,
-                                        cx,
-                                    );
-                                }),
-                            );
-                        } else {
-                            item = item.text_color(cx.theme().muted_foreground);
-                        }
-                        actions = actions.child(item);
-                    }
-                }
-                let mut rename = button("agent-files-menu-rename", Message::SidebarAgentMenuRename);
-                if write_allowed {
-                    let target = path.clone();
-                    rename = rename.on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |view, _, window, cx| {
-                            view.agent_files_begin_input(
-                                AgentFilesInputKind::Rename,
-                                root_id,
-                                target
-                                    .as_path()
-                                    .parent()
-                                    .and_then(|parent| {
-                                        CanonicalPath::new(parent.to_path_buf()).ok()
-                                    })
-                                    .unwrap_or_else(|| target.clone()),
-                                Some(target.clone()),
-                                window,
-                                cx,
-                            );
-                        }),
-                    );
-                } else {
-                    rename = rename.text_color(cx.theme().muted_foreground);
-                }
-                actions = actions.child(rename);
-                let create_targets = runtime.action_targets(&path);
-                let delete_targets = create_targets.clone();
-                let mut delete_item =
-                    button("agent-files-menu-delete", Message::SidebarAgentMenuDelete);
-                if write_allowed {
-                    delete_item = delete_item.on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |view, _, _, cx| {
-                            view.agent_files_confirm_delete(delete_targets.clone(), cx);
-                        }),
-                    );
-                } else {
-                    delete_item = delete_item.text_color(cx.theme().muted_foreground);
-                }
-                actions = actions.child(delete_item);
-                // 复制/剪切属于剪贴板，只要求源可读。
-                for (id, label, cut) in [
-                    (
-                        "agent-files-menu-copy",
-                        Message::SidebarAgentMenuCopy,
-                        false,
-                    ),
-                    ("agent-files-menu-cut", Message::SidebarAgentMenuCut, true),
-                ] {
-                    let targets = create_targets.clone();
-                    actions = actions.child(button(id, label).on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |view, _, _, cx| {
-                            view.agent_files_copy_targets(targets.clone(), cut, cx);
-                        }),
-                    ));
-                }
-                if clipboard_available {
-                    let paste_dir = if kind == FileTreeEntryKind::Directory {
-                        Some(path.clone())
-                    } else {
-                        path.as_path()
-                            .parent()
-                            .and_then(|parent| CanonicalPath::new(parent.to_path_buf()).ok())
-                    };
-                    if let Some(directory) = paste_dir {
-                        let mut paste =
-                            button("agent-files-menu-paste", Message::SidebarAgentMenuPaste);
-                        if write_allowed {
-                            paste = paste.on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(move |view, _, window, cx| {
-                                    view.agent_files_paste(root_id, directory.clone(), window, cx);
-                                }),
-                            );
-                        } else {
-                            paste = paste.text_color(cx.theme().muted_foreground);
-                        }
-                        actions = actions.child(paste);
-                    }
-                }
-                let copy_paths = path.clone();
-                actions = actions.child(
-                    button(
-                        "agent-files-menu-copy-path",
-                        Message::SidebarAgentMenuCopyPath,
-                    )
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |view, _, _, cx| {
-                            view.agent_files_copy_path(&copy_paths, cx);
-                            view.agent_files_close_menu(cx);
-                        }),
-                    ),
-                );
-                menu_panel = menu_panel.child(actions);
-                if !write_allowed {
-                    menu_panel = menu_panel.child(
-                        div()
-                            .text_xs()
-                            .text_color(cx.theme().muted_foreground)
-                            .debug_selector(|| "agent-files-menu-write-denied".to_owned())
-                            .child(language.text(Message::SidebarAgentMenuWriteDenied)),
-                    );
-                }
-                if !terminal_allowed {
-                    menu_panel = menu_panel.child(
-                        div()
-                            .text_xs()
-                            .text_color(cx.theme().muted_foreground)
-                            .debug_selector(|| "agent-files-menu-terminal-denied".to_owned())
-                            .child(language.text(Message::SidebarAgentMenuTerminalDenied)),
-                    );
-                }
-            }
-            Some(AgentFilesMenu::Input(input)) => {
-                let title = match input.kind {
-                    AgentFilesInputKind::NewFile => Message::SidebarAgentMenuNewFile,
-                    AgentFilesInputKind::NewFolder => Message::SidebarAgentMenuNewFolder,
-                    AgentFilesInputKind::Rename => Message::SidebarAgentMenuRename,
-                };
-                let input_entity = input.input.clone();
-                menu_panel = menu_panel
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(cx.theme().foreground)
-                            .child(language.text(title)),
-                    )
-                    .child(
-                        div()
-                            .w(px(220.0))
-                            .debug_selector(|| "agent-files-menu-input".to_owned())
-                            .child(Input::new(&input_entity)),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .id("agent-files-menu-save")
-                                    .debug_selector(|| "agent-files-menu-save".to_owned())
-                                    .text_xs()
-                                    .cursor_pointer()
-                                    .text_color(cx.theme().accent)
-                                    .child(language.text(Message::SidebarAgentConfirm))
-                                    .on_mouse_down(
-                                        MouseButton::Left,
-                                        cx.listener(move |view, _, window, cx| {
-                                            view.agent_files_commit_input(window, cx);
-                                        }),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .id("agent-files-menu-cancel")
-                                    .debug_selector(|| "agent-files-menu-cancel".to_owned())
-                                    .text_xs()
-                                    .cursor_pointer()
-                                    .text_color(cx.theme().foreground)
-                                    .child(language.text(Message::SidebarAgentCancel))
-                                    .on_mouse_down(
-                                        MouseButton::Left,
-                                        cx.listener(move |view, _, _, cx| {
-                                            view.agent_files_close_menu(cx);
-                                        }),
-                                    ),
-                            ),
-                    );
-            }
-            Some(AgentFilesMenu::ConfirmDelete { targets }) => {
-                let count = targets.len().to_string();
-                menu_panel = menu_panel
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(cx.theme().foreground)
-                            .child(language.text(Message::SidebarAgentConfirmDeleteTitle)),
-                    )
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(language.text(Message::SidebarAgentConfirmDeleteBody)),
-                    )
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(count),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .id("agent-files-menu-confirm")
-                                    .debug_selector(|| "agent-files-menu-confirm".to_owned())
-                                    .text_xs()
-                                    .cursor_pointer()
-                                    .text_color(cx.theme().danger)
-                                    .child(language.text(Message::SidebarAgentConfirm))
-                                    .on_mouse_down(
-                                        MouseButton::Left,
-                                        cx.listener(move |view, _, window, cx| {
-                                            view.agent_files_commit_delete(window, cx);
-                                        }),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .id("agent-files-menu-cancel")
-                                    .debug_selector(|| "agent-files-menu-cancel".to_owned())
-                                    .text_xs()
-                                    .cursor_pointer()
-                                    .text_color(cx.theme().foreground)
-                                    .child(language.text(Message::SidebarAgentCancel))
-                                    .on_mouse_down(
-                                        MouseButton::Left,
-                                        cx.listener(move |view, _, _, cx| {
-                                            view.agent_files_close_menu(cx);
-                                        }),
-                                    ),
-                            ),
-                    );
-            }
-            None => {}
-        }
-        panel = panel.child(menu_panel);
-    }
-
-    let mut list = div()
-        .id("agent-files-list")
-        .flex()
-        .flex_col()
-        .flex_grow(1.0)
-        .min_h_0()
-        .overflow_y_scroll()
-        .track_scroll(&scroll_handle)
-        .debug_selector(|| "agent-files-list".to_owned())
-        .text_sm();
-
-    if has_error {
-        list = list.child(
-            div()
-                .px_2()
-                .py_1()
-                .text_color(cx.theme().muted_foreground)
-                .debug_selector(|| "agent-files-error".to_owned())
-                .child(language.text(Message::SidebarAgentOpFailed)),
-        );
-    }
-
-    if roots.is_empty() {
-        let message = if runtime.filter.is_empty() {
-            Message::SidebarAgentEmpty
-        } else {
-            Message::SidebarAgentFilterEmpty
-        };
-        list = list.child(
-            div()
-                .px_2()
-                .py_1()
-                .text_color(cx.theme().muted_foreground)
-                .debug_selector(|| "agent-files-empty".to_owned())
-                .child(language.text(message)),
-        );
-    }
-    for (root_index, (root_id, display_name, expanded, hidden, raw_top_level, rows, status)) in
-        roots.into_iter().enumerate()
-    {
-        let hidden_label = (hidden > 0).then(|| {
-            let count = hidden.to_string();
-            language.format(Message::SidebarAgentHiddenCount, &[("count", &count)])
-        });
-        list = list.child(
-            div()
-                .id(("agent-files-root", root_index))
-                .h(px(22.0))
-                .px_2()
-                .flex()
-                .items_center()
-                .gap_2()
-                .text_color(cx.theme().foreground)
-                .debug_selector(move || format!("agent-files-root-{root_index}"))
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(move |view, _, _, cx| {
-                        view.agent_files_toggle_root(root_id, cx);
-                    }),
-                )
-                .child(format!(
-                    "{} {}",
-                    if expanded { "▾" } else { "▸" },
-                    display_name
-                ))
-                .when_some(hidden_label, |element, label| {
-                    element.child(
-                        div()
-                            .text_xs()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(label),
-                    )
-                }),
-        );
-        if !expanded {
-            continue;
-        }
-        let visible_empty = rows.is_empty() && matches!(status, DirectoryStatus::Loaded);
-        if visible_empty {
-            // 真实空目录不显示过滤文案；只有被过滤掉全部条目时才披露。
-            if raw_top_level > 0 {
-                list = list.child(
-                    div()
-                        .px_2()
-                        .py_1()
-                        .text_xs()
-                        .text_color(cx.theme().muted_foreground)
-                        .debug_selector(move || format!("agent-files-filter-empty-{root_index}"))
-                        .child(language.text(Message::SidebarAgentFilterEmpty)),
-                );
-            }
-            continue;
-        }
-        for (row_index, (row, is_expanded)) in rows.into_iter().enumerate() {
-            let path = row.path.clone();
-            let left_path = path.clone();
-            let right_path = path.clone();
-            let is_selected = selected.as_ref() == Some(&row.path);
-            let in_multi = multi_selection.contains(&row.path);
-            let kind = row.kind;
-            let label = match kind {
-                FileTreeEntryKind::Directory => {
-                    format!("{} {}", if is_expanded { "▾" } else { "▸" }, row.name)
-                }
-                FileTreeEntryKind::File => format!("  {}", row.name),
-            };
-            let arrow_selector = format!(
-                "agent-files-arrow-{root_index}-{row_index}-{}",
-                if is_expanded { "expanded" } else { "collapsed" }
-            );
-            let row_name = row.name.clone();
-            list = list.child(
-                div()
-                    .id(("agent-files-row", root_index * 4096 + row_index))
-                    .h(px(22.0))
-                    .pl(px(16.0 + row.depth as f32 * 12.0))
-                    .debug_selector(move || {
-                        format!("agent-files-row-{root_index}-{row_index}-{row_name}")
-                    })
-                    .when(is_selected || in_multi, |element| {
-                        element.text_color(cx.theme().foreground)
-                    })
-                    .when(!is_selected && !in_multi, |element| {
-                        element.text_color(cx.theme().muted_foreground)
-                    })
-                    .when(in_multi, |element| {
-                        element.bg(cx.theme().accent.opacity(0.18))
-                    })
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |view, event: &gpui::MouseDownEvent, window, cx| {
-                            if event.modifiers.control || event.modifiers.platform {
-                                view.agent_files_toggle_multi(&left_path, cx);
-                            } else if event.click_count >= 2 {
-                                view.agent_files_open_at(&left_path, window, cx);
-                            } else {
-                                view.agent_files_activate_path(&left_path, cx);
-                            }
-                        }),
-                    )
-                    .on_mouse_down(
-                        MouseButton::Right,
-                        cx.listener(move |view, _, _, cx| {
-                            view.agent_files_open_menu(root_id, right_path.clone(), kind, cx);
-                        }),
-                    )
-                    .child(
-                        div()
-                            .debug_selector(move || arrow_selector.clone())
-                            .child(label),
-                    ),
-            );
-        }
-    }
-
-    panel.child(list).into_any_element()
 }
 
 impl SideView {
@@ -1130,25 +692,50 @@ impl SideView {
         self.agent_files = Some(AgentFilesRuntime::new(restored.as_ref()));
     }
 
-    pub(super) fn agent_files_set_roots(
-        &mut self,
-        roots: Vec<(
-            AgentRootId,
-            String,
-            CanonicalPath,
-            AgentRootVisibility,
-            AgentRootCapabilities,
-        )>,
-    ) {
-        let restored = match &self.state {
-            SideViewState::AgentFiles(state) => Some(state.clone()),
-            _ => None,
-        };
+    pub(super) fn agent_files_set_roots(&mut self, snapshot: AgentRootsSnapshot) {
         let Some(runtime) = &mut self.agent_files else {
             return;
         };
-        runtime.set_roots(roots);
-        runtime.restore(restored.as_ref());
+        runtime.set_roots(snapshot);
+    }
+
+    /// 扫描进行中状态；合并请求保持禁用。
+    pub(super) fn agent_files_set_scanning(&mut self, scanning: bool, cx: &mut Context<'_, Self>) {
+        if let Some(runtime) = &mut self.agent_files {
+            runtime.set_scanning(scanning);
+        }
+        cx.notify();
+    }
+
+    /// 扫描完成：手动失败显示封闭提示，成功清除旧失败。
+    pub(super) fn agent_files_finish_scan(&mut self, failed: bool, cx: &mut Context<'_, Self>) {
+        if let Some(runtime) = &mut self.agent_files {
+            runtime.finish_scan(failed);
+            if !failed {
+                runtime.scan_failed = false;
+            }
+        }
+        cx.notify();
+    }
+
+    /// 「未发现」组展开切换；瞬态，不进入持久 DTO。
+    pub(super) fn agent_files_toggle_missing(&mut self, cx: &mut Context<'_, Self>) {
+        if let Some(runtime) = &mut self.agent_files {
+            runtime.toggle_missing_group();
+        }
+        cx.notify();
+    }
+
+    /// 手动重扫：与自动请求共用 AppRoot 单任务闸门。
+    pub(super) fn agent_files_rescan(&mut self, cx: &mut Context<'_, Self>) {
+        let Some(root) = self.root_handle.clone() else {
+            return;
+        };
+        cx.defer(move |cx| {
+            let _ = root.update(cx, |root, cx| {
+                root.start_agent_roots_scan(true, cx);
+            });
+        });
     }
 
     /// 根批次请求统一入队并启动串行读取。
@@ -1270,13 +857,13 @@ impl SideView {
                 runtime.pending_reads.push_back((root_id, request));
             }
         }
-        let Some((root_id, path)) = runtime.restoring_row.clone() else {
+        let Some((identity, path)) = runtime.restoring_row.clone() else {
             return;
         };
         let Some(index) = runtime
             .roots
             .iter()
-            .position(|root| root.root_id == root_id)
+            .position(|root| root.identity() == Some(identity.clone()))
         else {
             runtime.restoring_row = None;
             return;
@@ -1378,6 +965,7 @@ impl SideView {
             return;
         }
         runtime.selected = Some(path.clone());
+        runtime.retained_current_row = None;
         if !runtime.multi_selection.contains(&path) {
             runtime.multi_selection.clear();
         }
@@ -1719,13 +1307,7 @@ impl SideView {
     /// 应用级根同步入口：AppRoot 提供根列表后由本实体登记读取。
     pub(super) fn agent_files_sync(
         &mut self,
-        roots: Vec<(
-            AgentRootId,
-            String,
-            CanonicalPath,
-            AgentRootVisibility,
-            AgentRootCapabilities,
-        )>,
+        snapshot: AgentRootsSnapshot,
         cx: &mut Context<'_, Self>,
     ) {
         self.ensure_agent_files();
@@ -1740,40 +1322,28 @@ impl SideView {
                     .collect::<std::collections::BTreeMap<_, _>>()
             })
             .unwrap_or_default();
-        let next_paths = roots
+        let next_paths = snapshot
+            .existing
             .iter()
-            .map(|(root_id, _, path, _, _)| (*root_id, path.clone()))
+            .map(|root| (root.root_id, root.path.clone()))
             .collect::<std::collections::BTreeMap<_, _>>();
         if previous_paths != next_paths {
             crate::app_shell::authorization::advance_generation();
         }
-        // 配置中消失的根按撤销处理：运行态与持久分区一并清理，新根按新身份登记。
-        let next = roots
-            .iter()
-            .map(|(root_id, _, _, _, _)| *root_id)
-            .collect::<BTreeSet<_>>();
-        let removed = self
-            .agent_files
-            .as_ref()
-            .map(|runtime| {
-                runtime
-                    .roots
-                    .iter()
-                    // 同 id 改路径同样是新身份：旧分区与运行态必须先撤销。
-                    .filter(|root| {
-                        !next.contains(&root.root_id)
-                            || next_paths
-                                .get(&root.root_id)
-                                .is_some_and(|path| path != &root.path)
-                    })
-                    .map(|root| root.root_id)
-                    .collect::<Vec<_>>()
-            })
-            .unwrap_or_default();
-        for root_id in removed {
-            self.agent_files_remove_root(root_id, cx);
+        // 设置中撤销或改路径的根：视图路径也负责清理，不依赖 AppRoot 先跑。
+        if snapshot.error.is_none()
+            && let Some(runtime) = &self.agent_files
+        {
+            let removed = runtime
+                .configured_identities()
+                .difference(&snapshot.known_identities())
+                .map(|(root_id, _)| *root_id)
+                .collect::<BTreeSet<_>>();
+            for root_id in removed {
+                self.agent_files_remove_root(root_id, cx);
+            }
         }
-        self.agent_files_set_roots(roots);
+        self.agent_files_set_roots(snapshot);
         if let Some(runtime) = &mut self.agent_files {
             runtime.prune_hidden();
         }
@@ -1907,6 +1477,40 @@ impl SideView {
         if let Some(runtime) = &mut self.agent_files {
             runtime.dirty = false;
         }
+    }
+
+    #[cfg(all(test, feature = "gpui-test-support"))]
+    pub(super) fn agent_files_missing_names_for_test(&self) -> Vec<String> {
+        self.agent_files
+            .as_ref()
+            .map(|runtime| {
+                runtime
+                    .missing_roots()
+                    .map(|root| root.display_name.clone())
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    #[cfg(all(test, feature = "gpui-test-support"))]
+    pub(super) fn agent_files_missing_expanded_for_test(&self) -> bool {
+        self.agent_files
+            .as_ref()
+            .is_some_and(|runtime| runtime.missing_expanded)
+    }
+
+    #[cfg(all(test, feature = "gpui-test-support"))]
+    pub(super) fn agent_files_scan_failed_for_test(&self) -> bool {
+        self.agent_files
+            .as_ref()
+            .is_some_and(|runtime| runtime.scan_failed())
+    }
+
+    #[cfg(all(test, feature = "gpui-test-support"))]
+    pub(super) fn agent_files_roots_error_for_test(&self) -> bool {
+        self.agent_files
+            .as_ref()
+            .is_some_and(|runtime| runtime.roots_error().is_some())
     }
 
     #[cfg(all(test, feature = "gpui-test-support"))]

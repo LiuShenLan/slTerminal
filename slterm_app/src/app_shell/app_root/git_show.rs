@@ -656,13 +656,15 @@ struct GitShowViewState {}
 fn decode_view_state(
     key: &slterm_workspace::ViewKey,
     text: &str,
-) -> Result<serde_json::Value, slterm_workspace::InvalidViewState> {
+) -> Result<serde_json::Value, slterm_workspace::ViewStateDecodeError> {
+    use slterm_workspace::ViewStateDecodeError;
+
     if !matches!(key, slterm_workspace::ViewKey::GitShow { .. }) {
-        return Err(slterm_workspace::InvalidViewState);
+        return Err(ViewStateDecodeError::Invalid);
     }
     let state: GitShowViewState =
-        serde_json::from_str(text).map_err(|_| slterm_workspace::InvalidViewState)?;
-    serde_json::to_value(state).map_err(|_| slterm_workspace::InvalidViewState)
+        serde_json::from_str(text).map_err(|_| ViewStateDecodeError::Invalid)?;
+    serde_json::to_value(state).map_err(|_| ViewStateDecodeError::Invalid)
 }
 
 pub(super) fn view_state_schema() -> slterm_workspace::ViewStateSchema {

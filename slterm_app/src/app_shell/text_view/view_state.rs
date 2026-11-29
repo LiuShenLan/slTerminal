@@ -9,7 +9,7 @@ use gpui::{ListOffset, px};
 use serde::{Deserialize, Serialize};
 use slterm_document::{DocumentId, LanguageId, MarkdownDocument};
 use slterm_workspace::{
-    InvalidViewState, ProjectId, ViewKey, ViewKeyKind, ViewState, ViewStateRegistry,
+    ProjectId, ViewKey, ViewKeyKind, ViewState, ViewStateDecodeError, ViewStateRegistry,
     ViewStateSchema,
 };
 
@@ -482,29 +482,29 @@ impl EditorKey {
 fn decode_editor_view_state(
     key: &ViewKey,
     text: &str,
-) -> Result<serde_json::Value, InvalidViewState> {
+) -> Result<serde_json::Value, ViewStateDecodeError> {
+    use ViewStateDecodeError::Invalid;
+
     match key {
         ViewKey::Editor { .. } => {
-            let state: EditorViewState =
-                serde_json::from_str(text).map_err(|_| InvalidViewState)?;
-            serde_json::to_value(state).map_err(|_| InvalidViewState)
+            let state: EditorViewState = serde_json::from_str(text).map_err(|_| Invalid)?;
+            serde_json::to_value(state).map_err(|_| Invalid)
         }
         ViewKey::Diff { .. } => {
-            let state: DiffViewState = serde_json::from_str(text).map_err(|_| InvalidViewState)?;
+            let state: DiffViewState = serde_json::from_str(text).map_err(|_| Invalid)?;
             if !state.is_valid() {
-                return Err(InvalidViewState);
+                return Err(Invalid);
             }
-            serde_json::to_value(state).map_err(|_| InvalidViewState)
+            serde_json::to_value(state).map_err(|_| Invalid)
         }
         ViewKey::Markdown { .. } => {
-            let state: MarkdownViewState =
-                serde_json::from_str(text).map_err(|_| InvalidViewState)?;
+            let state: MarkdownViewState = serde_json::from_str(text).map_err(|_| Invalid)?;
             if !state.is_valid() {
-                return Err(InvalidViewState);
+                return Err(Invalid);
             }
-            serde_json::to_value(state).map_err(|_| InvalidViewState)
+            serde_json::to_value(state).map_err(|_| Invalid)
         }
-        _ => Err(InvalidViewState),
+        _ => Err(Invalid),
     }
 }
 

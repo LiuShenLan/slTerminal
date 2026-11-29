@@ -2,6 +2,7 @@
 
 mod agent_files;
 mod agent_files_ops;
+mod agent_files_render;
 mod agent_files_roots;
 mod agent_history;
 mod application_close;
@@ -432,6 +433,9 @@ pub(crate) struct AppRoot {
     /// 测试注入的自定义根保存端口；生产走统一设置写通道。
     #[cfg(all(test, feature = "gpui-test-support"))]
     agent_roots_save_for_test: Option<settings_agent_roots::AgentRootsSaveHook>,
+    #[cfg(all(test, feature = "gpui-test-support"))]
+    agent_roots_scan_for_test:
+        Option<std::sync::Arc<dyn Fn() -> crate::agent_root_service::AgentRootsScan + Send + Sync>>,
     /// 测试注入的 Agent 基础配置保存端口；生产走统一设置写通道。
     #[cfg(all(test, feature = "gpui-test-support"))]
     agent_files_save_for_test: Option<settings_agents::AgentFilesConfigSaveHook>,
@@ -481,6 +485,19 @@ pub(crate) struct AppRoot {
     agent_roots_error: Option<crate::agent_root_service::AgentRootLoadError>,
     /// 根快照是否已由后台加载完成；未完成时 Agent 树与授权保持空集。
     agent_roots_loaded: bool,
+    /// 最近一次成功扫描的根基准；缺失根继续保留在「未发现」组。
+    agent_roots_base: agent_files_roots::AgentRootsBase,
+    /// 自定义根值非法或真实目录解析失败的未解析项；设置页显示专用错误。
+    unresolved_agent_roots: Vec<slterm_settings::UnresolvedAgentRoot>,
+    /// 当前配置声明的根身份；用于删除设置中已撤销根的分区。
+    agent_root_identities: std::collections::BTreeSet<(slterm_settings::AgentRootId, String)>,
+    /// 根扫描单任务闸门与合并位；手动与自动请求共用。
+    agent_roots_scan_in_flight: bool,
+    agent_roots_scan_again: bool,
+    agent_roots_scan_manual: bool,
+    agent_roots_scan_pending_manual: bool,
+    /// Agent 文件视图上次是否可见；隐藏到可见触发自动扫描。
+    agent_files_visible_last: bool,
     /// Agent 基础配置快照：按 CLI 展示过滤/别名与按根运行时清单。
     agent_files_config: slterm_settings::AgentFilesConfig,
     /// 配置解码或写盘失败的显式状态；不伪装成默认配置。
@@ -636,8 +653,18 @@ impl AppRoot {
         &mut self,
         dirs: Vec<crate::agent_dirs::AgentGlobalDir>,
     ) {
+        self.cancel_agent_roots_scan_for_test();
         self.agent_global_dirs = Some(dirs);
         self.rebuild_agent_root_registry_for_test();
+    }
+
+    fn cancel_agent_roots_scan_for_test(&mut self) {
+        self.tasks
+            .cancel(crate::app_shell::app_root::task_service::TaskId::AgentRootsScan);
+        self.agent_roots_scan_in_flight = false;
+        self.agent_roots_scan_again = false;
+        self.agent_roots_scan_manual = false;
+        self.agent_roots_scan_pending_manual = false;
     }
 
     /// 测试注入自定义 Agent 根配置；与内置目录快照同批生效。
@@ -645,6 +672,7 @@ impl AppRoot {
         &mut self,
         roots: Vec<slterm_settings::AgentRoot>,
     ) {
+        self.cancel_agent_roots_scan_for_test();
         self.custom_agent_roots = roots;
         self.rebuild_agent_root_registry_for_test();
     }
@@ -683,13 +711,32 @@ impl AppRoot {
         self.agent_files_save_for_test = Some(save);
     }
 
+    pub(crate) fn set_agent_roots_scan_for_test(
+        &mut self,
+        scan: std::sync::Arc<dyn Fn() -> crate::agent_root_service::AgentRootsScan + Send + Sync>,
+    ) {
+        self.agent_roots_scan_for_test = Some(scan);
+    }
+
     fn rebuild_agent_root_registry_for_test(&mut self) {
         let dirs = self.agent_global_dirs.clone().unwrap_or_default();
-        let (registry, error) =
+        let (registry, unresolved, missing_roots) =
             crate::agent_root_service::build_agent_root_registry(&dirs, &self.custom_agent_roots);
-        self.agent_root_registry = Some(registry);
-        self.agent_roots_error = error;
+        let scan = crate::agent_root_service::AgentRootsScan {
+            dirs,
+            roots: self.custom_agent_roots.clone(),
+            unresolved,
+            missing_roots,
+            registry,
+            error: None,
+        };
+        let base = agent_files_roots::base_from_scan(&scan);
+        self.unresolved_agent_roots = scan.unresolved;
+        self.agent_root_registry = Some(scan.registry);
+        self.agent_roots_error = None;
         self.agent_roots_loaded = true;
+        self.agent_root_identities = base.known_identities();
+        self.agent_roots_base = base;
     }
 }
 
@@ -959,6 +1006,8 @@ impl AppRoot {
             #[cfg(all(test, feature = "gpui-test-support"))]
             agent_roots_save_for_test: None,
             #[cfg(all(test, feature = "gpui-test-support"))]
+            agent_roots_scan_for_test: None,
+            #[cfg(all(test, feature = "gpui-test-support"))]
             agent_files_save_for_test: None,
             agent_files_config: slterm_settings::AgentFilesConfig::default(),
             agent_files_config_error: None,
@@ -1002,6 +1051,14 @@ impl AppRoot {
             agent_root_registry: None,
             agent_roots_error: None,
             agent_roots_loaded: false,
+            agent_roots_base: agent_files_roots::AgentRootsBase::default(),
+            unresolved_agent_roots: Vec::new(),
+            agent_root_identities: std::collections::BTreeSet::new(),
+            agent_roots_scan_in_flight: false,
+            agent_roots_scan_again: false,
+            agent_roots_scan_manual: false,
+            agent_roots_scan_pending_manual: false,
+            agent_files_visible_last: false,
             system_open: Arc::new(|path| {
                 crate::platform::file_operations::open_in_system(path.as_path());
             }),
@@ -1102,6 +1159,9 @@ impl AppRoot {
         }
         if root.side_view_persistence.sidebar_version_reset() {
             cx.defer(events::notify_sidebar_layout_reset);
+        }
+        if root.side_view_persistence.agent_files_version_reset() {
+            cx.defer(events::notify_agent_files_state_reset);
         }
         root
     }
