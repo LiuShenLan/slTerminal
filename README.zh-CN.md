@@ -48,7 +48,6 @@ cargo clippy --workspace --all-targets
 cargo fmt --all -- --check
 python scripts/check_architecture.py
 python scripts/check_doc_policy.py full
-python scripts/check_traceability.py
 python scripts/check_brand_regress.py staged
 ```
 

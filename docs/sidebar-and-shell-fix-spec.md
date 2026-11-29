@@ -274,7 +274,7 @@
 
 - 架构、文档策略、禁名、clippy、fmt、全量测试与 core release 测试按 `.claude/CLAUDE.md` 的命令矩阵执行；脚本门禁自测通过。
 - 新增不可自动化面（真实任务栏图标、真实拖拽手感、真实关闭时序、资源管理器定位、系统会话结束）登记到 `.claude/docs/testing/exemptions.md`，写明根因与兜底层级；优先更新已有的 Alt+F4、标题栏、应用图标、系统会话结束、任务栏、托盘豁免行，不重复登记。
-- 新增验收场景登记到 `.claude/docs/testing/traceability.md`；测试名唯一、锚点可解析，满足 `check_traceability.py`。
+- 验收以真实测试例名为唯一事实，不维护手工场景→例名台账；例名必须自解释并覆盖可自动化面，不可自动化面只登记 `.claude/docs/testing/exemptions.md`。
 - 若新增 `build-dependencies` 或资产校验脚本，同步 `architecture/dependencies.toml`、许可清单与脚本自测；`scripts/verify-release.ps1` 与发布钉测试增加 ICO 尺寸/格式断言；`SourceRoots` 纳入图标资产。
 - Runtime 合同门禁：`cargo test -p slterm_runtime_protocol --features schema --test lib_tests -- --test-threads=1`；若新增或调整 `decision_required`／`NotReady`、项目移除成功回执或 `app.close` Started 语义，同步 `assets/runtime-api-v2.schema.json` 与合同测试。
 - 同步更新长期文档：`CONTEXT.md` 的侧栏视图、槽位、隐藏/移除/恢复语义、未完成关闭事实与损坏状态修复定义；`slterm_sidebar/CLAUDE.md` 的侧栏组织、恢复位置、恢复入口与 AgentFiles 根身份契约；`slterm_workspace/CLAUDE.md` 的关闭状态机在启动自动推进中的复用与未完成关闭事实边界；`slterm_runtime_protocol/CLAUDE.md` 的未完成关闭事实回执、项目移除成功回执与 `app.close` Started 语义；`slterm_app/src/app_shell/app_root/CLAUDE.md` 的项目关闭、终端关闭、应用关闭、启动关闭事实、设置「未完成操作」、Agent 历史与清理候选契约；`slterm_app/src/app_shell/CLAUDE.md` 的启动维护硬闸门、终端恢复注入回执、通知任务栏错误清除、关闭进度、自绘标题栏关闭测试派发、运行与退出事实、资产桥与视觉统一范围；`slterm_app/src/persistence/CLAUDE.md` 的启动维护先于写线程、ViewState 修复、快照保留与启动关闭事实契约；`slterm_app/src/platform/CLAUDE.md` 与 `slterm_app/src/windowing/CLAUDE.md` 的窗口图标/资源管理器定位端口；`slterm_settings/CLAUDE.md` 的语义访问器派生与自定义主题 accent 桥接；`scripts/CLAUDE.md`、`scripts/release-checklist.md` 与 `.claude/docs/release/packaging.md` 的图标发布链；`slterm_app/src/platform/notifications/CLAUDE.md` 的 Toast 图标同源。
