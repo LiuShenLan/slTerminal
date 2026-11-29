@@ -10,7 +10,7 @@ pub(super) fn remove_project(
     window: &mut VisualTestContext,
     project: &str,
 ) -> Result<CommandOutcome, AppRootError> {
-    window.update(|window, cx| {
+    let result = window.update(|window, cx| {
         root.update(cx, |root, cx| {
             root.execute_command(
                 CommandId::RemoveProject,
@@ -21,7 +21,14 @@ pub(super) fn remove_project(
                 cx,
             )
         })
-    })
+    });
+    if result.is_ok() {
+        // 无确认面（失败关闭重试）时 accept 为无操作。
+        window.update(|window, cx| {
+            root.update(cx, |root, cx| root.accept_nav_remove_confirm(window, cx))
+        })?;
+    }
+    result
 }
 
 /// Save 阶段代次失配必须重收集：显式重试带入的新决定生效，不复活旧意图。

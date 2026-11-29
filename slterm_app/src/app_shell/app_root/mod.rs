@@ -141,7 +141,12 @@ gpui::actions!(
         ActivateNav,
         ActivateExplorer,
         ActivateCommit,
+        ActivateAgentHistory,
         ActivateAgentFiles,
+        AddProject,
+        RenameProject,
+        MoveProject,
+        ShowProjectInExplorer,
         FocusActivityBar,
         FocusNextSideButton,
         FocusPreviousSideButton,
@@ -230,6 +235,13 @@ struct SideButtonMenu {
     menu: Entity<PopupMenu>,
     registration: FocusRegistration,
     _dismiss: Subscription,
+}
+
+/// 项目移除二次确认：先于脏文档决定面，取消零副作用。
+struct NavRemoveConfirm {
+    project_id: ProjectId,
+    focus_handle: FocusHandle,
+    registration: FocusRegistration,
 }
 
 /// 固定设置按钮的右键菜单；与活动栏按钮菜单共用同一组织命令。
@@ -383,6 +395,9 @@ pub(crate) struct AppRoot {
     agent_history: Vec<agent_history::AgentHistoryRow>,
     nav_history_generation: u64,
     nav_restore_confirm: Option<nav::NavRestoreConfirm>,
+    nav_remove_confirm: Option<NavRemoveConfirm>,
+    /// 行内重命名的输入框焦点注册；关闭编辑或失焦时注销。
+    nav_rename_focus: Option<FocusRegistration>,
     build_directory_notice: Option<build_directory_notice::BuildDirectoryNotice>,
     /// 历史隔离批次、隐藏来源与隔离根；状态只来自持久记录与清单。
     quarantine: crate::history_quarantine::persist::QuarantineSnapshot,
@@ -425,6 +440,8 @@ pub(crate) struct AppRoot {
     update_prompt: Option<update_prompt::UpdatePrompt>,
     /// 重定位事务在途：候选根尚未被事务确认，其他快照命令不得覆盖。
     project_relocation_in_flight: Option<ProjectId>,
+    /// 添加项目在途守卫：覆盖目录选择与打开 FIFO 提交两个阶段。
+    project_add_in_flight: bool,
     /// 已选定新根、等待 Hooks 草稿处置的重定位目标。
     pending_project_relocation: Option<(ProjectId, CanonicalPath)>,
     panel_ids: PanelIdAllocator,
@@ -917,6 +934,8 @@ impl AppRoot {
             agent_history: Vec::new(),
             nav_history_generation: 0,
             nav_restore_confirm: None,
+            nav_remove_confirm: None,
+            nav_rename_focus: None,
             build_directory_notice: None,
             quarantine,
             quarantine_root,
@@ -951,6 +970,7 @@ impl AppRoot {
             runtime_status: settings_runtime_panel::RuntimeStatus::default(),
             update_prompt: None,
             project_relocation_in_flight: None,
+            project_add_in_flight: false,
             pending_project_relocation: None,
             panel_ids,
             documents,

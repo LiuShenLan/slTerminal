@@ -19,6 +19,8 @@ use crate::persistence::close::{
 
 pub(super) struct LocalProjectClose {
     pub(super) project: Entity<ProjectView>,
+    /// 关闭中的项目根：内存项目已移除，同根打开仍需识别未完成关闭事实。
+    pub(super) root: slterm_path::CanonicalPath,
     pub(super) coordinator: CloseCoordinator<slterm_workspace::CloseTarget>,
     pub(super) persisted: PersistedCloseIntent,
     pub(super) stop_observation: Option<PtyStopObservation>,
@@ -29,14 +31,56 @@ pub(super) struct LocalProjectClose {
 }
 
 impl AppRoot {
-    /// 同一入口既发起项目移除，也显式重试已明确的失败阶段。
+    /// 交互移除先进入二次确认面；确认后才处置脏正文与 Hooks 草稿。
     pub(crate) fn remove_project(
         &mut self,
         id: ProjectId,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> Result<(), AppRootError> {
-        // 交互移除先经统一决定面处置脏正文与 Hooks 草稿。
+        if self.nav_remove_confirm.is_some() {
+            return Ok(());
+        }
+        // 已有失败关闭：同一入口是显式重试，不再重复确认。
+        if self.project_closes.contains_key(&id) {
+            return self.remove_project_confirmed(id, window, cx);
+        }
+        if self.snapshot.registry().project(id).is_none() {
+            return Err(AppRootError::MissingPanel);
+        }
+        let focus_handle = cx.focus_handle();
+        let registration = self.focus_manager.register(
+            &focus_handle,
+            self.focus_manager.workspace_token(),
+            None,
+            true,
+        )?;
+        if let Err(error) = self.focus_manager.open_modal(
+            self.focus_manager.workspace_token(),
+            self.focus_manager.workspace_token(),
+            registration.token(),
+            window,
+            cx,
+        ) {
+            let _ = self.focus_manager.unregister(registration.token());
+            return Err(error.into());
+        }
+        self.nav_remove_confirm = Some(super::NavRemoveConfirm {
+            project_id: id,
+            focus_handle,
+            registration,
+        });
+        cx.notify();
+        Ok(())
+    }
+
+    /// 已确认移除：统一决定面处置脏正文与 Hooks 草稿后进入关闭链。
+    pub(super) fn remove_project_confirmed(
+        &mut self,
+        id: ProjectId,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) -> Result<(), AppRootError> {
         let project_views = self
             .snapshot
             .registry()
@@ -109,6 +153,12 @@ impl AppRoot {
             self.focus_manager.ensure_activation_allowed()?;
         }
         self.sync_focus(window, cx);
+        let project_root = self
+            .snapshot
+            .registry()
+            .project(id)
+            .map(|project| project.root().clone())
+            .ok_or(AppRootError::MissingPanel)?;
         let (candidate, _) = self.snapshot.without_project(id)?;
         let scope = CloseScope::Project { project_id: id };
         let mut objects = self
@@ -157,6 +207,7 @@ impl AppRoot {
             id,
             LocalProjectClose {
                 project,
+                root: project_root,
                 coordinator,
                 persisted: registration,
                 stop_observation: None,

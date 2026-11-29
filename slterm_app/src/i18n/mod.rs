@@ -146,7 +146,7 @@ mod i18n_tests {
                 Message::SidebarCommitStale,
                 Message::SidebarCommitNoChanges,
                 Message::SidebarNavEmptyProjects,
-                Message::SidebarNavNoMatches,
+                Message::SidebarNavAddProject,
                 Message::SidebarAgentTruncated,
                 Message::AgentHistoryEmpty,
             ] {

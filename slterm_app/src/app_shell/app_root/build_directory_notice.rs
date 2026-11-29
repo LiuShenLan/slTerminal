@@ -117,7 +117,8 @@ impl AppRoot {
         cx.notify();
         close?;
         unregister?;
-        self.remove_project(notice.project_id, window, cx)
+        // 应用目录提示中的「移除」已包含二次确认语义。
+        self.remove_project_confirmed(notice.project_id, window, cx)
     }
 
     /// 启动提示面：遮罩拦截背景命中，Escape 等同保留。

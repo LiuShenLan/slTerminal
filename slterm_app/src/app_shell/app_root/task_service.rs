@@ -96,6 +96,10 @@ pub(crate) enum TaskId {
     TerminalCloseBatch(uuid::Uuid),
     ProjectClose(slterm_workspace::ProjectId),
     ProjectOpen(uuid::Uuid),
+    /// 导航添加项目：后台原生目录选择与真实解析，前台经同一打开 FIFO 提交。
+    AddProject,
+    /// 在资源管理器中定位项目根：平台调用只在后台执行体。
+    ProjectReveal(slterm_workspace::ProjectId),
     /// 项目根重定位：后台目录选择、真实解析与前台事务回执同属一份所有权。
     ProjectRelocation(slterm_workspace::ProjectId),
     /// 导航历史扫描：后台读取 CLI 原生档案，前台只接收归属结果。

@@ -259,6 +259,8 @@ pub(crate) enum AppRootError {
     TerminalCloseState,
     TerminalCloseOutcomeUnknown,
     ProjectCloseRunning,
+    /// 同根仍被未完成关闭事实占用：必须先重试关闭，不能创建第二个项目。
+    ProjectClosePending,
     ProjectCloseState,
     ProjectCloseOutcomeUnknown,
     WorkspaceEpochUnavailable,
@@ -310,6 +312,9 @@ impl fmt::Display for AppRootError {
                 formatter.write_str("终端关闭结果未知，已停止自动重试")
             }
             Self::ProjectCloseRunning => formatter.write_str("项目正在关闭，拒绝重复或并发请求"),
+            Self::ProjectClosePending => {
+                formatter.write_str("同根项目仍有未完成关闭，请先重试关闭")
+            }
             Self::ProjectCloseState => formatter.write_str("项目关闭状态转换无效"),
             Self::ProjectCloseOutcomeUnknown => {
                 formatter.write_str("项目关闭结果未知，已停止自动重试")
@@ -362,6 +367,7 @@ impl std::error::Error for AppRootError {
             | Self::TerminalCloseState
             | Self::TerminalCloseOutcomeUnknown
             | Self::ProjectCloseRunning
+            | Self::ProjectClosePending
             | Self::ProjectCloseState
             | Self::ProjectCloseOutcomeUnknown
             | Self::WorkspaceEpochUnavailable
@@ -784,6 +790,18 @@ impl AppRoot {
         self.ensure_not_closing()?;
         self.ensure_project_snapshot_command_allowed()?;
         self.focus_manager.ensure_activation_allowed()?;
+        // 同根被未完成关闭事实占用时不得创建第二个项目；
+        // 已打开同根仍由注册表返回既有项目并激活。
+        if !self
+            .snapshot
+            .registry()
+            .projects()
+            .iter()
+            .any(|project| project.root() == &root)
+            && self.project_closes.values().any(|close| close.root == root)
+        {
+            return Err(AppRootError::ProjectClosePending);
+        }
         self.sync_focus(window, cx);
         let mut candidate = self.snapshot.clone();
         let outcome = candidate.registry_mut().add_project(id, root)?;
@@ -1962,23 +1980,5 @@ impl AppRoot {
                 _ => None,
             }
         })
-    }
-
-    #[allow(dead_code)] // 状态徽标归 Agent 展示接线；当前恢复测试直接核验仲裁事实。
-    pub(crate) fn terminal_agent_status(
-        &self,
-        terminal_id: TerminalId,
-        cx: &App,
-    ) -> crate::ai_agents::AgentStatus {
-        let Some(record) = self.snapshot.terminal(terminal_id) else {
-            return crate::ai_agents::AgentStatus::Unknown;
-        };
-        self.terminal_panel(record.project_id(), terminal_id, cx)
-            .and_then(|(panel_id, _)| {
-                self.agents
-                    .host(PaneId(panel_id.sequence()))
-                    .map(|host| host.status())
-            })
-            .unwrap_or(crate::ai_agents::AgentStatus::Unknown)
     }
 }

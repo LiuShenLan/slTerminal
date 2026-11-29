@@ -249,6 +249,9 @@ pub(crate) fn default_combos(id: CommandId) -> Vec<String> {
         if definition.id != id {
             continue;
         }
+        if definition.keystroke.is_empty() {
+            continue;
+        }
         let combo = definition.keystroke.to_ascii_lowercase();
         if !combos.contains(&combo) {
             combos.push(combo);

@@ -222,8 +222,15 @@
 | 项目 × 不升级为项目激活 | `nav_remove_does_not_activate_project` | 已自动化 |
 | 根重定位检查冲突与 Hooks 且保持既有 PTY cwd | `navigation_relocation_guards_and_reassigns_history` | 已自动化 |
 | 嵌套或暂不可访问根仍按词法最深匹配归属 | `navigation_history_lexical_deepest_match` | 已自动化 |
-| Agent 历史独立视图、项目分组与未归属、项目搜索与状态点 | `agent_history_is_a_registered_side_view`、`agent_history_groups_by_project_with_unassigned_node`、`nav_project_search_filters_projects` | 已自动化 |
-| 空项目导航与空历史显示 typed 空态 | `empty_nav_and_agent_history_render_typed_empty_states` | 已自动化 |
+| Agent 历史独立视图、项目分组与未归属 | `agent_history_is_a_registered_side_view`、`agent_history_groups_by_project_with_unassigned_node` | 已自动化 |
+| 空项目导航与空历史显示 typed 空态 | `empty_nav_and_agent_history_render_typed_empty_states`、`nav_empty_state_offers_add_entry_and_shortcut_hint` | 已自动化 |
+| 导航添加项目经目录选择与真实解析，只建空项目并激活 | `add_project_command_picks_directory_and_activates_empty_project` | 已自动化 |
+| 添加项目在途守卫阻止重复选择器 | `add_project_ignores_duplicate_requests_while_in_flight` | 已自动化 |
+| 导航行内重命名 Enter 提交、Escape 取消 | `nav_inline_rename_commits_on_enter_and_cancels_on_escape` | 已自动化 |
+| 项目移除先二次确认且取消零副作用 | `project_remove_requires_confirmation_with_terminal_count` | 已自动化 |
+| 项目菜单在资源管理器中定位真实根 | `nav_project_menu_shows_root_in_explorer_via_port` | 已自动化 |
+| 项目菜单上移复用统一排序且不改活跃项 | `nav_project_menu_moves_project_between_neighbors` | 已自动化 |
+| 侧栏视图快捷键覆盖 Agent 历史 | `side_view_shortcut_bindings_cover_all_registered_views` | 已自动化 |
 | 历史双击与 Enter 共用恢复入口 | `agent_history_double_click_restores_row` | 已自动化 |
 | 相对时间六档与无效时间显示 | `relative_labels_cover_six_tiers_including_calendar_dates` | 已自动化 |
 | 未归属历史恢复新项目前先确认目标根 | `navigation_unowned_restore_requires_project_confirmation`、`unowned_history_requires_explicit_confirmation`、`unowned_history_confirm_creates_project_and_terminal` | 已自动化 |

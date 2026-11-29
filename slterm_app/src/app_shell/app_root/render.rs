@@ -14,10 +14,11 @@ use super::command_registry::{
 };
 use super::project_view::ProjectView;
 use super::{
-    ActivateAgentFiles, ActivateCommit, ActivateExplorer, ActivateNav, AdjustSplitDown,
-    AdjustSplitLeft, AdjustSplitRight, AdjustSplitUp, AppRoot, CloseActivePanel,
-    CloseActiveTerminal, FocusActivityBar, FocusNextPanel, FocusPreviousPanel, NewTerminal,
-    OpenLayoutMenu, OpenSettings, SplitDown, SplitRight, ToggleSidebar,
+    ActivateAgentFiles, ActivateAgentHistory, ActivateCommit, ActivateExplorer, ActivateNav,
+    AddProject, AdjustSplitDown, AdjustSplitLeft, AdjustSplitRight, AdjustSplitUp, AppRoot,
+    CloseActivePanel, CloseActiveTerminal, FocusActivityBar, FocusNextPanel, FocusPreviousPanel,
+    MoveProject, NewTerminal, OpenLayoutMenu, OpenSettings, RenameProject, ShowProjectInExplorer,
+    SplitDown, SplitRight, ToggleSidebar,
 };
 
 impl AppRoot {
@@ -451,6 +452,18 @@ impl Render for AppRoot {
                     log::warn!("激活提交视图命令失败: {error}");
                 }
             }))
+            .on_action(cx.listener(|this, _: &ActivateAgentHistory, window, cx| {
+                if let Err(error) = this.execute_command(
+                    CommandId::ActivateAgentHistoryView,
+                    CommandSource::Keyboard,
+                    CommandTarget::SideView(slterm_workspace::SideViewId::AgentHistory),
+                    None,
+                    window,
+                    cx,
+                ) {
+                    log::warn!("激活 Agent 历史视图命令失败: {error}");
+                }
+            }))
             .on_action(cx.listener(|this, _: &ActivateAgentFiles, window, cx| {
                 if let Err(error) = this.execute_command(
                     CommandId::ActivateAgentFilesView,
@@ -461,6 +474,54 @@ impl Render for AppRoot {
                     cx,
                 ) {
                     log::warn!("激活 Agent 文件视图命令失败: {error}");
+                }
+            }))
+            .on_action(cx.listener(|this, _: &AddProject, window, cx| {
+                if let Err(error) = this.execute_command(
+                    CommandId::AddProject,
+                    CommandSource::Keyboard,
+                    CommandTarget::Focused,
+                    None,
+                    window,
+                    cx,
+                ) {
+                    log::warn!("添加项目命令失败: {error}");
+                }
+            }))
+            .on_action(cx.listener(|this, _: &RenameProject, window, cx| {
+                if let Err(error) = this.execute_command(
+                    CommandId::RenameProject,
+                    CommandSource::Keyboard,
+                    CommandTarget::Focused,
+                    None,
+                    window,
+                    cx,
+                ) {
+                    log::warn!("重命名项目命令失败: {error}");
+                }
+            }))
+            .on_action(cx.listener(|this, _: &MoveProject, window, cx| {
+                if let Err(error) = this.execute_command(
+                    CommandId::MoveProject,
+                    CommandSource::Keyboard,
+                    CommandTarget::Focused,
+                    None,
+                    window,
+                    cx,
+                ) {
+                    log::warn!("移动项目命令失败: {error}");
+                }
+            }))
+            .on_action(cx.listener(|this, _: &ShowProjectInExplorer, window, cx| {
+                if let Err(error) = this.execute_command(
+                    CommandId::ShowProjectInExplorer,
+                    CommandSource::Keyboard,
+                    CommandTarget::Focused,
+                    None,
+                    window,
+                    cx,
+                ) {
+                    log::warn!("在资源管理器中显示命令失败: {error}");
                 }
             }))
             .on_action(cx.listener(|this, _: &FocusActivityBar, window, cx| {
@@ -553,6 +614,7 @@ impl Render for AppRoot {
             .children(self.render_nav_project_menu())
             .children(self.render_nav_history_menu())
             .children(self.render_nav_restore_confirm(cx))
+            .children(self.render_nav_remove_confirm(cx))
             .children(self.render_build_directory_notice(cx))
             .children(self.render_nav_quarantine_dialog(cx))
             .children(self.render_settings_import(cx))

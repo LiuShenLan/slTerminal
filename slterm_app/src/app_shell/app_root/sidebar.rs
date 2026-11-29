@@ -202,7 +202,11 @@ impl AppRoot {
         self.change_sidebar_geometry(SidebarGeometryCommand::SetRatio(visible + delta), cx)
     }
 
-    fn focused_side_view(&self, window: &Window, cx: &Context<'_, Self>) -> Option<SideViewId> {
+    pub(super) fn focused_side_view(
+        &self,
+        window: &Window,
+        cx: &Context<'_, Self>,
+    ) -> Option<SideViewId> {
         SideViewId::ALL.into_iter().find(|view| {
             self.side_views
                 .instance(*view)

@@ -132,15 +132,16 @@ fn navigation_project_remove_uses_workspace_guard(cx: &mut TestAppContext) {
             (first, second)
         })
     });
-    assert!(first.is_ok(), "首次导航移除必须进入统一关闭链: {first:?}");
-    assert!(
-        matches!(
-            second,
-            Err(crate::app_shell::app_root::commands::AppRootError::ProjectCloseRunning)
-        ),
-        "关闭在途时导航移除必须被统一守卫拒绝: {second:?}"
-    );
+    assert!(first.is_ok(), "首次导航移除必须打开二次确认: {first:?}");
+    assert!(second.is_ok(), "重复移除只聚焦既有确认面: {second:?}");
+    window
+        .update(|window, cx| root.update(cx, |root, cx| root.accept_nav_remove_confirm(window, cx)))
+        .expect("确认后必须进入统一关闭链");
     root.read_with(cx, |root, _| {
+        assert!(
+            !root.project_closes.is_empty(),
+            "确认后必须登记未完成关闭事实"
+        );
         assert!(
             root.snapshot()
                 .registry()
@@ -177,7 +178,10 @@ fn nav_project_menu_relocates_to_picked_real_directory(cx: &mut TestAppContext) 
         "右键项目行必须打开重定位菜单"
     );
 
-    window.simulate_keystrokes("down");
+    // 单项目时上移/下移禁用，键盘顺序为：重命名、定位、重定位、移除。
+    for _ in 0..3 {
+        window.simulate_keystrokes("down");
+    }
     window.simulate_keystrokes("enter");
     window.run_until_parked();
     cx.run_until_parked();
@@ -996,36 +1000,6 @@ fn agent_history_groups_by_project_with_unassigned_node(cx: &mut TestAppContext)
     );
 }
 
-/// 项目导航搜索只过滤项目名，不读取历史数据。
-#[gpui::test]
-fn nav_project_search_filters_projects(cx: &mut TestAppContext) {
-    let temp = tempfile::tempdir().unwrap();
-    let alpha = temp.path().join("alpha-project");
-    let beta = temp.path().join("beta-project");
-    std::fs::create_dir_all(&alpha).unwrap();
-    std::fs::create_dir_all(&beta).unwrap();
-    let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, alpha.to_str().unwrap());
-    add_project(&root, &mut window, PROJECT_B, beta.to_str().unwrap());
-    let view = open_nav(&root, &mut window, cx);
-    draw_frame(&mut window);
-    assert!(window.debug_bounds("nav-project-0").is_some());
-    assert!(window.debug_bounds("nav-project-1").is_some());
-
-    window.update(|_, cx| {
-        view.update(cx, |view, cx| view.nav_set_filter("alpha", cx));
-    });
-    draw_frame(&mut window);
-    assert!(
-        window.debug_bounds("nav-project-0").is_some(),
-        "匹配项目必须保留"
-    );
-    assert!(
-        window.debug_bounds("nav-project-1").is_none(),
-        "不匹配项目必须隐藏"
-    );
-}
-
 /// 双击历史行直接走恢复入口。
 #[gpui::test]
 fn agent_history_double_click_restores_row(cx: &mut TestAppContext) {
@@ -1113,5 +1087,355 @@ fn empty_nav_and_agent_history_render_typed_empty_states(cx: &mut TestAppContext
     assert!(
         window.debug_bounds("agent-history-empty").is_some(),
         "无历史会话时必须显示空态"
+    );
+}
+
+/// 空导航提供居中空态、添加按钮与快捷键提示。
+#[gpui::test]
+fn nav_empty_state_offers_add_entry_and_shortcut_hint(cx: &mut TestAppContext) {
+    let (root, mut window, _) = open_root(cx);
+    draw_frame(&mut window);
+    let panel = window.debug_bounds("nav-panel").expect("导航必须渲染");
+    let empty = window.debug_bounds("nav-empty").expect("空态必须渲染");
+    assert!(
+        window.debug_bounds("nav-empty-add").is_some(),
+        "空态必须提供添加项目入口"
+    );
+    assert!(
+        window.debug_bounds("nav-empty-hint").is_some(),
+        "空态必须显示快捷键提示"
+    );
+    assert!(
+        (f32::from(empty.center().x) - f32::from(panel.center().x)).abs() < 1.0,
+        "空态必须在可用内容区水平居中"
+    );
+    assert!(
+        f32::from(empty.size.height) > f32::from(panel.size.height) * 0.5,
+        "空态必须占据头部以下的可用内容区"
+    );
+    assert!(root.read_with(cx, |root, _| {
+        root.snapshot().registry().projects().is_empty()
+    }));
+}
+
+/// 添加项目走原生目录选择与真实解析，只建空项目并激活。
+#[gpui::test]
+fn add_project_command_picks_directory_and_activates_empty_project(cx: &mut TestAppContext) {
+    use crate::platform::windows_integration::FakeWindowsIntegration;
+    use std::sync::Arc;
+
+    let temp = tempfile::tempdir().unwrap();
+    let target = temp.path().join("picked");
+    std::fs::create_dir_all(&target).unwrap();
+    let windows = Arc::new(FakeWindowsIntegration::default());
+    windows.set_folder_target(Some(target.clone()));
+    let (root, mut window) =
+        open_root_with_windows(cx, AppRootPersistence::empty(None), windows.clone());
+    draw_frame(&mut window);
+
+    let add = window.debug_bounds("nav-empty-add").expect("空态添加按钮");
+    window.simulate_click(add.center(), Modifiers::default());
+    for _ in 0..8 {
+        window.run_until_parked();
+        cx.run_until_parked();
+        draw_frame(&mut window);
+    }
+
+    let expected = CanonicalPath::new(dunce::canonicalize(&target).unwrap()).unwrap();
+    root.read_with(cx, |root, _| {
+        assert_eq!(
+            root.snapshot().registry().active().map(|id| root
+                .snapshot()
+                .registry()
+                .project(id)
+                .unwrap()
+                .root()
+                .clone()),
+            Some(expected)
+        );
+        assert_eq!(root.snapshot().registry().projects().len(), 1);
+        assert_eq!(
+            root.snapshot().terminals().count(),
+            0,
+            "添加项目不得创建终端"
+        );
+        assert!(!root.project_add_in_flight);
+    });
+    assert_eq!(windows.folder_pick_calls(), 1);
+}
+
+/// 目录选择与 FIFO 提交期间共享在途守卫：重复请求不再打开选择器。
+#[gpui::test]
+fn add_project_ignores_duplicate_requests_while_in_flight(cx: &mut TestAppContext) {
+    use crate::platform::windows_integration::FakeWindowsIntegration;
+    use std::sync::Arc;
+
+    let temp = tempfile::tempdir().unwrap();
+    let target = temp.path().join("picked");
+    std::fs::create_dir_all(&target).unwrap();
+    let windows = Arc::new(FakeWindowsIntegration::default());
+    windows.set_folder_target(Some(target));
+    let (root, mut window) =
+        open_root_with_windows(cx, AppRootPersistence::empty(None), windows.clone());
+    draw_frame(&mut window);
+
+    window.update(|window, cx| {
+        root.update(cx, |root, cx| {
+            root.start_add_project(window, cx);
+            assert!(root.project_add_in_flight);
+            root.start_add_project(window, cx);
+        });
+    });
+    for _ in 0..8 {
+        window.run_until_parked();
+        cx.run_until_parked();
+        draw_frame(&mut window);
+    }
+    assert_eq!(windows.folder_pick_calls(), 1, "在途守卫必须阻止重复选择");
+    assert_eq!(
+        root.read_with(cx, |root, _| root.snapshot().registry().projects().len()),
+        1
+    );
+}
+
+/// 行内重命名：Enter 提交，Escape 取消并保留原名。
+#[gpui::test]
+fn nav_inline_rename_commits_on_enter_and_cancels_on_escape(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path().join("project");
+    std::fs::create_dir_all(&dir).unwrap();
+    let (root, mut window, _) = open_root(cx);
+    add_project(&root, &mut window, PROJECT_A, dir.to_str().unwrap());
+    let view = open_nav(&root, &mut window, cx);
+    draw_frame(&mut window);
+
+    let row = window.debug_bounds("nav-project-0").unwrap();
+    window.simulate_mouse_down(row.center(), MouseButton::Right, Modifiers::default());
+    window.simulate_mouse_up(row.center(), MouseButton::Right, Modifiers::default());
+    draw_frame(&mut window);
+    window.simulate_keystrokes("down");
+    window.simulate_keystrokes("enter");
+    window.run_until_parked();
+    cx.run_until_parked();
+    draw_frame(&mut window);
+    let input = view
+        .read_with(cx, |view, _| view.nav_rename_input())
+        .expect("菜单必须进入行内重命名");
+    use gpui::Focusable as _;
+    let focused = window.update(|window, cx| {
+        let handle = input.read(cx).focus_handle(cx);
+        window.focused(cx) == Some(handle)
+    });
+    assert!(focused, "行内编辑输入框必须持有焦点");
+    window.update(|window, cx| {
+        input.update(cx, |state, cx| {
+            state.set_value("Renamed".to_owned(), window, cx)
+        });
+    });
+    window.simulate_keystrokes("enter");
+    for _ in 0..4 {
+        window.run_until_parked();
+        cx.run_until_parked();
+        draw_frame(&mut window);
+    }
+    assert!(
+        view.read_with(cx, |view, _| view.nav_rename_input())
+            .is_none(),
+        "Enter 必须结束行内编辑"
+    );
+    assert_eq!(
+        root.read_with(cx, |root, _| root
+            .snapshot()
+            .registry()
+            .project(project_id(PROJECT_A))
+            .unwrap()
+            .display_name()
+            .to_owned()),
+        "Renamed"
+    );
+    assert!(
+        view.read_with(cx, |view, _| view.nav_rename_input())
+            .is_none()
+    );
+
+    // Escape 取消：再次进入编辑，输入新值后取消，名称保持不变。
+    let row = window.debug_bounds("nav-project-0").unwrap();
+    window.simulate_mouse_down(row.center(), MouseButton::Right, Modifiers::default());
+    window.simulate_mouse_up(row.center(), MouseButton::Right, Modifiers::default());
+    draw_frame(&mut window);
+    window.simulate_keystrokes("down");
+    window.simulate_keystrokes("enter");
+    draw_frame(&mut window);
+    let input = view
+        .read_with(cx, |view, _| view.nav_rename_input())
+        .expect("必须再次进入行内重命名");
+    window.update(|window, cx| {
+        input.update(cx, |state, cx| {
+            state.set_value("Discarded".to_owned(), window, cx)
+        });
+    });
+    window.simulate_keystrokes("escape");
+    draw_frame(&mut window);
+    assert!(
+        view.read_with(cx, |view, _| view.nav_rename_input())
+            .is_none()
+    );
+    assert_eq!(
+        root.read_with(cx, |root, _| root
+            .snapshot()
+            .registry()
+            .project(project_id(PROJECT_A))
+            .unwrap()
+            .display_name()
+            .to_owned()),
+        "Renamed"
+    );
+}
+
+/// 移除入口始终先进入二次确认；取消零副作用，确认后才进入关闭链。
+#[gpui::test]
+fn project_remove_requires_confirmation_with_terminal_count(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path().join("project");
+    std::fs::create_dir_all(&dir).unwrap();
+    let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
+    let (events, _event_rx) = std::sync::mpsc::sync_channel(64);
+    let runtime = WorkspaceWriterRuntime::start_at(&paths, events).unwrap();
+    let persistence =
+        AppRootPersistence::load_with_previous_run(&paths, Some(runtime.client()), None);
+    let (root, mut window, _) = open_root_with_persistence(cx, persistence);
+    add_project(&root, &mut window, PROJECT_A, dir.to_str().unwrap());
+    new_terminal(&root, &mut window, PROJECT_A, GROUP_A, TERMINAL_A);
+    open_nav(&root, &mut window, cx);
+    draw_frame(&mut window);
+
+    let remove = window.debug_bounds("nav-remove-0").expect("行内移除按钮");
+    window.simulate_click(remove.center(), Modifiers::default());
+    draw_frame(&mut window);
+    assert!(
+        window.debug_bounds("nav-remove-confirm").is_some(),
+        "移除必须先显示二次确认"
+    );
+    root.read_with(cx, |root, _| {
+        assert!(
+            root.snapshot()
+                .registry()
+                .project(project_id(PROJECT_A))
+                .is_some()
+        );
+    });
+
+    let cancel = window.debug_bounds("nav-remove-cancel").unwrap();
+    window.simulate_click(cancel.center(), Modifiers::default());
+    draw_frame(&mut window);
+    assert!(window.debug_bounds("nav-remove-confirm").is_none());
+    root.read_with(cx, |root, _| {
+        assert!(
+            root.snapshot()
+                .registry()
+                .project(project_id(PROJECT_A))
+                .is_some()
+        );
+        assert!(root.project_closes.is_empty());
+    });
+
+    let remove = window.debug_bounds("nav-remove-0").unwrap();
+    window.simulate_click(remove.center(), Modifiers::default());
+    draw_frame(&mut window);
+    assert!(window.debug_bounds("nav-remove-accept").is_some());
+    let confirmation = window.update(|window, cx| {
+        root.update(cx, |root, cx| root.accept_nav_remove_confirm(window, cx))
+    });
+    assert!(confirmation.is_ok(), "确认必须进入关闭链: {confirmation:?}");
+    for _ in 0..6 {
+        window.run_until_parked();
+        cx.run_until_parked();
+        draw_frame(&mut window);
+    }
+    assert!(
+        !root.read_with(cx, |root, _| root.project_closes.is_empty()),
+        "确认后必须进入统一关闭链"
+    );
+}
+
+/// 项目菜单「在资源管理器中显示」只经平台端口定位真实根。
+#[gpui::test]
+fn nav_project_menu_shows_root_in_explorer_via_port(cx: &mut TestAppContext) {
+    use crate::platform::windows_integration::FakeWindowsIntegration;
+    use std::sync::Arc;
+
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path().join("project");
+    std::fs::create_dir_all(&dir).unwrap();
+    let windows = Arc::new(FakeWindowsIntegration::default());
+    let (root, mut window) =
+        open_root_with_windows(cx, AppRootPersistence::empty(None), windows.clone());
+    add_project(&root, &mut window, PROJECT_A, dir.to_str().unwrap());
+    open_nav(&root, &mut window, cx);
+    draw_frame(&mut window);
+
+    let row = window.debug_bounds("nav-project-0").unwrap();
+    window.simulate_mouse_down(row.center(), MouseButton::Right, Modifiers::default());
+    window.simulate_mouse_up(row.center(), MouseButton::Right, Modifiers::default());
+    draw_frame(&mut window);
+    // 单项目时上移/下移禁用：顺序为重命名、定位、重定位、移除。
+    for _ in 0..2 {
+        window.simulate_keystrokes("down");
+    }
+    window.simulate_keystrokes("enter");
+    for _ in 0..4 {
+        window.run_until_parked();
+        cx.run_until_parked();
+    }
+    let expected = dunce::canonicalize(&dir).unwrap();
+    assert_eq!(
+        windows.take_revealed(),
+        vec![expected],
+        "菜单必须把项目根交给平台定位端口"
+    );
+}
+
+/// 项目菜单上移/下移复用统一排序转换，边界项禁用。
+#[gpui::test]
+fn nav_project_menu_moves_project_between_neighbors(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let a = temp.path().join("a");
+    let b = temp.path().join("b");
+    std::fs::create_dir_all(&a).unwrap();
+    std::fs::create_dir_all(&b).unwrap();
+    let (root, mut window, _) = open_root(cx);
+    add_project(&root, &mut window, PROJECT_A, a.to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_B, b.to_str().unwrap());
+    open_nav(&root, &mut window, cx);
+    draw_frame(&mut window);
+
+    let row = window.debug_bounds("nav-project-1").unwrap();
+    window.simulate_mouse_down(row.center(), MouseButton::Right, Modifiers::default());
+    window.simulate_mouse_up(row.center(), MouseButton::Right, Modifiers::default());
+    draw_frame(&mut window);
+    // 顺序：重命名、上移、下移（边界禁用）、定位、重定位、移除。
+    for _ in 0..2 {
+        window.simulate_keystrokes("down");
+    }
+    window.simulate_keystrokes("enter");
+    for _ in 0..4 {
+        window.run_until_parked();
+        cx.run_until_parked();
+    }
+    assert_eq!(
+        root.read_with(cx, |root, _| root
+            .snapshot()
+            .registry()
+            .projects()
+            .iter()
+            .map(|project| project.id())
+            .collect::<Vec<_>>()),
+        vec![project_id(PROJECT_B), project_id(PROJECT_A)],
+        "上移必须改变导航顺序且不影响身份"
+    );
+    assert_eq!(
+        root.read_with(cx, |root, _| root.snapshot().registry().active()),
+        Some(project_id(PROJECT_B)),
+        "排序不得改变活跃项目"
     );
 }

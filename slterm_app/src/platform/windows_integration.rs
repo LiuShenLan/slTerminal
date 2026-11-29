@@ -78,6 +78,14 @@ pub(crate) trait WindowsIntegration: Send + Sync {
         ))
     }
 
+    /// 打开目录并在文件管理器中选中；只能在后台执行体调用。
+    fn reveal_in_explorer(&self, _path: &Path) -> std::io::Result<()> {
+        Err(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "平台不支持目录定位",
+        ))
+    }
+
     /// 设置值与 Windows 实际启动项的对账报告。
     fn login_start_report(&self, setting_enabled: bool) -> LoginStartReport {
         LoginStartReport {
@@ -250,6 +258,25 @@ impl WindowsIntegration for SystemWindowsIntegration {
         start: Option<&Path>,
     ) -> std::io::Result<Option<PathBuf>> {
         crate::platform::folder_dialog::pick_folder(owner, start)
+    }
+
+    fn reveal_in_explorer(&self, path: &Path) -> std::io::Result<()> {
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt as _;
+            std::process::Command::new("explorer.exe")
+                .raw_arg(format!("/select,\"{}\"", path.display()))
+                .spawn()
+                .map(|_| ())
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = path;
+            Err(std::io::Error::new(
+                std::io::ErrorKind::Unsupported,
+                "平台不支持目录定位",
+            ))
+        }
     }
 
     fn pick_open_file(
@@ -468,6 +495,9 @@ struct FakeState {
     save_target: Option<PathBuf>,
     folder_target: Option<PathBuf>,
     open_file_target: Option<PathBuf>,
+    revealed: Vec<PathBuf>,
+    reveal_fails: bool,
+    folder_pick_calls: usize,
 }
 
 #[cfg(test)]
@@ -484,6 +514,9 @@ impl Default for FakeState {
             save_target: None,
             folder_target: None,
             open_file_target: None,
+            revealed: Vec::new(),
+            reveal_fails: false,
+            folder_pick_calls: 0,
         }
     }
 }
@@ -518,6 +551,22 @@ impl FakeWindowsIntegration {
     #[allow(dead_code)] // 消费点 = gpui-test-support 下的设置页导入导出用例。
     pub(crate) fn set_open_file_target(&self, target: Option<PathBuf>) {
         self.lock().open_file_target = target;
+    }
+
+    #[allow(dead_code)] // 消费点 = gpui-test-support 下的导航失败与去重用例。
+    pub(crate) fn set_reveal_fails(&self, fails: bool) {
+        self.lock().reveal_fails = fails;
+    }
+
+    /// 取走已请求定位的目录序列。
+    #[allow(dead_code)] // 消费点 = gpui-test-support 下的项目菜单定位用例。
+    pub(crate) fn take_revealed(&self) -> Vec<PathBuf> {
+        std::mem::take(&mut self.lock().revealed)
+    }
+
+    #[allow(dead_code)] // 消费点 = gpui-test-support 下的添加项目去重用例。
+    pub(crate) fn folder_pick_calls(&self) -> usize {
+        self.lock().folder_pick_calls
     }
 
     pub(crate) fn set_actual_state(&self, state: LoginStartState) {
@@ -610,7 +659,9 @@ impl WindowsIntegration for FakeWindowsIntegration {
         _owner: Option<isize>,
         _start: Option<&Path>,
     ) -> std::io::Result<Option<PathBuf>> {
-        Ok(self.lock().folder_target.clone())
+        let mut state = self.lock();
+        state.folder_pick_calls += 1;
+        Ok(state.folder_target.clone())
     }
 
     fn pick_open_file(
@@ -619,5 +670,14 @@ impl WindowsIntegration for FakeWindowsIntegration {
         _start: Option<&Path>,
     ) -> std::io::Result<Option<PathBuf>> {
         Ok(self.lock().open_file_target.clone())
+    }
+
+    fn reveal_in_explorer(&self, path: &Path) -> std::io::Result<()> {
+        let mut state = self.lock();
+        if state.reveal_fails {
+            return Err(std::io::Error::other("reveal failed"));
+        }
+        state.revealed.push(path.to_path_buf());
+        Ok(())
     }
 }

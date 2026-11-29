@@ -440,3 +440,166 @@ impl AppRoot {
         })
     }
 }
+
+/// 添加项目目录选择的阶段错误：目录不可用与真实解析失败分别提示。
+enum AddProjectPickError {
+    Pick(std::io::Error),
+    Resolve(std::io::Error),
+}
+
+impl AppRoot {
+    /// 导航添加项目：原生目录选择与真实解析在后台，前台经同一打开 FIFO 提交。
+    ///
+    /// 在途守卫覆盖目录选择与 FIFO 两个阶段；所有入口共享同一守卫。
+    pub(super) fn start_add_project(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        if self.project_add_in_flight {
+            return;
+        }
+        if let Err(error) = self.ensure_not_closing().and_then(|()| {
+            self.focus_manager
+                .ensure_activation_allowed()
+                .map_err(Into::into)
+        }) {
+            self.notify_add_project_failure(&error, cx);
+            return;
+        }
+        let task = TaskId::AddProject;
+        if self.tasks.is_registered(task) {
+            return;
+        }
+        self.project_add_in_flight = true;
+        self.sync_nav_add_state(cx);
+        let windows = self.windows.clone();
+        let resolver = self.project_paths.clone();
+        let owner = crate::windowing::focus::window_hwnd(cx);
+        let executor = cx.background_executor().clone();
+        let window_handle = window.window_handle();
+        let registration = self
+            .tasks
+            .register_with(task, CancellationToken::new(), move || {
+                let picked = executor.spawn(async move {
+                    let Some(target) = windows
+                        .pick_folder(owner, None)
+                        .map_err(AddProjectPickError::Pick)?
+                    else {
+                        return Ok(None);
+                    };
+                    let lexical = CanonicalPath::new(target).map_err(|error| {
+                        AddProjectPickError::Resolve(std::io::Error::new(
+                            std::io::ErrorKind::InvalidInput,
+                            error,
+                        ))
+                    })?;
+                    resolver
+                        .resolve(&lexical)
+                        .map(Some)
+                        .map_err(AddProjectPickError::Resolve)
+                });
+                cx.spawn(async move |this, cx| {
+                    let picked = picked.await;
+                    let updated = window_handle.update(cx, |_, window, cx| {
+                        let _ = this.update(cx, |root, cx| {
+                            root.finish_add_project(picked, window, cx);
+                        });
+                    });
+                    if updated.is_err() {
+                        let _ = this.update(cx, |root, cx| {
+                            root.tasks.complete(task);
+                            root.project_add_in_flight = false;
+                            root.sync_nav_add_state(cx);
+                        });
+                    }
+                })
+            });
+        if registration.is_err() {
+            self.project_add_in_flight = false;
+            log::debug!("添加项目目录选择任务未登记");
+        }
+    }
+
+    fn finish_add_project(
+        &mut self,
+        result: Result<Option<CanonicalPath>, AddProjectPickError>,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        self.tasks.complete(TaskId::AddProject);
+        if !self.project_add_in_flight {
+            return;
+        }
+        let target = match result {
+            Ok(Some(target)) => target,
+            Ok(None) => {
+                self.project_add_in_flight = false;
+                self.sync_nav_add_state(cx);
+                return;
+            }
+            Err(AddProjectPickError::Pick(error)) => {
+                log::warn!("添加项目目录选择失败: {error}");
+                self.project_add_in_flight = false;
+                self.sync_nav_add_state(cx);
+                self.notify_sidebar_notice(crate::i18n::Message::SidebarNavAddFailedDirectory, cx);
+                return;
+            }
+            Err(AddProjectPickError::Resolve(error)) => {
+                log::warn!("添加项目目录解析失败: {error}");
+                self.project_add_in_flight = false;
+                self.sync_nav_add_state(cx);
+                self.notify_sidebar_notice(crate::i18n::Message::SidebarNavAddFailedResolve, cx);
+                return;
+            }
+        };
+        self.open_project_with_completion(target, window, cx, move |result, root, _window, cx| {
+            root.project_add_in_flight = false;
+            root.sync_nav_add_state(cx);
+            if let Err(error) = result {
+                root.notify_add_project_failure(&error, cx);
+            }
+        });
+    }
+
+    /// 添加项目失败按真实阶段分类；持久写失败仍走既有全局写失败提示。
+    pub(super) fn notify_add_project_failure(
+        &self,
+        error: &AppRootError,
+        cx: &mut Context<'_, Self>,
+    ) {
+        use crate::i18n::Message;
+        let message = match error {
+            AppRootError::ProjectClosePending => Message::SidebarNavAddClosePending,
+            AppRootError::ProjectSnapshotCommitInFlight
+            | AppRootError::ProjectRelocationInFlight
+            | AppRootError::ProjectCloseRunning
+            | AppRootError::TerminalCloseRunning => Message::SidebarNavAddBlocked,
+            AppRootError::Focus(_) => Message::SidebarNavAddFailedFocus,
+            AppRootError::ProjectPath(_) => Message::SidebarNavAddFailedResolve,
+            AppRootError::Closing => Message::SidebarNavAddBlocked,
+            _ => Message::SidebarNavAddFailed,
+        };
+        self.notify_sidebar_notice(message, cx);
+    }
+
+    fn notify_sidebar_notice(&self, message: crate::i18n::Message, cx: &mut Context<'_, Self>) {
+        let language = cx.global::<crate::app_shell::config::Settings>().language;
+        let text = language.text(message).to_owned();
+        crate::notify::deliver_process_alert(
+            &crate::notify::Notification::ProcessAlert {
+                text,
+                severity: crate::notify::AlertSeverity::Warning,
+            },
+            cx,
+        );
+    }
+
+    /// 导航工具行与空态按钮共享同一在途状态。
+    fn sync_nav_add_state(&mut self, cx: &mut Context<'_, Self>) {
+        if let Some(view) = self
+            .side_views
+            .instance(slterm_workspace::SideViewId::Nav)
+            .cloned()
+        {
+            let adding = self.project_add_in_flight;
+            view.update(cx, |view, cx| view.nav_set_adding(adding, cx));
+        }
+    }
+}

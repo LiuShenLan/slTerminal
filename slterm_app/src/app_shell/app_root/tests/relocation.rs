@@ -209,6 +209,9 @@ fn project_remove_requires_hooks_drafts_resolved(cx: &mut TestAppContext) {
         })
     });
     assert!(blocked.is_ok(), "项目专属未提交草稿必须先进入决定面");
+    window
+        .update(|window, cx| root.update(cx, |root, cx| root.accept_nav_remove_confirm(window, cx)))
+        .unwrap();
     assert!(root.read_with(cx, |root, _| root.close_decision.is_some()));
     root.read_with(cx, |root, _| {
         assert!(

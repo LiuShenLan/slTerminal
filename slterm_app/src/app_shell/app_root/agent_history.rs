@@ -573,3 +573,24 @@ pub(super) fn agent_history_key_down(
         view.agent_history_restore_selected(window, cx);
     }
 }
+
+impl super::AppRoot {
+    /// 终端当前 Agent 状态：状态徽标与恢复测试共用同一仲裁事实。
+    #[allow(dead_code)] // 状态徽标归 Agent 展示接线；当前恢复测试直接核验仲裁事实。
+    pub(crate) fn terminal_agent_status(
+        &self,
+        terminal_id: slterm_workspace::TerminalId,
+        cx: &gpui::App,
+    ) -> crate::ai_agents::AgentStatus {
+        let Some(record) = self.snapshot.terminal(terminal_id) else {
+            return crate::ai_agents::AgentStatus::Unknown;
+        };
+        self.terminal_panel(record.project_id(), terminal_id, cx)
+            .and_then(|(panel_id, _)| {
+                self.agents
+                    .host(crate::gpui_terminal::PaneId(panel_id.sequence()))
+                    .map(|host| host.status())
+            })
+            .unwrap_or(crate::ai_agents::AgentStatus::Unknown)
+    }
+}

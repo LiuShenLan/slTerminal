@@ -868,6 +868,13 @@ impl Render for SideView {
                     cx.listener(move |_, _, window, cx| focus.focus(window, cx)),
                 )
             })
+            .when(id == SideViewId::Nav, |element| {
+                element.on_key_down(cx.listener(|view, event: &gpui::KeyDownEvent, _, cx| {
+                    if event.keystroke.key == "escape" {
+                        view.nav_cancel_rename(cx);
+                    }
+                }))
+            })
             .when(id == SideViewId::AgentHistory, |element| {
                 element.on_key_down(cx.listener(|view, event: &gpui::KeyDownEvent, window, cx| {
                     super::agent_history::agent_history_key_down(view, event, window, cx);

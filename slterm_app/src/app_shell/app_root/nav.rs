@@ -30,9 +30,27 @@ pub(super) struct NavProjectRow {
 
 pub(super) struct NavRuntime {
     pub(super) projects: Vec<NavProjectRow>,
-    filter: String,
-    filter_input: Option<gpui::Entity<InputState>>,
-    _filter_change: Option<Subscription>,
+    /// 添加项目在途：顶部按钮与空态按钮共享同一禁用态。
+    adding: bool,
+    rename: Option<NavRenameState>,
+}
+
+struct NavRenameState {
+    project_id: ProjectId,
+    input: gpui::Entity<InputState>,
+    _subscription: Subscription,
+    /// 真实失焦取消；进入编辑时的还焦链抖动不触发。
+    _blur: Subscription,
+}
+
+#[derive(Clone, Copy)]
+enum NavProjectMenuAction {
+    Rename,
+    MoveUp,
+    MoveDown,
+    Show,
+    Relocate,
+    Remove,
 }
 
 /// 未归属会话创建项目前的显式确认；只描述目标根，不预建项目或终端。
@@ -48,15 +66,99 @@ impl NavRuntime {
     pub(super) fn new() -> Self {
         Self {
             projects: Vec::new(),
-            filter: String::new(),
-            filter_input: None,
-            _filter_change: None,
+            adding: false,
+            rename: None,
         }
     }
+}
 
-    fn query(&self) -> String {
-        self.filter.trim().to_lowercase()
-    }
+fn nav_add_button(
+    label: String,
+    adding: bool,
+    window: &mut Window,
+    cx: &mut Context<'_, SideView>,
+) -> AnyElement {
+    let _ = window;
+    div()
+        .id("nav-add-project")
+        .debug_selector(|| "nav-add-project".to_owned())
+        .size(px(20.0))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded_md()
+        .text_sm()
+        .cursor_pointer()
+        .aria_label(label)
+        .when(adding, |button| button.opacity(0.45))
+        .when(!adding, |button| {
+            button.hover(|button| button.bg(cx.theme().list_hover))
+        })
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |view, _, window, cx| {
+                if view.nav.as_ref().is_some_and(|runtime| runtime.adding) {
+                    return;
+                }
+                view.nav_start_add(window, cx);
+            }),
+        )
+        .child("+")
+        .into_any_element()
+}
+
+fn nav_empty_state(
+    language: crate::i18n::UiLanguage,
+    adding: bool,
+    window: &mut Window,
+    cx: &mut Context<'_, SideView>,
+) -> AnyElement {
+    let _ = window;
+    div()
+        .id("nav-empty")
+        .debug_selector(|| "nav-empty".to_owned())
+        .flex_grow(1.0)
+        .flex()
+        .flex_col()
+        .items_center()
+        .justify_center()
+        .gap_2()
+        .text_sm()
+        .text_color(cx.theme().muted_foreground)
+        .child(language.text(Message::SidebarNavEmptyProjects))
+        .child(
+            div()
+                .id("nav-empty-add")
+                .debug_selector(|| "nav-empty-add".to_owned())
+                .px_2()
+                .py_1()
+                .rounded_md()
+                .border_1()
+                .border_color(cx.theme().border)
+                .text_color(cx.theme().foreground)
+                .cursor_pointer()
+                .when(adding, |button| button.opacity(0.45))
+                .when(!adding, |button| {
+                    button.hover(|button| button.bg(cx.theme().list_hover))
+                })
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|view, _, window, cx| {
+                        if view.nav.as_ref().is_some_and(|runtime| runtime.adding) {
+                            return;
+                        }
+                        view.nav_start_add(window, cx);
+                    }),
+                )
+                .child(language.text(Message::SidebarNavAddProject)),
+        )
+        .child(
+            div()
+                .debug_selector(|| "nav-empty-hint".to_owned())
+                .text_xs()
+                .child(language.text(Message::SidebarNavAddProjectHint)),
+        )
+        .into_any_element()
 }
 
 /// 项目行 + 移除按钮；点击项目激活，点击 × 走统一移除命令。
@@ -65,17 +167,18 @@ pub(super) fn render_nav(
     window: &mut Window,
     cx: &mut Context<'_, SideView>,
 ) -> gpui::AnyElement {
-    view.ensure_nav_filter_input(window, cx);
     let Some(runtime) = &view.nav else {
         return div().size_full().into_any_element();
     };
-    let query = runtime.query();
-    let filter_input = runtime.filter_input.clone();
+    let adding = runtime.adding;
+    let rename = runtime
+        .rename
+        .as_ref()
+        .map(|rename| (rename.project_id, rename.input.clone()));
     let language = cx.global::<crate::app_shell::config::Settings>().language;
     let rows = runtime
         .projects
         .iter()
-        .filter(|row| query.is_empty() || row.display_name.to_lowercase().contains(&query))
         .map(|row| (row.id, row.display_name.clone(), row.active))
         .collect::<Vec<_>>();
 
@@ -86,50 +189,62 @@ pub(super) fn render_nav(
         .size_full()
         .min_h_0()
         .debug_selector(|| "nav-panel".to_owned());
-    if let Some(input) = filter_input {
-        panel = panel.child(
-            div()
-                .px_2()
-                .py_1()
-                .debug_selector(|| "nav-filter".to_owned())
-                .child(Input::new(&input)),
-        );
-    }
-    let mut list = div()
-        .id("nav-list")
-        .flex()
-        .flex_col()
-        .flex_grow(1.0)
-        .min_h_0()
-        .overflow_y_scroll()
-        .text_sm();
+    let title = language.text(Message::SidebarNavProjectsTitle).to_owned();
+    panel = panel.child(
+        div()
+            .debug_selector(|| "nav-header".to_owned())
+            .h(px(28.0))
+            .px_2()
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .justify_between()
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(title),
+            )
+            .child(nav_add_button(
+                language.text(Message::SidebarNavAddProject).to_owned(),
+                adding,
+                window,
+                cx,
+            )),
+    );
     if rows.is_empty() {
-        let message = if query.is_empty() {
-            Message::SidebarNavEmptyProjects
-        } else {
-            Message::SidebarNavNoMatches
-        };
-        list = list.child(
-            div()
-                .px_2()
-                .py_1()
-                .text_color(cx.theme().muted_foreground)
-                .debug_selector(|| "nav-empty".to_owned())
-                .child(language.text(message)),
-        );
-    }
-    for (index, (id, display_name, active)) in rows.into_iter().enumerate() {
-        list = list.child(
-            div()
+        panel = panel.child(nav_empty_state(language, adding, window, cx));
+    } else {
+        let mut list = div()
+            .id("nav-list")
+            .flex()
+            .flex_col()
+            .flex_grow(1.0)
+            .min_h_0()
+            .overflow_y_scroll()
+            .text_sm();
+        for (index, (id, display_name, active)) in rows.into_iter().enumerate() {
+            let editing = rename
+                .as_ref()
+                .filter(|(project, _)| *project == id)
+                .map(|(_, input)| input.clone());
+            let mut row = div()
                 .id(("nav-project", index))
                 .debug_selector(move || format!("nav-project-{index}"))
-                .h(px(22.0))
+                .h(px(24.0))
                 .px_2()
                 .flex()
                 .items_center()
-                .when(active, |element| element.text_color(cx.theme().foreground))
+                .rounded_sm()
+                .when(active, |element| {
+                    element
+                        .bg(cx.theme().list_active)
+                        .text_color(cx.theme().foreground)
+                })
                 .when(!active, |element| {
-                    element.text_color(cx.theme().muted_foreground)
+                    element
+                        .text_color(cx.theme().muted_foreground)
+                        .hover(|element| element.bg(cx.theme().list_hover))
                 })
                 .on_mouse_down(
                     MouseButton::Left,
@@ -142,27 +257,35 @@ pub(super) fn render_nav(
                     cx.listener(move |view, event: &gpui::MouseDownEvent, window, cx| {
                         view.nav_open_project_menu(id, Some(event.position), window, cx);
                     }),
-                )
-                .child(div().flex_grow(1.0).child(display_name))
-                .child(
-                    div()
-                        .id(("nav-remove", index))
-                        .px_1()
-                        .cursor_pointer()
-                        .debug_selector(move || format!("nav-remove-{index}"))
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(move |view, _, window, cx| {
-                                // 移除按钮独占命中：不得把同一点击升级为项目激活。
-                                cx.stop_propagation();
-                                view.nav_remove(id, window, cx);
-                            }),
-                        )
-                        .child("×"),
-                ),
-        );
+                );
+            if let Some(input) = editing {
+                row = row.child(Input::new(&input).w_full());
+            } else {
+                row = row
+                    .child(div().flex_grow(1.0).truncate().child(display_name))
+                    .child(
+                        div()
+                            .id(("nav-remove", index))
+                            .px_1()
+                            .cursor_pointer()
+                            .aria_label(language.text(Message::SidebarNavRemoveProject))
+                            .debug_selector(move || format!("nav-remove-{index}"))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |view, _, window, cx| {
+                                    // 移除按钮独占命中：不得把同一点击升级为项目激活。
+                                    cx.stop_propagation();
+                                    view.nav_remove(id, window, cx);
+                                }),
+                            )
+                            .child("×"),
+                    );
+            }
+            list = list.child(row);
+        }
+        panel = panel.child(list);
     }
-    panel.child(list).into_any_element()
+    panel.into_any_element()
 }
 
 impl SideView {
@@ -188,7 +311,130 @@ impl SideView {
                 active,
             })
             .collect();
+        if runtime.rename.as_ref().is_some_and(|rename| {
+            !runtime
+                .projects
+                .iter()
+                .any(|row| row.id == rename.project_id)
+        }) {
+            runtime.rename = None;
+        }
         cx.notify();
+    }
+
+    /// 添加项目在途状态：两个入口共享同一禁用态。
+    pub(super) fn nav_set_adding(&mut self, adding: bool, cx: &mut Context<'_, Self>) {
+        let Some(runtime) = &mut self.nav else {
+            return;
+        };
+        if runtime.adding == adding {
+            return;
+        }
+        runtime.adding = adding;
+        cx.notify();
+    }
+
+    /// 行内重命名：Enter 提交、Escape 或失焦取消。
+    pub(super) fn nav_begin_rename(
+        &mut self,
+        project_id: ProjectId,
+        name: &str,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let Some(runtime) = &mut self.nav else {
+            return;
+        };
+        if runtime
+            .rename
+            .as_ref()
+            .is_some_and(|rename| rename.project_id == project_id)
+        {
+            return;
+        }
+        let input = cx.new(|cx| {
+            let mut state = InputState::new(window, cx);
+            state.set_value(name.to_owned(), window, cx);
+            state
+        });
+        let subscription =
+            cx.subscribe_in(&input, window, |view, _, event: &InputEvent, window, cx| {
+                if matches!(event, InputEvent::PressEnter { .. }) {
+                    view.nav_commit_rename(window, cx);
+                }
+            });
+        let focus = input.read(cx).focus_handle(cx);
+        let blur = cx.on_blur(&focus, window, |view, _, cx| {
+            view.nav_cancel_rename(cx);
+        });
+        focus.focus(window, cx);
+        runtime.rename = Some(NavRenameState {
+            project_id,
+            input,
+            _subscription: subscription,
+            _blur: blur,
+        });
+        cx.notify();
+    }
+
+    pub(super) fn nav_rename_input(&self) -> Option<gpui::Entity<InputState>> {
+        self.nav
+            .as_ref()
+            .and_then(|runtime| runtime.rename.as_ref())
+            .map(|rename| rename.input.clone())
+    }
+
+    fn nav_commit_rename(&mut self, _window: &mut Window, cx: &mut Context<'_, Self>) {
+        let Some(runtime) = &self.nav else {
+            return;
+        };
+        let Some(rename) = &runtime.rename else {
+            return;
+        };
+        let name = rename.input.read(cx).value().to_string();
+        let project_id = rename.project_id;
+        let Some(root_handle) = self.root_handle.clone() else {
+            return;
+        };
+        cx.defer(move |cx| {
+            let _ = root_handle.update(cx, |root, cx| {
+                match root.rename_project_from_request(project_id, name, cx) {
+                    Ok(()) => root.finish_nav_rename(cx),
+                    Err(error) => {
+                        log::warn!("项目重命名被拒绝: {error}");
+                        root.notify_nav_rename_rejected(cx);
+                    }
+                }
+            });
+        });
+    }
+
+    pub(super) fn nav_cancel_rename(&mut self, cx: &mut Context<'_, Self>) {
+        let Some(runtime) = &mut self.nav else {
+            return;
+        };
+        if runtime.rename.take().is_some() {
+            cx.notify();
+        }
+        if let Some(root_handle) = self.root_handle.clone() {
+            cx.defer(move |cx| {
+                let _ = root_handle.update(cx, |root, cx| root.cleanup_nav_rename_focus(cx));
+            });
+        }
+    }
+
+    fn nav_start_add(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        let Some(root_handle) = self.root_handle.clone() else {
+            return;
+        };
+        let window_handle = window.window_handle();
+        cx.defer(move |cx| {
+            let _ = window_handle.update(cx, |_, window, cx| {
+                let _ = root_handle.update(cx, |root, cx| {
+                    root.start_add_project(window, cx);
+                });
+            });
+        });
     }
 
     fn nav_open_project_menu(
@@ -211,44 +457,6 @@ impl SideView {
                 });
             });
         });
-    }
-
-    pub(super) fn nav_set_filter(&mut self, text: &str, cx: &mut Context<'_, Self>) {
-        let Some(runtime) = &mut self.nav else {
-            return;
-        };
-        if runtime.filter == text {
-            return;
-        }
-        runtime.filter = text.to_owned();
-        cx.notify();
-    }
-
-    fn ensure_nav_filter_input(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
-        if self
-            .nav
-            .as_ref()
-            .is_none_or(|runtime| runtime.filter_input.is_some())
-        {
-            return;
-        }
-        let placeholder = cx
-            .global::<crate::app_shell::config::Settings>()
-            .language
-            .text(Message::NavSearchPlaceholder)
-            .to_owned();
-        let input = cx
-            .new(|cx| gpui_component::input::InputState::new(window, cx).placeholder(placeholder));
-        let change = cx.subscribe_in(&input, window, |view, input, event: &InputEvent, _, cx| {
-            if matches!(event, InputEvent::Change) {
-                let text = input.read(cx).value().to_string();
-                view.nav_set_filter(&text, cx);
-            }
-        });
-        if let Some(runtime) = &mut self.nav {
-            runtime.filter_input = Some(input);
-            runtime._filter_change = Some(change);
-        }
     }
 
     fn nav_activate(&mut self, id: ProjectId, window: &mut Window, cx: &mut Context<'_, Self>) {
@@ -341,25 +549,73 @@ impl AppRoot {
         if self.nav_project_menu.is_some() {
             self.close_nav_project_menu(window, cx)?;
         }
-        if self.snapshot.registry().project(project_id).is_none() {
+        let projects = self.snapshot.registry().projects();
+        let Some(index) = projects
+            .iter()
+            .position(|project| project.id() == project_id)
+        else {
             return Err(super::commands::AppRootError::MissingPanel);
-        }
+        };
+        let project_count = projects.len();
         let trigger = self.focus_manager.workspace_token();
         let language = cx.global::<crate::app_shell::config::Settings>().language;
         let root = cx.weak_entity();
         let menu = PopupMenu::build(window, cx, |menu, _, _| {
-            menu.item(
-                PopupMenuItem::new(language.text(Message::NavProjectMenuRelocate)).on_click(
-                    move |_, window, cx| {
-                        let _ = root.update(cx, |this, cx| {
-                            if let Err(error) = this.close_nav_project_menu(window, cx) {
-                                log::warn!("导航项目菜单关闭失败: {error:?}");
-                            }
-                            this.start_project_relocation(project_id, window, cx);
-                        });
-                    },
+            let mut menu = menu;
+            for (message, action, disabled) in [
+                (
+                    Message::NavProjectMenuRename,
+                    NavProjectMenuAction::Rename,
+                    false,
                 ),
-            )
+                (
+                    Message::NavProjectMenuMoveUp,
+                    NavProjectMenuAction::MoveUp,
+                    index == 0,
+                ),
+                (
+                    Message::NavProjectMenuMoveDown,
+                    NavProjectMenuAction::MoveDown,
+                    index + 1 >= project_count,
+                ),
+                (
+                    Message::NavProjectMenuShow,
+                    NavProjectMenuAction::Show,
+                    false,
+                ),
+                (
+                    Message::NavProjectMenuRelocate,
+                    NavProjectMenuAction::Relocate,
+                    false,
+                ),
+                (
+                    Message::NavProjectMenuRemove,
+                    NavProjectMenuAction::Remove,
+                    false,
+                ),
+            ] {
+                let root = root.clone();
+                menu = menu.item(
+                    PopupMenuItem::new(language.text(message))
+                        .disabled(disabled)
+                        .on_click(move |_, window, cx| {
+                            let _ = root.update(cx, |this, cx| {
+                                if let Err(error) = this.close_nav_project_menu(window, cx) {
+                                    log::warn!("导航项目菜单关闭失败: {error:?}");
+                                }
+                                this.run_nav_project_menu_action(
+                                    project_id,
+                                    action,
+                                    index,
+                                    project_count,
+                                    window,
+                                    cx,
+                                );
+                            });
+                        }),
+                );
+            }
+            menu
         });
         let registration =
             self.focus_manager
@@ -1008,6 +1264,345 @@ impl AppRoot {
             )
             .with_priority(1)
             .into_any_element(),
+        )
+    }
+}
+
+impl AppRoot {
+    fn run_nav_project_menu_action(
+        &mut self,
+        project_id: ProjectId,
+        action: NavProjectMenuAction,
+        index: usize,
+        project_count: usize,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        match action {
+            NavProjectMenuAction::Rename => {
+                // 等模态收合与还焦结算后再接管输入框焦点，避免立即被还焦链抢走。
+                let window_handle = window.window_handle();
+                let weak = cx.weak_entity();
+                cx.defer(move |cx| {
+                    let _ = window_handle.update(cx, |_, window, cx| {
+                        let _ = weak.update(cx, |root, cx| {
+                            if let Err(error) = root.begin_nav_rename(project_id, window, cx) {
+                                log::warn!("项目重命名入口失败: {error}");
+                                root.notify_nav_rename_rejected(cx);
+                            }
+                        });
+                    });
+                });
+            }
+            NavProjectMenuAction::MoveUp => {
+                self.move_nav_project(project_id, index.saturating_sub(1), cx)
+            }
+            NavProjectMenuAction::MoveDown => self.move_nav_project(
+                project_id,
+                (index + 1).min(project_count.saturating_sub(1)),
+                cx,
+            ),
+            NavProjectMenuAction::Show => {
+                if let Err(error) = self.reveal_project_in_explorer(project_id, cx) {
+                    log::warn!("在资源管理器中显示项目根失败: {error}");
+                    self.notify_nav_show_failed(cx);
+                }
+            }
+            NavProjectMenuAction::Relocate => self.start_project_relocation(project_id, window, cx),
+            NavProjectMenuAction::Remove => {
+                if let Err(error) = self.remove_project(project_id, window, cx) {
+                    log::warn!("项目移除确认面打开失败: {error}");
+                }
+            }
+        }
+    }
+
+    /// 上移/下移复用唯一排序转换；持久写失败经全局写失败提示。
+    fn move_nav_project(
+        &mut self,
+        project_id: ProjectId,
+        new_index: usize,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if let Err(error) = self.move_project_from_request(project_id, new_index, cx) {
+            use super::commands::AppRootError;
+            let message = match error {
+                AppRootError::ProjectSnapshotCommitInFlight
+                | AppRootError::ProjectRelocationInFlight
+                | AppRootError::ProjectCloseRunning
+                | AppRootError::TerminalCloseRunning => Message::NavMoveBlocked,
+                _ => Message::NavMoveFailed,
+            };
+            log::warn!("项目排序失败: {error}");
+            self.notify_nav_notice(message, cx);
+        }
+    }
+
+    pub(super) fn begin_nav_rename(
+        &mut self,
+        project_id: ProjectId,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) -> Result<(), super::commands::AppRootError> {
+        #[allow(unreachable_code)]
+        let Some(project) = self.snapshot.registry().project(project_id) else {
+            return Err(super::commands::AppRootError::MissingPanel);
+        };
+        let name = project.display_name().to_owned();
+        let Some(view) = self
+            .side_views
+            .instance(slterm_workspace::SideViewId::Nav)
+            .cloned()
+        else {
+            return Err(super::commands::AppRootError::MissingPanel);
+        };
+        view.update(cx, |view, cx| {
+            view.nav_begin_rename(project_id, &name, window, cx)
+        });
+        let Some(handle) = view
+            .read(cx)
+            .nav_rename_input()
+            .map(|input| input.read(cx).focus_handle(cx))
+        else {
+            return Err(super::commands::AppRootError::MissingPanel);
+        };
+        // 注册输入框焦点节点，避免焦点治理把未注册子控件快速还原。
+        let registration = self.focus_manager.register(
+            &handle,
+            self.focus_manager.workspace_token(),
+            None,
+            true,
+        )?;
+        let token = registration.token();
+        self.nav_rename_focus = Some(registration);
+        if let Err(error) = self.focus_manager.request_focus(token, window, cx) {
+            self.cleanup_nav_rename_focus(cx);
+            if let Some(view) = self
+                .side_views
+                .instance(slterm_workspace::SideViewId::Nav)
+                .cloned()
+            {
+                view.update(cx, |view, cx| view.nav_cancel_rename(cx));
+            }
+            return Err(error.into());
+        }
+        Ok(())
+    }
+
+    pub(super) fn finish_nav_rename(&mut self, cx: &mut Context<'_, Self>) {
+        self.cleanup_nav_rename_focus(cx);
+        if let Some(view) = self
+            .side_views
+            .instance(slterm_workspace::SideViewId::Nav)
+            .cloned()
+        {
+            view.update(cx, |view, cx| view.nav_cancel_rename(cx));
+        }
+    }
+
+    pub(super) fn cleanup_nav_rename_focus(&mut self, cx: &mut Context<'_, Self>) {
+        if let Some(registration) = self.nav_rename_focus.take() {
+            let _ = self.focus_manager.unregister(registration.token());
+            cx.notify();
+        }
+    }
+
+    pub(super) fn notify_nav_rename_rejected(&self, cx: &mut Context<'_, Self>) {
+        self.notify_nav_notice(Message::NavRenameRejected, cx);
+    }
+
+    fn notify_nav_show_failed(&self, cx: &mut Context<'_, Self>) {
+        self.notify_nav_notice(Message::NavShowFailed, cx);
+    }
+
+    fn notify_nav_notice(&self, message: Message, cx: &mut Context<'_, Self>) {
+        let language = cx.global::<crate::app_shell::config::Settings>().language;
+        let text = language.text(message).to_owned();
+        crate::notify::deliver_process_alert(
+            &crate::notify::Notification::ProcessAlert {
+                text,
+                severity: crate::notify::AlertSeverity::Warning,
+            },
+            cx,
+        );
+    }
+
+    /// 平台目录定位：阻塞调用只在后台执行体，失败只给封闭提示。
+    pub(super) fn reveal_project_in_explorer(
+        &mut self,
+        project_id: ProjectId,
+        cx: &mut Context<'_, Self>,
+    ) -> Result<(), super::commands::AppRootError> {
+        let Some(root) = self
+            .snapshot
+            .registry()
+            .project(project_id)
+            .map(|project| project.root().as_path().to_path_buf())
+        else {
+            return Err(super::commands::AppRootError::MissingPanel);
+        };
+        let task = TaskId::ProjectReveal(project_id);
+        if self.tasks.is_registered(task) {
+            return Ok(());
+        }
+        let windows = self.windows.clone();
+        let executor = cx.background_executor().clone();
+        let registration = self
+            .tasks
+            .register_with(task, CancellationToken::new(), move || {
+                let revealed = executor.spawn(async move { windows.reveal_in_explorer(&root) });
+                cx.spawn(async move |this, cx| {
+                    let revealed = revealed.await;
+                    let _ = this.update(cx, |root, cx| {
+                        root.tasks.complete(task);
+                        if let Err(error) = revealed {
+                            log::warn!("在资源管理器中定位项目根失败: {error}");
+                            root.notify_nav_show_failed(cx);
+                        }
+                    });
+                })
+            });
+        if registration.is_err() {
+            log::debug!("在资源管理器中显示任务未登记");
+        }
+        Ok(())
+    }
+
+    pub(super) fn cancel_nav_remove_confirm(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) -> Result<(), super::commands::AppRootError> {
+        let Some(confirm) = self.nav_remove_confirm.take() else {
+            return Ok(());
+        };
+        let close = self.focus_manager.close_modal(window, cx);
+        let unregister = self.focus_manager.unregister(confirm.registration.token());
+        cx.notify();
+        close?;
+        unregister?;
+        Ok(())
+    }
+
+    pub(super) fn accept_nav_remove_confirm(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) -> Result<(), super::commands::AppRootError> {
+        let Some(confirm) = self.nav_remove_confirm.take() else {
+            return Ok(());
+        };
+        let close = self.focus_manager.close_modal(window, cx);
+        let unregister = self.focus_manager.unregister(confirm.registration.token());
+        cx.notify();
+        close?;
+        unregister?;
+        self.remove_project_confirmed(confirm.project_id, window, cx)
+    }
+
+    /// 项目移除二次确认：项目名与将关闭终端数来自唯一项目快照。
+    pub(super) fn render_nav_remove_confirm(&self, cx: &Context<'_, Self>) -> Option<AnyElement> {
+        let confirm = self.nav_remove_confirm.as_ref()?;
+        let language = cx.global::<crate::app_shell::config::Settings>().language;
+        let project = self.snapshot.registry().project(confirm.project_id)?;
+        let count = self
+            .snapshot
+            .terminals()
+            .filter(|terminal| terminal.project_id() == confirm.project_id)
+            .count();
+        let detail = language.format(
+            Message::NavRemoveConfirmDetail,
+            &[
+                ("name", project.display_name()),
+                ("count", &count.to_string()),
+            ],
+        );
+        let dialog = div()
+            .debug_selector(|| "nav-remove-confirm".to_owned())
+            .track_focus(&confirm.focus_handle)
+            .on_key_down(cx.listener(|root, event: &gpui::KeyDownEvent, window, cx| {
+                if event.keystroke.key == "escape"
+                    && let Err(error) = root.cancel_nav_remove_confirm(window, cx)
+                {
+                    log::warn!("项目移除确认取消失败: {error:?}");
+                }
+            }))
+            .w(px(420.0))
+            .p_4()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .bg(cx.theme().background)
+            .border_1()
+            .border_color(cx.theme().border)
+            .text_color(cx.theme().foreground)
+            .child(
+                div()
+                    .text_sm()
+                    .child(language.text(Message::NavRemoveConfirmTitle)),
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(detail),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .justify_end()
+                    .gap_2()
+                    .child(
+                        div()
+                            .id("nav-remove-cancel")
+                            .debug_selector(|| "nav-remove-cancel".to_owned())
+                            .cursor_pointer()
+                            .px_2()
+                            .child(language.text(Message::EditorCancel))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|root, _, window, cx| {
+                                    if let Err(error) = root.cancel_nav_remove_confirm(window, cx) {
+                                        log::warn!("项目移除确认取消失败: {error:?}");
+                                    }
+                                }),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .id("nav-remove-accept")
+                            .debug_selector(|| "nav-remove-accept".to_owned())
+                            .cursor_pointer()
+                            .px_2()
+                            .child(language.text(Message::NavRemoveConfirmAccept))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|root, _, window, cx| {
+                                    if let Err(error) = root.accept_nav_remove_confirm(window, cx) {
+                                        log::warn!("项目移除确认失败: {error:?}");
+                                    }
+                                }),
+                            ),
+                    ),
+            );
+        Some(
+            div()
+                .absolute()
+                .inset_0()
+                .occlude()
+                .bg(cx.theme().background.opacity(0.7))
+                .child(
+                    div()
+                        .absolute()
+                        .top(px(120.0))
+                        .left_0()
+                        .right_0()
+                        .flex()
+                        .justify_center()
+                        .child(dialog),
+                )
+                .into_any_element(),
         )
     }
 }

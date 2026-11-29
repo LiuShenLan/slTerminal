@@ -1332,6 +1332,7 @@ fn side_view_shortcut_bindings_cover_all_registered_views(cx: &mut TestAppContex
         ("ctrl-shift-n", SideViewId::Nav),
         ("ctrl-shift-e", SideViewId::Explorer),
         ("ctrl-shift-g", SideViewId::Commit),
+        ("ctrl-shift-h", SideViewId::AgentHistory),
         ("ctrl-shift-i", SideViewId::AgentFiles),
     ] {
         window.simulate_keystrokes(keys);

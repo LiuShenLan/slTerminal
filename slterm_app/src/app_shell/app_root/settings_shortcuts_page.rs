@@ -189,9 +189,10 @@ impl SettingsView {
             let slug = group_slug(group);
             let mut merged: Vec<(CommandId, Vec<&'static str>)> = Vec::new();
             for definition in CommandRegistry::shortcut_definitions(group) {
+                let key = (!definition.keystroke.is_empty()).then_some(definition.keystroke);
                 match merged.iter_mut().find(|(id, _)| *id == definition.id) {
-                    Some((_, keys)) => keys.push(definition.keystroke),
-                    None => merged.push((definition.id, vec![definition.keystroke])),
+                    Some((_, keys)) => keys.extend(key),
+                    None => merged.push((definition.id, key.into_iter().collect())),
                 }
             }
             let mut section = div()
@@ -254,7 +255,7 @@ impl SettingsView {
                 } else {
                     defaults.iter().map(|combo| (*combo).to_owned()).collect()
                 };
-                let keys = if unbound {
+                let keys = if unbound || combos.is_empty() {
                     language
                         .text(Message::SettingsInteractionKeybindUnbound)
                         .to_string()

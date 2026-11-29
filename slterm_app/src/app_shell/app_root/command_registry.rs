@@ -25,15 +25,16 @@ use super::explorer::{
     ExplorerSelectAll,
 };
 use super::{
-    ActivateAgentFiles, ActivateCommit, ActivateExplorer, ActivateNav, ActivateSideButton,
-    AdjustSidebarRatioDown, AdjustSidebarRatioDownLarge, AdjustSidebarRatioUp,
-    AdjustSidebarRatioUpLarge, AdjustSidebarWidthLeft, AdjustSidebarWidthLeftLarge,
-    AdjustSidebarWidthRight, AdjustSidebarWidthRightLarge, AdjustSplitDown, AdjustSplitLeft,
-    AdjustSplitRight, AdjustSplitUp, AppRoot, CloseActivePanel, CloseActiveTerminal,
-    FocusActivityBar, FocusFirstSideButton, FocusLastSideButton, FocusNextPanel,
-    FocusNextSideButton, FocusPreviousPanel, FocusPreviousSideButton, NewTerminal, OpenLayoutMenu,
-    OpenSettings, OpenSideButtonMenu, ReconnectTerminal, ResetSidebarRatio, ResetSidebarWidth,
-    SplitDown, SplitRight, ToggleSidebar,
+    ActivateAgentFiles, ActivateAgentHistory, ActivateCommit, ActivateExplorer, ActivateNav,
+    ActivateSideButton, AddProject, AdjustSidebarRatioDown, AdjustSidebarRatioDownLarge,
+    AdjustSidebarRatioUp, AdjustSidebarRatioUpLarge, AdjustSidebarWidthLeft,
+    AdjustSidebarWidthLeftLarge, AdjustSidebarWidthRight, AdjustSidebarWidthRightLarge,
+    AdjustSplitDown, AdjustSplitLeft, AdjustSplitRight, AdjustSplitUp, AppRoot, CloseActivePanel,
+    CloseActiveTerminal, FocusActivityBar, FocusFirstSideButton, FocusLastSideButton,
+    FocusNextPanel, FocusNextSideButton, FocusPreviousPanel, FocusPreviousSideButton, MoveProject,
+    NewTerminal, OpenLayoutMenu, OpenSettings, OpenSideButtonMenu, ReconnectTerminal,
+    RenameProject, ResetSidebarRatio, ResetSidebarWidth, ShowProjectInExplorer, SplitDown,
+    SplitRight, ToggleSidebar,
     commands::AppRootError,
     focus_manager::FocusError,
     sidebar::{SideButtonCommand, SideButtonNavigation, SidebarGeometryCommand},
@@ -58,6 +59,7 @@ pub(crate) enum CommandId {
     FocusPreviousPanel,
     OpenLayoutMenu,
     OpenSettings,
+    AddProject,
     MoveView,
     MergeGroups,
     SplitView,
@@ -67,13 +69,13 @@ pub(crate) enum CommandId {
     ResizeSplitDown,
     FocusSplitDivider,
     RemoveProject,
-    #[allow(dead_code)] // 导航树选中项入口由导航视图接线。
     RenameProject,
-    #[allow(dead_code)] // 导航树选中项入口由导航视图接线。
     MoveProject,
+    ShowProjectInExplorer,
     ActivateNavView,
     ActivateExplorerView,
     ActivateCommitView,
+    ActivateAgentHistoryView,
     ActivateAgentFilesView,
     ToggleSidebar,
     FocusActivityBar,
@@ -139,6 +141,7 @@ impl CommandId {
             Self::FocusPreviousPanel => "command.focus-previous-panel",
             Self::OpenLayoutMenu => "command.open-layout-menu",
             Self::OpenSettings => "command.open-settings",
+            Self::AddProject => "command.add-project",
             Self::MoveView => "command.move-view",
             Self::MergeGroups => "command.merge-groups",
             Self::SplitView => "command.split-view",
@@ -150,9 +153,11 @@ impl CommandId {
             Self::RemoveProject => "command.remove-project",
             Self::RenameProject => "command.rename-project",
             Self::MoveProject => "command.move-project",
+            Self::ShowProjectInExplorer => "command.show-project-in-explorer",
             Self::ActivateNavView => "command.activate-nav-view",
             Self::ActivateExplorerView => "command.activate-explorer-view",
             Self::ActivateCommitView => "command.activate-commit-view",
+            Self::ActivateAgentHistoryView => "command.activate-agent-history-view",
             Self::ActivateAgentFilesView => "command.activate-agent-files-view",
             Self::ToggleSidebar => "command.toggle-sidebar",
             Self::FocusActivityBar => "command.focus-activity-bar",
@@ -217,6 +222,7 @@ impl CommandId {
             "command.focus-previous-panel" => Some(Self::FocusPreviousPanel),
             "command.open-layout-menu" => Some(Self::OpenLayoutMenu),
             "command.open-settings" => Some(Self::OpenSettings),
+            "command.add-project" => Some(Self::AddProject),
             "command.move-view" => Some(Self::MoveView),
             "command.merge-groups" => Some(Self::MergeGroups),
             "command.split-view" => Some(Self::SplitView),
@@ -228,9 +234,11 @@ impl CommandId {
             "command.remove-project" => Some(Self::RemoveProject),
             "command.rename-project" => Some(Self::RenameProject),
             "command.move-project" => Some(Self::MoveProject),
+            "command.show-project-in-explorer" => Some(Self::ShowProjectInExplorer),
             "command.activate-nav-view" => Some(Self::ActivateNavView),
             "command.activate-explorer-view" => Some(Self::ActivateExplorerView),
             "command.activate-commit-view" => Some(Self::ActivateCommitView),
+            "command.activate-agent-history-view" => Some(Self::ActivateAgentHistoryView),
             "command.activate-agent-files-view" => Some(Self::ActivateAgentFilesView),
             "command.toggle-sidebar" => Some(Self::ToggleSidebar),
             "command.focus-activity-bar" => Some(Self::FocusActivityBar),
@@ -401,13 +409,44 @@ pub(crate) struct CommandDefinition {
     action: fn() -> Box<dyn Action>,
 }
 
-const APPLICATION_DEFINITIONS: [CommandDefinition; 1] = [CommandDefinition {
-    id: CommandId::OpenSettings,
-    target: CommandTarget::Focused,
-    keystroke: "ctrl-,",
-    context: None,
-    action: || Box::new(OpenSettings),
-}];
+const APPLICATION_DEFINITIONS: [CommandDefinition; 5] = [
+    CommandDefinition {
+        id: CommandId::OpenSettings,
+        target: CommandTarget::Focused,
+        keystroke: "ctrl-,",
+        context: None,
+        action: || Box::new(OpenSettings),
+    },
+    CommandDefinition {
+        id: CommandId::AddProject,
+        target: CommandTarget::Focused,
+        keystroke: "ctrl-alt-o",
+        context: None,
+        action: || Box::new(AddProject),
+    },
+    // 无默认键：仅进入命令目录供用户显式绑定。
+    CommandDefinition {
+        id: CommandId::RenameProject,
+        target: CommandTarget::Focused,
+        keystroke: "",
+        context: None,
+        action: || Box::new(RenameProject),
+    },
+    CommandDefinition {
+        id: CommandId::MoveProject,
+        target: CommandTarget::Focused,
+        keystroke: "",
+        context: None,
+        action: || Box::new(MoveProject),
+    },
+    CommandDefinition {
+        id: CommandId::ShowProjectInExplorer,
+        target: CommandTarget::Focused,
+        keystroke: "",
+        context: None,
+        action: || Box::new(ShowProjectInExplorer),
+    },
+];
 
 const TERMINAL_DEFINITIONS: [CommandDefinition; 6] = [
     CommandDefinition {
@@ -509,7 +548,7 @@ const LAYOUT_DEFINITIONS: [CommandDefinition; 5] = [
     },
 ];
 
-const SIDEBAR_DEFINITIONS: [CommandDefinition; 23] = [
+const SIDEBAR_DEFINITIONS: [CommandDefinition; 24] = [
     CommandDefinition {
         id: CommandId::ToggleSidebar,
         target: CommandTarget::Focused,
@@ -537,6 +576,13 @@ const SIDEBAR_DEFINITIONS: [CommandDefinition; 23] = [
         keystroke: "ctrl-shift-g",
         context: None,
         action: || Box::new(ActivateCommit),
+    },
+    CommandDefinition {
+        id: CommandId::ActivateAgentHistoryView,
+        target: CommandTarget::SideView(SideViewId::AgentHistory),
+        keystroke: "ctrl-shift-h",
+        context: None,
+        action: || Box::new(ActivateAgentHistory),
     },
     CommandDefinition {
         id: CommandId::ActivateAgentFilesView,
@@ -902,6 +948,10 @@ impl CommandId {
         use crate::i18n::Message;
         match self {
             Self::OpenSettings => Some(Message::SettingsShortcutsOpenSettings),
+            Self::AddProject => Some(Message::SettingsShortcutsAddProject),
+            Self::RenameProject => Some(Message::SettingsShortcutsRenameProject),
+            Self::MoveProject => Some(Message::SettingsShortcutsMoveProject),
+            Self::ShowProjectInExplorer => Some(Message::SettingsShortcutsShowProjectInExplorer),
             Self::NewTerminal => Some(Message::SettingsShortcutsNewTerminal),
             Self::SplitRight => Some(Message::SettingsShortcutsSplitRight),
             Self::SplitDown => Some(Message::SettingsShortcutsSplitDown),
@@ -919,6 +969,7 @@ impl CommandId {
             Self::ActivateNavView => Some(Message::SidebarViewNav),
             Self::ActivateExplorerView => Some(Message::SidebarViewExplorer),
             Self::ActivateCommitView => Some(Message::SidebarViewCommit),
+            Self::ActivateAgentHistoryView => Some(Message::SidebarViewAgentHistory),
             Self::ActivateAgentFilesView => Some(Message::SidebarViewAgentFiles),
             Self::FocusActivityBar => Some(Message::SettingsShortcutsFocusActivityBar),
             Self::FocusNextSideButton => Some(Message::SettingsShortcutsFocusNextSideButton),
@@ -1106,6 +1157,10 @@ impl CommandRegistry {
                 )),
                 "命令定义不得重复"
             );
+            // 空组合表示无默认键：只作为命令目录条目，等待用户显式绑定。
+            if definition.keystroke.is_empty() {
+                continue;
+            }
             assert!(
                 bindings.insert((definition.keystroke, definition.context)),
                 "默认键位与上下文不得重复"
@@ -1209,19 +1264,70 @@ impl CommandRegistry {
             return Err(AppRootError::MissingPanel);
         }
         if project_metadata_command {
-            let CommandTarget::Project(project_id) = target else {
-                return Err(AppRootError::UnexpectedParameters);
+            let project_id = match target {
+                CommandTarget::Project(project_id) => project_id,
+                // 用户把无默认键命令绑定到键盘时作用于活跃项目。
+                CommandTarget::Focused => root
+                    .snapshot
+                    .registry()
+                    .active()
+                    .ok_or(AppRootError::ProjectNotActive)?,
+                _ => return Err(AppRootError::UnexpectedParameters),
             };
             return match (id, parameters) {
                 (CommandId::RenameProject, Some(CommandParameters::RenameProject { name })) => root
                     .rename_project_from_request(project_id, name, cx)
                     .map(|()| CommandOutcome::Completed),
+                (CommandId::RenameProject, None) => {
+                    root.begin_nav_rename(project_id, window, cx)?;
+                    Ok(CommandOutcome::Completed)
+                }
                 (CommandId::MoveProject, Some(CommandParameters::MoveProject { new_index })) => {
                     root.move_project_from_request(project_id, new_index, cx)
                         .map(|()| CommandOutcome::Completed)
                 }
+                (CommandId::MoveProject, None) => {
+                    let current = root
+                        .snapshot
+                        .registry()
+                        .projects()
+                        .iter()
+                        .position(|project| project.id() == project_id)
+                        .ok_or(AppRootError::MissingPanel)?;
+                    let target_index = current.saturating_sub(1);
+                    if target_index == current {
+                        Ok(CommandOutcome::Completed)
+                    } else {
+                        root.move_project_from_request(project_id, target_index, cx)
+                            .map(|()| CommandOutcome::Completed)
+                    }
+                }
                 _ => Err(AppRootError::UnexpectedParameters),
             };
+        }
+        if id == CommandId::ShowProjectInExplorer {
+            if parameters.is_some() {
+                return Err(AppRootError::UnexpectedParameters);
+            }
+            let project_id = match target {
+                CommandTarget::Project(project_id) => project_id,
+                CommandTarget::Focused => root
+                    .snapshot
+                    .registry()
+                    .active()
+                    .ok_or(AppRootError::ProjectNotActive)?,
+                _ => return Err(AppRootError::UnexpectedParameters),
+            };
+            return root
+                .reveal_project_in_explorer(project_id, cx)
+                .map(|()| CommandOutcome::Completed);
+        }
+        if id == CommandId::AddProject {
+            if !matches!(target, CommandTarget::Focused) || parameters.is_some() {
+                return Err(AppRootError::UnexpectedParameters);
+            }
+            root.start_add_project(window, cx);
+            return Ok(CommandOutcome::Completed);
         }
         if id == CommandId::RemoveProject {
             let CommandTarget::Project(project_id) = target else {
@@ -1247,6 +1353,7 @@ impl CommandRegistry {
             CommandId::ActivateNavView
                 | CommandId::ActivateExplorerView
                 | CommandId::ActivateCommitView
+                | CommandId::ActivateAgentHistoryView
                 | CommandId::ActivateAgentFilesView
         ) {
             let CommandTarget::SideView(view) = target else {

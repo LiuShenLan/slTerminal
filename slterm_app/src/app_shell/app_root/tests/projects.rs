@@ -157,7 +157,7 @@ fn project_rename_and_reorder_preserve_identity_layout_and_instances(cx: &mut Te
             root.execute_command(
                 CommandId::RenameProject,
                 CommandSource::Application,
-                CommandTarget::Focused,
+                CommandTarget::SideView(SideViewId::Nav),
                 Some(CommandParameters::RenameProject {
                     name: "wrong-target".to_owned(),
                 }),
