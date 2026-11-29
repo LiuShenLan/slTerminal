@@ -2,6 +2,8 @@ use slterm_workspace::SideViewId;
 
 use crate::{ButtonPlacement, SideSlot, SidebarError, SidebarState, SidebarTransition};
 
+type OrganizationOperation = Box<dyn Fn(&mut SidebarState)>;
+
 fn assert_transition(
     transition: &SidebarTransition,
     opened: &[SideViewId],
@@ -396,7 +398,7 @@ fn organization_restore_defaults_clears_removed_entries() {
 #[test]
 fn organization_transitions_keep_dto_invariant() {
     let mut state = SidebarState::default();
-    let operations: Vec<Box<dyn Fn(&mut SidebarState)>> = vec![
+    let operations: Vec<OrganizationOperation> = vec![
         Box::new(|state| {
             state.set_button_hidden(SideViewId::Explorer, true);
         }),

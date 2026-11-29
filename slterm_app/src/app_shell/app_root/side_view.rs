@@ -13,7 +13,8 @@ use gpui::{
 };
 use slterm_sidebar::{SideViewState, SidebarRecoveryError, SidebarState, side_view_state_schema};
 use slterm_workspace::{
-    ProjectId, ProjectSnapshot, SideViewId, ViewState, ViewStateError, ViewStateRegistry,
+    ProjectId, ProjectSnapshot, SideViewId, ViewState, ViewStateError, ViewStateRecovery,
+    ViewStateRegistry,
 };
 
 use super::AppRoot;
@@ -73,6 +74,10 @@ pub(crate) struct AppRootPersistence {
     quarantine: crate::history_quarantine::persist::QuarantineSnapshot,
     /// 本地数据根；隔离区动作只用它拼应用管理目录。
     local_root: Option<PathBuf>,
+    /// 启动期按 schema 最小修复成功的侧栏记录数。
+    repaired_side_view_count: usize,
+    /// 启动期无法修复、保留原记录的侧栏记录数。
+    damaged_side_view_count: usize,
 }
 
 impl AppRootPersistence {
@@ -318,23 +323,71 @@ impl AppRootPersistence {
                         persistence.cache.borrow_mut().insert(id, state);
                     }
                     Err(error) => {
-                        persistence.recovery_warning_count += 1;
+                        persistence.damaged_side_view_count += 1;
                         log::warn!("could not decode SideView ViewState: {error:?}");
                         persistence.write_barriers.borrow_mut().insert(id);
                     }
                 },
                 Ok(None) => {}
-                Err(crate::persistence::view_state::ViewStateStoreError::ViewState(
-                    ViewStateError::OutdatedVersion,
-                )) if id == SideViewId::AgentFiles => {
-                    // 旧版根身份按无记录处理；不设写屏障，显式编辑以新版本覆盖。
-                    persistence.agent_files_version_reset = true;
-                    log::warn!("AgentFiles ViewState DTO version is outdated; using defaults");
-                }
                 Err(error) => {
-                    persistence.recovery_warning_count += 1;
-                    log::warn!("could not restore SideView ViewState: {error}");
-                    persistence.write_barriers.borrow_mut().insert(id);
+                    let recovered = store.raw_view_state(&key).ok().flatten().map(|(raw, _)| {
+                        ViewState::recover_canonical_json(&raw, &key, &persistence.registry)
+                    });
+                    match recovered {
+                        Some(ViewStateRecovery::Repaired(state)) => {
+                            match SideViewState::from_view_state(id, state.clone()) {
+                                Ok(side_state) => {
+                                    persistence.cache.borrow_mut().insert(id, side_state);
+                                    persistence.repaired_side_view_count += 1;
+                                    if let Some(writer) = &persistence.writer {
+                                        match writer.save_view_state(&key, &state) {
+                                            Ok(()) => {
+                                                crate::audit::record(crate::audit::AuditEvent::new(
+                                                    "view_state_repair",
+                                                    "startup",
+                                                    crate::audit::AuditResult::Ok,
+                                                ))
+                                            }
+                                            Err(repair_error) => {
+                                                persistence.write_barriers.borrow_mut().insert(id);
+                                                crate::audit::record(
+                                                    crate::audit::AuditEvent::new(
+                                                        "view_state_repair",
+                                                        "startup",
+                                                        crate::audit::AuditResult::Error,
+                                                    ),
+                                                );
+                                                log::warn!(
+                                                    "could not queue repaired SideView ViewState: {repair_error}"
+                                                );
+                                            }
+                                        }
+                                    }
+                                }
+                                Err(decode_error) => {
+                                    persistence.damaged_side_view_count += 1;
+                                    log::warn!(
+                                        "could not decode repaired SideView ViewState: {decode_error:?}"
+                                    );
+                                    persistence.write_barriers.borrow_mut().insert(id);
+                                }
+                            }
+                        }
+                        Some(ViewStateRecovery::OutdatedVersion)
+                            if id == SideViewId::AgentFiles =>
+                        {
+                            // 旧版根身份按无记录处理；不设写屏障，显式编辑以新版本覆盖。
+                            persistence.agent_files_version_reset = true;
+                            log::warn!(
+                                "AgentFiles ViewState DTO version is outdated; using defaults"
+                            );
+                        }
+                        _ => {
+                            persistence.damaged_side_view_count += 1;
+                            log::warn!("could not restore SideView ViewState: {error}");
+                            persistence.write_barriers.borrow_mut().insert(id);
+                        }
+                    }
                 }
             }
         }
@@ -354,6 +407,16 @@ impl AppRootPersistence {
     /// 旧版 Agent 文件根身份按无记录处理；与损坏修复计数分开提示。
     pub(crate) const fn agent_files_version_reset(&self) -> bool {
         self.agent_files_version_reset
+    }
+
+    /// 启动期成功按最小 schema 修复的侧栏记录数。
+    pub(crate) const fn repaired_side_view_count(&self) -> usize {
+        self.repaired_side_view_count
+    }
+
+    /// 启动期无法修复、保留原记录的侧栏记录数。
+    pub(crate) const fn damaged_side_view_count(&self) -> usize {
+        self.damaged_side_view_count
     }
 
     /// 视图关闭时的显式状态编辑：复用同一 cache、屏障与写队列。
@@ -413,6 +476,8 @@ impl AppRootPersistence {
             recovery_warning_count: 0,
             sidebar_version_reset: false,
             agent_files_version_reset: false,
+            repaired_side_view_count: 0,
+            damaged_side_view_count: 0,
             quarantine: crate::history_quarantine::persist::QuarantineSnapshot::default(),
             local_root: None,
         }
@@ -1100,6 +1165,59 @@ mod side_view_state_persistence_tests {
         assert_eq!(explorer.project(project).unwrap().scroll(), 42.0);
     }
 
+    /// 修复结果经唯一写线程以新 revision 落盘，下次启动不再重复修复。
+    #[test]
+    fn side_view_repair_is_queued_and_next_load_does_not_repair() {
+        let temp = tempfile::tempdir().unwrap();
+        let paths = paths(&temp);
+        let registry = workspace_view_state_registry();
+        let persisted = persisted_nav(&registry);
+        let mut store = WorkspaceDatabase::open(&paths).unwrap();
+        store
+            .save_view_state(
+                &ViewKey::SideView {
+                    side_view_id: SideViewId::Nav,
+                },
+                &persisted,
+            )
+            .unwrap();
+        drop(store);
+        let raw = r#"{"kind":"side_view","state":{"projects":[],"scroll":42.0,"future":true},"version":1}"#;
+        rusqlite::Connection::open(paths.workspace_db_path())
+            .unwrap()
+            .execute(
+                "UPDATE view_states SET state_json = ?1 WHERE scope = 'application'",
+                [raw],
+            )
+            .unwrap();
+        let writer = WorkspaceWriter::start(paths.clone()).unwrap();
+
+        let persistence = AppRootPersistence::load(&paths, Some(writer.client()));
+        assert_eq!(persistence.repaired_side_view_count(), 1);
+        writer.flush().unwrap();
+        drop(persistence);
+
+        let reloaded = AppRootPersistence::load(&paths, None);
+        assert_eq!(reloaded.repaired_side_view_count(), 0);
+        assert_eq!(reloaded.damaged_side_view_count(), 0);
+        let SideViewState::Nav(nav) = &reloaded.cache.borrow()[&SideViewId::Nav] else {
+            panic!("修复后的 Nav 必须可恢复");
+        };
+        assert_eq!(nav.scroll(), 42.0);
+        let stored = WorkspaceDatabase::open(&paths)
+            .unwrap()
+            .view_state(
+                &ViewKey::SideView {
+                    side_view_id: SideViewId::Nav,
+                },
+                &reloaded.registry,
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(stored.revision, 1, "修复提交必须推进 revision");
+        assert_eq!(stored.state.state()["projects"], json!([]));
+    }
+
     #[test]
     fn project_cleanup_with_write_barrier_drops_stale_final_partition() {
         let persistence = AppRootPersistence::empty(None);
@@ -1235,10 +1353,12 @@ mod side_view_state_persistence_tests {
         drop(connection);
 
         let persistence = AppRootPersistence::load(&paths, None);
-        assert!(
-            persistence.recovery_warning_count() >= 1,
-            "解码失败必须计入聚合提示"
+        assert_eq!(
+            persistence.damaged_side_view_count(),
+            1,
+            "无法修复的侧栏状态必须独立计数"
         );
+        assert_eq!(persistence.recovery_warning_count(), 0);
         assert!(!persistence.cache.borrow().contains_key(&SideViewId::Nav));
         assert!(
             persistence
@@ -1246,6 +1366,49 @@ mod side_view_state_persistence_tests {
                 .borrow()
                 .contains(&SideViewId::Nav)
         );
+    }
+
+    /// 含未知字段的侧栏状态按最小 schema 修复，保留合法分区且不设写屏障。
+    #[test]
+    fn side_view_load_repairs_minimum_state_without_write_barrier() {
+        let temp = tempfile::tempdir().unwrap();
+        let paths = paths(&temp);
+        let registry = workspace_view_state_registry();
+        let persisted = persisted_nav(&registry);
+        let mut store = WorkspaceDatabase::open(&paths).unwrap();
+        store
+            .save_view_state(
+                &ViewKey::SideView {
+                    side_view_id: SideViewId::Nav,
+                },
+                &persisted,
+            )
+            .unwrap();
+        drop(store);
+        let repaired = r#"{"kind":"side_view","state":{"projects":[],"scroll":42.0,"future":true},"version":1}"#;
+        rusqlite::Connection::open(paths.workspace_db_path())
+            .unwrap()
+            .execute(
+                "UPDATE view_states SET state_json = ?1 WHERE scope = 'application'",
+                [repaired],
+            )
+            .unwrap();
+
+        let persistence = AppRootPersistence::load(&paths, None);
+
+        assert_eq!(persistence.repaired_side_view_count(), 1);
+        assert_eq!(persistence.damaged_side_view_count(), 0);
+        assert_eq!(persistence.recovery_warning_count(), 0);
+        assert!(
+            !persistence
+                .write_barriers
+                .borrow()
+                .contains(&SideViewId::Nav)
+        );
+        let SideViewState::Nav(nav) = &persistence.cache.borrow()[&SideViewId::Nav] else {
+            panic!("修复结果必须仍是 Nav");
+        };
+        assert_eq!(nav.scroll(), 42.0);
     }
 
     /// 旧版 Agent 文件根身份按无记录处理：不设写屏障、不计入修复计数。

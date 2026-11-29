@@ -34,20 +34,33 @@ pub enum ViewStateDecodeError {
     UnsupportedVersion,
 }
 
+/// 按完整 ViewKey 分派的状态解码器。
+pub type ViewStateDecoder = fn(&ViewKey, &str) -> Result<Value, ViewStateDecodeError>;
+/// 按 schema 可表达范围收敛的最小修复器。
+pub type ViewStateRepairer = fn(&ViewKey, &str) -> Result<Value, ViewStateDecodeError>;
+
 /// 所属视图注册的精确状态 schema。
 #[derive(Clone, Copy, Debug)]
 pub struct ViewStateSchema {
     kind: ViewKeyKind,
-    decode: fn(&ViewKey, &str) -> Result<Value, ViewStateDecodeError>,
+    decode: ViewStateDecoder,
+    repair: Option<ViewStateRepairer>,
 }
 
 impl ViewStateSchema {
     /// 登记封闭视图类型及按完整 ViewKey 分派的原始 JSON 精确解码器。
-    pub const fn new(
-        kind: ViewKeyKind,
-        decode: fn(&ViewKey, &str) -> Result<Value, ViewStateDecodeError>,
-    ) -> Self {
-        Self { kind, decode }
+    pub const fn new(kind: ViewKeyKind, decode: ViewStateDecoder) -> Self {
+        Self {
+            kind,
+            decode,
+            repair: None,
+        }
+    }
+
+    /// 登记 schema 可表达的最小修复器；修复结果仍须通过同一解码器。
+    pub const fn with_repair(mut self, repair: ViewStateRepairer) -> Self {
+        self.repair = Some(repair);
+        self
     }
 }
 
@@ -142,6 +155,16 @@ pub enum ViewStateScope {
     Application,
 }
 
+/// 启动恢复的分类结果；修复器只能按 schema 可表达范围收敛，不猜测语义。
+#[derive(Clone, Debug, PartialEq)]
+pub enum ViewStateRecovery {
+    Valid(ViewState),
+    Repaired(ViewState),
+    OutdatedVersion,
+    UnsupportedVersion,
+    Unrepairable,
+}
+
 /// 经所属 schema 校验并绑定完整稳定身份的规范视图状态。
 #[derive(Clone, Debug, PartialEq)]
 pub struct ViewState {
@@ -192,6 +215,45 @@ impl ViewState {
             key: key.clone(),
             state,
         })
+    }
+
+    /// 恢复并按 schema 修复器收敛最小可表达状态；版本分类不由修复器改写。
+    pub fn recover_canonical_json(
+        text: &str,
+        key: &ViewKey,
+        registry: &ViewStateRegistry,
+    ) -> ViewStateRecovery {
+        match Self::from_canonical_json(text, key, registry) {
+            Ok(state) => ViewStateRecovery::Valid(state),
+            Err(ViewStateError::OutdatedVersion) => ViewStateRecovery::OutdatedVersion,
+            Err(ViewStateError::UnsupportedVersion) => ViewStateRecovery::UnsupportedVersion,
+            Err(ViewStateError::InvalidStructure | ViewStateError::InvalidState) => {
+                Self::repair_canonical_json(text, key, registry)
+                    .map_or(ViewStateRecovery::Unrepairable, ViewStateRecovery::Repaired)
+            }
+            Err(_) => ViewStateRecovery::Unrepairable,
+        }
+    }
+
+    fn repair_canonical_json(
+        text: &str,
+        key: &ViewKey,
+        registry: &ViewStateRegistry,
+    ) -> Option<Self> {
+        let envelope: Value = serde_json::from_str(text).ok()?;
+        let object = envelope.as_object()?;
+        if object.get("version")?.as_u64()? != VIEW_STATE_VERSION {
+            return None;
+        }
+        let kind = ViewKeyKind::parse(object.get("kind")?.as_str()?)?;
+        if kind != key.kind() {
+            return None;
+        }
+        let schema = registry.schema(kind).ok()?;
+        let repair = schema.repair?;
+        let state_json = serde_json::to_string(object.get("state")?).ok()?;
+        let state = repair(key, &state_json).ok()?;
+        Self::new(key, state, registry).ok()
     }
 
     /// 序列化为确定键序且可逐字节重放的 JSON。

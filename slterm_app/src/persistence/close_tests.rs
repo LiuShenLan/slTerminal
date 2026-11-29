@@ -17,6 +17,9 @@ use super::*;
 use crate::persistence::metadata::RunMarker;
 use crate::persistence::project::ProjectStoreError;
 
+#[path = "close_tests_startup.rs"]
+mod close_tests_startup;
+
 const EPOCH: &str = "epoch-close";
 const OTHER_EPOCH: &str = "epoch-other";
 const CLOSE_ID: &str = "close-a";
@@ -962,6 +965,113 @@ fn ordinary_snapshot_save_preserves_unfinished_project_close_facts() {
         1,
         "目标项目独占 Document 随清理删除，共享正文保留"
     );
+}
+
+/// 项目清理共用修复器：可修复的侧栏记录保留其他项目分区并继续删除。
+#[test]
+fn project_cleanup_repairs_repairable_side_view_and_preserves_other_partitions() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut fixture = project_cleanup_fixture(&temp, CLOSE_ID);
+    let nav_key = ViewKey::SideView {
+        side_view_id: SideViewId::Nav,
+    };
+    let raw = format!(
+        r#"{{"kind":"side_view","state":{{"projects":[{{"project_id":"{PROJECT_A}","expanded":true}},{{"project_id":"{PROJECT_A}","expanded":false}},{{"project_id":"{PROJECT_B}","expanded":true}}],"scroll":12.0,"future":1}},"version":1}}"#
+    );
+    fixture
+        .store
+        .database
+        .connection
+        .execute(
+            "UPDATE view_states SET state_json = ?2 WHERE view_key = ?1",
+            params![nav_key.to_canonical_json().unwrap(), raw],
+        )
+        .unwrap();
+
+    let cleaned = fixture
+        .store
+        .cleanup_project_close(&fixture.current, &fixture.registry)
+        .unwrap();
+
+    assert_eq!(cleaned.commit_status, CloseCommitStatus::CleanupCommitted);
+    let nav = fixture
+        .store
+        .view_state(&nav_key, &fixture.registry)
+        .unwrap()
+        .unwrap();
+    assert_eq!(nav.revision, 1);
+    assert_eq!(
+        nav.state.state()["projects"],
+        json!([{"project_id": PROJECT_B, "expanded": true}])
+    );
+    assert_eq!(project_rows(&fixture.store, "projects", PROJECT_A), 0);
+}
+
+/// 无法修复的侧栏记录先尽力归档再删除，清理事务继续删除项目事实。
+#[test]
+fn project_cleanup_archives_unrepairable_side_view_and_continues() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut fixture = project_cleanup_fixture(&temp, CLOSE_ID);
+    let nav_key = ViewKey::SideView {
+        side_view_id: SideViewId::Nav,
+    };
+    fixture
+        .store
+        .database
+        .connection
+        .execute(
+            "UPDATE view_states SET state_json = 'corrupt' WHERE view_key = ?1",
+            [nav_key.to_canonical_json().unwrap()],
+        )
+        .unwrap();
+    let archive = temp.path().join("recovery-abandon");
+
+    let cleaned = fixture
+        .store
+        .cleanup_project_close_with_archive(&fixture.current, &fixture.registry, Some(&archive))
+        .unwrap();
+
+    assert_eq!(cleaned.commit_status, CloseCommitStatus::CleanupCommitted);
+    assert_eq!(
+        fixture
+            .store
+            .view_state(&nav_key, &fixture.registry)
+            .unwrap(),
+        None
+    );
+    assert_eq!(project_rows(&fixture.store, "projects", PROJECT_A), 0);
+    let archived = std::fs::read_dir(&archive)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .collect::<Vec<_>>();
+    assert_eq!(archived.len(), 1, "损坏记录必须归档一份原始字节");
+    let bytes = std::fs::read(&archived[0]).unwrap();
+    assert!(
+        String::from_utf8_lossy(&bytes).contains("corrupt"),
+        "归档必须保留原始状态字节"
+    );
+}
+
+/// 目标项目记录已不存在时按已删除事实收敛，不得因 DELETE 命中 0 行永久失败。
+#[test]
+fn project_cleanup_converges_when_target_project_is_already_deleted() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut fixture = project_cleanup_fixture(&temp, CLOSE_ID);
+    fixture
+        .store
+        .database
+        .connection
+        .execute("DELETE FROM projects WHERE project_id = ?1", [PROJECT_A])
+        .unwrap();
+
+    let cleaned = fixture
+        .store
+        .cleanup_project_close(&fixture.current, &fixture.registry)
+        .unwrap();
+
+    assert_eq!(cleaned.commit_status, CloseCommitStatus::CleanupCommitted);
+    assert_eq!(project_rows(&fixture.store, "projects", PROJECT_A), 0);
+    assert_eq!(project_rows(&fixture.store, "projects", PROJECT_B), 1);
 }
 
 #[test]

@@ -111,6 +111,7 @@ pub(crate) struct WorkspaceWriterRuntime {
     paths: slterm_path::AppPaths,
     metadata: crate::persistence::metadata::WorkspaceMetadata,
     previous_run: Option<crate::persistence::metadata::WorkspaceMetadata>,
+    startup_close_report: crate::persistence::startup::CloseIntentReport,
 }
 
 impl WorkspaceWriterRuntime {
@@ -220,19 +221,21 @@ impl WorkspaceWriterRuntime {
         ]);
         let quarantine_maintainer =
             crate::persistence::startup::FileHistoryQuarantineMaintainer::new(paths);
-        let maintenance = MaintenanceRunner::new(
+        let mut maintenance_runner = MaintenanceRunner::new(
             &mut store,
             &started.current.store_epoch,
             &recoverers,
             &request_recoverers,
         )
         .with_local_root(paths.local_root())
-        .with_history_quarantine(&quarantine_maintainer)
-        .run()
-        .map_err(WorkspaceWriterError::Maintenance)?;
+        .with_history_quarantine(&quarantine_maintainer);
+        let maintenance = maintenance_runner
+            .run()
+            .map_err(WorkspaceWriterError::Maintenance)?;
         if let MaintenanceOutcome::NeedsAttention { stage } = maintenance {
             return Err(WorkspaceWriterError::MaintenanceNeedsAttention(stage));
         }
+        let startup_close_report = maintenance_runner.close_intent_report();
         hooks_recoverer.cleanup_orphans(&store);
         // 维护成功即刷新灾难副本，副本不得停留在旧世代。
         if let Err(error) = store.refresh_disaster_copy(paths) {
@@ -263,6 +266,7 @@ impl WorkspaceWriterRuntime {
             paths: paths.clone(),
             metadata,
             previous_run,
+            startup_close_report,
         })
     }
 
@@ -290,6 +294,10 @@ impl WorkspaceWriterRuntime {
     fn previous_run(&self) -> Option<&crate::persistence::metadata::WorkspaceMetadata> {
         self.previous_run.as_ref()
     }
+
+    const fn startup_close_report(&self) -> crate::persistence::startup::CloseIntentReport {
+        self.startup_close_report
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -313,13 +321,15 @@ fn start_workspace_writer(
         WorkspaceWriterRuntime,
         crate::persistence::workspace_writer::WorkspaceWriterClient,
         Option<crate::persistence::metadata::WorkspaceMetadata>,
+        crate::persistence::startup::CloseIntentReport,
     ),
     crate::persistence::workspace_writer::WorkspaceWriterError,
 > {
     let runtime = WorkspaceWriterRuntime::start_at(paths, events)?;
     let client = runtime.client();
     let previous_run = runtime.previous_run().cloned();
-    Ok((runtime, client, previous_run))
+    let startup_close_report = runtime.startup_close_report();
+    Ok((runtime, client, previous_run, startup_close_report))
 }
 
 /// writer 提供本次真实运行元数据；服务启动失败只降级控制面，不伪造运行身份。
@@ -535,7 +545,7 @@ fn run_shell_once(
     let (shell_tx, shell_rx) = shell_event_channel();
     // writer owner 与转发线程留在 GPUI 外；项目快照 client 由持久化协调接入。
     let app_paths = crate::platform::dirs::app_paths();
-    let (workspace_writer, workspace_writer_client, previous_run) =
+    let (workspace_writer, workspace_writer_client, previous_run, startup_close_report) =
         match start_workspace_writer(app_paths, shell_tx.clone()) {
             Ok(started) => started,
             Err(error) => {
@@ -682,6 +692,7 @@ fn run_shell_once(
                     snapshot_client,
                     snapshot_run_id,
                     shell_events: app_root_shell_events,
+                    startup_close_report,
                 },
                 window_geometry,
                 start_hidden,
@@ -792,11 +803,14 @@ mod shell_event_tests {
         JournalRegistration, JournalStatus, JournalStepRegistration,
     };
     use crate::persistence::metadata::RunMarker;
-    use crate::persistence::startup::{MaintenanceError, MaintenanceStage};
+    use crate::persistence::startup::{CloseIntentReport, MaintenanceError, MaintenanceStage};
     use crate::persistence::workspace::WorkspaceDatabase;
     use crate::persistence::workspace_writer::{WorkspaceWriter, WorkspaceWriterError};
     use crate::platform::windows_integration::FakeWindowsIntegration;
     use crate::tray::GpuiTrayCommand;
+
+    #[path = "../shell_event_startup_tests.rs"]
+    mod shell_event_startup_tests;
 
     fn silent_settings() -> crate::app_shell::config::Settings {
         let runtime = RuntimeSettings::from_raw(&RawSettings::from_json_bytes(
@@ -1014,9 +1028,9 @@ mod shell_event_tests {
         assert_eq!(observer.journal("journal-maintenance").unwrap(), before);
     }
 
-    /// 未完成关闭意图必须经封闭阶段错误阻断，运行标记保持未正常退出。
+    /// 未完成关闭意图不再硬阻断启动；维护期只分类且不改写事实。
     #[test]
-    fn workspace_writer_maintenance_close_intent_blocks_without_rewrite() {
+    fn workspace_writer_maintenance_close_intent_is_classified_without_rewrite() {
         let temp = tempfile::tempdir().unwrap();
         let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
         let mut store = WorkspaceDatabase::open(&paths).unwrap();
@@ -1031,27 +1045,26 @@ mod shell_event_tests {
         store.register_close_intent(&close).unwrap();
         let before = store.load_close_intent("close-maintenance").unwrap();
         drop(store);
-        let (events, event_rx) = mpsc::sync_channel(super::SHELL_EVENT_CAPACITY);
+        let (events, _event_rx) = mpsc::sync_channel(super::SHELL_EVENT_CAPACITY);
 
-        let error = match WorkspaceWriterRuntime::start_at(&paths, events) {
-            Err(error) => error,
-            Ok(_) => panic!("维护未通过时不得取得 writer runtime"),
-        };
+        let runtime = WorkspaceWriterRuntime::start_at(&paths, events).unwrap();
 
-        assert!(
-            matches!(
-                &error,
-                WorkspaceWriterError::MaintenanceNeedsAttention(MaintenanceStage::CloseIntents)
-            ),
-            "实际错误: {error:?}"
+        assert_eq!(
+            runtime.startup_close_report(),
+            CloseIntentReport {
+                discard_before_commit: 0,
+                auto_advance: 0,
+                pending: 1,
+            }
         );
-        assert_forwarder_sender_released(&event_rx);
         let mut observer = WorkspaceDatabase::open(&paths).unwrap();
         assert!(!observer.metadata().unwrap().unwrap().clean_shutdown);
         assert_eq!(
             observer.load_close_intent("close-maintenance").unwrap(),
             before
         );
+        drop(observer);
+        runtime.shutdown(ControlPlaneCleanup::Succeeded).unwrap();
     }
 
     /// 维护执行错误保持独立分类与脱敏展示，不创建可取得的 writer。

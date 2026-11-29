@@ -6,7 +6,9 @@ use std::io;
 use std::path::Path;
 use std::time::SystemTime;
 
-use crate::persistence::close::CloseStoreError;
+use slterm_workspace::CloseScope;
+
+use crate::persistence::close::{CloseCommitStatus, CloseStoreError};
 use crate::persistence::database::DatabaseError;
 use crate::persistence::journal::{JournalError, JournalStatus, ManagedJournal};
 use crate::persistence::maintenance_request::{
@@ -29,6 +31,14 @@ pub(crate) enum MaintenanceStage {
 pub(crate) enum MaintenanceOutcome {
     Ready,
     NeedsAttention { stage: MaintenanceStage },
+}
+
+/// 未完成关闭事实的启动分类计数；不进入硬阻断，writer 就绪后由 AppRoot 推进。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct CloseIntentReport {
+    pub(crate) discard_before_commit: usize,
+    pub(crate) auto_advance: usize,
+    pub(crate) pending: usize,
 }
 
 /// 启动维护错误保留来源分类，展示不携带持久事实细节。
@@ -90,6 +100,12 @@ impl From<CloseStoreError> for MaintenanceError {
 impl From<DatabaseError> for MaintenanceError {
     fn from(error: DatabaseError) -> Self {
         Self::Database(error)
+    }
+}
+
+impl From<rusqlite::Error> for MaintenanceError {
+    fn from(error: rusqlite::Error) -> Self {
+        Self::Database(DatabaseError::from(error))
     }
 }
 
@@ -282,6 +298,7 @@ pub(crate) struct MaintenanceRunner<'a> {
     request_recoverers: &'a MaintenanceRequestRecovererRegistry<'a>,
     quarantine_maintainer: Option<&'a dyn HistoryQuarantineMaintainer>,
     local_root: Option<&'a Path>,
+    close_intents: CloseIntentReport,
 }
 
 impl<'a> MaintenanceRunner<'a> {
@@ -298,7 +315,13 @@ impl<'a> MaintenanceRunner<'a> {
             request_recoverers,
             quarantine_maintainer: None,
             local_root: None,
+            close_intents: CloseIntentReport::default(),
         }
+    }
+
+    /// 本次维护期对未完成关闭事实的分类结果。
+    pub(crate) const fn close_intent_report(&self) -> CloseIntentReport {
+        self.close_intents
     }
 
     /// 注入本地数据根；维护请求终结后清理无主 staged 目录。
@@ -332,16 +355,45 @@ impl<'a> MaintenanceRunner<'a> {
         }
         // Journal 与维护请求终结后，剩余中间态 Operation 只能收敛为可查询终态。
         self.store.reconcile_interrupted_operations()?;
-        if !self.store.unfinished_close_intents()?.is_empty() {
-            return Ok(MaintenanceOutcome::NeedsAttention {
-                stage: MaintenanceStage::CloseIntents,
-            });
-        }
+        // 关闭事实只分类不清理；writer 就绪后由 AppRoot 经唯一写线程推进。
+        self.close_intents = self.classify_close_intents()?;
         // 隔离材料先于历史展示对账；结果写入批次逐项事实，不改变启动结论。
         if let Some(maintainer) = self.quarantine_maintainer {
             maintainer.maintain(self.store, SystemTime::now());
         }
         Ok(MaintenanceOutcome::Ready)
+    }
+
+    fn classify_close_intents(&mut self) -> Result<CloseIntentReport, MaintenanceError> {
+        let intents = self.store.unfinished_close_intents()?;
+        let mut report = CloseIntentReport::default();
+        for intent in intents {
+            match (intent.scope, intent.commit_status) {
+                (CloseScope::Project { project_id }, CloseCommitStatus::Collected) => {
+                    let exists = self.store.database.connection.query_row(
+                        "SELECT COUNT(*) FROM projects p \
+                         JOIN project_layouts l ON l.project_id = p.project_id \
+                         WHERE p.project_id = ?1",
+                        [project_id.to_string()],
+                        |row| row.get::<_, i64>(0),
+                    )?;
+                    if exists == 1 {
+                        report.discard_before_commit += 1;
+                    } else {
+                        report.pending += 1;
+                    }
+                }
+                (
+                    CloseScope::Project { .. },
+                    CloseCommitStatus::StateCommitted | CloseCommitStatus::PtyStopped,
+                )
+                | (_, CloseCommitStatus::CleanupCommitted) => {
+                    report.auto_advance += 1;
+                }
+                _ => report.pending += 1,
+            }
+        }
+        Ok(report)
     }
 
     fn any_rows(&mut self, tables: &[MaintenanceTable]) -> Result<bool, MaintenanceError> {
@@ -460,9 +512,9 @@ mod tests {
     use tempfile::TempDir;
 
     use super::{
-        JournalRecovererRegistry, MaintenanceError, MaintenanceOutcome, MaintenanceRequest,
-        MaintenanceRequestError, MaintenanceRequestRecovererRegistry, MaintenanceRunner,
-        MaintenanceStage,
+        CloseIntentReport, JournalRecovererRegistry, MaintenanceError, MaintenanceOutcome,
+        MaintenanceRequest, MaintenanceRequestError, MaintenanceRequestRecovererRegistry,
+        MaintenanceRunner, MaintenanceStage,
     };
     use crate::persistence::close::{CloseCommitStatus, CloseStoreError, PersistedCloseIntent};
     use crate::persistence::database::DatabaseError;
@@ -1033,28 +1085,48 @@ mod tests {
         );
     }
 
+    fn run_with_report(
+        store: &mut WorkspaceDatabase,
+        recoverers: &JournalRecovererRegistry<'_>,
+    ) -> (MaintenanceOutcome, CloseIntentReport) {
+        let requests = MaintenanceRequestRecovererRegistry::default();
+        let mut runner = MaintenanceRunner::new(store, EPOCH, recoverers, &requests);
+        let outcome = runner.run().unwrap();
+        (outcome, runner.close_intent_report())
+    }
+
     #[test]
-    fn unfinished_close_intent_blocks_without_mutation_and_completed_is_ready() {
+    fn unfinished_close_intent_is_classified_without_mutation() {
         let temp = tempfile::tempdir().unwrap();
         let mut store = WorkspaceDatabase::open(&fixture(&temp)).unwrap();
         begin_run(&mut store);
         let close = close_registration();
         store.register_close_intent(&close).unwrap();
         let recoverers = JournalRecovererRegistry::default();
+        let changes = store.database.connection.total_changes();
 
+        let (outcome, report) = run_with_report(&mut store, &recoverers);
+
+        assert_eq!(outcome, MaintenanceOutcome::Ready);
         assert_eq!(
-            run(&mut store, &recoverers),
-            MaintenanceOutcome::NeedsAttention {
-                stage: MaintenanceStage::CloseIntents
-            }
+            report,
+            CloseIntentReport {
+                discard_before_commit: 0,
+                auto_advance: 0,
+                pending: 1,
+            },
+            "非项目关闭意图不得在维护期清理"
         );
+        assert_eq!(store.database.connection.total_changes(), changes);
         assert_eq!(
             store.load_close_intent("close-startup").unwrap(),
             Some(close.clone())
         );
 
         complete_close(&mut store, &close);
-        assert_eq!(run(&mut store, &recoverers), MaintenanceOutcome::Ready);
+        let (outcome, report) = run_with_report(&mut store, &recoverers);
+        assert_eq!(outcome, MaintenanceOutcome::Ready);
+        assert_eq!(report, CloseIntentReport::default());
         assert_eq!(
             store
                 .load_close_intent("close-startup")
@@ -1063,6 +1135,148 @@ mod tests {
                 .commit_status,
             CloseCommitStatus::Completed
         );
+    }
+
+    #[test]
+    fn project_close_intents_are_classified_by_stage_and_target_presence() {
+        use std::str::FromStr;
+
+        use slterm_workspace::ProjectId;
+
+        let project = ProjectId::from_str("018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0e2a").unwrap();
+        let (outcome, report) = {
+            let temp = tempfile::tempdir().unwrap();
+            let mut store = WorkspaceDatabase::open(&fixture(&temp)).unwrap();
+            begin_run(&mut store);
+            store
+                .database
+                .connection
+                .execute_batch(&format!(
+                    "INSERT INTO projects \
+                     (project_id, root, display_name, sort_order, root_status, next_terminal_number) \
+                     VALUES ('{project}', 'D:/work', 'work', 0, 'ready', 0); \
+                     INSERT INTO project_layouts (project_id, dto_version, layout_json, revision) \
+                     VALUES ('{project}', 1, '{{}}', 0);"
+                ))
+                .unwrap();
+            let close = PersistedCloseIntent {
+                close_id: "project-close".into(),
+                scope: slterm_workspace::CloseScope::Project {
+                    project_id: project,
+                },
+                store_epoch: EPOCH.into(),
+                intent: CloseIntent::new(Vec::new(), [5; 32]).unwrap(),
+                commit_status: CloseCommitStatus::Collected,
+            };
+            store.register_close_intent(&close).unwrap();
+            let recoverers = JournalRecovererRegistry::default();
+            let result = run_with_report(&mut store, &recoverers);
+            assert_eq!(
+                store.load_close_intent("project-close").unwrap(),
+                Some(close),
+                "维护期不得丢弃或推进关闭事实"
+            );
+            result
+        };
+        assert_eq!(outcome, MaintenanceOutcome::Ready);
+        assert_eq!(
+            report,
+            CloseIntentReport {
+                discard_before_commit: 1,
+                auto_advance: 0,
+                pending: 0,
+            }
+        );
+    }
+
+    #[test]
+    fn project_close_classification_covers_missing_target_and_auto_stages() {
+        use std::str::FromStr;
+
+        use slterm_workspace::ProjectId;
+
+        let project = ProjectId::from_str("018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0e2b").unwrap();
+        for (status, with_project, expected) in [
+            (
+                CloseCommitStatus::Collected,
+                false,
+                CloseIntentReport {
+                    discard_before_commit: 0,
+                    auto_advance: 0,
+                    pending: 1,
+                },
+            ),
+            (
+                CloseCommitStatus::StateCommitted,
+                true,
+                CloseIntentReport {
+                    discard_before_commit: 0,
+                    auto_advance: 1,
+                    pending: 0,
+                },
+            ),
+            (
+                CloseCommitStatus::PtyStopped,
+                true,
+                CloseIntentReport {
+                    discard_before_commit: 0,
+                    auto_advance: 1,
+                    pending: 0,
+                },
+            ),
+            (
+                CloseCommitStatus::CleanupCommitted,
+                false,
+                CloseIntentReport {
+                    discard_before_commit: 0,
+                    auto_advance: 1,
+                    pending: 0,
+                },
+            ),
+        ] {
+            let temp = tempfile::tempdir().unwrap();
+            let mut store = WorkspaceDatabase::open(&fixture(&temp)).unwrap();
+            begin_run(&mut store);
+            if with_project {
+                store
+                    .database
+                    .connection
+                    .execute_batch(&format!(
+                        "INSERT INTO projects \
+                         (project_id, root, display_name, sort_order, root_status, next_terminal_number) \
+                         VALUES ('{project}', 'D:/work', 'work', 0, 'ready', 0); \
+                         INSERT INTO project_layouts (project_id, dto_version, layout_json, revision) \
+                         VALUES ('{project}', 1, '{{}}', 0);"
+                    ))
+                    .unwrap();
+            }
+            store
+                .database
+                .connection
+                .execute(
+                    "INSERT INTO close_intents \
+                     (close_id, scope, project_id, store_epoch, commit_fingerprint, commit_status) \
+                     VALUES ('project-close', 'project', ?1, ?2, zeroblob(32), ?3)",
+                    rusqlite::params![project.to_string(), EPOCH, status_name_for_test(status)],
+                )
+                .unwrap();
+            let recoverers = JournalRecovererRegistry::default();
+
+            let (outcome, report) = run_with_report(&mut store, &recoverers);
+
+            assert_eq!(outcome, MaintenanceOutcome::Ready);
+            assert_eq!(report, expected, "{status:?} 分类不符");
+        }
+    }
+
+    fn status_name_for_test(status: CloseCommitStatus) -> &'static str {
+        match status {
+            CloseCommitStatus::Collected => "collected",
+            CloseCommitStatus::StateCommitted => "state_committed",
+            CloseCommitStatus::PtyStopped => "pty_stopped",
+            CloseCommitStatus::CleanupCommitted => "cleanup_committed",
+            CloseCommitStatus::Completed => "completed",
+        }
     }
 
     #[test]
@@ -1388,7 +1602,7 @@ mod tests {
             }
         );
 
-        // 关闭意图未安全时，后续阶段不得被查询。
+        // 关闭意图不再是硬阻断；分类后放行并由 writer 后续推进。
         let close_temp = tempfile::tempdir().unwrap();
         let mut close_store = WorkspaceDatabase::open(&fixture(&close_temp)).unwrap();
         begin_run(&mut close_store);
@@ -1397,9 +1611,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             run(&mut close_store, &recoverers),
-            MaintenanceOutcome::NeedsAttention {
-                stage: MaintenanceStage::CloseIntents
-            }
+            MaintenanceOutcome::Ready
         );
     }
 

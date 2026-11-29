@@ -17,7 +17,8 @@ use slterm_workspace::{
 };
 
 use super::close::{
-    CloseCommitError, CloseCommitStatus, CloseStoreError, PersistedCloseIntent, ProjectCleanupError,
+    CloseCommitError, CloseCommitStatus, CloseStoreError, PersistedCloseIntent,
+    ProjectCleanupError, StartupCloseAdvanceError, StartupCloseAdvanceOutcome,
 };
 use super::database::DatabaseError;
 use super::journal::{
@@ -134,6 +135,10 @@ pub(crate) struct WorkspaceBackupParts {
 }
 
 enum Command {
+    AdvanceStartupCloseFacts {
+        registry: Arc<ViewStateRegistry>,
+        response: SyncSender<Result<StartupCloseAdvanceOutcome, StartupCloseAdvanceError>>,
+    },
     SaveViewState {
         key_json: String,
         key: ViewKey,
@@ -258,6 +263,24 @@ pub(crate) struct WorkspaceWriterClient {
 }
 
 impl WorkspaceWriterClient {
+    /// 启动后非阻塞请求唯一写线程推进可安全关闭事实。
+    pub(crate) fn advance_startup_close_facts(
+        &self,
+        registry: Arc<ViewStateRegistry>,
+    ) -> Result<
+        Receiver<Result<StartupCloseAdvanceOutcome, StartupCloseAdvanceError>>,
+        WorkspaceWriterError,
+    > {
+        let (response, result) = mpsc::sync_channel(1);
+        self.commands
+            .try_send(Command::AdvanceStartupCloseFacts { registry, response })
+            .map_err(|error| match error {
+                TrySendError::Full(_) => WorkspaceWriterError::QueueFull,
+                TrySendError::Disconnected(_) => WorkspaceWriterError::Stopped,
+            })?;
+        Ok(result)
+    }
+
     /// 非阻塞提交最新 ViewState；调用方保留自己的内存状态，队列满时可稍后重试。
     pub(crate) fn save_view_state(
         &self,
@@ -1003,6 +1026,11 @@ fn run(
             continue;
         };
         match command {
+            Command::AdvanceStartupCloseFacts { registry, response } => {
+                let archive_dir = paths.local_root().join("recovery-abandon");
+                let result = store.advance_startup_close_facts(&archive_dir, &registry);
+                let _ = response.send(result);
+            }
             Command::SaveViewState {
                 key_json,
                 key,
@@ -1109,7 +1137,12 @@ fn run(
                 };
                 let result = match prepared {
                     Ok(prepared) => {
-                        let result = store.cleanup_project_close(&current, &registry);
+                        let archive_dir = paths.local_root().join("recovery-abandon");
+                        let result = store.cleanup_project_close_with_archive(
+                            &current,
+                            &registry,
+                            Some(&archive_dir),
+                        );
                         if result.is_ok() {
                             // 磁盘与待写副本同步删除，旧 SideView 分区不得复活。
                             prepared.apply(&mut pending);

@@ -9,8 +9,8 @@ pub(crate) mod recovery;
 pub(crate) use abandon::{AbandonOutcome, abandon_maintenance_blockers};
 #[allow(unused_imports)] // 生产消费点归后续启动链。
 pub(crate) use maintenance::{
-    HistoryQuarantineMaintainer, JournalRecoverer, JournalRecovererRegistry, MaintenanceError,
-    MaintenanceOutcome, MaintenanceRequestError, MaintenanceRequestRecoverer,
+    CloseIntentReport, HistoryQuarantineMaintainer, JournalRecoverer, JournalRecovererRegistry,
+    MaintenanceError, MaintenanceOutcome, MaintenanceRequestError, MaintenanceRequestRecoverer,
     MaintenanceRequestRecovererRegistry, MaintenanceRunner, MaintenanceStage,
 };
 pub(crate) use quarantine::FileHistoryQuarantineMaintainer;

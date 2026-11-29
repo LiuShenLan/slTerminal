@@ -1,11 +1,12 @@
 //! SideView 私有 ViewState 的精确 schema。
 
+use std::collections::BTreeSet;
 use std::fmt;
 use std::str::FromStr;
 
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
-use serde_json::Value;
+use serde_json::{Map, Value, json};
 use slterm_settings::AgentRootId;
 use slterm_workspace::{
     InvalidViewState, ProjectId, SideViewId, ViewKey, ViewKeyKind, ViewState, ViewStateDecodeError,
@@ -15,6 +16,7 @@ use slterm_workspace::{
 /// 注册按完整 SideView ViewKey 分派的私有状态解码器。
 pub fn side_view_state_schema() -> ViewStateSchema {
     ViewStateSchema::new(ViewKeyKind::SideView, decode_side_view_state)
+        .with_repair(repair_side_view_state)
 }
 
 /// SideView 运行态与持久状态共用的强类型事实。
@@ -157,6 +159,133 @@ where
     serde_json::to_value(state).map_err(|_| ViewStateDecodeError::Invalid)
 }
 
+/// 按 schema 可表达的最小修复：移除未知字段、丢弃非法/重复分区、归一滚动值。
+fn repair_side_view_state(key: &ViewKey, text: &str) -> Result<Value, ViewStateDecodeError> {
+    let ViewKey::SideView { side_view_id } = key else {
+        return Err(ViewStateDecodeError::Invalid);
+    };
+    let value: Value = serde_json::from_str(text).map_err(|_| ViewStateDecodeError::Invalid)?;
+    let object = value.as_object().ok_or(ViewStateDecodeError::Invalid)?;
+    match side_view_id {
+        SideViewId::Nav => Ok(repair_nav(object)),
+        SideViewId::AgentHistory => Ok(repair_agent_history(object)),
+        SideViewId::Explorer => Ok(repair_explorer(object)),
+        SideViewId::Commit => Ok(repair_commit(object)),
+        SideViewId::AgentFiles => Err(ViewStateDecodeError::Invalid),
+    }
+}
+
+fn repair_nav(object: &Map<String, Value>) -> Value {
+    json!({
+        "projects": repair_project_partitions(object),
+        "scroll": repair_scroll(object),
+    })
+}
+
+fn repair_agent_history(object: &Map<String, Value>) -> Value {
+    json!({
+        "projects": repair_project_partitions(object),
+        "unassigned_expanded": repair_bool(object, "unassigned_expanded"),
+        "scroll": repair_scroll(object),
+    })
+}
+
+fn repair_project_partitions(object: &Map<String, Value>) -> Vec<Value> {
+    let mut seen = BTreeSet::new();
+    let mut projects = Vec::new();
+    if let Some(Value::Array(items)) = object.get("projects") {
+        for item in items {
+            let Some(project) = item.as_object() else {
+                continue;
+            };
+            let Some(project_id) = project
+                .get("project_id")
+                .and_then(Value::as_str)
+                .and_then(|text| ProjectId::from_str(text).ok())
+            else {
+                continue;
+            };
+            if !seen.insert(project_id) {
+                continue;
+            }
+            projects.push(json!({
+                "project_id": project_id.to_string(),
+                "expanded": repair_bool(project, "expanded"),
+            }));
+        }
+    }
+    projects
+}
+
+fn repair_explorer(object: &Map<String, Value>) -> Value {
+    let mut seen = BTreeSet::new();
+    let mut projects = Vec::new();
+    if let Some(Value::Array(items)) = object.get("projects") {
+        for item in items {
+            let Some(project) = item.as_object() else {
+                continue;
+            };
+            let Some(project_id) = project
+                .get("project_id")
+                .and_then(Value::as_str)
+                .and_then(|text| ProjectId::from_str(text).ok())
+            else {
+                continue;
+            };
+            if !seen.insert(project_id) {
+                continue;
+            }
+            let mut expanded = project
+                .get("expanded")
+                .and_then(Value::as_array)
+                .map(|items| {
+                    items
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .filter_map(|text| SideViewPath::new(text.to_owned()).ok())
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default();
+            expanded.sort();
+            expanded.dedup();
+            let current_row = project
+                .get("current_row")
+                .and_then(Value::as_str)
+                .and_then(|text| SideViewPath::new(text.to_owned()).ok());
+            projects.push(json!({
+                "project_id": project_id.to_string(),
+                "expanded": expanded,
+                "current_row": current_row,
+                "scroll": repair_scroll(project),
+                "show_ignored": repair_bool(project, "show_ignored"),
+            }));
+        }
+    }
+    json!({ "projects": projects })
+}
+
+fn repair_commit(object: &Map<String, Value>) -> Value {
+    json!({
+        "changes_collapsed": repair_bool(object, "changes_collapsed"),
+        "unversioned_collapsed": repair_bool(object, "unversioned_collapsed"),
+        "ignored_collapsed": repair_bool(object, "ignored_collapsed"),
+        "show_ignored": repair_bool(object, "show_ignored"),
+        "scroll": repair_scroll(object),
+    })
+}
+
+fn repair_bool(object: &Map<String, Value>, field: &str) -> bool {
+    object.get(field).and_then(Value::as_bool).unwrap_or(false)
+}
+
+fn repair_scroll(object: &Map<String, Value>) -> f64 {
+    object
+        .get("scroll")
+        .and_then(Value::as_f64)
+        .filter(|scroll| scroll.is_finite() && *scroll >= 0.0)
+        .unwrap_or(0.0)
+}
+
 /// 根身份版本先分类：旧版本按无记录处理，未来版本保持不可覆盖。
 fn decode_agent_files_state(text: &str) -> Result<Value, ViewStateDecodeError> {
     let probe: AgentFilesStateVersionProbe =
@@ -184,6 +313,16 @@ trait Normalize {
 pub struct NavigationState {
     projects: Vec<NavigationProjectState>,
     scroll: f64,
+}
+
+impl NavigationState {
+    pub fn project_count(&self) -> usize {
+        self.projects.len()
+    }
+
+    pub fn scroll(&self) -> f64 {
+        self.scroll
+    }
 }
 
 impl Normalize for NavigationState {

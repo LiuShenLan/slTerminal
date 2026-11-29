@@ -12,8 +12,8 @@ mod tests {
     use crate::persistence::close::{CloseCommitStatus, PersistedCloseIntent};
     use crate::persistence::metadata::RunMarker;
     use crate::persistence::startup::{
-        JournalRecovererRegistry, MaintenanceOutcome, MaintenanceRequestRecovererRegistry,
-        MaintenanceRunner, MaintenanceStage,
+        CloseIntentReport, JournalRecovererRegistry, MaintenanceOutcome,
+        MaintenanceRequestRecovererRegistry, MaintenanceRunner,
     };
     use crate::persistence::workspace::WorkspaceDatabase;
 
@@ -121,24 +121,25 @@ mod tests {
                 .unwrap();
             assert!(!run.previous.unwrap().clean_shutdown);
             let requests = MaintenanceRequestRecovererRegistry::default();
-            let maintenance = MaintenanceRunner::new(
-                &mut store,
-                &run.current.store_epoch,
-                &JournalRecovererRegistry::default(),
-                &requests,
-            )
-            .run()
-            .unwrap();
-            if target == "completed" {
-                assert_eq!(maintenance, MaintenanceOutcome::Ready);
-            } else {
-                assert_eq!(
-                    maintenance,
-                    MaintenanceOutcome::NeedsAttention {
-                        stage: MaintenanceStage::CloseIntents
-                    }
-                );
-            }
+            let journals = JournalRecovererRegistry::default();
+            let mut runner =
+                MaintenanceRunner::new(&mut store, &run.current.store_epoch, &journals, &requests);
+            let maintenance = runner.run().unwrap();
+            assert_eq!(maintenance, MaintenanceOutcome::Ready);
+            let expected = match target {
+                "completed" => CloseIntentReport::default(),
+                "cleanup_committed" => CloseIntentReport {
+                    discard_before_commit: 0,
+                    auto_advance: 1,
+                    pending: 0,
+                },
+                _ => CloseIntentReport {
+                    discard_before_commit: 0,
+                    auto_advance: 0,
+                    pending: 1,
+                },
+            };
+            assert_eq!(runner.close_intent_report(), expected, "{target} 分类不符");
         }
     }
 }

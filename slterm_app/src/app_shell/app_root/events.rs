@@ -147,6 +147,7 @@ impl AppRoot {
                                     root.fail_pending_snapshot_replies();
                                 } else {
                                     root.poll_snapshot_replies(cx);
+                                    root.poll_startup_close_advance(cx);
                                     root.poll_fs_watch(window, cx);
                                     root.resume_pending_application_close(cx);
                                     root.poll_document_autosave(cx);
@@ -840,6 +841,70 @@ fn workspace_repair_text(count: usize, language: crate::i18n::UiLanguage) -> Str
 pub(crate) fn notify_workspace_repairs(count: usize, cx: &mut App) {
     let language = cx.global::<crate::app_shell::config::Settings>().language;
     let text = workspace_repair_text(count, language);
+    crate::notify::deliver_startup_summary(
+        &crate::notify::Notification::ProcessAlert {
+            text,
+            severity: crate::notify::AlertSeverity::Warning,
+        },
+        cx,
+    );
+}
+
+/// 启动期自动推进的关闭事实数量。
+pub(crate) fn notify_startup_close_advanced(count: usize, cx: &mut App) {
+    let language = cx.global::<crate::app_shell::config::Settings>().language;
+    let text = language.format(
+        crate::i18n::Message::NotifyStartupCloseAdvanced,
+        &[("count", &count.to_string())],
+    );
+    crate::notify::deliver_startup_summary(
+        &crate::notify::Notification::ProcessAlert {
+            text,
+            severity: crate::notify::AlertSeverity::Info,
+        },
+        cx,
+    );
+}
+
+/// 仍需用户处理的关闭事实数量；进入设置「未完成操作」的提示。
+pub(crate) fn notify_startup_close_pending(count: usize, cx: &mut App) {
+    let language = cx.global::<crate::app_shell::config::Settings>().language;
+    let text = language.format(
+        crate::i18n::Message::NotifyStartupClosePending,
+        &[("count", &count.to_string())],
+    );
+    crate::notify::deliver_startup_summary(
+        &crate::notify::Notification::ProcessAlert {
+            text,
+            severity: crate::notify::AlertSeverity::Warning,
+        },
+        cx,
+    );
+}
+
+/// 启动期成功按 schema 最小修复的侧栏状态；不携带视图内容。
+pub(crate) fn notify_side_view_states_repaired(count: usize, cx: &mut App) {
+    let language = cx.global::<crate::app_shell::config::Settings>().language;
+    let text = language.format(
+        crate::i18n::Message::NotifySideViewStateRepaired,
+        &[("count", &count.to_string())],
+    );
+    crate::notify::deliver_startup_summary(
+        &crate::notify::Notification::ProcessAlert {
+            text,
+            severity: crate::notify::AlertSeverity::Info,
+        },
+        cx,
+    );
+}
+
+/// 无法修复的侧栏状态保留原记录，并进入后续设置区处理。
+pub(crate) fn notify_side_view_states_damaged(count: usize, cx: &mut App) {
+    let language = cx.global::<crate::app_shell::config::Settings>().language;
+    let text = language.format(
+        crate::i18n::Message::NotifySideViewStateDamaged,
+        &[("count", &count.to_string())],
+    );
     crate::notify::deliver_startup_summary(
         &crate::notify::Notification::ProcessAlert {
             text,

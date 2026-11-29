@@ -1,5 +1,7 @@
 use serde_json::{Value, json};
-use slterm_workspace::{SideViewId, ViewKey, ViewState, ViewStateError, ViewStateRegistry};
+use slterm_workspace::{
+    SideViewId, ViewKey, ViewState, ViewStateError, ViewStateRecovery, ViewStateRegistry,
+};
 
 use super::side_view_state::{
     AgentFilesState, AgentRootIdentity, AgentRootPath, SideViewState, side_view_state_schema,
@@ -780,4 +782,143 @@ fn agent_files_root_path_rejects_relative_and_control_characters() {
     for valid in [r"C:\agents", "C:/agents", r"\\server\share", "/root"] {
         assert!(AgentRootPath::new(valid.to_owned()).is_ok(), "{valid:?}");
     }
+}
+
+fn recover_raw(view: SideViewId, state: &str) -> ViewStateRecovery {
+    let envelope = format!(r#"{{"kind":"side_view","state":{state},"version":1}}"#);
+    ViewState::recover_canonical_json(&envelope, &key(view), &registry())
+}
+
+/// Nav 修复移除未知字段、丢弃非法/重复分区并归一滚动值，保留合法分区。
+#[test]
+fn nav_repair_preserves_valid_partitions_and_normalizes_minimum_schema() {
+    let raw = format!(
+        r#"{{
+            "projects": [
+                {{"project_id": "{PROJECT_A}", "expanded": true, "future": 1}},
+                {{"project_id": "{PROJECT_A}", "expanded": false}},
+                {{"project_id": "not-a-project", "expanded": true}},
+                {{"expanded": true}}
+            ],
+            "scroll": -8.0,
+            "unknown": "drop"
+        }}"#
+    );
+
+    let ViewStateRecovery::Repaired(state) = recover_raw(SideViewId::Nav, &raw) else {
+        panic!("Nav 记录必须可修复");
+    };
+    let SideViewState::Nav(nav) = SideViewState::from_view_state(SideViewId::Nav, state).unwrap()
+    else {
+        panic!("修复结果必须仍是 Nav");
+    };
+    assert_eq!(nav.project_count(), 1);
+    assert_eq!(nav.scroll(), 0.0);
+}
+
+/// Explorer 修复丢弃非法路径分区字段，保留项目身份与可表达字段。
+#[test]
+fn explorer_repair_drops_invalid_expanded_and_current_row_entries() {
+    let raw = format!(
+        r#"{{
+            "projects": [
+                {{
+                    "project_id": "{PROJECT_A}",
+                    "expanded": ["src", "../escape", "src", "", "docs"],
+                    "current_row": "../escape",
+                    "scroll": 12.0,
+                    "show_ignored": true,
+                    "unknown": 1
+                }},
+                {{"project_id": "bad", "expanded": [], "current_row": null, "scroll": 0.0, "show_ignored": false}}
+            ],
+            "extra": true
+        }}"#
+    );
+
+    let ViewStateRecovery::Repaired(state) = recover_raw(SideViewId::Explorer, &raw) else {
+        panic!("Explorer 记录必须可修复");
+    };
+    let SideViewState::Explorer(explorer) =
+        SideViewState::from_view_state(SideViewId::Explorer, state).unwrap()
+    else {
+        panic!("修复结果必须仍是 Explorer");
+    };
+    let project = explorer.project(PROJECT_A.parse().unwrap()).unwrap();
+    assert_eq!(
+        project
+            .expanded()
+            .map(|path| path.as_str())
+            .collect::<Vec<_>>(),
+        vec!["docs", "src"]
+    );
+    assert_eq!(project.current_row(), None);
+    assert_eq!(project.scroll(), 12.0);
+}
+
+/// AgentHistory 修复补齐缺省字段，重复项目分区只保留首个。
+#[test]
+fn agent_history_repair_keeps_first_partition_and_defaults_booleans() {
+    let raw = format!(
+        r#"{{
+            "projects": [
+                {{"project_id": "{PROJECT_B}", "expanded": true, "unknown": 1}},
+                {{"project_id": "{PROJECT_B}", "expanded": false}},
+                {{"project_id": "{PROJECT_A}"}}
+            ],
+            "scroll": "broken"
+        }}"#
+    );
+
+    let ViewStateRecovery::Repaired(state) = recover_raw(SideViewId::AgentHistory, &raw) else {
+        panic!("AgentHistory 记录必须可修复");
+    };
+    let SideViewState::AgentHistory(history) =
+        SideViewState::from_view_state(SideViewId::AgentHistory, state).unwrap()
+    else {
+        panic!("修复结果必须仍是 AgentHistory");
+    };
+    assert!(
+        history
+            .project(PROJECT_B.parse().unwrap())
+            .unwrap()
+            .expanded()
+    );
+    assert!(
+        !history
+            .project(PROJECT_A.parse().unwrap())
+            .unwrap()
+            .expanded()
+    );
+    assert_eq!(history.scroll(), 0.0);
+}
+
+/// 未知信封字段可修复，但类型不匹配、未来版本与不可修复状态不得被改写。
+#[test]
+fn view_state_repair_rejects_unrepairable_and_versioned_records() {
+    let state = nav_state();
+    let envelope =
+        format!(r#"{{"kind":"side_view","state":{state},"version":1,"envelope_future":true}}"#);
+    assert!(matches!(
+        ViewState::recover_canonical_json(&envelope, &key(SideViewId::Nav), &registry()),
+        ViewStateRecovery::Repaired(_)
+    ));
+
+    let mismatch = format!(r#"{{"kind":"settings","state":{state},"version":1}}"#);
+    assert!(matches!(
+        ViewState::recover_canonical_json(&mismatch, &key(SideViewId::Nav), &registry()),
+        ViewStateRecovery::Unrepairable
+    ));
+
+    let future = format!(r#"{{"kind":"side_view","state":{state},"version":2}}"#);
+    assert!(matches!(
+        ViewState::recover_canonical_json(&future, &key(SideViewId::Nav), &registry()),
+        ViewStateRecovery::UnsupportedVersion
+    ));
+
+    let scalar = r#"{"kind":"side_view","state":7,"version":1}"#;
+    assert!(matches!(
+        ViewState::recover_canonical_json(scalar, &key(SideViewId::Nav), &registry()),
+        ViewStateRecovery::Unrepairable
+    ));
 }

@@ -66,6 +66,7 @@ mod settings_tasks_page;
 mod settings_theme_library;
 mod side_view;
 mod sidebar_drag;
+mod startup_maintenance;
 pub(crate) use side_view::workspace_view_state_registry;
 mod side_view_host;
 mod sidebar;
@@ -303,6 +304,8 @@ pub(crate) struct AppRootServices {
     pub(crate) snapshot_run_id: String,
     /// 启动后台任务的壳事件投递端（自动更新检查结果回前台）。
     pub(crate) shell_events: std::sync::mpsc::SyncSender<crate::app_shell::SltermShellEvent>,
+    /// 启动维护对未完成关闭事实的分类计数。
+    pub(crate) startup_close_report: crate::persistence::startup::CloseIntentReport,
 }
 
 /// 启动期运行端口：Runtime 事件发布与 Windows 集成，不含持久化依赖。
@@ -369,6 +372,15 @@ pub(crate) struct AppRoot {
     /// 最近一次 Explorer 根同步对应的快照代次；渲染只在差异时延迟接线。
     side_view_roots_generation: Option<u64>,
     project_writer: Option<WorkspaceWriterClient>,
+    startup_close_report: crate::persistence::startup::CloseIntentReport,
+    startup_close_advance: Option<
+        std::sync::mpsc::Receiver<
+            Result<
+                crate::persistence::close::StartupCloseAdvanceOutcome,
+                crate::persistence::close::StartupCloseAdvanceError,
+            >,
+        >,
+    >,
     /// 崩溃快照写线程 client 与本次运行身份；None = 只保留内存正文。
     snapshot_client: Option<crate::persistence::document_snapshot::writer::DocumentSnapshotClient>,
     snapshot_run_id: String,
@@ -752,6 +764,7 @@ impl AppRoot {
         let snapshot_client = services.snapshot_client.clone();
         let snapshot_run_id = services.snapshot_run_id.clone();
         let shell_events = services.shell_events.clone();
+        let startup_close_report = services.startup_close_report;
         let mut root = Self::with_launcher(
             panel_ids,
             shell,
@@ -785,6 +798,8 @@ impl AppRoot {
         }
         // 别名识别不依赖 Agent 页面首次打开：启动后即后台装载 agent_files 段。
         root.ensure_agent_files_config_loading(cx);
+        root.startup_close_report = startup_close_report;
+        root.request_startup_close_advance(cx);
         root
     }
 
@@ -958,6 +973,8 @@ impl AppRoot {
             titlebar_system_menu_requests: 0,
             side_view_roots_generation: None,
             project_writer,
+            startup_close_report: Default::default(),
+            startup_close_advance: None,
             snapshot_client: None,
             snapshot_run_id: String::new(),
             store_epoch,
@@ -1165,6 +1182,14 @@ impl AppRoot {
         }
         if root.side_view_persistence.agent_files_version_reset() {
             cx.defer(events::notify_agent_files_state_reset);
+        }
+        let repaired_side_views = root.side_view_persistence.repaired_side_view_count();
+        if repaired_side_views > 0 {
+            cx.defer(move |cx| events::notify_side_view_states_repaired(repaired_side_views, cx));
+        }
+        let damaged_side_views = root.side_view_persistence.damaged_side_view_count();
+        if damaged_side_views > 0 {
+            cx.defer(move |cx| events::notify_side_view_states_damaged(damaged_side_views, cx));
         }
         root
     }

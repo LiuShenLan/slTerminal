@@ -1,13 +1,14 @@
 //! `ViewState` 的唯一 SQLite 读写通道与生命周期作用域清理。
 
 use std::fmt;
+use std::path::Path;
 
 use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, params};
 use serde::Deserialize;
 use slterm_sidebar::SideViewState;
 use slterm_workspace::{
-    ProjectId, SideViewId, ViewKey, ViewKeyError, ViewState, ViewStateError, ViewStateRegistry,
-    ViewStateScope,
+    ProjectId, SideViewId, ViewKey, ViewKeyError, ViewState, ViewStateError, ViewStateRecovery,
+    ViewStateRegistry, ViewStateScope,
 };
 
 use super::database::DatabaseError;
@@ -102,6 +103,14 @@ impl WorkspaceDatabase {
         view_state_in(&self.database.connection, key, registry)
     }
 
+    /// 读取未修复前的原始状态字节；只供 schema 修复器与隔离删除使用。
+    pub(crate) fn raw_view_state(
+        &self,
+        key: &ViewKey,
+    ) -> Result<Option<(String, u64)>, ViewStateStoreError> {
+        raw_view_state_in(&self.database.connection, key)
+    }
+
     /// 读取全部视图的持久规范 JSON，供工作区备份逻辑投影使用。
     ///
     /// 调用方只在后台写线程或维护期调用；返回原文，不在此解码。
@@ -137,7 +146,7 @@ impl WorkspaceDatabase {
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let deleted =
-            delete_project_view_states_in_transaction(&transaction, project_id, registry)?;
+            delete_project_view_states_in_transaction(&transaction, project_id, registry, None)?;
         transaction.commit()?;
         Ok(deleted)
     }
@@ -180,6 +189,7 @@ pub(super) fn delete_project_view_states_in_transaction(
     connection: &Connection,
     project_id: ProjectId,
     registry: &ViewStateRegistry,
+    archive_dir: Option<&Path>,
 ) -> Result<usize, ViewStateStoreError> {
     let scope = scope_text(ViewStateScope::Project(project_id));
     let deleted = connection.execute("DELETE FROM view_states WHERE scope = ?1", [scope])?;
@@ -189,7 +199,40 @@ pub(super) fn delete_project_view_states_in_transaction(
         SideViewId::AgentHistory,
     ] {
         let key = ViewKey::SideView { side_view_id };
-        let Some(stored) = view_state_in(connection, &key, registry)? else {
+        let stored = match view_state_in(connection, &key, registry) {
+            Ok(stored) => stored,
+            // 旧版状态按无记录处理，项目清理不把版本升级当作损坏。
+            Err(ViewStateStoreError::ViewState(ViewStateError::OutdatedVersion)) => continue,
+            Err(error) => {
+                let Some((raw, _)) = raw_view_state_in(connection, &key)? else {
+                    return Err(error);
+                };
+                match ViewState::recover_canonical_json(&raw, &key, registry) {
+                    ViewStateRecovery::Repaired(state) => {
+                        crate::audit::record(crate::audit::AuditEvent::new(
+                            "view_state_repair",
+                            "project_cleanup",
+                            crate::audit::AuditResult::Ok,
+                        ));
+                        let state = remove_project_from_side_view_state(
+                            side_view_id,
+                            &state,
+                            project_id,
+                            registry,
+                        )?
+                        .unwrap_or(state);
+                        save_view_state_in(connection, &key, &state)?;
+                        continue;
+                    }
+                    ViewStateRecovery::Unrepairable => {
+                        archive_unrepairable_view_state(connection, archive_dir, &key, &raw)?;
+                        continue;
+                    }
+                    _ => return Err(error),
+                }
+            }
+        };
+        let Some(stored) = stored else {
             continue;
         };
         if let Some(state) =
@@ -199,6 +242,39 @@ pub(super) fn delete_project_view_states_in_transaction(
         }
     }
     Ok(deleted)
+}
+
+/// 无法修复的记录在删除前尽力归档原始字节；归档失败不阻断清理。
+fn archive_unrepairable_view_state(
+    connection: &Connection,
+    archive_dir: Option<&Path>,
+    key: &ViewKey,
+    raw: &str,
+) -> Result<(), ViewStateStoreError> {
+    let key_json = key.to_canonical_json()?;
+    let archived = archive_dir.is_some_and(|directory| {
+        let body = serde_json::json!({
+            "view_key": key_json,
+            "state_json": raw,
+        });
+        std::fs::create_dir_all(directory).is_ok()
+            && crate::atomic_file::write(
+                &directory.join(format!("view-state-{}.json", uuid::Uuid::now_v7())),
+                body.to_string().as_bytes(),
+            )
+            .is_ok()
+    });
+    crate::audit::record(crate::audit::AuditEvent::new(
+        "view_state_archive_delete",
+        "project_cleanup",
+        if archived {
+            crate::audit::AuditResult::Ok
+        } else {
+            crate::audit::AuditResult::Error
+        },
+    ));
+    connection.execute("DELETE FROM view_states WHERE view_key = ?1", [&key_json])?;
+    Ok(())
 }
 
 /// 从应用级 SideView 待写副本移除同一项目分区，保持与事务内磁盘清理一致。
@@ -277,6 +353,25 @@ fn save_view_state_in(
         )?;
         Ok(0)
     }
+}
+
+fn raw_view_state_in(
+    connection: &Connection,
+    key: &ViewKey,
+) -> Result<Option<(String, u64)>, ViewStateStoreError> {
+    let key_json = key.to_canonical_json()?;
+    let raw = connection
+        .query_row(
+            "SELECT state_json, revision FROM view_states WHERE view_key = ?1",
+            [&key_json],
+            |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?)),
+        )
+        .optional()?;
+    raw.map(|(state_json, revision)| {
+        let revision = u64::try_from(revision).map_err(|_| ViewStateStoreError::CorruptRecord)?;
+        Ok((state_json, revision))
+    })
+    .transpose()
 }
 
 /// 在调用方连接或事务内读取，保持缺失、损坏与版本错误边界一致。

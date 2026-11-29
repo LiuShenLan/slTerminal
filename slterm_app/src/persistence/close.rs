@@ -1,6 +1,7 @@
 //! 关闭意图的规范化持久记录与顺序提交端口。
 
 use std::fmt;
+use std::path::Path;
 use std::str::FromStr;
 
 use rusqlite::types::FromSql;
@@ -121,6 +122,57 @@ impl std::error::Error for CloseCommitError {
             Self::Close(error) => Some(error),
             Self::Database(error) => Some(error),
         }
+    }
+}
+
+/// 启动推进关闭事实的计数；失败项保留事实并计入待处理。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct StartupCloseAdvanceOutcome {
+    pub(crate) discarded: usize,
+    pub(crate) advanced: usize,
+    pub(crate) pending: usize,
+    pub(crate) failed: usize,
+}
+
+/// 单条启动关闭事实的推进分类。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum StartupCloseStep {
+    Discarded,
+    Advanced,
+    Pending,
+}
+
+/// 启动推进关闭事实的失败；只暴露封闭类别。
+#[derive(Debug)]
+pub(crate) enum StartupCloseAdvanceError {
+    Close(CloseStoreError),
+    Cleanup(ProjectCleanupError),
+}
+
+impl fmt::Display for StartupCloseAdvanceError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("启动关闭事实推进失败")
+    }
+}
+
+impl std::error::Error for StartupCloseAdvanceError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Close(error) => Some(error),
+            Self::Cleanup(error) => Some(error),
+        }
+    }
+}
+
+impl From<CloseStoreError> for StartupCloseAdvanceError {
+    fn from(error: CloseStoreError) -> Self {
+        Self::Close(error)
+    }
+}
+
+impl From<ProjectCleanupError> for StartupCloseAdvanceError {
+    fn from(error: ProjectCleanupError) -> Self {
+        Self::Cleanup(error)
     }
 }
 
@@ -323,6 +375,16 @@ impl WorkspaceDatabase {
         current: &PersistedCloseIntent,
         registry: &ViewStateRegistry,
     ) -> Result<PersistedCloseIntent, ProjectCleanupError> {
+        self.cleanup_project_close_with_archive(current, registry, None)
+    }
+
+    /// 同一条清理路径；损坏侧栏状态在删除前归档到给定目录。
+    pub(crate) fn cleanup_project_close_with_archive(
+        &mut self,
+        current: &PersistedCloseIntent,
+        registry: &ViewStateRegistry,
+        archive_dir: Option<&Path>,
+    ) -> Result<PersistedCloseIntent, ProjectCleanupError> {
         let CloseScope::Project { project_id } = current.scope else {
             return Err(ProjectCleanupError::Close(
                 CloseStoreError::InvalidRegistration,
@@ -335,7 +397,7 @@ impl WorkspaceDatabase {
             .database
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        delete_project_view_states_in_transaction(&transaction, project_id, registry)
+        delete_project_view_states_in_transaction(&transaction, project_id, registry, archive_dir)
             .map_err(ProjectCleanupError::ViewState)?;
         delete_project_documents_in_transaction(&transaction, project_id)
             .map_err(ProjectCleanupError::Project)?;
@@ -343,8 +405,16 @@ impl WorkspaceDatabase {
             "DELETE FROM projects WHERE project_id = ?1",
             [project_id.to_string()],
         )?;
-        if deleted != 1 {
+        if deleted > 1 {
             return Err(ProjectCleanupError::Close(CloseStoreError::CloseConflict));
+        }
+        if deleted == 0 {
+            // 目标记录已被普通快照删除：按已删除事实收敛，不能永久重试 0 行。
+            crate::audit::record(crate::audit::AuditEvent::new(
+                "close_cleanup_converge",
+                "project_cleanup",
+                crate::audit::AuditResult::Ok,
+            ));
         }
         let updated = advance_close_intent_in_transaction(
             &transaction,
@@ -409,6 +479,134 @@ impl WorkspaceDatabase {
         }
         transaction.commit()?;
         Ok(unfinished)
+    }
+
+    /// 启动后由唯一写线程推进可安全关闭事实；失败保留原事实并计入待处理。
+    pub(crate) fn advance_startup_close_facts(
+        &mut self,
+        archive_dir: &Path,
+        registry: &ViewStateRegistry,
+    ) -> Result<StartupCloseAdvanceOutcome, StartupCloseAdvanceError> {
+        let mut outcome = StartupCloseAdvanceOutcome::default();
+        for current in self.unfinished_close_intents()? {
+            match self.advance_startup_close_fact(&current, archive_dir, registry) {
+                Ok(StartupCloseStep::Discarded) => outcome.discarded += 1,
+                Ok(StartupCloseStep::Advanced) => outcome.advanced += 1,
+                Ok(StartupCloseStep::Pending) => outcome.pending += 1,
+                Err(error) => {
+                    log::warn!("startup close intent advancement failed: {error}");
+                    outcome.failed += 1;
+                    outcome.pending += 1;
+                }
+            }
+        }
+        Ok(outcome)
+    }
+
+    fn advance_startup_close_fact(
+        &mut self,
+        current: &PersistedCloseIntent,
+        archive_dir: &Path,
+        registry: &ViewStateRegistry,
+    ) -> Result<StartupCloseStep, StartupCloseAdvanceError> {
+        let epoch = current.store_epoch.clone();
+        let fingerprint = *current.intent.fingerprint();
+        match (current.scope.clone(), current.commit_status) {
+            (CloseScope::Project { project_id }, CloseCommitStatus::Collected) => {
+                if !self.discard_project_close_if_target_valid(current, project_id)? {
+                    return Ok(StartupCloseStep::Pending);
+                }
+                crate::audit::record(crate::audit::AuditEvent::new(
+                    "close_intent_discard",
+                    "startup",
+                    crate::audit::AuditResult::Ok,
+                ));
+                Ok(StartupCloseStep::Discarded)
+            }
+            (
+                CloseScope::Project { .. },
+                CloseCommitStatus::StateCommitted | CloseCommitStatus::PtyStopped,
+            ) => {
+                let stopped = if current.commit_status == CloseCommitStatus::StateCommitted {
+                    self.advance_close_intent(
+                        &current.close_id,
+                        CloseCommitStatus::StateCommitted,
+                        CloseCommitStatus::PtyStopped,
+                        &fingerprint,
+                        &epoch,
+                    )?
+                } else {
+                    current.clone()
+                };
+                let cleaned =
+                    self.cleanup_project_close_with_archive(&stopped, registry, Some(archive_dir))?;
+                self.advance_close_intent(
+                    &cleaned.close_id,
+                    CloseCommitStatus::CleanupCommitted,
+                    CloseCommitStatus::Completed,
+                    &fingerprint,
+                    &epoch,
+                )?;
+                crate::audit::record(crate::audit::AuditEvent::new(
+                    "close_intent_advance",
+                    "startup",
+                    crate::audit::AuditResult::Ok,
+                ));
+                Ok(StartupCloseStep::Advanced)
+            }
+            (_, CloseCommitStatus::CleanupCommitted) => {
+                self.advance_close_intent(
+                    &current.close_id,
+                    CloseCommitStatus::CleanupCommitted,
+                    CloseCommitStatus::Completed,
+                    &fingerprint,
+                    &epoch,
+                )?;
+                crate::audit::record(crate::audit::AuditEvent::new(
+                    "close_intent_advance",
+                    "startup",
+                    crate::audit::AuditResult::Ok,
+                ));
+                Ok(StartupCloseStep::Advanced)
+            }
+            _ => Ok(StartupCloseStep::Pending),
+        }
+    }
+
+    /// 丢弃提交前项目意图前复核目标项目与布局仍在；缺失时保留待处理事实。
+    fn discard_project_close_if_target_valid(
+        &mut self,
+        current: &PersistedCloseIntent,
+        project_id: ProjectId,
+    ) -> Result<bool, CloseStoreError> {
+        let transaction = self
+            .database
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let exists: i64 = transaction.query_row(
+            "SELECT COUNT(*) FROM projects p \
+             JOIN project_layouts l ON l.project_id = p.project_id \
+             WHERE p.project_id = ?1",
+            [project_id.to_string()],
+            |row| row.get(0),
+        )?;
+        if exists != 1 {
+            transaction.commit()?;
+            return Ok(false);
+        }
+        transaction.execute(
+            "DELETE FROM close_objects WHERE close_id = ?1",
+            [&current.close_id],
+        )?;
+        let deleted = transaction.execute(
+            "DELETE FROM close_intents WHERE close_id = ?1",
+            [&current.close_id],
+        )?;
+        if deleted != 1 {
+            return Err(CloseStoreError::CloseConflict);
+        }
+        transaction.commit()?;
+        Ok(true)
     }
 
     /// 在同一 Immediate 事务核对身份、旧状态、指纹与当前世代后推进一步。
