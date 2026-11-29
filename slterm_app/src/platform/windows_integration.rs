@@ -553,6 +553,7 @@ impl FakeWindowsIntegration {
     }
 
     /// 取走窗口图标设置调用；None 表示虚拟窗口无原生句柄。
+    #[cfg(feature = "gpui-test-support")]
     pub(crate) fn take_window_icon_calls(&self) -> Vec<Option<isize>> {
         std::mem::take(&mut self.lock().window_icon_calls)
     }
