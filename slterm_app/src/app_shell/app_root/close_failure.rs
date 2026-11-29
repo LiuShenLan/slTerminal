@@ -641,6 +641,40 @@ impl AppRoot {
         }
     }
 
+    /// 轻量关闭进度：只阻止交互，不改变焦点权威；失败决定面优先显示。
+    pub(super) fn render_close_progress(&self, cx: &Context<'_, Self>) -> Option<AnyElement> {
+        let active = self.pending_application_close.is_some()
+            || self.application_close.is_some()
+            || self.close_in_progress;
+        if !active || self.close_failure.is_some() {
+            return None;
+        }
+        let language = cx.global::<crate::app_shell::config::Settings>().language;
+        Some(
+            div()
+                .debug_selector(|| "close-progress".to_owned())
+                .absolute()
+                .inset_0()
+                .occlude()
+                .bg(cx.theme().background.opacity(0.55))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(
+                    div()
+                        .px_4()
+                        .py_3()
+                        .bg(cx.theme().background)
+                        .border_1()
+                        .border_color(cx.theme().border)
+                        .text_sm()
+                        .text_color(cx.theme().foreground)
+                        .child(language.text(Message::NotifyCloseInProgress)),
+                )
+                .into_any_element(),
+        )
+    }
+
     /// 模态决定面：遮罩拦截背景命中，Escape 等同稍后处理。
     pub(super) fn render_close_failure(&self, cx: &Context<'_, Self>) -> Option<AnyElement> {
         let modal = self.close_failure.as_ref()?;

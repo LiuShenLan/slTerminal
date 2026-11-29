@@ -132,6 +132,36 @@ impl AppRoot {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> Result<ApplicationCloseStart, slterm_workspace::DocumentCloseError> {
+        if self.application_close.is_some() {
+            self.retry_application_close(cx);
+            return Ok(ApplicationCloseStart::Rejected(
+                CloseRejectReason::InProgress,
+            ));
+        }
+        // 固定顺序：在途文档与关闭工作先等待，再评估未完成关闭事实。
+        if self.pending_application_close.is_some() {
+            return Ok(if defer_on_inflight {
+                ApplicationCloseStart::Deferred
+            } else {
+                ApplicationCloseStart::Rejected(CloseRejectReason::InProgress)
+            });
+        }
+        if self.close_in_progress {
+            return Ok(ApplicationCloseStart::Rejected(
+                CloseRejectReason::InProgress,
+            ));
+        }
+        if self.has_inflight_document_work() {
+            if !defer_on_inflight {
+                return Ok(ApplicationCloseStart::Rejected(
+                    CloseRejectReason::InFlightWork,
+                ));
+            }
+            self.pending_application_close = Some(window.window_handle());
+            self.pending_application_close_decisions = decisions;
+            self.close_in_progress = true;
+            return Ok(ApplicationCloseStart::Deferred);
+        }
         // 失败事实必须先由用户决定；未失败的在途关闭只延后本次退出。
         if self.close_failure_key().is_some() {
             return Ok(ApplicationCloseStart::Rejected(
@@ -146,29 +176,6 @@ impl AppRoot {
             if !defer_on_inflight {
                 return Ok(ApplicationCloseStart::Rejected(
                     CloseRejectReason::InProgress,
-                ));
-            }
-            self.pending_application_close = Some(window.window_handle());
-            self.pending_application_close_decisions = decisions;
-            self.close_in_progress = true;
-            return Ok(ApplicationCloseStart::Deferred);
-        }
-        if self.application_close.is_some() {
-            self.retry_application_close(cx);
-            return Ok(ApplicationCloseStart::Rejected(
-                CloseRejectReason::InProgress,
-            ));
-        }
-        if self.close_in_progress {
-            return Ok(ApplicationCloseStart::Rejected(
-                CloseRejectReason::InProgress,
-            ));
-        }
-        // 在途文档保存期间无法稳定判定决定齐备性：UI 路径延后，Runtime 明确拒绝。
-        if self.has_inflight_document_work() {
-            if !defer_on_inflight {
-                return Ok(ApplicationCloseStart::Rejected(
-                    CloseRejectReason::InFlightWork,
                 ));
             }
             self.pending_application_close = Some(window.window_handle());

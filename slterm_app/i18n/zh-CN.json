@@ -1052,6 +1052,7 @@
     "close_failure_force_archiving": "正在归档工作区并等待写线程...",
     "close_failure_force_exiting": "正在退出...",
     "close_failure_force_save_failed": "无法保存文档，已取消强制退出。",
+    "close_in_progress": "正在结束当前工作后关闭...",
     "workspace_write_failed": "无法保存工作区状态，最近的项目或布局更改可能无法恢复。",
     "workspace_restored_from_backup": "工作区库损坏，已从有效副本恢复；原件已保留。",
     "workspace_isolated": "工作区库及副本均不可恢复；原件已隔离，已打开空工作区。",

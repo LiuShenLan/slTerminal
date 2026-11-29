@@ -1052,6 +1052,7 @@
     "close_failure_force_archiving": "Archiving the workspace and waiting for writers...",
     "close_failure_force_exiting": "Exiting...",
     "close_failure_force_save_failed": "Documents could not be saved; force exit was canceled.",
+    "close_in_progress": "Finishing current work before closing...",
     "workspace_write_failed": "Workspace state could not be saved. Recent project or layout changes may not be restored.",
     "workspace_restored_from_backup": "The workspace database was corrupt and restored from a valid copy; the original was kept.",
     "workspace_isolated": "Workspace database and copy were unrecoverable; originals were isolated and an empty workspace opened.",

@@ -72,6 +72,31 @@ fn failed_project_cleanup_opens_close_failure_modal_and_postpone_suppresses_it(
 }
 
 #[gpui::test]
+fn close_progress_blocks_interaction_but_yields_to_the_failure_modal(cx: &mut TestAppContext) {
+    let (root, mut window, _state) = open_root(cx);
+    root.update(cx, |root, _cx| root.close_in_progress = true);
+    draw_frame(&mut window);
+    assert!(
+        window.debug_bounds("close-progress").is_some(),
+        "关闭在途时必须显示阻塞进度"
+    );
+
+    window
+        .update(|window, cx| {
+            root.update(cx, |root, cx| {
+                root.open_close_failure(CloseFailureMode::Application, window, cx)
+            })
+        })
+        .unwrap();
+    draw_frame(&mut window);
+    assert!(
+        window.debug_bounds("close-progress").is_none(),
+        "失败决定面优先，不得叠加关闭进度"
+    );
+    assert!(window.debug_bounds("close-failure-dialog").is_some());
+}
+
+#[gpui::test]
 fn close_rejections_dedupe_by_typed_reason_not_text(cx: &mut TestAppContext) {
     let (root, mut _window, _state) = open_root(cx);
     crate::notify::reset_in_app_notices_for_test();

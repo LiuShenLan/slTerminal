@@ -633,6 +633,7 @@ impl Render for AppRoot {
             .children(self.render_settings_overlay(cx))
             .children(super::commit::render_commit_confirmation(self, cx))
             .children(self.render_close_decision(cx))
+            .children(self.render_close_progress(cx))
             .children(self.render_close_failure(cx))
             .children(self.render_save_conflict(cx))
             .children(self.render_encoding_prompt(cx))
