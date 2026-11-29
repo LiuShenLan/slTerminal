@@ -9,6 +9,7 @@ use gpui_component::ActiveTheme as _;
 
 use super::{CommitGroup, CommitRuntime};
 use crate::app_shell::app_root::side_view::SideView;
+use crate::app_shell::theme::SidebarColors as _;
 
 /// 分组标题与行列表；折叠标题可点击切换。
 pub(in crate::app_shell::app_root) fn render_commit(
@@ -76,14 +77,13 @@ pub(in crate::app_shell::app_root) fn render_commit(
     }
 
     if runtime.rows.is_empty() && !loading {
-        list = list.child(
-            div()
-                .px_2()
-                .py_1()
-                .text_color(cx.theme().muted_foreground)
-                .debug_selector(|| "commit-empty".to_owned())
-                .child(language.text(crate::i18n::Message::SidebarCommitNoChanges)),
-        );
+        list = list.child(div().debug_selector(|| "commit-empty".to_owned()).child(
+            super::super::sidebar_ui::empty_state(
+                crate::i18n::Message::SidebarCommitNoChanges,
+                None,
+                cx,
+            ),
+        ));
     }
     for group in CommitGroup::ALL {
         if group == CommitGroup::Ignored && !show_ignored {
@@ -137,7 +137,7 @@ pub(in crate::app_shell::app_root) fn render_commit(
                     .pl(px(16.0))
                     .when(selected, |element| {
                         element
-                            .bg(cx.theme().list_active)
+                            .bg(cx.theme().sidebar_selected_bg())
                             .text_color(cx.theme().foreground)
                     })
                     .when(!selected, |element| {
@@ -168,8 +168,8 @@ pub(in crate::app_shell::app_root) fn render_commit(
         .flex()
         .items_center()
         .gap(px(4.0))
-        .px_2()
-        .py_1();
+        .h(px(super::super::sidebar_ui::SIDEBAR_HEADER_HEIGHT))
+        .px(px(super::super::sidebar_ui::SIDEBAR_HEADER_PADDING_X));
     if let Some(input) = filter_input {
         header = header.child(
             div()

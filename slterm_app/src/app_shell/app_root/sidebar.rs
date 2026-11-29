@@ -14,6 +14,7 @@ use gpui_component::{
 use slterm_sidebar::{ButtonMovement, ButtonPlacement, SideSlot, SidebarState, SidebarTransition};
 use slterm_workspace::SideViewId;
 
+use crate::app_shell::theme::SidebarColors as _;
 use crate::i18n::{Message, UiLanguage};
 
 use super::command_registry::{CommandId, CommandParameters, CommandSource, CommandTarget};
@@ -38,40 +39,62 @@ const PROJECT_MIN_WIDTH: f32 = 200.0;
 pub(super) const SIDE_SLOT_MIN_HEIGHT: f32 = 120.0;
 pub(super) const DUAL_SLOT_MIN_HEIGHT: f32 = SIDE_SLOT_MIN_HEIGHT * 2.0 + slterm_split::DIVIDER_GAP;
 
+/// 活动栏图标的封闭来源：组件库图标或自有编译期资产路径。
+#[derive(Clone)]
+pub(super) enum SideViewIcon {
+    Component(IconName),
+    Asset(&'static str),
+}
+
 /// 侧栏视图的单一描述表：图标、菜单标签与无障碍名称共用同一注册点。
 pub(super) struct SideViewDescriptor {
     pub(super) id: SideViewId,
-    pub(super) icon: IconName,
+    pub(super) icon: SideViewIcon,
     pub(super) label: Message,
 }
 
 pub(super) const SIDE_VIEW_DESCRIPTORS: [SideViewDescriptor; 5] = [
     SideViewDescriptor {
         id: SideViewId::Nav,
-        icon: IconName::FolderOpen,
+        icon: SideViewIcon::Asset("icons/side-view-nav.svg"),
         label: Message::SidebarViewNav,
     },
     SideViewDescriptor {
         id: SideViewId::AgentHistory,
-        icon: IconName::Calendar,
+        icon: SideViewIcon::Asset("icons/side-view-agent-history.svg"),
         label: Message::SidebarViewAgentHistory,
     },
     SideViewDescriptor {
         id: SideViewId::Explorer,
-        icon: IconName::File,
+        icon: SideViewIcon::Component(IconName::FolderOpen),
         label: Message::SidebarViewExplorer,
     },
     SideViewDescriptor {
         id: SideViewId::Commit,
-        icon: IconName::Github,
+        icon: SideViewIcon::Asset("icons/side-view-commit.svg"),
         label: Message::SidebarViewCommit,
     },
     SideViewDescriptor {
         id: SideViewId::AgentFiles,
-        icon: IconName::Bot,
+        icon: SideViewIcon::Component(IconName::Bot),
         label: Message::SidebarViewAgentFiles,
     },
 ];
+
+/// 描符图标统一渲染：组件库图标与自有 SVG 共用尺寸与文字色。
+fn side_view_icon(icon: &SideViewIcon, color: Hsla) -> gpui::AnyElement {
+    match icon {
+        SideViewIcon::Component(icon) => Icon::new(icon.clone())
+            .size(px(15.0))
+            .text_color(color)
+            .into_any_element(),
+        SideViewIcon::Asset(path) => gpui::svg()
+            .path(*path)
+            .size(px(15.0))
+            .text_color(color)
+            .into_any_element(),
+    }
+}
 
 pub(super) fn side_view_descriptor(view: SideViewId) -> &'static SideViewDescriptor {
     SIDE_VIEW_DESCRIPTORS
@@ -968,7 +991,7 @@ impl AppRoot {
             .id("app-root-settings-button")
             .debug_selector(|| "app-root-settings-button".to_owned())
             .track_focus(&focus)
-            .focus_visible(|_| side_button_focus_style(cx.theme().accent))
+            .focus_visible(|_| side_button_focus_style(cx.theme().sidebar_focus_border()))
             .aria_label(label)
             .mt_1()
             .size(px(34.0))
@@ -977,7 +1000,7 @@ impl AppRoot {
             .items_center()
             .justify_center()
             .rounded_md()
-            .hover(|button| button.bg(cx.theme().list_hover))
+            .hover(|button| button.bg(cx.theme().sidebar_hover_bg()))
             .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
                 if matches!(event.keystroke.key.as_str(), "enter" | "space") {
                     this.open_settings_overlay(window, cx);
@@ -1039,7 +1062,7 @@ impl AppRoot {
                 view.id_str()
             )))
             .track_focus(&focus)
-            .focus_visible(|_| side_button_focus_style(cx.theme().accent))
+            .focus_visible(|_| side_button_focus_style(cx.theme().sidebar_focus_border()))
             .relative()
             .size(px(34.0))
             .flex_shrink_0()
@@ -1053,7 +1076,7 @@ impl AppRoot {
             })
             .debug_selector(move || format!("app-root-side-button-{}", view.id_str()))
             .when(active, |button| {
-                button.bg(cx.theme().list_active).child(
+                button.bg(cx.theme().sidebar_selected_bg()).child(
                     div()
                         .absolute()
                         .left(px(-6.0))
@@ -1069,7 +1092,7 @@ impl AppRoot {
                     .is_some_and(|drag| drag.moved && drag.view == view),
                 |button| button.opacity(0.5),
             )
-            .hover(|button| button.bg(cx.theme().list_hover))
+            .hover(|button| button.bg(cx.theme().sidebar_hover_bg()))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, event: &MouseDownEvent, _, cx| {
@@ -1095,15 +1118,14 @@ impl AppRoot {
                     }
                 }),
             )
-            .child(
-                Icon::new(descriptor.icon.clone())
-                    .size(px(15.0))
-                    .text_color(if active {
-                        cx.theme().foreground
-                    } else {
-                        cx.theme().muted_foreground
-                    }),
-            )
+            .child(side_view_icon(
+                &descriptor.icon,
+                if active {
+                    cx.theme().foreground
+                } else {
+                    cx.theme().muted_foreground
+                },
+            ))
             .children(self.render_side_button_menu(view))
             .into_any_element()
     }
@@ -1359,9 +1381,9 @@ impl AppRoot {
                     .top(px(top))
                     .w(px(geometry.activity_bar_width + geometry.sidebar_width))
                     .h(px(height))
-                    .bg(cx.theme().accent.opacity(0.28))
+                    .bg(cx.theme().drop_target_fill())
                     .border_1()
-                    .border_color(cx.theme().accent),
+                    .border_color(cx.theme().drop_target_border()),
             );
             let source_slot = state.button_slot(drag.view);
             if source_slot == target.slot {
@@ -1374,7 +1396,7 @@ impl AppRoot {
                         .top(px(line_y))
                         .w(px(geometry.activity_bar_width))
                         .h(px(2.0))
-                        .bg(cx.theme().accent),
+                        .bg(cx.theme().drop_insert_line()),
                 );
             } else if state.open_slot(drag.view).is_some()
                 && let Some(target_view) = state.open_view(target.slot)
@@ -1555,9 +1577,9 @@ impl AppRoot {
             ))
             .w(px(slterm_split::HIT_SLOP + slterm_split::DIVIDER_GAP))
             .cursor_col_resize()
-            .hover(|style| style.bg(cx.theme().accent.opacity(0.25)))
+            .hover(|style| style.bg(cx.theme().divider_hover()))
             .track_focus(&focus)
-            .focus_visible(|_| side_button_focus_style(cx.theme().accent))
+            .focus_visible(|_| side_button_focus_style(cx.theme().sidebar_focus_border()))
             .debug_selector(|| "app-root-sidebar-width-divider".to_owned())
             .on_mouse_down(
                 MouseButton::Left,
@@ -1642,7 +1664,7 @@ impl AppRoot {
             .w_full()
             .flex_shrink_0()
             .track_focus(&focus)
-            .focus_visible(|_| side_button_focus_style(cx.theme().accent))
+            .focus_visible(|_| side_button_focus_style(cx.theme().sidebar_focus_border()))
             .debug_selector(|| "app-root-sidebar-ratio-divider".to_owned())
             .bg(cx.theme().border)
             .child(
@@ -1653,7 +1675,7 @@ impl AppRoot {
                     .top(px(-slterm_split::HIT_SLOP))
                     .h(px(slterm_split::HIT_SLOP * 2.0 + slterm_split::DIVIDER_GAP))
                     .cursor_row_resize()
-                    .hover(|style| style.bg(cx.theme().accent.opacity(0.25)))
+                    .hover(|style| style.bg(cx.theme().divider_hover()))
                     .debug_selector(|| "app-root-sidebar-ratio-divider-hit".to_owned())
                     .on_mouse_down(
                         MouseButton::Left,

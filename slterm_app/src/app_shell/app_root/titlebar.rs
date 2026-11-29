@@ -89,17 +89,11 @@ impl AppRoot {
                     .gap(px(8.0))
                     .window_control_area(WindowControlArea::Drag)
                     .child(
-                        div()
+                        gpui::img("icons/app-icon.png")
                             .w(px(16.0))
                             .h(px(16.0))
                             .rounded(px(4.0))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .bg(cx.theme().sidebar_accent)
-                            .text_color(cx.theme().sidebar_accent_foreground)
-                            .text_size(px(11.0))
-                            .child(">"),
+                            .flex_none(),
                     )
                     .child(brand::NAME),
             )

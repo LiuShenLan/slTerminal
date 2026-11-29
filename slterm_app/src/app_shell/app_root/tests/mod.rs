@@ -48,6 +48,7 @@ mod settings_unfinished;
 mod shared_edits;
 mod shortcuts;
 mod sidebar;
+mod sidebar_descriptors;
 mod startup_geometry;
 mod tabs;
 mod taskbar;

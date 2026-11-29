@@ -13,6 +13,7 @@ use gpui::{
 use gpui_component::ActiveTheme as _;
 use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::menu::{PopupMenu, PopupMenuItem};
+use gpui_component::{Icon, IconName, Sizable as _};
 use slterm_path::CanonicalPath;
 use slterm_workspace::ProjectId;
 
@@ -20,6 +21,7 @@ use super::AppRoot;
 use super::navigation::{self, deepest_project_for_cwd};
 use super::side_view::SideView;
 use super::task_service::{CancellationToken, TaskId};
+use crate::app_shell::theme::SidebarColors as _;
 use crate::i18n::Message;
 
 pub(super) struct NavProjectRow {
@@ -92,7 +94,7 @@ fn nav_add_button(
         .aria_label(label)
         .when(adding, |button| button.opacity(0.45))
         .when(!adding, |button| {
-            button.hover(|button| button.bg(cx.theme().list_hover))
+            button.hover(|button| button.bg(cx.theme().sidebar_hover_bg()))
         })
         .on_mouse_down(
             MouseButton::Left,
@@ -114,17 +116,14 @@ fn nav_empty_state(
     cx: &mut Context<'_, SideView>,
 ) -> AnyElement {
     let _ = window;
-    div()
+    super::sidebar_ui::empty_state_container(cx)
         .id("nav-empty")
         .debug_selector(|| "nav-empty".to_owned())
-        .flex_grow(1.0)
-        .flex()
-        .flex_col()
-        .items_center()
-        .justify_center()
-        .gap_2()
-        .text_sm()
-        .text_color(cx.theme().muted_foreground)
+        .child(
+            Icon::new(IconName::FolderOpen)
+                .small()
+                .text_color(cx.theme().muted_foreground),
+        )
         .child(language.text(Message::SidebarNavEmptyProjects))
         .child(
             div()
@@ -139,7 +138,7 @@ fn nav_empty_state(
                 .cursor_pointer()
                 .when(adding, |button| button.opacity(0.45))
                 .when(!adding, |button| {
-                    button.hover(|button| button.bg(cx.theme().list_hover))
+                    button.hover(|button| button.bg(cx.theme().sidebar_hover_bg()))
                 })
                 .on_mouse_down(
                     MouseButton::Left,
@@ -193,8 +192,8 @@ pub(super) fn render_nav(
     panel = panel.child(
         div()
             .debug_selector(|| "nav-header".to_owned())
-            .h(px(28.0))
-            .px_2()
+            .h(px(super::sidebar_ui::SIDEBAR_HEADER_HEIGHT))
+            .px(px(super::sidebar_ui::SIDEBAR_HEADER_PADDING_X))
             .flex_shrink_0()
             .flex()
             .items_center()
@@ -238,13 +237,13 @@ pub(super) fn render_nav(
                 .rounded_sm()
                 .when(active, |element| {
                     element
-                        .bg(cx.theme().list_active)
+                        .bg(cx.theme().sidebar_selected_bg())
                         .text_color(cx.theme().foreground)
                 })
                 .when(!active, |element| {
                     element
                         .text_color(cx.theme().muted_foreground)
-                        .hover(|element| element.bg(cx.theme().list_hover))
+                        .hover(|element| element.bg(cx.theme().sidebar_hover_bg()))
                 })
                 .on_mouse_down(
                     MouseButton::Left,

@@ -1964,20 +1964,3 @@ fn hidden_side_button_can_be_restored(cx: &mut TestAppContext) {
         );
     });
 }
-
-/// 视图描述表覆盖全部封闭 SideViewId，图标与标签只登记一次。
-#[test]
-fn side_view_descriptors_cover_all_registered_views() {
-    let descriptors = super::super::sidebar::SIDE_VIEW_DESCRIPTORS;
-    let ids = descriptors
-        .iter()
-        .map(|descriptor| descriptor.id)
-        .collect::<Vec<_>>();
-    assert_eq!(ids, SideViewId::ALL);
-    for descriptor in descriptors {
-        assert_eq!(
-            super::super::sidebar::side_view_descriptor(descriptor.id).label,
-            descriptor.label
-        );
-    }
-}

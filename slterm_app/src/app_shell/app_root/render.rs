@@ -20,6 +20,7 @@ use super::{
     MoveProject, NewTerminal, OpenLayoutMenu, OpenSettings, RenameProject, ShowProjectInExplorer,
     SplitDown, SplitRight, ToggleSidebar,
 };
+use crate::app_shell::theme::SidebarColors as _;
 
 impl AppRoot {
     /// 分屏空间校验只使用项目内容区，不把活动栏和侧栏宽度算给面板。
@@ -127,7 +128,7 @@ impl AppRoot {
                             .cursor_row_resize(),
                     })
                     .absolute()
-                    .hover(|style| style.bg(cx.theme().accent.opacity(0.25)))
+                    .hover(|style| style.bg(cx.theme().divider_hover()))
                     .debug_selector(move || format!("app-root-divider-hit-{hit_debug_path}"))
                     .on_mouse_down(
                         MouseButton::Left,

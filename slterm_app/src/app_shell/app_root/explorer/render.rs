@@ -6,6 +6,7 @@ use gpui_component::ActiveTheme as _;
 
 use super::super::side_view::SideView;
 use super::*;
+use crate::app_shell::theme::SidebarColors as _;
 use crate::i18n::Message;
 
 pub(crate) fn render_explorer(view: &mut SideView, cx: &mut Context<'_, SideView>) -> AnyElement {
@@ -74,14 +75,9 @@ pub(crate) fn render_explorer(view: &mut SideView, cx: &mut Context<'_, SideView
         );
     }
     if rows.is_empty() && !filter_active && error.is_none() && !runtime.reading {
-        list = list.child(
-            div()
-                .px_2()
-                .py_1()
-                .text_color(cx.theme().muted_foreground)
-                .debug_selector(|| "explorer-empty".to_owned())
-                .child(language.text(Message::ExplorerEmpty)),
-        );
+        list = list.child(div().debug_selector(|| "explorer-empty".to_owned()).child(
+            super::super::sidebar_ui::empty_state(Message::ExplorerEmpty, None, cx),
+        ));
     }
     if rows.is_empty() && filter_active {
         list = list.child(
@@ -138,7 +134,7 @@ pub(crate) fn render_explorer(view: &mut SideView, cx: &mut Context<'_, SideView
         } else {
             cx.theme().muted_foreground
         };
-        let selection = cx.theme().list_active;
+        let selection = cx.theme().sidebar_selected_bg();
         let editing_input = editing.then(|| inline_input.clone()).flatten();
         let mut row_element = div()
             .id(("explorer-row", index))
@@ -208,8 +204,8 @@ pub(crate) fn render_explorer(view: &mut SideView, cx: &mut Context<'_, SideView
         .flex()
         .items_center()
         .gap(px(4.0))
-        .px_2()
-        .py_1();
+        .h(px(super::super::sidebar_ui::SIDEBAR_HEADER_HEIGHT))
+        .px(px(super::super::sidebar_ui::SIDEBAR_HEADER_PADDING_X));
     if let Some(input) = filter_input {
         header = header.child(
             div()

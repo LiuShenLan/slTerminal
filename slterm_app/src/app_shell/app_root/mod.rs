@@ -74,6 +74,7 @@ pub(crate) use side_view::workspace_view_state_registry;
 mod side_view_host;
 mod side_view_reset;
 mod sidebar;
+mod sidebar_ui;
 mod snapshot;
 mod tabs;
 mod task_service;

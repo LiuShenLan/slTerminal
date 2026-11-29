@@ -13,7 +13,23 @@ use slterm_sidebar::{DirectoryStatus, FileTreeEntryKind};
 
 use super::agent_files::{AgentFilesInputKind, AgentFilesMenu};
 use super::side_view::SideView;
+use crate::app_shell::theme::SidebarColors as _;
 use crate::i18n::Message;
+
+/// Agent 品牌 Logo：登记资产优先，缺失或自定义根回退通用机器人图标。
+fn agent_logo(path: Option<&'static str>, color: gpui::Hsla) -> gpui::AnyElement {
+    if let Some(path) = path {
+        return gpui::svg()
+            .path(path)
+            .size(px(14.0))
+            .text_color(color)
+            .into_any_element();
+    }
+    gpui_component::Icon::new(gpui_component::IconName::Bot)
+        .size(px(14.0))
+        .text_color(color)
+        .into_any_element()
+}
 
 /// 渲染：根标题行 + 展开根的可见行，共享一个滚动区。
 pub(super) fn render_agent_files(
@@ -88,8 +104,10 @@ pub(super) fn render_agent_files(
     if let Some(input) = filter_input {
         panel = panel.child(
             div()
-                .px_2()
-                .py_1()
+                .h(px(super::sidebar_ui::SIDEBAR_HEADER_HEIGHT))
+                .px(px(super::sidebar_ui::SIDEBAR_HEADER_PADDING_X))
+                .flex()
+                .items_center()
                 .debug_selector(|| "agent-files-filter".to_owned())
                 .child(Input::new(&input)),
         );
@@ -548,11 +566,8 @@ pub(super) fn render_agent_files(
     if let Some(message) = empty_message {
         list = list.child(
             div()
-                .px_2()
-                .py_1()
-                .text_color(cx.theme().muted_foreground)
                 .debug_selector(|| "agent-files-empty".to_owned())
-                .child(language.text(message)),
+                .child(super::sidebar_ui::empty_state(message, None, cx)),
         );
     } else if roots.is_empty() && missing_visible && !filter_active {
         list = list.child(
@@ -571,6 +586,8 @@ pub(super) fn render_agent_files(
             let count = hidden.to_string();
             language.format(Message::SidebarAgentHiddenCount, &[("count", &count)])
         });
+        let logo = crate::app_shell::assets::builtin_agent_kind(root_id)
+            .and_then(crate::app_shell::assets::agent_logo_path);
         list = list.child(
             div()
                 .id(("agent-files-root", root_index))
@@ -587,6 +604,7 @@ pub(super) fn render_agent_files(
                         view.agent_files_toggle_root(root_id, cx);
                     }),
                 )
+                .child(agent_logo(logo, cx.theme().foreground))
                 .child(format!(
                     "{} {}",
                     if expanded { "▾" } else { "▸" },
@@ -653,7 +671,7 @@ pub(super) fn render_agent_files(
                         element.text_color(cx.theme().muted_foreground)
                     })
                     .when(in_multi, |element| {
-                        element.bg(cx.theme().accent.opacity(0.18))
+                        element.bg(cx.theme().multi_select_fill())
                     })
                     .on_mouse_down(
                         MouseButton::Left,
@@ -723,6 +741,11 @@ pub(super) fn render_agent_files(
                     missing.display_name.clone()
                 };
                 let selector_name = name.clone();
+                let logo = if missing.custom {
+                    None
+                } else {
+                    crate::app_shell::assets::agent_logo_for_display_name(&missing.display_name)
+                };
                 let mut row = div()
                     .id(("agent-files-missing-row", index))
                     .h(px(22.0))
@@ -735,6 +758,7 @@ pub(super) fn render_agent_files(
                     .debug_selector(move || {
                         format!("agent-files-missing-row-{index}-{selector_name}")
                     })
+                    .child(agent_logo(logo, cx.theme().muted_foreground))
                     .child(name);
                 if let Some(path) = &missing.expected_path {
                     let tooltip = path.clone();

@@ -18,6 +18,7 @@ use slterm_sidebar::{AgentHistoryState, SideViewState};
 use slterm_workspace::ProjectId;
 
 use super::side_view::SideView;
+use crate::app_shell::theme::SidebarColors as _;
 use crate::i18n::Message;
 
 /// 扫描结论：只保存扫描事实，项目归属在同步投影时按当前注册表派生。
@@ -327,8 +328,10 @@ pub(super) fn render_agent_history(
     if let Some(input) = filter_input {
         panel = panel.child(
             div()
-                .px_2()
-                .py_1()
+                .h(px(super::sidebar_ui::SIDEBAR_HEADER_HEIGHT))
+                .px(px(super::sidebar_ui::SIDEBAR_HEADER_PADDING_X))
+                .flex()
+                .items_center()
                 .debug_selector(|| "agent-history-filter".to_owned())
                 .child(Input::new(&input)),
         );
@@ -430,11 +433,12 @@ pub(super) fn render_agent_history(
     if !has_visible_rows {
         list = list.child(
             div()
-                .px_2()
-                .py_1()
-                .text_color(cx.theme().muted_foreground)
                 .debug_selector(|| "agent-history-empty".to_owned())
-                .child(language.text(Message::AgentHistoryEmpty)),
+                .child(super::sidebar_ui::empty_state(
+                    Message::AgentHistoryEmpty,
+                    None,
+                    cx,
+                )),
         );
     }
     panel.child(list).into_any_element()
@@ -519,7 +523,7 @@ fn render_history_row(
         .gap_0p5()
         .when(is_selected, |element| {
             element
-                .bg(cx.theme().list_active)
+                .bg(cx.theme().sidebar_selected_bg())
                 .text_color(cx.theme().foreground)
         })
         .when(!is_selected, |element| {
