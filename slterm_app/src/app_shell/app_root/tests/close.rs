@@ -1427,7 +1427,7 @@ fn close_without_writer_and_with_recovery_failure_uses_memory_path(cx: &mut Test
     let closed =
         window.update(|window, cx| root.update(cx, |root, cx| root.request_close(window, cx)));
 
-    assert!(closed);
+    assert!(matches!(closed, CloseRequestResult::Completed));
     root.read_with(cx, |root, _| {
         assert!(root.close_completed);
         assert!(root.application_close.is_none());
@@ -1575,7 +1575,7 @@ fn close_stopped_writer_keeps_window(cx: &mut TestAppContext) {
     let closed =
         window.update(|window, cx| root.update(cx, |root, cx| root.request_close(window, cx)));
 
-    assert!(!closed);
+    assert!(!matches!(closed, CloseRequestResult::Completed));
     root.read_with(cx, |root, _| assert!(!root.close_in_progress));
     draw_frame(&mut window);
     assert!(window.debug_bounds("app-root-empty").is_some());

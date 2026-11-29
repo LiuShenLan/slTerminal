@@ -487,6 +487,16 @@ fn runtime_project_remove_honors_discard_and_save_policies(cx: &mut TestAppConte
         Ok(crate::app_shell::RuntimeMutationReply::Done(Ok(()))) => {}
         _ => panic!("显式策略必须被接受"),
     }
+    assert!(
+        root.read_with(cx, |root, _| {
+            root.snapshot
+                .registry()
+                .project(project_id(PROJECT_A))
+                .is_none()
+                && !root.project_closes.contains_key(&project_id(PROJECT_A))
+        }),
+        "Runtime 项目移除回执必须等待真实清理完成"
+    );
     wait_project_removed(&root, &mut window, cx, project_id(PROJECT_A));
     assert_eq!(std::fs::read_to_string(&discard_file).unwrap(), "old\n");
 

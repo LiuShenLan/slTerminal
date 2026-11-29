@@ -21,6 +21,8 @@ pub(crate) struct GlobalCloseClient {
 
 pub(crate) type GlobalCloseResponse =
     mpsc::Receiver<Result<FinalShutdownOutcome, GlobalCloseError>>;
+/// 强制退出回执：只表示控制面与 writer 已停止，不代表正常退出事实。
+pub(crate) type GlobalForceCloseResponse = mpsc::Receiver<Result<(), GlobalCloseError>>;
 pub(crate) type GlobalControlOpenResponse = mpsc::Receiver<Result<(), GlobalControlOpenError>>;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -33,6 +35,10 @@ enum GlobalCloseRequest {
     Close {
         completion: mpsc::SyncSender<Result<FinalShutdownOutcome, GlobalCloseError>>,
         owner: Option<isize>,
+    },
+    /// 强制退出：停止控制面与 writer，不冲刷待写、不写正常退出事实。
+    ForceClose {
+        completion: mpsc::SyncSender<Result<(), GlobalCloseError>>,
     },
 }
 
@@ -52,6 +58,7 @@ pub(crate) enum GlobalCloseError {
 pub(crate) enum GlobalCloseSummary {
     Completed,
     Abandoned,
+    ForceClosed,
     Failed,
 }
 
@@ -69,6 +76,20 @@ impl GlobalCloseClient {
         let (completion, response) = mpsc::sync_channel(1);
         self.requests
             .try_send(GlobalCloseRequest::Close { completion, owner })
+            .map_err(|error| match error {
+                mpsc::TrySendError::Full(_) => GlobalCloseRequestError::Full,
+                mpsc::TrySendError::Disconnected(_) => GlobalCloseRequestError::Disconnected,
+            })?;
+        Ok(response)
+    }
+
+    /// 强制退出：不冲刷待写、不提交正常退出；窗口在回执后无条件销毁。
+    pub(crate) fn request_force(
+        &self,
+    ) -> Result<GlobalForceCloseResponse, GlobalCloseRequestError> {
+        let (completion, response) = mpsc::sync_channel(1);
+        self.requests
+            .try_send(GlobalCloseRequest::ForceClose { completion })
             .map_err(|error| match error {
                 mpsc::TrySendError::Full(_) => GlobalCloseRequestError::Full,
                 mpsc::TrySendError::Disconnected(_) => GlobalCloseRequestError::Disconnected,
@@ -286,6 +307,23 @@ fn run_worker(
                 let _ = completion.send(result);
                 continue;
             }
+            GlobalCloseRequest::ForceClose { completion } => {
+                let _ = control.shutdown();
+                let outcome = runtime
+                    .take()
+                    .expect("writer 只能由全局关闭工作线程消费一次")
+                    .force_shutdown();
+                if let Err(error) = &outcome {
+                    log::warn!("forced workspace writer shutdown failed: {error}");
+                }
+                let succeeded = outcome.is_ok();
+                let _ = completion.send(outcome.map_err(GlobalCloseError::Writer));
+                return if succeeded {
+                    GlobalCloseSummary::ForceClosed
+                } else {
+                    GlobalCloseSummary::Failed
+                };
+            }
             GlobalCloseRequest::Close { completion, owner } => (completion, owner),
         };
         if control.shutdown() == ControlPlaneCleanup::Failed {
@@ -382,6 +420,36 @@ mod tests {
         assert_eq!(operation_rx.try_recv().unwrap(), "open");
         assert_eq!(operation_rx.try_recv().unwrap(), "shutdown");
         assert!(operation_rx.try_recv().is_err());
+    }
+
+    /// 强制退出只停止控制面与 writer，不提交正常退出事实。
+    #[test]
+    fn force_close_stops_writer_without_marking_clean_shutdown() {
+        let temp = tempfile::tempdir().unwrap();
+        let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
+        let (events, _event_rx) = std::sync::mpsc::sync_channel(64);
+        let runtime = WorkspaceWriterRuntime::start_at(&paths, events).unwrap();
+        let global = GlobalCloseRuntime::start_with_control(
+            runtime,
+            || ControlPlaneCleanup::Succeeded,
+            || FinalCommitDecision::Retry,
+        )
+        .unwrap();
+        let client = global.client();
+        let stopped = client.request_force().unwrap();
+        stopped
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .unwrap()
+            .unwrap();
+        drop(client);
+        assert_eq!(global.join().unwrap(), GlobalCloseSummary::ForceClosed);
+        let connection = rusqlite::Connection::open(paths.workspace_db_path()).unwrap();
+        let clean: i64 = connection
+            .query_row("SELECT clean_shutdown FROM workspace_meta", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(clean, 0, "强制退出不得标记正常退出");
     }
 
     #[test]

@@ -419,6 +419,16 @@ impl AppRootPersistence {
         self.damaged_side_view_count
     }
 
+    /// 无法修复或修复提交失败的记录身份；设置区只按此列表提供显式重置。
+    pub(super) fn damaged_side_view_ids(&self) -> Vec<SideViewId> {
+        self.write_barriers.borrow().iter().copied().collect()
+    }
+
+    /// 损坏记录经唯一写通道删除成功后解除写屏障，允许后续显式编辑。
+    pub(super) fn clear_side_view_write_barrier(&self, id: SideViewId) {
+        self.write_barriers.borrow_mut().remove(&id);
+    }
+
     /// 视图关闭时的显式状态编辑：复用同一 cache、屏障与写队列。
     ///
     /// 无恢复记录或解码失败时返回 `false`，不凭空生成空状态覆盖其他分区。

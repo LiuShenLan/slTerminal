@@ -16,13 +16,35 @@ use crate::persistence::close::{
     CloseCommitError, CloseCommitStatus, CloseStoreError, PersistedCloseIntent,
 };
 
+/// 关闭被拒绝的封闭原因；调用方据此给出 typed 提示或决定面。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(crate) enum CloseRejectReason {
+    DecisionRequired,
+    UnfinishedCloseFacts,
+    InProgress,
+    InFlightWork,
+    WriteUnavailable,
+    WriteFailed,
+    StoreEpochUnavailable,
+    Internal,
+}
+
 /// 应用关闭启动结果：同步完成、异步推进、等待在途工作或未开始。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum ApplicationCloseStart {
     Completed,
     Started,
     Deferred,
-    Rejected,
+    Rejected(CloseRejectReason),
+}
+
+/// 关窗入口的结构化结果；原生关窗回调按 Completed 映射为 true。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CloseRequestResult {
+    Completed,
+    Started,
+    Deferred,
+    Rejected(CloseRejectReason),
 }
 
 pub(super) struct ApplicationClose {
@@ -43,7 +65,7 @@ impl AppRoot {
         &mut self,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
-    ) -> bool {
+    ) -> CloseRequestResult {
         // Hooks 草稿没有自动保存通道：只要存在未提交编辑就先进入决定面。
         if self.hook_drafts.dirty_drafts().next().is_some() {
             let closing = self
@@ -65,12 +87,13 @@ impl AppRoot {
                 log::warn!("应用关闭决定面打开失败: {error:?}");
                 super::events::notify_hooks_draft_close_pending(cx);
             }
-            return false;
+            return CloseRequestResult::Rejected(CloseRejectReason::DecisionRequired);
         }
         match self.start_application_close_with_decisions(Default::default(), true, window, cx) {
-            Ok(ApplicationCloseStart::Completed) => true,
-            Ok(ApplicationCloseStart::Started | ApplicationCloseStart::Deferred) => false,
-            Ok(ApplicationCloseStart::Rejected) => false,
+            Ok(ApplicationCloseStart::Completed) => CloseRequestResult::Completed,
+            Ok(ApplicationCloseStart::Started) => CloseRequestResult::Started,
+            Ok(ApplicationCloseStart::Deferred) => CloseRequestResult::Deferred,
+            Ok(ApplicationCloseStart::Rejected(reason)) => CloseRequestResult::Rejected(reason),
             Err(error) => {
                 log::warn!("application close requires document decisions: {error}");
                 let closing = self
@@ -96,7 +119,7 @@ impl AppRoot {
                         cx,
                     );
                 }
-                false
+                CloseRequestResult::Rejected(CloseRejectReason::DecisionRequired)
             }
         }
     }
@@ -109,23 +132,44 @@ impl AppRoot {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> Result<ApplicationCloseStart, slterm_workspace::DocumentCloseError> {
+        // 失败事实必须先由用户决定；未失败的在途关闭只延后本次退出。
+        if self.close_failure_key().is_some() {
+            return Ok(ApplicationCloseStart::Rejected(
+                CloseRejectReason::UnfinishedCloseFacts,
+            ));
+        }
         if !self.terminal_closes.is_empty()
             || !self.terminal_close_batches.is_empty()
             || !self.project_closes.is_empty()
         {
-            return Ok(ApplicationCloseStart::Rejected);
+            // Runtime 非交互关闭不得留下会在稍后自动继续的挂起退出。
+            if !defer_on_inflight {
+                return Ok(ApplicationCloseStart::Rejected(
+                    CloseRejectReason::InProgress,
+                ));
+            }
+            self.pending_application_close = Some(window.window_handle());
+            self.pending_application_close_decisions = decisions;
+            self.close_in_progress = true;
+            return Ok(ApplicationCloseStart::Deferred);
         }
         if self.application_close.is_some() {
             self.retry_application_close(cx);
-            return Ok(ApplicationCloseStart::Rejected);
+            return Ok(ApplicationCloseStart::Rejected(
+                CloseRejectReason::InProgress,
+            ));
         }
         if self.close_in_progress {
-            return Ok(ApplicationCloseStart::Rejected);
+            return Ok(ApplicationCloseStart::Rejected(
+                CloseRejectReason::InProgress,
+            ));
         }
         // 在途文档保存期间无法稳定判定决定齐备性：UI 路径延后，Runtime 明确拒绝。
         if self.has_inflight_document_work() {
             if !defer_on_inflight {
-                return Ok(ApplicationCloseStart::Rejected);
+                return Ok(ApplicationCloseStart::Rejected(
+                    CloseRejectReason::InFlightWork,
+                ));
             }
             self.pending_application_close = Some(window.window_handle());
             self.pending_application_close_decisions = decisions;
@@ -140,7 +184,9 @@ impl AppRoot {
                 .iter()
                 .any(|object| object.decision == CloseDecision::Save)
             {
-                return Ok(ApplicationCloseStart::Rejected);
+                return Ok(ApplicationCloseStart::Rejected(
+                    CloseRejectReason::WriteUnavailable,
+                ));
             }
             self.close_in_progress = true;
             self.close_completed = true;
@@ -156,7 +202,9 @@ impl AppRoot {
             None if !persist_intent => String::new(),
             None => {
                 log::warn!("application close rejected without current store epoch");
-                return Ok(ApplicationCloseStart::Rejected);
+                return Ok(ApplicationCloseStart::Rejected(
+                    CloseRejectReason::StoreEpochUnavailable,
+                ));
             }
         };
         let scope = CloseScope::ApplicationExit;
@@ -174,7 +222,9 @@ impl AppRoot {
         let fingerprint = close_fingerprint(&close_id, &scope, &store_epoch, &objects);
         let intent = match CloseIntent::new(objects, fingerprint) {
             Ok(intent) => intent,
-            Err(_) => return Ok(ApplicationCloseStart::Rejected),
+            Err(_) => {
+                return Ok(ApplicationCloseStart::Rejected(CloseRejectReason::Internal));
+            }
         };
         let registration = PersistedCloseIntent {
             close_id,
@@ -194,7 +244,7 @@ impl AppRoot {
             .collected(attempt, registration.intent.clone())
             .is_err()
         {
-            return Ok(ApplicationCloseStart::Rejected);
+            return Ok(ApplicationCloseStart::Rejected(CloseRejectReason::Internal));
         }
         self.application_close = Some(ApplicationClose {
             coordinator,
@@ -221,7 +271,9 @@ impl AppRoot {
                 .resume_checkpoint_for_close_retry(&self.side_views, cx);
             log::warn!("application close final-state handoff failed: {error}");
             super::events::notify_workspace_write_failed(cx);
-            return Ok(ApplicationCloseStart::Rejected);
+            return Ok(ApplicationCloseStart::Rejected(
+                CloseRejectReason::WriteFailed,
+            ));
         }
         if self
             .application_close
@@ -286,7 +338,12 @@ impl AppRoot {
         let Some(window) = self.pending_application_close else {
             return;
         };
-        if self.has_inflight_document_work() {
+        if self.has_inflight_document_work()
+            || self.close_failure_key().is_some()
+            || !self.terminal_closes.is_empty()
+            || !self.terminal_close_batches.is_empty()
+            || !self.project_closes.is_empty()
+        {
             return;
         }
         self.pending_application_close = None;

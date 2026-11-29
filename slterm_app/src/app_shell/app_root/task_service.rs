@@ -91,6 +91,10 @@ pub(crate) enum TaskId {
     /// 套餐凭据删除：后台删除凭据域条目。
     PlanBalanceTokenDelete,
     CloseFlush,
+    /// 设置「未完成操作」区显式重置损坏侧栏状态：等待唯一写线程回执。
+    SideViewStateReset(slterm_workspace::SideViewId),
+    /// 强制／紧急退出：归档回执与全局强制关闭回执。
+    ForceExit,
     TerminalClose(slterm_workspace::TerminalId),
     TerminalReclaim(crate::gpui_terminal::registry::TerminalTarget),
     TerminalCloseBatch(uuid::Uuid),

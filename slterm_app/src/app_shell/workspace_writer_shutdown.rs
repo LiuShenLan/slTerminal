@@ -14,6 +14,24 @@ enum FinalCommitRecovery {
 }
 
 impl WorkspaceWriterRuntime {
+    /// 强制退出：停止 writer 与失败转发器，不冲刷待写、不写正常退出事实。
+    pub(super) fn force_shutdown(self) -> Result<(), WorkspaceWriterError> {
+        let Self {
+            writer,
+            client: _,
+            failure_forwarder,
+            paths: _,
+            metadata: _,
+            previous_run: _,
+            startup_close_report: _,
+        } = self;
+        writer.shutdown_discard()?;
+        failure_forwarder
+            .join()
+            .map_err(|_| WorkspaceWriterError::Stopped)?;
+        Ok(())
+    }
+
     #[cfg(test)]
     pub(super) fn shutdown(
         self,

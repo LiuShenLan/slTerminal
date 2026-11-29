@@ -168,7 +168,7 @@ fn project_unknown_commit_is_fail_closed_and_drop_cannot_delete_project(cx: &mut
     });
     let blocked =
         window.update(|window, cx| root.update(cx, |root, cx| root.request_close(window, cx)));
-    assert!(!blocked);
+    assert!(!matches!(blocked, CloseRequestResult::Completed));
 
     drop(root);
     cx.update(|_| {});

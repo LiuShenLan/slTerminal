@@ -712,6 +712,7 @@ fn run_shell_once(
         Ok(global_close::GlobalCloseSummary::Abandoned) => {
             log::warn!("user abandoned final workspace state commit after explicit warning")
         }
+        Ok(global_close::GlobalCloseSummary::ForceClosed) => {}
         Ok(global_close::GlobalCloseSummary::Failed) => {
             log::warn!("global workspace shutdown failed")
         }

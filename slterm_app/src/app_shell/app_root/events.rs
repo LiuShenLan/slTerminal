@@ -148,6 +148,8 @@ impl AppRoot {
                                 } else {
                                     root.poll_snapshot_replies(cx);
                                     root.poll_startup_close_advance(cx);
+                                    root.poll_close_failure(window, cx);
+                                    root.poll_force_exit(window, cx);
                                     root.poll_fs_watch(window, cx);
                                     root.resume_pending_application_close(cx);
                                     root.poll_document_autosave(cx);
@@ -850,6 +852,54 @@ pub(crate) fn notify_workspace_repairs(count: usize, cx: &mut App) {
     );
 }
 
+impl super::AppRoot {
+    /// 同一 typed 原因 2 秒内只提示一次；不同原因互不吞掉。
+    pub(super) fn notify_close_rejected(&mut self, reason: super::CloseRejectReason, cx: &mut App) {
+        const DEDUPE: std::time::Duration = std::time::Duration::from_secs(2);
+        let now = std::time::Instant::now();
+        if self
+            .close_rejection_notices
+            .get(&reason)
+            .is_some_and(|at| now.saturating_duration_since(*at) < DEDUPE)
+        {
+            return;
+        }
+        self.close_rejection_notices.insert(reason, now);
+        notify_close_rejected(reason, cx);
+    }
+}
+
+/// 关闭拒绝的 typed 提示；决定面本身已可见时不重复提示。
+pub(crate) fn notify_close_rejected(reason: super::CloseRejectReason, cx: &mut App) {
+    let message = match reason {
+        super::CloseRejectReason::DecisionRequired => return,
+        super::CloseRejectReason::UnfinishedCloseFacts => {
+            crate::i18n::Message::NotifyCloseRejectedUnfinished
+        }
+        super::CloseRejectReason::InProgress => crate::i18n::Message::NotifyCloseRejectedInProgress,
+        super::CloseRejectReason::InFlightWork => crate::i18n::Message::NotifyCloseRejectedInFlight,
+        super::CloseRejectReason::WriteUnavailable => {
+            crate::i18n::Message::NotifyCloseRejectedWriteUnavailable
+        }
+        super::CloseRejectReason::WriteFailed => {
+            crate::i18n::Message::NotifyCloseRejectedWriteFailed
+        }
+        super::CloseRejectReason::StoreEpochUnavailable => {
+            crate::i18n::Message::NotifyCloseRejectedEpoch
+        }
+        super::CloseRejectReason::Internal => crate::i18n::Message::NotifyCloseRejectedInternal,
+    };
+    let language = cx.global::<crate::app_shell::config::Settings>().language;
+    crate::notify::deliver_process_alert(
+        &crate::notify::Notification::TypedProcessAlert {
+            text: language.text(message).to_owned(),
+            severity: crate::notify::AlertSeverity::Error,
+            source: crate::taskbar::ProcessErrorSource::CloseFailure,
+        },
+        cx,
+    );
+}
+
 /// 启动期自动推进的关闭事实数量。
 pub(crate) fn notify_startup_close_advanced(count: usize, cx: &mut App) {
     let language = cx.global::<crate::app_shell::config::Settings>().language;
@@ -909,6 +959,68 @@ pub(crate) fn notify_side_view_states_damaged(count: usize, cx: &mut App) {
         &crate::notify::Notification::ProcessAlert {
             text,
             severity: crate::notify::AlertSeverity::Warning,
+        },
+        cx,
+    );
+}
+
+/// 关闭失败事实出现：按封闭来源键点亮任务栏错误，不合成 pane。
+pub(crate) fn raise_close_failure_taskbar() {
+    crate::notify::apply_taskbar_signal(
+        crate::taskbar::TaskbarSignal::ProcessErrorRaised(
+            crate::taskbar::ProcessErrorSource::CloseFailure,
+        ),
+        crate::windowing::focus::published_hwnd(),
+    );
+}
+
+/// 失败关闭重试成功或用户关闭提示后，只清除该来源的错误态。
+pub(crate) fn clear_close_failure_taskbar() {
+    crate::notify::apply_taskbar_signal(
+        crate::taskbar::TaskbarSignal::ProcessErrorCleared(
+            crate::taskbar::ProcessErrorSource::CloseFailure,
+        ),
+        crate::windowing::focus::published_hwnd(),
+    );
+}
+
+/// 强制退出的 Save 决定未能落盘：取消本次强制退出并保留失败事实。
+pub(crate) fn notify_force_exit_save_failed(cx: &mut App) {
+    let language = cx.global::<crate::app_shell::config::Settings>().language;
+    crate::notify::deliver_startup_summary(
+        &crate::notify::Notification::ProcessAlert {
+            text: language
+                .text(crate::i18n::Message::NotifyCloseFailureForceSaveFailed)
+                .to_owned(),
+            severity: crate::notify::AlertSeverity::Error,
+        },
+        cx,
+    );
+}
+
+/// 损坏侧栏状态经设置区显式重置成功。
+pub(crate) fn notify_side_view_state_reset_succeeded(cx: &mut App) {
+    let language = cx.global::<crate::app_shell::config::Settings>().language;
+    crate::notify::deliver_startup_summary(
+        &crate::notify::Notification::ProcessAlert {
+            text: language
+                .text(crate::i18n::Message::SettingsUnfinishedResetSucceeded)
+                .to_owned(),
+            severity: crate::notify::AlertSeverity::Info,
+        },
+        cx,
+    );
+}
+
+/// 重置写请求失败：保留损坏记录与写屏障，允许用户再次重试。
+pub(crate) fn notify_side_view_state_reset_failed(cx: &mut App) {
+    let language = cx.global::<crate::app_shell::config::Settings>().language;
+    crate::notify::deliver_startup_summary(
+        &crate::notify::Notification::ProcessAlert {
+            text: language
+                .text(crate::i18n::Message::SettingsUnfinishedResetFailed)
+                .to_owned(),
+            severity: crate::notify::AlertSeverity::Error,
         },
         cx,
     );

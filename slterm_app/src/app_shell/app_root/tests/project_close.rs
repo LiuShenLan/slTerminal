@@ -235,7 +235,17 @@ fn project_remove_commits_intent_before_destroy(cx: &mut TestAppContext) {
     });
     let blocked =
         window.update(|window, cx| root.update(cx, |root, cx| root.request_close(window, cx)));
-    assert!(!blocked, "项目关闭存活时不得销毁窗口");
+    assert_eq!(
+        blocked,
+        CloseRequestResult::Deferred,
+        "在途项目关闭必须延后应用关闭而不是打开失败面"
+    );
+    root.read_with(cx, |root, _| {
+        assert!(
+            root.close_failure.is_none(),
+            "未失败的在途关闭不得打开失败面"
+        );
+    });
 
     window.run_until_parked();
     flush_when_ready(&runtime.client());

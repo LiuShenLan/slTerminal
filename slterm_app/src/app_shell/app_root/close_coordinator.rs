@@ -7,17 +7,38 @@ use crate::persistence::workspace_writer::{
 };
 
 use super::AppRoot;
+use super::application_close::{CloseRejectReason, CloseRequestResult};
 use super::task_service::{CancellationToken, TaskId};
 
 impl AppRoot {
-    /// 关窗与托盘退出共用；最新快照代次成功前绝不销毁窗口。
+    /// 关窗与托盘退出共用；拒绝只提示，不取消无关的排队项目打开。
     pub(crate) fn request_close(
         &mut self,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
-    ) -> bool {
-        self.cancel_pending_project_opens(cx);
-        self.start_application_close(window, cx)
+    ) -> CloseRequestResult {
+        let result = self.start_application_close(window, cx);
+        match result {
+            CloseRequestResult::Completed
+            | CloseRequestResult::Started
+            | CloseRequestResult::Deferred => self.cancel_pending_project_opens(cx),
+            CloseRequestResult::Rejected(reason) => {
+                if reason == CloseRejectReason::UnfinishedCloseFacts {
+                    self.close_failure_resume_exit = true;
+                    if let Err(error) = self.open_close_failure(
+                        super::close_failure::CloseFailureMode::Application,
+                        window,
+                        cx,
+                    ) {
+                        log::warn!("关闭失败决定面打开失败: {error:?}");
+                    }
+                }
+                if reason != CloseRejectReason::DecisionRequired {
+                    self.notify_close_rejected(reason, cx);
+                }
+            }
+        }
+        result
     }
 
     pub(super) fn start_close_flush(

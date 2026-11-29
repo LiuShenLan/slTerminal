@@ -80,6 +80,12 @@ pub(crate) enum Notification {
         text: String,
         severity: AlertSeverity,
     },
+    /// 有封闭来源键的进程级提示；任务栏错误按来源独立清除。
+    TypedProcessAlert {
+        text: String,
+        severity: AlertSeverity,
+        source: crate::taskbar::ProcessErrorSource,
+    },
 }
 
 impl Notification {
@@ -167,6 +173,10 @@ impl Notification {
                     severity: AlertSeverity::Error,
                     ..
                 }
+                | Self::TypedProcessAlert {
+                    severity: AlertSeverity::Error,
+                    ..
+                }
         )
     }
 
@@ -175,7 +185,9 @@ impl Notification {
     pub(crate) fn is_ai(&self) -> bool {
         let program = match self {
             Self::AiTurn { .. } | Self::AiTurnIssue { .. } => return true,
-            Self::RecoverySummary { .. } | Self::ProcessAlert { .. } => return false,
+            Self::RecoverySummary { .. }
+            | Self::ProcessAlert { .. }
+            | Self::TypedProcessAlert { .. } => return false,
             Self::Bell { program }
             | Self::CommandDone { program, .. }
             | Self::CommandFailed { program, .. }
@@ -233,9 +245,9 @@ impl Notification {
                 Some(program) => (program.clone(), body.clone()),
                 None => (crate::brand::NAME.to_owned(), body.clone()),
             },
-            Self::RecoverySummary { text } | Self::ProcessAlert { text, .. } => {
-                (crate::brand::NAME.to_owned(), text.clone())
-            }
+            Self::RecoverySummary { text }
+            | Self::ProcessAlert { text, .. }
+            | Self::TypedProcessAlert { text, .. } => (crate::brand::NAME.to_owned(), text.clone()),
             Self::AiTurn {
                 program,
                 message,
@@ -643,8 +655,10 @@ static IN_APP_NOTICES: Mutex<InAppStore> = Mutex::new(InAppStore {
 
 /// 进程级提示进入应用内保留面；系统 toast 与前台门控不参与该判定。
 fn record_in_app(notification: &Notification) {
-    let Notification::ProcessAlert { text, severity } = notification else {
-        return;
+    let (text, severity) = match notification {
+        Notification::ProcessAlert { text, severity }
+        | Notification::TypedProcessAlert { text, severity, .. } => (text, severity),
+        _ => return,
     };
     let mut store = IN_APP_NOTICES
         .lock()
@@ -771,15 +785,33 @@ fn taskbar_signals(
     notification: &Notification,
     pane: PaneId,
 ) -> Vec<crate::taskbar::TaskbarSignal> {
-    use crate::taskbar::TaskbarSignal;
+    use crate::taskbar::{ProcessErrorSource, TaskbarSignal};
+    if let Notification::TypedProcessAlert {
+        severity, source, ..
+    } = notification
+    {
+        return if *severity == AlertSeverity::Error {
+            vec![TaskbarSignal::ProcessErrorRaised(*source)]
+        } else {
+            // 低优先级进程提示不得清除既有错误或等待态。
+            Vec::new()
+        };
+    }
+    if let Notification::ProcessAlert { severity, .. } = notification {
+        return if *severity == AlertSeverity::Error {
+            // 无专属来源键的进程错误归入通用来源，不使用合成 pane。
+            vec![TaskbarSignal::ProcessErrorRaised(
+                ProcessErrorSource::General,
+            )]
+        } else {
+            Vec::new()
+        };
+    }
     if notification.is_failure() {
         vec![TaskbarSignal::ErrorRaised(pane)]
     } else if notification.is_attention() {
         vec![TaskbarSignal::AttentionRaised(pane)]
-    } else if matches!(
-        notification,
-        Notification::ProcessAlert { .. } | Notification::RecoverySummary { .. }
-    ) {
+    } else if matches!(notification, Notification::RecoverySummary { .. }) {
         // 进程级提示没有对应 pane 的解决事实；低优先级不得清除既有错误或等待态。
         Vec::new()
     } else {
@@ -1465,7 +1497,9 @@ mod notification_tests {
         assert!(error.is_failure());
         assert_eq!(
             taskbar_signals(&error, PaneId(0)),
-            vec![crate::taskbar::TaskbarSignal::ErrorRaised(PaneId(0))]
+            vec![crate::taskbar::TaskbarSignal::ProcessErrorRaised(
+                crate::taskbar::ProcessErrorSource::General
+            )]
         );
         for severity in [AlertSeverity::Info, AlertSeverity::Warning] {
             let notice = Notification::ProcessAlert {

@@ -392,6 +392,40 @@ fn workspace_writer_close_commit_returns_committed_receipt() {
     writer.shutdown().unwrap();
 }
 
+/// 强制退出准备经唯一写线程归档并清理未完成关闭事实。
+#[test]
+fn workspace_writer_prepares_force_exit_archive_and_clear() {
+    let temp = tempfile::tempdir().unwrap();
+    let paths = fixture(&temp);
+    let mut observer = WorkspaceDatabase::open(&paths).unwrap();
+    begin_close_run(&mut observer);
+    let writer = WorkspaceWriter::start(paths.clone()).unwrap();
+    let client = writer.client();
+    let response = client
+        .commit_close_intent(
+            &project_snapshot("force-exit"),
+            &close_registration("close-force"),
+        )
+        .unwrap();
+    response
+        .recv_timeout(Duration::from_secs(3))
+        .unwrap()
+        .unwrap();
+
+    let outcome = client
+        .prepare_force_exit()
+        .unwrap()
+        .recv_timeout(Duration::from_secs(10))
+        .unwrap()
+        .unwrap();
+
+    assert!(outcome.cleared);
+    let archive = paths.local_root().join("recovery-abandon");
+    assert!(std::fs::read_dir(archive).unwrap().next().is_some());
+    assert!(observer.unfinished_close_intents().unwrap().is_empty());
+    writer.shutdown_discard().unwrap();
+}
+
 /// 正常关闭在最终冲刷后刷新灾难副本，副本可独立打开且含最后快照。
 #[test]
 fn workspace_writer_shutdown_refreshes_the_disaster_copy() {

@@ -542,6 +542,15 @@ impl AppRoot {
         Ok(())
     }
 
+    /// 关闭失败决定面复用同一重试语义；缺文档决定时由既有链继续阻断。
+    pub(super) fn retry_close_failure_batch(
+        &mut self,
+        batch_id: Uuid,
+        cx: &mut Context<'_, Self>,
+    ) -> Result<(), AppRootError> {
+        self.retry_batch_close(batch_id, &BTreeMap::new(), cx)
+    }
+
     fn retry_batch_close(
         &mut self,
         batch_id: Uuid,

@@ -581,7 +581,11 @@ fn disconnected_advance_receipt_is_fail_closed_without_reregistration(cx: &mut T
         "state_committed"
     );
     assert!(
-        !window.update(|window, cx| root.update(cx, |root, cx| root.request_close(window, cx)))
+        !matches!(
+            window.update(|window, cx| root.update(cx, |root, cx| root.request_close(window, cx))),
+            CloseRequestResult::Completed
+        ),
+        "关闭在途时不得完成窗口销毁"
     );
 }
 

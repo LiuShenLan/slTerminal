@@ -174,7 +174,12 @@ pub(crate) fn open_initial_window(cx: &mut App, initial: InitialWindowSpec) {
         let close_root = root.downgrade();
         window.on_window_should_close(cx, move |window, cx| {
             close_root
-                .update(cx, |root, cx| root.request_close(window, cx))
+                .update(cx, |root, cx| {
+                    matches!(
+                        root.request_close(window, cx),
+                        super::app_root::CloseRequestResult::Completed
+                    )
+                })
                 .unwrap_or(true)
         });
         root.update(cx, |root, cx| {

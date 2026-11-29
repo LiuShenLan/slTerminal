@@ -84,6 +84,12 @@ impl AppRoot {
             RuntimeMutation::AppClose { documents, hooks } => {
                 self.start_runtime_application_close(documents, hooks, completion, window, cx)
             }
+            RuntimeMutation::ProjectRemove {
+                project_id,
+                documents,
+                hooks,
+            } => self
+                .start_runtime_project_remove(project_id, documents, hooks, completion, window, cx),
             mutation => {
                 let persist = runtime_mutation_persists_snapshot(&mutation);
                 match self.execute_runtime_mutation(mutation, window, cx) {
@@ -201,22 +207,25 @@ impl AppRoot {
         project_id: slterm_workspace::ProjectId,
         documents: Option<slterm_runtime_protocol::CloseDocumentsPolicy>,
         hooks: Option<slterm_runtime_protocol::CloseHooksPolicy>,
+        completion: &std::sync::mpsc::SyncSender<Result<RuntimeMutationReply, JsonRpcError>>,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
-    ) -> Result<(), JsonRpcError> {
+    ) -> RuntimeMutationDispatch {
         if self.close_in_progress || self.application_close.is_some() || self.close_completed {
-            return Err(closing_error());
+            return RuntimeMutationDispatch::Reply(Err(closing_error()));
         }
-        let views = self
+        let Some(views) = self
             .snapshot
             .registry()
             .project(project_id)
             .map(|project| project.layout().view_keys())
-            .ok_or_else(invalid_request_error)?;
+        else {
+            return RuntimeMutationDispatch::Reply(Err(invalid_request_error()));
+        };
         let discard_hooks = match hooks {
             Some(slterm_runtime_protocol::CloseHooksPolicy::Discard) => true,
             None if self.hook_drafts.project_has_drafts(project_id) => {
-                return Err(decision_required_error());
+                return RuntimeMutationDispatch::Reply(Err(decision_required_error()));
             }
             None => false,
         };
@@ -244,18 +253,25 @@ impl AppRoot {
             ) {
                 Ok(_) => {}
                 Err(slterm_workspace::DocumentCloseError::MissingDecision(_)) => {
-                    return Err(decision_required_error());
+                    return RuntimeMutationDispatch::Reply(Err(decision_required_error()));
                 }
-                Err(_) => return Err(invalid_request_error()),
+                Err(_) => return RuntimeMutationDispatch::Reply(Err(invalid_request_error())),
             },
         }
-        self.remove_project_with_decisions(project_id, decisions, discard_hooks, window, cx)
-            .map_err(runtime_mutation_error)?;
+        if let Err(error) =
+            self.remove_project_with_decisions(project_id, decisions, discard_hooks, window, cx)
+        {
+            return RuntimeMutationDispatch::Reply(Err(runtime_mutation_error(error)));
+        }
         // 决定齐备且关闭已登记后才丢弃草稿；失败路径保持现场。
         if discard_hooks {
             self.discard_project_hooks_drafts_for_close(project_id, cx);
         }
-        Ok(())
+        let Some(close) = self.project_closes.get_mut(&project_id) else {
+            return RuntimeMutationDispatch::Reply(Ok(RuntimeMutationReply::Done(Ok(()))));
+        };
+        close.runtime_completion = Some(RuntimeMutationCompletion::new(completion.clone()));
+        RuntimeMutationDispatch::Deferred
     }
 
     /// 单面板非交互关闭：只关闭目标视图，脏 Document 需要显式决定。
@@ -396,9 +412,16 @@ impl AppRoot {
                 close.runtime_completion = Some(RuntimeMutationCompletion::new(completion.clone()));
                 RuntimeMutationDispatch::Deferred
             }
-            super::application_close::ApplicationCloseStart::Deferred
-            | super::application_close::ApplicationCloseStart::Rejected => {
+            super::application_close::ApplicationCloseStart::Deferred => {
                 RuntimeMutationDispatch::Reply(Err(not_ready_error("application close not ready")))
+            }
+            super::application_close::ApplicationCloseStart::Rejected(reason) => {
+                let error = match reason {
+                    super::CloseRejectReason::DecisionRequired
+                    | super::CloseRejectReason::UnfinishedCloseFacts => decision_required_error(),
+                    _ => not_ready_error("application close not ready"),
+                };
+                RuntimeMutationDispatch::Reply(Err(error))
             }
         }
     }
@@ -528,11 +551,10 @@ impl AppRoot {
                 )
                 .map(|_| ())
                 .map_err(runtime_mutation_error),
-            RuntimeMutation::ProjectRemove {
-                project_id,
-                documents,
-                hooks,
-            } => self.start_runtime_project_remove(project_id, documents, hooks, window, cx),
+            RuntimeMutation::ProjectRemove { .. } => {
+                // 项目移除由 handle_runtime_mutation 的专用延迟分支处理。
+                Err(not_ready_error("project remove requires deferred dispatch"))
+            }
             RuntimeMutation::PanelGroupSplit {
                 view,
                 target_group,

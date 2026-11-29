@@ -26,6 +26,7 @@ const PREVIEW_LIMIT: usize = 12;
 pub(super) struct CleanupDialog {
     caches: bool,
     audit_logs: bool,
+    recovery_archives: bool,
     candidates: Vec<CleanupCandidate>,
     loaded: bool,
     busy: bool,
@@ -67,6 +68,7 @@ impl AppRoot {
         self.cleanup_dialog = Some(CleanupDialog {
             caches: true,
             audit_logs: true,
+            recovery_archives: true,
             candidates: Vec::new(),
             loaded: false,
             busy: false,
@@ -106,6 +108,9 @@ impl AppRoot {
         };
         match category {
             CleanupCategory::AuditLogs => dialog.audit_logs = !dialog.audit_logs,
+            CleanupCategory::RecoveryArchives => {
+                dialog.recovery_archives = !dialog.recovery_archives
+            }
             _ => dialog.caches = !dialog.caches,
         }
         dialog.result = None;
@@ -151,6 +156,17 @@ impl AppRoot {
                         candidates.push(CleanupCandidate {
                             category: CleanupCategory::FinishedUpdateDownloads,
                             owner: "update_download",
+                            path,
+                            active_generation: None,
+                            bytes,
+                        });
+                    }
+                    for (path, bytes) in crate::cleanup::recovery_archive_candidates(
+                        crate::platform::dirs::app_paths(),
+                    ) {
+                        candidates.push(CleanupCandidate {
+                            category: CleanupCategory::RecoveryArchives,
+                            owner: "recovery_archive",
                             path,
                             active_generation: None,
                             bytes,
@@ -212,6 +228,7 @@ impl AppRoot {
         let request = CleanupRequest {
             caches: dialog.caches,
             audit_logs: dialog.audit_logs,
+            recovery_archives: dialog.recovery_archives,
         };
         let candidates = dialog.candidates.clone();
         let executor = cx.background_executor().clone();
@@ -281,9 +298,15 @@ impl AppRoot {
                 Message::CleanupAudit,
                 dialog.audit_logs,
             ),
+            (
+                CleanupCategory::RecoveryArchives,
+                Message::CleanupRecoveryArchives,
+                dialog.recovery_archives,
+            ),
         ] {
             let slug = match category {
                 CleanupCategory::AuditLogs => "audit",
+                CleanupCategory::RecoveryArchives => "recovery-archives",
                 _ => "caches",
             };
             body = body.child(

@@ -80,6 +80,13 @@ impl TaskProgress {
     }
 }
 
+/// 进程级错误的封闭来源键；清除时按同一身份移除，不合成 pane。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum ProcessErrorSource {
+    General,
+    CloseFailure,
+}
+
 /// Agent 状态信号：错误、等待输入与工作起止。
 ///
 /// 与 OSC 进度共享同一条任务栏;优先级由 [`TaskbarState::progress`] 派生。
@@ -93,6 +100,9 @@ pub(crate) enum TaskbarSignal {
     AttentionClearedAll,
     ErrorRaised(PaneId),
     ErrorCleared(PaneId),
+    /// 进程级错误来源；与 pane 错误分开记账。
+    ProcessErrorRaised(ProcessErrorSource),
+    ProcessErrorCleared(ProcessErrorSource),
 }
 
 /// 任务栏进度的进程级路由状态(单窗单实例只有一条进度条)。
@@ -111,6 +121,7 @@ pub(crate) struct TaskbarState {
     busy: BTreeSet<PaneId>,
     attention: BTreeSet<PaneId>,
     error: BTreeSet<PaneId>,
+    process_error: BTreeSet<ProcessErrorSource>,
     /// 上一次实际投递的形态,用于信号层去重。
     applied: TaskProgress,
 }
@@ -122,13 +133,14 @@ impl TaskbarState {
             busy: BTreeSet::new(),
             attention: BTreeSet::new(),
             error: BTreeSet::new(),
+            process_error: BTreeSet::new(),
             applied: TaskProgress::None,
         }
     }
 
     /// 当前应显示的形态(优先级派生,不存储覆盖)。
     pub(crate) fn progress(&self) -> TaskProgress {
-        if !self.error.is_empty() {
+        if !self.error.is_empty() || !self.process_error.is_empty() {
             return TaskProgress::Error(None);
         }
         if !self.attention.is_empty() {
@@ -164,6 +176,12 @@ impl TaskbarState {
             }
             TaskbarSignal::ErrorCleared(pane) => {
                 self.error.remove(&pane);
+            }
+            TaskbarSignal::ProcessErrorRaised(source) => {
+                self.process_error.insert(source);
+            }
+            TaskbarSignal::ProcessErrorCleared(source) => {
+                self.process_error.remove(&source);
             }
         }
         self.changed_progress()
@@ -336,7 +354,7 @@ pub(crate) fn apply(_hwnd: isize, _progress: TaskProgress) {}
 
 #[cfg(test)]
 mod taskbar_tests {
-    use super::{TaskProgress, TaskbarSignal, TaskbarState};
+    use super::{ProcessErrorSource, TaskProgress, TaskbarSignal, TaskbarState};
     use crate::gpui_terminal::PaneId;
 
     /// 规范码映射到五态;未知码(含实测 `9;4;5;0`)归清除而不是被丢弃——
@@ -546,6 +564,38 @@ mod taskbar_tests {
         );
         assert_eq!(
             state.apply_signal(TaskbarSignal::AttentionCleared(PaneId(1))),
+            Some(TaskProgress::None)
+        );
+    }
+
+    /// 进程级错误按封闭来源键独立清除，互不抹除也不合成 pane。
+    #[test]
+    fn process_error_sources_clear_independently() {
+        let mut state = TaskbarState::new();
+        assert_eq!(
+            state.apply_signal(TaskbarSignal::ProcessErrorRaised(
+                ProcessErrorSource::CloseFailure
+            )),
+            Some(TaskProgress::Error(None))
+        );
+        assert_eq!(
+            state.apply_signal(TaskbarSignal::ProcessErrorRaised(
+                ProcessErrorSource::General
+            )),
+            None,
+            "已是错误态，第二来源不改变显示"
+        );
+        assert_eq!(
+            state.apply_signal(TaskbarSignal::ProcessErrorCleared(
+                ProcessErrorSource::CloseFailure
+            )),
+            None,
+            "其他来源仍保留错误"
+        );
+        assert_eq!(
+            state.apply_signal(TaskbarSignal::ProcessErrorCleared(
+                ProcessErrorSource::General
+            )),
             Some(TaskProgress::None)
         );
     }

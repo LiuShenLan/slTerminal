@@ -25,7 +25,10 @@ fn local_close_defers_panel_destruction_and_blocks_window_close(cx: &mut TestApp
     });
     let window_closed =
         window.update(|window, cx| root.update(cx, |root, cx| root.request_close(window, cx)));
-    assert!(!window_closed, "局部关闭期间不得冲刷并销毁窗口");
+    assert!(
+        !matches!(window_closed, CloseRequestResult::Completed),
+        "局部关闭期间不得冲刷并销毁窗口"
+    );
 
     window.run_until_parked();
 
@@ -809,7 +812,11 @@ fn disconnected_commit_receipt_is_fail_closed_and_never_blindly_retried(cx: &mut
     ));
     assert_eq!(state.borrow().attempts, attempts);
     assert!(
-        !window.update(|window, cx| root.update(cx, |root, cx| root.request_close(window, cx)))
+        !matches!(
+            window.update(|window, cx| root.update(cx, |root, cx| root.request_close(window, cx))),
+            CloseRequestResult::Completed
+        ),
+        "结果未知的关闭不得完成窗口销毁"
     );
 }
 

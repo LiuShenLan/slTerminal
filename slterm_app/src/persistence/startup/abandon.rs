@@ -16,6 +16,13 @@ pub(crate) struct AbandonOutcome {
     pub(crate) archive_path: PathBuf,
 }
 
+/// 强制退出准备结果：归档成功后才允许清理关闭事实。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ForceExitOutcome {
+    /// 关闭事实是否已按阶段删除；失败保留剩余事实供下次启动处理。
+    pub(crate) cleared: bool,
+}
+
 #[derive(Debug)]
 pub(crate) enum AbandonError {
     Database(DatabaseError),
@@ -96,6 +103,50 @@ pub(crate) fn abandon_maintenance_blockers(
     );
     result?;
     Ok(AbandonOutcome { archive_path })
+}
+
+/// 强制退出：先整库归档，再按关闭意图阶段删除未完成事实并保持未正常退出。
+///
+/// 归档失败返回错误；归档成功后的清理失败只返回 `cleared=false`，调用方
+/// 仍然退出并保留剩余事实供下次启动进入「未完成操作」。
+pub(crate) fn prepare_force_exit(
+    store: &mut WorkspaceDatabase,
+    archive_dir: &std::path::Path,
+) -> Result<ForceExitOutcome, AbandonError> {
+    crate::atomic_file::create_dir_current_user(archive_dir)?;
+    let archive_path =
+        archive_dir.join(format!("workspace-force-exit-{}.db", uuid::Uuid::now_v7()));
+    if let Err(error) = store.backup_to_new(&archive_path) {
+        crate::audit::record(crate::audit::AuditEvent::new(
+            "force_exit",
+            "archive",
+            crate::audit::AuditResult::Error,
+        ));
+        return Err(error.into());
+    }
+    let cleared = match clear_stage(store, MaintenanceStage::CloseIntents) {
+        Ok(()) => true,
+        Err(_) => false,
+    };
+    // 本次运行已经以未正常退出登记；这里再显式落一次，写入失败只记审计。
+    let clean_flag = store
+        .database
+        .connection
+        .execute("UPDATE workspace_meta SET clean_shutdown = 0", [])
+        .is_ok();
+    crate::audit::record(
+        crate::audit::AuditEvent::new(
+            "force_exit",
+            "close_intents",
+            if cleared && clean_flag {
+                crate::audit::AuditResult::Ok
+            } else {
+                crate::audit::AuditResult::Error
+            },
+        )
+        .with_path(&archive_path),
+    );
+    Ok(ForceExitOutcome { cleared })
 }
 
 fn clear_stage(store: &mut WorkspaceDatabase, stage: MaintenanceStage) -> Result<(), AbandonError> {
@@ -331,5 +382,33 @@ mod tests {
             .query_row("SELECT COUNT(*) FROM journal_steps", [], |row| row.get(0))
             .unwrap();
         assert_eq!(steps, 0);
+    }
+
+    #[test]
+    fn force_exit_archives_then_clears_close_intents_and_keeps_unclean_run() {
+        let temp = tempfile::tempdir().unwrap();
+        let paths = fixture(&temp);
+        let mut store = store(&paths);
+        store
+            .register_close_intent(&close_intent("close-unfinished"))
+            .unwrap();
+        let archive_dir = temp.path().join("recovery-abandon");
+
+        let outcome = prepare_force_exit(&mut store, &archive_dir).unwrap();
+
+        assert!(outcome.cleared);
+        assert!(
+            std::fs::read_dir(&archive_dir).unwrap().next().is_some(),
+            "强制退出必须先留下整库归档"
+        );
+        assert!(store.unfinished_close_intents().unwrap().is_empty());
+        let clean: i64 = store
+            .database
+            .connection
+            .query_row("SELECT clean_shutdown FROM workspace_meta", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(clean, 0);
     }
 }

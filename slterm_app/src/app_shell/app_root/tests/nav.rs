@@ -43,7 +43,12 @@ pub(super) fn open_root_with_windows(
             let close_root = root.downgrade();
             window.on_window_should_close(cx, move |window, cx| {
                 close_root
-                    .update(cx, |root, cx| root.request_close(window, cx))
+                    .update(cx, |root, cx| {
+                        matches!(
+                            root.request_close(window, cx),
+                            CloseRequestResult::Completed
+                        )
+                    })
                     .unwrap_or(true)
             });
             root.update(cx, |root, cx| {
@@ -1420,9 +1425,17 @@ fn project_remove_requires_confirmation_with_terminal_count(cx: &mut TestAppCont
         draw_frame(&mut window);
     }
     assert!(
-        !root.read_with(cx, |root, _| root.project_closes.is_empty()),
-        "确认后必须进入统一关闭链"
+        root.read_with(cx, |root, _| {
+            !root.project_closes.is_empty()
+                || root
+                    .snapshot
+                    .registry()
+                    .project(project_id(PROJECT_A))
+                    .is_none()
+        }),
+        "确认后必须进入统一关闭链（在途或已完成）"
     );
+    let _ = runtime.shutdown(ControlPlaneCleanup::Succeeded);
 }
 
 /// 项目菜单「在资源管理器中显示」只经平台端口定位真实根。

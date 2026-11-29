@@ -9,6 +9,7 @@ mod application_close_receipts;
 mod batch_close;
 mod build_directory_notice;
 mod close;
+mod close_failure;
 mod commit;
 mod diff;
 mod divider;
@@ -43,6 +44,7 @@ mod runtime_snapshot;
 mod settings_overlay;
 mod settings_pages;
 mod settings_sidebar;
+mod settings_unfinished;
 mod shared_edits;
 mod shortcuts;
 mod sidebar;
@@ -98,7 +100,7 @@ use super::command_registry::{
 use super::commands::{AppRootError, LocalTerminalLauncher};
 use super::focus_manager::FocusError;
 use super::side_view::AppRootPersistence;
-use super::{AppRoot, AppRootPorts, TerminalPanelLauncher};
+use super::{AppRoot, AppRootPorts, CloseRequestResult, TerminalPanelLauncher};
 
 const PROJECT_A: &str = "018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0e2a";
 const PROJECT_B: &str = "018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0e2b";
@@ -408,7 +410,12 @@ fn open_root_with_persistence_and_size_configured(
         let close_root = root.downgrade();
         window.on_window_should_close(cx, move |window, cx| {
             close_root
-                .update(cx, |root, cx| root.request_close(window, cx))
+                .update(cx, |root, cx| {
+                    matches!(
+                        root.request_close(window, cx),
+                        CloseRequestResult::Completed
+                    )
+                })
                 .unwrap_or(true)
         });
         root.update(cx, |root, cx| {

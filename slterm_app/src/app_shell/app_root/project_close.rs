@@ -28,6 +28,8 @@ pub(super) struct LocalProjectClose {
     /// Save 阶段代次失配：显式重试必须先经 Collect 重收集。
     pub(super) needs_recollect: bool,
     pub(super) window: gpui::AnyWindowHandle,
+    /// Runtime 项目移除回执：只在真实清理完成或明确失败时结算。
+    pub(super) runtime_completion: Option<super::runtime_snapshot::RuntimeMutationCompletion>,
 }
 
 impl AppRoot {
@@ -221,6 +223,7 @@ impl AppRoot {
                 outcome_unknown: false,
                 needs_recollect: false,
                 window: window.window_handle(),
+                runtime_completion: None,
             },
         );
         if self
@@ -514,6 +517,7 @@ impl AppRoot {
         let response = match writer.commit_project_close_intent(&candidate, &registration) {
             Ok(response) => response,
             Err(error) => {
+                self.fail_runtime_project_remove(id);
                 self.project_closes.remove(&id);
                 self.resume_deferred_project_snapshot();
                 return Err(AppRootError::ProjectCloseWriter(error));
@@ -587,6 +591,7 @@ impl AppRoot {
                 if let Some(close) = self.project_closes.get_mut(&id) {
                     let _ = close.coordinator.fail(attempt);
                 }
+                self.fail_runtime_project_remove(id);
                 self.project_closes.remove(&id);
                 self.resume_deferred_project_snapshot();
                 log::warn!("project close atomic commit failed: {error}");
@@ -919,6 +924,7 @@ impl AppRoot {
                 if let Some(close) = self.project_closes.get_mut(&id) {
                     let _ = close.coordinator.fail(attempt);
                 }
+                self.fail_runtime_project_remove(id);
                 log::warn!("project close advancement failed: {error}");
                 super::events::notify_workspace_write_failed(cx);
             }
@@ -947,6 +953,7 @@ impl AppRoot {
                 if let Some(close) = self.project_closes.get_mut(&id) {
                     let _ = close.coordinator.fail(attempt);
                 }
+                self.fail_runtime_project_remove(id);
                 log::warn!("project cleanup request failed: {error}");
                 super::events::notify_workspace_write_failed(cx);
                 return;
@@ -1014,6 +1021,7 @@ impl AppRoot {
                 if let Some(close) = self.project_closes.get_mut(&id) {
                     let _ = close.coordinator.fail(attempt);
                 }
+                self.fail_runtime_project_remove(id);
                 log::warn!("project cleanup failed: {error}");
                 super::events::notify_workspace_write_failed(cx);
             }
@@ -1023,6 +1031,7 @@ impl AppRoot {
     }
 
     fn fail_project_close_outcome_unknown(&mut self, id: ProjectId, attempt: CloseAttempt) {
+        self.abandon_runtime_project_remove(id);
         if let Some(close) = self.project_closes.get_mut(&id) {
             close.outcome_unknown = true;
             let _ = close.coordinator.fail(attempt);
@@ -1030,8 +1039,42 @@ impl AppRoot {
     }
 
     fn destroy_closed_project(&mut self, id: ProjectId, cx: &mut Context<'_, Self>) {
+        self.complete_runtime_project_remove(id);
         self.project_closes.remove(&id);
         self.resume_deferred_project_snapshot();
         cx.notify();
+    }
+
+    /// Runtime 项目移除回执只在清理真实完成后发送成功。
+    fn complete_runtime_project_remove(&mut self, id: ProjectId) {
+        if let Some(mut completion) = self
+            .project_closes
+            .get_mut(&id)
+            .and_then(|close| close.runtime_completion.take())
+        {
+            completion.send(crate::app_shell::RuntimeMutationReply::Done(Ok(())));
+        }
+    }
+
+    fn fail_runtime_project_remove(&mut self, id: ProjectId) {
+        if let Some(mut completion) = self
+            .project_closes
+            .get_mut(&id)
+            .and_then(|close| close.runtime_completion.take())
+        {
+            completion.send_error(super::runtime_snapshot::not_ready_error(
+                "project remove failed",
+            ));
+        }
+    }
+
+    fn abandon_runtime_project_remove(&mut self, id: ProjectId) {
+        if let Some(completion) = self
+            .project_closes
+            .get_mut(&id)
+            .and_then(|close| close.runtime_completion.take())
+        {
+            completion.abandon();
+        }
     }
 }

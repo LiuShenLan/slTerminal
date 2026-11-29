@@ -176,6 +176,9 @@ impl AppRoot {
         unregister?;
 
         if choice == CloseDecisionChoice::Cancel {
+            if self.force_exit_after_decisions {
+                self.cancel_force_exit();
+            }
             return Ok(());
         }
         let decisions = host
@@ -216,9 +219,13 @@ impl AppRoot {
         }
         match host.scope {
             CloseDecisionScope::Application => {
+                if self.force_exit_after_decisions {
+                    self.continue_force_exit_with_decisions(decisions, window, cx);
+                    return Ok(());
+                }
                 match self.start_application_close_with_decisions(decisions, true, window, cx) {
-                    Ok(super::application_close::ApplicationCloseStart::Rejected) => {
-                        super::events::notify_workspace_write_failed(cx);
+                    Ok(super::application_close::ApplicationCloseStart::Rejected(reason)) => {
+                        self.notify_close_rejected(reason, cx);
                     }
                     Ok(_) => {}
                     Err(error) => {
@@ -382,7 +389,7 @@ impl AppRoot {
     }
 }
 
-fn decision_button(
+pub(super) fn decision_button(
     debug_id: &'static str,
     label: &'static str,
     cx: &Context<'_, AppRoot>,

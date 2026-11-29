@@ -17,7 +17,7 @@ use gpui_component::ActiveTheme as _;
 use gpui_component::input::{Input, InputEvent, InputState};
 use slterm_settings::SettingsRegistry;
 use slterm_settings::json::Value;
-use slterm_workspace::{PanelGroupId, ProjectId, ViewKey};
+use slterm_workspace::{PanelGroupId, ProjectId, SideViewId, ViewKey};
 
 use crate::ai_hook::draft_host::HooksDraftOwner;
 
@@ -111,6 +111,8 @@ pub(super) struct SettingsView {
     pub(super) agent_runtime_input: Option<Entity<InputState>>,
     /// 基础配置页内联形状校验错误；切页或切 CLI 清除。
     pub(super) agent_basic_error: Option<crate::i18n::Message>,
+    /// 设置「未完成操作」区待确认的损坏侧栏记录；瞬态，切页或取消即清除。
+    pub(super) unfinished_reset_confirm: Option<SideViewId>,
 }
 
 /// 单个路径字段的后台检查身份；任务释放即取消，代次拦截迟到回执。
@@ -274,6 +276,7 @@ impl SettingsView {
             agent_alias_input: None,
             agent_runtime_input: None,
             agent_basic_error: None,
+            unfinished_reset_confirm: None,
         }
     }
 
@@ -332,6 +335,7 @@ impl SettingsView {
         // 切页清除上一页未提交的非法文本：下一次绘制从运行值回填全部控件。
         self.force_input_sync = true;
         self.agent_basic_error = None;
+        self.unfinished_reset_confirm = None;
         // AgentHooks 页首次进入才探测安装状态：探测是阻塞 I/O，只在后台执行。
         if page == SettingsPageId::AgentBasic
             && let Some(root) = self.root.upgrade()
@@ -691,6 +695,15 @@ impl SettingsView {
             .then(|| self.render_learning_panel(cx));
         let sidebar_panel = (self.selected_page == SettingsPageId::Application)
             .then(|| super::settings_sidebar_panel::render_sidebar_panel(&self.root, cx));
+        let unfinished_panel = (self.selected_page == SettingsPageId::Application)
+            .then(|| {
+                super::settings_unfinished::render_unfinished_panel(
+                    &self.root,
+                    self.unfinished_reset_confirm,
+                    cx,
+                )
+            })
+            .flatten();
         div()
             .flex()
             .flex_col()
@@ -701,6 +714,7 @@ impl SettingsView {
             .children(plan_balance_panel)
             .children(children)
             .children(sidebar_panel)
+            .children(unfinished_panel)
             .into_any_element()
     }
 

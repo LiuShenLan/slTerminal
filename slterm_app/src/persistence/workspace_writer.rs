@@ -28,7 +28,8 @@ use super::metadata::MetadataError;
 use super::operation::{Operation, OperationError, OperationRegistration, RegistrationOutcome};
 use super::project::ProjectStoreError;
 use super::sidebar::SidebarStateStoreError;
-use super::startup::{MaintenanceError, MaintenanceStage};
+use super::startup::abandon::AbandonError;
+use super::startup::{ForceExitOutcome, MaintenanceError, MaintenanceStage};
 use super::view_state::{ViewStateStoreError, remove_project_from_side_view_state};
 use super::window_geometry::WindowGeometryStoreError;
 use super::workspace::WorkspaceDatabase;
@@ -143,6 +144,19 @@ enum Command {
         key_json: String,
         key: ViewKey,
         state: Box<ViewState>,
+    },
+    /// 删除无法修复的侧栏状态；只由设置「未完成操作」区的显式确认触发。
+    DeleteSideViewState {
+        key: ViewKey,
+        response: SyncSender<Result<bool, ViewStateStoreError>>,
+    },
+    /// 强制退出准备：归档整库后按关闭意图阶段删除事实。
+    PrepareForceExit {
+        response: SyncSender<Result<ForceExitOutcome, AbandonError>>,
+    },
+    /// 强制退出停写：不再冲刷待写副本，也不提交正常退出事实。
+    ShutdownDiscard {
+        response: SyncSender<Result<(), WorkspaceWriterError>>,
     },
     SaveProjectSnapshot {
         snapshot: Box<ProjectSnapshot>,
@@ -294,6 +308,36 @@ impl WorkspaceWriterClient {
                 TrySendError::Full(_) => WorkspaceWriterError::QueueFull,
                 TrySendError::Disconnected(_) => WorkspaceWriterError::Stopped,
             })
+    }
+
+    /// 强制退出准备：归档成功后才清理未完成关闭事实。
+    pub(crate) fn prepare_force_exit(
+        &self,
+    ) -> Result<Receiver<Result<ForceExitOutcome, AbandonError>>, WorkspaceWriterError> {
+        let (response, result) = mpsc::sync_channel(1);
+        self.commands
+            .try_send(Command::PrepareForceExit { response })
+            .map_err(|error| match error {
+                TrySendError::Full(_) => WorkspaceWriterError::QueueFull,
+                TrySendError::Disconnected(_) => WorkspaceWriterError::Stopped,
+            })?;
+        Ok(result)
+    }
+
+    /// 删除一条损坏的侧栏状态；回执对应真实删除结果，供设置区结算。
+    pub(crate) fn delete_side_view_state(
+        &self,
+        id: SideViewId,
+    ) -> Result<Receiver<Result<bool, ViewStateStoreError>>, WorkspaceWriterError> {
+        let (response, result) = mpsc::sync_channel(1);
+        let key = ViewKey::SideView { side_view_id: id };
+        self.commands
+            .try_send(Command::DeleteSideViewState { key, response })
+            .map_err(|error| match error {
+                TrySendError::Full(_) => WorkspaceWriterError::QueueFull,
+                TrySendError::Disconnected(_) => WorkspaceWriterError::Stopped,
+            })?;
+        Ok(result)
     }
 
     /// 非阻塞提交最新项目聚合快照；同一时刻只保留一个待写版本。
@@ -868,6 +912,22 @@ impl WorkspaceWriter {
         self.finish()
     }
 
+    /// 强制退出：不冲刷待写状态，也不提交正常退出事实，只回收写线程。
+    pub(crate) fn shutdown_discard(mut self) -> Result<(), WorkspaceWriterError> {
+        let Some(worker) = self.worker.take() else {
+            return Err(WorkspaceWriterError::Stopped);
+        };
+        let (response, result) = mpsc::sync_channel(1);
+        let outcome = self
+            .commands
+            .send(Command::ShutdownDiscard { response })
+            .map_err(|_| WorkspaceWriterError::Stopped)
+            .and_then(|()| result.recv().map_err(|_| WorkspaceWriterError::Stopped))
+            .and_then(std::convert::identity);
+        let _ = worker.join();
+        outcome
+    }
+
     fn finish(&mut self) -> Result<WorkspaceFlushReport, WorkspaceWriterError> {
         let Some(worker) = self.worker.take() else {
             return Err(WorkspaceWriterError::Stopped);
@@ -1044,6 +1104,34 @@ fn run(
                         due: Some(Instant::now() + VIEW_STATE_DEBOUNCE),
                     },
                 );
+            }
+            Command::DeleteSideViewState { key, response } => {
+                let key_json = key.to_canonical_json().ok();
+                let result = store.delete_view_state(&key);
+                if let Some(key_json) = key_json {
+                    // 删除后不得让同一键的旧去抖副本复活记录。
+                    pending.view_states.remove(&key_json);
+                }
+                crate::audit::record(crate::audit::AuditEvent::new(
+                    "view_state_reset",
+                    "settings",
+                    if result.is_ok() {
+                        crate::audit::AuditResult::Ok
+                    } else {
+                        crate::audit::AuditResult::Error
+                    },
+                ));
+                let _ = response.send(result);
+            }
+            Command::PrepareForceExit { response } => {
+                let archive_dir = paths.local_root().join("recovery-abandon");
+                let result = super::startup::prepare_force_exit(&mut store, &archive_dir);
+                let _ = response.send(result);
+            }
+            Command::ShutdownDiscard { response } => {
+                // 强制退出：不写待写副本、不提交正常退出事实，直接结束写线程。
+                let _ = response.send(Ok(()));
+                return;
             }
             Command::CollectWorkspaceParts {
                 machine_key,

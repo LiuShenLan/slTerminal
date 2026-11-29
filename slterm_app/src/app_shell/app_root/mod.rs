@@ -7,9 +7,11 @@ mod agent_files_roots;
 mod agent_history;
 mod application_close;
 mod batch_close;
+pub(crate) use application_close::{CloseRejectReason, CloseRequestResult};
 mod build_directory_notice;
 pub(crate) mod close_coordinator;
 mod close_decision;
+mod close_failure;
 mod command_registry;
 mod commands;
 mod commit;
@@ -64,11 +66,13 @@ mod settings_shortcuts_page;
 mod settings_sidebar_panel;
 mod settings_tasks_page;
 mod settings_theme_library;
+mod settings_unfinished;
 mod side_view;
 mod sidebar_drag;
 mod startup_maintenance;
 pub(crate) use side_view::workspace_view_state_registry;
 mod side_view_host;
+mod side_view_reset;
 mod sidebar;
 mod snapshot;
 mod tabs;
@@ -589,6 +593,20 @@ pub(crate) struct AppRoot {
     language_selector_menu: Option<language_selector::LanguageSelectorMenu>,
     /// 关闭决定面：脏 Document 与 Hooks 草稿的唯一交互处置入口。
     close_decision: Option<close_decision::PendingCloseDecision>,
+    close_failure: Option<close_failure::CloseFailureModal>,
+    /// 用户选择「稍后处理」时的事实指纹；同一集合不再自动弹出。
+    close_failure_dismissed: Option<String>,
+    /// 从应用关闭决定面重试全部成功后自动继续退出。
+    close_failure_resume_exit: bool,
+    /// 设置区正在重置的损坏侧栏状态；回执落定前禁用对应行。
+    side_view_resets: std::collections::BTreeSet<SideViewId>,
+    /// 强制退出进度与待保存文档；只由失败决定面与事件泵推进。
+    force_exit_prompt: close_failure::ForceExitPrompt,
+    force_exit_after_decisions: bool,
+    force_exit_save_ids: std::collections::BTreeSet<slterm_document::DocumentId>,
+    force_exit_window: Option<gpui::AnyWindowHandle>,
+    /// 同一 typed 关闭拒绝原因的 2 秒提示去重；不按文案去重。
+    close_rejection_notices: BTreeMap<CloseRejectReason, std::time::Instant>,
     /// 未知编码打开失败的显式编码重开面；保存待重试的同一打开请求。
     encoding_prompt: Option<encoding_prompt::PendingEncodingPrompt>,
     /// 磁盘保存冲突的唯一决定面。
@@ -1127,6 +1145,15 @@ impl AppRoot {
             tab_list_menu: None,
             language_selector_menu: None,
             close_decision: None,
+            close_failure: None,
+            close_failure_dismissed: None,
+            close_failure_resume_exit: false,
+            side_view_resets: std::collections::BTreeSet::new(),
+            force_exit_prompt: close_failure::ForceExitPrompt::Normal,
+            force_exit_after_decisions: false,
+            force_exit_save_ids: std::collections::BTreeSet::new(),
+            force_exit_window: None,
+            close_rejection_notices: BTreeMap::new(),
             encoding_prompt: None,
             save_conflict: None,
             settings_overlay: None,

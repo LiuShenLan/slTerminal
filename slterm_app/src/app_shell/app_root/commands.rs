@@ -269,6 +269,7 @@ pub(crate) enum AppRootError {
     TerminalCloseWriter(crate::persistence::workspace_writer::WorkspaceWriterError),
     ProjectCloseWriter(crate::persistence::workspace_writer::WorkspaceWriterError),
     ProjectRelocationWriter(crate::persistence::workspace_writer::WorkspaceWriterError),
+    SideViewStateReset(crate::persistence::workspace_writer::WorkspaceWriterError),
     Sidebar(SidebarError),
     /// 更新安装预约失败或已有在途安装：拒绝新的安装请求。
     UpdateInstall,
@@ -330,6 +331,9 @@ impl fmt::Display for AppRootError {
             Self::ProjectRelocationWriter(error) => {
                 write!(formatter, "项目根重定位写请求失败: {error}")
             }
+            Self::SideViewStateReset(error) => {
+                write!(formatter, "损坏侧栏状态重置写请求失败: {error}")
+            }
             Self::Sidebar(error) => write!(formatter, "侧栏命令失败: {error}"),
             Self::UpdateInstall => formatter.write_str("更新安装无法开始"),
         }
@@ -346,7 +350,8 @@ impl std::error::Error for AppRootError {
             Self::DocumentOpen(error) => Some(error),
             Self::TerminalCloseWriter(error)
             | Self::ProjectCloseWriter(error)
-            | Self::ProjectRelocationWriter(error) => Some(error),
+            | Self::ProjectRelocationWriter(error)
+            | Self::SideViewStateReset(error) => Some(error),
             Self::Sidebar(error) => Some(error),
             Self::Registry(_)
             | Self::Layout(_)

@@ -5,6 +5,28 @@
 
 use std::path::PathBuf;
 
+use slterm_path::AppPaths;
+
+/// 工作区归档目录只列出文件候选；目录本身永不进入清理计划。
+pub(crate) fn recovery_archive_candidates(paths: &AppPaths) -> Vec<(PathBuf, u64)> {
+    let dir = paths.local_root().join("recovery-abandon");
+    let Ok(entries) = std::fs::read_dir(&dir) else {
+        return Vec::new();
+    };
+    entries
+        .filter_map(Result::ok)
+        .filter_map(|entry| {
+            let file_type = entry.file_type().ok()?;
+            if !file_type.is_file() {
+                return None;
+            }
+            let path = entry.path();
+            let bytes = entry.metadata().ok()?.len();
+            Some((path, bytes))
+        })
+        .collect()
+}
+
 /// 可清理类别；只有这些类别能进入计划。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum CleanupCategory {
@@ -16,6 +38,8 @@ pub(crate) enum CleanupCategory {
     StaleCrashSites,
     /// 审计日志：必须与普通缓存分开显式确认。
     AuditLogs,
+    /// 强制退出、启动维护与项目清理留下的工作区归档；只由用户显式清理。
+    RecoveryArchives,
 }
 
 /// 所有者提供的候选；活跃代次由所有者给出，计划不得自行猜测。
@@ -33,6 +57,7 @@ pub(crate) struct CleanupCandidate {
 pub(crate) struct CleanupRequest {
     pub(crate) caches: bool,
     pub(crate) audit_logs: bool,
+    pub(crate) recovery_archives: bool,
 }
 
 /// 逐项结果；部分成功必须完整呈现。
@@ -83,6 +108,7 @@ impl CleanupService {
             .into_iter()
             .filter(|candidate| match candidate.category {
                 CleanupCategory::AuditLogs => request.audit_logs,
+                CleanupCategory::RecoveryArchives => request.recovery_archives,
                 _ => request.caches,
             })
             .collect()
@@ -202,6 +228,7 @@ mod cleanup_tests {
             CleanupRequest {
                 caches: true,
                 audit_logs: false,
+                recovery_archives: true,
             },
         );
         let report = CleanupService::execute(&planned, &generations);
@@ -233,12 +260,29 @@ mod cleanup_tests {
                 CleanupRequest {
                     caches: true,
                     audit_logs: true,
+                    recovery_archives: true,
                 },
             ),
             &generations,
         );
         assert!(!audit_log.exists());
         assert_eq!(report.removed_bytes(), 5);
+    }
+
+    /// 恢复归档候选只来自已知归档目录的普通文件，目录不进入计划。
+    #[test]
+    fn recovery_archive_candidates_are_files_only() {
+        let temp = tempfile::tempdir().unwrap();
+        let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
+        let archive = paths.local_root().join("recovery-abandon");
+        std::fs::create_dir_all(archive.join("nested")).unwrap();
+        write(&archive.join("workspace-force-exit.db"), b"db");
+        write(&archive.join("nested").join("ignored.db"), b"nested");
+
+        let candidates = recovery_archive_candidates(&paths);
+        assert_eq!(candidates.len(), 1);
+        assert_eq!(candidates[0].1, 2);
+        assert!(candidates[0].0.ends_with("workspace-force-exit.db"));
     }
 
     /// 集成锚：诊断材料与清理互通，目录与活跃恢复材料不被删除。
@@ -280,6 +324,7 @@ mod cleanup_tests {
                 CleanupRequest {
                     caches: true,
                     audit_logs: true,
+                    recovery_archives: true,
                 },
             ),
             &generations,

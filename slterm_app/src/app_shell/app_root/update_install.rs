@@ -47,7 +47,12 @@ impl AppRoot {
             self.arm_update_install(&asset)
                 .map_err(|_| AppRootError::UpdateInstall)?,
         );
-        Ok(self.request_close(window, cx))
+        Ok(matches!(
+            self.request_close(window, cx),
+            super::CloseRequestResult::Completed
+                | super::CloseRequestResult::Started
+                | super::CloseRequestResult::Deferred
+        ))
     }
 
     /// 测试：替换预约端口；文件根由用例注入，不读写真实数据目录。
