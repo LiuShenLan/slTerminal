@@ -71,6 +71,43 @@ fn failed_project_cleanup_opens_close_failure_modal_and_postpone_suppresses_it(
     runtime.shutdown(ControlPlaneCleanup::Succeeded).unwrap();
 }
 
+/// 进度遮罩可见时命令目录必须同步冻结，不能只挡指针。
+#[gpui::test]
+fn command_directory_freezes_while_close_progress_is_visible(cx: &mut TestAppContext) {
+    let (root, mut window, _state) = open_root(cx);
+    root.update(cx, |root, _cx| root.close_in_progress = true);
+    draw_frame(&mut window);
+    assert!(window.debug_bounds("close-progress").is_some());
+
+    let result = window.update(|window, cx| {
+        root.update(cx, |root, cx| {
+            root.execute_command(
+                crate::app_shell::app_root::command_registry::CommandId::FocusNextPanel,
+                crate::app_shell::app_root::command_registry::CommandSource::Keyboard,
+                crate::app_shell::app_root::command_registry::CommandTarget::Focused,
+                None,
+                window,
+                cx,
+            )
+        })
+    });
+    assert!(
+        matches!(result, Err(AppRootError::Closing)),
+        "关闭进度期间键盘命令必须被冻结"
+    );
+
+    // 失败决定面优先于进度；其重试/稍后入口直接走方法，不受命令目录冻结影响。
+    window
+        .update(|window, cx| {
+            root.update(cx, |root, cx| {
+                root.open_close_failure(CloseFailureMode::Application, window, cx)
+            })
+        })
+        .unwrap();
+    draw_frame(&mut window);
+    assert!(window.debug_bounds("close-progress").is_none());
+}
+
 #[gpui::test]
 fn close_progress_blocks_interaction_but_yields_to_the_failure_modal(cx: &mut TestAppContext) {
     let (root, mut window, _state) = open_root(cx);
@@ -223,6 +260,42 @@ fn application_close_with_unfinished_facts_returns_typed_rejection_and_applicati
             root.close_failure.as_ref().map(|modal| modal.mode),
             Some(super::super::close_failure::CloseFailureMode::Application)
         );
+    });
+
+    // 真实失败事实在场时复核分支顺序：挂起/进行中先于失败事实。
+    use crate::app_shell::app_root::application_close::ApplicationCloseStart;
+    window.update(|window, cx| {
+        root.update(cx, |root, cx| {
+            let decisions = std::collections::BTreeMap::new();
+            root.pending_application_close = Some(window.window_handle());
+            assert_eq!(
+                root.start_application_close_with_decisions(decisions.clone(), true, window, cx)
+                    .unwrap(),
+                ApplicationCloseStart::Deferred,
+                "挂起退出必须先于失败事实返回延后"
+            );
+            assert_eq!(
+                root.start_application_close_with_decisions(decisions.clone(), false, window, cx)
+                    .unwrap(),
+                ApplicationCloseStart::Rejected(CloseRejectReason::InProgress),
+                "非交互路径遇到挂起退出必须明确拒绝"
+            );
+            root.pending_application_close = None;
+            root.close_in_progress = true;
+            assert_eq!(
+                root.start_application_close_with_decisions(decisions.clone(), true, window, cx)
+                    .unwrap(),
+                ApplicationCloseStart::Rejected(CloseRejectReason::InProgress),
+                "关闭进行中必须先于失败事实拒绝"
+            );
+            root.close_in_progress = false;
+            assert_eq!(
+                root.start_application_close_with_decisions(decisions, true, window, cx)
+                    .unwrap(),
+                ApplicationCloseStart::Rejected(CloseRejectReason::UnfinishedCloseFacts),
+                "无在途状态时才由失败事实接管"
+            );
+        });
     });
     fault
         .execute_batch("DROP TRIGGER reject_close_completed")

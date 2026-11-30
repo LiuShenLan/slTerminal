@@ -49,6 +49,7 @@ mod shared_edits;
 mod shortcuts;
 mod sidebar;
 mod sidebar_descriptors;
+mod sidebar_drag;
 mod startup_geometry;
 mod tabs;
 mod taskbar;
