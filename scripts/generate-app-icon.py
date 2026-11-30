@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import struct
 import sys
 from pathlib import Path
@@ -37,7 +38,19 @@ def ico_entries(data: bytes) -> list[tuple[int, int, int]]:
     return entries
 
 
-def check_icon(path: Path) -> list[str]:
+def load_master(path: Path) -> Image.Image:
+    with Image.open(path) as master:
+        master = master.convert("RGBA")
+        if master.size != (256, 256):
+            raise ValueError(f"master must be 256x256 RGBA, got {master.size}")
+    return master
+
+
+def frame_pixels(master: Image.Image, size: int) -> bytes:
+    return master.resize((size, size), Image.Resampling.LANCZOS).tobytes()
+
+
+def check_icon(path: Path = ICON, master_path: Path = MASTER) -> list[str]:
     errors: list[str] = []
     data = path.read_bytes()
     try:
@@ -52,9 +65,14 @@ def check_icon(path: Path) -> list[str]:
             errors.append(f"frame {width}px exceeds 256px")
         if data[offset : offset + len(PNG_MAGIC)] != PNG_MAGIC:
             errors.append(f"frame {width}px is not PNG-compressed")
+    try:
+        master = load_master(master_path)
+    except (OSError, ValueError) as error:
+        errors.append(f"master unreadable: {error}")
+        master = None
     with Image.open(path) as icon:
         for size in SIZES:
-            icon.size = (size, size)
+            icon.size = (size, size)  # type: ignore[reportAttributeAccessIssue]
             try:
                 frame = icon.copy()
             except (EOFError, ValueError) as error:
@@ -62,24 +80,35 @@ def check_icon(path: Path) -> list[str]:
                 continue
             if frame.mode != "RGBA":
                 errors.append(f"frame {size}px must be RGBA, got {frame.mode}")
+                continue
+            if master is not None:
+                expected = frame_pixels(master, size)
+                actual = frame.tobytes()
+                if expected != actual:
+                    errors.append(
+                        f"frame {size}px pixels differ from master resize "
+                        f"(expected {hashlib.sha256(expected).hexdigest()}, "
+                        f"got {hashlib.sha256(actual).hexdigest()})"
+                    )
     return errors
 
 
-def generate() -> None:
-    with Image.open(MASTER) as master:
-        master = master.convert("RGBA")
-        if master.size != (256, 256):
-            raise SystemExit(f"master must be 256x256 RGBA, got {master.size}")
+def generate_icon(master_path: Path = MASTER, icon_path: Path = ICON) -> None:
+    master = load_master(master_path)
     frames = [
         master.resize((size, size), Image.Resampling.LANCZOS) for size in SIZES
     ]
     # 必须显式按尺寸升序写入，Pillow 才能稳定生成与校验一致的目录。
     frames[-1].save(
-        ICON,
+        icon_path,
         format="ICO",
         sizes=[(size, size) for size in SIZES],
         bitmap_format="png",
     )
+
+
+def generate() -> None:
+    generate_icon(MASTER, ICON)
 
 
 def main() -> int:

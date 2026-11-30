@@ -24,6 +24,7 @@ fn main() {
 }
 
 /// Windows exe 资源组 ID 固定为 1；GPUI class icon 与 WM_SETICON 都取同一帧集。
+/// 测试二进制同样链接资源，`WM_GETICON` 集成用例才能验证真实设置路径。
 fn embed_windows_icon() {
     if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return;
@@ -33,7 +34,7 @@ fn embed_windows_icon() {
     let icon = root.join("assets/app-icon.ico");
     println!("cargo:rerun-if-changed={}", resource.display());
     println!("cargo:rerun-if-changed={}", icon.display());
-    embed_resource::compile(resource, embed_resource::NONE)
+    embed_resource::compile_for_everything(resource, embed_resource::NONE)
         .manifest_optional()
         .unwrap_or_else(|error| panic!("Windows icon resource embed failed: {error}"));
 }

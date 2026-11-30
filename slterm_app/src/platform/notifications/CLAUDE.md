@@ -11,7 +11,7 @@
 - **COM 生命周期红线**：WinRT 对象必须先于 `CoUninitialize` 释放（反序真机实测 0xc0000005）；worker 收尾与 `show_sync` 同序。
 - **时长映射**：`notification_duration` 在组装 xml 的 worker 处读取；Default 不写 `duration` 属性，5/10 秒 → `short`，30/90 秒/persistent → `long`（WinRT toast 只有 short/long，无常驻档）。
 - **测试隔离**：`cfg(test)` 构建短路真实投递（`show`/`dispatch`），系统面由 `.claude/docs/testing/exemptions.md` 登记、`notify-test` 诊断命令与人工 smoke 兜底。
-- **图标资产**：IconUri 优先使用 exe 旁 `assets/app-icon.png`（与窗口／exe 图标同一母版），数据目录 `toast_icon.png` 与 exe 旁 `slterm.png` 仅作历史散落形态兼容；均缺失时不写 logo。原因：Toast、窗口与安装器必须共享同一视觉来源。边界：本模块只发现路径并写 IconUri，不负责生成或嵌入资产。
+- **图标资产**：IconUri 只认 exe 旁 `assets/app-icon.png`（与窗口／exe 图标同一母版），不再探测数据目录或历史散落文件名；缺失时不写 logo。原因：Toast、窗口与安装器必须共享同一视觉来源。边界：本模块只发现路径并写 IconUri，不负责生成或嵌入资产。
 
 ## 验收与测试
 

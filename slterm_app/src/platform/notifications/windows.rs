@@ -251,18 +251,22 @@ pub(super) fn register_aumid() -> Result<(), String> {
     Ok(())
 }
 
-/// 物化/发现的 logo 路径(诊断命令打印)。随包资产
-/// `assets/app-icon.png` 优先;数据目录 `toast_icon.png` 与 exe 旁
-/// `slterm.png` 作为历史散落形态兼容。
+/// Toast 图标候选：只认随包母版布局 `assets/app-icon.png`。
+fn icon_candidates(exe_directory: Option<&Path>) -> Vec<PathBuf> {
+    exe_directory
+        .map(|directory| directory.join("assets").join("app-icon.png"))
+        .into_iter()
+        .collect()
+}
+
+/// 物化/发现的 logo 路径(诊断命令打印)。
 pub(super) fn icon_path() -> Option<PathBuf> {
-    let mut candidates = vec![crate::platform::dirs::local_dir().join("toast_icon.png")];
-    if let Ok(exe) = std::env::current_exe()
-        && let Some(directory) = exe.parent()
-    {
-        candidates.insert(0, directory.join("assets").join("app-icon.png"));
-        candidates.push(directory.join("slterm.png"));
-    }
-    candidates.into_iter().find(|path| path.is_file())
+    let directory = std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(Path::to_path_buf));
+    icon_candidates(directory.as_deref())
+        .into_iter()
+        .find(|path| path.is_file())
 }
 
 /// 设一个 HKCU\`subkey` 下的 REG_SZ,必要时建键。
@@ -341,6 +345,19 @@ mod windows_tests {
             open: None,
             actions: Vec::new(),
         }
+    }
+
+    /// Toast 图标只认 exe 旁的母版布局，不再探测历史散落文件。
+    #[test]
+    fn toast_icon_only_uses_the_packaged_master_layout() {
+        let candidates = icon_candidates(Some(Path::new("C:/Program Files/slTerminal")));
+        assert_eq!(
+            candidates,
+            vec![PathBuf::from(
+                "C:/Program Files/slTerminal/assets/app-icon.png"
+            )]
+        );
+        assert!(icon_candidates(None).is_empty());
     }
 
     /// 控制字符与 XML 标记不能破坏文档;换行保留由上层 clamp 折叠。

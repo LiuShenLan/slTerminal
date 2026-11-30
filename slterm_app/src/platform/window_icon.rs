@@ -56,3 +56,52 @@ pub(crate) fn apply(_hwnd: Option<isize>) -> std::io::Result<()> {
         "平台不支持窗口图标",
     ))
 }
+
+#[cfg(all(test, windows))]
+mod tests {
+    use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, DestroyWindow, ICON_BIG, ICON_SMALL, SendMessageW, WM_GETICON,
+        WS_OVERLAPPED,
+    };
+
+    fn wide(text: &str) -> Vec<u16> {
+        text.encode_utf16().chain(std::iter::once(0)).collect()
+    }
+
+    /// 真实原生窗口必须收到 WM_SETICON；只验证句柄非空，不依赖桌面合成器。
+    #[test]
+    fn apply_sets_big_and_small_icons_on_a_native_window() {
+        let class = wide("STATIC");
+        let title = wide("slterm-icon-probe");
+        // SAFETY: 类名与标题在调用期间有效；窗口在处理完消息后销毁。
+        let hwnd = unsafe {
+            CreateWindowExW(
+                0,
+                class.as_ptr(),
+                title.as_ptr(),
+                WS_OVERLAPPED,
+                0,
+                0,
+                0,
+                0,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                GetModuleHandleW(std::ptr::null()),
+                std::ptr::null(),
+            )
+        };
+        assert!(!hwnd.is_null(), "原生探针窗口创建失败");
+
+        let result = super::apply(Some(hwnd as isize));
+        let big = unsafe { SendMessageW(hwnd, WM_GETICON, ICON_BIG as usize, 0) };
+        let small = unsafe { SendMessageW(hwnd, WM_GETICON, ICON_SMALL as usize, 0) };
+        unsafe {
+            DestroyWindow(hwnd);
+        }
+
+        result.expect("测试 exe 必须嵌入资源组 ID 1");
+        assert_ne!(big, 0, "大图标必须写入窗口");
+        assert_ne!(small, 0, "小图标必须写入窗口");
+    }
+}
