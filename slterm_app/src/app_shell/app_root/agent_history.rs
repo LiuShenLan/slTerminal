@@ -15,7 +15,7 @@ use gpui_component::ActiveTheme as _;
 use gpui_component::input::{Input, InputEvent, InputState};
 use slterm_path::CanonicalPath;
 use slterm_sidebar::{AgentHistoryState, SideViewState};
-use slterm_workspace::ProjectId;
+use slterm_workspace::{ProjectId, SideViewId};
 
 use super::side_view::SideView;
 use crate::app_shell::theme::SidebarColors as _;
@@ -435,6 +435,7 @@ pub(super) fn render_agent_history(
             div()
                 .debug_selector(|| "agent-history-empty".to_owned())
                 .child(super::sidebar_ui::empty_state(
+                    SideViewId::AgentHistory,
                     Message::AgentHistoryEmpty,
                     None,
                     cx,

@@ -76,7 +76,12 @@ pub(crate) fn render_explorer(view: &mut SideView, cx: &mut Context<'_, SideView
     }
     if rows.is_empty() && !filter_active && error.is_none() && !runtime.reading {
         list = list.child(div().debug_selector(|| "explorer-empty".to_owned()).child(
-            super::super::sidebar_ui::empty_state(Message::ExplorerEmpty, None, cx),
+            super::super::sidebar_ui::empty_state(
+                slterm_workspace::SideViewId::Explorer,
+                Message::ExplorerEmpty,
+                None,
+                cx,
+            ),
         ));
     }
     if rows.is_empty() && filter_active {

@@ -1563,6 +1563,36 @@ fn agent_history_attribution_tracks_project_changes_by_generation() {
     assert_eq!(entries[0].project_name, "", "项目移除后落入未归属组");
 }
 
+/// 同代次内嵌套根必须选最深根；根索引不应改变既有归属语义。
+#[test]
+fn agent_history_attribution_uses_deepest_nested_root_within_generation() {
+    let outer = CanonicalPath::new("C:/work/outer").unwrap();
+    let inner = CanonicalPath::new("C:/work/outer/nested").unwrap();
+    let cwd = CanonicalPath::new("C:/work/outer/nested/src").unwrap();
+    let row = super::super::agent_history::AgentHistoryRow {
+        title: "嵌套".to_owned(),
+        kind: crate::ai_agents::AgentKind::Claude,
+        cwd: Some(cwd),
+        resume: None,
+        modified: std::time::SystemTime::UNIX_EPOCH,
+        source_path: std::path::PathBuf::from("C:/sessions/nested.jsonl"),
+    };
+    let mut cache = super::super::nav::AgentHistoryAttributionCache::default();
+    let projects = [
+        (project_id(PROJECT_A), outer, "Outer".to_owned()),
+        (project_id(PROJECT_B), inner, "Inner".to_owned()),
+    ];
+
+    let entries = cache.derive(7, std::slice::from_ref(&row), &projects);
+    assert_eq!(entries[0].project, Some(project_id(PROJECT_B)));
+    assert_eq!(entries[0].project_name, "Inner");
+
+    // 同代次重复派生命中 cwd 记忆化，结果不得翻转。
+    let entries = cache.derive(7, std::slice::from_ref(&row), &projects);
+    assert_eq!(entries[0].project, Some(project_id(PROJECT_B)));
+    assert_eq!(entries[0].project_name, "Inner");
+}
+
 /// 目录不可用时按真实阶段提示，不伪装成项目根重定位失败。
 #[gpui::test]
 fn agent_history_restore_reports_path_unavailable(cx: &mut TestAppContext) {

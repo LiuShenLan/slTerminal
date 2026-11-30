@@ -567,7 +567,12 @@ pub(super) fn render_agent_files(
         list = list.child(
             div()
                 .debug_selector(|| "agent-files-empty".to_owned())
-                .child(super::sidebar_ui::empty_state(message, None, cx)),
+                .child(super::sidebar_ui::empty_state(
+                    slterm_workspace::SideViewId::AgentFiles,
+                    message,
+                    None,
+                    cx,
+                )),
         );
     } else if roots.is_empty() && missing_visible && !filter_active {
         list = list.child(

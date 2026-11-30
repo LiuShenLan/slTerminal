@@ -81,8 +81,8 @@ pub(super) const SIDE_VIEW_DESCRIPTORS: [SideViewDescriptor; 5] = [
     },
 ];
 
-/// 描符图标统一渲染：组件库图标与自有 SVG 共用尺寸与文字色。
-fn side_view_icon(icon: &SideViewIcon, color: Hsla) -> gpui::AnyElement {
+/// 描述符图标统一渲染：组件库图标与自有 SVG 共用尺寸与文字色。
+pub(super) fn side_view_icon(icon: &SideViewIcon, color: Hsla) -> gpui::AnyElement {
     match icon {
         SideViewIcon::Component(icon) => Icon::new(icon.clone())
             .size(px(15.0))
@@ -1391,6 +1391,7 @@ impl AppRoot {
                     side_button_insertion_y(state, geometry, target.slot, target.placement);
                 overlay = overlay.child(
                     div()
+                        .debug_selector(|| "app-root-side-button-insert-line".to_owned())
                         .absolute()
                         .left_0()
                         .top(px(line_y))
@@ -1408,6 +1409,7 @@ impl AppRoot {
                 let will_close = language.text(Message::SidebarDragWillClose).to_owned();
                 overlay = overlay.child(
                     div()
+                        .debug_selector(|| "app-root-side-button-drag-will-close".to_owned())
                         .absolute()
                         .left(px(geometry.activity_bar_width + 8.0))
                         .top(px(f32::from(drag.pointer.y) + 12.0))

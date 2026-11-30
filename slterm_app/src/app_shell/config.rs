@@ -46,6 +46,8 @@ pub struct Settings {
     pub palette: Palette,
     /// 编辑器语义槽(源码态/gutter/diff 的配色单源)。
     pub editor_theme: EditorThemeTokens,
+    /// 主题 UI 槽原件；组件库主题桥接与编辑器派生共用这一份。
+    pub ui_colors: ThemeUiColors,
     /// 光标闪烁；形状固定竖线。系统减少动效时默认关闭，用户显式设置优先。
     pub cursor_blink: bool,
     /// 新建终端的历史容量；只影响之后创建的逻辑终端。
@@ -207,6 +209,7 @@ impl Settings {
             font_size_px: runtime.font_size_px.unwrap_or(DEFAULT_FONT_SIZE_PX),
             ligatures: runtime.ligatures.enabled(None),
             editor_theme: editor_theme::editor_theme_tokens(runtime.theme.reviewed_palette(), &ui),
+            ui_colors: ui,
             palette,
             cursor_blink: cursor_blink_enabled(
                 runtime.cursor_blink,

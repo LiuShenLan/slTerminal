@@ -13,9 +13,8 @@ use gpui::{
 use gpui_component::ActiveTheme as _;
 use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::menu::{PopupMenu, PopupMenuItem};
-use gpui_component::{Icon, IconName, Sizable as _};
 use slterm_path::CanonicalPath;
-use slterm_workspace::ProjectId;
+use slterm_workspace::{ProjectId, SideViewId};
 
 use super::AppRoot;
 use super::navigation::{self, deepest_project_for_cwd};
@@ -119,11 +118,10 @@ fn nav_empty_state(
     super::sidebar_ui::empty_state_container(cx)
         .id("nav-empty")
         .debug_selector(|| "nav-empty".to_owned())
-        .child(
-            Icon::new(IconName::FolderOpen)
-                .small()
-                .text_color(cx.theme().muted_foreground),
-        )
+        .child(super::sidebar_ui::empty_state_icon_element(
+            SideViewId::Nav,
+            cx,
+        ))
         .child(language.text(Message::SidebarNavEmptyProjects))
         .child(
             div()
@@ -492,6 +490,9 @@ impl SideView {
 pub(super) struct AgentHistoryAttributionCache {
     generation: Option<u64>,
     by_cwd: std::collections::BTreeMap<CanonicalPath, Option<(ProjectId, String)>>,
+    /// 代次内按路径深度降序的根索引，避免每个新 cwd 重复扫描全部项目。
+    roots: Vec<(ProjectId, CanonicalPath)>,
+    names: std::collections::BTreeMap<ProjectId, String>,
 }
 
 impl AgentHistoryAttributionCache {
@@ -504,23 +505,31 @@ impl AgentHistoryAttributionCache {
     ) -> Vec<super::agent_history::AgentHistoryEntry> {
         if self.generation != Some(generation) {
             self.by_cwd.clear();
+            self.roots = projects
+                .iter()
+                .map(|(id, root, _)| (*id, root.clone()))
+                .collect();
+            self.roots
+                .sort_by_key(|(_, root)| std::cmp::Reverse(root.as_path().components().count()));
+            self.names = projects
+                .iter()
+                .map(|(id, _, name)| (*id, name.clone()))
+                .collect();
             self.generation = Some(generation);
         }
+        let roots = &self.roots;
+        let names = &self.names;
         rows.iter()
             .map(|row| {
                 let attribution = row.cwd.as_ref().and_then(|cwd| {
                     self.by_cwd
                         .entry(cwd.clone())
                         .or_insert_with(|| {
-                            let id = deepest_project_for_cwd(
-                                projects.iter().map(|(id, root, _)| (*id, root)),
-                                cwd,
-                            )?;
-                            let name = projects
+                            let id = roots
                                 .iter()
-                                .find(|(project, _, _)| *project == id)
-                                .map(|(_, _, name)| name.clone())
-                                .unwrap_or_default();
+                                .find(|(_, root)| cwd.as_path().starts_with(root.as_path()))
+                                .map(|(id, _)| *id)?;
+                            let name = names.get(&id).cloned().unwrap_or_default();
                             Some((id, name))
                         })
                         .clone()

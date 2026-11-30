@@ -79,6 +79,7 @@ pub(in crate::app_shell::app_root) fn render_commit(
     if runtime.rows.is_empty() && !loading {
         list = list.child(div().debug_selector(|| "commit-empty".to_owned()).child(
             super::super::sidebar_ui::empty_state(
+                slterm_workspace::SideViewId::Commit,
                 crate::i18n::Message::SidebarCommitNoChanges,
                 None,
                 cx,
