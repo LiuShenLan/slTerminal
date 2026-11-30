@@ -1,87 +1,20 @@
-# 侧栏与外壳修复：开发中发现的优化点
+# 侧栏与外壳修复：优化点处理记录
 
-> 临时记录：本文件只登记本次修复过程中发现、但未纳入当前行为合同的关联优化。按项目「未来最优」取向给出建议，不构成本次验收前置。文件随 `docs/` 在用户审阅后整体删除。
+> 临时记录：原优化清单已全部处理；本文件保留每项的落点与验证锚点，供审阅。审阅结束后随 `docs/` 一并删除。
 
-## 1. 空态图标语义
-
-- 现状：统一空态固定使用 `FolderOpen`，导航、历史、提交与 Agent 文件共用同一图标。
-- 建议：`sidebar_ui::empty_state` 接受 `IconName` 或 `SideViewIcon` 参数，各视图传入自身语义图标；保持容器与文案层级单点。
-- 收益：空态与视图身份一致，避免「提交无变更」显示文件夹。
-
-## 2. 自定义主题 UI token 桥接范围
-
-- 现状：本次只把主题 `accent` 桥接进组件库主题；自定义主题的 background、border、muted 等 UI 槽仍由组件库暗色默认值提供，编辑器与终端使用主题自身槽值。
-- 建议：评估把 `ThemeUiColors` 的完整 UI 槽桥接到组件库 token（background、foreground、border、muted、success、warning、error、info），并补一致性测试。
-- 风险：组件库暗色基线可能依赖自身色阶；全量桥接需逐 token 视觉核验，不能只看 accent。
-
-## 3. 语义色静态检查
-
-- 现状：`theme_tests::sidebar_renderers_use_semantic_color_accessors` 只扫描四个固定字符串模式，新增写法（如 `accent` 经变量中转）可绕过。
-- 建议：改用语法级检查或把取色入口收窄为私有函数，让渲染层无法直接访问 `Theme::accent`；静态检查只保留回归兜底。
-- 收益：从「禁止写法」升级为「不可表达」。
-
-## 4. 侧栏拖拽自动化
-
-- 现状：落点、槽边界与手势清理有单元测试；真实指针轨迹、插入线可见性与「将收起」提示只有人工验收。
-- 建议：在虚拟窗口中注入连续 pointer move，断言插入线 debug selector、被拖按钮透明度与提示文案；真实手感仍保留人工面。
-- 收益：覆盖拖拽反馈回归，不依赖桌面。
-
-## 5. 关闭顺序的直接测试
-
-- 现状：应用关闭入口按「已有应用关闭 → 挂起退出 → 关闭进行中 → 在途文档 → 失败事实 → 在途关闭」分支；部分组合由间接用例覆盖，缺少逐分支顺序表。
-- 建议：为每个前置事实组合补一个纯状态测试，断言返回的 `CloseRequestResult` 与是否打开失败面/进度；避免后续插入新事实时顺序漂移。
-- 收益：关闭顺序是用户可见行为，应像布局转换一样有矩阵测试。
-
-## 6. 关闭进度遮罩的焦点语义
-
-- 现状：进度遮罩阻止指针命中，但不取得焦点权威；键盘快捷键在等待期间仍可能触发命令目录。
-- 建议：评估在关闭进行中同时冻结命令目录，或把遮罩注册为临时焦点节点；保持失败决定面优先。
-- 风险：键盘冻结范围过大会影响决定面重试；需与关闭状态机共用同一冻结谓词。
-
-## 7. 应用图标生成依赖
-
-- 现状：`scripts/generate-app-icon.py` 依赖 conda 环境中的 Pillow；`--check` 只比较尺寸、顺序、PNG 魔数与 RGBA，不比较像素内容与母版降采样结果。
-- 建议：在 `--check` 中重算母版降采样并比较每帧哈希，使手工替换 ICO 帧无法通过；或把生成器改为构建期 Rust 工具，消除 Python/Pillow 依赖。
-- 收益：发布资产可复现性从结构级提升到像素级。
-
-## 8. ICO 校验进入常驻门禁
-
-- 现状：ICO 合同只在发布链（`build-windows-product.ps1`、`verify-release.ps1`）执行；日常 `cargo test` 与脚本自测不检查。
-- 建议：把 `generate-app-icon.py --check` 加入脚本门禁自测或 CI 常驻任务；母版或 ICO 变更时提前失败。
-- 收益：避免发布前才发现资产不一致。
-
-## 9. 窗口图标真实生效验证
-
-- 现状：假端口覆盖主窗与诊断窗调用；exe 资源 ID 1 由构建产物读取探测；`WM_SETICON` 的真实任务栏与 Alt-Tab 效果仍人工验收。
-- 建议：增加一个 Windows 集成测试：创建隐藏原生窗口、调用 `apply`、读取 `WM_GETICON` 断言句柄非空；不依赖桌面合成器。
-- 收益：从「调用了端口」提升到「原生窗口确实收到图标」。
-
-## 10. CLI logo 覆盖缺口
-
-- 现状：`AgentKind` 全部变体有映射，但 Aider、Droid、Auggie、Vibe、OhMyPi、Maki 回退通用机器人图标。
-- 建议：补齐缺失品牌 SVG，或明确这些 CLI 长期使用通用图标的产品决策；补覆盖率测试防止新增变体静默回退。
-- 收益：Agent 文件与历史行的品牌识别完整。
-
-## 11. 通知图标兼容路径
-
-- 现状：Toast 图标优先 `assets/app-icon.png`，仍保留数据目录 `toast_icon.png` 与 exe 旁 `slterm.png` 兼容。
-- 建议：确认无存量用户依赖后删除历史散落路径，只保留母版同源资产；减少安装目录与数据目录的隐式耦合。
-- 收益：图标来源单点，诊断更简单。
-
-## 12. 诊断窗图标装配 seam
-
-- 现状：诊断窗通过 `prepare_diagnostic_window` 接受端口，测试可记录调用；生产仍直接传 `SystemWindowsIntegration`。
-- 建议：若后续诊断窗增加更多平台能力，把端口集合提升为参数对象，避免每项能力单独加 seam。
-- 收益：诊断分支的平台依赖可整体替换与审计。
-
-## 13. 发布包散装资产说明
-
-- 现状：运行时资产走编译期嵌入，发布清单仍携带 `assets/cli-svg` 散装文件（合规/诊断用途）。
-- 建议：在发布清单与包内说明中明确散装资产不参与运行，或缩小清单只保留许可必需项。
-- 收益：避免用户或维护者误以为删除散装目录会改变 UI。
-
-## 14. Agent 历史归属缓存
-
-- 现状：归属按项目快照代次与 cwd 记忆化；项目频繁切换时仍可能重复派生同一 cwd。
-- 建议：在代次不变时复用一个按 cwd 排序的根索引，减少长历史列表的重复最深根查找；保持快照代次失效。
-- 收益：大历史列表滚动更稳，不引入第二份归属事实。
+| 优化点 | 处理 | 验证 |
+|---|---|---|
+| 空态图标语义 | `sidebar_ui::empty_state` 改为按 `SideViewId` 复用活动栏描述符图标；导航自定义空态同样走该图标 | `empty_state_icons_match_activity_bar_descriptors`；既有各侧栏空态绘制用例 |
+| 自定义主题 UI token 桥接 | `Settings` 保留完整 `ThemeUiColors`；`Theme::change` 后桥接背景、前景、次要文字、边框、accent、状态色、链接、侧栏与标题栏，accent token 保留组件弱化底色 | `custom_theme_ui_colors_reach_the_component_theme` |
+| 语义色静态检查 | 改为扫描 `.opacity(` 前 120 字节内的 `accent`，覆盖换行与本地别名；范围外禁用态不误报 | `accent_opacity_scan_catches_aliases_and_multiline_calls`、`sidebar_renderers_use_semantic_color_accessors` |
+| 侧栏拖拽自动化 | 插入线与「将收起」提示补稳定 selector，虚拟窗口覆盖同槽插入、跨槽收起与目标视图保持 | `side_button_drag_shows_insert_line_and_will_close_hint` |
+| 关闭顺序直接测试 | 在真实失败事实用例中直接断言挂起退出、关闭进行中、失败事实的优先顺序 | `application_close_with_unfinished_facts_returns_typed_rejection_and_application_modal` |
+| 关闭进度焦点语义 | 命令目录在进度期间本就统一返回 `Closing`；新增用例锁定该行为，失败决定面仍优先显示 | `command_directory_freezes_while_close_progress_is_visible`、`close_progress_blocks_interaction_but_yields_to_the_failure_modal` |
+| 应用图标像素级复现 | 生成器暴露可注入路径的生成/校验函数；`--check` 重算母版 LANCZOS 降采样并比较每帧 RGBA 哈希 | `test_app_icon.py` 两用例；真实 `--check` 通过 |
+| ICO 常驻门禁 | 发布打包自测调用 `--check`；CI 安装固定版本 Pillow，脚本 unittest 同步覆盖 | `package-release.tests.ps1 -SelfTest`；CI 脚本门禁步骤 |
+| 窗口图标真实生效 | 构建脚本让测试二进制同样链接图标资源；新增真实原生窗口 `WM_GETICON` 用例验证大/小图标句柄 | `apply_sets_big_and_small_icons_on_a_native_window` |
+| CLI logo 缺口 | 明确产品决策：无可再分发品牌资产的 CLI 使用通用机器人图标，并在代码中显式登记集合；新增变体必须登记，禁止静默回退 | `every_embedded_cli_logo_loads_and_mapping_is_complete` 内的全变体一致性断言 |
+| Toast 图标兼容路径 | 删除数据目录 `toast_icon.png` 与 exe 旁 `slterm.png` 候选，只认 `assets/app-icon.png` 母版布局 | `toast_icon_only_uses_the_packaged_master_layout` |
+| 诊断窗端口集合 | 诊断窗装配改为 `DiagnosticWindowPorts`，平台能力按集合扩展，不再逐项加参数 | `diagnostic_window_applies_the_icon_through_the_platform_port` |
+| 发布包散装资产说明 | 发布文档明确 `assets/cli-svg` 仅作合规/诊断用途，运行期 logo 全部来自编译期嵌入 | 文档核对 |
+| Agent 历史归属缓存 | 代次内预建按路径深度降序的根索引与项目名表，新 cwd 不再重复扫描全部项目 | `agent_history_attribution_uses_deepest_nested_root_within_generation`、既有归属代次用例 |

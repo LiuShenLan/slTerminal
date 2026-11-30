@@ -349,17 +349,22 @@ pub(crate) fn run_domain(failure: DomainRecoveryFailure, paths: AppPaths) -> She
     run_failure(StartupFailure::Domain(failure), paths)
 }
 
-/// 诊断窗装配单点：生产传系统端口，测试传假端口，图标调用可被记录。
+/// 诊断窗平台端口集合：新增能力在此扩展，避免逐项参数化。
+struct DiagnosticWindowPorts<'a> {
+    windows: &'a dyn crate::platform::windows_integration::WindowsIntegration,
+}
+
+/// 诊断窗装配单点：生产传系统端口，测试传假端口，调用可被记录。
 fn prepare_diagnostic_window(
     window: &mut Window,
     cx: &mut App,
     failure: StartupFailure,
     paths: Option<AppPaths>,
     outcome: Rc<Cell<ShellRunOutcome>>,
-    windows: &dyn crate::platform::windows_integration::WindowsIntegration,
+    ports: DiagnosticWindowPorts<'_>,
 ) -> gpui::Entity<StartupDiagnosticView> {
     window.set_window_title(crate::brand::NAME);
-    super::windowing::apply_window_icon(window, windows);
+    super::windowing::apply_window_icon(window, ports.windows);
     install_window_close(window, cx);
     cx.new(|cx| StartupDiagnosticView::new(failure, paths, outcome, cx))
 }
@@ -381,7 +386,9 @@ fn run_failure(failure: StartupFailure, paths: AppPaths) -> ShellRunOutcome {
                 failure,
                 Some(paths),
                 view_outcome.clone(),
-                &crate::platform::windows_integration::SystemWindowsIntegration,
+                DiagnosticWindowPorts {
+                    windows: &crate::platform::windows_integration::SystemWindowsIntegration,
+                },
             );
             cx.new(|cx| Root::new(view, window, cx))
         });
@@ -461,7 +468,9 @@ mod tests {
                 failure,
                 paths,
                 outcome.clone(),
-                windows.as_ref(),
+                super::DiagnosticWindowPorts {
+                    windows: windows.as_ref(),
+                },
             );
             slot = Some(view.clone());
             Root::new(view, window, cx)

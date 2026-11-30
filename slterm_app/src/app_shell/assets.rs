@@ -130,6 +130,18 @@ const EMBEDDED_ASSETS: &[EmbeddedAsset] = &[
 ];
 
 /// CLI logo 的 application 侧单点映射；未登记品牌显式回退通用 Agent 图标。
+/// 没有可再分发品牌资产的 CLI：长期使用通用机器人图标。
+/// 新增 `AgentKind` 若没有 logo，必须显式加入本表，不能静默回退。
+#[cfg(test)]
+const GENERIC_AGENT_LOGO_KINDS: &[AgentKind] = &[
+    AgentKind::Aider,
+    AgentKind::Droid,
+    AgentKind::Auggie,
+    AgentKind::Vibe,
+    AgentKind::OhMyPi,
+    AgentKind::Maki,
+];
+
 pub(crate) fn agent_logo_path(kind: AgentKind) -> Option<&'static str> {
     match kind {
         AgentKind::Claude => Some("icons/cli/claude.svg"),
@@ -260,6 +272,13 @@ mod assets_tests {
             Some("icons/cli/claude.svg")
         );
         assert_eq!(agent_logo_path(AgentKind::Aider), None, "缺失品牌显式回退");
+        for kind in AgentKind::ALL {
+            assert_eq!(
+                agent_logo_path(kind).is_none(),
+                GENERIC_AGENT_LOGO_KINDS.contains(&kind),
+                "{kind:?} 的 logo 回退必须与显式登记一致"
+            );
+        }
         assert_eq!(
             agent_logo_path(AgentKind::Copilot),
             Some("icons/cli/github-copilot.svg"),
