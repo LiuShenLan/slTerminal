@@ -144,19 +144,11 @@
     "status_read_only_inherent": "只读：文档"
   },
   "files": {
-    "search_placeholder": "筛选文件…",
-    "search_running": "正在建立文件索引…",
-    "search_failed": "文件搜索失败",
-    "search_count": "{count} 个结果",
-    "search_limited": "已显示前 {count} 个结果",
-    "search_empty": "没有匹配的文件",
     "empty_reading": "正在读取目录…",
     "empty_failed": "无法读取此目录",
     "empty_failed_hint": "点刷新重试。",
     "empty_directory": "此目录为空",
     "empty_no_root": "选择目录以浏览文件",
-    "root_unavailable": "所选目录不可用",
-    "following_directory": "所选目录不可用，已跟随当前目录",
     "path_placeholder": "输入目录路径",
     "path_edit": "编辑路径",
     "path_open": "打开",
@@ -175,9 +167,6 @@
     "name_invalid": "名称包含 Windows 不允许的字符",
     "name_exists": "同名文件或文件夹已存在",
     "rename_open_tab": "该文件已在标签页中打开，请先关闭标签页再重命名",
-    "search_match_case": "匹配大小写",
-    "search_whole_word": "全字匹配",
-    "search_regex": "使用正则表达式",
     "path_failed": "无法打开此目录：{error}",
     "path_unavailable": "目录不可用",
     "refresh": "刷新"
@@ -257,8 +246,6 @@
     "paste_replace": "替换",
     "paste_skip": "跳过",
     "paste_cancel": "取消",
-    "filter_empty": "没有匹配的文件",
-    "filter_clear": "清除过滤",
     "truncated": "仅显示前 {count} 项"
   },
   "sidebar": {

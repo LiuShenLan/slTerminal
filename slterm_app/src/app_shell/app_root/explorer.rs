@@ -217,7 +217,6 @@ pub(super) struct ExplorerRuntime {
     /// 待根批次回投后应用的持久滚动偏移。
     restoring_scroll: Option<f64>,
     inline_edit: Option<InlineEdit>,
-    filter: String,
     show_ignored: bool,
     multi_selection: BTreeSet<CanonicalPath>,
     scroll_handle: gpui::ScrollHandle,
@@ -230,8 +229,6 @@ pub(super) struct ExplorerRuntime {
     generation: u64,
     /// 在途状态读取期间的新数据根：只保留合并位，回执后重投。
     pending_status: bool,
-    filter_input: Option<gpui::Entity<gpui_component::input::InputState>>,
-    _filter_change: Option<gpui::Subscription>,
     menu: Option<ExplorerMenu>,
     /// 只显示封闭操作结果，不携带路径或底层错误。
     notice: Option<Message>,
@@ -262,7 +259,6 @@ impl ExplorerRuntime {
             restoring_row: None,
             restoring_scroll: None,
             inline_edit: None,
-            filter: String::new(),
             show_ignored: false,
             multi_selection: BTreeSet::new(),
             scroll_handle: gpui::ScrollHandle::new(),
@@ -271,8 +267,6 @@ impl ExplorerRuntime {
             status: std::collections::BTreeMap::new(),
             generation: 1,
             pending_status: false,
-            filter_input: None,
-            _filter_change: None,
             menu: None,
             notice: None,
             pending_permanent_delete: None,
@@ -312,7 +306,6 @@ impl ExplorerRuntime {
         self.restoring_row = None;
         self.restoring_scroll = None;
         self.inline_edit = None;
-        self.filter.clear();
         self.multi_selection.clear();
         self.show_ignored = false;
         self.scroll_handle = gpui::ScrollHandle::new();
@@ -321,8 +314,6 @@ impl ExplorerRuntime {
         self.status.clear();
         self.generation = self.generation.wrapping_add(1);
         self.pending_status = false;
-        self.filter_input = None;
-        self._filter_change = None;
         self.reading = false;
         self.truncated = false;
         self.menu = None;
@@ -469,7 +460,6 @@ impl SideView {
             .as_ref()
             .is_some_and(|runtime| runtime.matches(project, &root));
         if unchanged {
-            self.ensure_explorer_filter_input(window, cx);
             return;
         }
         let status_root = root.clone();
@@ -480,7 +470,6 @@ impl SideView {
                 self.explorer = Some(ExplorerRuntime::new(project, root, restored.as_ref()));
             }
         }
-        self.ensure_explorer_filter_input(window, cx);
         self.request_explorer_root(cx);
         let generation = self
             .explorer
@@ -521,31 +510,6 @@ impl SideView {
                 runtime.generation,
             )
         })
-    }
-
-    /// 过滤输入实体随视图生命周期存在；关闭重开即清空草稿。
-    fn ensure_explorer_filter_input(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
-        let Some(runtime) = &self.explorer else {
-            return;
-        };
-        if runtime.filter_input.is_some() {
-            return;
-        }
-        let input = cx.new(|cx| gpui_component::input::InputState::new(window, cx));
-        let change = cx.subscribe_in(
-            &input,
-            window,
-            |view, input, event: &gpui_component::input::InputEvent, _, cx| {
-                if matches!(event, gpui_component::input::InputEvent::Change) {
-                    let text = input.read(cx).value().to_string();
-                    view.explorer_set_filter(&text, cx);
-                }
-            },
-        );
-        if let Some(runtime) = &mut self.explorer {
-            runtime.filter_input = Some(input);
-            runtime._filter_change = Some(change);
-        }
     }
 
     /// 无活跃项目时清空树，不保留上一项目的可操作行。
@@ -782,66 +746,6 @@ impl SideView {
         cx.notify();
     }
 
-    /// 过滤只作用于已加载投影，瞬态不进入 ViewState。
-    pub(super) fn explorer_set_filter(&mut self, text: &str, cx: &mut Context<'_, Self>) {
-        let Some(runtime) = &mut self.explorer else {
-            return;
-        };
-        if runtime.filter == text {
-            return;
-        }
-        let previous_selected = runtime.tree.selected().cloned();
-        let previous_index = previous_selected.as_ref().and_then(|selected| {
-            runtime
-                .tree
-                .visible_rows()
-                .iter()
-                .position(|row| &row.path == selected)
-        });
-        runtime.filter = text.to_owned();
-        runtime.tree.set_filter(text);
-        let visible = runtime
-            .tree
-            .visible_rows()
-            .into_iter()
-            .map(|row| row.path)
-            .collect::<Vec<_>>();
-        let visible_set = visible.iter().cloned().collect::<BTreeSet<_>>();
-        runtime
-            .multi_selection
-            .retain(|path| visible_set.contains(path));
-        // 当前行被过滤隐藏时迁移到原位置附近的下一个／上一个可见项。
-        if runtime.tree.selected().is_none()
-            && let Some(index) = previous_index
-            && !visible.is_empty()
-        {
-            let target = visible
-                .get(index.min(visible.len() - 1))
-                .or_else(|| visible.last())
-                .cloned();
-            if let Some(target) = target {
-                let _ = runtime.tree.select(&target);
-            }
-        }
-        cx.notify();
-    }
-
-    pub(super) fn explorer_clear_filter(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<'_, Self>,
-    ) {
-        let Some(runtime) = &mut self.explorer else {
-            return;
-        };
-        runtime.filter.clear();
-        runtime.tree.set_filter("");
-        if let Some(input) = &runtime.filter_input {
-            input.update(cx, |state, cx| state.set_value("", window, cx));
-        }
-        cx.notify();
-    }
-
     /// 忽略开关是持久展示偏好；真实过滤归后续 Git 状态投影。
     pub(super) fn explorer_set_show_ignored(&mut self, show: bool, cx: &mut Context<'_, Self>) {
         let Some(runtime) = &mut self.explorer else {
@@ -983,14 +887,6 @@ impl SideView {
         self.explorer
             .as_ref()
             .and_then(|runtime| runtime.status.get(path).map(|(label, _)| *label))
-    }
-
-    #[cfg(all(test, feature = "gpui-test-support"))]
-    pub(super) fn explorer_filter(&self) -> &str {
-        self.explorer
-            .as_ref()
-            .map(|runtime| runtime.filter.as_str())
-            .unwrap_or_default()
     }
 
     pub(super) fn explorer_show_ignored(&self) -> bool {

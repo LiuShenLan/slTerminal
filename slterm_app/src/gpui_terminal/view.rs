@@ -856,7 +856,7 @@ impl TerminalView {
     ///
     /// 不走 bracketed-paste 哨兵:载荷是「路径 + 尾随空格」的粘贴形态,
     /// 没有换行,也不该被当成一段粘贴文本(哨兵会改变部分 shell 的行编辑
-    /// 行为)。引用/控制字符规则在 `side_panel::drop_text_for_path` 单点。
+    /// 行为)。引用/控制字符规则由文件树拖放接入方单点处理。
     #[allow(dead_code)] // 文件树拖放由文件与 Git 阶段接入。
     pub(crate) fn drop_path_text(&mut self, bytes: Vec<u8>, cx: &mut Context<'_, Self>) {
         self.write_input(bytes, cx);

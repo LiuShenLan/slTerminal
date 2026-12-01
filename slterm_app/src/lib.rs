@@ -117,10 +117,6 @@ pub(crate) mod scientific_corpus;
 pub(crate) mod acceptance;
 #[allow(dead_code)] // 旧 schema 由更新与 Agent 域重写；生产启动不读取。
 pub(crate) mod session;
-// 侧栏文件树模型族:目录枚举/gitignore/文件名搜索/git 快照。
-// 模型与渲染完全分层;WSL/SVN 臂已裁。
-#[allow(dead_code)] // 生产消费归文件与 Git 阶段。
-pub(crate) mod side_panel;
 // settings.json 写通道适配层:白名单校验/保存锁/原子写/.bak/
 // 损坏三态;`slterm-settings` 保持值权威与零生产依赖。
 /// 设置运行值与唯一写队列；项目设置与浮层共享同一状态。

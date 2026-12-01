@@ -89,8 +89,8 @@ impl std::error::Error for GitError {}
 
 /// 子进程统一构造口:全局 flag 必须位于子命令之前。
 ///
-/// `pub(crate)`:`side_panel` 的 git 状态快照与文件树过滤索引共用本
-/// 构造口(子进程统一,无第二执行体)。
+/// `pub(crate)`:Explorer 的 git 状态快照复用本构造口
+/// (子进程统一,无第二执行体)。
 pub(crate) fn command(cwd: &Path) -> Command {
     let mut command = Command::new("git");
     command.arg("--no-optional-locks").arg("-C").arg(cwd);

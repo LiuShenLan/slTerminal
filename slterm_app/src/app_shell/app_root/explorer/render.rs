@@ -23,7 +23,6 @@ pub(crate) fn render_explorer(view: &mut SideView, cx: &mut Context<'_, SideView
     let root = runtime.tree.root_path().clone();
     let show_ignored_now = runtime.show_ignored;
     let status = runtime.status.clone();
-    let filter_active = !runtime.filter.is_empty();
     let rows = runtime
         .tree
         .visible_rows()
@@ -35,7 +34,6 @@ pub(crate) fn render_explorer(view: &mut SideView, cx: &mut Context<'_, SideView
     let error = runtime.error;
     let notice = runtime.notice;
     let inline_target = runtime.inline_edit.as_ref().map(|edit| edit.target.clone());
-    let filter_input = runtime.filter_input.clone();
     let show_ignored = runtime.show_ignored;
     let status_label = runtime
         .repo_root
@@ -74,7 +72,7 @@ pub(crate) fn render_explorer(view: &mut SideView, cx: &mut Context<'_, SideView
                 .child(language.text(message)),
         );
     }
-    if rows.is_empty() && !filter_active && error.is_none() && !runtime.reading {
+    if rows.is_empty() && error.is_none() && !runtime.reading {
         list = list.child(div().debug_selector(|| "explorer-empty".to_owned()).child(
             super::super::sidebar_ui::empty_state(
                 slterm_workspace::SideViewId::Explorer,
@@ -83,31 +81,6 @@ pub(crate) fn render_explorer(view: &mut SideView, cx: &mut Context<'_, SideView
                 cx,
             ),
         ));
-    }
-    if rows.is_empty() && filter_active {
-        list = list.child(
-            div()
-                .px_2()
-                .py_1()
-                .text_xs()
-                .text_color(cx.theme().muted_foreground)
-                .debug_selector(|| "explorer-filter-empty".to_owned())
-                .child(language.text(Message::ExplorerFilterEmpty))
-                .child(
-                    div()
-                        .id("explorer-filter-clear")
-                        .debug_selector(|| "explorer-filter-clear".to_owned())
-                        .cursor_pointer()
-                        .text_color(cx.theme().accent)
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(|view, _, window, cx| {
-                                view.explorer_clear_filter(window, cx)
-                            }),
-                        )
-                        .child(language.text(Message::ExplorerFilterClear)),
-                ),
-        );
     }
     if visible_rows.start > 0 {
         list = list.child(
@@ -218,22 +191,18 @@ pub(crate) fn render_explorer(view: &mut SideView, cx: &mut Context<'_, SideView
         .gap(px(4.0))
         .h(px(super::super::sidebar_ui::SIDEBAR_HEADER_HEIGHT))
         .px(px(super::super::sidebar_ui::SIDEBAR_HEADER_PADDING_X));
-    if let Some(input) = filter_input {
+    if let Some(label) = status_label {
         header = header.child(
             div()
                 .flex_grow(1.0)
                 .min_w_0()
-                .child(gpui_component::input::Input::new(&input)),
-        );
-    }
-    if let Some(label) = status_label {
-        header = header.child(
-            div()
-                .flex_none()
+                .truncate()
                 .debug_selector(|| "explorer-status".to_owned())
                 .text_color(cx.theme().muted_foreground)
                 .child(label),
         );
+    } else {
+        header = header.child(div().flex_grow(1.0));
     }
     if truncated {
         let count = EXPLORER_DIRECTORY_ENTRY_LIMIT.to_string();

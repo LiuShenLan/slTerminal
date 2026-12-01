@@ -33,6 +33,33 @@ fn activate_explorer_row(
 }
 
 #[gpui::test]
+fn explorer_header_removes_the_filter_input(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let project_root = temp.path().join("project");
+    std::fs::create_dir_all(&project_root).unwrap();
+    std::fs::write(project_root.join("note.txt"), "body\n").unwrap();
+
+    let (root, mut window, _) = open_root(cx);
+    add_project(
+        &root,
+        &mut window,
+        PROJECT_A,
+        project_root.to_str().unwrap(),
+    );
+    open_explorer(&root, &mut window, cx);
+    draw_frame(&mut window);
+
+    assert!(
+        window.debug_bounds("explorer-filter-input").is_none(),
+        "文件浏览器顶部不应再有搜索框"
+    );
+    assert!(
+        window.debug_bounds("explorer-show-ignored").is_some(),
+        "头部忽略开关必须保留"
+    );
+}
+
+#[gpui::test]
 fn explorer_long_filename_stays_within_row(cx: &mut TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
     let project_root = temp.path().join("project");
@@ -374,7 +401,6 @@ fn explorer_view_state_restore(cx: &mut TestAppContext) {
             (-view.explorer_scroll_handle().unwrap().offset().y.as_f32() - 40.0).abs() < 1.0,
             "滚动位置必须恢复"
         );
-        assert!(view.explorer_filter().is_empty(), "过滤必须清除");
         assert!(
             view.explorer_multi_selection().unwrap().is_empty(),
             "多选必须清除"
@@ -384,7 +410,6 @@ fn explorer_view_state_restore(cx: &mut TestAppContext) {
     // 瞬态不跨重开：在新实例设置后再次重开必须回到默认。
     window.update(|_, cx| {
         explorer.update(cx, |view, cx| {
-            view.explorer_set_filter("note", cx);
             view.explorer_toggle_multi_selection(&other, cx);
         });
     });
@@ -393,7 +418,6 @@ fn explorer_view_state_restore(cx: &mut TestAppContext) {
     let explorer = open_explorer(&root, &mut window, cx);
     window.run_until_parked();
     explorer.read_with(cx, |view, _| {
-        assert!(view.explorer_filter().is_empty());
         assert!(view.explorer_multi_selection().unwrap().is_empty());
         assert!(view.explorer_is_expanded(&docs), "瞬态变化不得丢失持久展开");
         assert_eq!(view.explorer_selected(), Some(&note));

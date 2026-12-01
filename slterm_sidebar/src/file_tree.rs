@@ -127,7 +127,6 @@ pub struct FileTreeModel {
     root_generation: u64,
     nodes: BTreeMap<CanonicalPath, FileTreeNode>,
     selected: Option<CanonicalPath>,
-    filter: String,
 }
 
 impl FileTreeModel {
@@ -139,7 +138,6 @@ impl FileTreeModel {
             root_generation: 0,
             nodes,
             selected: None,
-            filter: String::new(),
         }
     }
 
@@ -160,7 +158,6 @@ impl FileTreeModel {
         self.root_path = root_path.clone();
         self.nodes = BTreeMap::from([(root_path, FileTreeNode::root())]);
         self.selected = None;
-        self.filter.clear();
     }
 
     fn request_for(&self, directory: &CanonicalPath, node: &FileTreeNode) -> DirectoryReadRequest {
@@ -512,17 +509,6 @@ impl FileTreeModel {
         paths
     }
 
-    pub fn set_filter(&mut self, filter: &str) {
-        self.filter = filter.trim().to_lowercase();
-        if self
-            .selected
-            .as_ref()
-            .is_some_and(|selected| !self.visible_rows().iter().any(|row| &row.path == selected))
-        {
-            self.selected = None;
-        }
-    }
-
     pub fn visible_rows(&self) -> Vec<FileTreeRow> {
         let mut rows = Vec::new();
         self.collect_visible(&self.root_path.clone(), 0, &mut rows);
@@ -542,33 +528,21 @@ impl FileTreeModel {
             let Some(child) = self.nodes.get(path) else {
                 continue;
             };
-            let matches = self.matches_filter(child);
             let mut descendants = Vec::new();
-            if child.kind == FileTreeEntryKind::Directory
-                && (self.filter.is_empty() && child.expanded || !self.filter.is_empty())
-            {
+            if child.kind == FileTreeEntryKind::Directory && child.expanded {
                 self.collect_visible(path, depth + 1, &mut descendants);
             }
-            if self.filter.is_empty() || matches || !descendants.is_empty() {
-                rows.push(FileTreeRow {
-                    path: path.clone(),
-                    name: child.name.clone(),
-                    depth,
-                    kind: child.kind,
-                    selected: self.selected.as_ref() == Some(path),
-                    directory_status: (child.kind == FileTreeEntryKind::Directory)
-                        .then_some(child.status),
-                });
-                rows.extend(descendants);
-            }
+            rows.push(FileTreeRow {
+                path: path.clone(),
+                name: child.name.clone(),
+                depth,
+                kind: child.kind,
+                selected: self.selected.as_ref() == Some(path),
+                directory_status: (child.kind == FileTreeEntryKind::Directory)
+                    .then_some(child.status),
+            });
+            rows.extend(descendants);
         }
-    }
-
-    fn matches_filter(&self, node: &FileTreeNode) -> bool {
-        if self.filter.is_empty() {
-            return true;
-        }
-        node.name.to_lowercase().contains(&self.filter)
     }
 }
 

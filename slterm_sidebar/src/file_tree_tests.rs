@@ -107,7 +107,7 @@ fn file_tree_filters_hidden_git_and_enforces_direct_child_boundaries() {
 }
 
 #[test]
-fn file_tree_expand_select_and_filter_share_visible_projection() {
+fn file_tree_expand_and_select_share_visible_projection() {
     let mut tree = model();
     let root = path("D:/work/project");
     let docs = path("D:/work/project/docs");
@@ -143,22 +143,6 @@ fn file_tree_expand_select_and_filter_share_visible_projection() {
             .iter()
             .any(|row| row.path == guide && row.selected)
     );
-    tree.set_filter("README");
-    assert!(tree.visible_rows().iter().all(|row| !row.selected));
-    tree.set_filter("");
-    assert!(tree.visible_rows().iter().all(|row| !row.selected));
-
-    tree.set_filter("guide");
-    assert_eq!(
-        tree.visible_rows()
-            .iter()
-            .map(|row| (row.name.as_str(), row.depth))
-            .collect::<Vec<_>>(),
-        [("docs", 0), ("guide.md", 1)]
-    );
-    tree.set_filter("docs/guide");
-    assert!(tree.visible_rows().is_empty());
-    tree.set_filter("");
     tree.collapse(&docs).unwrap();
     assert_eq!(
         tree.visible_rows()
