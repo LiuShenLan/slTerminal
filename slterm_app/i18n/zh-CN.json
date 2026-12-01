@@ -1118,7 +1118,23 @@
   "agent_history": {
     "empty": "没有历史会话",
     "search_placeholder": "搜索历史会话",
-    "path_unknown": "路径未知"
+    "path_unknown": "路径未知",
+    "just_now": "刚刚",
+    "minutes_ago": "{count} 分钟前",
+    "hours_ago": "{count} 小时前",
+    "days_ago": "{count} 天前",
+    "fallback_title": "{cli} 会话 {id}",
+    "root_directory": "根目录",
+    "tooltip_cli": "CLI：{name}",
+    "tooltip_cwd": "目录：{path}",
+    "tooltip_session": "会话：{id}",
+    "resume_available": "可恢复会话",
+    "resume_unavailable": "无恢复命令",
+    "refresh": "刷新历史会话",
+    "loading": "正在加载历史会话…",
+    "load_failed": "加载历史会话失败。",
+    "retry": "重试",
+    "truncated": "仅显示最近 {count} 个会话。"
   },
   "nav": {
     "project_menu_rename": "重命名",

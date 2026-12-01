@@ -493,7 +493,7 @@ impl SideView {
 #[derive(Default)]
 pub(super) struct AgentHistoryAttributionCache {
     generation: Option<u64>,
-    by_cwd: std::collections::BTreeMap<String, Option<(ProjectId, String)>>,
+    by_cwd: std::collections::BTreeMap<String, Option<(ProjectId, String, CanonicalPath)>>,
     /// 代次内按路径深度降序的根索引，避免每个新 cwd 重复扫描全部项目。
     roots: Vec<(ProjectId, CanonicalPath)>,
     names: std::collections::BTreeMap<ProjectId, String>,
@@ -529,25 +529,26 @@ impl AgentHistoryAttributionCache {
                     self.by_cwd
                         .entry(slterm_path::lexical_key(cwd.as_path()))
                         .or_insert_with(|| {
-                            let id = roots
+                            let (id, root) = roots
                                 .iter()
                                 .find(|(_, root)| {
                                     slterm_path::lexical_covers(root.as_path(), cwd.as_path())
                                 })
-                                .map(|(id, _)| *id)?;
+                                .map(|(id, root)| (*id, root.clone()))?;
                             let name = names.get(&id).cloned().unwrap_or_default();
-                            Some((id, name))
+                            Some((id, name, root))
                         })
                         .clone()
                 });
                 let group = match attribution {
-                    Some((id, name)) => {
-                        super::agent_history::HistoryEntryGroup::Project { id, name }
+                    Some((id, name, root)) => {
+                        super::agent_history::HistoryEntryGroup::Project { id, name, root }
                     }
                     None => match row.group_root.as_ref() {
                         Some(root) => super::agent_history::HistoryEntryGroup::Path {
                             key: super::agent_history::path_group_key(root),
                             label: super::agent_history::path_group_label(root),
+                            root: root.clone(),
                         },
                         None => super::agent_history::HistoryEntryGroup::Unknown,
                     },

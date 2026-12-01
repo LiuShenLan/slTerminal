@@ -19,7 +19,7 @@ use slterm_workspace::{ProjectId, SideViewId};
 
 use super::side_view::SideView;
 use crate::app_shell::theme::SidebarColors as _;
-use crate::i18n::Message;
+use crate::i18n::{Message, UiLanguage};
 
 /// 扫描结论：只保存扫描事实，项目归属在同步投影时按当前注册表派生。
 #[derive(Clone, Debug)]
@@ -41,12 +41,14 @@ pub(super) enum HistoryEntryGroup {
     Project {
         id: ProjectId,
         name: String,
+        root: CanonicalPath,
     },
     Path {
         /// 归一化词法根路径，用作持久展开身份。
         key: String,
         /// 分组根目录名；根无目录名时回退完整路径。
         label: String,
+        root: CanonicalPath,
     },
     Unknown,
 }
@@ -57,6 +59,13 @@ impl HistoryEntryGroup {
             Self::Project { name, .. } => name,
             Self::Path { label, .. } => label,
             Self::Unknown => unknown,
+        }
+    }
+
+    fn root(&self) -> Option<&CanonicalPath> {
+        match self {
+            Self::Project { root, .. } | Self::Path { root, .. } => Some(root),
+            Self::Unknown => None,
         }
     }
 }
@@ -371,6 +380,99 @@ impl SideView {
     }
 }
 
+/// 行标题：扫描有标题用原文，否则按当前语言生成 typed 兜底标题。
+pub(super) fn row_title(row: &AgentHistoryRow, language: UiLanguage) -> String {
+    if !row.title.is_empty() {
+        return row.title.clone();
+    }
+    let short = row.session_id.chars().take(8).collect::<String>();
+    language.format(
+        Message::AgentHistoryFallbackTitle,
+        &[("cli", row.kind.display_name()), ("id", &short)],
+    )
+}
+
+/// 第二行：cwd 相对分组根的路径；根与分组名相同时回退「根目录」。
+pub(super) fn row_detail(entry: &AgentHistoryEntry, language: UiLanguage) -> String {
+    let Some(cwd) = entry.row.cwd.as_ref() else {
+        return language.text(Message::AgentHistoryPathUnknown).to_owned();
+    };
+    let Some(root) = entry.group.root() else {
+        return language.text(Message::AgentHistoryPathUnknown).to_owned();
+    };
+    if !slterm_path::lexical_covers(root.as_path(), cwd.as_path()) {
+        return language.text(Message::AgentHistoryPathUnknown).to_owned();
+    }
+    let root_len = root.as_path().components().count();
+    let relative = cwd
+        .as_path()
+        .components()
+        .skip(root_len)
+        .map(|component| component.as_os_str().to_string_lossy().into_owned())
+        .collect::<Vec<_>>();
+    if !relative.is_empty() {
+        return relative.join(std::path::MAIN_SEPARATOR_STR);
+    }
+    let root_name = root
+        .as_path()
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .filter(|name| !name.is_empty());
+    match root_name {
+        Some(name)
+            if name
+                != entry
+                    .group
+                    .label(language.text(Message::AgentHistoryPathUnknown)) =>
+        {
+            name
+        }
+        _ => language.text(Message::AgentHistoryRootDirectory).to_owned(),
+    }
+}
+
+/// tooltip：完整标题、CLI、完整 cwd、会话 ID 与恢复可用性。
+pub(super) fn row_tooltip(entry: &AgentHistoryEntry, language: UiLanguage) -> String {
+    let unknown = language.text(Message::AgentHistoryPathUnknown);
+    let cwd = entry
+        .row
+        .cwd
+        .as_ref()
+        .map(|cwd| cwd.as_path().to_string_lossy().into_owned())
+        .unwrap_or_else(|| unknown.to_owned());
+    let resume = if entry.row.resume.is_some() {
+        language.text(Message::AgentHistoryResumeAvailable)
+    } else {
+        language.text(Message::AgentHistoryResumeUnavailable)
+    };
+    [
+        row_title(&entry.row, language),
+        language.format(
+            Message::AgentHistoryTooltipCli,
+            &[("name", entry.row.kind.display_name())],
+        ),
+        language.format(Message::AgentHistoryTooltipCwd, &[("path", &cwd)]),
+        language.format(
+            Message::AgentHistoryTooltipSession,
+            &[("id", entry.row.session_id.as_str())],
+        ),
+        resume.to_owned(),
+    ]
+    .join("\n")
+}
+
+/// 行 logo：统一复用 CLI 品牌资产表；无品牌资产回退通用图标。
+pub(super) fn row_logo_path(row: &AgentHistoryRow) -> Option<&'static str> {
+    crate::app_shell::assets::agent_logo_path(row.kind)
+}
+
+#[cfg(all(test, feature = "gpui-test-support"))]
+thread_local! {
+    /// 最近一帧提交的历史行 logo 资产路径（None = 通用图标回退）。
+    static RENDERED_HISTORY_LOGOS: std::cell::RefCell<Vec<Option<&'static str>>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
 /// 渲染期的项目分组：名称与行索引（行索引指向运行时行快照）。
 struct RenderedGroup {
     label: String,
@@ -393,6 +495,8 @@ pub(super) fn render_agent_history(
 ) -> AnyElement {
     view.ensure_agent_history();
     view.ensure_agent_history_filter_input(window, cx);
+    #[cfg(all(test, feature = "gpui-test-support"))]
+    RENDERED_HISTORY_LOGOS.with(|logos| logos.borrow_mut().clear());
     let Some(runtime) = &mut view.agent_history else {
         return div().size_full().into_any_element();
     };
@@ -470,14 +574,14 @@ pub(super) fn render_agent_history(
     let mut unknown: Vec<(usize, AgentHistoryEntry)> = Vec::new();
     for (index, entry) in rows {
         match &entry.group {
-            HistoryEntryGroup::Project { id, name } => {
+            HistoryEntryGroup::Project { id, name, .. } => {
                 let group = project_groups.entry(*id).or_insert_with(|| RenderedGroup {
                     label: name.clone(),
                     rows: Vec::new(),
                 });
                 group.rows.push((index, entry));
             }
-            HistoryEntryGroup::Path { key, label } => {
+            HistoryEntryGroup::Path { key, label, .. } => {
                 let entry_modified = entry.row.modified;
                 let group = path_groups
                     .entry(key.clone())
@@ -655,22 +759,20 @@ fn render_history_row(
 ) -> AnyElement {
     let language = cx.global::<crate::app_shell::config::Settings>().language;
     let is_selected = selected == Some(entry.row.source_path.as_path());
-    let relative = crate::ai_sessions::relative_label(entry.row.modified);
+    let relative = crate::ai_sessions::relative_time_text(
+        crate::ai_sessions::relative_time_at(entry.row.modified, std::time::SystemTime::now()),
+        language,
+    );
     let row_selector = format!("agent-history-row-{index}");
     let logo_selector = format!("agent-history-logo-{index}");
     let detail_selector = format!("agent-history-detail-{index}");
     let time_selector = format!("agent-history-time-{index}");
-    let title = entry.row.title.clone();
-    let cli = entry.row.kind.display_name().to_owned();
-    let group_label = entry
-        .group
-        .label(language.text(Message::AgentHistoryPathUnknown))
-        .to_owned();
-    let detail = format!("{group_label} · {cli}");
-    let tooltip = format!(
-        "{title}
-{detail}"
-    );
+    let title = row_title(&entry.row, language);
+    let detail = row_detail(&entry, language);
+    let tooltip = row_tooltip(&entry, language);
+    let logo = row_logo_path(&entry.row);
+    #[cfg(all(test, feature = "gpui-test-support"))]
+    RENDERED_HISTORY_LOGOS.with(|logos| logos.borrow_mut().push(logo));
     let left_source = entry.row.source_path.clone();
     let right_source = entry.row.source_path.clone();
     div()
@@ -721,7 +823,18 @@ fn render_history_row(
                     div()
                         .debug_selector(move || logo_selector.clone())
                         .size(px(16.0))
-                        .flex_shrink_0(),
+                        .flex_shrink_0()
+                        .child(match logo {
+                            Some(path) => gpui::svg()
+                                .path(path)
+                                .size(px(16.0))
+                                .text_color(cx.theme().foreground)
+                                .into_any_element(),
+                            None => gpui_component::Icon::new(gpui_component::IconName::Bot)
+                                .size(px(16.0))
+                                .text_color(cx.theme().muted_foreground)
+                                .into_any_element(),
+                        }),
                 )
                 .child(
                     div()
@@ -769,6 +882,25 @@ impl SideView {
         self.agent_history
             .as_ref()
             .map(|runtime| runtime.group_labels_for_test())
+            .unwrap_or_default()
+    }
+
+    #[cfg(all(test, feature = "gpui-test-support"))]
+    pub(super) fn agent_history_rendered_logos_for_test(&self) -> Vec<Option<&'static str>> {
+        RENDERED_HISTORY_LOGOS.with(|logos| logos.borrow().clone())
+    }
+
+    #[cfg(all(test, feature = "gpui-test-support"))]
+    pub(super) fn agent_history_detail_labels_for_test(&self, language: UiLanguage) -> Vec<String> {
+        self.agent_history
+            .as_ref()
+            .map(|runtime| {
+                runtime
+                    .rows
+                    .iter()
+                    .map(|entry| row_detail(entry, language))
+                    .collect()
+            })
             .unwrap_or_default()
     }
 

@@ -1118,7 +1118,23 @@
   "agent_history": {
     "empty": "No conversation history",
     "search_placeholder": "Search history",
-    "path_unknown": "Unknown location"
+    "path_unknown": "Unknown location",
+    "just_now": "just now",
+    "minutes_ago": "{count} min ago",
+    "hours_ago": "{count} h ago",
+    "days_ago": "{count} d ago",
+    "fallback_title": "{cli} session {id}",
+    "root_directory": "Root directory",
+    "tooltip_cli": "CLI: {name}",
+    "tooltip_cwd": "Directory: {path}",
+    "tooltip_session": "Session: {id}",
+    "resume_available": "Resume command available",
+    "resume_unavailable": "Resume command unavailable",
+    "refresh": "Refresh history",
+    "loading": "Loading history…",
+    "load_failed": "Could not load history.",
+    "retry": "Retry",
+    "truncated": "Showing the latest {count} sessions."
   },
   "nav": {
     "project_menu_rename": "Rename",

@@ -14,6 +14,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use slterm_path::CanonicalPath;
 
 use crate::ai_agents::{AgentKind, HistoryAdapter};
+use crate::i18n::{Message, UiLanguage};
 
 /// 每个会话文件最多读多少字节找标题。
 pub const HEAD_BYTES: usize = 64 * 1024;
@@ -92,7 +93,6 @@ impl AiSession {
                 .unwrap_or_default();
         }
         let Ok(head) = read_head(&self.path, HEAD_BYTES) else {
-            self.ensure_title();
             return;
         };
         match self.source {
@@ -113,14 +113,6 @@ impl AiSession {
                 }
             }
             _ => {}
-        }
-        self.ensure_title();
-    }
-
-    fn ensure_title(&mut self) {
-        if self.title.is_empty() {
-            let short = self.id.chars().take(8).collect::<String>();
-            self.title = format!("{} 会话 {short}", self.source.display_name());
         }
     }
 }
@@ -197,40 +189,80 @@ pub(crate) fn nearest_repo_root(cwd: &CanonicalPath) -> CanonicalPath {
     cwd.clone()
 }
 
-/// 「3 分钟前 / 2 小时前 / 5 天前」式的相对时间,面板右侧的 hint 用。
-pub fn relative_label(modified: SystemTime) -> String {
-    relative_label_at(modified, SystemTime::now())
+/// 相对时间档位；文案由视图按当前语言经 typed i18n 生成。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum RelativeTime {
+    JustNow,
+    Minutes(u64),
+    Hours(u64),
+    Days(u64),
+    MonthDay {
+        month: u32,
+        day: u32,
+    },
+    YearMonthDay {
+        year: i64,
+        month: u32,
+        day: u32,
+    },
+    /// 未来时间或纪元占位：明确显示占位，不猜测。
+    Invalid,
 }
 
-fn relative_label_at(modified: SystemTime, now: SystemTime) -> String {
+/// 相对时间纯计算；日期档使用 UTC 日历，不引入本地时区副作用。
+pub(crate) fn relative_time_at(modified: SystemTime, now: SystemTime) -> RelativeTime {
     let Ok(elapsed) = now.duration_since(modified) else {
-        return "-".to_owned();
+        return RelativeTime::Invalid;
     };
     if modified <= UNIX_EPOCH {
-        return "-".to_owned();
+        return RelativeTime::Invalid;
     }
     let seconds = elapsed.as_secs();
     if seconds < 60 {
-        return "刚刚".to_owned();
+        return RelativeTime::JustNow;
     }
     let minutes = seconds / 60;
     if minutes < 60 {
-        return format!("{minutes} 分钟前");
+        return RelativeTime::Minutes(minutes);
     }
     let hours = minutes / 60;
     if hours < 24 {
-        return format!("{hours} 小时前");
+        return RelativeTime::Hours(hours);
     }
     let days = hours / 24;
     if days < 7 {
-        return format!("{days} 天前");
+        return RelativeTime::Days(days);
     }
     let (now_year, _, _) = crate::time_format::utc_date(now);
     let (year, month, day) = crate::time_format::utc_date(modified);
     if year == now_year {
-        format!("{month:02}-{day:02}")
+        RelativeTime::MonthDay { month, day }
     } else {
-        format!("{year:04}-{month:02}-{day:02}")
+        RelativeTime::YearMonthDay { year, month, day }
+    }
+}
+
+/// 相对时间文案：全部经 typed i18n；日期档使用语言无关的数值格式。
+pub(crate) fn relative_time_text(relative: RelativeTime, language: UiLanguage) -> String {
+    match relative {
+        RelativeTime::JustNow => language.text(Message::AgentHistoryJustNow).to_owned(),
+        RelativeTime::Minutes(minutes) => language.format(
+            Message::AgentHistoryMinutesAgo,
+            &[("count", &minutes.to_string())],
+        ),
+        RelativeTime::Hours(hours) => language.format(
+            Message::AgentHistoryHoursAgo,
+            &[("count", &hours.to_string())],
+        ),
+        RelativeTime::Days(days) => language.format(
+            Message::AgentHistoryDaysAgo,
+            &[("count", &days.to_string())],
+        ),
+        RelativeTime::MonthDay { month, day } => format!("{month:02}-{day:02}"),
+        RelativeTime::YearMonthDay { year, month, day } => {
+            format!("{year:04}-{month:02}-{day:02}")
+        }
+        RelativeTime::Invalid => "-".to_owned(),
     }
 }
 
@@ -887,29 +919,100 @@ mod session_scan_tests {
     }
 
     #[test]
-    fn relative_labels_cover_six_tiers_including_calendar_dates() {
+    fn relative_time_tiers_cover_six_buckets_and_calendar_dates() {
         // 2026-11-29T12:00:00Z。
         let now = UNIX_EPOCH + Duration::from_secs(1_795_953_600);
         for (seconds, expected) in [
-            (0, "刚刚"),
-            (59, "刚刚"),
-            (60, "1 分钟前"),
-            (59 * 60, "59 分钟前"),
-            (60 * 60, "1 小时前"),
-            (1439 * 60, "23 小时前"),
-            (1440 * 60, "1 天前"),
-            (6 * 1440 * 60, "6 天前"),
-            (8 * 1440 * 60, "11-21"),
-            (400 * 1440 * 60, "2025-10-25"),
+            (0, RelativeTime::JustNow),
+            (59, RelativeTime::JustNow),
+            (60, RelativeTime::Minutes(1)),
+            (59 * 60, RelativeTime::Minutes(59)),
+            (60 * 60, RelativeTime::Hours(1)),
+            (1439 * 60, RelativeTime::Hours(23)),
+            (1440 * 60, RelativeTime::Days(1)),
+            (6 * 1440 * 60, RelativeTime::Days(6)),
+            (8 * 1440 * 60, RelativeTime::MonthDay { month: 11, day: 21 }),
+            (
+                400 * 1440 * 60,
+                RelativeTime::YearMonthDay {
+                    year: 2025,
+                    month: 10,
+                    day: 25,
+                },
+            ),
         ] {
             let modified = now - Duration::from_secs(seconds);
-            assert_eq!(relative_label_at(modified, now), expected, "{seconds}s");
+            assert_eq!(relative_time_at(modified, now), expected, "{seconds}s");
         }
         assert_eq!(
-            relative_label_at(now + Duration::from_secs(1), now),
-            "-",
+            relative_time_at(now + Duration::from_secs(1), now),
+            RelativeTime::Invalid,
             "未来时间视为无效"
         );
-        assert_eq!(relative_label_at(UNIX_EPOCH, now), "-", "纪元占位视为无效");
+        assert_eq!(
+            relative_time_at(UNIX_EPOCH, now),
+            RelativeTime::Invalid,
+            "纪元占位视为无效"
+        );
+    }
+
+    /// 相对时间全部经 typed i18n，英文界面不得出现中文。
+    #[test]
+    fn relative_time_text_is_typed_i18n_without_chinese_in_english() {
+        use crate::i18n::UiLanguage;
+
+        fn contains_cjk(text: &str) -> bool {
+            text.chars().any(|c| ('\u{4e00}'..='\u{9fff}').contains(&c))
+        }
+
+        for (relative, en, zh) in [
+            (RelativeTime::JustNow, "just now", "刚刚"),
+            (RelativeTime::Minutes(3), "3 min ago", "3 分钟前"),
+            (RelativeTime::Hours(2), "2 h ago", "2 小时前"),
+            (RelativeTime::Days(5), "5 d ago", "5 天前"),
+            (
+                RelativeTime::MonthDay { month: 11, day: 21 },
+                "11-21",
+                "11-21",
+            ),
+            (
+                RelativeTime::YearMonthDay {
+                    year: 2025,
+                    month: 10,
+                    day: 25,
+                },
+                "2025-10-25",
+                "2025-10-25",
+            ),
+            (RelativeTime::Invalid, "-", "-"),
+        ] {
+            assert_eq!(relative_time_text(relative, UiLanguage::EnUs), en);
+            assert_eq!(relative_time_text(relative, UiLanguage::ZhCn), zh);
+            assert!(
+                !contains_cjk(&relative_time_text(relative, UiLanguage::EnUs)),
+                "{relative:?} 英文文案不得含中文"
+            );
+        }
+    }
+
+    /// 无标题会话保持空标题，兜底标题由视图按当前语言生成。
+    #[test]
+    fn untitled_sessions_leave_the_title_empty_for_render_localization() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        let claude = home.join(".claude").join("projects").join("D--project");
+        std::fs::create_dir_all(&claude).unwrap();
+        std::fs::write(claude.join("untitled.jsonl"), "{}\n").unwrap();
+
+        let sessions = scan_at(&home, 8).sessions;
+        let session = sessions
+            .iter()
+            .find(|session| session.id == "untitled")
+            .expect("扫描必须发现会话");
+        assert!(
+            session.title.is_empty(),
+            "扫描不得写死兜底标题：{:?}",
+            session.title
+        );
     }
 }
