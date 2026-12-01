@@ -168,13 +168,16 @@ pub(super) fn diff_change_marks(
 }
 
 #[derive(Clone, Copy)]
-enum DiffPlaceholderSide {
+pub(super) enum DiffPlaceholderSide {
     Head,
     Worktree,
 }
 
 /// 对侧独占的视觉行在本侧锚定空白占位：插入行锚到 HEAD，删除行锚到工作区。
-fn side_placeholders(diff: &DiffSnapshot, side: DiffPlaceholderSide) -> Vec<(usize, u32)> {
+pub(super) fn side_placeholders(
+    diff: &DiffSnapshot,
+    side: DiffPlaceholderSide,
+) -> Vec<(usize, u32)> {
     let Some(pairs) = diff.pairs() else {
         return Vec::new();
     };
@@ -204,7 +207,7 @@ fn side_placeholders(diff: &DiffSnapshot, side: DiffPlaceholderSide) -> Vec<(usi
 }
 
 /// 按侧行装饰：新增只落工作区、删除只落 HEAD、修改两侧都标并带词级区间。
-fn side_decorations(diff: &DiffSnapshot, head: bool) -> Vec<DiffLineDecoration> {
+pub(super) fn side_decorations(diff: &DiffSnapshot, head: bool) -> Vec<DiffLineDecoration> {
     let Some(pairs) = diff.pairs() else {
         return Vec::new();
     };
@@ -246,7 +249,7 @@ fn side_decorations(diff: &DiffSnapshot, head: bool) -> Vec<DiffLineDecoration> 
 }
 
 /// HEAD 侧行标：删除落在真实 HEAD 行，修改标在对应行，新增不产生 HEAD 标。
-fn head_change_marks(
+pub(super) fn head_change_marks(
     diff: &DiffSnapshot,
 ) -> Vec<(usize, crate::app_shell::text_view::GitMarkKind)> {
     use crate::app_shell::text_view::GitMarkKind;

@@ -3,6 +3,8 @@
 //! 磁盘冲突时由唯一模态面给出覆盖、另存为、重载磁盘、保留本地或取消；
 //! 动作只回到既有保存 / 外部刷新 / 原生目标选择链，不另建写盘通道。
 
+use std::cell::RefCell;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::{
@@ -24,7 +26,7 @@ use super::focus_manager::FocusRegistration;
 use super::task_service::{CancellationToken, TaskId};
 use crate::app_shell::document_external::DocumentExternalService;
 use crate::app_shell::documents::ExistingTargetPolicy;
-use crate::app_shell::text_view::{DocumentTextSnapshot, DocumentTextView};
+use crate::app_shell::text_view::{DocumentSyntax, DocumentTextSnapshot, DocumentTextView};
 use crate::i18n::Message;
 
 /// 只读冲突快照：两侧正文是打开时刻的不可变副本，不随源 Document 变化。
@@ -414,6 +416,10 @@ impl AppRoot {
         let language = LanguageRegistry::new()
             .for_path(location.as_path())
             .unwrap_or(slterm_document::LanguageId::PlainText);
+        let left_syntax = DocumentSyntax::fixed(language, Rope::from_str(&disk_text), 0)
+            .map(|syntax| Rc::new(RefCell::new(syntax)));
+        let right_syntax = DocumentSyntax::fixed(language, Rope::from_str(&buffer), 0)
+            .map(|syntax| Rc::new(RefCell::new(syntax)));
         let left = cx.new(|cx| {
             DocumentTextView::fixed(
                 DocumentTextSnapshot {
@@ -424,7 +430,7 @@ impl AppRoot {
                 },
                 document_id,
                 language,
-                None,
+                left_syntax,
                 cx,
             )
         });
@@ -438,12 +444,43 @@ impl AppRoot {
                 },
                 document_id,
                 language,
-                None,
+                right_syntax,
                 cx,
             )
         });
-        left.update(cx, |view, _| view.share_focus(host.focus_handle.clone()));
-        right.update(cx, |view, _| view.share_focus(host.focus_handle.clone()));
+        left.update(cx, |view, cx| {
+            view.share_focus(host.focus_handle.clone());
+            view.set_diff_line_side(crate::app_shell::text_view::DiffLineSide::Head);
+            view.lock_wrap(cx);
+        });
+        right.update(cx, |view, cx| {
+            view.share_focus(host.focus_handle.clone());
+            view.set_diff_line_side(crate::app_shell::text_view::DiffLineSide::Worktree);
+            view.lock_wrap(cx);
+        });
+        // 冲突快照复用 Diff 的占位、行装饰与 HEAD 行标投影。
+        if let Ok(diff) = &diff {
+            use super::diff::{
+                DiffPlaceholderSide, head_change_marks, side_decorations, side_placeholders,
+            };
+            let head_marks = head_change_marks(diff)
+                .into_iter()
+                .map(|(line, kind)| crate::app_shell::text_view::GitMark { line, kind })
+                .collect::<Vec<_>>();
+            let head_placeholders = side_placeholders(diff, DiffPlaceholderSide::Head);
+            let head_decorations = side_decorations(diff, true);
+            left.update(cx, |view, cx| {
+                view.set_git_marks(head_marks, cx);
+                view.set_diff_placeholders(head_placeholders, cx);
+                view.set_diff_decorations(head_decorations, cx);
+            });
+            let worktree_placeholders = side_placeholders(diff, DiffPlaceholderSide::Worktree);
+            let worktree_decorations = side_decorations(diff, false);
+            right.update(cx, |view, cx| {
+                view.set_diff_placeholders(worktree_placeholders, cx);
+                view.set_diff_decorations(worktree_decorations, cx);
+            });
+        }
         host.snapshot = Some(PendingConflictSnapshot {
             disk_text,
             buffer_text: buffer,
@@ -460,6 +497,14 @@ impl AppRoot {
     pub(crate) fn conflict_snapshot_texts_for_test(&self) -> Option<(String, String)> {
         let snapshot = self.save_conflict.as_ref()?.snapshot.as_ref()?;
         Some((snapshot.disk_text.clone(), snapshot.buffer_text.clone()))
+    }
+
+    #[cfg(all(test, feature = "gpui-test-support"))]
+    pub(crate) fn conflict_snapshot_views_for_test(
+        &self,
+    ) -> Option<(Entity<DocumentTextView>, Entity<DocumentTextView>)> {
+        let snapshot = self.save_conflict.as_ref()?.snapshot.as_ref()?;
+        Some((snapshot.left.clone(), snapshot.right.clone()))
     }
 
     #[cfg(all(test, feature = "gpui-test-support"))]

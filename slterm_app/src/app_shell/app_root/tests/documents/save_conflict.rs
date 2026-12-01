@@ -335,3 +335,83 @@ fn save_as_rejects_target_owned_by_open_document(cx: &mut TestAppContext) {
         assert!(session.is_dirty(), "拒绝后必须保留本地草稿与脏态");
     });
 }
+
+/// 冲突快照两侧使用固定语法与按侧行标记，50/50 静态中缝不变。
+#[gpui::test]
+fn save_conflict_snapshot_has_syntax_and_side_marks(cx: &mut TestAppContext) {
+    use crate::app_shell::text_view::{DiffLineKind, GitMarkKind};
+
+    let temp = tempfile::tempdir().unwrap();
+    let project = temp.path().join("project");
+    std::fs::create_dir(&project).unwrap();
+    let file = project.join("conflict.rs");
+    std::fs::write(&file, "fn main() {\n    let value = 1;\n}\n").unwrap();
+    let file = CanonicalPath::new(dunce::canonicalize(&file).unwrap()).unwrap();
+    let (root, mut window, _) = open_root(cx);
+    add_project(&root, &mut window, PROJECT_A, project.to_str().unwrap());
+    open_document(&root, &mut window, PROJECT_A, GROUP_A, file.clone());
+    let document = root.read_with(cx, |root, _| root.snapshot().documents().next().unwrap().0);
+    let editor = editor_for(&root, cx, PROJECT_A, document);
+    window.update(|window, cx| {
+        editor.update(cx, |view, cx| {
+            gpui::EntityInputHandler::replace_text_in_range(view, Some(28..29), "2", window, cx);
+        });
+    });
+    std::fs::write(file.as_path(), "fn main() {\n    let value = 3;\n}\n").unwrap();
+    window.update(|window, cx| {
+        root.update(cx, |root, cx| {
+            root.save_document_explicit(document, window, cx);
+        });
+    });
+    window.run_until_parked();
+    draw_frame(&mut window);
+    let view_diff = window
+        .debug_bounds("save-conflict-view-diff")
+        .expect("冲突面必须提供查看差异");
+    window.simulate_click(view_diff.center(), Modifiers::default());
+    for _ in 0..80 {
+        window.run_until_parked();
+        draw_frame(&mut window);
+        if root.read_with(cx, |root, _| {
+            root.conflict_snapshot_views_for_test().is_some()
+        }) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let (left, right) = root
+        .read_with(cx, |root, _| root.conflict_snapshot_views_for_test())
+        .expect("冲突快照必须建立两侧固定视图");
+    let mut left_painted = false;
+    let mut right_painted = false;
+    for _ in 0..60 {
+        window
+            .executor()
+            .advance_clock(std::time::Duration::from_millis(30));
+        window.run_until_parked();
+        draw_frame(&mut window);
+        left_painted = left.read_with(cx, |view, _| view.painted_syntax_multicolor_for_test());
+        right_painted = right.read_with(cx, |view, _| view.painted_syntax_multicolor_for_test());
+        if left_painted && right_painted {
+            break;
+        }
+    }
+    assert!(
+        left_painted && right_painted,
+        "冲突快照两侧必须按语言着色: left={left_painted}, right={right_painted}"
+    );
+    for (name, view) in [("磁盘侧", &left), ("缓冲侧", &right)] {
+        let decorations = view.read_with(cx, |view, _| view.diff_decorations_for_test());
+        assert!(
+            decorations.iter().any(|(_, kind, inline)| {
+                *kind == DiffLineKind::Modified && !inline.is_empty()
+            }),
+            "{name}必须带修改行标记与词级区间: {decorations:?}"
+        );
+    }
+    let marks = left.read_with(cx, |view, _| view.git_marks_for_test());
+    assert!(
+        marks.contains(&(1, GitMarkKind::Modified)),
+        "磁盘侧必须注入 HEAD 修改行标: {marks:?}"
+    );
+}
