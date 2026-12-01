@@ -175,6 +175,9 @@ pub(crate) fn import_settings(
     let mut updates = Vec::new();
     for (key, value) in &export.settings {
         let Some(definition) = keys::lookup(key) else {
+            if keys::is_retired(key) {
+                continue;
+            }
             return Err(SettingsImportError::UnknownKey(key.clone()));
         };
         if !definition.exportable || definition.sensitive {
@@ -214,6 +217,23 @@ mod tests {
         assert_eq!(
             parse_export(br#"{"version":1,"settings":{},"extra":true}"#),
             Err(SettingsImportError::Malformed)
+        );
+    }
+
+    /// 旧导出中的退休键按已知退役丢弃，不整单失败。
+    #[test]
+    fn settings_import_drops_retired_keys() {
+        let export = SettingsExport {
+            version: SETTINGS_EXPORT_VERSION,
+            settings: BTreeMap::from([
+                ("theme".to_owned(), Value::String("Nord".to_owned())),
+                ("ui_font_size".to_owned(), Value::Number(18.0)),
+                ("ctrl_wheel_font_zoom".to_owned(), Value::Bool(false)),
+            ]),
+        };
+        assert_eq!(
+            import_settings(&export),
+            Ok(vec![("theme", Value::String("Nord".to_owned()))])
         );
     }
 

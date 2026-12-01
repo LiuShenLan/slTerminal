@@ -46,6 +46,28 @@ mod notifications;
 pub use notifications::NotificationDuration;
 mod reset;
 pub use reset::default_settings_tree;
+
+/// 界面缩放契约：整数百分比，50–200，步进 10。
+pub const UI_SCALE_MIN: f64 = 50.0;
+pub const UI_SCALE_MAX: f64 = 200.0;
+pub const UI_SCALE_STEP: f64 = 10.0;
+pub const UI_SCALE_DEFAULT: f32 = 100.0;
+
+/// 编辑器字号契约：8–32 逻辑像素，默认 14。
+pub const EDITOR_FONT_SIZE_MIN: f64 = 8.0;
+pub const EDITOR_FONT_SIZE_MAX: f64 = 32.0;
+pub const EDITOR_FONT_SIZE_STEP: f64 = 1.0;
+pub const EDITOR_FONT_SIZE_DEFAULT: f32 = 14.0;
+
+/// 将任意百分比归一为合法步进值；越界夹取，非整数四舍五入。
+pub fn normalize_ui_scale(percent: f32) -> f32 {
+    if !percent.is_finite() {
+        return UI_SCALE_DEFAULT;
+    }
+    let steps = ((percent as f64 - UI_SCALE_MIN) / UI_SCALE_STEP).round();
+    let normalized = UI_SCALE_MIN + steps * UI_SCALE_STEP;
+    normalized.clamp(UI_SCALE_MIN, UI_SCALE_MAX) as f32
+}
 mod scrolling;
 pub use scrolling::{
     DEFAULT_SCROLL_SPEED, DEFAULT_SCROLLBACK_LINES, MAX_SCROLL_SPEED, MIN_SCROLL_SPEED,
@@ -789,12 +811,12 @@ pub struct RuntimeSettings {
     pub theme: ThemeName,
     pub font_family: Option<String>,
     pub font_family_cjk: Option<String>,
-    pub ui_font_family: Option<String>,
-    pub ui_font_size_px: Option<f32>,
     /// 逻辑像素(设置页 spinner 与 Ctrl+滚轮持久化时已除 scale factor)。
     pub font_size_px: Option<f32>,
-    /// Ctrl+滚轮缩放终端字号;关闭时该手势被整体消费。默认开。
-    pub ctrl_wheel_font_zoom: bool,
+    /// 逻辑像素基准；实际字号 = 基准 × 界面缩放。
+    pub editor_font_size_px: f32,
+    /// 界面缩放百分比(整数 50–200)。
+    pub ui_scale: f32,
     /// 默认开;Theme 档跟随主题 typography 声明。
     pub ligatures: Ligatures,
     pub cursor_shape: Option<CursorShapeName>,
@@ -915,10 +937,12 @@ impl RuntimeSettings {
             theme: ThemeName::from_prompt_name(raw.value_or_default("theme")).unwrap_or_default(),
             font_family: raw.value("font_family").map(str::to_owned),
             font_family_cjk: raw.value("font_family_cjk").map(str::to_owned),
-            ui_font_family: raw.value("ui_font_family").map(str::to_owned),
-            ui_font_size_px: raw.f32("ui_font_size").map(|size| size.clamp(10.0, 24.0)),
             font_size_px: raw.f32("font_size"),
-            ctrl_wheel_font_zoom: raw.bool_or_default("ctrl_wheel_font_zoom"),
+            editor_font_size_px: raw
+                .f32("editor_font_size")
+                .map(|size| size.clamp(EDITOR_FONT_SIZE_MIN as f32, EDITOR_FONT_SIZE_MAX as f32))
+                .unwrap_or(EDITOR_FONT_SIZE_DEFAULT),
+            ui_scale: normalize_ui_scale(raw.f32_or_default("ui_scale")),
             ligatures: Ligatures::from_settings(raw.value_or_default("ligatures"))
                 .unwrap_or_default(),
             cursor_shape: raw
@@ -1136,10 +1160,42 @@ mod runtime_settings_tests {
             assert!(settings.panel_resize);
             assert_eq!(settings.scrollback_lines, DEFAULT_SCROLLBACK_LINES);
             assert_eq!(settings.scroll_speed, 1.0);
-            assert!(settings.ctrl_wheel_font_zoom);
+            assert_eq!(settings.editor_font_size_px, EDITOR_FONT_SIZE_DEFAULT);
+            assert_eq!(settings.ui_scale, UI_SCALE_DEFAULT);
             assert_eq!(settings.ligatures, Ligatures::On);
             assert_eq!(settings.cursor_motion, CursorMotion::Off);
         }
+    }
+
+    /// 界面缩放归一为 50–200、步进 10 的合法网格。
+    #[test]
+    fn ui_scale_normalizes_to_the_contract_grid() {
+        assert_eq!(normalize_ui_scale(55.0), 60.0);
+        assert_eq!(normalize_ui_scale(44.0), 50.0);
+        assert_eq!(normalize_ui_scale(260.0), 200.0);
+        assert_eq!(normalize_ui_scale(f32::NAN), UI_SCALE_DEFAULT);
+
+        let settings = RuntimeSettings::from_raw(&raw(
+            r#"{"appearance":{"ui_scale":160,"editor_font_size":20}}"#,
+        ));
+        assert_eq!(settings.ui_scale, 160.0);
+        assert_eq!(settings.editor_font_size_px, 20.0);
+        // 非法登记值回退自身默认，不污染邻接字段。
+        let clamped = RuntimeSettings::from_raw(&raw(
+            r#"{"appearance":{"ui_scale":10,"editor_font_size":99}}"#,
+        ));
+        assert_eq!(clamped.ui_scale, UI_SCALE_DEFAULT);
+        assert_eq!(clamped.editor_font_size_px, EDITOR_FONT_SIZE_DEFAULT);
+    }
+
+    /// 退休界面字体/缩放键不再登记，但登记为已知退役。
+    #[test]
+    fn retired_ui_keys_are_unregistered_but_known() {
+        for key in ["ui_font_family", "ui_font_size", "ctrl_wheel_font_zoom"] {
+            assert!(crate::keys::lookup(key).is_none(), "{key} 不得继续登记");
+            assert!(crate::keys::is_retired(key), "{key} 必须登记为已知退役");
+        }
+        assert!(!crate::keys::is_retired("font_size"));
     }
 
     #[test]
@@ -1150,8 +1206,8 @@ mod runtime_settings_tests {
     "theme": "Nord",
     "font_family": "CaskaydiaCove Nerd Font",
     "font_family_cjk": "Microsoft YaHei",
-    "ui_font_family": "Arial",
-    "ui_font_size": 18,
+    "editor_font_size": 16,
+    "ui_scale": 150,
     "font_size": 16,
     "density": "compact",
     "tab_reveal": "instant",
@@ -1186,7 +1242,6 @@ mod runtime_settings_tests {
     "osc52_unfocused": true,
     "ligatures": "theme",
     "bell": "audible",
-    "ctrl_wheel_font_zoom": false,
     "ghost": false,
     "accept": "tab",
     "completion_style": "popup",
@@ -1220,8 +1275,8 @@ mod runtime_settings_tests {
             Some("CaskaydiaCove Nerd Font")
         );
         assert_eq!(settings.font_family_cjk.as_deref(), Some("Microsoft YaHei"));
-        assert_eq!(settings.ui_font_family.as_deref(), Some("Arial"));
-        assert_eq!(settings.ui_font_size_px, Some(18.0));
+        assert_eq!(settings.editor_font_size_px, 16.0);
+        assert_eq!(settings.ui_scale, 150.0);
         // font_size 键存逻辑像素,不做 pt 换算。
         assert_eq!(settings.font_size_px, Some(16.0));
         assert_eq!(settings.density, DensityName::Compact);
@@ -1255,7 +1310,6 @@ mod runtime_settings_tests {
         assert!(settings.osc52_unfocused);
         assert_eq!(settings.ligatures, Ligatures::Theme);
         assert_eq!(settings.bell, BellModeName::Audible);
-        assert!(!settings.ctrl_wheel_font_zoom);
         assert!(!settings.ghost);
         assert_eq!(settings.accept, AcceptKeyName::Tab);
         assert_eq!(settings.completion_style, CompletionStyleName::Popup);

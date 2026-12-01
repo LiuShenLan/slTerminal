@@ -1,10 +1,10 @@
 //! 面板组页签：布局顺序、完整列表与横向滚动的运行期接线。
 
+use crate::app_shell::ui_scale as ui;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, App, Context, DismissEvent, Focusable as _, InteractiveElement as _, IntoElement,
     ParentElement as _, Pixels, Point, Styled as _, WeakEntity, Window, anchored, deferred, div,
-    px,
 };
 use gpui_component::{
     ActiveTheme as _, IconName, Sizable as _,
@@ -120,22 +120,22 @@ impl AppRoot {
             let status_badge = match status {
                 Some(crate::ai_agents::AgentStatus::Working) => Some(
                     div()
-                        .w(px(6.0))
-                        .h(px(6.0))
+                        .w(ui::px(6.0))
+                        .h(ui::px(6.0))
                         .rounded_full()
                         .bg(cx.theme().accent),
                 ),
                 Some(crate::ai_agents::AgentStatus::Blocked) => Some(
                     div()
-                        .w(px(6.0))
-                        .h(px(6.0))
+                        .w(ui::px(6.0))
+                        .h(ui::px(6.0))
                         .rounded_sm()
                         .bg(cx.theme().danger),
                 ),
                 Some(crate::ai_agents::AgentStatus::Done) => Some(
                     div()
-                        .w(px(6.0))
-                        .h(px(6.0))
+                        .w(ui::px(6.0))
+                        .h(ui::px(6.0))
                         .rounded_full()
                         .border_1()
                         .border_color(cx.theme().foreground),
@@ -183,8 +183,8 @@ impl AppRoot {
                 .when(dirty, |element| {
                     element.child(
                         div()
-                            .w(px(6.0))
-                            .h(px(6.0))
+                            .w(ui::px(6.0))
+                            .h(ui::px(6.0))
                             .rounded_full()
                             .bg(cx.theme().foreground)
                             .debug_selector(move || format!("app-root-tab-dirty-{index}")),
@@ -390,7 +390,7 @@ impl AppRoot {
         Some(
             deferred(
                 anchored()
-                    .snap_to_window_with_margin(px(8.0))
+                    .snap_to_window_with_margin(ui::px(8.0))
                     .position(state.position)
                     .child(
                         div()

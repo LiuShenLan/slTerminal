@@ -3,9 +3,10 @@
 //! 候选只来自日志、更新下载与陈旧快照三个所有者；当前日志、当前下载
 //! 会话与布局引用的快照由所有者排除。执行在后台完成并只经审计留痕。
 
+use crate::app_shell::ui_scale as ui;
 use gpui::{
     AnyElement, Context, FocusHandle, InteractiveElement as _, IntoElement, MouseButton,
-    ParentElement as _, StatefulInteractiveElement as _, Styled as _, Window, div, px,
+    ParentElement as _, StatefulInteractiveElement as _, Styled as _, Window, div,
 };
 use gpui_component::ActiveTheme as _;
 use slterm_document::DocumentId;
@@ -328,7 +329,7 @@ impl AppRoot {
                     )
                     .child(
                         div()
-                            .w(px(14.0))
+                            .w(ui::px(14.0))
                             .text_xs()
                             .text_color(if checked {
                                 cx.theme().accent
@@ -362,7 +363,7 @@ impl AppRoot {
                 .flex()
                 .flex_col()
                 .gap_1()
-                .max_h(px(220.0))
+                .max_h(ui::px(220.0))
                 .overflow_y_scroll()
                 .text_xs()
                 .text_color(cx.theme().muted_foreground);
@@ -454,7 +455,7 @@ impl AppRoot {
                     log::warn!("清理对话框关闭失败: {error:?}");
                 }
             }))
-            .w(px(480.0))
+            .w(ui::px(480.0))
             .p_4()
             .flex()
             .flex_col()
@@ -473,7 +474,7 @@ impl AppRoot {
                 .child(
                     div()
                         .absolute()
-                        .top(px(90.0))
+                        .top(ui::px(90.0))
                         .left_0()
                         .right_0()
                         .flex()

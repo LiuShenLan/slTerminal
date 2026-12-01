@@ -407,7 +407,7 @@ fn settings_document_is_exportable(bytes: &[u8]) -> bool {
         };
         values.into_iter().all(|(key, value)| {
             let Some(def) = slterm_settings::keys::lookup(&key) else {
-                return false;
+                return slterm_settings::keys::is_retired(&key);
             };
             def.domain == domain
                 && def.exportable
@@ -1238,6 +1238,23 @@ mod encrypted_backup_tests {
         };
         assert!(validate_archive(&sensitive).is_err(), "未登记键必须拒绝");
         assert!(seal(&sensitive, PASSPHRASE).is_err(), "导出侧同样拒收");
+
+        let retired = BackupArchive {
+            manifest: BackupManifest {
+                version: ARCHIVE_VERSION,
+                categories: vec![BackupCategory::Settings],
+            },
+            entries: vec![BackupEntry {
+                category: BackupCategory::Settings,
+                name: "settings.json".into(),
+                bytes: br#"{"appearance":{"ui_font_size":18},"interaction":{"ctrl_wheel_font_zoom":false}}"#
+                    .to_vec(),
+            }],
+        };
+        assert!(
+            validate_archive(&retired).is_ok(),
+            "退休键属于已知退役，导入复验必须放行"
+        );
 
         let hidden = BackupArchive {
             entries: vec![BackupEntry {

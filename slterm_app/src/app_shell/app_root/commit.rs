@@ -7,7 +7,7 @@ use std::collections::BTreeSet;
 
 use gpui::{
     AppContext as _, Context, FocusHandle, InteractiveElement as _, KeyDownEvent, Styled as _,
-    Task, WeakEntity, Window, div, px,
+    Task, WeakEntity, Window, div,
 };
 use slterm_document::DocumentId;
 use slterm_path::CanonicalPath;

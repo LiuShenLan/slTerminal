@@ -1,5 +1,6 @@
 //! Diff 面板：左侧固定 HEAD，右侧直接编辑共享 Document。
 
+use crate::app_shell::ui_scale as ui;
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::{
@@ -15,7 +16,7 @@ use gpui::{
     AnyElement, App, AppContext as _, Bounds, Context, Entity, EventEmitter, FocusHandle,
     Focusable, InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent,
     ParentElement as _, Pixels, Render, StatefulInteractiveElement as _, Styled as _, Subscription,
-    Task, Window, canvas, div, px, relative,
+    Task, Window, canvas, div, relative,
 };
 use gpui_component::{ActiveTheme as _, button::Button};
 use slterm_document::{
@@ -1465,7 +1466,7 @@ fn pane(
         .id(selector)
         .debug_selector(move || selector.to_owned())
         .h_full()
-        .min_w(px(MIN_DIFF_PANE_WIDTH))
+        .min_w(ui::px(MIN_DIFF_PANE_WIDTH))
         .flex()
         .flex_col()
         .when_some(ratio, |element, ratio| {
@@ -1488,10 +1489,10 @@ fn split_divider(view: &DiffView, ratio: f32, cx: &Context<'_, DiffView>) -> Any
         .id("diff-divider")
         .debug_selector(|| "diff-divider".to_owned())
         .absolute()
-        .top(px(0.0))
+        .top(ui::px(0.0))
         .left(relative(ratio))
-        .ml(px(-8.0))
-        .w(px(DIFF_SPLIT_DIVIDER_WIDTH))
+        .ml(ui::px(-8.0))
+        .w(ui::px(DIFF_SPLIT_DIVIDER_WIDTH))
         .h_full()
         .track_focus(&view.split_focus)
         .cursor_col_resize()
@@ -1515,9 +1516,9 @@ fn split_divider(view: &DiffView, ratio: f32, cx: &Context<'_, DiffView>) -> Any
         .child(
             div()
                 .absolute()
-                .left(px(8.0))
-                .top(px(0.0))
-                .w(px(1.0))
+                .left(ui::px(8.0))
+                .top(ui::px(0.0))
+                .w(ui::px(1.0))
                 .h_full()
                 .bg(cx.theme().border),
         )

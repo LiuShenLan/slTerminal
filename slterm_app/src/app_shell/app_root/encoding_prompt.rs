@@ -3,9 +3,10 @@
 //! 自动识别只接受 BOM 或合法 UTF-8；编码歧义时由用户选定编码后复用同一
 //! Document 读取链重开。本模块只持请求与焦点资源，不读盘、不建立面板。
 
+use crate::app_shell::ui_scale as ui;
 use gpui::{
     AnyElement, Context, FocusHandle, InteractiveElement as _, IntoElement, KeyDownEvent,
-    MouseButton, ParentElement as _, Styled as _, Window, div, px,
+    MouseButton, ParentElement as _, Styled as _, Window, div,
 };
 use gpui_component::ActiveTheme as _;
 use slterm_document::DocumentEncoding;
@@ -147,7 +148,7 @@ impl AppRoot {
                     log::warn!("编码选择面取消失败: {error:?}");
                 }
             }))
-            .w(px(360.0))
+            .w(ui::px(360.0))
             .p_4()
             .flex()
             .flex_col()

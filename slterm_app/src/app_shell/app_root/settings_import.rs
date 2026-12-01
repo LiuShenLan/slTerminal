@@ -3,9 +3,10 @@
 //! 预检只接受当前版本、已登记且可导出的字段；写盘沿用设置存储的
 //! 版本保护、`.bak` 备份与原子替换，失败不改变运行值。
 
+use crate::app_shell::ui_scale as ui;
 use gpui::{
     AnyElement, Context, FocusHandle, InteractiveElement as _, IntoElement, MouseButton,
-    ParentElement as _, StatefulInteractiveElement as _, Styled as _, Window, div, px,
+    ParentElement as _, StatefulInteractiveElement as _, Styled as _, Window, div,
 };
 use gpui_component::ActiveTheme as _;
 use slterm_settings::json::Value;
@@ -232,7 +233,7 @@ impl AppRoot {
             .flex()
             .flex_col()
             .gap_1()
-            .max_h(px(260.0))
+            .max_h(ui::px(260.0))
             .overflow_y_scroll()
             .text_xs()
             .text_color(cx.theme().muted_foreground);
@@ -249,7 +250,7 @@ impl AppRoot {
                     log::warn!("导入预览取消失败: {error:?}");
                 }
             }))
-            .w(px(460.0))
+            .w(ui::px(460.0))
             .p_4()
             .flex()
             .flex_col()
@@ -318,7 +319,7 @@ impl AppRoot {
                 .child(
                     div()
                         .absolute()
-                        .top(px(100.0))
+                        .top(ui::px(100.0))
                         .left_0()
                         .right_0()
                         .flex()

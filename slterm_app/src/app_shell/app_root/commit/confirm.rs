@@ -1,5 +1,6 @@
 // Commit 破坏性写确认面：默认取消，脏 Document 走保存／丢弃／取消。
 
+use crate::app_shell::ui_scale as ui;
 use gpui::{AnyElement, Context, IntoElement as _, MouseButton, ParentElement as _};
 use gpui_component::ActiveTheme as _;
 
@@ -106,7 +107,7 @@ pub(crate) fn render_commit_confirmation(
                 log::warn!("Commit 确认面取消失败: {error:?}");
             }
         }))
-        .w(px(480.0))
+        .w(ui::px(480.0))
         .p_4()
         .flex()
         .flex_col()

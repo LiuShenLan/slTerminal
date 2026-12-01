@@ -9,7 +9,7 @@ use std::ops::Range;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, Context, InteractiveElement as _, IntoElement as _, ParentElement as _,
-    Styled as _, div, px,
+    Styled as _, div,
 };
 use gpui_component::{ActiveTheme as _, v_flex};
 use slterm_document::NORMAL_EDIT_LIMIT_BYTES;
@@ -170,7 +170,10 @@ impl DocumentTextView {
     /// 补全弹层只展示候选，不接管焦点；键盘导航由动作处理。
     pub(super) fn completion_popup(&self, cx: &mut Context<'_, Self>) -> Option<AnyElement> {
         let completion = self.completion.as_ref()?;
-        let (top, left) = self.completion_anchor().unwrap_or((px(8.0), px(8.0)));
+        let (top, left) = self.completion_anchor().unwrap_or((
+            crate::app_shell::ui_scale::px(8.0),
+            crate::app_shell::ui_scale::px(8.0),
+        ));
         let first = completion
             .selected
             .saturating_sub(VISIBLE_CANDIDATES / 2)
@@ -187,8 +190,8 @@ impl DocumentTextView {
             .absolute()
             .top(top)
             .left(left)
-            .min_w(px(180.0))
-            .max_w(px(360.0))
+            .min_w(crate::app_shell::ui_scale::px(180.0))
+            .max_w(crate::app_shell::ui_scale::px(360.0))
             .rounded_md()
             .border_1()
             .border_color(cx.theme().border)

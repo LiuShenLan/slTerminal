@@ -3,13 +3,14 @@
 //! 磁盘冲突时由唯一模态面给出覆盖、另存为、重载磁盘、保留本地或取消；
 //! 动作只回到既有保存 / 外部刷新 / 原生目标选择链，不另建写盘通道。
 
+use crate::app_shell::ui_scale as ui;
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::{
     AnyElement, AppContext as _, Context, Entity, FocusHandle, InteractiveElement as _,
-    IntoElement, KeyDownEvent, MouseButton, ParentElement as _, Styled as _, Window, div, px,
+    IntoElement, KeyDownEvent, MouseButton, ParentElement as _, Styled as _, Window, div,
 };
 use gpui_component::ActiveTheme as _;
 use ropey::Rope;
@@ -842,7 +843,7 @@ impl AppRoot {
                     log::warn!("保存冲突决定面取消失败: {error:?}");
                 }
             }))
-            .w(px(if snapshot_open { 760.0 } else { 460.0 }))
+            .w(ui::px(if snapshot_open { 760.0 } else { 460.0 }))
             .p_4()
             .flex()
             .flex_col()
@@ -923,7 +924,7 @@ impl AppRoot {
                     )
                     .child(
                         div()
-                            .h(px(320.0))
+                            .h(ui::px(320.0))
                             .flex()
                             .border_1()
                             .border_color(cx.theme().border)
@@ -933,7 +934,7 @@ impl AppRoot {
                                     .min_w_0()
                                     .child(snapshot.left.clone().into_any_element()),
                             )
-                            .child(div().w(px(1.0)).h_full().bg(cx.theme().border))
+                            .child(div().w(ui::px(1.0)).h_full().bg(cx.theme().border))
                             .child(
                                 div()
                                     .flex_1()

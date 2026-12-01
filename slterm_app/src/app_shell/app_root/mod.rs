@@ -83,6 +83,7 @@ mod terminal_events;
 #[cfg(all(test, feature = "gpui-test-support"))]
 mod tests;
 mod titlebar;
+pub(crate) use titlebar::TITLE_BAR_HEIGHT;
 mod update_install;
 mod update_prompt;
 mod window_geometry;
@@ -126,7 +127,7 @@ pub(super) fn content_viewport_size(window: &Window) -> LogicalSize {
     let viewport = window.viewport_size();
     LogicalSize::new(
         f32::from(viewport.width),
-        (f32::from(viewport.height) - titlebar::TITLE_BAR_HEIGHT).max(0.0),
+        f32::from(viewport.height - crate::app_shell::ui_scale::px(TITLE_BAR_HEIGHT)).max(0.0),
     )
 }
 
@@ -164,6 +165,9 @@ gpui::actions!(
         OpenSideButtonMenu,
         OpenLayoutMenu,
         OpenSettings,
+        ZoomUiIn,
+        ZoomUiOut,
+        ZoomUiReset,
         AdjustSidebarWidthLeft,
         AdjustSidebarWidthRight,
         AdjustSidebarWidthLeftLarge,
@@ -414,6 +418,8 @@ pub(crate) struct AppRoot {
     agent_history: Vec<agent_history::AgentHistoryRow>,
     /// 历史视图可见性：只在首次可见时发起扫描，隐藏时取消在途扫描。
     agent_history_visible: bool,
+    /// 已应用的缩放位模式；只有变化时才重建 rem 基准。
+    applied_ui_scale_bits: u32,
     /// 历史归属派生缓存；项目快照代次变化即失效。
     agent_history_attribution: nav::AgentHistoryAttributionCache,
     nav_history_generation: u64,
@@ -1023,6 +1029,7 @@ impl AppRoot {
             nav_history_menu: None,
             agent_history: Vec::new(),
             agent_history_visible: false,
+            applied_ui_scale_bits: 0,
             agent_history_attribution: nav::AgentHistoryAttributionCache::default(),
             nav_history_generation: 0,
             nav_restore_confirm: None,

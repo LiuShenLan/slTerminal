@@ -7,6 +7,8 @@ pub(super) mod startup_geometry;
 use std::sync::mpsc;
 
 use gpui::{App, AppContext as _, Bounds, Size, WindowBounds, WindowOptions, px, size};
+
+use super::ui_scale;
 use gpui_component::{Root, TitleBar};
 
 use super::SltermShellEvent;
@@ -16,9 +18,6 @@ use crate::platform::startup::first_frame;
 use crate::platform::windows_integration::WindowsIntegration;
 use slterm_path::CanonicalPath;
 use slterm_workspace::PanelIdAllocator;
-
-/// 窗口最小尺寸(旧产品面同值)。
-const MIN_WINDOW_SIZE: (f32, f32) = (760.0, 540.0);
 
 /// 把首选尺寸放进显示器可见区(居中);无显示器信息时交给调用方的
 /// `Bounds::centered` 兜底。纯函数,回放用例直接断言。
@@ -55,7 +54,7 @@ fn startup_window_bounds(
     }
     let fallback =
         startup_geometry::preferred_size(cx).unwrap_or_else(|| size(px(1080.0), px(720.0)));
-    let preferred = fallback.max(&size(px(MIN_WINDOW_SIZE.0), px(MIN_WINDOW_SIZE.1)));
+    let preferred = fallback.max(&ui_scale::min_window_size());
     let bounds = fit_to_display(
         preferred,
         cx.primary_display().map(|display| display.visible_bounds()),
@@ -74,9 +73,7 @@ pub(crate) fn workspace_window_options(
     let restore_size = bounds.get_bounds().size;
     WindowOptions {
         window_bounds: Some(bounds),
-        window_min_size: Some(
-            size(px(MIN_WINDOW_SIZE.0), px(MIN_WINDOW_SIZE.1)).min(&restore_size),
-        ),
+        window_min_size: Some(ui_scale::min_window_size().min(&restore_size)),
         titlebar: Some(TitleBar::title_bar_options()),
         app_id: Some(brand::WINDOWS_APP_ID.to_owned()),
         // 首帧即平台 backdrop:Mica/MicaAlt/Acrylic(22H2+)

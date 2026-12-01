@@ -174,7 +174,10 @@ fn measure_cell_metrics(
 /// 模块常量(见文件头常量锚)。
 fn metric_inputs(cx: &App) -> (String, f32) {
     match cx.try_global::<Settings>() {
-        Some(settings) => (settings.font_family.clone(), settings.font_size_px),
+        Some(settings) => (
+            settings.font_family.clone(),
+            settings.effective_terminal_font_size_px(),
+        ),
         None => (REQUIRED_FONT_FAMILY.to_owned(), 15.0),
     }
 }

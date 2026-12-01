@@ -35,7 +35,7 @@ use super::{
     FocusNextPanel, FocusNextSideButton, FocusPreviousPanel, FocusPreviousSideButton, MoveProject,
     NewTerminal, OpenLayoutMenu, OpenSettings, OpenSideButtonMenu, ReconnectTerminal,
     RenameProject, ResetSidebarRatio, ResetSidebarWidth, ShowProjectInExplorer, SplitDown,
-    SplitRight, ToggleSidebar,
+    SplitRight, ToggleSidebar, ZoomUiIn, ZoomUiOut, ZoomUiReset,
     commands::AppRootError,
     focus_manager::FocusError,
     sidebar::{SideButtonCommand, SideButtonNavigation, SidebarGeometryCommand},
@@ -60,6 +60,9 @@ pub(crate) enum CommandId {
     FocusPreviousPanel,
     OpenLayoutMenu,
     OpenSettings,
+    ZoomUiIn,
+    ZoomUiOut,
+    ZoomUiReset,
     AddProject,
     MoveView,
     MergeGroups,
@@ -143,6 +146,9 @@ impl CommandId {
             Self::FocusPreviousPanel => "command.focus-previous-panel",
             Self::OpenLayoutMenu => "command.open-layout-menu",
             Self::OpenSettings => "command.open-settings",
+            Self::ZoomUiIn => "command.zoom-ui-in",
+            Self::ZoomUiOut => "command.zoom-ui-out",
+            Self::ZoomUiReset => "command.zoom-ui-reset",
             Self::AddProject => "command.add-project",
             Self::MoveView => "command.move-view",
             Self::MergeGroups => "command.merge-groups",
@@ -225,6 +231,9 @@ impl CommandId {
             "command.focus-previous-panel" => Some(Self::FocusPreviousPanel),
             "command.open-layout-menu" => Some(Self::OpenLayoutMenu),
             "command.open-settings" => Some(Self::OpenSettings),
+            "command.zoom-ui-in" => Some(Self::ZoomUiIn),
+            "command.zoom-ui-out" => Some(Self::ZoomUiOut),
+            "command.zoom-ui-reset" => Some(Self::ZoomUiReset),
             "command.add-project" => Some(Self::AddProject),
             "command.move-view" => Some(Self::MoveView),
             "command.merge-groups" => Some(Self::MergeGroups),
@@ -413,13 +422,34 @@ pub(crate) struct CommandDefinition {
     action: fn() -> Box<dyn Action>,
 }
 
-const APPLICATION_DEFINITIONS: [CommandDefinition; 5] = [
+const APPLICATION_DEFINITIONS: [CommandDefinition; 8] = [
     CommandDefinition {
         id: CommandId::OpenSettings,
         target: CommandTarget::Focused,
         keystroke: "ctrl-,",
         context: None,
         action: || Box::new(OpenSettings),
+    },
+    CommandDefinition {
+        id: CommandId::ZoomUiIn,
+        target: CommandTarget::Focused,
+        keystroke: "ctrl-=",
+        context: None,
+        action: || Box::new(ZoomUiIn),
+    },
+    CommandDefinition {
+        id: CommandId::ZoomUiOut,
+        target: CommandTarget::Focused,
+        keystroke: "ctrl--",
+        context: None,
+        action: || Box::new(ZoomUiOut),
+    },
+    CommandDefinition {
+        id: CommandId::ZoomUiReset,
+        target: CommandTarget::Focused,
+        keystroke: "ctrl-0",
+        context: None,
+        action: || Box::new(ZoomUiReset),
     },
     CommandDefinition {
         id: CommandId::AddProject,
@@ -959,6 +989,9 @@ impl CommandId {
         use crate::i18n::Message;
         match self {
             Self::OpenSettings => Some(Message::SettingsShortcutsOpenSettings),
+            Self::ZoomUiIn => Some(Message::SettingsShortcutsZoomUiIn),
+            Self::ZoomUiOut => Some(Message::SettingsShortcutsZoomUiOut),
+            Self::ZoomUiReset => Some(Message::SettingsShortcutsZoomUiReset),
             Self::AddProject => Some(Message::SettingsShortcutsAddProject),
             Self::RenameProject => Some(Message::SettingsShortcutsRenameProject),
             Self::MoveProject => Some(Message::SettingsShortcutsMoveProject),
@@ -1359,6 +1392,31 @@ impl CommandRegistry {
             return root
                 .open_settings_from_request(window, cx)
                 .map(|()| CommandOutcome::Completed);
+        }
+        if matches!(
+            id,
+            CommandId::ZoomUiIn | CommandId::ZoomUiOut | CommandId::ZoomUiReset
+        ) {
+            if !matches!(target, CommandTarget::Focused) || parameters.is_some() {
+                return Err(AppRootError::UnexpectedParameters);
+            }
+            let current = root.settings.runtime().ui_scale;
+            let next = match id {
+                CommandId::ZoomUiIn => slterm_settings::normalize_ui_scale(
+                    current + slterm_settings::UI_SCALE_STEP as f32,
+                ),
+                CommandId::ZoomUiOut => slterm_settings::normalize_ui_scale(
+                    current - slterm_settings::UI_SCALE_STEP as f32,
+                ),
+                CommandId::ZoomUiReset => slterm_settings::UI_SCALE_DEFAULT,
+                _ => unreachable!("缩放分支只含三个命令"),
+            };
+            root.apply_settings_field(
+                "ui_scale",
+                slterm_settings::json::Value::Number(f64::from(next)),
+                cx,
+            );
+            return Ok(CommandOutcome::Completed);
         }
         if matches!(
             id,

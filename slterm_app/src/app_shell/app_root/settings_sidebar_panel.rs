@@ -2,10 +2,11 @@
 //!
 //! 面板只读取真实组织状态并复用活动栏命令，不复制侧栏组织语义。
 
+use crate::app_shell::ui_scale as ui;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, Context, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _,
-    Styled as _, WeakEntity, div, px,
+    Styled as _, WeakEntity, div,
 };
 use gpui_component::ActiveTheme as _;
 use slterm_workspace::SideViewId;
@@ -120,6 +121,6 @@ pub(super) fn render_sidebar_panel(
                     CommandId::ResetSideButtonOrder,
                 )),
         );
-    panel = panel.child(div().h(px(1.0)).w_full().bg(cx.theme().border));
+    panel = panel.child(div().h(ui::px(1.0)).w_full().bg(cx.theme().border));
     panel.into_any_element()
 }

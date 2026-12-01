@@ -3,11 +3,12 @@
 //! 决定只描述关闭范围；真正的保存、关闭意图、PTY 停止与清理仍由各作用域
 //! 既有命令链执行，本模块不另建关闭通道。
 
+use crate::app_shell::ui_scale as ui;
 use std::collections::BTreeMap;
 
 use gpui::{
     AnyElement, Context, FocusHandle, InteractiveElement as _, IntoElement, KeyDownEvent,
-    MouseButton, ParentElement as _, Styled as _, Window, div, px,
+    MouseButton, ParentElement as _, Styled as _, Window, div,
 };
 use gpui_component::ActiveTheme as _;
 use slterm_document::DocumentId;
@@ -350,7 +351,7 @@ impl AppRoot {
                     log::warn!("关闭决定面取消失败: {error:?}");
                 }
             }))
-            .w(px(420.0))
+            .w(ui::px(420.0))
             .p_4()
             .flex()
             .flex_col()

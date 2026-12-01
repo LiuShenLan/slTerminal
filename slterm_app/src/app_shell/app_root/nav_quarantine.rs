@@ -3,11 +3,12 @@
 //! 删除、撤销、导出与永久删除都消费同一持久批次记录与不可变清单；文件
 //! 副作用只在后台执行体发生，前台只结算逐项结果并刷新导航隐藏集合。
 
+use crate::app_shell::ui_scale as ui;
 use std::time::SystemTime;
 
 use gpui::{
     AnyElement, Context, FocusHandle, InteractiveElement as _, IntoElement, MouseButton,
-    ParentElement as _, StatefulInteractiveElement as _, Styled as _, Window, div, px,
+    ParentElement as _, StatefulInteractiveElement as _, Styled as _, Window, div,
 };
 use gpui_component::ActiveTheme as _;
 use sha2::{Digest as _, Sha256};
@@ -542,7 +543,7 @@ impl AppRoot {
             .flex()
             .flex_col()
             .gap_2()
-            .max_h(px(420.0))
+            .max_h(ui::px(420.0))
             .overflow_y_scroll();
         for (index, record) in self.quarantine.records.iter().enumerate() {
             let view = batch_view(record, now);
@@ -751,7 +752,7 @@ impl AppRoot {
                     log::debug!("隔离区关闭失败: {error:?}");
                 }
             }))
-            .w(px(560.0))
+            .w(ui::px(560.0))
             .p_4()
             .flex()
             .flex_col()
@@ -798,7 +799,7 @@ impl AppRoot {
                 .child(
                     div()
                         .absolute()
-                        .top(px(90.0))
+                        .top(ui::px(90.0))
                         .left_0()
                         .right_0()
                         .flex()

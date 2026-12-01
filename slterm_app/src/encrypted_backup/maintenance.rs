@@ -700,7 +700,7 @@ mod maintenance_restore_tests {
     use super::super::{
         BackupArchive, BackupCategory, BackupEntry, BackupManifest, BackupSelection,
     };
-    use super::{BACKUP_RESTORE_KIND, BackupRestoreRecoverer, stage_restore};
+    use super::{BACKUP_RESTORE_KIND, BackupRestoreRecoverer, stage_restore, write_backup_entry};
     use crate::persistence::journal::{JournalError, JournalRegistration, JournalStepRegistration};
     use crate::persistence::maintenance_request::{
         MaintenanceRequestStatus, RecoveryPointRecord, RecoveryPointStatus,
@@ -935,6 +935,24 @@ mod maintenance_restore_tests {
                 MaintenanceRequestStatus::Applying,
             )
             .unwrap();
+    }
+
+    /// 恢复设置时退休键被丢弃，只写当前登记字段。
+    #[test]
+    fn settings_restore_drops_retired_keys() {
+        let temp = tempfile::tempdir().unwrap();
+        let target = temp.path().join("settings.json");
+        let entry = BackupEntry {
+            category: BackupCategory::Settings,
+            name: "settings.json".into(),
+            bytes: br#"{"appearance":{"ui_font_size":18,"font_size":16},"interaction":{"ctrl_wheel_font_zoom":false}}"#
+                .to_vec(),
+        };
+        write_backup_entry(&target, &entry).unwrap();
+        let raw = slterm_settings::RawSettings::from_json_bytes(&fs::read(&target).unwrap());
+        assert_eq!(raw.f32("font_size"), Some(16.0));
+        assert_eq!(raw.value("ui_font_size"), None, "退休键不得写回");
+        assert_eq!(raw.value("ctrl_wheel_font_zoom"), None, "退休键不得写回");
     }
 
     #[test]

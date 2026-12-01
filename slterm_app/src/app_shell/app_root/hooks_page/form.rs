@@ -4,6 +4,7 @@
 //! 字段声明与保存校验共用 `slterm_hooks` 的单一目录；非法输入只留行内诊断，
 //! 不改写草稿，也不另建文件写通道。
 
+use crate::app_shell::ui_scale as ui;
 use std::collections::{BTreeMap, BTreeSet};
 
 #[cfg(all(test, feature = "gpui-test-support"))]
@@ -11,7 +12,7 @@ use gpui::Focusable as _;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, AppContext as _, Context, Entity, Hsla, InteractiveElement as _, IntoElement,
-    MouseButton, ParentElement as _, SharedString, Styled as _, Subscription, Window, div, px,
+    MouseButton, ParentElement as _, SharedString, Styled as _, Subscription, Window, div,
 };
 use gpui_component::ActiveTheme as _;
 use gpui_component::input::{Input, InputEvent, InputState};
@@ -230,7 +231,7 @@ fn action_button(id: String, label: SharedString, color: Hsla) -> gpui::Stateful
     div()
         .id(SharedString::from(id))
         .px_2()
-        .h(px(20.0))
+        .h(ui::px(20.0))
         .flex()
         .items_center()
         .rounded_md()
@@ -536,13 +537,13 @@ fn render_group_node(
                 .child(
                     div()
                         .text_xs()
-                        .w(px(120.0))
+                        .w(ui::px(120.0))
                         .text_color(cx.theme().muted_foreground)
                         .child(language.text(Message::SettingsAgentsFormMatcher)),
                 )
                 .child(
                     div()
-                        .w(px(220.0))
+                        .w(ui::px(220.0))
                         .debug_selector({
                             let selector = format!("{selector}-input");
                             move || selector.clone()
@@ -804,7 +805,7 @@ fn render_handler_field(
         .child(
             div()
                 .text_xs()
-                .w(px(180.0))
+                .w(ui::px(180.0))
                 .text_color(cx.theme().muted_foreground)
                 .child(SharedString::from(label)),
         );
@@ -820,8 +821,8 @@ fn render_handler_field(
         let event_for_toggle = event.to_owned();
         let toggle = div()
             .id(SharedString::from(selector.clone()))
-            .w(px(36.0))
-            .h(px(20.0))
+            .w(ui::px(36.0))
+            .h(ui::px(20.0))
             .rounded_full()
             .border_1()
             .border_color(if value {
@@ -854,10 +855,10 @@ fn render_handler_field(
             )
             .child(
                 div()
-                    .size(px(14.0))
-                    .m(px(3.0))
+                    .size(ui::px(14.0))
+                    .m(ui::px(3.0))
                     .rounded_full()
-                    .when(value, |dot| dot.ml(px(19.0)))
+                    .when(value, |dot| dot.ml(ui::px(19.0)))
                     .bg(if value {
                         cx.theme().accent
                     } else {
@@ -877,7 +878,7 @@ fn render_handler_field(
         let input = ensure_input(view, input_key, &initial, sync, None, language, window, cx);
         row = row.child(
             div()
-                .w(px(300.0))
+                .w(ui::px(300.0))
                 .debug_selector({
                     let selector = format!("{selector}-input");
                     move || selector.clone()
@@ -939,15 +940,15 @@ fn render_pending_handler(
                     .child(
                         div()
                             .text_xs()
-                            .w(px(180.0))
+                            .w(ui::px(180.0))
                             .text_color(cx.theme().muted_foreground)
                             .child(SharedString::from(label)),
                     )
                     .child(
                         div()
                             .id(SharedString::from(selector.clone()))
-                            .w(px(36.0))
-                            .h(px(20.0))
+                            .w(ui::px(36.0))
+                            .h(ui::px(20.0))
                             .rounded_full()
                             .border_1()
                             .border_color(if value {
@@ -970,10 +971,10 @@ fn render_pending_handler(
                             )
                             .child(
                                 div()
-                                    .size(px(14.0))
-                                    .m(px(3.0))
+                                    .size(ui::px(14.0))
+                                    .m(ui::px(3.0))
                                     .rounded_full()
-                                    .when(value, |dot| dot.ml(px(19.0)))
+                                    .when(value, |dot| dot.ml(ui::px(19.0)))
                                     .bg(if value {
                                         cx.theme().accent
                                     } else {
@@ -1003,13 +1004,13 @@ fn render_pending_handler(
             .child(
                 div()
                     .text_xs()
-                    .w(px(180.0))
+                    .w(ui::px(180.0))
                     .text_color(cx.theme().muted_foreground)
                     .child(SharedString::from(label)),
             )
             .child(
                 div()
-                    .w(px(300.0))
+                    .w(ui::px(300.0))
                     .debug_selector({
                         let selector =
                             format!("settings-hooks-pending-field-{}-input", field.key());

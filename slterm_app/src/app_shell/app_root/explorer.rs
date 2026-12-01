@@ -8,7 +8,7 @@ use std::io;
 
 use gpui::{
     AppContext as _, Context, Focusable as _, InteractiveElement as _, MouseDownEvent,
-    StatefulInteractiveElement as _, Styled as _, Task, WeakEntity, Window, div, px,
+    StatefulInteractiveElement as _, Styled as _, Task, WeakEntity, Window, div,
 };
 use slterm_path::{CanonicalPath, PathGrant, PathOperation, PathPolicy, PathRequest};
 use slterm_sidebar::{
@@ -402,7 +402,7 @@ fn explorer_render_window(
     if total == 0 {
         return 0..0;
     }
-    let row = EXPLORER_ROW_HEIGHT_PX;
+    let row = crate::app_shell::ui_scale::px(EXPLORER_ROW_HEIGHT_PX).as_f32();
     let top_row = (scroll_top_px.max(0.0) / row).floor() as usize;
     let visible = (viewport_px.max(row) / row).ceil() as usize;
     let start = top_row.saturating_sub(EXPLORER_RENDER_OVERSCAN).min(total);
@@ -1765,5 +1765,20 @@ impl SideView {
                 });
             });
         });
+    }
+}
+
+#[cfg(test)]
+mod explorer_scale_tests {
+    use super::explorer_render_window;
+
+    /// 可见行窗口按缩放后的真实行高换算，占位与滚动范围不得漂移。
+    #[test]
+    fn render_window_uses_the_scaled_row_height() {
+        crate::app_shell::ui_scale::set_ui_scale(1.0);
+        assert_eq!(explorer_render_window(100, 0.0, 660.0), 0..70);
+        crate::app_shell::ui_scale::set_ui_scale(1.5);
+        assert_eq!(explorer_render_window(100, 0.0, 660.0), 0..60);
+        crate::app_shell::ui_scale::set_ui_scale(1.0);
     }
 }

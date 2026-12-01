@@ -1,9 +1,10 @@
 //! 既有视图的布局命令：候选快照、稳定实例与焦点协调。
 
+use crate::app_shell::ui_scale as ui;
 use gpui::{
     AnyElement, App, Context, DismissEvent, Entity, Focusable as _, InteractiveElement as _,
     IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement as _, Styled as _,
-    WeakEntity, Window, anchored, deferred, div, px,
+    WeakEntity, Window, anchored, deferred, div,
 };
 use gpui_component::menu::{PopupMenu, PopupMenuItem};
 use slterm_split::{DIVIDER_GAP, SplitDirection, SplitTree, commit_ratio, preview_ratio};
@@ -161,14 +162,14 @@ impl AppRoot {
             .layout()
             .tree()?;
         let viewport = self.project_viewport(window);
-        let origin_x = super::sidebar::ACTIVITY_BAR_WIDTH
+        let origin_x = ui::px(super::sidebar::ACTIVITY_BAR_WIDTH).as_f32()
             + self.visible_sidebar_width(f32::from(window.viewport_size().width));
-        let origin_y = super::titlebar::TITLE_BAR_HEIGHT;
+        let origin_y = ui::px(super::titlebar::TITLE_BAR_HEIGHT).as_f32();
         let layout = tree.layout(
             slterm_split::Rect::new(origin_x, origin_y, viewport.width, viewport.height),
-            1.0,
-            1.0,
-            DIVIDER_GAP,
+            ui::px(1.0).as_f32(),
+            ui::px(1.0).as_f32(),
+            ui::px(DIVIDER_GAP).as_f32(),
             false,
         );
         layout
@@ -270,8 +271,9 @@ impl AppRoot {
             SplitDirection::LeftRight => f32::from(event.position.x),
             SplitDirection::TopBottom => f32::from(event.position.y),
         };
-        let usable =
-            (Self::split_drag_extent(drag.direction, drag.viewport) - DIVIDER_GAP).max(1.0);
+        let usable = (Self::split_drag_extent(drag.direction, drag.viewport)
+            - ui::px(DIVIDER_GAP).as_f32())
+        .max(ui::px(1.0).as_f32());
         let raw = drag.start_ratio + (pointer - drag.start_position) / usable;
         drag.preview = preview_ratio(raw);
         cx.notify();
@@ -294,8 +296,8 @@ impl AppRoot {
         let ratio = commit_ratio(
             drag.preview,
             Self::split_drag_extent(drag.direction, drag.viewport),
-            DIVIDER_GAP,
-            1.0,
+            ui::px(DIVIDER_GAP).as_f32(),
+            ui::px(1.0).as_f32(),
         );
         let viewport = self.project_viewport(window);
         if let Err(error) = self.execute_command(
@@ -483,7 +485,7 @@ impl AppRoot {
                 new_group_id,
                 direction,
                 ratio,
-                viewport,
+                crate::app_shell::ui_scale::to_logical_units(viewport),
             )?;
         candidate.validate()?;
         self.focus_layout_view(project_id, &view, window, cx)?;
@@ -505,7 +507,11 @@ impl AppRoot {
             .registry_mut()
             .layout_mut(project_id)
             .ok_or(ProjectRegistryError::ProjectNotFound)?
-            .resize_split(&path, ratio, viewport)?;
+            .resize_split(
+                &path,
+                ratio,
+                crate::app_shell::ui_scale::to_logical_units(viewport),
+            )?;
         candidate.validate()?;
         self.commit_project_snapshot(candidate, cx);
         cx.notify();
@@ -704,7 +710,7 @@ impl AppRoot {
             .layout_menu
             .as_ref()
             .filter(|state| state.group == group)?;
-        let anchor = anchored().snap_to_window_with_margin(px(8.0));
+        let anchor = anchored().snap_to_window_with_margin(ui::px(8.0));
         Some(
             deferred(
                 anchor.child(

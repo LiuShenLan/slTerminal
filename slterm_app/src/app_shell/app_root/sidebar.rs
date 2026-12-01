@@ -1,5 +1,6 @@
 //! 生产侧栏：活动栏与双槽只读取 SideViewHost 的组织状态和实体。
 
+use crate::app_shell::ui_scale as ui;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, Context, DismissEvent, Focusable as _, Hsla, InteractiveElement as _, IntoElement,
@@ -85,12 +86,12 @@ pub(super) const SIDE_VIEW_DESCRIPTORS: [SideViewDescriptor; 5] = [
 pub(super) fn side_view_icon(icon: &SideViewIcon, color: Hsla) -> gpui::AnyElement {
     match icon {
         SideViewIcon::Component(icon) => Icon::new(icon.clone())
-            .size(px(15.0))
+            .size(ui::px(15.0))
             .text_color(color)
             .into_any_element(),
         SideViewIcon::Asset(path) => gpui::svg()
             .path(*path)
-            .size(px(15.0))
+            .size(ui::px(15.0))
             .text_color(color)
             .into_any_element(),
     }
@@ -181,8 +182,11 @@ impl AppRoot {
         if !state.is_visible() {
             return 0.0;
         }
-        let available = (viewport_width - ACTIVITY_BAR_WIDTH - PROJECT_MIN_WIDTH).max(0.0);
-        f32::from(state.width()).min(available)
+        let available = (viewport_width
+            - ui::px(ACTIVITY_BAR_WIDTH).as_f32()
+            - ui::px(PROJECT_MIN_WIDTH).as_f32())
+        .max(0.0);
+        (f32::from(state.width()) * ui::ui_scale()).min(available)
     }
 
     fn execute_sidebar_action(
@@ -205,9 +209,10 @@ impl AppRoot {
         window: &Window,
         cx: &mut Context<'_, Self>,
     ) -> Result<(), super::commands::AppRootError> {
-        let visible = self.visible_sidebar_width(f32::from(window.viewport_size().width));
+        let logical =
+            self.visible_sidebar_width(f32::from(window.viewport_size().width)) / ui::ui_scale();
         self.change_sidebar_geometry(
-            SidebarGeometryCommand::SetWidth((visible + delta).round().max(0.0) as u32),
+            SidebarGeometryCommand::SetWidth((logical + delta).round().max(0.0) as u32),
             cx,
         )
     }
@@ -577,10 +582,10 @@ impl AppRoot {
 
     fn render_settings_button_menu(&self) -> Option<AnyElement> {
         let state = self.settings_button_menu.as_ref()?;
-        let mut anchor = anchored().snap_to_window_with_margin(px(8.0));
+        let mut anchor = anchored().snap_to_window_with_margin(ui::px(8.0));
         anchor = match state.position {
             Some(position) => anchor.position(position),
-            None => anchor.offset(point(px(34.0), px(0.0))),
+            None => anchor.offset(point(ui::px(34.0), ui::px(0.0))),
         };
         Some(
             deferred(
@@ -647,10 +652,10 @@ impl AppRoot {
             .side_button_menu
             .as_ref()
             .filter(|state| state.view == view)?;
-        let mut anchor = anchored().snap_to_window_with_margin(px(8.0));
+        let mut anchor = anchored().snap_to_window_with_margin(ui::px(8.0));
         anchor = match state.position {
             Some(position) => anchor.position(position),
-            None => anchor.offset(point(px(34.0), px(0.0))),
+            None => anchor.offset(point(ui::px(34.0), ui::px(0.0))),
         };
         Some(
             deferred(
@@ -950,7 +955,7 @@ impl AppRoot {
                     cx,
                 );
             }))
-            .w(px(ACTIVITY_BAR_WIDTH))
+            .w(ui::px(ACTIVITY_BAR_WIDTH))
             .h_full()
             .flex_shrink_0()
             .flex()
@@ -994,7 +999,7 @@ impl AppRoot {
             .focus_visible(|_| side_button_focus_style(cx.theme().sidebar_focus_border()))
             .aria_label(label)
             .mt_1()
-            .size(px(34.0))
+            .size(ui::px(34.0))
             .flex_shrink_0()
             .flex()
             .items_center()
@@ -1020,7 +1025,7 @@ impl AppRoot {
             )
             .child(
                 Icon::new(IconName::Settings)
-                    .size(px(15.0))
+                    .size(ui::px(15.0))
                     .text_color(cx.theme().muted_foreground),
             )
             .children(self.render_settings_button_menu())
@@ -1064,7 +1069,7 @@ impl AppRoot {
             .track_focus(&focus)
             .focus_visible(|_| side_button_focus_style(cx.theme().sidebar_focus_border()))
             .relative()
-            .size(px(34.0))
+            .size(ui::px(34.0))
             .flex_shrink_0()
             .flex()
             .items_center()
@@ -1079,10 +1084,10 @@ impl AppRoot {
                 button.bg(cx.theme().sidebar_selected_bg()).child(
                     div()
                         .absolute()
-                        .left(px(-6.0))
-                        .top(px(8.0))
-                        .w(px(2.0))
-                        .h(px(18.0))
+                        .left(ui::px(-6.0))
+                        .top(ui::px(8.0))
+                        .w(ui::px(2.0))
+                        .h(ui::px(18.0))
                         .bg(cx.theme().accent),
                 )
             })
@@ -1132,9 +1137,9 @@ impl AppRoot {
 
     pub(super) fn side_drag_geometry(&self, window: &Window) -> SideButtonDragGeometry {
         SideButtonDragGeometry {
-            content_top: super::titlebar::TITLE_BAR_HEIGHT,
+            content_top: ui::px(super::titlebar::TITLE_BAR_HEIGHT).as_f32(),
             content_height: super::content_viewport_size(window).height,
-            activity_bar_width: ACTIVITY_BAR_WIDTH,
+            activity_bar_width: ui::px(ACTIVITY_BAR_WIDTH).as_f32(),
             sidebar_width: self.visible_sidebar_width(f32::from(window.viewport_size().width)),
         }
     }
@@ -1313,7 +1318,7 @@ impl AppRoot {
                 start_x,
                 start_width,
             } => {
-                let width = start_width + f32::from(event.position.x) - start_x;
+                let width = (start_width + f32::from(event.position.x) - start_x) / ui::ui_scale();
                 if let Err(error) = self.change_sidebar_geometry(
                     SidebarGeometryCommand::SetWidth(width.round().max(0.0) as u32),
                     cx,
@@ -1327,7 +1332,7 @@ impl AppRoot {
             } => {
                 let height = super::content_viewport_size(window)
                     .height
-                    .max(DUAL_SLOT_MIN_HEIGHT);
+                    .max(ui::px(DUAL_SLOT_MIN_HEIGHT).as_f32());
                 let ratio = start_ratio + (f32::from(event.position.y) - start_y) / height;
                 if let Err(error) =
                     self.change_sidebar_geometry(SidebarGeometryCommand::SetRatio(ratio), cx)
@@ -1396,7 +1401,7 @@ impl AppRoot {
                         .left_0()
                         .top(px(line_y))
                         .w(px(geometry.activity_bar_width))
-                        .h(px(2.0))
+                        .h(ui::px(2.0))
                         .bg(cx.theme().drop_insert_line()),
                 );
             } else if state.open_slot(drag.view).is_some()
@@ -1411,8 +1416,8 @@ impl AppRoot {
                     div()
                         .debug_selector(|| "app-root-side-button-drag-will-close".to_owned())
                         .absolute()
-                        .left(px(geometry.activity_bar_width + 8.0))
-                        .top(px(f32::from(drag.pointer.y) + 12.0))
+                        .left(px(geometry.activity_bar_width + ui::px(8.0).as_f32()))
+                        .top(px(f32::from(drag.pointer.y) + ui::px(12.0).as_f32()))
                         .px_2()
                         .py_1()
                         .rounded_md()
@@ -1574,10 +1579,9 @@ impl AppRoot {
             .absolute()
             .top_0()
             .bottom_0()
-            .left(px(
-                ACTIVITY_BAR_WIDTH + visible_width - slterm_split::DIVIDER_GAP
-            ))
-            .w(px(slterm_split::HIT_SLOP + slterm_split::DIVIDER_GAP))
+            .left(px(ui::px(ACTIVITY_BAR_WIDTH).as_f32() + visible_width
+                - ui::px(slterm_split::DIVIDER_GAP).as_f32()))
+            .w(ui::px(slterm_split::HIT_SLOP + slterm_split::DIVIDER_GAP))
             .cursor_col_resize()
             .hover(|style| style.bg(cx.theme().divider_hover()))
             .track_focus(&focus)
@@ -1662,7 +1666,7 @@ impl AppRoot {
                 );
             }))
             .relative()
-            .h(px(slterm_split::DIVIDER_GAP))
+            .h(ui::px(slterm_split::DIVIDER_GAP))
             .w_full()
             .flex_shrink_0()
             .track_focus(&focus)
@@ -1674,8 +1678,10 @@ impl AppRoot {
                     .absolute()
                     .left_0()
                     .right_0()
-                    .top(px(-slterm_split::HIT_SLOP))
-                    .h(px(slterm_split::HIT_SLOP * 2.0 + slterm_split::DIVIDER_GAP))
+                    .top(-ui::px(slterm_split::HIT_SLOP))
+                    .h(ui::px(
+                        slterm_split::HIT_SLOP * 2.0 + slterm_split::DIVIDER_GAP,
+                    ))
                     .cursor_row_resize()
                     .hover(|style| style.bg(cx.theme().divider_hover()))
                     .debug_selector(|| "app-root-sidebar-ratio-divider-hit".to_owned())
@@ -1717,7 +1723,7 @@ impl AppRoot {
         let viewport_height = viewport.height;
         let dual_slots = open.len() == 2;
         let container_height = if dual_slots {
-            viewport_height.max(DUAL_SLOT_MIN_HEIGHT)
+            viewport_height.max(ui::px(DUAL_SLOT_MIN_HEIGHT).as_f32())
         } else {
             viewport_height
         };

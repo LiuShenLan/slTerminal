@@ -96,6 +96,8 @@ pub(crate) struct MarkdownView {
     formula_blocks: HashMap<[u8; 32], BTreeSet<usize>>,
     formula_failures: HashSet<[u8; 32]>,
     formula_tasks: HashMap<[u8; 32], (u64, Task<()>)>,
+    /// 公式位图最近一次的界面缩放位模式；变化时释放旧缩放结果。
+    formula_scale_bits: u32,
     next_resource_id: u64,
     focused_link: Option<MarkdownLink>,
     mode: MarkdownMode,
@@ -193,6 +195,7 @@ impl MarkdownView {
             formula_blocks: HashMap::new(),
             formula_failures: HashSet::new(),
             formula_tasks: HashMap::new(),
+            formula_scale_bits: crate::app_shell::ui_scale::ui_scale_bits(),
             next_resource_id: 0,
             focused_link: None,
             mode: restored.mode(),
@@ -899,6 +902,15 @@ impl Focusable for MarkdownView {
 
 impl Render for MarkdownView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+        // 全局缩放变化会改变公式排版字号与光栅倍率；旧位图按缩放档累积没有意义。
+        let scale_bits = crate::app_shell::ui_scale::ui_scale_bits();
+        if self.formula_scale_bits != scale_bits {
+            self.formula_scale_bits = scale_bits;
+            self.formula_tasks.clear();
+            self.formula_images.clear();
+            self.formula_blocks.clear();
+            self.formula_failures.clear();
+        }
         render::render_markdown(self, window, cx)
     }
 }

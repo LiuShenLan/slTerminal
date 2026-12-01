@@ -4,11 +4,12 @@
 //! 树实体只产生已解析意图，菜单不构成授权；每次计划与执行都重新判定
 //! Agent 根能力并读取最新授权代次。
 
+use crate::app_shell::ui_scale as ui;
 use std::sync::Arc;
 
 use gpui::{
     AnyElement, Context, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _,
-    Styled as _, Window, div, px,
+    Styled as _, Window, div,
 };
 use gpui_component::ActiveTheme as _;
 use slterm_path::{CanonicalPath, PathGrant, PathOperation, PathPolicy, PathRequest};
@@ -658,14 +659,14 @@ pub(super) fn render_agent_files_paste_dialog(
             .child(
                 div()
                     .absolute()
-                    .top(px(90.0))
+                    .top(ui::px(90.0))
                     .left_0()
                     .right_0()
                     .flex()
                     .justify_center()
                     .child(
                         div()
-                            .w(px(520.0))
+                            .w(ui::px(520.0))
                             .p_4()
                             .flex()
                             .flex_col()

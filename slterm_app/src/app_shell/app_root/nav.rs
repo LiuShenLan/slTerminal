@@ -3,12 +3,13 @@
 //! 激活与移除只派发到 AppRoot 的统一命令链（`activate_project`／
 //! `remove_project`），不在视图内复制守卫、布局或关闭逻辑。
 
+use crate::app_shell::ui_scale as ui;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, AppContext as _, Context, DismissEvent, FocusHandle, Focusable as _,
     InteractiveElement as _, IntoElement, MouseButton, ParentElement as _,
     StatefulInteractiveElement as _, Styled as _, Subscription, Window, anchored, deferred, div,
-    point, px,
+    point,
 };
 use gpui_component::ActiveTheme as _;
 use gpui_component::input::{Input, InputEvent, InputState};
@@ -86,7 +87,7 @@ fn nav_add_button(
     div()
         .id("nav-add-project")
         .debug_selector(|| "nav-add-project".to_owned())
-        .size(px(20.0))
+        .size(ui::px(20.0))
         .flex()
         .items_center()
         .justify_center()
@@ -193,8 +194,8 @@ pub(super) fn render_nav(
     panel = panel.child(
         div()
             .debug_selector(|| "nav-header".to_owned())
-            .h(px(super::sidebar_ui::SIDEBAR_HEADER_HEIGHT))
-            .px(px(super::sidebar_ui::SIDEBAR_HEADER_PADDING_X))
+            .h(ui::px(super::sidebar_ui::SIDEBAR_HEADER_HEIGHT))
+            .px(ui::px(super::sidebar_ui::SIDEBAR_HEADER_PADDING_X))
             .flex_shrink_0()
             .flex()
             .items_center()
@@ -231,7 +232,7 @@ pub(super) fn render_nav(
             let mut row = div()
                 .id(("nav-project", index))
                 .debug_selector(move || format!("nav-project-{index}"))
-                .h(px(24.0))
+                .h(ui::px(24.0))
                 .px_2()
                 .flex()
                 .items_center()
@@ -1370,7 +1371,7 @@ impl AppRoot {
                     log::warn!("导航恢复确认取消失败: {error:?}");
                 }
             }))
-            .w(px(420.0))
+            .w(ui::px(420.0))
             .p_4()
             .flex()
             .flex_col()
@@ -1440,7 +1441,7 @@ impl AppRoot {
                 .child(
                     div()
                         .absolute()
-                        .top(px(120.0))
+                        .top(ui::px(120.0))
                         .left_0()
                         .right_0()
                         .flex()
@@ -1532,10 +1533,10 @@ impl AppRoot {
 
     pub(super) fn render_nav_history_menu(&self) -> Option<AnyElement> {
         let state = self.nav_history_menu.as_ref()?;
-        let mut anchor = anchored().snap_to_window_with_margin(px(8.0));
+        let mut anchor = anchored().snap_to_window_with_margin(ui::px(8.0));
         anchor = match state.position {
             Some(position) => anchor.position(position),
-            None => anchor.offset(point(px(8.0), px(22.0))),
+            None => anchor.offset(point(ui::px(8.0), ui::px(22.0))),
         };
         Some(
             deferred(
@@ -1552,10 +1553,10 @@ impl AppRoot {
 
     pub(super) fn render_nav_project_menu(&self) -> Option<AnyElement> {
         let state = self.nav_project_menu.as_ref()?;
-        let mut anchor = anchored().snap_to_window_with_margin(px(8.0));
+        let mut anchor = anchored().snap_to_window_with_margin(ui::px(8.0));
         anchor = match state.position {
             Some(position) => anchor.position(position),
-            None => anchor.offset(point(px(8.0), px(22.0))),
+            None => anchor.offset(point(ui::px(8.0), ui::px(22.0))),
         };
         Some(
             deferred(
@@ -1830,7 +1831,7 @@ impl AppRoot {
                     log::warn!("项目移除确认取消失败: {error:?}");
                 }
             }))
-            .w(px(420.0))
+            .w(ui::px(420.0))
             .p_4()
             .flex()
             .flex_col()
@@ -1898,7 +1899,7 @@ impl AppRoot {
                 .child(
                     div()
                         .absolute()
-                        .top(px(120.0))
+                        .top(ui::px(120.0))
                         .left_0()
                         .right_0()
                         .flex()

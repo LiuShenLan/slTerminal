@@ -36,7 +36,11 @@ impl Render for DocumentTextView {
         let system_open = self.system_open_button(cx);
         let git_markers = self.git_markers(cx);
         // 行标显隐属于瞬态投影：编辑域 gutter 宽度必须稳定，否则正文位移会触发换行重排。
-        let git_gutter_width = if self.git_gutter { px(8.0) } else { px(0.0) };
+        let git_gutter_width = if self.git_gutter {
+            crate::app_shell::ui_scale::px(8.0)
+        } else {
+            px(0.0)
+        };
         let focus = self.focus.clone();
         let search_bar = self.search_bar(cx);
         let goto_bar = self.goto_bar(cx);
@@ -152,7 +156,7 @@ impl Render for DocumentTextView {
             )
             .child(
                 h_flex()
-                    .h(px(28.0))
+                    .h(crate::app_shell::ui_scale::px(28.0))
                     .flex_shrink_0()
                     .items_center()
                     .justify_between()
@@ -170,10 +174,13 @@ impl Render for DocumentTextView {
                             .children(language_selector),
                     ),
             )
-            .children(
-                system_open
-                    .map(|button| div().absolute().top(px(8.0)).right(px(8.0)).child(button)),
-            );
+            .children(system_open.map(|button| {
+                div()
+                    .absolute()
+                    .top(crate::app_shell::ui_scale::px(8.0))
+                    .right(crate::app_shell::ui_scale::px(8.0))
+                    .child(button)
+            }));
         div()
             .relative()
             .flex()

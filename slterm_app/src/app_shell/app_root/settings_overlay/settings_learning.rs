@@ -1,8 +1,9 @@
 //! 设置终端页的本地学习面板：披露、清空确认、持久化状态与后台回执。
 
+use crate::app_shell::ui_scale as ui;
 use gpui::{
     AnyElement, AppContext as _, Context, InteractiveElement as _, IntoElement, ParentElement as _,
-    Styled as _, div, px,
+    Styled as _, div,
 };
 use gpui_component::ActiveTheme as _;
 
@@ -98,7 +99,7 @@ impl SettingsView {
                     .debug_selector(|| "settings-learning-clear".to_owned())
                     .w_full()
                     .cursor_pointer()
-                    .rounded(px(4.0))
+                    .rounded(ui::px(4.0))
                     .border_1()
                     .border_color(if state == LearningClearState::Confirm {
                         theme.danger
@@ -234,7 +235,7 @@ impl SettingsView {
                         .debug_selector(|| "settings-learning-retry".to_owned())
                         .w_full()
                         .cursor_pointer()
-                        .rounded(px(4.0))
+                        .rounded(ui::px(4.0))
                         .border_1()
                         .border_color(theme.border)
                         .px_2()
@@ -255,7 +256,7 @@ impl SettingsView {
                         .debug_selector(|| "settings-learning-reset".to_owned())
                         .w_full()
                         .cursor_pointer()
-                        .rounded(px(4.0))
+                        .rounded(ui::px(4.0))
                         .border_1()
                         .border_color(if state == LearningPersistenceState::ResetConfirm {
                             theme.danger

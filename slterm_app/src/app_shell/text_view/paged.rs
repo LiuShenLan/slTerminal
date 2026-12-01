@@ -975,7 +975,8 @@ impl Render for PagedTextView {
         let painted_selection_quads_paint = self.painted_selection_quads.clone();
         let content = canvas(
             move |bounds, window, cx| {
-                let line_height = px(20.0);
+                let font_size = px(crate::app_shell::text_view::effective_editor_font_size_px());
+                let line_height = px((font_size.as_f32() * 1.45).round().max(12.0));
                 let sample = window.text_system().shape_line(
                     "M".into(),
                     font_size,

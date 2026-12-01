@@ -1,10 +1,11 @@
 //! 自绘窗口标题栏：项目级标题、拖拽区与原生最小化/最大化/关闭命中区。
 
+use crate::app_shell::ui_scale as ui;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, ClickEvent, Context, InteractiveElement as _, IntoElement, MouseButton,
     ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
-    WindowControlArea, div, px,
+    WindowControlArea, div,
 };
 use gpui_component::{ActiveTheme as _, Icon, IconName, Sizable as _};
 
@@ -13,7 +14,7 @@ use crate::brand;
 use crate::i18n::Message;
 
 /// 标题栏高度；内容区与窗口几何按此让位。
-pub(super) const TITLE_BAR_HEIGHT: f32 = 36.0;
+pub(crate) const TITLE_BAR_HEIGHT: f32 = 36.0;
 const WINDOW_BUTTON_WIDTH: f32 = 38.0;
 const WINDOW_BUTTON_HEIGHT: f32 = 26.0;
 
@@ -68,7 +69,7 @@ impl AppRoot {
         div()
             .id("titlebar")
             .debug_selector(|| "titlebar".to_owned())
-            .h(px(TITLE_BAR_HEIGHT))
+            .h(crate::app_shell::ui_scale::px(TITLE_BAR_HEIGHT))
             .flex_shrink_0()
             .flex()
             .flex_row()
@@ -76,23 +77,23 @@ impl AppRoot {
             .bg(cx.theme().title_bar)
             .border_b_1()
             .border_color(cx.theme().title_bar_border)
-            .text_size(px(12.0))
+            .text_size(ui::px(12.0))
             .text_color(cx.theme().muted_foreground)
             .child(
                 div()
                     .h_full()
-                    .pl(px(12.0))
-                    .pr(px(10.0))
+                    .pl(ui::px(12.0))
+                    .pr(ui::px(10.0))
                     .flex_shrink_0()
                     .flex()
                     .items_center()
-                    .gap(px(8.0))
+                    .gap(ui::px(8.0))
                     .window_control_area(WindowControlArea::Drag)
                     .child(
                         gpui::img("icons/app-icon.png")
-                            .w(px(16.0))
-                            .h(px(16.0))
-                            .rounded(px(4.0))
+                            .w(ui::px(16.0))
+                            .h(ui::px(16.0))
+                            .rounded(ui::px(4.0))
                             .flex_none(),
                     )
                     .child(brand::NAME),
@@ -127,8 +128,8 @@ impl AppRoot {
                     .flex_shrink_0()
                     .flex()
                     .items_center()
-                    .gap(px(2.0))
-                    .pr(px(8.0))
+                    .gap(ui::px(2.0))
+                    .pr(ui::px(8.0))
                     .child(title_bar_button(
                         TitleBarCommand::Minimize,
                         "titlebar-min",
@@ -234,12 +235,12 @@ fn title_bar_button(
     div()
         .id(SharedString::from(id))
         .debug_selector(move || id.to_owned())
-        .w(px(WINDOW_BUTTON_WIDTH))
-        .h(px(WINDOW_BUTTON_HEIGHT))
+        .w(ui::px(WINDOW_BUTTON_WIDTH))
+        .h(ui::px(WINDOW_BUTTON_HEIGHT))
         .flex()
         .items_center()
         .justify_center()
-        .rounded(px(4.0))
+        .rounded(ui::px(4.0))
         .cursor_pointer()
         .text_color(idle_fg)
         .hover(move |style| style.bg(hover_bg).text_color(hover_fg))

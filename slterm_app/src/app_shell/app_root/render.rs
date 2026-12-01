@@ -9,6 +9,7 @@ use gpui_component::{ActiveTheme as _, button::Button};
 use slterm_split::{DIVIDER_GAP, HIT_SLOP, SplitDirection, SplitTree};
 use slterm_workspace::{LogicalSize, PanelGroupId, ProjectLayout, ViewKey};
 
+use crate::app_shell::ui_scale as ui;
 use crate::i18n::Message;
 
 use super::command_registry::{
@@ -20,7 +21,7 @@ use super::{
     AddProject, AdjustSplitDown, AdjustSplitLeft, AdjustSplitRight, AdjustSplitUp, AppRoot,
     CloseActivePanel, CloseActiveTerminal, FocusActivityBar, FocusNextPanel, FocusPreviousPanel,
     MoveProject, NewTerminal, OpenLayoutMenu, OpenSettings, RenameProject, ShowProjectInExplorer,
-    SplitDown, SplitRight, ToggleSidebar,
+    SplitDown, SplitRight, ToggleSidebar, ZoomUiIn, ZoomUiOut, ZoomUiReset,
 };
 use crate::app_shell::theme::SidebarColors as _;
 
@@ -29,7 +30,7 @@ impl AppRoot {
     pub(super) fn project_viewport(&self, window: &Window) -> LogicalSize {
         let viewport = super::content_viewport_size(window);
         let width = viewport.width
-            - super::sidebar::ACTIVITY_BAR_WIDTH
+            - ui::px(super::sidebar::ACTIVITY_BAR_WIDTH).as_f32()
             - self.visible_sidebar_width(viewport.width);
         LogicalSize::new(width.max(0.0), viewport.height)
     }
@@ -143,14 +144,14 @@ impl AppRoot {
                         SplitDirection::LeftRight => hit
                             .top_0()
                             .bottom_0()
-                            .left(px(-HIT_SLOP))
-                            .w(px(HIT_SLOP * 2.0 + DIVIDER_GAP))
+                            .left(px(-ui::px(HIT_SLOP).as_f32()))
+                            .w(ui::px(HIT_SLOP * 2.0 + DIVIDER_GAP))
                             .cursor_col_resize(),
                         SplitDirection::TopBottom => hit
                             .left_0()
                             .right_0()
-                            .top(px(-HIT_SLOP))
-                            .h(px(HIT_SLOP * 2.0 + DIVIDER_GAP))
+                            .top(px(-ui::px(HIT_SLOP).as_f32()))
+                            .h(ui::px(HIT_SLOP * 2.0 + DIVIDER_GAP))
                             .cursor_row_resize(),
                     })
                     .absolute()
@@ -220,8 +221,8 @@ impl AppRoot {
                     }))
                     .debug_selector(move || format!("app-root-divider-{divider_path}"))
                     .map(|bar| match direction {
-                        SplitDirection::LeftRight => bar.w(px(DIVIDER_GAP)).h_full(),
-                        SplitDirection::TopBottom => bar.h(px(DIVIDER_GAP)).w_full(),
+                        SplitDirection::LeftRight => bar.w(ui::px(DIVIDER_GAP)).h_full(),
+                        SplitDirection::TopBottom => bar.h(ui::px(DIVIDER_GAP)).w_full(),
                     })
                     .bg(cx.theme().border.opacity(0.35))
                     .child(hit);
@@ -380,6 +381,19 @@ impl AppRoot {
 
 impl Render for AppRoot {
     fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+        // 缩放变化时才重建 rem 基准，不在每帧重复测量。
+        let scale_bits = crate::app_shell::ui_scale::ui_scale_bits();
+        if self.applied_ui_scale_bits != scale_bits {
+            self.applied_ui_scale_bits = scale_bits;
+            window.set_rem_size(crate::app_shell::ui_scale::rem_size());
+        }
+        // 视图手势只登记意图；设置校验、持久化与热应用统一在本帧后执行。
+        let intents = crate::app_shell::settings_intents::take_all();
+        if !intents.is_empty() {
+            cx.defer_in(window, move |root, _window, cx| {
+                root.apply_settings_intents(intents, cx);
+            });
+        }
         // Explorer 根接线幂等且只读项目快照；实际后台读取延迟到 effect 周期。
         if self.side_view_roots_generation != Some(self.snapshot_generation) {
             self.side_view_roots_generation = Some(self.snapshot_generation);
@@ -402,6 +416,42 @@ impl Render for AppRoot {
                     cx,
                 ) {
                     log::warn!("打开设置浮层命令失败: {error}");
+                }
+            }))
+            .on_action(cx.listener(|this, _: &ZoomUiIn, window, cx| {
+                if let Err(error) = this.execute_command(
+                    CommandId::ZoomUiIn,
+                    CommandSource::Keyboard,
+                    CommandTarget::Focused,
+                    None,
+                    window,
+                    cx,
+                ) {
+                    log::warn!("放大界面命令失败: {error}");
+                }
+            }))
+            .on_action(cx.listener(|this, _: &ZoomUiOut, window, cx| {
+                if let Err(error) = this.execute_command(
+                    CommandId::ZoomUiOut,
+                    CommandSource::Keyboard,
+                    CommandTarget::Focused,
+                    None,
+                    window,
+                    cx,
+                ) {
+                    log::warn!("缩小界面命令失败: {error}");
+                }
+            }))
+            .on_action(cx.listener(|this, _: &ZoomUiReset, window, cx| {
+                if let Err(error) = this.execute_command(
+                    CommandId::ZoomUiReset,
+                    CommandSource::Keyboard,
+                    CommandTarget::Focused,
+                    None,
+                    window,
+                    cx,
+                ) {
+                    log::warn!("重置界面缩放命令失败: {error}");
                 }
             }))
             .on_action(cx.listener(|this, _: &NewTerminal, window, cx| {

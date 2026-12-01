@@ -2,7 +2,7 @@
 //!
 //! 裁剪(归属见字段节):滚动条 overlay 族(scrollbar_thumb/grab/
 //! drag,随分屏渲染扩)、补全浮层族(08)、
-//! focus_follows_mouse(06 设置键)、Ctrl+滚轮字号缩放(06,保留消费不缩放)。
+//! focus_follows_mouse(06 设置键)、Ctrl+滚轮字号缩放(06,登记设置意图)。
 
 use slterm_terminal::index::{Column, Line, Side};
 
@@ -457,9 +457,23 @@ impl TerminalView {
         cx: &mut Context<'_, Self>,
     ) {
         let delta_y = event.delta.pixel_delta(self.line_height).y.as_f32();
-        // Ctrl+滚轮 = 字号缩放手势位:键域归 06,这里只消费不缩放——
-        // 不消费的话手势会落进下面的滚动逻辑,缩放松手即翻屏。
+        // Ctrl+滚轮只调整终端字号设置，不滚动正文；真实校验、持久化与
+        // 热应用由 AppRoot 经唯一设置通道结算。
         if event.modifiers.control && !event.modifiers.alt && delta_y != 0.0 {
+            if let Some(settings) = cx.try_global::<Settings>() {
+                let steps = if delta_y > 0.0 { 1 } else { -1 };
+                let target = crate::app_shell::settings_intents::stepped_font_size(
+                    settings.font_size_px,
+                    steps,
+                );
+                if target != settings.font_size_px {
+                    crate::app_shell::settings_intents::request(
+                        crate::app_shell::settings_intents::SettingsIntent::TerminalFontSize(
+                            target,
+                        ),
+                    );
+                }
+            }
             cx.stop_propagation();
             return;
         }

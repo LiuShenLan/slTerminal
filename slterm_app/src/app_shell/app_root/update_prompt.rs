@@ -3,9 +3,10 @@
 //! 检查与下载都在后台；提示只读取封闭结果与下载状态，安装经既有
 //! `begin_update_install` 统一关闭守卫。
 
+use crate::app_shell::ui_scale as ui;
 use gpui::{
     AnyElement, Context, FocusHandle, InteractiveElement as _, IntoElement, MouseButton,
-    ParentElement as _, Styled as _, Window, div, px,
+    ParentElement as _, Styled as _, Window, div,
 };
 use gpui_component::ActiveTheme as _;
 
@@ -480,7 +481,7 @@ impl AppRoot {
                     log::warn!("更新提示关闭失败: {error:?}");
                 }
             }))
-            .w(px(520.0))
+            .w(ui::px(520.0))
             .p_4()
             .flex()
             .flex_col()
@@ -506,7 +507,7 @@ impl AppRoot {
                 .child(
                     div()
                         .absolute()
-                        .top(px(110.0))
+                        .top(ui::px(110.0))
                         .left_0()
                         .right_0()
                         .flex()

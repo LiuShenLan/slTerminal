@@ -356,18 +356,20 @@ const fn number(
     )
 }
 
-const fn optional_number(
+const fn number_validated(
     key: &'static str,
     domain: SettingsDomain,
     search_terms: &'static str,
+    default: f64,
+    validator: fn(&Value) -> bool,
 ) -> SettingsKeyDef {
     entry(
         key,
         domain,
         search_terms,
         SettingsValueType::Number,
-        SettingsDefault::Unset,
-        valid_number,
+        SettingsDefault::Number(default),
+        validator,
     )
 }
 
@@ -388,9 +390,20 @@ const fn optional_number_validated(
 }
 
 fn valid_font_size(value: &Value) -> bool {
-    value
-        .as_f64()
-        .is_some_and(|size| size.is_finite() && size.fract() == 0.0 && (8.0..=32.0).contains(&size))
+    value.as_f64().is_some_and(|size| {
+        size.is_finite()
+            && size.fract() == 0.0
+            && (crate::EDITOR_FONT_SIZE_MIN..=crate::EDITOR_FONT_SIZE_MAX).contains(&size)
+    })
+}
+
+fn valid_ui_scale(value: &Value) -> bool {
+    value.as_f64().is_some_and(|scale| {
+        scale.is_finite()
+            && scale.fract() == 0.0
+            && (crate::UI_SCALE_MIN..=crate::UI_SCALE_MAX).contains(&scale)
+            && ((scale - crate::UI_SCALE_MIN) % crate::UI_SCALE_STEP).abs() < f64::EPSILON
+    })
 }
 
 const fn integer(
@@ -408,6 +421,18 @@ const fn integer(
         SettingsDefault::Integer(default),
         validator,
     )
+}
+
+/// 已退休键：注册表不再登记；旧导出/旧备份按已知退役丢弃。
+pub const RETIRED_KEYS: [(&str, &str); 3] = [
+    ("appearance", "ui_font_family"),
+    ("appearance", "ui_font_size"),
+    ("interaction", "ctrl_wheel_font_zoom"),
+];
+
+/// 键名是否属于已退休集合。
+pub fn is_retired(key: &str) -> bool {
+    RETIRED_KEYS.iter().any(|(_, retired)| *retired == key)
 }
 
 /// 全局授权键显式保存，不进入普通导出或恢复默认。
@@ -534,21 +559,27 @@ pub static KEYS: &[SettingsKeyDef] = &[
         SettingsDomain::Appearance,
         "cjk font 中文字体",
     ),
-    key(
-        "ui_font_family",
-        SettingsDomain::Appearance,
-        "ui font 界面字体",
-    ),
-    optional_number(
-        "ui_font_size",
-        SettingsDomain::Appearance,
-        "ui size 界面字号",
-    ),
     optional_number_validated(
         "font_size",
         SettingsDomain::Appearance,
         "font size 字号",
         valid_font_size,
+    ),
+    number_validated(
+        "editor_font_size",
+        SettingsDomain::Appearance,
+        "editor font size 编辑器字号",
+        // 与 EDITOR_FONT_SIZE_DEFAULT 同值；注册表要求 const 字面量。
+        14.0,
+        valid_font_size,
+    ),
+    number_validated(
+        "ui_scale",
+        SettingsDomain::Appearance,
+        "ui scale zoom 界面缩放",
+        // 与 UI_SCALE_DEFAULT 同值；注册表要求 const 字面量。
+        100.0,
+        valid_ui_scale,
     ),
     text(
         "density",
@@ -736,12 +767,6 @@ pub static KEYS: &[SettingsKeyDef] = &[
         "bell 铃声",
         "both",
         valid_bell,
-    ),
-    boolean(
-        "ctrl_wheel_font_zoom",
-        SettingsDomain::Interaction,
-        "ctrl wheel zoom 滚轮缩放",
-        true,
     ),
     boolean("ghost", SettingsDomain::Interaction, "ghost 命令补全", true),
     boolean(
@@ -1147,8 +1172,6 @@ mod registry_tests {
         let optional_fields = [
             ("font_family", SettingsValueType::String),
             ("font_family_cjk", SettingsValueType::String),
-            ("ui_font_family", SettingsValueType::String),
-            ("ui_font_size", SettingsValueType::Number),
             ("font_size", SettingsValueType::Number),
             ("background", SettingsValueType::String),
             ("theme_foreground", SettingsValueType::String),

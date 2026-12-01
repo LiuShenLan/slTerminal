@@ -239,6 +239,26 @@ impl AppRoot {
         cx.notify();
     }
 
+    /// 视图手势意图：逐项经唯一设置应用入口校验并落盘。
+    pub(in crate::app_shell::app_root) fn apply_settings_intents(
+        &mut self,
+        intents: Vec<crate::app_shell::settings_intents::SettingsIntent>,
+        cx: &mut Context<'_, Self>,
+    ) {
+        for intent in intents {
+            use crate::app_shell::settings_intents::SettingsIntent;
+            let (key, value) = match intent {
+                SettingsIntent::EditorFontSize(size) => {
+                    ("editor_font_size", Value::Number(f64::from(size)))
+                }
+                SettingsIntent::TerminalFontSize(size) => {
+                    ("font_size", Value::Number(f64::from(size)))
+                }
+            };
+            self.apply_settings_field(key, value, cx);
+        }
+    }
+
     /// 后台任务配置：只经外部段整段写回，并立即热应用到运行期原子量。
     pub(in crate::app_shell::app_root) fn apply_background_task_field(
         &mut self,
@@ -350,8 +370,12 @@ impl AppRoot {
         let settings = crate::app_shell::config::Settings::from_runtime(&runtime);
         let language = settings.language;
         let tray = settings.tray;
+        crate::app_shell::ui_scale::apply_percent(settings.ui_scale);
+        crate::app_shell::text_view::set_editor_font_size_px(settings.editor_font_size_px);
+        apply_ui_scale_to_windows(cx);
         self.refresh_shell_from_settings(&settings, cx);
         self.apply_settings_to_terminal_views(&settings, cx);
+        self.apply_settings_to_document_views(cx);
         cx.set_global(settings);
         gpui_component::set_locale(language.gpui_component_locale());
         crate::notify::set_language(language);
@@ -408,6 +432,41 @@ impl AppRoot {
             .collect::<Vec<_>>();
         for terminal in terminals {
             terminal.update(cx, |view, cx| view.apply_settings(settings, cx));
+        }
+    }
+
+    /// 内容字号或界面缩放变化后，既有文档视图在下一帧按新度量重绘；
+    /// 隐藏项目同样更新，新建视图直接读取同一全局快照。
+    fn apply_settings_to_document_views(&self, cx: &mut Context<'_, Self>) {
+        let mut editors = Vec::new();
+        let mut markdowns = Vec::new();
+        let mut diffs = Vec::new();
+        let mut pageds = Vec::new();
+        for project in self.projects.values() {
+            for panel in project.read(cx).panels.values() {
+                match &panel.content {
+                    PanelContent::Editor(editor) => editors.push(editor.view.clone()),
+                    PanelContent::Markdown(markdown) => markdowns.push(markdown.view.clone()),
+                    PanelContent::Diff(diff) => diffs.push(diff.clone()),
+                    PanelContent::Paged(paged) => pageds.push(paged.clone()),
+                    PanelContent::Terminal(_)
+                    | PanelContent::GitShow(_)
+                    | PanelContent::Recovery(_)
+                    | PanelContent::Settings(_) => {}
+                }
+            }
+        }
+        for editor in editors {
+            editor.update(cx, |_, cx| cx.notify());
+        }
+        for markdown in markdowns {
+            markdown.update(cx, |_, cx| cx.notify());
+        }
+        for diff in diffs {
+            diff.update(cx, |_, cx| cx.notify());
+        }
+        for paged in pageds {
+            paged.update(cx, |_, cx| cx.notify());
         }
     }
 
@@ -583,5 +642,24 @@ impl AppRoot {
                 )
                 .into_any_element(),
         )
+    }
+}
+
+/// 缩放热应用：rem 基准一次性重建；窗口低于新最小尺寸时扩大并夹到工作区。
+fn apply_ui_scale_to_windows(cx: &mut gpui::App) {
+    let min = crate::app_shell::ui_scale::min_window_size();
+    for handle in cx.windows() {
+        let _ = handle.update(cx, |_, window, cx| {
+            window.set_rem_size(crate::app_shell::ui_scale::rem_size());
+            let bounds = window.bounds();
+            if bounds.size.width >= min.width && bounds.size.height >= min.height {
+                return;
+            }
+            let mut target = bounds.size.max(&min);
+            if let Some(display) = window.display(cx) {
+                target = target.min(&display.visible_bounds().size);
+            }
+            window.resize(target);
+        });
     }
 }

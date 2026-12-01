@@ -1,5 +1,6 @@
 // Explorer 侧栏、右键菜单与粘贴冲突决定面的 GPUI 渲染。
 
+use crate::app_shell::ui_scale as ui;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{AnyElement, Context, IntoElement as _, MouseButton, ParentElement as _, Window};
 use gpui_component::ActiveTheme as _;
@@ -86,7 +87,7 @@ pub(crate) fn render_explorer(view: &mut SideView, cx: &mut Context<'_, SideView
         list = list.child(
             div()
                 .flex_none()
-                .h(px(visible_rows.start as f32 * EXPLORER_ROW_HEIGHT_PX)),
+                .h(ui::px(visible_rows.start as f32 * EXPLORER_ROW_HEIGHT_PX)),
         );
     }
     for (offset, row) in rows[visible_rows.clone()].iter().enumerate() {
@@ -116,8 +117,8 @@ pub(crate) fn render_explorer(view: &mut SideView, cx: &mut Context<'_, SideView
         let editing_input = editing.then(|| inline_input.clone()).flatten();
         let mut row_element = div()
             .id(("explorer-row", index))
-            .h(px(22.0))
-            .pl(px(indent))
+            .h(ui::px(EXPLORER_ROW_HEIGHT_PX))
+            .pl(ui::px(indent))
             .flex()
             .items_center()
             .when(selected || multi, |element| element.bg(selection))
@@ -179,8 +180,8 @@ pub(crate) fn render_explorer(view: &mut SideView, cx: &mut Context<'_, SideView
         list = list.child(row_element);
     }
     if visible_rows.end < rows.len() {
-        list = list.child(div().flex_none().h(px(
-            (rows.len() - visible_rows.end) as f32 * EXPLORER_ROW_HEIGHT_PX
+        list = list.child(div().flex_none().h(ui::px(
+            (rows.len() - visible_rows.end) as f32 * EXPLORER_ROW_HEIGHT_PX,
         )));
     }
 
@@ -188,9 +189,9 @@ pub(crate) fn render_explorer(view: &mut SideView, cx: &mut Context<'_, SideView
         .id("explorer-header")
         .flex()
         .items_center()
-        .gap(px(4.0))
-        .h(px(super::super::sidebar_ui::SIDEBAR_HEADER_HEIGHT))
-        .px(px(super::super::sidebar_ui::SIDEBAR_HEADER_PADDING_X));
+        .gap(ui::px(4.0))
+        .h(ui::px(super::super::sidebar_ui::SIDEBAR_HEADER_HEIGHT))
+        .px(ui::px(super::super::sidebar_ui::SIDEBAR_HEADER_PADDING_X));
     if let Some(label) = status_label {
         header = header.child(
             div()
@@ -271,8 +272,8 @@ fn render_explorer_menu(view: &mut SideView, cx: &mut Context<'_, SideView>) -> 
     let mut menu = div()
         .id("explorer-menu")
         .absolute()
-        .right(px(8.0))
-        .bottom(px(8.0))
+        .right(ui::px(8.0))
+        .bottom(ui::px(8.0))
         .max_h_full()
         .overflow_y_scroll()
         .flex()
@@ -531,14 +532,14 @@ pub(crate) fn render_explorer_paste_dialog(
             .child(
                 div()
                     .absolute()
-                    .top(px(90.0))
+                    .top(ui::px(90.0))
                     .left_0()
                     .right_0()
                     .flex()
                     .justify_center()
                     .child(
                         div()
-                            .w(px(520.0))
+                            .w(ui::px(520.0))
                             .p_4()
                             .flex()
                             .flex_col()

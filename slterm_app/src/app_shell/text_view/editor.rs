@@ -62,7 +62,7 @@ use super::{
     CloseEditorCompletion, CloseEditorGoto, CloseEditorSearch, CompleteEditor, FindEditor,
     FindNextEditor, FindPreviousEditor, GoToLineEditor, IndentEditor, OutdentEditor, SaveAsFile,
     SaveFile, SelectDown, SelectLeft, SelectRight, SelectUp, ToggleFoldEditor, editor_font_size_px,
-    zoom_editor_font_size,
+    effective_editor_font_size_px, zoom_editor_font_size,
 };
 
 /// 一次同步提交成功后回投的只读正文快照。
@@ -1355,7 +1355,7 @@ impl DocumentTextView {
         let muted = theme.muted_foreground;
         let background = theme.background;
         // 全局编辑器字号独立于终端字号；指纹变化驱动布局缓存失效。
-        let font_size = px(editor_font_size_px());
+        let font_size = px(effective_editor_font_size_px());
         let fingerprint = ThemeFingerprint {
             foreground,
             accent,

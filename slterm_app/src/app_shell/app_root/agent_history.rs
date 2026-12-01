@@ -3,6 +3,7 @@
 //! 扫描与归属仍由 AppRoot 单点持有；本视图只渲染快照、维护瞬态选中与
 //! 持久分组展开／滚动，不读盘、不启动终端。
 
+use crate::app_shell::ui_scale as ui;
 use std::path::PathBuf;
 
 use gpui::prelude::FluentBuilder as _;
@@ -576,7 +577,7 @@ pub(super) fn render_agent_history(
     let query = runtime.query();
     let scroll_handle = runtime.scroll_handle.clone();
     if let Some(scroll) = runtime.restored_scroll.take() {
-        scroll_handle.set_offset(gpui::point(px(0.0), px(-(scroll as f32))));
+        scroll_handle.set_offset(gpui::point(ui::px(0.0), px(-(scroll as f32))));
     }
     let selected = runtime.selected.clone();
     let scan_state = runtime.scan_state;
@@ -596,8 +597,8 @@ pub(super) fn render_agent_history(
     if let Some(input) = filter_input {
         panel = panel.child(
             div()
-                .h(px(super::sidebar_ui::SIDEBAR_HEADER_HEIGHT))
-                .px(px(super::sidebar_ui::SIDEBAR_HEADER_PADDING_X))
+                .h(ui::px(super::sidebar_ui::SIDEBAR_HEADER_HEIGHT))
+                .px(ui::px(super::sidebar_ui::SIDEBAR_HEADER_PADDING_X))
                 .flex()
                 .items_center()
                 .gap_1()
@@ -698,7 +699,7 @@ pub(super) fn render_agent_history(
         list = list.child(
             div()
                 .id("agent-history-quarantine-open")
-                .h(px(22.0))
+                .h(ui::px(22.0))
                 .px_2()
                 .flex()
                 .items_center()
@@ -876,7 +877,7 @@ fn render_group_header(
     let label_selector = format!("{selector}-label");
     div()
         .id(selector)
-        .h(px(22.0))
+        .h(ui::px(22.0))
         .px_2()
         .flex()
         .items_center()
@@ -929,7 +930,7 @@ fn render_history_row(
     let right_source = entry.row.source_path.clone();
     div()
         .id(("agent-history-row", index))
-        .h(px(40.0))
+        .h(ui::px(40.0))
         .px_2()
         .py_1()
         .flex()
@@ -974,16 +975,16 @@ fn render_history_row(
                 .child(
                     div()
                         .debug_selector(move || logo_selector.clone())
-                        .size(px(16.0))
+                        .size(ui::px(16.0))
                         .flex_shrink_0()
                         .child(match logo {
                             Some(path) => gpui::svg()
                                 .path(path)
-                                .size(px(16.0))
+                                .size(ui::px(16.0))
                                 .text_color(cx.theme().foreground)
                                 .into_any_element(),
                             None => gpui_component::Icon::new(gpui_component::IconName::Bot)
-                                .size(px(16.0))
+                                .size(ui::px(16.0))
                                 .text_color(cx.theme().muted_foreground)
                                 .into_any_element(),
                         }),
@@ -1017,7 +1018,7 @@ fn render_history_row(
                 .child(
                     div()
                         .debug_selector(move || time_selector.clone())
-                        .w(px(72.0))
+                        .w(ui::px(72.0))
                         .flex_shrink_0()
                         .text_xs()
                         .text_right()

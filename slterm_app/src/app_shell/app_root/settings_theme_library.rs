@@ -3,9 +3,10 @@
 //! 列表来自唯一 `ThemeLibraryStore`；导入、改名与删除都在后台执行，
 //! 前台只持有行快照与封闭文案。当前主题删除前必须先另选，导入失败零写入。
 
+use crate::app_shell::ui_scale as ui;
 use gpui::{
     AnyElement, AppContext as _, Context, Entity, FocusHandle, InteractiveElement as _,
-    IntoElement, MouseButton, ParentElement as _, Styled as _, Window, div, px,
+    IntoElement, MouseButton, ParentElement as _, Styled as _, Window, div,
 };
 use gpui_component::ActiveTheme as _;
 use gpui_component::input::{Input, InputState};
@@ -641,12 +642,11 @@ impl AppRoot {
                         root.select_theme_library_theme(select_id.clone(), builtin, cx);
                     }),
                 )
-                .child(
-                    div()
-                        .w(px(14.0))
-                        .text_xs()
-                        .child(if row.active { "✓" } else { "–" }),
-                )
+                .child(div().w(ui::px(14.0)).text_xs().child(if row.active {
+                    "✓"
+                } else {
+                    "–"
+                }))
                 .child(div().text_sm().child(row.name.clone()))
                 .child(
                     div()
@@ -828,7 +828,7 @@ impl AppRoot {
                     log::warn!("主题库对话框关闭失败: {error:?}");
                 }
             }))
-            .w(px(520.0))
+            .w(ui::px(520.0))
             .p_4()
             .flex()
             .flex_col()
@@ -847,7 +847,7 @@ impl AppRoot {
                 .child(
                     div()
                         .absolute()
-                        .top(px(90.0))
+                        .top(ui::px(90.0))
                         .left_0()
                         .right_0()
                         .flex()

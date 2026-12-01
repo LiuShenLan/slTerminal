@@ -87,10 +87,20 @@ pub(crate) fn reset_editor_font_size_for_test() {
     set_editor_font_size_px(DEFAULT_EDITOR_FONT_SIZE_PX);
 }
 
+/// 有效编辑器字号 = 基准 × 界面缩放；布局、命中与 Paged 共用。
+pub(crate) fn effective_editor_font_size_px() -> f32 {
+    editor_font_size_px() * crate::app_shell::ui_scale::ui_scale()
+}
+
 /// Ctrl+滚轮按整像素步进缩放；方向与滚动一致（向上放大）。
+/// 基准字号即时生效，同时登记持久化意图，由 AppRoot 经唯一设置通道落盘。
 pub(crate) fn zoom_editor_font_size(steps: i32) -> f32 {
     let current = editor_font_size_px();
-    set_editor_font_size_px(current + steps as f32)
+    let size = set_editor_font_size_px(current + steps as f32);
+    crate::app_shell::settings_intents::request(
+        crate::app_shell::settings_intents::SettingsIntent::EditorFontSize(size),
+    );
+    size
 }
 
 /// 专用文本视图的键盘合同；复制键不与终端中断争用。

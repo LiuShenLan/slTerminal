@@ -4,7 +4,7 @@
 
 use gpui::{
     AnyElement, AppContext as _, Context, Entity, Focusable as _, InteractiveElement as _,
-    IntoElement as _, ParentElement as _, Styled as _, Subscription, Window, div, px,
+    IntoElement as _, ParentElement as _, Styled as _, Subscription, Window, div,
 };
 use gpui_component::ActiveTheme as _;
 use gpui_component::h_flex;
@@ -121,7 +121,7 @@ impl DocumentTextView {
                 div()
                     .id("editor-goto-input")
                     .debug_selector(|| "editor-goto-input".to_owned())
-                    .w(px(160.0))
+                    .w(crate::app_shell::ui_scale::px(160.0))
                     .child(Input::new(&goto.input)),
             );
         if let Some(message) = &goto.message {

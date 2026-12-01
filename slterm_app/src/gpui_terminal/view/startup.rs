@@ -234,7 +234,7 @@ impl TerminalView {
                     settings.font_italic_family.clone(),
                     settings.font_bold_italic_family.clone(),
                 ],
-                px(settings.font_size_px),
+                px(settings.effective_terminal_font_size_px()),
                 Arc::new(settings.palette.clone()),
                 settings.term_config(),
                 settings.copy_on_select,

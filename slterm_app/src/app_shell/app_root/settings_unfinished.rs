@@ -3,10 +3,11 @@
 //! 本区只读运行期事实并复用既有重试／写通道；不进入静态字段表，
 //! 因此页级「恢复默认」不会清理这些事实。
 
+use crate::app_shell::ui_scale as ui;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, Context, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _,
-    Styled as _, WeakEntity, div, px,
+    Styled as _, WeakEntity, div,
 };
 use gpui_component::ActiveTheme as _;
 use slterm_workspace::SideViewId;
@@ -113,7 +114,7 @@ pub(super) fn render_unfinished_panel(
     }
     Some(
         panel
-            .child(div().h(px(1.0)).w_full().bg(cx.theme().border))
+            .child(div().h(ui::px(1.0)).w_full().bg(cx.theme().border))
             .into_any_element(),
     )
 }

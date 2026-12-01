@@ -4,9 +4,10 @@
 //! 选择、解密预览与维护请求登记，实际替换在启动维护期执行。口令只在
 //! 本次任务内存中存在，失败与成功都不进入日志或通知正文。
 
+use crate::app_shell::ui_scale as ui;
 use gpui::{
     AnyElement, AppContext as _, Context, Entity, FocusHandle, InteractiveElement as _,
-    IntoElement, MouseButton, ParentElement as _, Styled as _, Window, div, px,
+    IntoElement, MouseButton, ParentElement as _, Styled as _, Window, div,
 };
 use gpui_component::ActiveTheme as _;
 use gpui_component::input::{Input, InputState};
@@ -690,7 +691,7 @@ impl AppRoot {
                     )
                     .child(
                         div()
-                            .w(px(14.0))
+                            .w(ui::px(14.0))
                             .text_xs()
                             .text_color(if selected {
                                 cx.theme().accent
@@ -988,7 +989,7 @@ impl AppRoot {
                     log::warn!("备份对话框关闭失败: {error:?}");
                 }
             }))
-            .w(px(460.0))
+            .w(ui::px(460.0))
             .p_4()
             .flex()
             .flex_col()
@@ -1007,7 +1008,7 @@ impl AppRoot {
                 .child(
                     div()
                         .absolute()
-                        .top(px(90.0))
+                        .top(ui::px(90.0))
                         .left_0()
                         .right_0()
                         .flex()

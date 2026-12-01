@@ -1109,6 +1109,9 @@ impl AppRoot {
     ) -> Result<PanelId, AppRootError> {
         self.ensure_project_snapshot_command_allowed()?;
         self.require_active_project(spec.new_terminal.project_id)?;
+        // 核心最小组合尺寸以 100% 逻辑单位定义；校验前把实际视口换算回去。
+        let mut spec = spec;
+        spec.viewport = crate::app_shell::ui_scale::to_logical_units(spec.viewport);
         let (candidate, record) = self.snapshot.with_split_terminal(spec)?;
         self.launch_candidate(candidate, record, false, window, cx)
     }

@@ -3,12 +3,13 @@
 //! 配置读取、命名空间校验与设置写盘都在后台；Hooks 探测与安装/卸载同为
 //! 阻塞 I/O，前台只读取快照、提交显式设置值并展示脱敏状态。
 
+use crate::app_shell::ui_scale as ui;
 use std::time::Instant;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, AppContext as _, Context, InteractiveElement as _, IntoElement, MouseButton,
-    ParentElement as _, SharedString, Styled as _, Window, div, px,
+    ParentElement as _, SharedString, Styled as _, Window, div,
 };
 use gpui_component::ActiveTheme as _;
 use gpui_component::input::{Input, InputState};
@@ -318,8 +319,8 @@ fn render_agent_hook_controls(
                 .child(
                     div()
                         .id(SharedString::from(format!("settings-agent-{slug}-toggle")))
-                        .w(px(36.0))
-                        .h(px(20.0))
+                        .w(ui::px(36.0))
+                        .h(ui::px(20.0))
                         .rounded_full()
                         .border_1()
                         .border_color(if is_enabled {
@@ -347,10 +348,10 @@ fn render_agent_hook_controls(
                         )
                         .child(
                             div()
-                                .size(px(14.0))
-                                .m(px(3.0))
+                                .size(ui::px(14.0))
+                                .m(ui::px(3.0))
                                 .rounded_full()
-                                .when(is_enabled, |dot| dot.ml(px(19.0)))
+                                .when(is_enabled, |dot| dot.ml(ui::px(19.0)))
                                 .bg(if is_enabled {
                                     cx.theme().accent
                                 } else {
@@ -373,7 +374,7 @@ fn render_agent_hook_controls(
                 .id("settings-open-agent-roots")
                 .mb_2()
                 .px_2()
-                .h(px(22.0))
+                .h(ui::px(22.0))
                 .flex()
                 .items_center()
                 .rounded_md()
@@ -422,7 +423,7 @@ fn render_agent_hook_controls(
                 .id("settings-agents-refresh")
                 .mb_2()
                 .px_2()
-                .h(px(22.0))
+                .h(ui::px(22.0))
                 .flex()
                 .items_center()
                 .rounded_md()
@@ -1072,7 +1073,7 @@ fn render_agent_basic_config(
             ))
             .debug_selector(move || format!("settings-agent-cli-{slug}"))
             .px_2()
-            .h(px(22.0))
+            .h(ui::px(22.0))
             .flex()
             .items_center()
             .rounded_md()
@@ -1107,7 +1108,7 @@ fn render_agent_basic_config(
             ))
             .debug_selector(move || format!("settings-agent-display-{id}"))
             .px_2()
-            .h(px(22.0))
+            .h(ui::px(22.0))
             .flex()
             .items_center()
             .rounded_md()
@@ -1207,7 +1208,7 @@ fn render_agent_basic_config(
             .id(gpui::ElementId::Name(outer_id.clone().into()))
             .debug_selector(move || outer_id.clone())
             .px_2()
-            .h(px(20.0))
+            .h(ui::px(20.0))
             .flex()
             .items_center()
             .gap_1()
@@ -1291,7 +1292,7 @@ fn render_agent_basic_config(
                 .id(gpui::ElementId::Name(id.into()))
                 .debug_selector(move || id.to_owned())
                 .px_2()
-                .h(px(22.0))
+                .h(ui::px(22.0))
                 .flex()
                 .items_center()
                 .rounded_md()

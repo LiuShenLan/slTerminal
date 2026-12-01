@@ -1,8 +1,9 @@
 //! 应用内通知保留面：进程级错误与警告独立于系统 toast 与桌面开关。
 
+use crate::app_shell::ui_scale as ui;
 use gpui::{
     AnyElement, Context, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _,
-    Styled as _, div, px,
+    Styled as _, div,
 };
 use gpui_component::ActiveTheme as _;
 
@@ -47,9 +48,9 @@ impl AppRoot {
         Some(
             div()
                 .absolute()
-                .top(px(8.0))
-                .left(px(0.0))
-                .right(px(0.0))
+                .top(ui::px(8.0))
+                .left(ui::px(0.0))
+                .right(ui::px(0.0))
                 .flex()
                 .flex_col()
                 .items_center()
@@ -70,7 +71,7 @@ impl AppRoot {
                     let id = notice.id;
                     div()
                         .id(("in-app-notice", id))
-                        .max_w(px(560.0))
+                        .max_w(ui::px(560.0))
                         .flex()
                         .flex_row()
                         .items_start()

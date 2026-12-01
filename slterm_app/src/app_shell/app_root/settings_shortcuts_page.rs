@@ -1,8 +1,9 @@
 //! 设置中心快捷键页：目录行、录制、覆盖、解绑、冲突与坏值修复。
 
+use crate::app_shell::ui_scale as ui;
 use gpui::{
     AnyElement, Context, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
-    Styled as _, div, px,
+    Styled as _, div,
 };
 use gpui_component::ActiveTheme as _;
 
@@ -85,7 +86,7 @@ impl SettingsView {
                 .flex_col()
                 .gap_1()
                 .p_2()
-                .rounded(px(4.0))
+                .rounded(ui::px(4.0))
                 .border_1()
                 .border_color(theme.danger)
                 .child(

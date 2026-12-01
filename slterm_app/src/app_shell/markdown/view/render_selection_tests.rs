@@ -324,6 +324,81 @@ fn markdown_inline_formula_stays_between_surrounding_text(cx: &mut TestAppContex
     );
 }
 
+/// 行内公式的排版字号必须乘以界面缩放；位图缓存键随缩放变化。
+#[gpui::test]
+fn markdown_inline_formula_scales_with_the_ui_scale(cx: &mut TestAppContext) {
+    let source = "前 $x$ 后\n";
+    let view = selection_view(cx, source);
+    let owner = view.downgrade();
+    // 关闭真实公式服务：只有预置的缩放键位图能让公式元素出现。
+    view.update(cx, |view, _| view.render_services.formulas = None);
+    crate::app_shell::ui_scale::set_ui_scale(1.5);
+    let mut window = open_selection_window(cx, view.clone(), source);
+    let scale = window.update(|window, _| window.scale_factor());
+    // 生产渲染按 16 × 1.5 请求；预置同一键的位图，测试只验证真实渲染命中了该键。
+    let key = view.update(cx, |view, cx| {
+        let color = cx.global::<Settings>().editor_theme.foreground;
+        view.ensure_formula(0, "x", false, 24.0, scale, color, &owner, cx)
+    });
+    view.update(cx, |view, _| {
+        view.formula_failures.remove(&key);
+        view.formula_tasks.remove(&key);
+        view.formula_images.insert(key, bitmap(3));
+    });
+    window.refresh().unwrap();
+    window.update(|window, cx| {
+        window.draw(cx).clear(cx);
+    });
+    assert!(
+        window.debug_bounds("markdown-inline-formula").is_some(),
+        "公式渲染必须使用缩放后的字号作为缓存键"
+    );
+    crate::app_shell::ui_scale::set_ui_scale(1.0);
+}
+
+/// 全局缩放变化后旧缩放的公式位图必须释放，不得按缩放档累积。
+#[gpui::test]
+fn markdown_formula_cache_resets_when_the_ui_scale_changes(cx: &mut TestAppContext) {
+    let source = "前 $x$ 后\n";
+    let view = selection_view(cx, source);
+    let owner = view.downgrade();
+    view.update(cx, |view, _| view.render_services.formulas = None);
+    crate::app_shell::ui_scale::set_ui_scale(1.0);
+    let mut window = open_selection_window(cx, view.clone(), source);
+    let scale = window.update(|window, _| window.scale_factor());
+    let key = view.update(cx, |view, cx| {
+        let color = cx.global::<Settings>().editor_theme.foreground;
+        view.ensure_formula(0, "x", false, 16.0, scale, color, &owner, cx)
+    });
+    view.update(cx, |view, _| {
+        view.formula_failures.remove(&key);
+        view.formula_tasks.remove(&key);
+        view.formula_images.insert(key, bitmap(3));
+    });
+    window.refresh().unwrap();
+    window.update(|window, cx| {
+        window.draw(cx).clear(cx);
+    });
+    view.read_with(&window, |view, _| {
+        assert!(view.formula_images.contains_key(&key));
+    });
+
+    crate::app_shell::ui_scale::set_ui_scale(1.5);
+    // 直接走生产 Render 入口：缩放变化必须在绘制前释放旧缩放位图。
+    window.update(|window, cx| {
+        view.update(cx, |view, cx| {
+            let _ = view.render(window, cx);
+        });
+    });
+    view.read_with(&window, |view, _| {
+        assert!(
+            !view.formula_images.contains_key(&key),
+            "缩放变化必须释放旧缩放的公式位图"
+        );
+    });
+    crate::app_shell::ui_scale::set_ui_scale(1.0);
+}
+
 /// 安全 HTML 块：结构、srcset 首个候选与链接点击都必须在真实渲染路径上生效。
 #[gpui::test]
 fn safe_html_block_renders_details_image_and_clickable_link(cx: &mut TestAppContext) {

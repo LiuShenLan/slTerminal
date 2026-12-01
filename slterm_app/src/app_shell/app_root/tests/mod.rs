@@ -64,6 +64,7 @@ mod terminal_restore;
 mod theme_library;
 mod titlebar;
 mod tray_snapshot;
+mod ui_scale;
 mod update_prompt;
 mod view_tasks;
 mod window_geometry;

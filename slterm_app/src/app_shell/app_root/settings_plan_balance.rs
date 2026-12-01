@@ -4,6 +4,7 @@
 //! 本模块只负责运行期协调：注册表订阅驱动、凭据读写、迟到回执代次与
 //! 封闭文案。凭据值只在保存任务内以即用即焚句柄存在，不进入日志或 DTO。
 
+use crate::app_shell::ui_scale as ui;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
@@ -11,7 +12,7 @@ use std::time::{Duration, SystemTime};
 use gpui::Focusable as _;
 use gpui::{
     AnyElement, AppContext as _, Context, Entity, FocusHandle, InteractiveElement as _,
-    IntoElement, MouseButton, ParentElement as _, Styled as _, Window, div, px,
+    IntoElement, MouseButton, ParentElement as _, Styled as _, Window, div,
 };
 use gpui_component::ActiveTheme as _;
 use gpui_component::input::{Input, InputState};
@@ -771,7 +772,7 @@ impl AppRoot {
                     log::warn!("套餐余量对话框关闭失败: {error:?}");
                 }
             }))
-            .w(px(560.0))
+            .w(ui::px(560.0))
             .p_4()
             .flex()
             .flex_col()
@@ -790,7 +791,7 @@ impl AppRoot {
                 .child(
                     div()
                         .absolute()
-                        .top(px(90.0))
+                        .top(ui::px(90.0))
                         .left_0()
                         .right_0()
                         .flex()

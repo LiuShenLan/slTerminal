@@ -3,9 +3,10 @@
 //! 决定面只描述事实与动作；保存、快照提交、PTY 停止与清理仍由各作用域
 //! 既有命令链执行，本模块不另建关闭通道。
 
+use crate::app_shell::ui_scale as ui;
 use gpui::{
     AnyElement, Context, FocusHandle, InteractiveElement as _, IntoElement, KeyDownEvent,
-    ParentElement as _, Styled as _, Window, div, px,
+    ParentElement as _, Styled as _, Window, div,
 };
 use gpui_component::ActiveTheme as _;
 use slterm_workspace::ClosePhase;
@@ -806,7 +807,7 @@ impl AppRoot {
                     log::warn!("关闭失败决定面稍后处理失败: {error:?}");
                 }
             }))
-            .w(px(460.0))
+            .w(ui::px(460.0))
             .p_4()
             .flex()
             .flex_col()

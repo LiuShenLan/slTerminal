@@ -9,7 +9,7 @@ use std::sync::mpsc::{SyncSender, sync_channel};
 use gpui::{
     AnyElement, App, AppContext as _, Bounds, Context, Entity, Focusable as _, Hsla,
     InteractiveElement as _, IntoElement as _, ParentElement as _, Pixels, ShapedLine, Styled as _,
-    Subscription, Task, Window, div, point, px, size,
+    Subscription, Task, Window, div, point, size,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::{Input, InputEvent, InputState};
@@ -670,7 +670,7 @@ impl DocumentTextView {
         let counter = div()
             .id("editor-find-count")
             .debug_selector(|| "editor-find-count".to_owned())
-            .min_w(px(48.0))
+            .min_w(crate::app_shell::ui_scale::px(48.0))
             .text_center()
             .text_xs()
             .text_color(cx.theme().muted_foreground)
@@ -687,7 +687,7 @@ impl DocumentTextView {
                 div()
                     .id("editor-find-input")
                     .debug_selector(|| "editor-find-input".to_owned())
-                    .w(px(200.0))
+                    .w(crate::app_shell::ui_scale::px(200.0))
                     .child(Input::new(&search.find_input)),
             )
             .child(counter)
@@ -782,7 +782,7 @@ impl DocumentTextView {
                         div()
                             .id("editor-replace-input")
                             .debug_selector(|| "editor-replace-input".to_owned())
-                            .w(px(160.0))
+                            .w(crate::app_shell::ui_scale::px(160.0))
                             .child(Input::new(&search.replace_input)),
                     )
                     .child(

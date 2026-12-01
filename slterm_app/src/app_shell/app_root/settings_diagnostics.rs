@@ -3,9 +3,10 @@
 //! 默认导出只含环境、健康、脱敏日志尾与端点发现元数据；完整路径必须
 //! 由用户显式勾选，且不进入通知或日志。
 
+use crate::app_shell::ui_scale as ui;
 use gpui::{
     AnyElement, Context, FocusHandle, InteractiveElement as _, IntoElement, MouseButton,
-    ParentElement as _, Styled as _, Window, div, px,
+    ParentElement as _, Styled as _, Window, div,
 };
 use gpui_component::ActiveTheme as _;
 
@@ -305,7 +306,7 @@ impl AppRoot {
                     )
                     .child(
                         div()
-                            .w(px(14.0))
+                            .w(ui::px(14.0))
                             .text_xs()
                             .text_color(if dialog.include_full_paths {
                                 cx.theme().accent
@@ -406,7 +407,7 @@ impl AppRoot {
                     log::warn!("诊断对话框关闭失败: {error:?}");
                 }
             }))
-            .w(px(420.0))
+            .w(ui::px(420.0))
             .p_4()
             .flex()
             .flex_col()
@@ -425,7 +426,7 @@ impl AppRoot {
                 .child(
                     div()
                         .absolute()
-                        .top(px(110.0))
+                        .top(ui::px(110.0))
                         .left_0()
                         .right_0()
                         .flex()

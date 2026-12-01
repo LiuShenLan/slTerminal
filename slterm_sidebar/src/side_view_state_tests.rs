@@ -957,9 +957,8 @@ fn agent_history_repair_migrates_explicit_legacy_collapse() {
 /// AgentHistory 未来版本不得被修复器降级改写。
 #[test]
 fn agent_history_repair_rejects_future_version() {
-    let raw = format!(
-        r#"{{"version":2,"projects":[],"paths":[],"path_unknown_expanded":true,"scroll":0.0}}"#
-    );
+    let raw = r#"{"version":2,"projects":[],"paths":[],"path_unknown_expanded":true,"scroll":0.0}"#
+        .to_owned();
     assert!(matches!(
         recover_raw(SideViewId::AgentHistory, &raw),
         ViewStateRecovery::UnsupportedVersion

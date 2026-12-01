@@ -3,13 +3,14 @@
 //! 文件 I/O 只在后台执行体运行；前台持有草稿文本与诊断，保存前由
 //! `HooksDocument` 在锁内重读并比较基线指纹，外部修改零写入。
 
+use crate::app_shell::ui_scale as ui;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, App, Context, InteractiveElement as _, IntoElement, MouseButton,
-    ParentElement as _, SharedString, Styled as _, Window, div, px,
+    ParentElement as _, SharedString, Styled as _, Window, div,
 };
 use gpui_component::ActiveTheme as _;
 use gpui_component::input::Input;
@@ -295,7 +296,7 @@ pub(super) fn render_hooks_page(
             div()
                 .id(SharedString::from(format!("settings-hooks-layer-{slug}")))
                 .px_2()
-                .h(px(22.0))
+                .h(ui::px(22.0))
                 .flex()
                 .items_center()
                 .rounded_md()
@@ -333,7 +334,7 @@ pub(super) fn render_hooks_page(
             div()
                 .id(SharedString::from(format!("settings-hooks-mode-{slug}")))
                 .px_2()
-                .h(px(22.0))
+                .h(ui::px(22.0))
                 .flex()
                 .items_center()
                 .rounded_md()
@@ -392,7 +393,7 @@ pub(super) fn render_hooks_page(
         .then(|| {
             input.map(|input| {
                 div()
-                    .h(px(300.0))
+                    .h(ui::px(300.0))
                     .border_1()
                     .border_color(cx.theme().border)
                     .debug_selector(|| "settings-hooks-editor".to_owned())
@@ -556,7 +557,7 @@ pub(super) fn render_hooks_page(
                     div()
                         .id("settings-hooks-save")
                         .px_2()
-                        .h(px(24.0))
+                        .h(ui::px(24.0))
                         .flex()
                         .items_center()
                         .rounded_md()
@@ -585,7 +586,7 @@ pub(super) fn render_hooks_page(
                     div()
                         .id("settings-hooks-discard")
                         .px_2()
-                        .h(px(24.0))
+                        .h(ui::px(24.0))
                         .flex()
                         .items_center()
                         .rounded_md()
@@ -614,7 +615,7 @@ pub(super) fn render_hooks_page(
                     div()
                         .id("settings-hooks-reload")
                         .px_2()
-                        .h(px(24.0))
+                        .h(ui::px(24.0))
                         .flex()
                         .items_center()
                         .rounded_md()

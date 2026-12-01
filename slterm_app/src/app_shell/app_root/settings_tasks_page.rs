@@ -3,10 +3,11 @@
 //! 任务元数据只来自 `background_tasks` 注册表；启停提交经 AppRoot 的
 //! 唯一设置写通道，页面不缓存任务状态或另建配置通道。
 
+use crate::app_shell::ui_scale as ui;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, Context, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _,
-    Styled as _, div, px,
+    Styled as _, div,
 };
 use std::collections::BTreeMap;
 
@@ -105,7 +106,7 @@ impl SettingsView {
                                                 .debug_selector(move || {
                                                     format!("settings-task-interval-{task_id}")
                                                 })
-                                                .w(px(72.0))
+                                                .w(ui::px(72.0))
                                                 .child(
                                                     self.task_inputs
                                                         .get(task_id)
@@ -167,8 +168,8 @@ impl SettingsView {
                                 format!("settings-task-toggle-{task_id}").into(),
                             ))
                             .debug_selector(move || format!("settings-task-toggle-{task_id}"))
-                            .w(px(40.0))
-                            .h(px(20.0))
+                            .w(ui::px(40.0))
+                            .h(ui::px(20.0))
                             .rounded_full()
                             .cursor_pointer()
                             .bg(if enabled {

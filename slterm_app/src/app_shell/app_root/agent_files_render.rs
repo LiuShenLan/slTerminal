@@ -1,9 +1,10 @@
 //! Agent 文件树渲染：根行、可见行、「未发现」组与重扫按钮。
 
+use crate::app_shell::ui_scale as ui;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     Context, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _,
-    StatefulInteractiveElement as _, Styled as _, div, px,
+    StatefulInteractiveElement as _, Styled as _, div,
 };
 use gpui_component::ActiveTheme as _;
 use gpui_component::input::Input;
@@ -21,12 +22,12 @@ fn agent_logo(path: Option<&'static str>, color: gpui::Hsla) -> gpui::AnyElement
     if let Some(path) = path {
         return gpui::svg()
             .path(path)
-            .size(px(14.0))
+            .size(ui::px(14.0))
             .text_color(color)
             .into_any_element();
     }
     gpui_component::Icon::new(gpui_component::IconName::Bot)
-        .size(px(14.0))
+        .size(ui::px(14.0))
         .text_color(color)
         .into_any_element()
 }
@@ -104,8 +105,8 @@ pub(super) fn render_agent_files(
     if let Some(input) = filter_input {
         panel = panel.child(
             div()
-                .h(px(super::sidebar_ui::SIDEBAR_HEADER_HEIGHT))
-                .px(px(super::sidebar_ui::SIDEBAR_HEADER_PADDING_X))
+                .h(ui::px(super::sidebar_ui::SIDEBAR_HEADER_HEIGHT))
+                .px(ui::px(super::sidebar_ui::SIDEBAR_HEADER_PADDING_X))
                 .flex()
                 .items_center()
                 .debug_selector(|| "agent-files-filter".to_owned())
@@ -432,7 +433,7 @@ pub(super) fn render_agent_files(
                     )
                     .child(
                         div()
-                            .w(px(220.0))
+                            .w(ui::px(220.0))
                             .debug_selector(|| "agent-files-menu-input".to_owned())
                             .child(Input::new(&input_entity)),
                     )
@@ -596,7 +597,7 @@ pub(super) fn render_agent_files(
         list = list.child(
             div()
                 .id(("agent-files-root", root_index))
-                .h(px(22.0))
+                .h(ui::px(22.0))
                 .px_2()
                 .flex()
                 .items_center()
@@ -664,8 +665,8 @@ pub(super) fn render_agent_files(
             list = list.child(
                 div()
                     .id(("agent-files-row", root_index * 4096 + row_index))
-                    .h(px(22.0))
-                    .pl(px(16.0 + row.depth as f32 * 12.0))
+                    .h(ui::px(22.0))
+                    .pl(ui::px(16.0 + row.depth as f32 * 12.0))
                     .flex()
                     .items_center()
                     .min_w_0()
@@ -721,7 +722,7 @@ pub(super) fn render_agent_files(
         list = list.child(
             div()
                 .id("agent-files-missing-group")
-                .h(px(22.0))
+                .h(ui::px(22.0))
                 .px_2()
                 .flex()
                 .items_center()
@@ -768,7 +769,7 @@ pub(super) fn render_agent_files(
                 };
                 let mut row = div()
                     .id(("agent-files-missing-row", index))
-                    .h(px(22.0))
+                    .h(ui::px(22.0))
                     .px_2()
                     .flex()
                     .items_center()
@@ -805,7 +806,7 @@ pub(super) fn render_agent_files(
 
     let mut rescan = div()
         .id("agent-files-rescan")
-        .h(px(28.0))
+        .h(ui::px(28.0))
         .px_2()
         .flex()
         .items_center()

@@ -1,11 +1,12 @@
 //! Diff 行内模式的着色行渲染：语法 span、词级区间与行内背景。
 
+use crate::app_shell::ui_scale as ui;
 use std::ops::Range;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, Context, Font, Hsla, InteractiveElement as _, IntoElement as _, ParentElement as _,
-    SharedString, StatefulInteractiveElement as _, Styled as _, StyledText, TextRun, div, px,
+    SharedString, StatefulInteractiveElement as _, Styled as _, StyledText, TextRun, div,
 };
 use gpui_component::ActiveTheme as _;
 use slterm_document::DiffPairKind;
@@ -221,7 +222,7 @@ fn inline_line_runs(
 
 fn number_slot(line: Option<usize>) -> AnyElement {
     div()
-        .w(px(44.0))
+        .w(ui::px(44.0))
         .flex_none()
         .text_right()
         .child(line.map(|line| (line + 1).to_string()).unwrap_or_default())

@@ -27,6 +27,21 @@ pub fn default_settings_tree(tree: &Value) -> Value {
             section.retain(|(name, _)| name != def.key);
         }
     }
+    // 退休键不再登记；恢复默认仍显式删除，避免旧值长期遗留。
+    for (segment, key) in keys::RETIRED_KEYS {
+        if let Some(section) = restored
+            .object_mut()
+            .and_then(|members| {
+                members
+                    .iter_mut()
+                    .find(|(name, _)| name == segment)
+                    .map(|(_, value)| value)
+            })
+            .and_then(|section| section.object_mut())
+        {
+            section.retain(|(name, _)| name != key);
+        }
+    }
     restored
 }
 
@@ -38,6 +53,37 @@ mod reset_tests {
 
     fn raw(value: &Value) -> RawSettings {
         RawSettings::from_json_bytes(json::to_string_pretty(value).as_bytes())
+    }
+
+    /// 恢复默认同时删除已退休键，但保留真正未知的用户键。
+    #[test]
+    fn reset_removes_retired_ui_keys_and_keeps_unknown() {
+        let tree = json::parse(
+            br#"{
+  "appearance": {"ui_font_family": "Arial", "ui_font_size": 18, "user_custom": 7},
+  "interaction": {"ctrl_wheel_font_zoom": false}
+}"#,
+        )
+        .unwrap();
+        let mut restored = default_settings_tree(&tree);
+        let appearance = restored
+            .object_mut()
+            .and_then(|members| members.iter().find(|(name, _)| name == "appearance"))
+            .map(|(_, value)| value)
+            .unwrap();
+        assert_eq!(appearance.get("ui_font_family"), None);
+        assert_eq!(appearance.get("ui_font_size"), None);
+        assert_eq!(
+            appearance.get("user_custom"),
+            Some(&Value::Number(7.0)),
+            "未知用户键必须保留"
+        );
+        let interaction = restored
+            .object_mut()
+            .and_then(|members| members.iter().find(|(name, _)| name == "interaction"))
+            .map(|(_, value)| value)
+            .unwrap();
+        assert_eq!(interaction.get("ctrl_wheel_font_zoom"), None);
     }
 
     #[test]

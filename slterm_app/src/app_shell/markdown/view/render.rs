@@ -198,12 +198,12 @@ fn render_search(view: &MarkdownView, cx: &mut Context<'_, MarkdownView>) -> Opt
                 div()
                     .id("markdown-search-input")
                     .debug_selector(|| "markdown-search-input".to_string())
-                    .w(px(220.0))
+                    .w(crate::app_shell::ui_scale::px(220.0))
                     .child(Input::new(&input)),
             )
             .child(
                 div()
-                    .min_w(px(40.0))
+                    .min_w(crate::app_shell::ui_scale::px(40.0))
                     .text_center()
                     .text_xs()
                     .text_color(cx.theme().muted_foreground)
@@ -244,7 +244,7 @@ fn render_toolbar(
     };
     h_flex()
         .id("markdown-toolbar")
-        .h(px(36.0))
+        .h(crate::app_shell::ui_scale::px(36.0))
         .flex_shrink_0()
         .px_2()
         .gap_1()
@@ -279,7 +279,7 @@ fn render_toolbar(
             div()
                 .id("markdown-zoom-reset")
                 .debug_selector(|| "markdown-zoom-reset".to_owned())
-                .min_w(px(48.0))
+                .min_w(crate::app_shell::ui_scale::px(48.0))
                 .text_center()
                 .text_xs()
                 .cursor_pointer()
@@ -345,8 +345,8 @@ fn render_document(view: &MarkdownView, cx: &mut Context<'_, MarkdownView>) -> A
             .child(language.text(Message::EditorMarkdownLoading))
             .child(
                 div()
-                    .h(px(2.0))
-                    .w(px(120.0))
+                    .h(crate::app_shell::ui_scale::px(2.0))
+                    .w(crate::app_shell::ui_scale::px(120.0))
                     .rounded_full()
                     .bg(cx.theme().accent.opacity(0.35)),
             )
@@ -399,7 +399,7 @@ fn render_document(view: &MarkdownView, cx: &mut Context<'_, MarkdownView>) -> A
                     .into_any_element(),
                 None => div()
                     .id(("markdown-block-pending", index))
-                    .min_h(px(24.0 * zoom))
+                    .min_h(px(24.0 * zoom * crate::app_shell::ui_scale::ui_scale()))
                     .into_any_element(),
             }
         }))
@@ -424,16 +424,21 @@ fn render_block(
         .id(("markdown-block", index))
         .debug_selector(move || block_selector.clone())
         .w_full()
-        .max_w(px(900.0 * zoom))
+        .max_w(px(900.0 * zoom * crate::app_shell::ui_scale::ui_scale()))
         .mx_auto()
-        .py(px(6.0 * zoom))
-        .text_size(px(16.0 * zoom))
+        .py(px(6.0 * zoom * crate::app_shell::ui_scale::ui_scale()))
+        .text_size(px(16.0 * zoom * super::super::super::ui_scale::ui_scale()))
         .line_height(relative(1.55))
         .text_color(theme.foreground);
     match block.kind() {
         MarkdownBlockKind::FrontMatter => div().into_any_element(),
         MarkdownBlockKind::ThematicBreak => base
-            .child(div().h(px(1.0)).w_full().bg(theme.border))
+            .child(
+                div()
+                    .h(crate::app_shell::ui_scale::px(1.0))
+                    .w_full()
+                    .bg(theme.border),
+            )
             .into_any_element(),
         MarkdownBlockKind::Code(code) => {
             let scroll = scrolls.borrow_mut().entry(index).or_default().clone();
@@ -466,7 +471,7 @@ fn render_block(
             base.child(
                 div()
                     .w_full()
-                    .rounded(px(5.0))
+                    .rounded(crate::app_shell::ui_scale::px(5.0))
                     .bg(theme.muted)
                     .p_3()
                     .font_family(theme.mono_font_family.clone())
@@ -481,8 +486,16 @@ fn render_block(
             let scale = window.scale_factor();
             let image = owner
                 .update(cx, |view, cx| {
-                    let key =
-                        view.ensure_formula(index, &source, true, 18.0, scale, color, owner, cx);
+                    let key = view.ensure_formula(
+                        index,
+                        &source,
+                        true,
+                        18.0 * crate::app_shell::ui_scale::ui_scale(),
+                        scale,
+                        color,
+                        owner,
+                        cx,
+                    );
                     view.formula(key)
                 })
                 .ok()
@@ -536,7 +549,7 @@ fn render_block(
                             let alignment = table.alignments().get(column).copied();
                             cells = cells.child(
                                 div()
-                                    .w(px(160.0 * zoom))
+                                    .w(px(160.0 * zoom * crate::app_shell::ui_scale::ui_scale()))
                                     .flex_shrink_0()
                                     .p_2()
                                     .border_1()
@@ -625,7 +638,9 @@ fn render_block(
                             .child(marker),
                     )
                 })
-                .text_size(px(font_size * zoom))
+                .text_size(px(font_size
+                    * zoom
+                    * crate::app_shell::ui_scale::ui_scale()))
                 .when(
                     matches!(block.kind(), MarkdownBlockKind::Heading(_)),
                     |block| block.font_semibold(),
@@ -741,7 +756,9 @@ fn render_nested_block(
             );
             div()
                 .font_semibold()
-                .text_size(px(24.0 - f32::from((*depth).saturating_sub(1).min(4)) * 2.0))
+                .text_size(px((24.0
+                    - f32::from((*depth).saturating_sub(1).min(4)) * 2.0)
+                    * crate::app_shell::ui_scale::ui_scale()))
                 .child(content)
                 .into_any_element()
         }
@@ -750,7 +767,7 @@ fn render_nested_block(
             div()
                 .debug_selector(move || selector.clone())
                 .w_full()
-                .rounded(px(5.0))
+                .rounded(crate::app_shell::ui_scale::px(5.0))
                 .bg(theme.muted)
                 .p_2()
                 .font_family(theme.mono_font_family.clone())
@@ -774,7 +791,7 @@ fn render_nested_block(
                         block.id().index(),
                         source,
                         true,
-                        18.0,
+                        18.0 * crate::app_shell::ui_scale::ui_scale(),
                         scale,
                         color,
                         owner,
@@ -823,7 +840,7 @@ fn render_nested_block(
             .into_any_element(),
         MarkdownNestedBlock::ThematicBreak => div()
             .my_1()
-            .h(px(1.0))
+            .h(crate::app_shell::ui_scale::px(1.0))
             .w_full()
             .bg(theme.border)
             .into_any_element(),
@@ -848,7 +865,7 @@ fn render_nested_table(
             let alignment = table.alignments().get(column).copied();
             cells = cells.child(
                 div()
-                    .w(px(140.0))
+                    .w(crate::app_shell::ui_scale::px(140.0))
                     .flex_shrink_0()
                     .p_1()
                     .border_1()
@@ -922,7 +939,11 @@ fn render_list_item(
         .w_full()
         .items_start()
         .gap_2()
-        .child(div().min_w(px(28.0)).child(marker))
+        .child(
+            div()
+                .min_w(crate::app_shell::ui_scale::px(28.0))
+                .child(marker),
+        )
         .child(children)
         .into_any_element()
 }
@@ -1051,7 +1072,7 @@ fn inline_image_element(
         .flatten();
     let placeholder = div()
         .p_1()
-        .rounded(px(4.0))
+        .rounded(crate::app_shell::ui_scale::px(4.0))
         .border_1()
         .border_color(cx.theme().border)
         .text_xs()
@@ -1076,7 +1097,7 @@ fn inline_image_element(
         })
         .child(if let Some(image) = image {
             gpui::img(image)
-                .max_h(px(160.0))
+                .max_h(crate::app_shell::ui_scale::px(160.0))
                 .max_w_full()
                 .object_fit(gpui::ObjectFit::Contain)
                 .into_any_element()
@@ -1100,7 +1121,7 @@ fn inline_formula_element(
     div()
         .debug_selector(|| "markdown-inline-formula".to_owned())
         .flex_shrink_0()
-        .mb(px(2.0))
+        .mb(crate::app_shell::ui_scale::px(2.0))
         .child(
             gpui::img(image)
                 .w(px(width))
@@ -1196,7 +1217,7 @@ fn html_image_element(
         .flatten();
     let mut placeholder = div()
         .p_1()
-        .rounded(px(4.0))
+        .rounded(crate::app_shell::ui_scale::px(4.0))
         .border_1()
         .border_color(cx.theme().border)
         .text_xs()
@@ -1228,7 +1249,7 @@ fn html_image_element(
             })
             .child(if let Some(image) = image {
                 let mut element = gpui::img(image)
-                    .max_h(px(160.0))
+                    .max_h(crate::app_shell::ui_scale::px(160.0))
                     .max_w_full()
                     .object_fit(gpui::ObjectFit::Contain);
                 if let Some(width) = width {
@@ -1336,9 +1357,15 @@ fn html_flow_text(
     let mut wrapper = div();
     if style.sub {
         // 位图文本运行不支持基线偏移，用相对定位与较小字号近似上下标。
-        wrapper = wrapper.relative().top(px(3.0)).text_size(px(12.0));
+        wrapper = wrapper
+            .relative()
+            .top(crate::app_shell::ui_scale::px(3.0))
+            .text_size(px(12.0 * crate::app_shell::ui_scale::ui_scale()));
     } else if style.sup {
-        wrapper = wrapper.relative().top(px(-5.0)).text_size(px(12.0));
+        wrapper = wrapper
+            .relative()
+            .top(crate::app_shell::ui_scale::px(-5.0))
+            .text_size(px(12.0 * crate::app_shell::ui_scale::ui_scale()));
     }
     if let Some(selector) = link_selector {
         wrapper = wrapper.debug_selector(move || selector.clone());
@@ -1375,7 +1402,7 @@ fn collect_html_flow(
                 MarkdownHtmlTag::Hr => output.push(HtmlFlowItem::Block(
                     div()
                         .my_2()
-                        .h(px(1.0))
+                        .h(crate::app_shell::ui_scale::px(1.0))
                         .w_full()
                         .bg(cx.theme().border)
                         .into_any_element(),
@@ -1515,7 +1542,7 @@ fn html_details_element(
     let selector = format!("markdown-html-details-{}", block.id().index());
     div()
         .debug_selector(move || selector.clone())
-        .rounded(px(5.0))
+        .rounded(crate::app_shell::ui_scale::px(5.0))
         .border_1()
         .border_color(cx.theme().border)
         .p_2()
@@ -1557,7 +1584,13 @@ fn html_flow_element(
             }
             HtmlFlowItem::Break => {
                 // 满宽零高项把后续行内内容推到下一行
-                inline.push(div().w_full().h(px(0.0)).flex_shrink_0().into_any_element());
+                inline.push(
+                    div()
+                        .w_full()
+                        .h(crate::app_shell::ui_scale::px(0.0))
+                        .flex_shrink_0()
+                        .into_any_element(),
+                );
             }
             HtmlFlowItem::Inline(element) => inline.push(element),
             HtmlFlowItem::Text { text, style } => {
@@ -1680,7 +1713,7 @@ fn rich_text(
                         block.id().index(),
                         inline.text(),
                         false,
-                        16.0,
+                        16.0 * crate::app_shell::ui_scale::ui_scale(),
                         scale_factor,
                         math_color,
                         owner,
@@ -1790,7 +1823,7 @@ fn render_outline(view: &MarkdownView, cx: &mut Context<'_, MarkdownView>) -> An
         // 按标题深度缩进，让大纲保留文档层级。
         let indent = f32::from(heading.depth().saturating_sub(1)) * 12.0;
         headings = headings.child(
-            div().pl(px(indent)).child(
+            div().pl(crate::app_shell::ui_scale::px(indent)).child(
                 Button::new(("markdown-heading", index))
                     .debug_selector(move || format!("markdown-heading-{index}"))
                     .label(heading.text().to_owned())
@@ -1806,17 +1839,17 @@ fn render_outline(view: &MarkdownView, cx: &mut Context<'_, MarkdownView>) -> An
         .id("markdown-outline")
         .debug_selector(|| "markdown-outline".to_owned())
         .absolute()
-        .top(px(0.0))
-        .right(px(0.0))
-        .bottom(px(0.0))
-        .w(px(240.0))
+        .top(crate::app_shell::ui_scale::px(0.0))
+        .right(crate::app_shell::ui_scale::px(0.0))
+        .bottom(crate::app_shell::ui_scale::px(0.0))
+        .w(crate::app_shell::ui_scale::px(240.0))
         .flex_shrink_0()
         .bg(cx.theme().background)
         .border_l_1()
         .border_color(cx.theme().border)
         .child(
             div()
-                .h(px(32.0))
+                .h(crate::app_shell::ui_scale::px(32.0))
                 .px_3()
                 .flex()
                 .items_center()

@@ -1,8 +1,9 @@
 //! 侧栏统一空态与头部度量：所有侧栏共用同一居中容器与层级。
 
+use crate::app_shell::ui_scale as ui;
 use gpui::{
     AnyElement, Context, InteractiveElement as _, IntoElement, ParentElement as _,
-    StatefulInteractiveElement as _, Styled as _, div, px,
+    StatefulInteractiveElement as _, Styled as _, div,
 };
 use gpui_component::ActiveTheme as _;
 use slterm_workspace::SideViewId;
@@ -46,7 +47,7 @@ pub(super) fn empty_state_container(cx: &Context<'_, SideView>) -> gpui::Div {
         .items_center()
         .justify_center()
         .gap_2()
-        .px(px(SIDEBAR_HEADER_PADDING_X))
+        .px(ui::px(SIDEBAR_HEADER_PADDING_X))
         .text_center()
         .text_sm()
         .text_color(cx.theme().muted_foreground)

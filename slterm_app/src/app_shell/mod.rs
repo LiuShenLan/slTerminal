@@ -69,6 +69,10 @@ pub(crate) mod text_view;
 // 外部文件系统事件监听(树根递归 + 打开文件父目录;有界唤醒前台)。
 pub(crate) mod fs_watch;
 pub(crate) mod theme;
+// 界面缩放换算层：全部界面逻辑尺寸与字体经同一系数。
+pub(crate) mod ui_scale;
+// 视图手势到设置写通道的意图队列。
+pub(crate) mod settings_intents;
 // 窗口视效 + 壁纸:模糊材质/透明度纪律/有界壁纸加载。
 mod shell_events;
 #[allow(dead_code)] // 预览与设置消费归设置、主题与恢复阶段。
@@ -531,6 +535,9 @@ fn run_shell_once(
     // 设置与自定义主题在进入 GPUI 事件循环前只读一次：启动回调内不得做
     // 文件 I/O，首帧只消费已构建的快照。
     let (startup_settings, settings_warning) = config::Settings::load_with_warning();
+    // 首帧前应用持久化缩放与编辑器字号，避免先闪现默认值再跳变。
+    ui_scale::apply_percent(startup_settings.ui_scale);
+    text_view::set_editor_font_size_px(startup_settings.editor_font_size_px);
     // Windows 集成端口:启动静默判定与设置页对账共用同一真实实例。
     let windows: std::sync::Arc<dyn crate::platform::windows_integration::WindowsIntegration> =
         std::sync::Arc::new(crate::platform::windows_integration::SystemWindowsIntegration);

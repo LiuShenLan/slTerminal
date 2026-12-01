@@ -41,6 +41,10 @@ pub struct Settings {
     pub font_bold_italic_family: String,
     /// GPUI 逻辑像素(1pt = 4/3 px @96dpi)。
     pub font_size_px: f32,
+    /// 界面缩放百分比（整数 50–200）；布局经统一换算层消费。
+    pub ui_scale: f32,
+    /// 编辑器字号基准（逻辑像素）；实际字号 = 基准 × 界面缩放。
+    pub editor_font_size_px: f32,
     pub ligatures: bool,
     /// 暗色单份(仅暗色定位;)。
     pub palette: Palette,
@@ -128,6 +132,16 @@ impl Default for Settings {
 }
 
 impl Settings {
+    /// 界面缩放系数（1.0 = 100%）。
+    pub fn ui_scale_factor(&self) -> f32 {
+        self.ui_scale / 100.0
+    }
+
+    /// 终端有效字号 = 基准 × 界面缩放。
+    pub fn effective_terminal_font_size_px(&self) -> f32 {
+        self.font_size_px * self.ui_scale_factor()
+    }
+
     /// 生产入口:读 settings.json 并折算为消费视图。读取失败(权限/IO)
     /// 不把故障升级成启动失败——记录告警后回默认值,损坏三态的主文件
     /// quarantine 已在读通道内完成。
@@ -207,6 +221,8 @@ impl Settings {
             font_italic_family: family.clone(),
             font_bold_italic_family: family,
             font_size_px: runtime.font_size_px.unwrap_or(DEFAULT_FONT_SIZE_PX),
+            ui_scale: runtime.ui_scale,
+            editor_font_size_px: runtime.editor_font_size_px,
             ligatures: runtime.ligatures.enabled(None),
             editor_theme: editor_theme::editor_theme_tokens(runtime.theme.reviewed_palette(), &ui),
             ui_colors: ui,
@@ -365,6 +381,11 @@ mod config_tests {
             assert_eq!(family, crate::app_shell::assets::REQUIRED_FONT_FAMILY);
         }
         assert_eq!(settings.font_size_px, 14.0);
+        assert_eq!(settings.ui_scale, slterm_settings::UI_SCALE_DEFAULT);
+        assert_eq!(
+            settings.editor_font_size_px,
+            slterm_settings::EDITOR_FONT_SIZE_DEFAULT
+        );
         assert!(settings.ligatures);
         assert!(!settings.copy_on_select);
         assert_eq!(settings.scroll_speed, 1.0);
@@ -374,7 +395,7 @@ mod config_tests {
     fn runtime_values_feed_the_shell_view() {
         let runtime = runtime(
             r#"{
-                "appearance": {"font_family": "Cascadia Mono", "font_size": 18, "background": "112233"},
+                "appearance": {"font_family": "Cascadia Mono", "font_size": 18, "background": "112233", "ui_scale": 150, "editor_font_size": 16},
                 "scrolling": {"scroll_speed": 2.5},
                 "interaction": {"ligatures": "off", "copy_on_select": true, "document_autosave": true, "accept": "right", "bell": "visual"},
                 "session": {"startup_directory": "C:\\work"},
@@ -386,6 +407,8 @@ mod config_tests {
         assert_eq!(settings.font_family, "Cascadia Mono");
         assert_eq!(settings.font_bold_family, "Cascadia Mono");
         assert_eq!(settings.font_size_px, 18.0);
+        assert_eq!(settings.ui_scale, 150.0);
+        assert_eq!(settings.editor_font_size_px, 16.0);
         assert!(!settings.ligatures, "off 档必须关闭连字");
         assert!(settings.copy_on_select);
         assert!(settings.document_autosave);

@@ -1,10 +1,11 @@
 //! 构建输出目录项目的启动提示：只识别根与显示名都指向应用目录的项目。
 
+use crate::app_shell::ui_scale as ui;
 use std::path::Path;
 
 use gpui::{
     AnyElement, Context, FocusHandle, InteractiveElement as _, IntoElement, MouseButton,
-    ParentElement as _, Styled as _, Window, div, px,
+    ParentElement as _, Styled as _, Window, div,
 };
 use gpui_component::ActiveTheme as _;
 use slterm_path::CanonicalPath;
@@ -142,7 +143,7 @@ impl AppRoot {
                     log::warn!("应用目录项目提示取消失败: {error:?}");
                 }
             }))
-            .w(px(460.0))
+            .w(ui::px(460.0))
             .p_4()
             .flex()
             .flex_col()
@@ -214,7 +215,7 @@ impl AppRoot {
                 .child(
                     div()
                         .absolute()
-                        .top(px(120.0))
+                        .top(ui::px(120.0))
                         .left_0()
                         .right_0()
                         .flex()

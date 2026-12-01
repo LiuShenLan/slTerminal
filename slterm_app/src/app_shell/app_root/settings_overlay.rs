@@ -3,6 +3,7 @@
 //! 页面内容由 `settings_controls` 的字段表驱动：标量控件实时写运行值与
 //! 唯一写队列，AppRoot 负责全局快照热应用与字段级副作用。
 
+use crate::app_shell::ui_scale as ui;
 use std::collections::BTreeMap;
 use std::time::Instant;
 
@@ -10,8 +11,7 @@ use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, EventEmitter, Focusable as _,
     InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton, ParentElement as _, Render,
-    StatefulInteractiveElement as _, Styled as _, Subscription, WeakEntity, Window, div, px,
-    relative,
+    StatefulInteractiveElement as _, Styled as _, Subscription, WeakEntity, Window, div, relative,
 };
 use gpui_component::ActiveTheme as _;
 use gpui_component::input::{Input, InputEvent, InputState};
@@ -740,8 +740,8 @@ impl SettingsView {
                     .id(gpui::ElementId::Name(
                         format!("settings-toggle-{key}").into(),
                     ))
-                    .w(px(36.0))
-                    .h(px(20.0))
+                    .w(ui::px(36.0))
+                    .h(ui::px(20.0))
                     .rounded_full()
                     .border_1()
                     .border_color(if enabled {
@@ -762,10 +762,10 @@ impl SettingsView {
                     )
                     .child(
                         div()
-                            .size(px(14.0))
-                            .m(px(3.0))
+                            .size(ui::px(14.0))
+                            .m(ui::px(3.0))
                             .rounded_full()
-                            .when(enabled, |dot| dot.ml(px(19.0)))
+                            .when(enabled, |dot| dot.ml(ui::px(19.0)))
                             .bg(if enabled {
                                 cx.theme().accent
                             } else {
@@ -795,7 +795,7 @@ impl SettingsView {
                             format!("settings-choice-{key}-{pill_key}").into(),
                         ))
                         .px_2()
-                        .h(px(22.0))
+                        .h(ui::px(22.0))
                         .flex()
                         .items_center()
                         .rounded_md()
@@ -859,7 +859,7 @@ impl SettingsView {
                                 format!("settings-step-down-{key}").into(),
                             ))
                             .px_2()
-                            .h(px(22.0))
+                            .h(ui::px(22.0))
                             .flex()
                             .items_center()
                             .rounded_md()
@@ -877,7 +877,7 @@ impl SettingsView {
                     )
                     .child(
                         div()
-                            .min_w(px(44.0))
+                            .min_w(ui::px(44.0))
                             .text_center()
                             .text_sm()
                             .text_color(cx.theme().foreground)
@@ -889,7 +889,7 @@ impl SettingsView {
                                 format!("settings-step-up-{key}").into(),
                             ))
                             .px_2()
-                            .h(px(22.0))
+                            .h(ui::px(22.0))
                             .flex()
                             .items_center()
                             .rounded_md()
@@ -910,7 +910,7 @@ impl SettingsView {
             SettingsControl::Text | SettingsControl::Color => {
                 let input = self.inputs.get(key).expect("文本字段的输入实体必须已创建");
                 div()
-                    .w(px(220.0))
+                    .w(ui::px(220.0))
                     .debug_selector(move || format!("settings-field-{key}-input"))
                     .child(Input::new(input))
                     .into_any_element()
@@ -1129,7 +1129,7 @@ impl Render for SettingsView {
                 .id(gpui::ElementId::Name(
                     format!("settings-page-{slug}").into(),
                 ))
-                .h(px(24.0))
+                .h(ui::px(24.0))
                 .px_2()
                 .flex()
                 .items_center()
@@ -1342,7 +1342,7 @@ impl Render for SettingsView {
                     .min_h_0()
                     .child(
                         div()
-                            .w(px(180.0))
+                            .w(ui::px(180.0))
                             .flex()
                             .flex_col()
                             .border_r_1()

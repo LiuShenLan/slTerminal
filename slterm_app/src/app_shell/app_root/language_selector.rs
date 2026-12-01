@@ -1,9 +1,9 @@
 //! Editor 语言选择器：使用 AppRoot 唯一的模态焦点与语法共享链。
 
+use crate::app_shell::ui_scale as ui;
 use gpui::{
     AnyElement, Context, DismissEvent, Entity, Focusable as _, InteractiveElement as _,
     IntoElement, ParentElement as _, Pixels, Point, Subscription, Window, anchored, deferred, div,
-    px,
 };
 use gpui_component::menu::{PopupMenu, PopupMenuItem};
 use slterm_document::LanguageId;
@@ -195,7 +195,7 @@ impl AppRoot {
         Some(
             deferred(
                 anchored()
-                    .snap_to_window_with_margin(px(8.0))
+                    .snap_to_window_with_margin(ui::px(8.0))
                     .position(state.position)
                     .child(
                         div()

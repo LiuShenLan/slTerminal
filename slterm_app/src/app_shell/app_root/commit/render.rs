@@ -1,9 +1,10 @@
 //! Commit 侧栏渲染：分组标题、行选中态与只读投影。
 
+use crate::app_shell::ui_scale as ui;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, Context, InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent,
-    ParentElement as _, StatefulInteractiveElement as _, Styled as _, div, px,
+    ParentElement as _, StatefulInteractiveElement as _, Styled as _, div,
 };
 use gpui_component::ActiveTheme as _;
 
@@ -96,7 +97,7 @@ pub(in crate::app_shell::app_root) fn render_commit(
         list = list.child(
             div()
                 .id(("commit-group", index))
-                .h(px(22.0))
+                .h(ui::px(22.0))
                 .px_2()
                 .flex()
                 .items_center()
@@ -138,8 +139,8 @@ pub(in crate::app_shell::app_root) fn render_commit(
             list = list.child(
                 div()
                     .id(("commit-row", index * 1024 + row_index))
-                    .h(px(22.0))
-                    .pl(px(16.0))
+                    .h(ui::px(22.0))
+                    .pl(ui::px(16.0))
                     .flex()
                     .items_center()
                     .min_w_0()
@@ -181,9 +182,9 @@ pub(in crate::app_shell::app_root) fn render_commit(
         .id("commit-header")
         .flex()
         .items_center()
-        .gap(px(4.0))
-        .h(px(super::super::sidebar_ui::SIDEBAR_HEADER_HEIGHT))
-        .px(px(super::super::sidebar_ui::SIDEBAR_HEADER_PADDING_X));
+        .gap(ui::px(4.0))
+        .h(ui::px(super::super::sidebar_ui::SIDEBAR_HEADER_HEIGHT))
+        .px(ui::px(super::super::sidebar_ui::SIDEBAR_HEADER_PADDING_X));
     if let Some(input) = filter_input {
         header = header.child(
             div()

@@ -328,7 +328,8 @@ impl TerminalView {
     /// 变化只重绘。
     pub fn apply_settings(&mut self, settings: &Settings, cx: &mut Context<'_, Self>) {
         let font_changed = self.font.family.as_ref() != settings.font_family.as_str()
-            || (self.font_size.as_f32() - settings.font_size_px).abs() > f32::EPSILON
+            || (self.font_size.as_f32() - settings.effective_terminal_font_size_px()).abs()
+                > f32::EPSILON
             || self.ligatures != settings.ligatures;
         let dark_before = self.palette.is_dark();
         self.font = mono_font(
@@ -355,7 +356,7 @@ impl TerminalView {
             FontStyle::Italic,
             settings.ligatures,
         );
-        self.font_size = px(settings.font_size_px);
+        self.font_size = px(settings.effective_terminal_font_size_px());
         self.ligatures = settings.ligatures;
         self.copy_on_select = settings.copy_on_select;
         self.completion_style = settings.completion_style;
@@ -1485,8 +1486,8 @@ impl Render for TerminalView {
             // 网格因此不贴边;padding 区点击由 grid_point 的钳制兜底。
             // 注意:startup_geometry 的 chrome 垂直量(34+16+16+2)与本
             // padding 同链——改这里必须同步改 windowing/startup_geometry.rs。
-            .py(px(8.0))
-            .px(px(12.0))
+            .py(crate::app_shell::ui_scale::px(8.0))
+            .px(crate::app_shell::ui_scale::px(12.0))
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(Self::on_terminal_tab))
             .on_action(cx.listener(Self::on_terminal_back_tab))
@@ -1518,8 +1519,8 @@ impl Render for TerminalView {
                         .id("slterm-terminal-search")
                         .debug_selector(|| "slterm-terminal-search".to_owned())
                         .absolute()
-                        .top(px(8.0))
-                        .right(px(8.0))
+                        .top(crate::app_shell::ui_scale::px(8.0))
+                        .right(crate::app_shell::ui_scale::px(8.0))
                         .px_2()
                         .py_1()
                         .rounded_md()
@@ -1544,20 +1545,20 @@ impl Render for TerminalView {
                 .id("slterm-bottom-stack")
                 .debug_selector(|| "slterm-bottom-stack".to_owned())
                 .absolute()
-                .bottom(px(8.0))
-                .left(px(8.0))
-                .right(px(8.0))
+                .bottom(crate::app_shell::ui_scale::px(8.0))
+                .left(crate::app_shell::ui_scale::px(8.0))
+                .right(crate::app_shell::ui_scale::px(8.0))
                 .flex()
                 .flex_col()
                 .items_start()
-                .gap(px(8.0));
+                .gap(crate::app_shell::ui_scale::px(8.0));
             // 补全弹窗:与 ghost 同源候选;渲染只读状态。
             if !self.suggest.completion_items.is_empty() {
                 let mut list = div()
                     .id("slterm-completion-popup")
                     .debug_selector(|| "slterm-completion-popup".to_owned())
-                    .w(px(420.0))
-                    .max_h(px(220.0))
+                    .w(crate::app_shell::ui_scale::px(420.0))
+                    .max_h(crate::app_shell::ui_scale::px(220.0))
                     .overflow_hidden()
                     .rounded_md()
                     .border_1()

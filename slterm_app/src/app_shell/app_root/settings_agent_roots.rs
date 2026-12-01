@@ -4,9 +4,10 @@
 //! 通道路盘；只有写盘成功才采纳运行值与视图同步。所有路径选择与
 //! 校验都在后台执行。
 
+use crate::app_shell::ui_scale as ui;
 use gpui::{
     AnyElement, AppContext as _, Context, Entity, FocusHandle, InteractiveElement as _,
-    IntoElement, MouseButton, ParentElement as _, Styled as _, Window, div, px,
+    IntoElement, MouseButton, ParentElement as _, Styled as _, Window, div,
 };
 use gpui_component::ActiveTheme as _;
 use gpui_component::input::{Input, InputState};
@@ -754,7 +755,7 @@ impl AppRoot {
                         ))
                         .debug_selector(move || format!("agent-root-runtime-chip-{index}"))
                         .px_2()
-                        .h(px(20.0))
+                        .h(ui::px(20.0))
                         .flex()
                         .items_center()
                         .gap_1()
@@ -853,7 +854,7 @@ impl AppRoot {
                             .gap_2()
                             .child(
                                 div()
-                                    .w(px(200.0))
+                                    .w(ui::px(200.0))
                                     .debug_selector(|| "agent-root-runtime-input".to_owned())
                                     .child(Input::new(&dialog.runtime_input)),
                             )
@@ -946,7 +947,7 @@ impl AppRoot {
                     log::warn!("Agent 根对话框关闭失败: {error:?}");
                 }
             }))
-            .w(px(620.0))
+            .w(ui::px(620.0))
             .p_4()
             .flex()
             .flex_col()
@@ -965,7 +966,7 @@ impl AppRoot {
                 .child(
                     div()
                         .absolute()
-                        .top(px(90.0))
+                        .top(ui::px(90.0))
                         .left_0()
                         .right_0()
                         .flex()

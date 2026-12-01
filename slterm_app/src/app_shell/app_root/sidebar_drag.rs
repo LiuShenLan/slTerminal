@@ -13,6 +13,11 @@ const SIDE_BUTTON_GAP: f32 = 4.0;
 const ACTIVITY_BAR_PADDING: f32 = 8.0;
 const SIDE_DRAG_THRESHOLD: f32 = 4.0;
 
+/// 100% 逻辑尺寸换算为实际像素；几何计算与渲染共用同一系数。
+fn sc(value: f32) -> f32 {
+    crate::app_shell::ui_scale::px(value).as_f32()
+}
+
 /// 活动栏与侧栏内容区的真实拖拽几何；所有命中与高亮共用同一来源。
 #[derive(Clone, Copy, Debug)]
 pub(super) struct SideButtonDragGeometry {
@@ -30,9 +35,9 @@ pub(super) struct SideButtonDropTarget {
 }
 
 pub(super) fn effective_ratio(state: &SidebarState, viewport_height: f32) -> f32 {
-    let container_height = viewport_height.max(DUAL_SLOT_MIN_HEIGHT);
-    let max_upper = container_height - slterm_split::DIVIDER_GAP - SIDE_SLOT_MIN_HEIGHT;
-    let upper = (container_height * state.ratio()).clamp(SIDE_SLOT_MIN_HEIGHT, max_upper);
+    let container_height = viewport_height.max(sc(DUAL_SLOT_MIN_HEIGHT));
+    let max_upper = container_height - sc(slterm_split::DIVIDER_GAP) - sc(SIDE_SLOT_MIN_HEIGHT);
+    let upper = (container_height * state.ratio()).clamp(sc(SIDE_SLOT_MIN_HEIGHT), max_upper);
     upper / container_height
 }
 
@@ -43,7 +48,8 @@ pub(super) fn side_drag_threshold_passed(
 ) -> bool {
     let dx = f32::from(current.x) - f32::from(start.x);
     let dy = f32::from(current.y) - f32::from(start.y);
-    dx * dx + dy * dy > SIDE_DRAG_THRESHOLD * SIDE_DRAG_THRESHOLD
+    let threshold = sc(SIDE_DRAG_THRESHOLD);
+    dx * dx + dy * dy > threshold * threshold
 }
 
 pub(super) fn side_slot_bounds(
@@ -51,7 +57,7 @@ pub(super) fn side_slot_bounds(
     geometry: SideButtonDragGeometry,
     slot: SideSlot,
 ) -> (f32, f32) {
-    let container = geometry.content_height.max(DUAL_SLOT_MIN_HEIGHT);
+    let container = geometry.content_height.max(sc(DUAL_SLOT_MIN_HEIGHT));
     let boundary =
         geometry.content_top + container * effective_ratio(state, geometry.content_height);
     match slot {
@@ -72,15 +78,15 @@ fn side_button_group_top(
     let group_height = if count == 0 {
         0.0
     } else {
-        count as f32 * SIDE_BUTTON_SIZE + (count - 1) as f32 * SIDE_BUTTON_GAP
+        count as f32 * sc(SIDE_BUTTON_SIZE) + (count - 1) as f32 * sc(SIDE_BUTTON_GAP)
     };
     match slot {
-        SideSlot::Upper => geometry.content_top + ACTIVITY_BAR_PADDING,
+        SideSlot::Upper => geometry.content_top + sc(ACTIVITY_BAR_PADDING),
         SideSlot::Lower => {
             geometry.content_top + geometry.content_height
-                - ACTIVITY_BAR_PADDING
-                - SIDE_BUTTON_SIZE
-                - SIDE_BUTTON_GAP
+                - sc(ACTIVITY_BAR_PADDING)
+                - sc(SIDE_BUTTON_SIZE)
+                - sc(SIDE_BUTTON_GAP)
                 - group_height
         }
     }
@@ -93,8 +99,8 @@ fn side_button_center(
     index: usize,
 ) -> f32 {
     side_button_group_top(state, geometry, slot)
-        + index as f32 * (SIDE_BUTTON_SIZE + SIDE_BUTTON_GAP)
-        + SIDE_BUTTON_SIZE * 0.5
+        + index as f32 * (sc(SIDE_BUTTON_SIZE) + sc(SIDE_BUTTON_GAP))
+        + sc(SIDE_BUTTON_SIZE) * 0.5
 }
 
 fn side_button_chain_placement(
@@ -128,7 +134,7 @@ pub(super) fn side_button_drop_target(
     if !(0.0..=sidebar_edge).contains(&x) {
         return None;
     }
-    let container = geometry.content_height.max(DUAL_SLOT_MIN_HEIGHT);
+    let container = geometry.content_height.max(sc(DUAL_SLOT_MIN_HEIGHT));
     let boundary =
         geometry.content_top + container * effective_ratio(state, geometry.content_height);
     let slot = if y < boundary {
@@ -163,21 +169,22 @@ pub(super) fn side_button_insertion_y(
     }
     let index_of = |anchor: SideViewId| buttons.iter().position(|candidate| *candidate == anchor);
     match placement {
-        ButtonPlacement::Start => group_top - SIDE_BUTTON_GAP * 0.5,
+        ButtonPlacement::Start => group_top - sc(SIDE_BUTTON_GAP) * 0.5,
         ButtonPlacement::End => {
             group_top
-                + (buttons.len() - 1) as f32 * (SIDE_BUTTON_SIZE + SIDE_BUTTON_GAP)
-                + SIDE_BUTTON_SIZE
-                + SIDE_BUTTON_GAP * 0.5
+                + (buttons.len() - 1) as f32 * (sc(SIDE_BUTTON_SIZE) + sc(SIDE_BUTTON_GAP))
+                + sc(SIDE_BUTTON_SIZE)
+                + sc(SIDE_BUTTON_GAP) * 0.5
         }
         ButtonPlacement::Before(anchor) => index_of(anchor).map_or(group_top, |index| {
-            group_top + index as f32 * (SIDE_BUTTON_SIZE + SIDE_BUTTON_GAP) - SIDE_BUTTON_GAP * 0.5
+            group_top + index as f32 * (sc(SIDE_BUTTON_SIZE) + sc(SIDE_BUTTON_GAP))
+                - sc(SIDE_BUTTON_GAP) * 0.5
         }),
         ButtonPlacement::After(anchor) => index_of(anchor).map_or(group_top, |index| {
             group_top
-                + index as f32 * (SIDE_BUTTON_SIZE + SIDE_BUTTON_GAP)
-                + SIDE_BUTTON_SIZE
-                + SIDE_BUTTON_GAP * 0.5
+                + index as f32 * (sc(SIDE_BUTTON_SIZE) + sc(SIDE_BUTTON_GAP))
+                + sc(SIDE_BUTTON_SIZE)
+                + sc(SIDE_BUTTON_GAP) * 0.5
         }),
     }
 }

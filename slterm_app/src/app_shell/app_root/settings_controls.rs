@@ -343,9 +343,33 @@ pub(super) static FIELDS: &[SettingsFieldUi] = &[
         Message::SettingsAppearanceFontSize,
         Some(Message::SettingsAppearanceFontSizeDescription),
         Stepper {
-            min: 8.0,
-            max: 32.0,
-            step: 1.0,
+            min: slterm_settings::EDITOR_FONT_SIZE_MIN,
+            max: slterm_settings::EDITOR_FONT_SIZE_MAX,
+            step: slterm_settings::EDITOR_FONT_SIZE_STEP,
+        },
+    ),
+    field(
+        "editor_font_size",
+        SettingsPageId::Appearance,
+        Message::SettingsAppearanceFonts,
+        Message::SettingsAppearanceEditorFontSize,
+        Some(Message::SettingsAppearanceEditorFontSizeDescription),
+        Stepper {
+            min: slterm_settings::EDITOR_FONT_SIZE_MIN,
+            max: slterm_settings::EDITOR_FONT_SIZE_MAX,
+            step: slterm_settings::EDITOR_FONT_SIZE_STEP,
+        },
+    ),
+    field(
+        "ui_scale",
+        SettingsPageId::Appearance,
+        Message::SettingsAppearanceDisplay,
+        Message::SettingsAppearanceUiScale,
+        Some(Message::SettingsAppearanceUiScaleDescription),
+        Stepper {
+            min: slterm_settings::UI_SCALE_MIN,
+            max: slterm_settings::UI_SCALE_MAX,
+            step: slterm_settings::UI_SCALE_STEP,
         },
     ),
     field(
@@ -655,7 +679,7 @@ mod settings_control_tests {
     /// 旧上游无消费点键：注册表保留旧值以兼容导入，设置页不再暴露。
     /// 界面字体与界面字号没有真实消费方；`restore_session` 与 `fetch` 的
     /// 会话／欢迎屏行为在本产品不存在，一并退休。
-    const RETIRED: [&str; 18] = [
+    const RETIRED: [&str; 15] = [
         "density",
         "cell_width_mode",
         "tab_reveal",
@@ -664,7 +688,6 @@ mod settings_control_tests {
         "vcs_display",
         "font_family_cjk",
         "panel_resize",
-        "ctrl_wheel_font_zoom",
         "new_tab_position",
         "focus_follows_mouse",
         "dim_inactive_panes",
@@ -672,9 +695,11 @@ mod settings_control_tests {
         "restore_session",
         "fetch",
         "ai_toasts",
-        "ui_font_family",
-        "ui_font_size",
     ];
+
+    /// 已从注册表彻底退休的界面字体/缩放键；导入按已知退役丢弃。
+    const UNREGISTERED_RETIRED: [&str; 3] =
+        ["ctrl_wheel_font_zoom", "ui_font_family", "ui_font_size"];
 
     /// 最终排除项与无消费点旧键不得出现在真实字段表。
     #[test]
@@ -703,6 +728,16 @@ mod settings_control_tests {
             assert!(
                 registry.lookup(key).is_some(),
                 "{key} 必须仍在注册表以兼容旧值"
+            );
+        }
+        for key in UNREGISTERED_RETIRED {
+            assert!(
+                registry.lookup(key).is_none(),
+                "{key} 已从注册表退休，不得重新登记"
+            );
+            assert!(
+                slterm_settings::keys::is_retired(key),
+                "{key} 必须登记为已知退役"
             );
         }
     }
