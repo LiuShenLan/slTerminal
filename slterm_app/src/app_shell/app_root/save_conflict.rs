@@ -424,6 +424,7 @@ impl AppRoot {
                 },
                 document_id,
                 language,
+                None,
                 cx,
             )
         });
@@ -437,6 +438,7 @@ impl AppRoot {
                 },
                 document_id,
                 language,
+                None,
                 cx,
             )
         });

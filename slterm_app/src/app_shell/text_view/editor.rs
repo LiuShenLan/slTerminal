@@ -12,10 +12,10 @@ mod render;
 mod scroll;
 mod search;
 mod status;
-mod transform;
-mod wrap_schedule;
 #[cfg(all(test, feature = "gpui-test-support"))]
 mod test_accessors;
+mod transform;
+mod wrap_schedule;
 
 use std::borrow::Cow;
 use std::cell::RefCell;
@@ -339,6 +339,26 @@ impl DocumentTextView {
         cx.notify();
     }
 
+    /// 固定快照语法按视图实例重建，不写 ViewState 或共享语法缓存。
+    pub(crate) fn apply_fixed_syntax(
+        &mut self,
+        syntax: Option<Rc<RefCell<DocumentSyntax>>>,
+        language: LanguageId,
+        cx: &mut Context<'_, Self>,
+    ) {
+        self.language_override = (language != self.automatic_language).then_some(language);
+        self.syntax = syntax;
+        self.applied_syntax = None;
+        self.syntax_poll_task = None;
+        self.fold_state.clear_for_change();
+        self.language_revision = self
+            .language_revision
+            .checked_add(1)
+            .expect("语言 revision 不得耗尽");
+        self.schedule_syntax_poll(cx);
+        cx.notify();
+    }
+
     /// 外部改名重算自动语言；手动覆盖保持不变，布局只随有效语言失效。
     pub(crate) fn relocate_language(
         &mut self,
@@ -401,7 +421,6 @@ impl DocumentTextView {
         self.persist_view_state();
         cx.notify();
     }
-
 
     /// 只同步只读与编码元数据，不触碰正文、选区或组合态。
     pub(crate) fn apply_document_metadata(

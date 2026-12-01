@@ -74,11 +74,13 @@ impl DocumentTextView {
         view
     }
 
-    /// 固定只读快照不注册 Document，也不持有 Editor ViewState 租约。
+    /// 固定只读快照不注册 Document，也不持有 Editor ViewState 租约；
+    /// 语法由调用方按快照实例注入。
     pub(crate) fn fixed(
         snapshot: DocumentTextSnapshot,
         document_id: DocumentId,
         automatic_language: LanguageId,
+        syntax: Option<Rc<RefCell<DocumentSyntax>>>,
         cx: &mut Context<'_, Self>,
     ) -> Self {
         Self::from_parts(
@@ -91,7 +93,7 @@ impl DocumentTextView {
                 edit_sink: Box::new(|_, _, _| Err(EditTransactionError::ReadOnly)),
                 automatic_language,
                 allow_language_override: false,
-                syntax: None,
+                syntax,
                 view_state: None,
             },
             cx,

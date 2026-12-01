@@ -7,9 +7,10 @@ use gpui::Hsla;
 use gpui_component::ThemeColor;
 use ropey::Rope;
 use slterm_document::{
-    DocumentSession, EditTransaction, LanguageId, SyntaxHighlighter, SyntaxTree, SyntaxWorker,
-    SyntaxWorkerError, syntax_transaction_input_edits,
+    DocumentId, DocumentSession, EditTransaction, LanguageId, SyntaxHighlighter, SyntaxTree,
+    SyntaxWorker, SyntaxWorkerError, syntax_transaction_input_edits,
 };
+use uuid::Uuid;
 
 /// 一个 Document + LanguageId 的语法共享体；同语言视图只读同一最新树。
 pub(crate) struct DocumentSyntax {
@@ -37,6 +38,24 @@ impl DocumentSyntax {
             tree: None,
             provisional: None,
             revision: session.text_revision(),
+            closed: false,
+        })
+    }
+
+    /// 固定快照专属语法：按视图实例持有，不进入 `DocumentId` 共享缓存。
+    pub(crate) fn fixed(language: LanguageId, text: Rope, revision: u64) -> Option<Self> {
+        if language == LanguageId::PlainText {
+            return None;
+        }
+        let document_id = DocumentId::from_uuid(Uuid::now_v7()).ok()?;
+        let worker = SyntaxWorker::new(document_id, language, text, revision).ok()?;
+        let highlighter = SyntaxHighlighter::new(language).ok()?;
+        Some(Self {
+            worker,
+            highlighter,
+            tree: None,
+            provisional: None,
+            revision,
             closed: false,
         })
     }

@@ -18,7 +18,9 @@ use slterm_document::{
 use super::panel_host::PanelContent;
 use crate::app_shell::config::Settings;
 use crate::app_shell::paged_document::PageReader;
-use crate::app_shell::text_view::{DocumentTextSnapshot, DocumentTextView, PagedTextView};
+use crate::app_shell::text_view::{
+    DocumentSyntax, DocumentTextSnapshot, DocumentTextView, PagedTextView,
+};
 use crate::git::{GitShowContent, GitShowOpenMaterial, GitShowSnapshot};
 use crate::i18n::Message;
 
@@ -62,6 +64,8 @@ pub(crate) struct GitShowView {
     diff_placeholders: Vec<(usize, u32)>,
     /// 并排 Diff 强制不换行。
     wrap_locked: bool,
+    /// 并排 Diff 的语言覆盖；固定快照语法按该语言重建。
+    language_override: Option<LanguageId>,
 }
 
 impl GitShowView {
@@ -82,6 +86,39 @@ impl GitShowView {
             load_error: false,
             diff_placeholders: Vec::new(),
             wrap_locked: false,
+            language_override: None,
+        }
+    }
+
+    /// 语言覆盖来自 Diff ViewState；固定快照语法按新语言重建。
+    pub(crate) fn set_language_override(
+        &mut self,
+        language_override: Option<LanguageId>,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if self.language_override == language_override {
+            return;
+        }
+        self.language_override = language_override;
+        self.rebuild_fixed_syntax(cx);
+        cx.notify();
+    }
+
+    fn rebuild_fixed_syntax(&mut self, cx: &mut Context<'_, Self>) {
+        let Some(snapshot) = self.snapshot.clone() else {
+            return;
+        };
+        let GitShowContent::Text { text } = snapshot.content() else {
+            return;
+        };
+        let automatic_language = LanguageRegistry::new()
+            .for_path(Path::new(snapshot.path.as_str()))
+            .unwrap_or(LanguageId::PlainText);
+        let language = self.language_override.unwrap_or(automatic_language);
+        let syntax = DocumentSyntax::fixed(language, ropey::Rope::from_str(text), 0)
+            .map(|syntax| Rc::new(RefCell::new(syntax)));
+        if let GitShowBody::Text(view) = &self.body {
+            view.update(cx, |view, cx| view.apply_fixed_syntax(syntax, language, cx));
         }
     }
 
@@ -185,8 +222,11 @@ impl GitShowView {
             .for_path(Path::new(snapshot.path.as_str()))
             .unwrap_or(LanguageId::PlainText);
         self.subscriptions.clear();
+        let language = self.language_override.unwrap_or(automatic_language);
         self.body = match snapshot.content() {
             GitShowContent::Text { text } => {
+                let syntax = DocumentSyntax::fixed(language, ropey::Rope::from_str(text), 0)
+                    .map(|syntax| Rc::new(RefCell::new(syntax)));
                 let editor = cx.new(|cx| {
                     DocumentTextView::fixed(
                         DocumentTextSnapshot {
@@ -196,7 +236,8 @@ impl GitShowView {
                             read_only: true,
                         },
                         document_id,
-                        automatic_language,
+                        language,
+                        syntax,
                         cx,
                     )
                 });

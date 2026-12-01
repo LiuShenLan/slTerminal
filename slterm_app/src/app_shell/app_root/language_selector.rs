@@ -123,15 +123,53 @@ impl AppRoot {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> Result<(), AppRootError> {
-        self.close_language_selector_menu(window, cx)?;
-        self.panel_for_view(project_id, &view_key, cx)?;
-        let ViewKey::Editor { document_id, .. } = view_key else {
+        match &view_key {
+            ViewKey::Diff { .. } => self.select_diff_language_override(
+                project_id,
+                view_key.clone(),
+                view,
+                language_override,
+                window,
+                cx,
+            ),
+            ViewKey::Editor { document_id, .. } => {
+                self.close_language_selector_menu(window, cx)?;
+                self.panel_for_view(project_id, &view_key, cx)?;
+                let language = view.read(cx).effective_language(language_override);
+                let syntax = self.document_syntax(*document_id, language)?;
+                view.update(cx, |view, cx| {
+                    view.apply_language_override(language_override, syntax, cx);
+                });
+                Ok(())
+            }
+            _ => Err(AppRootError::MissingPanel),
+        }
+    }
+
+    /// Diff 侧选择语言：右侧共享语法与左侧固定 HEAD 同步切换。
+    pub(super) fn select_diff_language_override(
+        &mut self,
+        project_id: ProjectId,
+        view_key: ViewKey,
+        view: Entity<DocumentTextView>,
+        language_override: Option<LanguageId>,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) -> Result<(), AppRootError> {
+        let ViewKey::Diff { document_id, .. } = &view_key else {
             return Err(AppRootError::MissingPanel);
         };
+        let document_id = *document_id;
+        self.close_language_selector_menu(window, cx)?;
+        let panel = self.panel_for_view(project_id, &view_key, cx)?;
         let language = view.read(cx).effective_language(language_override);
         let syntax = self.document_syntax(document_id, language)?;
         view.update(cx, |view, cx| {
             view.apply_language_override(language_override, syntax, cx);
+        });
+        let diff = self.diff_view(panel, cx)?;
+        diff.update(cx, |diff, cx| {
+            diff.apply_language_override(language_override, cx)
         });
         Ok(())
     }

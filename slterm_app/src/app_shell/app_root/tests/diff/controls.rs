@@ -2,7 +2,23 @@
 
 use gpui::{point, px};
 
-use crate::app_shell::text_view::DiffViewMode;
+use crate::app_shell::text_view::{DiffViewMode, DocumentTextView};
+
+fn wait_for_painted_syntax(
+    view: &Entity<DocumentTextView>,
+    window: &mut VisualTestContext,
+    cx: &mut TestAppContext,
+) -> bool {
+    for _ in 0..60 {
+        window.executor().advance_clock(std::time::Duration::from_millis(30));
+        window.run_until_parked();
+        draw_frame(window);
+        if view.read_with(cx, |view, _| view.painted_syntax_multicolor_for_test()) {
+            return true;
+        }
+    }
+    false
+}
 
 fn click_control(window: &mut VisualTestContext, selector: &'static str) {
     draw_frame(window);
@@ -50,6 +66,17 @@ fn open_modified_diff_with_size(
     file: &CanonicalPath,
     window_size: Option<gpui::Size<gpui::Pixels>>,
 ) -> (Entity<AppRoot>, VisualTestContext, Entity<DiffView>) {
+    open_modified_diff_for_path(cx, repository, binding, file, "first.txt", window_size)
+}
+
+fn open_modified_diff_for_path(
+    cx: &mut TestAppContext,
+    repository: &std::path::Path,
+    binding: &slterm_document::RepositoryBinding,
+    file: &CanonicalPath,
+    path: &str,
+    window_size: Option<gpui::Size<gpui::Pixels>>,
+) -> (Entity<AppRoot>, VisualTestContext, Entity<DiffView>) {
     let (root, mut window, _) = if window_size.is_some() {
         open_root_with_persistence_and_size(cx, AppRootPersistence::empty(None), window_size)
     } else {
@@ -69,7 +96,7 @@ fn open_modified_diff_with_size(
             .find_map(|(id, location)| (location.canonical_path() == file).then_some(id))
             .unwrap()
     });
-    open_diff(&root, &mut window, document, binding, "first.txt");
+    open_diff(&root, &mut window, document, binding, path);
     draw_frame(&mut window);
     let panel = root.read_with(cx, |root, cx| {
         root.projects[&project_id(PROJECT_A)]
@@ -478,6 +505,111 @@ fn diff_side_by_side_aligns_visual_rows_with_placeholders(cx: &mut TestAppContex
         !worktree_editor.read_with(cx, |view, _| view.wrap_enabled_for_test()),
         "Diff 两侧必须保持不换行"
     );
+}
+
+/// HEAD 固定快照按路径语言真实着色。
+#[gpui::test]
+fn diff_head_fixed_view_paints_syntax_from_the_path(cx: &mut TestAppContext) {
+    let (_temp, repository, _binding) = super::gitshow::repository();
+    std::fs::write(
+        repository.join("main.rs"),
+        b"fn main() {\n    let value = 1;\n}\n",
+    )
+    .unwrap();
+    super::gitshow::git(&repository, &["add", "--", "main.rs"]);
+    super::gitshow::git(&repository, &["commit", "--quiet", "-m", "rust head"]);
+    std::fs::write(
+        repository.join("main.rs"),
+        b"fn main() {\n    let value = 2;\n}\n",
+    )
+    .unwrap();
+    let binding = current_binding(&repository);
+    let file =
+        CanonicalPath::new(dunce::canonicalize(repository.join("main.rs")).unwrap()).unwrap();
+    let (_root, mut window, diff) =
+        open_modified_diff_for_path(cx, &repository, &binding, &file, "main.rs", None);
+    draw_frame(&mut window);
+    let head_editor = diff.read_with(cx, |view, cx| {
+        view.head_view_for_test()
+            .read(cx)
+            .text_view_for_test()
+            .expect("HEAD 文本必须就绪")
+    });
+    let painted = wait_for_painted_syntax(&head_editor, &mut window, cx);
+    assert!(
+        painted,
+        "HEAD 固定快照必须按路径语言着色: current={:?} language={:?} lines={:?}",
+        head_editor.read_with(cx, |view, _| view.syntax_is_current_for_test()),
+        head_editor.read_with(cx, |view, _| view.language_state_for_test()),
+        head_editor.read_with(cx, |view, _| view.painted_lines_for_test()),
+    );
+}
+
+/// 语言选择在 Diff 视图同样生效：右侧共享语法与左侧固定 HEAD 同语言。
+#[gpui::test]
+fn diff_language_override_reaches_the_fixed_head_view(cx: &mut TestAppContext) {
+    let (_temp, repository, _binding) = super::gitshow::repository();
+    std::fs::write(
+        repository.join("first.txt"),
+        b"fn main() {\n    let value = 1;\n}\n",
+    )
+    .unwrap();
+    super::gitshow::git(&repository, &["add", "--", "first.txt"]);
+    super::gitshow::git(&repository, &["commit", "--quiet", "-m", "rust in txt"]);
+    std::fs::write(
+        repository.join("first.txt"),
+        b"fn main() {\n    let value = 2;\n}\n",
+    )
+    .unwrap();
+    let binding = current_binding(&repository);
+    let file =
+        CanonicalPath::new(dunce::canonicalize(repository.join("first.txt")).unwrap()).unwrap();
+    let (root, mut window, diff) = open_modified_diff(cx, &repository, &binding, &file);
+    draw_frame(&mut window);
+    let head_editor = diff.read_with(cx, |view, cx| {
+        view.head_view_for_test()
+            .read(cx)
+            .text_view_for_test()
+            .expect("HEAD 文本必须就绪")
+    });
+    assert!(
+        !wait_for_painted_syntax(&head_editor, &mut window, cx),
+        ".txt 自动语言不得产生语法 run"
+    );
+
+    let right = diff.read_with(cx, |view, _| view.right_view().clone());
+    let document_id = diff.read_with(cx, |view, _| view.shared_identity_for_test());
+    let key = ViewKey::Diff {
+        project_id: project_id(PROJECT_A),
+        document_id,
+    };
+    window.update(|window, cx| {
+        root.update(cx, |root, cx| {
+            root.select_diff_language_override(
+                project_id(PROJECT_A),
+                key.clone(),
+                right.clone(),
+                Some(slterm_document::LanguageId::Rust),
+                window,
+                cx,
+            )
+            .expect("Diff 侧必须允许选择语言");
+        });
+    });
+    draw_frame(&mut window);
+    assert!(
+        wait_for_painted_syntax(&head_editor, &mut window, cx),
+        "语言覆盖必须到达固定 HEAD"
+    );
+    let (override_language, effective) = right.read_with(cx, |view, _| view.language_state_for_test());
+    assert_eq!(override_language, Some(slterm_document::LanguageId::Rust));
+    assert_eq!(effective, slterm_document::LanguageId::Rust);
+    diff.read_with(cx, |view, _| {
+        assert_eq!(
+            view.view_state_for_test().source().language_override(),
+            Some(slterm_document::LanguageId::Rust)
+        );
+    });
 }
 
 /// 同步滚动开启时两侧共享逻辑滚动行；关闭后互不影响。

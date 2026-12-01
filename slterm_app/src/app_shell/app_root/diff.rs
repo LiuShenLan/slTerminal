@@ -301,6 +301,13 @@ impl DiffView {
             view.share_focus(focus.clone(), cx);
             view.lock_wrap(cx);
         });
+        // 左侧固定快照必须沿用右侧已恢复的语言覆盖。
+        let restored_override = view_states
+            .diff_state(view_lease.key())
+            .and_then(|state| state.source().language_override());
+        left.update(cx, |view, cx| {
+            view.set_language_override(restored_override, cx)
+        });
         if let Some(right) = &right {
             right.update(cx, |view, cx| view.lock_wrap(cx));
         }
@@ -366,6 +373,18 @@ impl DiffView {
         if let Some(right) = &self.right {
             right.update(cx, |view, cx| view.set_scroll_line_from_peer(line, cx));
         }
+    }
+
+    /// 语言覆盖只由 Diff 侧选择器写入；左侧固定快照随同语言重建语法。
+    pub(crate) fn apply_language_override(
+        &mut self,
+        language_override: Option<slterm_document::LanguageId>,
+        cx: &mut Context<'_, Self>,
+    ) {
+        self.left.update(cx, |view, cx| {
+            view.set_language_override(language_override, cx)
+        });
+        cx.notify();
     }
 
     /// 只同步工作区来源视图的只读与编码元数据。
