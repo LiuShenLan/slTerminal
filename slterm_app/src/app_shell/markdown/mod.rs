@@ -57,10 +57,6 @@ pub(crate) fn init(cx: &mut gpui::App) {
         KeyBinding::new("enter", FindNextMarkdown, Some("MarkdownSearch")),
         KeyBinding::new("shift-enter", FindPreviousMarkdown, Some("MarkdownSearch")),
         KeyBinding::new("escape", CloseMarkdownSearch, Some("MarkdownSearch")),
-        KeyBinding::new("ctrl-=", MarkdownZoomIn, Some("MarkdownView")),
-        KeyBinding::new("ctrl-shift-=", MarkdownZoomIn, Some("MarkdownView")),
-        KeyBinding::new("ctrl--", MarkdownZoomOut, Some("MarkdownView")),
-        KeyBinding::new("ctrl-0", MarkdownZoomReset, Some("MarkdownView")),
         KeyBinding::new(
             "ctrl-s",
             crate::app_shell::text_view::SaveFile,

@@ -64,6 +64,25 @@ fn highlighter_returns_nonoverlapping_semantic_spans_in_visible_ranges() {
     assert!(SyntaxHighlighter::new(LanguageId::PlainText).is_err());
 }
 
+/// 固定代码片段可一次性解析并复用同一高亮查询。
+#[test]
+fn highlighter_can_highlight_standalone_source() {
+    let highlighter = SyntaxHighlighter::new(LanguageId::Rust).unwrap();
+    let spans = highlighter
+        .highlight_source(LanguageId::Rust, "fn main() {}")
+        .unwrap();
+    assert!(
+        spans
+            .iter()
+            .any(|span| span.range() == (0..2) && span.capture().starts_with("keyword"))
+    );
+    assert!(
+        highlighter
+            .highlight_source(LanguageId::PlainText, "plain")
+            .is_err()
+    );
+}
+
 #[test]
 fn input_edit_tracks_unicode_and_multiline_replacement() {
     let before = Rope::from_str("let 数值 = 1;\nfn main() {}\n");

@@ -12,7 +12,7 @@ pub(crate) use paged::PagedTextView;
 #[allow(dead_code)] // 消费点 = 专用视图可见行渲染。
 mod source;
 mod syntax;
-pub(crate) use syntax::DocumentSyntax;
+pub(crate) use syntax::{DocumentSyntax, capture_color};
 mod view_state;
 mod wrap;
 #[cfg(all(test, feature = "gpui-test-support"))]

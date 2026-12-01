@@ -16,7 +16,8 @@ use gpui::{
 };
 use ropey::{LineType, Rope};
 use slterm_document::{
-    DocumentId, DocumentSession, EditTransaction, LanguageId, MarkdownDocument, MarkdownLink,
+    DocumentId, DocumentSession, EditTransaction, LanguageId, MarkdownBlockKind, MarkdownDocument,
+    MarkdownLink, SyntaxHighlighter,
 };
 use slterm_path::{PathGrant, ResolvedPath};
 use slterm_workspace::ViewKey;
@@ -59,6 +60,9 @@ pub(crate) enum MarkdownViewEvent {
 
 /// 共享编辑合并窗口：连续输入只触发一次全文解析。
 pub(crate) const MARKDOWN_PARSE_DEBOUNCE_MS: u64 = 120;
+/// 围栏代码块单块与整篇高亮预算；超限保持纯文本。
+const MARKDOWN_CODE_HIGHLIGHT_MAX_BYTES: usize = 256 * 1024;
+const MARKDOWN_CODE_HIGHLIGHT_TOTAL_BYTES: usize = 1024 * 1024;
 
 impl EventEmitter<MarkdownViewEvent> for MarkdownView {}
 
@@ -105,8 +109,13 @@ pub(crate) struct MarkdownView {
     parse_debounce: Option<Task<()>>,
     parse_serial: u64,
     parse_in_flight: Option<u64>,
+    parse_failed: bool,
+    code_highlights: HashMap<usize, Vec<(std::ops::Range<usize>, String)>>,
+    code_highlight_task: Option<Task<()>>,
     #[cfg(all(test, feature = "gpui-test-support"))]
     parse_starts: u64,
+    #[cfg(all(test, feature = "gpui-test-support"))]
+    parse_failure_for_test: bool,
     render_task: Option<Task<()>>,
     renderer: ProgressiveMarkdownRenderer,
     scroll: ListState,
@@ -197,8 +206,13 @@ impl MarkdownView {
             parse_debounce: None,
             parse_serial: 0,
             parse_in_flight: None,
+            parse_failed: false,
+            code_highlights: HashMap::new(),
+            code_highlight_task: None,
             #[cfg(all(test, feature = "gpui-test-support"))]
             parse_starts: 0,
+            #[cfg(all(test, feature = "gpui-test-support"))]
+            parse_failure_for_test: false,
             render_task: None,
             renderer: ProgressiveMarkdownRenderer::default(),
             scroll,
@@ -235,6 +249,8 @@ impl MarkdownView {
         self.parse_debounce = None;
         self.parse_in_flight = None;
         self.render_task = None;
+        self.code_highlight_task = None;
+        self.code_highlights.clear();
     }
 
     #[cfg(all(test, feature = "gpui-test-support"))]
@@ -278,15 +294,26 @@ impl MarkdownView {
         self.parse_serial = self.parse_serial.wrapping_add(1);
         let serial = self.parse_serial;
         self.parse_in_flight = Some(revision);
+        self.parse_failed = false;
         #[cfg(all(test, feature = "gpui-test-support"))]
         {
             self.parse_starts += 1;
         }
+        #[cfg(all(test, feature = "gpui-test-support"))]
+        let parse_failure = self.parse_failure_for_test;
+        #[cfg(not(all(test, feature = "gpui-test-support")))]
+        let parse_failure = false;
         // 前台只复制 Rope 句柄；全文转换与解析都在后台执行。
         let source = self.text.clone();
-        let parse = cx
-            .background_executor()
-            .spawn(async move { MarkdownDocument::parse(&source.to_string()) });
+        let parse = cx.background_executor().spawn(async move {
+            if parse_failure {
+                return None;
+            }
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                MarkdownDocument::parse(&source.to_string())
+            }))
+            .ok()
+        });
         self.parse_task = Some(cx.spawn(async move |this, cx| {
             let document = parse.await;
             let _ = this.update(cx, |view, cx| {
@@ -297,6 +324,12 @@ impl MarkdownView {
                 if view.revision != revision || view.mode != MarkdownMode::Render {
                     return;
                 }
+                let Some(document) = document else {
+                    view.parse_failed = true;
+                    cx.notify();
+                    return;
+                };
+                view.parse_failed = false;
                 let restore = view
                     .view_states
                     .markdown_state(&view.view_key)
@@ -308,6 +341,7 @@ impl MarkdownView {
                 view.block_scrolls.borrow_mut().clear();
                 view.document = Some(Arc::new(document));
                 view.document_revision = Some(revision);
+                view.schedule_code_highlights(cx);
                 if let Some((fragment_revision, fragment)) = view.pending_fragment.take()
                     && fragment_revision == view.revision
                     && let Some(block) = view
@@ -331,6 +365,67 @@ impl MarkdownView {
         self.image_failures.clear();
         self.image_tasks.clear();
         cx.notify();
+    }
+
+    /// 围栏代码块按块有界后台着色；新 revision 到达前旧结果不写回。
+    fn schedule_code_highlights(&mut self, cx: &mut Context<'_, Self>) {
+        self.code_highlight_task = None;
+        self.code_highlights.clear();
+        let Some(document) = self.document.clone() else {
+            return;
+        };
+        let revision = self.revision;
+        let mut blocks = Vec::new();
+        let mut total = 0usize;
+        for (index, block) in document.blocks().iter().enumerate() {
+            let MarkdownBlockKind::Code(code) = block.kind() else {
+                continue;
+            };
+            if code.language() == LanguageId::PlainText {
+                continue;
+            }
+            let bytes = code.source().len();
+            if bytes > MARKDOWN_CODE_HIGHLIGHT_MAX_BYTES {
+                continue;
+            }
+            if total.saturating_add(bytes) > MARKDOWN_CODE_HIGHLIGHT_TOTAL_BYTES {
+                break;
+            }
+            total += bytes;
+            blocks.push((index, code.language(), code.source().to_owned()));
+        }
+        if blocks.is_empty() {
+            return;
+        }
+        let highlights = cx.background_executor().spawn(async move {
+            let mut out = Vec::new();
+            for (index, language, source) in blocks {
+                let Ok(highlighter) = SyntaxHighlighter::new(language) else {
+                    continue;
+                };
+                let Ok(spans) = highlighter.highlight_source(language, &source) else {
+                    continue;
+                };
+                out.push((
+                    index,
+                    spans
+                        .into_iter()
+                        .map(|span| (span.range(), span.capture().to_owned()))
+                        .collect::<Vec<_>>(),
+                ));
+            }
+            out
+        });
+        self.code_highlight_task = Some(cx.spawn(async move |this, cx| {
+            let result = highlights.await;
+            let _ = this.update(cx, |view, cx| {
+                if view.revision != revision {
+                    return;
+                }
+                view.code_highlights = result.into_iter().collect();
+                cx.notify();
+            });
+        }));
     }
 
     fn schedule_blocks(&mut self, visible: std::ops::Range<usize>, cx: &mut Context<'_, Self>) {
@@ -771,6 +866,14 @@ impl MarkdownView {
     #[cfg(all(test, feature = "gpui-test-support"))]
     pub(crate) fn parse_start_count_for_test(&self) -> u64 {
         self.parse_starts
+    }
+
+    #[cfg(all(test, feature = "gpui-test-support"))]
+    pub(crate) fn set_parse_failure_for_test(&mut self, fail: bool, cx: &mut Context<'_, Self>) {
+        self.parse_failure_for_test = fail;
+        self.parse_failed = false;
+        self.schedule_parse(cx);
+        cx.notify();
     }
 
     #[cfg(all(test, feature = "gpui-test-support"))]

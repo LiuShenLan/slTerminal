@@ -4,6 +4,7 @@ use std::sync::Arc;
 use gpui::{
     AppContext as _, Entity, Modifiers, MouseButton, Render, TestAppContext, VisualTestContext,
 };
+use slterm_document::{MarkdownBlockKind, SyntaxHighlighter};
 use slterm_workspace::ViewKey;
 
 use super::*;
@@ -22,10 +23,25 @@ struct SelectionHost {
 
 impl Render for SelectionHost {
     fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+        PAINTED_RUNS.with(|runs| runs.borrow_mut().clear());
         let owner = self.view.downgrade();
         let copy_owner = owner.clone();
         let focus = self.view.read(cx).focus_handle(cx);
         let block = self.document.blocks().first().unwrap();
+        let mut code_highlights = HashMap::new();
+        if let MarkdownBlockKind::Code(code) = block.kind()
+            && code.language() != slterm_document::LanguageId::PlainText
+            && let Ok(highlighter) = SyntaxHighlighter::new(code.language())
+            && let Ok(spans) = highlighter.highlight_source(code.language(), code.source())
+        {
+            code_highlights.insert(
+                0,
+                spans
+                    .into_iter()
+                    .map(|span| (span.range(), span.capture().to_owned()))
+                    .collect(),
+            );
+        }
         // 全部块走生产 render_block 路径，纯文本块内部仍是 rich_text
         let content = render_block(
             block,
@@ -33,6 +49,7 @@ impl Render for SelectionHost {
             0,
             1.0,
             &RefCell::default(),
+            &code_highlights,
             &owner,
             window,
             cx,
@@ -160,6 +177,51 @@ fn drag_copy_first_two_characters(
         window.draw(cx).clear(cx);
     });
     window.simulate_keystrokes("ctrl-shift-c");
+}
+
+/// 行内 run 必须显式使用主题前景与 link token，不能回退 GPUI 默认黑色。
+#[gpui::test]
+fn markdown_runs_use_explicit_theme_colors(cx: &mut TestAppContext) {
+    let source = "Title [link](https://example.com) and `inline`\n";
+    let view = selection_view(cx, source);
+    let mut window = open_selection_window(cx, view.clone(), source);
+    let runs = painted_runs_for_test();
+    let (foreground, link) = window.update(|_, cx| (cx.theme().foreground, cx.theme().link));
+    let find = |text: &str| {
+        runs.iter()
+            .find(|(value, _)| value == text)
+            .map(|(_, color)| *color)
+            .unwrap_or_else(|| panic!("缺少 run {text:?}: {runs:?}"))
+    };
+    assert_eq!(find("Title "), foreground);
+    assert_eq!(find("link"), link, "链接必须使用 link token");
+    assert_eq!(find("inline"), foreground, "行内代码必须使用主题前景色");
+}
+
+/// 围栏代码块按 info string 语言着色；未知语言保持纯文本。
+#[gpui::test]
+fn markdown_fenced_code_uses_language_highlighting(cx: &mut TestAppContext) {
+    let source = "```rust\nfn main() {}\n```\n";
+    let view = selection_view(cx, source);
+    let window = open_selection_window(cx, view.clone(), source);
+    let runs = painted_runs_for_test();
+    let keyword = view.read_with(&window, |_, cx| cx.theme().accent);
+    assert!(
+        runs.iter()
+            .any(|(text, color)| text == "fn" && *color == keyword),
+        "Rust 围栏代码必须按语法着色: {runs:?}"
+    );
+
+    let source = "```unknown\nfn main() {}\n```\n";
+    let view = selection_view(cx, source);
+    let window = open_selection_window(cx, view.clone(), source);
+    let runs = painted_runs_for_test();
+    let foreground = view.read_with(&window, |_, cx| cx.theme().foreground);
+    assert!(
+        runs.iter()
+            .all(|(_, color)| *color == foreground),
+        "未知语言不得伪造语法色: {runs:?}"
+    );
 }
 
 #[gpui::test]

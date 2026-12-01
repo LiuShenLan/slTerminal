@@ -1,6 +1,6 @@
 //! Markdown 大文档门禁与可取消的视口分片调度。
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::ops::Range;
 
 use ropey::Rope;
@@ -142,11 +142,27 @@ impl ProgressiveMarkdownRenderer {
         }
         self.started = true;
         self.document_revision = Some(document_revision);
+        // 同一 revision 的重新调度取消上一批等待回执：把它们归还待渲染，
+        // 否则被取消的 future 不会回投，对应块会永久停在空白占位。
+        let mut released = if same_revision {
+            std::mem::take(&mut self.inflight)
+                .into_values()
+                .collect::<Vec<_>>()
+        } else {
+            self.inflight.clear();
+            Vec::new()
+        };
+        released.sort_by_key(|task| task.block.id().index());
         self.pending.clear();
         if !same_revision {
-            self.inflight.clear();
             self.outcomes.clear();
         }
+        self.pending.extend(released);
+        let mut queued = self
+            .pending
+            .iter()
+            .map(|task| task.block.id())
+            .collect::<BTreeSet<_>>();
         if visible.is_empty() {
             return;
         }
@@ -155,7 +171,10 @@ impl ProgressiveMarkdownRenderer {
         let end = visible.end.saturating_add(overscan).min(count);
         for block in &document.blocks()[start..end] {
             let id = block.id();
-            if self.outcomes.contains_key(&id) || self.inflight.contains_key(&id) {
+            if self.outcomes.contains_key(&id)
+                || self.inflight.contains_key(&id)
+                || !queued.insert(id)
+            {
                 continue;
             }
             let source = source
@@ -213,6 +232,11 @@ impl ProgressiveMarkdownRenderer {
 
     pub(crate) fn outcome(&self, block: BlockId) -> Option<&MarkdownBlockOutcome> {
         self.outcomes.get(&block)
+    }
+
+    /// 渲染闭包只读快照；不能在视图自身的渲染期回借实体。
+    pub(crate) fn outcomes_snapshot(&self) -> HashMap<BlockId, MarkdownBlockOutcome> {
+        self.outcomes.clone()
     }
 
     fn advance_generation(&mut self) {
@@ -324,6 +348,40 @@ mod tests {
                 .all(|task| task.block().id() != rendered_id),
             "已渲染块不得重新排入后台"
         );
+    }
+
+    /// 同一 revision 内取消上一批后，in-flight 块必须回到待渲染，不能永久空白。
+    #[test]
+    fn canceled_inflight_batch_is_released_for_retry() {
+        let source = "first\n\nsecond\n";
+        let document = MarkdownDocument::parse(source);
+        let mut renderer = ProgressiveMarkdownRenderer::default();
+        renderer.schedule(1, &Rope::from_str(source), &document, 0..2, 0);
+        let tasks = renderer.next_chunk(2);
+        assert_eq!(tasks.len(), 2);
+        let generation = tasks[0].render_generation();
+        let ids = tasks
+            .iter()
+            .map(|task| task.block().id())
+            .collect::<Vec<_>>();
+
+        renderer.schedule(1, &Rope::from_str(source), &document, 0..2, 0);
+        let retry = renderer.next_chunk(10);
+        assert_eq!(
+            retry
+                .iter()
+                .map(|task| task.block().id())
+                .collect::<Vec<_>>(),
+            ids,
+            "被取消批次的块必须重新排队"
+        );
+        for task in &retry {
+            renderer.complete(BlockCompletion::success(task, 1, generation));
+            assert!(
+                renderer.outcome(task.block().id()).is_some(),
+                "重新排队后必须能结算"
+            );
+        }
     }
 
     #[test]

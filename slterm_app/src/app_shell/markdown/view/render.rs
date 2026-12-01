@@ -30,12 +30,22 @@ use super::super::{
 use super::selection::{LayoutSegment, highlight_selected_runs};
 use super::{KeyboardScroll, MarkdownView, MarkdownViewEvent};
 use crate::app_shell::config::Settings;
-use crate::app_shell::text_view::MarkdownMode;
+use crate::app_shell::text_view::{MarkdownMode, capture_color};
 use crate::i18n::Message;
 
 #[cfg(all(test, feature = "gpui-test-support"))]
 mod selection_tests {
     include!("render_selection_tests.rs");
+}
+
+#[cfg(all(test, feature = "gpui-test-support"))]
+thread_local! {
+    static PAINTED_RUNS: RefCell<Vec<(String, gpui::Hsla)>> = const { RefCell::new(Vec::new()) };
+}
+
+#[cfg(all(test, feature = "gpui-test-support"))]
+pub(super) fn painted_runs_for_test() -> Vec<(String, gpui::Hsla)> {
+    PAINTED_RUNS.with(|runs| runs.borrow().clone())
 }
 
 pub(super) fn render_markdown(
@@ -267,10 +277,14 @@ fn render_toolbar(
         )
         .child(
             div()
+                .id("markdown-zoom-reset")
+                .debug_selector(|| "markdown-zoom-reset".to_owned())
                 .min_w(px(48.0))
                 .text_center()
                 .text_xs()
+                .cursor_pointer()
                 .text_color(cx.theme().muted_foreground)
+                .on_click(cx.listener(|view, _, _, cx| view.zoom_reset(cx)))
                 .child(format!("{}%", (view.zoom + 5) / 10)),
         )
         .child(
@@ -294,14 +308,67 @@ fn render_toolbar(
 }
 
 fn render_document(view: &MarkdownView, cx: &mut Context<'_, MarkdownView>) -> AnyElement {
+    #[cfg(all(test, feature = "gpui-test-support"))]
+    PAINTED_RUNS.with(|runs| runs.borrow_mut().clear());
+    let language = cx.global::<Settings>().language;
+    if view.parse_failed {
+        return v_flex()
+            .debug_selector(|| "markdown-parse-failed".to_owned())
+            .size_full()
+            .items_center()
+            .justify_center()
+            .gap_3()
+            .text_color(cx.theme().foreground)
+            .child(language.text(Message::EditorMarkdownParseFailed))
+            .child(
+                div()
+                    .debug_selector(|| "markdown-switch-source".to_owned())
+                    .child(
+                        Button::new("markdown-switch-source-button")
+                            .label(language.text(Message::EditorMarkdownSwitchSource))
+                            .ghost()
+                            .on_click(cx.listener(|view, _, window, cx| {
+                                view.toggle_mode(window, cx);
+                            })),
+                    ),
+            )
+            .into_any_element();
+    }
     let Some(document) = view.document.clone() else {
-        return div().size_full().into_any_element();
+        return v_flex()
+            .debug_selector(|| "markdown-loading".to_owned())
+            .size_full()
+            .items_center()
+            .justify_center()
+            .gap_3()
+            .text_color(cx.theme().muted_foreground)
+            .child(language.text(Message::EditorMarkdownLoading))
+            .child(
+                div()
+                    .h(px(2.0))
+                    .w(px(120.0))
+                    .rounded_full()
+                    .bg(cx.theme().accent.opacity(0.35)),
+            )
+            .into_any_element();
     };
+    if document.blocks().is_empty() {
+        return v_flex()
+            .debug_selector(|| "markdown-empty".to_owned())
+            .size_full()
+            .items_center()
+            .justify_center()
+            .text_color(cx.theme().muted_foreground)
+            .child(language.text(Message::EditorMarkdownEmpty))
+            .into_any_element();
+    }
     let owner = cx.entity().downgrade();
     view.text_layouts.borrow_mut().clear();
     view.selection_cursors.borrow_mut().clear();
     let scroll = view.scroll.clone();
     let block_scrolls = view.block_scrolls.clone();
+    let outcomes = view.renderer.outcomes_snapshot();
+    let code_highlights = view.code_highlights.clone();
     let zoom = view.zoom as f32 / 1_000.0;
     div()
         .id("markdown-render")
@@ -311,10 +378,7 @@ fn render_document(view: &MarkdownView, cx: &mut Context<'_, MarkdownView>) -> A
             let Some(block) = document.blocks().get(index) else {
                 return div().into_any_element();
             };
-            let outcome = owner
-                .update(cx, |view, _| view.renderer.outcome(block.id()).cloned())
-                .ok()
-                .flatten();
+            let outcome = outcomes.get(&block.id()).cloned();
             match outcome {
                 Some(MarkdownBlockOutcome::Rendered(prepared)) => render_block(
                     &prepared,
@@ -322,6 +386,7 @@ fn render_document(view: &MarkdownView, cx: &mut Context<'_, MarkdownView>) -> A
                     index,
                     zoom,
                     &block_scrolls,
+                    &code_highlights,
                     &owner,
                     window,
                     cx,
@@ -348,6 +413,7 @@ fn render_block(
     index: usize,
     zoom: f32,
     scrolls: &RefCell<HashMap<usize, ScrollHandle>>,
+    code_highlights: &HashMap<usize, Vec<(std::ops::Range<usize>, String)>>,
     owner: &WeakEntity<MarkdownView>,
     window: &mut Window,
     cx: &mut App,
@@ -378,9 +444,14 @@ fn render_block(
                 visible: block.visible_range(),
             }];
             let selection = owner.update(cx, |view, _| view.selection).ok().flatten();
-            let mut run = window.text_style().to_run(source.len());
-            run.font.family = theme.mono_font_family.clone();
-            let runs = highlight_selected_runs(vec![run], &segments, selection, theme.selection);
+            let font = gpui::Font {
+                family: theme.mono_font_family.clone(),
+                ..gpui::Font::default()
+            };
+            let spans = code_highlights.get(&index).cloned().unwrap_or_default();
+            let runs =
+                code_block_runs(&source, &spans, &font, theme.foreground, &cx.theme().colors);
+            let runs = highlight_selected_runs(runs, &segments, selection, theme.selection);
             let styled = StyledText::new(SharedString::from(source)).with_runs(runs);
             let _ = owner.update(cx, |view, _| {
                 view.register_text_layout(id.to_string(), styled.layout().clone(), segments);
@@ -565,6 +636,50 @@ fn render_block(
     }
 }
 
+/// 围栏代码块的语法 span → 显式 TextRun；未知语言只有前景色。
+fn code_block_runs(
+    source: &str,
+    spans: &[(std::ops::Range<usize>, String)],
+    font: &gpui::Font,
+    foreground: gpui::Hsla,
+    colors: &gpui_component::ThemeColor,
+) -> Vec<gpui::TextRun> {
+    let mut runs = Vec::new();
+    let mut cursor = 0usize;
+    let push = |runs: &mut Vec<gpui::TextRun>, text: &str, color: gpui::Hsla| {
+        if text.is_empty() {
+            return;
+        }
+        #[cfg(all(test, feature = "gpui-test-support"))]
+        PAINTED_RUNS.with(|probe| probe.borrow_mut().push((text.to_owned(), color)));
+        runs.push(gpui::TextRun {
+            len: text.len(),
+            font: font.clone(),
+            color,
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        });
+    };
+    for (range, capture) in spans {
+        if range.start < cursor || range.start >= range.end || range.end > source.len() {
+            continue;
+        }
+        push(&mut runs, &source[cursor..range.start], foreground);
+        push(
+            &mut runs,
+            &source[range.start..range.end],
+            capture_color(colors, capture),
+        );
+        cursor = range.end;
+    }
+    push(&mut runs, &source[cursor..], foreground);
+    if runs.is_empty() {
+        push(&mut runs, source, foreground);
+    }
+    runs
+}
+
 /// 引用与列表项内的块按真实类型渲染；行内文本仍共享同一块选区映射。
 #[allow(clippy::too_many_arguments)]
 fn render_nested_blocks(
@@ -639,6 +754,7 @@ fn render_nested_block(
                 .bg(theme.muted)
                 .p_2()
                 .font_family(theme.mono_font_family.clone())
+                .text_color(theme.foreground)
                 .child(code.source().to_owned())
                 .into_any_element()
         }
@@ -1169,6 +1285,7 @@ fn html_flow_text(
         return None;
     }
     let mut run = window.text_style().to_run(text.len());
+    run.color = cx.theme().foreground;
     if style.bold {
         run.font.weight = gpui::FontWeight::SEMIBOLD;
     }
@@ -1178,10 +1295,10 @@ fn html_flow_text(
     }
     let mut link = None;
     if let Some(url) = style.link.as_deref() {
-        run.color = cx.theme().primary;
+        run.color = cx.theme().link;
         run.underline = Some(gpui::UnderlineStyle {
             thickness: px(1.0),
-            color: Some(cx.theme().primary),
+            color: Some(cx.theme().link),
             wavy: false,
         });
         link = document
@@ -1586,6 +1703,8 @@ fn rich_text(
         let start = piece.text.len();
         piece.text.push_str(value);
         let mut run = window.text_style().to_run(value.len());
+        // 显式颜色：GPUI 默认 run 颜色为黑色，不能依赖 ambient 文本样式。
+        run.color = cx.theme().foreground;
         let style = inline.style();
         if style.strong {
             run.font.weight = gpui::FontWeight::SEMIBOLD;
@@ -1604,10 +1723,10 @@ fn rich_text(
             run.background_color = Some(cx.theme().muted);
         }
         if let Some(url) = inline.url() {
-            run.color = cx.theme().primary;
+            run.color = cx.theme().link;
             run.underline = Some(gpui::UnderlineStyle {
                 thickness: px(1.0),
-                color: Some(cx.theme().primary),
+                color: Some(cx.theme().link),
                 wavy: false,
             });
             if let Some(link) = document
@@ -1627,6 +1746,8 @@ fn rich_text(
             visible: sequence_base + inline.visible_range().start
                 ..sequence_base + inline.visible_range().end,
         });
+        #[cfg(all(test, feature = "gpui-test-support"))]
+        PAINTED_RUNS.with(|runs| runs.borrow_mut().push((value.to_owned(), run.color)));
         piece.runs.push(run);
     }
     if parts.is_empty() {

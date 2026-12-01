@@ -26,6 +26,7 @@ pub enum SyntaxWorkerError {
     MissingGrammar,
     Language(LanguageError),
     Query(tree_sitter::QueryError),
+    Parse,
     InvalidRange,
     StaleRevision,
     QueueFull,
@@ -39,6 +40,7 @@ impl std::fmt::Display for SyntaxWorkerError {
             Self::MissingGrammar => "纯文本语言没有语法运行时",
             Self::Language(_) => "语法运行时与 grammar 不兼容",
             Self::Query(_) => "高亮查询与 grammar 不兼容",
+            Self::Parse => "语法解析失败",
             Self::InvalidRange => "高亮范围不是有效 UTF-8 边界",
             Self::StaleRevision => "语法编辑必须推进文本 revision",
             Self::QueueFull => "语法任务队列已满",
@@ -181,6 +183,25 @@ impl SyntaxHighlighter {
             .map(|source| Query::new(&grammar, source).map_err(SyntaxWorkerError::Query))
             .transpose()?;
         Ok(Self { query, fold_query })
+    }
+
+    /// 一次性解析固定源码片段并返回完整高亮；供围栏代码块等只读快照使用。
+    pub fn highlight_source(
+        &self,
+        language: LanguageId,
+        source: &str,
+    ) -> Result<Vec<SyntaxSpan>, SyntaxWorkerError> {
+        let descriptor = LanguageRegistry::new().descriptor(language);
+        let grammar = descriptor
+            .grammar()
+            .ok_or(SyntaxWorkerError::MissingGrammar)?;
+        let mut parser = Parser::new();
+        parser
+            .set_language(&grammar)
+            .map_err(SyntaxWorkerError::Language)?;
+        let tree = parser.parse(source, None).ok_or(SyntaxWorkerError::Parse)?;
+        let text = Rope::from_str(source);
+        self.highlight_range(&text, &tree, 0..text.len())
     }
 
     /// 折叠查询只输出捕获节点区间；嵌套区间全部保留，由视图按起始行归一。

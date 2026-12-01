@@ -373,7 +373,7 @@ fn markdown_source_rejects_independent_language_override(cx: &mut TestAppContext
 }
 
 #[gpui::test]
-fn markdown_ctrl_wheel_zooms_and_ctrl_zero_resets(cx: &mut TestAppContext) {
+fn markdown_ctrl_wheel_zooms_and_toolbar_label_resets(cx: &mut TestAppContext) {
     let (view, mut visual) = resource_view(cx);
     visual.run_until_parked();
     visual.refresh().unwrap();
@@ -397,7 +397,21 @@ fn markdown_ctrl_wheel_zooms_and_ctrl_zero_resets(cx: &mut TestAppContext) {
         view.read(cx).focus_handle(cx).focus(window, cx);
     });
     visual.simulate_keystrokes("ctrl-0");
-    assert_eq!(view.read_with(&visual, |view, _| view.zoom), 1_000);
+    assert_eq!(
+        view.read_with(&visual, |view, _| view.zoom),
+        1_100,
+        "Ctrl+0 不得再绑定面板 zoom"
+    );
+    let reset = visual
+        .debug_bounds("markdown-zoom-reset")
+        .expect("百分比标签必须可点击");
+    visual.simulate_click(reset.center(), gpui::Modifiers::default());
+    visual.run_until_parked();
+    assert_eq!(
+        view.read_with(&visual, |view, _| view.zoom),
+        1_000,
+        "点击百分比标签必须重置 zoom"
+    );
 
     visual.simulate_event(gpui::ScrollWheelEvent {
         position: bounds.center(),
@@ -747,5 +761,92 @@ fn shared_edit_burst_coalesces_into_one_markdown_parse(cx: &mut TestAppContext) 
         view.read_with(&visual, |view, _| view.parse_start_count_for_test()),
         before + 1,
         "一轮连续编辑只允许一次解析"
+    );
+}
+
+/// 渲染态必须先显示加载态，解析完成后才替换为内容。
+#[gpui::test]
+fn markdown_rendered_mode_shows_loading_before_document(cx: &mut TestAppContext) {
+    let (view, mut visual) = view_for_source(cx, "# Title\n");
+    visual.refresh().unwrap();
+    visual.update(|window, cx| {
+        window.draw(cx).clear(cx);
+    });
+    assert!(
+        visual.debug_bounds("markdown-loading").is_some(),
+        "解析未就绪必须显示加载态"
+    );
+    assert!(
+        view.read_with(&visual, |view, _| view.document.is_none()),
+        "前置：此刻尚未完成解析"
+    );
+}
+
+/// 空文档显示明确空态，不渲染空白区域。
+#[gpui::test]
+fn markdown_empty_document_shows_empty_state(cx: &mut TestAppContext) {
+    let (view, mut visual) = view_for_source(cx, "");
+    draw_until_document_ready(&view, &mut visual);
+    visual.update(|window, cx| {
+        window.draw(cx).clear(cx);
+    });
+    assert!(
+        visual.debug_bounds("markdown-empty").is_some(),
+        "空文档必须显示空态"
+    );
+}
+
+/// 解析失败显示封闭错误与显式切换到源码入口。
+#[gpui::test]
+fn markdown_parse_failure_offers_source_fallback(cx: &mut TestAppContext) {
+    let (view, mut visual) = view_for_source(cx, "# Title\n");
+    draw_until_document_ready(&view, &mut visual);
+    view.update(&mut visual, |view, cx| {
+        view.set_parse_failure_for_test(true, cx);
+    });
+    for _ in 0..20 {
+        visual.run_until_parked();
+        visual.refresh().unwrap();
+        visual.update(|window, cx| {
+            window.draw(cx).clear(cx);
+        });
+        if visual.debug_bounds("markdown-parse-failed").is_some() {
+            break;
+        }
+    }
+    assert!(
+        visual.debug_bounds("markdown-parse-failed").is_some(),
+        "解析失败必须显示错误态"
+    );
+    let button = visual
+        .debug_bounds("markdown-switch-source")
+        .expect("失败态必须提供切换到源码");
+    visual.simulate_click(button.center(), gpui::Modifiers::default());
+    visual.run_until_parked();
+    assert_eq!(
+        view.read_with(&visual, |view, _| view.display_state_for_test().0),
+        crate::app_shell::text_view::MarkdownMode::Source,
+        "失败态不得自动切模式，点击后才切换"
+    );
+}
+
+/// 围栏代码块由后台有界任务着色，未知语言不产生语法 span。
+#[gpui::test]
+fn markdown_fenced_code_highlighting_is_scheduled_for_visible_blocks(cx: &mut TestAppContext) {
+    let (view, mut visual) = view_for_source(cx, "```rust\nfn main() {}\n```\n");
+    draw_until_document_ready(&view, &mut visual);
+    for _ in 0..20 {
+        visual.run_until_parked();
+        if view.read_with(&visual, |view, _| !view.code_highlights.is_empty()) {
+            break;
+        }
+    }
+    let highlights = view.read_with(&visual, |view, _| view.code_highlights.clone());
+    let spans = highlights.get(&0).expect("Rust 围栏代码必须完成着色");
+    assert!(
+        spans
+            .iter()
+            .any(|(range, capture)| range == &(0..2) && capture.starts_with("keyword")),
+        "高亮必须来自真实语法查询: {spans:?}"
     );
 }
