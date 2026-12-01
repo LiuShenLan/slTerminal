@@ -13,13 +13,22 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use slterm_path::CanonicalPath;
 
-use crate::ai_agents::AgentKind;
+use crate::ai_agents::{AgentKind, HistoryAdapter};
 
 /// 每个会话文件最多读多少字节找标题。
 pub const HEAD_BYTES: usize = 64 * 1024;
 /// 会话标题的数据层上限；这不是 UI 的视觉截断阈值。
 /// 列表会按标题真实可用宽度做 ellipsis,正常会话名不会在数据层提前丢失。
 pub const TITLE_STORAGE_CHARS: usize = 512;
+/// 全局历史扫描上限；超过上限显示截断提示，不提供分页。
+pub(crate) const HISTORY_SCAN_LIMIT: usize = 500;
+
+/// 一次历史扫描的结论：保留截断事实，视图不得把它伪装成完整列表。
+#[derive(Debug, Clone, Default)]
+pub(crate) struct HistoryScan {
+    pub(crate) sessions: Vec<AiSession>,
+    pub(crate) truncated: bool,
+}
 
 #[derive(Debug, Clone)]
 pub struct AiSession {
@@ -33,6 +42,8 @@ pub struct AiSession {
     pub project: String,
     /// 会话记录的 cwd；缺失或非绝对路径时为 None，历史归属不得猜测。
     pub cwd: Option<CanonicalPath>,
+    /// 分组根：cwd 最近的 `.git` 目录祖先；探测不到时等于 cwd。
+    pub group_root: Option<CanonicalPath>,
     pub modified: SystemTime,
     path: PathBuf,
 }
@@ -115,23 +126,75 @@ impl AiSession {
 }
 
 /// 扫描 CLI 原生档案。
-pub fn scan(limit: usize) -> Vec<AiSession> {
+pub fn scan(limit: usize) -> HistoryScan {
     let Some(home) = crate::platform::dirs::home_dir() else {
-        return Vec::new();
+        return HistoryScan::default();
     };
     scan_at(&home, limit)
 }
 
-pub(crate) fn scan_at(home: &Path, limit: usize) -> Vec<AiSession> {
+/// 历史适配器穷尽分派：新增适配器必须在这里接入扫描器。
+pub(crate) fn history_adapters() -> Vec<HistoryAdapter> {
+    AgentKind::ALL
+        .into_iter()
+        .filter_map(|kind| kind.catalog().history_adapter)
+        .collect()
+}
+
+#[cfg(test)]
+const fn adapter_kind(adapter: HistoryAdapter) -> AgentKind {
+    match adapter {
+        HistoryAdapter::Claude => AgentKind::Claude,
+        HistoryAdapter::Codex => AgentKind::Codex,
+    }
+}
+
+fn scan_adapter(home: &Path, adapter: HistoryAdapter) -> Vec<AiSession> {
+    match adapter {
+        HistoryAdapter::Claude => scan_claude(home),
+        HistoryAdapter::Codex => scan_codex(home),
+    }
+}
+
+pub(crate) fn scan_at(home: &Path, limit: usize) -> HistoryScan {
     let mut all = Vec::new();
-    all.extend(scan_claude(home));
-    all.extend(scan_codex(home));
+    for adapter in history_adapters() {
+        all.extend(scan_adapter(home, adapter));
+    }
     all.sort_by_key(|session| std::cmp::Reverse(session.modified));
+    let truncated = all.len() > limit;
     all.truncate(limit);
     for session in &mut all {
         session.fill_details();
     }
-    all
+    let mut group_roots = std::collections::BTreeMap::new();
+    for session in &mut all {
+        let Some(cwd) = &session.cwd else {
+            continue;
+        };
+        let key = slterm_path::lexical_key(cwd.as_path());
+        let root = group_roots
+            .entry(key)
+            .or_insert_with(|| nearest_repo_root(cwd))
+            .clone();
+        session.group_root = Some(root);
+    }
+    HistoryScan {
+        sessions: all,
+        truncated,
+    }
+}
+
+/// 后台沿词法祖先探测最近的 `.git` 目录；不 spawn git，不访问网络。
+pub(crate) fn nearest_repo_root(cwd: &CanonicalPath) -> CanonicalPath {
+    for ancestor in cwd.as_path().ancestors() {
+        if ancestor.join(".git").is_dir()
+            && let Ok(root) = CanonicalPath::new(ancestor.to_path_buf())
+        {
+            return root;
+        }
+    }
+    cwd.clone()
 }
 
 /// 「3 分钟前 / 2 小时前 / 5 天前」式的相对时间,面板右侧的 hint 用。
@@ -206,6 +269,7 @@ fn scan_claude(home: &Path) -> Vec<AiSession> {
             out.push(AiSession {
                 source: AgentKind::Claude,
                 cwd: None,
+                group_root: None,
                 id,
                 title: String::new(),
                 project: project_label.clone(),
@@ -251,6 +315,7 @@ fn scan_codex(home: &Path) -> Vec<AiSession> {
             out.push(AiSession {
                 source: AgentKind::Codex,
                 cwd: None,
+                group_root: None,
                 id,
                 title: String::new(),
                 project: String::new(),
@@ -444,6 +509,7 @@ mod session_scan_tests {
             title: String::new(),
             project: project.to_owned(),
             cwd: None,
+            group_root: None,
             modified: UNIX_EPOCH + Duration::from_secs(seconds),
             path: PathBuf::from("native.jsonl"),
         }
@@ -581,6 +647,135 @@ mod session_scan_tests {
         assert_eq!(codex.fork_command().as_deref(), Some("codex fork abc-123"));
     }
 
+    /// 扫描分派必须与 catalog 的历史适配器集合一致，且真实产出对应来源。
+    #[test]
+    fn history_scan_dispatches_every_catalog_adapter() {
+        use std::collections::BTreeSet;
+
+        let catalog = AgentKind::ALL
+            .into_iter()
+            .filter(|kind| kind.catalog().history_adapter.is_some())
+            .collect::<BTreeSet<_>>();
+        let dispatched = history_adapters()
+            .into_iter()
+            .map(adapter_kind)
+            .collect::<BTreeSet<_>>();
+        assert_eq!(dispatched, catalog, "扫描分派必须与 catalog 适配器集合一致");
+
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        let claude = home.join(".claude").join("projects").join("D--project");
+        std::fs::create_dir_all(&claude).unwrap();
+        std::fs::write(
+            claude.join("catalog-claude.jsonl"),
+            "{\"type\":\"summary\",\"summary\":\"claude\"}\n",
+        )
+        .unwrap();
+        let day = home
+            .join(".codex")
+            .join("sessions")
+            .join("2026")
+            .join("08")
+            .join("01");
+        std::fs::create_dir_all(&day).unwrap();
+        std::fs::write(
+            day.join("rollout-2026-08-01T12-30-00-0199a213-c2a4-7cf5-8f6b-d746fbb6e86c.jsonl"),
+            "{\"type\":\"session_meta\",\"payload\":{\"id\":\"s\",\"cwd\":\"D:/proj\"}}\n",
+        )
+        .unwrap();
+
+        let sources = scan_at(&home, 8)
+            .sessions
+            .into_iter()
+            .map(|session| session.source)
+            .collect::<BTreeSet<_>>();
+        assert_eq!(
+            sources, catalog,
+            "扫描结果来源集合必须等于 catalog 适配器集合"
+        );
+    }
+
+    /// 扫描超过上限必须截断并保留截断事实，供视图提示。
+    #[test]
+    fn history_scan_reports_truncation_at_the_limit() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        let claude = home.join(".claude").join("projects").join("D--project");
+        std::fs::create_dir_all(&claude).unwrap();
+        for name in ["first.jsonl", "second.jsonl"] {
+            std::fs::write(
+                claude.join(name),
+                "{\"type\":\"summary\",\"summary\":\"历史\"}\n",
+            )
+            .unwrap();
+        }
+
+        let limited = scan_at(&home, 1);
+        assert_eq!(limited.sessions.len(), 1, "扫描结果不得超过上限");
+        assert!(limited.truncated, "超过上限必须回报截断");
+        let full = scan_at(&home, 8);
+        assert_eq!(full.sessions.len(), 2);
+        assert!(!full.truncated, "未超过上限不得回报截断");
+    }
+
+    /// 全局历史扫描上限是视图与扫描器共用的契约值。
+    #[test]
+    fn history_scan_limit_is_five_hundred() {
+        assert_eq!(HISTORY_SCAN_LIMIT, 500);
+    }
+
+    /// 分组根取最近的 `.git` 目录；探测不到时回退会话 cwd。
+    #[test]
+    fn session_group_root_prefers_the_nearest_git_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path().join("repo");
+        std::fs::create_dir_all(repo.join(".git")).unwrap();
+        let deep = repo.join("src").join("deep");
+        std::fs::create_dir_all(&deep).unwrap();
+        assert_eq!(
+            nearest_repo_root(&canonical(&deep)),
+            canonical(&repo),
+            "向上探测必须命中最近仓库根"
+        );
+
+        let plain = dir.path().join("plain").join("child");
+        std::fs::create_dir_all(&plain).unwrap();
+        let plain = canonical(&plain);
+        assert_eq!(nearest_repo_root(&plain), plain, "无仓库根时回退会话 cwd");
+    }
+
+    /// 扫描行为每个带 cwd 的会话附上分组根，供路径分组消费。
+    #[test]
+    fn scanned_sessions_carry_their_group_root() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        let claude = home.join(".claude").join("projects").join("D--project");
+        std::fs::create_dir_all(&claude).unwrap();
+        let repo = dir.path().join("repo");
+        std::fs::create_dir_all(repo.join(".git")).unwrap();
+        let cwd = repo.join("src");
+        std::fs::create_dir_all(&cwd).unwrap();
+        std::fs::write(
+            claude.join("grouped.jsonl"),
+            format!(
+                "{{\"type\":\"summary\",\"summary\":\"分组\",\"cwd\":{}}}\n",
+                serde_json::json!(cwd.to_str().unwrap())
+            ),
+        )
+        .unwrap();
+
+        let sessions = scan_at(&home, 8).sessions;
+        let session = sessions
+            .iter()
+            .find(|session| session.id == "grouped")
+            .expect("扫描必须发现会话");
+        assert_eq!(session.group_root, Some(canonical(&repo)));
+    }
+
+    fn canonical(path: &Path) -> CanonicalPath {
+        CanonicalPath::new(path.to_path_buf()).unwrap()
+    }
+
     #[test]
     fn native_scan_ignores_the_retired_session_registry() {
         let dir = tempfile::tempdir().unwrap();
@@ -601,7 +796,7 @@ mod session_scan_tests {
         let retired = r#"{"version":1,"sessions":[{"source":"claude","id":"retired-only","title":"旧注册表","last_seen":999}]}"#;
         let registry_file = FileRestoreGuard::replace(registry, retired);
 
-        let sessions = scan_at(&home, 8);
+        let sessions = scan_at(&home, 8).sessions;
         assert_eq!(
             sessions
                 .iter()
@@ -654,7 +849,7 @@ mod session_scan_tests {
         )
         .unwrap();
 
-        let sessions = scan_at(&home, 8);
+        let sessions = scan_at(&home, 8).sessions;
         let session = sessions
             .iter()
             .find(|session| session.id == "native-cwd")
@@ -683,7 +878,7 @@ mod session_scan_tests {
         )
         .unwrap();
 
-        let sessions = scan_at(&home, 8);
+        let sessions = scan_at(&home, 8).sessions;
         let session = sessions
             .iter()
             .find(|session| session.source == AgentKind::Codex)

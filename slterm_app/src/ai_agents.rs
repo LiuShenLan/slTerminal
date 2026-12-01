@@ -20,7 +20,7 @@ use serde::Deserialize;
 
 mod screen_context;
 
-pub use slterm_agents::AgentKind;
+pub use slterm_agents::{AgentKind, HistoryAdapter};
 
 /// 用户自定义别名 → 规范 CLI 身份；由设置加载/提交单点替换。
 static AGENT_ALIASES: OnceLock<RwLock<Vec<(String, AgentKind)>>> = OnceLock::new();

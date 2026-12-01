@@ -848,9 +848,12 @@ impl AppRoot {
                 let scanned = executor.spawn(async move {
                     #[cfg(all(test, feature = "gpui-test-support"))]
                     if let Some(home) = session_home {
-                        return crate::ai_sessions::scan_at(&home, 200);
+                        return crate::ai_sessions::scan_at(
+                            &home,
+                            crate::ai_sessions::HISTORY_SCAN_LIMIT,
+                        );
                     }
-                    crate::ai_sessions::scan(200)
+                    crate::ai_sessions::scan(crate::ai_sessions::HISTORY_SCAN_LIMIT)
                 });
                 cx.spawn(async move |this, cx| {
                     let scanned = scanned.await;
@@ -870,14 +873,15 @@ impl AppRoot {
     fn finish_nav_history_scan(
         &mut self,
         generation: u64,
-        sessions: Vec<crate::ai_sessions::AiSession>,
+        scan: crate::ai_sessions::HistoryScan,
         cx: &mut Context<'_, Self>,
     ) {
         self.tasks.complete(TaskId::NavHistoryScan);
         if generation != self.nav_history_generation {
             return;
         }
-        self.agent_history = sessions
+        self.agent_history = scan
+            .sessions
             .into_iter()
             .map(|session| {
                 let resume = session.resume_command();
@@ -885,7 +889,9 @@ impl AppRoot {
                 super::agent_history::AgentHistoryRow {
                     title: session.title.clone(),
                     kind: session.source,
+                    session_id: session.id.clone(),
                     cwd: session.cwd,
+                    group_root: session.group_root,
                     resume,
                     modified: session.modified,
                     source_path,

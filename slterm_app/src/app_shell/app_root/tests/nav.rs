@@ -1528,7 +1528,9 @@ fn agent_history_attribution_tracks_project_changes_by_generation() {
     let row = super::super::agent_history::AgentHistoryRow {
         title: "会话".to_owned(),
         kind: crate::ai_agents::AgentKind::Claude,
+        session_id: "session-0".to_owned(),
         cwd: Some(cwd),
+        group_root: None,
         resume: None,
         modified: std::time::SystemTime::UNIX_EPOCH,
         source_path: std::path::PathBuf::from("C:/sessions/a.jsonl"),
@@ -1572,7 +1574,9 @@ fn agent_history_attribution_uses_deepest_nested_root_within_generation() {
     let row = super::super::agent_history::AgentHistoryRow {
         title: "嵌套".to_owned(),
         kind: crate::ai_agents::AgentKind::Claude,
+        session_id: "session-1".to_owned(),
         cwd: Some(cwd),
+        group_root: None,
         resume: None,
         modified: std::time::SystemTime::UNIX_EPOCH,
         source_path: std::path::PathBuf::from("C:/sessions/nested.jsonl"),
@@ -1744,7 +1748,9 @@ fn agent_history_restore_without_resume_succeeds_on_terminal_creation(cx: &mut T
         root.agent_history = vec![super::super::agent_history::AgentHistoryRow {
             title: "无恢复命令".to_owned(),
             kind: crate::ai_agents::AgentKind::Claude,
+            session_id: "session-2".to_owned(),
             cwd: Some(CanonicalPath::new(dunce::canonicalize(&project_dir).unwrap()).unwrap()),
+            group_root: None,
             resume: None,
             modified: std::time::SystemTime::now(),
             source_path: project_dir.join("session.jsonl"),
@@ -1795,7 +1801,9 @@ fn agent_history_rows_use_two_line_layout_without_status_dot(cx: &mut TestAppCon
         root.agent_history = vec![super::super::agent_history::AgentHistoryRow {
             title: "布局会话".to_owned(),
             kind: crate::ai_agents::AgentKind::Claude,
+            session_id: "session-3".to_owned(),
             cwd: Some(CanonicalPath::new(dunce::canonicalize(&project_dir).unwrap()).unwrap()),
+            group_root: None,
             resume: None,
             modified: std::time::SystemTime::now(),
             source_path: project_dir.join("layout.jsonl"),

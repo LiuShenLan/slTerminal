@@ -26,7 +26,10 @@ use crate::i18n::Message;
 pub(super) struct AgentHistoryRow {
     pub(super) title: String,
     pub(super) kind: crate::ai_agents::AgentKind,
+    pub(super) session_id: String,
     pub(super) cwd: Option<CanonicalPath>,
+    /// 扫描阶段探测的分组根：cwd 最近的仓库根，缺 cwd 时为 None。
+    pub(super) group_root: Option<CanonicalPath>,
     pub(super) resume: Option<String>,
     pub(super) modified: std::time::SystemTime,
     pub(super) source_path: PathBuf,
