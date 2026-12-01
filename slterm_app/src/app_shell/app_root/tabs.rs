@@ -217,6 +217,23 @@ impl AppRoot {
                     }
                 });
             });
+        let new_terminal_root = cx.weak_entity();
+        let new_terminal_button = Button::new("new-terminal")
+            .ghost()
+            .xsmall()
+            .icon(IconName::Plus)
+            .debug_selector(|| "app-root-new-terminal".to_owned())
+            .on_click(move |_, window, cx| {
+                let _ = new_terminal_root.update(cx, |root, cx| {
+                    root.new_terminal_from_pointer(window, cx);
+                });
+            });
+        let suffix = div()
+            .flex()
+            .items_center()
+            .gap_1()
+            .child(new_terminal_button)
+            .child(complete_list);
         div()
             .w_full()
             .flex_shrink_0()
@@ -236,7 +253,7 @@ impl AppRoot {
                             }
                         });
                     })
-                    .suffix(complete_list)
+                    .suffix(suffix)
                     .children(tabs),
             )
             .children(self.render_tab_list_menu(group_id))

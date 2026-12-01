@@ -5,9 +5,11 @@ use gpui::{
     AnyElement, Context, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _,
     Render, SharedString, Styled as _, Window, div, px, relative,
 };
-use gpui_component::ActiveTheme as _;
+use gpui_component::{ActiveTheme as _, button::Button};
 use slterm_split::{DIVIDER_GAP, HIT_SLOP, SplitDirection, SplitTree};
 use slterm_workspace::{LogicalSize, PanelGroupId, ProjectLayout, ViewKey};
+
+use crate::i18n::Message;
 
 use super::command_registry::{
     CommandId, CommandOutcome, CommandParameters, CommandSource, CommandTarget,
@@ -32,6 +34,30 @@ impl AppRoot {
         LogicalSize::new(width.max(0.0), viewport.height)
     }
 
+    /// 鼠标入口统一回到命令目录，避免按钮复制终端创建链。
+    pub(super) fn new_terminal_from_pointer(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let shell = self.shell.clone();
+        if let Err(error) = self.execute_command(
+            CommandId::NewTerminal,
+            CommandSource::Pointer,
+            CommandTarget::Focused,
+            Some(CommandParameters::NewTerminal {
+                shell,
+                project_root: None,
+                cwd: None,
+            }),
+            window,
+            cx,
+        ) {
+            super::events::notify_new_terminal_failed(cx);
+            log::warn!("新建终端命令失败: {error}");
+        }
+    }
+
     /// 只铺陈活跃项目；隐藏项目的实体仍由 ProjectView 强持。
     fn render_active_project(&self, cx: &Context<'_, Self>) -> AnyElement {
         let Some(project_id) = self.snapshot.registry().active() else {
@@ -50,7 +76,7 @@ impl AppRoot {
             .map(|tree| {
                 self.render_split_node(tree, project_id, layout, project_view, &mut Vec::new(), cx)
             })
-            .unwrap_or_else(render_empty);
+            .unwrap_or_else(|| self.render_project_empty(cx));
         div()
             .size_full()
             .min_w_0()
@@ -312,6 +338,44 @@ fn render_empty() -> AnyElement {
         .size_full()
         .debug_selector(|| "app-root-empty".to_owned())
         .into_any_element()
+}
+
+impl AppRoot {
+    /// 活跃项目布局为空时的主区空态；按钮走统一命令目录。
+    fn render_project_empty(&self, cx: &Context<'_, Self>) -> AnyElement {
+        let language = cx.global::<crate::app_shell::config::Settings>().language;
+        let root = cx.weak_entity();
+        div()
+            .size_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .debug_selector(|| "app-root-empty".to_owned())
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(language.text(Message::LayoutEmptyProjectHint)),
+                    )
+                    .child(
+                        Button::new("empty-new-terminal")
+                            .label(language.text(Message::SettingsShortcutsNewTerminal))
+                            .debug_selector(|| "app-root-empty-new-terminal".to_owned())
+                            .on_click(move |_, window, cx| {
+                                let _ = root.update(cx, |root, cx| {
+                                    root.new_terminal_from_pointer(window, cx);
+                                });
+                            }),
+                    ),
+            )
+            .into_any_element()
+    }
 }
 
 impl Render for AppRoot {

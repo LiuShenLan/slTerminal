@@ -89,6 +89,30 @@ fn open_complete_list(window: &mut VisualTestContext, group_id: PanelGroupId) {
 }
 
 #[gpui::test]
+fn tab_bar_new_terminal_button_creates_and_focuses_terminal(cx: &mut TestAppContext) {
+    let (root, mut window, state) = open_root(cx);
+    let project = open_generated_project(&root, &mut window, "D:/work/tabs");
+    let first_panel = new_generated_terminal(&root, &mut window);
+    draw_frame(&mut window);
+
+    let button = window
+        .debug_bounds("app-root-new-terminal")
+        .expect("页签栏必须提供新建终端按钮");
+    assert!(button.size.width > px(0.0) && button.size.height > px(0.0));
+    click(&mut window, button);
+    draw_frame(&mut window);
+
+    assert_eq!(
+        root.read_with(cx, |root, cx| root.panel_count(project, cx)),
+        2
+    );
+    assert_eq!(state.borrow().attempts, 2);
+    let focused = root.read_with(cx, |root, cx| root.focused_panel(project, cx));
+    assert!(focused.is_some(), "新建终端必须取得焦点");
+    assert_ne!(focused, Some(first_panel), "焦点必须移到新终端");
+}
+
+#[gpui::test]
 fn clicking_a_tab_reuses_its_panel_and_restores_real_focus(cx: &mut TestAppContext) {
     let (root, mut window, state) = open_root(cx);
     let project = open_generated_project(&root, &mut window, "D:/work/tabs");

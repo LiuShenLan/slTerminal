@@ -348,6 +348,7 @@
     "agent_no_readable_roots": "当前没有可读取的 Agent 根。"
   },
   "layout": {
+    "empty_project_hint": "此项目还没有面板。",
     "menu_move_previous": "移到上一组",
     "menu_move_next": "移到下一组",
     "menu_split_right": "向右移动并拆分视图",
@@ -1079,7 +1080,8 @@
     "markdown_link_unauthorized": "此链接目标超出已授权范围。",
     "markdown_link_missing": "此链接目标不存在。",
     "markdown_link_unreadable": "无法读取此链接目标。",
-    "markdown_link_system_failed": "系统无法打开此链接。"
+    "markdown_link_system_failed": "系统无法打开此链接。",
+    "new_terminal_failed": "无法新建终端。"
   },
   "tray": {
     "show_window": "显示 {app}",

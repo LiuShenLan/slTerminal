@@ -348,6 +348,7 @@
     "agent_no_readable_roots": "No readable Agent roots."
   },
   "layout": {
+    "empty_project_hint": "This project has no panels yet.",
     "menu_move_previous": "Move to Previous Group",
     "menu_move_next": "Move to Next Group",
     "menu_split_right": "Move View Right",
@@ -1079,7 +1080,8 @@
     "markdown_link_unauthorized": "This link target is outside the authorized scope.",
     "markdown_link_missing": "This link target does not exist.",
     "markdown_link_unreadable": "This link target could not be read.",
-    "markdown_link_system_failed": "The system could not open this link."
+    "markdown_link_system_failed": "The system could not open this link.",
+    "new_terminal_failed": "Could not create a new terminal."
   },
   "tray": {
     "show_window": "Show {app}",

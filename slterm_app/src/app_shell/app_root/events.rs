@@ -661,6 +661,20 @@ pub(crate) fn notify_markdown_link_failure(failure: MarkdownLinkFailure, cx: &mu
     );
 }
 
+/// 新建终端命令失败：入口已有用户操作，必须给出 typed 可见反馈。
+pub(crate) fn notify_new_terminal_failed(cx: &mut App) {
+    let language = cx.global::<crate::app_shell::config::Settings>().language;
+    crate::notify::deliver_process_alert(
+        &crate::notify::Notification::ProcessAlert {
+            text: language
+                .text(crate::i18n::Message::NotifyNewTerminalFailed)
+                .to_owned(),
+            severity: crate::notify::AlertSeverity::Warning,
+        },
+        cx,
+    );
+}
+
 /// Commit 行无法打开 Diff：保留行并给出可重试的可见错误。
 pub(crate) fn notify_commit_diff_unavailable(cx: &mut App) {
     let language = cx.global::<crate::app_shell::config::Settings>().language;
