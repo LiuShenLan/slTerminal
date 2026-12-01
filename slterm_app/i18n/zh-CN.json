@@ -123,8 +123,6 @@
     "diff_swap": "交换左右",
     "diff_collapse_head": "隐藏 HEAD",
     "diff_collapse_worktree": "隐藏工作区",
-    "diff_width_narrower": "变窄",
-    "diff_width_wider": "变宽",
     "diff_sync_scroll": "同步滚动",
     "diff_collapse_unchanged": "折叠未变更",
     "diff_whitespace_exact": "空白：精确",

@@ -271,7 +271,7 @@ pub(crate) enum DiffCollapsedSide {
 }
 
 /// Diff 专属展示参数与固定绑定；正文视图滚动和全部瞬态不进入该 DTO。
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct DiffViewState {
     binding: String,
@@ -279,8 +279,8 @@ pub(crate) struct DiffViewState {
     mode: DiffViewMode,
     #[serde(default = "default_diff_sync_scroll")]
     sync_scroll: bool,
-    #[serde(default = "default_diff_column_width")]
-    column_width: u16,
+    #[serde(default = "default_diff_split_ratio")]
+    split_ratio: f32,
     #[serde(default)]
     collapsed: Option<DiffCollapsedSide>,
     #[serde(default)]
@@ -297,8 +297,6 @@ pub(crate) struct DiffViewState {
 #[serde(deny_unknown_fields)]
 struct DiffSourceViewState {
     #[serde(default)]
-    wrap: bool,
-    #[serde(default)]
     language_override: Option<LanguageId>,
 }
 
@@ -306,8 +304,19 @@ const fn default_diff_sync_scroll() -> bool {
     true
 }
 
-const fn default_diff_column_width() -> u16 {
-    480
+const fn default_diff_split_ratio() -> f32 {
+    0.5
+}
+
+/// 分栏比例的持久合法范围；拖动与恢复共用同一夹取边界。
+const DIFF_SPLIT_RATIO_RANGE: std::ops::RangeInclusive<f32> = 0.2..=0.8;
+
+/// 拖动预览与持久提交共用的唯一夹取函数。
+pub(crate) fn clamp_diff_split_ratio(ratio: f32) -> f32 {
+    ratio.clamp(
+        *DIFF_SPLIT_RATIO_RANGE.start(),
+        *DIFF_SPLIT_RATIO_RANGE.end(),
+    )
 }
 
 impl DiffViewState {
@@ -318,7 +327,7 @@ impl DiffViewState {
             binding,
             mode: DiffViewMode::SideBySide,
             sync_scroll: true,
-            column_width: default_diff_column_width(),
+            split_ratio: default_diff_split_ratio(),
             collapsed: None,
             swapped: false,
             whitespace: slterm_document::DiffWhitespaceMode::Exact,
@@ -340,7 +349,7 @@ impl DiffViewState {
     }
 
     fn is_valid(&self) -> bool {
-        self.binding().is_ok() && (160..=2_000).contains(&self.column_width)
+        self.binding().is_ok() && DIFF_SPLIT_RATIO_RANGE.contains(&self.split_ratio)
     }
 
     pub(crate) fn with_mode(mut self, mode: DiffViewMode) -> Self {
@@ -361,13 +370,14 @@ impl DiffViewState {
         self.sync_scroll
     }
 
-    pub(crate) fn with_column_width(mut self, width: u16) -> Self {
-        self.column_width = width;
+    /// 拖动预览与持久提交共用同一夹取；非法输入不得进入 DTO。
+    pub(crate) fn with_split_ratio(mut self, ratio: f32) -> Self {
+        self.split_ratio = clamp_diff_split_ratio(ratio);
         self
     }
 
-    pub(crate) const fn column_width(&self) -> u16 {
-        self.column_width
+    pub(crate) const fn split_ratio(&self) -> f32 {
+        self.split_ratio
     }
 
     pub(crate) fn with_collapsed(mut self, side: Option<DiffCollapsedSide>) -> Self {
@@ -409,16 +419,14 @@ impl DiffViewState {
         self.collapse_unchanged
     }
 
+    /// Diff 两侧强制不自动换行，只保留语言覆盖。
     pub(crate) fn with_source(mut self, source: EditorViewState) -> Self {
-        self.source.wrap = source.wrap();
         self.source.language_override = source.language_override();
         self
     }
 
     pub(crate) fn source(&self) -> EditorViewState {
-        EditorViewState::new(0, 0)
-            .with_wrap(self.source.wrap)
-            .with_language_override(self.source.language_override)
+        EditorViewState::new(0, 0).with_language_override(self.source.language_override)
     }
 }
 
@@ -860,12 +868,15 @@ mod tests {
         let expected = super::DiffViewState::new(binding.clone())
             .with_mode(super::DiffViewMode::Inline)
             .with_sync_scroll(false)
-            .with_column_width(720)
+            .with_split_ratio(0.7)
             .with_collapsed(Some(super::DiffCollapsedSide::Head))
             .with_swapped(true)
             .with_whitespace(slterm_document::DiffWhitespaceMode::All)
             .with_collapse_unchanged(true)
-            .with_source(EditorViewState::new(90, 80).with_wrap(true));
+            .with_source(
+                EditorViewState::new(90, 80)
+                    .with_language_override(Some(slterm_document::LanguageId::Rust)),
+            );
         let registry =
             std::sync::Arc::new(ViewStateRegistry::new(&document_view_state_schemas()).unwrap());
         let persisted =
@@ -892,23 +903,53 @@ mod tests {
         let store = EditorViewStateStore::new(registry.clone(), None);
         store.restore_diff(key.clone(), expected);
         let lease = store.lease(&key);
-        store.checkpoint(&lease, EditorViewState::new(100, 90).with_wrap(false));
+        store.checkpoint(
+            &lease,
+            EditorViewState::new(100, 90)
+                .with_language_override(Some(slterm_document::LanguageId::Python)),
+        );
         let current = store.diff_state(&key).unwrap();
-        assert!(!current.source().wrap());
+        assert_eq!(
+            current.source().language_override(),
+            Some(slterm_document::LanguageId::Python)
+        );
         assert_eq!(current.mode(), super::DiffViewMode::Inline);
         let final_json = store.final_states()[0].1.to_canonical_json().unwrap();
         assert!(!final_json.contains("scroll_line"));
         assert!(!final_json.contains("scroll_column"));
 
-        let mut invalid_width = serde_json::to_value(&decoded).unwrap();
-        invalid_width["column_width"] = serde_json::json!(1);
+        assert_eq!(decoded.split_ratio(), 0.7);
+        assert!(!encoded.contains("column_width"));
+        let mut invalid_ratio = serde_json::to_value(&decoded).unwrap();
+        invalid_ratio["split_ratio"] = serde_json::json!(1.5);
         for invalid in [
             serde_json::json!({"search": "transient"}),
             serde_json::json!({"binding": "not-a-binding"}),
-            invalid_width,
+            invalid_ratio,
         ] {
             assert!(ViewState::new(&key, invalid, &registry).is_err());
         }
+    }
+
+    /// 分栏默认 50/50，持久范围 20%–80%；非法比例在解码期拒绝。
+    #[test]
+    fn diff_split_ratio_defaults_to_half_and_clamps_to_the_persisted_range() {
+        let (key, binding) = diff_fixture();
+        let default = super::DiffViewState::new(binding);
+        assert_eq!(default.split_ratio(), 0.5);
+        assert_eq!(default.clone().with_split_ratio(0.01).split_ratio(), 0.2);
+        assert_eq!(default.clone().with_split_ratio(0.99).split_ratio(), 0.8);
+        assert_eq!(default.clone().with_split_ratio(0.65).split_ratio(), 0.65);
+        let registry =
+            std::sync::Arc::new(ViewStateRegistry::new(&document_view_state_schemas()).unwrap());
+        let state = default.with_split_ratio(0.7);
+        let persisted =
+            ViewState::new(&key, serde_json::to_value(&state).unwrap(), &registry).unwrap();
+        let encoded = persisted.to_canonical_json().unwrap();
+        assert!(encoded.contains("split_ratio"));
+        let decoded =
+            serde_json::from_value::<super::DiffViewState>(persisted.into_state()).unwrap();
+        assert_eq!(decoded.split_ratio(), 0.7);
     }
 
     #[test]
@@ -1090,7 +1131,11 @@ mod tests {
         let store = EditorViewStateStore::new(registry, None);
         store.restore_diff(diff_key.clone(), super::DiffViewState::new(binding));
         let lease = store.lease(&diff_key);
-        store.checkpoint(&lease, EditorViewState::new(3, 4).with_wrap(true));
+        store.checkpoint(
+            &lease,
+            EditorViewState::new(3, 4)
+                .with_language_override(Some(slterm_document::LanguageId::Rust)),
+        );
         let final_states = store.final_states();
         assert_eq!(final_states.len(), 1);
         assert_eq!(final_states[0].0, diff_key);

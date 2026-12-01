@@ -152,12 +152,15 @@ fn diff_view_state_restore_clears_transients(cx: &mut TestAppContext) {
     )
     .with_mode(crate::app_shell::text_view::DiffViewMode::Inline)
     .with_sync_scroll(false)
-    .with_column_width(720)
+    .with_split_ratio(0.7)
     .with_collapsed(Some(crate::app_shell::text_view::DiffCollapsedSide::Head))
     .with_swapped(true)
     .with_whitespace(slterm_document::DiffWhitespaceMode::All)
     .with_collapse_unchanged(true)
-    .with_source(crate::app_shell::text_view::EditorViewState::default().with_wrap(true));
+    .with_source(
+        crate::app_shell::text_view::EditorViewState::default()
+            .with_language_override(Some(slterm_document::LanguageId::Rust)),
+    );
     window.update(|window, cx| {
         diff.update(cx, |view, cx| {
             view.set_view_state_for_test(expected.clone(), window, cx)

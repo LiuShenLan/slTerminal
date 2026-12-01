@@ -12,9 +12,10 @@ use std::ops::Range;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable,
-    InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Render,
-    StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, div, px,
+    AnyElement, App, AppContext as _, Bounds, Context, Entity, EventEmitter, FocusHandle,
+    Focusable, InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent,
+    ParentElement as _, Pixels, Render, StatefulInteractiveElement as _, Styled as _, Subscription,
+    Task, Window, canvas, div, px, relative,
 };
 use gpui_component::{ActiveTheme as _, button::Button};
 use slterm_document::{
@@ -26,7 +27,7 @@ use super::panel_host::{EditorContent, PanelContent};
 use crate::app_shell::config::Settings;
 use crate::app_shell::text_view::{
     DiffCollapsedSide, DiffViewMode, DiffViewState, DocumentTextView, EditorViewStateLease,
-    EditorViewStateStore, PagedTextView,
+    EditorViewStateStore, PagedTextView, clamp_diff_split_ratio,
 };
 use crate::git::{GitError, GitShowSnapshot};
 use crate::i18n::Message;
@@ -60,7 +61,12 @@ struct InlineRow {
 const INLINE_UNCHANGED_CONTEXT: usize = 2;
 const COLLAPSE_UNCHANGED_CONTEXT: usize = 2;
 const COLLAPSE_UNCHANGED_MIN_RUN: usize = 6;
-const COLUMN_WIDTH_STEP: u16 = 40;
+/// 中缝命中区：1px 视觉线 + 两侧各 8px 扩边。
+const DIFF_SPLIT_DIVIDER_WIDTH: f32 = 17.0;
+/// 键盘调整分栏的唯一比例步进。
+const DIFF_SPLIT_STEP: f32 = 0.02;
+/// 窄面板下两栏各自保持的最小宽度；不足时整体横向滚动。
+const MIN_DIFF_PANE_WIDTH: f32 = 220.0;
 
 pub(crate) struct DiffOpenRequest {
     pub(crate) project_id: slterm_workspace::ProjectId,
@@ -203,6 +209,19 @@ pub(crate) struct DiffView {
     refresh: DiffRefreshState,
     active_change: Option<usize>,
     pending_line: Option<usize>,
+    /// 中缝键盘焦点；只在获取焦点后接管方向键。
+    split_focus: FocusHandle,
+    /// 拖动中的起点；`split_preview` 只影响当帧，不写 ViewState。
+    split_drag: Option<DiffSplitDrag>,
+    split_preview: Option<f32>,
+    /// 主体实际边界，拖动比例换算与窄面板判定共用。
+    body_bounds: Rc<RefCell<Option<Bounds<Pixels>>>>,
+}
+
+/// 中缝拖动起点：指针位置与已提交比例。
+struct DiffSplitDrag {
+    start_x: f32,
+    start_ratio: f32,
 }
 
 impl DiffView {
@@ -281,6 +300,10 @@ impl DiffView {
             refresh: DiffRefreshState::default(),
             active_change: None,
             pending_line,
+            split_focus: cx.focus_handle().tab_stop(true),
+            split_drag: None,
+            split_preview: None,
+            body_bounds: Rc::default(),
         }
     }
 
@@ -644,18 +667,16 @@ impl DiffView {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        self.view_states
-            .checkpoint_diff(&self.view_lease, state.clone());
-        let source = state.source();
         self.active_change = None;
         self.pending_line = None;
         if let Some(right) = &self.right {
             right.update(cx, |view, cx| {
-                view.set_wrap(source.wrap(), cx);
                 gpui::EntityInputHandler::set_selected_text_range(view, 0..1, window, cx);
                 view.set_scroll_for_test(3, 2);
             });
         }
+        // 展示参数最后提交：编辑器滚动检查点不得覆盖语言覆盖等持久字段。
+        self.view_states.checkpoint_diff(&self.view_lease, state);
         cx.notify();
     }
 
@@ -759,16 +780,68 @@ impl DiffView {
         );
     }
 
-    fn adjust_width(&mut self, wider: bool, cx: &mut Context<'_, Self>) {
+    /// 当帧生效比例：拖动预览优先于已提交值。
+    fn effective_split_ratio(&self) -> f32 {
+        self.split_preview
+            .unwrap_or_else(|| self.view_state().split_ratio())
+    }
+
+    fn begin_split_drag(
+        &mut self,
+        event: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        self.split_focus.focus(window, cx);
+        if event.click_count >= 2 {
+            self.split_drag = None;
+            self.split_preview = None;
+            self.update_state(|state| state.with_split_ratio(0.5), cx);
+            return;
+        }
+        let start_ratio = self.effective_split_ratio();
+        self.split_drag = Some(DiffSplitDrag {
+            start_x: f32::from(event.position.x),
+            start_ratio,
+        });
+        self.split_preview = Some(start_ratio);
+        cx.notify();
+    }
+
+    fn update_split_drag(&mut self, event: &MouseMoveEvent, cx: &mut Context<'_, Self>) {
+        let Some(drag) = self.split_drag.as_ref() else {
+            return;
+        };
+        if event.pressed_button != Some(MouseButton::Left) {
+            self.finish_split_drag(cx);
+            return;
+        }
+        let Some(width) = self
+            .body_bounds
+            .borrow()
+            .map(|bounds| f32::from(bounds.size.width))
+        else {
+            return;
+        };
+        let raw = drag.start_ratio + (f32::from(event.position.x) - drag.start_x) / width.max(1.0);
+        self.split_preview = Some(clamp_diff_split_ratio(raw));
+        cx.notify();
+    }
+
+    /// 松手提交；预览值缺省或拖动被取消时保持已提交比例。
+    fn finish_split_drag(&mut self, cx: &mut Context<'_, Self>) {
+        self.split_drag = None;
+        let Some(preview) = self.split_preview.take() else {
+            return;
+        };
+        self.update_state(|state| state.with_split_ratio(preview), cx);
+    }
+
+    fn adjust_split_ratio(&mut self, delta: f32, cx: &mut Context<'_, Self>) {
         self.update_state(
             |state| {
-                let width = if wider {
-                    state.column_width().saturating_add(COLUMN_WIDTH_STEP)
-                } else {
-                    state.column_width().saturating_sub(COLUMN_WIDTH_STEP)
-                }
-                .clamp(160, 2_000);
-                state.with_column_width(width)
+                let next = state.split_ratio() + delta;
+                state.with_split_ratio(next)
             },
             cx,
         );
@@ -1043,20 +1116,6 @@ impl Render for DiffView {
                 }),
             ));
             controls = controls.child(control(
-                "diff-width-narrower",
-                language.text(Message::EditorDiffWidthNarrower),
-                false,
-                cx,
-                cx.listener(|view, _, _, cx| view.adjust_width(false, cx)),
-            ));
-            controls = controls.child(control(
-                "diff-width-wider",
-                language.text(Message::EditorDiffWidthWider),
-                false,
-                cx,
-                cx.listener(|view, _, _, cx| view.adjust_width(true, cx)),
-            ));
-            controls = controls.child(control(
                 "diff-sync-scroll",
                 language.text(Message::EditorDiffSyncScroll),
                 state.sync_scroll(),
@@ -1191,24 +1250,25 @@ fn control(
         .into_any_element()
 }
 
+/// 一侧面板：比例宽度或占满剩余；窄面板保底宽度由主体横向滚动承接。
 fn pane(
     selector: &'static str,
     label: &'static str,
     content: AnyElement,
-    width: Option<u16>,
+    ratio: Option<f32>,
     cx: &Context<'_, DiffView>,
 ) -> AnyElement {
     div()
         .id(selector)
         .debug_selector(move || selector.to_owned())
         .h_full()
-        .min_w_0()
+        .min_w(px(MIN_DIFF_PANE_WIDTH))
         .flex()
         .flex_col()
-        .when_some(width, |element, width| {
-            element.w(px(f32::from(width))).flex_none()
+        .when_some(ratio, |element, ratio| {
+            element.w(relative(ratio)).flex_none()
         })
-        .when(width.is_none(), |element| element.flex_1())
+        .when(ratio.is_none(), |element| element.flex_1())
         .child(
             div()
                 .px_2()
@@ -1216,6 +1276,48 @@ fn pane(
                 .child(label.to_owned()),
         )
         .child(div().flex_1().min_h_0().child(content))
+        .into_any_element()
+}
+
+/// 中缝：17px 命中区覆盖在比例边界上，内部绘制 1px 视觉线。
+fn split_divider(view: &DiffView, ratio: f32, cx: &Context<'_, DiffView>) -> AnyElement {
+    div()
+        .id("diff-divider")
+        .debug_selector(|| "diff-divider".to_owned())
+        .absolute()
+        .top(px(0.0))
+        .left(relative(ratio))
+        .ml(px(-8.0))
+        .w(px(DIFF_SPLIT_DIVIDER_WIDTH))
+        .h_full()
+        .track_focus(&view.split_focus)
+        .cursor_col_resize()
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|view, event: &MouseDownEvent, window, cx| {
+                view.begin_split_drag(event, window, cx);
+            }),
+        )
+        .on_mouse_up(
+            MouseButton::Left,
+            cx.listener(|view, _: &gpui::MouseUpEvent, _, cx| view.finish_split_drag(cx)),
+        )
+        .on_key_down(cx.listener(|view, event: &gpui::KeyDownEvent, _, cx| {
+            match event.keystroke.key.as_str() {
+                "left" => view.adjust_split_ratio(-DIFF_SPLIT_STEP, cx),
+                "right" => view.adjust_split_ratio(DIFF_SPLIT_STEP, cx),
+                _ => {}
+            }
+        }))
+        .child(
+            div()
+                .absolute()
+                .left(px(8.0))
+                .top(px(0.0))
+                .w(px(1.0))
+                .h_full()
+                .bg(cx.theme().border),
+        )
         .into_any_element()
 }
 
@@ -1228,8 +1330,36 @@ fn side_by_side_body(
 ) -> AnyElement {
     let head_label = language.text(Message::EditorDiffHead);
     let worktree_label = language.text(Message::EditorDiffWorktree);
-    let width = Some(state.column_width());
-    let mut body = div().size_full().min_h_0().flex();
+    let ratio = view.effective_split_ratio();
+    let measured = view.body_bounds.clone();
+    let mut body = div()
+        .id("diff-body")
+        .debug_selector(|| "diff-body".to_owned())
+        .relative()
+        .size_full()
+        .min_h_0()
+        .flex()
+        .overflow_x_scroll()
+        .on_mouse_move(cx.listener(|view, event: &MouseMoveEvent, _, cx| {
+            view.update_split_drag(event, cx);
+        }))
+        .on_mouse_up(
+            MouseButton::Left,
+            cx.listener(|view, _: &gpui::MouseUpEvent, _, cx| view.finish_split_drag(cx)),
+        )
+        .on_mouse_up_out(
+            MouseButton::Left,
+            cx.listener(|view, _: &gpui::MouseUpEvent, _, cx| view.finish_split_drag(cx)),
+        )
+        // 主体真实边界是拖动比例换算与窄面板滚动的唯一来源。
+        .child(
+            canvas(
+                move |bounds, _window, _cx| *measured.borrow_mut() = Some(bounds),
+                |_, _, _, _| {},
+            )
+            .absolute()
+            .size_full(),
+        );
     match state.collapsed() {
         Some(DiffCollapsedSide::Head) => {
             body = body.child(pane(
@@ -1250,22 +1380,23 @@ fn side_by_side_body(
             ));
         }
         None => {
-            let divider = || div().w(px(1.0)).h_full().bg(cx.theme().border);
+            // 两栏宽度按同一比例互补，中缝不占布局宽度，50/50 时严格等宽。
+            let first = Some(ratio);
+            let second = Some(1.0 - ratio);
             if state.swapped() {
                 body = body
                     .child(pane(
                         "diff-pane-worktree",
                         worktree_label,
                         right_content,
-                        width,
+                        first,
                         cx,
                     ))
-                    .child(divider())
                     .child(pane(
                         "diff-pane-head",
                         head_label,
                         view.left.clone().into_any_element(),
-                        None,
+                        second,
                         cx,
                     ));
             } else {
@@ -1274,18 +1405,18 @@ fn side_by_side_body(
                         "diff-pane-head",
                         head_label,
                         view.left.clone().into_any_element(),
-                        width,
+                        first,
                         cx,
                     ))
-                    .child(divider())
                     .child(pane(
                         "diff-pane-worktree",
                         worktree_label,
                         right_content,
-                        None,
+                        second,
                         cx,
                     ));
             }
+            body = body.child(split_divider(view, ratio, cx));
         }
     }
     body.into_any_element()

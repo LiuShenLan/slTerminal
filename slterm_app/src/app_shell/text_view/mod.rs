@@ -20,7 +20,7 @@ pub(crate) use view_state::ScrollUnit;
 pub(crate) use view_state::{
     DiffCollapsedSide, DiffViewMode, DiffViewState, DocumentViewStateBinding, EditorViewState,
     EditorViewStateLease, EditorViewStateStore, MarkdownMode, MarkdownReadingPosition,
-    MarkdownViewState, document_view_state_schemas,
+    MarkdownViewState, clamp_diff_split_ratio, document_view_state_schemas,
 };
 
 gpui::actions!(

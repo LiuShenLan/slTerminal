@@ -1,5 +1,7 @@
 // Diff 展示参数的真实控件、渲染消费与按侧降级。
 
+use gpui::{point, px};
+
 use crate::app_shell::text_view::DiffViewMode;
 
 fn click_control(window: &mut VisualTestContext, selector: &'static str) {
@@ -38,7 +40,21 @@ fn open_modified_diff(
     binding: &slterm_document::RepositoryBinding,
     file: &CanonicalPath,
 ) -> (Entity<AppRoot>, VisualTestContext, Entity<DiffView>) {
-    let (root, mut window, _) = open_root(cx);
+    open_modified_diff_with_size(cx, repository, binding, file, None)
+}
+
+fn open_modified_diff_with_size(
+    cx: &mut TestAppContext,
+    repository: &std::path::Path,
+    binding: &slterm_document::RepositoryBinding,
+    file: &CanonicalPath,
+    window_size: Option<gpui::Size<gpui::Pixels>>,
+) -> (Entity<AppRoot>, VisualTestContext, Entity<DiffView>) {
+    let (root, mut window, _) = if window_size.is_some() {
+        open_root_with_persistence_and_size(cx, AppRootPersistence::empty(None), window_size)
+    } else {
+        open_root(cx)
+    };
     add_project(
         &root,
         &mut window,
@@ -123,21 +139,31 @@ fn diff_display_controls_change_rendering_and_persist(cx: &mut TestAppContext) {
     click_control(&mut window, "diff-swap");
     draw_frame(&mut window);
 
-    click_control(&mut window, "diff-width-wider");
-    draw_frame(&mut window);
-    let widened = f32::from(
+    // 默认分栏必须左右各半（中缝占固定宽度，允许 2px 误差）。
+    let restored_head = f32::from(
         window
             .debug_bounds("diff-pane-head")
             .expect("并排两侧必须可见")
             .size
             .width,
     );
+    let restored_worktree = f32::from(
+        window
+            .debug_bounds("diff-pane-worktree")
+            .expect("并排两侧必须可见")
+            .size
+            .width,
+    );
     assert!(
-        (widened - head_width - 40.0).abs() < 2.0,
-        "列宽控件必须真实改变首栏宽度: {head_width} -> {widened}"
+        (restored_head - restored_worktree).abs() < 2.0,
+        "默认分栏必须左右各半: head={restored_head}, worktree={restored_worktree}"
+    );
+    assert!(
+        (restored_head - head_width).abs() < 2.0,
+        "默认分栏不得沿用绝对列宽: {head_width} -> {restored_head}"
     );
     diff.read_with(cx, |view, _| {
-        assert_eq!(view.view_state_for_test().column_width(), 520);
+        assert_eq!(view.view_state_for_test().split_ratio(), 0.5);
     });
 
     click_control(&mut window, "diff-mode-toggle");
@@ -179,9 +205,192 @@ fn diff_display_controls_change_rendering_and_persist(cx: &mut TestAppContext) {
         let state = view.view_state_for_test();
         assert_eq!(state.mode(), DiffViewMode::Inline);
         assert!(!state.swapped());
-        assert_eq!(state.column_width(), 520);
+        assert_eq!(state.split_ratio(), 0.5);
         assert!(state.collapse_unchanged());
     });
+}
+
+fn double_click(window: &mut VisualTestContext, position: gpui::Point<gpui::Pixels>) {
+    window.simulate_event(gpui::MouseDownEvent {
+        position,
+        modifiers: Modifiers::default(),
+        button: MouseButton::Left,
+        click_count: 2,
+        first_mouse: false,
+    });
+    window.simulate_event(gpui::MouseUpEvent {
+        position,
+        modifiers: Modifiers::default(),
+        button: MouseButton::Left,
+        click_count: 2,
+    });
+}
+
+/// 中缝拖动只预览、松手提交；双击复位 0.5；方向键按步进调整。
+#[gpui::test]
+fn diff_splitter_drag_double_click_and_keyboard_update_ratio(cx: &mut TestAppContext) {
+    let (_temp, repository, _binding) = super::gitshow::repository();
+    commit_long_head(&repository, "head first");
+    let mut content = String::from("changed first\n");
+    for index in 1..30 {
+        content.push_str(&format!("line {index}\n"));
+    }
+    std::fs::write(repository.join("first.txt"), &content).unwrap();
+    let binding = current_binding(&repository);
+    let file =
+        CanonicalPath::new(dunce::canonicalize(repository.join("first.txt")).unwrap()).unwrap();
+    let (_root, mut window, diff) = open_modified_diff(cx, &repository, &binding, &file);
+    draw_frame(&mut window);
+
+    let body = window.debug_bounds("diff-body").expect("Diff 主体必须绘制");
+    let divider = window
+        .debug_bounds("diff-divider")
+        .expect("中缝必须绘制");
+    assert!(
+        divider.size.width >= px(16.0) && divider.size.width <= px(18.0),
+        "中缝命中区必须覆盖视觉线与两侧扩边: {}",
+        divider.size.width
+    );
+    let start = divider.center();
+    let head_before = f32::from(
+        window
+            .debug_bounds("diff-pane-head")
+            .expect("HEAD 侧必须渲染")
+            .size
+            .width,
+    );
+    let target = point(start.x + px(120.0), start.y);
+    window.simulate_mouse_down(start, MouseButton::Left, Modifiers::default());
+    draw_frame(&mut window);
+    window.simulate_mouse_move(target, MouseButton::Left, Modifiers::default());
+    draw_frame(&mut window);
+    let head_during = f32::from(
+        window
+            .debug_bounds("diff-pane-head")
+            .expect("拖动期间 HEAD 侧必须渲染")
+            .size
+            .width,
+    );
+    assert!(
+        head_during > head_before + 100.0,
+        "拖动期间必须按预览比例加宽首栏: {head_before} -> {head_during}"
+    );
+    diff.read_with(cx, |view, _| {
+        assert_eq!(
+            view.view_state_for_test().split_ratio(),
+            0.5,
+            "拖动期间不得提交比例"
+        );
+    });
+
+    window.simulate_mouse_up(target, MouseButton::Left, Modifiers::default());
+    draw_frame(&mut window);
+    let ratio = diff.read_with(cx, |view, _| view.view_state_for_test().split_ratio());
+    let expected = 0.5 + 120.0 / f32::from(body.size.width);
+    assert!(
+        (ratio - expected).abs() <= 0.01,
+        "松手必须提交比例: expected={expected}, actual={ratio}"
+    );
+    let head_after = f32::from(
+        window
+            .debug_bounds("diff-pane-head")
+            .expect("提交后 HEAD 侧必须渲染")
+            .size
+            .width,
+    );
+    assert!(
+        (head_after - f32::from(body.size.width) * ratio).abs() <= 2.0,
+        "首栏宽度必须按比例渲染: ratio={ratio}, width={head_after}"
+    );
+
+    let divider = window
+        .debug_bounds("diff-divider")
+        .expect("中缝必须持续绘制");
+    double_click(&mut window, divider.center());
+    draw_frame(&mut window);
+    diff.read_with(cx, |view, _| {
+        assert_eq!(
+            view.view_state_for_test().split_ratio(),
+            0.5,
+            "双击必须复位为默认比例"
+        );
+    });
+
+    // 中缝可获得焦点，方向键按固定步进调整。
+    let divider = window
+        .debug_bounds("diff-divider")
+        .expect("中缝必须持续绘制");
+    let at = divider.center();
+    window.simulate_mouse_down(at, MouseButton::Left, Modifiers::default());
+    window.simulate_mouse_up(at, MouseButton::Left, Modifiers::default());
+    draw_frame(&mut window);
+    let before = diff.read_with(cx, |view, _| view.view_state_for_test().split_ratio());
+    window.simulate_keystrokes("right");
+    draw_frame(&mut window);
+    let after = diff.read_with(cx, |view, _| view.view_state_for_test().split_ratio());
+    assert!(
+        (after - before - 0.02).abs() < 0.001,
+        "右方向键必须按步进增宽: {before} -> {after}"
+    );
+    window.simulate_keystrokes("left");
+    draw_frame(&mut window);
+    let restored = diff.read_with(cx, |view, _| view.view_state_for_test().split_ratio());
+    assert!(
+        (restored - before).abs() < 0.001,
+        "左方向键必须等量撤回: {after} -> {restored}"
+    );
+}
+
+/// 窄面板下两栏保持最小宽度，溢出由主体横向滚动承接而非压缩内容。
+#[gpui::test]
+fn diff_narrow_panel_keeps_minimum_pane_width(cx: &mut TestAppContext) {
+    let (_temp, repository, _binding) = super::gitshow::repository();
+    commit_long_head(&repository, "head first");
+    let mut content = String::from("changed first\n");
+    for index in 1..30 {
+        content.push_str(&format!("line {index}\n"));
+    }
+    std::fs::write(repository.join("first.txt"), &content).unwrap();
+    let binding = current_binding(&repository);
+    let file =
+        CanonicalPath::new(dunce::canonicalize(repository.join("first.txt")).unwrap()).unwrap();
+    let (_root, mut window, diff) = open_modified_diff_with_size(
+        cx,
+        &repository,
+        &binding,
+        &file,
+        Some(gpui::size(px(560.0), px(560.0))),
+    );
+    window.update(|window, cx| {
+        diff.update(cx, |view, cx| {
+            let state = view.view_state_for_test().with_split_ratio(0.2);
+            view.set_view_state_for_test(state, window, cx);
+        });
+    });
+    draw_frame(&mut window);
+
+    let body = window.debug_bounds("diff-body").expect("Diff 主体必须绘制");
+    let head = window
+        .debug_bounds("diff-pane-head")
+        .expect("HEAD 侧必须绘制");
+    let worktree = window
+        .debug_bounds("diff-pane-worktree")
+        .expect("工作区侧必须绘制");
+    assert!(
+        f32::from(head.size.width) >= 219.0,
+        "HEAD 侧必须保持最小宽度: {}",
+        head.size.width
+    );
+    assert!(
+        f32::from(worktree.size.width) >= 219.0,
+        "工作区侧必须保持最小宽度: {}",
+        worktree.size.width
+    );
+    assert!(
+        f32::from(head.size.width) + f32::from(worktree.size.width)
+            > f32::from(body.size.width) + 1.0,
+        "窄面板必须由横向滚动承接溢出，而不是把两栏压到最小宽度以下"
+    );
 }
 
 /// 同步滚动开启时两侧共享逻辑滚动行；关闭后互不影响。

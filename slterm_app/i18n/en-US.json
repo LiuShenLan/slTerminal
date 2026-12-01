@@ -123,8 +123,6 @@
     "diff_swap": "Swap sides",
     "diff_collapse_head": "Hide HEAD",
     "diff_collapse_worktree": "Hide working tree",
-    "diff_width_narrower": "Narrower",
-    "diff_width_wider": "Wider",
     "diff_sync_scroll": "Sync scroll",
     "diff_collapse_unchanged": "Collapse unchanged",
     "diff_whitespace_exact": "Whitespace: exact",
