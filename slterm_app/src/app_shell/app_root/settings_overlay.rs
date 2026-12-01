@@ -1131,6 +1131,7 @@ impl Render for SettingsView {
                 .px_2()
                 .flex()
                 .items_center()
+                .min_w_0()
                 .cursor_pointer()
                 .text_sm()
                 .when(is_selected, |element| {
@@ -1144,7 +1145,11 @@ impl Render for SettingsView {
                     MouseButton::Left,
                     cx.listener(move |view, _, _, cx| view.select_page(page, cx)),
                 )
-                .child(language.text(page.message()))
+                .child(super::sidebar_ui::truncated_label(
+                    format!("settings-page-label-{slug}"),
+                    language.text(page.message()).to_owned(),
+                    Some(language.text(page.message()).to_owned()),
+                ))
         };
         let group_pages = |group: crate::settings_state::SettingsPageGroup| {
             filtered
@@ -1184,38 +1189,41 @@ impl Render for SettingsView {
                 "{selector}-{}",
                 if collapsed { "collapsed" } else { "expanded" }
             );
-            page_list =
-                page_list.child(
-                    div()
-                        .id(selector)
-                        .debug_selector(move || selector.to_owned())
-                        .pt_1()
-                        .px_2()
-                        .text_xs()
-                        .cursor_pointer()
-                        .text_color(cx.theme().muted_foreground)
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(move |view, _, _, cx| {
-                                match group {
-                                    crate::settings_state::SettingsPageGroup::Global => {
-                                        view.global_group_collapsed = !view.global_group_collapsed;
-                                    }
-                                    crate::settings_state::SettingsPageGroup::Agent => {
-                                        view.agent_group_collapsed = !view.agent_group_collapsed;
-                                    }
+            page_list = page_list.child(
+                div()
+                    .id(selector)
+                    .debug_selector(move || selector.to_owned())
+                    .pt_1()
+                    .px_2()
+                    .text_xs()
+                    .cursor_pointer()
+                    .text_color(cx.theme().muted_foreground)
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |view, _, _, cx| {
+                            match group {
+                                crate::settings_state::SettingsPageGroup::Global => {
+                                    view.global_group_collapsed = !view.global_group_collapsed;
                                 }
-                                cx.notify();
-                            }),
-                        )
-                        .child(div().debug_selector(move || state_selector.clone()).child(
-                            format!(
+                                crate::settings_state::SettingsPageGroup::Agent => {
+                                    view.agent_group_collapsed = !view.agent_group_collapsed;
+                                }
+                            }
+                            cx.notify();
+                        }),
+                    )
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .debug_selector(move || state_selector.clone())
+                            .child(format!(
                                 "{} {}",
                                 if collapsed { "▸" } else { "▾" },
                                 language.text(title)
-                            ),
-                        )),
-                );
+                            )),
+                    ),
+            );
             if !collapsed {
                 for page in pages {
                     page_list = page_list.child(page_row(page));

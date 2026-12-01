@@ -178,7 +178,14 @@ pub(crate) fn render_explorer(view: &mut SideView, cx: &mut Context<'_, SideView
             );
         row_element = match editing_input {
             Some(input) => row_element.child(gpui_component::input::Input::new(&input)),
-            None => row_element.child(label),
+            None => {
+                let tooltip = label.clone();
+                row_element.child(super::super::sidebar_ui::truncated_label(
+                    format!("explorer-label-{relative}"),
+                    label,
+                    Some(tooltip),
+                ))
+            }
         };
         if let Some(label) = status_char {
             let color = match label {

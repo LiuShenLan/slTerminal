@@ -610,10 +610,10 @@ pub(super) fn render_agent_files(
                     }),
                 )
                 .child(agent_logo(logo, cx.theme().foreground))
-                .child(format!(
-                    "{} {}",
-                    if expanded { "▾" } else { "▸" },
-                    display_name
+                .child(super::sidebar_ui::truncated_label(
+                    format!("agent-files-root-label-{root_index}"),
+                    format!("{} {}", if expanded { "▾" } else { "▸" }, display_name),
+                    Some(display_name.clone()),
                 ))
                 .when_some(hidden_label, |element, label| {
                     element.child(
@@ -666,6 +666,9 @@ pub(super) fn render_agent_files(
                     .id(("agent-files-row", root_index * 4096 + row_index))
                     .h(px(22.0))
                     .pl(px(16.0 + row.depth as f32 * 12.0))
+                    .flex()
+                    .items_center()
+                    .min_w_0()
                     .debug_selector(move || {
                         format!("agent-files-row-{root_index}-{row_index}-{row_name}")
                     })
@@ -698,8 +701,15 @@ pub(super) fn render_agent_files(
                     )
                     .child(
                         div()
+                            .flex_grow(1.0)
+                            .min_w_0()
+                            .flex()
                             .debug_selector(move || arrow_selector.clone())
-                            .child(label),
+                            .child(super::sidebar_ui::truncated_label(
+                                format!("agent-files-label-{root_index}-{row_index}"),
+                                label.clone(),
+                                Some(label),
+                            )),
                     ),
             );
         }
@@ -724,13 +734,18 @@ pub(super) fn render_agent_files(
                         view.agent_files_toggle_missing(cx);
                     }),
                 )
-                .child(format!(
-                    "{} {}",
-                    if expanded { "▾" } else { "▸" },
-                    language.text(Message::SidebarAgentMissingGroup)
+                .child(super::sidebar_ui::truncated_label(
+                    "agent-files-missing-group-label".to_owned(),
+                    format!(
+                        "{} {}",
+                        if expanded { "▾" } else { "▸" },
+                        language.text(Message::SidebarAgentMissingGroup)
+                    ),
+                    Some(language.text(Message::SidebarAgentMissingGroup).to_owned()),
                 ))
                 .child(
                     div()
+                        .flex_none()
                         .text_xs()
                         .text_color(cx.theme().muted_foreground)
                         .child(count),
@@ -764,7 +779,11 @@ pub(super) fn render_agent_files(
                         format!("agent-files-missing-row-{index}-{selector_name}")
                     })
                     .child(agent_logo(logo, cx.theme().muted_foreground))
-                    .child(name);
+                    .child(super::sidebar_ui::truncated_label(
+                        format!("agent-files-missing-label-{index}"),
+                        name,
+                        None,
+                    ));
                 if let Some(path) = &missing.expected_path {
                     let tooltip = path.clone();
                     row = row.tooltip(move |window, cx| {

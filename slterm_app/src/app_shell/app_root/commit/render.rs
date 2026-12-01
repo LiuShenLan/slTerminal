@@ -100,6 +100,7 @@ pub(in crate::app_shell::app_root) fn render_commit(
                 .px_2()
                 .flex()
                 .items_center()
+                .min_w_0()
                 .text_color(cx.theme().foreground)
                 .debug_selector(move || selector.clone())
                 .on_mouse_down(
@@ -108,12 +109,12 @@ pub(in crate::app_shell::app_root) fn render_commit(
                         view.commit_toggle_group(group, cx);
                     }),
                 )
-                .child(format!(
+                .child(div().min_w_0().truncate().child(format!(
                     "{} {} ({})",
                     if is_collapsed { "▸" } else { "▾" },
                     group.title(),
                     counts[index]
-                )),
+                ))),
         );
         if is_collapsed {
             continue;
@@ -127,15 +128,21 @@ pub(in crate::app_shell::app_root) fn render_commit(
                 "commit-row-{}-{relative}",
                 if selected { "selected" } else { "idle" }
             );
-            let mut label = format!("{} {} — {}", row.status_label, row.name, relative);
+            let mut label = format!("{} {}", row.status_label, row.name);
+            let mut tooltip = format!("{} {} — {}", row.status_label, row.name, relative);
             if runtime.pending_permanent.as_ref() == Some(&row.path) {
-                label.push_str(language.text(crate::i18n::Message::SidebarCommitPermanentHint));
+                let hint = language.text(crate::i18n::Message::SidebarCommitPermanentHint);
+                label.push_str(hint);
+                tooltip.push_str(hint);
             }
             list = list.child(
                 div()
                     .id(("commit-row", index * 1024 + row_index))
                     .h(px(22.0))
                     .pl(px(16.0))
+                    .flex()
+                    .items_center()
+                    .min_w_0()
                     .when(selected, |element| {
                         element
                             .bg(cx.theme().sidebar_selected_bg())
@@ -145,6 +152,9 @@ pub(in crate::app_shell::app_root) fn render_commit(
                         element.text_color(cx.theme().muted_foreground)
                     })
                     .debug_selector(move || selector.clone())
+                    .tooltip(move |window, cx| {
+                        gpui_component::tooltip::Tooltip::new(tooltip.clone()).build(window, cx)
+                    })
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |view, event: &MouseDownEvent, window, cx| {
@@ -157,6 +167,9 @@ pub(in crate::app_shell::app_root) fn render_commit(
                     )
                     .child(
                         div()
+                            .flex_grow(1.0)
+                            .min_w_0()
+                            .truncate()
                             .debug_selector(move || state_selector.clone())
                             .child(label),
                     ),

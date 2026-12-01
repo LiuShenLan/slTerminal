@@ -460,6 +460,7 @@ fn render_group_header(
     cx: &mut Context<'_, SideView>,
 ) -> AnyElement {
     let id_selector = selector.clone();
+    let label_selector = format!("{selector}-label");
     div()
         .id(selector)
         .h(px(22.0))
@@ -467,6 +468,7 @@ fn render_group_header(
         .flex()
         .items_center()
         .gap_2()
+        .min_w_0()
         .cursor_pointer()
         .text_color(cx.theme().foreground)
         .debug_selector(move || id_selector.clone())
@@ -479,9 +481,10 @@ fn render_group_header(
                 GroupTarget::Unassigned => view.agent_history_toggle_unassigned(cx),
             }),
         )
-        .child(format!(
-            "{} {label} ({count})",
-            if expanded { "▾" } else { "▸" }
+        .child(super::sidebar_ui::truncated_label(
+            label_selector,
+            format!("{} {label} ({count})", if expanded { "▾" } else { "▸" }),
+            Some(label),
         ))
         .into_any_element()
 }

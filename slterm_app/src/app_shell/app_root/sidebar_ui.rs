@@ -1,6 +1,9 @@
 //! 侧栏统一空态与头部度量：所有侧栏共用同一居中容器与层级。
 
-use gpui::{AnyElement, Context, IntoElement, ParentElement as _, Styled as _, div, px};
+use gpui::{
+    AnyElement, Context, InteractiveElement as _, IntoElement, ParentElement as _,
+    StatefulInteractiveElement as _, Styled as _, div, px,
+};
 use gpui_component::ActiveTheme as _;
 use slterm_workspace::SideViewId;
 
@@ -10,6 +13,27 @@ use crate::i18n::Message;
 /// 侧栏头部统一高度与水平内边距。
 pub(super) const SIDEBAR_HEADER_HEIGHT: f32 = 32.0;
 pub(super) const SIDEBAR_HEADER_PADDING_X: f32 = 8.0;
+
+/// 固定行高侧栏的统一单行文本：截断、可选 tooltip 与测试锚点。
+pub(super) fn truncated_label(
+    selector: String,
+    text: String,
+    tooltip: Option<String>,
+) -> AnyElement {
+    let id = selector.clone();
+    let mut label = div()
+        .id(id)
+        .flex_grow(1.0)
+        .min_w_0()
+        .truncate()
+        .debug_selector(move || selector.clone());
+    if let Some(tooltip) = tooltip {
+        label = label.tooltip(move |window, cx| {
+            gpui_component::tooltip::Tooltip::new(tooltip.clone()).build(window, cx)
+        });
+    }
+    label.child(text).into_any_element()
+}
 
 /// 空态容器：填满可用内容区并水平、垂直居中；位于非滚动父容器。
 pub(super) fn empty_state_container(cx: &Context<'_, SideView>) -> gpui::Div {

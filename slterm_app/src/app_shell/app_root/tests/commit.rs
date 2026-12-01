@@ -1,5 +1,7 @@
 //! Commit 视图：状态分组、共享 Document Diff 与固定版本打开。
 
+use gpui::px;
+
 use super::*;
 
 use super::super::commit::CommitGroup;
@@ -45,6 +47,38 @@ fn activate_commit_row(
     window.run_until_parked();
     draw_frame(window);
     window.run_until_parked();
+}
+
+#[gpui::test]
+fn commit_long_filename_stays_within_row(cx: &mut TestAppContext) {
+    let (_temp, repository, _binding) = super::gitshow::repository();
+    let long_name =
+        "very-long-file-name-that-must-not-overlap-the-next-commit-row-with-a-deep-path.txt";
+    std::fs::write(repository.join(long_name), "base\n").unwrap();
+    super::gitshow::git(&repository, &["add", "--", long_name]);
+    super::gitshow::git(&repository, &["commit", "--quiet", "-m", "add long file"]);
+    std::fs::write(repository.join(long_name), "changed\n").unwrap();
+    std::fs::write(repository.join("first.txt"), "changed first\n").unwrap();
+
+    let (root, mut window, _) = open_root(cx);
+    add_project(&root, &mut window, PROJECT_A, repository.to_str().unwrap());
+    let _commit = open_commit(&root, &mut window, cx);
+    draw_frame(&mut window);
+
+    let row_selector = format!("commit-row-{long_name}");
+    let label_selector = format!("commit-row-idle-{long_name}");
+    let row = window
+        .debug_bounds(Box::leak(row_selector.into_boxed_str()))
+        .expect("长文件名行必须渲染");
+    let label = window
+        .debug_bounds(Box::leak(label_selector.into_boxed_str()))
+        .expect("长文件名标签必须渲染");
+    assert!(
+        label.size.height <= row.size.height + px(0.5),
+        "标签高度 {} 超过行高 {}，会压到下一行",
+        label.size.height,
+        row.size.height
+    );
 }
 
 #[gpui::test]

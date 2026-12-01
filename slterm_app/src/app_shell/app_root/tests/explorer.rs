@@ -1,5 +1,7 @@
 //! Explorer 真实文件树、Document 复用与视图状态测试。
 
+use gpui::px;
+
 use super::*;
 
 fn open_explorer(
@@ -28,6 +30,44 @@ fn activate_explorer_row(
     });
     window.run_until_parked();
     draw_frame(window);
+}
+
+#[gpui::test]
+fn explorer_long_filename_stays_within_row(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let project_root = temp.path().join("project");
+    std::fs::create_dir_all(&project_root).unwrap();
+    let long_name =
+        "very-long-file-name-that-must-not-overlap-the-next-explorer-row-with-a-deep-path.txt";
+    std::fs::write(project_root.join(long_name), "body\n").unwrap();
+    std::fs::write(project_root.join("short.txt"), "body\n").unwrap();
+
+    let (root, mut window, _) = open_root(cx);
+    add_project(
+        &root,
+        &mut window,
+        PROJECT_A,
+        project_root.to_str().unwrap(),
+    );
+    open_explorer(&root, &mut window, cx);
+    draw_frame(&mut window);
+
+    let row = window
+        .debug_bounds(Box::leak(
+            format!("explorer-row-{long_name}").into_boxed_str(),
+        ))
+        .expect("长文件名行必须渲染");
+    let label = window
+        .debug_bounds(Box::leak(
+            format!("explorer-label-{long_name}").into_boxed_str(),
+        ))
+        .expect("长文件名标签必须渲染");
+    assert!(
+        label.size.height <= row.size.height + px(0.5),
+        "标签高度 {} 超过行高 {}，会压到下一行",
+        label.size.height,
+        row.size.height
+    );
 }
 
 #[gpui::test]

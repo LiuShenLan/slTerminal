@@ -259,7 +259,11 @@ pub(super) fn render_nav(
                 row = row.child(Input::new(&input).w_full());
             } else {
                 row = row
-                    .child(div().flex_grow(1.0).truncate().child(display_name))
+                    .child(super::sidebar_ui::truncated_label(
+                        format!("nav-label-{index}"),
+                        display_name.clone(),
+                        Some(display_name),
+                    ))
                     .child(
                         div()
                             .id(("nav-remove", index))
