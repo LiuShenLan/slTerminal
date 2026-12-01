@@ -158,9 +158,9 @@ impl EntityInputHandler for DocumentTextView {
             cell_width: px(8.0),
             line_height: px(20.0),
         });
-        let hidden = self.hidden_rows();
         if self.wrap {
             let position = self.wrap_position(byte)?;
+            let hidden = self.hidden_rows();
             let visible = fold::visible_row(position.row, &hidden)?;
             let visible_row = visible.checked_sub(self.clamped_scroll_line())?;
             let x = (metrics.bounds.origin.x + metrics.cell_width * position.column as f32)
@@ -174,7 +174,7 @@ impl EntityInputHandler for DocumentTextView {
                 size: size(px(1.0), metrics.line_height),
             });
         }
-        let visible = fold::visible_row(row, &hidden)?;
+        let visible = self.visual_row_of_raw(row)?;
         let visible_row = visible.checked_sub(self.scroll_line)?;
         let line = RopeTextSource::new(&self.text, DisplayMap::new(4))
             .visible_line_windows(

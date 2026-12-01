@@ -1,6 +1,6 @@
 //! Document 视图底栏按钮：语言、自动换行、行尾与手动只读。
 
-use gpui::{Context, InteractiveElement as _};
+use gpui::{AnyElement, Context, InteractiveElement as _, IntoElement as _, div};
 use gpui_component::Sizable as _;
 use gpui_component::button::{Button, ButtonVariants as _};
 
@@ -28,7 +28,10 @@ impl DocumentTextView {
         )
     }
 
-    pub(super) fn wrap_button(&self, cx: &mut Context<'_, Self>) -> impl gpui::IntoElement + use<> {
+    pub(super) fn wrap_button(&self, cx: &mut Context<'_, Self>) -> AnyElement {
+        if self.wrap_locked {
+            return div().into_any_element();
+        }
         let id = format!("document-wrap-toggle-{}", cx.entity().entity_id());
         let selector = id.clone();
         let label = cx
@@ -42,6 +45,7 @@ impl DocumentTextView {
             .ghost()
             .small()
             .on_click(cx.listener(|view, _, _, cx| view.toggle_wrap(cx)))
+            .into_any_element()
     }
 
     pub(super) fn line_ending_button(&self, cx: &mut Context<'_, Self>) -> Option<Button> {

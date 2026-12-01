@@ -62,7 +62,6 @@ impl DocumentTextView {
     /// Git 行标是 AppRoot 注入的最新差分投影；折叠隐藏的行不绘制。
     pub(super) fn git_markers(&self, cx: &mut Context<'_, Self>) -> Vec<gpui::AnyElement> {
         let scroll_line = self.clamped_scroll_line();
-        let hidden = self.hidden_rows();
         let last_line = self.text.len_lines(LineType::LF).saturating_sub(1);
         let line_height = self
             .metrics()
@@ -83,7 +82,7 @@ impl DocumentTextView {
                 } else {
                     line
                 };
-                let row = super::fold::visible_row(raw, &hidden)?.checked_sub(scroll_line)?;
+                let row = self.visual_row_of_raw(raw)?.checked_sub(scroll_line)?;
                 let id = format!("document-git-marker-{}-{line}", cx.entity().entity_id());
                 let selector = id.clone();
                 Some(

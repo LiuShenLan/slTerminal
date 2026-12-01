@@ -14,6 +14,8 @@ mod search;
 mod status;
 mod transform;
 mod wrap_schedule;
+#[cfg(all(test, feature = "gpui-test-support"))]
+mod test_accessors;
 
 use std::borrow::Cow;
 use std::cell::RefCell;
@@ -35,9 +37,10 @@ use slterm_document::{
 };
 use uuid::Uuid;
 
+use self::diff_sync::DiffVisualSlot;
 use self::gutter::line_text_runs;
 pub(crate) use self::gutter::{GitMark, GitMarkKind};
-use self::search::PaintFrame;
+use self::search::{PaintFrame, PaintedRow};
 use self::wrap_schedule::{SharedWrapBuild, SharedWrapIndex, schedule_wrap_index};
 use super::layout::{
     FontMetricsKey, LayoutCache, LayoutMetrics, LineLayoutKey, TextLayoutKey, ThemeFingerprint,
@@ -170,6 +173,10 @@ pub(crate) struct DocumentTextView {
     fold_state: fold::FoldState,
     /// Diff 未变更区域折叠产生的原始行区间；只由 Diff 复合视图设置。
     diff_collapsed: Vec<Range<usize>>,
+    diff_placeholders: diff_sync::DiffRowPlaceholders,
+    diff_projection: Option<Rc<diff_sync::DiffRowProjection>>,
+    /// Diff 两侧强制不自动换行；锁定后隐藏换行按钮。
+    wrap_locked: bool,
     /// 跳转行与补全栏均为瞬态，不进入 EditorViewState。
     goto: Option<goto::GoToLineState>,
     completion: Option<completion::CompletionState>,
@@ -358,11 +365,18 @@ impl DocumentTextView {
     }
 
     fn toggle_wrap(&mut self, cx: &mut Context<'_, Self>) {
+        if self.wrap_locked {
+            return;
+        }
         self.set_wrap(!self.wrap, cx);
     }
 
     #[allow(dead_code)] // 消费点归 Diff 显示参数对共享工作区侧的应用。
     pub(crate) fn set_wrap(&mut self, wrap: bool, cx: &mut Context<'_, Self>) {
+        // Diff 两侧锁定为非换行；任何来源都不得重新打开换行。
+        if self.wrap_locked && wrap {
+            return;
+        }
         if self.wrap == wrap {
             return;
         }
@@ -388,131 +402,6 @@ impl DocumentTextView {
         cx.notify();
     }
 
-    #[cfg(all(test, feature = "gpui-test-support"))]
-    pub(crate) fn language_state_for_test(&self) -> (Option<LanguageId>, LanguageId) {
-        (
-            self.language_override,
-            self.language_override.unwrap_or(self.automatic_language),
-        )
-    }
-
-    #[cfg(all(test, feature = "gpui-test-support"))]
-    pub(crate) fn syntax_is_current_for_test(&self) -> bool {
-        self.syntax.as_ref().is_some_and(|syntax| {
-            let syntax = syntax.borrow();
-            syntax.revision_for_test() == self.revision && syntax.is_resolved()
-        })
-    }
-
-    #[cfg(all(test, feature = "gpui-test-support"))]
-    pub(crate) fn wrap_enabled_for_test(&self) -> bool {
-        self.wrap
-    }
-
-    #[cfg(all(test, feature = "gpui-test-support"))]
-    pub(crate) fn painted_lines_for_test(&self) -> Vec<String> {
-        self.painted_lines.borrow().clone()
-    }
-
-    #[cfg(all(test, feature = "gpui-test-support"))]
-    pub(crate) fn painted_cursors_for_test(&self) -> Vec<(usize, usize)> {
-        self.painted_cursors.borrow().clone()
-    }
-
-    #[cfg(all(test, feature = "gpui-test-support"))]
-    pub(crate) fn painted_line_numbers_for_test(&self) -> Vec<(usize, usize)> {
-        self.painted_line_numbers.borrow().clone()
-    }
-
-    #[cfg(all(test, feature = "gpui-test-support"))]
-    pub(crate) fn painted_current_line_for_test(&self) -> Option<usize> {
-        *self.painted_current_line.borrow()
-    }
-
-    #[cfg(all(test, feature = "gpui-test-support"))]
-    pub(crate) fn painted_brackets_for_test(&self) -> Vec<usize> {
-        self.painted_brackets.borrow().clone()
-    }
-
-    #[cfg(all(test, feature = "gpui-test-support"))]
-    pub(crate) fn layout_cache_stats_for_test(&self) -> (usize, usize) {
-        self.layout_cache.borrow().stats()
-    }
-
-    #[cfg(all(test, feature = "gpui-test-support"))]
-    pub(crate) fn bracket_pair_for_test(&self) -> Option<(usize, usize)> {
-        brackets::matching_bracket(&self.text, self.selection.head)
-    }
-
-    #[cfg(all(test, feature = "gpui-test-support"))]
-    pub(crate) fn set_line_numbers_for_test(&mut self, enabled: bool) {
-        self.line_numbers = enabled;
-    }
-
-    #[cfg(all(test, feature = "gpui-test-support"))]
-    pub(crate) fn refresh_folds_for_test(&mut self) {
-        self.refresh_fold_regions();
-    }
-
-    #[cfg(all(test, feature = "gpui-test-support"))]
-    pub(crate) fn toggle_fold_for_test(&mut self, line: usize, cx: &mut Context<'_, Self>) {
-        self.toggle_fold_at_line(line, cx);
-    }
-
-    #[cfg(all(test, feature = "gpui-test-support"))]
-    pub(crate) fn fold_state_for_test(&self) -> (Vec<(usize, usize)>, Vec<usize>) {
-        (
-            self.fold_state
-                .regions()
-                .iter()
-                .map(|region| (region.start_line, region.end_line))
-                .collect(),
-            self.fold_state.folded_starts().iter().copied().collect(),
-        )
-    }
-
-    #[cfg(all(test, feature = "gpui-test-support"))]
-    pub(crate) fn hidden_row_count_for_test(&self) -> usize {
-        self.hidden_rows().iter().map(Range::len).sum()
-    }
-
-    #[cfg(all(test, feature = "gpui-test-support"))]
-    pub(crate) fn set_scroll_for_test(&mut self, line: usize, column: usize) {
-        self.scroll_line = line;
-        self.scroll_column = column;
-        self.persist_view_state();
-    }
-
-    #[cfg(all(test, feature = "gpui-test-support"))]
-    pub(crate) fn scroll_state_for_test(&self) -> (usize, usize, DocumentId, Range<usize>) {
-        (
-            self.scroll_line,
-            self.scroll_column,
-            self.document_id,
-            self.selection.range(),
-        )
-    }
-
-    #[cfg(all(test, feature = "gpui-test-support"))]
-    pub(crate) fn content_mask_width_for_test(&self) -> Option<f32> {
-        self.painted_content_mask
-            .borrow()
-            .as_ref()
-            .map(|mask| f32::from(mask.bounds.size.width))
-    }
-
-    #[cfg(all(test, feature = "gpui-test-support"))]
-    pub(crate) fn git_marks_for_test(&self) -> Vec<(usize, GitMarkKind)> {
-        self.git_marks
-            .iter()
-            .map(|mark| (mark.line, mark.kind))
-            .collect()
-    }
-
-    #[cfg(all(test, feature = "gpui-test-support"))]
-    pub(crate) fn input_text_for_test(&self) -> String {
-        self.text.to_string()
-    }
 
     /// 只同步只读与编码元数据，不触碰正文、选区或组合态。
     pub(crate) fn apply_document_metadata(
@@ -1064,12 +953,6 @@ impl DocumentTextView {
         *self.wrap_build.borrow_mut() = None;
     }
 
-    /// 可见显示行数（折叠隐藏的行不计入），滚动坐标与光标导航共用。
-    fn display_row_count(&self) -> Option<usize> {
-        let raw = self.raw_row_count()?;
-        Some(fold::visible_row_count(raw, &self.hidden_rows()))
-    }
-
     fn clamped_scroll_line(&self) -> usize {
         let Some(rows) = self.display_row_count() else {
             return self.scroll_line;
@@ -1090,7 +973,7 @@ impl DocumentTextView {
         };
         self.view_state_dirty = true;
         // 持久位置始终是逻辑行；软换行下由当前索引换算，索引未就绪时只保存确定的行 0。
-        let raw = fold::raw_row(self.scroll_line, &self.hidden_rows()).unwrap_or(0);
+        let raw = self.raw_row_of_visible(self.scroll_line).unwrap_or(0);
         let scroll_line = if self.wrap {
             self.wrap_index
                 .borrow()
@@ -1289,11 +1172,6 @@ impl DocumentTextView {
             .byte_to_line_idx(byte.min(self.text.len()), LineType::LF)
     }
 
-    fn raw_row_of_visible(&self, visible: usize) -> Option<usize> {
-        let raw = fold::raw_row(visible, &self.hidden_rows())?;
-        (raw < self.raw_row_count()?).then_some(raw)
-    }
-
     /// 折叠起始行来自当前语言 fold query；新树到达才刷新。
     fn refresh_fold_regions(&mut self) {
         let regions = self
@@ -1340,7 +1218,7 @@ impl DocumentTextView {
         } else {
             self.logical_line_of_byte(self.selection.head)
         };
-        let visible = fold::visible_row(raw, &self.hidden_rows())?;
+        let visible = self.visual_row_of_raw(raw)?;
         let row = visible.checked_sub(self.clamped_scroll_line())?;
         let column = if self.wrap {
             self.wrap_position(self.selection.head)?.column
@@ -1530,13 +1408,14 @@ impl DocumentTextView {
             .ilog10()
             .saturating_add(1) as usize;
         let hidden = self.hidden_rows();
+        let projection = self.diff_projection.clone();
         let cursor_logical = self.logical_line_of_byte(cursor);
         let cursor_raw = if self.wrap {
             self.wrap_position(cursor).map(|position| position.row)
         } else {
             Some(cursor_logical)
         };
-        let cursor_visible_row = cursor_raw.and_then(|raw| fold::visible_row(raw, &hidden));
+        let cursor_visible_row = cursor_raw.and_then(|raw| self.visual_row_of_raw(raw));
         let fold_visible_rows = if show_line_numbers {
             let index = self.wrap_index.borrow();
             self.fold_state
@@ -1552,7 +1431,11 @@ impl DocumentTextView {
                     } else {
                         region.start_line
                     };
-                    let visible = fold::visible_row(raw, &hidden)?;
+                    let visible = if self.wrap {
+                        fold::visible_row(raw, &hidden)?
+                    } else {
+                        self.visual_row_of_raw(raw)?
+                    };
                     Some((visible, self.fold_state.is_folded(region.start_line)))
                 })
                 .collect::<Vec<_>>()
@@ -1676,9 +1559,25 @@ impl DocumentTextView {
                 let mut visible_lines = Vec::new();
                 let mut line_numbers = Vec::new();
                 for offset in 0..count {
-                    let visible_row = scroll_line.saturating_add(offset);
-                    let Some(raw) = fold::raw_row(visible_row, &hidden) else {
-                        break;
+                    let visual_row = scroll_line.saturating_add(offset);
+                    let raw = match &projection {
+                        Some(projection) => match projection.slot(visual_row) {
+                            Some(DiffVisualSlot::Placeholder) => {
+                                visible_lines.push(PaintedRow {
+                                    row: offset,
+                                    line: None,
+                                });
+                                continue;
+                            }
+                            Some(DiffVisualSlot::Line(raw)) => raw,
+                            None => break,
+                        },
+                        None => {
+                            let Some(raw) = fold::raw_row(visual_row, &hidden) else {
+                                break;
+                            };
+                            raw
+                        }
                     };
                     if raw >= total_raw {
                         break;
@@ -1729,7 +1628,10 @@ impl DocumentTextView {
                         cache.insert(layout_key, shaped.clone());
                         shaped
                     });
-                    visible_lines.push((shaped, line));
+                    visible_lines.push(PaintedRow {
+                        row: offset,
+                        line: Some((shaped, line)),
+                    });
                 }
                 #[cfg(all(test, feature = "gpui-test-support"))]
                 {
@@ -1803,7 +1705,11 @@ impl DocumentTextView {
                         window.paint_quad(quad);
                     }
                     for byte in &frame.bracket_bytes {
-                        for (row, (_, line)) in frame.lines.iter().enumerate() {
+                        for painted in &frame.lines {
+                            let row = painted.row;
+                            let Some((_, line)) = &painted.line else {
+                                continue;
+                            };
                             let range = line.byte_range();
                             if *byte < range.start || *byte > range.end {
                                 continue;
@@ -1837,7 +1743,11 @@ impl DocumentTextView {
                             break;
                         }
                     }
-                    for (row, (_, line)) in frame.lines.iter().enumerate() {
+                    for painted in &frame.lines {
+                        let row = painted.row;
+                        let Some((_, line)) = &painted.line else {
+                            continue;
+                        };
                         let range = line.byte_range();
                         let horizontal_start = if frame.wrap {
                             line.display_start()
@@ -1909,7 +1819,11 @@ impl DocumentTextView {
                             window.paint_quad(quad);
                         }
                     }
-                    for (row, (shaped, line)) in frame.lines.iter().enumerate() {
+                    for painted in &frame.lines {
+                        let row = painted.row;
+                        let Some((shaped, line)) = &painted.line else {
+                            continue;
+                        };
                         let horizontal_start = if frame.wrap {
                             line.display_start()
                         } else {

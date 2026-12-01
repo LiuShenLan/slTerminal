@@ -163,6 +163,42 @@ pub(super) fn diff_change_marks(
     marks
 }
 
+#[derive(Clone, Copy)]
+enum DiffPlaceholderSide {
+    Head,
+    Worktree,
+}
+
+/// 对侧独占的视觉行在本侧锚定空白占位：插入行锚到 HEAD，删除行锚到工作区。
+fn side_placeholders(diff: &DiffSnapshot, side: DiffPlaceholderSide) -> Vec<(usize, u32)> {
+    let Some(pairs) = diff.pairs() else {
+        return Vec::new();
+    };
+    let mut anchors = Vec::new();
+    let mut pending = 0u32;
+    let mut next = 0usize;
+    for pair in pairs {
+        let line = match side {
+            DiffPlaceholderSide::Head => &pair.head,
+            DiffPlaceholderSide::Worktree => &pair.worktree,
+        };
+        match line {
+            None => pending = pending.saturating_add(1),
+            Some(line) => {
+                if pending > 0 {
+                    anchors.push((line.index, pending));
+                    pending = 0;
+                }
+                next = line.index + 1;
+            }
+        }
+    }
+    if pending > 0 {
+        anchors.push((next, pending));
+    }
+    anchors
+}
+
 pub(super) fn diff_change_locations(diff: &DiffSnapshot) -> Vec<(usize, usize)> {
     let mut locations = Vec::new();
     let mut in_change = false;
@@ -261,7 +297,13 @@ impl DiffView {
             }
         };
         let left = cx.new(|cx| GitShowView::loading(cache, cx));
-        left.update(cx, |view, cx| view.share_focus(focus.clone(), cx));
+        left.update(cx, |view, cx| {
+            view.share_focus(focus.clone(), cx);
+            view.lock_wrap(cx);
+        });
+        if let Some(right) = &right {
+            right.update(cx, |view, cx| view.lock_wrap(cx));
+        }
         let paged_diff_unavailable = right_paged.is_some();
         let mut subscriptions = Vec::new();
         if let Some(right) = &right {
@@ -476,6 +518,7 @@ impl DiffView {
             // 工作区侧为分页只读：仍显示正文与 HEAD，但差异不可计算。
             self.paged_diff_unavailable = true;
             self.diff = None;
+            self.apply_diff_placeholders(cx);
             self.apply_collapsed_unchanged(cx);
             cx.notify();
             return;
@@ -546,9 +589,28 @@ impl DiffView {
             }
         }
         self.active_change = None;
+        self.apply_diff_placeholders(cx);
         self.apply_collapsed_unchanged(cx);
         self.apply_pending_line(cx);
         cx.notify();
+    }
+
+    /// 按行对把对侧独占行投影为空白占位行；两侧总视觉行数一致。
+    fn apply_diff_placeholders(&mut self, cx: &mut Context<'_, Self>) {
+        let (head, worktree) = self.diff.as_ref().map_or_else(
+            || (Vec::new(), Vec::new()),
+            |diff| {
+                (
+                    side_placeholders(diff, DiffPlaceholderSide::Head),
+                    side_placeholders(diff, DiffPlaceholderSide::Worktree),
+                )
+            },
+        );
+        self.left
+            .update(cx, |view, cx| view.set_diff_placeholders(head, cx));
+        if let Some(right) = &self.right {
+            right.update(cx, |view, cx| view.set_diff_placeholders(worktree, cx));
+        }
     }
 
     fn request_line(&mut self, line: usize, cx: &mut Context<'_, Self>) {
@@ -653,6 +715,11 @@ impl DiffView {
         self.right
             .as_ref()
             .expect("right_view 只用于可编辑工作区侧测试")
+    }
+
+    #[cfg(all(test, feature = "gpui-test-support"))]
+    pub(crate) fn head_view_for_test(&self) -> Entity<GitShowView> {
+        self.left.clone()
     }
 
     #[cfg(all(test, feature = "gpui-test-support"))]

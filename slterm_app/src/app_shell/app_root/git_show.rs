@@ -58,6 +58,10 @@ pub(crate) struct GitShowView {
     )>,
     /// 初次或刷新读取失败；已有内容时必须保留正文并显示可重试错误。
     load_error: bool,
+    /// 并排 Diff 注入的对侧占位行；快照替换后原样重放。
+    diff_placeholders: Vec<(usize, u32)>,
+    /// 并排 Diff 强制不换行。
+    wrap_locked: bool,
 }
 
 impl GitShowView {
@@ -76,6 +80,28 @@ impl GitShowView {
             generation: 0,
             request: None,
             load_error: false,
+            diff_placeholders: Vec::new(),
+            wrap_locked: false,
+        }
+    }
+
+    /// 并排 Diff 的 HEAD 侧：注入占位行并锁定不换行。
+    pub(crate) fn set_diff_placeholders(
+        &mut self,
+        anchors: Vec<(usize, u32)>,
+        cx: &mut Context<'_, Self>,
+    ) {
+        self.diff_placeholders = anchors;
+        if let GitShowBody::Text(view) = &self.body {
+            let anchors = self.diff_placeholders.clone();
+            view.update(cx, |view, cx| view.set_diff_placeholders(anchors, cx));
+        }
+    }
+
+    pub(crate) fn lock_wrap(&mut self, cx: &mut Context<'_, Self>) {
+        self.wrap_locked = true;
+        if let GitShowBody::Text(view) = &self.body {
+            view.update(cx, |view, cx| view.lock_wrap(cx));
         }
     }
 
@@ -100,6 +126,14 @@ impl GitShowView {
     #[allow(dead_code)] // 消费点归 Diff 左侧固定 HEAD 视图。
     pub(crate) fn current_generation(&self) -> u64 {
         self.generation
+    }
+
+    #[cfg(all(test, feature = "gpui-test-support"))]
+    pub(crate) fn text_view_for_test(&self) -> Option<Entity<DocumentTextView>> {
+        match &self.body {
+            GitShowBody::Text(view) => Some(view.clone()),
+            _ => None,
+        }
     }
 
     pub(crate) fn begin_load(&mut self) -> u64 {
@@ -167,6 +201,13 @@ impl GitShowView {
                     )
                 });
                 editor.update(cx, |editor, _| editor.share_focus(self.focus.clone()));
+                if self.wrap_locked {
+                    editor.update(cx, |editor, cx| editor.lock_wrap(cx));
+                }
+                if !self.diff_placeholders.is_empty() {
+                    let anchors = self.diff_placeholders.clone();
+                    editor.update(cx, |editor, cx| editor.set_diff_placeholders(anchors, cx));
+                }
                 self.subscriptions.push(cx.subscribe(
                     &editor,
                     |_, _, event: &crate::app_shell::text_view::DocumentTextEvent, cx| match event {

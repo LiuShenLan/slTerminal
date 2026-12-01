@@ -34,9 +34,15 @@ use super::{DocumentEditRequest, DocumentTextView, LayoutMetrics, TextSelection}
 use crate::app_shell::config::Settings;
 use crate::i18n::Message;
 
+/// 视口内一行：占位空行只有行偏移，没有真实文本。
+pub(super) struct PaintedRow {
+    pub(super) row: usize,
+    pub(super) line: Option<(ShapedLine, VisibleLine)>,
+}
+
 /// 一帧的正文绘制快照；查找命中、行号、折叠与括号高亮都只是瞬态投影。
 pub(super) struct PaintFrame {
-    pub(super) lines: Vec<(ShapedLine, VisibleLine)>,
+    pub(super) lines: Vec<PaintedRow>,
     pub(super) selection: Range<usize>,
     pub(super) cursor: usize,
     pub(super) search_matches: Vec<Range<usize>>,
@@ -68,7 +74,11 @@ pub(super) fn search_highlight_rects(
     let bounds = frame.layout.bounds;
     let warning = cx.theme().warning;
     let mut rects = Vec::new();
-    for (row, (_, line)) in frame.lines.iter().enumerate() {
+    for painted in &frame.lines {
+        let row = painted.row;
+        let Some((_, line)) = &painted.line else {
+            continue;
+        };
         let range = line.byte_range();
         let horizontal_start = if frame.wrap {
             line.display_start()

@@ -393,6 +393,93 @@ fn diff_narrow_panel_keeps_minimum_pane_width(cx: &mut TestAppContext) {
     );
 }
 
+/// 插入行在对侧投影为空白占位，两侧视觉行一一对齐；折叠等值行后仍对齐。
+#[gpui::test]
+fn diff_side_by_side_aligns_visual_rows_with_placeholders(cx: &mut TestAppContext) {
+    let (_temp, repository, _binding) = super::gitshow::repository();
+    commit_long_head(&repository, "a");
+    let mut content = String::from("a\nNEW1\nNEW2\n");
+    for index in 1..30 {
+        content.push_str(&format!("line {index}\n"));
+    }
+    std::fs::write(repository.join("first.txt"), &content).unwrap();
+    let binding = current_binding(&repository);
+    let file =
+        CanonicalPath::new(dunce::canonicalize(repository.join("first.txt")).unwrap()).unwrap();
+    let (_root, mut window, diff) = open_modified_diff(cx, &repository, &binding, &file);
+    draw_frame(&mut window);
+
+    let head_editor = diff
+        .read_with(cx, |view, cx| {
+            view.head_view_for_test()
+                .read(cx)
+                .text_view_for_test()
+                .expect("HEAD 文本必须就绪")
+        });
+    let worktree_editor = diff.read_with(cx, |view, _| view.right_view().clone());
+    let head_state = head_editor.read_with(cx, |view, _| {
+        (
+            view.visual_row_count_for_test(),
+            view.placeholder_row_count_for_test(),
+        )
+    });
+    let worktree_state = worktree_editor.read_with(cx, |view, _| {
+        (
+            view.visual_row_count_for_test(),
+            view.placeholder_row_count_for_test(),
+        )
+    });
+    assert_eq!(head_state.1, 2, "两条插入行必须在 HEAD 侧形成占位");
+    assert_eq!(worktree_state.1, 0, "工作区侧没有对侧独占行");
+    assert_eq!(
+        head_state.0, worktree_state.0,
+        "两侧视觉行总数必须一致: HEAD={head_state:?}, 工作区={worktree_state:?}"
+    );
+    let head_row = head_editor.read_with(cx, |view, _| view.visual_row_of_raw_for_test(1));
+    let worktree_row = worktree_editor.read_with(cx, |view, _| view.visual_row_of_raw_for_test(3));
+    assert_eq!(head_row, Some(3), "HEAD 第 2 行必须顺移到第 4 视觉行");
+    assert_eq!(
+        head_row, worktree_row,
+        "同内容行必须落在同一视觉行: HEAD={head_row:?}, 工作区={worktree_row:?}"
+    );
+    let head_numbers = head_editor.read_with(cx, |view, _| view.painted_line_numbers_for_test());
+    assert!(
+        head_numbers.contains(&(3, 2)),
+        "占位行不显示行号，HEAD 第 2 行落在视觉行 3: {head_numbers:?}"
+    );
+    assert!(
+        !head_numbers.iter().any(|(row, _)| *row == 1 || *row == 2),
+        "占位行不得占用行号: {head_numbers:?}"
+    );
+
+    click_control(&mut window, "diff-collapse-unchanged");
+    draw_frame(&mut window);
+    let head_after = head_editor.read_with(cx, |view, _| view.visual_row_count_for_test());
+    let worktree_after = worktree_editor.read_with(cx, |view, _| view.visual_row_count_for_test());
+    assert_eq!(
+        head_after, worktree_after,
+        "折叠未变更行后两侧仍必须对齐: HEAD={head_after:?}, 工作区={worktree_after:?}"
+    );
+    assert!(
+        head_after < head_state.0,
+        "折叠必须减少两侧视觉行: before={:?}, after={head_after:?}",
+        head_state.0
+    );
+
+    // 两侧强制不换行：换行锁定，程序化开启也被拒绝。
+    assert!(
+        worktree_editor.read_with(cx, |view, _| view.wrap_locked_for_test()),
+        "Diff 工作区侧必须锁定不换行"
+    );
+    window.update(|_, cx| {
+        worktree_editor.update(cx, |view, cx| view.set_wrap(true, cx));
+    });
+    assert!(
+        !worktree_editor.read_with(cx, |view, _| view.wrap_enabled_for_test()),
+        "Diff 两侧必须保持不换行"
+    );
+}
+
 /// 同步滚动开启时两侧共享逻辑滚动行；关闭后互不影响。
 #[gpui::test]
 fn diff_sync_scroll_moves_both_sides(cx: &mut TestAppContext) {

@@ -28,7 +28,7 @@ impl DocumentTextView {
             };
             self.scroll_line = fold::visible_row(row, &self.hidden_rows()).unwrap_or(0);
         } else {
-            self.scroll_line = fold::visible_row(line, &self.hidden_rows()).unwrap_or(0);
+            self.scroll_line = self.visual_row_of_raw(line).unwrap_or(0);
         }
         self.scroll_column = 0;
         self.persist_view_state();
@@ -44,7 +44,6 @@ impl DocumentTextView {
         let Some(metrics) = self.metrics() else {
             return;
         };
-        let hidden = self.hidden_rows();
         let raw = if self.wrap {
             let Some(position) = self.wrap_position(self.selection.head) else {
                 return;
@@ -54,8 +53,17 @@ impl DocumentTextView {
             self.text
                 .byte_to_line_idx(self.selection.head, LineType::LF)
         };
-        let Some(row) = fold::visible_row(raw, &hidden) else {
-            return;
+        let row = if self.wrap {
+            let hidden = self.hidden_rows();
+            let Some(row) = fold::visible_row(raw, &hidden) else {
+                return;
+            };
+            row
+        } else {
+            let Some(row) = self.visual_row_of_raw(raw) else {
+                return;
+            };
+            row
         };
         let visible_rows = (metrics.bounds.size.height / metrics.line_height)
             .floor()
