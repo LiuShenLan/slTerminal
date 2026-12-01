@@ -35,15 +35,66 @@ pub(super) struct AgentHistoryRow {
     pub(super) source_path: PathBuf,
 }
 
-/// 渲染投影：扫描事实 + 当前项目归属；不持久化，项目快照变化即重建。
+/// 渲染投影的分组归属：项目优先，其次路径分组，最后路径未知。
+#[derive(Clone, Debug)]
+pub(super) enum HistoryEntryGroup {
+    Project {
+        id: ProjectId,
+        name: String,
+    },
+    Path {
+        /// 归一化词法根路径，用作持久展开身份。
+        key: String,
+        /// 分组根目录名；根无目录名时回退完整路径。
+        label: String,
+    },
+    Unknown,
+}
+
+impl HistoryEntryGroup {
+    pub(super) fn label<'a>(&'a self, unknown: &'a str) -> &'a str {
+        match self {
+            Self::Project { name, .. } => name,
+            Self::Path { label, .. } => label,
+            Self::Unknown => unknown,
+        }
+    }
+}
+
+/// 路径分组键：归一化词法根路径；未归属且无分组根的会话使用空键。
+pub(super) fn path_group_key(root: &CanonicalPath) -> String {
+    slterm_path::lexical_key(root.as_path())
+}
+
+/// 路径分组显示名：根目录名，无末段（如盘符根）时显示完整路径。
+pub(super) fn path_group_label(root: &CanonicalPath) -> String {
+    root.as_path()
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| root.as_path().to_string_lossy().into_owned())
+}
+
+/// 渲染投影：扫描事实 + 当前归属；不持久化，项目快照变化即重建。
 #[derive(Clone, Debug)]
 pub(super) struct AgentHistoryEntry {
     pub(super) row: AgentHistoryRow,
-    pub(super) project: Option<ProjectId>,
-    pub(super) project_name: String,
+    pub(super) group: HistoryEntryGroup,
 }
 
-type HistoryGroup = (ProjectId, String, Vec<(usize, AgentHistoryEntry)>);
+impl AgentHistoryEntry {
+    #[cfg(test)]
+    pub(super) fn project(&self) -> Option<ProjectId> {
+        match &self.group {
+            HistoryEntryGroup::Project { id, .. } => Some(*id),
+            _ => None,
+        }
+    }
+
+    pub(super) fn group_label(&self) -> &str {
+        self.group.label("")
+    }
+}
 
 /// 视图运行态：扫描行快照 + 瞬态查询与选中。
 pub(super) struct AgentHistoryRuntime {
@@ -54,6 +105,8 @@ pub(super) struct AgentHistoryRuntime {
     selected: Option<PathBuf>,
     scroll_handle: ScrollHandle,
     restored_scroll: Option<f64>,
+    /// 当前项目导航顺序；项目分组只按该顺序渲染。
+    project_order: Vec<ProjectId>,
 }
 
 impl AgentHistoryRuntime {
@@ -66,11 +119,13 @@ impl AgentHistoryRuntime {
             selected: None,
             scroll_handle: ScrollHandle::new(),
             restored_scroll: (scroll > 0.0).then_some(scroll),
+            project_order: Vec::new(),
         }
     }
 
     fn query(&self) -> String {
-        self.filter.trim().to_lowercase()
+        // 路径搜索归一斜杠方向；键本身已折叠 Windows ASCII 大小写。
+        self.filter.trim().to_lowercase().replace('\\', "/")
     }
 
     fn row_matches(&self, entry: &AgentHistoryEntry, query: &str) -> bool {
@@ -81,11 +136,12 @@ impl AgentHistoryRuntime {
             .row
             .cwd
             .as_ref()
-            .map(|cwd| cwd.as_path().to_string_lossy().to_lowercase())
+            .map(|cwd| slterm_path::lexical_key(cwd.as_path()))
             .unwrap_or_default();
         entry.row.title.to_lowercase().contains(query)
             || entry.row.kind.display_name().to_lowercase().contains(query)
-            || entry.project_name.to_lowercase().contains(query)
+            || entry.group_label().to_lowercase().contains(query)
+            || entry.row.session_id.to_lowercase().contains(query)
             || cwd.contains(query)
     }
 
@@ -104,10 +160,10 @@ impl AgentHistoryRuntime {
     }
 
     #[cfg(all(test, feature = "gpui-test-support"))]
-    pub(super) fn project_names_for_test(&self) -> Vec<String> {
+    pub(super) fn group_labels_for_test(&self) -> Vec<String> {
         self.rows
             .iter()
-            .map(|entry| entry.project_name.clone())
+            .map(|entry| entry.group_label().to_owned())
             .collect()
     }
 }
@@ -127,6 +183,7 @@ impl SideView {
     pub(super) fn agent_history_set_rows(
         &mut self,
         rows: Vec<AgentHistoryEntry>,
+        project_order: Vec<ProjectId>,
         cx: &mut Context<'_, Self>,
     ) {
         let Some(runtime) = &mut self.agent_history else {
@@ -138,6 +195,7 @@ impl SideView {
             runtime.selected = None;
         }
         runtime.rows = rows;
+        runtime.project_order = project_order;
         cx.notify();
     }
 
@@ -204,12 +262,26 @@ impl SideView {
         cx.notify();
     }
 
-    fn agent_history_toggle_unassigned(&mut self, cx: &mut Context<'_, Self>) {
+    fn agent_history_toggle_path(&mut self, key: String, cx: &mut Context<'_, Self>) {
         let _ = self.edit_state(|state| {
             let SideViewState::AgentHistory(state) = state else {
                 return;
             };
-            state.set_unassigned_expanded(!state.unassigned_expanded());
+            let expanded = state
+                .path(&key)
+                .map(|group| group.expanded())
+                .unwrap_or(true);
+            state.path_mut(&key).set_expanded(!expanded);
+        });
+        cx.notify();
+    }
+
+    fn agent_history_toggle_path_unknown(&mut self, cx: &mut Context<'_, Self>) {
+        let _ = self.edit_state(|state| {
+            let SideViewState::AgentHistory(state) = state else {
+                return;
+            };
+            state.set_path_unknown_expanded(!state.path_unknown_expanded());
         });
         cx.notify();
     }
@@ -299,7 +371,21 @@ impl SideView {
     }
 }
 
-/// 历史行视图：搜索、按项目分组与未归属节点。
+/// 渲染期的项目分组：名称与行索引（行索引指向运行时行快照）。
+struct RenderedGroup {
+    label: String,
+    rows: Vec<(usize, AgentHistoryEntry)>,
+}
+
+/// 渲染期的路径分组：归一化键、显示名与组内最近会话时间。
+struct RenderedPathGroup {
+    key: String,
+    label: String,
+    newest: std::time::SystemTime,
+    rows: Vec<(usize, AgentHistoryEntry)>,
+}
+
+/// 历史行视图：搜索、项目分组、路径分组与路径未知节点。
 pub(super) fn render_agent_history(
     view: &mut SideView,
     window: &mut Window,
@@ -319,6 +405,7 @@ pub(super) fn render_agent_history(
     }
     let selected = runtime.selected.clone();
     let rows = runtime.visible_rows();
+    let project_order = runtime.project_order.clone();
     let state = view.agent_history_state().cloned().unwrap_or_default();
 
     let mut panel = div()
@@ -375,23 +462,52 @@ pub(super) fn render_agent_history(
         );
     }
 
-    // 项目分组按首行出现顺序；未归属固定末尾。
-    let mut groups: Vec<HistoryGroup> = Vec::new();
-    let mut unassigned: Vec<(usize, AgentHistoryEntry)> = Vec::new();
+    // 项目分组按导航顺序；其余会话按归一化仓库根形成路径分组；路径未知固定末尾。
+    let mut project_groups: std::collections::BTreeMap<ProjectId, RenderedGroup> =
+        std::collections::BTreeMap::new();
+    let mut path_groups: std::collections::BTreeMap<String, RenderedPathGroup> =
+        std::collections::BTreeMap::new();
+    let mut unknown: Vec<(usize, AgentHistoryEntry)> = Vec::new();
     for (index, entry) in rows {
-        match entry.project {
-            Some(project_id) => {
-                if let Some(group) = groups.iter_mut().find(|group| group.0 == project_id) {
-                    group.2.push((index, entry));
-                } else {
-                    groups.push((project_id, entry.project_name.clone(), vec![(index, entry)]));
-                }
+        match &entry.group {
+            HistoryEntryGroup::Project { id, name } => {
+                let group = project_groups.entry(*id).or_insert_with(|| RenderedGroup {
+                    label: name.clone(),
+                    rows: Vec::new(),
+                });
+                group.rows.push((index, entry));
             }
-            None => unassigned.push((index, entry)),
+            HistoryEntryGroup::Path { key, label } => {
+                let entry_modified = entry.row.modified;
+                let group = path_groups
+                    .entry(key.clone())
+                    .or_insert_with(|| RenderedPathGroup {
+                        key: key.clone(),
+                        label: label.clone(),
+                        newest: std::time::SystemTime::UNIX_EPOCH,
+                        rows: Vec::new(),
+                    });
+                group.rows.push((index, entry));
+                group.newest = group.newest.max(entry_modified);
+            }
+            HistoryEntryGroup::Unknown => unknown.push((index, entry)),
         }
     }
-    let has_visible_rows = !groups.is_empty() || !unassigned.is_empty();
-    for (project_id, project_name, group_rows) in groups {
+    let mut ordered_projects = project_order
+        .iter()
+        .filter_map(|id| project_groups.remove(id).map(|group| (*id, group)))
+        .collect::<Vec<_>>();
+    ordered_projects.extend(project_groups);
+    let has_visible_rows =
+        !ordered_projects.is_empty() || !path_groups.is_empty() || !unknown.is_empty();
+    for (
+        project_id,
+        RenderedGroup {
+            label: project_name,
+            rows: group_rows,
+        },
+    ) in ordered_projects
+    {
         let manually_expanded = state
             .project(project_id)
             .map(|project| project.expanded())
@@ -415,19 +531,56 @@ pub(super) fn render_agent_history(
             });
     }
 
-    let unassigned_expanded =
-        (state.unassigned_expanded() || !query.is_empty()) && !unassigned.is_empty();
-    if !unassigned.is_empty() {
+    let mut path_groups = path_groups.into_values().collect::<Vec<_>>();
+    path_groups.sort_by(|left, right| {
+        right
+            .newest
+            .cmp(&left.newest)
+            .then_with(|| left.key.cmp(&right.key))
+    });
+    for RenderedPathGroup {
+        key,
+        label,
+        rows: group_rows,
+        ..
+    } in path_groups
+    {
+        let manually_expanded = state
+            .path(&key)
+            .map(|group| group.expanded())
+            .unwrap_or(true);
+        let expanded = manually_expanded || !query.is_empty();
+        list = list
+            .child(render_group_header(
+                format!("agent-history-path-{key}"),
+                GroupTarget::Path(key),
+                label,
+                group_rows.len(),
+                expanded,
+                cx,
+            ))
+            .when(expanded, |element| {
+                element.children(
+                    group_rows.into_iter().map(|(index, row)| {
+                        render_history_row(index, row, selected.as_deref(), cx)
+                    }),
+                )
+            });
+    }
+
+    let path_unknown_expanded =
+        (state.path_unknown_expanded() || !query.is_empty()) && !unknown.is_empty();
+    if !unknown.is_empty() {
         list = list.child(render_group_header(
-            "agent-history-unassigned".to_owned(),
-            GroupTarget::Unassigned,
-            language.text(Message::AgentHistoryUnassigned).to_owned(),
-            unassigned.len(),
-            unassigned_expanded,
+            "agent-history-path-unknown".to_owned(),
+            GroupTarget::PathUnknown,
+            language.text(Message::AgentHistoryPathUnknown).to_owned(),
+            unknown.len(),
+            path_unknown_expanded,
             cx,
         ));
-        if unassigned_expanded {
-            for (index, row) in unassigned {
+        if path_unknown_expanded {
+            for (index, row) in unknown {
                 list = list.child(render_history_row(index, row, selected.as_deref(), cx));
             }
         }
@@ -448,10 +601,11 @@ pub(super) fn render_agent_history(
     panel.child(list).into_any_element()
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 enum GroupTarget {
     Project(ProjectId),
-    Unassigned,
+    Path(String),
+    PathUnknown,
 }
 
 fn render_group_header(
@@ -477,11 +631,12 @@ fn render_group_header(
         .debug_selector(move || id_selector.clone())
         .on_mouse_down(
             MouseButton::Left,
-            cx.listener(move |view, _, _, cx| match target {
+            cx.listener(move |view, _, _, cx| match &target {
                 GroupTarget::Project(project_id) => {
-                    view.agent_history_toggle_project(project_id, cx)
+                    view.agent_history_toggle_project(*project_id, cx)
                 }
-                GroupTarget::Unassigned => view.agent_history_toggle_unassigned(cx),
+                GroupTarget::Path(key) => view.agent_history_toggle_path(key.clone(), cx),
+                GroupTarget::PathUnknown => view.agent_history_toggle_path_unknown(cx),
             }),
         )
         .child(super::sidebar_ui::truncated_label(
@@ -507,12 +662,11 @@ fn render_history_row(
     let time_selector = format!("agent-history-time-{index}");
     let title = entry.row.title.clone();
     let cli = entry.row.kind.display_name().to_owned();
-    let project_label = if entry.project.is_some() {
-        entry.project_name.clone()
-    } else {
-        language.text(Message::AgentHistoryUnassigned).to_owned()
-    };
-    let detail = format!("{project_label} · {cli}");
+    let group_label = entry
+        .group
+        .label(language.text(Message::AgentHistoryPathUnknown))
+        .to_owned();
+    let detail = format!("{group_label} · {cli}");
     let tooltip = format!(
         "{title}
 {detail}"
@@ -611,10 +765,10 @@ fn render_history_row(
 
 impl SideView {
     #[cfg(all(test, feature = "gpui-test-support"))]
-    pub(super) fn agent_history_project_names_for_test(&self) -> Vec<String> {
+    pub(super) fn agent_history_group_labels_for_test(&self) -> Vec<String> {
         self.agent_history
             .as_ref()
-            .map(|runtime| runtime.project_names_for_test())
+            .map(|runtime| runtime.group_labels_for_test())
             .unwrap_or_default()
     }
 

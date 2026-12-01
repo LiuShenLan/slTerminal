@@ -377,7 +377,7 @@ fn theme_library_imports_picked_file_and_rejects_invalid_json(cx: &mut TestAppCo
     let windows = Arc::new(FakeWindowsIntegration::default());
     windows.set_open_file_target(Some(valid));
     let (root, mut window) =
-        super::nav::open_root_with_windows(cx, AppRootPersistence::empty(None), windows.clone());
+        super::open_root_with_windows(cx, AppRootPersistence::empty(None), windows.clone());
     root.update(cx, |root, _| {
         root.theme_root_for_test = Some(themes.clone())
     });

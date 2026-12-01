@@ -141,7 +141,7 @@ fn decode_side_view_state(key: &ViewKey, text: &str) -> Result<Value, ViewStateD
     };
     match side_view_id {
         SideViewId::Nav => decode::<NavigationState>(text),
-        SideViewId::AgentHistory => decode::<AgentHistoryState>(text),
+        SideViewId::AgentHistory => decode_agent_history_state(text),
         SideViewId::Explorer => decode::<ExplorerState>(text),
         SideViewId::Commit => decode::<CommitState>(text),
         SideViewId::AgentFiles => decode_agent_files_state(text),
@@ -168,7 +168,7 @@ fn repair_side_view_state(key: &ViewKey, text: &str) -> Result<Value, ViewStateD
     let object = value.as_object().ok_or(ViewStateDecodeError::Invalid)?;
     match side_view_id {
         SideViewId::Nav => Ok(repair_nav(object)),
-        SideViewId::AgentHistory => Ok(repair_agent_history(object)),
+        SideViewId::AgentHistory => repair_agent_history(object),
         SideViewId::Explorer => Ok(repair_explorer(object)),
         SideViewId::Commit => Ok(repair_commit(object)),
         SideViewId::AgentFiles => Err(ViewStateDecodeError::Invalid),
@@ -182,12 +182,53 @@ fn repair_nav(object: &Map<String, Value>) -> Value {
     })
 }
 
-fn repair_agent_history(object: &Map<String, Value>) -> Value {
-    json!({
+fn repair_agent_history(object: &Map<String, Value>) -> Result<Value, ViewStateDecodeError> {
+    let version = object.get("version").and_then(Value::as_u64).unwrap_or(0);
+    if version > u64::from(AGENT_HISTORY_STATE_VERSION) {
+        return Err(ViewStateDecodeError::UnsupportedVersion);
+    }
+    // 旧记录只有未归属展开布尔；显式值保留，缺失按首次出现默认展开。
+    let path_unknown_expanded = object
+        .get("path_unknown_expanded")
+        .and_then(Value::as_bool)
+        .or_else(|| object.get("unassigned_expanded").and_then(Value::as_bool))
+        .unwrap_or(true);
+    Ok(json!({
+        "version": AGENT_HISTORY_STATE_VERSION,
         "projects": repair_project_partitions(object),
-        "unassigned_expanded": repair_bool(object, "unassigned_expanded"),
+        "paths": repair_history_paths(object),
+        "path_unknown_expanded": path_unknown_expanded,
         "scroll": repair_scroll(object),
-    })
+    }))
+}
+
+fn repair_history_paths(object: &Map<String, Value>) -> Vec<Value> {
+    let mut seen = BTreeSet::new();
+    let mut paths = Vec::new();
+    if let Some(Value::Array(items)) = object.get("paths") {
+        for item in items {
+            let Some(entry) = item.as_object() else {
+                continue;
+            };
+            let Some(path) = entry.get("path").and_then(Value::as_str) else {
+                continue;
+            };
+            if path.trim().is_empty() || !seen.insert(path.to_owned()) {
+                continue;
+            }
+            let expanded = entry
+                .get("expanded")
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
+            paths.push(json!({"path": path, "expanded": expanded}));
+        }
+    }
+    paths.sort_by(|left, right| {
+        left.get("path")
+            .and_then(Value::as_str)
+            .cmp(&right.get("path").and_then(Value::as_str))
+    });
+    paths
 }
 
 fn repair_project_partitions(object: &Map<String, Value>) -> Vec<Value> {
@@ -286,6 +327,25 @@ fn repair_scroll(object: &Map<String, Value>) -> f64 {
         .unwrap_or(0.0)
 }
 
+/// AgentHistory 版本先分类：旧版字段集由修复器迁移，未来版本保持不可覆盖。
+fn decode_agent_history_state(text: &str) -> Result<Value, ViewStateDecodeError> {
+    let probe: AgentHistoryVersionProbe =
+        serde_json::from_str(text).map_err(|_| ViewStateDecodeError::Invalid)?;
+    if probe.version > AGENT_HISTORY_STATE_VERSION {
+        return Err(ViewStateDecodeError::UnsupportedVersion);
+    }
+    if probe.version < AGENT_HISTORY_STATE_VERSION {
+        return Err(ViewStateDecodeError::Invalid);
+    }
+    decode::<AgentHistoryState>(text)
+}
+
+#[derive(Deserialize)]
+struct AgentHistoryVersionProbe {
+    #[serde(default)]
+    version: u32,
+}
+
 /// 根身份版本先分类：旧版本按无记录处理，未来版本保持不可覆盖。
 fn decode_agent_files_state(text: &str) -> Result<Value, ViewStateDecodeError> {
     let probe: AgentFilesStateVersionProbe =
@@ -343,16 +403,39 @@ struct NavigationProjectState {
     expanded: bool,
 }
 
-/// Agent 历史视图的项目分组展开与滚动；查询与选中是瞬态。
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+/// Agent 历史视图的展开分区与滚动；查询与选中是瞬态。
+///
+/// 项目分组按 `ProjectId`、路径分组按归一化词法根路径持久化；
+/// 首次出现的分区不落记录，读取方按默认展开处理。
+pub const AGENT_HISTORY_STATE_VERSION: u32 = 1;
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AgentHistoryState {
+    version: u32,
     projects: Vec<AgentHistoryProjectState>,
-    unassigned_expanded: bool,
+    paths: Vec<AgentHistoryPathState>,
+    path_unknown_expanded: bool,
     scroll: f64,
 }
 
+impl Default for AgentHistoryState {
+    fn default() -> Self {
+        Self {
+            version: AGENT_HISTORY_STATE_VERSION,
+            projects: Vec::new(),
+            paths: Vec::new(),
+            path_unknown_expanded: true,
+            scroll: 0.0,
+        }
+    }
+}
+
 impl AgentHistoryState {
+    pub fn version(&self) -> u32 {
+        self.version
+    }
+
     /// 按项目身份读取分组；缺失表示默认展开。
     pub fn project(&self, project_id: ProjectId) -> Option<&AgentHistoryProjectState> {
         self.projects
@@ -380,12 +463,36 @@ impl AgentHistoryState {
         &self.projects
     }
 
-    pub fn unassigned_expanded(&self) -> bool {
-        self.unassigned_expanded
+    /// 按归一化词法路径读取路径分组；缺失表示首次出现、默认展开。
+    pub fn path(&self, path: &str) -> Option<&AgentHistoryPathState> {
+        self.paths.iter().find(|group| group.path == path)
     }
 
-    pub fn set_unassigned_expanded(&mut self, expanded: bool) {
-        self.unassigned_expanded = expanded;
+    /// 按需创建路径分组；插入后保持路径键确定排序。
+    pub fn path_mut(&mut self, path: &str) -> &mut AgentHistoryPathState {
+        let index = match self
+            .paths
+            .binary_search_by(|group| group.path.as_str().cmp(path))
+        {
+            Ok(index) => index,
+            Err(index) => {
+                self.paths.insert(index, AgentHistoryPathState::new(path));
+                index
+            }
+        };
+        &mut self.paths[index]
+    }
+
+    pub fn paths(&self) -> &[AgentHistoryPathState] {
+        &self.paths
+    }
+
+    pub fn path_unknown_expanded(&self) -> bool {
+        self.path_unknown_expanded
+    }
+
+    pub fn set_path_unknown_expanded(&mut self, expanded: bool) {
+        self.path_unknown_expanded = expanded;
     }
 
     pub fn scroll(&self) -> f64 {
@@ -399,8 +506,44 @@ impl AgentHistoryState {
 
 impl Normalize for AgentHistoryState {
     fn normalize(&mut self) -> Result<(), InvalidViewState> {
+        if self.version != AGENT_HISTORY_STATE_VERSION {
+            return Err(InvalidViewState);
+        }
         canonical_unique_by(&mut self.projects, |project| project.project_id)?;
+        if self.paths.iter().any(|group| group.path.trim().is_empty()) {
+            return Err(InvalidViewState);
+        }
+        canonical_unique_by(&mut self.paths, |group| group.path.clone())?;
         normalize_scroll(&mut self.scroll)
+    }
+}
+
+/// 路径分组展开态；按归一化词法根路径持久化，默认展开。
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AgentHistoryPathState {
+    path: String,
+    expanded: bool,
+}
+
+impl AgentHistoryPathState {
+    fn new(path: &str) -> Self {
+        Self {
+            path: path.to_owned(),
+            expanded: true,
+        }
+    }
+
+    pub fn path(&self) -> &str {
+        &self.path
+    }
+
+    pub fn expanded(&self) -> bool {
+        self.expanded
+    }
+
+    pub fn set_expanded(&mut self, expanded: bool) {
+        self.expanded = expanded;
     }
 }
 

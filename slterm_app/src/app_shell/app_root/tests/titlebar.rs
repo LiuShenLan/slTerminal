@@ -19,7 +19,7 @@ fn window_icon_uses_the_target_window_handle(cx: &mut TestAppContext) {
         crate::platform::windows_integration::FakeWindowsIntegration::default(),
     );
     let (_root, mut window) =
-        super::nav::open_root_with_windows(cx, AppRootPersistence::empty(None), fake.clone());
+        super::open_root_with_windows(cx, AppRootPersistence::empty(None), fake.clone());
     window.update(|window, _| {
         crate::app_shell::windowing::apply_window_icon(window, fake.as_ref());
     });

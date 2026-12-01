@@ -245,7 +245,7 @@ fn agent_roots_dialog_adds_root_and_rejects_duplicate(cx: &mut TestAppContext) {
     }
     let windows = Arc::new(FakeWindowsIntegration::default());
     let (root_entity, mut window) =
-        super::nav::open_root_with_windows(cx, AppRootPersistence::empty(None), windows.clone());
+        super::open_root_with_windows(cx, AppRootPersistence::empty(None), windows.clone());
     let saved = Arc::new(Mutex::new(Vec::<Vec<AgentRoot>>::new()));
     let captured = Arc::clone(&saved);
     root_entity.update(cx, |root, _| {

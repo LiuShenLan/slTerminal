@@ -2,67 +2,6 @@
 
 use super::*;
 
-/// 注入目录选择端口并保留真实项目路径解析：重定位生产入口专用。
-pub(super) fn open_root_with_windows(
-    cx: &mut TestAppContext,
-    persistence: AppRootPersistence,
-    windows: std::sync::Arc<dyn crate::platform::windows_integration::WindowsIntegration>,
-) -> (Entity<AppRoot>, VisualTestContext) {
-    cx.update(|cx| {
-        gpui_component::init(cx);
-        crate::notify::reset_in_app_notices_for_test();
-        cx.set_global(crate::app_shell::config::Settings::default());
-        crate::app_shell::theme::apply_dark_theme(cx);
-        crate::app_shell::app_root::keymap::register(cx);
-        crate::app_shell::text_view::init(cx);
-    });
-    let mut slot = None;
-    let window = cx.open_window(
-        cx.update(|cx| gpui::Bounds::maximized(None, cx).size),
-        |window, cx| {
-            let root = cx.new(|cx| {
-                let mut root = AppRoot::with_launcher(
-                    PanelIdAllocator::new(1),
-                    path("C:/Program Files/PowerShell/7/pwsh.exe"),
-                    Box::new(FakeLauncher {
-                        state: Rc::new(RefCell::new(LauncherState::default())),
-                    }),
-                    persistence,
-                    None,
-                    AppRootPorts {
-                        runtime_events: None,
-                        windows,
-                    },
-                    cx,
-                );
-                root.replace_agent_global_dirs_for_test(Vec::new());
-                root.project_paths =
-                    Arc::new(crate::platform::project_paths::SystemProjectPathResolver);
-                root
-            });
-            let close_root = root.downgrade();
-            window.on_window_should_close(cx, move |window, cx| {
-                close_root
-                    .update(cx, |root, cx| {
-                        matches!(
-                            root.request_close(window, cx),
-                            CloseRequestResult::Completed
-                        )
-                    })
-                    .unwrap_or(true)
-            });
-            root.update(cx, |root, cx| {
-                root.observe_focus(window, cx);
-                root.restore_active_project(window, cx);
-            });
-            slot = Some(root.clone());
-            Root::new(root, window, cx)
-        },
-    );
-    let window = VisualTestContext::from_window(window.into(), cx);
-    (slot.unwrap(), window)
-}
-
 fn open_nav(
     root: &Entity<AppRoot>,
     window: &mut VisualTestContext,
@@ -78,27 +17,6 @@ fn open_nav(
     window.run_until_parked();
     root.read_with(cx, |root, _| {
         root.side_views.instance(SideViewId::Nav).cloned().unwrap()
-    })
-}
-
-fn open_agent_history(
-    root: &Entity<AppRoot>,
-    window: &mut VisualTestContext,
-    cx: &TestAppContext,
-) -> Entity<super::super::side_view::SideView> {
-    window.update(|window, cx| {
-        let _ = root.update(cx, |root, cx| {
-            root.activate_side_view(SideViewId::AgentHistory, window, cx)
-        });
-    });
-    window.run_until_parked();
-    draw_frame(window);
-    window.run_until_parked();
-    root.read_with(cx, |root, _| {
-        root.side_views
-            .instance(SideViewId::AgentHistory)
-            .cloned()
-            .unwrap()
     })
 }
 
@@ -746,16 +664,6 @@ fn open_quarantine(root: &Entity<AppRoot>, window: &mut VisualTestContext, cx: &
     settle(root, window, cx);
 }
 
-/// 隔离对话框按真实左键命中控件，覆盖按钮路由而不是直达处理器。
-fn click_selector(window: &mut VisualTestContext, selector: &'static str) {
-    draw_frame(window);
-    let bounds = window
-        .debug_bounds(selector)
-        .unwrap_or_else(|| panic!("缺少界面元素 {selector}"));
-    window.simulate_click(bounds.center(), Modifiers::default());
-    draw_frame(window);
-}
-
 fn language_text(cx: &TestAppContext, message: crate::i18n::Message) -> String {
     cx.update(|cx| {
         cx.global::<crate::app_shell::config::Settings>()
@@ -1020,12 +928,9 @@ fn agent_history_groups_by_project_with_unassigned_node(cx: &mut TestAppContext)
             "点击分组标题必须把折叠状态写入唯一 ViewState"
         );
     });
-    assert!(
-        window.debug_bounds("agent-history-unassigned").is_some(),
-        "未归属节点必须渲染"
-    );
-    let unassigned_row = root.read_with(cx, |root, _| {
-        root.agent_history
+    let (unassigned_row, unassigned_key) = root.read_with(cx, |root, _| {
+        let index = root
+            .agent_history
             .iter()
             .position(|row| {
                 row.cwd.as_ref().is_none_or(|cwd| {
@@ -1040,20 +945,33 @@ fn agent_history_groups_by_project_with_unassigned_node(cx: &mut TestAppContext)
                     .is_none()
                 })
             })
-            .expect("未归属会话必须被扫描")
+            .expect("未归属会话必须被扫描");
+        let key = slterm_path::lexical_key(
+            root.agent_history[index]
+                .group_root
+                .as_ref()
+                .expect("未归属会话必须带分组根")
+                .as_path(),
+        );
+        (index, key)
     });
+    let unassigned_header: &'static str =
+        Box::leak(format!("agent-history-path-{unassigned_key}").into_boxed_str());
     let unassigned_selector: &'static str =
         Box::leak(format!("agent-history-row-{unassigned_row}").into_boxed_str());
     assert!(
-        window.debug_bounds("agent-history-unassigned").is_some()
-            && window.debug_bounds(unassigned_selector).is_none(),
-        "未归属节点默认收起"
+        window.debug_bounds(unassigned_header).is_some(),
+        "未归属会话必须形成路径分组"
     );
-
-    click_selector(&mut window, "agent-history-unassigned");
     assert!(
         window.debug_bounds(unassigned_selector).is_some(),
-        "展开未归属节点后必须显示历史行"
+        "路径分组首次出现默认展开"
+    );
+
+    click_selector(&mut window, unassigned_header);
+    assert!(
+        window.debug_bounds(unassigned_selector).is_none(),
+        "折叠路径分组后必须隐藏历史行"
     );
 
     window.update(|_, cx| {
@@ -1063,8 +981,8 @@ fn agent_history_groups_by_project_with_unassigned_node(cx: &mut TestAppContext)
     });
     draw_frame(&mut window);
     assert!(
-        window.debug_bounds("agent-history-unassigned").is_none(),
-        "搜索必须隐藏不匹配的未归属节点"
+        window.debug_bounds(unassigned_header).is_none(),
+        "搜索必须隐藏不匹配的路径分组"
     );
     assert!(
         window.debug_bounds(project_selector).is_some(),
@@ -1546,8 +1464,8 @@ fn agent_history_attribution_tracks_project_changes_by_generation() {
             "Old".to_owned(),
         )],
     );
-    assert_eq!(entries[0].project, Some(project_id(PROJECT_A)));
-    assert_eq!(entries[0].project_name, "Old");
+    assert_eq!(entries[0].project(), Some(project_id(PROJECT_A)));
+    assert_eq!(entries[0].group_label(), "Old");
 
     let entries = cache.derive(
         2,
@@ -1558,11 +1476,15 @@ fn agent_history_attribution_tracks_project_changes_by_generation() {
             "Renamed".to_owned(),
         )],
     );
-    assert_eq!(entries[0].project_name, "Renamed", "项目重命名必须立即反映");
+    assert_eq!(
+        entries[0].group_label(),
+        "Renamed",
+        "项目重命名必须立即反映"
+    );
 
     let entries = cache.derive(3, std::slice::from_ref(&row), &[]);
-    assert_eq!(entries[0].project, None);
-    assert_eq!(entries[0].project_name, "", "项目移除后落入未归属组");
+    assert_eq!(entries[0].project(), None);
+    assert_eq!(entries[0].group_label(), "", "项目移除后不再归属任何项目");
 }
 
 /// 同代次内嵌套根必须选最深根；根索引不应改变既有归属语义。
@@ -1588,13 +1510,13 @@ fn agent_history_attribution_uses_deepest_nested_root_within_generation() {
     ];
 
     let entries = cache.derive(7, std::slice::from_ref(&row), &projects);
-    assert_eq!(entries[0].project, Some(project_id(PROJECT_B)));
-    assert_eq!(entries[0].project_name, "Inner");
+    assert_eq!(entries[0].project(), Some(project_id(PROJECT_B)));
+    assert_eq!(entries[0].group_label(), "Inner");
 
     // 同代次重复派生命中 cwd 记忆化，结果不得翻转。
     let entries = cache.derive(7, std::slice::from_ref(&row), &projects);
-    assert_eq!(entries[0].project, Some(project_id(PROJECT_B)));
-    assert_eq!(entries[0].project_name, "Inner");
+    assert_eq!(entries[0].project(), Some(project_id(PROJECT_B)));
+    assert_eq!(entries[0].group_label(), "Inner");
 }
 
 /// 目录不可用时按真实阶段提示，不伪装成项目根重定位失败。
@@ -1710,7 +1632,7 @@ fn agent_history_attribution_follows_project_rename(cx: &mut TestAppContext) {
     });
     view.read_with(cx, |view, _| {
         assert!(
-            view.agent_history_project_names_for_test()
+            view.agent_history_group_labels_for_test()
                 .iter()
                 .any(|name| name == &old_name),
             "初始分组名必须来自当前项目"
@@ -1727,7 +1649,7 @@ fn agent_history_attribution_follows_project_rename(cx: &mut TestAppContext) {
         draw_frame(&mut window);
     }
     view.read_with(cx, |view, _| {
-        let names = view.agent_history_project_names_for_test();
+        let names = view.agent_history_group_labels_for_test();
         assert!(
             names.iter().any(|name| name == "Renamed"),
             "项目重命名必须立即反映: {names:?}"

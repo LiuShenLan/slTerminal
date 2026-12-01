@@ -43,11 +43,16 @@ fn nav_state() -> Value {
 
 fn agent_history_state() -> Value {
     json!({
+        "version": 1,
         "projects": [
             {"project_id": PROJECT_B, "expanded": true},
             {"project_id": PROJECT_A, "expanded": false}
         ],
-        "unassigned_expanded": true,
+        "paths": [
+            {"path": "d:/work/beta", "expanded": false},
+            {"path": "d:/work/alpha", "expanded": true}
+        ],
+        "path_unknown_expanded": true,
         "scroll": 18.0
     })
 }
@@ -123,11 +128,18 @@ fn side_view_schemas_accept_and_canonicalize_persistent_fields() {
     assert_eq!(nav.state()["scroll"], json!(12.5));
 
     let history = create(SideViewId::AgentHistory, agent_history_state()).unwrap();
+    assert_eq!(history.state()["version"], json!(1));
     assert_eq!(
         history.state()["projects"][0]["project_id"],
         Value::String(PROJECT_A.to_owned())
     );
-    assert_eq!(history.state()["unassigned_expanded"], json!(true));
+    assert_eq!(
+        history.state()["paths"][0]["path"],
+        json!("d:/work/alpha"),
+        "路径分组必须按归一化键确定排序"
+    );
+    assert_eq!(history.state()["paths"][1]["path"], json!("d:/work/beta"));
+    assert_eq!(history.state()["path_unknown_expanded"], json!(true));
     assert_eq!(history.state()["scroll"], json!(18.0));
 
     let explorer = create(SideViewId::Explorer, explorer_state()).unwrap();
@@ -230,7 +242,7 @@ fn side_view_partition_removal_is_precise_and_clears_deleted_current_row() {
         history.state()["projects"][0]["project_id"],
         json!(PROJECT_B)
     );
-    assert_eq!(history.state()["unassigned_expanded"], json!(true));
+    assert_eq!(history.state()["path_unknown_expanded"], json!(true));
 
     let mut explorer_value = explorer_state();
     let mut project_b_state = explorer_value["projects"][0].clone();
@@ -891,6 +903,136 @@ fn agent_history_repair_keeps_first_partition_and_defaults_booleans() {
             .expanded()
     );
     assert_eq!(history.scroll(), 0.0);
+    assert!(history.paths().is_empty());
+    assert!(
+        history.path_unknown_expanded(),
+        "缺失的未归属展开态按首次出现默认展开"
+    );
+    let encoded = SideViewState::AgentHistory(history)
+        .to_view_state(&registry())
+        .unwrap();
+    assert_eq!(encoded.state()["version"], json!(1));
+    assert_eq!(
+        encoded
+            .state()
+            .as_object()
+            .unwrap()
+            .keys()
+            .collect::<Vec<_>>(),
+        vec![
+            "path_unknown_expanded",
+            "paths",
+            "projects",
+            "scroll",
+            "version"
+        ],
+        "修复后的记录必须收敛到当前精确字段集"
+    );
+}
+
+/// 旧记录显式折叠的未归属展开态迁移时不得被新默认覆盖。
+#[test]
+fn agent_history_repair_migrates_explicit_legacy_collapse() {
+    let raw = format!(
+        r#"{{"projects":[{{"project_id":"{PROJECT_A}","expanded":true}}],"unassigned_expanded":false,"scroll":0.0}}"#
+    );
+    let ViewStateRecovery::Repaired(state) = recover_raw(SideViewId::AgentHistory, &raw) else {
+        panic!("旧版 AgentHistory 记录必须可修复");
+    };
+    let SideViewState::AgentHistory(history) =
+        SideViewState::from_view_state(SideViewId::AgentHistory, state).unwrap()
+    else {
+        panic!("修复结果必须仍是 AgentHistory");
+    };
+    assert!(
+        !history.path_unknown_expanded(),
+        "显式折叠的旧值不得被新默认覆盖"
+    );
+    assert!(history.paths().is_empty());
+}
+
+/// AgentHistory 未来版本不得被修复器降级改写。
+#[test]
+fn agent_history_repair_rejects_future_version() {
+    let raw = format!(
+        r#"{{"version":2,"projects":[],"paths":[],"path_unknown_expanded":true,"scroll":0.0}}"#
+    );
+    assert!(matches!(
+        recover_raw(SideViewId::AgentHistory, &raw),
+        ViewStateRecovery::UnsupportedVersion
+    ));
+}
+
+/// 路径分组按归一化键排序、首次出现默认展开，并随视图状态往返。
+#[test]
+fn agent_history_state_persists_path_groups_sorted_and_defaults_expanded() {
+    use super::AgentHistoryState;
+
+    let mut state = AgentHistoryState::default();
+    assert!(
+        state.path_unknown_expanded(),
+        "路径未知分组首次出现默认展开"
+    );
+    assert!(state.path("d:/work/alpha").is_none());
+    state.path_mut("d:/work/beta").set_expanded(false);
+    state.path_mut("d:/work/alpha");
+    assert!(state.path("d:/work/alpha").unwrap().expanded());
+    assert!(!state.path("d:/work/beta").unwrap().expanded());
+
+    let encoded = SideViewState::AgentHistory(state)
+        .to_view_state(&registry())
+        .unwrap();
+    let paths = encoded.state()["paths"].as_array().unwrap();
+    assert_eq!(paths[0]["path"], json!("d:/work/alpha"));
+    assert_eq!(paths[1]["path"], json!("d:/work/beta"));
+    assert_eq!(paths[0]["expanded"], json!(true));
+    assert_eq!(paths[1]["expanded"], json!(false));
+
+    let restored = SideViewState::from_view_state(SideViewId::AgentHistory, encoded).unwrap();
+    let SideViewState::AgentHistory(restored) = restored else {
+        unreachable!()
+    };
+    assert!(!restored.path("d:/work/beta").unwrap().expanded());
+    assert!(restored.path("d:/work/alpha").unwrap().expanded());
+}
+
+/// 重复或空路径分组属于非法状态，不得静默去重。
+#[test]
+fn agent_history_state_rejects_duplicate_and_empty_path_groups() {
+    let mut duplicate = agent_history_state();
+    duplicate["paths"] = json!([
+        {"path": "d:/work/alpha", "expanded": true},
+        {"path": "d:/work/alpha", "expanded": false}
+    ]);
+    assert_eq!(
+        create(SideViewId::AgentHistory, duplicate),
+        Err(ViewStateError::InvalidState)
+    );
+
+    let mut empty = agent_history_state();
+    empty["paths"] = json!([{"path": "  ", "expanded": true}]);
+    assert_eq!(
+        create(SideViewId::AgentHistory, empty),
+        Err(ViewStateError::InvalidState)
+    );
+}
+
+/// 新 schema 要求完整字段集与当前版本；缺失版本不得按默认值通过。
+#[test]
+fn agent_history_state_requires_version_and_path_fields() {
+    let mut missing_version = agent_history_state();
+    missing_version.as_object_mut().unwrap().remove("version");
+    assert_eq!(
+        create(SideViewId::AgentHistory, missing_version),
+        Err(ViewStateError::InvalidState)
+    );
+
+    let mut missing_paths = agent_history_state();
+    missing_paths.as_object_mut().unwrap().remove("paths");
+    assert_eq!(
+        create(SideViewId::AgentHistory, missing_paths),
+        Err(ViewStateError::InvalidState)
+    );
 }
 
 /// 未知信封字段可修复，但类型不匹配、未来版本与不可修复状态不得被改写。

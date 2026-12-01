@@ -1118,7 +1118,7 @@
   "agent_history": {
     "empty": "没有历史会话",
     "search_placeholder": "搜索历史会话",
-    "unassigned": "未归属会话"
+    "path_unknown": "路径未知"
   },
   "nav": {
     "project_menu_rename": "重命名",

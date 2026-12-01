@@ -2,7 +2,7 @@
 
 use slterm_settings::json::Value;
 
-use super::nav::open_root_with_windows;
+use super::open_root_with_windows;
 use super::*;
 
 pub(super) fn open_settings(window: &mut VisualTestContext) {

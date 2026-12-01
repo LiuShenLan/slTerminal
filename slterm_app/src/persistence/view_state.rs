@@ -856,11 +856,13 @@ mod view_state_store_tests {
                 cleanup_side_state(
                     SideViewId::AgentHistory,
                     json!({
+                        "version": 1,
                         "projects": [
                             {"project_id": PROJECT_A, "expanded": true},
                             {"project_id": PROJECT_B, "expanded": false}
                         ],
-                        "unassigned_expanded": false,
+                        "paths": [],
+                        "path_unknown_expanded": false,
                         "scroll": 4.0
                     }),
                 ),

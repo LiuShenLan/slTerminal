@@ -540,13 +540,21 @@ impl AgentHistoryAttributionCache {
                         })
                         .clone()
                 });
-                let (project, project_name) = attribution
-                    .map(|(id, name)| (Some(id), name))
-                    .unwrap_or((None, String::new()));
+                let group = match attribution {
+                    Some((id, name)) => {
+                        super::agent_history::HistoryEntryGroup::Project { id, name }
+                    }
+                    None => match row.group_root.as_ref() {
+                        Some(root) => super::agent_history::HistoryEntryGroup::Path {
+                            key: super::agent_history::path_group_key(root),
+                            label: super::agent_history::path_group_label(root),
+                        },
+                        None => super::agent_history::HistoryEntryGroup::Unknown,
+                    },
+                };
                 super::agent_history::AgentHistoryEntry {
                     row: row.clone(),
-                    project,
-                    project_name,
+                    group,
                 }
             })
             .collect()
@@ -923,13 +931,14 @@ impl AppRoot {
                 )
             })
             .collect::<Vec<_>>();
+        let project_order = projects.iter().map(|(id, _, _)| *id).collect();
         let generation = self.snapshot_generation;
         let entries =
             self.agent_history_attribution
                 .derive(generation, &self.agent_history, &projects);
         view.update(cx, |view, cx| {
             view.ensure_agent_history();
-            view.agent_history_set_rows(entries, cx);
+            view.agent_history_set_rows(entries, project_order, cx);
         });
         self.sync_nav_quarantine(cx);
     }
