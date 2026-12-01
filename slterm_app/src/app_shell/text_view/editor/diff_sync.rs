@@ -580,3 +580,25 @@ pub(super) fn paint_diff_decorations(
         }
     }
 }
+
+impl DocumentTextView {
+    /// 当前语法树在该逻辑行内的 span；行内模式着色与围栏代码共用 capture 语义。
+    pub(crate) fn syntax_spans_for_line(&self, line: usize) -> Vec<(Range<usize>, String)> {
+        let Some(syntax) = &self.syntax else {
+            return Vec::new();
+        };
+        let lines = self.text.len_lines(LineType::LF);
+        if line >= lines {
+            return Vec::new();
+        }
+        let start = self.text.line_to_byte_idx(line, LineType::LF);
+        let end = if line + 1 < lines {
+            self.text.line_to_byte_idx(line + 1, LineType::LF)
+        } else {
+            self.text.len()
+        };
+        syntax
+            .borrow()
+            .highlight_line(&self.text, start..end, self.revision)
+    }
+}

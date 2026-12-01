@@ -80,6 +80,8 @@ pub(crate) struct DiffOpenRequest {
     pub(crate) target_line: Option<(DiffLineSide, usize)>,
 }
 
+mod inline;
+
 pub(super) type DiffHeadResult =
     Result<(GitShowSnapshot, Option<slterm_document::DiffBinding>), GitError>;
 
@@ -1406,7 +1408,7 @@ impl Render for DiffView {
             div().into_any_element()
         };
         let body = if mode == DiffViewMode::Inline && pairs_available {
-            inline_body(self, cx)
+            self::inline::inline_body(self, cx)
         } else if mode == DiffViewMode::Inline {
             // 差异不可用时保留工作区正文与编辑能力，不退化为空面板。
             div()
@@ -1618,91 +1620,6 @@ fn side_by_side_body(
         }
     }
     body.into_any_element()
-}
-
-fn inline_body(view: &DiffView, cx: &Context<'_, DiffView>) -> AnyElement {
-    let language = cx.global::<Settings>().language;
-    let rows = view.inline_rows();
-    let mono = cx.theme().mono_font_family.clone();
-    let mut list = div()
-        .id("diff-inline")
-        .debug_selector(|| "diff-inline".to_owned())
-        .size_full()
-        .min_h_0()
-        .flex()
-        .flex_col()
-        .overflow_y_scroll()
-        .font_family(mono)
-        .text_xs();
-    for row in rows {
-        if let Some(count) = row.collapsed_count {
-            list = list.child(
-                div()
-                    .px_2()
-                    .text_color(cx.theme().muted_foreground)
-                    .debug_selector(|| "diff-inline-collapsed".to_owned())
-                    .child(language.format(
-                        Message::EditorDiffCollapsedLines,
-                        &[("count", &count.to_string())],
-                    )),
-            );
-            continue;
-        }
-        let (head_line, worktree_line, marker, color) = match row.kind {
-            DiffPairKind::Equal => (
-                row.head.as_ref().map(|line| line.0),
-                row.worktree.as_ref().map(|line| line.0),
-                " ",
-                cx.theme().foreground,
-            ),
-            DiffPairKind::Delete => (
-                row.head.as_ref().map(|line| line.0),
-                None,
-                "-",
-                cx.theme().danger,
-            ),
-            DiffPairKind::Insert => (
-                None,
-                row.worktree.as_ref().map(|line| line.0),
-                "+",
-                cx.theme().success,
-            ),
-            DiffPairKind::Replace => (
-                row.head.as_ref().map(|line| line.0),
-                row.worktree.as_ref().map(|line| line.0),
-                "~",
-                cx.theme().warning,
-            ),
-        };
-        list = list.child(
-            div()
-                .flex()
-                .gap_1()
-                .text_color(color)
-                .child(number_slot(head_line))
-                .child(number_slot(worktree_line))
-                .child(marker)
-                .child(row.head.as_ref().map_or_else(
-                    || {
-                        row.worktree
-                            .as_ref()
-                            .map(|line| line.1.clone())
-                            .unwrap_or_default()
-                    },
-                    |line| line.1.clone(),
-                )),
-        );
-    }
-    list.into_any_element()
-}
-
-fn number_slot(line: Option<usize>) -> AnyElement {
-    div()
-        .w(px(44.0))
-        .flex_none()
-        .text_right()
-        .child(line.map(|line| (line + 1).to_string()).unwrap_or_default())
-        .into_any_element()
 }
 
 impl super::AppRoot {

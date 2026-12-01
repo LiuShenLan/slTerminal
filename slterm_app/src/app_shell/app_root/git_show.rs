@@ -199,6 +199,18 @@ impl GitShowView {
         self.generation
     }
 
+    /// 固定 HEAD 的行内语法 span；行内模式着色复用同一固定语法树。
+    pub(crate) fn syntax_spans_for_line(
+        &self,
+        line: usize,
+        cx: &App,
+    ) -> Vec<(std::ops::Range<usize>, String)> {
+        match &self.body {
+            GitShowBody::Text(view) => view.read(cx).syntax_spans_for_line(line),
+            _ => Vec::new(),
+        }
+    }
+
     #[cfg(all(test, feature = "gpui-test-support"))]
     pub(crate) fn text_view_for_test(&self) -> Option<Entity<DocumentTextView>> {
         match &self.body {

@@ -1,6 +1,7 @@
 // Diff 展示参数的真实控件、渲染消费与按侧降级。
 
 use gpui::{point, px};
+use gpui_component::ActiveTheme as _;
 
 use crate::app_shell::text_view::{DiffViewMode, DocumentTextView};
 
@@ -790,6 +791,67 @@ fn diff_head_target_line_queues_until_head_is_ready(cx: &mut TestAppContext) {
         );
         assert_eq!(view.head_scroll_line_for_test(cx), 5, "HEAD 视口必须滚到目标行");
     });
+}
+
+/// 行内模式两侧按语言着色，修改行词级区间带行内背景。
+#[gpui::test]
+fn diff_inline_mode_colors_syntax_and_word_ranges(cx: &mut TestAppContext) {
+    let (_temp, repository, _binding) = super::gitshow::repository();
+    std::fs::write(
+        repository.join("main.rs"),
+        b"fn main() {\n    let value = 1;\n    let other = 3;\n}\n",
+    )
+    .unwrap();
+    super::gitshow::git(&repository, &["add", "--", "main.rs"]);
+    super::gitshow::git(&repository, &["commit", "--quiet", "-m", "rust head"]);
+    std::fs::write(
+        repository.join("main.rs"),
+        b"fn main() {\n    let value = 2;\n    let inserted = 4;\n    let other = 3;\n}\n",
+    )
+    .unwrap();
+    let binding = current_binding(&repository);
+    let file =
+        CanonicalPath::new(dunce::canonicalize(repository.join("main.rs")).unwrap()).unwrap();
+    let (_root, mut window, diff) = open_modified_diff_for_path(cx, &repository, &binding, &file, "main.rs", None, None);
+    draw_frame(&mut window);
+    click_control(&mut window, "diff-mode-toggle");
+
+    let keyword = cx.update(|cx| cx.theme().colors.accent);
+    let inline_modified = cx.update(|cx| {
+        let tokens = cx
+            .global::<crate::app_shell::config::Settings>()
+            .editor_theme;
+        <gpui::Hsla>::from(crate::gpui_terminal::colors::from_rgb8(
+            tokens.diff_inline_modified_bg,
+        ))
+    });
+    let mut runs = Vec::new();
+    for _ in 0..60 {
+        window.executor().advance_clock(std::time::Duration::from_millis(30));
+        window.run_until_parked();
+        draw_frame(&mut window);
+        runs = diff.read_with(cx, |view, _| view.inline_runs_for_test());
+        if runs
+            .iter()
+            .any(|(text, _, background)| text == "2" && background.is_some())
+            && runs
+                .iter()
+                .any(|(text, color, _)| text == "let" && *color == keyword)
+        {
+            break;
+        }
+    }
+    assert!(
+        runs.iter()
+            .any(|(text, color, _)| text == "let" && *color == keyword),
+        "行内模式必须按语言着色关键字: {runs:?}"
+    );
+    assert!(
+        runs.iter().any(|(text, _, background)| {
+            text == "2" && *background == Some(inline_modified)
+        }),
+        "修改行的词级区间必须带行内背景: {runs:?}"
+    );
 }
 
 /// 同步滚动开启时两侧共享逻辑滚动行；关闭后互不影响。
