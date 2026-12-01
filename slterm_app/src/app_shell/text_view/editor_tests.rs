@@ -22,7 +22,7 @@ include!("editor_tests/capabilities.rs");
 
 use super::{
     DocumentEditRequest, DocumentEditResponse, DocumentTextSnapshot, DocumentTextView,
-    LayoutMetrics, TextSelection, transform_selection,
+    LayoutMetrics, PaintedQuadKind, TextSelection, transform_selection,
 };
 
 struct Host {
@@ -413,6 +413,65 @@ fn painted_view_dispatches_text_input_to_document(cx: &mut TestAppContext) {
     window
         .update(cx, |host, _, _| assert_eq!(host.text(), "中ab"))
         .unwrap();
+}
+
+/// 编辑后到后台新树到达前，未受影响行必须继续着色。
+#[gpui::test]
+fn editing_keeps_highlight_until_new_syntax_tree_arrives(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        gpui_component::init(cx);
+        crate::app_shell::theme::apply_dark_theme(cx);
+    });
+    let keyword_color = cx.update(|cx| cx.theme().colors.accent);
+    let window = cx.add_window(|_, cx| Host::new_rust("fn main() {}\n", cx));
+    let mut visual = gpui::VisualTestContext::from_window(window.into(), cx);
+    let painted = window
+        .update(cx, |host, _, cx| host.view.read(cx).painted_syntax.clone())
+        .unwrap();
+    for _ in 0..100 {
+        std::thread::sleep(Duration::from_millis(1));
+        visual.run_until_parked();
+        visual.executor().advance_clock(Duration::from_millis(30));
+        visual.run_until_parked();
+        visual.refresh().unwrap();
+        visual.update(|window, cx| {
+            window.draw(cx).clear(cx);
+        });
+        if has_keyword(&painted, 0..2, keyword_color) {
+            break;
+        }
+    }
+    assert!(has_keyword(&painted, 0..2, keyword_color));
+    painted.borrow_mut().clear();
+
+    window
+        .update(cx, |host, window, cx| {
+            host.view.update(cx, |view, cx| {
+                let end = view.text.len();
+                view.selection = TextSelection {
+                    anchor: end,
+                    head: end,
+                };
+                view.replace_text_in_range(None, "\n", window, cx);
+            });
+        })
+        .unwrap();
+    window
+        .update(cx, |host, _, cx| {
+            host.view.update(cx, |view, _| {
+                *view.layout_cache.borrow_mut() = super::LayoutCache::default();
+            });
+        })
+        .unwrap();
+    visual.refresh().unwrap();
+    visual.update(|window, cx| {
+        window.draw(cx).clear(cx);
+    });
+    assert!(
+        has_keyword(&painted, 0..2, keyword_color),
+        "新树到达前未受影响行不得回退为默认前景色: {:?}",
+        painted.borrow()
+    );
 }
 
 #[gpui::test]

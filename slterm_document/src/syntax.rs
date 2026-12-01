@@ -81,6 +81,20 @@ impl SyntaxTree {
     pub fn tree(&self) -> &Tree {
         &self.tree
     }
+
+    /// 同步克隆并应用输入编辑；仅供后台新树到达前保持高亮连续性。
+    pub fn edited(&self, revision: u64, edits: &[InputEdit]) -> Self {
+        let mut tree = (*self.tree).clone();
+        for edit in edits {
+            tree.edit(edit);
+        }
+        Self {
+            document_id: self.document_id,
+            revision,
+            generation: self.generation,
+            tree: Arc::new(tree),
+        }
+    }
 }
 
 enum Command {

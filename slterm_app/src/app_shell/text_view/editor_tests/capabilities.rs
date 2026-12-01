@@ -122,6 +122,178 @@ fn rust_fold_query_hides_the_body_and_editing_expands_the_region(cx: &mut TestAp
     );
 }
 
+/// 编辑只重排受影响行，未变化行继续命中原布局缓存。
+#[gpui::test]
+fn editing_invalidates_only_the_changed_line_layout(cx: &mut TestAppContext) {
+    let (host, mut visual) = capabilities_window(cx, "alpha\nbeta\ngamma\n", false, None);
+    let view = capabilities_view(&host, cx);
+    draw_capabilities_frame(&mut visual);
+    let (_, initial_misses) = view.read_with(cx, |view, _| view.layout_cache_stats_for_test());
+    assert!(initial_misses >= 3, "首次绘制必须 shaping 可见行");
+
+    visual.update(|window, cx| {
+        view.update(cx, |view, cx| {
+            let end = view.text.len();
+            view.selection = TextSelection {
+                anchor: end,
+                head: end,
+            };
+            gpui::EntityInputHandler::replace_text_in_range(
+                view,
+                None,
+                "!",
+                window,
+                cx,
+            );
+        });
+    });
+    draw_capabilities_frame(&mut visual);
+    let (_, misses_after) =
+        view.read_with(cx, |view, _| view.layout_cache_stats_for_test());
+    assert_eq!(
+        misses_after - initial_misses,
+        1,
+        "只允许重排被编辑的行"
+    );
+}
+
+/// 画布装饰必须真实提交 quad，而不是只记录记账字段。
+#[gpui::test]
+fn editor_decorations_submit_real_paint_quads(cx: &mut TestAppContext) {
+    let (host, mut visual) = capabilities_window(cx, "fn main() {\n    let value = 1;\n}", false, Some(LanguageId::Rust));
+    visual.run_until_parked();
+    focus_capabilities_editor(&host, &mut visual);
+    visual.update(|window, _| window.activate_window());
+    visual.run_until_parked();
+    let view = capabilities_view(&host, cx);
+    view.update(cx, |view, _| {
+        view.selection = TextSelection { anchor: 0, head: 8 };
+    });
+    draw_capabilities_frame(&mut visual);
+    let quads = view.read_with(cx, |view, _| view.painted_quads_for_test());
+    for kind in [
+        PaintedQuadKind::CurrentLine,
+        PaintedQuadKind::Selection,
+        PaintedQuadKind::Cursor,
+        PaintedQuadKind::Bracket,
+    ] {
+        assert!(quads.contains(&kind), "装饰 {kind:?} 必须真实提交: {quads:?}");
+    }
+}
+
+/// 光标只在可编辑且真实聚焦时提交；失焦与只读视图不画光标。
+#[gpui::test]
+fn cursor_is_hidden_without_focus_or_in_read_only_views(cx: &mut TestAppContext) {
+    let (host, mut visual) = capabilities_window(cx, "abc", false, None);
+    let view = capabilities_view(&host, cx);
+    draw_capabilities_frame(&mut visual);
+    assert!(
+        !view
+            .read_with(cx, |view, _| view.painted_quads_for_test())
+            .contains(&PaintedQuadKind::Cursor),
+        "未聚焦不得绘制光标"
+    );
+    focus_capabilities_editor(&host, &mut visual);
+    visual.update(|window, _| window.activate_window());
+    visual.run_until_parked();
+    draw_capabilities_frame(&mut visual);
+    let (focused, active) = visual.update(|window, cx| {
+        let focus = view.read(cx).focus.clone();
+        (focus.is_focused(window), window.is_window_active())
+    });
+    assert!(focused, "前置：编辑器必须获得焦点");
+    assert!(active, "前置：虚拟窗口必须处于活跃态");
+    assert!(
+        view.read_with(cx, |view, _| view.painted_quads_for_test())
+            .contains(&PaintedQuadKind::Cursor),
+        "可编辑且聚焦必须绘制光标"
+    );
+    visual.update(|window, _| window.blur());
+    draw_capabilities_frame(&mut visual);
+    assert!(
+        !view
+            .read_with(cx, |view, _| view.painted_quads_for_test())
+            .contains(&PaintedQuadKind::Cursor),
+        "失焦立即隐藏光标"
+    );
+
+    let (host, mut visual) = capabilities_window(cx, "abc", true, None);
+    focus_capabilities_editor(&host, &mut visual);
+    visual.update(|window, _| window.activate_window());
+    visual.run_until_parked();
+    draw_capabilities_frame(&mut visual);
+    let view = capabilities_view(&host, cx);
+    assert!(
+        !view
+            .read_with(cx, |view, _| view.painted_quads_for_test())
+            .contains(&PaintedQuadKind::Cursor),
+        "只读视图不得绘制光标"
+    );
+}
+
+/// 光标 530ms 闪烁，输入立即复位为可见。
+#[gpui::test]
+fn cursor_blinks_every_530ms_and_input_resets_it(cx: &mut TestAppContext) {
+    let (host, mut visual) = capabilities_window(cx, "abc", false, None);
+    focus_capabilities_editor(&host, &mut visual);
+    visual.update(|window, _| window.activate_window());
+    visual.run_until_parked();
+    let view = capabilities_view(&host, cx);
+    draw_capabilities_frame(&mut visual);
+    assert!(
+        view.read_with(cx, |view, _| view.painted_quads_for_test())
+            .contains(&PaintedQuadKind::Cursor)
+    );
+    visual.executor().advance_clock(Duration::from_millis(529));
+    draw_capabilities_frame(&mut visual);
+    assert!(
+        view.read_with(cx, |view, _| view.painted_quads_for_test())
+            .contains(&PaintedQuadKind::Cursor),
+        "未满 530ms 光标保持可见"
+    );
+    visual.executor().advance_clock(Duration::from_millis(1));
+    draw_capabilities_frame(&mut visual);
+    assert!(
+        !view
+            .read_with(cx, |view, _| view.painted_quads_for_test())
+            .contains(&PaintedQuadKind::Cursor),
+        "到达闪烁周期后隐藏"
+    );
+    visual.executor().advance_clock(Duration::from_millis(530));
+    draw_capabilities_frame(&mut visual);
+    assert!(
+        view.read_with(cx, |view, _| view.painted_quads_for_test())
+            .contains(&PaintedQuadKind::Cursor),
+        "下一周期重新可见"
+    );
+    visual.executor().advance_clock(Duration::from_millis(530));
+    draw_capabilities_frame(&mut visual);
+    assert!(
+        !view
+            .read_with(cx, |view, _| view.painted_quads_for_test())
+            .contains(&PaintedQuadKind::Cursor),
+        "再次隐藏以等待输入复位"
+    );
+    visual.update(|window, cx| {
+        view.update(cx, |view, cx| {
+            gpui::EntityInputHandler::replace_text_in_range(
+                view,
+                Some(0..0),
+                "a",
+                window,
+                cx,
+            );
+        });
+    });
+    draw_capabilities_frame(&mut visual);
+    assert_eq!(host.read_with(cx, |host, _| host.text()), "aabc");
+    assert!(
+        view.read_with(cx, |view, _| view.painted_quads_for_test())
+            .contains(&PaintedQuadKind::Cursor),
+        "输入必须立即复位闪烁为可见"
+    );
+}
+
 /// 行号按可见逻辑行输出；当前行高亮跟随光标。
 #[gpui::test]
 fn line_numbers_and_current_line_highlight_follow_the_cursor(cx: &mut TestAppContext) {

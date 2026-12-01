@@ -194,6 +194,36 @@
         );
     }
 
+    /// Paged 选区必须真实提交绘制，而不是只保存范围。
+    #[gpui::test]
+    fn paged_selection_is_submitted_as_paint_quad(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            crate::app_shell::theme::apply_dark_theme(cx);
+        });
+        let cache = Rc::new(RefCell::new(DocumentPageCache::new()));
+        let reader: PageReader = Arc::new(|_| Ok("abcdef\n".to_owned()));
+        let view =
+            cx.update(|cx| make_view(cache, reader, source_for(&["abcdef\n"]), cx));
+        view.update(cx, |view, _| {
+            view.selection = super::super::source::TextSelection { anchor: 1, head: 4 };
+        });
+        let window = cx.add_window(|_, _| Host { view: view.clone() });
+        let mut visual = gpui::VisualTestContext::from_window(window.into(), cx);
+        visual.run_until_parked();
+        for _ in 0..2 {
+            visual.refresh().unwrap();
+            visual.update(|window, cx| {
+                window.draw(cx).clear(cx);
+            });
+            visual.run_until_parked();
+        }
+        assert!(
+            view.read_with(cx, |view, _| view.painted_selection_quads_for_test()) > 0,
+            "Paged 选区必须提交真实 quad"
+        );
+    }
+
     /// Paged 没有全文换行索引：显示行记录退回顶部，不把显示行当逻辑行。
     #[gpui::test]
     fn paged_rejects_display_row_scroll_units(cx: &mut TestAppContext) {

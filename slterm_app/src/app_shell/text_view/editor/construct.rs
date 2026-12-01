@@ -189,6 +189,10 @@ impl DocumentTextView {
             mouse_anchor: None,
             search: None,
             focus: cx.focus_handle().tab_stop(true),
+            cursor_blink_visible: true,
+            cursor_blink_generation: 0,
+            cursor_blink_task: None,
+            cursor_focus_subscriptions: Vec::new(),
             layout: Rc::default(),
             #[cfg(all(test, feature = "gpui-test-support"))]
             painted_syntax: Rc::default(),
@@ -202,6 +206,8 @@ impl DocumentTextView {
             painted_current_line: Rc::default(),
             #[cfg(all(test, feature = "gpui-test-support"))]
             painted_brackets: Rc::default(),
+            #[cfg(all(test, feature = "gpui-test-support"))]
+            painted_quads: Rc::default(),
             #[cfg(test)]
             painted_content_mask: Rc::default(),
         };

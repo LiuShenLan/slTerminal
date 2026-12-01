@@ -1,8 +1,32 @@
 //! 编辑增量到视图偏移的纯映射；不持有状态。
 
+use ropey::Rope;
 use slterm_document::TextEdit;
 
+use super::super::metrics::rope_is_grapheme_boundary;
 use super::super::source::TextSelection;
+
+/// 将基于原始输入的 UTF-16 偏移映射到 CRLF 归一化后的文本。
+pub(super) fn normalized_input_utf16_offset(original: &Rope, offset: usize) -> Option<usize> {
+    if offset > original.len_utf16() {
+        return None;
+    }
+    let byte = original.utf16_to_byte_idx(offset);
+    if original.byte_to_utf16_idx(byte) != offset || !rope_is_grapheme_boundary(original, byte) {
+        return None;
+    }
+    let mut crlf_count = 0;
+    let mut previous_cr = false;
+    for chunk in original.slice(..byte).chunks() {
+        for byte in chunk.bytes() {
+            if previous_cr && byte == b'\n' {
+                crlf_count += 1;
+            }
+            previous_cr = byte == b'\r';
+        }
+    }
+    offset.checked_sub(crlf_count)
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum BoundaryBias {

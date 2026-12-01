@@ -2,6 +2,7 @@ mod brackets;
 mod buttons;
 mod completion;
 mod construct;
+mod cursor;
 mod diff_sync;
 mod fold;
 mod goto;
@@ -23,8 +24,8 @@ use std::time::Duration;
 use gpui::{
     App, Bounds, ContentMask, Context, ElementInputHandler, EntityId, EventEmitter, FocusHandle,
     Font, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point,
-    ScrollWheelEvent, SharedString, Styled as _, Task, TextAlign, TextRun, Window, canvas, fill,
-    point, px, size,
+    ScrollWheelEvent, SharedString, Styled as _, Subscription, Task, TextAlign, TextRun, Window,
+    canvas, fill, point, px, size,
 };
 use gpui_component::ActiveTheme as _;
 use ropey::{LineType, Rope};
@@ -35,9 +36,12 @@ use slterm_document::{
 use uuid::Uuid;
 
 use self::gutter::line_text_runs;
+pub(crate) use self::gutter::{GitMark, GitMarkKind};
 use self::search::PaintFrame;
 use self::wrap_schedule::{SharedWrapBuild, SharedWrapIndex, schedule_wrap_index};
-use super::layout::{FontMetricsKey, LayoutCache, LayoutMetrics, TextLayoutKey, ThemeFingerprint};
+use super::layout::{
+    FontMetricsKey, LayoutCache, LayoutMetrics, LineLayoutKey, TextLayoutKey, ThemeFingerprint,
+};
 use super::metrics::{
     DisplayMap, rope_ceil_grapheme_boundary, rope_floor_grapheme_boundary,
     rope_is_grapheme_boundary, rope_next_grapheme_boundary, rope_previous_grapheme_boundary,
@@ -46,6 +50,10 @@ use super::source::{RopeTextSource, TextSelection};
 use super::syntax::DocumentSyntax;
 use super::view_state::{EditorViewState, EditorViewStateLease, EditorViewStateStore};
 use super::wrap::DisplayPosition;
+/// 当前行背景与括号匹配的强调权重；只在此处定义，避免绘制点散落透明度。
+const CURRENT_LINE_ACCENT_OPACITY: f32 = 0.08;
+const BRACKET_ACCENT_OPACITY: f32 = 0.3;
+
 use super::{
     CloseEditorCompletion, CloseEditorGoto, CloseEditorSearch, CompleteEditor, FindEditor,
     FindNextEditor, FindPreviousEditor, GoToLineEditor, IndentEditor, OutdentEditor, SaveAsFile,
@@ -92,32 +100,14 @@ pub(crate) type DocumentEditSink = Box<
     ) -> Result<DocumentEditResponse, EditTransactionError>,
 >;
 
-use transform::{BoundaryBias, transform_offset, transform_selection};
-
-/// 将基于原始输入的 UTF-16 偏移映射到 CRLF 归一化后的文本。
-fn normalized_input_utf16_offset(original: &Rope, offset: usize) -> Option<usize> {
-    if offset > original.len_utf16() {
-        return None;
-    }
-    let byte = original.utf16_to_byte_idx(offset);
-    if original.byte_to_utf16_idx(byte) != offset || !rope_is_grapheme_boundary(original, byte) {
-        return None;
-    }
-    let mut crlf_count = 0;
-    let mut previous_cr = false;
-    for chunk in original.slice(..byte).chunks() {
-        for byte in chunk.bytes() {
-            if previous_cr && byte == b'\n' {
-                crlf_count += 1;
-            }
-            previous_cr = byte == b'\r';
-        }
-    }
-    offset.checked_sub(crlf_count)
-}
+use transform::{
+    BoundaryBias, normalized_input_utf16_offset, transform_offset, transform_selection,
+};
 
 #[cfg(all(test, feature = "gpui-test-support"))]
-type PaintedSyntax = Rc<RefCell<Vec<(usize, Vec<TextRun>)>>>;
+mod paint_probe;
+#[cfg(all(test, feature = "gpui-test-support"))]
+pub(crate) use self::paint_probe::{PaintedQuadKind, PaintedSyntax};
 
 pub(crate) enum DocumentTextEvent {
     Save,
@@ -190,6 +180,11 @@ pub(crate) struct DocumentTextView {
     /// 查找／替换栏与匹配结果全部瞬态；不进入 EditorViewState。
     search: Option<search::EditorSearchState>,
     focus: FocusHandle,
+    /// 光标闪烁：530ms 半周期；输入、点击、选区变化与重新聚焦都回到可见相位。
+    cursor_blink_visible: bool,
+    cursor_blink_generation: u64,
+    cursor_blink_task: Option<Task<()>>,
+    cursor_focus_subscriptions: Vec<Subscription>,
     layout: Rc<RefCell<Option<LayoutMetrics>>>,
     #[cfg(all(test, feature = "gpui-test-support"))]
     painted_syntax: PaintedSyntax,
@@ -203,22 +198,10 @@ pub(crate) struct DocumentTextView {
     painted_current_line: Rc<RefCell<Option<usize>>>,
     #[cfg(all(test, feature = "gpui-test-support"))]
     painted_brackets: Rc<RefCell<Vec<usize>>>,
+    #[cfg(all(test, feature = "gpui-test-support"))]
+    painted_quads: Rc<RefCell<Vec<PaintedQuadKind>>>,
     #[cfg(test)]
     painted_content_mask: Rc<RefCell<Option<gpui::ContentMask<Pixels>>>>,
-}
-
-/// Git 行标语义：新增、修改、删除（删除行落在其后的工作区行）。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum GitMarkKind {
-    Added,
-    Modified,
-    Deleted,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct GitMark {
-    pub(crate) line: usize,
-    pub(crate) kind: GitMarkKind,
 }
 
 impl DocumentTextView {
@@ -307,6 +290,7 @@ impl DocumentTextView {
 
     pub(crate) fn share_focus(&mut self, focus: FocusHandle) {
         self.focus = focus;
+        self.cursor_focus_subscriptions.clear();
     }
 
     pub(crate) fn share_lease(&mut self, lease: EditorViewStateLease) {
@@ -448,6 +432,11 @@ impl DocumentTextView {
     #[cfg(all(test, feature = "gpui-test-support"))]
     pub(crate) fn painted_brackets_for_test(&self) -> Vec<usize> {
         self.painted_brackets.borrow().clone()
+    }
+
+    #[cfg(all(test, feature = "gpui-test-support"))]
+    pub(crate) fn layout_cache_stats_for_test(&self) -> (usize, usize) {
+        self.layout_cache.borrow().stats()
     }
 
     #[cfg(all(test, feature = "gpui-test-support"))]
@@ -608,6 +597,7 @@ impl DocumentTextView {
         self.reconcile_transient_ranges();
         self.preferred_column = None;
         self.ensure_cursor_visible();
+        self.reset_cursor_blink(cx);
         self.schedule_syntax_poll(cx);
         cx.notify();
     }
@@ -805,6 +795,7 @@ impl DocumentTextView {
         self.reconcile_transient_ranges();
         self.preferred_column = None;
         self.ensure_cursor_visible();
+        self.reset_cursor_blink(cx);
         if changed {
             self.schedule_syntax_poll(cx);
         }
@@ -863,6 +854,7 @@ impl DocumentTextView {
         self.caret_affinity = super::wrap::CaretAffinity::AfterWrap;
         self.completion = None;
         self.preferred_column = None;
+        self.reset_cursor_blink(cx);
         cx.notify();
     }
 
@@ -942,6 +934,7 @@ impl DocumentTextView {
         self.completion = None;
         self.preferred_column = None;
         self.ensure_cursor_visible();
+        self.reset_cursor_blink(cx);
         cx.notify();
     }
 
@@ -1212,6 +1205,7 @@ impl DocumentTextView {
         self.preferred_column = None;
         window.focus(&self.focus, cx);
         self.ensure_cursor_visible();
+        self.reset_cursor_blink(cx);
         cx.notify();
         cx.stop_propagation();
     }
@@ -1238,6 +1232,7 @@ impl DocumentTextView {
         self.caret_affinity = super::wrap::CaretAffinity::AfterWrap;
         self.preferred_column = None;
         self.ensure_cursor_visible();
+        self.reset_cursor_blink(cx);
         cx.notify();
     }
 
@@ -1454,6 +1449,7 @@ impl DocumentTextView {
         let theme = cx.theme();
         let foreground = theme.foreground;
         let accent = theme.accent;
+        let selection_color = theme.selection;
         let muted = theme.muted_foreground;
         let background = theme.background;
         // 全局编辑器字号独立于终端字号；指纹变化驱动布局缓存失效。
@@ -1504,6 +1500,8 @@ impl DocumentTextView {
         let language_revision = self.language_revision;
         let theme_revision = self.theme_revision;
         let (search_matches, active_match) = self.search_paint_ranges();
+        let cursor_blink_visible = self.cursor_blink_visible;
+        let cursor_editable = !self.read_only;
         let focus = self.focus.clone();
         let view = cx.entity();
         let wrap_view = view.downgrade();
@@ -1521,6 +1519,8 @@ impl DocumentTextView {
         let painted_current_line = self.painted_current_line.clone();
         #[cfg(all(test, feature = "gpui-test-support"))]
         let painted_brackets = self.painted_brackets.clone();
+        #[cfg(all(test, feature = "gpui-test-support"))]
+        let painted_quads = self.painted_quads.clone();
         // 折叠、行号、当前行与括号全部是瞬态绘制输入。
         let show_line_numbers = self.line_numbers;
         let line_digits = self
@@ -1602,7 +1602,6 @@ impl DocumentTextView {
                 };
                 layout_cache.borrow_mut().activate(TextLayoutKey {
                     document_id,
-                    text_state,
                     language_revision,
                     font: FontMetricsKey {
                         family: font.family.clone(),
@@ -1706,7 +1705,8 @@ impl DocumentTextView {
                     }
                     #[cfg(all(test, feature = "gpui-test-support"))]
                     painted_lines.borrow_mut().push(line.text().to_owned());
-                    let shaped = cache.get(line.byte_range().start).unwrap_or_else(|| {
+                    let layout_key = LineLayoutKey::new(line.text(), line.display_start());
+                    let shaped = cache.get(&layout_key).unwrap_or_else(|| {
                         let spans = syntax
                             .as_ref()
                             .map(|syntax| {
@@ -1726,7 +1726,7 @@ impl DocumentTextView {
                             &runs,
                             None,
                         );
-                        cache.insert(line.byte_range().start, shaped.clone());
+                        cache.insert(layout_key, shaped.clone());
                         shaped
                     });
                     visible_lines.push((shaped, line));
@@ -1770,10 +1770,13 @@ impl DocumentTextView {
                     let cell_width = frame.layout.cell_width;
                     let line_height = frame.layout.line_height;
                     #[cfg(all(test, feature = "gpui-test-support"))]
-                    painted_cursors.borrow_mut().clear();
+                    {
+                        painted_cursors.borrow_mut().clear();
+                        painted_quads.borrow_mut().clear();
+                    }
                     // 当前行背景横跨行号槽与正文，使用主题 accent 低权重。
                     if let Some(row) = frame.current_row {
-                        fill(
+                        let quad = fill(
                             Bounds {
                                 origin: point(
                                     bounds.origin.x,
@@ -1781,13 +1784,23 @@ impl DocumentTextView {
                                 ),
                                 size: size(bounds.size.width, line_height),
                             },
-                            accent.opacity(0.08),
+                            accent.opacity(CURRENT_LINE_ACCENT_OPACITY),
                         );
+                        #[cfg(all(test, feature = "gpui-test-support"))]
+                        painted_quads
+                            .borrow_mut()
+                            .push(PaintedQuadKind::CurrentLine);
+                        window.paint_quad(quad);
                     }
                     for (highlight, color) in
                         search::search_highlight_rects(&frame, scroll_column, &map, cx)
                     {
-                        fill(highlight, color);
+                        let quad = fill(highlight, color);
+                        #[cfg(all(test, feature = "gpui-test-support"))]
+                        painted_quads
+                            .borrow_mut()
+                            .push(PaintedQuadKind::SearchMatch);
+                        window.paint_quad(quad);
                     }
                     for byte in &frame.bracket_bytes {
                         for (row, (_, line)) in frame.lines.iter().enumerate() {
@@ -1805,7 +1818,7 @@ impl DocumentTextView {
                                 *byte - range.start,
                                 line.display_start(),
                             ) {
-                                fill(
+                                let quad = fill(
                                     Bounds {
                                         origin: point(
                                             text_origin.x
@@ -1815,8 +1828,11 @@ impl DocumentTextView {
                                         ),
                                         size: size(cell_width, line_height),
                                     },
-                                    accent.opacity(0.3),
+                                    accent.opacity(BRACKET_ACCENT_OPACITY),
                                 );
+                                #[cfg(all(test, feature = "gpui-test-support"))]
+                                painted_quads.borrow_mut().push(PaintedQuadKind::Bracket);
+                                window.paint_quad(quad);
                             }
                             break;
                         }
@@ -1842,7 +1858,7 @@ impl DocumentTextView {
                                 line.display_start(),
                             );
                             if let (Some(x0), Some(x1)) = (x0, x1) {
-                                fill(
+                                let quad = fill(
                                     Bounds {
                                         origin: point(
                                             text_origin.x
@@ -1852,12 +1868,19 @@ impl DocumentTextView {
                                         ),
                                         size: size(cell_width * (x1 - x0) as f32, line_height),
                                     },
-                                    accent,
+                                    selection_color,
                                 );
+                                #[cfg(all(test, feature = "gpui-test-support"))]
+                                painted_quads.borrow_mut().push(PaintedQuadKind::Selection);
+                                window.paint_quad(quad);
                             }
                         }
                         let next_owns_cursor = frame.cursor_after_wrap && range.end == frame.cursor;
-                        if range.start <= frame.cursor
+                        if cursor_editable
+                            && cursor_blink_visible
+                            && focus.is_focused(window)
+                            && window.is_window_active()
+                            && range.start <= frame.cursor
                             && !(frame.cursor_before_wrap && range.start == frame.cursor)
                             && (frame.cursor < range.end
                                 || (frame.cursor == range.end && !next_owns_cursor))
@@ -1869,7 +1892,7 @@ impl DocumentTextView {
                         {
                             #[cfg(all(test, feature = "gpui-test-support"))]
                             painted_cursors.borrow_mut().push((row, frame.cursor));
-                            fill(
+                            let quad = fill(
                                 Bounds {
                                     origin: point(
                                         text_origin.x
@@ -1881,6 +1904,9 @@ impl DocumentTextView {
                                 },
                                 accent,
                             );
+                            #[cfg(all(test, feature = "gpui-test-support"))]
+                            painted_quads.borrow_mut().push(PaintedQuadKind::Cursor);
+                            window.paint_quad(quad);
                         }
                     }
                     for (row, (shaped, line)) in frame.lines.iter().enumerate() {

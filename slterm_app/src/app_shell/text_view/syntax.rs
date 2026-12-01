@@ -16,6 +16,8 @@ pub(crate) struct DocumentSyntax {
     worker: SyntaxWorker,
     highlighter: SyntaxHighlighter,
     tree: Option<SyntaxTree>,
+    /// 同步应用输入编辑的临时树；后台新树到达前维持未受影响行的着色。
+    provisional: Option<SyntaxTree>,
     revision: u64,
     closed: bool,
 }
@@ -33,6 +35,7 @@ impl DocumentSyntax {
             worker,
             highlighter,
             tree: None,
+            provisional: None,
             revision: session.text_revision(),
             closed: false,
         })
@@ -46,6 +49,7 @@ impl DocumentSyntax {
         if let Err(SyntaxWorkerError::Closed) = self.worker.flush() {
             self.closed = true;
             self.tree = None;
+            self.provisional = None;
             return true;
         }
         let mut changed = false;
@@ -53,6 +57,7 @@ impl DocumentSyntax {
             match self.worker.try_recv() {
                 Ok(Some(tree)) => {
                     self.tree = Some(tree);
+                    self.provisional = None;
                     changed = true;
                 }
                 Ok(None) => return changed,
@@ -60,6 +65,7 @@ impl DocumentSyntax {
                 Err(TryRecvError::Disconnected) => {
                     self.closed = true;
                     self.tree = None;
+                    self.provisional = None;
                     return true;
                 }
             }
@@ -98,6 +104,11 @@ impl DocumentSyntax {
             .tree
             .as_ref()
             .filter(|tree| tree.revision() == revision)
+            .or_else(|| {
+                self.provisional
+                    .as_ref()
+                    .filter(|tree| tree.revision() == revision)
+            })
         else {
             return Vec::new();
         };
@@ -126,6 +137,11 @@ impl DocumentSyntax {
             .tree
             .as_ref()
             .filter(|tree| tree.revision() == revision)
+            .or_else(|| {
+                self.provisional
+                    .as_ref()
+                    .filter(|tree| tree.revision() == revision)
+            })
         else {
             return Vec::new();
         };
@@ -150,6 +166,11 @@ impl DocumentSyntax {
             return;
         }
         let edits = syntax_transaction_input_edits(before, transaction);
+        self.provisional = self
+            .tree
+            .as_ref()
+            .filter(|tree| tree.revision() == self.revision)
+            .map(|tree| tree.edited(revision, &edits));
         self.revision = revision;
         let result = self.worker.edit(after, revision, edits);
         self.handle(result);
@@ -159,6 +180,7 @@ impl DocumentSyntax {
         if revision <= self.revision || self.closed {
             return;
         }
+        self.provisional = None;
         self.revision = revision;
         let result = self.worker.rebuild(text, revision);
         self.handle(result);
@@ -168,6 +190,7 @@ impl DocumentSyntax {
         if matches!(result, Err(SyntaxWorkerError::Closed)) {
             self.closed = true;
             self.tree = None;
+            self.provisional = None;
         }
     }
 }

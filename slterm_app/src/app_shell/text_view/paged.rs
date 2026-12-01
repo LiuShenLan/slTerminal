@@ -22,7 +22,9 @@ use slterm_document::{
 };
 use slterm_workspace::ViewKey;
 
-use super::layout::{FontMetricsKey, LayoutCache, LayoutMetrics, TextLayoutKey, ThemeFingerprint};
+use super::layout::{
+    FontMetricsKey, LayoutCache, LayoutMetrics, LineLayoutKey, TextLayoutKey, ThemeFingerprint,
+};
 use super::metrics::{DisplayMap, MAX_DISPLAY_COLUMNS_PER_BYTE};
 use super::source::{PagedTextSource, TextSelection, VisibleLine, VisibleRow};
 use super::view_state::{EditorViewState, EditorViewStateLease, EditorViewStateStore};
@@ -91,6 +93,8 @@ pub(crate) struct PagedTextView {
     theme_fingerprint: Option<ThemeFingerprint>,
     #[cfg(all(test, feature = "gpui-test-support"))]
     painted_lines: PaintedLines,
+    #[cfg(all(test, feature = "gpui-test-support"))]
+    painted_selection_quads: Rc<RefCell<usize>>,
 }
 
 struct PagedPaintFrame {
@@ -235,6 +239,8 @@ impl PagedTextView {
             theme_fingerprint: None,
             #[cfg(all(test, feature = "gpui-test-support"))]
             painted_lines: Rc::default(),
+            #[cfg(all(test, feature = "gpui-test-support"))]
+            painted_selection_quads: Rc::default(),
         }
     }
 
@@ -251,6 +257,11 @@ impl PagedTextView {
     #[cfg(all(test, feature = "gpui-test-support"))]
     pub(crate) fn painted_lines_for_test(&self) -> Vec<(usize, Option<String>)> {
         self.painted_lines.borrow().clone()
+    }
+
+    #[cfg(all(test, feature = "gpui-test-support"))]
+    pub(crate) fn painted_selection_quads_for_test(&self) -> usize {
+        *self.painted_selection_quads.borrow()
     }
 
     #[cfg(all(test, feature = "gpui-test-support"))]
@@ -873,14 +884,15 @@ impl PagedTextView {
         font_size: Pixels,
         run: &TextRun,
     ) -> (ShapedLine, VisibleLine) {
-        let shaped = cache.get(line.index()).unwrap_or_else(|| {
+        let layout_key = LineLayoutKey::new(line.text(), line.display_start());
+        let shaped = cache.get(&layout_key).unwrap_or_else(|| {
             let shaped = window.text_system().shape_line(
                 line.text().to_owned().into(),
                 font_size,
                 std::slice::from_ref(run),
                 None,
             );
-            cache.insert(line.index(), shaped.clone());
+            cache.insert(layout_key, shaped.clone());
             shaped
         });
         (shaped, line)
@@ -906,7 +918,7 @@ impl Render for PagedTextView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<'_, Self>) -> impl gpui::IntoElement {
         let theme = cx.theme();
         let foreground = theme.foreground;
-        let accent = theme.accent;
+        let selection_color = theme.selection;
         let background = theme.background;
         let font_size = theme.mono_font_size;
         let banner_background = theme.muted;
@@ -948,7 +960,6 @@ impl Render for PagedTextView {
         let view = cx.entity();
         let document_id = self.document_id;
         let source = self.source.clone();
-        let text_state = self.text_state;
         let cache = self.cache.clone();
         let layout_cache = self.layout_cache.clone();
         let layout = self.layout.clone();
@@ -958,6 +969,10 @@ impl Render for PagedTextView {
         let selection = self.selection.range();
         #[cfg(all(test, feature = "gpui-test-support"))]
         let painted_lines = self.painted_lines.clone();
+        #[cfg(all(test, feature = "gpui-test-support"))]
+        let painted_selection_quads = self.painted_selection_quads.clone();
+        #[cfg(all(test, feature = "gpui-test-support"))]
+        let painted_selection_quads_paint = self.painted_selection_quads.clone();
         let content = canvas(
             move |bounds, window, cx| {
                 let line_height = px(20.0);
@@ -978,7 +993,6 @@ impl Render for PagedTextView {
                 });
                 layout_cache.borrow_mut().activate(TextLayoutKey {
                     document_id,
-                    text_state,
                     language_revision: 0,
                     font: FontMetricsKey {
                         family: font.family.clone(),
@@ -1009,6 +1023,7 @@ impl Render for PagedTextView {
                 Self::request_pages(&view, missing, cx);
                 #[cfg(all(test, feature = "gpui-test-support"))]
                 {
+                    *painted_selection_quads.borrow_mut() = 0;
                     *painted_lines.borrow_mut() = rows
                         .iter()
                         .map(|row| {
@@ -1066,7 +1081,11 @@ impl Render for PagedTextView {
                                     ),
                                 )
                             {
-                                fill(
+                                #[cfg(all(test, feature = "gpui-test-support"))]
+                                {
+                                    *painted_selection_quads_paint.borrow_mut() += 1;
+                                }
+                                window.paint_quad(fill(
                                     gpui::Bounds {
                                         origin: point(
                                             bounds.origin.x
@@ -1079,8 +1098,8 @@ impl Render for PagedTextView {
                                             frame.line_height,
                                         ),
                                     },
-                                    accent,
-                                );
+                                    selection_color,
+                                ));
                             }
                         }
                     }

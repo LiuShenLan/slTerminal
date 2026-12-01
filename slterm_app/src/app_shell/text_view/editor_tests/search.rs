@@ -76,6 +76,11 @@ fn ctrl_f_opens_incremental_find_with_options_and_counts(cx: &mut TestAppContext
     visual.run_until_parked();
     draw_search_frame(&mut visual);
     let view = editor_view(&host, cx);
+    assert!(
+        view.read_with(cx, |view, _| view.painted_quads_for_test())
+            .contains(&super::PaintedQuadKind::SearchMatch),
+        "查找命中必须真实提交绘制"
+    );
     assert_eq!(
         view.read_with(cx, |view, _| view.search_matches_for_test()),
         Some(vec![0..5, 6..11, 12..17, 26..31]),

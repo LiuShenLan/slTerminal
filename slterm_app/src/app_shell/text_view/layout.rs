@@ -1,7 +1,7 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 
 use gpui::{Bounds, Hsla, Pixels, ShapedLine, SharedString};
-use slterm_document::{DocumentId, TextStateId};
+use slterm_document::DocumentId;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct FontMetricsKey {
@@ -11,11 +11,10 @@ pub(crate) struct FontMetricsKey {
     pub(crate) line_height_bits: u32,
 }
 
-/// 一行文本布局的完整失效键；宽度同时决定长行可视前缀。
+/// 结构性布局失效键；正文变化由逐行内容键自行失效，不再清空整块缓存。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct TextLayoutKey {
     pub(crate) document_id: DocumentId,
-    pub(crate) text_state: TextStateId,
     pub(crate) language_revision: u64,
     pub(crate) font: FontMetricsKey,
     pub(crate) wrap_width_bits: u32,
@@ -54,41 +53,50 @@ pub(crate) struct ThemeFingerprint {
     pub(crate) mono_font_size: Pixels,
 }
 
+/// 单行 shaping 的内容键；同一文本片段跨编辑、跨行移动都可复用。
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct LineLayoutKey {
+    pub(crate) text: SharedString,
+    pub(crate) display_start: usize,
+}
+
+impl LineLayoutKey {
+    pub(crate) fn new(text: &str, display_start: usize) -> Self {
+        Self {
+            text: text.to_owned().into(),
+            display_start,
+        }
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct LayoutCache {
     key: Option<TextLayoutKey>,
-    pub(crate) lines: HashMap<usize, ShapedLine>,
+    pub(crate) lines: HashMap<LineLayoutKey, ShapedLine>,
+    order: VecDeque<LineLayoutKey>,
     #[cfg(test)]
     hits: usize,
     #[cfg(test)]
     misses: usize,
 }
 
-/// 缓存容量上限：前台只保留最近视口附近的行，远距离滚动淘汰旧行。
+/// 缓存容量上限：前台只保留最近 shaping 的窗口，远距离滚动淘汰旧行。
 const LAYOUT_CACHE_CAPACITY: usize = 2048;
-/// 超过容量时保留插入行两侧的窗口。
-const LAYOUT_CACHE_RADIUS: usize = 512;
-
-fn prune_layout_rows<V>(lines: &mut HashMap<usize, V>, center: usize) {
-    if lines.len() <= LAYOUT_CACHE_CAPACITY {
-        return;
-    }
-    lines.retain(|row, _| row.abs_diff(center) <= LAYOUT_CACHE_RADIUS);
-}
 
 impl LayoutCache {
-    /// 返回是否沿用同一布局键；任一维度变化都清空旧行。
+    /// 返回是否沿用同一布局键；结构性维度变化才清空旧行。
     pub(crate) fn activate(&mut self, key: TextLayoutKey) -> bool {
         if self.key.as_ref() == Some(&key) {
             return true;
         }
         self.lines.clear();
+        self.order.clear();
         self.key = Some(key);
         false
     }
 
-    pub(crate) fn get(&mut self, row: usize) -> Option<ShapedLine> {
-        let cached = self.lines.get(&row).cloned();
+    pub(crate) fn get(&mut self, key: &LineLayoutKey) -> Option<ShapedLine> {
+        let cached = self.lines.get(key).cloned();
         #[cfg(test)]
         if cached.is_some() {
             self.hits += 1;
@@ -98,9 +106,16 @@ impl LayoutCache {
         cached
     }
 
-    pub(crate) fn insert(&mut self, row: usize, line: ShapedLine) {
-        self.lines.insert(row, line);
-        prune_layout_rows(&mut self.lines, row);
+    pub(crate) fn insert(&mut self, key: LineLayoutKey, line: ShapedLine) {
+        if self.lines.insert(key.clone(), line).is_none() {
+            self.order.push_back(key);
+        }
+        while self.lines.len() > LAYOUT_CACHE_CAPACITY {
+            let Some(oldest) = self.order.pop_front() else {
+                break;
+            };
+            self.lines.remove(&oldest);
+        }
     }
 
     #[cfg(test)]
@@ -113,12 +128,11 @@ impl LayoutCache {
 mod tests {
     use gpui::ShapedLine;
 
-    use super::{FontMetricsKey, LayoutCache, TextLayoutKey};
+    use super::{FontMetricsKey, LayoutCache, LineLayoutKey, TextLayoutKey};
 
     fn key() -> TextLayoutKey {
         TextLayoutKey {
             document_id: "018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0f2a".parse().unwrap(),
-            text_state: "018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0f2b".parse().unwrap(),
             language_revision: 0,
             font: FontMetricsKey {
                 family: "Mono".into(),
@@ -138,14 +152,9 @@ mod tests {
     fn cache_invalidates_for_every_layout_key_dimension() {
         let base = key();
         let other_document = "018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0f2c".parse().unwrap();
-        let other_state = "018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0f2d".parse().unwrap();
         let variants = vec![
             TextLayoutKey {
                 document_id: other_document,
-                ..base.clone()
-            },
-            TextLayoutKey {
-                text_state: other_state,
                 ..base.clone()
             },
             TextLayoutKey {
@@ -204,12 +213,12 @@ mod tests {
 
         let mut cache = LayoutCache::default();
         cache.activate(base.clone());
-        cache.lines.insert(0, ShapedLine::default());
+        cache.insert(LineLayoutKey::new("line", 0), ShapedLine::default());
         assert!(cache.activate(base.clone()));
         assert_eq!(cache.lines.len(), 1);
         for variant in variants {
             cache.activate(base.clone());
-            cache.lines.insert(0, ShapedLine::default());
+            cache.insert(LineLayoutKey::new("line", 0), ShapedLine::default());
             assert!(!cache.activate(variant));
             assert!(cache.lines.is_empty());
         }
@@ -218,28 +227,39 @@ mod tests {
 
 #[cfg(test)]
 mod layout_cache_tests {
+    use gpui::ShapedLine;
+
     use super::*;
 
-    /// 超过容量后只保留插入行附近的窗口；正常规模不淘汰。
+    /// 超过容量后按插入顺序淘汰最旧行，正常规模不淘汰。
     #[test]
-    fn layout_cache_pruning_keeps_only_the_window_around_the_visible_row() {
-        let mut lines = HashMap::new();
+    fn layout_cache_pruning_keeps_recent_lines_within_capacity() {
+        let mut cache = LayoutCache::default();
         for row in 0..LAYOUT_CACHE_CAPACITY {
-            lines.insert(row, row);
+            cache.insert(
+                LineLayoutKey::new(&format!("line{row}"), 0),
+                ShapedLine::default(),
+            );
         }
-        prune_layout_rows(&mut lines, LAYOUT_CACHE_CAPACITY - 1);
-        assert_eq!(lines.len(), LAYOUT_CACHE_CAPACITY, "容量内不得淘汰");
+        assert_eq!(cache.lines.len(), LAYOUT_CACHE_CAPACITY, "容量内不得淘汰");
 
         for row in LAYOUT_CACHE_CAPACITY..LAYOUT_CACHE_CAPACITY + 1000 {
-            lines.insert(row, row);
+            cache.insert(
+                LineLayoutKey::new(&format!("line{row}"), 0),
+                ShapedLine::default(),
+            );
         }
-        prune_layout_rows(&mut lines, LAYOUT_CACHE_CAPACITY + 999);
+        assert_eq!(cache.lines.len(), LAYOUT_CACHE_CAPACITY, "淘汰后必须有界");
         assert!(
-            lines.len() <= LAYOUT_CACHE_RADIUS * 2 + 1,
-            "淘汰后必须回到有界窗口: {}",
-            lines.len()
+            cache.lines.contains_key(&LineLayoutKey::new(
+                &format!("line{}", LAYOUT_CACHE_CAPACITY + 999),
+                0
+            )),
+            "最近插入行必须保留"
         );
-        assert!(lines.contains_key(&(LAYOUT_CACHE_CAPACITY + 999)));
-        assert!(!lines.contains_key(&0), "远离视口的旧行必须淘汰");
+        assert!(
+            !cache.lines.contains_key(&LineLayoutKey::new("line0", 0)),
+            "最旧行必须淘汰"
+        );
     }
 }

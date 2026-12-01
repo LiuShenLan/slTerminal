@@ -259,6 +259,12 @@ fn soft_wrap_toggle_paints_segments_and_single_boundary_cursor(cx: &mut TestAppC
     });
     let mut visual = gpui::VisualTestContext::from_window(window.into(), cx);
     let view = window.update(cx, |host, _, _| host.view.clone()).unwrap();
+    let focus = view.read_with(cx, |view, _| view.focus.clone());
+    visual.update(|window, cx| {
+        window.focus(&focus, cx);
+        window.activate_window();
+    });
+    visual.run_until_parked();
     window
         .update(cx, |_, window, cx| {
             view.update(cx, |view, cx| {

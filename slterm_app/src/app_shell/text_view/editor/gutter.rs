@@ -11,7 +11,21 @@ use ropey::LineType;
 
 use super::super::source::VisibleLine;
 use super::super::syntax::capture_color;
-use super::{DocumentTextEvent, DocumentTextView, GitMarkKind};
+use super::{DocumentTextEvent, DocumentTextView};
+
+/// Git 行标语义：新增、修改、删除（删除行落在其后的工作区行）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum GitMarkKind {
+    Added,
+    Modified,
+    Deleted,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct GitMark {
+    pub(crate) line: usize,
+    pub(crate) kind: GitMarkKind,
+}
 
 /// 按语法 span 与默认前景构造一行 shaping runs。
 pub(super) fn line_text_runs(

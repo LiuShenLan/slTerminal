@@ -20,7 +20,13 @@ use gpui_component::input::{
 };
 
 impl Render for DocumentTextView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<'_, Self>) -> impl gpui::IntoElement {
+    fn render(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) -> impl gpui::IntoElement {
+        self.ensure_cursor_focus_subscriptions(window, cx);
+        self.sync_cursor_blink(window, cx);
         let canvas = self.text_canvas(cx);
         let language_selector = self.language_selector(cx);
         let wrap_button = self.wrap_button(cx);

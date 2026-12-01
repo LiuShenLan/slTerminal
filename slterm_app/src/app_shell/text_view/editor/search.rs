@@ -16,6 +16,10 @@ use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::{
     ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _, h_flex, v_flex,
 };
+/// 查找命中与当前命中的警告色权重；只在此处定义。
+const SEARCH_MATCH_OPACITY: f32 = 0.28;
+const SEARCH_ACTIVE_OPACITY: f32 = 0.55;
+
 use slterm_document::{
     DocumentReplaceRequest, DocumentReplacement, DocumentTextRequest, EditApplyOutcome,
     EditTransaction, EditTransactionError, ReplacePlanError, SearchError, SearchOptions,
@@ -90,9 +94,9 @@ pub(super) fn search_highlight_rects(
                 continue;
             };
             let color = if frame.active_match.as_ref() == Some(matched) {
-                warning.opacity(0.55)
+                warning.opacity(SEARCH_ACTIVE_OPACITY)
             } else {
-                warning.opacity(0.28)
+                warning.opacity(SEARCH_MATCH_OPACITY)
             };
             rects.push((
                 Bounds {
