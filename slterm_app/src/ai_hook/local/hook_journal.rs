@@ -51,6 +51,18 @@ impl HookJournalPort {
             root,
         }
     }
+
+    /// 退出卸载后仍有备份目录即视为事务材料未收敛（含 NeedsAttention）。
+    pub(crate) fn pending_material(&self) -> bool {
+        journal_material_pending(&self.root)
+    }
+}
+
+/// Journal 备份根仍有材料即未收敛；目录缺失视为已清理。
+pub(crate) fn journal_material_pending(root: &Path) -> bool {
+    std::fs::read_dir(root)
+        .map(|mut entries| entries.next().is_some())
+        .unwrap_or(false)
 }
 
 /// 单个文件的预期变更；`after=None` 表示删除。
@@ -896,5 +908,18 @@ mod tests {
                 .into_iter()
                 .all(|journal| journal.kind != HOOKS_INSTALL_KIND)
         );
+    }
+
+    /// 退出卸载后遇到残留的 Journal 备份目录必须报告待处理。
+    #[test]
+    fn pending_material_detects_unconverged_journal_backups() {
+        let temp = tempfile::tempdir().unwrap();
+        let missing = temp.path().join("missing");
+        assert!(!journal_material_pending(&missing));
+        let empty = temp.path().join("empty");
+        std::fs::create_dir_all(&empty).unwrap();
+        assert!(!journal_material_pending(&empty));
+        std::fs::write(empty.join("backup"), b"x").unwrap();
+        assert!(journal_material_pending(&empty), "残留备份必须报告");
     }
 }

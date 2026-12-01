@@ -128,7 +128,7 @@ impl AppRoot {
         }
         let close = cx.subscribe_in(&view, window, |root, _, event, window, cx| match event {
             SettingsViewEvent::Close => {
-                if let Err(error) = root.close_settings_overlay(window, cx) {
+                if let Err(error) = root.close_settings_overlay(false, window, cx) {
                     log::warn!("设置浮层关闭失败: {error:?}");
                 }
             }
@@ -150,10 +150,11 @@ impl AppRoot {
 
     pub(in crate::app_shell::app_root) fn close_settings_overlay(
         &mut self,
+        hooks_decided: bool,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> Result<(), AppRootError> {
-        if self.hook_drafts.owner_has_dirty(HooksDraftOwner::Overlay) {
+        if !hooks_decided && self.hook_drafts.owner_has_dirty(HooksDraftOwner::Overlay) {
             // 脏草稿先进入统一决定面；丢弃后再次关闭即正常释放浮层。
             self.open_close_decision(
                 super::super::close_decision::CloseDecisionScope::SettingsOverlay,

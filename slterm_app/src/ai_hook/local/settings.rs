@@ -2,6 +2,7 @@
 
 use std::io;
 use std::path::{Path, PathBuf};
+use std::time::Instant;
 
 use serde_json::Value;
 use slterm_settings::{AgentHook, RawSettings};
@@ -330,6 +331,64 @@ pub(crate) fn remove_all() -> io::Result<Vec<(AgentHook, io::Error)>> {
     Ok(remove_all_for(&AgentHook::ALL))
 }
 
+/// 退出卸载结果：失败清单与锁/预算边界分开报告。
+pub(crate) struct ExitRemovalReport {
+    pub(crate) failures: Vec<AgentHook>,
+    pub(crate) lock_failed: bool,
+    pub(crate) budget_exhausted: bool,
+}
+
+/// 退出卸载：取跨进程锁后逐家移除自有条目，总预算有界。
+///
+/// 失败、锁竞争与预算耗尽都只进入报告，不阻断退出；设置值保持不变。
+pub(crate) fn remove_all_with_journal(
+    journal: Option<&super::hook_journal::HookJournalPort>,
+    deadline: Instant,
+) -> ExitRemovalReport {
+    remove_all_with_journal_at(
+        &crate::platform::dirs::local_dir().join("agent-hooks"),
+        journal,
+        deadline,
+    )
+}
+
+/// 退出卸载内核：锁目标可注入，测试用临时目录隔离真实数据根。
+fn remove_all_with_journal_at(
+    lock_target: &Path,
+    journal: Option<&super::hook_journal::HookJournalPort>,
+    deadline: Instant,
+) -> ExitRemovalReport {
+    let _lock = match crate::atomic_file::try_lifetime_lock(lock_target) {
+        Ok(Some(lock)) => lock,
+        Ok(None) | Err(_) => {
+            return ExitRemovalReport {
+                failures: Vec::new(),
+                lock_failed: true,
+                budget_exhausted: false,
+            };
+        }
+    };
+    let mut failures = Vec::new();
+    let mut budget_exhausted = false;
+    for &agent in &AgentHook::ALL {
+        if Instant::now() >= deadline {
+            budget_exhausted = true;
+            break;
+        }
+        if agent == AgentHook::Cursor && cursor::path().is_none() {
+            continue;
+        }
+        if apply_with_confirmation(agent, false, false, journal).is_err() {
+            failures.push(agent);
+        }
+    }
+    ExitRemovalReport {
+        failures,
+        lock_failed: false,
+        budget_exhausted,
+    }
+}
+
 /// 不取锁的内核:生产恒全量,测试注入 agent 子集与显式目录。
 pub(super) fn remove_all_for(agents: &[AgentHook]) -> Vec<(AgentHook, io::Error)> {
     let mut failures = Vec::new();
@@ -380,8 +439,7 @@ pub(crate) fn cleanup_after_commit(agent: AgentHook) -> bool {
     let Some(dir) = claude_config_dir() else {
         return true;
     };
-    let _ = statusline::cleanup_materials(&dir);
-    !statusline::materials_present(&dir)
+    statusline::cleanup_materials(&dir).is_ok() && !statusline::materials_present(&dir)
 }
 
 /// 设置页「只重试清理」入口；不重写任何配置。
@@ -633,6 +691,36 @@ mod settings_tests {
         value["hooks"]["SessionStart"] = json!("invalid shape");
         std::fs::write(&path, value.to_string()).unwrap();
         assert!(!current_at(AgentHook::Claude, &path, helper).unwrap());
+    }
+
+    /// 退出卸载预算耗尽只形成报告，不触碰任何 agent。
+    #[test]
+    fn exit_removal_reports_budget_exhaustion_without_touching_agents() {
+        let temp = tempfile::tempdir().unwrap();
+        let report =
+            remove_all_with_journal_at(&temp.path().join("agent-hooks"), None, Instant::now());
+        assert!(report.budget_exhausted);
+        assert!(!report.lock_failed);
+        assert!(report.failures.is_empty());
+    }
+
+    /// 锁已被占用时退出卸载必须立即报告竞争，不阻塞也不继续写配置。
+    #[test]
+    fn exit_removal_reports_lock_contention() {
+        let temp = tempfile::tempdir().unwrap();
+        let target = temp.path().join("agent-hooks");
+        let held = crate::atomic_file::try_lifetime_lock(&target)
+            .unwrap()
+            .expect("测试必须先持有锁");
+        let report = remove_all_with_journal_at(
+            &target,
+            None,
+            Instant::now() + std::time::Duration::from_secs(30),
+        );
+        drop(held);
+        assert!(report.lock_failed);
+        assert!(!report.budget_exhausted);
+        assert!(report.failures.is_empty());
     }
 
     /// 安装审查：statusLine 与既有 hooks 数组分别产出待确认原文，普通命令不进入。

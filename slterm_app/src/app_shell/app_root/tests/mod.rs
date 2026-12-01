@@ -9,6 +9,7 @@ mod application_close_receipts;
 mod batch_close;
 mod build_directory_notice;
 mod close;
+mod close_decision_revision;
 mod close_failure;
 mod commit;
 mod diff;
@@ -46,6 +47,7 @@ mod runtime_panel;
 mod runtime_parity;
 mod runtime_reads;
 mod runtime_snapshot;
+mod settings_hooks_pending;
 mod settings_overlay;
 mod settings_pages;
 mod settings_sidebar;
@@ -406,6 +408,7 @@ fn open_root_with_persistence_and_size_configured(
                     windows: std::sync::Arc::new(
                         crate::platform::windows_integration::FakeWindowsIntegration::default(),
                     ),
+                    hooks_exit: None,
                 },
                 cx,
             );

@@ -762,3 +762,70 @@ fn project_remove_cleans_in_memory_agent_history_partition(cx: &mut TestAppConte
     cx.update(|_| {});
     runtime.shutdown(ControlPlaneCleanup::Succeeded).unwrap();
 }
+
+/// 项目只含启动恢复占位时移除直接完成：不弹决定面、不提示 0 个文件。
+#[gpui::test]
+fn project_remove_with_recovery_placeholder_skips_documents_decision(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let project_root = temp.path().join("project");
+    std::fs::create_dir(&project_root).unwrap();
+    let missing = project_root.join("missing.txt");
+    let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
+    let document =
+        slterm_document::DocumentId::from_str("018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0e2d").unwrap();
+    let location = slterm_path::ResolvedPath::new(CanonicalPath::new(missing).unwrap(), None);
+    let mut projects = slterm_workspace::ProjectRegistry::new();
+    projects
+        .add_project(
+            project_id(PROJECT_A),
+            CanonicalPath::new(dunce::canonicalize(&project_root).unwrap()).unwrap(),
+        )
+        .unwrap();
+    let layout = ProjectSnapshot::restore(projects, Vec::new())
+        .unwrap()
+        .with_opened_document(project_id(PROJECT_A), group_id(GROUP_A), document, location)
+        .unwrap()
+        .0;
+    WorkspaceDatabase::open(&paths)
+        .unwrap()
+        .save_project_snapshot(&layout)
+        .unwrap();
+    let (events, _event_rx) = std::sync::mpsc::sync_channel(64);
+    let runtime = WorkspaceWriterRuntime::start_at(&paths, events).unwrap();
+    let persistence =
+        AppRootPersistence::load_with_previous_run(&paths, Some(runtime.client()), None);
+    let (root, mut window, _state) = open_root_with_persistence(cx, persistence);
+    draw_frame(&mut window);
+    assert!(
+        window
+            .debug_bounds("document-recovery-unavailable")
+            .is_some(),
+        "缺失文件必须显示不可用占位"
+    );
+
+    assert!(remove_project(&root, &mut window, PROJECT_A).is_ok());
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        window.run_until_parked();
+        if root.read_with(cx, |root, _| {
+            root.snapshot
+                .registry()
+                .project(project_id(PROJECT_A))
+                .is_none()
+        }) {
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "项目移除必须完成");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    root.read_with(cx, |root, _| {
+        assert!(root.close_decision.is_none(), "占位不得触发决定面");
+        assert!(
+            root.in_app_notices
+                .iter()
+                .all(|notice| !notice.text.contains('0')),
+            "不得提示 0 个文件"
+        );
+    });
+    let _ = runtime.shutdown(ControlPlaneCleanup::Succeeded);
+}

@@ -21,6 +21,12 @@ use super::commands::AppRootError;
 use super::task_service::{CancellationToken, TaskId};
 use super::terminal_close::{PtyStopObservation, close_fingerprint, same_close_fact};
 
+/// 批量关闭的文档决定与 Hooks 处置状态；两者必须一起传递。
+struct CloseDecisions {
+    documents: BTreeMap<DocumentId, CloseDecision>,
+    hooks_decided: bool,
+}
+
 pub(super) struct BatchTerminalMember {
     pub(super) record: TerminalRecord,
 }
@@ -59,6 +65,7 @@ impl AppRoot {
             group_id,
             GroupCloseMode::Others,
             document_decisions,
+            false,
             window,
             cx,
         )
@@ -75,6 +82,7 @@ impl AppRoot {
             group_id,
             GroupCloseMode::All,
             document_decisions,
+            false,
             window,
             cx,
         )
@@ -85,6 +93,7 @@ impl AppRoot {
         group_id: PanelGroupId,
         mode: GroupCloseMode,
         document_decisions: BTreeMap<DocumentId, CloseDecision>,
+        hooks_decided: bool,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> Result<(), AppRootError> {
@@ -127,7 +136,7 @@ impl AppRoot {
             self.panel_for_view(project_id, &active, cx)?;
         }
         // 交互路径缺显式决定：先经统一决定面取得处置，再回到同一关闭链。
-        if document_decisions.is_empty() {
+        if document_decisions.is_empty() && !hooks_decided {
             let dirty_documents = self.dirty_documents_for_views(&closing)?;
             let mut hooks_panels = Vec::new();
             for view in &closing {
@@ -157,7 +166,10 @@ impl AppRoot {
             project_id,
             group_id,
             closing,
-            document_decisions,
+            CloseDecisions {
+                documents: document_decisions,
+                hooks_decided,
+            },
             window,
             cx,
         )
@@ -168,6 +180,7 @@ impl AppRoot {
         &mut self,
         view: ViewKey,
         document_decisions: BTreeMap<DocumentId, CloseDecision>,
+        hooks_decided: bool,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> Result<(), AppRootError> {
@@ -188,7 +201,7 @@ impl AppRoot {
             return Err(AppRootError::ProjectNotActive);
         }
         let group_id = self.group_for_view(project_id, &view)?;
-        if document_decisions.is_empty() {
+        if document_decisions.is_empty() && !hooks_decided {
             let dirty_documents = self.dirty_documents_for_views(std::slice::from_ref(&view))?;
             let hooks_panels = self
                 .panel_for_view(project_id, &view, cx)
@@ -210,7 +223,10 @@ impl AppRoot {
             project_id,
             group_id,
             vec![view],
-            document_decisions,
+            CloseDecisions {
+                documents: document_decisions,
+                hooks_decided,
+            },
             window,
             cx,
         )
@@ -245,10 +261,14 @@ impl AppRoot {
         project_id: ProjectId,
         group_id: PanelGroupId,
         closing: Vec<ViewKey>,
-        document_decisions: BTreeMap<DocumentId, CloseDecision>,
+        decisions: CloseDecisions,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> Result<(), AppRootError> {
+        let CloseDecisions {
+            documents: document_decisions,
+            hooks_decided,
+        } = decisions;
         if closing.is_empty() {
             return Ok(());
         }
@@ -285,10 +305,12 @@ impl AppRoot {
             }
         }
         // Hooks 草稿必须先经页面保存或丢弃，不能随面板销毁静默丢失。
-        if panels.iter().any(|(_, panel)| {
-            self.hook_drafts
-                .owner_has_dirty(crate::ai_hook::draft_host::HooksDraftOwner::Panel(*panel))
-        }) {
+        if !hooks_decided
+            && panels.iter().any(|(_, panel)| {
+                self.hook_drafts
+                    .owner_has_dirty(crate::ai_hook::draft_host::HooksDraftOwner::Panel(*panel))
+            })
+        {
             super::events::notify_hooks_draft_close_pending(cx);
             return Err(AppRootError::HooksDraftPending);
         }

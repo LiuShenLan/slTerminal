@@ -315,6 +315,8 @@ pub(crate) struct AppRootServices {
     pub(crate) snapshot_run_id: String,
     /// 启动后台任务的壳事件投递端（自动更新检查结果回前台）。
     pub(crate) shell_events: std::sync::mpsc::SyncSender<crate::app_shell::SltermShellEvent>,
+    /// 退出卸载端口；窗口关闭前停止自愈 watcher 并移除自有 CLI hooks。
+    pub(crate) hooks_exit: Option<std::sync::Arc<dyn crate::ai_hook::HookExitPort>>,
     /// 启动维护对未完成关闭事实的分类计数。
     pub(crate) startup_close_report: crate::persistence::startup::CloseIntentReport,
 }
@@ -324,6 +326,8 @@ pub(crate) struct AppRootPorts {
     pub(crate) runtime_events: Option<crate::local_control::RuntimeEventPublisher>,
     pub(crate) windows:
         std::sync::Arc<dyn crate::platform::windows_integration::WindowsIntegration>,
+    /// 退出卸载端口；None 表示本次运行未启动 CLI 集成。
+    pub(crate) hooks_exit: Option<std::sync::Arc<dyn crate::ai_hook::HookExitPort>>,
 }
 
 /// 单窗口运行根；`projects` 只是强实体引用表，不复制项目注册信息。
@@ -621,6 +625,16 @@ pub(crate) struct AppRoot {
     /// 强制退出进度与待保存文档；只由失败决定面与事件泵推进。
     force_exit_prompt: close_failure::ForceExitPrompt,
     force_exit_after_decisions: bool,
+    /// 退出卸载端口；正常与强制退出各执行一次。
+    hooks_exit: Option<std::sync::Arc<dyn crate::ai_hook::HookExitPort>>,
+    /// 本轮应用关闭是否已执行退出卸载；新关闭开始时复位。
+    hook_exit_ran: bool,
+    /// 强制退出已归档、等待退出卸载完成后再进入全局强制关闭。
+    force_exit_after_hook_exit: bool,
+    /// 强制退出决定面选择了丢弃 Hooks 草稿；归档成功后才真正清除。
+    force_exit_hooks_discard: bool,
+    /// 已停用但磁盘仍安装的 CLI 集成；未完成操作区提供显式重试。
+    agent_hook_uninstall_pending: std::collections::BTreeSet<slterm_settings::AgentHook>,
     force_exit_save_ids: std::collections::BTreeSet<slterm_document::DocumentId>,
     force_exit_window: Option<gpui::AnyWindowHandle>,
     /// 同一 typed 关闭拒绝原因的 2 秒提示去重；不按文案去重。
@@ -823,6 +837,7 @@ impl AppRoot {
             AppRootPorts {
                 runtime_events: services.runtime_events,
                 windows: services.windows,
+                hooks_exit: services.hooks_exit,
             },
             cx,
         );
@@ -864,6 +879,7 @@ impl AppRoot {
         let AppRootPorts {
             runtime_events,
             windows,
+            hooks_exit,
         } = ports;
         let workspace_focus = cx.focus_handle();
         let mut focus_manager = FocusManager::new(&workspace_focus);
@@ -1188,6 +1204,11 @@ impl AppRoot {
             side_view_resets: std::collections::BTreeSet::new(),
             force_exit_prompt: close_failure::ForceExitPrompt::Normal,
             force_exit_after_decisions: false,
+            hooks_exit,
+            hook_exit_ran: false,
+            force_exit_after_hook_exit: false,
+            force_exit_hooks_discard: false,
+            agent_hook_uninstall_pending: std::collections::BTreeSet::new(),
             force_exit_save_ids: std::collections::BTreeSet::new(),
             force_exit_window: None,
             close_rejection_notices: BTreeMap::new(),

@@ -1469,6 +1469,7 @@ fn dirty_hooks_drafts_block_panel_close(cx: &mut TestAppContext) {
                     project_id: project_id(PROJECT_A),
                 },
                 BTreeMap::new(),
+                false,
                 window,
                 cx,
             )

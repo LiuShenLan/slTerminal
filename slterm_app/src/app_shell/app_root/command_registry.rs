@@ -1560,7 +1560,7 @@ impl CommandRegistry {
                     .focused_view
                     .clone()
                     .ok_or(AppRootError::MissingPanel)?;
-                root.close_view_from_request(view, BTreeMap::new(), window, cx)?;
+                root.close_view_from_request(view, BTreeMap::new(), false, window, cx)?;
                 Ok(CommandOutcome::Completed)
             }
             (CommandId::ReconnectTerminal, None) => root

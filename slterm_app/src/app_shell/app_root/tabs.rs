@@ -169,6 +169,7 @@ impl AppRoot {
                         if let Err(error) = root.close_view_from_request(
                             close_view.clone(),
                             Default::default(),
+                            false,
                             window,
                             cx,
                         ) {

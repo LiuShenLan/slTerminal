@@ -553,3 +553,64 @@ fn startup_recovery_authorizes_custom_agent_global_files(cx: &mut TestAppContext
             .is_none()
     );
 }
+
+/// 含不可用占位的应用关闭直接完成：不弹决定面、不提示 0 个文件。
+#[gpui::test]
+fn application_close_with_unavailable_placeholder_completes_without_decision(
+    cx: &mut TestAppContext,
+) {
+    let temp = tempfile::tempdir().unwrap();
+    let project_root = temp.path().join("project");
+    std::fs::create_dir(&project_root).unwrap();
+    let missing = project_root.join("missing.txt");
+    let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
+    let document =
+        slterm_document::DocumentId::from_str("018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0e2d").unwrap();
+    let location = slterm_path::ResolvedPath::new(
+        CanonicalPath::new(missing.clone()).unwrap(),
+        None,
+    );
+    let mut projects = slterm_workspace::ProjectRegistry::new();
+    projects
+        .add_project(
+            project_id(PROJECT_A),
+            CanonicalPath::new(dunce::canonicalize(&project_root).unwrap()).unwrap(),
+        )
+        .unwrap();
+    let layout = ProjectSnapshot::restore(projects, Vec::new())
+        .unwrap()
+        .with_opened_document(project_id(PROJECT_A), group_id(GROUP_A), document, location)
+        .unwrap()
+        .0;
+    WorkspaceDatabase::open(&paths)
+        .unwrap()
+        .save_project_snapshot(&layout)
+        .unwrap();
+
+    let persistence = AppRootPersistence::load(&paths, None);
+    let (root, mut window, _) = open_root_with_persistence(cx, persistence);
+    draw_frame(&mut window);
+    assert!(
+        window
+            .debug_bounds("document-recovery-unavailable")
+            .is_some(),
+        "缺失文件必须显示不可用占位"
+    );
+
+    let closed =
+        window.update(|window, cx| root.update(cx, |root, cx| root.request_close(window, cx)));
+    assert!(
+        matches!(closed, CloseRequestResult::Completed),
+        "占位文档不得阻塞应用关闭: {closed:?}"
+    );
+    root.read_with(cx, |root, _| {
+        assert!(root.close_decision.is_none(), "占位不得触发决定面");
+        assert!(root.close_completed);
+        assert!(
+            root.in_app_notices
+                .iter()
+                .all(|notice| !notice.text.contains('0')),
+            "不得提示 0 个文件"
+        );
+    });
+}

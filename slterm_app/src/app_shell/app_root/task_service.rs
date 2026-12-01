@@ -91,6 +91,8 @@ pub(crate) enum TaskId {
     /// 套餐凭据删除：后台删除凭据域条目。
     PlanBalanceTokenDelete,
     CloseFlush,
+    /// 退出卸载：停止自愈 watcher 并移除自有 CLI hooks；阻塞工作在后台。
+    HookExitUninstall,
     /// 设置「未完成操作」区显式重置损坏侧栏状态：等待唯一写线程回执。
     SideViewStateReset(slterm_workspace::SideViewId),
     /// 强制／紧急退出：归档回执与全局强制关闭回执。

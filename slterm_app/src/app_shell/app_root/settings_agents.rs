@@ -514,15 +514,28 @@ impl AppRoot {
         enabled: bool,
         cx: &mut Context<'_, Self>,
     ) {
+        self.set_agent_hook_enabled_inner(hook, enabled, false, cx);
+    }
+
+    /// 未完成操作区的重试沿用同一意图值；已持久化的关值也必须重新执行卸载。
+    fn set_agent_hook_enabled_inner(
+        &mut self,
+        hook: AgentHook,
+        enabled: bool,
+        force_apply: bool,
+        cx: &mut Context<'_, Self>,
+    ) {
         let restore_enabled = self
             .settings
             .values()
             .bool_on(hook.settings_key())
             .unwrap_or(false);
-        if !self.settings.queue_explicit(
-            &[(hook.settings_key(), Value::Bool(enabled))],
-            Instant::now(),
-        ) {
+        if !force_apply
+            && !self.settings.queue_explicit(
+                &[(hook.settings_key(), Value::Bool(enabled))],
+                Instant::now(),
+            )
+        {
             return;
         }
         // 同一 agent 的新开关意图取代其尚未确认的旧确认面。
@@ -532,14 +545,14 @@ impl AppRoot {
         #[cfg(test)]
         if let Some(outcome) = self.agent_hook_outcome_for_test {
             let result = outcome(hook, enabled);
-            self.finish_agent_hook_apply(hook, restore_enabled, result, journal, cx);
+            self.finish_agent_hook_apply(hook, restore_enabled, enabled, result, journal, cx);
             return;
         }
         #[cfg(test)]
         if let Some(apply) = self.agent_hook_apply_for_test {
             let result =
                 apply(hook, enabled).map(|()| ApplyOutcome::Applied(HookCommitState::Committed));
-            self.finish_agent_hook_apply(hook, restore_enabled, result, journal, cx);
+            self.finish_agent_hook_apply(hook, restore_enabled, enabled, result, journal, cx);
             return;
         }
         let journal_for_finish = journal.clone();
@@ -550,7 +563,14 @@ impl AppRoot {
             });
             let result = result.await;
             let _ = this.update(cx, |root, cx| {
-                root.finish_agent_hook_apply(hook, restore_enabled, result, journal_for_finish, cx);
+                root.finish_agent_hook_apply(
+                    hook,
+                    restore_enabled,
+                    enabled,
+                    result,
+                    journal_for_finish,
+                    cx,
+                );
             });
         });
         if let Err(error) = self
@@ -566,6 +586,7 @@ impl AppRoot {
         &mut self,
         hook: AgentHook,
         restore_enabled: bool,
+        enabled: bool,
         result: Result<ApplyOutcome, String>,
         journal: Option<HookJournalPort>,
         cx: &mut Context<'_, Self>,
@@ -576,6 +597,7 @@ impl AppRoot {
                 self.agent_hooks_error = false;
                 self.agent_hook_confirmations
                     .retain(|confirmation| confirmation.hook != hook);
+                self.resolve_hook_uninstall_pending(hook, cx);
                 self.record_hook_commit_state(hook, state);
                 self.request_agent_hooks_inspect(cx);
                 self.refresh_user_hooks_after_install(cx);
@@ -595,6 +617,10 @@ impl AppRoot {
                 self.agent_hooks_error = true;
                 self.agent_hook_confirmations
                     .retain(|confirmation| confirmation.hook != hook);
+                // 停用失败：开关保持关（用户意图），磁盘仍安装，事实进入未完成操作。
+                if !enabled && self.agent_hook_uninstall_pending.insert(hook) {
+                    super::events::raise_hook_uninstall_taskbar();
+                }
             }
         }
         self.reload_settings_snapshot(cx);
@@ -659,6 +685,25 @@ impl AppRoot {
         }
         self.reload_settings_snapshot(cx);
         cx.notify();
+    }
+
+    /// 停用成功或用户恢复启用：卸载待完成事实随真实状态消失。
+    fn resolve_hook_uninstall_pending(&mut self, hook: AgentHook, cx: &mut Context<'_, Self>) {
+        if self.agent_hook_uninstall_pending.remove(&hook)
+            && self.agent_hook_uninstall_pending.is_empty()
+        {
+            super::events::clear_hook_uninstall_taskbar();
+        }
+        let _ = cx;
+    }
+
+    /// 未完成操作区的显式重试：只重走同一停用命令，不改写其他设置。
+    pub(super) fn retry_agent_hook_uninstall(
+        &mut self,
+        hook: AgentHook,
+        cx: &mut Context<'_, Self>,
+    ) {
+        self.set_agent_hook_enabled_inner(hook, false, true, cx);
     }
 
     fn record_hook_commit_state(&mut self, hook: AgentHook, state: HookCommitState) {

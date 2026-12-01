@@ -334,7 +334,7 @@ impl AppRoot {
                 }
             }
         }
-        self.close_view_from_request(view, decisions, window, cx)
+        self.close_view_from_request(view, decisions, false, window, cx)
             .map_err(runtime_mutation_error)
     }
 

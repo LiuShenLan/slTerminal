@@ -116,45 +116,49 @@ pub fn collect_document_close(
     let unique = &scope.unique;
     let all_views = &scope.all_views;
 
-    scope
-        .documents
-        .into_iter()
-        .map(|id| {
-            let session = registry
-                .session(id)
-                .ok_or(DocumentCloseError::MissingDocument(id))?;
-            let has_external_reference = all_views
-                .iter()
-                .any(|view| view_document(view) == Some(id) && !unique.contains(view));
-            let supplied = decisions.get(&id).copied();
-            let decision = if has_external_reference {
-                match supplied {
-                    None | Some(CloseDecision::NotRequired) => CloseDecision::NotRequired,
-                    Some(CloseDecision::Discard) => {
-                        return Err(DocumentCloseError::ExternalReference(id));
-                    }
-                    Some(CloseDecision::Save) => {
-                        return Err(DocumentCloseError::UnexpectedDecision(id));
-                    }
+    let mut objects = Vec::new();
+    for id in scope.documents {
+        // 无 Registry Session 的恢复占位随布局关闭，不参与关闭决定。
+        let Some(session) = registry.session(id) else {
+            continue;
+        };
+        let has_external_reference = all_views
+            .iter()
+            .any(|view| view_document(view) == Some(id) && !unique.contains(view));
+        let supplied = decisions.get(&id).copied();
+        let decision = if has_external_reference {
+            match supplied {
+                None | Some(CloseDecision::NotRequired) => CloseDecision::NotRequired,
+                Some(CloseDecision::Discard) => {
+                    return Err(DocumentCloseError::ExternalReference(id));
                 }
-            } else if session.is_dirty() {
-                match supplied {
-                    Some(CloseDecision::Save | CloseDecision::Discard) => supplied.unwrap(),
-                    _ => return Err(DocumentCloseError::MissingDecision(id)),
+                Some(CloseDecision::Save) => {
+                    return Err(DocumentCloseError::UnexpectedDecision(id));
                 }
-            } else {
-                match supplied {
-                    None | Some(CloseDecision::NotRequired) => CloseDecision::NotRequired,
-                    _ => return Err(DocumentCloseError::UnexpectedDecision(id)),
-                }
-            };
-            Ok(CloseObject {
-                id: CloseTarget::Document(id),
-                generation: session.text_revision(),
-                decision,
-            })
-        })
-        .collect()
+            }
+        } else if session.is_dirty() {
+            match supplied {
+                Some(CloseDecision::Save | CloseDecision::Discard) => supplied.unwrap(),
+                _ => return Err(DocumentCloseError::MissingDecision(id)),
+            }
+        } else {
+            match supplied {
+                None | Some(CloseDecision::NotRequired) => CloseDecision::NotRequired,
+                _ => return Err(DocumentCloseError::UnexpectedDecision(id)),
+            }
+        };
+        objects.push(CloseObject {
+            id: CloseTarget::Document(id),
+            generation: session.text_revision(),
+            decision,
+        });
+    }
+    Ok(objects)
+}
+
+/// 关闭集合内视图引用的全部 Document；与收集器共用同一视图映射。
+pub fn documents_in_views(views: &[ViewKey]) -> std::collections::BTreeSet<DocumentId> {
+    views.iter().filter_map(view_document).collect()
 }
 
 fn view_document(view: &ViewKey) -> Option<DocumentId> {
@@ -276,6 +280,21 @@ mod tests {
                 .unwrap();
         }
         registry
+    }
+
+    /// 无 Registry Session 的恢复占位随布局关闭，不产生关闭对象或错误。
+    #[test]
+    fn placeholder_documents_without_sessions_close_with_layout() {
+        let snapshot = snapshot();
+        let (editor, markdown) = views();
+        let objects = collect_document_close(
+            &snapshot,
+            &DocumentRegistry::new(),
+            &[editor, markdown],
+            &BTreeMap::new(),
+        )
+        .unwrap();
+        assert!(objects.is_empty(), "占位文档不得进入关闭对象");
     }
 
     #[test]

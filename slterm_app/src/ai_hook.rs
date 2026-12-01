@@ -23,6 +23,7 @@ pub(crate) mod draft_host;
 /// 设置页 hooks 编辑域(轨二):用户/第三方 handler 可编辑,marker 认领组只读。
 pub(crate) mod editor;
 mod event;
+mod exit;
 pub(crate) mod installation;
 pub(crate) mod integrations;
 mod lifecycle;
@@ -87,8 +88,9 @@ pub use event::{
 };
 #[allow(unused_imports)] // 能力表消费点归通知漏斗 / runtime 快照。
 pub use event::{AiHookCapabilities, capabilities_for};
-pub(crate) use lifecycle::AgentActivity;
 /// 设置域启动链持有该守卫；失败边只经封闭类别回到壳前台呈现。
+pub(crate) use exit::{HookExitPort, HookExitReport, ProductionHookExit};
+pub(crate) use lifecycle::AgentActivity;
 pub(crate) use local::config_guard::{HookFailureKind, spawn_config_guard_with};
 pub(crate) use local::hook_journal::{
     HOOK_JOURNAL_DIR, HOOKS_INSTALL_KIND, HOOKS_UNINSTALL_KIND, HookJournalPort,

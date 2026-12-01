@@ -44,6 +44,7 @@ pub(super) struct CloseFailureModal {
 /// 行身份的封闭目标：决定面与设置区共用同一既有重试入口。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum CloseFailureTarget {
+    Application,
     Terminal(slterm_workspace::TerminalId),
     Batch(uuid::Uuid),
     Project(slterm_workspace::ProjectId),
@@ -52,6 +53,7 @@ pub(super) enum CloseFailureTarget {
 /// 行标题只来自运行期快照；批量行用计数，不伪造单终端标题。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum CloseFailureLabel {
+    Application,
     Text(String),
     UntitledTerminal,
     Batch(usize),
@@ -204,6 +206,7 @@ impl AppRoot {
         cx: &mut Context<'_, Self>,
     ) {
         match target {
+            CloseFailureTarget::Application => self.retry_application_close(cx),
             CloseFailureTarget::Terminal(id) => {
                 if let Err(error) = self.close_terminal(id, window, cx) {
                     log::warn!("terminal close failure retry rejected: {error:?}");
@@ -239,7 +242,14 @@ impl AppRoot {
             .iter()
             .flat_map(|project| project.layout().view_keys())
             .collect::<Vec<_>>();
-        let dirty_documents = self.dirty_documents_for_views(&closing).unwrap_or_default();
+        let dirty_documents = match self.dirty_documents_for_views(&closing) {
+            Ok(documents) => documents,
+            Err(error) => {
+                log::warn!("强制退出文档决定收集失败: {error}");
+                super::events::notify_close_rejected(super::CloseRejectReason::Internal, cx);
+                return;
+            }
+        };
         let hooks_dirty = self.hook_drafts.dirty_drafts().next().is_some();
         if dirty_documents.is_empty() && !hooks_dirty {
             self.force_exit_window = Some(window.window_handle());
@@ -304,12 +314,14 @@ impl AppRoot {
     /// 强制退出取消：回到失败决定面，不做任何持久副作用。
     pub(super) fn cancel_force_exit(&mut self) {
         self.force_exit_after_decisions = false;
+        self.force_exit_after_hook_exit = false;
+        self.force_exit_hooks_discard = false;
         self.force_exit_save_ids.clear();
         self.force_exit_prompt = ForceExitPrompt::Normal;
         self.force_exit_window = None;
     }
 
-    fn start_force_exit_archive(&mut self, cx: &mut Context<'_, Self>) {
+    pub(super) fn start_force_exit_archive(&mut self, cx: &mut Context<'_, Self>) {
         self.force_exit_prompt = ForceExitPrompt::Archiving;
         cx.notify();
         let Some(writer) = self.project_writer.clone() else {
@@ -358,7 +370,12 @@ impl AppRoot {
                 if !outcome.cleared {
                     log::warn!("强制退出未完成关闭事实清理，保留给下次启动");
                 }
-                self.start_global_force_exit(cx);
+                // 归档成功后才清 Hooks 草稿并执行退出卸载；失败转紧急退出时保留。
+                if self.force_exit_hooks_discard {
+                    self.force_exit_hooks_discard = false;
+                    self.discard_all_hooks_drafts_for_close(cx);
+                }
+                self.begin_hook_exit(true, cx);
             }
             other => {
                 crate::app_shell::try_write_stderr(format_args!(
@@ -370,8 +387,49 @@ impl AppRoot {
         }
     }
 
+    /// 强制退出决定失配后重新取得：仍保持强制退出意图，不转普通关闭。
+    pub(super) fn reopen_force_exit_decisions(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let closing = self
+            .snapshot
+            .registry()
+            .projects()
+            .iter()
+            .flat_map(|project| project.layout().view_keys())
+            .collect::<Vec<_>>();
+        let dirty_documents = match self.dirty_documents_for_views(&closing) {
+            Ok(documents) => documents,
+            Err(error) => {
+                log::warn!("强制退出决定重新收集失败: {error}");
+                self.force_exit_after_decisions = false;
+                super::events::notify_close_rejected(super::CloseRejectReason::Internal, cx);
+                return;
+            }
+        };
+        let hooks_dirty = self.hook_drafts.dirty_drafts().next().is_some();
+        if dirty_documents.is_empty() && !hooks_dirty {
+            self.start_force_exit_archive(cx);
+            return;
+        }
+        if let Err(error) = self.open_close_decision(
+            super::close_decision::CloseDecisionScope::Application,
+            dirty_documents,
+            Vec::new(),
+            hooks_dirty,
+            window,
+            cx,
+        ) {
+            log::warn!("强制退出决定面重新打开失败: {error:?}");
+            self.force_exit_after_decisions = false;
+            super::events::notify_close_rejected(super::CloseRejectReason::Internal, cx);
+        }
+    }
+
     /// 归档成功后经既有全局关闭所有者退出；全局段失败也拆窗，不再困住用户。
-    fn start_global_force_exit(&mut self, cx: &mut Context<'_, Self>) {
+    pub(super) fn start_global_force_exit(&mut self, cx: &mut Context<'_, Self>) {
         self.force_exit_prompt = ForceExitPrompt::Exiting;
         self.cancel_update_install();
         self.force_stop_terminals(cx);
@@ -532,6 +590,11 @@ impl AppRoot {
                 parts.push(format!("p:{id}:{stage:?}"));
             }
         }
+        if let Some(close) = &self.application_close
+            && let ClosePhase::Failed(stage) = close.coordinator.phase()
+        {
+            parts.push(format!("a:{stage:?}"));
+        }
         if parts.is_empty() {
             None
         } else {
@@ -541,6 +604,21 @@ impl AppRoot {
 
     /// 未完成事实按终端／批次／项目顺序展示；运行中事实保留禁用行。
     pub(super) fn close_failure_rows(&self) -> Vec<CloseFailureRow> {
+        let mut application = self
+            .application_close
+            .as_ref()
+            .and_then(|close| {
+                let (stage, running) = close_row_phase(close.coordinator.phase())?;
+                Some(CloseFailureRow {
+                    target: CloseFailureTarget::Application,
+                    label: CloseFailureLabel::Application,
+                    members: Vec::new(),
+                    stage,
+                    running,
+                })
+            })
+            .into_iter()
+            .collect::<Vec<_>>();
         let mut terminals = self
             .terminal_closes
             .iter()
@@ -602,7 +680,8 @@ impl AppRoot {
                 running,
             })
         }));
-        rows
+        application.extend(rows);
+        application
     }
 
     /// 事件泵轮询：失败事实出现时自动打开决定面，清空后收合并恢复退出。
@@ -853,6 +932,9 @@ impl AppRoot {
 /// 行标题按同一条目语义渲染；批量只显示真实计数，不暴露内部组身份。
 pub(super) fn close_failure_label_text(label: &CloseFailureLabel, language: UiLanguage) -> String {
     match label {
+        CloseFailureLabel::Application => language
+            .text(Message::NotifyCloseFailureApplication)
+            .to_owned(),
         CloseFailureLabel::Text(text) => text.clone(),
         CloseFailureLabel::UntitledTerminal => language
             .text(Message::NotifyCloseFailureUntitled)

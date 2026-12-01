@@ -85,6 +85,7 @@ impl TaskProgress {
 pub(crate) enum ProcessErrorSource {
     General,
     CloseFailure,
+    HookUninstall,
 }
 
 /// Agent 状态信号：错误、等待输入与工作起止。

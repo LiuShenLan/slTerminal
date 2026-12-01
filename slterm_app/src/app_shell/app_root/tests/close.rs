@@ -235,18 +235,18 @@ fn close_flush_success_closes_window_and_marks_clean_shutdown(cx: &mut TestAppCo
     assert!(metadata.clean_shutdown);
 }
 
-struct ApplicationMarkdownFixture {
-    _temp: tempfile::TempDir,
-    paths: AppPaths,
-    runtime: WorkspaceWriterRuntime,
-    root: Entity<AppRoot>,
-    window: VisualTestContext,
-    markdown: Entity<crate::app_shell::markdown::MarkdownView>,
-    document: slterm_document::DocumentId,
-    source: std::path::PathBuf,
+pub(super) struct ApplicationMarkdownFixture {
+    pub(super) _temp: tempfile::TempDir,
+    pub(super) paths: AppPaths,
+    pub(super) runtime: WorkspaceWriterRuntime,
+    pub(super) root: Entity<AppRoot>,
+    pub(super) window: VisualTestContext,
+    pub(super) markdown: Entity<crate::app_shell::markdown::MarkdownView>,
+    pub(super) document: slterm_document::DocumentId,
+    pub(super) source: std::path::PathBuf,
 }
 
-fn application_markdown_fixture(
+pub(super) fn application_markdown_fixture(
     cx: &mut TestAppContext,
     autosave: bool,
 ) -> ApplicationMarkdownFixture {
@@ -493,12 +493,20 @@ fn application_close_saves_or_cancels_through_the_decision_surface(cx: &mut Test
         "close-decision-save",
         "close-decision-discard",
         "close-decision-cancel",
+        "close-decision-file-0",
     ] {
         assert!(
             fixture.window.debug_bounds(selector).is_some(),
             "决定面必须渲染 {selector}"
         );
     }
+    assert!(
+        fixture
+            .window
+            .debug_bounds("close-decision-file-more")
+            .is_none(),
+        "未超过 10 个文件不得显示等 N 个"
+    );
     fixture.window.update(|window, cx| {
         fixture
             .root
@@ -1095,7 +1103,7 @@ fn close_flush_submits_rejected_final_snapshot(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn close_queue_full_retries_without_external_flush(cx: &mut TestAppContext) {
+fn close_queue_full_failure_keeps_facts_and_retries_after_writer_drains(cx: &mut TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
     let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
     let (events, _event_rx) = std::sync::mpsc::sync_channel(64);
@@ -1120,54 +1128,48 @@ fn close_queue_full_retries_without_external_flush(cx: &mut TestAppContext) {
             root.handle_shell_event(SltermShellEvent::TrayQuit, window, cx)
         });
     });
-    root.read_with(cx, |root, _| assert!(!root.close_in_progress));
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
+    loop {
+        window.run_until_parked();
+        if root.read_with(cx, |root, _| {
+            root.close_failure_rows().iter().any(|row| {
+                matches!(
+                    row.target,
+                    super::super::close_failure::CloseFailureTarget::Application
+                )
+            })
+        }) {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "等待应用关闭失败事实超时"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    // 失败事实未被稍后处理前，普通编辑命令保持冻结，避免关闭快照与正文失配。
+    assert!(matches!(
+        window.update(|window, cx| {
+            root.update(cx, |root, cx| root.adjust_sidebar_width(111.0, window, cx))
+        }),
+        Err(AppRootError::Closing)
+    ));
+    window.update(|window, cx| {
+        root.update(cx, |root, cx| root.poll_close_failure(window, cx));
+    });
     draw_frame(&mut window);
-    assert!(window.debug_bounds("app-root-content").is_some());
+    assert!(window.debug_bounds("close-failure-dialog").is_some());
 
     fault.execute_batch("ROLLBACK").unwrap();
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.adjust_sidebar_width(111.0, window, cx).unwrap();
-        });
-    });
-    let expected_sidebar = root.read_with(cx, |root, _| root.side_views.state().clone());
-    let registry = super::super::side_view::workspace_view_state_registry();
-    let key = ViewKey::SideView {
-        side_view_id: SideViewId::Nav,
-    };
-    let updated = slterm_workspace::ViewState::new(
-        &key,
-        serde_json::json!({"projects": [], "scroll": 84.0}),
-        &registry,
-    )
-    .unwrap();
-    let updated = slterm_sidebar::SideViewState::from_view_state(SideViewId::Nav, updated).unwrap();
-    window.update(|_, cx| {
-        root.update(cx, |root, cx| {
-            root.side_views
-                .instance(SideViewId::Nav)
-                .unwrap()
-                .update(cx, |view, _| view.replace_state_for_test(updated.clone()));
-        });
-    });
+    // 不调用外部 flush：写线程排水后由同一 TrayQuit 入口重试原关闭链。
     tray_quit_until_closed(&root, &mut window, cx);
+    assert!(root.read_with(cx, |root, _| root.close_completed));
     drop(root);
     cx.update(|_| {});
     runtime.shutdown(ControlPlaneCleanup::Succeeded).unwrap();
 
     let mut store = WorkspaceDatabase::open(&paths).unwrap();
     assert_eq!(store.load_project_snapshot().unwrap(), expected);
-    assert_eq!(
-        store.sidebar_state().unwrap().unwrap().state,
-        expected_sidebar,
-        "重试不得让容量一通道中的旧侧栏终态覆盖新编辑"
-    );
-    let stored = store.view_state(&key, &registry).unwrap().unwrap();
-    assert_eq!(
-        stored.state.state()["scroll"],
-        serde_json::json!(84.0),
-        "重试不得让旧 SideView 终态覆盖关闭失败后的修改"
-    );
 }
 
 #[gpui::test]
@@ -1643,4 +1645,133 @@ fn session_end_uses_the_same_close_chain_as_tray_quit(cx: &mut TestAppContext) {
         std::thread::sleep(Duration::from_millis(10));
     }
     panic!("SessionEndRequested 必须走统一关闭链");
+}
+
+/// 正常应用退出在最终冲刷前执行一次退出卸载，失败经通知与审计可见。
+#[gpui::test]
+fn application_exit_runs_hook_uninstall_before_final_flush(cx: &mut TestAppContext) {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct FakeExit {
+        calls: Arc<AtomicUsize>,
+        failing: bool,
+    }
+    impl crate::ai_hook::HookExitPort for FakeExit {
+        fn shutdown_and_uninstall(&self) -> crate::ai_hook::HookExitReport {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            if self.failing {
+                crate::ai_hook::HookExitReport {
+                    failures: vec![slterm_settings::AgentHook::Claude],
+                    ..Default::default()
+                }
+            } else {
+                crate::ai_hook::HookExitReport::default()
+            }
+        }
+    }
+
+    let temp = tempfile::tempdir().unwrap();
+    let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
+    let (events, _event_rx) = std::sync::mpsc::sync_channel(64);
+    let runtime = WorkspaceWriterRuntime::start_at(&paths, events).unwrap();
+    let persistence =
+        AppRootPersistence::load_with_previous_run(&paths, Some(runtime.client()), None);
+    let (root, mut window, _state) = open_root_with_persistence(cx, persistence);
+    add_project(&root, &mut window, PROJECT_A, "D:/work/a");
+    new_terminal(&root, &mut window, PROJECT_A, GROUP_A, TERMINAL_A);
+    flush_when_ready(&runtime.client());
+    let calls = Arc::new(AtomicUsize::new(0));
+    let audit = crate::audit::test_support::capture_events();
+    root.update(cx, |root, _| {
+        root.hooks_exit = Some(Arc::new(FakeExit {
+            calls: Arc::clone(&calls),
+            failing: true,
+        }));
+    });
+    crate::notify::reset_in_app_notices_for_test();
+
+    let closed =
+        window.update(|window, cx| root.update(cx, |root, cx| root.request_close(window, cx)));
+    assert!(!matches!(closed, CloseRequestResult::Rejected(_)));
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
+    loop {
+        window.run_until_parked();
+        if root.read_with(cx, |root, _| root.close_completed) {
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "等待应用关闭超时");
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+    assert_eq!(calls.load(Ordering::SeqCst), 1, "退出卸载必须恰好执行一次");
+    root.update(cx, |root, cx| root.poll_in_app_notices(cx));
+    assert!(
+        root.read_with(cx, |root, _| !root.in_app_notices.is_empty()),
+        "退出卸载失败必须产生应用内通知"
+    );
+    let audit = audit.text();
+    assert!(audit.contains("hook_exit_uninstall"), "{audit}");
+    assert!(
+        audit.contains("result=\"suspended\"") || audit.contains("result=suspended"),
+        "{audit}"
+    );
+    let _ = runtime.shutdown(ControlPlaneCleanup::Succeeded);
+}
+
+/// 自动保存决定只覆盖关闭集合内视图，布局外脏正文不得制造 UnexpectedDecision。
+#[gpui::test]
+fn application_close_autosave_decisions_are_limited_to_closing_views(cx: &mut TestAppContext) {
+    let (root, mut window, _state) = open_root(cx);
+    add_project(&root, &mut window, PROJECT_A, "D:/work/a");
+    new_terminal(&root, &mut window, PROJECT_A, GROUP_A, TERMINAL_A);
+    let orphan =
+        slterm_document::DocumentId::from_str("018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0e2a").unwrap();
+    window.update(|_window, cx| {
+        root.update(cx, |root, _cx| {
+            root.documents
+                .open(
+                    orphan,
+                    slterm_path::ResolvedPath::new(
+                        slterm_path::CanonicalPath::new("D:/work/orphan.txt".to_owned()).unwrap(),
+                        None,
+                    ),
+                    ropey::Rope::from_str("text"),
+                    slterm_document::TextStateId::from_str("018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0f01")
+                        .unwrap(),
+                    std::sync::Arc::from(b"text".as_slice()),
+                    slterm_document::DocumentMetadata::default(),
+                )
+                .unwrap();
+            root.documents
+                .apply(
+                    slterm_document::EditTransaction {
+                        document_id: orphan,
+                        expected_text_revision: 0,
+                        edits: vec![slterm_document::TextEdit::new(0..1, "T")],
+                        origin: slterm_document::EditOrigin::UserInput,
+                        merge_policy: slterm_document::MergePolicy::Disallowed,
+                    },
+                    slterm_document::TextStateId::from_str("018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0f02")
+                        .unwrap(),
+                    std::time::Instant::now(),
+                )
+                .unwrap();
+        });
+    });
+    cx.update(|cx| {
+        cx.set_global(crate::app_shell::config::Settings {
+            document_autosave: true,
+            ..crate::app_shell::config::Settings::default()
+        });
+    });
+    let closed =
+        window.update(|window, cx| root.update(cx, |root, cx| root.request_close(window, cx)));
+    assert!(
+        matches!(closed, CloseRequestResult::Completed),
+        "布局外脏正文不得阻塞关闭: {closed:?}"
+    );
+    root.read_with(cx, |root, _| {
+        assert!(root.close_completed);
+        assert!(root.close_decision.is_none(), "自动保存不需要决定面");
+    });
+    let _ = _state;
 }

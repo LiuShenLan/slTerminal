@@ -52,11 +52,48 @@ pub(super) enum CloseDecisionScope {
 pub(super) struct PendingCloseDecision {
     scope: CloseDecisionScope,
     dirty_documents: Vec<DocumentId>,
+    /// 决定面打开时刻的正文代次；内容变化后旧决定必须重新取得。
+    dirty_revisions: Vec<(DocumentId, u64)>,
+    /// 决定面打开时刻的授权代次；授权变化后旧决定同样失配。
+    authorization_generation: u64,
     /// 本次关闭涉及的、存在未提交草稿的 Hooks 面板。
     hooks_panels: Vec<PanelId>,
     hooks_dirty: bool,
     focus_handle: FocusHandle,
     registration: FocusRegistration,
+}
+
+/// 决定面文件名列表：项目相对路径，最多 10 个，其余计入额外数量。
+pub(super) fn close_decision_file_labels(
+    snapshot: &slterm_workspace::ProjectSnapshot,
+    registry: &slterm_document::DocumentRegistry,
+    ids: &[DocumentId],
+) -> (Vec<String>, usize) {
+    let mut labels = Vec::new();
+    for id in ids {
+        let Some(session) = registry.session(*id) else {
+            continue;
+        };
+        let path = session.location().canonical_path().as_path();
+        let project_root = snapshot
+            .registry()
+            .projects()
+            .iter()
+            .filter(|project| path.starts_with(project.root().as_path()))
+            .max_by_key(|project| project.root().as_path().components().count())
+            .map(|project| project.root().as_path());
+        let label = match project_root.and_then(|root| path.strip_prefix(root).ok()) {
+            Some(relative) => relative.to_string_lossy().into_owned(),
+            None => path
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_else(|| path.to_string_lossy().into_owned()),
+        };
+        labels.push(label);
+    }
+    let extra = labels.len().saturating_sub(10);
+    labels.truncate(10);
+    (labels, extra)
 }
 
 impl AppRoot {
@@ -97,9 +134,20 @@ impl AppRoot {
             let _ = self.focus_manager.unregister(registration.token());
             return Err(error.into());
         }
+        let dirty_revisions = dirty_documents
+            .iter()
+            .filter_map(|id| {
+                self.documents
+                    .session(*id)
+                    .map(|session| (*id, session.text_revision()))
+            })
+            .collect();
+        let authorization_generation = crate::app_shell::authorization::current_generation();
         self.close_decision = Some(PendingCloseDecision {
             scope,
             dirty_documents,
+            dirty_revisions,
+            authorization_generation,
             hooks_panels,
             hooks_dirty,
             focus_handle,
@@ -129,6 +177,18 @@ impl AppRoot {
                     .owner_has_dirty(crate::ai_hook::draft_host::HooksDraftOwner::Panel(*panel))
             })
             .collect()
+    }
+
+    /// 决定面打开后任一最后引用正文的代次变化即视为失配。
+    fn close_decision_is_stale(&self, host: &PendingCloseDecision) -> bool {
+        if crate::app_shell::authorization::current_generation() != host.authorization_generation {
+            return true;
+        }
+        host.dirty_revisions.iter().any(|(id, revision)| {
+            self.documents
+                .session(*id)
+                .is_some_and(|session| session.text_revision() != *revision)
+        })
     }
 
     /// 取消：只收合决定面并恢复原焦点，不触碰任何关闭状态。
@@ -182,6 +242,55 @@ impl AppRoot {
             }
             return Ok(());
         }
+        if self.close_decision_is_stale(&host) {
+            // 旧决定绑定旧正文：不得套用，重新走同一作用域取得新决定。
+            super::events::notify_close_decision_stale(cx);
+            match host.scope {
+                CloseDecisionScope::Application => {
+                    if self.force_exit_after_decisions {
+                        // 强制退出同样绑定代次：重新取得强制退出决定，不转成普通关闭。
+                        self.reopen_force_exit_decisions(window, cx);
+                    } else {
+                        let _ = self.start_application_close(window, cx);
+                    }
+                }
+                CloseDecisionScope::Group {
+                    group_id,
+                    others_only,
+                } => {
+                    let mode = if others_only {
+                        super::batch_close::GroupCloseMode::Others
+                    } else {
+                        super::batch_close::GroupCloseMode::All
+                    };
+                    let _ = self.close_group_from_request(
+                        group_id,
+                        mode,
+                        BTreeMap::new(),
+                        false,
+                        window,
+                        cx,
+                    );
+                }
+                CloseDecisionScope::View { view } => {
+                    if let Err(error) =
+                        self.close_view_from_request(view, BTreeMap::new(), false, window, cx)
+                    {
+                        log::warn!("关闭决定失配后重新关闭失败: {error:?}");
+                        self.notify_close_rejected(super::CloseRejectReason::Internal, cx);
+                    }
+                }
+                CloseDecisionScope::Project { project_id } => {
+                    if let Err(error) = self.remove_project_confirmed(project_id, window, cx) {
+                        log::warn!("关闭决定失配后重新关闭失败: {error:?}");
+                        self.notify_close_rejected(super::CloseRejectReason::Internal, cx);
+                    }
+                }
+                CloseDecisionScope::SettingsOverlay
+                | CloseDecisionScope::RelocateProject { .. } => {}
+            }
+            return Ok(());
+        }
         let decisions = host
             .dirty_documents
             .iter()
@@ -194,41 +303,28 @@ impl AppRoot {
                 (*id, decision)
             })
             .collect::<BTreeMap<_, _>>();
-        if choice == CloseDecisionChoice::Discard {
-            match &host.scope {
-                CloseDecisionScope::Application => {
-                    self.discard_all_hooks_drafts_for_close(cx);
-                }
-                CloseDecisionScope::Group { .. } | CloseDecisionScope::View { .. } => {
-                    for panel in &host.hooks_panels {
-                        self.discard_panel_hooks_for_close(*panel, cx);
-                    }
-                }
-                CloseDecisionScope::Project { project_id } => {
-                    self.discard_project_hooks_drafts_for_close(*project_id, cx);
-                }
-                CloseDecisionScope::SettingsOverlay => {
-                    self.discard_hooks_owner_for_close(
-                        crate::ai_hook::draft_host::HooksDraftOwner::Overlay,
-                        cx,
-                    );
-                }
-                CloseDecisionScope::RelocateProject { project_id } => {
-                    self.discard_project_hooks_drafts_for_close(*project_id, cx);
-                }
-            }
-        }
+        let discard_hooks = choice == CloseDecisionChoice::Discard;
         match host.scope {
             CloseDecisionScope::Application => {
                 if self.force_exit_after_decisions {
+                    // 草稿只在归档成功后清除；失败转紧急退出时保留。
+                    self.force_exit_hooks_discard = discard_hooks;
                     self.continue_force_exit_with_decisions(decisions, window, cx);
                     return Ok(());
                 }
                 match self.start_application_close_with_decisions(decisions, true, window, cx) {
+                    Ok(
+                        super::application_close::ApplicationCloseStart::Completed
+                        | super::application_close::ApplicationCloseStart::Started,
+                    ) => {
+                        if discard_hooks {
+                            self.discard_all_hooks_drafts_for_close(cx);
+                        }
+                    }
+                    Ok(super::application_close::ApplicationCloseStart::Deferred) => {}
                     Ok(super::application_close::ApplicationCloseStart::Rejected(reason)) => {
                         self.notify_close_rejected(reason, cx);
                     }
-                    Ok(_) => {}
                     Err(error) => {
                         log::warn!("应用关闭仍缺少文档决定: {error}");
                         super::events::notify_application_close_decision_required(
@@ -247,13 +343,30 @@ impl AppRoot {
                 } else {
                     super::batch_close::GroupCloseMode::All
                 };
-                self.close_group_from_request(group_id, mode, decisions, window, cx)?;
+                self.close_group_from_request(
+                    group_id,
+                    mode,
+                    decisions,
+                    discard_hooks,
+                    window,
+                    cx,
+                )?;
+                if discard_hooks {
+                    for panel in &host.hooks_panels {
+                        self.discard_panel_hooks_for_close(*panel, cx);
+                    }
+                }
             }
             CloseDecisionScope::View { view } => {
-                self.close_view_from_request(view, decisions, window, cx)?;
+                self.close_view_from_request(view, decisions, discard_hooks, window, cx)?;
+                if discard_hooks {
+                    for panel in &host.hooks_panels {
+                        self.discard_panel_hooks_for_close(*panel, cx);
+                    }
+                }
             }
             CloseDecisionScope::Project { project_id } => {
-                let allow_hooks_discard = choice == CloseDecisionChoice::Discard;
+                let allow_hooks_discard = discard_hooks;
                 self.remove_project_with_decisions(
                     project_id,
                     decisions,
@@ -261,16 +374,28 @@ impl AppRoot {
                     window,
                     cx,
                 )?;
+                if discard_hooks {
+                    self.discard_project_hooks_drafts_for_close(project_id, cx);
+                }
             }
             CloseDecisionScope::SettingsOverlay => {
-                self.close_settings_overlay(window, cx)?;
+                self.close_settings_overlay(discard_hooks, window, cx)?;
+                if discard_hooks {
+                    self.discard_hooks_owner_for_close(
+                        crate::ai_hook::draft_host::HooksDraftOwner::Overlay,
+                        cx,
+                    );
+                }
             }
             CloseDecisionScope::RelocateProject { project_id } => {
-                // 丢弃分支已清除草稿；保存按钮在草稿存在时禁用，不会走到这里。
+                // 保存按钮在草稿存在时禁用；丢弃也只在此关闭被接受后清草稿。
                 if let Some((pending_id, target)) = self.pending_project_relocation.take()
                     && pending_id == project_id
                 {
-                    self.relocate_project_from_request(project_id, target, cx)?;
+                    self.relocate_project_from_request(project_id, target, discard_hooks, cx)?;
+                    if discard_hooks {
+                        self.discard_project_hooks_drafts_for_close(project_id, cx);
+                    }
                 }
             }
         }
@@ -288,6 +413,8 @@ impl AppRoot {
                 &[("count", &count.to_string())],
             )
         });
+        let (file_labels, extra_files) =
+            close_decision_file_labels(&self.snapshot, &self.documents, &host.dirty_documents);
         let relocation = matches!(host.scope, CloseDecisionScope::RelocateProject { .. });
         let hooks_note = host.hooks_dirty.then(|| {
             if relocation {
@@ -371,6 +498,23 @@ impl AppRoot {
                     .text_color(cx.theme().muted_foreground)
                     .child(detail)
             }))
+            .children(file_labels.into_iter().enumerate().map(|(index, label)| {
+                div()
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .debug_selector(move || format!("close-decision-file-{index}"))
+                    .child(label)
+            }))
+            .children((extra_files > 0).then(|| {
+                div()
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .debug_selector(|| "close-decision-file-more".to_owned())
+                    .child(language.format(
+                        Message::EditorCloseMore,
+                        &[("count", &extra_files.to_string())],
+                    ))
+            }))
             .children(
                 hooks_note.map(|note| div().text_xs().text_color(cx.theme().danger).child(note)),
             )
@@ -408,4 +552,90 @@ pub(super) fn decision_button(
         .on_mouse_down(MouseButton::Left, on_click)
         .child(label)
         .into_any_element()
+}
+
+#[cfg(test)]
+mod close_decision_label_tests {
+    use std::str::FromStr;
+
+    use ropey::Rope;
+    use slterm_document::{DocumentId, DocumentMetadata, DocumentRegistry, TextStateId};
+    use slterm_path::{CanonicalPath, ResolvedPath};
+    use slterm_workspace::{ProjectId, ProjectRegistry, ProjectSnapshot};
+
+    use super::close_decision_file_labels;
+
+    fn fixture(count: usize) -> (ProjectSnapshot, DocumentRegistry, Vec<DocumentId>) {
+        let project = ProjectId::from_str("018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0e2b").unwrap();
+        let mut projects = ProjectRegistry::new();
+        projects
+            .add_project(project, CanonicalPath::new("D:/work".to_owned()).unwrap())
+            .unwrap();
+        let mut snapshot = ProjectSnapshot::restore(projects, Vec::new()).unwrap();
+        let group = snapshot
+            .registry()
+            .project(project)
+            .unwrap()
+            .layout()
+            .group_ids()
+            .first()
+            .copied();
+        assert!(group.is_none(), "空项目不应有组");
+        let group =
+            slterm_workspace::PanelGroupId::from_str("018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0a2a")
+                .unwrap();
+        let mut registry = DocumentRegistry::new();
+        let mut ids = Vec::new();
+        for index in 0..count {
+            let id = DocumentId::from_str(&format!(
+                "018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0e{:02x}",
+                index + 1
+            ))
+            .unwrap();
+            let relative = if index == 1 {
+                format!("sub/file{index}.txt")
+            } else {
+                format!("file{index}.txt")
+            };
+            let location = ResolvedPath::new(
+                CanonicalPath::new(format!("D:/work/{relative}")).unwrap(),
+                None,
+            );
+            registry
+                .open(
+                    id,
+                    location.clone(),
+                    Rope::from_str("text"),
+                    TextStateId::from_str(&format!(
+                        "018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0f{:02x}",
+                        index + 1
+                    ))
+                    .unwrap(),
+                    std::sync::Arc::from(b"text".as_slice()),
+                    DocumentMetadata::default(),
+                )
+                .unwrap();
+            snapshot = snapshot
+                .with_opened_document(project, group, id, location)
+                .unwrap()
+                .0;
+            ids.push(id);
+        }
+        (snapshot, registry, ids)
+    }
+
+    /// 文件名列表按项目相对路径展示，最多 10 个，其余计数。
+    #[test]
+    fn labels_are_project_relative_and_capped_at_ten() {
+        let (snapshot, registry, ids) = fixture(12);
+        let (labels, extra) = close_decision_file_labels(&snapshot, &registry, &ids);
+        assert_eq!(labels.len(), 10, "最多展示 10 个文件");
+        assert_eq!(extra, 2, "其余文件计入等 N 个");
+        assert_eq!(labels[0], "file0.txt");
+        assert!(
+            labels[1].ends_with("file1.txt") && labels[1].contains("sub"),
+            "子目录文件必须保留相对路径: {}",
+            labels[1]
+        );
+    }
 }

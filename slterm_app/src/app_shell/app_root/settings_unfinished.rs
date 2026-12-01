@@ -23,11 +23,18 @@ pub(super) fn render_unfinished_panel(
     cx: &Context<'_, SettingsView>,
 ) -> Option<AnyElement> {
     let root_entity = root.upgrade()?;
-    let (rows, damaged) = {
+    let (rows, damaged, pending_hooks) = {
         let root = root_entity.read(cx);
-        (root.close_failure_rows(), root.damaged_side_view_ids())
+        (
+            root.close_failure_rows(),
+            root.damaged_side_view_ids(),
+            root.agent_hook_uninstall_pending
+                .iter()
+                .copied()
+                .collect::<Vec<_>>(),
+        )
     };
-    if rows.is_empty() && damaged.is_empty() {
+    if rows.is_empty() && damaged.is_empty() && pending_hooks.is_empty() {
         return None;
     }
     let language = cx.global::<crate::app_shell::config::Settings>().language;
@@ -43,6 +50,43 @@ pub(super) fn render_unfinished_panel(
                 .text_color(cx.theme().muted_foreground)
                 .child(language.text(Message::SettingsUnfinishedTitle)),
         );
+    if !pending_hooks.is_empty() {
+        panel = panel.child(
+            div()
+                .text_xs()
+                .text_color(cx.theme().muted_foreground)
+                .child(language.text(Message::SettingsUnfinishedHookUninstallTitle)),
+        );
+        panel = panel.child(
+            div()
+                .text_xs()
+                .text_color(cx.theme().muted_foreground)
+                .child(language.text(Message::SettingsUnfinishedHookUninstallBody)),
+        );
+        for (index, hook) in pending_hooks.into_iter().enumerate() {
+            panel = panel.child(
+                div()
+                    .id(("settings-unfinished-hook", index))
+                    .debug_selector(move || format!("settings-unfinished-hook-{index}"))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .p_2()
+                    .rounded_md()
+                    .border_1()
+                    .border_color(cx.theme().border)
+                    .child(div().text_sm().child(hook.label()))
+                    .child(hook_uninstall_retry_button(
+                        &root_entity.downgrade(),
+                        hook,
+                        index,
+                        cx,
+                    )),
+            );
+        }
+    }
     if !rows.is_empty() {
         panel = panel.child(
             div()
@@ -117,6 +161,43 @@ pub(super) fn render_unfinished_panel(
             .child(div().h(ui::px(1.0)).w_full().bg(cx.theme().border))
             .into_any_element(),
     )
+}
+
+fn hook_uninstall_retry_button(
+    root: &WeakEntity<AppRoot>,
+    hook: slterm_settings::AgentHook,
+    index: usize,
+    cx: &Context<'_, SettingsView>,
+) -> AnyElement {
+    let language = cx.global::<crate::app_shell::config::Settings>().language;
+    let root = root.clone();
+    div()
+        .id(gpui::ElementId::Name(
+            format!("settings-unfinished-hook-retry-{index}").into(),
+        ))
+        .debug_selector(move || format!("settings-unfinished-hook-retry-{index}"))
+        .self_end()
+        .px_2()
+        .py_1()
+        .rounded_md()
+        .border_1()
+        .border_color(cx.theme().border)
+        .text_sm()
+        .cursor_pointer()
+        .hover(|button| button.bg(cx.theme().list_hover))
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |view, _, _window, cx| {
+                view.unfinished_reset_confirm = None;
+                let Some(root) = root.upgrade() else {
+                    return;
+                };
+                root.update(cx, |root, cx| root.retry_agent_hook_uninstall(hook, cx));
+                cx.notify();
+            }),
+        )
+        .child(language.text(Message::SettingsUnfinishedRetry))
+        .into_any_element()
 }
 
 fn row_label(label: &CloseFailureLabel, language: crate::i18n::UiLanguage) -> String {

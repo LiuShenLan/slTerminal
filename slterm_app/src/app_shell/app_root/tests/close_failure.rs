@@ -5,6 +5,7 @@ use super::project_close::remove_project;
 use super::*;
 use crate::app_shell::app_root::CloseRejectReason;
 use crate::app_shell::app_root::close_failure::{CloseFailureMode, ForceExitPrompt};
+use std::time::Instant;
 
 #[gpui::test]
 fn failed_project_cleanup_opens_close_failure_modal_and_postpone_suppresses_it(
@@ -301,4 +302,297 @@ fn application_close_with_unfinished_facts_returns_typed_rejection_and_applicati
         .execute_batch("DROP TRIGGER reject_close_completed")
         .unwrap();
     runtime.shutdown(ControlPlaneCleanup::Succeeded).unwrap();
+}
+
+/// 强制退出在归档成功后执行退出卸载；归档失败转紧急退出时不卸载。
+#[gpui::test]
+fn force_exit_runs_hook_uninstall_after_archive(cx: &mut TestAppContext) {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct FakeExit {
+        calls: Arc<AtomicUsize>,
+    }
+    impl crate::ai_hook::HookExitPort for FakeExit {
+        fn shutdown_and_uninstall(&self) -> crate::ai_hook::HookExitReport {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            crate::ai_hook::HookExitReport::default()
+        }
+    }
+
+    let temp = tempfile::tempdir().unwrap();
+    let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
+    let (events, _event_rx) = std::sync::mpsc::sync_channel(64);
+    let runtime = WorkspaceWriterRuntime::start_at(&paths, events).unwrap();
+    let persistence =
+        AppRootPersistence::load_with_previous_run(&paths, Some(runtime.client()), None);
+    let (root, mut window, _state) = open_root_with_persistence(cx, persistence);
+    add_project(&root, &mut window, PROJECT_A, "D:/work/a");
+    flush_when_ready(&runtime.client());
+    let calls = Arc::new(AtomicUsize::new(0));
+    window
+        .update(|window, cx| {
+            root.update(cx, |root, cx| {
+                root.hooks_exit = Some(Arc::new(FakeExit {
+                    calls: Arc::clone(&calls),
+                }));
+                root.open_close_failure(CloseFailureMode::Application, window, cx)
+            })
+        })
+        .unwrap();
+    window.update(|window, cx| {
+        root.update(cx, |root, cx| root.request_force_exit(window, cx));
+    });
+    window.run_until_parked();
+    assert_eq!(
+        calls.load(Ordering::SeqCst),
+        1,
+        "强制退出归档成功后必须执行一次退出卸载"
+    );
+    let _ = runtime.shutdown(ControlPlaneCleanup::Succeeded);
+}
+
+/// 应用关闭提交失败保留窗口、进入唯一失败面，并可从同一行重试完成。
+#[gpui::test]
+fn application_close_commit_failure_stays_in_failure_surface_and_retries(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
+    let (events, _event_rx) = std::sync::mpsc::sync_channel(64);
+    let runtime = WorkspaceWriterRuntime::start_at(&paths, events).unwrap();
+    let persistence =
+        AppRootPersistence::load_with_previous_run(&paths, Some(runtime.client()), None);
+    let (root, mut window, _state) = open_root_with_persistence(cx, persistence);
+    add_project(&root, &mut window, PROJECT_A, "D:/work/a");
+    flush_when_ready(&runtime.client());
+    let fault = rusqlite::Connection::open(paths.workspace_db_path()).unwrap();
+    fault
+        .execute_batch(
+            "CREATE TRIGGER reject_close_insert BEFORE INSERT ON close_intents \
+             BEGIN SELECT RAISE(ABORT, 'injected commit failure'); END;",
+        )
+        .unwrap();
+
+    let closed =
+        window.update(|window, cx| root.update(cx, |root, cx| root.request_close(window, cx)));
+    assert!(!matches!(closed, CloseRequestResult::Completed));
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
+    loop {
+        window.run_until_parked();
+        if root.read_with(cx, |root, _| {
+            root.close_failure_rows().iter().any(|row| {
+                matches!(
+                    row.target,
+                    super::super::close_failure::CloseFailureTarget::Application
+                )
+            })
+        }) {
+            break;
+        }
+        assert!(Instant::now() < deadline, "等待应用关闭失败事实超时");
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+    assert!(!root.read_with(cx, |root, _| root.close_completed));
+    window.update(|window, cx| {
+        root.update(cx, |root, cx| root.poll_close_failure(window, cx));
+    });
+    draw_frame(&mut window);
+    assert!(
+        window.debug_bounds("close-failure-dialog").is_some(),
+        "应用关闭失败必须打开唯一决定面"
+    );
+    assert!(
+        window.debug_bounds("close-failure-force").is_some(),
+        "应用关闭失败必须提供强制退出"
+    );
+
+    fault
+        .execute_batch("DROP TRIGGER reject_close_insert")
+        .unwrap();
+    window.update(|window, cx| {
+        root.update(cx, |root, cx| {
+            root.retry_close_failure_target(
+                super::super::close_failure::CloseFailureTarget::Application,
+                window,
+                cx,
+            );
+        });
+    });
+    let deadline = Instant::now() + std::time::Duration::from_secs(8);
+    loop {
+        window.run_until_parked();
+        if root.read_with(cx, |root, _| root.close_completed) {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "等待应用关闭重试完成超时: {:?}",
+            root.read_with(cx, |root, _| root.close_failure_rows())
+        );
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+    // 完成后退出的阶段推进不再属于失败事实；只允许仍在途的进度行。
+    assert!(
+        root.read_with(cx, |root, _| !root.close_failure_rows().iter().any(|row| {
+            !row.running
+                && matches!(
+                    row.target,
+                    super::super::close_failure::CloseFailureTarget::Application
+                )
+        })),
+        "{:?}",
+        root.read_with(cx, |root, _| root.close_failure_rows())
+    );
+    let _ = runtime.shutdown(ControlPlaneCleanup::Succeeded);
+}
+
+/// Deferred 应用关闭恢复遇到非决定错误必须显式可见，且不得静默停止关闭。
+#[gpui::test]
+fn deferred_application_close_resume_failure_is_visible(cx: &mut TestAppContext) {
+    let (root, mut window, _state) = open_root(cx);
+    let orphan =
+        slterm_document::DocumentId::from_str("018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0e2a").unwrap();
+    window.update(|window, cx| {
+        root.update(cx, |root, cx| {
+            // 布局外的脏 Document 携带决定：收集必须报 UnexpectedDecision。
+            root.documents
+                .open(
+                    orphan,
+                    slterm_path::ResolvedPath::new(
+                        slterm_path::CanonicalPath::new("D:/work/orphan.txt".to_owned()).unwrap(),
+                        None,
+                    ),
+                    ropey::Rope::from_str("text"),
+                    slterm_document::TextStateId::from_str("018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0f01")
+                        .unwrap(),
+                    std::sync::Arc::from(b"text".as_slice()),
+                    slterm_document::DocumentMetadata::default(),
+                )
+                .unwrap();
+            root.documents
+                .apply(
+                    slterm_document::EditTransaction {
+                        document_id: orphan,
+                        expected_text_revision: 0,
+                        edits: vec![slterm_document::TextEdit::new(0..1, "T")],
+                        origin: slterm_document::EditOrigin::UserInput,
+                        merge_policy: slterm_document::MergePolicy::Disallowed,
+                    },
+                    slterm_document::TextStateId::from_str("018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0f02")
+                        .unwrap(),
+                    std::time::Instant::now(),
+                )
+                .unwrap();
+            let _ = crate::notify::drain_in_app_notices();
+            root.pending_application_close = Some(window.window_handle());
+            root.pending_application_close_decisions
+                .insert(orphan, slterm_workspace::CloseDecision::Save);
+            root.resume_pending_application_close(cx);
+        });
+    });
+    root.read_with(cx, |root, _| {
+        assert!(
+            root.pending_application_close.is_none(),
+            "恢复入口应先清除挂起退出"
+        );
+    });
+    window.run_until_parked();
+    let notices = crate::notify::drain_in_app_notices();
+    assert_eq!(notices.len(), 1, "恢复失败必须产生一条可见提示");
+    assert!(
+        !notices[0].text.contains('0'),
+        "非决定错误不得提示 0 个文件: {}",
+        notices[0].text
+    );
+    root.read_with(cx, |root, _| {
+        assert!(!root.close_in_progress);
+        assert!(root.application_close.is_none());
+    });
+    let _ = _state;
+}
+
+/// 强制退出归档失败转紧急退出：不卸载 Hooks，且保留用户草稿。
+#[gpui::test]
+fn force_exit_archive_failure_keeps_hooks_drafts_and_skips_uninstall(cx: &mut TestAppContext) {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct FakeExit {
+        calls: Arc<AtomicUsize>,
+    }
+    impl crate::ai_hook::HookExitPort for FakeExit {
+        fn shutdown_and_uninstall(&self) -> crate::ai_hook::HookExitReport {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            crate::ai_hook::HookExitReport::default()
+        }
+    }
+
+    let temp = tempfile::tempdir().unwrap();
+    let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
+    std::fs::create_dir_all(paths.local_root()).unwrap();
+    // 归档目录位置被普通文件占用：整库归档必然失败。
+    std::fs::write(paths.local_root().join("recovery-abandon"), b"blocked").unwrap();
+    let (events, _event_rx) = std::sync::mpsc::sync_channel(64);
+    let runtime = WorkspaceWriterRuntime::start_at(&paths, events).unwrap();
+    let persistence =
+        AppRootPersistence::load_with_previous_run(&paths, Some(runtime.client()), None);
+    let (root, mut window, _state) = open_root_with_persistence(cx, persistence);
+    add_project(&root, &mut window, PROJECT_A, "D:/work/a");
+    flush_when_ready(&runtime.client());
+    let calls = Arc::new(AtomicUsize::new(0));
+    window
+        .update(|window, cx| {
+            root.update(cx, |root, cx| {
+                use crate::ai_hook::draft_host::{
+                    HooksDraft, HooksDraftKey, HooksDraftLayer, HooksDraftOwner,
+                };
+                let mut draft = HooksDraft::loaded(None, "{}".to_owned(), serde_json::json!({}));
+                draft.set_text(r#"{"hooks":{}}"#);
+                root.hook_drafts.insert(
+                    HooksDraftKey {
+                        owner: HooksDraftOwner::Overlay,
+                        agent: slterm_agents::AgentKind::Claude,
+                        layer: HooksDraftLayer::User,
+                    },
+                    draft,
+                );
+                root.hooks_exit = Some(Arc::new(FakeExit {
+                    calls: Arc::clone(&calls),
+                }));
+                root.open_close_failure(CloseFailureMode::Application, window, cx)
+            })
+        })
+        .unwrap();
+    window.update(|window, cx| {
+        root.update(cx, |root, cx| root.request_force_exit(window, cx));
+    });
+    root.read_with(cx, |root, _| {
+        assert_eq!(root.force_exit_prompt, ForceExitPrompt::Normal);
+        assert!(root.close_decision.is_some(), "脏 Hooks 草稿必须先取得决定");
+    });
+    window.update(|window, cx| {
+        let _ = root.update(cx, |root, cx| {
+            root.resolve_close_decision(
+                crate::app_shell::app_root::close_decision::CloseDecisionChoice::Discard,
+                window,
+                cx,
+            )
+        });
+    });
+    window.run_until_parked();
+    root.read_with(cx, |root, _| {
+        assert_eq!(
+            root.force_exit_prompt,
+            ForceExitPrompt::EmergencyConfirm,
+            "归档失败必须转入紧急退出确认"
+        );
+        assert!(
+            root.hook_drafts.dirty_drafts().next().is_some(),
+            "归档失败时不得清除 Hooks 草稿"
+        );
+    });
+    assert_eq!(calls.load(Ordering::SeqCst), 0, "归档失败不得执行退出卸载");
+    window.update(|window, cx| {
+        root.update(cx, |root, cx| root.confirm_emergency_exit(window, cx));
+    });
+    assert_eq!(calls.load(Ordering::SeqCst), 0, "紧急退出不执行退出卸载");
+    let _ = runtime.shutdown(ControlPlaneCleanup::Succeeded);
+    let _ = _state;
 }

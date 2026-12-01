@@ -68,22 +68,7 @@ impl AppRoot {
     ) -> CloseRequestResult {
         // Hooks 草稿没有自动保存通道：只要存在未提交编辑就先进入决定面。
         if self.hook_drafts.dirty_drafts().next().is_some() {
-            let closing = self
-                .snapshot
-                .registry()
-                .projects()
-                .iter()
-                .flat_map(|project| project.layout().view_keys())
-                .collect::<Vec<_>>();
-            let dirty_documents = self.dirty_documents_for_views(&closing).unwrap_or_default();
-            if let Err(error) = self.open_close_decision(
-                super::close_decision::CloseDecisionScope::Application,
-                dirty_documents,
-                Vec::new(),
-                true,
-                window,
-                cx,
-            ) {
+            if let Err(error) = self.open_application_close_decision(window, cx) {
                 log::warn!("应用关闭决定面打开失败: {error:?}");
                 super::events::notify_hooks_draft_close_pending(cx);
             }
@@ -94,34 +79,53 @@ impl AppRoot {
             Ok(ApplicationCloseStart::Started) => CloseRequestResult::Started,
             Ok(ApplicationCloseStart::Deferred) => CloseRequestResult::Deferred,
             Ok(ApplicationCloseStart::Rejected(reason)) => CloseRequestResult::Rejected(reason),
-            Err(error) => {
-                log::warn!("application close requires document decisions: {error}");
-                let closing = self
-                    .snapshot
-                    .registry()
-                    .projects()
-                    .iter()
-                    .flat_map(|project| project.layout().view_keys())
-                    .collect::<Vec<_>>();
-                let dirty_documents = self.dirty_documents_for_views(&closing).unwrap_or_default();
-                let hooks_dirty = self.hook_drafts.dirty_drafts().next().is_some();
-                if let Err(open_error) = self.open_close_decision(
-                    super::close_decision::CloseDecisionScope::Application,
-                    dirty_documents.clone(),
-                    Vec::new(),
-                    hooks_dirty,
-                    window,
-                    cx,
-                ) {
+            // 只有缺少决定才进入决定面；其余关闭错误走 typed 提示。
+            Err(slterm_workspace::DocumentCloseError::MissingDecision(_)) => {
+                log::warn!("application close requires document decisions");
+                if let Err(open_error) = self.open_application_close_decision(window, cx) {
                     log::warn!("应用关闭决定面打开失败: {open_error:?}");
-                    super::events::notify_application_close_decision_required(
-                        dirty_documents.len(),
-                        cx,
-                    );
+                    super::events::notify_close_rejected(CloseRejectReason::Internal, cx);
                 }
                 CloseRequestResult::Rejected(CloseRejectReason::DecisionRequired)
             }
+            Err(error) => {
+                log::warn!("application close failed before start: {error}");
+                super::events::notify_close_rejected(CloseRejectReason::Internal, cx);
+                CloseRequestResult::Rejected(CloseRejectReason::Internal)
+            }
         }
+    }
+
+    /// 应用关闭决定面：脏文档列表与 Hooks 草稿事实同一时刻从布局派生。
+    fn open_application_close_decision(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) -> Result<(), super::commands::AppRootError> {
+        let closing = self
+            .snapshot
+            .registry()
+            .projects()
+            .iter()
+            .flat_map(|project| project.layout().view_keys())
+            .collect::<Vec<_>>();
+        let dirty_documents = match self.dirty_documents_for_views(&closing) {
+            Ok(documents) => documents,
+            Err(error) => {
+                log::warn!("应用关闭脏文档收集失败: {error}");
+                super::events::notify_close_rejected(CloseRejectReason::Internal, cx);
+                return Ok(());
+            }
+        };
+        let hooks_dirty = self.hook_drafts.dirty_drafts().next().is_some();
+        self.open_close_decision(
+            super::close_decision::CloseDecisionScope::Application,
+            dirty_documents,
+            Vec::new(),
+            hooks_dirty,
+            window,
+            cx,
+        )
     }
 
     /// 带显式 Document 决定的应用关闭；缺决定只返回错误，不弹任何交互。
@@ -253,6 +257,7 @@ impl AppRoot {
         {
             return Ok(ApplicationCloseStart::Rejected(CloseRejectReason::Internal));
         }
+        self.hook_exit_ran = false;
         self.application_close = Some(ApplicationClose {
             coordinator,
             persisted: registration,
@@ -360,11 +365,35 @@ impl AppRoot {
         cx.defer(move |cx| {
             let _ = window.update(cx, |_, window, cx| {
                 let _ = root.update(cx, |root, cx| {
-                    let _ =
-                        root.start_application_close_with_decisions(decisions, true, window, cx);
+                    root.resume_application_close_after_inflight(decisions, window, cx);
                 });
             });
         });
+    }
+
+    /// Deferred 恢复入口：传播关闭错误，缺决定时重新打开决定面。
+    fn resume_application_close_after_inflight(
+        &mut self,
+        decisions: std::collections::BTreeMap<DocumentId, CloseDecision>,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        match self.start_application_close_with_decisions(decisions, true, window, cx) {
+            Ok(ApplicationCloseStart::Rejected(reason)) => {
+                self.notify_close_rejected(reason, cx);
+            }
+            Ok(_) => {}
+            Err(slterm_workspace::DocumentCloseError::MissingDecision(_)) => {
+                if let Err(error) = self.open_application_close_decision(window, cx) {
+                    log::warn!("Deferred 应用关闭重新取决定失败: {error:?}");
+                    self.notify_close_rejected(CloseRejectReason::Internal, cx);
+                }
+            }
+            Err(error) => {
+                log::warn!("Deferred 应用关闭恢复失败: {error}");
+                self.notify_close_rejected(CloseRejectReason::Internal, cx);
+            }
+        }
     }
 
     fn collect_application_documents(
@@ -378,9 +407,6 @@ impl AppRoot {
                 .is_some_and(|session| session.is_dirty())
         });
         self.sync_document_autosave_enabled(cx);
-        for id in self.document_autosave.on_exit(&self.documents) {
-            decisions.entry(id).or_insert(CloseDecision::Save);
-        }
         let closing = self
             .snapshot
             .registry()
@@ -388,6 +414,13 @@ impl AppRoot {
             .iter()
             .flat_map(|project| project.layout().view_keys())
             .collect::<Vec<_>>();
+        // 自动保存只补关闭集合内的真实 Document，布局外正文不产生决定。
+        let scope_documents = slterm_workspace::documents_in_views(&closing);
+        for id in self.document_autosave.on_exit(&self.documents) {
+            if scope_documents.contains(&id) {
+                decisions.entry(id).or_insert(CloseDecision::Save);
+            }
+        }
         slterm_workspace::collect_document_close(
             &self.snapshot,
             &self.documents,
@@ -441,17 +474,17 @@ impl AppRoot {
                 if let Some(close) = self.application_close.as_mut() {
                     let _ = close.coordinator.fail(attempt);
                 }
-                log::warn!("application close recollect requires document decisions: {error}");
-                let count = self
-                    .documents
-                    .ids()
-                    .filter(|id| {
-                        self.documents
-                            .session(*id)
-                            .is_some_and(|session| session.is_dirty())
-                    })
-                    .count();
-                super::events::notify_application_close_decision_required(count, cx);
+                match error {
+                    slterm_workspace::DocumentCloseError::MissingDecision(_) => {
+                        // 旧决定未覆盖新变脏的正文：重新打开决定面取得新决定。
+                        log::warn!("application close recollect requires document decisions");
+                        self.reopen_application_close_decision(cx);
+                    }
+                    error => {
+                        log::warn!("application close recollect failed: {error}");
+                        super::events::notify_close_rejected(CloseRejectReason::Internal, cx);
+                    }
+                }
                 return false;
             }
         };
@@ -487,7 +520,25 @@ impl AppRoot {
         true
     }
 
-    fn retry_application_close(&mut self, cx: &mut Context<'_, Self>) {
+    /// 重收集缺少决定：在下一次 effect 中按最新布局重开决定面，避免重入。
+    fn reopen_application_close_decision(&mut self, cx: &mut Context<'_, Self>) {
+        let Some(window) = self.application_close.as_ref().map(|close| close.window) else {
+            return;
+        };
+        let entity = cx.entity();
+        cx.defer(move |cx| {
+            let _ = window.update(cx, |_, window, cx| {
+                entity.update(cx, |root, cx| {
+                    if let Err(error) = root.open_application_close_decision(window, cx) {
+                        log::warn!("应用关闭重新取决定失败: {error:?}");
+                        super::events::notify_close_rejected(CloseRejectReason::Internal, cx);
+                    }
+                });
+            });
+        });
+    }
+
+    pub(super) fn retry_application_close(&mut self, cx: &mut Context<'_, Self>) {
         if self
             .application_close
             .as_ref()
@@ -541,11 +592,10 @@ impl AppRoot {
         let response = match writer.commit_close_intent(&snapshot, &registration) {
             Ok(response) => response,
             Err(error) => {
-                self.finish_runtime_close_failure();
-                self.application_close = None;
-                self.close_in_progress = false;
-                self.side_view_persistence
-                    .resume_checkpoint_for_close_retry(&self.side_views, cx);
+                if let Some(close) = self.application_close.as_mut() {
+                    let _ = close.coordinator.fail(attempt);
+                }
+                self.surface_application_close_failure(cx);
                 log::warn!("application close commit request failed: {error}");
                 super::events::notify_workspace_write_failed(cx);
                 return;
@@ -601,11 +651,10 @@ impl AppRoot {
                 self.drive_application_close(cx);
             }
             Ok(Err(error)) => {
-                self.finish_runtime_close_failure();
-                self.application_close = None;
-                self.close_in_progress = false;
-                self.side_view_persistence
-                    .resume_checkpoint_for_close_retry(&self.side_views, cx);
+                if let Some(close) = self.application_close.as_mut() {
+                    let _ = close.coordinator.fail(attempt);
+                }
+                self.surface_application_close_failure(cx);
                 log::warn!("application close commit failed: {error}");
                 super::events::notify_workspace_write_failed(cx);
             }
@@ -620,8 +669,25 @@ impl AppRoot {
         };
         match close.coordinator.phase() {
             ClosePhase::Running(CloseStage::Save) => self.start_application_save(cx),
-            ClosePhase::Running(CloseStage::CommitState) if !close.persist_intent => {
-                self.advance_ephemeral_commit(cx);
+            ClosePhase::Running(CloseStage::CommitState) => {
+                if !close.persist_intent {
+                    self.advance_ephemeral_commit(cx);
+                    return;
+                }
+                if self.tasks.is_registered(TaskId::CloseFlush) {
+                    return;
+                }
+                let Some(writer) = self.project_writer.clone() else {
+                    self.fail_application_close_unknown(
+                        close
+                            .coordinator
+                            .current_attempt()
+                            .expect("提交阶段必须有 attempt"),
+                    );
+                    return;
+                };
+                let snapshot = self.snapshot.clone();
+                self.start_application_commit(writer, snapshot, cx);
             }
             ClosePhase::Running(CloseStage::StopPty) => {
                 if close.stop_observation.is_some() {
@@ -646,6 +712,11 @@ impl AppRoot {
             },
             ClosePhase::Running(CloseStage::StopServices) => {
                 let window = close.window;
+                if !self.hook_exit_ran {
+                    // 先停自愈 watcher 并卸载自有 CLI hooks，再进入最终冲刷。
+                    self.begin_hook_exit(false, cx);
+                    return;
+                }
                 if let Some(writer) = self.project_writer.clone() {
                     self.start_close_flush(writer, window, cx);
                 }
@@ -774,10 +845,7 @@ impl AppRoot {
                     .any(|failure| failure.is_revision_mismatch());
                 let _ = close.coordinator.fail(attempt);
             }
-            self.finish_runtime_close_failure();
-            self.close_in_progress = false;
-            self.side_view_persistence
-                .resume_checkpoint_for_close_retry(&self.side_views, cx);
+            self.surface_application_close_failure(cx);
             log::warn!("应用退出前的 Document 保存失败: {} 项", failures.len());
             super::events::notify_document_save_error(
                 &crate::text_document::SaveError::Io(std::io::Error::other(
@@ -1020,12 +1088,72 @@ impl AppRoot {
                 if let Some(close) = self.application_close.as_mut() {
                     let _ = close.coordinator.fail(attempt);
                 }
-                self.finish_runtime_close_failure();
-                self.close_in_progress = false;
+                self.surface_application_close_failure(cx);
                 log::warn!("application close advancement failed: {error}");
                 super::events::notify_workspace_write_failed(cx);
             }
             Err(_) => self.fail_application_close_unknown(attempt),
+        }
+        cx.notify();
+    }
+
+    /// 执行一次退出卸载；完成后回到应用关闭驱动或全局强制关闭。
+    pub(super) fn begin_hook_exit(
+        &mut self,
+        force_after_archive: bool,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if force_after_archive {
+            self.force_exit_after_hook_exit = true;
+        }
+        let Some(port) = self.hooks_exit.clone().filter(|_| !self.hook_exit_ran) else {
+            self.hook_exit_ran = true;
+            if force_after_archive {
+                self.start_global_force_exit(cx);
+            } else {
+                self.drive_application_close(cx);
+            }
+            return;
+        };
+        if self.tasks.is_registered(TaskId::HookExitUninstall) {
+            return;
+        }
+        let executor = cx.background_executor().clone();
+        let task = cx.spawn(async move |this, cx| {
+            let report = executor
+                .spawn(async move { port.shutdown_and_uninstall() })
+                .await;
+            let _ = this.update(cx, |root, cx| {
+                root.finish_hook_exit(report, cx);
+            });
+        });
+        if let Err(error) =
+            self.tasks
+                .register(TaskId::HookExitUninstall, CancellationToken::new(), task)
+        {
+            log::warn!("退出卸载任务注册失败: {error:?}");
+            self.hook_exit_ran = true;
+            if force_after_archive {
+                self.start_global_force_exit(cx);
+            } else {
+                self.drive_application_close(cx);
+            }
+        }
+    }
+
+    fn finish_hook_exit(
+        &mut self,
+        report: crate::ai_hook::HookExitReport,
+        cx: &mut Context<'_, Self>,
+    ) {
+        self.tasks.complete(TaskId::HookExitUninstall);
+        self.hook_exit_ran = true;
+        super::events::notify_hook_exit_report(&report, cx);
+        if self.force_exit_after_hook_exit {
+            self.force_exit_after_hook_exit = false;
+            self.start_global_force_exit(cx);
+        } else {
+            self.drive_application_close(cx);
         }
         cx.notify();
     }
@@ -1052,8 +1180,7 @@ impl AppRoot {
                 if let Some(close) = self.application_close.as_mut() {
                     let _ = close.coordinator.fail(attempt);
                 }
-                self.finish_runtime_close_failure();
-                self.close_in_progress = false;
+                self.surface_application_close_failure(cx);
                 log::warn!("application global close request queue full");
                 return;
             }
@@ -1166,6 +1293,16 @@ impl AppRoot {
             }
         }
         cx.notify();
+    }
+
+    /// 显式失败：保留失败关闭事实、恢复终态移交并点亮唯一失败面。
+    fn surface_application_close_failure(&mut self, cx: &mut Context<'_, Self>) {
+        // Runtime 显式失败必须回 NotReady；结果不明才放弃回执。
+        self.finish_runtime_close_failure();
+        self.close_in_progress = false;
+        self.side_view_persistence
+            .resume_checkpoint_for_close_retry(&self.side_views, cx);
+        super::events::raise_close_failure_taskbar();
     }
 
     fn fail_application_close_unknown(&mut self, attempt: CloseAttempt) {

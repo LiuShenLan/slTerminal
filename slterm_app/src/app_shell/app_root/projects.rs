@@ -35,9 +35,13 @@ impl AppRoot {
     }
 
     /// 提交门禁额外要求 Hooks 草稿已由决定面处置。
-    fn ensure_relocation_allowed(&self, project_id: ProjectId) -> Result<(), AppRootError> {
+    fn ensure_relocation_allowed(
+        &self,
+        project_id: ProjectId,
+        hooks_decided: bool,
+    ) -> Result<(), AppRootError> {
         self.ensure_relocation_base_allowed()?;
-        if self.hook_drafts.project_has_drafts(project_id) {
+        if !hooks_decided && self.hook_drafts.project_has_drafts(project_id) {
             return Err(AppRootError::HooksDraftPending);
         }
         Ok(())
@@ -62,9 +66,10 @@ impl AppRoot {
         &mut self,
         project_id: ProjectId,
         new_root: CanonicalPath,
+        hooks_decided: bool,
         cx: &mut Context<'_, Self>,
     ) -> Result<(), AppRootError> {
-        self.ensure_relocation_allowed(project_id)?;
+        self.ensure_relocation_allowed(project_id, hooks_decided)?;
         let candidate = self.relocation_candidate(project_id, new_root)?;
         let Some(writer) = self.project_writer.clone() else {
             self.advance_authorization_generation();
@@ -211,7 +216,7 @@ impl AppRoot {
             }
             return;
         }
-        if let Err(error) = self.relocate_project_from_request(project_id, target, cx) {
+        if let Err(error) = self.relocate_project_from_request(project_id, target, false, cx) {
             log::warn!("项目根重定位请求失败: {error}");
             super::events::notify_project_relocation_failed(cx);
         }

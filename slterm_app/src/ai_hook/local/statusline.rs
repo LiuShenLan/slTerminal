@@ -245,7 +245,7 @@ pub(super) fn restore(dir: &Path, root: &mut Value) -> bool {
 
 /// 设置文件已提交后清理脚本、marker 与信号；尽力删除全部材料并返回首个
 /// 失败，供设置页保留「已提交但清理未完成」的重试事实。
-pub(super) fn cleanup_materials(dir: &Path) -> std::io::Result<()> {
+pub(crate) fn cleanup_materials(dir: &Path) -> std::io::Result<()> {
     let signal = marker(dir).and_then(|owned| {
         owned
             .get("signal")
@@ -277,9 +277,14 @@ fn remove_if_present(path: &Path, first_error: &mut Option<std::io::Error>) {
     }
 }
 
-/// 脚本或 marker 仍然存在即视为清理未完成；信号缺少 marker 时无法定位。
-pub(super) fn materials_present(dir: &Path) -> bool {
-    marker_path(dir).exists() || script_path(dir).exists()
+/// 脚本、marker 或信号仍存在即视为清理未完成；信号缺少 marker 时无法定位。
+pub(crate) fn materials_present(dir: &Path) -> bool {
+    marker_path(dir).exists() || script_path(dir).exists() || signal_path().exists()
+}
+
+/// 信号文件残留（退出卸载与设置页清理失败面共用）。
+pub(crate) fn signal_present() -> bool {
+    signal_path().exists()
 }
 
 #[cfg(test)]

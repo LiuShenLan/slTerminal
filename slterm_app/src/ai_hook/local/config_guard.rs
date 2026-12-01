@@ -52,6 +52,20 @@ pub struct ConfigGuard {
     worker: Option<std::thread::JoinHandle<()>>,
 }
 
+impl ConfigGuard {
+    /// 显式停止并 join；退出卸载必须先完成此步，再改 CLI 配置，避免自愈回写。
+    pub fn stop_and_join(mut self) -> std::io::Result<()> {
+        self.stop.store(true, Ordering::Release);
+        let _ = self.wake.try_send(());
+        match self.worker.take() {
+            Some(worker) => worker
+                .join()
+                .map_err(|_| std::io::Error::other("config guard thread terminated")),
+            None => Ok(()),
+        }
+    }
+}
+
 impl Drop for ConfigGuard {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Release);
@@ -116,9 +130,35 @@ fn heal_all(failure_gate: &mut FailureGate, on_alert: &(impl Fn(HookFailureKind)
     for agent in settings::heal_enabled(&raw) {
         failures.push(install_failure(agent));
     }
+    // 已停用但仍显示已安装：自愈对账移除，失败与安装失败同通道提示。
+    for agent in reconcile_disabled_agents(
+        &raw,
+        |agent| settings::inspect(agent).installed,
+        |agent| settings::apply(agent, false).is_ok(),
+    ) {
+        failures.push(install_failure(agent));
+    }
     if let Some(kind) = report_heal_failures(failure_gate, &failures, Instant::now()) {
         on_alert(kind);
     }
+}
+
+/// 已停用却仍安装的 agent 逐家移除；返回移除失败的清单。
+fn reconcile_disabled_agents(
+    raw: &slterm_settings::RawSettings,
+    mut installed: impl FnMut(AgentHook) -> bool,
+    mut remove: impl FnMut(AgentHook) -> bool,
+) -> Vec<AgentHook> {
+    let mut failures = Vec::new();
+    for agent in AgentHook::ALL {
+        if agent.enabled(raw) {
+            continue;
+        }
+        if installed(agent) && !remove(agent) {
+            failures.push(agent);
+        }
+    }
+    failures
 }
 
 fn install_failure(agent: AgentHook) -> HookFailureKind {
@@ -258,6 +298,25 @@ mod config_guard_tests {
                 agent: "claude".to_owned()
             })
         );
+    }
+
+    /// 停用但仍安装的 agent 必须被对账移除；移除失败进入同一失败清单。
+    #[test]
+    fn disabled_agents_are_reconciled_and_failures_reported() {
+        let raw = slterm_settings::RawSettings::from_json_bytes(
+            br#"{"agent_hooks":{"slterm_ai_hooks":false,"slterm_ai_hooks_codex":true}}"#,
+        );
+        let mut removed = Vec::new();
+        let failures = reconcile_disabled_agents(
+            &raw,
+            |agent| matches!(agent, AgentHook::Claude | AgentHook::Codex),
+            |agent| {
+                removed.push(agent);
+                agent != AgentHook::Claude
+            },
+        );
+        assert_eq!(removed, vec![AgentHook::Claude], "已启用 agent 不得被移除");
+        assert_eq!(failures, vec![AgentHook::Claude], "移除失败必须显式报告");
     }
 
     /// 失败提示只带 agent 与类别，不携带合成命令。

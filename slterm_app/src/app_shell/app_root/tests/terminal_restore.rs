@@ -39,6 +39,7 @@ fn open_real_root_with_persistence(
                         windows: std::sync::Arc::new(
                             crate::platform::windows_integration::FakeWindowsIntegration::default(),
                         ),
+                        hooks_exit: None,
                     },
                     cx,
                 )

@@ -603,6 +603,19 @@ fn run_shell_once(
             (crate::learning::LearningService::memory_only(), None)
         }
     };
+    // 退出卸载端口在 writer 移交前捕获同一 client 与世代；Journal 与安装器共用。
+    let hook_exit_journal = {
+        let epoch = workspace_writer.metadata().store_epoch.clone();
+        (!epoch.is_empty()).then(|| {
+            crate::ai_hook::HookJournalPort::new(
+                workspace_writer.client(),
+                epoch,
+                app_paths
+                    .local_root()
+                    .join(crate::ai_hook::HOOK_JOURNAL_DIR),
+            )
+        })
+    };
     // 控制面与 writer 移交给 GPUI 外关闭所有者；窗口只持有有界请求 client。
     let (local_control, runtime_events) =
         match start_local_control_service(Some(&workspace_writer), shell_tx.clone()) {
@@ -627,13 +640,14 @@ fn run_shell_once(
     crate::notify::install_windows_integration(windows.clone());
     // 设置域自愈：按授权安装/修复 CLI hooks，失败类别经同一壳事件队列回前台。
     let hook_alert_tx = shell_tx.clone();
-    let _config_guard = crate::ai_hook::spawn_config_guard_with(move |kind| {
+    let config_guard = crate::ai_hook::spawn_config_guard_with(move |kind| {
         try_send_shell_event(
             &hook_alert_tx,
             SltermShellEvent::AiHookAlert(kind),
             "ai-hook-guard",
         );
     });
+    let hooks_exit = crate::ai_hook::ProductionHookExit::new(config_guard, hook_exit_journal);
     // 命名管道是 hook 事件唯一权威通道：服务线程只做阻塞 I/O，泵线程把有界
     // 批次投进壳事件队列，pane 所有权校验与仲裁都在 GPUI 前台完成。
     let (hook_rx, pipe_server) = crate::ai_hook::spawn_gpui_server();
@@ -703,6 +717,7 @@ fn run_shell_once(
                     snapshot_run_id,
                     shell_events: app_root_shell_events,
                     startup_close_report,
+                    hooks_exit: Some(hooks_exit),
                 },
                 window_geometry,
                 start_hidden,

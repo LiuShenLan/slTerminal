@@ -839,3 +839,133 @@ fn runtime_panel_close_ignores_documents_shared_outside_the_closing_view(cx: &mu
     });
     assert_eq!(std::fs::read_to_string(&file).unwrap(), "old\n");
 }
+
+/// 启动恢复占位没有 Registry Session：Runtime 面板关闭直接完成，不要求决定。
+fn placeholder_root(
+    cx: &mut TestAppContext,
+) -> (
+    tempfile::TempDir,
+    AppPaths,
+    WorkspaceWriterRuntime,
+    Entity<AppRoot>,
+    VisualTestContext,
+    slterm_document::DocumentId,
+    ViewKey,
+) {
+    let temp = tempfile::tempdir().unwrap();
+    let project_root = temp.path().join("project");
+    std::fs::create_dir(&project_root).unwrap();
+    let missing = project_root.join("missing.txt");
+    let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
+    let document =
+        slterm_document::DocumentId::from_str("018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0e2d").unwrap();
+    let location = slterm_path::ResolvedPath::new(CanonicalPath::new(missing).unwrap(), None);
+    let mut projects = slterm_workspace::ProjectRegistry::new();
+    projects
+        .add_project(
+            project_id(PROJECT_A),
+            CanonicalPath::new(dunce::canonicalize(&project_root).unwrap()).unwrap(),
+        )
+        .unwrap();
+    let layout = ProjectSnapshot::restore(projects, Vec::new())
+        .unwrap()
+        .with_opened_document(project_id(PROJECT_A), group_id(GROUP_A), document, location)
+        .unwrap()
+        .0;
+    WorkspaceDatabase::open(&paths)
+        .unwrap()
+        .save_project_snapshot(&layout)
+        .unwrap();
+    let (events, _event_rx) = std::sync::mpsc::sync_channel(64);
+    let runtime = WorkspaceWriterRuntime::start_at(&paths, events).unwrap();
+    let persistence =
+        AppRootPersistence::load_with_previous_run(&paths, Some(runtime.client()), None);
+    let (root, mut window, _state) = open_root_with_persistence(cx, persistence);
+    draw_frame(&mut window);
+    let view = root.read_with(cx, |root, _| {
+        root.snapshot
+            .registry()
+            .project(project_id(PROJECT_A))
+            .unwrap()
+            .layout()
+            .view_keys()
+            .into_iter()
+            .find(|view| matches!(view, ViewKey::Editor { document_id: id, .. } if *id == document))
+            .expect("恢复布局必须包含占位编辑器")
+    });
+    (temp, paths, runtime, root, window, document, view)
+}
+
+#[gpui::test]
+fn runtime_panel_close_of_recovery_placeholder_skips_documents_decision(cx: &mut TestAppContext) {
+    let (_temp, _paths, runtime, root, mut window, _document, view) = placeholder_root(cx);
+    match dispatch_runtime_mutation(
+        &root,
+        &mut window,
+        crate::local_control::RuntimeMutation::PanelClose {
+            view: view.clone(),
+            documents: None,
+        },
+    ) {
+        Ok(crate::app_shell::RuntimeMutationReply::Done(Ok(()))) => {}
+        _ => panic!("占位面板关闭必须直接完成"),
+    }
+    window.run_until_parked();
+    assert!(!view_exists(&root, cx, &view));
+    let _ = runtime.shutdown(ControlPlaneCleanup::Succeeded);
+}
+
+#[gpui::test]
+fn runtime_project_remove_of_recovery_placeholder_skips_documents_decision(
+    cx: &mut TestAppContext,
+) {
+    let (_temp, _paths, runtime, root, mut window, _document, _view) = placeholder_root(cx);
+    match dispatch_runtime_mutation(
+        &root,
+        &mut window,
+        crate::local_control::RuntimeMutation::ProjectRemove {
+            project_id: project_id(PROJECT_A),
+            documents: None,
+            hooks: None,
+        },
+    ) {
+        Ok(crate::app_shell::RuntimeMutationReply::Done(Ok(()))) => {}
+        _ => panic!("占位项目移除必须直接完成"),
+    }
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        window.run_until_parked();
+        if root.read_with(cx, |root, _| {
+            root.snapshot
+                .registry()
+                .project(project_id(PROJECT_A))
+                .is_none()
+        }) {
+            break;
+        }
+        assert!(Instant::now() < deadline, "项目移除必须完成");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let _ = runtime.shutdown(ControlPlaneCleanup::Succeeded);
+}
+
+#[gpui::test]
+fn runtime_app_close_with_recovery_placeholder_completes_without_decision(cx: &mut TestAppContext) {
+    let (_temp, _paths, runtime, root, mut window, _document, _view) = placeholder_root(cx);
+    match dispatch_runtime_mutation(
+        &root,
+        &mut window,
+        crate::local_control::RuntimeMutation::AppClose {
+            documents: None,
+            hooks: None,
+        },
+    ) {
+        Ok(crate::app_shell::RuntimeMutationReply::Done(Ok(()))) => {}
+        _ => panic!("占位应用关闭必须直接完成"),
+    }
+    root.read_with(cx, |root, _| {
+        assert!(root.close_decision.is_none(), "占位不得触发决定面");
+        assert!(root.close_completed);
+    });
+    let _ = runtime.shutdown(ControlPlaneCleanup::Succeeded);
+}

@@ -675,6 +675,108 @@ pub(crate) fn notify_new_terminal_failed(cx: &mut App) {
     );
 }
 
+/// 设置页停用失败：卸载待完成事实点亮任务栏错误，按同一来源键清除。
+pub(crate) fn raise_hook_uninstall_taskbar() {
+    crate::notify::apply_taskbar_signal(
+        crate::taskbar::TaskbarSignal::ProcessErrorRaised(
+            crate::taskbar::ProcessErrorSource::HookUninstall,
+        ),
+        crate::windowing::focus::published_hwnd(),
+    );
+}
+
+pub(crate) fn clear_hook_uninstall_taskbar() {
+    crate::notify::apply_taskbar_signal(
+        crate::taskbar::TaskbarSignal::ProcessErrorCleared(
+            crate::taskbar::ProcessErrorSource::HookUninstall,
+        ),
+        crate::windowing::focus::published_hwnd(),
+    );
+}
+
+/// 退出卸载回执：失败只本次通知并写审计，不阻断退出。
+pub(crate) fn notify_hook_exit_report(report: &crate::ai_hook::HookExitReport, cx: &mut App) {
+    let result = if report.problematic() {
+        crate::audit::AuditResult::Suspended
+    } else {
+        crate::audit::AuditResult::Ok
+    };
+    crate::audit::record(crate::audit::AuditEvent::new(
+        "hook_exit_uninstall",
+        "app_shell::application_close",
+        result,
+    ));
+    if !report.problematic() {
+        return;
+    }
+    let language = cx.global::<crate::app_shell::config::Settings>().language;
+    crate::notify::deliver_process_alert(
+        &crate::notify::Notification::ProcessAlert {
+            text: hook_exit_report_text(report, language),
+            severity: crate::notify::AlertSeverity::Warning,
+        },
+        cx,
+    );
+}
+
+/// 决定面打开后正文发生变化：旧决定已失配，必须重新选择。
+pub(crate) fn notify_close_decision_stale(cx: &mut App) {
+    let language = cx.global::<crate::app_shell::config::Settings>().language;
+    crate::notify::deliver_process_alert(
+        &crate::notify::Notification::ProcessAlert {
+            text: language
+                .text(crate::i18n::Message::NotifyCloseDecisionStale)
+                .to_owned(),
+            severity: crate::notify::AlertSeverity::Warning,
+        },
+        cx,
+    );
+}
+
+/// 退出卸载失败的封闭明细；只含类别与 CLI 显示名，不含路径或命令。
+fn hook_exit_report_text(
+    report: &crate::ai_hook::HookExitReport,
+    language: crate::i18n::UiLanguage,
+) -> String {
+    use crate::i18n::Message;
+    let mut details = Vec::new();
+    if !report.failures.is_empty() {
+        let agents = report
+            .failures
+            .iter()
+            .map(|agent| agent.label())
+            .collect::<Vec<_>>()
+            .join(", ");
+        details.push(language.format(Message::NotifyHookExitAgents, &[("agents", &agents)]));
+    }
+    for (failed, message) in [
+        (
+            report.statusline_cleanup_failed,
+            Message::NotifyHookExitStatuslineCleanup,
+        ),
+        (
+            report.statusline_residue,
+            Message::NotifyHookExitStatuslineResidue,
+        ),
+        (report.journal_pending, Message::NotifyHookExitJournal),
+        (report.budget_exhausted, Message::NotifyHookExitBudget),
+        (report.guard_stop_failed, Message::NotifyHookExitGuard),
+        (report.lock_failed, Message::NotifyHookExitLock),
+    ] {
+        if failed {
+            details.push(language.text(message).to_owned());
+        }
+    }
+    let summary = language.text(Message::NotifyHookExitUninstallFailed);
+    if details.is_empty() {
+        return summary.to_owned();
+    }
+    language.format(
+        Message::NotifyHookExitFailedDetails,
+        &[("summary", summary), ("details", &details.join("; "))],
+    )
+}
+
 /// 打开文件前没有活跃项目：命令失败必须可见，不得静默 return。
 pub(crate) fn notify_open_file_no_project(cx: &mut App) {
     let language = cx.global::<crate::app_shell::config::Settings>().language;
@@ -1210,17 +1312,29 @@ fn document_save_error_text(
     error: &crate::text_document::SaveError,
     language: crate::i18n::UiLanguage,
 ) -> String {
+    use crate::text_document::SaveError;
     match error {
-        crate::text_document::SaveError::Changed => language
+        SaveError::Changed => language
             .text(crate::i18n::Message::EditorSaveChanged)
             .to_owned(),
-        crate::text_document::SaveError::ReadOnly => language
+        SaveError::ReadOnly => language
             .text(crate::i18n::Message::EditorSaveReadOnly)
             .to_owned(),
-        error => language.format(
-            crate::i18n::Message::EditorSaveFailed,
-            &[("error", &error.to_string())],
-        ),
+        SaveError::Unauthorized => language
+            .text(crate::i18n::Message::EditorSaveFailedUnauthorized)
+            .to_owned(),
+        SaveError::TargetOpen => language
+            .text(crate::i18n::Message::EditorSaveFailedTargetOpen)
+            .to_owned(),
+        SaveError::TargetExists => language
+            .text(crate::i18n::Message::EditorSaveFailedTargetExists)
+            .to_owned(),
+        SaveError::Unrepresentable => language
+            .text(crate::i18n::Message::EditorSaveFailedUnrepresentable)
+            .to_owned(),
+        SaveError::Io(_) => language
+            .text(crate::i18n::Message::EditorSaveFailedIo)
+            .to_owned(),
     }
 }
 
@@ -1334,11 +1448,50 @@ pub(crate) fn notify_document_save_state(
 mod document_save_notice_tests {
     use super::{
         ai_hook_alert_text, application_close_decision_text, document_save_error_text,
-        document_save_state_text, workspace_repair_text,
+        document_save_state_text, hook_exit_report_text, workspace_repair_text,
     };
     use crate::ai_hook::HookFailureKind;
     use crate::i18n::{Message, UiLanguage};
     use crate::text_document::SaveError;
+
+    /// 退出卸载失败必须逐类显式列出，且只含 CLI 显示名与封闭类别。
+    #[test]
+    fn hook_exit_report_text_lists_each_failure_category() {
+        use crate::ai_hook::HookExitReport;
+        use slterm_settings::AgentHook;
+        let report = HookExitReport {
+            failures: vec![AgentHook::Claude, AgentHook::Codex],
+            guard_stop_failed: true,
+            lock_failed: true,
+            budget_exhausted: true,
+            statusline_cleanup_failed: true,
+            statusline_residue: true,
+            journal_pending: true,
+        };
+        for language in [UiLanguage::EnUs, UiLanguage::ZhCn] {
+            let text = hook_exit_report_text(&report, language);
+            assert!(text.contains("Claude") && text.contains("Codex"), "{text}");
+            for message in [
+                Message::NotifyHookExitStatuslineCleanup,
+                Message::NotifyHookExitStatuslineResidue,
+                Message::NotifyHookExitJournal,
+                Message::NotifyHookExitBudget,
+                Message::NotifyHookExitGuard,
+                Message::NotifyHookExitLock,
+            ] {
+                assert!(text.contains(language.text(message)), "{text}");
+            }
+            assert!(!text.contains("C:"), "不得携带路径: {text}");
+            assert!(!text.contains('\\'), "不得携带路径: {text}");
+        }
+        let clean = HookExitReport::default();
+        assert_eq!(
+            hook_exit_report_text(&clean, UiLanguage::EnUs),
+            UiLanguage::EnUs
+                .text(Message::NotifyHookExitUninstallFailed)
+                .to_owned()
+        );
+    }
 
     /// 启动恢复聚合提示带计数且不插入路径或具体条目。
     #[test]
@@ -1348,6 +1501,28 @@ mod document_save_notice_tests {
         assert!(!en.contains("C:"), "提示不得携带路径: {en}");
         let zh = workspace_repair_text(3, UiLanguage::ZhCn);
         assert!(zh.contains('3'), "必须显示条目数: {zh}");
+    }
+
+    /// 保存失败文案按封闭类别 typed 展示，英文界面不得出现中文底层错误。
+    #[test]
+    fn save_failure_text_is_typed_without_raw_errors() {
+        use std::io;
+        let errors = [
+            SaveError::Changed,
+            SaveError::ReadOnly,
+            SaveError::Unauthorized,
+            SaveError::TargetOpen,
+            SaveError::TargetExists,
+            SaveError::Unrepresentable,
+            SaveError::Io(io::Error::other("disk")),
+        ];
+        for error in errors {
+            let en = document_save_error_text(&error, UiLanguage::EnUs);
+            assert!(
+                !en.chars().any(|c| (0x4e00..=0x9fff).contains(&(c as u32))),
+                "英文文案不得含中文: {en}"
+            );
+        }
     }
 
     #[test]
@@ -1400,7 +1575,8 @@ mod document_save_notice_tests {
         let error = SaveError::Unauthorized;
         assert_eq!(
             document_save_error_text(&error, UiLanguage::EnUs),
-            UiLanguage::EnUs.format(Message::EditorSaveFailed, &[("error", &error.to_string())],)
+            UiLanguage::EnUs.text(Message::EditorSaveFailedUnauthorized),
+            "未授权保存必须使用 typed 文案，不得拼接底层错误"
         );
     }
 }

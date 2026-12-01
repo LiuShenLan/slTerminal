@@ -33,7 +33,7 @@ fn relocate(
 ) -> Result<(), AppRootError> {
     window.update(|_, cx| {
         root.update(cx, |root, cx| {
-            root.relocate_project_from_request(id, new_root, cx)
+            root.relocate_project_from_request(id, new_root, false, cx)
         })
     })
 }

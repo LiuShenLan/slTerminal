@@ -1059,6 +1059,7 @@ fn closing_settings_panel_releases_hooks_drafts(cx: &mut TestAppContext) {
                     project_id: project_id(PROJECT_A),
                 },
                 BTreeMap::new(),
+                false,
                 window,
                 cx,
             )
@@ -1133,4 +1134,125 @@ fn hooks_event_nodes_collapse_and_expand(cx: &mut TestAppContext) {
             .is_some(),
         "再次点击必须恢复事件组内容"
     );
+}
+
+/// 关闭决定选择丢弃：只有关闭被接受后才清除 Hooks 草稿。
+#[gpui::test]
+fn application_close_discard_clears_hooks_only_after_acceptance(cx: &mut TestAppContext) {
+    use crate::app_shell::app_root::close_decision::CloseDecisionChoice;
+
+    let temp = tempfile::tempdir().unwrap();
+    let claude_dir = temp.path().join("claude");
+    write_claude_settings(
+        &claude_dir,
+        r#"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"echo old"}]}]}}"#,
+    );
+    let project_dir = temp.path().join("project");
+    std::fs::create_dir_all(&project_dir).unwrap();
+    let (root, mut window, _state) = open_root(cx);
+    root.update(cx, |root, _| {
+        root.replace_hooks_claude_dir_for_test(claude_dir)
+    });
+    add_project(&root, &mut window, PROJECT_A, project_dir.to_str().unwrap());
+    open_hooks_page(&root, &mut window);
+    switch_to_form(&mut window);
+    click_selector(&mut window, "settings-hooks-field-Stop-0-0-command-input");
+    focus_form_field(
+        &root,
+        &mut window,
+        cx,
+        "settings-hooks-field-Stop-0-0-command",
+    );
+    window.simulate_keystrokes("ctrl-a");
+    window.simulate_input("echo pending");
+    draw_frame(&mut window);
+    let key = user_hooks_key(&root, cx);
+    assert!(root.read_with(cx, |root, _| {
+        root.hook_drafts.dirty_drafts().next().is_some()
+    }));
+
+    let closed =
+        window.update(|window, cx| root.update(cx, |root, cx| root.request_close(window, cx)));
+    assert!(matches!(closed, CloseRequestResult::Rejected(_)));
+    draw_frame(&mut window);
+    assert!(root.read_with(cx, |root, _| root.close_decision.is_some()));
+
+    window.update(|window, cx| {
+        root.update(cx, |root, cx| {
+            root.resolve_close_decision(CloseDecisionChoice::Discard, window, cx)
+                .unwrap();
+        });
+    });
+    assert!(
+        root.read_with(cx, |root, _| root.hook_drafts.get(key).is_none()),
+        "关闭被接受后才允许清除草稿"
+    );
+    assert!(root.read_with(cx, |root, _| root.close_completed || root.close_in_progress));
+}
+
+/// 应用关闭延后（在途文档工作）时保留 Hooks 草稿。
+#[gpui::test]
+fn deferred_application_close_keeps_hooks_draft(cx: &mut TestAppContext) {
+    use crate::app_shell::app_root::close_decision::CloseDecisionChoice;
+
+    let temp = tempfile::tempdir().unwrap();
+    let claude_dir = temp.path().join("claude");
+    write_claude_settings(
+        &claude_dir,
+        r#"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"echo old"}]}]}}"#,
+    );
+    let project_dir = temp.path().join("project");
+    std::fs::create_dir_all(&project_dir).unwrap();
+    let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
+    let (events, _event_rx) = std::sync::mpsc::sync_channel(64);
+    let runtime = WorkspaceWriterRuntime::start_at(&paths, events).unwrap();
+    let persistence =
+        AppRootPersistence::load_with_previous_run(&paths, Some(runtime.client()), None);
+    let (root, mut window, _state) = open_root_with_persistence(cx, persistence);
+    root.update(cx, |root, _| {
+        root.replace_hooks_claude_dir_for_test(claude_dir)
+    });
+    add_project(&root, &mut window, PROJECT_A, project_dir.to_str().unwrap());
+    open_hooks_page(&root, &mut window);
+    switch_to_form(&mut window);
+    click_selector(&mut window, "settings-hooks-field-Stop-0-0-command-input");
+    focus_form_field(
+        &root,
+        &mut window,
+        cx,
+        "settings-hooks-field-Stop-0-0-command",
+    );
+    window.simulate_keystrokes("ctrl-a");
+    window.simulate_input("echo deferred");
+    draw_frame(&mut window);
+    let key = user_hooks_key(&root, cx);
+
+    // 构造在途文档工作，使应用关闭进入 Deferred。
+    let ghost =
+        slterm_document::DocumentId::from_str("018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0e99").unwrap();
+    root.update(cx, |root, _| {
+        root.pending_document_relocations.insert(
+            ghost,
+            CanonicalPath::new("D:/work/ghost.txt".to_owned()).unwrap(),
+        );
+    });
+    let closed =
+        window.update(|window, cx| root.update(cx, |root, cx| root.request_close(window, cx)));
+    assert!(matches!(closed, CloseRequestResult::Rejected(_)));
+    draw_frame(&mut window);
+    window.update(|window, cx| {
+        root.update(cx, |root, cx| {
+            root.resolve_close_decision(CloseDecisionChoice::Discard, window, cx)
+                .unwrap();
+        });
+    });
+    root.read_with(cx, |root, _| {
+        assert!(root.pending_application_close.is_some(), "关闭必须延后");
+        assert!(
+            root.hook_drafts.get(key).is_some(),
+            "Deferred 路径必须保留 Hooks 草稿"
+        );
+    });
+    root.update(cx, |root, _| root.pending_document_relocations.clear());
+    let _ = runtime.shutdown(ControlPlaneCleanup::Succeeded);
 }
