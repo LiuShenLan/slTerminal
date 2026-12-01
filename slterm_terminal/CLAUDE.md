@@ -31,7 +31,7 @@
 ## 验收与测试
 
 - 单元与集成：`cargo test -p slterm_terminal --test lib_tests <filter> -- --test-threads=1`；禁止 `--lib` 或裸 filter 直打默认 lib target。
-- 真机：`cargo test -p slterm_terminal --test pty_integration_tests -- --test-threads=1`。
+- 真机：`cargo test -p slterm_terminal --test pty_integration_tests -- --test-threads=1`；该 target 依赖真实 ConPTY，可能阻塞在 `ClosePseudoConsole` 冲刷，必须独立限时执行，超时终止并记录平台验证缺口，不得混入 workspace 全量等待。
 - 集成层覆盖 spawn/写入/读取/resize/关闭全链、默认 shell 解析与 OSC 语义、DA1 统一身份、捆绑资源归还、容量上限与并发抢占。
 - Win10 真机人工验收点与不可自动化边界见 `.claude/docs/testing/exemptions.md`。
 

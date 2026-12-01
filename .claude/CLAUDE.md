@@ -79,7 +79,7 @@ workspace 成员、ownership、类型锚点、错误信封、数据目录与命�
 ## 操作
 
 - 构建：`cargo build -p slterm --bin slterm -p slterm_hook --bin slterm-hook`；验收用 `target/debug/slterm.exe` 实测，不走交互式 dev 模式。
-- 全量测试：`cargo test --workspace -- --test-threads=1`。
+- 全量测试：workspace 排除 `slterm_terminal` 后串行执行；`slterm_terminal` 的 `lib_tests` 单独跑；`pty_integration_tests` 独立限时跑。完整命令见 `.claude/docs/operations/commands.md` 与 `.claude/docs/testing/strategy.md`。
 - core 发布模式测试：`cargo test --release --workspace --exclude slterm --exclude slterm_hook -- --test-threads=1`。
 - 定向测试：`cargo test -p <crate> --test lib_tests <filter> -- --test-threads=1`。
 - 静态检查：`cargo clippy --workspace --all-targets`；`cargo clippy -p slterm --all-targets --features gpui-test-support`；`cargo fmt --all -- --check`。
