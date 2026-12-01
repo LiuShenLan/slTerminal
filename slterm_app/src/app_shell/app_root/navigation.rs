@@ -12,7 +12,7 @@ pub(super) fn deepest_project_for_cwd<'a>(
     cwd: &CanonicalPath,
 ) -> Option<ProjectId> {
     roots
-        .filter(|(_, root)| cwd.as_path().starts_with(root.as_path()))
+        .filter(|(_, root)| slterm_path::lexical_covers(root.as_path(), cwd.as_path()))
         .max_by_key(|(_, root)| root.as_path().components().count())
         .map(|(project, _)| project)
 }
@@ -251,6 +251,33 @@ mod tests {
             lookup(&path("D:/other/missing/dir")),
             Some(other),
             "目录不可访问不改变词法归属"
+        );
+    }
+
+    /// 归属比较按词法路径规则：大小写、分隔符方向与末尾分隔符不改变归属。
+    #[test]
+    fn navigation_history_attribution_uses_lexical_path_rules() {
+        let project_id = project("018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0b2a");
+        let roots = [(project_id, path("C:/Work/App/"))];
+        let lookup = |cwd: &CanonicalPath| {
+            deepest_project_for_cwd(roots.iter().map(|(id, root)| (*id, root)), cwd)
+        };
+        if cfg!(windows) {
+            assert_eq!(
+                lookup(&path("c:/work/app/src")),
+                Some(project_id),
+                "大小写差异仍归属同一项目"
+            );
+            assert_eq!(
+                lookup(&path(r"C:\Work\App\src")),
+                Some(project_id),
+                "分隔符方向与末尾分隔符差异仍归属同一项目"
+            );
+        }
+        assert_eq!(
+            lookup(&path("C:/Work/Application")),
+            None,
+            "组件边界不得按字符串前缀归属"
         );
     }
 }

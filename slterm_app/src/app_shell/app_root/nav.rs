@@ -489,11 +489,11 @@ impl SideView {
     }
 }
 
-/// 历史归属派生缓存：按项目快照代次与 cwd 记忆化，代次变化立即失效。
+/// 历史归属派生缓存：按项目快照代次与词法 cwd 键记忆化，代次变化立即失效。
 #[derive(Default)]
 pub(super) struct AgentHistoryAttributionCache {
     generation: Option<u64>,
-    by_cwd: std::collections::BTreeMap<CanonicalPath, Option<(ProjectId, String)>>,
+    by_cwd: std::collections::BTreeMap<String, Option<(ProjectId, String)>>,
     /// 代次内按路径深度降序的根索引，避免每个新 cwd 重复扫描全部项目。
     roots: Vec<(ProjectId, CanonicalPath)>,
     names: std::collections::BTreeMap<ProjectId, String>,
@@ -527,11 +527,13 @@ impl AgentHistoryAttributionCache {
             .map(|row| {
                 let attribution = row.cwd.as_ref().and_then(|cwd| {
                     self.by_cwd
-                        .entry(cwd.clone())
+                        .entry(slterm_path::lexical_key(cwd.as_path()))
                         .or_insert_with(|| {
                             let id = roots
                                 .iter()
-                                .find(|(_, root)| cwd.as_path().starts_with(root.as_path()))
+                                .find(|(_, root)| {
+                                    slterm_path::lexical_covers(root.as_path(), cwd.as_path())
+                                })
                                 .map(|(id, _)| *id)?;
                             let name = names.get(&id).cloned().unwrap_or_default();
                             Some((id, name))

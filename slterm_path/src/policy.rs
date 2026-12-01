@@ -320,23 +320,72 @@ impl PathGrant {
     /// 拒绝，避免未授权的 UNC/设备目标触发网络认证。真实授权判定仍由
     /// [`PathPolicy::authorize`] 基于解析结果与文件身份完成。
     pub fn lexically_covers(&self, target: &Path) -> bool {
-        if target
-            .components()
-            .any(|component| matches!(component, Component::ParentDir))
-        {
+        if !lexical_covers(self.path.as_path(), target) {
             return false;
-        }
-        let mut target_components = target.components();
-        for grant_component in self.path.as_path().components() {
-            match target_components.next() {
-                Some(target_component) if component_eq(grant_component, target_component) => {}
-                _ => return false,
-            }
         }
         match self.scope {
             GrantScope::Subtree => true,
-            GrantScope::ExactFile => target_components.next().is_none(),
+            GrantScope::ExactFile => {
+                target.components().count() == self.path.as_path().components().count()
+            }
         }
+    }
+}
+
+/// 词法覆盖：`root` 是否按路径组件覆盖 `target`；不访问文件系统。
+///
+/// 组件比较忽略分隔符方向与末尾分隔符；Windows 下忽略 ASCII 大小写。
+/// 含父目录跳转的目标整体拒绝，避免预检被路径回绕绕过。
+pub fn lexical_covers(root: &Path, target: &Path) -> bool {
+    if target
+        .components()
+        .any(|component| matches!(component, Component::ParentDir))
+    {
+        return false;
+    }
+    let mut target_components = target.components();
+    for root_component in root.components() {
+        match target_components.next() {
+            Some(target_component) if component_eq(root_component, target_component) => {}
+            _ => return false,
+        }
+    }
+    true
+}
+
+/// 词法路径键：按组件归一后用于稳定比较与持久身份。
+///
+/// 分隔符方向与末尾分隔符不产生不同键；Windows 下 ASCII 大小写折叠，
+/// 其余平台保留原样。键只用于比较，不还原为真实路径。
+pub fn lexical_key(path: &Path) -> String {
+    let mut key = String::new();
+    for component in path.components() {
+        match component {
+            Component::Prefix(prefix) => {
+                key.push_str(&fold_ascii(prefix.as_os_str().to_string_lossy()));
+            }
+            Component::RootDir => {
+                if !key.ends_with('/') {
+                    key.push('/');
+                }
+            }
+            other => {
+                if !key.is_empty() && !key.ends_with('/') {
+                    key.push('/');
+                }
+                key.push_str(&fold_ascii(other.as_os_str().to_string_lossy()));
+            }
+        }
+    }
+    key
+}
+
+fn fold_ascii(text: impl AsRef<str>) -> String {
+    if cfg!(windows) {
+        // UNC 前缀保留原始分隔符方向，键统一为 `/`。
+        text.as_ref().to_ascii_lowercase().replace('\\', "/")
+    } else {
+        text.as_ref().to_owned()
     }
 }
 
@@ -472,5 +521,7 @@ impl fmt::Display for PathDenial {
 
 impl std::error::Error for PathDenial {}
 
+#[cfg(test)]
+mod lexical_tests;
 #[cfg(test)]
 mod policy_tests;
