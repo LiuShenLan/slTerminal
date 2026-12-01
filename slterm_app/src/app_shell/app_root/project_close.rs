@@ -1010,7 +1010,11 @@ impl AppRoot {
                     .get_mut(&id)
                     .expect("项目关闭刚读取必须仍存在");
                 close.persisted = updated;
-                for side_view_id in [SideViewId::Nav, SideViewId::Explorer] {
+                for side_view_id in [
+                    SideViewId::Nav,
+                    SideViewId::Explorer,
+                    SideViewId::AgentHistory,
+                ] {
                     if let Some(view) = self.side_views.instance(side_view_id) {
                         view.update(cx, |view, _| view.remove_project(id));
                     }

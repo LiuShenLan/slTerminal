@@ -57,7 +57,10 @@ enum NavProjectMenuAction {
 /// 未归属会话创建项目前的显式确认；只描述目标根，不预建项目或终端。
 pub(super) struct NavRestoreConfirm {
     row: usize,
-    cwd: CanonicalPath,
+    /// 项目根：路径分组的仓库根；未归属且无仓库根时等于会话 cwd。
+    project_root: CanonicalPath,
+    /// 会话真实 cwd；项目创建后作为终端 cwd。
+    session_cwd: CanonicalPath,
     resume: Option<String>,
     focus_handle: FocusHandle,
     registration: super::focus_manager::FocusRegistration,
@@ -1099,7 +1102,15 @@ impl AppRoot {
             };
             match navigation::resolve_restore_project(None, &cwd) {
                 navigation::RestoreProject::RequiresConfirmation(root) => {
-                    self.open_nav_restore_confirm(index, root, row.resume.clone(), window, cx)?;
+                    let project_root = row.group_root.clone().unwrap_or(root);
+                    self.open_nav_restore_confirm(
+                        index,
+                        project_root,
+                        cwd,
+                        row.resume.clone(),
+                        window,
+                        cx,
+                    )?;
                 }
                 navigation::RestoreProject::Reuse(_) => {
                     unreachable!("未归属会话不能复用既有项目")
@@ -1176,7 +1187,8 @@ impl AppRoot {
     fn open_nav_restore_confirm(
         &mut self,
         row: usize,
-        cwd: CanonicalPath,
+        project_root: CanonicalPath,
+        session_cwd: CanonicalPath,
         resume: Option<String>,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
@@ -1203,7 +1215,8 @@ impl AppRoot {
         }
         self.nav_restore_confirm = Some(NavRestoreConfirm {
             row,
-            cwd,
+            project_root,
+            session_cwd,
             resume,
             focus_handle,
             registration,
@@ -1242,93 +1255,110 @@ impl AppRoot {
         cx.notify();
         close?;
         unregister?;
-        let cwd = confirm.cwd;
-        let target = cwd.clone();
+        let project_root = confirm.project_root;
+        let target = confirm.session_cwd;
         let resume = confirm.resume;
-        self.open_project_with_completion(cwd, window, cx, move |result, root, window, cx| {
-            let project_id = match result {
-                Ok(project_id) => project_id,
-                Err(error) => {
-                    log::warn!("未归属会话创建项目失败");
-                    Self::notify_agent_history_restore_failure(&error, cx);
-                    return;
-                }
-            };
-            let Some(window) = window else {
-                super::events::notify_agent_history_restore_failed(
-                    super::events::AgentHistoryRestoreFailure::TerminalFailed,
-                    cx,
-                );
-                return;
-            };
-            let panel = match root.new_terminal_from_request(
-                root.shell.clone(),
-                Some(
-                    root.snapshot
-                        .registry()
-                        .project(project_id)
-                        .expect("项目必须存在")
-                        .root()
-                        .clone(),
-                ),
-                Some(target.clone()),
-                window,
-                cx,
-            ) {
-                Ok(panel) => panel,
-                Err(error) => {
-                    log::warn!("未归属会话恢复建终端失败: {error}");
+        self.open_project_with_completion(
+            project_root,
+            window,
+            cx,
+            move |result, root, window, cx| {
+                let project_id = match result {
+                    Ok(project_id) => project_id,
+                    Err(error) => {
+                        log::warn!("未归属会话创建项目失败");
+                        Self::notify_agent_history_restore_failure(&error, cx);
+                        return;
+                    }
+                };
+                let Some(window) = window else {
                     super::events::notify_agent_history_restore_failed(
                         super::events::AgentHistoryRestoreFailure::TerminalFailed,
                         cx,
                     );
                     return;
-                }
-            };
-            let Some(command) = resume else {
-                super::events::notify_agent_history_restore_succeeded(cx);
-                return;
-            };
-            let Some(terminal_id) = root.terminal_identity(panel, cx) else {
-                super::events::notify_agent_history_restore_failed(
-                    super::events::AgentHistoryRestoreFailure::TerminalFailed,
+                };
+                let panel = match root.new_terminal_from_request(
+                    root.shell.clone(),
+                    Some(
+                        root.snapshot
+                            .registry()
+                            .project(project_id)
+                            .expect("项目必须存在")
+                            .root()
+                            .clone(),
+                    ),
+                    Some(target.clone()),
+                    window,
                     cx,
-                );
-                return;
-            };
-            let Some((_, view)) = root.terminal_panel(project_id, terminal_id, cx) else {
-                super::events::notify_agent_history_restore_failed(
-                    super::events::AgentHistoryRestoreFailure::TerminalFailed,
-                    cx,
-                );
-                return;
-            };
-            let queued = view.update(cx, |view, cx| {
-                view.schedule_agent_command(command, None, cx)
-            });
-            match queued {
-                crate::gpui_terminal::AgentCommandQueueOutcome::Queued => {
+                ) {
+                    Ok(panel) => panel,
+                    Err(error) => {
+                        log::warn!("未归属会话恢复建终端失败: {error}");
+                        super::events::notify_agent_history_restore_failed(
+                            super::events::AgentHistoryRestoreFailure::TerminalFailed,
+                            cx,
+                        );
+                        return;
+                    }
+                };
+                let Some(command) = resume else {
                     super::events::notify_agent_history_restore_succeeded(cx);
-                }
-                crate::gpui_terminal::AgentCommandQueueOutcome::Unavailable => {
+                    return;
+                };
+                let Some(terminal_id) = root.terminal_identity(panel, cx) else {
                     super::events::notify_agent_history_restore_failed(
                         super::events::AgentHistoryRestoreFailure::TerminalFailed,
                         cx,
                     );
+                    return;
+                };
+                let Some((_, view)) = root.terminal_panel(project_id, terminal_id, cx) else {
+                    super::events::notify_agent_history_restore_failed(
+                        super::events::AgentHistoryRestoreFailure::TerminalFailed,
+                        cx,
+                    );
+                    return;
+                };
+                let queued = view.update(cx, |view, cx| {
+                    view.schedule_agent_command(command, None, cx)
+                });
+                match queued {
+                    crate::gpui_terminal::AgentCommandQueueOutcome::Queued => {
+                        super::events::notify_agent_history_restore_succeeded(cx);
+                    }
+                    crate::gpui_terminal::AgentCommandQueueOutcome::Unavailable => {
+                        super::events::notify_agent_history_restore_failed(
+                            super::events::AgentHistoryRestoreFailure::TerminalFailed,
+                            cx,
+                        );
+                    }
                 }
-            }
-        });
+            },
+        );
         Ok(())
     }
 
     /// 未归属确认面：遮罩拦截背景命中，Escape 等同取消。
+    #[cfg(all(test, feature = "gpui-test-support"))]
+    pub(super) fn nav_restore_confirm_roots_for_test(
+        &self,
+    ) -> Option<(CanonicalPath, CanonicalPath)> {
+        self.nav_restore_confirm
+            .as_ref()
+            .map(|confirm| (confirm.project_root.clone(), confirm.session_cwd.clone()))
+    }
+
     pub(super) fn render_nav_restore_confirm(&self, cx: &Context<'_, Self>) -> Option<AnyElement> {
         let confirm = self.nav_restore_confirm.as_ref()?;
         let _ = confirm.row;
         let language = cx.global::<crate::app_shell::config::Settings>().language;
         let detail = language.format(
             Message::NavRestoreConfirmDetail,
-            &[("root", &confirm.cwd.as_path().display().to_string())],
+            &[(
+                "root",
+                &confirm.project_root.as_path().display().to_string(),
+            )],
         );
         let dialog = div()
             .debug_selector(|| "nav-restore-confirm".to_owned())

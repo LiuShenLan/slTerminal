@@ -94,7 +94,7 @@ pub(super) struct AgentHistoryEntry {
 }
 
 impl AgentHistoryEntry {
-    #[cfg(test)]
+    #[cfg(all(test, feature = "gpui-test-support"))]
     pub(super) fn project(&self) -> Option<ProjectId> {
         match &self.group {
             HistoryEntryGroup::Project { id, .. } => Some(*id),
@@ -247,7 +247,7 @@ impl SideView {
         cx.notify();
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, feature = "gpui-test-support"))]
     pub(super) fn agent_history_set_scan_result(
         &mut self,
         rows: Vec<AgentHistoryEntry>,

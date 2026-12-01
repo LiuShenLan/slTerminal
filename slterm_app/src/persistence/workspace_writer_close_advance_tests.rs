@@ -202,6 +202,24 @@ fn explorer_state() -> ViewState {
     .unwrap()
 }
 
+fn agent_history_state(scroll: f64) -> ViewState {
+    ViewState::new(
+        &side_view_key(SideViewId::AgentHistory),
+        json!({
+            "version": 1,
+            "projects": [
+                {"project_id": PROJECT_A, "expanded": true},
+                {"project_id": PROJECT_B, "expanded": false}
+            ],
+            "paths": [{"path": "d:/work/repo", "expanded": true}],
+            "path_unknown_expanded": true,
+            "scroll": scroll
+        }),
+        &project_cleanup_registry(),
+    )
+    .unwrap()
+}
+
 fn commit_state(scroll: f64) -> ViewState {
     ViewState::new(
         &side_view_key(SideViewId::Commit),
@@ -234,6 +252,12 @@ fn seed_project_close(observer: &mut WorkspaceDatabase) -> ProjectSnapshot {
         .unwrap();
     observer
         .save_view_state(&side_view_key(SideViewId::Commit), &commit_state(8.0))
+        .unwrap();
+    observer
+        .save_view_state(
+            &side_view_key(SideViewId::AgentHistory),
+            &agent_history_state(6.0),
+        )
         .unwrap();
     original
 }
@@ -509,6 +533,12 @@ fn workspace_writer_project_close_reconciles_all_pending_writes_with_cleanup() {
     client
         .save_view_state(&side_view_key(SideViewId::Commit), &commit_state(88.0))
         .unwrap();
+    client
+        .save_view_state(
+            &side_view_key(SideViewId::AgentHistory),
+            &agent_history_state(70.0),
+        )
+        .unwrap();
 
     let cleaned = cleanup_project(&client, &stopped).unwrap();
     assert_eq!(cleaned.commit_status, CloseCommitStatus::CleanupCommitted);
@@ -561,6 +591,29 @@ fn workspace_writer_project_close_reconciles_all_pending_writes_with_cleanup() {
         .unwrap()
         .unwrap();
     assert_eq!(commit.state.state()["scroll"], json!(88.0));
+    let history = observer
+        .view_state(&side_view_key(SideViewId::AgentHistory), &registry)
+        .unwrap()
+        .expect("待写历史状态必须落盘");
+    assert_eq!(
+        history.state.state()["projects"].as_array().unwrap().len(),
+        1,
+        "待写副本清理必须删除已移除项目的分组"
+    );
+    assert_eq!(
+        history.state.state()["projects"][0]["project_id"],
+        json!(PROJECT_B)
+    );
+    assert_eq!(
+        history.state.state()["scroll"],
+        json!(70.0),
+        "清理必须保留待写副本的无关字段"
+    );
+    assert_eq!(
+        history.state.state()["paths"][0]["path"],
+        json!("d:/work/repo"),
+        "路径分组与项目清理无关，必须保留"
+    );
 
     let completed = advance(&client, &cleaned, CloseCommitStatus::Completed).unwrap();
     assert_eq!(completed.commit_status, CloseCommitStatus::Completed);

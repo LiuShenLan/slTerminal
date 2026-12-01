@@ -287,3 +287,75 @@ fn history_search_forces_path_group_expansion_and_matches_normalized_paths(
         "搜索必须强制展开命中的路径分组并归一斜杠与大小写"
     );
 }
+
+/// 路径分组恢复确认以仓库根建项目，会话 cwd 只作为终端目录。
+#[gpui::test]
+fn history_path_group_restore_confirms_repo_root_and_opens_session_cwd(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let home = session_home(temp.path());
+    let claude = claude_dir(&home);
+    let repo = temp.path().join("RestoreRepo");
+    std::fs::create_dir_all(repo.join(".git")).unwrap();
+    let cwd = repo.join("src");
+    std::fs::create_dir_all(&cwd).unwrap();
+    write_session(
+        &claude,
+        "restore-repo.jsonl",
+        "恢复仓库",
+        Some(cwd.to_str().unwrap()),
+        2_000,
+    );
+
+    let (root, mut window, _) = open_root(cx);
+    root.update(cx, |root, _| root.set_session_home_for_test(home.clone()));
+    let _view = open_agent_history(&root, &mut window, cx);
+    pump(&mut window, cx);
+    let index = row_index(&root, cx, "恢复仓库");
+    window.update(|window, cx| {
+        root.update(cx, |root, cx| {
+            root.handle_nav_restore_history(index, window, cx).unwrap();
+        });
+    });
+    draw_frame(&mut window);
+
+    let (project_root, session_cwd) = root
+        .read_with(cx, |root, _| root.nav_restore_confirm_roots_for_test())
+        .expect("未归属路径分组必须打开确认面");
+    let expected_repo = CanonicalPath::new(dunce::canonicalize(&repo).unwrap()).unwrap();
+    let expected_cwd = CanonicalPath::new(dunce::canonicalize(&cwd).unwrap()).unwrap();
+    assert_eq!(
+        project_root, expected_repo,
+        "确认面目标根必须是仓库根而不是会话 cwd"
+    );
+    assert_eq!(session_cwd, expected_cwd);
+
+    window.update(|window, cx| {
+        root.update(cx, |root, cx| {
+            root.accept_nav_restore_confirm(window, cx).unwrap();
+        });
+    });
+    pump(&mut window, cx);
+    for _ in 0..4 {
+        window.run_until_parked();
+        cx.run_until_parked();
+    }
+    root.read_with(cx, |root, _| {
+        let project = root
+            .snapshot()
+            .registry()
+            .projects()
+            .iter()
+            .find(|project| project.root() == &expected_repo)
+            .expect("确认后必须创建仓库根项目");
+        let terminal = root
+            .snapshot()
+            .terminals()
+            .find(|terminal| terminal.project_id() == project.id())
+            .expect("确认后必须创建终端");
+        assert_eq!(
+            terminal.cwd(),
+            &expected_cwd,
+            "终端 cwd 必须保留会话真实目录"
+        );
+    });
+}

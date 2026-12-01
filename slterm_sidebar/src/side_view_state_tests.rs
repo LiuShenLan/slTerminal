@@ -918,14 +918,17 @@ fn agent_history_repair_keeps_first_partition_and_defaults_booleans() {
             .as_object()
             .unwrap()
             .keys()
-            .collect::<Vec<_>>(),
-        vec![
+            .map(String::as_str)
+            .collect::<std::collections::BTreeSet<_>>(),
+        [
             "path_unknown_expanded",
             "paths",
             "projects",
             "scroll",
             "version"
-        ],
+        ]
+        .into_iter()
+        .collect::<std::collections::BTreeSet<_>>(),
         "修复后的记录必须收敛到当前精确字段集"
     );
 }

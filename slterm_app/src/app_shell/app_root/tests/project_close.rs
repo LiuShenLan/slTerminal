@@ -671,3 +671,94 @@ fn failed_project_cleanup_does_not_block_other_project_commands(cx: &mut TestApp
         .unwrap();
     runtime.shutdown(ControlPlaneCleanup::Succeeded).unwrap();
 }
+
+/// 项目清理同步删除内存 AgentHistory 分区，后续检查点不得复活。
+#[gpui::test]
+fn project_remove_cleans_in_memory_agent_history_partition(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
+    let (events, _event_rx) = std::sync::mpsc::sync_channel(64);
+    let runtime = WorkspaceWriterRuntime::start_at(&paths, events).unwrap();
+    let persistence =
+        AppRootPersistence::load_with_previous_run(&paths, Some(runtime.client()), None);
+    let (root, mut window, _state) = open_root_with_persistence(cx, persistence);
+    let project_a_dir = temp.path().join("history-project-a");
+    let project_b_dir = temp.path().join("history-project-b");
+    std::fs::create_dir_all(&project_a_dir).unwrap();
+    std::fs::create_dir_all(&project_b_dir).unwrap();
+    add_project(
+        &root,
+        &mut window,
+        PROJECT_A,
+        project_a_dir.to_str().unwrap(),
+    );
+    add_project(
+        &root,
+        &mut window,
+        PROJECT_B,
+        project_b_dir.to_str().unwrap(),
+    );
+    let home = temp.path().join("home");
+    let claude = home.join(".claude").join("projects").join("D--project");
+    std::fs::create_dir_all(&claude).unwrap();
+    std::fs::write(
+        claude.join("history.jsonl"),
+        serde_json::json!({
+            "type": "summary",
+            "summary": "历史分区",
+            "cwd": project_b_dir.to_str().unwrap(),
+        })
+        .to_string()
+            + "
+",
+    )
+    .unwrap();
+    root.update(cx, |root, _| root.set_session_home_for_test(home));
+    let view = open_agent_history(&root, &mut window, cx);
+    for _ in 0..8 {
+        window.run_until_parked();
+        cx.run_until_parked();
+    }
+    draw_frame(&mut window);
+    let group_selector: &'static str =
+        Box::leak(format!("agent-history-group-{}", project_id(PROJECT_B)).into_boxed_str());
+    click_selector(&mut window, group_selector);
+    view.read_with(cx, |view, _| {
+        let slterm_sidebar::SideViewState::AgentHistory(state) = &view.state else {
+            panic!("历史视图必须持有 AgentHistory 状态");
+        };
+        assert!(
+            state.project(project_id(PROJECT_B)).is_some(),
+            "点击项目分组必须写入持久分区"
+        );
+    });
+
+    remove_project(&root, &mut window, PROJECT_B).unwrap();
+    for _ in 0..12 {
+        window.run_until_parked();
+        cx.run_until_parked();
+        flush_when_ready(&runtime.client());
+    }
+    root.read_with(cx, |root, _| {
+        assert!(
+            root.snapshot()
+                .registry()
+                .project(project_id(PROJECT_B))
+                .is_none(),
+            "项目必须已完成清理"
+        );
+    });
+    view.read_with(cx, |view, _| {
+        let slterm_sidebar::SideViewState::AgentHistory(state) = &view.state else {
+            panic!("历史视图必须持有 AgentHistory 状态");
+        };
+        assert!(
+            state.project(project_id(PROJECT_B)).is_none(),
+            "项目清理必须同步删除内存历史分区"
+        );
+    });
+
+    drop(root);
+    cx.update(|_| {});
+    runtime.shutdown(ControlPlaneCleanup::Succeeded).unwrap();
+}

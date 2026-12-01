@@ -1027,7 +1027,10 @@ fn prepare_pending_project_cleanup(
         let ViewKey::SideView { side_view_id } = &pending_view.key else {
             continue;
         };
-        if !matches!(side_view_id, SideViewId::Nav | SideViewId::Explorer) {
+        if !matches!(
+            side_view_id,
+            SideViewId::Nav | SideViewId::Explorer | SideViewId::AgentHistory
+        ) {
             continue;
         }
         if let Some(state) = remove_project_from_side_view_state(
