@@ -514,6 +514,8 @@ impl AppRoot {
         self.quarantine = result.snapshot();
         result.apply(self, cx);
         self.sync_agent_history(cx);
+        // 撤销会移除隐藏来源，必须重扫才能恢复被隔离前隐藏的行。
+        self.request_nav_history_refresh(cx);
         cx.notify();
     }
 

@@ -21,6 +21,8 @@ use super::side_view::SideView;
 use crate::app_shell::theme::SidebarColors as _;
 use crate::i18n::{Message, UiLanguage};
 
+gpui::actions!(slterm_agent_history, [AgentHistoryRefresh]);
+
 /// 扫描结论：只保存扫描事实，项目归属在同步投影时按当前注册表派生。
 #[derive(Clone, Debug)]
 pub(super) struct AgentHistoryRow {
@@ -105,6 +107,14 @@ impl AgentHistoryEntry {
     }
 }
 
+/// 扫描状态：加载中不得伪装成「没有历史会话」。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum HistoryScanState {
+    Loading,
+    Ready,
+    Failed,
+}
+
 /// 视图运行态：扫描行快照 + 瞬态查询与选中。
 pub(super) struct AgentHistoryRuntime {
     rows: Vec<AgentHistoryEntry>,
@@ -116,6 +126,8 @@ pub(super) struct AgentHistoryRuntime {
     restored_scroll: Option<f64>,
     /// 当前项目导航顺序；项目分组只按该顺序渲染。
     project_order: Vec<ProjectId>,
+    scan_state: HistoryScanState,
+    truncated: bool,
 }
 
 impl AgentHistoryRuntime {
@@ -129,6 +141,8 @@ impl AgentHistoryRuntime {
             scroll_handle: ScrollHandle::new(),
             restored_scroll: (scroll > 0.0).then_some(scroll),
             project_order: Vec::new(),
+            scan_state: HistoryScanState::Loading,
+            truncated: false,
         }
     }
 
@@ -206,6 +220,63 @@ impl SideView {
         runtime.rows = rows;
         runtime.project_order = project_order;
         cx.notify();
+    }
+
+    pub(super) fn agent_history_begin_scan(&mut self, cx: &mut Context<'_, Self>) {
+        let Some(runtime) = &mut self.agent_history else {
+            return;
+        };
+        runtime.scan_state = HistoryScanState::Loading;
+        cx.notify();
+    }
+
+    pub(super) fn agent_history_fail_scan(&mut self, cx: &mut Context<'_, Self>) {
+        let Some(runtime) = &mut self.agent_history else {
+            return;
+        };
+        runtime.scan_state = HistoryScanState::Failed;
+        cx.notify();
+    }
+
+    pub(super) fn agent_history_mark_ready(&mut self, truncated: bool, cx: &mut Context<'_, Self>) {
+        let Some(runtime) = &mut self.agent_history else {
+            return;
+        };
+        runtime.scan_state = HistoryScanState::Ready;
+        runtime.truncated = truncated;
+        cx.notify();
+    }
+
+    #[cfg(test)]
+    pub(super) fn agent_history_set_scan_result(
+        &mut self,
+        rows: Vec<AgentHistoryEntry>,
+        project_order: Vec<ProjectId>,
+        truncated: bool,
+        cx: &mut Context<'_, Self>,
+    ) {
+        self.agent_history_set_rows(rows, project_order, cx);
+        self.agent_history_mark_ready(truncated, cx);
+    }
+
+    /// 手动刷新：取消并替换在途扫描，只保留最新代次。
+    pub(super) fn agent_history_refresh(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let Some(root_handle) = self.root_handle.clone() else {
+            return;
+        };
+        let window_handle = window.window_handle();
+        cx.defer(move |cx| {
+            let _ = window_handle.update(cx, |_, window, cx| {
+                let _ = root_handle.update(cx, |root, cx| {
+                    root.request_nav_history_refresh(cx);
+                    let _ = window;
+                });
+            });
+        });
     }
 
     pub(super) fn agent_history_set_filter(&mut self, text: &str, cx: &mut Context<'_, Self>) {
@@ -508,6 +579,9 @@ pub(super) fn render_agent_history(
         scroll_handle.set_offset(gpui::point(px(0.0), px(-(scroll as f32))));
     }
     let selected = runtime.selected.clone();
+    let scan_state = runtime.scan_state;
+    let truncated = runtime.truncated;
+    let has_rows = !runtime.rows.is_empty();
     let rows = runtime.visible_rows();
     let project_order = runtime.project_order.clone();
     let state = view.agent_history_state().cloned().unwrap_or_default();
@@ -526,8 +600,26 @@ pub(super) fn render_agent_history(
                 .px(px(super::sidebar_ui::SIDEBAR_HEADER_PADDING_X))
                 .flex()
                 .items_center()
+                .gap_1()
                 .debug_selector(|| "agent-history-filter".to_owned())
-                .child(Input::new(&input)),
+                .child(div().flex_grow(1.0).min_w_0().child(Input::new(&input)))
+                .child(
+                    div()
+                        .id("agent-history-refresh")
+                        .flex_shrink_0()
+                        .cursor_pointer()
+                        .px_1()
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .debug_selector(|| "agent-history-refresh".to_owned())
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|view, _, window, cx| {
+                                view.agent_history_refresh(window, cx);
+                            }),
+                        )
+                        .child(language.text(Message::AgentHistoryRefresh)),
+                ),
         );
     }
 
@@ -540,6 +632,66 @@ pub(super) fn render_agent_history(
         .overflow_y_scroll()
         .track_scroll(&scroll_handle)
         .text_sm();
+
+    if truncated {
+        list = list.child(
+            div()
+                .px_2()
+                .py_1()
+                .text_xs()
+                .text_color(cx.theme().muted_foreground)
+                .debug_selector(|| "agent-history-truncated".to_owned())
+                .child(language.format(
+                    Message::AgentHistoryTruncated,
+                    &[("count", &crate::ai_sessions::HISTORY_SCAN_LIMIT.to_string())],
+                )),
+        );
+    }
+    if scan_state == HistoryScanState::Failed {
+        list = list.child(
+            div()
+                .px_2()
+                .py_1()
+                .flex()
+                .items_center()
+                .gap_2()
+                .debug_selector(|| "agent-history-load-failed".to_owned())
+                .child(
+                    div()
+                        .flex_grow(1.0)
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(language.text(Message::AgentHistoryLoadFailed)),
+                )
+                .child(
+                    div()
+                        .id("agent-history-retry")
+                        .flex_shrink_0()
+                        .cursor_pointer()
+                        .text_xs()
+                        .text_color(cx.theme().foreground)
+                        .debug_selector(|| "agent-history-retry".to_owned())
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|view, _, window, cx| {
+                                view.agent_history_refresh(window, cx);
+                            }),
+                        )
+                        .child(language.text(Message::AgentHistoryRetry)),
+                ),
+        );
+    }
+    if scan_state == HistoryScanState::Loading && !has_rows {
+        list = list.child(
+            div()
+                .px_2()
+                .py_2()
+                .text_xs()
+                .text_color(cx.theme().muted_foreground)
+                .debug_selector(|| "agent-history-loading".to_owned())
+                .child(language.text(Message::AgentHistoryLoading)),
+        );
+    }
 
     let quarantine_count = view.agent_history_quarantine_count;
     if quarantine_count > 0 {
@@ -690,7 +842,7 @@ pub(super) fn render_agent_history(
         }
     }
 
-    if !has_visible_rows {
+    if scan_state == HistoryScanState::Ready && !has_visible_rows {
         list = list.child(
             div()
                 .debug_selector(|| "agent-history-empty".to_owned())
@@ -883,6 +1035,14 @@ impl SideView {
             .as_ref()
             .map(|runtime| runtime.group_labels_for_test())
             .unwrap_or_default()
+    }
+
+    #[cfg(all(test, feature = "gpui-test-support"))]
+    pub(super) fn agent_history_scan_state_for_test(&self) -> HistoryScanState {
+        self.agent_history
+            .as_ref()
+            .map(|runtime| runtime.scan_state)
+            .unwrap_or(HistoryScanState::Failed)
     }
 
     #[cfg(all(test, feature = "gpui-test-support"))]

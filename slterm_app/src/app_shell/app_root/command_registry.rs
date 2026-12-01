@@ -19,6 +19,7 @@ use super::super::text_view::{
     CompleteEditor, FindEditor, FindNextEditor, FindPreviousEditor, GoToLineEditor, SaveAsFile,
     SaveFile, TEXT_VIEW_CONTEXT, TEXT_VIEW_SEARCH_CONTEXT, ToggleFoldEditor,
 };
+use super::agent_history::AgentHistoryRefresh;
 use super::explorer::{
     ExplorerCancelInlineEdit, ExplorerCopySelected, ExplorerCutSelected, ExplorerDeleteSelected,
     ExplorerOpenSelected, ExplorerPasteSelected, ExplorerRefresh, ExplorerRenameSelected,
@@ -123,6 +124,7 @@ pub(crate) enum CommandId {
     ExplorerCut,
     ExplorerPaste,
     ExplorerSelectAll,
+    AgentHistoryRefresh,
 }
 
 impl CommandId {
@@ -205,6 +207,7 @@ impl CommandId {
             Self::ExplorerCut => "command.explorer-cut",
             Self::ExplorerPaste => "command.explorer-paste",
             Self::ExplorerSelectAll => "command.explorer-select-all",
+            Self::AgentHistoryRefresh => "command.agent-history-refresh",
         }
     }
 
@@ -286,6 +289,7 @@ impl CommandId {
             "command.explorer-cut" => Some(Self::ExplorerCut),
             "command.explorer-paste" => Some(Self::ExplorerPaste),
             "command.explorer-select-all" => Some(Self::ExplorerSelectAll),
+            "command.agent-history-refresh" => Some(Self::AgentHistoryRefresh),
             _ => None,
         }
     }
@@ -720,7 +724,7 @@ const SIDEBAR_DEFINITIONS: [CommandDefinition; 24] = [
 ];
 
 /// 其他模块已注册的键位：只进入快捷键页与覆盖应用，不重复注册默认绑定。
-const EXTERNAL_DEFINITIONS: [CommandDefinition; 26] = [
+const EXTERNAL_DEFINITIONS: [CommandDefinition; 27] = [
     CommandDefinition {
         id: CommandId::EditorSave,
         target: CommandTarget::Focused,
@@ -876,6 +880,13 @@ const EXTERNAL_DEFINITIONS: [CommandDefinition; 26] = [
         action: || Box::new(ExplorerRefresh),
     },
     CommandDefinition {
+        id: CommandId::AgentHistoryRefresh,
+        target: CommandTarget::Focused,
+        keystroke: "f5",
+        context: Some(super::AGENT_HISTORY_KEY_CONTEXT),
+        action: || Box::new(AgentHistoryRefresh),
+    },
+    CommandDefinition {
         id: CommandId::ExplorerCopy,
         target: CommandTarget::Focused,
         keystroke: "ctrl-c",
@@ -1018,6 +1029,7 @@ impl CommandId {
             Self::ExplorerCancelEdit => Some(Message::SettingsShortcutsExplorerCancelEdit),
             Self::ExplorerDelete => Some(Message::SettingsShortcutsExplorerDelete),
             Self::ExplorerRefresh => Some(Message::SettingsShortcutsExplorerRefresh),
+            Self::AgentHistoryRefresh => Some(Message::AgentHistoryRefresh),
             Self::ExplorerCopy => Some(Message::SettingsShortcutsExplorerCopy),
             Self::ExplorerCut => Some(Message::SettingsShortcutsExplorerCut),
             Self::ExplorerPaste => Some(Message::SettingsShortcutsExplorerPaste),

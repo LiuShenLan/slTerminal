@@ -830,20 +830,60 @@ impl AppRoot {
         self.session_home_for_test = Some(home);
     }
 
-    /// 扫描入口：仅历史视图可见时扫描；同一时刻至多一个在途扫描。
-    pub(super) fn refresh_nav_history(&mut self, cx: &mut Context<'_, Self>) {
-        let visible = self
-            .side_views
+    /// 历史视图是否真实可见：实例存在、侧栏可见且入口槽位打开。
+    pub(super) fn nav_history_visible(&self) -> bool {
+        self.side_views
             .instance(slterm_workspace::SideViewId::AgentHistory)
             .is_some()
             && self.side_views.state().is_visible()
             && self
                 .side_views
                 .state()
+                .button_is_visible(slterm_workspace::SideViewId::AgentHistory)
+            && self
+                .side_views
+                .state()
                 .open_slot(slterm_workspace::SideViewId::AgentHistory)
-                .is_some();
-        if !visible || self.tasks.is_registered(TaskId::NavHistoryScan) {
+                .is_some()
+    }
+
+    /// 可见性转换：首次可见发起扫描，隐藏取消在途扫描；重复状态零副作用。
+    pub(super) fn note_agent_history_visibility(&mut self, cx: &mut Context<'_, Self>) {
+        let visible = self.nav_history_visible();
+        if visible == self.agent_history_visible {
             return;
+        }
+        self.agent_history_visible = visible;
+        if visible {
+            self.refresh_nav_history(cx);
+        } else {
+            self.tasks.cancel(TaskId::NavHistoryScan);
+        }
+    }
+
+    /// 扫描入口：仅历史视图可见且无在途任务时扫描。
+    pub(super) fn refresh_nav_history(&mut self, cx: &mut Context<'_, Self>) {
+        if !self.nav_history_visible() || self.tasks.is_registered(TaskId::NavHistoryScan) {
+            return;
+        }
+        self.start_nav_history_scan(cx);
+    }
+
+    /// 手动刷新与目录事件入口：取消在途扫描，只保留最新代次。
+    pub(super) fn request_nav_history_refresh(&mut self, cx: &mut Context<'_, Self>) {
+        if !self.nav_history_visible() {
+            return;
+        }
+        self.tasks.cancel(TaskId::NavHistoryScan);
+        self.start_nav_history_scan(cx);
+    }
+
+    fn start_nav_history_scan(&mut self, cx: &mut Context<'_, Self>) {
+        if let Some(view) = self
+            .side_views
+            .instance(slterm_workspace::SideViewId::AgentHistory)
+        {
+            view.update(cx, |view, cx| view.agent_history_begin_scan(cx));
         }
         self.nav_history_generation = self.nav_history_generation.wrapping_add(1);
         let generation = self.nav_history_generation;
@@ -885,10 +925,12 @@ impl AppRoot {
         scan: crate::ai_sessions::HistoryScan,
         cx: &mut Context<'_, Self>,
     ) {
-        self.tasks.complete(TaskId::NavHistoryScan);
         if generation != self.nav_history_generation {
             return;
         }
+        self.tasks.complete(TaskId::NavHistoryScan);
+        let failed = scan.failed;
+        let truncated = scan.truncated;
         self.agent_history = scan
             .sessions
             .into_iter()
@@ -909,6 +951,18 @@ impl AppRoot {
             .filter(|row| !self.quarantine.hidden_sources.contains(&row.source_path))
             .collect();
         self.sync_agent_history_rows(cx);
+        if let Some(view) = self
+            .side_views
+            .instance(slterm_workspace::SideViewId::AgentHistory)
+        {
+            view.update(cx, |view, cx| {
+                if failed {
+                    view.agent_history_fail_scan(cx);
+                } else {
+                    view.agent_history_mark_ready(truncated, cx);
+                }
+            });
+        }
     }
 
     pub(super) fn sync_agent_history_rows(&mut self, cx: &mut Context<'_, Self>) {
@@ -944,10 +998,38 @@ impl AppRoot {
         self.sync_nav_quarantine(cx);
     }
 
-    /// 历史视图同步入口：投影扫描行并确保可见时启动扫描。
+    /// 历史视图同步入口：项目快照变化只重建归属投影，不触发重扫。
     pub(super) fn sync_agent_history(&mut self, cx: &mut Context<'_, Self>) {
         self.sync_agent_history_rows(cx);
-        self.refresh_nav_history(cx);
+    }
+
+    /// 历史监听目录：仅登记真实存在的 CLI 会话目录。
+    pub(super) fn history_watch_roots(
+        &self,
+    ) -> Vec<(crate::ai_agents::HistoryAdapter, CanonicalPath)> {
+        let Some(home) = self.session_home() else {
+            return Vec::new();
+        };
+        crate::ai_sessions::history_adapters()
+            .into_iter()
+            .filter_map(|adapter| {
+                let directory = crate::ai_sessions::watch_dir(&home, adapter);
+                directory
+                    .is_dir()
+                    .then(|| CanonicalPath::new(directory).ok())
+                    .flatten()
+                    .map(|path| (adapter, path))
+            })
+            .collect()
+    }
+
+    /// 测试注入优先，生产读取启动缓存的主目录。
+    pub(super) fn session_home(&self) -> Option<std::path::PathBuf> {
+        #[cfg(all(test, feature = "gpui-test-support"))]
+        if let Some(home) = &self.session_home_for_test {
+            return Some(home.clone());
+        }
+        crate::platform::dirs::home_dir()
     }
 
     /// 恢复失败的封闭阶段映射；不把非重定位错误伪装成项目根重定位失败。

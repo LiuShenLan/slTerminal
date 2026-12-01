@@ -29,6 +29,8 @@ pub(crate) const HISTORY_SCAN_LIMIT: usize = 500;
 pub(crate) struct HistoryScan {
     pub(crate) sessions: Vec<AiSession>,
     pub(crate) truncated: bool,
+    /// 主目录不可用等扫描失败事实；无 CLI 目录不是失败。
+    pub(crate) failed: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -120,7 +122,10 @@ impl AiSession {
 /// 扫描 CLI 原生档案。
 pub fn scan(limit: usize) -> HistoryScan {
     let Some(home) = crate::platform::dirs::home_dir() else {
-        return HistoryScan::default();
+        return HistoryScan {
+            failed: true,
+            ..HistoryScan::default()
+        };
     };
     scan_at(&home, limit)
 }
@@ -174,6 +179,7 @@ pub(crate) fn scan_at(home: &Path, limit: usize) -> HistoryScan {
     HistoryScan {
         sessions: all,
         truncated,
+        failed: false,
     }
 }
 
@@ -272,9 +278,17 @@ fn modified_of(path: &Path) -> SystemTime {
         .unwrap_or(SystemTime::UNIX_EPOCH)
 }
 
+/// 历史适配器对应的原生会话目录；扫描与监听共用同一映射。
+pub(crate) fn watch_dir(home: &Path, adapter: HistoryAdapter) -> std::path::PathBuf {
+    match adapter {
+        HistoryAdapter::Claude => home.join(".claude").join("projects"),
+        HistoryAdapter::Codex => home.join(".codex").join("sessions"),
+    }
+}
+
 /// `~/.claude/projects/<编码目录>/<uuid>.jsonl`,一个文件一个会话。
 fn scan_claude(home: &Path) -> Vec<AiSession> {
-    let root = home.join(".claude").join("projects");
+    let root = watch_dir(home, HistoryAdapter::Claude);
     let Ok(projects) = std::fs::read_dir(root) else {
         return Vec::new();
     };
@@ -315,7 +329,7 @@ fn scan_claude(home: &Path) -> Vec<AiSession> {
 
 /// `~/.codex/sessions/YYYY/MM/DD/rollout-<时间戳>-<uuid>.jsonl`。
 fn scan_codex(home: &Path) -> Vec<AiSession> {
-    let root = home.join(".codex").join("sessions");
+    let root = watch_dir(home, HistoryAdapter::Codex);
     let mut out = Vec::new();
     // 目录按年/月/日三层嵌套;有限深度的手写递归比引一个 walkdir 轻。
     let mut stack = vec![(root, 0u8)];

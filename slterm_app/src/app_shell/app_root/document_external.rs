@@ -15,6 +15,7 @@ use super::AppRoot;
 use super::panel_host::PanelContent;
 use super::task_service::{CancellationToken, TaskId};
 use crate::app_shell::document_external::{DocumentExternalResult, DocumentExternalService};
+use crate::app_shell::watcher_service::WatchRoot;
 use slterm_sidebar::FileTreeRoot;
 use slterm_workspace::SideViewId;
 
@@ -75,7 +76,7 @@ impl AppRoot {
     }
 
     /// 已打开侧栏视图的监听根；可见性单独传递，隐藏时保留登记但暂停 OS watch。
-    fn watch_candidates(&self) -> BTreeMap<FileTreeRoot, (CanonicalPath, bool)> {
+    fn watch_candidates(&self) -> BTreeMap<WatchRoot, (CanonicalPath, bool)> {
         let mut candidates = BTreeMap::new();
         let sidebar_visible = self.side_views.state().is_visible();
         let active = self.active_ready_root();
@@ -86,7 +87,7 @@ impl AppRoot {
                 || self.side_views.instance(SideViewId::Commit).is_some()
             {
                 candidates.insert(
-                    FileTreeRoot::Project(*project_id),
+                    WatchRoot::Tree(FileTreeRoot::Project(*project_id)),
                     (root.clone(), explorer_visible || commit_visible),
                 );
             }
@@ -95,7 +96,16 @@ impl AppRoot {
             let visible = sidebar_visible && self.side_view_visible(SideViewId::AgentFiles);
             // 只为存在根登记 watcher；缺失根不读取、不监听。
             for root in self.agent_files_roots().existing {
-                candidates.insert(FileTreeRoot::Agent(root.root_id), (root.path, visible));
+                candidates.insert(
+                    WatchRoot::Tree(FileTreeRoot::Agent(root.root_id)),
+                    (root.path, visible),
+                );
+            }
+        }
+        if self.side_views.instance(SideViewId::AgentHistory).is_some() {
+            let visible = sidebar_visible && self.side_view_visible(SideViewId::AgentHistory);
+            for (adapter, path) in self.history_watch_roots() {
+                candidates.insert(WatchRoot::History(adapter), (path, visible));
             }
         }
         candidates
@@ -116,7 +126,7 @@ impl AppRoot {
     /// 目录复核回投：Explorer 只重读受影响目录，Commit 重取状态，Agent 根重新同步。
     fn refresh_watched_roots(
         &mut self,
-        ready: Vec<FileTreeRoot>,
+        ready: Vec<WatchRoot>,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
@@ -125,7 +135,7 @@ impl AppRoot {
         for root in ready {
             let paths = self.watcher_service.take_dirty(&root);
             match root {
-                FileTreeRoot::Project(project_id)
+                WatchRoot::Tree(FileTreeRoot::Project(project_id))
                     if active
                         .as_ref()
                         .is_some_and(|(active_id, _)| *active_id == project_id) =>
@@ -163,8 +173,15 @@ impl AppRoot {
                         refreshed = true;
                     }
                 }
-                FileTreeRoot::Agent(_) if self.side_view_visible(SideViewId::AgentFiles) => {
+                WatchRoot::Tree(FileTreeRoot::Agent(_))
+                    if self.side_view_visible(SideViewId::AgentFiles) =>
+                {
                     self.sync_agent_files_roots_after_load(cx);
+                    refreshed = true;
+                }
+                WatchRoot::History(_) if self.nav_history_visible() => {
+                    // 目录事件合并后只保留最新扫描代次。
+                    self.request_nav_history_refresh(cx);
                     refreshed = true;
                 }
                 _ => {}

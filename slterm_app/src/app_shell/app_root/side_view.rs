@@ -998,9 +998,16 @@ impl Render for SideView {
                 }))
             })
             .when(id == SideViewId::AgentHistory, |element| {
-                element.on_key_down(cx.listener(|view, event: &gpui::KeyDownEvent, window, cx| {
-                    super::agent_history::agent_history_key_down(view, event, window, cx);
-                }))
+                element
+                    .key_context(super::AGENT_HISTORY_KEY_CONTEXT)
+                    .on_action(cx.listener(
+                        |view, _: &super::agent_history::AgentHistoryRefresh, window, cx| {
+                            view.agent_history_refresh(window, cx);
+                        },
+                    ))
+                    .on_key_down(cx.listener(|view, event: &gpui::KeyDownEvent, window, cx| {
+                        super::agent_history::agent_history_key_down(view, event, window, cx);
+                    }))
             })
             .when(id == SideViewId::Commit, |element| {
                 element.on_key_down(cx.listener(|view, event: &gpui::KeyDownEvent, window, cx| {

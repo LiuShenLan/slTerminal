@@ -7,7 +7,7 @@ use crate::identity::AgentKind;
 use slterm_settings::AgentRootId;
 
 /// 原生历史适配器标识：只有声明适配器的 CLI 才允许展示扫描记录。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum HistoryAdapter {
     Claude,
     Codex,

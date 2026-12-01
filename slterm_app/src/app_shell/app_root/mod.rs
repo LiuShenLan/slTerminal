@@ -119,6 +119,7 @@ pub(crate) use commands::TerminalPanelLauncher;
 
 /// Explorer 文件树键盘上下文；快捷键目录与视图动作共用。
 pub(crate) const EXPLORER_KEY_CONTEXT: &str = "ExplorerSideView";
+pub(crate) const AGENT_HISTORY_KEY_CONTEXT: &str = "AgentHistorySideView";
 
 /// 标题栏下方的内容区尺寸；侧栏高度与分屏校验都必须扣除标题栏。
 pub(super) fn content_viewport_size(window: &Window) -> LogicalSize {
@@ -411,6 +412,8 @@ pub(crate) struct AppRoot {
     nav_history_menu: Option<NavHistoryMenu>,
     /// 导航历史行：扫描结果与词法归属，不进入持久状态。
     agent_history: Vec<agent_history::AgentHistoryRow>,
+    /// 历史视图可见性：只在首次可见时发起扫描，隐藏时取消在途扫描。
+    agent_history_visible: bool,
     /// 历史归属派生缓存；项目快照代次变化即失效。
     agent_history_attribution: nav::AgentHistoryAttributionCache,
     nav_history_generation: u64,
@@ -552,7 +555,9 @@ pub(crate) struct AppRoot {
     last_document_relocation_targets: BTreeMap<slterm_document::DocumentId, CanonicalPath>,
     document_relocation_aliases: BTreeMap<std::path::PathBuf, slterm_document::DocumentId>,
     fs_watch: Option<crate::app_shell::fs_watch::FsWatchHandle>,
-    watcher_service: crate::app_shell::watcher_service::WatcherService,
+    watcher_service: crate::app_shell::watcher_service::WatcherService<
+        crate::app_shell::watcher_service::WatchRoot,
+    >,
     pending_document_saves: std::collections::BTreeSet<slterm_document::DocumentId>,
     /// 关闭在途工作期间挂起的应用关闭所携带的 Document 决定。
     pending_application_close_decisions:
@@ -1017,6 +1022,7 @@ impl AppRoot {
             nav_project_menu: None,
             nav_history_menu: None,
             agent_history: Vec::new(),
+            agent_history_visible: false,
             agent_history_attribution: nav::AgentHistoryAttributionCache::default(),
             nav_history_generation: 0,
             nav_restore_confirm: None,

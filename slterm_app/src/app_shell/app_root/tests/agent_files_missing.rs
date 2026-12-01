@@ -137,13 +137,18 @@ fn agent_files_missing_roots_are_grouped_filtered_and_rescan_is_visible(cx: &mut
     );
     assert!(window.debug_bounds("agent-files-rescan").is_some());
     root.read_with(cx, |root, _| {
+        use super::super::super::watcher_service::WatchRoot;
         let roots = root.watcher_service.keys();
         assert!(
-            roots.contains(&slterm_sidebar::FileTreeRoot::Agent(agent_root_id())),
+            roots.contains(&WatchRoot::Tree(slterm_sidebar::FileTreeRoot::Agent(
+                agent_root_id()
+            ))),
             "存在根必须登记 watcher"
         );
         assert!(
-            !roots.contains(&slterm_sidebar::FileTreeRoot::Agent(second_agent_root_id())),
+            !roots.contains(&WatchRoot::Tree(slterm_sidebar::FileTreeRoot::Agent(
+                second_agent_root_id()
+            ))),
             "缺失根不得登记 watcher"
         );
     });
