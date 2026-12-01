@@ -49,6 +49,7 @@ pub(crate) enum SettingsPageId {
     Appearance,
     Terminal,
     Application,
+    PlanBalance,
     AgentBasic,
     Hooks,
 }
@@ -61,12 +62,13 @@ pub(crate) enum SettingsPageGroup {
 }
 
 impl SettingsPageId {
-    pub(crate) const ALL: [Self; 7] = [
+    pub(crate) const ALL: [Self; 8] = [
         Self::Shortcuts,
         Self::BackgroundTasks,
         Self::Appearance,
         Self::Terminal,
         Self::Application,
+        Self::PlanBalance,
         Self::AgentBasic,
         Self::Hooks,
     ];
@@ -77,7 +79,8 @@ impl SettingsPageId {
             | Self::BackgroundTasks
             | Self::Appearance
             | Self::Terminal
-            | Self::Application => SettingsPageGroup::Global,
+            | Self::Application
+            | Self::PlanBalance => SettingsPageGroup::Global,
             Self::AgentBasic | Self::Hooks => SettingsPageGroup::Agent,
         }
     }
@@ -90,6 +93,7 @@ impl SettingsPageId {
             Self::Appearance => "appearance",
             Self::Terminal => "terminal",
             Self::Application => "application",
+            Self::PlanBalance => "plan-balance",
             Self::AgentBasic => "agent-basic",
             Self::Hooks => "hooks",
         }
@@ -104,6 +108,7 @@ impl SettingsPageId {
             Self::Appearance => Message::SettingsSidebarAppearance,
             Self::Terminal => Message::SettingsSidebarTerminal,
             Self::Application => Message::SettingsSidebarApplication,
+            Self::PlanBalance => Message::SettingsSidebarPlanBalance,
             Self::AgentBasic => Message::SettingsSidebarAgentBasic,
             Self::Hooks => Message::SettingsSidebarHooks,
         }
@@ -948,5 +953,27 @@ mod tests {
                 .any(|entry| entry.file_name().to_string_lossy().contains("corrupted")),
             "损坏原件必须保留为诊断材料"
         );
+    }
+
+    /// 套餐余量页归全局组，可被「套餐」「余量」命中并原样持久化。
+    #[test]
+    fn plan_balance_page_is_global_filterable_and_persisted() {
+        assert_eq!(
+            SettingsPageId::PlanBalance.group(),
+            SettingsPageGroup::Global
+        );
+        let zh = crate::i18n::UiLanguage::ZhCn;
+        for query in ["套餐", "余量"] {
+            assert!(
+                filter_settings_pages(query, zh).contains(&SettingsPageId::PlanBalance),
+                "导航过滤「{query}」必须命中套餐余量页"
+            );
+        }
+        let encoded = serde_json::to_value(SettingsViewState::new(SettingsPageId::PlanBalance))
+            .expect("设置页状态必须可序列化");
+        assert_eq!(encoded["selected_page"], serde_json::json!("plan_balance"));
+        let restored: SettingsViewState =
+            serde_json::from_value(encoded).expect("设置页状态必须可恢复");
+        assert_eq!(restored.selected_page(), SettingsPageId::PlanBalance);
     }
 }

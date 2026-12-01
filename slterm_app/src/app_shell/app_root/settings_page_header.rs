@@ -19,6 +19,36 @@ impl SettingsView {
         cx: &mut Context<'_, Self>,
     ) -> AnyElement {
         let language = cx.global::<crate::app_shell::config::Settings>().language;
+        if page == SettingsPageId::PlanBalance {
+            let plan_root = self.root.clone();
+            return div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap_3()
+                .child(
+                    div()
+                        .id("settings-open-plan-balance")
+                        .debug_selector(|| "settings-open-plan-balance".to_owned())
+                        .pb_1()
+                        .px_2()
+                        .text_xs()
+                        .cursor_pointer()
+                        .text_color(cx.theme().muted_foreground)
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |_view, _, window, cx| {
+                                let _ = plan_root.update(cx, |root, cx| {
+                                    if let Err(error) = root.open_plan_balance_dialog(window, cx) {
+                                        log::warn!("套餐凭据对话框打开失败: {error:?}");
+                                    }
+                                });
+                            }),
+                        )
+                        .child(language.text(crate::i18n::Message::SettingsPlanBalanceOpen)),
+                )
+                .into_any_element();
+        }
         let reset_root = self.root.clone();
         let reset = div()
             .id("settings-reset-page")
@@ -133,28 +163,6 @@ impl SettingsView {
                         }),
                     )
                     .child(language.text(crate::i18n::Message::DiagnosticsOpen)),
-            );
-            let plan_root = self.root.clone();
-            row = row.child(
-                div()
-                    .id("settings-open-plan-balance")
-                    .debug_selector(|| "settings-open-plan-balance".to_owned())
-                    .pb_1()
-                    .px_2()
-                    .text_xs()
-                    .cursor_pointer()
-                    .text_color(cx.theme().muted_foreground)
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |_view, _, window, cx| {
-                            let _ = plan_root.update(cx, |root, cx| {
-                                if let Err(error) = root.open_plan_balance_dialog(window, cx) {
-                                    log::warn!("套餐凭据对话框打开失败: {error:?}");
-                                }
-                            });
-                        }),
-                    )
-                    .child(language.text(crate::i18n::Message::SettingsPlanBalanceOpen)),
             );
             let check_root = self.root.clone();
             row = row.child(

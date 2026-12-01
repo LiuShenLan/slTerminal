@@ -93,6 +93,14 @@ impl PlanBalanceSource {
     /// 固定来源全集；顺序稳定，供调度与展示共用。
     pub(crate) const ALL: [Self; 2] = [Self::DeepSeek, Self::Kimi];
 
+    /// 来源在固定全集中的下标；按来源保存的运行态数组共用本顺序。
+    pub(crate) const fn index(self) -> usize {
+        match self {
+            Self::DeepSeek => 0,
+            Self::Kimi => 1,
+        }
+    }
+
     /// 凭据目标绑定本地数据根的无损散列：不同数据根不得共享套餐 token。
     pub(crate) fn credential_target(self, local_root: &std::path::Path) -> String {
         use std::fmt::Write as _;

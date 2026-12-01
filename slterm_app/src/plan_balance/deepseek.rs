@@ -8,6 +8,13 @@ use crate::error::AppError;
 pub(crate) fn parse_deepseek_balance(
     body: &serde_json::Value,
 ) -> Result<PlanBalanceInfo, AppError> {
+    if body.get("is_available").and_then(|value| value.as_bool()) == Some(false) {
+        return Ok(PlanBalanceInfo {
+            frozen: true,
+            amount: None,
+            windows: None,
+        });
+    }
     let first = body
         .get("balance_infos")
         .and_then(|value| value.as_array())
@@ -69,6 +76,16 @@ mod deepseek_tests {
                 currency: "USD".into()
             })
         );
+    }
+
+    /// `is_available=false` 必须解析为冻结且不暴露金额。
+    #[test]
+    fn parse_unavailable_is_frozen_without_amount() {
+        let json = r#"{"is_available":false,"balance_infos":[{"currency":"CNY","total_balance":"12.34"}]}"#;
+        let outcome = parse(json).expect("不可用响应仍应成功解析");
+        assert!(outcome.frozen, "is_available=false 必须标记冻结");
+        assert!(outcome.amount.is_none(), "冻结响应不得显示可用金额");
+        assert!(outcome.windows.is_none());
     }
 
     /// 空 balance_infos 数组 → Err。

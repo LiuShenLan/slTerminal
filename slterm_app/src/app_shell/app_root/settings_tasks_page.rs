@@ -59,6 +59,13 @@ impl SettingsView {
                     .text(crate::i18n::Message::SettingsTasksOnDemand)
                     .to_owned(),
             };
+            let plan_summary = (task_id == crate::background_tasks::PLAN_BALANCE)
+                .then(|| {
+                    self.root
+                        .upgrade()
+                        .map(|root| root.read(cx).plan_balance_task_summary(cx))
+                })
+                .flatten();
             let root = self.root.clone();
             rows = rows.child(
                 div()
@@ -122,8 +129,38 @@ impl SettingsView {
                                             ),
                                         )
                                     }),
-                            ),
+                            )
+                            .children(plan_summary.map(|summary| {
+                                div()
+                                    .debug_selector(|| {
+                                        "settings-task-summary-planBalance".to_owned()
+                                    })
+                                    .text_xs()
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child(summary)
+                            })),
                     )
+                    .when(task_id == crate::background_tasks::PLAN_BALANCE, |row| {
+                        row.child(
+                            div()
+                                .id("settings-task-view-planBalance")
+                                .debug_selector(|| "settings-task-view-planBalance".to_owned())
+                                .px_2()
+                                .text_xs()
+                                .cursor_pointer()
+                                .text_color(cx.theme().accent)
+                                .child(language.text(crate::i18n::Message::SettingsPlanBalanceView))
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(|view, _, _, cx| {
+                                        view.select_page(
+                                            crate::settings_state::SettingsPageId::PlanBalance,
+                                            cx,
+                                        );
+                                    }),
+                                ),
+                        )
+                    })
                     .child(
                         div()
                             .id(gpui::ElementId::Name(

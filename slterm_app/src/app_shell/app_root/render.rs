@@ -694,8 +694,8 @@ impl Render for AppRoot {
                 self, cx,
             ))
             .children(super::explorer::render_explorer_paste_dialog(self, cx))
-            .children(self.render_plan_balance_dialog(cx))
             .children(self.render_settings_overlay(cx))
+            .children(self.render_plan_balance_dialog(cx))
             .children(super::commit::render_commit_confirmation(self, cx))
             .children(self.render_close_decision(cx))
             .children(self.render_close_progress(cx))

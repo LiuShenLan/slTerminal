@@ -318,7 +318,7 @@ impl SettingsView {
         self.nav_query.clone()
     }
 
-    fn select_page(&mut self, page: SettingsPageId, cx: &mut Context<'_, Self>) {
+    pub(super) fn select_page(&mut self, page: SettingsPageId, cx: &mut Context<'_, Self>) {
         if self.selected_page == page {
             return;
         }
@@ -639,6 +639,16 @@ impl SettingsView {
         if self.selected_page == SettingsPageId::BackgroundTasks {
             return self.render_background_tasks_page(cx);
         }
+        if self.selected_page == SettingsPageId::PlanBalance {
+            let header = self.render_page_header(self.selected_page, cx);
+            return div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(header)
+                .child(self.render_plan_balance_page(cx))
+                .into_any_element();
+        }
         if self.selected_page == SettingsPageId::Shortcuts {
             return self.render_shortcuts_page(cx);
         }
@@ -684,13 +694,6 @@ impl SettingsView {
         let header = self.render_page_header(self.selected_page, cx);
         let runtime_panel = (self.selected_page == SettingsPageId::Application)
             .then(|| super::settings_runtime_panel::render_runtime_panel(&self.root, cx));
-        let plan_balance_panel = (self.selected_page == SettingsPageId::Application)
-            .then(|| {
-                self.root
-                    .upgrade()
-                    .map(|root| root.read(cx).render_plan_balance_summary(cx))
-            })
-            .flatten();
         let learning_panel = (self.selected_page == SettingsPageId::Terminal)
             .then(|| self.render_learning_panel(cx));
         let sidebar_panel = (self.selected_page == SettingsPageId::Application)
@@ -711,7 +714,6 @@ impl SettingsView {
             .child(header)
             .children(learning_panel)
             .children(runtime_panel)
-            .children(plan_balance_panel)
             .children(children)
             .children(sidebar_panel)
             .children(unfinished_panel)

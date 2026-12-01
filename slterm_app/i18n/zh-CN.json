@@ -373,7 +373,12 @@
           "error_parse": "响应格式不符合预期。",
           "amount": "余额",
           "five_hour": "5 小时已用",
-          "seven_day": "7 天已用"
+          "seven_day": "7 天已用",
+          "reset_at": "重置：{value}",
+          "last_success": "最后成功：{value}",
+          "frozen": "配额已冻结，暂不可用",
+          "never_queried": "尚未成功查询",
+          "view": "查看"
     },
     "agent_roots": {
           "open": "Agent 根…",
@@ -432,6 +437,7 @@
     "sidebar": {
       "application": "应用",
       "appearance": "外观",
+      "plan_balance": "套餐余量",
       "group_agents": "AI Agent",
       "scrolling": "滚动",
       "hooks": "Hooks",

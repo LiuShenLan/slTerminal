@@ -373,7 +373,12 @@
           "error_parse": "Response did not match the expected shape.",
           "amount": "Balance",
           "five_hour": "5-hour used",
-          "seven_day": "7-day used"
+          "seven_day": "7-day used",
+          "reset_at": "Resets: {value}",
+          "last_success": "Last success: {value}",
+          "frozen": "Quota is frozen and unavailable",
+          "never_queried": "No successful query yet",
+          "view": "View"
     },
     "agent_roots": {
           "open": "Agent roots…",
@@ -432,6 +437,7 @@
     "sidebar": {
       "application": "Application",
       "appearance": "Appearance",
+      "plan_balance": "Plan balance",
       "group_agents": "AI agents",
       "scrolling": "Scrolling",
       "hooks": "Hooks",

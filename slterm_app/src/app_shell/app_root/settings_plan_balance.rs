@@ -7,6 +7,8 @@
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
+#[cfg(all(test, feature = "gpui-test-support"))]
+use gpui::Focusable as _;
 use gpui::{
     AnyElement, AppContext as _, Context, Entity, FocusHandle, InteractiveElement as _,
     IntoElement, MouseButton, ParentElement as _, Styled as _, Window, div, px,
@@ -17,6 +19,7 @@ use gpui_component::input::{Input, InputState};
 use super::AppRoot;
 use super::commands::AppRootError;
 use super::focus_manager::FocusRegistration;
+use super::settings_overlay::SettingsView;
 use super::task_service::{CancellationToken, TaskId};
 use crate::i18n::Message;
 use crate::plan_balance::client::{PlanBalanceClient, PlanBalanceError};
@@ -67,13 +70,6 @@ impl CredentialStore for NullCredentialStore {
 
     fn delete(&self, _target: &str) -> std::io::Result<()> {
         Ok(())
-    }
-}
-
-fn source_index(source: PlanBalanceSource) -> usize {
-    match source {
-        PlanBalanceSource::DeepSeek => 0,
-        PlanBalanceSource::Kimi => 1,
     }
 }
 
@@ -218,7 +214,7 @@ impl AppRoot {
         let configured = runtime.configured;
         let mut tokens = Vec::new();
         for source in due {
-            if !configured[source_index(source)] {
+            if !configured[source.index()] {
                 continue;
             }
             if let Some(token) = runtime.service.begin_auto(source, now) {
@@ -515,8 +511,14 @@ impl AppRoot {
     ) {
         match result {
             Ok(()) => {
+                let mut immediate = None;
                 if let Some(runtime) = self.plan_balance.as_mut() {
-                    runtime.service.invalidate(source);
+                    let now = runtime.clock.now();
+                    runtime.configured[source.index()] = saved;
+                    runtime.service.invalidate(source, now);
+                    if saved {
+                        immediate = runtime.service.begin_refresh(source, now);
+                    }
                 }
                 if let Some(dialog) = self.plan_balance_dialog.as_mut() {
                     dialog.busy = false;
@@ -530,6 +532,9 @@ impl AppRoot {
                             .token
                             .update(cx, |state, cx| state.set_value("", window, cx));
                     }
+                }
+                if let Some(token) = immediate {
+                    self.start_plan_balance_fetch(token, cx);
                 }
                 self.refresh_plan_balance_configured(cx);
             }
@@ -553,14 +558,9 @@ impl AppRoot {
         let Some(runtime) = self.plan_balance.as_mut() else {
             return;
         };
-        let now = SystemTime::now();
+        let now = runtime.clock.now();
         let configured = runtime.configured;
-        let tokens = runtime
-            .service
-            .begin_manual_refresh(now)
-            .into_iter()
-            .filter(|token| configured[source_index(token.source())])
-            .collect::<Vec<_>>();
+        let tokens = runtime.service.begin_manual_refresh(now, configured);
         for token in tokens {
             self.start_plan_balance_fetch(token, cx);
         }
@@ -576,48 +576,45 @@ impl AppRoot {
     pub(super) fn plan_balance_configured(&self, source: PlanBalanceSource) -> bool {
         self.plan_balance
             .as_ref()
-            .is_some_and(|runtime| runtime.configured[source_index(source)])
+            .is_some_and(|runtime| runtime.configured[source.index()])
     }
 
-    /// 应用页只读汇总：两来源的已配置/结果/错误状态。
-    pub(super) fn render_plan_balance_summary(&self, cx: &gpui::App) -> AnyElement {
+    #[cfg(all(test, feature = "gpui-test-support"))]
+    pub(crate) fn plan_balance_token_focused_for_test(
+        &self,
+        window: &Window,
+        cx: &gpui::App,
+    ) -> bool {
+        self.plan_balance_dialog
+            .as_ref()
+            .is_some_and(|dialog| dialog.token.read(cx).focus_handle(cx).is_focused(window))
+    }
+
+    /// 后台任务页的套餐摘要：只读同一运行态，不复制状态。
+    pub(super) fn plan_balance_task_summary(&self, cx: &gpui::App) -> String {
         let language = cx.global::<crate::app_shell::config::Settings>().language;
-        let mut panel = div()
-            .debug_selector(|| "settings-plan-balance".to_owned())
-            .flex()
-            .flex_col()
-            .gap_1()
-            .pt_3()
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(language.text(Message::SettingsPlanBalanceTitle)),
-            );
-        for source in PlanBalanceSource::ALL {
-            let index = source_index(source);
-            let configured = self.plan_balance_configured(source);
-            let status = plan_balance_status_text(
-                language,
-                self.plan_balance_view(source).as_ref(),
-                configured,
-            );
-            panel = panel.child(
-                div()
-                    .debug_selector(move || format!("settings-plan-balance-{index}"))
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .child(div().text_sm().child(language.text(source_label(source))))
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(status),
-                    ),
-            );
+        let configured = PlanBalanceSource::ALL
+            .into_iter()
+            .filter(|source| self.plan_balance_configured(*source))
+            .count();
+        if configured == 0 {
+            return language
+                .text(Message::SettingsPlanBalanceUnconfigured)
+                .to_owned();
         }
-        panel.into_any_element()
+        PlanBalanceSource::ALL
+            .into_iter()
+            .filter(|source| self.plan_balance_configured(*source))
+            .map(|source| {
+                let summary = plan_balance_summary_text(
+                    language,
+                    self.plan_balance_view(source).as_ref(),
+                    true,
+                );
+                format!("{}: {summary}", language.text(source_label(source)))
+            })
+            .collect::<Vec<_>>()
+            .join(" · ")
     }
 
     pub(super) fn render_plan_balance_dialog(&self, cx: &Context<'_, Self>) -> Option<AnyElement> {
@@ -630,7 +627,7 @@ impl AppRoot {
         );
         let mut rows = div().flex().flex_col().gap_2();
         for source in PlanBalanceSource::ALL {
-            let index = source_index(source);
+            let index = source.index();
             let selected = dialog.selected == source;
             let configured = self.plan_balance_configured(source);
             let view = self.plan_balance_view(source);
@@ -696,7 +693,11 @@ impl AppRoot {
                         .text_color(cx.theme().muted_foreground)
                         .child(language.text(Message::SettingsPlanBalanceToken)),
                 )
-                .child(Input::new(&dialog.token)),
+                .child(
+                    div()
+                        .debug_selector(|| "plan-balance-token-input".to_owned())
+                        .child(Input::new(&dialog.token)),
+                ),
         );
         if let Some(message) = dialog.notice {
             body = body.child(
@@ -801,6 +802,150 @@ impl AppRoot {
     }
 }
 
+impl SettingsView {
+    /// 套餐余量独立页：只读运行态，凭据入口在页头。
+    pub(super) fn render_plan_balance_page(&self, cx: &Context<'_, Self>) -> AnyElement {
+        let language = cx.global::<crate::app_shell::config::Settings>().language;
+        let root = self.root.upgrade();
+        let root = root.as_ref().map(|root| root.read(cx));
+        let mut panel = div()
+            .debug_selector(|| "settings-plan-balance-page".to_owned())
+            .flex()
+            .flex_col()
+            .gap_2()
+            .pt_2();
+        for source in PlanBalanceSource::ALL {
+            let index = source.index();
+            let configured = root
+                .as_ref()
+                .is_some_and(|root| root.plan_balance_configured(source));
+            let view = root
+                .as_ref()
+                .and_then(|root| root.plan_balance_view(source));
+            let status = plan_balance_page_status_text(language, view.as_ref(), configured);
+            let status_color = plan_balance_status_color(
+                view.as_ref().is_some_and(|view| view.error.is_some()),
+                cx.theme().muted_foreground,
+                cx.theme().danger,
+            );
+            let mut details = div().flex().flex_col().gap_1();
+            if let Some(info) = view.as_ref().and_then(|view| view.result.as_ref()) {
+                if info.frozen {
+                    details = details.child(
+                        div()
+                            .debug_selector(move || format!("settings-plan-balance-frozen-{index}"))
+                            .text_xs()
+                            .text_color(cx.theme().danger)
+                            .child(language.text(Message::SettingsPlanBalanceFrozen)),
+                    );
+                }
+                if let Some(amount) = &info.amount {
+                    details = details.child(
+                        div()
+                            .debug_selector(move || format!("settings-plan-balance-amount-{index}"))
+                            .text_xs()
+                            .text_color(cx.theme().foreground)
+                            .child(format!(
+                                "{}: {} {}",
+                                language.text(Message::SettingsPlanBalanceAmount),
+                                amount.value,
+                                amount.currency
+                            )),
+                    );
+                }
+                if let Some(windows) = &info.windows {
+                    for (label, window, selector_suffix) in [
+                        (
+                            Message::SettingsPlanBalanceFiveHour,
+                            &windows.five_hour,
+                            "five",
+                        ),
+                        (
+                            Message::SettingsPlanBalanceSevenDay,
+                            &windows.seven_day,
+                            "seven",
+                        ),
+                    ] {
+                        details =
+                            details.child(div().text_xs().text_color(cx.theme().foreground).child(
+                                format!("{}: {}%", language.text(label), window.used_percent),
+                            ));
+                        if let Some(reset) = &window.resets_at {
+                            let reset_selector = if selector_suffix == "five" {
+                                format!("settings-plan-balance-reset-{index}")
+                            } else {
+                                format!("settings-plan-balance-reset-{index}-seven")
+                            };
+                            details = details.child(
+                                div()
+                                    .debug_selector(move || reset_selector.clone())
+                                    .text_xs()
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child(language.format(
+                                        Message::SettingsPlanBalanceResetAt,
+                                        &[("value", reset)],
+                                    )),
+                            );
+                        }
+                    }
+                }
+            }
+            if let Some(last_success) = view.as_ref().and_then(|view| view.last_success) {
+                details = details.child(
+                    div()
+                        .debug_selector(move || {
+                            format!("settings-plan-balance-last-success-{index}")
+                        })
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(language.format(
+                            Message::SettingsPlanBalanceLastSuccess,
+                            &[("value", &crate::time_format::utc_label(last_success))],
+                        )),
+                );
+            }
+            panel = panel.child(
+                div()
+                    .debug_selector(move || format!("settings-plan-balance-source-{index}"))
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .p_3()
+                    .rounded_md()
+                    .border_1()
+                    .border_color(cx.theme().border)
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap_2()
+                            .child(div().text_sm().child(language.text(source_label(source))))
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child(language.text(if configured {
+                                        Message::SettingsPlanBalanceConfigured
+                                    } else {
+                                        Message::SettingsPlanBalanceUnconfigured
+                                    })),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .debug_selector(move || format!("settings-plan-balance-status-{index}"))
+                            .text_xs()
+                            .text_color(status_color)
+                            .child(status),
+                    )
+                    .child(details),
+            );
+        }
+        panel.into_any_element()
+    }
+}
+
 fn plan_balance_action(
     cx: &Context<'_, AppRoot>,
     id: &'static str,
@@ -851,12 +996,96 @@ fn plan_balance_status_text(
         parts.push(language.text(error_message(error)).to_owned());
     }
     if let Some(info) = &view.result {
+        if info.frozen {
+            parts.push(language.text(Message::SettingsPlanBalanceFrozen).to_owned());
+        }
         parts.extend(plan_balance_info_text(language, info));
     }
     if view.stale {
         parts.push(language.text(Message::SettingsPlanBalanceStale).to_owned());
     }
     parts.join(" · ")
+}
+
+/// 任务行摘要：错误、最后成功时间、加载与过期，不复制结果正文。
+fn plan_balance_summary_text(
+    language: crate::i18n::UiLanguage,
+    view: Option<&PlanBalanceView>,
+    configured: bool,
+) -> String {
+    if !configured {
+        return language
+            .text(Message::SettingsPlanBalanceUnconfigured)
+            .to_owned();
+    }
+    let Some(view) = view else {
+        return language
+            .text(Message::SettingsPlanBalanceUnconfigured)
+            .to_owned();
+    };
+    let mut parts = Vec::new();
+    if let Some(error) = view.error {
+        parts.push(language.text(error_message(error)).to_owned());
+    }
+    if let Some(last_success) = view.last_success {
+        parts.push(language.format(
+            Message::SettingsPlanBalanceLastSuccess,
+            &[("value", &crate::time_format::utc_label(last_success))],
+        ));
+    } else if view.error.is_none() {
+        parts.push(
+            language
+                .text(Message::SettingsPlanBalanceNeverQueried)
+                .to_owned(),
+        );
+    }
+    if view.loading {
+        parts.push(
+            language
+                .text(Message::SettingsPlanBalanceLoading)
+                .to_owned(),
+        );
+    }
+    if view.stale {
+        parts.push(language.text(Message::SettingsPlanBalanceStale).to_owned());
+    }
+    parts.join(" · ")
+}
+
+/// 页面状态行只显示错误/加载/过期；结果明细由结构化行渲染。
+fn plan_balance_page_status_text(
+    language: crate::i18n::UiLanguage,
+    view: Option<&PlanBalanceView>,
+    configured: bool,
+) -> String {
+    if !configured {
+        return language
+            .text(Message::SettingsPlanBalanceUnconfigured)
+            .to_owned();
+    }
+    let Some(view) = view else {
+        return language
+            .text(Message::SettingsPlanBalanceUnconfigured)
+            .to_owned();
+    };
+    if view.loading {
+        return language
+            .text(Message::SettingsPlanBalanceLoading)
+            .to_owned();
+    }
+    let mut parts = Vec::new();
+    if let Some(error) = view.error {
+        parts.push(language.text(error_message(error)).to_owned());
+    }
+    if view.stale {
+        parts.push(language.text(Message::SettingsPlanBalanceStale).to_owned());
+    }
+    parts.join(" · ")
+}
+
+/// 错误状态使用危险色，其余使用次要文字色。
+fn plan_balance_status_color(has_error: bool, muted: gpui::Hsla, danger: gpui::Hsla) -> gpui::Hsla {
+    if has_error { danger } else { muted }
 }
 
 fn plan_balance_info_text(
@@ -878,11 +1107,76 @@ fn plan_balance_info_text(
             language.text(Message::SettingsPlanBalanceFiveHour),
             windows.five_hour.used_percent
         ));
+        if let Some(reset) = &windows.five_hour.resets_at {
+            parts.push(language.format(Message::SettingsPlanBalanceResetAt, &[("value", reset)]));
+        }
         parts.push(format!(
             "{}: {}%",
             language.text(Message::SettingsPlanBalanceSevenDay),
             windows.seven_day.used_percent
         ));
+        if let Some(reset) = &windows.seven_day.resets_at {
+            parts.push(language.format(Message::SettingsPlanBalanceResetAt, &[("value", reset)]));
+        }
     }
     parts
+}
+
+#[cfg(test)]
+mod settings_plan_balance_tests {
+    use super::*;
+
+    #[test]
+    fn task_summary_reports_last_success_and_error() {
+        let view = PlanBalanceView {
+            result: None,
+            error: Some(PlanBalanceError::Parse),
+            loading: false,
+            stale: false,
+            last_success: Some(std::time::UNIX_EPOCH),
+        };
+        let text = plan_balance_summary_text(crate::i18n::UiLanguage::ZhCn, Some(&view), true);
+        assert!(text.contains("最后成功"), "摘要必须包含最后成功时间");
+        assert!(text.contains("1970-01-01"), "最后成功时间必须格式化");
+        assert!(text.contains("响应格式"), "摘要必须包含封闭错误文案");
+    }
+
+    #[test]
+    fn page_status_text_keeps_loading_and_closed_errors() {
+        let language = crate::i18n::UiLanguage::ZhCn;
+        let loading = PlanBalanceView {
+            result: None,
+            error: None,
+            loading: true,
+            stale: false,
+            last_success: None,
+        };
+        assert_eq!(
+            plan_balance_page_status_text(language, Some(&loading), true),
+            language.text(Message::SettingsPlanBalanceLoading)
+        );
+        let failed = PlanBalanceView {
+            loading: false,
+            error: Some(PlanBalanceError::Parse),
+            ..loading
+        };
+        let text = plan_balance_page_status_text(language, Some(&failed), true);
+        assert!(text.contains(language.text(Message::SettingsPlanBalanceErrorParse)));
+    }
+
+    #[test]
+    fn plan_balance_status_color_uses_danger_only_for_errors() {
+        let muted = gpui::hsla(0.0, 0.0, 0.5, 1.0);
+        let danger = gpui::hsla(0.0, 1.0, 0.5, 1.0);
+        assert_eq!(
+            plan_balance_status_color(true, muted, danger),
+            danger,
+            "错误状态必须使用危险色"
+        );
+        assert_eq!(
+            plan_balance_status_color(false, muted, danger),
+            muted,
+            "普通状态不得使用危险色"
+        );
+    }
 }

@@ -66,6 +66,7 @@ pub(crate) struct PlanBalanceView {
     pub(crate) error: Option<super::client::PlanBalanceError>,
     pub(crate) loading: bool,
     pub(crate) stale: bool,
+    pub(crate) last_success: Option<SystemTime>,
 }
 
 /// 两来源套餐查询服务；结果只存内存。
@@ -139,13 +140,36 @@ impl PlanBalanceService {
         })
     }
 
-    /// 手动全量刷新：5 秒冷却按实际发起时间计算；在途来源跳过。
-    pub(crate) fn begin_manual_refresh(&mut self, now: SystemTime) -> Vec<FetchToken> {
+    /// 显式单来源查询：凭据保存后立即查询，不受启用开关与手动冷却限制。
+    pub(crate) fn begin_refresh(
+        &mut self,
+        source: PlanBalanceSource,
+        now: SystemTime,
+    ) -> Option<FetchToken> {
+        let state = self.state_mut(source);
+        if state.in_flight.is_some() {
+            return None;
+        }
+        state.in_flight = Some(now);
+        Some(FetchToken {
+            source,
+            generation: state.generation,
+            started_at: now,
+        })
+    }
+
+    /// 手动全量刷新：5 秒冷却按实际发起时间计算；只覆盖已配置来源，在途来源跳过。
+    pub(crate) fn begin_manual_refresh(
+        &mut self,
+        now: SystemTime,
+        configured: [bool; 2],
+    ) -> Vec<FetchToken> {
         if self.manual_cooldown_until.is_some_and(|until| now < until) {
             return Vec::new();
         }
         let tokens = PlanBalanceSource::ALL
             .into_iter()
+            .filter(|source| configured[source.index()])
             .filter_map(|source| {
                 let state = self.state_mut(source);
                 if state.in_flight.is_some() {
@@ -193,14 +217,15 @@ impl PlanBalanceService {
         }
     }
 
-    /// 凭据替换或删除：递增代次并清空旧账号结果，迟到回执失效。
-    pub(crate) fn invalidate(&mut self, source: PlanBalanceSource) {
+    /// 凭据替换或删除：递增代次、清空旧账号结果并置为到期，迟到回执失效。
+    pub(crate) fn invalidate(&mut self, source: PlanBalanceSource, now: SystemTime) {
         let state = self.state_mut(source);
         state.generation += 1;
         state.in_flight = None;
         state.last_success = None;
         state.result = None;
         state.error = None;
+        state.next_due = Some(now);
     }
 
     /// 单来源展示判定：过期只在错过完整周期且无新成功结果时成立。
@@ -222,6 +247,7 @@ impl PlanBalanceService {
             error: state.error,
             loading,
             stale,
+            last_success: state.last_success,
         }
     }
 
@@ -303,7 +329,7 @@ mod service_tests {
                 .is_none(),
             "在途期间不得重入"
         );
-        let manual = service.begin_manual_refresh(at(1_000));
+        let manual = service.begin_manual_refresh(at(1_000), [true, true]);
         assert_eq!(manual.len(), 1, "仅另一来源可手动发起");
         assert_eq!(manual[0].source(), PlanBalanceSource::Kimi);
         service.complete(token, Ok(info(10)), at(1_001));
@@ -319,20 +345,62 @@ mod service_tests {
     #[test]
     fn plan_balance_manual_refresh_cooldown() {
         let mut service = service(FakeClock::new(at(1_000)));
-        let tokens = service.begin_manual_refresh(at(1_000));
+        let tokens = service.begin_manual_refresh(at(1_000), [true, true]);
         assert_eq!(tokens.len(), 2, "全量刷新两个来源");
         assert!(
-            service.begin_manual_refresh(at(1_004)).is_empty(),
+            service
+                .begin_manual_refresh(at(1_004), [true, true])
+                .is_empty(),
             "冷却内不得再次发起"
         );
         for token in tokens {
             service.complete(token, Ok(info(1)), at(1_004));
         }
         assert!(
-            service.begin_manual_refresh(at(1_004)).is_empty(),
+            service
+                .begin_manual_refresh(at(1_004), [true, true])
+                .is_empty(),
             "冷却与在途无关"
         );
-        assert_eq!(service.begin_manual_refresh(at(1_005)).len(), 2);
+        assert_eq!(
+            service.begin_manual_refresh(at(1_005), [true, true]).len(),
+            2
+        );
+    }
+
+    /// 手动刷新只对已配置来源发起，未配置来源不得遗留 in-flight。
+    #[test]
+    fn plan_balance_manual_refresh_skips_unconfigured_sources() {
+        let mut service = service(FakeClock::new(at(1_000)));
+        let tokens = service.begin_manual_refresh(at(1_000), [true, false]);
+        assert_eq!(tokens.len(), 1);
+        assert_eq!(tokens[0].source(), PlanBalanceSource::DeepSeek);
+        let view = service.view(PlanBalanceSource::Kimi, at(1_001));
+        assert!(!view.loading, "未配置来源不得进入在途");
+    }
+
+    /// 视图暴露最后成功时间；失败保留该时间，不清空旧结果。
+    #[test]
+    fn plan_balance_view_exposes_last_success_across_failures() {
+        let source = PlanBalanceSource::DeepSeek;
+        let mut service = service(FakeClock::new(at(1_000)));
+        let token = service.begin_auto(source, at(1_000)).unwrap();
+        service.complete(token, Ok(info(10)), at(1_000));
+        assert_eq!(
+            service.view(source, at(1_001)).last_success,
+            Some(at(1_000))
+        );
+
+        let token = service.begin_auto(source, at(1_060)).unwrap();
+        service.complete(
+            token,
+            Err(crate::plan_balance::client::PlanBalanceError::Parse),
+            at(1_061),
+        );
+        let view = service.view(source, at(1_062));
+        assert!(view.error.is_some());
+        assert_eq!(view.last_success, Some(at(1_000)));
+        assert!(view.result.is_some(), "失败不得清空旧结果");
     }
 
     /// 错过完整周期才过期；未错过周期时在途请求保持查询中。
@@ -348,7 +416,7 @@ mod service_tests {
 
         // 周期边界前 5 秒手动发起；周期边界处仍在自身超时内。
         let token = service
-            .begin_manual_refresh(at(1_055))
+            .begin_manual_refresh(at(1_055), [true, true])
             .into_iter()
             .find(|token| token.source() == source)
             .expect("手动刷新必须覆盖该来源");
@@ -377,7 +445,7 @@ mod service_tests {
         assert!(service.view(source, at(1_001)).result.is_some());
 
         let stale_token = service.begin_auto(source, at(1_061)).unwrap();
-        service.invalidate(source);
+        service.invalidate(source, at(1_061));
         assert!(
             service.view(source, at(1_061)).result.is_none(),
             "凭据替换后旧结果不得继续展示"
@@ -452,9 +520,13 @@ mod service_tests {
         assert_eq!(service.due(at(1_061)).len(), 2, "下一周期重新到期");
 
         // 手动刷新不依赖调度周期，但受 5 秒冷却。
-        let manual = service.begin_manual_refresh(at(1_061));
+        let manual = service.begin_manual_refresh(at(1_061), [true, true]);
         assert_eq!(manual.len(), 2);
-        assert!(service.begin_manual_refresh(at(1_064)).is_empty());
+        assert!(
+            service
+                .begin_manual_refresh(at(1_064), [true, true])
+                .is_empty()
+        );
         for token in manual {
             service.complete(
                 token,
