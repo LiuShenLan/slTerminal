@@ -346,6 +346,7 @@ impl std::error::Error for HooksEditError {}
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct HooksDocument {
     path: PathBuf,
+    authorized_root: PathBuf,
     editable: Value,
     owned: Value,
     /// 加载时的完整文件指纹；保存前重读比较，外部修改一律拒绝。
@@ -360,11 +361,12 @@ impl HooksDocument {
         if !dir.is_dir() {
             return Err(HooksEditError::ConfigDirMissing);
         }
-        Self::load_at(&dir.join("settings.json"))
+        Self::load_at(&dir.join("settings.json"), &dir)
     }
 
     /// 显式路径加载(设置页注入端与测试 tempdir 假 home)。
-    pub(crate) fn load_at(path: &Path) -> Result<Self, HooksEditError> {
+    pub(crate) fn load_at(path: &Path, authorized_root: &Path) -> Result<Self, HooksEditError> {
+        authorize_hook_read(path, authorized_root)?;
         let (root, baseline) = read_root_with_fingerprint(path)?;
         let root = root.as_object().ok_or(HooksEditError::RootNotObject)?;
         let hooks = match root.get("hooks") {
@@ -400,6 +402,7 @@ impl HooksDocument {
         }
         Ok(Self {
             path: path.to_path_buf(),
+            authorized_root: authorized_root.to_path_buf(),
             editable: Value::Object(editable),
             owned: Value::Object(owned),
             baseline,
@@ -465,7 +468,7 @@ impl HooksDocument {
 
     /// 保存成功后重读(认领组可能因安装器并发自愈而变化)。
     pub(crate) fn reload(&self) -> Result<Self, HooksEditError> {
-        Self::load_at(&self.path)
+        Self::load_at(&self.path, &self.authorized_root)
     }
 }
 
@@ -585,6 +588,43 @@ fn read_root_with_fingerprint(path: &Path) -> Result<(Value, Option<[u8; 32]>), 
     read_root_text(path).map(|(root, baseline, _)| (root, baseline))
 }
 
+/// 读取前路径授权：真实规范位置必须在授权根内，并以
+/// `PathOperation::HooksRead` 的精确文件 grant 经 `PathPolicy` 判定。
+/// 目标文件可能尚未创建（首次编辑），规范位置沿最近真实祖先解析。
+fn authorize_hook_read(path: &Path, authorized_root: &Path) -> Result<(), HooksEditError> {
+    use slterm_path::{
+        CanonicalPath, PathGrant, PathOperation, PathPolicy, PathRequest, ResolvedPath,
+    };
+
+    let canonical_root = dunce::canonicalize(authorized_root)
+        .map_err(|error| HooksEditError::Io(error.to_string()))?;
+    let canonical_root =
+        CanonicalPath::new(canonical_root).map_err(|_| HooksEditError::Unauthorized)?;
+    let target = canonicalize_target(path)?;
+    let target = CanonicalPath::new(target).map_err(|_| HooksEditError::Unauthorized)?;
+    if !path_within(&target, &canonical_root) {
+        return Err(HooksEditError::Unauthorized);
+    }
+    let resolved = ResolvedPath::new(target, None);
+    let grant = PathGrant::hooks_read_target(resolved.canonical_path().clone());
+    let generation = crate::app_shell::authorization::current_generation();
+    let request = PathRequest {
+        operation: PathOperation::HooksRead,
+        lexical_path: path.to_path_buf(),
+        root_hints: Vec::new(),
+        session_grant: None,
+        expected_authorization_generation: generation,
+    };
+    PathPolicy::authorize(
+        &request,
+        &resolved,
+        std::slice::from_ref(&grant),
+        crate::app_shell::authorization::current_generation(),
+    )
+    .map(|_| ())
+    .map_err(|_| HooksEditError::Unauthorized)
+}
+
 /// 读-改-写主体:锁内重读并比较基线 → 合并认领组与编辑组 →
 /// 只替换 hooks 子树字节范围 → 先写上一代 .bak → 原子写。
 /// hooks 以外的字段、键序与空白字节原样保留。
@@ -599,7 +639,7 @@ fn authorize_hook_write(path: &Path, authorized_root: &Path) -> Result<(), Hooks
         .map_err(|error| HooksEditError::Io(error.to_string()))?;
     let canonical_root =
         CanonicalPath::new(canonical_root).map_err(|_| HooksEditError::Unauthorized)?;
-    let target = canonicalize_write_target(path)?;
+    let target = canonicalize_target(path)?;
     let target = CanonicalPath::new(target).map_err(|_| HooksEditError::Unauthorized)?;
     if !path_within(&target, &canonical_root) {
         return Err(HooksEditError::Unauthorized);
@@ -624,7 +664,7 @@ fn authorize_hook_write(path: &Path, authorized_root: &Path) -> Result<(), Hooks
 }
 
 /// 目标文件可能尚未创建：沿祖先取最近真实规范路径，再拼回缺失后缀。
-fn canonicalize_write_target(path: &Path) -> Result<PathBuf, HooksEditError> {
+fn canonicalize_target(path: &Path) -> Result<PathBuf, HooksEditError> {
     let mut existing = path.to_path_buf();
     let mut missing: Vec<std::ffi::OsString> = Vec::new();
     loop {
@@ -887,8 +927,26 @@ mod editor_tests {
         std::fs::write(path, text).unwrap();
     }
 
+    fn load_in_place(path: &Path) -> Result<HooksDocument, HooksEditError> {
+        HooksDocument::load_at(path, path.parent().unwrap())
+    }
+
     fn read(path: &Path) -> Value {
         serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+    }
+
+    /// Hooks 读取必须经 PathPolicy：授权根之外的目标即使可读也不得载入。
+    #[test]
+    fn load_rejects_target_outside_authorized_root() {
+        let inside = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let path = outside.path().join("settings.json");
+        write(&path, r#"{"hooks":{}}"#);
+        let error = HooksDocument::load_at(&path, inside.path()).unwrap_err();
+        assert!(
+            matches!(error, HooksEditError::Unauthorized),
+            "实际: {error}"
+        );
     }
 
     /// 加载路径必须与草稿解析同样拒绝重复键：后写静默覆盖前写会让用户
@@ -900,7 +958,7 @@ mod editor_tests {
             &path,
             r#"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"a"}]}]},"hooks":{"SessionStart":[]}}"#,
         );
-        let error = HooksDocument::load_at(&path).unwrap_err();
+        let error = load_in_place(&path).unwrap_err();
         assert!(
             matches!(error, HooksEditError::DuplicateKey(ref key) if key == "hooks"),
             "实际: {error}"
@@ -925,7 +983,7 @@ mod editor_tests {
   }
 }"#,
         );
-        let document = HooksDocument::load_at(&path).unwrap();
+        let document = load_in_place(&path).unwrap();
         let editable: Value = serde_json::from_str(&document.editable_json()).unwrap();
         assert_eq!(
             editable["Stop"].as_array().map(Vec::len),
@@ -959,7 +1017,7 @@ mod editor_tests {
         );
         let before = read(&path);
         let marker = before["hooks"]["Stop"][1].clone();
-        let document = HooksDocument::load_at(&path).unwrap();
+        let document = load_in_place(&path).unwrap();
         let edited = json!({
             "Stop": [
                 {"matcher": "user", "hooks": [
@@ -996,7 +1054,7 @@ mod editor_tests {
         let (_directory, path) = fixture();
         let original = "{\n  \"model\":  \"opus\",\n  \"env\": {\"A\": 1},\n  \"hooks\": { \"Stop\": [] }\n}\n";
         write(&path, original);
-        let document = HooksDocument::load_at(&path).unwrap();
+        let document = load_in_place(&path).unwrap();
         let edited = json!({
             "Stop": [{"hooks": [{"type": "command", "command": "new-user"}]}]
         });
@@ -1031,7 +1089,7 @@ mod editor_tests {
         let (_directory, path) = fixture();
         let original = "{\n  \"model\": \"opus\"\n}\n";
         write(&path, original);
-        let document = HooksDocument::load_at(&path).unwrap();
+        let document = load_in_place(&path).unwrap();
         let edited = json!({
             "Stop": [{"hooks": [{"type": "command", "command": "added"}]}]
         });
@@ -1059,7 +1117,7 @@ mod editor_tests {
     fn saving_hooks_emits_audit_event_without_content() {
         let (_directory, path) = fixture();
         write(&path, r#"{"hooks":{}}"#);
-        let document = HooksDocument::load_at(&path).unwrap();
+        let document = load_in_place(&path).unwrap();
         let captured = crate::audit::test_support::capture_events();
         document
             .save_editable(
@@ -1091,7 +1149,7 @@ mod editor_tests {
         let original = r#"{"hooks":{}}"#;
         write(&path, original);
         let outside = tempfile::tempdir().unwrap();
-        let document = HooksDocument::load_at(&path).unwrap();
+        let document = load_in_place(&path).unwrap();
         let error = document
             .save_editable(
                 r#"{"Stop":[{"hooks":[{"type":"command","command":"escape"}]}]}"#,
@@ -1119,7 +1177,7 @@ mod editor_tests {
         let (_directory, path) = fixture();
         let original = "{\"model\":\"opus\",\"hooks\":{}}\n";
         write(&path, original);
-        let document = HooksDocument::load_at(&path).unwrap();
+        let document = load_in_place(&path).unwrap();
         std::fs::create_dir(path.with_file_name("settings.json.bak")).unwrap();
 
         let error = document
@@ -1144,7 +1202,7 @@ mod editor_tests {
     fn hooks_external_modification_guard_blocks_stale_save() {
         let (_directory, path) = fixture();
         write(&path, r#"{"hooks":{}}"#);
-        let document = HooksDocument::load_at(&path).unwrap();
+        let document = load_in_place(&path).unwrap();
         let external = r#"{"model":"external","hooks":{"Stop":[{"hooks":[{"type":"command","command":"external"}]}]}}"#;
         write(&path, external);
 
@@ -1178,7 +1236,7 @@ mod editor_tests {
         assert!(!path.exists(), "被外部删除的文件不得被静默重建");
 
         write(&path, external);
-        let reloaded = HooksDocument::load_at(&path).unwrap();
+        let reloaded = load_in_place(&path).unwrap();
         reloaded
             .save_editable(
                 r#"{"Stop":[{"hooks":[{"type":"command","command":"fresh"}]}]}"#,
@@ -1193,7 +1251,7 @@ mod editor_tests {
         let (_directory, path) = fixture();
         write(&path, r#"{"hooks":{}}"#);
         let before = std::fs::read(&path).unwrap();
-        let document = HooksDocument::load_at(&path).unwrap();
+        let document = load_in_place(&path).unwrap();
         type ErrorMatcher = fn(&HooksEditError) -> bool;
         let cases: [(Value, ErrorMatcher); 6] = [
             (
@@ -1234,7 +1292,7 @@ mod editor_tests {
     fn legal_catalog_events_save_even_when_not_installed() {
         let (_directory, path) = fixture();
         write(&path, r#"{"hooks":{}}"#);
-        let mut document = HooksDocument::load_at(&path).unwrap();
+        let mut document = load_in_place(&path).unwrap();
         for event in [
             "Setup",
             "UserPromptExpansion",
@@ -1399,14 +1457,14 @@ mod editor_tests {
     fn corrupted_documents_are_never_repaired_by_the_editor() {
         let (_directory, path) = fixture();
         write(&path, "broken JSON");
-        let error = HooksDocument::load_at(&path).unwrap_err();
+        let error = load_in_place(&path).unwrap_err();
         assert!(
             matches!(error, HooksEditError::JsonSyntax(_)),
             "损坏 JSON 必须映射语法错误类别: {error}"
         );
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "broken JSON");
         write(&path, r#"["not", "an", "object"]"#);
-        assert!(HooksDocument::load_at(&path).is_err());
+        assert!(load_in_place(&path).is_err());
     }
 }
 
@@ -1462,7 +1520,7 @@ mod dual_track_tests {
             root["hooks"]["Stop"][0]["hooks"][0]["command"],
             json!("user-notifier")
         );
-        let installed = HooksDocument::load_at(&claude_path).unwrap();
+        let installed = HooksDocument::load_at(&claude_path, &claude_dir).unwrap();
         assert!(installed.owned_group_count() >= CLAUDE_EVENTS.len());
 
         // 轨一:显式关闭 → 卸载路径只移除认领组。
@@ -1488,7 +1546,7 @@ mod dual_track_tests {
             "卸载必须恢复 marker 之前的样子"
         );
         assert_eq!(
-            HooksDocument::load_at(&claude_path)
+            HooksDocument::load_at(&claude_path, &claude_dir)
                 .unwrap()
                 .owned_group_count(),
             0
@@ -1515,7 +1573,7 @@ mod dual_track_tests {
         assert!(state.installed && state.needs_repair);
         let before: Value =
             serde_json::from_str(&std::fs::read_to_string(&claude_path).unwrap()).unwrap();
-        let document = HooksDocument::load_at(&claude_path).unwrap();
+        let document = HooksDocument::load_at(&claude_path, &claude_dir).unwrap();
         document
             .save_editable(&document.editable_json(), temp.path())
             .unwrap();

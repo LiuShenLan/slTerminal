@@ -663,9 +663,15 @@ impl FileOperationService {
             session_grant: None,
             expected_authorization_generation: expected_generation,
         };
-        PathPolicy::authorize(&request, resolved, grants, current_generation)
-            .map(|authorization| authorization.resolved_path().clone())
-            .map_err(|_| FileOperationError::Unauthorized)
+        let resolved = PathPolicy::authorize(&request, resolved, grants, current_generation)
+            .map_err(|_| FileOperationError::Unauthorized)?
+            .resolved_path()
+            .clone();
+        let path = resolved.canonical_path().as_path();
+        if crate::ai_hook::is_protected_path(path) || crate::ai_hook::is_managed_cli_config(path) {
+            return Err(FileOperationError::Unauthorized);
+        }
+        Ok(resolved)
     }
 }
 

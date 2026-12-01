@@ -3,6 +3,8 @@
 //! 内置根来自 AgentCatalog 的默认目录，不进入本段；本段只保存自定义根。
 //! 默认只读且禁止终端；写与终端能力必须显式开启。
 
+use std::collections::BTreeMap;
+
 use crate::identity::AgentRootId;
 use crate::json::Value;
 
@@ -150,6 +152,62 @@ impl AgentRoot {
 /// 自定义根段名（settings.json 顶层段）。
 pub const AGENT_ROOTS_SEGMENT: &str = "agent_roots";
 
+/// 内置根写能力段名；与自定义根分开存放，避免自定义根保存覆盖内置授权。
+pub const BUILTIN_AGENT_ROOT_CAPABILITIES_SEGMENT: &str = "builtin_agent_root_capabilities";
+
+/// 宽容解码内置根写能力：缺失或结构非法视为全关；单条非法跳过并保留其余。
+pub fn builtin_agent_root_writes_from_segment(
+    value: Option<&Value>,
+) -> BTreeMap<AgentRootId, bool> {
+    let mut writes = BTreeMap::new();
+    let Some(Value::Object(members)) = value else {
+        return writes;
+    };
+    let Some(Value::Array(items)) = members
+        .iter()
+        .find(|(name, _)| name == "builtin")
+        .map(|(_, value)| value)
+    else {
+        return writes;
+    };
+    for item in items {
+        let Value::Object(fields) = item else {
+            continue;
+        };
+        let id = fields
+            .iter()
+            .find(|(name, _)| name == "id")
+            .and_then(|(_, value)| value.as_str())
+            .and_then(|text| text.parse::<AgentRootId>().ok());
+        let write = fields
+            .iter()
+            .find(|(name, _)| name == "write")
+            .and_then(|(_, value)| value.as_bool());
+        if let (Some(id), Some(write)) = (id, write) {
+            writes.insert(id, write);
+        }
+    }
+    writes
+}
+
+/// 编码内置根写能力；空表也写出稳定结构。
+pub fn builtin_agent_root_writes_to_segment(writes: &BTreeMap<AgentRootId, bool>) -> Value {
+    Value::Object(vec![(
+        "builtin".to_owned(),
+        Value::Array(
+            writes
+                .iter()
+                .map(|(id, write)| {
+                    Value::Object(vec![
+                        ("id".to_owned(), Value::String(id.to_string())),
+                        ("write".to_owned(), Value::Bool(*write)),
+                    ])
+                })
+                .collect(),
+        ),
+    )])
+}
+
 /// 段解码：缺失段或缺失 `roots` 视为空；结构非法整段拒绝，不返回部分根。
 pub fn agent_roots_from_segment(value: Option<&Value>) -> Result<Vec<AgentRoot>, AgentRootError> {
     let Some(value) = value else {
@@ -292,7 +350,12 @@ fn validate_path(path: &str) -> Result<(), AgentRootError> {
 
 #[cfg(test)]
 mod tests {
-    use super::{AgentRoot, AgentRootCapabilities, AgentRootError};
+    use std::collections::BTreeMap;
+
+    use super::{
+        AgentRoot, AgentRootCapabilities, AgentRootError, builtin_agent_root_writes_from_segment,
+        builtin_agent_root_writes_to_segment,
+    };
     use crate::identity::AgentRootId;
     use crate::json::Value;
 
@@ -488,5 +551,34 @@ mod tests {
             AgentRoot::from_value(&missing).unwrap_err(),
             AgentRootError::MissingField
         );
+    }
+
+    /// 内置根写能力段：缺失视为全关，非法条目跳过且保留其余有效项。
+    #[test]
+    fn builtin_write_capabilities_roundtrip_and_skip_invalid_entries() {
+        let id = root_id();
+        let writes = BTreeMap::from([(id, true)]);
+        let value = builtin_agent_root_writes_to_segment(&writes);
+        assert_eq!(builtin_agent_root_writes_from_segment(Some(&value)), writes);
+        assert!(builtin_agent_root_writes_from_segment(None).is_empty());
+
+        let mixed = Value::Object(vec![(
+            "builtin".to_owned(),
+            Value::Array(vec![
+                Value::Object(vec![
+                    ("id".to_owned(), Value::String("not-an-id".to_owned())),
+                    ("write".to_owned(), Value::Bool(true)),
+                ]),
+                Value::Object(vec![
+                    ("id".to_owned(), Value::String(id.to_string())),
+                    ("write".to_owned(), Value::String("yes".to_owned())),
+                ]),
+                Value::Object(vec![
+                    ("id".to_owned(), Value::String(id.to_string())),
+                    ("write".to_owned(), Value::Bool(true)),
+                ]),
+            ]),
+        )]);
+        assert_eq!(builtin_agent_root_writes_from_segment(Some(&mixed)), writes);
     }
 }

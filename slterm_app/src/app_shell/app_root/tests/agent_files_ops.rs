@@ -439,6 +439,7 @@ fn agent_files_tree_creates_renames_and_deletes_through_menu(cx: &mut TestAppCon
     std::fs::create_dir_all(agent_dir.join("box")).unwrap();
     let custom = custom_root(1, "Ops", &agent_dir, true, false);
     let (root, mut window, _) = open_root(cx);
+    let audit = crate::audit::test_support::capture_events();
     let recycle = Arc::new(TestRecycleBin::default());
     root.update(cx, |root, _| {
         root.replace_file_operations_for_test(
@@ -497,6 +498,19 @@ fn agent_files_tree_creates_renames_and_deletes_through_menu(cx: &mut TestAppCon
     click(&mut window, "agent-files-menu-confirm");
     wait_until(&root, &mut window, cx, "delete", |_| !renamed.exists());
     assert_eq!(recycle.deleted.lock().unwrap().len(), 1, "删除必须经回收站");
+    let audit = audit.text();
+    for operation in [
+        "agent_root_create",
+        "agent_root_rename",
+        "agent_root_delete",
+    ] {
+        assert!(audit.contains(operation), "缺少审计 {operation}: {audit}");
+    }
+    assert!(audit.contains("agent_files"), "{audit}");
+    assert!(
+        audit.contains("a.txt") && audit.contains("b.txt"),
+        "{audit}"
+    );
 }
 
 /// 只读根不提供写动作；点击禁用项不产生磁盘副作用。
@@ -540,6 +554,7 @@ fn agent_files_copy_paste_across_roots_and_cross_root_cut_rejected(cx: &mut Test
     let source = custom_root(3, "Source", &source_dir, true, false);
     let target = custom_root(4, "Target", &target_dir, true, false);
     let (root, mut window, _) = open_root(cx);
+    let audit = crate::audit::test_support::capture_events();
     root.update(cx, |root, _| {
         root.replace_agent_global_dirs_for_test(Vec::new());
         root.replace_custom_agent_roots_for_test(vec![source, target]);
@@ -565,6 +580,12 @@ fn agent_files_copy_paste_across_roots_and_cross_root_cut_rejected(cx: &mut Test
     let notice = view.read_with(cx, |view, _| view.agent_files_notice_for_test());
     assert_eq!(notice, Some(crate::i18n::Message::SidebarAgentOpFailed));
     assert!(source_dir.join("one.txt").exists(), "跨根剪切不得移动源");
+    let audit = audit.text();
+    assert!(
+        audit.contains("agent_root_paste"),
+        "粘贴必须写审计: {audit}"
+    );
+    assert!(audit.contains("one.txt"), "{audit}");
 }
 
 /// 冲突聚合：跳过保留既有目标并复制其他项；替换覆盖冲突目标。

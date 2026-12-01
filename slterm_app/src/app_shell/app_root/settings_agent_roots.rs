@@ -24,6 +24,14 @@ use crate::i18n::Message;
 pub(crate) type AgentRootsSaveHook =
     std::sync::Arc<dyn Fn(&[AgentRoot]) -> std::io::Result<()> + Send + Sync>;
 
+/// 测试注入的内置根写能力保存端口。
+#[cfg(all(test, feature = "gpui-test-support"))]
+pub(crate) type BuiltinAgentRootWritesSaveHook = std::sync::Arc<
+    dyn Fn(&std::collections::BTreeMap<slterm_settings::AgentRootId, bool>) -> std::io::Result<()>
+        + Send
+        + Sync,
+>;
+
 /// 目录选择后的目标：新增根或替换既有根路径。
 #[derive(Clone, Copy, Debug)]
 enum AgentRootPick {
@@ -39,6 +47,15 @@ enum AgentRootsCommitError {
     Invalid,
     Save,
 }
+
+/// 内置根写能力提交候选：身份、写能力、目录快照、自定义根与重建注册表。
+type BuiltinAgentRootWriteCommit = (
+    slterm_settings::AgentRootId,
+    std::collections::BTreeMap<slterm_settings::AgentRootId, bool>,
+    Vec<crate::agent_dirs::AgentGlobalDir>,
+    Vec<AgentRoot>,
+    crate::agent_root_service::AgentRootRegistry,
+);
 
 pub(super) struct AgentRootsDialog {
     busy: bool,
@@ -324,6 +341,140 @@ impl AppRoot {
         self.commit_agent_roots_candidate(roots, window, cx);
     }
 
+    /// 内置根写开关：保存成功才采纳运行值、推进授权代次并写审计。
+    pub(super) fn set_builtin_agent_root_write(
+        &mut self,
+        id: slterm_settings::AgentRootId,
+        write: bool,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if let Some(dialog) = self.agent_roots_dialog.as_ref()
+            && dialog.busy
+        {
+            return;
+        }
+        if !self.agent_roots_loaded {
+            return;
+        }
+        let mut writes = self.builtin_agent_root_writes.clone();
+        if write {
+            writes.insert(id, true);
+        } else {
+            writes.remove(&id);
+        }
+        if writes == self.builtin_agent_root_writes {
+            return;
+        }
+        let executor = cx.background_executor().clone();
+        let window_handle = window.window_handle();
+        let dirs = self.agent_global_dirs.clone().unwrap_or_default();
+        let roots = self.custom_agent_roots.clone();
+        let task = TaskId::AgentRootsSave;
+        if let Some(dialog) = self.agent_roots_dialog.as_mut() {
+            dialog.busy = true;
+            dialog.error = None;
+        }
+        cx.notify();
+        #[cfg(all(test, feature = "gpui-test-support"))]
+        let save_override = self.builtin_agent_root_writes_save_for_test.clone();
+        let registration = self
+            .tasks
+            .register_with(task, CancellationToken::new(), move || {
+                let saved = executor.spawn(async move {
+                    let persisted = {
+                        #[cfg(all(test, feature = "gpui-test-support"))]
+                        {
+                            if let Some(save) = save_override {
+                                save(&writes)
+                            } else {
+                                crate::agent_root_service::save_builtin_agent_root_writes(&writes)
+                            }
+                        }
+                        #[cfg(not(all(test, feature = "gpui-test-support")))]
+                        {
+                            crate::agent_root_service::save_builtin_agent_root_writes(&writes)
+                        }
+                    };
+                    persisted.map_err(|error| {
+                        log::warn!("内置 Agent 根写能力保存失败: {error}");
+                        AgentRootsCommitError::Save
+                    })?;
+                    let registry =
+                        crate::agent_root_service::build_agent_root_registry_with_capabilities(
+                            &dirs, &roots, &writes,
+                        )
+                        .0;
+                    Ok((id, writes, dirs, roots, registry))
+                });
+                cx.spawn(async move |this, cx| {
+                    let result = saved.await;
+                    let _ = window_handle.update(cx, |_, _window, cx| {
+                        let _ = this.update(cx, |root, cx| {
+                            root.tasks.complete(task);
+                            root.finish_builtin_agent_root_write(result, cx);
+                        });
+                    });
+                })
+            });
+        if registration.is_err()
+            && let Some(dialog) = self.agent_roots_dialog.as_mut()
+        {
+            dialog.busy = false;
+        }
+    }
+
+    fn finish_builtin_agent_root_write(
+        &mut self,
+        result: Result<BuiltinAgentRootWriteCommit, AgentRootsCommitError>,
+        cx: &mut Context<'_, Self>,
+    ) {
+        match result {
+            Ok((id, writes, dirs, roots, registry)) => {
+                crate::app_shell::authorization::advance_generation();
+                let path = registry
+                    .real_path(id)
+                    .map(|real| real.as_path().to_path_buf());
+                let event = match path.as_deref() {
+                    Some(path) => crate::audit::AuditEvent::new(
+                        "agent_root_capability",
+                        "settings_agent_roots",
+                        crate::audit::AuditResult::Ok,
+                    )
+                    .with_path(path),
+                    None => crate::audit::AuditEvent::new(
+                        "agent_root_capability",
+                        "settings_agent_roots",
+                        crate::audit::AuditResult::Ok,
+                    ),
+                };
+                crate::audit::record(event);
+                self.builtin_agent_root_writes = writes;
+                self.apply_custom_agent_root_change(dirs, roots, registry, cx);
+                self.refresh_document_capability_read_only(cx);
+                if let Some(dialog) = self.agent_roots_dialog.as_mut() {
+                    dialog.busy = false;
+                    dialog.error = None;
+                }
+            }
+            Err(error) => {
+                crate::audit::record(crate::audit::AuditEvent::new(
+                    "agent_root_capability",
+                    "settings_agent_roots",
+                    crate::audit::AuditResult::Error,
+                ));
+                if let Some(dialog) = self.agent_roots_dialog.as_mut() {
+                    dialog.busy = false;
+                    dialog.error = Some(match error {
+                        AgentRootsCommitError::Save => Message::SettingsAgentRootsSaveFailed,
+                        _ => Message::SettingsAgentRootsInvalid,
+                    });
+                }
+            }
+        }
+        cx.notify();
+    }
+
     pub(super) fn delete_agent_root(
         &mut self,
         id: slterm_settings::AgentRootId,
@@ -534,8 +685,35 @@ impl AppRoot {
                     agent_root_capabilities_changed(&self.custom_agent_roots, &roots);
                 if capabilities_changed {
                     crate::app_shell::authorization::advance_generation();
+                    let audit_path = self.custom_agent_roots.iter().find_map(|previous| {
+                        let next = roots.iter().find(|root| root.id() == previous.id())?;
+                        (previous.capabilities() != next.capabilities())
+                            .then(|| {
+                                registry
+                                    .real_path(previous.id())
+                                    .map(|real| real.as_path().to_path_buf())
+                            })
+                            .flatten()
+                    });
+                    let event = match audit_path.as_deref() {
+                        Some(path) => crate::audit::AuditEvent::new(
+                            "agent_root_capability",
+                            "settings_agent_roots",
+                            crate::audit::AuditResult::Ok,
+                        )
+                        .with_path(path),
+                        None => crate::audit::AuditEvent::new(
+                            "agent_root_capability",
+                            "settings_agent_roots",
+                            crate::audit::AuditResult::Ok,
+                        ),
+                    };
+                    crate::audit::record(event);
                 }
                 self.apply_custom_agent_root_change(dirs, roots, registry, cx);
+                if capabilities_changed {
+                    self.refresh_document_capability_read_only(cx);
+                }
                 self.reconcile_fs_watch();
                 if let Some(dialog) = self.agent_roots_dialog.as_mut() {
                     dialog.busy = false;
@@ -634,6 +812,79 @@ impl AppRoot {
                 );
             }
             body = body.child(unresolved);
+        }
+        let builtin_rows = self
+            .agent_roots_base
+            .existing
+            .iter()
+            .filter(|root| root.cli_id.is_some())
+            .cloned()
+            .collect::<Vec<_>>();
+        if !builtin_rows.is_empty() {
+            let mut section = div().flex().flex_col().gap_1().child(
+                div()
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(language.text(Message::SettingsAgentRootsBuiltin)),
+            );
+            // 内置根可嵌套：祖先根的写能力覆盖嵌套子树，需在对话框明确提示。
+            let builtin_nested = builtin_rows.iter().any(|outer| {
+                builtin_rows.iter().any(|inner| {
+                    outer.path != inner.path
+                        && slterm_path::lexical_covers(outer.path.as_path(), inner.path.as_path())
+                })
+            });
+            if builtin_nested {
+                section = section.child(
+                    div()
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .debug_selector(|| "agent-roots-builtin-nested-hint".to_owned())
+                        .child(language.text(Message::SettingsAgentRootsBuiltinNestedHint)),
+                );
+            }
+            for (index, view) in builtin_rows.iter().enumerate() {
+                let id = view.root_id;
+                // 开关反映该根自身的持久设置；祖先覆盖由上方提示说明。
+                let write_enabled = self
+                    .builtin_agent_root_writes
+                    .get(&id)
+                    .copied()
+                    .unwrap_or(false);
+                let path = view.path.as_path().to_string_lossy().into_owned();
+                section = section.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .py_1()
+                        .child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .gap_2()
+                                .debug_selector(move || format!("agent-root-builtin-row-{index}"))
+                                .child(div().text_sm().child(view.display_name.clone()))
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(cx.theme().muted_foreground)
+                                        .child(path),
+                                ),
+                        )
+                        .child(agent_root_toggle(
+                            cx,
+                            format!("agent-root-builtin-write-{index}"),
+                            language.text(Message::SettingsAgentRootsWrite),
+                            write_enabled,
+                            move |root, window, cx| {
+                                root.set_builtin_agent_root_write(id, !write_enabled, window, cx);
+                            },
+                        )),
+                );
+            }
+            body = body.child(section);
         }
         if self.custom_agent_roots.is_empty() && self.unresolved_agent_roots.is_empty() {
             body = body.child(

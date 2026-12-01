@@ -845,3 +845,178 @@ fn empty_agent_files_renders_typed_empty_state(cx: &mut TestAppContext) {
         "无 Agent 根时必须显示空态"
     );
 }
+
+/// 内置根写能力控制已打开文档的只读态：关闭只读，开启后可编辑，再次关闭恢复。
+#[gpui::test]
+fn builtin_write_capability_controls_open_document_read_only(cx: &mut TestAppContext) {
+    use std::time::{Duration, Instant};
+
+    let temp = tempfile::tempdir().unwrap();
+    let builtin = temp.path().join("builtin-write");
+    std::fs::create_dir(&builtin).unwrap();
+    let file = builtin.join("notes.txt");
+    std::fs::write(&file, "notes\n").unwrap();
+    let file = slterm_path::CanonicalPath::new(dunce::canonicalize(&file).unwrap()).unwrap();
+    let root_id =
+        slterm_settings::AgentRootId::from_bytes(*uuid::Uuid::now_v7().as_bytes()).unwrap();
+    let (root, mut window, _state) = open_root(cx);
+    open_generated_project(&root, &mut window, "D:/work/agent-write");
+    new_generated_terminal(&root, &mut window);
+    root.update(cx, |root, _| {
+        root.replace_agent_global_dirs_for_test(vec![crate::agent_dirs::AgentGlobalDir {
+            cli_id: "claude".into(),
+            root_id,
+            display_name: "内置".into(),
+            path: builtin.clone(),
+            exists: true,
+        }]);
+        root.set_builtin_agent_root_writes_save_for_test(std::sync::Arc::new(|_| Ok(())));
+    });
+    window.update(|window, cx| {
+        root.update(cx, |root, cx| {
+            root.handle_agent_files_open(file.clone(), window, cx);
+        });
+    });
+    let document = {
+        let deadline = Instant::now() + Duration::from_secs(8);
+        loop {
+            window.run_until_parked();
+            let found = root.read_with(cx, |root, _| {
+                root.snapshot
+                    .documents()
+                    .find(|(_, location)| location.canonical_path() == &file)
+                    .map(|(id, _)| id)
+            });
+            if let Some(id) = found {
+                break id;
+            }
+            assert!(Instant::now() < deadline, "等待 Agent 文件打开超时");
+            std::thread::sleep(Duration::from_millis(25));
+        }
+    };
+    root.read_with(cx, |root, _| {
+        assert!(
+            root.documents.session(document).unwrap().is_read_only(),
+            "写能力关闭时文档必须只读"
+        );
+    });
+
+    window.update(|window, cx| {
+        root.update(cx, |root, cx| {
+            root.set_builtin_agent_root_write(root_id, true, window, cx);
+        });
+    });
+    let deadline = Instant::now() + Duration::from_secs(8);
+    loop {
+        window.run_until_parked();
+        if root.read_with(cx, |root, _| {
+            !root.documents.session(document).unwrap().is_read_only()
+        }) {
+            break;
+        }
+        assert!(Instant::now() < deadline, "等待写能力热应用超时");
+        std::thread::sleep(Duration::from_millis(25));
+    }
+
+    // 写能力开启后真实编辑并保存：保存写审计不得携带正文。
+    let audit = crate::audit::test_support::capture_events();
+    window.simulate_input("edit ");
+    window.run_until_parked();
+    root.update(cx, |root, cx| root.save_document(document, cx));
+    let deadline = Instant::now() + Duration::from_secs(8);
+    loop {
+        window.run_until_parked();
+        if std::fs::read_to_string(builtin.join("notes.txt")).is_ok_and(|text| {
+            text != "notes
+"
+        }) {
+            break;
+        }
+        assert!(Instant::now() < deadline, "等待 Agent 文档保存超时");
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    let audit = audit.text();
+    assert!(
+        audit.contains("agent_root_document_save"),
+        "Agent 文档保存必须写审计: {audit}"
+    );
+    assert!(
+        audit.contains("result=\"ok\"") || audit.contains("result=ok"),
+        "{audit}"
+    );
+    assert!(audit.contains("notes.txt"), "{audit}");
+    assert!(!audit.contains("edit "), "审计不得携带正文: {audit}");
+
+    window.update(|window, cx| {
+        root.update(cx, |root, cx| {
+            root.set_builtin_agent_root_write(root_id, false, window, cx);
+        });
+    });
+    let deadline = Instant::now() + Duration::from_secs(8);
+    loop {
+        window.run_until_parked();
+        if root.read_with(cx, |root, _| {
+            root.documents.session(document).unwrap().is_read_only()
+        }) {
+            break;
+        }
+        assert!(Instant::now() < deadline, "等待写能力关闭后的只读刷新超时");
+        std::thread::sleep(Duration::from_millis(25));
+    }
+}
+
+/// 无活跃项目时打开 Agent 文件必须给出 typed 应用内提示。
+#[gpui::test]
+fn agent_file_open_without_active_project_notifies(cx: &mut TestAppContext) {
+    let (root, mut window, _state) = open_root(cx);
+    let expected = cx.update(|cx| {
+        cx.global::<crate::app_shell::config::Settings>()
+            .language
+            .text(crate::i18n::Message::NotifyOpenFileNoProject)
+            .to_owned()
+    });
+    let path = slterm_path::CanonicalPath::new("C:/agent/sk-test.txt".to_owned()).unwrap();
+    window.update(|window, cx| {
+        root.update(cx, |root, cx| {
+            root.handle_agent_files_open(path.clone(), window, cx);
+        });
+    });
+    root.update(cx, |root, cx| root.poll_in_app_notices(cx));
+    assert!(
+        root.read_with(cx, |root, _| {
+            root.in_app_notices
+                .iter()
+                .any(|notice| notice.text == expected)
+        }),
+        "无活跃项目必须产生可见的封闭提示"
+    );
+}
+
+/// 打开准备失败（不支持的文件类型）必须给出 typed 应用内提示。
+#[gpui::test]
+fn agent_file_open_prepare_failure_notifies(cx: &mut TestAppContext) {
+    let (root, mut window, _state) = open_root(cx);
+    let expected = cx.update(|cx| {
+        cx.global::<crate::app_shell::config::Settings>()
+            .language
+            .text(crate::i18n::Message::NotifyOpenFileFailed)
+            .to_owned()
+    });
+    open_generated_project(&root, &mut window, "D:/work/agent-notify");
+    new_generated_terminal(&root, &mut window);
+    let path = slterm_path::CanonicalPath::new("C:/agent/sk-test.png".to_owned()).unwrap();
+    window.update(|window, cx| {
+        root.update(cx, |root, cx| {
+            root.handle_agent_files_open(path.clone(), window, cx);
+        });
+    });
+    root.update(cx, |root, cx| root.poll_in_app_notices(cx));
+    assert!(
+        root.read_with(cx, |root, _| {
+            root.in_app_notices
+                .iter()
+                .any(|notice| notice.text == expected)
+        }),
+        "打开失败必须产生可见的封闭提示"
+    );
+}

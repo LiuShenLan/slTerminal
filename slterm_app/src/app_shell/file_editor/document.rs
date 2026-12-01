@@ -208,6 +208,10 @@ impl Document {
         if resolved != &self.location {
             return Err(SaveError::Changed);
         }
+        let path = resolved.canonical_path().as_path();
+        if crate::ai_hook::is_protected_path(path) || crate::ai_hook::is_managed_cli_config(path) {
+            return Err(SaveError::Unauthorized);
+        }
         Ok(resolved.clone())
     }
 
@@ -525,6 +529,30 @@ mod document_tests {
             }
             assert_eq!(reread, expected);
         }
+    }
+
+    /// 安装器接管的共享配置即使持有写授权也不得保存。
+    #[test]
+    fn managed_cli_config_blocks_saving_despite_write_grant() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        fs::write(&path, "{}").unwrap();
+        let doc = load_writable(&path);
+        crate::ai_hook::set_managed_cli_configs_for_test(std::slice::from_ref(&path));
+        assert!(matches!(doc.save("changed"), Err(SaveError::Unauthorized)));
+        crate::ai_hook::set_managed_cli_configs_for_test(&[]);
+    }
+
+    /// 托管文件即使持有写授权也不得保存；sidecar marker 是硬边界。
+    #[test]
+    fn managed_sidecar_blocks_saving_despite_write_grant() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("plugin.js");
+        fs::write(&path, "managed").unwrap();
+        let doc = load_writable(&path);
+        fs::write(dir.path().join("plugin.js.slterm-managed"), "hash").unwrap();
+        assert!(matches!(doc.save("changed"), Err(SaveError::Unauthorized)));
+        assert_eq!(fs::read_to_string(&path).unwrap(), "managed");
     }
 
     /// 只读属性文件载入即只读,保存被类型层拒绝。

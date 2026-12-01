@@ -52,6 +52,27 @@ pub(super) fn configuration(agent: AgentHook) -> Option<(PathBuf, bool)> {
     Some((path, footprint))
 }
 
+/// 安装器接管的共享 CLI 配置文件：启用的接入按各自配置路径投影，
+/// Codex 额外包含 hooks.json。停用后移出保护集，通用编辑器可写。
+pub(crate) fn managed_cli_config_paths(raw: &RawSettings) -> Vec<PathBuf> {
+    let mut paths = Vec::new();
+    for agent in AgentHook::ALL {
+        if !agent.enabled(raw) {
+            continue;
+        }
+        let Some((path, _)) = configuration(agent) else {
+            continue;
+        };
+        if agent == AgentHook::Codex {
+            paths.push(path.with_file_name("hooks.json"));
+        }
+        paths.push(path);
+    }
+    paths.sort();
+    paths.dedup();
+    paths
+}
+
 pub(crate) fn inspect(agent: AgentHook) -> HookInspection {
     inspect_with(agent, configuration(agent), helper_command())
 }

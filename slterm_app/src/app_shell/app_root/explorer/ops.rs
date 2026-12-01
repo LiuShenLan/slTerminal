@@ -63,14 +63,31 @@ impl AppRoot {
             ExplorerIntent::OpenDocument { project_id, path } => {
                 let target_group = match self.focused_group(project_id, cx) {
                     Ok(group) => group,
-                    Err(_) => return,
+                    Err(error) => {
+                        log::warn!("Explorer 打开目标组不可用: {error:?}");
+                        super::super::events::notify_open_file_failed(cx);
+                        return;
+                    }
                 };
                 let request =
                     match self.prepare_document_open(project_id, target_group, path, false) {
                         Ok(request) => request,
-                        Err(_) => return,
+                        Err(error) => {
+                            log::warn!("Explorer 打开准备失败: {error:?}");
+                            super::super::events::notify_open_file_failed(cx);
+                            return;
+                        }
                     };
-                self.queue_document_open(request, None, window, cx);
+                self.queue_document_open(
+                    request,
+                    Some(Box::new(|result, _window, cx| {
+                        if result.is_err() {
+                            super::super::events::notify_open_file_failed(cx);
+                        }
+                    })),
+                    window,
+                    cx,
+                );
             }
             ExplorerIntent::OpenTerminal {
                 project_id,

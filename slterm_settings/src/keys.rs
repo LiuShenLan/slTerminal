@@ -18,6 +18,8 @@
 //!   段名常量由该领域模块引用。
 //! - [`crate::agent_roots::AGENT_ROOTS_SEGMENT`]:自定义 AgentRoot 列表,
 //!   结构与消费由 Agent 根领域锚定。
+//! - [`crate::agent_roots::BUILTIN_AGENT_ROOT_CAPABILITIES_SEGMENT`]:内置
+//!   AgentRoot 写能力,与自定义根分开存放。
 //! - [`crate::agent_files::AGENT_FILES_SEGMENT`]:Agent 展示过滤、别名与
 //!   按根运行时清单,结构与消费由 Agent 基础配置领域锚定。
 //!
@@ -926,10 +928,11 @@ pub const CONPTY_INPUT_MODES_SEGMENT: &str = "conpty_input_modes";
 /// 领域消费；未知任务与非法项跳过。
 pub const BACKGROUND_TASKS_SEGMENT: &str = "backgroundTasks";
 
-pub const EXTERNAL_SEGMENTS: [&str; 5] = [
+pub const EXTERNAL_SEGMENTS: [&str; 6] = [
     KEYBIND_SEGMENT,
     CONPTY_INPUT_MODES_SEGMENT,
     crate::agent_roots::AGENT_ROOTS_SEGMENT,
+    crate::agent_roots::BUILTIN_AGENT_ROOT_CAPABILITIES_SEGMENT,
     crate::agent_files::AGENT_FILES_SEGMENT,
     BACKGROUND_TASKS_SEGMENT,
 ];

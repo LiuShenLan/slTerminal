@@ -562,10 +562,13 @@ fn run_shell_once(
             }
         };
     // 首帧前恢复视图私有状态与上一运行退出事实；读取或解码失败只设置对应写屏障。
+    // 恢复前预载 Agent 根能力：Document 恢复与首帧授权共用同一注册表。
+    let startup_agent_roots = crate::agent_root_service::scan_agent_roots().registry;
     let mut side_view_persistence = app_root::AppRootPersistence::load_for_production(
         app_paths,
         Some(workspace_writer_client),
         previous_run,
+        Some(startup_agent_roots),
     );
     // 布局或快照领域恢复失败不得以空工作区静默开窗：回收 writer 后进入同一只读诊断与重试链。
     if let Some(failure) = side_view_persistence.domain_recovery_failure() {

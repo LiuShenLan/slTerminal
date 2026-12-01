@@ -100,6 +100,8 @@ fn decode_agent_roots_lenient(
 pub(crate) struct AgentRootsScan {
     pub(crate) dirs: Vec<crate::agent_dirs::AgentGlobalDir>,
     pub(crate) roots: Vec<AgentRoot>,
+    /// 内置根写能力；根快照投影、授权构造与设置对话框共用。
+    pub(crate) builtin_writes: std::collections::BTreeMap<AgentRootId, bool>,
     /// 解码或身份冲突失败；进入设置页错误区。
     pub(crate) unresolved: Vec<UnresolvedAgentRoot>,
     /// 词法合法但真实目录缺失；只进入「未发现」组，不产生错误提示。
@@ -111,14 +113,16 @@ pub(crate) struct AgentRootsScan {
 /// 后台扫描入口：读取设置失败时保留内置根，单条非法不影响其余自定义根。
 pub(crate) fn scan_agent_roots() -> AgentRootsScan {
     let dirs = crate::agent_dirs::agent_global_dirs();
+    let builtin_writes = load_builtin_agent_root_writes();
     match load_agent_roots_lenient() {
         Ok(decoded) => {
             let (registry, mut unresolved, missing_roots) =
-                build_agent_root_registry(&dirs, &decoded.roots);
+                build_agent_root_registry_with_capabilities(&dirs, &decoded.roots, &builtin_writes);
             unresolved.extend(decoded.unresolved);
             AgentRootsScan {
                 dirs,
                 roots: decoded.roots,
+                builtin_writes,
                 unresolved,
                 missing_roots,
                 registry,
@@ -126,10 +130,12 @@ pub(crate) fn scan_agent_roots() -> AgentRootsScan {
             }
         }
         Err(error) => {
-            let (registry, _, _) = build_agent_root_registry(&dirs, &[]);
+            let (registry, _, _) =
+                build_agent_root_registry_with_capabilities(&dirs, &[], &builtin_writes);
             AgentRootsScan {
                 dirs,
                 roots: Vec::new(),
+                builtin_writes,
                 unresolved: Vec::new(),
                 missing_roots: Vec::new(),
                 registry,
@@ -158,11 +164,68 @@ pub(crate) fn save_agent_roots_at(path: &Path, roots: &[AgentRoot]) -> std::io::
     )
 }
 
+/// 内置根写能力读取（生产设置路径）；缺失或非法条目按全关/跳过。
+pub(crate) fn load_builtin_agent_root_writes() -> std::collections::BTreeMap<AgentRootId, bool> {
+    match crate::settings_store::load_settings() {
+        Ok(loaded) => slterm_settings::builtin_agent_root_writes_from_segment(
+            loaded
+                .data
+                .external_segment(slterm_settings::BUILTIN_AGENT_ROOT_CAPABILITIES_SEGMENT),
+        ),
+        Err(_) => std::collections::BTreeMap::new(),
+    }
+}
+
+/// 显式路径读取（测试注入与启动恢复共用）。
+pub(crate) fn load_builtin_agent_root_writes_at(
+    path: &Path,
+) -> std::io::Result<std::collections::BTreeMap<AgentRootId, bool>> {
+    let loaded = crate::settings_store::load_settings_at(path)?;
+    Ok(slterm_settings::builtin_agent_root_writes_from_segment(
+        loaded
+            .data
+            .external_segment(slterm_settings::BUILTIN_AGENT_ROOT_CAPABILITIES_SEGMENT),
+    ))
+}
+
+/// 内置根写能力保存（生产设置路径）：经统一设置写通道。
+pub(crate) fn save_builtin_agent_root_writes(
+    writes: &std::collections::BTreeMap<AgentRootId, bool>,
+) -> std::io::Result<()> {
+    crate::settings_store::save_settings_blocking(&[(
+        slterm_settings::BUILTIN_AGENT_ROOT_CAPABILITIES_SEGMENT,
+        slterm_settings::builtin_agent_root_writes_to_segment(writes),
+    )])
+}
+
+/// 显式路径保存（测试注入）。
+pub(crate) fn save_builtin_agent_root_writes_at(
+    path: &Path,
+    writes: &std::collections::BTreeMap<AgentRootId, bool>,
+) -> std::io::Result<()> {
+    crate::settings_store::save_settings_blocking_at(
+        path,
+        &[(
+            slterm_settings::BUILTIN_AGENT_ROOT_CAPABILITIES_SEGMENT,
+            slterm_settings::builtin_agent_root_writes_to_segment(writes),
+        )],
+    )
+}
+
 /// 生产加载：内置与自定义共用同一真实目录查重。无法解析或身份冲突的
 /// 自定义根保留为未解析项，已解析根继续登记，不因单条失败清空整组。
 pub(crate) fn build_agent_root_registry(
     dirs: &[crate::agent_dirs::AgentGlobalDir],
     roots: &[AgentRoot],
+) -> (AgentRootRegistry, Vec<UnresolvedAgentRoot>, Vec<AgentRoot>) {
+    build_agent_root_registry_with_capabilities(dirs, roots, &std::collections::BTreeMap::new())
+}
+
+/// 生产扫描：内置根写能力随设置段进入同一注册表。
+pub(crate) fn build_agent_root_registry_with_capabilities(
+    dirs: &[crate::agent_dirs::AgentGlobalDir],
+    roots: &[AgentRoot],
+    builtin_writes: &std::collections::BTreeMap<AgentRootId, bool>,
 ) -> (AgentRootRegistry, Vec<UnresolvedAgentRoot>, Vec<AgentRoot>) {
     let mut registry = AgentRootRegistry::new(Arc::new(
         crate::platform::project_paths::SystemProjectPathResolver,
@@ -178,6 +241,7 @@ pub(crate) fn build_agent_root_registry(
         // 内置根之间的真实目录冲突只保留首个；不影响自定义根读取。
         let _ = registry.add_builtin(dir.root_id, dir.display_name.clone(), &lexical);
     }
+    registry.set_builtin_capabilities(builtin_writes);
     let mut unresolved = Vec::new();
     let mut missing_roots = Vec::new();
     for root in roots {
@@ -256,9 +320,63 @@ pub(crate) fn validate_agent_roots(
     Ok(registry)
 }
 
+/// 内置历史目录：Claude `projects` 与 Codex `sessions` 强制只读。
+fn builtin_history_path(id: AgentRootId, real: &CanonicalPath, path: &CanonicalPath) -> bool {
+    let Some(relative) = path.as_path().strip_prefix(real.as_path()).ok() else {
+        return false;
+    };
+    let Some(first) = relative.components().next() else {
+        return false;
+    };
+    let first = first.as_os_str();
+    let claude = id == crate::ai_agents::AgentKind::Claude.builtin_root_id()
+        && first.eq_ignore_ascii_case("projects");
+    let codex = id == crate::ai_agents::AgentKind::Codex.builtin_root_id()
+        && first.eq_ignore_ascii_case("sessions");
+    claude || codex
+}
+
+fn history_path(registry: &AgentRootRegistry, path: &CanonicalPath) -> bool {
+    registry.builtin.iter().any(|(id, _, real)| {
+        path.as_path().starts_with(real.as_path()) && builtin_history_path(*id, real, path)
+    })
+}
+
+/// 覆盖该路径的内置与自定义根授权；恢复、Agent 树、Hooks、Handover、
+/// Runtime、保存与外部刷新共用同一构造器。内置根终端能力恒关闭。
+pub(crate) fn agent_grants_for_path(
+    registry: &AgentRootRegistry,
+    path: &CanonicalPath,
+) -> Vec<slterm_path::PathGrant> {
+    let history = history_path(registry, path);
+    let mut grants = Vec::new();
+    for (id, _, real) in registry.builtin_roots() {
+        if path.as_path().starts_with(real.as_path()) {
+            let capabilities = registry.builtin_capabilities(id);
+            grants.push(slterm_path::PathGrant::agent_root(
+                real.clone(),
+                capabilities.write && !history,
+                false,
+            ));
+        }
+    }
+    for (root, real) in registry.custom_roots_with_real() {
+        if path.as_path().starts_with(real.as_path()) {
+            grants.push(slterm_path::PathGrant::agent_root(
+                real.clone(),
+                root.capabilities().allows_write() && !history,
+                root.capabilities().allows_terminal(),
+            ));
+        }
+    }
+    grants
+}
+
+#[derive(Clone)]
 pub(crate) struct AgentRootRegistry {
     resolver: Arc<dyn ProjectPathResolver>,
     builtin: Vec<(AgentRootId, String, CanonicalPath)>,
+    builtin_writes: std::collections::BTreeMap<AgentRootId, bool>,
     roots: Vec<(AgentRoot, CanonicalPath)>,
 }
 
@@ -267,6 +385,7 @@ impl AgentRootRegistry {
         Self {
             resolver,
             builtin: Vec::new(),
+            builtin_writes: std::collections::BTreeMap::new(),
             roots: Vec::new(),
         }
     }
@@ -289,6 +408,43 @@ impl AgentRootRegistry {
         Ok(real)
     }
 
+    /// 应用内置根写能力；只影响已登记的内置身份，未知身份忽略。
+    pub(crate) fn set_builtin_capabilities(
+        &mut self,
+        writes: &std::collections::BTreeMap<AgentRootId, bool>,
+    ) {
+        self.builtin_writes = writes.clone();
+    }
+
+    /// 内置根能力投影：终端恒不可用；写能力来自设置段。
+    pub(crate) fn builtin_capabilities(
+        &self,
+        id: AgentRootId,
+    ) -> slterm_settings::AgentRootCapabilities {
+        slterm_settings::AgentRootCapabilities {
+            write: self.builtin_writes.get(&id).copied().unwrap_or(false),
+            terminal: false,
+        }
+    }
+
+    /// 仅切换一个内置根的写能力；未知身份不产生登记。
+    pub(crate) fn set_builtin_write(&mut self, id: AgentRootId, write: bool) {
+        if self.builtin.iter().any(|(root_id, _, _)| *root_id == id) {
+            self.builtin_writes.insert(id, write);
+        }
+    }
+
+    /// 内置根与目标目录的祖先后代重叠判定；任一方向重叠都拒绝。
+    ///
+    /// 自定义根之间允许嵌套（能力取并集），但与内置根的任何重叠会制造
+    /// 两套能力来源，故一律拒绝。判定按组件与 ASCII 大小写折叠进行。
+    fn overlaps_builtin(&self, real: &CanonicalPath) -> bool {
+        self.builtin.iter().any(|(_, _, builtin)| {
+            slterm_path::lexical_covers(builtin.as_path(), real.as_path())
+                || slterm_path::lexical_covers(real.as_path(), builtin.as_path())
+        })
+    }
+
     /// 登记自定义根：身份重复或真实目录已被占用时拒绝，且不改变现有登记。
     pub(crate) fn register(
         &mut self,
@@ -299,7 +455,7 @@ impl AgentRootRegistry {
             return Err(AgentRootRegistryError::DuplicateIdentity);
         }
         let real = self.resolve(lexical)?;
-        if self.builtin.iter().any(|(_, _, path)| *path == real) {
+        if self.overlaps_builtin(&real) {
             return Err(AgentRootRegistryError::DuplicateBuiltin);
         }
         if let Some(existing) = self.find_owner(&real) {
@@ -337,7 +493,7 @@ impl AgentRootRegistry {
         {
             return Err(AgentRootRegistryError::DuplicateRealPath(existing));
         }
-        if self.builtin.iter().any(|(_, _, path)| *path == real) {
+        if self.overlaps_builtin(&real) {
             return Err(AgentRootRegistryError::DuplicateBuiltin);
         }
         let registered = new_root.id();
@@ -406,11 +562,16 @@ impl AgentRootRegistry {
         &self,
         path: &CanonicalPath,
     ) -> Option<slterm_settings::AgentRootCapabilities> {
-        let mut covered = self
-            .builtin
-            .iter()
-            .any(|(_, _, real)| path.as_path().starts_with(real.as_path()));
+        let mut covered = false;
         let mut union = slterm_settings::AgentRootCapabilities::READ_ONLY;
+        for (id, _, real) in &self.builtin {
+            if !path.as_path().starts_with(real.as_path()) {
+                continue;
+            }
+            covered = true;
+            let capabilities = self.builtin_capabilities(*id);
+            union.write |= capabilities.write;
+        }
         for (root, real) in &self.roots {
             if !path.as_path().starts_with(real.as_path()) {
                 continue;
@@ -418,6 +579,9 @@ impl AgentRootRegistry {
             covered = true;
             union.write |= root.capabilities().write;
             union.terminal |= root.capabilities().terminal;
+        }
+        if covered && history_path(self, path) {
+            union.write = false;
         }
         covered.then_some(union)
     }
@@ -504,6 +668,170 @@ mod tests {
         assert!(load_agent_roots_at(&path).unwrap().is_empty());
     }
 
+    /// 内置根写能力经设置通道往返；缺失段读回空表。
+    #[test]
+    fn builtin_write_capabilities_roundtrip_through_settings_channel() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("settings.json");
+        let mut writes = std::collections::BTreeMap::new();
+        writes.insert(id(9), true);
+        save_builtin_agent_root_writes_at(&path, &writes).unwrap();
+        assert_eq!(load_builtin_agent_root_writes_at(&path).unwrap(), writes);
+        assert!(
+            load_builtin_agent_root_writes_at(&temp.path().join("missing.json"))
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    /// 内置根写能力进入覆盖并集；默认关闭，显式开启后整根可写。
+    #[test]
+    fn builtin_write_capability_participates_in_the_covered_union() {
+        let temp = tempfile::tempdir().unwrap();
+        let builtin = temp.path().join("builtin");
+        std::fs::create_dir(&builtin).unwrap();
+        let lexical = CanonicalPath::new(builtin).unwrap();
+        let mut registry = AgentRootRegistry::new(Arc::new(
+            crate::platform::project_paths::SystemProjectPathResolver,
+        ));
+        let real = registry
+            .add_builtin(id(9), "内置".into(), &lexical)
+            .unwrap();
+        let file = CanonicalPath::new(real.as_path().join("settings.json")).unwrap();
+        assert!(!registry.capability_union_at(&file).unwrap().allows_write());
+        registry.set_builtin_write(id(9), true);
+        assert!(registry.capability_union_at(&file).unwrap().allows_write());
+        let outside = CanonicalPath::new(temp.path().join("outside.txt")).unwrap();
+        assert!(registry.capability_union_at(&outside).is_none());
+    }
+
+    /// 内置根与自定义根禁止祖先/后代重叠；兄弟目录仍可登记。
+    #[test]
+    fn custom_root_overlapping_builtin_in_either_direction_is_rejected() {
+        let temp = tempfile::tempdir().unwrap();
+        let builtin = temp.path().join("builtin");
+        let child = builtin.join("child");
+        std::fs::create_dir_all(&child).unwrap();
+        let sibling = temp.path().join("sibling");
+        std::fs::create_dir(&sibling).unwrap();
+        let mut registry = AgentRootRegistry::new(resolver());
+        let builtin_lexical = CanonicalPath::new(builtin.clone()).unwrap();
+        registry
+            .add_builtin(id(9), "内置".into(), &builtin_lexical)
+            .unwrap();
+
+        let ancestor = CanonicalPath::new(temp.path().to_path_buf()).unwrap();
+        assert_eq!(
+            registry.register(root(1, temp.path()), &ancestor),
+            Err(AgentRootRegistryError::DuplicateBuiltin),
+            "内置根的祖先目录不得登记为自定义根"
+        );
+        let descendant = CanonicalPath::new(child.clone()).unwrap();
+        assert_eq!(
+            registry.register(root(2, &child), &descendant),
+            Err(AgentRootRegistryError::DuplicateBuiltin),
+            "内置根的后代目录不得登记为自定义根"
+        );
+        let sibling_lexical = CanonicalPath::new(sibling.clone()).unwrap();
+        assert!(
+            registry
+                .register(root(3, &sibling), &sibling_lexical)
+                .is_ok(),
+            "不重叠的兄弟目录必须可登记"
+        );
+    }
+
+    /// 换路径同样按祖先/后代重叠拒绝，并保持原根登记。
+    #[test]
+    fn change_path_rejects_overlap_with_builtin() {
+        let temp = tempfile::tempdir().unwrap();
+        let builtin = temp.path().join("builtin");
+        let child = builtin.join("child");
+        std::fs::create_dir_all(&child).unwrap();
+        let sibling = temp.path().join("sibling");
+        std::fs::create_dir(&sibling).unwrap();
+        let mut registry = AgentRootRegistry::new(resolver());
+        let builtin_lexical = CanonicalPath::new(builtin.clone()).unwrap();
+        registry
+            .add_builtin(id(9), "内置".into(), &builtin_lexical)
+            .unwrap();
+        let sibling_lexical = CanonicalPath::new(sibling.clone()).unwrap();
+        registry
+            .register(root(1, &sibling), &sibling_lexical)
+            .unwrap();
+
+        let descendant = CanonicalPath::new(child.clone()).unwrap();
+        assert_eq!(
+            registry.change_path(id(1), root(2, &child), &descendant),
+            Err(AgentRootRegistryError::DuplicateBuiltin)
+        );
+        assert!(registry.find(id(1)).is_some(), "换路径失败必须保留原根");
+    }
+
+    /// 自定义根之间允许嵌套：能力按覆盖并集计算。
+    #[test]
+    fn nested_custom_roots_union_capabilities() {
+        let temp = tempfile::tempdir().unwrap();
+        let outer = temp.path().join("outer");
+        let inner = outer.join("inner");
+        std::fs::create_dir_all(&inner).unwrap();
+        let mut registry = AgentRootRegistry::new(resolver());
+        let outer_root =
+            root(1, &outer).with_capabilities(slterm_settings::AgentRootCapabilities {
+                write: false,
+                terminal: true,
+            });
+        let inner_root =
+            root(2, &inner).with_capabilities(slterm_settings::AgentRootCapabilities {
+                write: true,
+                terminal: false,
+            });
+        registry
+            .register(outer_root, &CanonicalPath::new(outer.clone()).unwrap())
+            .unwrap();
+        registry
+            .register(inner_root, &CanonicalPath::new(inner.clone()).unwrap())
+            .unwrap();
+
+        let inner_file = CanonicalPath::new(inner.join("a.txt")).unwrap();
+        let union = registry.capability_union_at(&inner_file).unwrap();
+        assert!(union.allows_write(), "内层根的写能力必须并入");
+        assert!(union.allows_terminal(), "外层根的终端能力必须并入");
+    }
+
+    /// 内置根之间允许嵌套：祖先根的写能力覆盖嵌套根子树。
+    #[test]
+    fn builtin_ancestor_capability_covers_nested_builtin_root() {
+        let temp = tempfile::tempdir().unwrap();
+        let outer = temp.path().join("builtin");
+        let inner = outer.join("nested");
+        std::fs::create_dir_all(&inner).unwrap();
+        let mut registry = AgentRootRegistry::new(resolver());
+        registry
+            .add_builtin(
+                id(9),
+                "外层".into(),
+                &CanonicalPath::new(outer.clone()).unwrap(),
+            )
+            .unwrap();
+        registry
+            .add_builtin(
+                id(8),
+                "内层".into(),
+                &CanonicalPath::new(inner.clone()).unwrap(),
+            )
+            .unwrap();
+        registry.set_builtin_write(id(9), true);
+        let inner_file = CanonicalPath::new(inner.join("settings.json")).unwrap();
+        assert!(
+            registry
+                .capability_union_at(&inner_file)
+                .unwrap()
+                .allows_write(),
+            "祖先内置根的写能力必须覆盖嵌套内置根"
+        );
+    }
+
     /// 段结构非法时读取报错且不覆盖原文件，不把损坏当空配置。
     #[test]
     fn agent_roots_load_rejects_malformed_segment_without_overwrite() {
@@ -586,6 +914,83 @@ mod tests {
             .capability_union_at(&CanonicalPath::new(real.join("nested")).unwrap())
             .expect("内置根必须参与能力并集");
         assert!(!union.write && !union.terminal, "内置根固定只读且禁终端");
+    }
+
+    /// 历史目录（Claude projects / Codex sessions）在根内强制只读，
+    /// 删除只能走 Agent 历史隔离区。
+    #[test]
+    fn builtin_history_directories_stay_read_only_inside_writable_roots() {
+        let temp = tempfile::tempdir().unwrap();
+        let claude = temp.path().join(".claude");
+        let projects = claude.join("projects").join("session.jsonl");
+        std::fs::create_dir_all(projects.parent().unwrap()).unwrap();
+        std::fs::write(&projects, "{}").unwrap();
+        let mut registry = AgentRootRegistry::new(resolver());
+        let claude_real = registry
+            .add_builtin(
+                crate::ai_agents::AgentKind::Claude.builtin_root_id(),
+                "Claude".into(),
+                &CanonicalPath::new(&claude).unwrap(),
+            )
+            .unwrap();
+        registry.set_builtin_write(crate::ai_agents::AgentKind::Claude.builtin_root_id(), true);
+        let history = CanonicalPath::new(dunce::canonicalize(&projects).unwrap()).unwrap();
+        assert!(
+            !registry
+                .capability_union_at(&history)
+                .unwrap()
+                .allows_write(),
+            "历史目录不得继承根写能力"
+        );
+        let grants = agent_grants_for_path(&registry, &history);
+        assert_eq!(
+            grants,
+            vec![slterm_path::PathGrant::agent_root(
+                claude_real,
+                false,
+                false
+            )],
+            "内置祖先根可写也不得覆盖历史目录只读"
+        );
+    }
+
+    /// 共享 grant 构造器：内置与自定义根能力按同一事实投影为子树授权。
+    #[test]
+    fn shared_agent_grant_builder_matches_registry_capabilities() {
+        let temp = tempfile::tempdir().unwrap();
+        let builtin = temp.path().join("builtin");
+        let custom = temp.path().join("custom");
+        std::fs::create_dir_all(&builtin).unwrap();
+        std::fs::create_dir_all(&custom).unwrap();
+        let mut registry = AgentRootRegistry::new(resolver());
+        let builtin_real = registry
+            .add_builtin(id(9), "内置".into(), &CanonicalPath::new(&builtin).unwrap())
+            .unwrap();
+        registry
+            .register(root(1, &custom), &CanonicalPath::new(&custom).unwrap())
+            .unwrap();
+        registry.set_builtin_write(id(9), true);
+        let custom_real = CanonicalPath::new(&custom).unwrap();
+        let builtin_file = CanonicalPath::new(builtin.join("settings.json")).unwrap();
+        assert_eq!(
+            agent_grants_for_path(&registry, &builtin_file),
+            vec![slterm_path::PathGrant::agent_root(
+                builtin_real,
+                true,
+                false
+            )]
+        );
+        let custom_file = CanonicalPath::new(custom.join("notes.txt")).unwrap();
+        assert_eq!(
+            agent_grants_for_path(&registry, &custom_file),
+            vec![slterm_path::PathGrant::agent_root(
+                custom_real,
+                false,
+                false
+            )]
+        );
+        let outside = CanonicalPath::new(temp.path().join("outside.txt")).unwrap();
+        assert!(agent_grants_for_path(&registry, &outside).is_empty());
     }
 
     /// 生产加载：自定义根与内置根真实目录冲突时保留内置根并显式报错。

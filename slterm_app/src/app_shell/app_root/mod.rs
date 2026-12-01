@@ -20,6 +20,7 @@ pub(crate) use commit::{CommitOpenKind, open_kind_for_status};
 #[allow(dead_code)] // 消费点归 Editor 行标、Diff 启动恢复与可见性接线。
 mod diff;
 mod document_external;
+mod document_reauthorization;
 mod document_recovery;
 mod documents;
 mod editor_git;
@@ -462,6 +463,9 @@ pub(crate) struct AppRoot {
     #[cfg(all(test, feature = "gpui-test-support"))]
     agent_roots_save_for_test: Option<settings_agent_roots::AgentRootsSaveHook>,
     #[cfg(all(test, feature = "gpui-test-support"))]
+    builtin_agent_root_writes_save_for_test:
+        Option<settings_agent_roots::BuiltinAgentRootWritesSaveHook>,
+    #[cfg(all(test, feature = "gpui-test-support"))]
     agent_roots_scan_for_test:
         Option<std::sync::Arc<dyn Fn() -> crate::agent_root_service::AgentRootsScan + Send + Sync>>,
     /// 测试注入的 Agent 基础配置保存端口；生产走统一设置写通道。
@@ -506,6 +510,8 @@ pub(crate) struct AppRoot {
     agent_global_dirs: Option<Vec<crate::agent_dirs::AgentGlobalDir>>,
     /// 自定义 Agent 根配置快照（与 `agent_global_dirs` 同批加载）。
     custom_agent_roots: Vec<slterm_settings::AgentRoot>,
+    /// 内置根写能力；设置段投影与授权构造共用同一事实。
+    builtin_agent_root_writes: std::collections::BTreeMap<slterm_settings::AgentRootId, bool>,
     /// 内置与自定义共用的真实目录查重与能力视图；加载失败时只保留内置根。
     agent_root_registry: Option<crate::agent_root_service::AgentRootRegistry>,
     /// 自定义根加载／查重失败的显式状态；不得伪装为空配置。
@@ -729,6 +735,14 @@ impl AppRoot {
         self.agent_roots_save_for_test = Some(save);
     }
 
+    #[cfg(all(test, feature = "gpui-test-support"))]
+    pub(crate) fn set_builtin_agent_root_writes_save_for_test(
+        &mut self,
+        save: settings_agent_roots::BuiltinAgentRootWritesSaveHook,
+    ) {
+        self.builtin_agent_root_writes_save_for_test = Some(save);
+    }
+
     /// 测试注入 Agent 基础配置；标记已加载，避免真实设置文件回投覆盖。
     #[cfg(all(test, feature = "gpui-test-support"))]
     pub(crate) fn replace_agent_files_config_for_test(
@@ -765,10 +779,15 @@ impl AppRoot {
     fn rebuild_agent_root_registry_for_test(&mut self) {
         let dirs = self.agent_global_dirs.clone().unwrap_or_default();
         let (registry, unresolved, missing_roots) =
-            crate::agent_root_service::build_agent_root_registry(&dirs, &self.custom_agent_roots);
+            crate::agent_root_service::build_agent_root_registry_with_capabilities(
+                &dirs,
+                &self.custom_agent_roots,
+                &self.builtin_agent_root_writes,
+            );
         let scan = crate::agent_root_service::AgentRootsScan {
             dirs,
             roots: self.custom_agent_roots.clone(),
+            builtin_writes: self.builtin_agent_root_writes.clone(),
             unresolved,
             missing_roots,
             registry,
@@ -853,6 +872,7 @@ impl AppRoot {
         let project_snapshot_recovery_failed = persistence.project_snapshot_recovery_failed();
         let quarantine = persistence.take_quarantine_snapshot();
         let quarantine_root = persistence.quarantine_root();
+        let startup_agent_roots = persistence.take_startup_agent_roots();
         let snapshot = persistence.take_project_snapshot();
         let documents = persistence.take_documents();
         let sidebar_state = persistence.take_sidebar_state();
@@ -1058,6 +1078,8 @@ impl AppRoot {
             #[cfg(all(test, feature = "gpui-test-support"))]
             agent_roots_save_for_test: None,
             #[cfg(all(test, feature = "gpui-test-support"))]
+            builtin_agent_root_writes_save_for_test: None,
+            #[cfg(all(test, feature = "gpui-test-support"))]
             agent_roots_scan_for_test: None,
             #[cfg(all(test, feature = "gpui-test-support"))]
             agent_files_save_for_test: None,
@@ -1100,7 +1122,8 @@ impl AppRoot {
             ),
             agent_global_dirs: None,
             custom_agent_roots: Vec::new(),
-            agent_root_registry: None,
+            builtin_agent_root_writes: std::collections::BTreeMap::new(),
+            agent_root_registry: startup_agent_roots,
             agent_roots_error: None,
             agent_roots_loaded: false,
             agent_roots_base: agent_files_roots::AgentRootsBase::default(),
@@ -1208,6 +1231,7 @@ impl AppRoot {
             shell,
         };
         root.initialize_keybind_config(cx);
+        crate::ai_hook::refresh_managed_cli_configs(root.settings.values());
         root.reconcile_fs_watch();
         root.reconcile_split_dividers(cx);
         root.reconcile_tab_scrolls(None);

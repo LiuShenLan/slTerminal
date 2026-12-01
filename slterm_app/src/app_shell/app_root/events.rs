@@ -675,6 +675,48 @@ pub(crate) fn notify_new_terminal_failed(cx: &mut App) {
     );
 }
 
+/// 打开文件前没有活跃项目：命令失败必须可见，不得静默 return。
+pub(crate) fn notify_open_file_no_project(cx: &mut App) {
+    let language = cx.global::<crate::app_shell::config::Settings>().language;
+    crate::notify::deliver_process_alert(
+        &crate::notify::Notification::ProcessAlert {
+            text: language
+                .text(crate::i18n::Message::NotifyOpenFileNoProject)
+                .to_owned(),
+            severity: crate::notify::AlertSeverity::Warning,
+        },
+        cx,
+    );
+}
+
+/// 打开文件准备或真实读取失败：给出封闭可见反馈。
+pub(crate) fn notify_open_file_failed(cx: &mut App) {
+    let language = cx.global::<crate::app_shell::config::Settings>().language;
+    crate::notify::deliver_process_alert(
+        &crate::notify::Notification::ProcessAlert {
+            text: language
+                .text(crate::i18n::Message::NotifyOpenFileFailed)
+                .to_owned(),
+            severity: crate::notify::AlertSeverity::Warning,
+        },
+        cx,
+    );
+}
+
+/// 重开撤销快照时真实读盘失败：保留撤销状态并给出 typed 可见反馈。
+pub(crate) fn notify_document_reauthorization_failed(cx: &mut App) {
+    let language = cx.global::<crate::app_shell::config::Settings>().language;
+    crate::notify::deliver_process_alert(
+        &crate::notify::Notification::ProcessAlert {
+            text: language
+                .text(crate::i18n::Message::EditorReauthorizationFailed)
+                .to_owned(),
+            severity: crate::notify::AlertSeverity::Warning,
+        },
+        cx,
+    );
+}
+
 /// Commit 行无法打开 Diff：保留行并给出可重试的可见错误。
 pub(crate) fn notify_commit_diff_unavailable(cx: &mut App) {
     let language = cx.global::<crate::app_shell::config::Settings>().language;

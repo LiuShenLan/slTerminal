@@ -61,6 +61,8 @@ impl ResolvedDocument {
 pub(crate) struct LoadedDocument {
     location: slterm_path::ResolvedPath,
     body: OpenedDocumentBody,
+    /// 托管文件或受保护路径：登记后以能力只读阻止编辑，停用接管可热恢复。
+    protected_read_only: bool,
 }
 
 /// 打开失败必须区分授权边界与普通 I/O，供 handover 映射稳定协议错误。
@@ -231,6 +233,7 @@ impl DocumentOpenService {
     ) -> io::Result<LoadedDocument> {
         let location = resolved.location;
         let initial_bytes = std::fs::metadata(location.canonical_path().as_path())?.len();
+        let mut protected_read_only = false;
         let body = if initial_bytes > EDITABLE_LIMIT_BYTES {
             let document = Arc::new(PagedDocument::open(&location, encoding)?);
             if document.index().total_bytes() != initial_bytes {
@@ -246,6 +249,9 @@ impl DocumentOpenService {
                         0,
                         self.resolver.clone(),
                     ));
+            let path = document.location().canonical_path().as_path();
+            protected_read_only = crate::ai_hook::is_protected_path(path)
+                || crate::ai_hook::is_managed_cli_config(path);
             if document.location() != &location {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,
@@ -257,13 +263,26 @@ impl DocumentOpenService {
             }
             OpenedDocumentBody::Editable(Box::new(document))
         };
-        Ok(LoadedDocument { location, body })
+        Ok(LoadedDocument {
+            location,
+            body,
+            protected_read_only,
+        })
     }
 
     /// 前台纯注册；读取后再次查重，绝不覆盖已存活正文。
     pub(crate) fn register(
         registry: &mut DocumentRegistry,
         loaded: LoadedDocument,
+    ) -> io::Result<OpenedDocument> {
+        Self::register_with_preferred(registry, loaded, None)
+    }
+
+    /// 恢复占位重开：优先复用布局记录的 DocumentId，保持视图与面板身份。
+    pub(crate) fn register_with_preferred(
+        registry: &mut DocumentRegistry,
+        loaded: LoadedDocument,
+        preferred: Option<DocumentId>,
     ) -> io::Result<OpenedDocument> {
         if let Some(id) = registry.existing(&loaded.location) {
             // 分页恢复占位没有读取端口；重新读取的 Paged 正文必须交给安装链重建视图。
@@ -274,9 +293,14 @@ impl DocumentOpenService {
                 body: keep_body.then_some(loaded.body),
             });
         }
-        let id = DocumentId::from_uuid(Uuid::now_v7()).expect("系统生成的 DocumentId 必须为 v7");
+        let id = preferred
+            .filter(|id| registry.session(*id).is_none())
+            .unwrap_or_else(|| {
+                DocumentId::from_uuid(Uuid::now_v7()).expect("系统生成的 DocumentId 必须为 v7")
+            });
         let state =
             TextStateId::from_uuid(Uuid::now_v7()).expect("系统生成的 TextStateId 必须为 v7");
+        let protected_read_only = loaded.protected_read_only;
         let (id, outcome) = match &loaded.body {
             OpenedDocumentBody::Editable(document) => registry.open(
                 id,
@@ -302,6 +326,11 @@ impl DocumentOpenService {
             ),
         }
         .map_err(io::Error::other)?;
+        if protected_read_only {
+            registry
+                .set_capability_read_only(id, true)
+                .map_err(io::Error::other)?;
+        }
         Ok(OpenedDocument {
             id,
             outcome,
@@ -986,6 +1015,39 @@ mod documents_tests {
             permissions.set_readonly(false);
             std::fs::set_permissions(&file, permissions).unwrap();
         }
+    }
+
+    /// 安装器接管的共享 CLI 配置在通用编辑器只读。
+    #[test]
+    fn managed_cli_config_opens_read_only() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = CanonicalPath::new(temp.path()).unwrap();
+        let file = temp.path().join("settings.json");
+        std::fs::write(&file, "{}").unwrap();
+        crate::ai_hook::set_managed_cli_configs_for_test(std::slice::from_ref(&file));
+        let service = DocumentOpenService::default();
+        let mut registry = DocumentRegistry::new();
+        let opened = service
+            .open(&mut registry, &root, &CanonicalPath::new(&file).unwrap())
+            .unwrap();
+        assert!(registry.session(opened.id).unwrap().is_read_only());
+        crate::ai_hook::set_managed_cli_configs_for_test(&[]);
+    }
+
+    /// 托管文件载入即只读，编辑器不得可输入后保存失败。
+    #[test]
+    fn managed_sidecar_opens_read_only() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = CanonicalPath::new(temp.path()).unwrap();
+        let file = temp.path().join("plugin.js");
+        std::fs::write(&file, "managed").unwrap();
+        std::fs::write(temp.path().join("plugin.js.slterm-managed"), "hash").unwrap();
+        let service = DocumentOpenService::default();
+        let mut registry = DocumentRegistry::new();
+        let opened = service
+            .open(&mut registry, &root, &CanonicalPath::new(&file).unwrap())
+            .unwrap();
+        assert!(registry.session(opened.id).unwrap().is_read_only());
     }
 
     #[test]

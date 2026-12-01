@@ -1518,3 +1518,67 @@ fn window_activation_updates_notification_foreground(cx: &mut TestAppContext) {
         "窗口失焦必须写入非前台状态"
     );
 }
+
+/// 系统「用 slTerminal 打开」允许 Agent 根覆盖的文件，仍不隐式创建项目。
+#[gpui::test]
+fn handover_open_file_allows_agent_root_covered_global_file(cx: &mut TestAppContext) {
+    use std::time::{Duration, Instant};
+
+    let temp = tempfile::tempdir().unwrap();
+    let project_root = temp.path().join("project");
+    std::fs::create_dir(&project_root).unwrap();
+    let agent = temp.path().join("agent");
+    std::fs::create_dir(&agent).unwrap();
+    let agent_file = agent.join("global.txt");
+    std::fs::write(&agent_file, "global\n").unwrap();
+    let (root, mut window, _state) = open_root(cx);
+    add_project(
+        &root,
+        &mut window,
+        PROJECT_A,
+        project_root.to_str().unwrap(),
+    );
+    new_terminal(&root, &mut window, PROJECT_A, GROUP_A, TERMINAL_A);
+    let agent_root_id =
+        slterm_settings::AgentRootId::from_bytes(*uuid::Uuid::now_v7().as_bytes()).unwrap();
+    root.update(cx, |root, _| {
+        root.replace_agent_global_dirs_for_test(vec![crate::agent_dirs::AgentGlobalDir {
+            cli_id: "claude".into(),
+            root_id: agent_root_id,
+            display_name: "Claude".into(),
+            path: agent.clone(),
+            exists: true,
+        }]);
+    });
+    let canonical = dunce::canonicalize(&agent_file).unwrap();
+    let receiver = queue_handover(
+        &root,
+        &mut window,
+        HandoverParams::OpenFile {
+            path: canonical.to_str().unwrap().to_owned(),
+        },
+    );
+    let deadline = Instant::now() + Duration::from_secs(8);
+    let response = loop {
+        window.run_until_parked();
+        match receiver.try_recv() {
+            Ok(response) => break response,
+            Err(mpsc::TryRecvError::Empty) => {
+                assert!(Instant::now() < deadline, "handover 打开回执超时");
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            Err(mpsc::TryRecvError::Disconnected) => panic!("handover 回执通道断开"),
+        }
+    };
+    assert!(response.is_ok(), "Agent 根文件必须被接受: {response:?}");
+    root.read_with(cx, |root, _| {
+        assert_eq!(root.projects.len(), 1, "不得隐式创建项目");
+        let expected = slterm_path::CanonicalPath::new(canonical).unwrap();
+        assert!(
+            root.snapshot
+                .documents()
+                .any(|(_, location)| location.canonical_path() == &expected),
+            "Agent 根文件必须产生 Document"
+        );
+    });
+}

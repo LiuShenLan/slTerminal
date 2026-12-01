@@ -76,6 +76,7 @@ fn scan_from(
     crate::agent_root_service::AgentRootsScan {
         dirs,
         roots,
+        builtin_writes: std::collections::BTreeMap::new(),
         unresolved,
         missing_roots,
         registry,

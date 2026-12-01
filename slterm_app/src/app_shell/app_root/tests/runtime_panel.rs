@@ -91,6 +91,45 @@ fn runtime_panel_open_file_reuses_the_document_open_chain(cx: &mut TestAppContex
         "打开回执后 Editor 面板必须存在"
     );
 
+    // Agent 根覆盖的项目根外文件必须与项目文件共用同一打开链。
+    let agent = temp.path().join("agent");
+    std::fs::create_dir(&agent).unwrap();
+    let agent_file = agent.join("global.txt");
+    std::fs::write(&agent_file, "global\n").unwrap();
+    let agent_root_id =
+        slterm_settings::AgentRootId::from_bytes(*uuid::Uuid::now_v7().as_bytes()).unwrap();
+    root.update(cx, |root, _| {
+        root.replace_agent_global_dirs_for_test(vec![crate::agent_dirs::AgentGlobalDir {
+            cli_id: "claude".into(),
+            root_id: agent_root_id,
+            display_name: "Claude".into(),
+            path: agent.clone(),
+            exists: true,
+        }]);
+    });
+    let receiver = dispatch_runtime_mutation(
+        &root,
+        &mut window,
+        crate::local_control::RuntimeMutation::PanelOpenFile {
+            path: dunce::canonicalize(&agent_file)
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .to_owned(),
+        },
+    );
+    expect_done(wait_reply(&root, &receiver, &mut window, "agent open_file"));
+    assert!(
+        root.read_with(cx, |root, _| {
+            let agent_path =
+                slterm_path::CanonicalPath::new(dunce::canonicalize(&agent_file).unwrap()).unwrap();
+            root.snapshot
+                .documents()
+                .any(|(_, location)| location.canonical_path() == &agent_path)
+        }),
+        "Agent 根文件必须经同一打开链产生 Document"
+    );
+
     // 相对路径在规范路径校验处拒绝。
     let receiver = dispatch_runtime_mutation(
         &root,

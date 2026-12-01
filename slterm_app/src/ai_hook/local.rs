@@ -17,6 +17,9 @@ mod extended;
 pub(crate) mod hook_journal;
 mod kimi;
 mod managed_files;
+
+pub(crate) use managed_files::is_protected_path;
+pub(crate) use settings::managed_cli_config_paths;
 pub(super) mod settings;
 pub(crate) mod statusline;
 

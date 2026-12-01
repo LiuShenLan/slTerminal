@@ -27,6 +27,53 @@ pub(crate) mod installation;
 pub(crate) mod integrations;
 mod lifecycle;
 mod local;
+
+pub(crate) use local::is_protected_path;
+
+use std::collections::BTreeSet;
+use std::path::Path;
+use std::sync::{Mutex, OnceLock};
+
+/// 安装器接管的共享 CLI 配置；进程级快照，随设置快照刷新。
+static MANAGED_CLI_CONFIGS: OnceLock<Mutex<BTreeSet<String>>> = OnceLock::new();
+
+fn managed_cli_key(path: &Path) -> String {
+    let canonical = dunce::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    canonical.to_string_lossy().to_lowercase()
+}
+
+/// 按当前设置重建受保护配置集合；返回集合是否变化，供已打开文档热刷新。
+pub(crate) fn refresh_managed_cli_configs(raw: &slterm_settings::RawSettings) -> bool {
+    let paths = local::managed_cli_config_paths(raw);
+    let keys = paths.iter().map(|path| managed_cli_key(path)).collect();
+    let mut guard = MANAGED_CLI_CONFIGS
+        .get_or_init(|| Mutex::new(BTreeSet::new()))
+        .lock()
+        .expect("受保护 CLI 配置锁不得中毒");
+    if *guard == keys {
+        return false;
+    }
+    *guard = keys;
+    true
+}
+
+/// 该路径当前是否由安装器接管（通用编辑器与 CRUD 硬只读）。
+pub(crate) fn is_managed_cli_config(path: &Path) -> bool {
+    MANAGED_CLI_CONFIGS.get().is_some_and(|set| {
+        set.lock()
+            .expect("受保护 CLI 配置锁不得中毒")
+            .contains(&managed_cli_key(path))
+    })
+}
+
+#[cfg(test)]
+pub(crate) fn set_managed_cli_configs_for_test(paths: &[std::path::PathBuf]) {
+    let keys = paths.iter().map(|path| managed_cli_key(path)).collect();
+    *MANAGED_CLI_CONFIGS
+        .get_or_init(|| Mutex::new(BTreeSet::new()))
+        .lock()
+        .expect("受保护 CLI 配置锁不得中毒") = keys;
+}
 mod native_events;
 mod ordering;
 mod payload;
@@ -268,5 +315,28 @@ mod draft_guard_tests {
             DraftWriteGuard::ExternalModified,
             "外部新建不得被覆盖"
         );
+    }
+}
+
+#[cfg(all(test, feature = "gpui-test-support"))]
+mod managed_cli_config_tests {
+    use super::*;
+
+    /// 保护集按真实路径大小写不敏感匹配；停用刷新后立即放开。
+    #[test]
+    fn managed_cli_configs_match_lowercased_real_paths() {
+        let temp = tempfile::tempdir().unwrap();
+        let config = temp.path().join("settings.json");
+        std::fs::write(&config, "{}").unwrap();
+        set_managed_cli_configs_for_test(std::slice::from_ref(&config));
+        assert!(is_managed_cli_config(&config));
+        assert!(!is_managed_cli_config(&temp.path().join("other.json")));
+        let raw = slterm_settings::RawSettings::default();
+        refresh_managed_cli_configs(&raw);
+        assert!(
+            !is_managed_cli_config(&config),
+            "刷新后必须按当前接入设置重建集合"
+        );
+        set_managed_cli_configs_for_test(&[]);
     }
 }

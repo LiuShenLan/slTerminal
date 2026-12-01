@@ -381,6 +381,9 @@ impl AppRoot {
         crate::notify::set_language(language);
         self.windows.set_tray_enabled(tray);
         crate::background_tasks::apply_settings(self.settings.values());
+        if crate::ai_hook::refresh_managed_cli_configs(self.settings.values()) {
+            self.refresh_document_capability_read_only(cx);
+        }
         crate::app_shell::theme::apply_dark_theme(cx);
         cx.refresh_windows();
     }

@@ -77,6 +77,8 @@ pub(crate) struct DocumentSnapshotRecoverer {
     quarantined: Vec<PathBuf>,
     requires_authorization: BTreeSet<DocumentId>,
     identity_replaced_documents: BTreeSet<DocumentId>,
+    /// 启动预载的 Agent 根注册表；Document 恢复授权与运行期共用同一构造器。
+    agent_roots: Option<crate::agent_root_service::AgentRootRegistry>,
     expected_baselines: BTreeMap<DocumentId, [u8; 32]>,
 }
 
@@ -90,6 +92,7 @@ impl DocumentSnapshotRecoverer {
             orphans: Vec::new(),
             quarantined: Vec::new(),
             requires_authorization: BTreeSet::new(),
+            agent_roots: None,
             identity_replaced_documents: BTreeSet::new(),
             expected_baselines: BTreeMap::new(),
         }
@@ -113,6 +116,14 @@ impl DocumentSnapshotRecoverer {
 
     pub(crate) fn quarantined(&self) -> &[PathBuf] {
         &self.quarantined
+    }
+
+    /// 启动链在 Document 恢复前注入预载注册表；恢复只读使用，不持有扫描副作用。
+    pub(crate) fn set_agent_roots(
+        &mut self,
+        agent_roots: Option<crate::agent_root_service::AgentRootRegistry>,
+    ) {
+        self.agent_roots = agent_roots;
     }
 
     pub(crate) fn requires_authorization(&self, id: DocumentId) -> bool {
@@ -226,7 +237,13 @@ impl DocumentSnapshotRecoverer {
         self.layout = Some(layout.clone());
 
         for (id, location) in layout.documents() {
-            let grants = crate::app_shell::documents::document_project_grants(layout, id);
+            let mut grants = crate::app_shell::documents::document_project_grants(layout, id);
+            if let Some(registry) = &self.agent_roots {
+                grants.extend(crate::agent_root_service::agent_grants_for_path(
+                    registry,
+                    location.canonical_path(),
+                ));
+            }
             let snapshot = snapshots.remove(&id);
             if let Some(snapshot) = snapshot.as_ref()
                 && snapshot.location().canonical_path() != location.canonical_path()

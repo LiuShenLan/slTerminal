@@ -133,14 +133,17 @@ fn append_builtins(
                 .builtin_real(dir.root_id)
                 .cloned()
                 .unwrap_or(lexical);
+            // 祖先内置根的写能力覆盖嵌套内置根；菜单按同一并集展示。
+            let capabilities = registry
+                .capability_union_at(&path)
+                .unwrap_or_else(|| registry.builtin_capabilities(dir.root_id));
             base.existing.push(AgentRootView {
                 root_id: dir.root_id,
                 display_name: dir.display_name.clone(),
                 identity_path: identity_path.unwrap_or_default(),
                 path,
                 visibility: placeholder_visibility(),
-                // 内置根固定只读、禁止终端。
-                capabilities: AgentRootCapabilities::READ_ONLY,
+                capabilities,
                 cli_id: Some(dir.cli_id.clone()),
             });
         } else {
@@ -167,7 +170,10 @@ fn append_custom(
             identity_path: root.path().to_owned(),
             path: real.clone(),
             visibility: placeholder_visibility(),
-            capabilities: root.capabilities(),
+            // 自定义根允许嵌套：视图能力取覆盖并集，菜单与授权同源。
+            capabilities: registry
+                .capability_union_at(real)
+                .unwrap_or_else(|| root.capabilities()),
             cli_id: None,
         });
     }
@@ -227,42 +233,45 @@ impl AppRoot {
         cx: &mut Context<'_, Self>,
     ) {
         let Some(project_id) = self.snapshot.registry().active() else {
+            super::events::notify_open_file_no_project(cx);
             return;
         };
         let target_group = match self.focused_group(project_id, cx) {
             Ok(group) => group,
-            Err(_) => return,
+            Err(error) => {
+                log::warn!("Agent 文件打开目标组不可用: {error:?}");
+                super::events::notify_open_file_failed(cx);
+                return;
+            }
         };
         let mut request = match self.prepare_document_open(project_id, target_group, path, false) {
             Ok(request) => request,
-            Err(_) => return,
+            Err(error) => {
+                log::warn!("Agent 文件打开准备失败: {error:?}");
+                super::events::notify_open_file_failed(cx);
+                return;
+            }
         };
         request.read_grants = self.agent_root_grants_for_path(&request.path);
-        self.queue_document_open(request, None, window, cx);
+        self.queue_document_open(
+            request,
+            Some(Box::new(|result, _window, cx| {
+                if result.is_err() {
+                    super::events::notify_open_file_failed(cx);
+                }
+            })),
+            window,
+            cx,
+        );
     }
 
-    /// 覆盖该路径的 Agent 根只读／可写授权；根快照未就绪时为空。
+    /// 覆盖该路径的 Agent 根授权；与恢复、Hooks、Runtime 共用同一构造器。
     pub(super) fn agent_root_grants_for_path(&self, path: &CanonicalPath) -> Vec<PathGrant> {
-        let Some(registry) = self.agent_root_registry.as_ref() else {
-            return Vec::new();
-        };
-        let mut grants = Vec::new();
-        for (_, _, root_path) in registry.builtin_roots() {
-            if path.as_path().starts_with(root_path.as_path()) {
-                // 内置根固定只读、禁止终端。
-                grants.push(PathGrant::agent_root(root_path.clone(), false, false));
-            }
-        }
-        for (root, root_path) in registry.custom_roots_with_real() {
-            if path.as_path().starts_with(root_path.as_path()) {
-                grants.push(PathGrant::agent_root(
-                    root_path.clone(),
-                    root.capabilities().allows_write(),
-                    root.capabilities().allows_terminal(),
-                ));
-            }
-        }
-        grants
+        self.agent_root_registry
+            .as_ref()
+            .map_or_else(Vec::new, |registry| {
+                crate::agent_root_service::agent_grants_for_path(registry, path)
+            })
     }
 
     /// Document 打开／保存授权：项目根并集再叠加 Agent 根能力。
@@ -281,6 +290,86 @@ impl AppRoot {
             grants.extend(self.agent_root_grants_for_path(&path));
         }
         grants
+    }
+
+    /// 该文档是否按项目与 Agent 根授权的并集获得写能力。
+    pub(super) fn document_write_allowed(&self, id: slterm_document::DocumentId) -> bool {
+        let Some((_, location)) = self
+            .snapshot
+            .documents()
+            .find(|(candidate, _)| *candidate == id)
+        else {
+            return false;
+        };
+        let path = location.canonical_path().as_path();
+        if crate::ai_hook::is_protected_path(path) || crate::ai_hook::is_managed_cli_config(path) {
+            return false;
+        }
+        let grants = self.document_grants(id);
+        let generation = crate::app_shell::authorization::current_generation();
+        let request = slterm_path::PathRequest {
+            operation: slterm_path::PathOperation::Write,
+            lexical_path: location.canonical_path().as_path().to_path_buf(),
+            root_hints: Vec::new(),
+            session_grant: None,
+            expected_authorization_generation: generation,
+        };
+        slterm_path::PathPolicy::authorize(&request, location, &grants, generation).is_ok()
+    }
+
+    /// 能力变化后刷新全部已打开文档的只读态；不丢正文、不重开面板。
+    pub(super) fn refresh_document_capability_read_only(&mut self, cx: &mut Context<'_, Self>) {
+        let ids = self
+            .snapshot
+            .documents()
+            .map(|(id, _)| id)
+            .collect::<Vec<_>>();
+        for id in ids {
+            let writable = self.document_write_allowed(id);
+            let _ = self.documents.set_capability_read_only(id, !writable);
+        }
+        self.notify_document_panel_views(cx);
+    }
+
+    fn notify_document_panel_views(&self, cx: &mut Context<'_, Self>) {
+        let mut editors = Vec::new();
+        let mut markdowns = Vec::new();
+        let mut diffs = Vec::new();
+        let mut pageds = Vec::new();
+        for project in self.projects.values() {
+            for panel in project.read(cx).panels.values() {
+                match &panel.content {
+                    super::panel_host::PanelContent::Editor(editor) => {
+                        editors.push(editor.view.clone());
+                    }
+                    super::panel_host::PanelContent::Markdown(markdown) => {
+                        markdowns.push(markdown.view.clone());
+                    }
+                    super::panel_host::PanelContent::Diff(diff) => {
+                        diffs.push(diff.clone());
+                    }
+                    super::panel_host::PanelContent::Paged(paged) => {
+                        pageds.push(paged.clone());
+                    }
+                    super::panel_host::PanelContent::Terminal(_)
+                    | super::panel_host::PanelContent::GitShow(_)
+                    | super::panel_host::PanelContent::Recovery(_)
+                    | super::panel_host::PanelContent::Settings(_) => {}
+                }
+            }
+        }
+        for view in editors {
+            view.update(cx, |_, cx| cx.notify());
+        }
+        for view in markdowns {
+            view.update(cx, |_, cx| cx.notify());
+        }
+        for view in diffs {
+            view.update(cx, |_, cx| cx.notify());
+        }
+        for view in pageds {
+            view.update(cx, |_, cx| cx.notify());
+        }
     }
 
     /// 视图渲染与 watcher 共用的快照：叠加当前 Agent 文件展示配置。
@@ -447,6 +536,7 @@ impl AppRoot {
         }
         self.agent_global_dirs = Some(scan.dirs);
         self.custom_agent_roots = scan.roots;
+        self.builtin_agent_root_writes = scan.builtin_writes;
         self.unresolved_agent_roots = scan.unresolved;
         self.agent_root_registry = Some(scan.registry);
         let was_loaded = self.agent_roots_loaded;
@@ -465,12 +555,14 @@ impl AppRoot {
         &mut self,
         dirs: Vec<AgentGlobalDir>,
         roots: Vec<slterm_settings::AgentRoot>,
-        registry: AgentRootRegistry,
+        mut registry: AgentRootRegistry,
         cx: &mut Context<'_, Self>,
     ) {
+        registry.set_builtin_capabilities(&self.builtin_agent_root_writes);
         let scan = AgentRootsScan {
             dirs,
             roots,
+            builtin_writes: self.builtin_agent_root_writes.clone(),
             unresolved: Vec::new(),
             missing_roots: Vec::new(),
             registry,
@@ -555,5 +647,170 @@ impl AppRoot {
         if failed.iter().any(|path| known.contains(path)) {
             self.start_agent_roots_scan(false, cx);
         }
+    }
+}
+
+#[cfg(test)]
+mod roots_projection_tests {
+    use super::*;
+    use std::sync::Arc;
+
+    fn root_id(seed: u8) -> AgentRootId {
+        let mut bytes = [0_u8; 16];
+        bytes[0] = 0x01;
+        bytes[1] = 0x8f;
+        bytes[2] = 0x2f;
+        bytes[3] = 0x7c;
+        bytes[4] = 0x8f;
+        bytes[5] = 0x5a;
+        bytes[6] = 0x7c ^ seed;
+        bytes[7] = 0x3d;
+        bytes[8] = 0x9e;
+        bytes[9] = 0x2b;
+        bytes[10] = 0x4a;
+        bytes[11] = 0x6f;
+        bytes[12] = 0x8c;
+        bytes[13] = 0x1d;
+        bytes[14] = 0x0e;
+        bytes[15] = 0x2b ^ seed;
+        AgentRootId::from_bytes(bytes).unwrap()
+    }
+
+    fn custom(
+        seed: u8,
+        path: &std::path::Path,
+        capabilities: AgentRootCapabilities,
+    ) -> slterm_settings::AgentRoot {
+        slterm_settings::AgentRoot::custom(
+            root_id(seed),
+            format!("根 {seed}"),
+            path.to_string_lossy().into_owned(),
+        )
+        .unwrap()
+        .with_capabilities(capabilities)
+    }
+
+    fn registry() -> AgentRootRegistry {
+        AgentRootRegistry::new(Arc::new(
+            crate::platform::project_paths::SystemProjectPathResolver,
+        ))
+    }
+
+    fn scan(registry: AgentRootRegistry, roots: Vec<slterm_settings::AgentRoot>) -> AgentRootsScan {
+        AgentRootsScan {
+            dirs: Vec::new(),
+            roots,
+            builtin_writes: std::collections::BTreeMap::new(),
+            unresolved: Vec::new(),
+            missing_roots: Vec::new(),
+            registry,
+            error: None,
+        }
+    }
+
+    /// 自定义根嵌套时，内层根的根视图能力取覆盖并集（菜单据此展示）。
+    #[test]
+    fn nested_custom_root_view_shows_union_capabilities() {
+        let temp = tempfile::tempdir().unwrap();
+        let outer = temp.path().join("outer");
+        let inner = outer.join("inner");
+        std::fs::create_dir_all(&inner).unwrap();
+        let outer_root = custom(
+            1,
+            &outer,
+            AgentRootCapabilities {
+                write: false,
+                terminal: true,
+            },
+        );
+        let inner_root = custom(
+            2,
+            &inner,
+            AgentRootCapabilities {
+                write: true,
+                terminal: false,
+            },
+        );
+        let mut registry = registry();
+        registry
+            .register(
+                outer_root.clone(),
+                &CanonicalPath::new(outer.clone()).unwrap(),
+            )
+            .unwrap();
+        registry
+            .register(
+                inner_root.clone(),
+                &CanonicalPath::new(inner.clone()).unwrap(),
+            )
+            .unwrap();
+
+        let base = base_from_scan(&scan(registry, vec![outer_root, inner_root]));
+        let inner_view = base
+            .existing
+            .iter()
+            .find(|view| view.root_id == root_id(2))
+            .unwrap();
+        assert!(inner_view.capabilities.allows_write());
+        assert!(inner_view.capabilities.allows_terminal());
+    }
+
+    /// 内置根嵌套时，嵌套根的根视图能力被祖先根覆盖。
+    #[test]
+    fn nested_builtin_root_view_shows_ancestor_capability() {
+        let temp = tempfile::tempdir().unwrap();
+        let outer = temp.path().join(".gemini");
+        let inner = outer.join("antigravity-cli");
+        std::fs::create_dir_all(&inner).unwrap();
+        let outer_id = root_id(9);
+        let inner_id = root_id(8);
+        let mut registry = registry();
+        registry
+            .add_builtin(
+                outer_id,
+                "外".into(),
+                &CanonicalPath::new(outer.clone()).unwrap(),
+            )
+            .unwrap();
+        registry
+            .add_builtin(
+                inner_id,
+                "内".into(),
+                &CanonicalPath::new(inner.clone()).unwrap(),
+            )
+            .unwrap();
+        registry.set_builtin_write(outer_id, true);
+        let mut builtin_writes = std::collections::BTreeMap::new();
+        builtin_writes.insert(outer_id, true);
+        registry.set_builtin_capabilities(&builtin_writes);
+        let dirs = vec![
+            crate::agent_dirs::AgentGlobalDir {
+                cli_id: "gemini".into(),
+                root_id: outer_id,
+                display_name: "外".into(),
+                path: outer,
+                exists: true,
+            },
+            crate::agent_dirs::AgentGlobalDir {
+                cli_id: "antigravity".into(),
+                root_id: inner_id,
+                display_name: "内".into(),
+                path: inner,
+                exists: true,
+            },
+        ];
+        let mut scan = scan(registry, Vec::new());
+        scan.dirs = dirs;
+        let base = base_from_scan(&scan);
+        let inner_view = base
+            .existing
+            .iter()
+            .find(|view| view.root_id == inner_id)
+            .unwrap();
+        assert!(
+            inner_view.capabilities.allows_write(),
+            "祖先内置根的写能力必须覆盖嵌套内置根的视图能力"
+        );
+        assert!(!inner_view.capabilities.allows_terminal());
     }
 }

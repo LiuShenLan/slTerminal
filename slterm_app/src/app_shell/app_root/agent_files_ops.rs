@@ -103,6 +103,7 @@ impl AppRoot {
         }
         let service = Arc::clone(&self.file_operations);
         let refresh = vec![directory.clone(), target.clone()];
+        let audit_path = target.clone();
         let task = cx.spawn(async move |this, cx| {
             let result = cx
                 .background_executor()
@@ -132,6 +133,18 @@ impl AppRoot {
                 .await;
             let _ = this.update(cx, |root, cx| {
                 root.tasks.complete(TaskId::AgentFilesOperation);
+                crate::audit::record(
+                    crate::audit::AuditEvent::new(
+                        "agent_root_create",
+                        "agent_files",
+                        if result.is_ok() {
+                            crate::audit::AuditResult::Ok
+                        } else {
+                            crate::audit::AuditResult::Error
+                        },
+                    )
+                    .with_path(audit_path.as_path()),
+                );
                 let notice = result.err().map(|_| Message::SidebarAgentOpFailed);
                 root.notify_agent_files(notice, refresh, cx);
             });
@@ -161,6 +174,7 @@ impl AppRoot {
         }
         let service = Arc::clone(&self.file_operations);
         let mut refresh = vec![to.clone()];
+        let audit_path = to.clone();
         for path in [&from, &to] {
             if let Some(parent) = path.as_path().parent()
                 && let Ok(parent) = CanonicalPath::new(parent.to_path_buf())
@@ -190,6 +204,18 @@ impl AppRoot {
                 .await;
             let _ = this.update(cx, |root, cx| {
                 root.tasks.complete(TaskId::AgentFilesOperation);
+                crate::audit::record(
+                    crate::audit::AuditEvent::new(
+                        "agent_root_rename",
+                        "agent_files",
+                        if result.is_ok() {
+                            crate::audit::AuditResult::Ok
+                        } else {
+                            crate::audit::AuditResult::Error
+                        },
+                    )
+                    .with_path(audit_path.as_path()),
+                );
                 let notice = result.err().map(|_| Message::SidebarAgentOpFailed);
                 root.notify_agent_files(notice, refresh, cx);
             });
@@ -214,12 +240,12 @@ impl AppRoot {
         let service = Arc::clone(&self.file_operations);
         let mut refresh = Vec::new();
         let mut plans = Vec::new();
-        let mut rejected = 0;
+        let mut rejected = Vec::new();
         for (root_id, path) in items {
             let grants = self.agent_operation_grants(&[&path]);
             if grants.is_empty() {
                 // 多选跨根时逐项判定；无权项计入部分失败，不静默当作成功。
-                rejected += 1;
+                rejected.push(path);
                 continue;
             }
             plans.push((root_id, path.clone(), grants));
@@ -231,6 +257,16 @@ impl AppRoot {
             }
         }
         if plans.is_empty() {
+            for path in &rejected {
+                crate::audit::record(
+                    crate::audit::AuditEvent::new(
+                        "agent_root_delete",
+                        "agent_files",
+                        crate::audit::AuditResult::Error,
+                    )
+                    .with_path(path.as_path()),
+                );
+            }
             self.notify_agent_files(Some(Message::SidebarAgentMenuWriteDenied), refresh, cx);
             return;
         }
@@ -238,7 +274,10 @@ impl AppRoot {
             let result = cx
                 .background_executor()
                 .spawn(async move {
-                    let mut failures = rejected;
+                    let mut outcomes = rejected
+                        .into_iter()
+                        .map(|path| (path, false))
+                        .collect::<Vec<_>>();
                     for (root_id, path, grants) in plans {
                         let generation = crate::app_shell::authorization::current_generation();
                         let plan = match service.plan_delete(
@@ -249,27 +288,40 @@ impl AppRoot {
                         ) {
                             Ok(plan) => plan,
                             Err(_) => {
-                                failures += 1;
+                                outcomes.push((path, false));
                                 continue;
                             }
                         };
-                        if service
+                        let succeeded = service
                             .execute(
                                 &plan,
                                 &grants,
                                 crate::app_shell::authorization::current_generation(),
                             )
-                            .is_err()
-                        {
-                            failures += 1;
-                        }
+                            .is_ok();
+                        outcomes.push((path, succeeded));
                     }
-                    failures
+                    outcomes
                 })
                 .await;
             let _ = this.update(cx, |root, cx| {
                 root.tasks.complete(TaskId::AgentFilesOperation);
-                let notice = (result > 0).then_some(Message::SidebarAgentOpPartial);
+                let failures = result.iter().filter(|(_, succeeded)| !succeeded).count();
+                for (path, succeeded) in &result {
+                    crate::audit::record(
+                        crate::audit::AuditEvent::new(
+                            "agent_root_delete",
+                            "agent_files",
+                            if *succeeded {
+                                crate::audit::AuditResult::Ok
+                            } else {
+                                crate::audit::AuditResult::Error
+                            },
+                        )
+                        .with_path(path.as_path()),
+                    );
+                }
+                let notice = (failures > 0).then_some(Message::SidebarAgentOpPartial);
                 root.notify_agent_files(notice, refresh, cx);
             });
         });
@@ -305,6 +357,16 @@ impl AppRoot {
         };
         let plan = clipboard.plan_paste(target);
         if plan.items.is_empty() {
+            for rejection in &plan.rejections {
+                crate::audit::record(
+                    crate::audit::AuditEvent::new(
+                        "agent_root_paste",
+                        "agent_files",
+                        crate::audit::AuditResult::Error,
+                    )
+                    .with_path(rejection.source.path.as_path()),
+                );
+            }
             self.notify_agent_files(Some(Message::SidebarAgentOpFailed), Vec::new(), cx);
             return;
         }
@@ -448,6 +510,38 @@ impl AppRoot {
                         // 未移动的剪切项保留剪切态，便于用户修正后重试。
                         remaining.push(item.item.source.clone());
                     }
+                }
+                for item in &report.items {
+                    use crate::app_shell::paste_service::PasteItemOutcome;
+                    let result = match &item.outcome {
+                        PasteItemOutcome::Copied | PasteItemOutcome::Moved => {
+                            Some(crate::audit::AuditResult::Ok)
+                        }
+                        PasteItemOutcome::Failed(_) | PasteItemOutcome::NeedsAttention => {
+                            Some(crate::audit::AuditResult::Error)
+                        }
+                        PasteItemOutcome::Skipped => None,
+                    };
+                    if let Some(result) = result {
+                        crate::audit::record(
+                            crate::audit::AuditEvent::new(
+                                "agent_root_paste",
+                                "agent_files",
+                                result,
+                            )
+                            .with_path(item.item.target.as_path()),
+                        );
+                    }
+                }
+                for rejection in &report.rejections {
+                    crate::audit::record(
+                        crate::audit::AuditEvent::new(
+                            "agent_root_paste",
+                            "agent_files",
+                            crate::audit::AuditResult::Error,
+                        )
+                        .with_path(rejection.source.path.as_path()),
+                    );
                 }
                 remaining.extend(
                     report

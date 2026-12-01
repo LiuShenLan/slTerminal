@@ -24,6 +24,22 @@ pub(super) fn fingerprint(content: &[u8]) -> String {
     fingerprint
 }
 
+/// 硬只读保护：slterm 归属 marker、statusLine 接管材料与任一既有 sidecar
+/// marker 的宿主文件。打开、保存与 CRUD/粘贴共用；不依赖子树授权排除。
+pub(crate) fn is_protected_path(path: &Path) -> bool {
+    let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+        return false;
+    };
+    if name.ends_with(".slterm-managed")
+        || name == "hooks.slterm-managed.json"
+        || name == super::statusline::STATUSLINE_SCRIPT
+        || name == super::statusline::STATUSLINE_MARKER
+    {
+        return true;
+    }
+    marker_path(path).exists()
+}
+
 fn marker_path(path: &Path) -> PathBuf {
     path.with_extension(format!(
         "{}.slterm-managed",
@@ -117,7 +133,7 @@ pub(super) fn remove(path: &Path, content: &str) -> io::Result<bool> {
 
 #[cfg(test)]
 mod managed_files_tests {
-    use super::{Install, install, installed, remove};
+    use super::{Install, install, installed, is_protected_path, remove};
 
     #[test]
     fn managed_file_install_is_idempotent_and_marks_ownership() {
@@ -147,6 +163,34 @@ mod managed_files_tests {
             std::fs::read_to_string(&path).unwrap(),
             "version one with user changes"
         );
+    }
+
+    #[test]
+    fn protected_paths_cover_markers_statusline_and_sidecars() {
+        let directory = tempfile::tempdir().unwrap();
+        let plain = directory.path().join("notes.txt");
+        std::fs::write(&plain, "user").unwrap();
+        assert!(!is_protected_path(&plain));
+        assert!(is_protected_path(
+            &directory.path().join("x.slterm-managed")
+        ));
+        assert!(is_protected_path(
+            &directory.path().join("hooks.slterm-managed.json")
+        ));
+        assert!(is_protected_path(
+            &directory
+                .path()
+                .join(super::super::statusline::STATUSLINE_SCRIPT)
+        ));
+        assert!(is_protected_path(
+            &directory
+                .path()
+                .join(super::super::statusline::STATUSLINE_MARKER)
+        ));
+        let plugin = directory.path().join("slterm.js");
+        std::fs::write(&plugin, "managed").unwrap();
+        std::fs::write(plugin.with_file_name("slterm.js.slterm-managed"), "hash").unwrap();
+        assert!(is_protected_path(&plugin));
     }
 
     #[test]

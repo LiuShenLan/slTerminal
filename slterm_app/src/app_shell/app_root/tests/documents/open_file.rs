@@ -548,3 +548,48 @@ fn path_file_identity_deduplicates_document(cx: &mut TestAppContext) {
         );
     });
 }
+
+/// 停用安装器接管后，已打开的共享 CLI 配置必须热恢复可编辑。
+#[gpui::test]
+fn disabling_managed_integration_hot_clears_document_read_only(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let project_root = temp.path().join("project");
+    std::fs::create_dir(&project_root).unwrap();
+    let file = project_root.join("settings.json");
+    std::fs::write(&file, "{}").unwrap();
+    let file = CanonicalPath::new(dunce::canonicalize(&file).unwrap()).unwrap();
+    let (root, mut window, _state) = open_root(cx);
+    // 构造期会按设置重建受保护集合；注入必须在其后、打开之前。
+    crate::ai_hook::set_managed_cli_configs_for_test(&[file.as_path().to_path_buf()]);
+    add_project(
+        &root,
+        &mut window,
+        PROJECT_A,
+        project_root.to_str().unwrap(),
+    );
+    new_terminal(&root, &mut window, PROJECT_A, GROUP_A, TERMINAL_A);
+    open_document(&root, &mut window, PROJECT_A, GROUP_A, file.clone());
+    let document = root.read_with(cx, |root, _| {
+        root.snapshot
+            .documents()
+            .find(|(_, location)| location.canonical_path() == &file)
+            .map(|(id, _)| id)
+            .expect("必须打开共享配置")
+    });
+    assert!(
+        root.read_with(cx, |root, _| {
+            root.documents.session(document).unwrap().is_read_only()
+        }),
+        "安装器接管期间必须只读"
+    );
+
+    // 设置快照重载会按当前设置重算受保护集合；未接管的路径随之放开。
+    root.update(cx, |root, cx| root.reload_settings_snapshot(cx));
+    assert!(
+        !root.read_with(cx, |root, _| {
+            root.documents.session(document).unwrap().is_read_only()
+        }),
+        "停用接管后已打开文档必须恢复可编辑"
+    );
+    crate::ai_hook::set_managed_cli_configs_for_test(&[]);
+}

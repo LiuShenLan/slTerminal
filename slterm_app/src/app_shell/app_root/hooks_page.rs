@@ -956,7 +956,7 @@ impl AppRoot {
                             HooksPageError::RootUnavailable
                         });
                     }
-                    HooksDocument::load_at(&path).map_err(HooksPageError::Edit)
+                    HooksDocument::load_at(&path, &guard_root).map_err(HooksPageError::Edit)
                 })
                 .await;
             let _ = this.update(cx, |root, cx| {

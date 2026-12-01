@@ -45,6 +45,8 @@ pub(super) struct DocumentOpenRequest {
     pub(super) read_grants: Vec<PathGrant>,
     /// 用户显式选择的编码重开；None = BOM 与本地检测。
     encoding: Option<slterm_document::DocumentEncoding>,
+    /// 布局里已有同规范位置的占位 Document：重开必须复用其身份与面板。
+    preferred_document_id: Option<DocumentId>,
 }
 
 impl DocumentOpenRequest {
@@ -52,6 +54,11 @@ impl DocumentOpenRequest {
     pub(super) fn prepare_for_encoding_prompt(&mut self) {
         self.encoding = None;
         self.completion = None;
+    }
+
+    /// 重开重授权收尾需要消费完成回调；其他调用点仍由 finish_document_open 统一结算。
+    pub(super) fn take_completion(&mut self) -> Option<DocumentOpenCompletion> {
+        self.completion.take()
     }
 
     /// 编码选择面选定的重开：同一请求换编码重新进读取链。
@@ -138,6 +145,8 @@ impl AppRoot {
     }
 
     /// OpenFile 只选择覆盖目标的最深既有根；隐藏项目与打开候选一次提交。
+    ///
+    /// Agent 根覆盖的项目根外文件允许打开，但落在既有活跃项目内，不隐式建项目。
     pub(super) fn prepare_document_handover(
         &mut self,
         path: CanonicalPath,
@@ -145,6 +154,7 @@ impl AppRoot {
         cx: &mut Context<'_, Self>,
     ) -> Result<DocumentOpenRequest, AppRootError> {
         self.sync_focus(window, cx);
+        let agent_grants = self.agent_root_grants_for_path(&path);
         let project_id = self
             .snapshot
             .registry()
@@ -153,13 +163,20 @@ impl AppRoot {
             .filter(|project| path.as_path().starts_with(project.root().as_path()))
             .max_by_key(|project| project.root().as_path().components().count())
             .map(|project| project.id())
+            .or_else(|| {
+                (!agent_grants.is_empty())
+                    .then(|| self.snapshot.registry().active())
+                    .flatten()
+            })
             .ok_or(AppRootError::OpenFileTargetUnauthorized)?;
         let target_group = if self.snapshot.registry().active() == Some(project_id) {
             self.focused_group(project_id, cx)?
         } else {
             self.hidden_target_group(project_id, cx)?
         };
-        self.prepare_document_open(project_id, target_group, path, true)
+        let mut request = self.prepare_document_open(project_id, target_group, path, true)?;
+        request.read_grants = self.agent_root_grants_for_path(&request.path);
+        Ok(request)
     }
 
     pub(super) fn prepare_document_open(
@@ -201,6 +218,7 @@ impl AppRoot {
             session_read_grant: None,
             read_grants: Vec::new(),
             encoding: None,
+            preferred_document_id: None,
         })
     }
 
@@ -292,12 +310,27 @@ impl AppRoot {
 
     fn start_resolved_document_open(
         &mut self,
-        request: DocumentOpenRequest,
+        mut request: DocumentOpenRequest,
         resolved: ResolvedDocument,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
         if let Some(id) = self.documents.existing(&resolved.location) {
+            // 崩溃快照恢复的撤销会话不能被当作普通既有文档直接还焦：
+            // 重开必须真实读盘重授权，保留快照正文并清除撤销状态。
+            let revoked = self
+                .documents
+                .session(id)
+                .is_some_and(|session| session.is_read_revoked());
+            if revoked
+                && let Some((recorded, grant)) = self
+                    .side_view_persistence
+                    .prepare_document_reauthorization(id)
+                && recorded.canonical_path() == resolved.location().canonical_path()
+            {
+                self.start_reopen_reauthorization(request, id, recorded, grant, window, cx);
+                return;
+            }
             let needs_paged_body = self
                 .documents
                 .session(id)
@@ -316,6 +349,14 @@ impl AppRoot {
                 );
                 return;
             }
+        } else {
+            // 恢复占位没有聚合会话：按真实规范位置认领布局中的 Document 身份，
+            // 重开才能替换占位而不是新建重复页签。
+            request.preferred_document_id = self.snapshot.documents().find_map(|(id, recorded)| {
+                (self.documents.session(id).is_none()
+                    && recorded.canonical_path() == resolved.location().canonical_path())
+                .then_some(id)
+            });
         }
         self.start_document_read(request, resolved, window, cx);
     }
@@ -393,13 +434,18 @@ impl AppRoot {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
+        let preferred = request.preferred_document_id;
         let result = result.and_then(|loaded| {
-            crate::app_shell::documents::DocumentOpenService::register(&mut self.documents, loaded)
+            crate::app_shell::documents::DocumentOpenService::register_with_preferred(
+                &mut self.documents,
+                loaded,
+                preferred,
+            )
         });
         self.finish_document_open(request, result.map_err(DocumentOpenError::Io), window, cx);
     }
 
-    fn finish_document_open(
+    pub(super) fn finish_document_open(
         &mut self,
         mut request: DocumentOpenRequest,
         result: Result<OpenedDocument, DocumentOpenError>,
@@ -437,6 +483,8 @@ impl AppRoot {
                     if let Some(grant) = session_read_grant {
                         self.document_session_read_grants.insert(id, grant);
                     }
+                    let writable = self.document_write_allowed(id);
+                    let _ = self.documents.set_capability_read_only(id, !writable);
                     self.scroll_markdown_fragment(id, markdown_fragment.as_deref(), cx);
                 }
                 if installed.is_err() && is_new {
@@ -523,6 +571,14 @@ impl AppRoot {
             .location()
             .clone();
         let mut candidate = self.snapshot.clone();
+        if let Some(preferred) = request.preferred_document_id
+            && candidate
+                .document(preferred)
+                .is_some_and(|recorded| recorded != &location)
+        {
+            // 占位记录的真实身份可能已过期（文件替换/重建）；先重绑位置再打开。
+            candidate = candidate.with_relocated_document(preferred, location.clone())?;
+        }
         if activate_project {
             candidate.registry_mut().activate_project(project_id)?;
         }
@@ -961,7 +1017,7 @@ impl AppRoot {
     }
 
     /// 用真实正文视图替换恢复占位：复用同一 PanelId／ViewKey 与内容构造器。
-    fn replace_recovery_panel(
+    pub(super) fn replace_recovery_panel(
         &mut self,
         project_id: ProjectId,
         panel_id: PanelId,
@@ -1020,206 +1076,7 @@ impl AppRoot {
         Ok(())
     }
 
-    fn authorization_placeholder(
-        &self,
-        project_id: ProjectId,
-        panel_id: PanelId,
-        cx: &App,
-    ) -> Option<gpui::Entity<super::document_recovery::DocumentRecoveryView>> {
-        let project = self.projects.get(&project_id)?.read(cx);
-        let PanelContent::Recovery(view) = &project.panels.get(&panel_id)?.content else {
-            return None;
-        };
-        (view.read(cx).kind() == super::document_recovery::DocumentRecoveryKind::Authorization)
-            .then(|| view.clone())
-    }
-
-    /// 根外授权占位的唯一生产入口：前台只取记录与精确会话授权，真实读盘走后台。
-    pub(super) fn start_document_reauthorization(
-        &mut self,
-        project_id: ProjectId,
-        view: ViewKey,
-        document_id: DocumentId,
-        window: &mut Window,
-        cx: &mut Context<'_, Self>,
-    ) {
-        let task_id = TaskId::DocumentReauthorize(document_id);
-        if self.tasks.is_registered(task_id) {
-            return;
-        }
-        let Ok(panel_id) = self.panel_for_view(project_id, &view, cx) else {
-            return;
-        };
-        if self
-            .authorization_placeholder(project_id, panel_id, cx)
-            .is_none()
-        {
-            return;
-        }
-        let Some((location, grant)) = self
-            .side_view_persistence
-            .prepare_document_reauthorization(document_id)
-        else {
-            // 正文已读入而占位替换曾失败：直接从现有会话重建全部相关面板，不重复读盘。
-            self.replace_authorization_placeholders(
-                document_id,
-                Some((project_id, panel_id)),
-                window,
-                cx,
-            );
-            return;
-        };
-        let executor = cx.background_executor().clone();
-        let window_handle = window.window_handle();
-        self.tasks
-            .register_with(task_id, CancellationToken::new(), move || {
-                let reading = executor.spawn(async move {
-                    crate::persistence::document_snapshot::recovery::read_reauthorized_document(
-                        &location, grant,
-                    )
-                });
-                cx.spawn(async move |this, cx| {
-                    let result = reading.await;
-                    let _ = window_handle.update(cx, |_, window, cx| {
-                        let _ = this.update(cx, |root, cx| {
-                            root.finish_document_reauthorization(
-                                project_id,
-                                view,
-                                document_id,
-                                result,
-                                window,
-                                cx,
-                            );
-                        });
-                    });
-                })
-            })
-            .expect("重授权任务必须按 DocumentId 唯一");
-    }
-
-    pub(super) fn finish_document_reauthorization(
-        &mut self,
-        project_id: ProjectId,
-        view: ViewKey,
-        document_id: DocumentId,
-        result: io::Result<crate::persistence::document_snapshot::recovery::ReauthorizedDocument>,
-        window: &mut Window,
-        cx: &mut Context<'_, Self>,
-    ) {
-        self.tasks
-            .complete(TaskId::DocumentReauthorize(document_id));
-        if self.close_in_progress || self.application_close.is_some() || self.close_completed {
-            return;
-        }
-        if !self.snapshot.documents().any(|(id, _)| id == document_id) {
-            return;
-        }
-        let Ok(panel_id) = self.panel_for_view(project_id, &view, cx) else {
-            return;
-        };
-        let Some(recovery) = self.authorization_placeholder(project_id, panel_id, cx) else {
-            return;
-        };
-        let prepared = match result {
-            Ok(prepared) => prepared,
-            Err(error) => {
-                log::warn!("Document 重授权读取失败: {}", error.kind());
-                recovery.update(cx, |view, cx| view.show_reauthorization_failed(cx));
-                return;
-            }
-        };
-        if let Err(error) = self.side_view_persistence.finish_document_reauthorization(
-            &mut self.documents,
-            document_id,
-            prepared,
-        ) {
-            log::warn!("Document 重授权结算失败: {}", error.kind());
-            recovery.update(cx, |view, cx| view.show_reauthorization_failed(cx));
-            return;
-        }
-        self.replace_authorization_placeholders(
-            document_id,
-            Some((project_id, panel_id)),
-            window,
-            cx,
-        );
-    }
-
-    /// 同一次显式授权必须恢复该 Document 的全部占位视图；分页正文无 reader 时切专用占位。
-    fn replace_authorization_placeholders(
-        &mut self,
-        document_id: DocumentId,
-        focus: Option<(ProjectId, PanelId)>,
-        window: &mut Window,
-        cx: &mut Context<'_, Self>,
-    ) {
-        let mut targets = Vec::new();
-        for (project_id, project) in &self.projects {
-            let project = project.read(cx);
-            for panel in project.panels.values() {
-                if super::runtime_snapshot::view_document_id(&panel.view_key) != Some(document_id) {
-                    continue;
-                }
-                let PanelContent::Recovery(view) = &panel.content else {
-                    continue;
-                };
-                if view.read(cx).kind()
-                    != super::document_recovery::DocumentRecoveryKind::Authorization
-                {
-                    continue;
-                }
-                targets.push((*project_id, panel.id, panel.view_key.clone(), view.clone()));
-            }
-        }
-        if self
-            .documents
-            .session(document_id)
-            .is_some_and(|session| session.paged().is_some())
-        {
-            for (_, _, _, view) in targets {
-                view.update(cx, |view, cx| {
-                    view.set_kind(super::document_recovery::DocumentRecoveryKind::Paged, cx);
-                });
-            }
-        } else {
-            for (project_id, panel_id, view_key, view) in targets {
-                if let Err(error) =
-                    self.replace_recovery_panel(project_id, panel_id, view_key, None, window, cx)
-                {
-                    log::warn!("恢复占位替换失败: {error}");
-                    view.update(cx, |view, cx| view.show_reauthorization_failed(cx));
-                }
-            }
-        }
-        if let Some((project_id, panel_id)) = focus {
-            self.focus_recovered_panel(project_id, panel_id, window, cx);
-        }
-    }
-
-    fn focus_recovered_panel(
-        &mut self,
-        project_id: ProjectId,
-        panel_id: PanelId,
-        window: &mut Window,
-        cx: &mut Context<'_, Self>,
-    ) {
-        let Some(token) = self
-            .panel_focus
-            .get(&panel_id)
-            .map(super::focus_manager::FocusRegistration::token)
-        else {
-            return;
-        };
-        if let Err(error) = self.focus_panel_for_open(project_id, token, false, window, cx) {
-            log::warn!("恢复面板送焦失败: {error}");
-            return;
-        }
-        if let Some(project) = self.projects.get(&project_id) {
-            project.update(cx, |project, _| project.focused_panel = Some(panel_id));
-        }
-    }
-
-    fn focus_panel_for_open(
+    pub(super) fn focus_panel_for_open(
         &mut self,
         project_id: ProjectId,
         focus_token: FocusToken,
@@ -1590,6 +1447,28 @@ impl AppRoot {
         }
     }
 
+    /// AgentRoot 覆盖文档的保存写审计；事件只含 operation/path/source/result。
+    fn audit_agent_root_document_save(
+        &self,
+        document_id: DocumentId,
+        result: crate::audit::AuditResult,
+    ) {
+        let Some(location) = self
+            .documents
+            .session(document_id)
+            .map(|session| session.location().canonical_path().clone())
+        else {
+            return;
+        };
+        if self.agent_root_grants_for_path(&location).is_empty() {
+            return;
+        }
+        crate::audit::record(
+            crate::audit::AuditEvent::new("agent_root_document_save", "document_save", result)
+                .with_path(location.as_path()),
+        );
+    }
+
     pub(super) fn save_document(&mut self, document_id: DocumentId, cx: &mut Context<'_, Self>) {
         self.save_document_with_mode(document_id, DocumentSaveMode::Conditional, None, cx);
     }
@@ -1682,6 +1561,10 @@ impl AppRoot {
                         match result {
                             Ok(receipt) => {
                                 if let Err(error) = root.documents.complete_save(receipt) {
+                                    root.audit_agent_root_document_save(
+                                        document_id,
+                                        crate::audit::AuditResult::Error,
+                                    );
                                     log::warn!("Document 保存回执未采纳: {error}");
                                     let _ = root.documents.fail_save(document_id, save_generation);
                                     root.document_autosave.save_failed(
@@ -1696,6 +1579,10 @@ impl AppRoot {
                                     );
                                     root.continue_commit_write_after_save(document_id, false, cx);
                                 } else {
+                                    root.audit_agent_root_document_save(
+                                        document_id,
+                                        crate::audit::AuditResult::Ok,
+                                    );
                                     // 保存清脏后冗余快照排入删除；失败路径保留现场。
                                     root.reconcile_saved_document(document_id);
                                     if !root.pending_document_saves.contains(&document_id) {
@@ -1710,6 +1597,10 @@ impl AppRoot {
                                 }
                             }
                             Err(error) => {
+                                root.audit_agent_root_document_save(
+                                    document_id,
+                                    crate::audit::AuditResult::Error,
+                                );
                                 if let Err(error) =
                                     root.documents.fail_save(document_id, save_generation)
                                 {

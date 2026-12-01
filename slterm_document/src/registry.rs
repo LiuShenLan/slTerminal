@@ -28,6 +28,8 @@ pub struct DocumentSession {
     pub(crate) saved_encoding: TextEncoding,
     /// 用户手动只读：瞬态、不进入快照或持久状态，只可对干净可编辑正文开启。
     pub(crate) manual_read_only: bool,
+    /// 授权能力只读：根写能力关闭或托管文件；随设置变化可逆。
+    pub(crate) capability_read_only: bool,
     pub(crate) disk_baseline: Arc<[u8]>,
     pub(crate) save_generation: u64,
     pub(crate) active_save: Option<u64>,
@@ -97,12 +99,15 @@ impl DocumentSession {
     pub const fn is_read_only(&self) -> bool {
         self.metadata.read_only
             || self.manual_read_only
+            || self.capability_read_only
             || matches!(&self.body, DocumentBody::Paged(_))
     }
 
-    /// 磁盘或大文件导致的持久只读原因；手动只读不在此列。
+    /// 磁盘、大文件或授权能力导致的持久只读原因；手动只读不在此列。
     pub const fn is_inherently_read_only(&self) -> bool {
-        self.metadata.read_only || matches!(&self.body, DocumentBody::Paged(_))
+        self.metadata.read_only
+            || self.capability_read_only
+            || matches!(&self.body, DocumentBody::Paged(_))
     }
 
     pub const fn is_manually_read_only(&self) -> bool {
@@ -265,6 +270,7 @@ impl DocumentRegistry {
                 saved_state: state,
                 saved_encoding: metadata.encoding.clone(),
                 manual_read_only: false,
+                capability_read_only: false,
                 disk_baseline,
                 save_generation: 0,
                 active_save: None,
@@ -325,6 +331,19 @@ impl DocumentRegistry {
             return Err(DocumentMetadataError::ReadOnly);
         }
         session.metadata.encoding.line_ending = line_ending;
+        Ok(())
+    }
+
+    /// 授权能力只读：能力切换与托管文件规则使用；不触碰手动只读。
+    pub fn set_capability_read_only(
+        &mut self,
+        id: DocumentId,
+        enabled: bool,
+    ) -> Result<(), DocumentMetadataError> {
+        let session = self
+            .session_mut(id)
+            .ok_or(DocumentMetadataError::DocumentNotFound(id))?;
+        session.capability_read_only = enabled;
         Ok(())
     }
 
@@ -682,6 +701,64 @@ mod registry_tests {
             registry.set_manual_read_only(id(DOCUMENT_A), true),
             Err(DocumentMetadataError::Dirty),
             "脏正文不得开启手动只读"
+        );
+    }
+
+    #[test]
+    fn capability_read_only_blocks_edits_and_keeps_manual_state_separate() {
+        use crate::{EditApplyOutcome, EditOrigin, EditTransaction, MergePolicy, TextEdit};
+
+        let mut registry = DocumentRegistry::new();
+        registry
+            .open(
+                id(DOCUMENT_A),
+                location("D:/work/a.txt", None),
+                Rope::from_str("abc"),
+                state(),
+                Arc::default(),
+                DocumentMetadata::default(),
+            )
+            .unwrap();
+        registry
+            .set_capability_read_only(id(DOCUMENT_A), true)
+            .unwrap();
+        let session = registry.session(id(DOCUMENT_A)).unwrap();
+        assert!(session.is_read_only());
+        assert!(session.is_inherently_read_only());
+        assert!(!session.is_manually_read_only());
+        assert!(
+            registry
+                .apply(
+                    EditTransaction {
+                        document_id: id(DOCUMENT_A),
+                        expected_text_revision: 0,
+                        edits: vec![TextEdit::new(0..1, "x")],
+                        origin: EditOrigin::UserInput,
+                        merge_policy: MergePolicy::Disallowed,
+                    },
+                    crate::TextStateId::from_str("018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0f2a").unwrap(),
+                    std::time::Instant::now(),
+                )
+                .is_err()
+        );
+        registry
+            .set_capability_read_only(id(DOCUMENT_A), false)
+            .unwrap();
+        assert_eq!(
+            registry
+                .apply(
+                    EditTransaction {
+                        document_id: id(DOCUMENT_A),
+                        expected_text_revision: 0,
+                        edits: vec![TextEdit::new(0..1, "x")],
+                        origin: EditOrigin::UserInput,
+                        merge_policy: MergePolicy::Disallowed,
+                    },
+                    crate::TextStateId::from_str("018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0f2b").unwrap(),
+                    std::time::Instant::now(),
+                )
+                .unwrap(),
+            EditApplyOutcome::Applied
         );
     }
 

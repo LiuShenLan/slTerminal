@@ -353,3 +353,46 @@ fn explorer_rechecks_links_before_mutation() {
     assert!(original_path.join("original.txt").is_file());
     assert!(recycle_bin.paths().is_empty());
 }
+
+/// 托管文件与 sidecar marker 在 CRUD 计划层即被硬拒绝，不依赖子树授权排除。
+#[test]
+fn managed_paths_are_rejected_for_create_and_delete() {
+    let temp = tempfile::tempdir().unwrap();
+    let project = canonical(temp.path());
+    let grants = vec![PathGrant::project_root(project)];
+    let (service, recycle_bin) = service();
+
+    let statusline = canonical(temp.path().join("slterm-statusline.ps1"));
+    assert!(matches!(
+        service.plan_create_file(root(), &statusline, &grants, 0),
+        Err(FileOperationError::Unauthorized)
+    ));
+
+    let plugin = temp.path().join("plugin.js");
+    std::fs::write(&plugin, "managed").unwrap();
+    std::fs::write(temp.path().join("plugin.js.slterm-managed"), "hash").unwrap();
+    let plugin = canonical(plugin);
+    assert!(matches!(
+        service.plan_delete(root(), &plugin, &grants, 0),
+        Err(FileOperationError::Unauthorized)
+    ));
+    assert!(recycle_bin.paths().is_empty());
+}
+
+/// 安装器接管的共享配置在 CRUD 计划层被拒绝。
+#[test]
+fn managed_cli_config_is_rejected_for_crud() {
+    let temp = tempfile::tempdir().unwrap();
+    let project = canonical(temp.path());
+    let grants = vec![PathGrant::project_root(project)];
+    let (service, _recycle_bin) = service();
+    let config = temp.path().join("settings.json");
+    std::fs::write(&config, "{}").unwrap();
+    let config = canonical(config);
+    crate::ai_hook::set_managed_cli_configs_for_test(&[config.as_path().to_path_buf()]);
+    assert!(matches!(
+        service.plan_delete(root(), &config, &grants, 0),
+        Err(FileOperationError::Unauthorized)
+    ));
+    crate::ai_hook::set_managed_cli_configs_for_test(&[]);
+}

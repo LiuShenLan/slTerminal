@@ -763,7 +763,7 @@ fn missing_project_root_is_marked_relocation_required_at_startup(cx: &mut TestAp
     save_terminal_recovery_snapshot(&paths, &snapshot);
     std::fs::remove_dir_all(&project_a).unwrap();
 
-    let persistence = AppRootPersistence::load_for_production(&paths, None, None);
+    let persistence = AppRootPersistence::load_for_production(&paths, None, None, None);
     assert_eq!(persistence.domain_recovery_failure(), None);
     let (root, window, state) = open_root_with_persistence(cx, persistence);
     window.run_until_parked();

@@ -9,8 +9,8 @@ use serde_json::{Value, json};
 
 use crate::atomic_file;
 
-pub(super) const STATUSLINE_SCRIPT: &str = "slterm-statusline.ps1";
-pub(super) const STATUSLINE_MARKER: &str = "slterm-statusline.json";
+pub(crate) const STATUSLINE_SCRIPT: &str = "slterm-statusline.ps1";
+pub(crate) const STATUSLINE_MARKER: &str = "slterm-statusline.json";
 pub(super) const STATUSLINE_SIGNAL: &str = "statusline-context.json";
 const MARKER_VERSION: u64 = 1;
 
