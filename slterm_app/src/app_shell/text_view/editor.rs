@@ -4,6 +4,7 @@ mod completion;
 mod construct;
 mod cursor;
 mod diff_sync;
+pub(crate) use self::diff_sync::{DiffLineDecoration, DiffLineKind};
 mod fold;
 mod goto;
 mod gutter;
@@ -37,7 +38,7 @@ use slterm_document::{
 };
 use uuid::Uuid;
 
-use self::diff_sync::DiffVisualSlot;
+use self::diff_sync::{DiffPaintColors, DiffVisualSlot};
 use self::gutter::line_text_runs;
 pub(crate) use self::gutter::{GitMark, GitMarkKind};
 use self::search::{PaintFrame, PaintedRow};
@@ -121,6 +122,7 @@ pub(crate) enum DocumentTextEvent {
     OpenInSystem,
     OpenGitDiff {
         line: usize,
+        side: super::DiffLineSide,
     },
     ToggleLineEnding,
     ToggleManualReadOnly,
@@ -175,6 +177,9 @@ pub(crate) struct DocumentTextView {
     diff_collapsed: Vec<Range<usize>>,
     diff_placeholders: diff_sync::DiffRowPlaceholders,
     diff_projection: Option<Rc<diff_sync::DiffRowProjection>>,
+    diff_decorations: Vec<diff_sync::DiffLineDecoration>,
+    /// 行标点击携带的侧别；固定 HEAD 视图设为 Head，普通编辑器为 Worktree。
+    diff_line_side: super::DiffLineSide,
     /// Diff 两侧强制不自动换行；锁定后隐藏换行按钮。
     wrap_locked: bool,
     /// 跳转行与补全栏均为瞬态，不进入 EditorViewState。
@@ -1428,6 +1433,11 @@ impl DocumentTextView {
             .saturating_add(1) as usize;
         let hidden = self.hidden_rows();
         let projection = self.diff_projection.clone();
+        let decorations = self.diff_decorations.clone();
+        let diff_colors = DiffPaintColors::from_tokens(
+            &cx.global::<crate::app_shell::config::Settings>()
+                .editor_theme,
+        );
         let cursor_logical = self.logical_line_of_byte(cursor);
         let cursor_raw = if self.wrap {
             self.wrap_position(cursor).map(|position| position.row)
@@ -1567,6 +1577,8 @@ impl DocumentTextView {
                         fold_markers,
                         current_row,
                         bracket_bytes: bracket_bytes.clone(),
+                        decorations: decorations.clone(),
+                        diff_colors,
                     };
                 }
                 let total_raw = if wrap {
@@ -1678,6 +1690,8 @@ impl DocumentTextView {
                     fold_markers,
                     current_row,
                     bracket_bytes,
+                    decorations,
+                    diff_colors,
                 }
             },
             move |bounds, frame, window, cx| {
@@ -1723,6 +1737,24 @@ impl DocumentTextView {
                             .push(PaintedQuadKind::SearchMatch);
                         window.paint_quad(quad);
                     }
+                    #[cfg(all(test, feature = "gpui-test-support"))]
+                    let mut record = |layer: diff_sync::DiffPaintLayer| {
+                        painted_quads.borrow_mut().push(match layer {
+                            diff_sync::DiffPaintLayer::Row => PaintedQuadKind::DiffRowLine,
+                            diff_sync::DiffPaintLayer::Gutter => PaintedQuadKind::DiffGutter,
+                            diff_sync::DiffPaintLayer::Inline => PaintedQuadKind::DiffInline,
+                        });
+                    };
+                    #[cfg(not(all(test, feature = "gpui-test-support")))]
+                    let mut record = |_layer: diff_sync::DiffPaintLayer| {};
+                    diff_sync::paint_diff_decorations(
+                        &frame,
+                        bounds,
+                        scroll_column,
+                        &map,
+                        window,
+                        &mut record,
+                    );
                     for byte in &frame.bracket_bytes {
                         for painted in &frame.lines {
                             let row = painted.row;

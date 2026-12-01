@@ -29,6 +29,15 @@ pub struct EditorThemeTokens {
     /// diff 行底色(语义色向背景低权重混合;derive 不合成第二色带)。
     pub diff_added_bg: Rgb8,
     pub diff_removed_bg: Rgb8,
+    pub diff_modified_bg: Rgb8,
+    /// 行号槽背景：同一语义色的中权重混合，强度高于行背景。
+    pub gutter_added_bg: Rgb8,
+    pub gutter_removed_bg: Rgb8,
+    pub gutter_modified_bg: Rgb8,
+    /// 行内差异背景：最高强度，只覆盖词级变化区间。
+    pub diff_inline_added_bg: Rgb8,
+    pub diff_inline_removed_bg: Rgb8,
+    pub diff_inline_modified_bg: Rgb8,
     /// 预览链接 = accent 或语义 blue 槽。
     pub link: Rgb8,
 }
@@ -46,15 +55,28 @@ pub fn editor_theme_tokens(palette: ReviewedPalette, ui: &ThemeUiColors) -> Edit
         accent: ui.accent,
         gutter_untracked: ui.muted,
         gutter_added: ui.success,
-        gutter_modified: ui.warning,
+        gutter_modified: ui.info,
         gutter_deleted: ui.error,
-        gutter_renamed: ui.info,
+        // 修改标记占用 info 蓝后，重命名改用独立 cyan 槽保持六值可区分。
+        gutter_renamed: palette.cyan,
         gutter_conflicted: palette.purple,
-        diff_added_bg: mix_rgb(ui.background, ui.success, 0.18),
-        diff_removed_bg: mix_rgb(ui.background, ui.error, 0.18),
+        diff_added_bg: mix_rgb(ui.background, ui.success, ROW_BG_WEIGHT),
+        diff_removed_bg: mix_rgb(ui.background, ui.error, ROW_BG_WEIGHT),
+        diff_modified_bg: mix_rgb(ui.background, ui.info, ROW_BG_WEIGHT),
+        gutter_added_bg: mix_rgb(ui.background, ui.success, GUTTER_BG_WEIGHT),
+        gutter_removed_bg: mix_rgb(ui.background, ui.error, GUTTER_BG_WEIGHT),
+        gutter_modified_bg: mix_rgb(ui.background, ui.info, GUTTER_BG_WEIGHT),
+        diff_inline_added_bg: mix_rgb(ui.background, ui.success, INLINE_BG_WEIGHT),
+        diff_inline_removed_bg: mix_rgb(ui.background, ui.error, INLINE_BG_WEIGHT),
+        diff_inline_modified_bg: mix_rgb(ui.background, ui.info, INLINE_BG_WEIGHT),
         link: ui.info,
     }
 }
+
+/// Diff 三层背景的唯一强度权重：行背景 < 行号槽背景 < 行内差异。
+const ROW_BG_WEIGHT: f32 = 0.10;
+const GUTTER_BG_WEIGHT: f32 = 0.22;
+const INLINE_BG_WEIGHT: f32 = 0.40;
 
 /// 选中色按 alpha 叠到背景(CSS 式合成;与 `ReviewedPalette::code_background`
 /// 同一算法,输入换成 UI 槽)。
@@ -101,9 +123,10 @@ mod editor_theme_tests {
         assert_eq!(tokens.muted, ui.muted);
         assert_eq!(tokens.accent, ui.accent);
         assert_eq!(tokens.gutter_added, ui.success);
-        assert_eq!(tokens.gutter_modified, ui.warning);
+        // 修改标记使用蓝色 info 槽，与 IntelliJ 语义一致。
+        assert_eq!(tokens.gutter_modified, ui.info);
         assert_eq!(tokens.gutter_deleted, ui.error);
-        assert_eq!(tokens.gutter_renamed, ui.info);
+        assert_eq!(tokens.gutter_renamed, palette.cyan);
         assert_eq!(tokens.gutter_conflicted, palette.purple);
         assert_eq!(tokens.gutter_untracked, ui.muted);
         assert_eq!(tokens.link, ui.info);
@@ -126,6 +149,57 @@ mod editor_theme_tests {
                 "混合权重要低,通道 {channel}: {background} vs {added}"
             );
         }
+    }
+
+    /// Diff 背景强度：行内差异 > 行号槽背景 > 行背景，全部向背景低权重混合。
+    #[test]
+    fn diff_backgrounds_follow_the_required_strength_order() {
+        let tokens = tokens();
+        let background = tokens.background;
+        let distance = |color: Rgb8| -> i32 {
+            (0..3)
+                .map(|channel| (color[channel] as i32 - background[channel] as i32).abs())
+                .sum()
+        };
+        for (line, gutter, inline) in [
+            (
+                tokens.diff_added_bg,
+                tokens.gutter_added_bg,
+                tokens.diff_inline_added_bg,
+            ),
+            (
+                tokens.diff_removed_bg,
+                tokens.gutter_removed_bg,
+                tokens.diff_inline_removed_bg,
+            ),
+            (
+                tokens.diff_modified_bg,
+                tokens.gutter_modified_bg,
+                tokens.diff_inline_modified_bg,
+            ),
+        ] {
+            assert!(
+                distance(line) < distance(gutter),
+                "行号槽背景必须强于行背景: line={line:?}, gutter={gutter:?}"
+            );
+            assert!(
+                distance(gutter) < distance(inline),
+                "行内差异必须强于行号槽背景: gutter={gutter:?}, inline={inline:?}"
+            );
+        }
+    }
+
+    /// Diff 背景随主题派生，不引入独立持久色值。
+    #[test]
+    fn diff_backgrounds_follow_the_theme() {
+        let derive = |name: ThemeName| {
+            let palette = name.reviewed_palette();
+            editor_theme_tokens(palette, &ThemeUiColors::from_palette(palette))
+        };
+        let linear = derive(ThemeName::Linear);
+        let nord = derive(ThemeName::Nord);
+        assert_ne!(linear.diff_added_bg, nord.diff_added_bg);
+        assert_ne!(linear.diff_inline_modified_bg, nord.diff_inline_modified_bg);
     }
 
     /// 六值 gutter 色两两不同(渲染语义可区分)。

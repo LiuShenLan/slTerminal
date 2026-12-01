@@ -49,7 +49,7 @@ fn diff_uses_shared_document_from_commit(cx: &mut TestAppContext) {
         assert_eq!(view.head_bytes_for_test().as_ref(), b"fixed first\n");
     });
 
-    let reopened = open_diff_at(&root, &mut window, document, &binding, "first.txt", Some(0));
+    let reopened = open_diff_at(&root, &mut window, document, &binding, "first.txt", Some((crate::app_shell::text_view::DiffLineSide::Worktree, 0)));
     draw_frame(&mut window);
     assert_eq!(reopened, panel);
     assert_eq!(
@@ -175,7 +175,7 @@ fn diff_head_failure_still_reveals_requested_worktree_line(cx: &mut TestAppConte
         document,
         &binding,
         "broken.txt",
-        Some(1),
+        Some((crate::app_shell::text_view::DiffLineSide::Worktree, 1)),
     );
     draw_frame(&mut window);
     let diff = diff_view(&root, panel, cx);

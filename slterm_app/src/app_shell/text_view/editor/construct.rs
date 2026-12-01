@@ -186,6 +186,8 @@ impl DocumentTextView {
             diff_collapsed: Vec::new(),
             diff_placeholders: Default::default(),
             diff_projection: None,
+            diff_decorations: Vec::new(),
+            diff_line_side: super::super::DiffLineSide::Worktree,
             wrap_locked: false,
             goto: None,
             completion: None,

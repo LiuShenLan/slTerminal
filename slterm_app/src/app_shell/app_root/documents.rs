@@ -528,7 +528,6 @@ impl AppRoot {
         }
         let (candidate, view) =
             candidate.with_opened_document(project_id, target_group, opened.id, location)?;
-
         if let Ok(panel_id) = self.panel_for_view(project_id, &view, cx) {
             let is_recovery_placeholder = self.projects.get(&project_id).is_some_and(|project| {
                 project
@@ -708,12 +707,17 @@ impl AppRoot {
                         root.start_save_document_as(document_id, window, cx)
                     }
                     DocumentTextEvent::OpenInSystem => {
-                        root.open_document_in_system(document_id, cx);
+                        root.open_document_in_system(document_id, cx)
                     }
-                    DocumentTextEvent::OpenGitDiff { line } => {
-                        if let Err(error) =
-                            root.open_editor_git_diff(project_id, document_id, *line, window, cx)
-                        {
+                    DocumentTextEvent::OpenGitDiff { line, side } => {
+                        if let Err(error) = root.open_editor_git_diff(
+                            project_id,
+                            document_id,
+                            *side,
+                            *line,
+                            window,
+                            cx,
+                        ) {
                             log::warn!("打开 Editor Git Diff 失败: {error}");
                         }
                     }
@@ -764,7 +768,7 @@ impl AppRoot {
         &mut self,
         target: &DocumentPanelTarget,
         document_id: DocumentId,
-        target_line: Option<usize>,
+        target_line: Option<(crate::app_shell::text_view::DiffLineSide, usize)>,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> Result<(PanelContent, FocusHandle), AppRootError> {

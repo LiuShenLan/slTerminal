@@ -26,8 +26,9 @@ use super::git_show::GitShowView;
 use super::panel_host::{EditorContent, PanelContent};
 use crate::app_shell::config::Settings;
 use crate::app_shell::text_view::{
-    DiffCollapsedSide, DiffViewMode, DiffViewState, DocumentTextView, EditorViewStateLease,
-    EditorViewStateStore, PagedTextView, clamp_diff_split_ratio,
+    DiffCollapsedSide, DiffLineDecoration, DiffLineKind, DiffLineSide, DiffViewMode, DiffViewState,
+    DocumentTextView, EditorViewStateLease, EditorViewStateStore, PagedTextView,
+    clamp_diff_split_ratio,
 };
 use crate::git::{GitError, GitShowSnapshot};
 use crate::i18n::Message;
@@ -75,7 +76,8 @@ pub(crate) struct DiffOpenRequest {
     pub(crate) binding: slterm_document::RepositoryBinding,
     pub(crate) path: slterm_document::RepoPath,
     pub(crate) focus: bool,
-    pub(crate) target_line: Option<usize>,
+    /// 目标行必须携带侧别；HEAD 未就绪时排队而不是按工作区行猜测。
+    pub(crate) target_line: Option<(DiffLineSide, usize)>,
 }
 
 pub(super) type DiffHeadResult =
@@ -199,6 +201,68 @@ fn side_placeholders(diff: &DiffSnapshot, side: DiffPlaceholderSide) -> Vec<(usi
     anchors
 }
 
+/// 按侧行装饰：新增只落工作区、删除只落 HEAD、修改两侧都标并带词级区间。
+fn side_decorations(diff: &DiffSnapshot, head: bool) -> Vec<DiffLineDecoration> {
+    let Some(pairs) = diff.pairs() else {
+        return Vec::new();
+    };
+    let mut decorations = Vec::new();
+    for pair in pairs {
+        let line = if head {
+            pair.head.as_ref()
+        } else {
+            pair.worktree.as_ref()
+        };
+        let Some(line) = line else {
+            continue;
+        };
+        let kind = match pair.kind {
+            DiffPairKind::Equal => continue,
+            DiffPairKind::Insert => DiffLineKind::Added,
+            DiffPairKind::Delete => DiffLineKind::Deleted,
+            DiffPairKind::Replace => DiffLineKind::Modified,
+        };
+        let inline = if pair.kind == DiffPairKind::Replace {
+            match (&pair.head, &pair.worktree) {
+                (Some(head_line), Some(worktree_line)) => {
+                    let (head_ranges, worktree_ranges) =
+                        slterm_document::word_diff_ranges(&head_line.text, &worktree_line.text);
+                    if head { head_ranges } else { worktree_ranges }
+                }
+                _ => Vec::new(),
+            }
+        } else {
+            Vec::new()
+        };
+        decorations.push(DiffLineDecoration {
+            line: line.index,
+            kind,
+            inline,
+        });
+    }
+    decorations
+}
+
+/// HEAD 侧行标：删除落在真实 HEAD 行，修改标在对应行，新增不产生 HEAD 标。
+fn head_change_marks(
+    diff: &DiffSnapshot,
+) -> Vec<(usize, crate::app_shell::text_view::GitMarkKind)> {
+    use crate::app_shell::text_view::GitMarkKind;
+    let mut marks = Vec::new();
+    for pair in diff.pairs().unwrap_or(&[]) {
+        let Some(line) = &pair.head else {
+            continue;
+        };
+        let kind = match pair.kind {
+            DiffPairKind::Equal | DiffPairKind::Insert => continue,
+            DiffPairKind::Delete => GitMarkKind::Deleted,
+            DiffPairKind::Replace => GitMarkKind::Modified,
+        };
+        marks.push((line.index, kind));
+    }
+    marks
+}
+
 pub(super) fn diff_change_locations(diff: &DiffSnapshot) -> Vec<(usize, usize)> {
     let mut locations = Vec::new();
     let mut in_change = false;
@@ -244,7 +308,7 @@ pub(crate) struct DiffView {
     diff_cancel: Option<Arc<AtomicBool>>,
     refresh: DiffRefreshState,
     active_change: Option<usize>,
-    pending_line: Option<usize>,
+    pending_line: Option<(DiffLineSide, usize)>,
     /// 中缝键盘焦点；只在获取焦点后接管方向键。
     split_focus: FocusHandle,
     /// 拖动中的起点；`split_preview` 只影响当帧，不写 ViewState。
@@ -266,7 +330,7 @@ impl DiffView {
         document_id: DocumentId,
         right: DiffRightContent,
         cache: Rc<RefCell<DocumentPageCache>>,
-        pending_line: Option<usize>,
+        pending_line: Option<(DiffLineSide, usize)>,
         cx: &mut Context<'_, Self>,
     ) -> Self {
         let focus = cx.focus_handle().tab_stop(true);
@@ -320,10 +384,12 @@ impl DiffView {
                 }
             }));
         }
-        subscriptions.push(cx.subscribe(&left, |view, _, event, cx| {
-            if let super::git_show::GitShowEvent::Scrolled(line) = event {
-                view.sync_from_head(*line, cx);
+        subscriptions.push(cx.subscribe(&left, |view, _, event, cx| match event {
+            super::git_show::GitShowEvent::Scrolled(line) => view.sync_from_head(*line, cx),
+            super::git_show::GitShowEvent::OpenGitDiff { line, side } => {
+                view.request_line(*side, *line, cx)
             }
+            _ => {}
         }));
         Self {
             root,
@@ -538,6 +604,7 @@ impl DiffView {
             self.paged_diff_unavailable = true;
             self.diff = None;
             self.apply_diff_placeholders(cx);
+            self.apply_diff_decorations(cx);
             self.apply_collapsed_unchanged(cx);
             cx.notify();
             return;
@@ -609,9 +676,42 @@ impl DiffView {
         }
         self.active_change = None;
         self.apply_diff_placeholders(cx);
+        self.apply_diff_decorations(cx);
         self.apply_collapsed_unchanged(cx);
         self.apply_pending_line(cx);
         cx.notify();
+    }
+
+    /// 同一份行对投影出两侧行背景、行号槽背景与词级区间。
+    ///
+    /// 行内模式、任一侧错误与分页降级时清空，不得把旧行号装饰套到新状态上。
+    fn apply_diff_decorations(&mut self, cx: &mut Context<'_, Self>) {
+        let clear = self.view_state().mode() == DiffViewMode::Inline
+            || self.head_error
+            || self.diff_error
+            || self.paged_diff_unavailable;
+        let (head, worktree) = if clear {
+            (Vec::new(), Vec::new())
+        } else {
+            self.diff.as_ref().map_or_else(
+                || (Vec::new(), Vec::new()),
+                |diff| (side_decorations(diff, true), side_decorations(diff, false)),
+            )
+        };
+        let head_marks = self
+            .diff
+            .as_ref()
+            .map_or_else(Vec::new, head_change_marks)
+            .into_iter()
+            .map(|(line, kind)| crate::app_shell::text_view::GitMark { line, kind })
+            .collect::<Vec<_>>();
+        self.left.update(cx, |view, cx| {
+            view.set_diff_decorations(head, cx);
+            view.set_git_marks(head_marks, cx);
+        });
+        if let Some(right) = &self.right {
+            right.update(cx, |view, cx| view.set_diff_decorations(worktree, cx));
+        }
     }
 
     /// 按行对把对侧独占行投影为空白占位行；两侧总视觉行数一致。
@@ -632,8 +732,8 @@ impl DiffView {
         }
     }
 
-    fn request_line(&mut self, line: usize, cx: &mut Context<'_, Self>) {
-        self.pending_line = Some(line);
+    fn request_line(&mut self, side: DiffLineSide, line: usize, cx: &mut Context<'_, Self>) {
+        self.pending_line = Some((side, line));
         if !self.head_loading && self.diff.is_some() {
             self.apply_pending_line(cx);
         }
@@ -641,9 +741,15 @@ impl DiffView {
     }
 
     fn apply_pending_line(&mut self, cx: &mut Context<'_, Self>) {
-        let Some(line) = self.pending_line.take() else {
+        let Some((side, line)) = self.pending_line else {
             return;
         };
+        let pairs_ready = self.diff.as_ref().and_then(|diff| diff.pairs()).is_some();
+        if side == DiffLineSide::Head && (!pairs_ready || self.head_loading) {
+            // HEAD 侧目标在固定快照与行对就绪前排队。
+            return;
+        }
+        self.pending_line = None;
         let mut change = None;
         let mut change_index = 0;
         let mut in_change = false;
@@ -665,19 +771,21 @@ impl DiffView {
                 seen_change = true;
                 in_change = true;
             }
-            if pair
-                .worktree
-                .as_ref()
-                .is_some_and(|worktree| worktree.index == line)
-            {
+            let matched = match side {
+                DiffLineSide::Head => pair.head.as_ref(),
+                DiffLineSide::Worktree => pair.worktree.as_ref(),
+            };
+            if matched.is_some_and(|line_ref| line_ref.index == line) {
                 change = Some(change_index);
                 break;
             }
         }
         if let Some(index) = change {
             self.reveal_change(index, cx);
-        } else {
+        } else if side == DiffLineSide::Worktree {
             self.reveal_worktree_line(line, cx);
+        } else {
+            self.left.update(cx, |view, cx| view.reveal_line(line, cx));
         }
     }
 
@@ -826,6 +934,10 @@ impl DiffView {
             || before.collapse_unchanged() != after.collapse_unchanged()
         {
             self.apply_collapsed_unchanged(cx);
+        }
+        if before.mode() != after.mode() {
+            // 行内模式不显示两侧行装饰；切回并排后按同一行对重新投影。
+            self.apply_diff_decorations(cx);
         }
         cx.notify();
     }
@@ -1617,9 +1729,9 @@ impl super::AppRoot {
         };
         if let Ok(panel_id) = self.panel_for_view(project_id, &view_key, cx) {
             self.activate_view(view_key, window, cx)?;
-            if let Some(line) = target_line {
+            if let Some((side, line)) = target_line {
                 let view = self.diff_view(panel_id, cx)?;
-                view.update(cx, |view, cx| view.request_line(line, cx));
+                view.update(cx, |view, cx| view.request_line(side, line, cx));
             }
             return Ok(panel_id);
         }

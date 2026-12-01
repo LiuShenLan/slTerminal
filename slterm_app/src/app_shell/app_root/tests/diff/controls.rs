@@ -66,7 +66,26 @@ fn open_modified_diff_with_size(
     file: &CanonicalPath,
     window_size: Option<gpui::Size<gpui::Pixels>>,
 ) -> (Entity<AppRoot>, VisualTestContext, Entity<DiffView>) {
-    open_modified_diff_for_path(cx, repository, binding, file, "first.txt", window_size)
+    open_modified_diff_with_target(cx, repository, binding, file, window_size, None)
+}
+
+fn open_modified_diff_with_target(
+    cx: &mut TestAppContext,
+    repository: &std::path::Path,
+    binding: &slterm_document::RepositoryBinding,
+    file: &CanonicalPath,
+    window_size: Option<gpui::Size<gpui::Pixels>>,
+    target_line: Option<(crate::app_shell::text_view::DiffLineSide, usize)>,
+) -> (Entity<AppRoot>, VisualTestContext, Entity<DiffView>) {
+    open_modified_diff_for_path(
+        cx,
+        repository,
+        binding,
+        file,
+        "first.txt",
+        window_size,
+        target_line,
+    )
 }
 
 fn open_modified_diff_for_path(
@@ -76,6 +95,7 @@ fn open_modified_diff_for_path(
     file: &CanonicalPath,
     path: &str,
     window_size: Option<gpui::Size<gpui::Pixels>>,
+    target_line: Option<(crate::app_shell::text_view::DiffLineSide, usize)>,
 ) -> (Entity<AppRoot>, VisualTestContext, Entity<DiffView>) {
     let (root, mut window, _) = if window_size.is_some() {
         open_root_with_persistence_and_size(cx, AppRootPersistence::empty(None), window_size)
@@ -96,7 +116,14 @@ fn open_modified_diff_for_path(
             .find_map(|(id, location)| (location.canonical_path() == file).then_some(id))
             .unwrap()
     });
-    open_diff(&root, &mut window, document, binding, path);
+    match target_line {
+        Some((side, line)) => {
+            open_diff_at(&root, &mut window, document, binding, path, Some((side, line)));
+        }
+        None => {
+            open_diff(&root, &mut window, document, binding, path);
+        }
+    }
     draw_frame(&mut window);
     let panel = root.read_with(cx, |root, cx| {
         root.projects[&project_id(PROJECT_A)]
@@ -527,7 +554,7 @@ fn diff_head_fixed_view_paints_syntax_from_the_path(cx: &mut TestAppContext) {
     let file =
         CanonicalPath::new(dunce::canonicalize(repository.join("main.rs")).unwrap()).unwrap();
     let (_root, mut window, diff) =
-        open_modified_diff_for_path(cx, &repository, &binding, &file, "main.rs", None);
+        open_modified_diff_for_path(cx, &repository, &binding, &file, "main.rs", None, None);
     draw_frame(&mut window);
     let head_editor = diff.read_with(cx, |view, cx| {
         view.head_view_for_test()
@@ -609,6 +636,159 @@ fn diff_language_override_reaches_the_fixed_head_view(cx: &mut TestAppContext) {
             view.view_state_for_test().source().language_override(),
             Some(slterm_document::LanguageId::Rust)
         );
+    });
+}
+
+/// 两侧行标记、行背景与词级区间来自同一行对投影，并真实提交绘制。
+#[gpui::test]
+fn diff_marks_and_word_ranges_reach_both_panes(cx: &mut TestAppContext) {
+    let (_temp, repository, _binding) = super::gitshow::repository();
+    commit_long_head(&repository, "a");
+    let mut content = String::from("A\nNEW1\nNEW2\n");
+    for index in 1..30 {
+        content.push_str(&format!("line {index}\n"));
+    }
+    std::fs::write(repository.join("first.txt"), &content).unwrap();
+    let binding = current_binding(&repository);
+    let file =
+        CanonicalPath::new(dunce::canonicalize(repository.join("first.txt")).unwrap()).unwrap();
+    let (_root, mut window, diff) = open_modified_diff(cx, &repository, &binding, &file);
+    draw_frame(&mut window);
+
+    let head_editor = diff.read_with(cx, |view, cx| {
+        view.head_view_for_test()
+            .read(cx)
+            .text_view_for_test()
+            .expect("HEAD 文本必须就绪")
+    });
+    let worktree_editor = diff.read_with(cx, |view, _| view.right_view().clone());
+    let head = head_editor.read_with(cx, |view, _| view.diff_decorations_for_test());
+    let worktree = worktree_editor.read_with(cx, |view, _| view.diff_decorations_for_test());
+    use crate::app_shell::text_view::DiffLineKind;
+    assert_eq!(
+        head,
+        vec![(0, DiffLineKind::Modified, std::iter::once(0..1).collect())],
+        "HEAD 只标记修改行，并携带词级区间"
+    );
+    assert_eq!(
+        worktree,
+        vec![
+            (0, DiffLineKind::Modified, std::iter::once(0..1).collect()),
+            (1, DiffLineKind::Added, Vec::new()),
+            (2, DiffLineKind::Added, Vec::new()),
+        ],
+        "工作区侧标记修改与两个新增行"
+    );
+    let (row, gutter, inline) =
+        head_editor.read_with(cx, |view, _| view.painted_diff_quads_for_test());
+    assert!(
+        row > 0 && gutter > 0 && inline > 0,
+        "HEAD 必须提交三层背景: row={row}, gutter={gutter}, inline={inline}"
+    );
+    let (row, gutter, inline) =
+        worktree_editor.read_with(cx, |view, _| view.painted_diff_quads_for_test());
+    assert!(
+        row > 0 && gutter > 0 && inline > 0,
+        "工作区必须提交三层背景: row={row}, gutter={gutter}, inline={inline}"
+    );
+    // 工具栏按变更块计数：替换与随后的插入相邻，属于同一块。
+    diff.read_with(cx, |view, _| {
+        assert_eq!(view.change_state_for_test().0, 1);
+    });
+
+    // 行内模式清空两侧行装饰；切回并排后按同一行对恢复。
+    click_control(&mut window, "diff-mode-toggle");
+    draw_frame(&mut window);
+    assert!(head_editor.read_with(cx, |view, _| view
+        .diff_decorations_for_test()
+        .is_empty()));
+    assert!(worktree_editor.read_with(cx, |view, _| view
+        .diff_decorations_for_test()
+        .is_empty()));
+    click_control(&mut window, "diff-mode-toggle");
+    draw_frame(&mut window);
+    assert_eq!(
+        worktree_editor.read_with(cx, |view, _| view.diff_decorations_for_test()),
+        worktree,
+        "切回并排必须恢复同一投影"
+    );
+}
+
+/// HEAD 行标点击携带 Head 侧别，并定位到对应变更块。
+#[gpui::test]
+fn diff_head_mark_click_targets_the_head_change(cx: &mut TestAppContext) {
+    let (_temp, repository, _binding) = super::gitshow::repository();
+    commit_long_head(&repository, "a");
+    let mut content = String::from("a\n");
+    for index in 1..30 {
+        if index != 5 {
+            content.push_str(&format!("line {index}\n"));
+        }
+    }
+    std::fs::write(repository.join("first.txt"), &content).unwrap();
+    let binding = current_binding(&repository);
+    let file =
+        CanonicalPath::new(dunce::canonicalize(repository.join("first.txt")).unwrap()).unwrap();
+    let (_root, mut window, diff) = open_modified_diff(cx, &repository, &binding, &file);
+    draw_frame(&mut window);
+
+    let head_editor = diff.read_with(cx, |view, cx| {
+        view.head_view_for_test()
+            .read(cx)
+            .text_view_for_test()
+            .expect("HEAD 文本必须就绪")
+    });
+    let marks = head_editor.read_with(cx, |view, _| view.git_marks_for_test());
+    assert!(
+        marks.contains(&(5, crate::app_shell::text_view::GitMarkKind::Deleted)),
+        "HEAD 删除行必须注入删除行标: {marks:?}"
+    );
+    let selector: &'static str = Box::leak(
+        format!("document-git-marker-{}-5", head_editor.entity_id()).into_boxed_str(),
+    );
+    let bounds = window.debug_bounds(selector).expect("HEAD 行标必须绘制");
+    window.simulate_click(bounds.center(), Modifiers::default());
+    draw_frame(&mut window);
+    diff.read_with(cx, |view, _| {
+        assert_eq!(
+            view.change_state_for_test().1,
+            Some(0),
+            "点击 HEAD 行标必须定位到首个变更块"
+        );
+    });
+}
+
+/// HEAD 侧目标行在固定快照与行对就绪前排队，不按工作区行号猜测。
+#[gpui::test]
+fn diff_head_target_line_queues_until_head_is_ready(cx: &mut TestAppContext) {
+    let (_temp, repository, _binding) = super::gitshow::repository();
+    commit_long_head(&repository, "a");
+    let mut content = String::from("a\n");
+    for index in 1..30 {
+        if index != 5 {
+            content.push_str(&format!("line {index}\n"));
+        }
+    }
+    std::fs::write(repository.join("first.txt"), &content).unwrap();
+    let binding = current_binding(&repository);
+    let file =
+        CanonicalPath::new(dunce::canonicalize(repository.join("first.txt")).unwrap()).unwrap();
+    let (_root, mut window, diff) = open_modified_diff_with_target(
+        cx,
+        &repository,
+        &binding,
+        &file,
+        None,
+        Some((crate::app_shell::text_view::DiffLineSide::Head, 5)),
+    );
+    draw_frame(&mut window);
+    diff.read_with(cx, |view, cx| {
+        assert_eq!(
+            view.change_state_for_test().1,
+            Some(0),
+            "HEAD 目标行就绪后必须定位到变更块"
+        );
+        assert_eq!(view.head_scroll_line_for_test(cx), 5, "HEAD 视口必须滚到目标行");
     });
 }
 

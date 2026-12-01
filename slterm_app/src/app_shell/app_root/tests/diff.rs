@@ -23,7 +23,7 @@ fn open_diff_at(
     document_id: DocumentId,
     binding: &RepositoryBinding,
     path: &str,
-    target_line: Option<usize>,
+    target_line: Option<(crate::app_shell::text_view::DiffLineSide, usize)>,
 ) -> PanelId {
     open_diff_in(
         root,

@@ -374,3 +374,47 @@ proptest::proptest! {
         proptest::prop_assert_eq!(actual, reference_pairs(&head_text, &worktree_text, whitespace));
     }
 }
+
+#[test]
+fn word_diff_marks_only_changed_tokens() {
+    let (head, worktree) = crate::word_diff_ranges("let value = 1;\n", "let value = 2;\n");
+    assert_eq!(head, vec![12..13]);
+    assert_eq!(worktree, vec![12..13]);
+}
+
+#[test]
+fn word_diff_marks_multi_token_changes_separately() {
+    let (head, worktree) = crate::word_diff_ranges("let count = 1;", "let total = 2;");
+    assert_eq!(head, vec![4..9, 12..13]);
+    assert_eq!(worktree, vec![4..9, 12..13]);
+}
+
+#[test]
+fn word_diff_strips_line_endings_before_comparing() {
+    let (head, worktree) = crate::word_diff_ranges("value\r\n", "value\n");
+    assert!(head.is_empty());
+    assert!(worktree.is_empty());
+}
+
+#[test]
+fn word_diff_falls_back_to_characters_for_long_unseparated_tokens() {
+    let word = "a".repeat(300);
+    let (head, worktree) = crate::word_diff_ranges(&format!("{word}x"), &format!("{word}y"));
+    assert_eq!(head, vec![300..301]);
+    assert_eq!(worktree, vec![300..301]);
+}
+
+#[test]
+fn word_diff_treats_cjk_as_per_character() {
+    let (head, worktree) = crate::word_diff_ranges("中文字", "中文字符");
+    assert!(head.is_empty());
+    assert_eq!(worktree, vec![9..12]);
+}
+
+#[test]
+fn word_diff_caps_oversized_lines_to_whole_content() {
+    let long = "x".repeat(70_000);
+    let (head, worktree) = crate::word_diff_ranges(&long, &format!("{long}y"));
+    assert_eq!(head, vec![0..70_000]);
+    assert_eq!(worktree, vec![0..70_001]);
+}

@@ -17,10 +17,24 @@ pub(crate) enum PaintedQuadKind {
     Bracket,
     Selection,
     Cursor,
+    DiffRowLine,
+    DiffGutter,
+    DiffInline,
 }
 
 impl DocumentTextView {
     pub(crate) fn painted_quads_for_test(&self) -> Vec<PaintedQuadKind> {
         self.painted_quads.borrow().clone()
+    }
+
+    /// Diff 三层背景的实际提交次数：行背景、行号槽背景、行内差异。
+    pub(crate) fn painted_diff_quads_for_test(&self) -> (usize, usize, usize) {
+        let quads = self.painted_quads.borrow();
+        let count = |kind: PaintedQuadKind| quads.iter().filter(|quad| **quad == kind).count();
+        (
+            count(PaintedQuadKind::DiffRowLine),
+            count(PaintedQuadKind::DiffGutter),
+            count(PaintedQuadKind::DiffInline),
+        )
     }
 }

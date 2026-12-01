@@ -98,6 +98,11 @@ pub(crate) fn bridge_theme_colors(cx: &mut App) {
     theme.danger = danger;
     theme.info = info;
     theme.link = info;
+    // 状态前景色与状态底色同源；语法高亮和行标只读前景槽。
+    theme.success_foreground = success;
+    theme.warning_foreground = warning;
+    theme.info_foreground = info;
+    theme.danger_foreground = danger;
     theme.sidebar = shell;
     theme.title_bar = shell;
     theme.selection = selection;
@@ -110,6 +115,10 @@ pub(crate) fn bridge_theme_colors(cx: &mut App) {
     theme.tokens.danger = danger.into();
     theme.tokens.info = info.into();
     theme.tokens.link = info.into();
+    theme.tokens.success_foreground = success.into();
+    theme.tokens.warning_foreground = warning.into();
+    theme.tokens.info_foreground = info.into();
+    theme.tokens.danger_foreground = danger.into();
     theme.tokens.sidebar = shell.into();
     theme.tokens.title_bar = shell.into();
     theme.tokens.selection = selection.into();
@@ -201,6 +210,11 @@ mod accent_bridge_tests {
             assert_eq!(cx.theme().danger, color([0x81, 0x82, 0x83]));
             assert_eq!(cx.theme().info, color([0x91, 0x92, 0x93]));
             assert_eq!(cx.theme().link, color([0x91, 0x92, 0x93]));
+            // 状态前景色必须随自定义主题桥接，语法与行标才能跟随。
+            assert_eq!(cx.theme().success_foreground, color([0x61, 0x62, 0x63]));
+            assert_eq!(cx.theme().warning_foreground, color([0x71, 0x72, 0x73]));
+            assert_eq!(cx.theme().info_foreground, color([0x91, 0x92, 0x93]));
+            assert_eq!(cx.theme().danger_foreground, color([0x81, 0x82, 0x83]));
             assert_eq!(cx.theme().sidebar, color([0xa1, 0xa2, 0xa3]));
             let mut selection = color([0xb1, 0xb2, 0xb3]);
             selection.a = 0x80 as f32 / 255.0;

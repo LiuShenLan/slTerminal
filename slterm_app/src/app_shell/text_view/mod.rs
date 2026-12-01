@@ -1,7 +1,7 @@
 mod editor;
 pub(crate) use editor::{
-    DocumentEditRequest, DocumentEditResponse, DocumentEditSink, DocumentTextEvent,
-    DocumentTextSnapshot, DocumentTextView, GitMark, GitMarkKind,
+    DiffLineDecoration, DiffLineKind, DocumentEditRequest, DocumentEditResponse, DocumentEditSink,
+    DocumentTextEvent, DocumentTextSnapshot, DocumentTextView, GitMark, GitMarkKind,
 };
 #[allow(dead_code)] // 消费点 = 专用视图布局缓存。
 mod layout;
@@ -45,6 +45,13 @@ gpui::actions!(
         OutdentEditor
     ]
 );
+
+/// Diff 行标记所属侧；点击定位必须携带侧别，不能按另一侧行号猜测。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum DiffLineSide {
+    Head,
+    Worktree,
+}
 
 /// 专用文本视图的键盘上下文；复制键与终端中断按上下文独立。
 pub(crate) const TEXT_VIEW_CONTEXT: &str = "DocumentText";

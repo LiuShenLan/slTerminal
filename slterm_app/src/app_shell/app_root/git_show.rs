@@ -19,7 +19,8 @@ use super::panel_host::PanelContent;
 use crate::app_shell::config::Settings;
 use crate::app_shell::paged_document::PageReader;
 use crate::app_shell::text_view::{
-    DocumentSyntax, DocumentTextSnapshot, DocumentTextView, PagedTextView,
+    DiffLineDecoration, DiffLineSide, DocumentSyntax, DocumentTextSnapshot, DocumentTextView,
+    GitMark, PagedTextView,
 };
 use crate::git::{GitShowContent, GitShowOpenMaterial, GitShowSnapshot};
 use crate::i18n::Message;
@@ -30,6 +31,11 @@ pub(crate) enum GitShowEvent {
     Refresh,
     /// 固定版本正文的用户滚动；并排 Diff 用于同步工作区侧。
     Scrolled(usize),
+    /// 固定 HEAD 侧的行标点击；携带 Head 侧别。
+    OpenGitDiff {
+        line: usize,
+        side: DiffLineSide,
+    },
 }
 
 impl EventEmitter<GitShowEvent> for GitShowView {}
@@ -66,6 +72,10 @@ pub(crate) struct GitShowView {
     wrap_locked: bool,
     /// 并排 Diff 的语言覆盖；固定快照语法按该语言重建。
     language_override: Option<LanguageId>,
+    /// 并排 Diff 的按侧行装饰；快照替换后原样重放。
+    diff_decorations: Vec<DiffLineDecoration>,
+    /// 并排 Diff 注入的 HEAD 侧行标；快照替换后原样重放。
+    git_marks: Vec<GitMark>,
 }
 
 impl GitShowView {
@@ -87,6 +97,30 @@ impl GitShowView {
             diff_placeholders: Vec::new(),
             wrap_locked: false,
             language_override: None,
+            diff_decorations: Vec::new(),
+            git_marks: Vec::new(),
+        }
+    }
+
+    /// HEAD 侧行标只由 Diff 复合视图注入，点击回报 Head 侧别。
+    pub(crate) fn set_git_marks(&mut self, marks: Vec<GitMark>, cx: &mut Context<'_, Self>) {
+        self.git_marks = marks;
+        if let GitShowBody::Text(view) = &self.body {
+            let marks = self.git_marks.clone();
+            view.update(cx, |view, cx| view.set_git_marks(marks, cx));
+        }
+    }
+
+    /// 并排 Diff 的 HEAD 侧装饰；固定正文替换后同样重放。
+    pub(crate) fn set_diff_decorations(
+        &mut self,
+        decorations: Vec<DiffLineDecoration>,
+        cx: &mut Context<'_, Self>,
+    ) {
+        self.diff_decorations = decorations;
+        if let GitShowBody::Text(view) = &self.body {
+            let decorations = self.diff_decorations.clone();
+            view.update(cx, |view, cx| view.set_diff_decorations(decorations, cx));
         }
     }
 
@@ -242,12 +276,25 @@ impl GitShowView {
                     )
                 });
                 editor.update(cx, |editor, _| editor.share_focus(self.focus.clone()));
+                editor.update(cx, |editor, _| {
+                    editor.set_diff_line_side(DiffLineSide::Head)
+                });
+                if !self.git_marks.is_empty() {
+                    let marks = self.git_marks.clone();
+                    editor.update(cx, |editor, cx| editor.set_git_marks(marks, cx));
+                }
                 if self.wrap_locked {
                     editor.update(cx, |editor, cx| editor.lock_wrap(cx));
                 }
                 if !self.diff_placeholders.is_empty() {
                     let anchors = self.diff_placeholders.clone();
                     editor.update(cx, |editor, cx| editor.set_diff_placeholders(anchors, cx));
+                }
+                if !self.diff_decorations.is_empty() {
+                    let decorations = self.diff_decorations.clone();
+                    editor.update(cx, |editor, cx| {
+                        editor.set_diff_decorations(decorations, cx)
+                    });
                 }
                 self.subscriptions.push(cx.subscribe(
                     &editor,
@@ -257,6 +304,15 @@ impl GitShowView {
                         }
                         crate::app_shell::text_view::DocumentTextEvent::Scrolled(line) => {
                             cx.emit(GitShowEvent::Scrolled(*line));
+                        }
+                        crate::app_shell::text_view::DocumentTextEvent::OpenGitDiff {
+                            line,
+                            side,
+                        } => {
+                            cx.emit(GitShowEvent::OpenGitDiff {
+                                line: *line,
+                                side: *side,
+                            });
                         }
                         _ => {}
                     },
@@ -592,7 +648,7 @@ impl super::AppRoot {
             move |root, view, event: &GitShowEvent, _, cx| match event {
                 GitShowEvent::OpenInSystem => root.open_gitshow_system(panel_id, view.clone(), cx),
                 GitShowEvent::Refresh => root.refresh_gitshow(panel_id, view.clone(), cx),
-                GitShowEvent::Scrolled(_) => {}
+                GitShowEvent::Scrolled(_) | GitShowEvent::OpenGitDiff { .. } => {}
             },
         );
         self.panel_subscriptions.insert(panel_id, subscription);

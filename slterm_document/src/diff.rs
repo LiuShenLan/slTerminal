@@ -2,6 +2,7 @@
 
 use std::{
     fmt,
+    ops::Range,
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -510,4 +511,134 @@ fn pair(
             text: worktree[index].to_owned(),
         }),
     }
+}
+
+/// 修改行词级差异的字节上限；超限整行视为变化，避免再次放大前台成本。
+const WORD_DIFF_LINE_LIMIT_BYTES: usize = 64 * 1024;
+/// 无分隔词超过字符上限时按字符切分，保留细微改动。
+const WORD_DIFF_TOKEN_CHARS: usize = 256;
+
+/// 一行内的词级差异：两侧各返回需要着色的字节区间。
+///
+/// 行尾换行不参与比较；空白、ASCII 标识符按词切分，其余字符逐字切分；
+/// 超长无分隔词退回字符级，超大行退化为整行变化。
+pub fn word_diff_ranges(head: &str, worktree: &str) -> (Vec<Range<usize>>, Vec<Range<usize>>) {
+    let head = strip_line_ending(head);
+    let worktree = strip_line_ending(worktree);
+    if head.len() > WORD_DIFF_LINE_LIMIT_BYTES || worktree.len() > WORD_DIFF_LINE_LIMIT_BYTES {
+        let head = std::iter::once(0..head.len()).collect();
+        let worktree = std::iter::once(0..worktree.len()).collect();
+        return (head, worktree);
+    }
+    let head_tokens = word_tokens(head);
+    let worktree_tokens = word_tokens(worktree);
+    let head_keys = head_tokens
+        .iter()
+        .map(|(_, token)| *token)
+        .collect::<Vec<_>>();
+    let worktree_keys = worktree_tokens
+        .iter()
+        .map(|(_, token)| *token)
+        .collect::<Vec<_>>();
+    let mut head_ranges = Vec::new();
+    let mut worktree_ranges = Vec::new();
+    for op in similar::capture_diff_slices(similar::Algorithm::Myers, &head_keys, &worktree_keys) {
+        match op {
+            similar::DiffOp::Equal { .. } => {}
+            similar::DiffOp::Delete {
+                old_index, old_len, ..
+            } => push_token_span(&mut head_ranges, &head_tokens, old_index, old_len),
+            similar::DiffOp::Insert {
+                new_index, new_len, ..
+            } => push_token_span(&mut worktree_ranges, &worktree_tokens, new_index, new_len),
+            similar::DiffOp::Replace {
+                old_index,
+                old_len,
+                new_index,
+                new_len,
+            } => {
+                push_token_span(&mut head_ranges, &head_tokens, old_index, old_len);
+                push_token_span(&mut worktree_ranges, &worktree_tokens, new_index, new_len);
+            }
+        }
+    }
+    (
+        merge_byte_ranges(head_ranges),
+        merge_byte_ranges(worktree_ranges),
+    )
+}
+
+fn strip_line_ending(line: &str) -> &str {
+    line.strip_suffix('\n')
+        .map_or(line, |line| line.strip_suffix('\r').unwrap_or(line))
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum WordClass {
+    Word,
+    Space,
+    Other,
+}
+
+fn word_class(ch: char) -> WordClass {
+    if ch.is_ascii_alphanumeric() || ch == '_' {
+        WordClass::Word
+    } else if ch.is_whitespace() {
+        WordClass::Space
+    } else {
+        WordClass::Other
+    }
+}
+
+fn word_tokens(line: &str) -> Vec<(Range<usize>, &str)> {
+    let mut tokens = Vec::new();
+    let mut chars = line.char_indices().peekable();
+    while let Some((start, ch)) = chars.next() {
+        let class = word_class(ch);
+        let mut end = start + ch.len_utf8();
+        if class != WordClass::Other {
+            while let Some(&(index, next)) = chars.peek() {
+                if word_class(next) != class {
+                    break;
+                }
+                end = index + next.len_utf8();
+                chars.next();
+            }
+        }
+        if class == WordClass::Word && line[start..end].chars().count() > WORD_DIFF_TOKEN_CHARS {
+            let mut offset = start;
+            for ch in line[start..end].chars() {
+                let next = offset + ch.len_utf8();
+                tokens.push((offset..next, &line[offset..next]));
+                offset = next;
+            }
+            continue;
+        }
+        tokens.push((start..end, &line[start..end]));
+    }
+    tokens
+}
+
+fn push_token_span(
+    into: &mut Vec<Range<usize>>,
+    tokens: &[(Range<usize>, &str)],
+    index: usize,
+    len: usize,
+) {
+    if len == 0 {
+        return;
+    }
+    into.push(tokens[index].0.start..tokens[index + len - 1].0.end);
+}
+
+fn merge_byte_ranges(mut ranges: Vec<Range<usize>>) -> Vec<Range<usize>> {
+    ranges.sort_by_key(|range| range.start);
+    let mut merged: Vec<Range<usize>> = Vec::new();
+    for range in ranges {
+        match merged.last_mut() {
+            Some(last) if range.start <= last.end => last.end = last.end.max(range.end),
+            _ => merged.push(range),
+        }
+    }
+    merged
 }

@@ -30,6 +30,7 @@ use uuid::Uuid;
 use super::super::TEXT_VIEW_SEARCH_CONTEXT;
 use super::super::metrics::DisplayMap;
 use super::super::source::VisibleLine;
+use super::diff_sync::{DiffLineDecoration, DiffPaintColors};
 use super::{DocumentEditRequest, DocumentTextView, LayoutMetrics, TextSelection};
 use crate::app_shell::config::Settings;
 use crate::i18n::Message;
@@ -59,6 +60,9 @@ pub(super) struct PaintFrame {
     pub(super) current_row: Option<usize>,
     /// 命中的一对括号字节位置；只绘制仍可见的字符。
     pub(super) bracket_bytes: Vec<usize>,
+    /// Diff 按侧行装饰与三层背景色。
+    pub(super) decorations: Vec<DiffLineDecoration>,
+    pub(super) diff_colors: DiffPaintColors,
 }
 
 /// 命中高亮只生成绘制矩形，颜色取主题 warning 语义 token。

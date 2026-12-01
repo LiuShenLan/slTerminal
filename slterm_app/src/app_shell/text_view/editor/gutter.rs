@@ -6,7 +6,6 @@ use gpui::{
     Context, Font, Hsla, InteractiveElement as _, IntoElement as _, MouseButton, Styled as _,
     TextRun, div, px,
 };
-use gpui_component::ActiveTheme as _;
 use ropey::LineType;
 
 use super::super::source::VisibleLine;
@@ -58,6 +57,19 @@ pub(super) fn line_text_runs(
     runs
 }
 
+/// Git 行标色与宽度只取编辑器语义槽：新增绿、修改蓝、删除红。
+fn git_mark_style(
+    kind: GitMarkKind,
+    tokens: &crate::app_shell::editor_theme::EditorThemeTokens,
+) -> (Hsla, f32) {
+    let (rgb, width) = match kind {
+        GitMarkKind::Added => (tokens.gutter_added, 4.0),
+        GitMarkKind::Modified => (tokens.gutter_modified, 4.0),
+        GitMarkKind::Deleted => (tokens.gutter_deleted, 2.0),
+    };
+    (crate::gpui_terminal::colors::from_rgb8(rgb).into(), width)
+}
+
 impl DocumentTextView {
     /// Git 行标是 AppRoot 注入的最新差分投影；折叠隐藏的行不绘制。
     pub(super) fn git_markers(&self, cx: &mut Context<'_, Self>) -> Vec<gpui::AnyElement> {
@@ -66,16 +78,15 @@ impl DocumentTextView {
         let line_height = self
             .metrics()
             .map_or(px(20.0), |metrics| metrics.line_height);
+        let tokens = cx
+            .global::<crate::app_shell::config::Settings>()
+            .editor_theme;
         self.git_marks
             .iter()
             .filter(|mark| mark.line <= last_line)
             .filter_map(|mark| {
                 let line = mark.line;
-                let (color, width) = match mark.kind {
-                    GitMarkKind::Added => (cx.theme().success_foreground, 4.0),
-                    GitMarkKind::Modified => (cx.theme().warning_foreground, 4.0),
-                    GitMarkKind::Deleted => (cx.theme().danger, 2.0),
-                };
+                let (color, width) = git_mark_style(mark.kind, &tokens);
                 let raw = if self.wrap {
                     let byte = self.text.line_to_byte_idx(line, LineType::LF);
                     self.wrap_position(byte)?.row
@@ -98,13 +109,50 @@ impl DocumentTextView {
                         .cursor_pointer()
                         .on_mouse_down(
                             MouseButton::Left,
-                            cx.listener(move |_, _, _, cx| {
-                                cx.emit(DocumentTextEvent::OpenGitDiff { line });
+                            cx.listener(move |view, _, _, cx| {
+                                cx.emit(DocumentTextEvent::OpenGitDiff {
+                                    line,
+                                    side: view.diff_line_side,
+                                });
                             }),
                         )
                         .into_any_element(),
                 )
             })
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod gutter_style_tests {
+    use super::{GitMarkKind, git_mark_style};
+    use crate::app_shell::editor_theme::editor_theme_tokens;
+    use gpui::Hsla;
+    use slterm_settings::{ThemeName, ThemeUiColors};
+
+    fn tokens() -> crate::app_shell::editor_theme::EditorThemeTokens {
+        let palette = ThemeName::Linear.reviewed_palette();
+        editor_theme_tokens(palette, &ThemeUiColors::from_palette(palette))
+    }
+
+    /// 修改标记使用 info 蓝色语义槽，删除用细条，新增/修改用宽条。
+    #[test]
+    fn git_mark_styles_consume_the_editor_tokens() {
+        let tokens = tokens();
+        let to_hsla = |rgb| -> Hsla { crate::gpui_terminal::colors::from_rgb8(rgb).into() };
+        for (kind, expected, width) in [
+            (GitMarkKind::Added, tokens.gutter_added, 4.0),
+            (GitMarkKind::Modified, tokens.gutter_modified, 4.0),
+            (GitMarkKind::Deleted, tokens.gutter_deleted, 2.0),
+        ] {
+            let (color, actual_width) = git_mark_style(kind, &tokens);
+            assert_eq!(color, to_hsla(expected), "{kind:?} 颜色必须来自语义槽");
+            assert_eq!(actual_width, width, "{kind:?} 宽度");
+        }
+        let palette = ThemeName::Linear.reviewed_palette();
+        assert_eq!(
+            tokens.gutter_modified,
+            ThemeUiColors::from_palette(palette).info
+        );
     }
 }

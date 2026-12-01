@@ -2,7 +2,7 @@
 
 use std::ops::Range;
 
-use gpui::Context;
+use gpui::{Bounds, Context, Hsla, Pixels, Window, fill, point, px, size};
 
 use super::super::wrap::CaretAffinity;
 use super::fold;
@@ -395,5 +395,188 @@ mod diff_rows_tests {
         assert_eq!(projection.slot(1), Some(DiffVisualSlot::Line(2)));
         assert_eq!(projection.slot(2), Some(DiffVisualSlot::Line(3)));
         assert_eq!(projection.visual_of_raw(2), Some(1));
+    }
+}
+
+impl DocumentTextView {
+    /// 固定 HEAD 视图的行标点击必须报告 Head 侧。
+    pub(crate) fn set_diff_line_side(&mut self, side: super::super::DiffLineSide) {
+        self.diff_line_side = side;
+    }
+
+    /// Diff 复合视图注入按侧行装饰；只影响绘制，不进入正文或持久状态。
+    pub(crate) fn set_diff_decorations(
+        &mut self,
+        mut decorations: Vec<DiffLineDecoration>,
+        cx: &mut Context<'_, Self>,
+    ) {
+        decorations.sort_by_key(|decoration| decoration.line);
+        if self.diff_decorations == decorations {
+            return;
+        }
+        self.diff_decorations = decorations;
+        cx.notify();
+    }
+}
+
+/// 按侧行装饰：行背景、行号槽背景与词级行内差异共用同一投影。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum DiffLineKind {
+    Added,
+    Deleted,
+    Modified,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct DiffLineDecoration {
+    pub(crate) line: usize,
+    pub(crate) kind: DiffLineKind,
+    /// 修改行的词级字节区间；新增/删除行为空。
+    pub(crate) inline: Vec<Range<usize>>,
+}
+
+/// 三层 Diff 背景的唯一着色快照；全部来自 EditorThemeTokens。
+#[derive(Clone, Copy, Debug)]
+pub(super) struct DiffPaintColors {
+    row: [Hsla; 3],
+    gutter: [Hsla; 3],
+    inline: [Hsla; 3],
+}
+
+impl DiffPaintColors {
+    pub(super) fn from_tokens(tokens: &crate::app_shell::editor_theme::EditorThemeTokens) -> Self {
+        let color = |rgb| crate::gpui_terminal::colors::from_rgb8(rgb).into();
+        Self {
+            row: [
+                color(tokens.diff_added_bg),
+                color(tokens.diff_removed_bg),
+                color(tokens.diff_modified_bg),
+            ],
+            gutter: [
+                color(tokens.gutter_added_bg),
+                color(tokens.gutter_removed_bg),
+                color(tokens.gutter_modified_bg),
+            ],
+            inline: [
+                color(tokens.diff_inline_added_bg),
+                color(tokens.diff_inline_removed_bg),
+                color(tokens.diff_inline_modified_bg),
+            ],
+        }
+    }
+
+    pub(super) fn row(&self, kind: DiffLineKind) -> Hsla {
+        self.row[kind_index(kind)]
+    }
+
+    pub(super) fn gutter(&self, kind: DiffLineKind) -> Hsla {
+        self.gutter[kind_index(kind)]
+    }
+
+    pub(super) fn inline(&self, kind: DiffLineKind) -> Hsla {
+        self.inline[kind_index(kind)]
+    }
+}
+
+fn kind_index(kind: DiffLineKind) -> usize {
+    match kind {
+        DiffLineKind::Added => 0,
+        DiffLineKind::Deleted => 1,
+        DiffLineKind::Modified => 2,
+    }
+}
+
+/// 按逻辑行查装饰；行列表按行号排序，二分查找保证绘制成本有界。
+pub(super) fn decoration_at(
+    decorations: &[DiffLineDecoration],
+    line: usize,
+) -> Option<&DiffLineDecoration> {
+    decorations
+        .binary_search_by_key(&line, |decoration| decoration.line)
+        .ok()
+        .map(|index| &decorations[index])
+}
+
+/// Diff 三层背景的绘制层；测试探针按层记录真实提交。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum DiffPaintLayer {
+    Row,
+    Gutter,
+    Inline,
+}
+
+/// Diff 三层背景：行背景与行号槽整段着色，行内差异只覆盖词级区间。
+pub(super) fn paint_diff_decorations(
+    frame: &super::search::PaintFrame,
+    bounds: Bounds<Pixels>,
+    scroll_column: usize,
+    map: &super::super::metrics::DisplayMap,
+    window: &mut Window,
+    record: &mut dyn FnMut(DiffPaintLayer),
+) {
+    let text_origin = frame.layout.bounds.origin;
+    let cell_width = frame.layout.cell_width;
+    let line_height = frame.layout.line_height;
+    for painted in &frame.lines {
+        let Some((_, line)) = &painted.line else {
+            continue;
+        };
+        let Some(decoration) = decoration_at(&frame.decorations, line.index()) else {
+            continue;
+        };
+        let row_y = text_origin.y + line_height * painted.row as f32;
+        let gutter_width = text_origin.x - bounds.origin.x;
+        let quad = fill(
+            Bounds {
+                origin: point(bounds.origin.x, row_y),
+                size: size(gutter_width.max(px(0.0)), line_height),
+            },
+            frame.diff_colors.gutter(decoration.kind),
+        );
+        record(DiffPaintLayer::Gutter);
+        window.paint_quad(quad);
+        let quad = fill(
+            Bounds {
+                origin: point(text_origin.x, row_y),
+                size: size(bounds.size.width - gutter_width, line_height),
+            },
+            frame.diff_colors.row(decoration.kind),
+        );
+        record(DiffPaintLayer::Row);
+        window.paint_quad(quad);
+        if decoration.inline.is_empty() {
+            continue;
+        }
+        let range = line.byte_range();
+        let horizontal_start = if frame.wrap {
+            line.display_start()
+        } else {
+            scroll_column
+        };
+        for inline in &decoration.inline {
+            let start = inline.start.max(range.start);
+            let end = inline.end.min(range.end);
+            if start >= end {
+                continue;
+            }
+            let (Some(x0), Some(x1)) = (
+                map.column_at_from(line.text(), start - range.start, line.display_start()),
+                map.column_at_from(line.text(), end - range.start, line.display_start()),
+            ) else {
+                continue;
+            };
+            let quad = fill(
+                Bounds {
+                    origin: point(
+                        text_origin.x + cell_width * (x0 as f32 - horizontal_start as f32),
+                        row_y,
+                    ),
+                    size: size(cell_width * (x1.saturating_sub(x0)) as f32, line_height),
+                },
+                frame.diff_colors.inline(decoration.kind),
+            );
+            record(DiffPaintLayer::Inline);
+            window.paint_quad(quad);
+        }
     }
 }
