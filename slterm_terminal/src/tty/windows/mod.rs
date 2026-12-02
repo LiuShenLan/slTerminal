@@ -17,6 +17,7 @@ mod child;
 mod cmd_prompt;
 mod conpty;
 mod environment;
+mod process_tree;
 mod shell;
 mod spawn;
 
@@ -26,6 +27,7 @@ pub use conpty::{ConptyStatus, conpty_status};
 pub use environment::{Environment, refresh_environment};
 use miow::pipe::{AnonRead, AnonWrite};
 use polling::{Event, Poller};
+pub use process_tree::has_live_descendant_processes;
 pub use shell::{ShellKind, resolve_explicit_command, resolve_shell, shell_kind_of};
 pub use spawn::{ConptyInputModes, MAX_PTY_SESSIONS, compute_conpty_flags};
 

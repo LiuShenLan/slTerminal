@@ -113,6 +113,44 @@ impl AppRoot {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> Result<(), AppRootError> {
+        self.remove_project_gated(
+            id,
+            document_decisions,
+            allow_hooks_discard,
+            false,
+            window,
+            cx,
+        )
+    }
+
+    /// 用户已确认运行中终端后的项目移除续链入口。
+    pub(super) fn remove_project_after_running_confirm(
+        &mut self,
+        id: ProjectId,
+        document_decisions: std::collections::BTreeMap<DocumentId, CloseDecision>,
+        allow_hooks_discard: bool,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) -> Result<(), AppRootError> {
+        self.remove_project_gated(
+            id,
+            document_decisions,
+            allow_hooks_discard,
+            true,
+            window,
+            cx,
+        )
+    }
+
+    fn remove_project_gated(
+        &mut self,
+        id: ProjectId,
+        document_decisions: std::collections::BTreeMap<DocumentId, CloseDecision>,
+        allow_hooks_discard: bool,
+        running_confirmed: bool,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) -> Result<(), AppRootError> {
         self.ensure_not_closing()?;
         if let Some(close) = self.project_closes.get(&id) {
             return match close.coordinator.phase() {
@@ -162,6 +200,22 @@ impl AppRoot {
             self.focus_manager.ensure_activation_allowed()?;
         }
         self.sync_focus(window, cx);
+        // 运行中终端按项目成员聚合一次确认；确认后重新走同一预检链。
+        if !running_confirmed {
+            let busy = self.busy_terminals_in_project(id, cx);
+            if !busy.is_empty() {
+                return self.open_terminal_close_confirm(
+                    busy,
+                    super::TerminalCloseResume::Project {
+                        project_id: id,
+                        document_decisions,
+                        allow_hooks_discard,
+                    },
+                    window,
+                    cx,
+                );
+            }
+        }
         let project_root = self
             .snapshot
             .registry()

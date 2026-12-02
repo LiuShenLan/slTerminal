@@ -1899,6 +1899,21 @@ fn tab_bar_projects_dirty_status_and_closes_a_single_panel(cx: &mut TestAppConte
     window.run_until_parked();
     draw_frame(&mut window);
 
+    // 运行中 Agent 的页签关闭先确认；确认后仍只关闭目标面板。
+    root.read_with(cx, |root, _| {
+        assert!(
+            root.terminal_close_confirm.is_some(),
+            "运行中终端页签关闭必须先确认"
+        );
+    });
+    window.update(|window, cx| {
+        root.update(cx, |root, cx| {
+            root.accept_terminal_close_confirm(window, cx)
+        })
+        .unwrap();
+    });
+    window.run_until_parked();
+
     let remaining = group_views(&root, cx, group_id(GROUP_A));
     assert!(
         remaining

@@ -9,6 +9,7 @@ mod fold;
 mod goto;
 mod gutter;
 mod input;
+mod navigation;
 mod render;
 mod scroll;
 mod search;
@@ -61,8 +62,8 @@ const BRACKET_ACCENT_OPACITY: f32 = 0.3;
 use super::{
     CloseEditorCompletion, CloseEditorGoto, CloseEditorSearch, CompleteEditor, FindEditor,
     FindNextEditor, FindPreviousEditor, GoToLineEditor, IndentEditor, OutdentEditor, SaveAsFile,
-    SaveFile, SelectDown, SelectLeft, SelectRight, SelectUp, ToggleFoldEditor, editor_font_size_px,
-    effective_editor_font_size_px, zoom_editor_font_size,
+    SaveFile, SelectDown, SelectLeft, SelectPageDown, SelectPageUp, SelectRight, SelectUp,
+    ToggleFoldEditor, editor_font_size_px, effective_editor_font_size_px, zoom_editor_font_size,
 };
 
 /// 一次同步提交成功后回投的只读正文快照。
@@ -617,7 +618,7 @@ impl DocumentTextView {
                 .clone()
                 .unwrap_or_else(|| self.selection.range()),
         };
-        self.replace_normalized(range, &text, selected, mark, cx);
+        self.replace_normalized(range, &text, selected, mark, None, cx);
     }
 
     fn replace_normalized(
@@ -626,6 +627,7 @@ impl DocumentTextView {
         text: &str,
         selected: Option<Range<usize>>,
         mark: bool,
+        merge_policy: Option<MergePolicy>,
         cx: &mut Context<'_, Self>,
     ) {
         if range.start > range.end
@@ -662,11 +664,13 @@ impl DocumentTextView {
             None
         };
         let new_state = TextStateId::from_uuid(Uuid::now_v7()).expect("系统 UUIDv7 必须有效");
-        let merge_policy = if range.start == 0 && range.end == self.text.len() {
-            MergePolicy::Disallowed
-        } else {
-            MergePolicy::Adjacent
-        };
+        let merge_policy = merge_policy.unwrap_or_else(|| {
+            if range.start == 0 && range.end == self.text.len() {
+                MergePolicy::Disallowed
+            } else {
+                MergePolicy::Adjacent
+            }
+        });
         let transaction = EditTransaction {
             document_id: self.document_id,
             expected_text_revision: self.revision,
@@ -719,7 +723,7 @@ impl DocumentTextView {
         if self.read_only || self.marked_range.is_some() {
             return;
         }
-        self.replace_normalized(range, text, None, false, cx);
+        self.replace_normalized(range, text, None, false, None, cx);
     }
 
     fn backspace(&mut self, cx: &mut Context<'_, Self>) {
@@ -746,14 +750,6 @@ impl DocumentTextView {
             range
         };
         self.edit_by_keyboard(range, "", cx);
-    }
-
-    fn insert_newline(&mut self, cx: &mut Context<'_, Self>) {
-        // 补全弹层打开时 Enter 接受候选，不插入换行。
-        if self.accept_completion(cx) {
-            return;
-        }
-        self.edit_by_keyboard(self.selection.range(), "\n", cx);
     }
 
     fn select_all(&mut self, cx: &mut Context<'_, Self>) {
@@ -1097,16 +1093,26 @@ impl DocumentTextView {
         let Some(position) = self.byte_for_point(event.position) else {
             return;
         };
-        let anchor = if event.modifiers.shift {
-            self.selection.anchor
+        let clicked_range = self.click_selection_range(position, event.click_count);
+        let (anchor, head) = if let Some(range) = clicked_range {
+            if event.modifiers.shift {
+                let anchor = self.selection.anchor;
+                let head = if range.end >= anchor {
+                    range.end
+                } else {
+                    range.start
+                };
+                (anchor, head)
+            } else {
+                (range.start, range.end)
+            }
+        } else if event.modifiers.shift {
+            (self.selection.anchor, position)
         } else {
-            position
+            (position, position)
         };
         self.mouse_anchor = Some(anchor);
-        self.selection = TextSelection {
-            anchor,
-            head: position,
-        };
+        self.selection = TextSelection { anchor, head };
         self.caret_affinity = super::wrap::CaretAffinity::AfterWrap;
         self.completion = None;
         self.preferred_column = None;

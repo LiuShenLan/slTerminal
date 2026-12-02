@@ -754,7 +754,7 @@ const SIDEBAR_DEFINITIONS: [CommandDefinition; 24] = [
 ];
 
 /// 其他模块已注册的键位：只进入快捷键页与覆盖应用，不重复注册默认绑定。
-const EXTERNAL_DEFINITIONS: [CommandDefinition; 27] = [
+const EXTERNAL_DEFINITIONS: [CommandDefinition; 29] = [
     CommandDefinition {
         id: CommandId::EditorSave,
         target: CommandTarget::Focused,
@@ -772,9 +772,23 @@ const EXTERNAL_DEFINITIONS: [CommandDefinition; 27] = [
     CommandDefinition {
         id: CommandId::EditorCopy,
         target: CommandTarget::Focused,
+        keystroke: "ctrl-c",
+        context: Some(TEXT_VIEW_CONTEXT),
+        action: || Box::new(InputCopy),
+    },
+    CommandDefinition {
+        id: CommandId::EditorCopy,
+        target: CommandTarget::Focused,
         keystroke: "ctrl-shift-c",
         context: Some(TEXT_VIEW_CONTEXT),
         action: || Box::new(InputCopy),
+    },
+    CommandDefinition {
+        id: CommandId::EditorPaste,
+        target: CommandTarget::Focused,
+        keystroke: "ctrl-v",
+        context: Some(TEXT_VIEW_CONTEXT),
+        action: || Box::new(InputPaste),
     },
     CommandDefinition {
         id: CommandId::EditorPaste,
@@ -1554,9 +1568,12 @@ impl CommandRegistry {
                 )
                 .map(CommandOutcome::TerminalPanel)
             }
-            (CommandId::CloseActiveTerminal, None) => root
-                .close_focused_terminal_from_request(window, cx)
-                .map(CommandOutcome::TerminalClosed),
+            (CommandId::CloseActiveTerminal, None) => {
+                match root.close_focused_terminal_from_request(window, cx)? {
+                    Some(record) => Ok(CommandOutcome::TerminalClosed(record)),
+                    None => Ok(CommandOutcome::Completed),
+                }
+            }
             (CommandId::CloseActivePanel, None) => {
                 let view = context
                     .focused_view

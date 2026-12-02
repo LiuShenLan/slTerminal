@@ -1168,6 +1168,10 @@
   "terminal": {
     "close_busy_title": "Close a running pane?",
     "close_busy_detail": "This pane still has a running task; closing it terminates its processes.",
+    "close_busy_detail_many": "The following terminals still have running tasks; closing them terminates their processes.",
+    "close_busy_agent_working": "Agent is working",
+    "close_busy_agent_blocked": "Agent is waiting for input",
+    "close_busy_child_processes": "Child processes are running",
     "close_busy_confirm": "Close anyway"
   },
   "startup_diagnostics": {

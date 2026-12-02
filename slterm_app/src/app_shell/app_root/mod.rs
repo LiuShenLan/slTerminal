@@ -82,6 +82,7 @@ mod snapshot;
 mod tabs;
 mod task_service;
 mod terminal_close;
+mod terminal_close_confirm;
 mod terminal_events;
 #[cfg(all(test, feature = "gpui-test-support"))]
 mod tests;
@@ -119,6 +120,7 @@ use side_view::SideView;
 pub(crate) use side_view::{AppRootPersistence, DomainRecoveryFailure};
 use side_view_host::SideViewHost;
 use task_service::{CancellationToken, TaskId, TaskService};
+use terminal_close_confirm::{BusyTerminal, TerminalCloseResume};
 
 pub(crate) use commands::TerminalPanelLauncher;
 
@@ -256,6 +258,14 @@ struct SideButtonMenu {
 /// 项目移除二次确认：先于脏文档决定面，取消零副作用。
 struct NavRemoveConfirm {
     project_id: ProjectId,
+    focus_handle: FocusHandle,
+    registration: FocusRegistration,
+}
+
+/// 运行中终端关闭确认：成员在打开时聚合，确认后回到原关闭链。
+struct TerminalCloseConfirm {
+    targets: Vec<BusyTerminal>,
+    resume: TerminalCloseResume,
     focus_handle: FocusHandle,
     registration: FocusRegistration,
 }
@@ -446,6 +456,10 @@ pub(crate) struct AppRoot {
     nav_history_generation: u64,
     nav_restore_confirm: Option<nav::NavRestoreConfirm>,
     nav_remove_confirm: Option<NavRemoveConfirm>,
+    terminal_close_confirm: Option<TerminalCloseConfirm>,
+    /// 测试注入的子进程探针：生产默认走 PTY 进程树快照。
+    #[cfg(all(test, feature = "gpui-test-support"))]
+    terminal_busy_probe_for_test: Option<Rc<dyn Fn(u32) -> bool>>,
     /// 行内重命名的输入框焦点注册；关闭编辑或失焦时注销。
     nav_rename_focus: Option<FocusRegistration>,
     build_directory_notice: Option<build_directory_notice::BuildDirectoryNotice>,
@@ -1100,6 +1114,9 @@ impl AppRoot {
             nav_history_generation: 0,
             nav_restore_confirm: None,
             nav_remove_confirm: None,
+            terminal_close_confirm: None,
+            #[cfg(all(test, feature = "gpui-test-support"))]
+            terminal_busy_probe_for_test: None,
             nav_rename_focus: None,
             build_directory_notice: None,
             quarantine,

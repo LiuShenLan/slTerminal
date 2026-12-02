@@ -54,7 +54,10 @@ impl TerminalView {
         let keystroke = &event.keystroke;
         let modifiers = keystroke.modifiers;
         if modifiers.control || modifiers.alt {
-            return false;
+            // 搜索态控制键必须完全隔离：不得落入终端编码器写进 PTY，
+            // 也不得触发粘贴等会改写进程的快捷键。
+            cx.stop_propagation();
+            return true;
         }
         match keystroke.key.as_str() {
             "escape" => self.close_terminal_search(cx),

@@ -268,8 +268,7 @@ impl AppRoot {
                         super::batch_close::GroupCloseMode::All
                     };
                     let _ = self.close_group_from_request(
-                        group_id,
-                        mode,
+                        super::batch_close::GroupCloseTarget { group_id, mode },
                         BTreeMap::new(),
                         false,
                         window,
@@ -349,8 +348,7 @@ impl AppRoot {
                     super::batch_close::GroupCloseMode::All
                 };
                 self.close_group_from_request(
-                    group_id,
-                    mode,
+                    super::batch_close::GroupCloseTarget { group_id, mode },
                     decisions,
                     discard_hooks,
                     window,

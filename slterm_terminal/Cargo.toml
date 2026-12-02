@@ -58,6 +58,8 @@ windows-sys = { version = "0.59.0", features = [
     # CONOUT$ 句柄(ConPTY 光标对账探针,见 event_loop);shell 白名单句柄级
     # 文件身份比对(CreateFileW/GetFileInformationByHandle,见 tty/windows/shell.rs)。
     "Win32_Storage_FileSystem",
+    # 关闭前进程树探针(CreateToolhelp32Snapshot,见 tty/windows/process_tree.rs)。
+    "Win32_System_Diagnostics_ToolHelp",
     # Job Object 孤儿防护(KILL_ON_JOB_CLOSE,见 tty/windows/spawn.rs)。
     "Win32_System_JobObjects",
     "Win32_System_LibraryLoader",

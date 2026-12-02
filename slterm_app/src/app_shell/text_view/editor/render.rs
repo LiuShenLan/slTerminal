@@ -11,12 +11,14 @@ use super::DocumentTextView;
 use super::{
     CloseEditorCompletion, CloseEditorGoto, CloseEditorSearch, CompleteEditor, FindEditor,
     FindNextEditor, FindPreviousEditor, GoToLineEditor, IndentEditor, OutdentEditor, SaveAsFile,
-    SaveFile, SelectDown, SelectLeft, SelectRight, SelectUp, ToggleFoldEditor,
+    SaveFile, SelectDown, SelectLeft, SelectPageDown, SelectPageUp, SelectRight, SelectUp,
+    ToggleFoldEditor,
 };
 use gpui_component::input::{
-    Backspace, Copy, Delete, Enter, MoveDown, MoveLeft, MoveRight, MoveToEndOfLine,
-    MoveToStartOfLine, MoveUp, Paste, Redo, SelectAll, SelectToEndOfLine, SelectToStartOfLine,
-    Undo,
+    Backspace, Copy, Delete, Enter, MoveDown, MoveLeft, MovePageDown, MovePageUp, MoveRight,
+    MoveToEnd, MoveToEndOfLine, MoveToNextWord, MoveToPreviousWord, MoveToStart, MoveToStartOfLine,
+    MoveUp, Paste, Redo, SelectAll, SelectToEnd, SelectToEndOfLine, SelectToNextWordEnd,
+    SelectToPreviousWordStart, SelectToStart, SelectToStartOfLine, Undo,
 };
 
 impl Render for DocumentTextView {
@@ -91,6 +93,42 @@ impl Render for DocumentTextView {
             }))
             .on_action(cx.listener(|view, _: &SelectToEndOfLine, _, cx| {
                 view.move_line_boundary(true, true, cx);
+            }))
+            .on_action(cx.listener(|view, _: &MovePageUp, _, cx| {
+                view.move_page(false, false, cx);
+            }))
+            .on_action(cx.listener(|view, _: &MovePageDown, _, cx| {
+                view.move_page(true, false, cx);
+            }))
+            .on_action(cx.listener(|view, _: &SelectPageUp, _, cx| {
+                view.move_page(false, true, cx);
+            }))
+            .on_action(cx.listener(|view, _: &SelectPageDown, _, cx| {
+                view.move_page(true, true, cx);
+            }))
+            .on_action(cx.listener(|view, _: &MoveToPreviousWord, _, cx| {
+                view.move_word(true, false, cx);
+            }))
+            .on_action(cx.listener(|view, _: &MoveToNextWord, _, cx| {
+                view.move_word(false, false, cx);
+            }))
+            .on_action(cx.listener(|view, _: &SelectToPreviousWordStart, _, cx| {
+                view.move_word(true, true, cx);
+            }))
+            .on_action(cx.listener(|view, _: &SelectToNextWordEnd, _, cx| {
+                view.move_word(false, true, cx);
+            }))
+            .on_action(cx.listener(|view, _: &MoveToStart, _, cx| {
+                view.move_document_boundary(false, false, cx);
+            }))
+            .on_action(cx.listener(|view, _: &MoveToEnd, _, cx| {
+                view.move_document_boundary(true, false, cx);
+            }))
+            .on_action(cx.listener(|view, _: &SelectToStart, _, cx| {
+                view.move_document_boundary(false, true, cx);
+            }))
+            .on_action(cx.listener(|view, _: &SelectToEnd, _, cx| {
+                view.move_document_boundary(true, true, cx);
             }))
             .on_action(cx.listener(|view, _: &Backspace, _, cx| view.backspace(cx)))
             .on_action(cx.listener(|view, _: &Delete, _, cx| view.delete(cx)))

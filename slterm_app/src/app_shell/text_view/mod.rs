@@ -30,6 +30,8 @@ gpui::actions!(
         SelectRight,
         SelectUp,
         SelectDown,
+        SelectPageUp,
+        SelectPageDown,
         SaveFile,
         SaveAsFile,
         FindEditor,
@@ -112,9 +114,10 @@ pub(crate) fn key_bindings() -> Vec<gpui::KeyBinding> {
     };
     use gpui::KeyBinding;
     use gpui_component::input::{
-        Backspace, Copy, Delete, Enter, MoveDown, MoveLeft, MoveRight, MoveToEndOfLine,
-        MoveToStartOfLine, MoveUp, Paste, Redo, SelectAll, SelectToEndOfLine, SelectToStartOfLine,
-        Undo,
+        Backspace, Copy, Delete, Enter, MoveDown, MoveLeft, MovePageDown, MovePageUp, MoveRight,
+        MoveToEnd, MoveToEndOfLine, MoveToNextWord, MoveToPreviousWord, MoveToStart,
+        MoveToStartOfLine, MoveUp, Paste, Redo, SelectAll, SelectToEnd, SelectToEndOfLine,
+        SelectToNextWordEnd, SelectToPreviousWordStart, SelectToStart, SelectToStartOfLine, Undo,
     };
 
     const CONTEXT: &str = TEXT_VIEW_CONTEXT;
@@ -133,6 +136,18 @@ pub(crate) fn key_bindings() -> Vec<gpui::KeyBinding> {
         KeyBinding::new("end", MoveToEndOfLine, Some(CONTEXT)),
         KeyBinding::new("shift-home", SelectToStartOfLine, Some(CONTEXT)),
         KeyBinding::new("shift-end", SelectToEndOfLine, Some(CONTEXT)),
+        KeyBinding::new("pageup", MovePageUp, Some(CONTEXT)),
+        KeyBinding::new("pagedown", MovePageDown, Some(CONTEXT)),
+        KeyBinding::new("shift-pageup", SelectPageUp, Some(CONTEXT)),
+        KeyBinding::new("shift-pagedown", SelectPageDown, Some(CONTEXT)),
+        KeyBinding::new("ctrl-left", MoveToPreviousWord, Some(CONTEXT)),
+        KeyBinding::new("ctrl-right", MoveToNextWord, Some(CONTEXT)),
+        KeyBinding::new("ctrl-shift-left", SelectToPreviousWordStart, Some(CONTEXT)),
+        KeyBinding::new("ctrl-shift-right", SelectToNextWordEnd, Some(CONTEXT)),
+        KeyBinding::new("ctrl-home", MoveToStart, Some(CONTEXT)),
+        KeyBinding::new("ctrl-end", MoveToEnd, Some(CONTEXT)),
+        KeyBinding::new("ctrl-shift-home", SelectToStart, Some(CONTEXT)),
+        KeyBinding::new("ctrl-shift-end", SelectToEnd, Some(CONTEXT)),
         KeyBinding::new("backspace", Backspace, Some(CONTEXT)),
         KeyBinding::new("delete", Delete, Some(CONTEXT)),
         KeyBinding::new(
@@ -155,6 +170,9 @@ pub(crate) fn key_bindings() -> Vec<gpui::KeyBinding> {
         KeyBinding::new("ctrl-z", Undo, Some(CONTEXT)),
         KeyBinding::new("ctrl-y", Redo, Some(CONTEXT)),
         KeyBinding::new("ctrl-shift-z", Redo, Some(CONTEXT)),
+        // 标准剪贴板键；Shift 变体保留为别名。终端上下文不绑定 Ctrl+C。
+        KeyBinding::new("ctrl-c", Copy, Some(CONTEXT)),
+        KeyBinding::new("ctrl-v", Paste, Some(CONTEXT)),
         KeyBinding::new("ctrl-shift-c", Copy, Some(CONTEXT)),
         KeyBinding::new("ctrl-shift-v", Paste, Some(CONTEXT)),
         KeyBinding::new("ctrl-s", SaveFile, Some(CONTEXT)),
@@ -214,9 +232,33 @@ mod keyboard_context_tests {
 
         let interrupt = [Keystroke::parse("ctrl-c").unwrap()];
         let (bindings, _) = keymap.bindings_for_input(&interrupt, &document);
+        assert_eq!(bindings.len(), 1, "编辑器必须支持标准 Ctrl+C");
+        assert!(
+            bindings[0].action().as_any().is::<Copy>(),
+            "Ctrl+C 在编辑器必须命中复制动作"
+        );
+        let (bindings, _) = keymap.bindings_for_input(&interrupt, &terminal);
         assert!(
             bindings.is_empty(),
-            "Ctrl+C 不得进入文本视图绑定，必须保留终端中断语义"
+            "Ctrl+C 在终端上下文必须零绑定，保留中断语义"
+        );
+        let word = [Keystroke::parse("ctrl-right").unwrap()];
+        let (bindings, _) = keymap.bindings_for_input(&word, &document);
+        assert_eq!(bindings.len(), 1, "编辑器必须绑定 Ctrl+Right");
+        assert!(
+            bindings[0]
+                .action()
+                .as_any()
+                .is::<gpui_component::input::MoveToNextWord>()
+        );
+        let paste = [Keystroke::parse("ctrl-v").unwrap()];
+        let (bindings, _) = keymap.bindings_for_input(&paste, &document);
+        assert_eq!(bindings.len(), 1, "编辑器必须支持标准 Ctrl+V");
+        assert!(
+            bindings[0]
+                .action()
+                .as_any()
+                .is::<gpui_component::input::Paste>()
         );
 
         let save_as = [Keystroke::parse("ctrl-shift-s").unwrap()];

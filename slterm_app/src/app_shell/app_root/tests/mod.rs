@@ -63,6 +63,7 @@ mod sidebar_drag;
 mod startup_geometry;
 mod tabs;
 mod taskbar;
+mod terminal_close_confirm;
 mod terminal_cwd;
 mod terminal_reconnect;
 mod terminal_restore;

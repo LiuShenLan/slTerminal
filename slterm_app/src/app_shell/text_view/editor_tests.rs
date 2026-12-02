@@ -19,6 +19,7 @@ use uuid::Uuid;
 include!("editor_tests/wrap.rs");
 include!("editor_tests/search.rs");
 include!("editor_tests/capabilities.rs");
+include!("editor_tests/interaction.rs");
 
 use super::{
     DocumentEditRequest, DocumentEditResponse, DocumentTextSnapshot, DocumentTextView,
@@ -1642,41 +1643,6 @@ fn composition_blocks_keyboard_editing_and_history(cx: &mut TestAppContext) {
             });
             assert_eq!(host.text(), "x");
         })
-        .unwrap();
-}
-
-#[gpui::test]
-fn clipboard_shortcuts_copy_and_paste_unicode_text(cx: &mut TestAppContext) {
-    cx.update(|cx| {
-        gpui_component::init(cx);
-        crate::app_shell::theme::apply_dark_theme(cx);
-        crate::app_shell::text_view::init(cx);
-    });
-    let window = cx.add_window(|_, cx| Host::new("a😀b", false, cx));
-    window
-        .update(cx, |host, window, cx| {
-            let focus = host.view.read(cx).focus.clone();
-            window.focus(&focus, cx);
-            host.view.update(cx, |view, cx| {
-                view.set_selected_text_range(1..3, window, cx);
-            });
-        })
-        .unwrap();
-    let mut visual = gpui::VisualTestContext::from_window(window.into(), cx);
-    visual.run_until_parked();
-    visual.simulate_keystrokes("ctrl-shift-c");
-    window
-        .update(cx, |_, _, cx| {
-            assert_eq!(
-                cx.read_from_clipboard().and_then(|item| item.text()),
-                Some("😀".to_owned())
-            );
-            cx.write_to_clipboard(gpui::ClipboardItem::new_string("中\r\nx".to_owned()));
-        })
-        .unwrap();
-    visual.simulate_keystrokes("ctrl-shift-v");
-    window
-        .update(cx, |host, _, _| assert_eq!(host.text(), "a中\nxb"))
         .unwrap();
 }
 

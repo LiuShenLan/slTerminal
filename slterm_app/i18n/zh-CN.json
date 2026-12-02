@@ -1168,6 +1168,10 @@
   "terminal": {
     "close_busy_title": "关闭运行中的 pane？",
     "close_busy_detail": "该 pane 仍有任务在运行，关闭会终止其中的进程。",
+    "close_busy_detail_many": "以下终端仍有任务在运行，关闭会终止其中的进程。",
+    "close_busy_agent_working": "Agent 正在运行",
+    "close_busy_agent_blocked": "Agent 等待输入",
+    "close_busy_child_processes": "有子进程在运行",
     "close_busy_confirm": "仍然关闭"
   },
   "startup_diagnostics": {

@@ -21,6 +21,13 @@ use super::commands::AppRootError;
 use super::task_service::{CancellationToken, TaskId};
 use super::terminal_close::{PtyStopObservation, close_fingerprint, same_close_fact};
 
+/// 组内关闭目标：模式与组身份共同决定关闭集合。
+#[derive(Clone, Copy)]
+pub(super) struct GroupCloseTarget {
+    pub(super) group_id: PanelGroupId,
+    pub(super) mode: GroupCloseMode,
+}
+
 /// 批量关闭的文档决定与 Hooks 处置状态；两者必须一起传递。
 struct CloseDecisions {
     documents: BTreeMap<DocumentId, CloseDecision>,
@@ -62,8 +69,10 @@ impl AppRoot {
         cx: &mut Context<'_, Self>,
     ) -> Result<(), AppRootError> {
         self.close_group_from_request(
-            group_id,
-            GroupCloseMode::Others,
+            GroupCloseTarget {
+                group_id,
+                mode: GroupCloseMode::Others,
+            },
             document_decisions,
             false,
             window,
@@ -79,8 +88,10 @@ impl AppRoot {
         cx: &mut Context<'_, Self>,
     ) -> Result<(), AppRootError> {
         self.close_group_from_request(
-            group_id,
-            GroupCloseMode::All,
+            GroupCloseTarget {
+                group_id,
+                mode: GroupCloseMode::All,
+            },
             document_decisions,
             false,
             window,
@@ -90,13 +101,37 @@ impl AppRoot {
 
     pub(super) fn close_group_from_request(
         &mut self,
-        group_id: PanelGroupId,
-        mode: GroupCloseMode,
+        target: GroupCloseTarget,
         document_decisions: BTreeMap<DocumentId, CloseDecision>,
         hooks_decided: bool,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> Result<(), AppRootError> {
+        self.close_group_gated(target, document_decisions, hooks_decided, false, window, cx)
+    }
+
+    /// 用户已确认运行中终端后的续链入口；决定与 Hooks 状态原样带回。
+    pub(super) fn close_group_after_running_confirm(
+        &mut self,
+        target: GroupCloseTarget,
+        document_decisions: BTreeMap<DocumentId, CloseDecision>,
+        hooks_decided: bool,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) -> Result<(), AppRootError> {
+        self.close_group_gated(target, document_decisions, hooks_decided, true, window, cx)
+    }
+
+    fn close_group_gated(
+        &mut self,
+        target: GroupCloseTarget,
+        document_decisions: BTreeMap<DocumentId, CloseDecision>,
+        hooks_decided: bool,
+        running_confirmed: bool,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) -> Result<(), AppRootError> {
+        let GroupCloseTarget { group_id, mode } = target;
         self.ensure_not_closing()?;
         if let Some(terminal_id) = self.oldest_unresolved_terminal_close_failure() {
             return self.close_terminal(terminal_id, window, cx).map(|_| ());
@@ -161,6 +196,23 @@ impl AppRoot {
                 return Ok(());
             }
         }
+        // 运行中终端按成员聚合一次确认；决定面已完成后才询问进程终止。
+        if !running_confirmed {
+            let busy = self.busy_terminals_for_views(&closing, cx);
+            if !busy.is_empty() {
+                return self.open_terminal_close_confirm(
+                    busy,
+                    super::TerminalCloseResume::Group {
+                        group_id,
+                        mode,
+                        document_decisions,
+                        hooks_decided,
+                    },
+                    window,
+                    cx,
+                );
+            }
+        }
 
         self.begin_views_close(
             project_id,
@@ -181,6 +233,30 @@ impl AppRoot {
         view: ViewKey,
         document_decisions: BTreeMap<DocumentId, CloseDecision>,
         hooks_decided: bool,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) -> Result<(), AppRootError> {
+        self.close_view_gated(view, document_decisions, hooks_decided, false, window, cx)
+    }
+
+    /// 用户已确认运行中终端后的续链入口；决定与 Hooks 状态原样带回。
+    pub(super) fn close_view_after_running_confirm(
+        &mut self,
+        view: ViewKey,
+        document_decisions: BTreeMap<DocumentId, CloseDecision>,
+        hooks_decided: bool,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) -> Result<(), AppRootError> {
+        self.close_view_gated(view, document_decisions, hooks_decided, true, window, cx)
+    }
+
+    fn close_view_gated(
+        &mut self,
+        view: ViewKey,
+        document_decisions: BTreeMap<DocumentId, CloseDecision>,
+        hooks_decided: bool,
+        running_confirmed: bool,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> Result<(), AppRootError> {
@@ -217,6 +293,22 @@ impl AppRoot {
                     cx,
                 )?;
                 return Ok(());
+            }
+        }
+        // 运行中终端先确认；决定面已完成后才询问进程终止。
+        if !running_confirmed {
+            let busy = self.busy_terminals_for_views(std::slice::from_ref(&view), cx);
+            if !busy.is_empty() {
+                return self.open_terminal_close_confirm(
+                    busy,
+                    super::TerminalCloseResume::View {
+                        view,
+                        document_decisions,
+                        hooks_decided,
+                    },
+                    window,
+                    cx,
+                );
             }
         }
         self.begin_views_close(

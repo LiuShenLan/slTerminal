@@ -1409,7 +1409,7 @@ impl AppRoot {
     }
 
     /// 只读真实 GPUI 焦点，不推进投影、代次或普通写；供关闭重试保留目标语义。
-    fn actual_focused_terminal(&self, window: &Window, cx: &App) -> Option<TerminalId> {
+    pub(super) fn actual_focused_terminal(&self, window: &Window, cx: &App) -> Option<TerminalId> {
         let focused = window.focused(cx)?;
         self.projects.values().find_map(|project| {
             project.read(cx).panels.values().find_map(|panel| {
@@ -1598,55 +1598,6 @@ impl AppRoot {
         self.commit_project_snapshot(candidate, cx);
         cx.notify();
         Ok(())
-    }
-
-    pub(super) fn close_focused_terminal_from_request(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<'_, Self>,
-    ) -> Result<TerminalRecord, AppRootError> {
-        self.ensure_not_closing()?;
-        if let Some(terminal_id) = self.oldest_unresolved_terminal_close_failure() {
-            return self.close_terminal(terminal_id, window, cx);
-        }
-        if let Some(terminal_id) = self.actual_focused_terminal(window, cx)
-            && self.terminal_closes.contains_key(&terminal_id)
-        {
-            return self.close_terminal(terminal_id, window, cx);
-        }
-        self.ensure_project_snapshot_recovery_allowed()?;
-        self.ensure_project_snapshot_command_allowed()?;
-        self.terminal_close_store_epoch()?;
-        self.sync_focus(window, cx);
-        let project_id = self.active_project()?;
-        let panel_id = self
-            .focused_panel(project_id, cx)
-            .ok_or(AppRootError::MissingPanel)?;
-        let terminal_id = self
-            .terminal_identity(panel_id, cx)
-            .filter(|terminal_id| {
-                self.snapshot
-                    .terminal(*terminal_id)
-                    .is_some_and(|record| record.project_id() == project_id)
-            })
-            .ok_or(AppRootError::MissingPanel)?;
-        self.close_terminal(terminal_id, window, cx)
-    }
-
-    pub(crate) fn close_terminal(
-        &mut self,
-        id: TerminalId,
-        window: &mut Window,
-        cx: &mut Context<'_, Self>,
-    ) -> Result<TerminalRecord, AppRootError> {
-        if let Some(batch_id) = self.terminal_close_batch_members.get(&id).copied() {
-            return self.close_batch_member(batch_id, id, cx);
-        }
-        if self.project_writer.is_none() {
-            self.close_terminal_in_memory(id, window, cx)
-        } else {
-            self.close_terminal_persisted(id, window, cx)
-        }
     }
 
     pub(crate) fn activate_terminal(

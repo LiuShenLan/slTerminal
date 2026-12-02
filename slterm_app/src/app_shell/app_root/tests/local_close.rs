@@ -1340,7 +1340,10 @@ fn focused_close_uses_actual_focus_instead_of_stale_projection(cx: &mut TestAppC
             root.close_focused_terminal_from_request(window, cx)
         })
     });
-    assert_eq!(closed.unwrap().id(), terminal_id(TERMINAL_B));
+    assert_eq!(
+        closed.unwrap().expect("空闲终端必须直接关闭").id(),
+        terminal_id(TERMINAL_B)
+    );
     window.run_until_parked();
 
     root.read_with(cx, |root, cx| {
@@ -1406,6 +1409,7 @@ fn assert_epoch_rejection_has_no_side_effects(cx: &mut TestAppContext, focused: 
         root.update(cx, |root, cx| {
             if focused {
                 root.close_focused_terminal_from_request(window, cx)
+                    .map(|record| record.expect("代次拒绝必须先于关闭确认"))
             } else {
                 root.close_terminal(terminal_id(TERMINAL_B), window, cx)
             }
