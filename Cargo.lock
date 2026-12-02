@@ -2742,7 +2742,7 @@ dependencies = [
 [[package]]
 name = "gpui-component"
 version = "0.5.2"
-source = "git+https://github.com/LiuShenLan/gpui-kit?rev=f9dde8c3e12d213bdf64346779cd5ee4d992aa4d#f9dde8c3e12d213bdf64346779cd5ee4d992aa4d"
+source = "git+https://github.com/LiuShenLan/gpui-kit?rev=d9a130137a35b5a975964dcd2e74a0b8a1e740f5#d9a130137a35b5a975964dcd2e74a0b8a1e740f5"
 dependencies = [
  "aho-corasick",
  "anyhow",
@@ -2790,7 +2790,7 @@ dependencies = [
 [[package]]
 name = "gpui-component-assets"
 version = "0.5.1"
-source = "git+https://github.com/LiuShenLan/gpui-kit?rev=f9dde8c3e12d213bdf64346779cd5ee4d992aa4d#f9dde8c3e12d213bdf64346779cd5ee4d992aa4d"
+source = "git+https://github.com/LiuShenLan/gpui-kit?rev=d9a130137a35b5a975964dcd2e74a0b8a1e740f5#d9a130137a35b5a975964dcd2e74a0b8a1e740f5"
 dependencies = [
  "anyhow",
  "gpui",
@@ -2804,7 +2804,7 @@ dependencies = [
 [[package]]
 name = "gpui-component-macros"
 version = "0.5.1"
-source = "git+https://github.com/LiuShenLan/gpui-kit?rev=f9dde8c3e12d213bdf64346779cd5ee4d992aa4d#f9dde8c3e12d213bdf64346779cd5ee4d992aa4d"
+source = "git+https://github.com/LiuShenLan/gpui-kit?rev=d9a130137a35b5a975964dcd2e74a0b8a1e740f5#d9a130137a35b5a975964dcd2e74a0b8a1e740f5"
 dependencies = [
  "proc-macro2",
  "quote",
