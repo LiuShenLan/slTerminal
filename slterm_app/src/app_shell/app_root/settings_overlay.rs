@@ -1085,6 +1085,24 @@ impl SettingsView {
                                 .child(language.text(description)),
                         )
                     })
+                    .when(matches!(key, "font_size" | "editor_font_size"), |element| {
+                        match effective_font_size_text(
+                            language,
+                            current.and_then(value_number),
+                            ui::ui_scale(),
+                        ) {
+                            Some(text) => element.child(
+                                div()
+                                    .text_xs()
+                                    .text_color(cx.theme().muted_foreground)
+                                    .debug_selector(move || {
+                                        format!("settings-field-{key}-effective")
+                                    })
+                                    .child(text),
+                            ),
+                            None => element,
+                        }
+                    })
                     .when(invalid, |element| {
                         element.child(
                             div()
@@ -1140,6 +1158,20 @@ fn value_number(value: &Value) -> Option<f64> {
         Value::String(text) => text.parse().ok(),
         _ => None,
     }
+}
+
+/// 字号字段的有效值提示：基准 × 界面缩放；无基准值时不展示。
+pub(super) fn effective_font_size_text(
+    language: crate::i18n::UiLanguage,
+    base: Option<f64>,
+    scale: f32,
+) -> Option<String> {
+    let base = base?;
+    let size = format_number(base * f64::from(scale));
+    Some(language.format(
+        crate::i18n::Message::SettingsAppearanceEffectiveFontSize,
+        &[("size", &size)],
+    ))
 }
 
 fn format_number(number: f64) -> String {

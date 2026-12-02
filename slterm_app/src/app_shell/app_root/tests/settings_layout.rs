@@ -113,3 +113,58 @@ fn settings_stepper_adjusts_with_arrow_keys(cx: &mut TestAppContext) {
     assert!(stepped, "Tab 必须到达步进器并允许 Up 调整");
     crate::app_shell::ui_scale::apply_percent(100.0);
 }
+
+/// 字号字段在基准值旁展示按界面缩放换算后的有效字号。
+#[gpui::test]
+fn font_size_fields_show_effective_scaled_value(cx: &mut TestAppContext) {
+    let (root, mut window, _state) = open_root(cx);
+    root.update(cx, |root, cx| {
+        root.apply_settings_field("font_size", Value::Number(15.0), cx);
+        root.apply_settings_field("editor_font_size", Value::Number(12.0), cx);
+        root.apply_settings_field("ui_scale", Value::Number(150.0), cx);
+    });
+    focus_workspace(&root, &mut window);
+    open_settings(&mut window);
+    draw_frame(&mut window);
+
+    assert!(
+        window
+            .debug_bounds("settings-field-font_size-effective")
+            .is_some(),
+        "终端字号必须展示有效字号"
+    );
+    assert!(
+        window
+            .debug_bounds("settings-field-editor_font_size-effective")
+            .is_some(),
+        "编辑器字号必须展示有效字号"
+    );
+    assert!(
+        window
+            .debug_bounds("settings-field-ui_scale-effective")
+            .is_none(),
+        "其他字段不得展示有效字号"
+    );
+    crate::app_shell::ui_scale::apply_percent(100.0);
+}
+
+/// 有效字号 = 基准 × 界面缩放，并去掉多余小数。
+#[test]
+fn effective_font_size_uses_base_times_scale() {
+    use crate::i18n::UiLanguage;
+
+    let language = UiLanguage::EnUs;
+    let text = super::super::settings_overlay::effective_font_size_text(language, Some(15.0), 1.5)
+        .expect("有基准值时必须给出有效字号");
+    assert!(
+        text.contains("22.5"),
+        "有效字号必须按 15 × 1.5 换算: {text}"
+    );
+    let whole = super::super::settings_overlay::effective_font_size_text(language, Some(12.0), 1.5)
+        .expect("有基准值时必须给出有效字号");
+    assert!(whole.contains("18"), "整数结果不得带小数: {whole}");
+    assert_eq!(
+        super::super::settings_overlay::effective_font_size_text(language, None, 1.5),
+        None
+    );
+}
