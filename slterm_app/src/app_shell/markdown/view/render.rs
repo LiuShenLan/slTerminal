@@ -1531,6 +1531,7 @@ fn collect_html_flow(
 }
 
 /// details 保留摘要与内容结构；closed 状态只显示摘要。
+#[allow(clippy::too_many_arguments)] // 渲染上下文与逐块计数器均是调用方状态的显式传递。
 fn html_details_element(
     element: &MarkdownHtmlElement,
     block: &MarkdownBlock,

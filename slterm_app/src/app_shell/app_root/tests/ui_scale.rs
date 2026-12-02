@@ -54,7 +54,7 @@ fn component_metrics_scale_with_the_ui_scale(cx: &mut TestAppContext) {
     let tab_bar: &'static str =
         Box::leak(format!("app-root-tab-bar-{}", group_id(GROUP_A)).into_boxed_str());
     let tab_before = window
-        .debug_bounds(&tab_bar)
+        .debug_bounds(tab_bar)
         .expect("页签栏必须绘制")
         .size
         .height;
@@ -86,7 +86,7 @@ fn component_metrics_scale_with_the_ui_scale(cx: &mut TestAppContext) {
     draw_frame(&mut window);
 
     let tab_after = window
-        .debug_bounds(&tab_bar)
+        .debug_bounds(tab_bar)
         .expect("缩放后页签栏必须绘制")
         .size
         .height;
