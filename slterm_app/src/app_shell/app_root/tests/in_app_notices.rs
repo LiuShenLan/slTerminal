@@ -67,6 +67,43 @@ fn process_errors_stay_in_app_until_dismissed(cx: &mut TestAppContext) {
     assert!(window.debug_bounds("in-app-notice").is_none());
 }
 
+/// 应用内通知的关闭入口必须可键盘到达并激活。
+#[gpui::test]
+fn in_app_notice_dismiss_is_keyboard_reachable(cx: &mut TestAppContext) {
+    let (root, mut window, _state) = open_root(cx);
+    cx.update(|cx| {
+        crate::notify::deliver_process_alert(
+            &Notification::ProcessAlert {
+                text: "keyboard-dismiss-error".to_owned(),
+                severity: AlertSeverity::Error,
+            },
+            cx,
+        );
+    });
+    root.update(cx, |root, cx| root.poll_in_app_notices(cx));
+    draw_frame(&mut window);
+    window.update(|window, cx| {
+        let focus = root.read(cx).workspace_focus.clone();
+        focus.focus(window, cx);
+    });
+    assert!(
+        window.debug_bounds("in-app-notice-dismiss").is_some(),
+        "通知关闭入口必须绘制"
+    );
+
+    let mut dismissed = false;
+    for _ in 0..80 {
+        window.simulate_keystrokes("tab");
+        window.simulate_keystrokes("space");
+        draw_frame(&mut window);
+        dismissed = root.read_with(cx, |root, _| root.in_app_notices.is_empty());
+        if dismissed {
+            break;
+        }
+    }
+    assert!(dismissed, "Tab 必须到达通知关闭入口并允许 Space 激活");
+}
+
 /// 危险协议被拒绝时进入应用内通知，且不携带 URL 或路径。
 #[gpui::test]
 fn rejected_markdown_link_shows_a_closed_reason(cx: &mut TestAppContext) {

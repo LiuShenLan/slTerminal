@@ -723,7 +723,7 @@ impl Render for AppRoot {
             // 模态层序：非模态设置浮层 → 应用内通知 → 对话框/决定面 → 菜单。
             // 焦点管理器同时只允许一个聚焦模态，同层内不存在多模态叠放。
             .children(self.render_settings_overlay(cx))
-            .children(self.render_in_app_notices(cx))
+            .children(self.render_in_app_notices(window, cx))
             .children(self.render_close_failure_entry(cx))
             .children(self.render_settings_import(cx))
             .children(self.render_update_prompt(cx))

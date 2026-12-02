@@ -46,3 +46,70 @@ fn settings_overlay_fits_a_narrow_window_at_high_scale(cx: &mut TestAppContext) 
     );
     crate::app_shell::ui_scale::apply_percent(100.0);
 }
+
+/// 自绘开关必须可聚焦并用 Enter/Space 激活。
+#[gpui::test]
+fn settings_toggle_activates_from_the_keyboard(cx: &mut TestAppContext) {
+    let (root, mut window, _state) = open_root(cx);
+    focus_workspace(&root, &mut window);
+    open_settings(&mut window);
+    draw_frame(&mut window);
+
+    let toggle = window
+        .debug_bounds("settings-field-background_image_cover_chrome-toggle")
+        .expect("外观页开关必须绘制");
+    window.simulate_click(toggle.center(), gpui::Modifiers::default());
+    draw_frame(&mut window);
+    let after_click = root.read_with(cx, |root, _| {
+        root.settings
+            .values()
+            .persisted_value("background_image_cover_chrome")
+            .cloned()
+    });
+    assert_eq!(after_click, Some(Value::Bool(true)), "点击必须切换开关");
+
+    window.simulate_keystrokes("space");
+    draw_frame(&mut window);
+    let after_space = root.read_with(cx, |root, _| {
+        root.settings
+            .values()
+            .persisted_value("background_image_cover_chrome")
+            .cloned()
+    });
+    assert_eq!(
+        after_space,
+        Some(Value::Bool(false)),
+        "Space 必须在聚焦的开关上再次切换"
+    );
+}
+
+/// 步进器必须可聚焦并用方向键调整。
+#[gpui::test]
+fn settings_stepper_adjusts_with_arrow_keys(cx: &mut TestAppContext) {
+    let (root, mut window, _state) = open_root(cx);
+    crate::app_shell::ui_scale::apply_percent(100.0);
+    focus_workspace(&root, &mut window);
+    open_settings(&mut window);
+    draw_frame(&mut window);
+
+    assert!(
+        window
+            .debug_bounds("settings-field-ui_scale-stepper")
+            .is_some(),
+        "界面缩放步进器必须绘制"
+    );
+    let mut stepped = false;
+    for _ in 0..80 {
+        window.simulate_keystrokes("tab");
+        window.simulate_keystrokes("up");
+        draw_frame(&mut window);
+        stepped = root.read_with(cx, |root, _| {
+            root.settings.values().persisted_value("ui_scale") == Some(&Value::Number(110.0))
+        });
+        if stepped {
+            break;
+        }
+    }
+    assert!(stepped, "Tab 必须到达步进器并允许 Up 调整");
+    crate::app_shell::ui_scale::apply_percent(100.0);
+}

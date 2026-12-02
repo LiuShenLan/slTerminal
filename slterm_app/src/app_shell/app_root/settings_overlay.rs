@@ -9,7 +9,7 @@ use std::time::Instant;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, App, AppContext as _, Context, Entity, EventEmitter, Focusable as _,
+    AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable as _,
     InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton, ParentElement as _, Render,
     StatefulInteractiveElement as _, Styled as _, Subscription, WeakEntity, Window, div, relative,
 };
@@ -644,7 +644,7 @@ impl SettingsView {
     fn render_page(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> AnyElement {
         if self.selected_page == SettingsPageId::AgentBasic {
             // 基础配置是结构化字段，但页级恢复默认仍复用统一页头入口。
-            let header = self.render_page_header(self.selected_page, cx);
+            let header = self.render_page_header(self.selected_page, window, cx);
             return div()
                 .flex()
                 .flex_col()
@@ -662,7 +662,7 @@ impl SettingsView {
             return self.render_background_tasks_page(cx);
         }
         if self.selected_page == SettingsPageId::PlanBalance {
-            let header = self.render_page_header(self.selected_page, cx);
+            let header = self.render_page_header(self.selected_page, window, cx);
             return div()
                 .flex()
                 .flex_col()
@@ -697,6 +697,7 @@ impl SettingsView {
             children.push(self.render_field(
                 field,
                 values.get(field.key).and_then(Option::as_ref),
+                window,
                 cx,
             ));
         }
@@ -713,7 +714,7 @@ impl SettingsView {
                     .into_any_element(),
             );
         }
-        let header = self.render_page_header(self.selected_page, cx);
+        let header = self.render_page_header(self.selected_page, window, cx);
         let active_theme_panel = (self.selected_page == SettingsPageId::Appearance)
             .then(|| {
                 let (name, fallback) = active_theme_display(&self.root, cx)?;
@@ -781,10 +782,27 @@ impl SettingsView {
             .into_any_element()
     }
 
+    /// 自绘控件的焦点句柄按稳定键持久化；重新渲染不得更换焦点身份。
+    pub(super) fn control_focus(
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+        key: impl Into<String>,
+    ) -> FocusHandle {
+        window
+            .use_keyed_state(
+                format!("settings-control-focus-{}", key.into()),
+                cx,
+                |_, cx| cx.focus_handle().tab_stop(true),
+            )
+            .read(cx)
+            .clone()
+    }
+
     fn render_field(
         &mut self,
         field: &'static SettingsFieldUi,
         current: Option<&Value>,
+        window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> AnyElement {
         let language = cx.global::<crate::app_shell::config::Settings>().language;
@@ -797,10 +815,15 @@ impl SettingsView {
             SettingsControl::Toggle => {
                 let enabled = matches!(current, Some(Value::Bool(true)));
                 let next = Value::Bool(!enabled);
+                let next_key = next.clone();
+                let focus = Self::control_focus(window, cx, format!("toggle-{key}"));
                 div()
                     .id(gpui::ElementId::Name(
                         format!("settings-toggle-{key}").into(),
                     ))
+                    .track_focus(&focus)
+                    .tab_stop(true)
+                    .focus_visible(|_| super::sidebar::side_button_focus_style(cx.theme().accent))
                     .w(ui::px(36.0))
                     .h(ui::px(20.0))
                     .rounded_full()
@@ -817,6 +840,11 @@ impl SettingsView {
                     })
                     .cursor_pointer()
                     .debug_selector(move || format!("settings-field-{key}-toggle"))
+                    .on_key_down(cx.listener(move |view, event: &KeyDownEvent, _, cx| {
+                        if matches!(event.keystroke.key.as_str(), "enter" | "space") {
+                            view.commit_field(key, next_key.clone(), cx);
+                        }
+                    }))
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |view, _, _, cx| view.commit_field(key, next.clone(), cx)),
@@ -851,10 +879,17 @@ impl SettingsView {
                         option.value,
                         &*self.windows,
                     );
+                    let focus = Self::control_focus(window, cx, format!("choice-{key}-{pill_key}"));
+                    let key_value = value.clone();
                     div()
                         .id(gpui::ElementId::Name(
                             format!("settings-choice-{key}-{pill_key}").into(),
                         ))
+                        .track_focus(&focus)
+                        .tab_stop(!disabled)
+                        .focus_visible(|_| {
+                            super::sidebar::side_button_focus_style(cx.theme().accent)
+                        })
                         .px_2()
                         .h(ui::px(22.0))
                         .flex()
@@ -875,12 +910,21 @@ impl SettingsView {
                         .debug_selector(move || format!("settings-choice-{key}-{pill_key}"))
                         .when(disabled, |pill| pill.opacity(0.4))
                         .when(!disabled, |pill| {
-                            pill.cursor_pointer().on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(move |view, _, _, cx| {
-                                    view.commit_field(key, value.clone(), cx)
-                                }),
-                            )
+                            pill.cursor_pointer()
+                                .on_key_down(cx.listener(
+                                    move |view, event: &KeyDownEvent, _, cx| {
+                                        if matches!(event.keystroke.key.as_str(), "enter" | "space")
+                                        {
+                                            view.commit_field(key, key_value.clone(), cx);
+                                        }
+                                    },
+                                ))
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(move |view, _, _, cx| {
+                                        view.commit_field(key, value.clone(), cx)
+                                    }),
+                                )
                         })
                         .child(label)
                 });
@@ -910,6 +954,10 @@ impl SettingsView {
                 };
                 let down = step_value(-1.0);
                 let up = step_value(1.0);
+                let focus = Self::control_focus(window, cx, format!("step-{key}"));
+                let focus_for_mouse = focus.clone();
+                let up_key = up.clone();
+                let down_key = down.clone();
                 div()
                     .flex()
                     .items_center()
@@ -938,10 +986,36 @@ impl SettingsView {
                     )
                     .child(
                         div()
+                            .id(gpui::ElementId::Name(
+                                format!("settings-step-value-{key}").into(),
+                            ))
+                            .track_focus(&focus)
+                            .tab_stop(true)
+                            .focus_visible(|_| {
+                                super::sidebar::side_button_focus_style(cx.theme().accent)
+                            })
+                            .debug_selector(move || format!("settings-field-{key}-stepper"))
                             .min_w(ui::px(44.0))
                             .text_center()
                             .text_sm()
                             .text_color(cx.theme().foreground)
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |_, _, window, cx| {
+                                    focus_for_mouse.focus(window, cx);
+                                }),
+                            )
+                            .on_key_down(cx.listener(move |view, event: &KeyDownEvent, _, cx| {
+                                match event.keystroke.key.as_str() {
+                                    "up" | "right" => {
+                                        view.commit_field(key, up_key.clone(), cx);
+                                    }
+                                    "down" | "left" => {
+                                        view.commit_field(key, down_key.clone(), cx);
+                                    }
+                                    _ => {}
+                                }
+                            }))
                             .child(display),
                     )
                     .child(
@@ -1193,13 +1267,34 @@ impl Render for SettingsView {
         });
         let selected = self.selected_page;
         let filtered = crate::settings_state::filter_settings_pages(&self.nav_query, language);
+        let import_focus = Self::control_focus(window, cx, "import");
+        let export_focus = Self::control_focus(window, cx, "export");
+        let restore_focus = Self::control_focus(window, cx, "restore-all");
+        let back_focus = Self::control_focus(window, cx, "back");
+        let nav_focus: Vec<(SettingsPageId, FocusHandle)> = SettingsPageId::ALL
+            .iter()
+            .map(|page| {
+                (
+                    *page,
+                    Self::control_focus(window, cx, format!("nav-{}", page.slug())),
+                )
+            })
+            .collect();
         let page_row = |page: SettingsPageId| {
             let is_selected = page == selected;
             let slug = page.slug();
+            let focus = nav_focus
+                .iter()
+                .find(|(candidate, _)| *candidate == page)
+                .map(|(_, focus)| focus.clone())
+                .expect("设置页焦点句柄必须已建立");
             div()
                 .id(gpui::ElementId::Name(
                     format!("settings-page-{slug}").into(),
                 ))
+                .track_focus(&focus)
+                .tab_stop(true)
+                .focus_visible(|_| super::sidebar::side_button_focus_style(cx.theme().accent))
                 .h(ui::px(24.0))
                 .px_2()
                 .flex()
@@ -1214,6 +1309,11 @@ impl Render for SettingsView {
                     element.text_color(cx.theme().muted_foreground)
                 })
                 .debug_selector(move || format!("settings-page-{slug}"))
+                .on_key_down(cx.listener(move |view, event: &KeyDownEvent, _, cx| {
+                    if matches!(event.keystroke.key.as_str(), "enter" | "space") {
+                        view.select_page(page, cx);
+                    }
+                }))
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(move |view, _, _, cx| view.select_page(page, cx)),
@@ -1337,8 +1437,20 @@ impl Render for SettingsView {
                     .when(self.overlay, |element| {
                         element.child(
                             div()
+                                .id("settings-back")
+                                .debug_selector(|| "settings-back".to_owned())
+                                .track_focus(&back_focus)
+                                .tab_stop(true)
+                                .focus_visible(|_| {
+                                    super::sidebar::side_button_focus_style(cx.theme().accent)
+                                })
                                 .text_color(cx.theme().accent)
                                 .cursor_pointer()
+                                .on_key_down(cx.listener(|_view, event: &KeyDownEvent, _, cx| {
+                                    if matches!(event.keystroke.key.as_str(), "enter" | "space") {
+                                        Self::request_close(cx);
+                                    }
+                                }))
                                 .on_mouse_down(
                                     MouseButton::Left,
                                     cx.listener(|_view, _event, _window, cx| {
@@ -1458,6 +1570,24 @@ impl Render for SettingsView {
                                 div()
                                     .id("settings-import")
                                     .debug_selector(|| "settings-import".to_owned())
+                                    .track_focus(&import_focus)
+                                    .tab_stop(true)
+                                    .focus_visible(|_| {
+                                        super::sidebar::side_button_focus_style(cx.theme().accent)
+                                    })
+                                    .on_key_down(cx.listener(
+                                        |view, event: &KeyDownEvent, window, cx| {
+                                            if matches!(
+                                                event.keystroke.key.as_str(),
+                                                "enter" | "space"
+                                            ) {
+                                                let root = view.root.clone();
+                                                let _ = root.update(cx, |root, cx| {
+                                                    root.start_import_settings(window, cx);
+                                                });
+                                            }
+                                        },
+                                    ))
                                     .mx_2()
                                     .mb_1()
                                     .px_2()
@@ -1484,6 +1614,24 @@ impl Render for SettingsView {
                                 div()
                                     .id("settings-export")
                                     .debug_selector(|| "settings-export".to_owned())
+                                    .track_focus(&export_focus)
+                                    .tab_stop(true)
+                                    .focus_visible(|_| {
+                                        super::sidebar::side_button_focus_style(cx.theme().accent)
+                                    })
+                                    .on_key_down(cx.listener(
+                                        |view, event: &KeyDownEvent, window, cx| {
+                                            if matches!(
+                                                event.keystroke.key.as_str(),
+                                                "enter" | "space"
+                                            ) {
+                                                let root = view.root.clone();
+                                                let _ = root.update(cx, |root, cx| {
+                                                    root.start_export_settings(window, cx);
+                                                });
+                                            }
+                                        },
+                                    ))
                                     .mx_2()
                                     .mb_1()
                                     .px_2()
@@ -1510,6 +1658,24 @@ impl Render for SettingsView {
                                 div()
                                     .id("settings-restore-all")
                                     .debug_selector(|| "settings-restore-all".to_owned())
+                                    .track_focus(&restore_focus)
+                                    .tab_stop(true)
+                                    .focus_visible(|_| {
+                                        super::sidebar::side_button_focus_style(cx.theme().accent)
+                                    })
+                                    .on_key_down(cx.listener(
+                                        |view, event: &KeyDownEvent, _, cx| {
+                                            if matches!(
+                                                event.keystroke.key.as_str(),
+                                                "enter" | "space"
+                                            ) {
+                                                let root = view.root.clone();
+                                                let _ = root.update(cx, |root, cx| {
+                                                    root.restore_all_settings_defaults(cx);
+                                                });
+                                            }
+                                        },
+                                    ))
                                     .mx_2()
                                     .mb_1()
                                     .px_2()
