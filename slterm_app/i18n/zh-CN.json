@@ -271,6 +271,8 @@
     "nav_add_project_hint": "Ctrl+Alt+O",
     "nav_add_project_busy": "正在选择项目目录…",
     "nav_projects_title": "项目",
+    "nav_filter_placeholder": "过滤项目…",
+    "nav_filter_empty": "没有匹配的项目",
     "nav_remove_project": "移除项目",
     "nav_add_failed_directory": "所选目录不可用。",
     "nav_add_failed_resolve": "无法解析所选目录。",

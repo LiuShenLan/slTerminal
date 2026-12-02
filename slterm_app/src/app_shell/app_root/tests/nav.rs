@@ -2,7 +2,7 @@
 
 use super::*;
 
-fn open_nav(
+pub(super) fn open_nav(
     root: &Entity<AppRoot>,
     window: &mut VisualTestContext,
     cx: &TestAppContext,

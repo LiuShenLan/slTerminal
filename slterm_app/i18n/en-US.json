@@ -271,6 +271,8 @@
     "nav_add_project_hint": "Ctrl+Alt+O",
     "nav_add_project_busy": "Choosing a project folder…",
     "nav_projects_title": "Projects",
+    "nav_filter_placeholder": "Filter projects…",
+    "nav_filter_empty": "No matching projects",
     "nav_remove_project": "Remove project",
     "nav_add_failed_directory": "The selected folder is unavailable.",
     "nav_add_failed_resolve": "The selected folder could not be resolved.",

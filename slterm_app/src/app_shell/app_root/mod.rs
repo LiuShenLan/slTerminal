@@ -38,6 +38,7 @@ mod language_selector;
 mod layout;
 mod markdown_links;
 mod nav;
+mod nav_header;
 mod nav_quarantine;
 pub(crate) mod navigation;
 mod panel_host;

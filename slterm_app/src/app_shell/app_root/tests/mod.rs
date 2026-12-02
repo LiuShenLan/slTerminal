@@ -27,6 +27,7 @@ mod layout;
 mod local_close;
 mod local_close_receipts;
 mod nav;
+mod nav_filter;
 mod nav_groups;
 mod nav_refresh;
 mod nav_rows;

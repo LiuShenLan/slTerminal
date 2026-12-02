@@ -15,9 +15,12 @@ use gpui_component::ActiveTheme as _;
 use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::menu::{PopupMenu, PopupMenuItem};
 use slterm_path::CanonicalPath;
-use slterm_workspace::{ProjectId, ProjectRootStatus, SideViewId};
+use slterm_workspace::{ProjectId, ProjectRootStatus};
 
 use super::AppRoot;
+use super::nav_header::{
+    NavFilterState, nav_add_button, nav_empty_state, nav_filter_empty_state, nav_row_matches,
+};
 use super::navigation::{self, deepest_project_for_cwd};
 use super::side_view::SideView;
 use super::task_service::{CancellationToken, TaskId};
@@ -35,12 +38,18 @@ pub(super) struct NavProjectRow {
 pub(super) struct NavRuntime {
     pub(super) projects: Vec<NavProjectRow>,
     /// 添加项目在途：顶部按钮与空态按钮共享同一禁用态。
-    adding: bool,
-    rename: Option<NavRenameState>,
+    pub(super) adding: bool,
+    pub(super) rename: Option<NavRenameState>,
+    /// 头部过滤框与查询；只影响展示与命中，不改项目注册或顺序。
+    pub(super) filter: Option<NavFilterState>,
+    pub(super) filter_query: String,
+    pub(super) scroll: gpui::ScrollHandle,
+    /// 下一次渲染请求把活动行滚入可见；成功后清除，避免锁住用户滚动。
+    pub(super) scroll_active: bool,
 }
 
-struct NavRenameState {
-    project_id: ProjectId,
+pub(super) struct NavRenameState {
+    pub(super) project_id: ProjectId,
     input: gpui::Entity<InputState>,
     _subscription: Subscription,
     /// 真实失焦取消；进入编辑时的还焦链抖动不触发。
@@ -75,93 +84,12 @@ impl NavRuntime {
             projects: Vec::new(),
             adding: false,
             rename: None,
+            filter: None,
+            filter_query: String::new(),
+            scroll: gpui::ScrollHandle::new(),
+            scroll_active: false,
         }
     }
-}
-
-fn nav_add_button(
-    label: String,
-    adding: bool,
-    window: &mut Window,
-    cx: &mut Context<'_, SideView>,
-) -> AnyElement {
-    let _ = window;
-    div()
-        .id("nav-add-project")
-        .debug_selector(|| "nav-add-project".to_owned())
-        .size(ui::px(20.0))
-        .flex()
-        .items_center()
-        .justify_center()
-        .rounded_md()
-        .text_sm()
-        .cursor_pointer()
-        .aria_label(label)
-        .when(adding, |button| button.opacity(0.45))
-        .when(!adding, |button| {
-            button.hover(|button| button.bg(cx.theme().sidebar_hover_bg()))
-        })
-        .on_mouse_down(
-            MouseButton::Left,
-            cx.listener(move |view, _, window, cx| {
-                if view.nav.as_ref().is_some_and(|runtime| runtime.adding) {
-                    return;
-                }
-                view.nav_start_add(window, cx);
-            }),
-        )
-        .child("+")
-        .into_any_element()
-}
-
-fn nav_empty_state(
-    language: crate::i18n::UiLanguage,
-    adding: bool,
-    window: &mut Window,
-    cx: &mut Context<'_, SideView>,
-) -> AnyElement {
-    let _ = window;
-    super::sidebar_ui::empty_state_container(cx)
-        .id("nav-empty")
-        .debug_selector(|| "nav-empty".to_owned())
-        .child(super::sidebar_ui::empty_state_icon_element(
-            SideViewId::Nav,
-            cx,
-        ))
-        .child(language.text(Message::SidebarNavEmptyProjects))
-        .child(
-            div()
-                .id("nav-empty-add")
-                .debug_selector(|| "nav-empty-add".to_owned())
-                .px_2()
-                .py_1()
-                .rounded_md()
-                .border_1()
-                .border_color(cx.theme().border)
-                .text_color(cx.theme().foreground)
-                .cursor_pointer()
-                .when(adding, |button| button.opacity(0.45))
-                .when(!adding, |button| {
-                    button.hover(|button| button.bg(cx.theme().sidebar_hover_bg()))
-                })
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(|view, _, window, cx| {
-                        if view.nav.as_ref().is_some_and(|runtime| runtime.adding) {
-                            return;
-                        }
-                        view.nav_start_add(window, cx);
-                    }),
-                )
-                .child(language.text(Message::SidebarNavAddProject)),
-        )
-        .child(
-            div()
-                .debug_selector(|| "nav-empty-hint".to_owned())
-                .text_xs()
-                .child(language.text(Message::SidebarNavAddProjectHint)),
-        )
-        .into_any_element()
 }
 
 /// 项目行 + 移除按钮；点击项目激活，点击 × 走统一移除命令。
@@ -170,6 +98,10 @@ pub(super) fn render_nav(
     window: &mut Window,
     cx: &mut Context<'_, SideView>,
 ) -> gpui::AnyElement {
+    if view.nav.is_none() {
+        return div().size_full().into_any_element();
+    }
+    view.ensure_nav_filter_input(window, cx);
     let Some(runtime) = &view.nav else {
         return div().size_full().into_any_element();
     };
@@ -178,10 +110,16 @@ pub(super) fn render_nav(
         .rename
         .as_ref()
         .map(|rename| (rename.project_id, rename.input.clone()));
+    let filter_input = runtime.filter.as_ref().map(|filter| filter.input.clone());
+    let scroll = runtime.scroll.clone();
+    let scroll_active = runtime.scroll_active;
+    let projects_empty = runtime.projects.is_empty();
     let language = cx.global::<crate::app_shell::config::Settings>().language;
+    let query = runtime.filter_query.trim().to_lowercase();
     let rows = runtime
         .projects
         .iter()
+        .filter(|row| nav_row_matches(&row.display_name, &query))
         .map(|row| {
             (
                 row.id,
@@ -222,16 +160,40 @@ pub(super) fn render_nav(
                 cx,
             )),
     );
+    if let Some(input) = filter_input {
+        panel = panel.child(
+            div()
+                .debug_selector(|| "nav-filter".to_owned())
+                .px_2()
+                .pb_1()
+                .flex_shrink_0()
+                .child(Input::new(&input).w_full()),
+        );
+    }
     if rows.is_empty() {
-        panel = panel.child(nav_empty_state(language, adding, window, cx));
+        panel = panel.child(if projects_empty {
+            nav_empty_state(language, adding, window, cx)
+        } else {
+            nav_filter_empty_state(language, cx)
+        });
     } else {
+        if scroll_active {
+            if let Some(index) = rows.iter().position(|row| row.2) {
+                scroll.scroll_to_item(index);
+            }
+            if let Some(runtime) = view.nav.as_mut() {
+                runtime.scroll_active = false;
+            }
+        }
         let mut list = div()
             .id("nav-list")
+            .debug_selector(|| "nav-list".to_owned())
             .flex()
             .flex_col()
             .flex_grow(1.0)
             .min_h_0()
             .overflow_y_scroll()
+            .track_scroll(&scroll)
             .text_sm();
         for (index, (id, display_name, active, root_status)) in rows.into_iter().enumerate() {
             let editing = rename
@@ -374,6 +336,7 @@ impl SideView {
         }) {
             runtime.rename = None;
         }
+        runtime.scroll_active = true;
         cx.notify();
     }
 
@@ -478,7 +441,7 @@ impl SideView {
         }
     }
 
-    fn nav_start_add(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+    pub(super) fn nav_start_add(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         let Some(root_handle) = self.root_handle.clone() else {
             return;
         };
