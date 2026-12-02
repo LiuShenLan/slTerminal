@@ -7,9 +7,9 @@
 //!
 //! 注册任务:
 //! - `agentScreenWatchdog`:1 Hz 屏幕看门狗与托盘快照同拍(订阅方 = workspace);
-//! - `autoUpdateCheck`:启动一次性更新检查,`interval_sec` 即启动延迟秒数
-//!   (12s 契约值);立即段(水合/缓存提示)不受延迟影响;
-//! - `autoUpdateDownload`:更新可用后的按需预取(订阅方 = workspace)。
+//! - `planBalance`:套餐余额周期查询。
+//!
+//! 自动更新由应用页字段唯一门控,不进入本注册表。
 //!
 //! 失败策略:单轮 Err/panic 记日志后释放闸门,下一轮照常排程;持久配置
 //! 绝不记录失败态,避免一次网络抖动把任务永久打瘫。配置写入只直写原子量,
@@ -17,14 +17,9 @@
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::time::Duration;
 
 /// 屏幕看门狗 + 托盘快照(同拍融合,见 `workspace::pumps`)。
 pub(crate) const AGENT_SCREEN_WATCHDOG: &str = "agentScreenWatchdog";
-/// 启动一次性更新检查。
-pub(crate) const AUTO_UPDATE_CHECK: &str = "autoUpdateCheck";
-/// 更新可用后的按需后台预取。
-pub(crate) const AUTO_UPDATE_DOWNLOAD: &str = "autoUpdateDownload";
 /// 套餐余额周期查询；调度与导航视图可见性无关。
 pub(crate) const PLAN_BALANCE: &str = "planBalance";
 /// 套餐周期契约单源；注册表与套餐服务共同引用。
@@ -111,27 +106,6 @@ pub(crate) static TASKS: &[TaskDef] = &[
         schedule: TaskSchedule::Interval,
     },
     TaskDef {
-        task_id: AUTO_UPDATE_CHECK,
-        title: "自动更新检查",
-        // Once 任务的 interval 字段承载启动延迟:12s 是契约值。
-        interval_min: 12,
-        interval_max: 12,
-        interval_default: 12,
-        enabled_default: true,
-        executor: None,
-        schedule: TaskSchedule::Once,
-    },
-    TaskDef {
-        task_id: AUTO_UPDATE_DOWNLOAD,
-        title: "后台下载更新安装包",
-        interval_min: 0,
-        interval_max: 0,
-        interval_default: 0,
-        enabled_default: true,
-        executor: None,
-        schedule: TaskSchedule::OnDemand,
-    },
-    TaskDef {
         task_id: PLAN_BALANCE,
         title: "套餐余额查询",
         interval_min: PLAN_BALANCE_INTERVAL_MIN_SEC,
@@ -148,10 +122,8 @@ pub(crate) static TASKS: &[TaskDef] = &[
 /// 进程单例是有意设计:任务开关/周期是设置页与全部调度方共享的同一运行值，
 /// 只能有一份；这里只存原子标量，不含线程、任务句柄或 I/O，生命周期等于进程。
 /// 启动 `reset_defaults` 复位，测试 `reset_for_test` 隔离；无 shutdown/join 对象。
-static RUNTIME_STORE: [TaskRuntime; 4] = [
+static RUNTIME_STORE: [TaskRuntime; 2] = [
     TaskRuntime::new(true, 1),
-    TaskRuntime::new(true, 12),
-    TaskRuntime::new(true, 0),
     TaskRuntime::new(true, PLAN_BALANCE_INTERVAL_DEFAULT_SEC),
 ];
 
@@ -212,11 +184,6 @@ pub(crate) fn segment_with_task_config(
         None => entries.push((task_id.to_owned(), config)),
     }
     Value::Object(entries)
-}
-
-/// 一次性启动任务的延迟(Once 任务的 `interval_sec` 即延迟秒数)。
-pub(crate) fn startup_delay(task_id: &str) -> Duration {
-    Duration::from_secs(interval_sec(task_id))
 }
 
 /// 是否仍有订阅者。驱动循环据此决定继续等待还是退出(归零即停)。
@@ -413,9 +380,8 @@ mod background_task_tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use super::{
-        AGENT_SCREEN_WATCHDOG, AUTO_UPDATE_CHECK, AUTO_UPDATE_DOWNLOAD, PLAN_BALANCE, RUNTIMES,
-        SETTINGS_KEY, TASKS, TaskRunOutcome, TaskSchedule, apply_config, begin, interval_sec,
-        reset_for_test, run_once, subscribe,
+        AGENT_SCREEN_WATCHDOG, PLAN_BALANCE, RUNTIMES, SETTINGS_KEY, TASKS, TaskRunOutcome,
+        TaskSchedule, apply_config, interval_sec, reset_for_test, run_once, subscribe,
     };
 
     fn counter() -> Arc<AtomicUsize> {
@@ -505,15 +471,7 @@ mod background_task_tests {
         reset_for_test();
         assert_eq!(TASKS.len(), RUNTIMES.len(), "注册表与运行时必须等长");
         let ids: Vec<_> = TASKS.iter().map(|def| def.task_id).collect();
-        assert_eq!(
-            ids,
-            [
-                AGENT_SCREEN_WATCHDOG,
-                AUTO_UPDATE_CHECK,
-                AUTO_UPDATE_DOWNLOAD,
-                PLAN_BALANCE
-            ]
-        );
+        assert_eq!(ids, [AGENT_SCREEN_WATCHDOG, PLAN_BALANCE]);
 
         let watchdog = &TASKS[0];
         assert_eq!(watchdog.schedule, TaskSchedule::Interval);
@@ -523,24 +481,8 @@ mod background_task_tests {
         assert!(watchdog.enabled_default);
         assert!(watchdog.executor.is_none(), "看门狗由 workspace 订阅自驱");
 
-        let check = &TASKS[1];
-        assert_eq!(check.schedule, TaskSchedule::Once);
-        assert_eq!(check.interval_min, 12);
-        assert_eq!(check.interval_default, 12);
-        assert_eq!(check.interval_max, 12);
-        assert_eq!(interval_sec(AUTO_UPDATE_CHECK), 12, "12s 启动延迟契约");
-        assert!(check.executor.is_none());
-        assert_eq!(
-            super::startup_delay(AUTO_UPDATE_CHECK),
-            std::time::Duration::from_secs(12)
-        );
-
-        let download = &TASKS[2];
-        assert_eq!(download.schedule, TaskSchedule::OnDemand);
-        assert!(download.executor.is_none());
-
         // 套餐周期契约单源：注册表与服务常量必须一致。
-        let plan = &TASKS[3];
+        let plan = &TASKS[1];
         assert_eq!(plan.interval_min, 30);
         assert_eq!(plan.interval_default, 60);
         assert_eq!(plan.interval_max, 3_600);
@@ -731,35 +673,6 @@ mod background_task_tests {
         );
     }
 
-    /// 一次性任务:完成（或失败）后不再重跑。
-    #[test]
-    fn once_task_runs_at_most_once() {
-        reset_for_test();
-        let _subscription = subscribe(AUTO_UPDATE_CHECK).expect("已注册");
-        let guard = begin(AUTO_UPDATE_CHECK).expect("首轮");
-        drop(guard);
-        assert!(
-            begin(AUTO_UPDATE_CHECK).is_none(),
-            "Once 任务完成后不得重跑"
-        );
-        assert_eq!(
-            run_once(AUTO_UPDATE_CHECK, || Ok(())),
-            TaskRunOutcome::Inactive
-        );
-    }
-
-    /// 按需任务:订阅是触发前提;守卫覆盖整轮,重叠触发跳过。
-    #[test]
-    fn on_demand_guard_blocks_overlapping_downloads() {
-        reset_for_test();
-        assert!(begin(AUTO_UPDATE_DOWNLOAD).is_none(), "无订阅不触发");
-        let _subscription = subscribe(AUTO_UPDATE_DOWNLOAD).expect("已注册");
-        let guard = begin(AUTO_UPDATE_DOWNLOAD).expect("首轮");
-        assert!(begin(AUTO_UPDATE_DOWNLOAD).is_none(), "在飞轮必须跳过");
-        drop(guard);
-        assert!(begin(AUTO_UPDATE_DOWNLOAD).is_some(), "轮末释放闸门");
-    }
-
     /// 集成：设置段提交后按新周期运行，禁用提交停止，与导航可见性无关。
     #[test]
     fn integration_plan_schedule() {
@@ -878,52 +791,5 @@ mod background_task_tests {
             "退出（订阅释放）后必须停止调度"
         );
         assert_eq!(ran, 1);
-    }
-}
-
-/// GPUI 虚拟时钟下的 12s 一次性延迟契约(物化 `startup_delay` 的时序语义)。
-#[cfg(all(test, feature = "gpui-test-support"))]
-mod startup_timing_tests {
-    use std::sync::Arc;
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::time::Duration;
-
-    use gpui::TestAppContext;
-
-    use super::{AUTO_UPDATE_CHECK, reset_for_test, run_once, startup_delay, subscribe};
-
-    #[gpui::test]
-    fn startup_once_task_fires_after_twelve_seconds_and_only_once(cx: &mut TestAppContext) {
-        reset_for_test();
-        let calls = Arc::new(AtomicUsize::new(0));
-        let subscription = subscribe(AUTO_UPDATE_CHECK).expect("已注册");
-        let delay = startup_delay(AUTO_UPDATE_CHECK);
-        let executor = cx.executor();
-        let timer = executor.clone();
-        let counter = calls.clone();
-        executor
-            .spawn(async move {
-                let _subscription = subscription;
-                timer.timer(delay).await;
-                let _ = run_once(AUTO_UPDATE_CHECK, || {
-                    counter.fetch_add(1, Ordering::SeqCst);
-                    Ok(())
-                });
-            })
-            .detach();
-
-        executor.advance_clock(Duration::from_secs(11));
-        executor.run_until_parked();
-        assert_eq!(
-            calls.load(Ordering::SeqCst),
-            0,
-            "11s 时不得提前触发启动检查"
-        );
-        executor.advance_clock(Duration::from_secs(1));
-        executor.run_until_parked();
-        assert_eq!(calls.load(Ordering::SeqCst), 1, "12s 到点必须触发一次");
-        executor.advance_clock(Duration::from_secs(12));
-        executor.run_until_parked();
-        assert_eq!(calls.load(Ordering::SeqCst), 1, "一次性任务不得重跑");
     }
 }

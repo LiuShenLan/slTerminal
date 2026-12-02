@@ -155,6 +155,8 @@ impl AppRoot {
                                     root.poll_document_autosave(cx);
                                     root.poll_settings_save(cx);
                                     root.poll_in_app_notices(cx);
+                                    root.retry_pending_update_prompt(window, cx);
+                                    root.refresh_update_download_progress(cx);
                                     if tray_tick.is_multiple_of(8) {
                                         root.poll_tray(cx);
                                     }

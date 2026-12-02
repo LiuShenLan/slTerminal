@@ -10,8 +10,20 @@ use gpui::{Context, Window};
 
 use super::AppRoot;
 use super::commands::AppRootError;
-use crate::update_check::UpdateAsset;
+use crate::update_check::{UpdateAsset, UpdateCheckResult};
+use crate::update_download::DownloadStatus;
 use crate::update_download::handoff::UpdateInstallGuard;
+
+/// 预约安装的启动结果：脏正文决定期间预约必须保留。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum UpdateInstallStart {
+    /// 关闭已开始或同步完成，预约保持待定。
+    Started,
+    /// 尚缺正文决定；预约保留，等待用户在决定面完成后继续。
+    NeedsDecision,
+    /// 关闭被明确拒绝且未开出决定面；预约已撤销。
+    Rejected,
+}
 
 /// 测试注入的预约端口；生产恒走真实分发形态与安装包就绪检查。
 #[cfg(all(test, feature = "gpui-test-support"))]
@@ -32,14 +44,14 @@ impl AppRoot {
     ///
     /// 返回 `true` 表示关闭已开始推进；`false` 表示关闭未开始（例如用户
     /// 取消），守卫保持待定，用户显式放弃时调用 [`Self::cancel_update_install`]。
-    #[allow(dead_code)] // 消费点 = 更新提示 UI 的后台准备回执接线。
     pub(crate) fn begin_update_install(
         &mut self,
-        asset: UpdateAsset,
+        result: UpdateCheckResult,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
-    ) -> Result<bool, AppRootError> {
+    ) -> Result<UpdateInstallStart, AppRootError> {
         self.ensure_not_closing()?;
+        let asset = result.asset.clone().ok_or(AppRootError::UpdateInstall)?;
         if self.update_install.is_some() {
             return Err(AppRootError::UpdateInstall);
         }
@@ -47,12 +59,46 @@ impl AppRoot {
             self.arm_update_install(&asset)
                 .map_err(|_| AppRootError::UpdateInstall)?,
         );
-        Ok(matches!(
-            self.request_close(window, cx),
-            super::CloseRequestResult::Completed
-                | super::CloseRequestResult::Started
-                | super::CloseRequestResult::Deferred
-        ))
+        match self.request_close(window, cx) {
+            super::CloseRequestResult::Completed | super::CloseRequestResult::Started => {
+                self.update_install_resume = None;
+                Ok(UpdateInstallStart::Started)
+            }
+            super::CloseRequestResult::Deferred => {
+                self.update_install_resume = None;
+                Ok(UpdateInstallStart::Started)
+            }
+            super::CloseRequestResult::Rejected(super::CloseRejectReason::DecisionRequired) => {
+                // 保存/丢弃决定尚未取得：预约保留，决定完成后继续。
+                self.update_install_resume = Some(result);
+                Ok(UpdateInstallStart::NeedsDecision)
+            }
+            super::CloseRequestResult::Rejected(_) => {
+                self.cancel_update_install();
+                Ok(UpdateInstallStart::Rejected)
+            }
+        }
+    }
+
+    /// 关闭决定被用户取消：撤销预约并恢复更新提示，明确安装未进行。
+    pub(super) fn cancel_update_install_and_reopen(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) -> Result<(), AppRootError> {
+        if self.update_install.is_none() {
+            return Ok(());
+        }
+        let result = self.update_install_resume.take();
+        self.cancel_update_install();
+        let Some(result) = result else {
+            return Ok(());
+        };
+        let stage = match result.asset.as_ref().map(crate::update_download::status) {
+            Some(DownloadStatus::Ready { .. }) => super::update_prompt::UpdateStage::Ready,
+            _ => super::update_prompt::UpdateStage::Available,
+        };
+        self.open_update_prompt(result, stage, window, cx)
     }
 
     /// 测试：替换预约端口；文件根由用例注入，不读写真实数据目录。
@@ -65,6 +111,7 @@ impl AppRoot {
     #[allow(dead_code)] // 消费点 = 更新提示 UI 的取消动作。
     pub(crate) fn cancel_update_install(&mut self) {
         self.update_install = None;
+        self.update_install_resume = None;
     }
 
     /// 统一关闭 Completed：保留预约，下次启动执行安装。

@@ -372,6 +372,10 @@ pub(crate) struct AppRoot {
     machine_key: String,
     /// 更新安装的关闭守卫；关闭完成前不留下安装预约。
     update_install: Option<crate::update_download::handoff::UpdateInstallGuard>,
+    /// 关闭决定期间保留的更新结果：取消关闭时恢复提示并撤销预约。
+    update_install_resume: Option<crate::update_check::UpdateCheckResult>,
+    /// 模态占用期间排队的更新结果：提示真正打开前不得写入 prompted。
+    pending_update_prompt: Option<crate::update_check::UpdateCheckResult>,
     /// 测试注入的预约端口：只写待定文件，绕过分发形态检查。
     #[cfg(all(test, feature = "gpui-test-support"))]
     update_install_arm_for_test: Option<update_install::UpdateInstallArmHook>,
@@ -1029,6 +1033,8 @@ impl AppRoot {
             resolved_shell_setting: None,
             machine_key: crate::platform::machine::machine_key(),
             update_install: None,
+            update_install_resume: None,
+            pending_update_prompt: None,
             #[cfg(all(test, feature = "gpui-test-support"))]
             update_install_arm_for_test: None,
             #[cfg(all(test, feature = "gpui-test-support"))]

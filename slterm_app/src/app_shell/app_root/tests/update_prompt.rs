@@ -163,7 +163,6 @@ fn update_install_waits_for_close_guard_on_dirty_document(cx: &mut TestAppContex
     let source = temp.path().join("note.txt");
     std::fs::write(&source, "old").unwrap();
     std::fs::create_dir_all(temp.path().join("updates")).unwrap();
-    let asset = update_result().asset.unwrap();
     let (root, mut window, _state) = open_root(cx);
     add_project(&root, &mut window, PROJECT_A, temp.path().to_str().unwrap());
     super::documents::open_document(
@@ -195,10 +194,16 @@ fn update_install_waits_for_close_guard_on_dirty_document(cx: &mut TestAppContex
 
     let started = window
         .update(|window, cx| {
-            root.update(cx, |root, cx| root.begin_update_install(asset, window, cx))
+            root.update(cx, |root, cx| {
+                root.begin_update_install(update_result(), window, cx)
+            })
         })
         .unwrap();
-    assert!(!started, "脏 Document 必须先取得关闭决定");
+    assert_eq!(
+        started,
+        crate::app_shell::app_root::update_install::UpdateInstallStart::NeedsDecision,
+        "脏 Document 必须先取得关闭决定"
+    );
     assert!(
         root.read_with(cx, |root, _| root.close_decision.is_some()),
         "关闭决定面必须出现"
@@ -219,9 +224,208 @@ fn update_install_waits_for_close_guard_on_dirty_document(cx: &mut TestAppContex
         !temp.path().join("updates/install-next.json").exists(),
         "取消关闭不得确认安装"
     );
-    root.update(cx, |root, _| root.cancel_update_install());
     assert!(
         !temp.path().join("updates/install-pending.json").exists(),
-        "显式放弃安装必须撤销待定预约"
+        "取消关闭必须撤销待定预约"
     );
+    draw_frame(&mut window);
+    assert!(
+        window.debug_bounds("update-prompt").is_some(),
+        "取消关闭后必须恢复更新提示，说明安装未进行"
+    );
+}
+
+/// 关闭决定完成后自动继续原预约：只有用户显式取消关闭才撤销预约。
+#[gpui::test]
+fn update_install_reservation_survives_completed_close_decision(cx: &mut TestAppContext) {
+    use super::close::application_markdown_fixture;
+    use crate::app_shell::app_root::close_decision::CloseDecisionChoice;
+    use crate::update_download::handoff::UpdateInstallGuard;
+
+    let mut fixture = application_markdown_fixture(cx, false);
+    std::fs::create_dir_all(fixture._temp.path().join("updates")).unwrap();
+    let updates_root = fixture._temp.path().to_path_buf();
+    fixture.root.update(cx, |root, _| {
+        root.set_update_install_arm_for_test(std::sync::Arc::new(move |asset| {
+            UpdateInstallGuard::arm_for_test(&updates_root, asset)
+        }));
+    });
+
+    let started = fixture
+        .window
+        .update(|window, cx| {
+            fixture.root.update(cx, |root, cx| {
+                root.begin_update_install(update_result(), window, cx)
+            })
+        })
+        .unwrap();
+    assert_eq!(
+        started,
+        crate::app_shell::app_root::update_install::UpdateInstallStart::NeedsDecision,
+        "脏 Document 必须先取得关闭决定"
+    );
+    assert!(
+        fixture
+            .root
+            .read_with(cx, |root, _| root.close_decision.is_some()),
+        "关闭决定面必须出现"
+    );
+
+    // 完成决定（丢弃）：关闭继续推进，预约不得被当作显式放弃。
+    fixture.window.update(|window, cx| {
+        fixture
+            .root
+            .update(cx, |root, cx| {
+                root.resolve_close_decision(CloseDecisionChoice::Discard, window, cx)
+            })
+            .unwrap();
+    });
+    fixture.window.run_until_parked();
+
+    assert!(
+        fixture
+            .root
+            .read_with(cx, |root, _| root.update_install.is_some()),
+        "决定完成后预约必须保留，只允许显式取消撤销"
+    );
+    assert!(
+        fixture
+            .root
+            .read_with(cx, |root, _| root.close_in_progress || root.close_completed),
+        "决定完成后必须继续原关闭链"
+    );
+    assert!(
+        !fixture
+            ._temp
+            .path()
+            .join("updates/install-next.json")
+            .exists(),
+        "关闭真正完成前不得留下安装授权"
+    );
+
+    drop(fixture.root);
+    cx.update(|_| {});
+    fixture
+        .runtime
+        .shutdown(ControlPlaneCleanup::Succeeded)
+        .unwrap();
+}
+
+/// 模态占用时更新提示必须排队：真正打开前不得写入 prompted。
+#[gpui::test]
+fn update_prompt_queues_while_modal_is_active_and_marks_only_after_opening(
+    cx: &mut TestAppContext,
+) {
+    crate::update_download::reset_session();
+    let version = "9.9.7".to_owned();
+    let (root, mut window, _state) = open_root(cx);
+    focus_workspace(&root, &mut window);
+    open_settings(&mut window);
+    draw_frame(&mut window);
+    let page = window.debug_bounds("settings-page-appearance").unwrap();
+    window.simulate_click(page.center(), Modifiers::default());
+    draw_frame(&mut window);
+    let open = window.debug_bounds("settings-open-theme-library").unwrap();
+    window.simulate_click(open.center(), Modifiers::default());
+    draw_frame(&mut window);
+    assert!(
+        window.debug_bounds("theme-library-dialog").is_some(),
+        "必须先占用一个模态"
+    );
+
+    let mut result = update_result();
+    result.latest = version.clone();
+    window.update(|window, cx| {
+        root.update(cx, |root, cx| root.on_update_available(result, window, cx));
+    });
+    assert!(
+        root.read_with(cx, |root, _| root.update_prompt.is_none()),
+        "模态占用时提示不得抢焦点"
+    );
+    assert!(
+        crate::update_check::should_prompt(&version),
+        "提示真正打开前不得登记 prompted"
+    );
+
+    window.simulate_keystrokes("escape");
+    draw_frame(&mut window);
+    assert!(window.debug_bounds("theme-library-dialog").is_none());
+    window.update(|window, cx| {
+        root.update(cx, |root, cx| root.retry_pending_update_prompt(window, cx));
+    });
+    draw_frame(&mut window);
+    assert!(
+        window.debug_bounds("update-prompt").is_some(),
+        "模态释放后必须打开排队提示"
+    );
+    for _ in 0..4 {
+        window.run_until_parked();
+        cx.run_until_parked();
+    }
+    assert!(
+        !crate::update_check::should_prompt(&version),
+        "提示打开后才能登记 prompted"
+    );
+}
+
+/// 下载阶段展示进度并可取消：取消后回到可再次下载状态。
+#[gpui::test]
+fn update_prompt_shows_download_progress_and_cancel_returns_to_available(cx: &mut TestAppContext) {
+    crate::update_download::reset_session();
+    let (root, mut window, _state) = open_root(cx);
+    let result = update_result();
+    let asset = result.asset.clone().unwrap();
+    crate::update_download::set_status_for_test(
+        &asset,
+        crate::update_download::DownloadStatus::Downloading {
+            downloaded: 50,
+            total: Some(100),
+        },
+    );
+    window.update(|window, cx| {
+        root.update(cx, |root, cx| root.on_update_available(result, window, cx));
+    });
+    draw_frame(&mut window);
+    assert!(
+        window.debug_bounds("update-downloading").is_some(),
+        "下载中必须显示进度"
+    );
+    assert!(
+        window.debug_bounds("update-cancel-download").is_some(),
+        "下载中必须提供取消"
+    );
+    assert!(
+        window.debug_bounds("update-download").is_none(),
+        "下载中不得重复提供下载按钮"
+    );
+
+    crate::update_download::set_status_for_test(
+        &asset,
+        crate::update_download::DownloadStatus::Downloading {
+            downloaded: 80,
+            total: Some(100),
+        },
+    );
+    root.update(cx, |root, cx| root.refresh_update_download_progress(cx));
+    assert_eq!(
+        root.read_with(cx, |root, _| root.update_download_progress_for_test()),
+        Some((80, Some(100))),
+        "进度必须从会话投影到提示面"
+    );
+
+    let cancel = window.debug_bounds("update-cancel-download").unwrap();
+    window.simulate_click(cancel.center(), Modifiers::default());
+    draw_frame(&mut window);
+    assert!(
+        window.debug_bounds("update-download").is_some(),
+        "取消后必须恢复可再次下载"
+    );
+    assert!(
+        matches!(
+            crate::update_download::status(&asset),
+            crate::update_download::DownloadStatus::Absent
+        ),
+        "取消必须作废下载会话"
+    );
+    crate::update_download::reset_session();
 }

@@ -35,12 +35,6 @@ impl SettingsView {
                 crate::background_tasks::AGENT_SCREEN_WATCHDOG => {
                     crate::i18n::Message::SettingsTasksAgentScreenWatchdog
                 }
-                crate::background_tasks::AUTO_UPDATE_CHECK => {
-                    crate::i18n::Message::SettingsTasksAutoUpdateCheck
-                }
-                crate::background_tasks::AUTO_UPDATE_DOWNLOAD => {
-                    crate::i18n::Message::SettingsTasksAutoUpdateDownload
-                }
                 crate::background_tasks::PLAN_BALANCE => {
                     crate::i18n::Message::SettingsTasksPlanBalance
                 }

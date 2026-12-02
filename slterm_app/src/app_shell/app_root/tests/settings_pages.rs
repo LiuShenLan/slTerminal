@@ -87,6 +87,21 @@ fn settings_background_tasks_toggle_applies_and_persists(cx: &mut TestAppContext
             .is_some(),
         "注册表任务必须逐行渲染"
     );
+    assert!(
+        window
+            .debug_bounds("settings-task-autoUpdateCheck")
+            .is_none()
+            && window
+                .debug_bounds("settings-task-autoUpdateDownload")
+                .is_none(),
+        "更新门控只在应用页，任务页不得重复出现更新行"
+    );
+    assert!(
+        window
+            .debug_bounds("settings-task-interval-autoUpdateCheck")
+            .is_none(),
+        "更新检查固定延迟不得提供可编辑周期"
+    );
 
     let before = crate::background_tasks::enabled(crate::background_tasks::PLAN_BALANCE);
     let toggle = window

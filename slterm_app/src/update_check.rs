@@ -143,11 +143,13 @@ impl UpdatePromptState {
     }
 }
 
+/// 启动检查延迟契约：应用页 `auto_check_updates` 开启后 12 秒联网检查一次。
+const STARTUP_CHECK_DELAY: std::time::Duration = std::time::Duration::from_secs(12);
+
 /// 启动检查入口(GPUI background executor 载体):结果经回调送回壳事件
 /// 队列(检查逻辑不依赖壳类型)。
 ///
-/// 注册表 `autoUpdateCheck` 是 Once 任务:订阅 + 重入闸门保证一次进程只跑
-/// 一轮,12s 延迟取注册表契约值(不另立常量)。顺序保持原启动线程语义:
+/// 应用页字段是唯一门控；一次性启动任务只在本进程运行一轮。顺序：
 /// hydrate 双证据恢复 → 缓存资产可装/失败未见过 → 提示 →
 /// `auto_check_updates` 闸门 → 延迟 → 联网检查。外部托管渠道直接退出。
 pub(crate) fn start_task(
@@ -157,24 +159,15 @@ pub(crate) fn start_task(
     if crate::platform::distribution::current().externally_managed() {
         return None;
     }
-    let subscription =
-        crate::background_tasks::subscribe(crate::background_tasks::AUTO_UPDATE_CHECK)?;
-    let delay = crate::background_tasks::startup_delay(crate::background_tasks::AUTO_UPDATE_CHECK);
     let timer = executor.clone();
     Some(executor.spawn(async move {
-        // 订阅与一次性闸门覆盖立即段和延迟段;失败/退出后不再重跑。
-        let _subscription = subscription;
-        let Some(_run) = crate::background_tasks::begin(crate::background_tasks::AUTO_UPDATE_CHECK)
-        else {
-            return;
-        };
         // 无网启动也能恢复上次就绪/失败态(cache + handoff 双证据)。
         crate::update_download::hydrate();
         deliver_cached(&mut deliver);
         if !crate::settings_store::load_runtime_settings().auto_check_updates {
             return;
         }
-        timer.timer(delay).await;
+        timer.timer(STARTUP_CHECK_DELAY).await;
         deliver_online(&mut deliver);
     }))
 }

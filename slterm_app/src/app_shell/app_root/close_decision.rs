@@ -208,6 +208,8 @@ impl AppRoot {
         cx.notify();
         close?;
         unregister?;
+        // 更新安装等待正文决定：取消必须撤销预约并恢复提示。
+        self.cancel_update_install_and_reopen(window, cx)?;
         Ok(())
     }
 
@@ -240,6 +242,8 @@ impl AppRoot {
             if self.force_exit_after_decisions {
                 self.cancel_force_exit();
             }
+            // 更新安装等待正文决定：取消关闭必须撤销预约并恢复提示。
+            self.cancel_update_install_and_reopen(window, cx)?;
             return Ok(());
         }
         if self.close_decision_is_stale(&host) {
@@ -317,6 +321,7 @@ impl AppRoot {
                         super::application_close::ApplicationCloseStart::Completed
                         | super::application_close::ApplicationCloseStart::Started,
                     ) => {
+                        self.update_install_resume = None;
                         if discard_hooks {
                             self.discard_all_hooks_drafts_for_close(cx);
                         }

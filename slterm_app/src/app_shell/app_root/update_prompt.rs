@@ -17,10 +17,10 @@ use crate::i18n::Message;
 use crate::update_check::{UpdateAsset, UpdateCheckResult};
 use crate::update_download::DownloadStatus;
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum UpdateStage {
     Available,
-    Downloading,
+    Downloading { downloaded: u64, total: Option<u64> },
     Ready,
     Failed(String),
 }
@@ -30,6 +30,38 @@ pub(super) struct UpdatePrompt {
     stage: UpdateStage,
     focus_handle: FocusHandle,
     registration: FocusRegistration,
+}
+
+/// 下载阶段文案：未知总长只显示已下载字节。
+fn download_progress_text(
+    language: crate::i18n::UiLanguage,
+    downloaded: u64,
+    total: Option<u64>,
+) -> String {
+    use crate::i18n::Message;
+    match total.filter(|total| *total > 0) {
+        Some(total) => {
+            let percent = downloaded.saturating_mul(100) / total;
+            if percent >= 1 || downloaded == 0 {
+                language.format(
+                    Message::UpdateDownloadingPercent,
+                    &[("percent", &percent.min(100).to_string())],
+                )
+            } else {
+                language.format(
+                    Message::UpdateDownloadingBytes,
+                    &[
+                        ("done", &downloaded.to_string()),
+                        ("total", &total.to_string()),
+                    ],
+                )
+            }
+        }
+        None => language.format(
+            Message::UpdateDownloadingUnknown,
+            &[("done", &downloaded.to_string())],
+        ),
+    }
 }
 
 impl AppRoot {
@@ -125,19 +157,14 @@ impl AppRoot {
         if !result.update_available {
             return;
         }
-        let version = result.latest.clone();
-        // 提示状态写盘是阻塞 I/O：只放后台，失败只记日志。
-        self.register_owned_task(TaskId::UpdatePromptMarkPrompted, cx, move || {
-            if let Err(error) = crate::update_check::mark_prompted(&version) {
-                log::warn!("更新提示状态写入失败: {error}");
-            }
-        });
         let stage = result
             .asset
             .as_ref()
             .map(|asset| match crate::update_download::status(asset) {
                 DownloadStatus::Ready { .. } => UpdateStage::Ready,
-                DownloadStatus::Downloading { .. } => UpdateStage::Downloading,
+                DownloadStatus::Downloading { downloaded, total } => {
+                    UpdateStage::Downloading { downloaded, total }
+                }
                 DownloadStatus::Failed(error) | DownloadStatus::InstallFailed(error) => {
                     UpdateStage::Failed(error)
                 }
@@ -145,9 +172,24 @@ impl AppRoot {
             })
             .unwrap_or(UpdateStage::Available);
         if let Err(error) = self.open_update_prompt(result.clone(), stage, window, cx) {
-            log::warn!("更新提示打开失败: {error:?}");
+            if matches!(
+                error,
+                super::commands::AppRootError::Focus(super::focus_manager::FocusError::ModalActive)
+            ) {
+                // 模态占用：排队等待，提示真正打开前不登记 prompted。
+                self.pending_update_prompt = Some(result);
+                log::debug!("更新提示等待模态释放");
+            } else {
+                log::warn!("更新提示打开失败: {error:?}");
+            }
             return;
         }
+        self.after_update_prompt_open(&result.latest, cx);
+        self.maybe_auto_download_update(window, cx);
+    }
+
+    /// 应用页自动下载开关是唯一门控；仅对可自动安装的可用资产生效。
+    fn maybe_auto_download_update(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         let auto_download = cx
             .try_global::<crate::app_shell::config::Settings>()
             .is_some_and(|settings| settings.auto_download_updates);
@@ -164,7 +206,64 @@ impl AppRoot {
         }
     }
 
-    fn open_update_prompt(
+    /// 提示真正打开后才登记 prompted，并按设置触发自动下载。
+    fn after_update_prompt_open(&mut self, version: &str, cx: &mut Context<'_, Self>) {
+        let version = version.to_owned();
+        // 提示状态写盘是阻塞 I/O：只放后台，失败只记日志。
+        self.register_owned_task(TaskId::UpdatePromptMarkPrompted, cx, move || {
+            if let Err(error) = crate::update_check::mark_prompted(&version) {
+                log::warn!("更新提示状态写入失败: {error}");
+            }
+        });
+    }
+
+    /// 事件泵节拍：模态释放后重试排队中的更新提示。
+    pub(super) fn retry_pending_update_prompt(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if self.pending_update_prompt.is_none()
+            || self.close_in_progress
+            || self.close_completed
+            || self.application_close.is_some()
+        {
+            return;
+        }
+        if self.update_prompt.is_some() {
+            return;
+        }
+        let Some(result) = self.pending_update_prompt.clone() else {
+            return;
+        };
+        let stage = match result.asset.as_ref().map(crate::update_download::status) {
+            Some(crate::update_download::DownloadStatus::Ready { .. }) => UpdateStage::Ready,
+            Some(crate::update_download::DownloadStatus::Downloading { downloaded, total }) => {
+                UpdateStage::Downloading { downloaded, total }
+            }
+            Some(crate::update_download::DownloadStatus::Failed(error))
+            | Some(crate::update_download::DownloadStatus::InstallFailed(error)) => {
+                UpdateStage::Failed(error)
+            }
+            _ => UpdateStage::Available,
+        };
+        match self.open_update_prompt(result.clone(), stage, window, cx) {
+            Ok(()) => {
+                self.pending_update_prompt = None;
+                self.after_update_prompt_open(&result.latest, cx);
+                self.maybe_auto_download_update(window, cx);
+            }
+            Err(super::commands::AppRootError::Focus(
+                super::focus_manager::FocusError::ModalActive,
+            )) => {}
+            Err(error) => {
+                self.pending_update_prompt = None;
+                log::warn!("更新提示重试打开失败: {error:?}");
+            }
+        }
+    }
+
+    pub(super) fn open_update_prompt(
         &mut self,
         result: UpdateCheckResult,
         stage: UpdateStage,
@@ -233,7 +332,10 @@ impl AppRoot {
         let Some(asset) = Self::update_asset(prompt) else {
             return;
         };
-        if matches!(prompt.stage, UpdateStage::Downloading | UpdateStage::Ready) {
+        if matches!(
+            prompt.stage,
+            UpdateStage::Downloading { .. } | UpdateStage::Ready
+        ) {
             return;
         }
         let task = TaskId::UpdateDownload;
@@ -253,7 +355,10 @@ impl AppRoot {
             }
         };
         if let Some(prompt) = self.update_prompt.as_mut() {
-            prompt.stage = UpdateStage::Downloading;
+            prompt.stage = UpdateStage::Downloading {
+                downloaded: 0,
+                total: None,
+            };
             cx.notify();
         }
         let executor = cx.background_executor().clone();
@@ -266,10 +371,10 @@ impl AppRoot {
                 });
                 cx.spawn(async move |this, cx| {
                     finished.await;
-                    let _ = window_handle.update(cx, |_, window, cx| {
+                    let _ = window_handle.update(cx, |_, _window, cx| {
                         let _ = this.update(cx, |root, cx| {
                             root.tasks.complete(task);
-                            root.finish_update_download(asset, window, cx);
+                            root.finish_update_download(asset, cx);
                         });
                     });
                 })
@@ -279,12 +384,7 @@ impl AppRoot {
         }
     }
 
-    fn finish_update_download(
-        &mut self,
-        asset: UpdateAsset,
-        _window: &mut Window,
-        cx: &mut Context<'_, Self>,
-    ) {
+    fn finish_update_download(&mut self, asset: UpdateAsset, cx: &mut Context<'_, Self>) {
         let status = crate::update_download::status(&asset);
         let Some(prompt) = self.update_prompt.as_mut() else {
             return;
@@ -294,9 +394,71 @@ impl AppRoot {
             DownloadStatus::Failed(error) | DownloadStatus::InstallFailed(error) => {
                 UpdateStage::Failed(error)
             }
-            DownloadStatus::Downloading { .. } => UpdateStage::Downloading,
+            DownloadStatus::Downloading { downloaded, total } => {
+                UpdateStage::Downloading { downloaded, total }
+            }
             DownloadStatus::Absent => UpdateStage::Available,
         };
+        cx.notify();
+    }
+
+    /// 事件泵节拍：把后台下载进度投影到提示面。
+    pub(super) fn refresh_update_download_progress(&mut self, cx: &mut Context<'_, Self>) {
+        let Some(prompt) = self.update_prompt.as_ref() else {
+            return;
+        };
+        if !matches!(prompt.stage, UpdateStage::Downloading { .. }) {
+            return;
+        }
+        let Some(asset) = Self::update_asset(prompt) else {
+            return;
+        };
+        let status = crate::update_download::status(&asset);
+        let Some(prompt) = self.update_prompt.as_mut() else {
+            return;
+        };
+        match status {
+            DownloadStatus::Downloading { downloaded, total } => {
+                let next = UpdateStage::Downloading { downloaded, total };
+                if prompt.stage != next {
+                    prompt.stage = next;
+                    cx.notify();
+                }
+            }
+            DownloadStatus::Ready { .. }
+            | DownloadStatus::Failed(_)
+            | DownloadStatus::InstallFailed(_)
+            | DownloadStatus::Absent => {
+                prompt.stage = match status {
+                    DownloadStatus::Ready { .. } => UpdateStage::Ready,
+                    DownloadStatus::Failed(error) | DownloadStatus::InstallFailed(error) => {
+                        UpdateStage::Failed(error)
+                    }
+                    _ => UpdateStage::Available,
+                };
+                cx.notify();
+            }
+        }
+    }
+
+    #[cfg(all(test, feature = "gpui-test-support"))]
+    pub(crate) fn update_download_progress_for_test(&self) -> Option<(u64, Option<u64>)> {
+        match self.update_prompt.as_ref()?.stage {
+            UpdateStage::Downloading { downloaded, total } => Some((downloaded, total)),
+            _ => None,
+        }
+    }
+
+    /// 取消下载：作废会话与后台任务登记，提示回到可再次下载。
+    pub(super) fn cancel_update_download(&mut self, cx: &mut Context<'_, Self>) {
+        let Some(prompt) = self.update_prompt.as_mut() else {
+            return;
+        };
+        if let Some(asset) = Self::update_asset(prompt) {
+            crate::update_download::cancel(&asset);
+        }
+        prompt.stage = UpdateStage::Available;
+        self.tasks.cancel(TaskId::UpdateDownload);
         cx.notify();
     }
 
@@ -311,16 +473,26 @@ impl AppRoot {
         if !matches!(prompt.stage, UpdateStage::Ready) {
             return Ok(());
         }
-        let Some(asset) = Self::update_asset(prompt) else {
+        let result = prompt.result.clone();
+        if result.asset.is_none() {
             return Ok(());
-        };
+        }
         self.close_update_prompt(window, cx)?;
-        if self.begin_update_install(asset, window, cx)? {
-            Ok(())
-        } else {
-            // 关闭被取消：安装预约由用户显式放弃，恢复提示。
-            self.cancel_update_install();
-            Ok(())
+        match self.begin_update_install(result.clone(), window, cx)? {
+            crate::app_shell::app_root::update_install::UpdateInstallStart::Started
+            | crate::app_shell::app_root::update_install::UpdateInstallStart::NeedsDecision => {
+                Ok(())
+            }
+            crate::app_shell::app_root::update_install::UpdateInstallStart::Rejected => {
+                // 关闭被拒绝且未开出决定面：预约已撤销，恢复提示说明未安装。
+                let stage = match result.asset.as_ref().map(crate::update_download::status) {
+                    Some(crate::update_download::DownloadStatus::Ready { .. }) => {
+                        UpdateStage::Ready
+                    }
+                    _ => UpdateStage::Available,
+                };
+                self.open_update_prompt(result, stage, window, cx)
+            }
         }
     }
 
@@ -414,13 +586,20 @@ impl AppRoot {
                     cx.listener(|root, _, _, cx| root.open_update_page(cx)),
                 ));
             }
-            UpdateStage::Downloading => {
+            UpdateStage::Downloading { downloaded, total } => {
                 buttons = buttons.child(
                     div()
+                        .debug_selector(|| "update-downloading".to_owned())
                         .text_xs()
                         .text_color(cx.theme().muted_foreground)
-                        .child(language.text(Message::UpdateDownloadIncomplete)),
+                        .child(download_progress_text(language, *downloaded, *total)),
                 );
+                buttons = buttons.child(prompt_button(
+                    "update-cancel-download",
+                    language.text(Message::UpdateDownloadCancel),
+                    cx,
+                    cx.listener(|root, _, _, cx| root.cancel_update_download(cx)),
+                ));
             }
             UpdateStage::Ready => {
                 buttons = buttons.child(prompt_button(
