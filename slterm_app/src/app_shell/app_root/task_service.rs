@@ -22,6 +22,8 @@ pub(crate) enum TaskId {
     BackupRestore,
     /// 加密备份撤回：后台列出恢复点与登记撤回请求。
     BackupUndo,
+    /// 撤销尚未应用的暂存恢复：后台删除维护请求与暂存材料。
+    BackupDiscardStaged,
     /// 诊断导出：后台白名单收集、目标选择与原子写。
     DiagnosticsExport,
     /// 诊断复制：后台白名单收集并写入剪贴板。

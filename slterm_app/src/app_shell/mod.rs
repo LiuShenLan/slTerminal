@@ -22,6 +22,8 @@ macro_rules! eprintln {
 pub(crate) mod app_root;
 pub(crate) mod assets;
 pub(crate) mod authorization;
+mod restart;
+pub(crate) use restart::{clear as clear_restart_request, request as request_restart};
 #[cfg(test)]
 mod crash_recovery;
 mod global_close;
@@ -758,7 +760,11 @@ fn run_shell_once(
     // 托盘收尾:先删图标再退进程,否则任务栏残影要等
     // 用户悬停才消失;join 保证删图标先于进程退出。
     crate::tray::shutdown();
-    startup_diagnostics::ShellRunOutcome::Exit
+    if restart::take() {
+        startup_diagnostics::ShellRunOutcome::RetryStartup
+    } else {
+        startup_diagnostics::ShellRunOutcome::Exit
+    }
 }
 
 /// 组件库/内嵌字体/主题/终端切片/工作区的一次性初始化。

@@ -16,7 +16,12 @@ use super::*;
 /// 跨进程串行化:agent-hooks 操作锁(句柄型,进程崩溃内核即释放)。
 pub(super) fn lock() -> io::Result<crate::atomic_file::LifetimeFileLock> {
     crate::atomic_file::try_lifetime_lock(&crate::platform::dirs::local_dir().join("agent-hooks"))?
-        .ok_or_else(|| io::Error::other("Another hook operation is running. Please retry."))
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::WouldBlock,
+                "Another hook operation is running. Please retry.",
+            )
+        })
 }
 
 /// (配置文件路径, 是否有足迹)。足迹 = 目录/文件已存在——不 scaffold。
@@ -418,7 +423,8 @@ pub(crate) fn apply_and_verify_with(
         return Err(io::Error::other(error));
     }
     if state.installed != enabled || (enabled && state.needs_repair) {
-        return Err(io::Error::other(
+        return Err(io::Error::new(
+            io::ErrorKind::Unsupported,
             "Hook configuration could not be verified. Check file permissions and configuration, then retry.",
         ));
     }

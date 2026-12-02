@@ -51,6 +51,7 @@ mod runtime_snapshot_persist;
 mod save_conflict;
 mod settings_agent_roots;
 mod settings_agents;
+mod settings_agents_hook_status;
 mod settings_backup;
 mod settings_cleanup;
 mod settings_controls;
@@ -92,7 +93,7 @@ mod update_prompt;
 mod window_geometry;
 
 use std::cell::RefCell;
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -339,19 +340,28 @@ type AgentHooksInspectPort = fn() -> Vec<crate::ai_hook::integrations::AgentInte
 
 /// 测试注入的 hook 安装端口；生产恒走后台真实安装。
 #[cfg(test)]
-type AgentHookApplyPort = fn(slterm_settings::AgentHook, bool) -> Result<(), String>;
+type AgentHookApplyPort = fn(
+    slterm_settings::AgentHook,
+    bool,
+) -> Result<(), crate::ai_hook::integrations::HookApplyFailure>;
 
 /// 测试注入的安装审查端口；返回待确认命令或已应用。
 #[cfg(test)]
 type AgentHookOutcomePort = fn(
     slterm_settings::AgentHook,
     bool,
-) -> Result<crate::ai_hook::integrations::ApplyOutcome, String>;
+) -> Result<
+    crate::ai_hook::integrations::ApplyOutcome,
+    crate::ai_hook::integrations::HookApplyFailure,
+>;
 
 /// 测试注入的确认后重试端口；生产恒走后台真实安装。
 #[cfg(test)]
 type AgentHookConfirmPort =
-    fn(slterm_settings::AgentHook) -> Result<crate::ai_hook::HookCommitState, String>;
+    fn(
+        slterm_settings::AgentHook,
+    )
+        -> Result<crate::ai_hook::HookCommitState, crate::ai_hook::integrations::HookApplyFailure>;
 
 /// 测试注入的只清理端口；返回 true = 已无残留。
 #[cfg(test)]
@@ -677,6 +687,11 @@ pub(crate) struct AppRoot {
     agent_hooks_inspecting: bool,
     /// 安装/卸载失败的脱敏标记；成功后清除。
     agent_hooks_error: bool,
+    /// 安装/卸载在途的 hook：设置已保存，磁盘尚未落定。
+    agent_hook_applying: BTreeSet<slterm_settings::AgentHook>,
+    /// 按 hook 保留的封闭失败类别；重试成功后清除。
+    agent_hook_apply_failures:
+        BTreeMap<slterm_settings::AgentHook, crate::ai_hook::integrations::HookApplyFailure>,
     /// statusline 桥接写入的最近一次上下文用量。
     agent_hook_usage: Option<crate::ai_hook::ContextUsage>,
     #[cfg(test)]
@@ -1247,6 +1262,8 @@ impl AppRoot {
             agent_integrations: None,
             agent_hooks_inspecting: false,
             agent_hooks_error: false,
+            agent_hook_applying: BTreeSet::new(),
+            agent_hook_apply_failures: BTreeMap::new(),
             agent_hook_usage: None,
             #[cfg(test)]
             agent_hooks_inspect_for_test: None,

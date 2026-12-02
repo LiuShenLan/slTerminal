@@ -57,9 +57,21 @@ type BuiltinAgentRootWriteCommit = (
     crate::agent_root_service::AgentRootRegistry,
 );
 
+/// 删除确认快照：包含根身份、路径、能力与运行时清单。
+#[derive(Clone)]
+struct AgentRootDeleteConfirm {
+    id: slterm_settings::AgentRootId,
+    display_name: String,
+    path: String,
+    write: bool,
+    terminal: bool,
+    runtime_names: Vec<String>,
+}
+
 pub(super) struct AgentRootsDialog {
     busy: bool,
     error: Option<Message>,
+    delete_confirm: Option<AgentRootDeleteConfirm>,
     rename_target: Option<slterm_settings::AgentRootId>,
     rename: Entity<InputState>,
     /// 当前编辑运行时清单的自定义根；None = 未展开。
@@ -104,6 +116,7 @@ impl AppRoot {
         self.agent_roots_dialog = Some(AgentRootsDialog {
             busy: false,
             error: None,
+            delete_confirm: None,
             rename_target: None,
             rename,
             runtime_target: None,
@@ -139,6 +152,9 @@ impl AppRoot {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
+        if let Some(dialog) = self.agent_roots_dialog.as_mut() {
+            dialog.delete_confirm = None;
+        }
         let Some(dialog) = self.agent_roots_dialog.as_ref() else {
             return;
         };
@@ -247,6 +263,9 @@ impl AppRoot {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
+        if let Some(dialog) = self.agent_roots_dialog.as_mut() {
+            dialog.delete_confirm = None;
+        }
         let Some(root) = self
             .custom_agent_roots
             .iter()
@@ -475,25 +494,67 @@ impl AppRoot {
         cx.notify();
     }
 
+    /// 删除入口第一步：捕获根名、路径、能力与运行时清单并显示确认面。
+    pub(super) fn request_delete_agent_root(
+        &mut self,
+        id: slterm_settings::AgentRootId,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let Some(root) = self.custom_agent_roots.iter().find(|root| root.id() == id) else {
+            return;
+        };
+        let confirm = AgentRootDeleteConfirm {
+            id,
+            display_name: root.display_name().to_owned(),
+            path: root.path().to_owned(),
+            write: root.capabilities().write,
+            terminal: root.capabilities().terminal,
+            runtime_names: self.agent_files_config.runtime_names(id).to_vec(),
+        };
+        if let Some(dialog) = self.agent_roots_dialog.as_mut() {
+            dialog.delete_confirm = Some(confirm);
+            dialog.error = None;
+        }
+        cx.notify();
+    }
+
+    /// 删除入口第二步：确认面显式确认后才提交候选。
     pub(super) fn delete_agent_root(
         &mut self,
         id: slterm_settings::AgentRootId,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        if let Some(dialog) = self.agent_roots_dialog.as_ref()
-            && dialog.busy
-        {
+        if let Some(dialog) = self.agent_roots_dialog.as_ref() {
+            if dialog.busy {
+                return;
+            }
+            if dialog
+                .delete_confirm
+                .as_ref()
+                .is_none_or(|confirm| confirm.id != id)
+            {
+                return;
+            }
+        } else {
             return;
         }
         let mut roots = self.custom_agent_roots.clone();
         roots.retain(|root| root.id() != id);
-        if let Some(dialog) = self.agent_roots_dialog.as_mut()
-            && dialog.rename_target == Some(id)
-        {
-            dialog.rename_target = None;
+        if let Some(dialog) = self.agent_roots_dialog.as_mut() {
+            dialog.delete_confirm = None;
+            if dialog.rename_target == Some(id) {
+                dialog.rename_target = None;
+            }
         }
         self.commit_agent_roots_candidate(roots, window, cx);
+    }
+
+    fn cancel_delete_agent_root(&mut self, cx: &mut Context<'_, Self>) {
+        if let Some(dialog) = self.agent_roots_dialog.as_mut() {
+            dialog.delete_confirm = None;
+        }
+        cx.notify();
     }
 
     /// 展开某个自定义根的运行时清单编辑面；清单按根身份保存。
@@ -503,6 +564,9 @@ impl AppRoot {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
+        if let Some(dialog) = self.agent_roots_dialog.as_mut() {
+            dialog.delete_confirm = None;
+        }
         let Some(dialog) = self.agent_roots_dialog.as_mut() else {
             return;
         };
@@ -986,14 +1050,128 @@ impl AppRoot {
                             format!("agent-root-delete-{index}"),
                             language.text(Message::SettingsAgentRootsDelete),
                             cx.theme().danger,
-                            move |root, window, cx| {
-                                root.delete_agent_root(id, window, cx);
+                            move |root, _window, cx| {
+                                root.request_delete_agent_root(id, cx);
                             },
                         )),
                 );
             rows = rows.child(row);
         }
         body = body.child(rows);
+        if let Some(confirm) = &dialog.delete_confirm {
+            let mut capabilities = Vec::new();
+            if confirm.write {
+                capabilities.push(
+                    language
+                        .text(Message::SettingsAgentRootsDeleteConfirmCapabilityWrite)
+                        .to_owned(),
+                );
+            }
+            if confirm.terminal {
+                capabilities.push(
+                    language
+                        .text(Message::SettingsAgentRootsDeleteConfirmCapabilityTerminal)
+                        .to_owned(),
+                );
+            }
+            let capabilities = if capabilities.is_empty() {
+                language
+                    .text(Message::SettingsAgentRootsDeleteConfirmCapabilityNone)
+                    .to_owned()
+            } else {
+                capabilities.join(", ")
+            };
+            let runtime = if confirm.runtime_names.is_empty() {
+                language
+                    .text(Message::SettingsAgentRootsDeleteConfirmRuntimeNone)
+                    .to_owned()
+            } else {
+                confirm.runtime_names.join(", ")
+            };
+            let id = confirm.id;
+            body = body.child(
+                div()
+                    .debug_selector(|| "agent-root-delete-confirm-panel".to_owned())
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .p_3()
+                    .rounded_md()
+                    .border_1()
+                    .border_color(cx.theme().danger.opacity(0.6))
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(cx.theme().danger)
+                            .child(language.text(Message::SettingsAgentRootsDeleteConfirmTitle)),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(language.text(Message::SettingsAgentRootsDeleteConfirmBody)),
+                    )
+                    .child(
+                        div()
+                            .debug_selector(|| "agent-root-delete-detail-name".to_owned())
+                            .text_xs()
+                            .child(language.format(
+                                Message::SettingsAgentRootsDeleteConfirmName,
+                                &[("name", confirm.display_name.as_str())],
+                            )),
+                    )
+                    .child(
+                        div()
+                            .debug_selector(|| "agent-root-delete-detail-path".to_owned())
+                            .text_xs()
+                            .child(language.format(
+                                Message::SettingsAgentRootsDeleteConfirmPath,
+                                &[("path", confirm.path.as_str())],
+                            )),
+                    )
+                    .child(
+                        div()
+                            .debug_selector(|| "agent-root-delete-detail-capabilities".to_owned())
+                            .text_xs()
+                            .child(language.format(
+                                Message::SettingsAgentRootsDeleteConfirmCapabilities,
+                                &[("list", capabilities.as_str())],
+                            )),
+                    )
+                    .child(
+                        div()
+                            .debug_selector(|| "agent-root-delete-detail-runtime".to_owned())
+                            .text_xs()
+                            .child(language.format(
+                                Message::SettingsAgentRootsDeleteConfirmRuntime,
+                                &[("list", runtime.as_str())],
+                            )),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .gap_3()
+                            .child(agent_root_action(
+                                cx,
+                                "agent-root-delete-confirm".to_owned(),
+                                language.text(Message::SettingsAgentRootsDeleteConfirmAccept),
+                                cx.theme().danger,
+                                move |root, window, cx| {
+                                    root.delete_agent_root(id, window, cx);
+                                },
+                            ))
+                            .child(agent_root_action(
+                                cx,
+                                "agent-root-delete-cancel".to_owned(),
+                                language.text(Message::SettingsAgentRootsDeleteConfirmCancel),
+                                cx.theme().foreground,
+                                move |root, _window, cx| {
+                                    root.cancel_delete_agent_root(cx);
+                                },
+                            )),
+                    ),
+            );
+        }
         if let Some(root_id) = dialog.runtime_target {
             let names = self.agent_files_config.runtime_names(root_id).to_vec();
             let mut chips = div().flex().flex_wrap().gap_1();

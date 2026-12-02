@@ -95,6 +95,11 @@ pub(super) struct SettingsView {
     hooks_form: super::hooks_page::HooksFormState,
     /// 完整诊断列表是否展开；瞬态。
     hooks_diagnostics_expanded: bool,
+    /// Hooks 草稿的危险动作确认：重载/丢弃同一键。
+    pub(super) hooks_confirm: Option<(
+        crate::ai_hook::draft_host::HooksDraftKey,
+        super::hooks_page::HooksConfirm,
+    )>,
     /// 学习清空的确认／回执瞬态。
     learning_clear_state: LearningClearState,
     /// 等待学习写线程回执的后台任务；页面销毁即取消接收。
@@ -122,6 +127,22 @@ struct PathCheck {
 }
 
 /// 设置视图的共享运行根与平台端口：构造参数聚合，避免位置参数继续膨胀。
+/// 真实生效主题：自定义定义命中缓存时显示其名，否则显示回退的内置主题。
+pub(super) fn active_theme_display(
+    root: &gpui::WeakEntity<AppRoot>,
+    cx: &gpui::App,
+) -> Option<(String, bool)> {
+    let root = root.upgrade()?;
+    let runtime = root.read(cx).settings.runtime();
+    let custom = runtime.custom_theme.as_deref();
+    let cached = custom.and_then(crate::theme_library::cache::get);
+    Some(match (custom, cached) {
+        (Some(_), Some(definition)) => (definition.name.clone(), false),
+        (Some(_), None) => (runtime.theme.prompt_name().to_owned(), true),
+        (None, _) => (runtime.theme.prompt_name().to_owned(), false),
+    })
+}
+
 pub(super) struct SettingsViewRoots {
     pub(super) root: WeakEntity<AppRoot>,
     pub(super) windows:
@@ -267,6 +288,7 @@ impl SettingsView {
             hooks_mode: super::hooks_page::HooksEditMode::Json,
             hooks_form: super::hooks_page::HooksFormState::default(),
             hooks_diagnostics_expanded: false,
+            hooks_confirm: None,
             learning_clear_state: LearningClearState::Idle,
             learning_clear_task: None,
             learning_persistence_state: LearningPersistenceState::Idle,
@@ -692,6 +714,41 @@ impl SettingsView {
             );
         }
         let header = self.render_page_header(self.selected_page, cx);
+        let active_theme_panel = (self.selected_page == SettingsPageId::Appearance)
+            .then(|| {
+                let (name, fallback) = active_theme_display(&self.root, cx)?;
+                let language = cx.global::<crate::app_shell::config::Settings>().language;
+                Some(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .pt_2()
+                        .child(
+                            div()
+                                .debug_selector(|| "settings-active-theme".to_owned())
+                                .text_xs()
+                                .text_color(cx.theme().muted_foreground)
+                                .child(language.format(
+                                    crate::i18n::Message::SettingsAppearanceActiveTheme,
+                                    &[("name", name.as_str())],
+                                )),
+                        )
+                        .when(fallback, |element| {
+                            element.child(
+                                div()
+                                    .debug_selector(|| "settings-active-theme-fallback".to_owned())
+                                    .text_xs()
+                                    .text_color(cx.theme().danger)
+                                    .child(language.text(
+                                        crate::i18n::Message::SettingsAppearanceActiveThemeFallback,
+                                    )),
+                            )
+                        })
+                        .into_any_element(),
+                )
+            })
+            .flatten();
         let runtime_panel = (self.selected_page == SettingsPageId::Application)
             .then(|| super::settings_runtime_panel::render_runtime_panel(&self.root, cx));
         let learning_panel = (self.selected_page == SettingsPageId::Terminal)
@@ -714,6 +771,7 @@ impl SettingsView {
             .flex_col()
             .gap_1()
             .child(header)
+            .children(active_theme_panel)
             .children(learning_panel)
             .children(runtime_panel)
             .children(children)

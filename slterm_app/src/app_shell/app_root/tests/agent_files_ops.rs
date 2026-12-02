@@ -495,6 +495,12 @@ fn agent_files_tree_creates_renames_and_deletes_through_menu(cx: &mut TestAppCon
         selector(format!("agent-files-row-0-{row}-b.txt")),
     );
     click(&mut window, "agent-files-menu-delete");
+    assert!(
+        window
+            .debug_bounds("agent-files-menu-delete-target-0")
+            .is_some(),
+        "删除确认必须列出每个目标"
+    );
     click(&mut window, "agent-files-menu-confirm");
     wait_until(&root, &mut window, cx, "delete", |_| !renamed.exists());
     assert_eq!(recycle.deleted.lock().unwrap().len(), 1, "删除必须经回收站");
@@ -629,6 +635,24 @@ fn agent_files_paste_conflict_skip_and_replace_partial(cx: &mut TestAppContext) 
     right_click(&mut window, "agent-files-row-1-0-inbox");
     click(&mut window, "agent-files-menu-paste");
     wait_for_bounds(&mut window, "agent-files-paste-dialog");
+    assert!(
+        window
+            .debug_bounds("agent-files-paste-conflict-0")
+            .is_some(),
+        "冲突确认面必须逐项渲染目标"
+    );
+    let labels = root.read_with(cx, |root, cx| {
+        let language = cx.global::<crate::app_shell::config::Settings>().language;
+        super::super::agent_files_ops::paste_conflict_labels(
+            root.agent_files_paste.as_ref().expect("冲突面必须存在"),
+            language,
+        )
+    });
+    assert_eq!(labels.len(), 1);
+    assert!(
+        labels[0].contains("one.txt") && labels[0].contains("inbox"),
+        "冲突目标必须包含名称与所在目录: {labels:?}"
+    );
     click(&mut window, "agent-files-paste-skip");
     let copied = target_dir.join("inbox/two.txt");
     wait_until(&root, &mut window, cx, "skip partial copy", |_| {
@@ -690,4 +714,40 @@ fn agent_files_open_in_terminal_uses_agent_root_grant(cx: &mut TestAppContext) {
         );
     });
     assert_eq!(state.borrow().attempts, attempts + 1);
+}
+
+/// 目录删除确认必须标注「目录及全部内容」范围。
+#[gpui::test]
+fn agent_files_delete_confirm_marks_directory_scope(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let agent_dir = temp.path().join("scope");
+    std::fs::create_dir_all(agent_dir.join("folder")).unwrap();
+    std::fs::write(agent_dir.join("folder/a.txt"), "a\n").unwrap();
+    let root_entry = custom_root(9, "Scope", &agent_dir, true, false);
+    let (root, mut window, _) = open_root(cx);
+    root.update(cx, |root, _| {
+        root.replace_agent_global_dirs_for_test(Vec::new());
+        root.replace_custom_agent_roots_for_test(vec![root_entry]);
+    });
+    open_agent_files_view(&root, &mut window, cx);
+    let row = wait_for_row(&mut window, 0, "folder");
+    right_click(
+        &mut window,
+        selector(format!("agent-files-row-0-{row}-folder")),
+    );
+    click(&mut window, "agent-files-menu-delete");
+    assert!(
+        window
+            .debug_bounds("agent-files-menu-delete-target-0")
+            .is_some(),
+        "目录删除必须列出目标"
+    );
+    assert!(
+        window
+            .debug_bounds("agent-files-menu-delete-dir-0")
+            .is_some(),
+        "目录删除必须标注目录范围"
+    );
+    click(&mut window, "agent-files-menu-cancel");
+    assert!(agent_dir.join("folder/a.txt").exists(), "取消零副作用");
 }

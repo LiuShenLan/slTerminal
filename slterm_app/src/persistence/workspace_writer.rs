@@ -215,6 +215,11 @@ enum Command {
         batch_id: crate::history_quarantine::QuarantineBatchId,
         response: SyncSender<Result<bool, DatabaseError>>,
     },
+    /// 撤销尚未应用的暂存恢复：删除维护请求与暂存材料。
+    DiscardPreparedMaintenanceRequest {
+        request_id: String,
+        response: SyncSender<Result<(), String>>,
+    },
     /// 运行期登记加密备份恢复：唯一写线程执行暂存与维护请求登记。
     StageBackupRestore {
         archive: Box<crate::encrypted_backup::BackupArchive>,
@@ -712,6 +717,24 @@ impl WorkspaceWriterClient {
         Ok(result)
     }
 
+    /// 非阻塞撤销尚未应用的暂存恢复；调用方在后台等待回执。
+    pub(crate) fn discard_prepared_maintenance_request(
+        &self,
+        request_id: &str,
+    ) -> Result<Receiver<Result<(), String>>, WorkspaceWriterError> {
+        let (response, result) = mpsc::sync_channel(1);
+        self.commands
+            .try_send(Command::DiscardPreparedMaintenanceRequest {
+                request_id: request_id.to_owned(),
+                response,
+            })
+            .map_err(|error| match error {
+                TrySendError::Full(_) => WorkspaceWriterError::QueueFull,
+                TrySendError::Disconnected(_) => WorkspaceWriterError::Stopped,
+            })?;
+        Ok(result)
+    }
+
     /// 非阻塞登记备份恢复维护请求；调用方只能在后台等待独立回执。
     pub(crate) fn stage_backup_restore(
         &self,
@@ -1166,6 +1189,14 @@ fn run(
                     &mut store, &paths, &point_id,
                 ));
             }
+            Command::DiscardPreparedMaintenanceRequest {
+                request_id,
+                response,
+            } => {
+                write_pending(&mut store, &mut pending, &failures, true, &final_states);
+                let result = discard_prepared_request(&mut store, &paths, &request_id);
+                let _ = response.send(result);
+            }
             Command::StageBackupRestore {
                 archive,
                 selection,
@@ -1435,6 +1466,53 @@ pub(crate) fn collect_workspace_parts(
         sidebar,
         window_geometry,
     })
+}
+
+/// 撤销尚未应用的暂存恢复：只删除暂存请求与材料，不触碰备份文件。
+fn discard_prepared_request(
+    store: &mut WorkspaceDatabase,
+    paths: &AppPaths,
+    request_id: &str,
+) -> Result<(), String> {
+    use crate::persistence::maintenance_request::MaintenanceRequestStatus;
+
+    let request = store
+        .maintenance_request(request_id)
+        .map_err(|error| format!("读取暂存请求失败: {error}"))?
+        .ok_or_else(|| "暂存请求不存在".to_owned())?;
+    if request.kind != "backup.restore" {
+        return Err("只能撤销暂存的恢复请求".to_owned());
+    }
+    if request.status != MaintenanceRequestStatus::Prepared {
+        return Err("暂存请求已开始应用，不能撤销".to_owned());
+    }
+    let current_epoch = store
+        .metadata()
+        .map_err(|error| format!("读取工作区世代失败: {error}"))?
+        .map(|metadata| metadata.store_epoch)
+        .unwrap_or_default();
+    if request.store_epoch != current_epoch {
+        return Err("暂存请求不属于当前运行世代".to_owned());
+    }
+    store
+        .discard_prepared_maintenance_request(request_id)
+        .map_err(|error| format!("删除暂存请求失败: {error}"))?;
+    let staged = paths.local_root().join(&request.staged_path);
+    match std::fs::remove_file(&staged) {
+        Ok(()) => {
+            if let Some(parent) = staged.parent() {
+                let _ = std::fs::remove_dir(parent);
+            }
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => log::warn!("删除暂存材料失败: {error}"),
+    }
+    crate::audit::record(crate::audit::AuditEvent::new(
+        "backup_restore_discard",
+        "staged",
+        crate::audit::AuditResult::Ok,
+    ));
+    Ok(())
 }
 
 fn write_pending(

@@ -516,6 +516,10 @@ fn hooks_page_shows_complete_diagnostics_and_disables_form(cx: &mut TestAppConte
         "schema 非法时不得渲染表单"
     );
 
+    assert!(
+        window.debug_bounds("settings-hooks-save-blocked").is_some(),
+        "不可保存时必须就近说明原因"
+    );
     click_selector(&mut window, "settings-hooks-save");
     window.run_until_parked();
     assert_eq!(
@@ -523,6 +527,38 @@ fn hooks_page_shows_complete_diagnostics_and_disables_form(cx: &mut TestAppConte
         contents,
         "schema 非法必须零写入"
     );
+
+    // 制造脏态后丢弃需要确认；取消保持草稿，确认后重载磁盘。
+    let edited = contents.replace("\"x\"", "\"y\"");
+    root.update(cx, |root, cx| {
+        root.update_hooks_draft_text(key, &edited, cx)
+    });
+    draw_frame(&mut window);
+    let before = root.read_with(cx, |root, _| {
+        root.hook_drafts.get(key).unwrap().text().to_owned()
+    });
+    click_selector(&mut window, "settings-hooks-discard");
+    assert!(
+        window
+            .debug_bounds("settings-hooks-confirm-panel")
+            .is_some(),
+        "丢弃前必须确认"
+    );
+    click_selector(&mut window, "settings-hooks-confirm-cancel");
+    root.read_with(cx, |root, _| {
+        assert_eq!(
+            root.hook_drafts.get(key).unwrap().text(),
+            before,
+            "取消丢弃必须保留草稿"
+        );
+    });
+    click_selector(&mut window, "settings-hooks-discard");
+    click_selector(&mut window, "settings-hooks-confirm");
+    window.run_until_parked();
+    root.read_with(cx, |root, _| {
+        let draft = root.hook_drafts.get(key).expect("确认丢弃后必须重新载入");
+        assert!(!draft.dirty(), "确认丢弃后草稿与磁盘一致");
+    });
 }
 
 /// 重复键仍走严格解析：JSON 模式行内诊断，GUI 模式保持禁用。
@@ -916,17 +952,30 @@ fn hooks_page_loads_saves_external_guard_and_discards(cx: &mut TestAppContext) {
             "外部修改不得静默改写草稿"
         );
     });
+    // 脏草稿点重载：先二次确认；取消保持草稿。
     let reload = window.debug_bounds("settings-hooks-reload").unwrap();
     window.simulate_click(reload.center(), Modifiers::default());
+    draw_frame(&mut window);
+    assert!(
+        window
+            .debug_bounds("settings-hooks-confirm-panel")
+            .is_some(),
+        "脏草稿重载必须二次确认"
+    );
+    let cancel = window
+        .debug_bounds("settings-hooks-confirm-cancel")
+        .unwrap();
+    window.simulate_click(cancel.center(), Modifiers::default());
     window.run_until_parked();
     root.read_with(cx, |root, _| {
         assert_eq!(
             root.hook_drafts.get(key).map(|draft| draft.text()),
             Some(r#"{"Stop":[]}"#),
-            "脏草稿的重新加载必须零副作用"
+            "取消重载必须保留草稿"
         );
     });
 
+    // 外部修改仍由保存守卫拒绝，零写入。
     root.update(cx, |root, cx| root.save_hooks_draft_for(key, cx));
     window.run_until_parked();
     assert_eq!(
@@ -943,13 +992,19 @@ fn hooks_page_loads_saves_external_guard_and_discards(cx: &mut TestAppContext) {
         assert!(root.hook_drafts.get(key).unwrap().dirty());
     });
 
-    // 丢弃：移除草稿后按磁盘现状重新载入。
-    root.update(cx, |root, cx| root.discard_hooks_draft_for(key, cx));
+    // 确认「丢弃并重新加载」后才采纳磁盘内容。
+    let reload = window.debug_bounds("settings-hooks-reload").unwrap();
+    window.simulate_click(reload.center(), Modifiers::default());
+    draw_frame(&mut window);
+    let confirm = window.debug_bounds("settings-hooks-confirm").unwrap();
+    window.simulate_click(confirm.center(), Modifiers::default());
     window.run_until_parked();
+    draw_frame(&mut window);
     root.read_with(cx, |root, _| {
         let draft = root.hook_drafts.get(key).expect("丢弃后必须重新载入");
         assert!(!draft.dirty());
         assert_eq!(draft.text(), "{}");
+        assert!(!root.hooks_external_modified_for_test(key));
     });
 
     // 切 User 层：独立草稿来自注入的 Claude 配置目录。

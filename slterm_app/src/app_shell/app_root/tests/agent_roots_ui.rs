@@ -188,8 +188,47 @@ fn agent_roots_dialog_deletes_root(cx: &mut TestAppContext) {
     });
     open_agent_roots(&root_entity, &mut window);
 
+    // 第一次点击只打开确认面：展示名称、路径、能力与运行时清单。
     let delete = window.debug_bounds("agent-root-delete-0").unwrap();
     window.simulate_click(delete.center(), Modifiers::default());
+    draw_frame(&mut window);
+    for selector in [
+        "agent-root-delete-confirm-panel",
+        "agent-root-delete-detail-name",
+        "agent-root-delete-detail-path",
+        "agent-root-delete-detail-capabilities",
+        "agent-root-delete-detail-runtime",
+    ] {
+        assert!(
+            window.debug_bounds(selector).is_some(),
+            "删除确认必须显示 {selector}"
+        );
+    }
+    assert!(
+        !saved.lock().unwrap().iter().any(|roots| roots.is_empty()),
+        "确认前不得提交删除"
+    );
+    assert!(
+        root_entity.read_with(cx, |root, _| root.custom_agent_roots.len() == 1),
+        "确认前配置不得变化"
+    );
+
+    // 取消零副作用。
+    let cancel = window.debug_bounds("agent-root-delete-cancel").unwrap();
+    window.simulate_click(cancel.center(), Modifiers::default());
+    draw_frame(&mut window);
+    assert!(
+        window
+            .debug_bounds("agent-root-delete-confirm-panel")
+            .is_none()
+    );
+
+    // 再次打开并确认后才提交。
+    let delete = window.debug_bounds("agent-root-delete-0").unwrap();
+    window.simulate_click(delete.center(), Modifiers::default());
+    draw_frame(&mut window);
+    let confirm = window.debug_bounds("agent-root-delete-confirm").unwrap();
+    window.simulate_click(confirm.center(), Modifiers::default());
     wait_until(&root_entity, &mut window, cx, |root| {
         root.custom_agent_roots.is_empty()
     });

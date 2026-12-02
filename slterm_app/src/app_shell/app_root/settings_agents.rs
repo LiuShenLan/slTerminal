@@ -83,6 +83,8 @@ fn render_agent_hook_controls(
     let mut enabled = Vec::new();
     let mut confirmations = Vec::new();
     let mut cleanup_failures = Vec::new();
+    let mut applying = Vec::new();
+    let mut apply_failures = Vec::new();
     let mut usage = None;
     if let Some(root) = root_entity.as_ref() {
         let root = root.read(cx);
@@ -92,6 +94,12 @@ fn render_agent_hook_controls(
         enabled = agent_row_states(root.settings.values());
         confirmations = root.agent_hook_confirmations.clone();
         cleanup_failures = root.agent_hook_cleanup_failures.iter().copied().collect();
+        applying = root.agent_hook_applying.iter().copied().collect();
+        apply_failures = root
+            .agent_hook_apply_failures
+            .iter()
+            .map(|(hook, failure)| (*hook, *failure))
+            .collect();
         usage = root.agent_hook_usage.clone();
     }
     let usage_block = usage.map(|usage| {
@@ -289,7 +297,12 @@ fn render_agent_hook_controls(
                 .and_then(|list| list.iter().find(|entry| entry.agent == agent));
             let state = language.text(agent_state_message(integration));
             let is_enabled = enabled[index];
+            let is_applying = applying.contains(&agent);
+            let failure = apply_failures
+                .iter()
+                .find_map(|(hook, failure)| (*hook == agent).then_some(*failure));
             let root_handle = view.root.clone();
+            let retry_root = view.root.clone();
             div()
                 .py_1()
                 .flex()
@@ -314,7 +327,66 @@ fn render_agent_hook_controls(
                                 .text_color(cx.theme().muted_foreground)
                                 .debug_selector(move || format!("settings-agent-{slug}-state"))
                                 .child(state),
-                        ),
+                        )
+                        .when(is_applying, |element| {
+                            element.child(
+                                div()
+                                    .text_xs()
+                                    .text_color(cx.theme().muted_foreground)
+                                    .debug_selector(move || {
+                                        format!("settings-agent-hook-applying-{slug}")
+                                    })
+                                    .child(language.text(Message::SettingsAgentsHookApplying)),
+                            )
+                        })
+                        .when_some(failure, |element, failure| {
+                            element.child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .debug_selector(move || {
+                                        format!("settings-agent-hook-failure-{slug}")
+                                    })
+                                    .child(div().text_xs().text_color(cx.theme().danger).child(
+                                        language.format(
+                                            Message::SettingsAgentsHookFailureLine,
+                                            &[
+                                                ("agent", agent.label()),
+                                                (
+                                                    "reason",
+                                                    language.text(super::settings_agents_hook_status::hook_failure_message(failure)),
+                                                ),
+                                            ],
+                                        ),
+                                    ))
+                                    .child(
+                                        div()
+                                            .id(SharedString::from(format!(
+                                                "settings-agent-hook-retry-{slug}"
+                                            )))
+                                            .debug_selector(move || {
+                                                format!("settings-agent-hook-retry-{slug}")
+                                            })
+                                            .text_xs()
+                                            .cursor_pointer()
+                                            .text_color(cx.theme().accent)
+                                            .child(language.text(Message::SettingsAgentsHookRetry))
+                                            .on_mouse_down(
+                                                MouseButton::Left,
+                                                cx.listener(move |_view, _, _, cx| {
+                                                    let Some(root_handle) = retry_root.upgrade()
+                                                    else {
+                                                        return;
+                                                    };
+                                                    root_handle.update(cx, |root, cx| {
+                                                        root.retry_agent_hook_apply(agent, cx);
+                                                    });
+                                                }),
+                                            ),
+                                    ),
+                            )
+                        }),
                 )
                 .child(
                     div()
@@ -333,19 +405,22 @@ fn render_agent_hook_controls(
                         } else {
                             cx.theme().transparent
                         })
-                        .cursor_pointer()
+                        .when(is_applying, |element| element.opacity(0.4))
+                        .when(!is_applying, |element| element.cursor_pointer())
                         .debug_selector(move || format!("settings-agent-{slug}-toggle"))
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(move |_view, _, _, cx| {
-                                let Some(root_handle) = root_handle.upgrade() else {
-                                    return;
-                                };
-                                root_handle.update(cx, |root, cx| {
-                                    root.set_agent_hook_enabled(agent, !is_enabled, cx);
-                                });
-                            }),
-                        )
+                        .when(!is_applying, |element| {
+                            element.on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |_view, _, _, cx| {
+                                    let Some(root_handle) = root_handle.upgrade() else {
+                                        return;
+                                    };
+                                    root_handle.update(cx, |root, cx| {
+                                        root.set_agent_hook_enabled(agent, !is_enabled, cx);
+                                    });
+                                }),
+                            )
+                        })
                         .child(
                             div()
                                 .size(ui::px(14.0))
@@ -541,6 +616,9 @@ impl AppRoot {
         // 同一 agent 的新开关意图取代其尚未确认的旧确认面。
         self.agent_hook_confirmations
             .retain(|confirmation| confirmation.hook != hook);
+        self.agent_hook_apply_failures.remove(&hook);
+        self.agent_hook_applying.insert(hook);
+        cx.notify();
         let journal = self.hook_journal_port();
         #[cfg(test)]
         if let Some(outcome) = self.agent_hook_outcome_for_test {
@@ -577,7 +655,9 @@ impl AppRoot {
             .tasks
             .register(TaskId::AgentHookApply(hook), cancellation, task)
         {
+            self.agent_hook_applying.remove(&hook);
             log::warn!("agent hook 安装任务注册失败: {error:?}");
+            cx.notify();
         }
     }
 
@@ -587,14 +667,16 @@ impl AppRoot {
         hook: AgentHook,
         restore_enabled: bool,
         enabled: bool,
-        result: Result<ApplyOutcome, String>,
+        result: Result<ApplyOutcome, crate::ai_hook::integrations::HookApplyFailure>,
         journal: Option<HookJournalPort>,
         cx: &mut Context<'_, Self>,
     ) {
         self.tasks.complete(TaskId::AgentHookApply(hook));
+        self.agent_hook_applying.remove(&hook);
         match result {
             Ok(ApplyOutcome::Applied(state)) => {
                 self.agent_hooks_error = false;
+                self.agent_hook_apply_failures.remove(&hook);
                 self.agent_hook_confirmations
                     .retain(|confirmation| confirmation.hook != hook);
                 self.resolve_hook_uninstall_pending(hook, cx);
@@ -613,14 +695,17 @@ impl AppRoot {
                     journal,
                 });
             }
-            Err(_) => {
-                self.agent_hooks_error = true;
+            Err(failure) => {
+                // 设置值保持用户意图；失败类别按 hook 保留并可重试。
+                self.agent_hook_apply_failures.insert(hook, failure);
                 self.agent_hook_confirmations
                     .retain(|confirmation| confirmation.hook != hook);
                 // 停用失败：开关保持关（用户意图），磁盘仍安装，事实进入未完成操作。
                 if !enabled && self.agent_hook_uninstall_pending.insert(hook) {
                     super::events::raise_hook_uninstall_taskbar();
                 }
+                // 失败后重新探测，状态行与磁盘事实保持一致。
+                self.request_agent_hooks_inspect(cx);
             }
         }
         self.reload_settings_snapshot(cx);
@@ -637,6 +722,9 @@ impl AppRoot {
             return;
         };
         let confirmation = self.agent_hook_confirmations.remove(index);
+        self.agent_hook_applying.insert(hook);
+        self.agent_hook_apply_failures.remove(&hook);
+        cx.notify();
         #[cfg(test)]
         if let Some(confirm) = self.agent_hook_confirm_for_test {
             let result = confirm(hook);
@@ -660,6 +748,7 @@ impl AppRoot {
         {
             // 登记失败时恢复确认面，避免用户已确认的命令无入口可用。
             self.agent_hook_confirmations.push(confirmation);
+            self.agent_hook_applying.remove(&hook);
             self.agent_hooks_error = true;
             log::warn!("agent hook 确认安装任务注册失败: {error:?}");
             cx.notify();
@@ -670,18 +759,23 @@ impl AppRoot {
     fn finish_agent_hook_apply_confirmed(
         &mut self,
         hook: AgentHook,
-        result: Result<HookCommitState, String>,
+        result: Result<HookCommitState, crate::ai_hook::integrations::HookApplyFailure>,
         cx: &mut Context<'_, Self>,
     ) {
         self.tasks.complete(TaskId::AgentHookApply(hook));
+        self.agent_hook_applying.remove(&hook);
         match result {
             Ok(state) => {
                 self.agent_hooks_error = false;
+                self.agent_hook_apply_failures.remove(&hook);
                 self.record_hook_commit_state(hook, state);
                 self.request_agent_hooks_inspect(cx);
                 self.refresh_user_hooks_after_install(cx);
             }
-            Err(_) => self.agent_hooks_error = true,
+            Err(failure) => {
+                self.agent_hook_apply_failures.insert(hook, failure);
+                self.request_agent_hooks_inspect(cx);
+            }
         }
         self.reload_settings_snapshot(cx);
         cx.notify();
@@ -695,6 +789,16 @@ impl AppRoot {
             super::events::clear_hook_uninstall_taskbar();
         }
         let _ = cx;
+    }
+
+    /// 行内重试：按当前设置意图强制重走同一安装/卸载链。
+    pub(super) fn retry_agent_hook_apply(&mut self, hook: AgentHook, cx: &mut Context<'_, Self>) {
+        let enabled = self
+            .settings
+            .values()
+            .bool_on(hook.settings_key())
+            .unwrap_or(false);
+        self.set_agent_hook_enabled_inner(hook, enabled, true, cx);
     }
 
     /// 未完成操作区的显式重试：只重走同一停用命令，不改写其他设置。
@@ -779,7 +883,7 @@ impl AppRoot {
     pub(crate) fn replace_agent_hooks_for_test(
         &mut self,
         inspect: fn() -> Vec<AgentIntegration>,
-        apply: fn(AgentHook, bool) -> Result<(), String>,
+        apply: fn(AgentHook, bool) -> Result<(), crate::ai_hook::integrations::HookApplyFailure>,
     ) {
         self.agent_hooks_inspect_for_test = Some(inspect);
         self.agent_hook_apply_for_test = Some(apply);
@@ -798,8 +902,15 @@ impl AppRoot {
     #[allow(dead_code)] // 消费点 = gpui 功能测试；非 UI 测试构建不引用注入端口。
     pub(crate) fn replace_agent_hook_confirmation_for_test(
         &mut self,
-        outcome: fn(AgentHook, bool) -> Result<ApplyOutcome, String>,
-        confirm: fn(AgentHook) -> Result<HookCommitState, String>,
+        outcome: fn(
+            AgentHook,
+            bool,
+        )
+            -> Result<ApplyOutcome, crate::ai_hook::integrations::HookApplyFailure>,
+        confirm: fn(
+            AgentHook,
+        )
+            -> Result<HookCommitState, crate::ai_hook::integrations::HookApplyFailure>,
     ) {
         self.agent_hook_outcome_for_test = Some(outcome);
         self.agent_hook_confirm_for_test = Some(confirm);

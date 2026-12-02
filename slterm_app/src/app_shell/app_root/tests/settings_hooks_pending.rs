@@ -23,10 +23,13 @@ fn failed_disable_shows_hook_uninstall_pending_and_retry_clears(cx: &mut TestApp
             },
         }]
     }
-    fn apply(_hook: slterm_settings::AgentHook, enabled: bool) -> Result<(), String> {
+    fn apply(
+        _hook: slterm_settings::AgentHook,
+        enabled: bool,
+    ) -> Result<(), crate::ai_hook::integrations::HookApplyFailure> {
         CALLS.fetch_add(1, Ordering::SeqCst);
         if !enabled && FAIL.load(Ordering::SeqCst) {
-            Err("injected uninstall failure".to_owned())
+            Err(crate::ai_hook::integrations::HookApplyFailure::Other)
         } else {
             Ok(())
         }
@@ -115,4 +118,137 @@ fn failed_disable_shows_hook_uninstall_pending_and_retry_clears(cx: &mut TestApp
         window.debug_bounds("settings-unfinished-hook-0").is_none(),
         "重试成功后事实必须消失"
     );
+}
+
+/// 启用失败：设置值保留，行内显示封闭类别与重试；重试成功后清除。
+#[gpui::test]
+fn failed_install_shows_closed_category_and_retry_clears(cx: &mut TestAppContext) {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    static FAIL: AtomicBool = AtomicBool::new(true);
+    static CALLS: AtomicUsize = AtomicUsize::new(0);
+    fn inspect() -> Vec<crate::ai_hook::integrations::AgentIntegration> {
+        use crate::ai_hook::integrations::{AgentIntegration, HookInspection};
+        vec![AgentIntegration {
+            agent: slterm_settings::AgentHook::Claude,
+            executable: Some(std::path::PathBuf::from("claude")),
+            inspection: HookInspection {
+                available: true,
+                ..HookInspection::default()
+            },
+        }]
+    }
+    fn apply(
+        _hook: slterm_settings::AgentHook,
+        enabled: bool,
+    ) -> Result<(), crate::ai_hook::integrations::HookApplyFailure> {
+        CALLS.fetch_add(1, Ordering::SeqCst);
+        if enabled && FAIL.load(Ordering::SeqCst) {
+            Err(crate::ai_hook::integrations::HookApplyFailure::LockBusy)
+        } else {
+            Ok(())
+        }
+    }
+    FAIL.store(true, Ordering::SeqCst);
+    CALLS.store(0, Ordering::SeqCst);
+
+    let (root, mut window, _state) = open_root(cx);
+    root.update(cx, |root, _| {
+        root.replace_agent_hooks_for_test(inspect, apply);
+    });
+    focus_workspace(&root, &mut window);
+    open_settings(&mut window);
+    draw_frame(&mut window);
+    let page = window.debug_bounds("settings-page-agent-basic").unwrap();
+    window.simulate_click(page.center(), Modifiers::default());
+    draw_frame(&mut window);
+
+    // 默认设置值为启用：先关闭（成功），再启用（注入失败）。
+    let toggle = window.debug_bounds("settings-agent-claude-toggle").unwrap();
+    window.simulate_click(toggle.center(), Modifiers::default());
+    window.run_until_parked();
+    draw_frame(&mut window);
+    let toggle = window.debug_bounds("settings-agent-claude-toggle").unwrap();
+    window.simulate_click(toggle.center(), Modifiers::default());
+    window.run_until_parked();
+    draw_frame(&mut window);
+
+    root.read_with(cx, |root, _| {
+        let state = (
+            CALLS.load(Ordering::SeqCst),
+            root.settings
+                .values()
+                .bool_on(slterm_settings::AgentHook::Claude.settings_key()),
+            root.agent_hook_apply_failures.clone(),
+            root.agent_hook_applying.clone(),
+        );
+        assert_eq!(
+            root.agent_hook_apply_failures
+                .get(&slterm_settings::AgentHook::Claude),
+            Some(&crate::ai_hook::integrations::HookApplyFailure::LockBusy),
+            "失败必须保留封闭类别: {state:?}"
+        );
+        assert_eq!(
+            root.settings
+                .values()
+                .bool_on(slterm_settings::AgentHook::Claude.settings_key()),
+            Some(true),
+            "安装失败时设置值必须保持用户意图"
+        );
+    });
+    assert!(
+        window
+            .debug_bounds("settings-agent-hook-failure-claude")
+            .is_some(),
+        "失败行必须显示类别与 CLI"
+    );
+    assert!(
+        window
+            .debug_bounds("settings-agent-hook-retry-claude")
+            .is_some(),
+        "失败行必须提供重试入口"
+    );
+
+    // 中间态：设置已保存但磁盘尚未落定时开关禁用并说明。
+    root.update(cx, |root, cx| {
+        root.agent_hook_applying
+            .insert(slterm_settings::AgentHook::Claude);
+        cx.notify();
+    });
+    draw_frame(&mut window);
+    assert!(
+        window
+            .debug_bounds("settings-agent-hook-applying-claude")
+            .is_some(),
+        "在途必须显示「设置已保存，正在应用」"
+    );
+    root.update(cx, |root, cx| {
+        root.agent_hook_applying
+            .remove(&slterm_settings::AgentHook::Claude);
+        cx.notify();
+    });
+    draw_frame(&mut window);
+
+    FAIL.store(false, Ordering::SeqCst);
+    let retry = window
+        .debug_bounds("settings-agent-hook-retry-claude")
+        .unwrap();
+    window.simulate_click(retry.center(), Modifiers::default());
+    window.run_until_parked();
+    draw_frame(&mut window);
+    root.read_with(cx, |root, _| {
+        assert!(
+            !root
+                .agent_hook_apply_failures
+                .contains_key(&slterm_settings::AgentHook::Claude),
+            "重试成功后失败类别必须清除"
+        );
+        assert_eq!(
+            root.settings
+                .values()
+                .bool_on(slterm_settings::AgentHook::Claude.settings_key()),
+            Some(true)
+        );
+    });
+    assert!(CALLS.load(Ordering::SeqCst) >= 2, "重试必须重走同一安装链");
 }

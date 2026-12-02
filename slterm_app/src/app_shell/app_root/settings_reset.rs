@@ -38,6 +38,10 @@ impl AppRoot {
                 }
             }
         }
+        if page == SettingsPageId::Appearance {
+            // 自定义主题优先级高于内置键：页级恢复必须同时清除覆盖。
+            changed |= self.settings.clear_auto("custom_theme", now);
+        }
         if !changed {
             return;
         }
@@ -67,6 +71,8 @@ impl AppRoot {
                 changed |= self.settings.clear_auto(field.key, now);
             }
         }
+        // 自定义主题与内置主题键一起回到缺省，避免旧覆盖继续生效。
+        changed |= self.settings.clear_auto("custom_theme", now);
         if let Some(login) = registry.lookup("launch_at_login") {
             let enabled = login
                 .default_value()

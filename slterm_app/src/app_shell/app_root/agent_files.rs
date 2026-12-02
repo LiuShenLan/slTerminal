@@ -91,6 +91,14 @@ struct RetainedRoot {
 }
 
 /// 多根运行态；根列表变化时保留同身份根的展开快照。
+/// 删除确认的逐项目标：打开确认面时捕获根名、真实路径与目录属性。
+#[derive(Clone, Debug)]
+pub(super) struct AgentDeleteTarget {
+    pub(super) root_name: String,
+    pub(super) path: CanonicalPath,
+    pub(super) is_dir: bool,
+}
+
 pub(super) struct AgentFilesRuntime {
     pub(super) roots: Vec<AgentFilesRoot>,
     /// 「未发现」组条目；只展示，不读取、不监听。
@@ -160,7 +168,7 @@ pub(super) enum AgentFilesMenu {
     },
     Input(AgentFilesMenuInput),
     ConfirmDelete {
-        targets: Vec<CanonicalPath>,
+        targets: Vec<AgentDeleteTarget>,
     },
 }
 
@@ -1081,7 +1089,23 @@ impl SideView {
             return;
         }
         if let Some(runtime) = &mut self.agent_files {
-            runtime.set_menu(Some(AgentFilesMenu::ConfirmDelete { targets }));
+            let entries = targets
+                .into_iter()
+                .filter_map(|path| {
+                    let root = runtime.root_for_path(&path)?;
+                    let is_dir = root.tree.kind_of(&path)
+                        == Some(slterm_sidebar::FileTreeEntryKind::Directory);
+                    Some(AgentDeleteTarget {
+                        root_name: root.display_name.clone(),
+                        path,
+                        is_dir,
+                    })
+                })
+                .collect::<Vec<_>>();
+            if entries.is_empty() {
+                return;
+            }
+            runtime.set_menu(Some(AgentFilesMenu::ConfirmDelete { targets: entries }));
         }
         cx.notify();
     }
@@ -1098,9 +1122,9 @@ impl SideView {
             return;
         };
         let mut items = Vec::new();
-        for path in targets {
-            if let Some(root) = runtime.root_for_path(&path) {
-                items.push((root.root_id, path));
+        for target in targets {
+            if let Some(root) = runtime.root_for_path(&target.path) {
+                items.push((root.root_id, target.path));
             }
         }
         if items.is_empty() {

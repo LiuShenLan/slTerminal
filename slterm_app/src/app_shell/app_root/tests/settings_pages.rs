@@ -605,6 +605,10 @@ fn backup_restore_previews_and_stages_maintenance_request(cx: &mut TestAppContex
         window.debug_bounds("backup-restore-preview").is_some(),
         "口令正确后必须显示恢复预览"
     );
+    assert!(
+        window.debug_bounds("backup-restore-summary").is_some(),
+        "预览必须展示类别、文件数与大小"
+    );
 
     let confirm = window.debug_bounds("backup-restore-confirm").unwrap();
     window.simulate_click(confirm.center(), Modifiers::default());
@@ -621,6 +625,28 @@ fn backup_restore_previews_and_stages_maintenance_request(cx: &mut TestAppContex
         window.debug_bounds("backup-restore-staged").is_some(),
         "登记成功必须提示下次启动生效"
     );
+    assert!(
+        window
+            .debug_bounds("backup-restore-staged-explain")
+            .is_some(),
+        "必须说明关闭不会撤销暂存"
+    );
+    assert!(
+        window.debug_bounds("backup-cancel").is_none(),
+        "暂存后不得继续显示取消语义"
+    );
+    assert!(
+        window.debug_bounds("backup-close").is_some(),
+        "暂存后关闭按钮必须是「关闭」"
+    );
+    assert!(
+        window.debug_bounds("backup-discard-staged").is_some(),
+        "暂存后必须提供撤销入口"
+    );
+    assert!(
+        window.debug_bounds("backup-restart-now").is_some(),
+        "暂存后必须提供立即重启"
+    );
     let observer = WorkspaceDatabase::open(&paths).unwrap();
     let request = observer
         .unfinished_maintenance_requests()
@@ -632,7 +658,34 @@ fn backup_restore_previews_and_stages_maintenance_request(cx: &mut TestAppContex
         request.status,
         crate::persistence::maintenance_request::MaintenanceRequestStatus::Prepared
     );
+    let staged_file = paths.local_root().join(&request.staged_path);
+    assert!(staged_file.exists(), "暂存材料必须已写盘");
     drop(observer);
+
+    // 撤销暂存：维护请求与材料消失，对话框回到可再操作状态。
+    let discard = window.debug_bounds("backup-discard-staged").unwrap();
+    window.simulate_click(discard.center(), Modifiers::default());
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
+    loop {
+        window.run_until_parked();
+        cx.run_until_parked();
+        if window.debug_bounds("backup-restore-staged").is_none() {
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "等待撤销暂存超时");
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+    draw_frame(&mut window);
+    let observer = WorkspaceDatabase::open(&paths).unwrap();
+    assert!(
+        observer
+            .unfinished_maintenance_requests()
+            .unwrap()
+            .is_empty(),
+        "撤销后不得保留维护请求"
+    );
+    drop(observer);
+    assert!(!staged_file.exists(), "撤销后必须删除暂存材料");
     drop(writer);
 }
 
@@ -1207,4 +1260,139 @@ fn diagnostics_copy_reports_real_degradations(cx: &mut TestAppContext) {
         report["snapshot"]["last_error_code"], "settings_corrupted",
         "最后错误必须来自真实设置降级"
     );
+}
+
+/// 脏正文阻断恢复时必须在对话框内列出文件。
+#[gpui::test]
+fn backup_restore_dirty_document_block_lists_files(cx: &mut TestAppContext) {
+    use crate::encrypted_backup::{BackupArchive, BackupCategory, BackupEntry, BackupManifest};
+    use crate::persistence::metadata::RunMarker;
+    use crate::persistence::workspace::WorkspaceDatabase;
+    use crate::persistence::workspace_writer::WorkspaceWriter;
+    use crate::platform::windows_integration::FakeWindowsIntegration;
+    use std::sync::Arc;
+
+    let temp = tempfile::tempdir().unwrap();
+    let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
+    {
+        let mut store = WorkspaceDatabase::open(&paths).unwrap();
+        store
+            .begin_run(
+                "epoch-backup-dirty",
+                RunMarker {
+                    run_id: "run-backup-dirty".to_owned(),
+                    process_id: 3,
+                    process_created_at_ms: 5,
+                },
+            )
+            .unwrap();
+    }
+    let archive = BackupArchive {
+        manifest: BackupManifest {
+            version: 1,
+            categories: vec![BackupCategory::Settings],
+        },
+        entries: vec![BackupEntry {
+            category: BackupCategory::Settings,
+            name: "settings.json".to_owned(),
+            bytes: br#"{"appearance":{"theme":"Nord"}}"#.to_vec(),
+        }],
+    };
+    let packet = crate::encrypted_backup::seal(&archive, "correct horse").unwrap();
+    let target = temp.path().join("restore.sltmbk");
+    std::fs::write(&target, &packet).unwrap();
+    let writer = WorkspaceWriter::start(paths.clone()).unwrap();
+    let windows = Arc::new(FakeWindowsIntegration::default());
+    windows.set_open_file_target(Some(target));
+    let persistence = AppRootPersistence::load(&paths, Some(writer.client()));
+    let (root, mut window) = open_root_with_windows(cx, persistence, windows);
+
+    let project = temp.path().join("project");
+    std::fs::create_dir_all(&project).unwrap();
+    let source = project.join("note.md");
+    std::fs::write(&source, "old\n").unwrap();
+    add_project(&root, &mut window, PROJECT_A, project.to_str().unwrap());
+    super::documents::open_document(
+        &root,
+        &mut window,
+        PROJECT_A,
+        GROUP_A,
+        CanonicalPath::new(&source).unwrap(),
+    );
+    let markdown = root.read_with(cx, |root, cx| {
+        root.projects[&project_id(PROJECT_A)]
+            .read(cx)
+            .panels
+            .values()
+            .find_map(|panel| panel.markdown().cloned())
+            .unwrap()
+    });
+    window.update(|window, cx| {
+        markdown
+            .update(cx, |view, _| view.source_for_test())
+            .update(cx, |source, cx| {
+                gpui::EntityInputHandler::replace_text_in_range(
+                    source,
+                    Some(0..0),
+                    "local ",
+                    window,
+                    cx,
+                );
+            });
+    });
+
+    focus_workspace(&root, &mut window);
+    open_settings(&mut window);
+    draw_frame(&mut window);
+    let page = window.debug_bounds("settings-page-application").unwrap();
+    window.simulate_click(page.center(), Modifiers::default());
+    draw_frame(&mut window);
+    let open = window.debug_bounds("settings-open-backup").unwrap();
+    window.simulate_click(open.center(), Modifiers::default());
+    draw_frame(&mut window);
+    let restore = window.debug_bounds("backup-restore").unwrap();
+    window.simulate_click(restore.center(), Modifiers::default());
+    for _ in 0..80 {
+        window.run_until_parked();
+        cx.run_until_parked();
+        if window.debug_bounds("backup-restore-confirm").is_some() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+    window.update(|window, cx| {
+        root.update(cx, |root, cx| {
+            root.set_backup_passphrase_for_test("correct horse", window, cx);
+        });
+    });
+    let confirm = window.debug_bounds("backup-restore-confirm").unwrap();
+    window.simulate_click(confirm.center(), Modifiers::default());
+    for _ in 0..80 {
+        window.run_until_parked();
+        cx.run_until_parked();
+        if window.debug_bounds("backup-restore-preview").is_some() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+    draw_frame(&mut window);
+    let confirm = window.debug_bounds("backup-restore-confirm").unwrap();
+    window.simulate_click(confirm.center(), Modifiers::default());
+    window.run_until_parked();
+    draw_frame(&mut window);
+
+    assert!(
+        window.debug_bounds("backup-dirty-detail").is_some(),
+        "脏正文阻断必须在对话框内列出文件"
+    );
+    let observer = WorkspaceDatabase::open(&paths).unwrap();
+    assert!(
+        observer
+            .unfinished_maintenance_requests()
+            .unwrap()
+            .is_empty(),
+        "脏正文阻断不得登记维护请求"
+    );
+    drop(observer);
+    drop(writer);
 }

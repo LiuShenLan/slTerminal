@@ -5,6 +5,7 @@
 //! 本次任务内存中存在，失败与成功都不进入日志或通知正文。
 
 use crate::app_shell::ui_scale as ui;
+use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, AppContext as _, Context, Entity, FocusHandle, InteractiveElement as _,
     IntoElement, MouseButton, ParentElement as _, Styled as _, Window, div,
@@ -24,6 +25,27 @@ use crate::encrypted_backup::{
 };
 use crate::i18n::Message;
 
+fn format_bytes(bytes: u64) -> String {
+    const KIB: u64 = 1024;
+    const MIB: u64 = 1024 * 1024;
+    if bytes >= MIB {
+        format!("{:.1} MiB", bytes as f64 / MIB as f64)
+    } else if bytes >= KIB {
+        format!("{:.1} KiB", bytes as f64 / KIB as f64)
+    } else {
+        format!("{bytes} B")
+    }
+}
+
+fn hooks_layer_file_name(layer: crate::ai_hook::draft_host::HooksDraftLayer) -> String {
+    use crate::ai_hook::draft_host::HooksDraftLayer;
+    match layer {
+        HooksDraftLayer::User => "settings.json".to_owned(),
+        HooksDraftLayer::Project(_) => ".claude/settings.json".to_owned(),
+        HooksDraftLayer::Local(_) => ".claude/settings.local.json".to_owned(),
+    }
+}
+
 /// 恢复文件读取上限：与归档明文上限一致。
 const MAX_BACKUP_BYTES: u64 = 64 * 1024 * 1024;
 
@@ -34,11 +56,13 @@ enum RestorePhase {
     Opening,
     Preview(BackupArchive),
     Staging,
-    Staged,
+    Staged { request_id: String },
 }
 
 pub(super) struct BackupDialog {
     selection: BackupSelection,
+    /// 脏正文预检的逐文件说明；错误标题之外的可见原因。
+    dirty_detail: Option<String>,
     /// 恢复预览中的类别选择；只允许归档实际包含的类别。
     restore_selection: BackupSelection,
     passphrase: Entity<InputState>,
@@ -84,6 +108,7 @@ impl AppRoot {
         let passphrase = cx.new(|cx| InputState::new(window, cx));
         self.backup_dialog = Some(BackupDialog {
             selection: BackupSelection::default(),
+            dirty_detail: None,
             restore_selection: BackupSelection::from_categories([]),
             passphrase,
             phase: RestorePhase::None,
@@ -260,6 +285,21 @@ impl AppRoot {
         if let Some(dialog) = self.backup_dialog.as_mut() {
             dialog.busy = false;
             dialog.error = Some(message);
+            dialog.dirty_detail = None;
+        }
+        cx.notify();
+    }
+
+    fn set_backup_blocked_error(
+        &mut self,
+        message: Message,
+        detail: String,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if let Some(dialog) = self.backup_dialog.as_mut() {
+            dialog.busy = false;
+            dialog.error = Some(message);
+            dialog.dirty_detail = Some(detail);
         }
         cx.notify();
     }
@@ -570,10 +610,43 @@ impl AppRoot {
             .iter()
             .flat_map(|project| project.layout().view_keys())
             .collect::<Vec<_>>();
-        let dirty_documents = self.dirty_documents_for_views(&views).unwrap_or_default();
-        let dirty_hooks = self.hook_drafts.dirty_drafts().next().is_some();
-        if !dirty_documents.is_empty() || dirty_hooks {
-            self.set_backup_error(Message::EditorCloseTitle, cx);
+        let dirty_documents = match self.dirty_documents_for_views(&views) {
+            Ok(documents) => documents,
+            Err(error) => {
+                log::warn!("备份恢复脏正文预检失败: {error:?}");
+                self.set_backup_error(Message::BackupPrecheckFailed, cx);
+                return;
+            }
+        };
+        let dirty_hooks = self
+            .hook_drafts
+            .dirty_drafts()
+            .map(|(key, _)| hooks_layer_file_name(key.layer))
+            .collect::<std::collections::BTreeSet<_>>();
+        if !dirty_documents.is_empty() || !dirty_hooks.is_empty() {
+            let language = cx.global::<crate::app_shell::config::Settings>().language;
+            let (labels, extra) = super::close_decision::close_decision_file_labels(
+                &self.snapshot,
+                &self.documents,
+                &dirty_documents,
+            );
+            let mut parts = Vec::new();
+            if !labels.is_empty() {
+                let mut files = labels.join(", ");
+                if extra > 0 {
+                    files.push_str(&format!(" … +{extra}"));
+                }
+                parts.push(
+                    language.format(Message::BackupDirtyDetail, &[("files", files.as_str())]),
+                );
+            }
+            if !dirty_hooks.is_empty() {
+                let layers = dirty_hooks.into_iter().collect::<Vec<_>>().join(", ");
+                parts.push(
+                    language.format(Message::BackupDirtyHooks, &[("layers", layers.as_str())]),
+                );
+            }
+            self.set_backup_blocked_error(Message::EditorCloseTitle, parts.join("\n"), cx);
             return;
         }
         let Some(writer) = self.project_writer.clone() else {
@@ -613,6 +686,97 @@ impl AppRoot {
         }
     }
 
+    /// 撤销尚未应用的暂存恢复：只删除暂存请求与材料，备份文件保留。
+    pub(super) fn undo_staged_backup_restore(&mut self, cx: &mut Context<'_, Self>) {
+        let Some(dialog) = self.backup_dialog.as_ref() else {
+            return;
+        };
+        let RestorePhase::Staged { request_id } = &dialog.phase else {
+            return;
+        };
+        let request_id = request_id.clone();
+        if self.ensure_not_closing().is_err() {
+            return;
+        }
+        let Some(writer) = self.project_writer.clone() else {
+            self.set_backup_error(Message::BackupUnavailable, cx);
+            return;
+        };
+        let task = TaskId::BackupDiscardStaged;
+        if self.tasks.is_registered(task) {
+            return;
+        }
+        if let Some(dialog) = self.backup_dialog.as_mut() {
+            dialog.busy = true;
+            dialog.error = None;
+            dialog.undo_message = None;
+        }
+        cx.notify();
+        let executor = cx.background_executor().clone();
+        let registration = self
+            .tasks
+            .register_with(task, CancellationToken::new(), move || {
+                let discarded = executor.spawn(async move {
+                    writer
+                        .discard_prepared_maintenance_request(&request_id)
+                        .map_err(|error| format!("登记撤销请求失败: {error}"))?
+                        .recv_timeout(std::time::Duration::from_secs(15))
+                        .map_err(|_| "撤销请求回执超时".to_owned())?
+                });
+                cx.spawn(async move |this, cx| {
+                    let discarded = discarded.await;
+                    let _ = this.update(cx, |root, cx| {
+                        root.tasks.complete(task);
+                        root.finish_discard_staged_restore(discarded, cx);
+                    });
+                })
+            });
+        if registration.is_err() {
+            log::debug!("撤销暂存恢复任务未登记");
+        }
+    }
+
+    fn finish_discard_staged_restore(
+        &mut self,
+        discarded: Result<(), String>,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let Some(dialog) = self.backup_dialog.as_mut() else {
+            return;
+        };
+        dialog.busy = false;
+        match discarded {
+            Ok(()) => {
+                dialog.phase = RestorePhase::None;
+                dialog.error = None;
+                dialog.undo_message = Some(Message::BackupDiscardStagedDone);
+            }
+            Err(error) => {
+                log::warn!("撤销暂存恢复失败: {error}");
+                dialog.undo_message = Some(Message::BackupDiscardStagedFailed);
+            }
+        }
+        cx.notify();
+    }
+
+    /// 暂存后立即重启：复用统一关闭链；关闭被拒绝时撤回重启意图。
+    pub(super) fn restart_after_backup_stage(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if self.ensure_not_closing().is_err() {
+            return;
+        }
+        crate::app_shell::request_restart();
+        if matches!(
+            self.request_close(window, cx),
+            super::CloseRequestResult::Rejected(_)
+        ) {
+            crate::app_shell::clear_restart_request();
+        }
+    }
+
     fn finish_restore_stage(
         &mut self,
         staged: Result<crate::persistence::maintenance_request::MaintenanceRequest, String>,
@@ -626,9 +790,12 @@ impl AppRoot {
             return;
         };
         match staged {
-            Ok(_request) => {
-                dialog.phase = RestorePhase::Staged;
+            Ok(request) => {
+                dialog.phase = RestorePhase::Staged {
+                    request_id: request.request_id,
+                };
                 dialog.error = None;
+                dialog.dirty_detail = None;
             }
             Err(error) => {
                 log::warn!("备份恢复登记失败: {error}");
@@ -818,7 +985,7 @@ impl AppRoot {
                 RestorePhase::Picking | RestorePhase::Opening | RestorePhase::Staging
             );
         match &dialog.phase {
-            RestorePhase::Preview(_) => {
+            RestorePhase::Preview(archive) => {
                 body = body.child(
                     div()
                         .debug_selector(|| "backup-restore-preview".to_owned())
@@ -826,15 +993,47 @@ impl AppRoot {
                         .text_color(cx.theme().accent)
                         .child(language.text(Message::BackupRestorePreview)),
                 );
+                for summary in archive
+                    .summary()
+                    .into_iter()
+                    .filter(|summary| dialog.restore_selection.get(summary.category))
+                {
+                    let category = match summary.category {
+                        BackupCategory::Settings => Message::BackupCategorySettings,
+                        BackupCategory::Workspace => Message::BackupCategoryWorkspace,
+                    };
+                    body = body.child(
+                        div()
+                            .debug_selector(|| "backup-restore-summary".to_owned())
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(language.format(
+                                Message::BackupSummaryLine,
+                                &[
+                                    ("category", language.text(category)),
+                                    ("files", &summary.files.to_string()),
+                                    ("size", &format_bytes(summary.bytes)),
+                                ],
+                            )),
+                    );
+                }
             }
-            RestorePhase::Staged => {
-                body = body.child(
-                    div()
-                        .debug_selector(|| "backup-restore-staged".to_owned())
-                        .text_xs()
-                        .text_color(cx.theme().accent)
-                        .child(language.text(Message::BackupRestoreStaged)),
-                );
+            RestorePhase::Staged { .. } => {
+                body = body
+                    .child(
+                        div()
+                            .debug_selector(|| "backup-restore-staged".to_owned())
+                            .text_xs()
+                            .text_color(cx.theme().accent)
+                            .child(language.text(Message::BackupRestoreStaged)),
+                    )
+                    .child(
+                        div()
+                            .debug_selector(|| "backup-restore-staged-explain".to_owned())
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(language.text(Message::BackupRestoreStagedExplain)),
+                    );
             }
             _ => {}
         }
@@ -855,29 +1054,41 @@ impl AppRoot {
                     .child(language.text(error)),
             );
         }
+        if let Some(detail) = &dialog.dirty_detail {
+            body = body.child(
+                div()
+                    .debug_selector(|| "backup-dirty-detail".to_owned())
+                    .text_xs()
+                    .text_color(cx.theme().danger)
+                    .child(detail.clone()),
+            );
+        }
+        let staged = matches!(dialog.phase, RestorePhase::Staged { .. });
         let mut actions = div()
             .flex()
             .flex_row()
             .justify_end()
             .items_center()
             .gap_3()
-            .child(
-                div()
-                    .id("backup-cancel")
-                    .debug_selector(|| "backup-cancel".to_owned())
-                    .cursor_pointer()
-                    .px_2()
-                    .text_xs()
-                    .child(language.text(Message::EditorCancel))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|root, _, window, cx| {
-                            if let Err(error) = root.close_backup_dialog(window, cx) {
-                                log::warn!("备份对话框取消失败: {error:?}");
-                            }
-                        }),
-                    ),
-            );
+            .when(!staged, |element| {
+                element.child(
+                    div()
+                        .id("backup-cancel")
+                        .debug_selector(|| "backup-cancel".to_owned())
+                        .cursor_pointer()
+                        .px_2()
+                        .text_xs()
+                        .child(language.text(Message::EditorCancel))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|root, _, window, cx| {
+                                if let Err(error) = root.close_backup_dialog(window, cx) {
+                                    log::warn!("备份对话框取消失败: {error:?}");
+                                }
+                            }),
+                        ),
+                )
+            });
         if busy {
             actions = actions.child(
                 div()
@@ -885,25 +1096,58 @@ impl AppRoot {
                     .text_color(cx.theme().muted_foreground)
                     .child(language.text(Message::BackupExporting)),
             );
-        } else if matches!(dialog.phase, RestorePhase::Staged) {
-            actions = actions.child(
-                div()
-                    .id("backup-close")
-                    .debug_selector(|| "backup-close".to_owned())
-                    .cursor_pointer()
-                    .px_2()
-                    .text_xs()
-                    .text_color(cx.theme().accent)
-                    .child(language.text(Message::EditorCancel))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|root, _, window, cx| {
-                            if let Err(error) = root.close_backup_dialog(window, cx) {
-                                log::warn!("备份对话框关闭失败: {error:?}");
-                            }
-                        }),
-                    ),
-            );
+        } else if staged {
+            actions = actions
+                .child(
+                    div()
+                        .id("backup-discard-staged")
+                        .debug_selector(|| "backup-discard-staged".to_owned())
+                        .cursor_pointer()
+                        .px_2()
+                        .text_xs()
+                        .text_color(cx.theme().danger)
+                        .child(language.text(Message::BackupDiscardStaged))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|root, _, _, cx| {
+                                root.undo_staged_backup_restore(cx);
+                            }),
+                        ),
+                )
+                .child(
+                    div()
+                        .id("backup-restart-now")
+                        .debug_selector(|| "backup-restart-now".to_owned())
+                        .cursor_pointer()
+                        .px_2()
+                        .text_xs()
+                        .text_color(cx.theme().accent)
+                        .child(language.text(Message::BackupRestartNow))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|root, _, window, cx| {
+                                root.restart_after_backup_stage(window, cx);
+                            }),
+                        ),
+                )
+                .child(
+                    div()
+                        .id("backup-close")
+                        .debug_selector(|| "backup-close".to_owned())
+                        .cursor_pointer()
+                        .px_2()
+                        .text_xs()
+                        .text_color(cx.theme().foreground)
+                        .child(language.text(Message::BackupClose))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|root, _, window, cx| {
+                                if let Err(error) = root.close_backup_dialog(window, cx) {
+                                    log::warn!("备份对话框关闭失败: {error:?}");
+                                }
+                            }),
+                        ),
+                );
         } else {
             match &dialog.phase {
                 RestorePhase::None => {

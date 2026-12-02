@@ -148,6 +148,68 @@ fn theme_library_selects_custom_theme_and_marks_it_active(cx: &mut TestAppContex
     );
 }
 
+/// 外观页显示真实生效主题；页级恢复默认同时清除自定义主题覆盖。
+#[gpui::test]
+fn appearance_shows_active_custom_theme_and_page_reset_clears_it(cx: &mut TestAppContext) {
+    let (_directory, themes, store) = theme_fixture();
+    let (id, name) = import_theme(&store, "Active One", [0x22, 0x33, 0x44]);
+    let (root, mut window, _state) = open_root(cx);
+    root.update(cx, |root, _| {
+        root.theme_root_for_test = Some(themes.clone())
+    });
+    open_theme_library(&root, &mut window);
+    pump_until(&root, &mut window, cx, |root, _| {
+        root.theme_library_loading_for_test() == Some(false)
+            && root
+                .theme_library_rows_for_test()
+                .is_some_and(|rows| rows.iter().any(|row| row.name == name))
+    });
+    let index = rows(&root, cx)
+        .iter()
+        .position(|row| row.name == name)
+        .unwrap();
+    let row = window
+        .debug_bounds(Box::leak(
+            format!("theme-library-row-{index}").into_boxed_str(),
+        ))
+        .unwrap();
+    window.simulate_click(row.center(), Modifiers::default());
+    pump_until(&root, &mut window, cx, |root, _| {
+        root.settings.runtime().custom_theme.as_deref() == Some(id.as_str())
+    });
+
+    let close = window.debug_bounds("theme-library-close").unwrap();
+    window.simulate_click(close.center(), Modifiers::default());
+    draw_frame(&mut window);
+    assert!(
+        window.debug_bounds("settings-active-theme").is_some(),
+        "外观页必须显示真实生效主题"
+    );
+    let weak = root.downgrade();
+    let active = cx.update(|app| super::super::settings_overlay::active_theme_display(&weak, app));
+    assert_eq!(active, Some((name, false)), "必须显示自定义主题名");
+
+    let reset = window.debug_bounds("settings-reset-page").unwrap();
+    window.simulate_click(reset.center(), Modifiers::default());
+    pump_until(&root, &mut window, cx, |root, _| {
+        root.settings.runtime().custom_theme.is_none()
+    });
+    draw_frame(&mut window);
+    let active = cx.update(|app| super::super::settings_overlay::active_theme_display(&weak, app));
+    assert_eq!(
+        active,
+        Some((
+            slterm_settings::ThemeName::Linear.prompt_name().to_owned(),
+            false
+        )),
+        "恢复本页后必须回到内置默认主题"
+    );
+    assert!(
+        window.debug_bounds("settings-active-theme").is_some(),
+        "恢复后生效主题行必须保留"
+    );
+}
+
 /// 当前自定义主题必须先另选才能删除。
 #[gpui::test]
 fn theme_library_rejects_deleting_the_active_custom_theme(cx: &mut TestAppContext) {

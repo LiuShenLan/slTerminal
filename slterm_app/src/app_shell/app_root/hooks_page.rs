@@ -216,6 +216,48 @@ fn diagnostic_text(language: crate::i18n::UiLanguage, error: &DraftParseError) -
 }
 
 /// Hooks 页内容：层选择、JSON／GUI 模式、诊断与保存／丢弃。
+/// Hooks 草稿危险动作的确认类型；取消保持草稿。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum HooksConfirm {
+    Reload,
+    Discard,
+}
+
+/// Hooks 确认动作按钮：只渲染文本按钮并复用统一按钮语义。
+fn hooks_confirm_button(
+    cx: &mut Context<'_, SettingsView>,
+    root: gpui::WeakEntity<AppRoot>,
+    selector: &'static str,
+    label: &'static str,
+    color: gpui::Hsla,
+    action: impl Fn(&mut SettingsView, &mut AppRoot, &mut Context<'_, AppRoot>) + 'static,
+) -> AnyElement {
+    div()
+        .id(selector)
+        .debug_selector(move || selector.to_owned())
+        .px_2()
+        .h(ui::px(22.0))
+        .flex()
+        .items_center()
+        .rounded_md()
+        .border_1()
+        .border_color(color)
+        .text_xs()
+        .text_color(color)
+        .cursor_pointer()
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |view, _, _, cx| {
+                let Some(root) = root.upgrade() else {
+                    return;
+                };
+                root.update(cx, |root, cx| action(view, root, cx));
+            }),
+        )
+        .child(label)
+        .into_any_element()
+}
+
 pub(super) fn render_hooks_page(
     view: &mut SettingsView,
     window: &mut Window,
@@ -268,6 +310,13 @@ pub(super) fn render_hooks_page(
             .unwrap_or(0);
     }
 
+    if view
+        .hooks_confirm
+        .as_ref()
+        .is_some_and(|(confirm_key, _)| Some(*confirm_key) != key || !dirty)
+    {
+        view.hooks_confirm = None;
+    }
     let form_available =
         model_source_available && draft_diagnostic.is_none() && schema_errors.is_empty();
     if view.hooks_mode_value() == HooksEditMode::Form && !form_available {
@@ -407,8 +456,8 @@ pub(super) fn render_hooks_page(
     });
 
     let save_root = view.root.clone();
-    let discard_root = view.root.clone();
     let reload_root = view.root.clone();
+    let confirm_root = view.root.clone();
     let save_key = key;
     let discard_key = key;
     let reload_key = key;
@@ -549,28 +598,38 @@ pub(super) fn render_hooks_page(
                     }),
             )
         })
-        .child(
-            div()
-                .flex()
-                .gap_2()
-                .child(
-                    div()
-                        .id("settings-hooks-save")
-                        .px_2()
-                        .h(ui::px(24.0))
-                        .flex()
-                        .items_center()
-                        .rounded_md()
-                        .border_1()
-                        .border_color(if saveable && current_layer_enabled {
-                            cx.theme().accent
-                        } else {
-                            cx.theme().border
-                        })
-                        .text_xs()
-                        .cursor_pointer()
-                        .debug_selector(|| "settings-hooks-save".to_owned())
-                        .on_mouse_down(
+        .child({
+            let save_enabled = saveable && current_layer_enabled;
+            let discard_enabled = dirty && current_layer_enabled;
+            let reason = if !current_layer_enabled {
+                Some(Message::SettingsAgentsHooksRootUnavailable)
+            } else if draft_diagnostic.is_some() || !schema_errors.is_empty() {
+                Some(Message::SettingsAgentsHooksSaveBlockedDiagnostics)
+            } else if !dirty {
+                Some(Message::SettingsAgentsHooksSaveBlockedNoChanges)
+            } else {
+                None
+            };
+            let mut actions = div().flex().gap_2().child(
+                div()
+                    .id("settings-hooks-save")
+                    .px_2()
+                    .h(ui::px(24.0))
+                    .flex()
+                    .items_center()
+                    .rounded_md()
+                    .border_1()
+                    .border_color(if save_enabled {
+                        cx.theme().accent
+                    } else {
+                        cx.theme().border
+                    })
+                    .text_xs()
+                    .when(save_enabled, |element| element.cursor_pointer())
+                    .when(!save_enabled, |element| element.opacity(0.4))
+                    .debug_selector(|| "settings-hooks-save".to_owned())
+                    .when(save_enabled, |element| {
+                        element.on_mouse_down(
                             MouseButton::Left,
                             cx.listener(move |_view, _, _, cx| {
                                 let (Some(root), Some(key)) = (save_root.upgrade(), save_key)
@@ -580,63 +639,147 @@ pub(super) fn render_hooks_page(
                                 root.update(cx, |root, cx| root.save_hooks_draft_for(key, cx));
                             }),
                         )
-                        .child(language.text(Message::SettingsAgentsHooksSave)),
-                )
-                .child(
-                    div()
-                        .id("settings-hooks-discard")
-                        .px_2()
-                        .h(ui::px(24.0))
-                        .flex()
-                        .items_center()
-                        .rounded_md()
-                        .border_1()
-                        .border_color(if dirty && current_layer_enabled {
-                            cx.theme().border
-                        } else {
-                            cx.theme().border.opacity(0.5)
-                        })
-                        .text_xs()
-                        .cursor_pointer()
-                        .debug_selector(|| "settings-hooks-discard".to_owned())
-                        .on_mouse_down(
+                    })
+                    .child(language.text(Message::SettingsAgentsHooksSave)),
+            );
+            actions = actions.child(
+                div()
+                    .id("settings-hooks-discard")
+                    .px_2()
+                    .h(ui::px(24.0))
+                    .flex()
+                    .items_center()
+                    .rounded_md()
+                    .border_1()
+                    .border_color(if discard_enabled {
+                        cx.theme().border
+                    } else {
+                        cx.theme().border.opacity(0.5)
+                    })
+                    .text_xs()
+                    .when(discard_enabled, |element| element.cursor_pointer())
+                    .when(!discard_enabled, |element| element.opacity(0.4))
+                    .debug_selector(|| "settings-hooks-discard".to_owned())
+                    .when(discard_enabled, |element| {
+                        element.on_mouse_down(
                             MouseButton::Left,
-                            cx.listener(move |_view, _, _, cx| {
-                                let (Some(root), Some(key)) = (discard_root.upgrade(), discard_key)
-                                else {
-                                    return;
-                                };
-                                root.update(cx, |root, cx| root.discard_hooks_draft_for(key, cx));
+                            cx.listener(move |view, _, _, cx| {
+                                if let Some(key) = discard_key {
+                                    view.hooks_confirm = Some((key, HooksConfirm::Discard));
+                                    cx.notify();
+                                }
                             }),
                         )
-                        .child(language.text(Message::SettingsAgentsHooksDiscard)),
-                )
-                .child(
-                    div()
-                        .id("settings-hooks-reload")
-                        .px_2()
-                        .h(ui::px(24.0))
-                        .flex()
-                        .items_center()
-                        .rounded_md()
-                        .border_1()
-                        .border_color(cx.theme().border)
-                        .text_xs()
-                        .cursor_pointer()
-                        .debug_selector(|| "settings-hooks-reload".to_owned())
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(move |_view, _, _, cx| {
-                                let (Some(root), Some(key)) = (reload_root.upgrade(), reload_key)
-                                else {
-                                    return;
-                                };
+                    })
+                    .child(language.text(Message::SettingsAgentsHooksDiscard)),
+            );
+            actions = actions.child(
+                div()
+                    .id("settings-hooks-reload")
+                    .px_2()
+                    .h(ui::px(24.0))
+                    .flex()
+                    .items_center()
+                    .rounded_md()
+                    .border_1()
+                    .border_color(cx.theme().border)
+                    .text_xs()
+                    .cursor_pointer()
+                    .debug_selector(|| "settings-hooks-reload".to_owned())
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |view, _, _, cx| {
+                            let (Some(root), Some(key)) = (reload_root.upgrade(), reload_key)
+                            else {
+                                return;
+                            };
+                            if view.hooks_confirm.is_some() {
+                                return;
+                            }
+                            let dirty = root
+                                .read(cx)
+                                .hook_drafts
+                                .get(key)
+                                .is_some_and(|draft| draft.dirty());
+                            if dirty {
+                                view.hooks_confirm = Some((key, HooksConfirm::Reload));
+                                cx.notify();
+                            } else {
                                 root.update(cx, |root, cx| root.reload_hooks_draft_for(key, cx));
-                            }),
+                            }
+                        }),
+                    )
+                    .child(language.text(Message::SettingsAgentsHooksReload)),
+            );
+            let mut block = div().flex().flex_col().gap_1().child(actions);
+            if let Some(reason) = reason {
+                block = block.child(
+                    div()
+                        .debug_selector(|| "settings-hooks-save-blocked".to_owned())
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(language.text(reason)),
+                );
+            }
+            if let Some((_, confirm)) = view.hooks_confirm {
+                let (prompt, accept, accept_selector) = match confirm {
+                    HooksConfirm::Reload => (
+                        Message::SettingsAgentsHooksReloadConfirm,
+                        Message::SettingsAgentsHooksReloadConfirmAccept,
+                        "settings-hooks-confirm",
+                    ),
+                    HooksConfirm::Discard => (
+                        Message::SettingsAgentsHooksDiscardConfirm,
+                        Message::SettingsAgentsHooksDiscardConfirmAccept,
+                        "settings-hooks-confirm",
+                    ),
+                };
+                let confirm_key = key;
+                block = block.child(
+                    div()
+                        .debug_selector(|| "settings-hooks-confirm-panel".to_owned())
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(cx.theme().warning)
+                                .child(language.text(prompt)),
                         )
-                        .child(language.text(Message::SettingsAgentsHooksReload)),
-                ),
-        )
+                        .child(
+                            div()
+                                .flex()
+                                .gap_2()
+                                .child(hooks_confirm_button(
+                                    cx,
+                                    confirm_root.clone(),
+                                    accept_selector,
+                                    language.text(accept),
+                                    cx.theme().danger,
+                                    move |view, root, cx| {
+                                        view.hooks_confirm = None;
+                                        if let Some(key) = confirm_key {
+                                            root.discard_hooks_draft_for(key, cx);
+                                        }
+                                    },
+                                ))
+                                .child(hooks_confirm_button(
+                                    cx,
+                                    confirm_root.clone(),
+                                    "settings-hooks-confirm-cancel",
+                                    language.text(Message::SettingsAgentsHooksConfirmCancel),
+                                    cx.theme().foreground,
+                                    move |view, _root, cx| {
+                                        view.hooks_confirm = None;
+                                        cx.notify();
+                                    },
+                                )),
+                        ),
+                );
+            }
+            block
+        })
         .into_any_element()
 }
 

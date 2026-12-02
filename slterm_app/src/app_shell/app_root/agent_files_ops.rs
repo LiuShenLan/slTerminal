@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use gpui::{
     AnyElement, Context, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _,
-    Styled as _, Window, div,
+    StatefulInteractiveElement as _, Styled as _, Window, div,
 };
 use gpui_component::ActiveTheme as _;
 use slterm_path::{CanonicalPath, PathGrant, PathOperation, PathPolicy, PathRequest};
@@ -735,6 +735,34 @@ impl AppRoot {
     }
 }
 
+/// 冲突目标展示标签：真实文件名与所在目录，只用于确认面。
+pub(super) fn paste_conflict_labels(
+    pending: &AgentFilesPastePending,
+    language: crate::i18n::UiLanguage,
+) -> Vec<String> {
+    pending
+        .prepared
+        .conflicts()
+        .into_iter()
+        .map(|target| {
+            let name = target
+                .as_path()
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_else(|| target.as_path().display().to_string());
+            let dir = target
+                .as_path()
+                .parent()
+                .map(|dir| dir.display().to_string())
+                .unwrap_or_default();
+            language.format(
+                crate::i18n::Message::SidebarAgentPasteConflictItem,
+                &[("name", &name), ("dir", &dir)],
+            )
+        })
+        .collect()
+}
+
 /// 粘贴冲突决定面；只有存在冲突预检结果时出现。
 pub(super) fn render_agent_files_paste_dialog(
     root: &AppRoot,
@@ -743,6 +771,7 @@ pub(super) fn render_agent_files_paste_dialog(
     let pending = root.agent_files_paste.as_ref()?;
     let language = cx.global::<crate::app_shell::config::Settings>().language;
     let conflicts = pending.prepared.conflicts().len().to_string();
+    let labels = paste_conflict_labels(pending, language);
     Some(
         div()
             .absolute()
@@ -785,6 +814,36 @@ pub(super) fn render_agent_files_paste_dialog(
                                     .text_xs()
                                     .text_color(cx.theme().muted_foreground)
                                     .child(conflicts),
+                            )
+                            .child(
+                                div()
+                                    .id("agent-files-paste-conflict-list")
+                                    .flex()
+                                    .flex_col()
+                                    .gap_1()
+                                    .max_h(ui::px(220.0))
+                                    .overflow_y_scroll()
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(cx.theme().muted_foreground)
+                                            .child(
+                                                language.text(
+                                                    Message::SidebarAgentPasteConflictTargets,
+                                                ),
+                                            ),
+                                    )
+                                    .children(labels.into_iter().enumerate().map(
+                                        |(index, label)| {
+                                            div()
+                                                .debug_selector(move || {
+                                                    format!("agent-files-paste-conflict-{index}")
+                                                })
+                                                .text_xs()
+                                                .text_color(cx.theme().foreground)
+                                                .child(label)
+                                        },
+                                    )),
                             )
                             .child(
                                 div()

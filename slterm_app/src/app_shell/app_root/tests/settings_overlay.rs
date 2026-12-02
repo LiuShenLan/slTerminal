@@ -766,7 +766,10 @@ fn agent_hooks_page_renders_status_and_toggles_through_injected_ports(cx: &mut T
             },
         ]
     }
-    fn apply(hook: slterm_settings::AgentHook, enabled: bool) -> Result<(), String> {
+    fn apply(
+        hook: slterm_settings::AgentHook,
+        enabled: bool,
+    ) -> Result<(), crate::ai_hook::integrations::HookApplyFailure> {
         APPLIED.lock().unwrap().push((hook, enabled));
         Ok(())
     }
@@ -855,7 +858,10 @@ fn agent_hooks_confirmation_gates_apply_and_cancel_reverts(cx: &mut TestAppConte
             },
         }]
     }
-    fn outcome(hook: slterm_settings::AgentHook, enabled: bool) -> Result<ApplyOutcome, String> {
+    fn outcome(
+        hook: slterm_settings::AgentHook,
+        enabled: bool,
+    ) -> Result<ApplyOutcome, crate::ai_hook::integrations::HookApplyFailure> {
         OUTCOMES.lock().unwrap().push((hook, enabled));
         if enabled {
             Ok(ApplyOutcome::NeedsConfirmation(vec![COMMAND.to_owned()]))
@@ -867,7 +873,8 @@ fn agent_hooks_confirmation_gates_apply_and_cancel_reverts(cx: &mut TestAppConte
     }
     fn confirm(
         hook: slterm_settings::AgentHook,
-    ) -> Result<crate::ai_hook::HookCommitState, String> {
+    ) -> Result<crate::ai_hook::HookCommitState, crate::ai_hook::integrations::HookApplyFailure>
+    {
         CONFIRMED.lock().unwrap().push(hook);
         Ok(crate::ai_hook::HookCommitState::Committed)
     }
@@ -1896,7 +1903,10 @@ fn agent_hooks_cleanup_failure_offers_cleanup_only_retry(cx: &mut TestAppContext
             },
         }]
     }
-    fn outcome(hook: slterm_settings::AgentHook, enabled: bool) -> Result<ApplyOutcome, String> {
+    fn outcome(
+        hook: slterm_settings::AgentHook,
+        enabled: bool,
+    ) -> Result<ApplyOutcome, crate::ai_hook::integrations::HookApplyFailure> {
         APPLIES.lock().unwrap().push((hook, enabled));
         Ok(ApplyOutcome::Applied(
             HookCommitState::CommittedCleanupFailed,

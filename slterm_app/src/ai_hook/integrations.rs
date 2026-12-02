@@ -86,12 +86,36 @@ pub(crate) enum ApplyOutcome {
     NeedsConfirmation(Vec<String>),
 }
 
+/// Hook 安装/卸载失败的封闭类别；错误文本不进入展示。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum HookApplyFailure {
+    PermissionDenied,
+    LockBusy,
+    ConfigCorrupt,
+    ConfigDirUnavailable,
+    VerificationFailed,
+    Other,
+}
+
+impl HookApplyFailure {
+    fn from_io(error: &std::io::Error) -> Self {
+        match error.kind() {
+            std::io::ErrorKind::PermissionDenied => Self::PermissionDenied,
+            std::io::ErrorKind::WouldBlock => Self::LockBusy,
+            std::io::ErrorKind::InvalidData => Self::ConfigCorrupt,
+            std::io::ErrorKind::NotFound => Self::ConfigDirUnavailable,
+            std::io::ErrorKind::Unsupported => Self::VerificationFailed,
+            _ => Self::Other,
+        }
+    }
+}
+
 /// 设置页开关入口：先审查既有配置原文，命中则零写入返回待确认。
 pub(crate) fn apply_enabled_outcome(
     hook: AgentHook,
     enabled: bool,
     journal: Option<HookJournalPort>,
-) -> Result<ApplyOutcome, String> {
+) -> Result<ApplyOutcome, HookApplyFailure> {
     if enabled {
         let commands = super::local::settings::pending_confirmation(hook);
         if !commands.is_empty() {
@@ -107,9 +131,9 @@ pub(crate) fn apply_enabled_confirmed(
     hook: AgentHook,
     enabled: bool,
     journal: Option<&HookJournalPort>,
-) -> Result<crate::ai_hook::HookCommitState, String> {
+) -> Result<crate::ai_hook::HookCommitState, HookApplyFailure> {
     super::local::settings::apply_and_verify_with(hook, enabled, true, journal)
-        .map_err(|error| error.to_string())
+        .map_err(|error| HookApplyFailure::from_io(&error))
 }
 
 /// 只重试提交后的材料清理，不重写配置。

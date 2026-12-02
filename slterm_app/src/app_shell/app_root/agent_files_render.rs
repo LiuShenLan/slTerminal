@@ -494,6 +494,51 @@ pub(super) fn render_agent_files(
                             .text_color(cx.theme().muted_foreground)
                             .child(count),
                     )
+                    .children(targets.iter().enumerate().map(|(index, target)| {
+                        let name = target
+                            .path
+                            .as_path()
+                            .file_name()
+                            .map(|name| name.to_string_lossy().into_owned())
+                            .unwrap_or_else(|| target.path.as_path().display().to_string());
+                        let dir = target
+                            .path
+                            .as_path()
+                            .parent()
+                            .map(|dir| dir.display().to_string())
+                            .unwrap_or_default();
+                        let label = language.format(
+                            Message::SidebarAgentConfirmDeleteTarget,
+                            &[("name", &name), ("dir", &dir)],
+                        );
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .debug_selector(move || {
+                                        format!("agent-files-menu-delete-target-{index}")
+                                    })
+                                    .text_xs()
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child(format!("{} · {}", target.root_name, label)),
+                            )
+                            .when(target.is_dir, |element| {
+                                element.child(
+                                    div()
+                                        .debug_selector(move || {
+                                            format!("agent-files-menu-delete-dir-{index}")
+                                        })
+                                        .text_xs()
+                                        .text_color(cx.theme().danger)
+                                        .child(
+                                            language
+                                                .text(Message::SidebarAgentConfirmDeleteDirectory),
+                                        ),
+                                )
+                            })
+                    }))
                     .child(
                         div()
                             .flex()
