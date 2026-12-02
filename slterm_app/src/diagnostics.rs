@@ -24,13 +24,6 @@ pub(crate) enum DiagnosticSection {
 }
 
 impl DiagnosticSection {
-    pub(crate) const ALL: [Self; 4] = [
-        Self::Environment,
-        Self::Health,
-        Self::AppLog,
-        Self::RuntimeDiscovery,
-    ];
-
     pub(crate) const fn label(self) -> &'static str {
         match self {
             Self::Environment => "environment",
@@ -42,6 +35,82 @@ impl DiagnosticSection {
     }
 }
 
+/// 封闭降级来源：健康与最后错误只从这里派生，不由调用方猜测。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum DiagnosticDegradation {
+    ApplicationClose(slterm_workspace::CloseStage),
+    ApplicationCloseOutcomeUnknown,
+    StartupMaintenance(crate::persistence::startup::maintenance::MaintenanceStage),
+    StartupRecoveryDatabase,
+    StartupRecoveryProject,
+    StartupRecoverySnapshot,
+    SettingsCorrupted,
+    SettingsUnsupportedVersion,
+    SettingsReadFailed,
+    ControlPlaneUnavailable,
+}
+
+impl DiagnosticDegradation {
+    /// 稳定错误码：只进诊断 JSON，不含路径、正文或底层错误文本。
+    pub(crate) const fn code(self) -> &'static str {
+        match self {
+            Self::ApplicationClose(stage) => match stage {
+                slterm_workspace::CloseStage::Collect => "application_close_collect",
+                slterm_workspace::CloseStage::Save => "application_close_save",
+                slterm_workspace::CloseStage::CommitState => "application_close_commit_state",
+                slterm_workspace::CloseStage::StopPty => "application_close_stop_pty",
+                slterm_workspace::CloseStage::Cleanup => "application_close_cleanup",
+                slterm_workspace::CloseStage::StopServices => "application_close_stop_services",
+                slterm_workspace::CloseStage::CommitCleanShutdown => {
+                    "application_close_commit_clean_shutdown"
+                }
+            },
+            Self::ApplicationCloseOutcomeUnknown => "application_close_outcome_unknown",
+            Self::StartupMaintenance(stage) => match stage {
+                crate::persistence::startup::maintenance::MaintenanceStage::Journal => {
+                    "startup_maintenance_journal"
+                }
+                crate::persistence::startup::maintenance::MaintenanceStage::MaintenanceRequests => {
+                    "startup_maintenance_requests"
+                }
+                crate::persistence::startup::maintenance::MaintenanceStage::CloseIntents => {
+                    "startup_maintenance_close_intents"
+                }
+            },
+            Self::StartupRecoveryDatabase => "startup_recovery_database",
+            Self::StartupRecoveryProject => "startup_recovery_project",
+            Self::StartupRecoverySnapshot => "startup_recovery_snapshot",
+            Self::SettingsCorrupted => "settings_corrupted",
+            Self::SettingsUnsupportedVersion => "settings_unsupported_version",
+            Self::SettingsReadFailed => "settings_read_failed",
+            Self::ControlPlaneUnavailable => "control_plane_unavailable",
+        }
+    }
+
+    /// 多来源并存时的最后错误优先级：关闭失败最高，控制面不可用最低。
+    const fn priority(self) -> u8 {
+        match self {
+            Self::ApplicationClose(_) => 0,
+            Self::ApplicationCloseOutcomeUnknown => 1,
+            Self::StartupMaintenance(_) => 2,
+            Self::StartupRecoveryDatabase
+            | Self::StartupRecoveryProject
+            | Self::StartupRecoverySnapshot => 3,
+            Self::SettingsCorrupted
+            | Self::SettingsUnsupportedVersion
+            | Self::SettingsReadFailed => 4,
+            Self::ControlPlaneUnavailable => 5,
+        }
+    }
+}
+
+/// 真实运行事实：控制面是否启动与全部已知降级来源。
+#[derive(Clone, Debug, Default)]
+pub(crate) struct DiagnosticFacts {
+    pub(crate) control_plane_started: bool,
+    pub(crate) degradations: Vec<DiagnosticDegradation>,
+}
+
 /// 结构化健康快照；字段只含版本、能力与封闭状态，不含路径明文或正文。
 #[derive(Clone, Debug, Serialize)]
 pub(crate) struct DiagnosticSnapshot {
@@ -51,29 +120,32 @@ pub(crate) struct DiagnosticSnapshot {
     pub(crate) direct_install: bool,
     pub(crate) externally_managed: bool,
     pub(crate) runtime_available: bool,
-    pub(crate) runtime_discovery_published: bool,
     pub(crate) last_error_code: Option<String>,
     pub(crate) healthy: bool,
     pub(crate) generated_at_ms: u64,
 }
 
 impl DiagnosticSnapshot {
-    pub(crate) fn current(runtime_available: bool, runtime_discovery_published: bool) -> Self {
+    pub(crate) fn current(facts: DiagnosticFacts) -> Self {
         let distribution = crate::platform::distribution::current();
         let generated_at_ms = SystemTime::now()
             .duration_since(SystemTime::UNIX_EPOCH)
             .map(|elapsed| elapsed.as_millis() as u64)
             .unwrap_or(0);
+        let last_error_code = facts
+            .degradations
+            .iter()
+            .min_by_key(|degradation| degradation.priority())
+            .map(|degradation| degradation.code().to_owned());
         Self {
             version: env!("CARGO_PKG_VERSION").to_owned(),
             os: crate::platform::machine::os_identity(),
             arch: std::env::consts::ARCH,
             direct_install: !distribution.externally_managed(),
             externally_managed: distribution.externally_managed(),
-            runtime_available,
-            runtime_discovery_published,
-            last_error_code: None,
-            healthy: true,
+            runtime_available: facts.control_plane_started,
+            last_error_code,
+            healthy: facts.degradations.is_empty(),
             generated_at_ms,
         }
     }
@@ -94,10 +166,11 @@ impl DiagnosticReport {
     pub(crate) fn new(snapshot: DiagnosticSnapshot) -> Self {
         Self {
             snapshot,
-            sections: DiagnosticSection::ALL
-                .iter()
-                .map(|section| section.label())
-                .collect(),
+            // 类别只声明真实材料：环境与健康由快照提供，其余按实际收集追加。
+            sections: vec![
+                DiagnosticSection::Environment.label(),
+                DiagnosticSection::Health.label(),
+            ],
             logs: Vec::new(),
             full_paths: Vec::new(),
         }
@@ -114,26 +187,40 @@ impl DiagnosticReport {
 
     /// 收集日志尾部；逐行脱敏，非 UTF-8 与超限行按行截断。
     pub(crate) fn collect_app_log(&mut self, path: &Path, max_lines: usize) {
-        for line in tail_lines(path, max_lines) {
+        let lines = tail_lines(path, max_lines);
+        if lines.is_empty() {
+            return;
+        }
+        self.push_section(DiagnosticSection::AppLog);
+        for line in lines {
             self.logs.push(redact(&line));
+        }
+    }
+
+    fn push_section(&mut self, section: DiagnosticSection) {
+        let label = section.label();
+        if !self.sections.contains(&label) {
+            self.sections.push(label);
         }
     }
 
     /// 增加一条已发生的诊断事件（测试与自检共用）。
     pub(crate) fn push_event(&mut self, line: &str) {
+        self.push_section(DiagnosticSection::AppLog);
         self.logs.push(redact(line));
     }
 
-    /// 端点发现记录只贡献非敏感元数据；token 不属于诊断材料。
-    pub(crate) fn push_runtime_discovery(
-        &mut self,
-        port: u16,
-        stream_epoch: &str,
-        published: bool,
-    ) {
+    /// 真实发现记录只贡献非敏感元数据；无记录时不声明该类别。
+    pub(crate) fn with_runtime_discovery(
+        mut self,
+        record: &slterm_runtime_protocol::DiscoveryRecord,
+    ) -> Self {
+        self.push_section(DiagnosticSection::RuntimeDiscovery);
         self.push_event(&format!(
-            "runtime endpoint loopback:{port} stream={stream_epoch} published={published}"
+            "runtime endpoint {} protocol={} run={} created_at_ms={}",
+            record.endpoint, record.protocol_version, record.run_id, record.process_created_at_ms
         ));
+        self
     }
 
     /// 复制预览与导出共用同一 DTO：`to_json` 是唯一序列化出口。
@@ -338,7 +425,6 @@ mod diagnostics_tests {
             direct_install: true,
             externally_managed: false,
             runtime_available: true,
-            runtime_discovery_published: true,
             last_error_code: None,
             healthy: true,
             generated_at_ms: 1,
@@ -362,24 +448,65 @@ mod diagnostics_tests {
         // 复制预览与导出共用同一 DTO：预览正文即导出正文。
         assert_eq!(report.to_json(), exported);
 
-        // 发现记录只允许非敏感元数据类别。
+        // 类别只允许白名单标签。
         assert!(report.sections.iter().all(|section| {
-            DiagnosticSection::ALL
-                .iter()
-                .any(|allowed| allowed.label() == *section)
+            [
+                "environment",
+                "health",
+                "app-log",
+                "runtime-discovery",
+                "full-paths",
+            ]
+            .contains(section)
         }));
     }
 
-    /// 发现记录只贡献端口与流代次等非敏感元数据。
+    /// 健康与最后错误只由封闭降级事实派生。
+    #[test]
+    fn health_is_derived_from_real_facts() {
+        let healthy = DiagnosticSnapshot::current(DiagnosticFacts {
+            control_plane_started: true,
+            degradations: Vec::new(),
+        });
+        assert!(healthy.healthy);
+        assert_eq!(healthy.last_error_code, None);
+
+        let unhealthy = DiagnosticSnapshot::current(DiagnosticFacts {
+            control_plane_started: true,
+            degradations: vec![
+                DiagnosticDegradation::SettingsCorrupted,
+                DiagnosticDegradation::ApplicationClose(slterm_workspace::CloseStage::Save),
+            ],
+        });
+        assert!(!unhealthy.healthy);
+        assert_eq!(
+            unhealthy.last_error_code.as_deref(),
+            Some("application_close_save"),
+            "多来源时按封闭优先级选择最后错误"
+        );
+    }
+
+    /// 发现记录只贡献非敏感元数据；无记录时不声明该类别。
     #[test]
     fn runtime_discovery_materials_carry_no_token() {
-        let mut report = DiagnosticReport::new(snapshot());
-        report.push_runtime_discovery(54321, "018f2f7c-stream", true);
+        let record = slterm_runtime_protocol::DiscoveryRecord {
+            protocol_version: 2,
+            endpoint: "127.0.0.1:54321".parse().unwrap(),
+            run_id: "018f2f7c-stream".to_owned(),
+            process_id: 123,
+            process_created_at_ms: 456,
+        };
+        let report = DiagnosticReport::new(snapshot()).with_runtime_discovery(&record);
+        assert!(report.sections.contains(&"runtime-discovery"));
         let json = report.to_json();
         assert!(json.contains("54321"));
         assert!(json.contains("018f2f7c-stream"));
         assert!(!json.contains("sk-"));
         assert!(!json.contains("runtime_token"));
+
+        let bare = DiagnosticReport::new(snapshot());
+        assert!(!bare.sections.contains(&"runtime-discovery"));
+        assert!(!bare.to_json().contains("runtime endpoint"));
     }
 
     /// 脱敏覆盖常见凭据形态，不破坏普通文本。
@@ -431,11 +558,13 @@ mod diagnostics_tests {
         assert_eq!(value["snapshot"]["version"], "0.0.0-test");
         assert_eq!(value["logs"][0], "ok");
         let labels = report.sections;
-        assert_eq!(labels.len(), DiagnosticSection::ALL.len());
         assert!(labels.contains(&"environment"));
         assert!(labels.contains(&"health"));
         assert!(labels.contains(&"app-log"));
-        assert!(labels.contains(&"runtime-discovery"));
+        assert!(
+            !labels.contains(&"runtime-discovery"),
+            "没有真实发现记录时不得声明该类别"
+        );
     }
 
     /// 日志尾部只保留最后 N 行。

@@ -15,7 +15,7 @@ use gpui_component::ActiveTheme as _;
 use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::menu::{PopupMenu, PopupMenuItem};
 use slterm_path::CanonicalPath;
-use slterm_workspace::{ProjectId, SideViewId};
+use slterm_workspace::{ProjectId, ProjectRootStatus, SideViewId};
 
 use super::AppRoot;
 use super::navigation::{self, deepest_project_for_cwd};
@@ -28,6 +28,8 @@ pub(super) struct NavProjectRow {
     pub(super) id: ProjectId,
     pub(super) display_name: String,
     pub(super) active: bool,
+    /// 启动探测得到的根状态：非就绪行显示徽标与直接重定位入口。
+    pub(super) root_status: ProjectRootStatus,
 }
 
 pub(super) struct NavRuntime {
@@ -180,7 +182,14 @@ pub(super) fn render_nav(
     let rows = runtime
         .projects
         .iter()
-        .map(|row| (row.id, row.display_name.clone(), row.active))
+        .map(|row| {
+            (
+                row.id,
+                row.display_name.clone(),
+                row.active,
+                row.root_status,
+            )
+        })
         .collect::<Vec<_>>();
 
     let mut panel = div()
@@ -224,7 +233,7 @@ pub(super) fn render_nav(
             .min_h_0()
             .overflow_y_scroll()
             .text_sm();
-        for (index, (id, display_name, active)) in rows.into_iter().enumerate() {
+        for (index, (id, display_name, active, root_status)) in rows.into_iter().enumerate() {
             let editing = rename
                 .as_ref()
                 .filter(|(project, _)| *project == id)
@@ -262,29 +271,69 @@ pub(super) fn render_nav(
             if let Some(input) = editing {
                 row = row.child(Input::new(&input).w_full());
             } else {
-                row = row
-                    .child(super::sidebar_ui::truncated_label(
-                        format!("nav-label-{index}"),
-                        display_name.clone(),
-                        Some(display_name),
-                    ))
-                    .child(
-                        div()
-                            .id(("nav-remove", index))
-                            .px_1()
-                            .cursor_pointer()
-                            .aria_label(language.text(Message::SidebarNavRemoveProject))
-                            .debug_selector(move || format!("nav-remove-{index}"))
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(move |view, _, window, cx| {
-                                    // 移除按钮独占命中：不得把同一点击升级为项目激活。
-                                    cx.stop_propagation();
-                                    view.nav_remove(id, window, cx);
-                                }),
-                            )
-                            .child("×"),
-                    );
+                row = row.child(super::sidebar_ui::truncated_label(
+                    format!("nav-label-{index}"),
+                    display_name.clone(),
+                    Some(display_name),
+                ));
+                if root_status != ProjectRootStatus::Ready {
+                    // 状态徽标与直接重定位入口：不把处理方式只藏在右键菜单。
+                    let (status_text, status_color) = match root_status {
+                        ProjectRootStatus::RelocationRequired => (
+                            language.text(Message::NavRootRelocationRequired),
+                            cx.theme().warning,
+                        ),
+                        ProjectRootStatus::Inaccessible => (
+                            language.text(Message::NavRootInaccessible),
+                            cx.theme().danger,
+                        ),
+                        ProjectRootStatus::Ready => unreachable!(),
+                    };
+                    row = row
+                        .child(
+                            div()
+                                .debug_selector(move || format!("nav-root-status-{index}"))
+                                .px_1()
+                                .text_xs()
+                                .text_color(status_color)
+                                .child(status_text),
+                        )
+                        .child(
+                            div()
+                                .id(("nav-relocate", index))
+                                .px_1()
+                                .cursor_pointer()
+                                .text_xs()
+                                .aria_label(language.text(Message::NavRootRelocate))
+                                .debug_selector(move || format!("nav-relocate-{index}"))
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(move |view, _, window, cx| {
+                                        // 重定位按钮独占命中：不得把同一点击升级为项目激活。
+                                        cx.stop_propagation();
+                                        view.nav_relocate(id, window, cx);
+                                    }),
+                                )
+                                .child(language.text(Message::NavRootRelocate)),
+                        );
+                }
+                row = row.child(
+                    div()
+                        .id(("nav-remove", index))
+                        .px_1()
+                        .cursor_pointer()
+                        .aria_label(language.text(Message::SidebarNavRemoveProject))
+                        .debug_selector(move || format!("nav-remove-{index}"))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |view, _, window, cx| {
+                                // 移除按钮独占命中：不得把同一点击升级为项目激活。
+                                cx.stop_propagation();
+                                view.nav_remove(id, window, cx);
+                            }),
+                        )
+                        .child("×"),
+                );
             }
             list = list.child(row);
         }
@@ -302,7 +351,7 @@ impl SideView {
 
     pub(super) fn nav_set_projects(
         &mut self,
-        projects: Vec<(ProjectId, String, bool)>,
+        projects: Vec<(ProjectId, String, bool, ProjectRootStatus)>,
         cx: &mut Context<'_, Self>,
     ) {
         let Some(runtime) = &mut self.nav else {
@@ -310,10 +359,11 @@ impl SideView {
         };
         runtime.projects = projects
             .into_iter()
-            .map(|(id, display_name, active)| NavProjectRow {
+            .map(|(id, display_name, active, root_status)| NavProjectRow {
                 id,
                 display_name,
                 active,
+                root_status,
             })
             .collect();
         if runtime.rename.as_ref().is_some_and(|rename| {
@@ -478,6 +528,21 @@ impl SideView {
         });
     }
 
+    /// 导航行直接重定位：复用既有目录选择与提交链。
+    fn nav_relocate(&mut self, id: ProjectId, window: &mut Window, cx: &mut Context<'_, Self>) {
+        let Some(root_handle) = self.root_handle.clone() else {
+            return;
+        };
+        let window_handle = window.window_handle();
+        cx.defer(move |cx| {
+            let _ = window_handle.update(cx, |_, window, cx| {
+                let _ = root_handle.update(cx, |root, cx| {
+                    root.start_project_relocation(id, window, cx);
+                });
+            });
+        });
+    }
+
     fn nav_remove(&mut self, id: ProjectId, window: &mut Window, cx: &mut Context<'_, Self>) {
         let Some(root_handle) = self.root_handle.clone() else {
             return;
@@ -585,6 +650,7 @@ impl AppRoot {
                         project.id(),
                         project.display_name().to_owned(),
                         Some(project.id()) == active,
+                        project.root_status(),
                     )
                 })
                 .collect::<Vec<_>>();

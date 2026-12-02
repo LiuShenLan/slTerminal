@@ -999,14 +999,74 @@ fn workspace_repair_text(count: usize, language: crate::i18n::UiLanguage) -> Str
     )
 }
 
+/// 设置文件重置失败：原文件未改动，保留重试入口。
+pub(crate) fn notify_settings_reset_failed(cx: &mut App) {
+    let language = cx.global::<crate::app_shell::config::Settings>().language;
+    crate::notify::deliver_process_alert(
+        &crate::notify::Notification::ProcessAlert {
+            text: language
+                .text(crate::i18n::Message::NotifySettingsResetFailed)
+                .to_owned(),
+            severity: crate::notify::AlertSeverity::Error,
+        },
+        cx,
+    );
+}
+
+/// 设置加载降级必须进入首帧汇总，并提供「打开设置」动作。
+pub(crate) fn notify_settings_degraded(
+    warning: crate::settings_state::SettingsLoadWarning,
+    cx: &mut App,
+) {
+    use crate::i18n::Message;
+    let language = cx.global::<crate::app_shell::config::Settings>().language;
+    let text = match warning {
+        crate::settings_state::SettingsLoadWarning::Corrupted => {
+            language.text(Message::SettingsStatusCorrupted).to_owned()
+        }
+        crate::settings_state::SettingsLoadWarning::UnsupportedVersion(version) => language.format(
+            Message::SettingsStatusUnsupportedVersion,
+            &[("version", &version.to_string())],
+        ),
+        crate::settings_state::SettingsLoadWarning::ReadFailed => {
+            language.text(Message::SettingsStatusReadFailed).to_owned()
+        }
+    };
+    crate::notify::deliver_startup_summary(
+        &crate::notify::Notification::ActionableAlert {
+            text,
+            severity: crate::notify::AlertSeverity::Warning,
+            action: crate::notify::NoticeAction::OpenSettings,
+        },
+        cx,
+    );
+}
+
+/// 非就绪项目根的首帧汇总；入口固定在项目导航行，不携带路径。
+pub(crate) fn notify_project_roots_unavailable(count: usize, cx: &mut App) {
+    let language = cx.global::<crate::app_shell::config::Settings>().language;
+    let text = language.format(
+        crate::i18n::Message::NotifyProjectRootsUnavailable,
+        &[("count", &count.to_string())],
+    );
+    crate::notify::deliver_startup_summary(
+        &crate::notify::Notification::ProcessAlert {
+            text,
+            severity: crate::notify::AlertSeverity::Warning,
+        },
+        cx,
+    );
+}
+
 /// 启动恢复跳过或修复条目后的聚合提示；不含路径或具体条目。
 pub(crate) fn notify_workspace_repairs(count: usize, cx: &mut App) {
     let language = cx.global::<crate::app_shell::config::Settings>().language;
     let text = workspace_repair_text(count, language);
     crate::notify::deliver_startup_summary(
-        &crate::notify::Notification::ProcessAlert {
+        &crate::notify::Notification::ActionableAlert {
             text,
             severity: crate::notify::AlertSeverity::Warning,
+            action: crate::notify::NoticeAction::OpenSettings,
         },
         cx,
     );
@@ -1100,9 +1160,10 @@ pub(crate) fn notify_side_view_states_repaired(count: usize, cx: &mut App) {
         &[("count", &count.to_string())],
     );
     crate::notify::deliver_startup_summary(
-        &crate::notify::Notification::ProcessAlert {
+        &crate::notify::Notification::ActionableAlert {
             text,
             severity: crate::notify::AlertSeverity::Info,
+            action: crate::notify::NoticeAction::OpenSettingsAcknowledgeRepairs,
         },
         cx,
     );
@@ -1116,9 +1177,10 @@ pub(crate) fn notify_side_view_states_damaged(count: usize, cx: &mut App) {
         &[("count", &count.to_string())],
     );
     crate::notify::deliver_startup_summary(
-        &crate::notify::Notification::ProcessAlert {
+        &crate::notify::Notification::ActionableAlert {
             text,
             severity: crate::notify::AlertSeverity::Warning,
+            action: crate::notify::NoticeAction::OpenSettingsAcknowledgeRepairs,
         },
         cx,
     );
@@ -1193,9 +1255,10 @@ pub(crate) fn notify_sidebar_layout_reset(cx: &mut App) {
         .text(crate::i18n::Message::NotifySidebarLayoutReset)
         .to_owned();
     crate::notify::deliver_startup_summary(
-        &crate::notify::Notification::ProcessAlert {
+        &crate::notify::Notification::ActionableAlert {
             text,
             severity: crate::notify::AlertSeverity::Info,
+            action: crate::notify::NoticeAction::OpenSettingsAcknowledgeRepairs,
         },
         cx,
     );
@@ -1265,9 +1328,10 @@ pub(crate) fn notify_agent_files_state_reset(cx: &mut App) {
         .text(crate::i18n::Message::NotifyAgentFilesStateReset)
         .to_owned();
     crate::notify::deliver_startup_summary(
-        &crate::notify::Notification::ProcessAlert {
+        &crate::notify::Notification::ActionableAlert {
             text,
             severity: crate::notify::AlertSeverity::Info,
+            action: crate::notify::NoticeAction::OpenSettingsAcknowledgeRepairs,
         },
         cx,
     );

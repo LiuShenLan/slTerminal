@@ -339,7 +339,7 @@ mod cleanup_tests {
 
         // 诊断导出仍可用，清理不触诊断白名单。
         let mut diagnostics = crate::diagnostics::DiagnosticReport::new(
-            crate::diagnostics::DiagnosticSnapshot::current(false, false),
+            crate::diagnostics::DiagnosticSnapshot::current(Default::default()),
         );
         diagnostics.push_event("cleanup finished");
         assert!(diagnostics.to_json().contains("cleanup finished"));

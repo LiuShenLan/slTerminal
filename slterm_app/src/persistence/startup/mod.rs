@@ -7,7 +7,8 @@ pub(crate) mod recovery;
 
 #[allow(unused_imports)] // 生产消费点归诊断窗后台放弃入口。
 pub(crate) use abandon::{
-    AbandonOutcome, ForceExitOutcome, abandon_maintenance_blockers, prepare_force_exit,
+    AbandonOutcome, ForceExitOutcome, abandon_maintenance_blockers, abandon_project_recovery,
+    abandon_snapshot_recovery, prepare_force_exit,
 };
 #[allow(unused_imports)] // 生产消费点归后续启动链。
 pub(crate) use maintenance::{

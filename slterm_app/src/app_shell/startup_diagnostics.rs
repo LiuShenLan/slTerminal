@@ -2,6 +2,7 @@
 
 use std::cell::Cell;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use gpui::{
     App, AppContext as _, Context, InteractiveElement as _, IntoElement, ParentElement as _,
@@ -42,12 +43,33 @@ enum AbandonState {
     Failed,
 }
 
+/// 放弃目标：维护阻断与领域恢复失败共用同一归档后清理流程。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AbandonTarget {
+    Maintenance(MaintenanceStage),
+    ProjectRecovery,
+    SnapshotRecovery,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum CopyState {
+    #[default]
+    Idle,
+    Copied,
+    Failed,
+}
+
 pub(crate) struct StartupDiagnosticView {
     failure: StartupFailure,
     paths: Option<AppPaths>,
     outcome: Rc<Cell<ShellRunOutcome>>,
     abandon: AbandonState,
     abandon_task: Option<gpui::Task<()>>,
+    windows: Arc<dyn crate::platform::windows_integration::WindowsIntegration>,
+    open_dir_failed: bool,
+    open_dir_task: Option<gpui::Task<()>>,
+    copy_state: CopyState,
+    copy_task: Option<gpui::Task<()>>,
 }
 
 impl StartupDiagnosticView {
@@ -55,6 +77,7 @@ impl StartupDiagnosticView {
         failure: StartupFailure,
         paths: Option<AppPaths>,
         outcome: Rc<Cell<ShellRunOutcome>>,
+        windows: Arc<dyn crate::platform::windows_integration::WindowsIntegration>,
         _cx: &mut Context<'_, Self>,
     ) -> Self {
         Self {
@@ -63,6 +86,11 @@ impl StartupDiagnosticView {
             outcome,
             abandon: AbandonState::Idle,
             abandon_task: None,
+            windows,
+            open_dir_failed: false,
+            open_dir_task: None,
+            copy_state: CopyState::Idle,
+            copy_task: None,
         }
     }
 
@@ -71,12 +99,48 @@ impl StartupDiagnosticView {
         window.remove_window();
     }
 
-    fn abandon_stage(&self) -> Option<MaintenanceStage> {
+    fn abandon_target(&self) -> Option<AbandonTarget> {
         match &self.failure {
             StartupFailure::Writer(WorkspaceWriterError::MaintenanceNeedsAttention(stage)) => {
-                Some(*stage)
+                Some(AbandonTarget::Maintenance(*stage))
+            }
+            StartupFailure::Domain(DomainRecoveryFailure::Project) => {
+                Some(AbandonTarget::ProjectRecovery)
+            }
+            StartupFailure::Domain(DomainRecoveryFailure::Snapshot) => {
+                Some(AbandonTarget::SnapshotRecovery)
             }
             _ => None,
+        }
+    }
+
+    /// 启动失败进入诊断报告：只映射封闭错误码，不携带底层文本。
+    fn diagnostic_facts(&self) -> crate::diagnostics::DiagnosticFacts {
+        use crate::diagnostics::DiagnosticDegradation;
+        let degradation = match &self.failure {
+            StartupFailure::Writer(WorkspaceWriterError::MaintenanceNeedsAttention(stage)) => {
+                Some(DiagnosticDegradation::StartupMaintenance(*stage))
+            }
+            StartupFailure::Domain(DomainRecoveryFailure::Database) => {
+                Some(DiagnosticDegradation::StartupRecoveryDatabase)
+            }
+            StartupFailure::Domain(DomainRecoveryFailure::Project) => {
+                Some(DiagnosticDegradation::StartupRecoveryProject)
+            }
+            StartupFailure::Domain(DomainRecoveryFailure::Snapshot) => {
+                Some(DiagnosticDegradation::StartupRecoverySnapshot)
+            }
+            StartupFailure::Writer(_) => None,
+        };
+        let mut degradations = Vec::new();
+        if let Some(degradation) = degradation {
+            degradations.push(degradation);
+        }
+        // 诊断模式没有控制面：可用性必须如实报告。
+        degradations.push(DiagnosticDegradation::ControlPlaneUnavailable);
+        crate::diagnostics::DiagnosticFacts {
+            control_plane_started: false,
+            degradations,
         }
     }
 
@@ -93,7 +157,7 @@ impl StartupDiagnosticView {
 
     /// 归档与删除在后台执行；成功后关闭诊断窗，由外层重走同一启动链。
     fn start_abandon(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
-        let (Some(paths), Some(stage)) = (self.paths.clone(), self.abandon_stage()) else {
+        let (Some(paths), Some(target)) = (self.paths.clone(), self.abandon_target()) else {
             return;
         };
         self.abandon = AbandonState::Running;
@@ -103,12 +167,25 @@ impl StartupDiagnosticView {
         self.abandon_task = Some(cx.spawn(async move |this, cx| {
             let result = executor
                 .spawn(async move {
-                    crate::persistence::startup::abandon_maintenance_blockers(&paths, stage)
+                    match target {
+                        AbandonTarget::Maintenance(stage) => {
+                            crate::persistence::startup::abandon_maintenance_blockers(&paths, stage)
+                                .map(|_| ())
+                        }
+                        AbandonTarget::ProjectRecovery => {
+                            crate::persistence::startup::abandon_project_recovery(&paths)
+                                .map(|_| ())
+                        }
+                        AbandonTarget::SnapshotRecovery => {
+                            crate::persistence::startup::abandon_snapshot_recovery(&paths)
+                                .map(|_| ())
+                        }
+                    }
                 })
                 .await;
             let _ = window_handle.update(cx, |_, window, cx| {
                 let _ = this.update(cx, |view, cx| match result {
-                    Ok(_) => {
+                    Ok(()) => {
                         view.outcome.set(ShellRunOutcome::RetryStartup);
                         window.remove_window();
                     }
@@ -117,6 +194,56 @@ impl StartupDiagnosticView {
                         cx.notify();
                     }
                 });
+            });
+        }));
+    }
+
+    /// 打开本地数据根：经平台端口，失败只显示封闭提示。
+    fn open_data_directory(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        let Some(paths) = self.paths.clone() else {
+            return;
+        };
+        let root = paths.local_root().to_path_buf();
+        let windows = self.windows.clone();
+        let window_handle = window.window_handle();
+        self.open_dir_task = Some(cx.spawn(async move |this, cx| {
+            let opened = cx
+                .background_executor()
+                .spawn(async move { windows.reveal_in_explorer(&root) })
+                .await;
+            let _ = window_handle.update(cx, |_, _, cx| {
+                let _ = this.update(cx, |view, cx| {
+                    view.open_dir_failed = opened.is_err();
+                    cx.notify();
+                });
+            });
+        }));
+    }
+
+    /// 复制诊断：后台构建同一白名单 DTO，前台写入剪贴板。
+    fn copy_diagnostics(&mut self, cx: &mut Context<'_, Self>) {
+        let facts = self.diagnostic_facts();
+        self.copy_state = CopyState::Idle;
+        cx.notify();
+        self.copy_task = Some(cx.spawn(async move |this, cx| {
+            let generated = cx
+                .background_executor()
+                .spawn(async move {
+                    let mut report = crate::diagnostics::DiagnosticReport::new(
+                        crate::diagnostics::DiagnosticSnapshot::current(facts),
+                    );
+                    report.collect_app_log(&crate::logging::current_log_path(), 200);
+                    report.to_json()
+                })
+                .await;
+            let _ = this.update(cx, |view, cx| {
+                if generated.is_empty() {
+                    view.copy_state = CopyState::Failed;
+                } else {
+                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(generated));
+                    view.copy_state = CopyState::Copied;
+                }
+                cx.notify();
             });
         }));
     }
@@ -146,7 +273,14 @@ impl StartupDiagnosticView {
                         .text_center()
                         .text_color(cx.theme().danger)
                         .debug_selector(|| "startup-diagnostics-abandon-warning".to_owned())
-                        .child(language.text(Message::StartupDiagnosticsAbandonWarning)),
+                        .child(match self.abandon_target() {
+                            Some(AbandonTarget::Maintenance(_)) | None => {
+                                language.text(Message::StartupDiagnosticsAbandonWarning)
+                            }
+                            Some(
+                                AbandonTarget::ProjectRecovery | AbandonTarget::SnapshotRecovery,
+                            ) => language.text(Message::StartupDiagnosticsAbandonDomainWarning),
+                        }),
                 )
                 .child(
                     div()
@@ -230,29 +364,74 @@ impl Render for StartupDiagnosticView {
                     .text_color(cx.theme().muted_foreground)
                     .child(diagnostic_message(&self.failure, language)),
             );
-        if self.abandon_stage().is_some() && self.paths.is_some() {
+        if self.abandon_target().is_some() && self.paths.is_some() {
             content = content.child(self.abandon_controls(&language, cx));
         }
         if !running {
-            content = content.child(
-                div()
-                    .flex()
-                    .gap(px(12.0))
+            let mut actions = div()
+                .flex()
+                .gap(px(12.0))
+                .child(
+                    Button::new("startup-diagnostics-retry")
+                        .debug_selector(|| "startup-diagnostics-retry".to_owned())
+                        .label(language.text(Message::StartupDiagnosticsRetry))
+                        .primary()
+                        .on_click(cx.listener(|this, _, window, _| this.retry(window))),
+                )
+                .child(
+                    Button::new("startup-diagnostics-exit")
+                        .debug_selector(|| "startup-diagnostics-exit".to_owned())
+                        .label(language.text(Message::StartupDiagnosticsExit))
+                        .ghost()
+                        .on_click(cx.listener(|_, _, window, _| window.remove_window())),
+                );
+            if self.paths.is_some() {
+                actions = actions
                     .child(
-                        Button::new("startup-diagnostics-retry")
-                            .debug_selector(|| "startup-diagnostics-retry".to_owned())
-                            .label(language.text(Message::StartupDiagnosticsRetry))
-                            .primary()
-                            .on_click(cx.listener(|this, _, window, _| this.retry(window))),
+                        Button::new("startup-diagnostics-open-data-dir")
+                            .debug_selector(|| "startup-diagnostics-open-data-dir".to_owned())
+                            .label(language.text(Message::StartupDiagnosticsOpenDataDir))
+                            .ghost()
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.open_data_directory(window, cx)
+                            })),
                     )
                     .child(
-                        Button::new("startup-diagnostics-exit")
-                            .debug_selector(|| "startup-diagnostics-exit".to_owned())
-                            .label(language.text(Message::StartupDiagnosticsExit))
+                        Button::new("startup-diagnostics-copy")
+                            .debug_selector(|| "startup-diagnostics-copy".to_owned())
+                            .label(language.text(Message::StartupDiagnosticsCopyDiagnostics))
                             .ghost()
-                            .on_click(cx.listener(|_, _, window, _| window.remove_window())),
-                    ),
-            );
+                            .on_click(cx.listener(|this, _, _, cx| this.copy_diagnostics(cx))),
+                    );
+            }
+            content = content.child(actions);
+            match self.copy_state {
+                CopyState::Copied => {
+                    content = content.child(
+                        div()
+                            .debug_selector(|| "startup-diagnostics-copy-copied".to_owned())
+                            .text_color(cx.theme().muted_foreground)
+                            .child(language.text(Message::StartupDiagnosticsCopied)),
+                    );
+                }
+                CopyState::Failed => {
+                    content = content.child(
+                        div()
+                            .debug_selector(|| "startup-diagnostics-copy-failed".to_owned())
+                            .text_color(cx.theme().danger)
+                            .child(language.text(Message::StartupDiagnosticsCopyFailed)),
+                    );
+                }
+                CopyState::Idle => {}
+            }
+            if self.open_dir_failed {
+                content = content.child(
+                    div()
+                        .debug_selector(|| "startup-diagnostics-open-data-dir-failed".to_owned())
+                        .text_color(cx.theme().danger)
+                        .child(language.text(Message::StartupDiagnosticsOpenDataDirFailed)),
+                );
+            }
         }
         div()
             .size_full()
@@ -350,8 +529,8 @@ pub(crate) fn run_domain(failure: DomainRecoveryFailure, paths: AppPaths) -> She
 }
 
 /// 诊断窗平台端口集合：新增能力在此扩展，避免逐项参数化。
-struct DiagnosticWindowPorts<'a> {
-    windows: &'a dyn crate::platform::windows_integration::WindowsIntegration,
+struct DiagnosticWindowPorts {
+    windows: Arc<dyn crate::platform::windows_integration::WindowsIntegration>,
 }
 
 /// 诊断窗装配单点：生产传系统端口，测试传假端口，调用可被记录。
@@ -361,12 +540,12 @@ fn prepare_diagnostic_window(
     failure: StartupFailure,
     paths: Option<AppPaths>,
     outcome: Rc<Cell<ShellRunOutcome>>,
-    ports: DiagnosticWindowPorts<'_>,
+    ports: DiagnosticWindowPorts,
 ) -> gpui::Entity<StartupDiagnosticView> {
     window.set_window_title(crate::brand::NAME);
-    super::windowing::apply_window_icon(window, ports.windows);
+    super::windowing::apply_window_icon(window, ports.windows.as_ref());
     install_window_close(window, cx);
-    cx.new(|cx| StartupDiagnosticView::new(failure, paths, outcome, cx))
+    cx.new(|cx| StartupDiagnosticView::new(failure, paths, outcome, ports.windows, cx))
 }
 
 fn run_failure(failure: StartupFailure, paths: AppPaths) -> ShellRunOutcome {
@@ -387,7 +566,9 @@ fn run_failure(failure: StartupFailure, paths: AppPaths) -> ShellRunOutcome {
                 Some(paths),
                 view_outcome.clone(),
                 DiagnosticWindowPorts {
-                    windows: &crate::platform::windows_integration::SystemWindowsIntegration,
+                    windows: Arc::new(
+                        crate::platform::windows_integration::SystemWindowsIntegration,
+                    ),
                 },
             );
             cx.new(|cx| Root::new(view, window, cx))
@@ -469,7 +650,7 @@ mod tests {
                 paths,
                 outcome.clone(),
                 super::DiagnosticWindowPorts {
-                    windows: windows.as_ref(),
+                    windows: windows.clone(),
                 },
             );
             slot = Some(view.clone());
@@ -682,6 +863,138 @@ mod tests {
             .count();
         assert_eq!(archive, 1, "删除前必须留有整库诊断副本");
         drop(view);
+    }
+
+    /// 领域恢复失败必须复用安全放弃：归档后清除项目聚合并请求重试启动。
+    #[gpui::test]
+    fn domain_project_failure_offers_abandon_and_clears_projects(cx: &mut TestAppContext) {
+        use crate::persistence::metadata::RunMarker;
+        use crate::persistence::workspace::WorkspaceDatabase;
+
+        let temp = tempfile::tempdir().unwrap();
+        let paths =
+            slterm_path::AppPaths::new(temp.path().join("config"), temp.path().join("local"))
+                .unwrap();
+        {
+            let mut store = WorkspaceDatabase::open(&paths).unwrap();
+            store
+                .begin_run(
+                    "epoch-domain-abandon",
+                    RunMarker {
+                        run_id: "run-domain".into(),
+                        process_id: 1,
+                        process_created_at_ms: 1,
+                    },
+                )
+                .unwrap();
+            let mut snapshot = slterm_workspace::ProjectSnapshot::default();
+            snapshot
+                .registry_mut()
+                .add_project(
+                    "00000000-0000-7000-8000-000000000001".parse().unwrap(),
+                    slterm_path::CanonicalPath::new("D:/work").unwrap(),
+                )
+                .unwrap();
+            store.save_project_snapshot(&snapshot).unwrap();
+        }
+        let (view, mut window, outcome) = open_diagnostic_with(
+            cx,
+            StartupFailure::Domain(DomainRecoveryFailure::Project),
+            Some(paths.clone()),
+        );
+
+        let abandon = window
+            .debug_bounds("startup-diagnostics-abandon")
+            .expect("领域恢复失败必须提供放弃入口");
+        window.simulate_click(abandon.center(), Modifiers::default());
+        window.run_until_parked();
+        window.update(|window, cx| {
+            window.draw(cx).clear(cx);
+        });
+        assert!(
+            window
+                .debug_bounds("startup-diagnostics-abandon-warning")
+                .is_some(),
+            "领域放弃必须先展示归档与清理范围"
+        );
+        let confirm = window
+            .debug_bounds("startup-diagnostics-abandon-confirm")
+            .unwrap();
+        window.simulate_click(confirm.center(), Modifiers::default());
+        window.run_until_parked();
+
+        assert_eq!(outcome.get(), ShellRunOutcome::RetryStartup);
+        let raw = rusqlite::Connection::open(paths.workspace_db_path()).unwrap();
+        let remaining: i64 = raw
+            .query_row("SELECT COUNT(*) FROM projects", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(remaining, 0, "放弃后必须以空工作区重走启动链");
+        assert!(
+            std::fs::read_dir(paths.local_root().join("recovery-abandon"))
+                .unwrap()
+                .filter_map(Result::ok)
+                .any(|entry| entry.path().extension().is_some_and(|ext| ext == "db")),
+            "删除前必须留有整库归档"
+        );
+        drop(view);
+    }
+
+    /// 诊断窗必须能经平台端口打开数据目录。
+    #[gpui::test]
+    fn diagnostic_window_opens_data_directory_through_platform_port(cx: &mut TestAppContext) {
+        let temp = tempfile::tempdir().unwrap();
+        let paths =
+            slterm_path::AppPaths::new(temp.path().join("config"), temp.path().join("local"))
+                .unwrap();
+        let fake = Arc::new(FakeWindowsIntegration::default());
+        let (_view, mut window, _outcome) = open_diagnostic_with_port(
+            cx,
+            StartupFailure::Domain(DomainRecoveryFailure::Project),
+            Some(paths.clone()),
+            fake.clone(),
+        );
+        let open = window
+            .debug_bounds("startup-diagnostics-open-data-dir")
+            .expect("诊断窗必须提供打开数据目录入口");
+        window.simulate_click(open.center(), Modifiers::default());
+        window.run_until_parked();
+        assert_eq!(
+            fake.take_revealed(),
+            vec![paths.local_root().to_path_buf()],
+            "打开数据目录必须走平台端口并指向本地数据根"
+        );
+    }
+
+    /// 诊断窗复制的报告必须携带真实启动失败码，而不是恒为健康。
+    #[gpui::test]
+    fn diagnostic_copy_reports_startup_failure_code(cx: &mut TestAppContext) {
+        let temp = tempfile::tempdir().unwrap();
+        let paths =
+            slterm_path::AppPaths::new(temp.path().join("config"), temp.path().join("local"))
+                .unwrap();
+        let (_view, mut window, _outcome) = open_diagnostic_with(
+            cx,
+            StartupFailure::Writer(WorkspaceWriterError::MaintenanceNeedsAttention(
+                MaintenanceStage::Journal,
+            )),
+            Some(paths),
+        );
+        let copy = window
+            .debug_bounds("startup-diagnostics-copy")
+            .expect("诊断窗必须提供复制诊断入口");
+        window.simulate_click(copy.center(), Modifiers::default());
+        for _ in 0..20 {
+            window.run_until_parked();
+        }
+        let text = cx
+            .update(|cx| cx.read_from_clipboard().and_then(|item| item.text()))
+            .expect("复制诊断必须写入剪贴板");
+        let report: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(report["snapshot"]["healthy"], false);
+        assert_eq!(
+            report["snapshot"]["last_error_code"],
+            "startup_maintenance_journal"
+        );
     }
 
     /// 诊断窗与主窗口共享自绘标题栏契约，不再出现无拖动/无控制钮的窗口。

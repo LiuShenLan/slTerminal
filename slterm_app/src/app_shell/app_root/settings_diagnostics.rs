@@ -110,6 +110,41 @@ impl AppRoot {
         paths
     }
 
+    /// 诊断降级事实：只读取 AppRoot 已持有的真实运行状态。
+    fn diagnostic_facts(&self) -> crate::diagnostics::DiagnosticFacts {
+        use crate::diagnostics::DiagnosticDegradation;
+        use crate::settings_state::SettingsLoadWarning;
+
+        let mut degradations = Vec::new();
+        match self.settings_load_warning {
+            Some(SettingsLoadWarning::Corrupted) => {
+                degradations.push(DiagnosticDegradation::SettingsCorrupted);
+            }
+            Some(SettingsLoadWarning::UnsupportedVersion(_)) => {
+                degradations.push(DiagnosticDegradation::SettingsUnsupportedVersion);
+            }
+            Some(SettingsLoadWarning::ReadFailed) => {
+                degradations.push(DiagnosticDegradation::SettingsReadFailed);
+            }
+            None => {}
+        }
+        if let Some(close) = &self.application_close {
+            if close.outcome_unknown {
+                degradations.push(DiagnosticDegradation::ApplicationCloseOutcomeUnknown);
+            } else if let slterm_workspace::ClosePhase::Failed(stage) = close.coordinator.phase() {
+                degradations.push(DiagnosticDegradation::ApplicationClose(stage));
+            }
+        }
+        let control_plane_started = self.runtime_events.is_some();
+        if !control_plane_started {
+            degradations.push(DiagnosticDegradation::ControlPlaneUnavailable);
+        }
+        crate::diagnostics::DiagnosticFacts {
+            control_plane_started,
+            degradations,
+        }
+    }
+
     /// 导出入口：后台构建白名单报告、选择目标并原子写。
     pub(super) fn start_export_diagnostics(
         &mut self,
@@ -126,7 +161,7 @@ impl AppRoot {
             return;
         }
         let include_full_paths = dialog.include_full_paths;
-        let runtime_available = self.global_close.is_some();
+        let facts = self.diagnostic_facts();
         let full_paths = if include_full_paths {
             self.diagnostics_full_paths()
         } else {
@@ -146,13 +181,17 @@ impl AppRoot {
             .tasks
             .register_with(task, CancellationToken::new(), move || {
                 let written = executor.spawn(async move {
+                    let discovery = crate::local_control::read_discovery_for(
+                        crate::platform::dirs::app_paths(),
+                    )
+                    .ok();
                     let mut report = crate::diagnostics::DiagnosticReport::new(
-                        crate::diagnostics::DiagnosticSnapshot::current(
-                            runtime_available,
-                            runtime_available,
-                        ),
+                        crate::diagnostics::DiagnosticSnapshot::current(facts),
                     );
                     report.collect_app_log(&crate::logging::current_log_path(), 200);
+                    if let Some(record) = &discovery {
+                        report = report.with_runtime_discovery(record);
+                    }
                     if include_full_paths {
                         report = report.with_full_paths(full_paths);
                     }
@@ -197,7 +236,7 @@ impl AppRoot {
             return;
         }
         let include_full_paths = dialog.include_full_paths;
-        let runtime_available = self.global_close.is_some();
+        let facts = self.diagnostic_facts();
         let full_paths = if include_full_paths {
             self.diagnostics_full_paths()
         } else {
@@ -215,13 +254,17 @@ impl AppRoot {
             .tasks
             .register_with(task, CancellationToken::new(), move || {
                 let generated = executor.spawn(async move {
+                    let discovery = crate::local_control::read_discovery_for(
+                        crate::platform::dirs::app_paths(),
+                    )
+                    .ok();
                     let mut report = crate::diagnostics::DiagnosticReport::new(
-                        crate::diagnostics::DiagnosticSnapshot::current(
-                            runtime_available,
-                            runtime_available,
-                        ),
+                        crate::diagnostics::DiagnosticSnapshot::current(facts),
                     );
                     report.collect_app_log(&crate::logging::current_log_path(), 200);
+                    if let Some(record) = &discovery {
+                        report = report.with_runtime_discovery(record);
+                    }
                     if include_full_paths {
                         report = report.with_full_paths(full_paths);
                     }

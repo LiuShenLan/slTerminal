@@ -71,38 +71,86 @@ pub(crate) fn abandon_maintenance_blockers(
     paths: &AppPaths,
     stage: MaintenanceStage,
 ) -> Result<AbandonOutcome, AbandonError> {
+    let (mut store, archive_path) = archive_workspace(paths, stage_slug(stage))?;
+    let result = clear_stage(&mut store, stage);
+    record_domain_abandon(stage_slug(stage), &archive_path, result.is_ok());
+    result?;
+    Ok(AbandonOutcome { archive_path })
+}
+
+/// 领域恢复失败（项目/布局）放弃：先整库归档，再删除全部项目聚合。
+///
+/// 删除 projects 由外键级联清理面板组、布局与终端；文档与视图状态在下次
+/// 启动恢复时按失去布局引用被回收，重走同一启动链得到空工作区。
+pub(crate) fn abandon_project_recovery(paths: &AppPaths) -> Result<AbandonOutcome, AbandonError> {
+    let (mut store, archive_path) = archive_workspace(paths, "project_recovery")?;
+    let result = (|| -> Result<(), AbandonError> {
+        let transaction = store
+            .database
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        transaction.execute("DELETE FROM projects", [])?;
+        transaction.commit()?;
+        Ok(())
+    })();
+    record_domain_abandon("project_recovery", &archive_path, result.is_ok());
+    result?;
+    Ok(AbandonOutcome { archive_path })
+}
+
+/// 文档快照恢复失败放弃：先整库归档，再把整批快照目录移入归档区。
+///
+/// 目录缺失按已清理处理；移动失败保留现场并返回错误，诊断窗继续可重试。
+pub(crate) fn abandon_snapshot_recovery(paths: &AppPaths) -> Result<AbandonOutcome, AbandonError> {
+    let (_store, archive_path) = archive_workspace(paths, "snapshot_recovery")?;
+    let snapshots = paths.local_root().join("snapshots");
+    let target = archive_path
+        .parent()
+        .unwrap_or(paths.local_root())
+        .join(format!("snapshots-{}", uuid::Uuid::now_v7()));
+    let moved = if snapshots.exists() {
+        std::fs::rename(&snapshots, &target)
+    } else {
+        Ok(())
+    };
+    record_domain_abandon("snapshot_recovery", &archive_path, moved.is_ok());
+    moved?;
+    Ok(AbandonOutcome { archive_path })
+}
+
+fn archive_workspace(
+    paths: &AppPaths,
+    slug: &'static str,
+) -> Result<(WorkspaceDatabase, PathBuf), AbandonError> {
     let archive_dir = paths.local_root().join("recovery-abandon");
     crate::atomic_file::create_dir_current_user(&archive_dir)?;
-    let archive_path = archive_dir.join(format!(
-        "workspace-{}-{}.db",
-        stage_slug(stage),
-        uuid::Uuid::now_v7()
-    ));
-    let mut store = WorkspaceDatabase::open(paths).map_err(AbandonError::Database)?;
+    let archive_path = archive_dir.join(format!("workspace-{slug}-{}.db", uuid::Uuid::now_v7()));
+    let store = WorkspaceDatabase::open(paths).map_err(AbandonError::Database)?;
     // 先归档整库：任何删除之前的完整事实都可回溯，归档失败则零删除。
     if let Err(error) = store.backup_to_new(&archive_path) {
         crate::audit::record(crate::audit::AuditEvent::new(
             "maintenance_abandon",
-            stage_slug(stage),
+            slug,
             crate::audit::AuditResult::Error,
         ));
         return Err(error.into());
     }
-    let result = clear_stage(&mut store, stage);
+    Ok((store, archive_path))
+}
+
+fn record_domain_abandon(slug: &'static str, archive_path: &std::path::Path, ok: bool) {
     crate::audit::record(
         crate::audit::AuditEvent::new(
-            "maintenance_abandon",
-            stage_slug(stage),
-            if result.is_ok() {
+            "domain_recovery_abandon",
+            slug,
+            if ok {
                 crate::audit::AuditResult::Ok
             } else {
                 crate::audit::AuditResult::Error
             },
         )
-        .with_path(&archive_path),
+        .with_path(archive_path),
     );
-    result?;
-    Ok(AbandonOutcome { archive_path })
 }
 
 /// 强制退出：先整库归档，再按关闭意图阶段删除未完成事实并保持未正常退出。
@@ -268,6 +316,63 @@ mod tests {
             intent: CloseIntent::new(Vec::new(), [4; 32]).unwrap(),
             commit_status: CloseCommitStatus::Collected,
         }
+    }
+
+    #[test]
+    fn project_recovery_abandon_archives_and_clears_project_aggregates() {
+        let temp = tempfile::tempdir().unwrap();
+        let paths = fixture(&temp);
+        let store = store(&paths);
+        store
+            .database
+            .connection
+            .execute(
+                "INSERT INTO projects (project_id, root, display_name, sort_order, root_status, next_terminal_number) VALUES ('project-a', 'D:/work', 'work', 0, 'ready', 1)",
+                [],
+            )
+            .unwrap();
+        drop(store);
+
+        let outcome = abandon_project_recovery(&paths).unwrap();
+
+        let store = WorkspaceDatabase::open(&paths).unwrap();
+        let remaining: i64 = store
+            .database
+            .connection
+            .query_row("SELECT COUNT(*) FROM projects", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(remaining, 0, "放弃后必须得到空工作区");
+        let archived = rusqlite::Connection::open(&outcome.archive_path).unwrap();
+        let archived_count: i64 = archived
+            .query_row("SELECT COUNT(*) FROM projects", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(archived_count, 1, "归档必须保留删除前的项目事实");
+    }
+
+    #[test]
+    fn snapshot_recovery_abandon_archives_and_moves_snapshot_materials() {
+        let temp = tempfile::tempdir().unwrap();
+        let paths = fixture(&temp);
+        let _store = store(&paths);
+        let snapshots = paths.local_root().join("snapshots");
+        std::fs::create_dir_all(&snapshots).unwrap();
+        std::fs::write(snapshots.join("broken.snap"), b"broken").unwrap();
+
+        let outcome = abandon_snapshot_recovery(&paths).unwrap();
+
+        assert!(!snapshots.exists(), "快照材料必须移出活动目录");
+        let archived = outcome.archive_path.parent().unwrap();
+        let moved = std::fs::read_dir(archived)
+            .unwrap()
+            .filter_map(Result::ok)
+            .any(|entry| {
+                entry
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with("snapshots-")
+                    && entry.path().join("broken.snap").exists()
+            });
+        assert!(moved, "归档区必须保留原始快照材料");
     }
 
     #[test]

@@ -38,6 +38,14 @@ pub(crate) enum AlertSeverity {
     Error,
 }
 
+/// 应用内通知携带的封闭动作；动作只描述用户可执行的合法入口。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum NoticeAction {
+    OpenSettings,
+    /// 打开设置并把当前启动修复报告记为已处理，避免重启重复打扰。
+    OpenSettingsAcknowledgeRepairs,
+}
+
 /// 一条值得注意的事件。漏斗不认事件文本里的关键字:来源标注一律问
 /// `AgentKind::parse`(CLI profile 单点),避免按散文猜来源。
 #[derive(Debug, Clone)]
@@ -85,6 +93,12 @@ pub(crate) enum Notification {
         text: String,
         severity: AlertSeverity,
         source: crate::taskbar::ProcessErrorSource,
+    },
+    /// 带封闭动作的启动汇总提示；应用内保留面渲染动作按钮。
+    ActionableAlert {
+        text: String,
+        severity: AlertSeverity,
+        action: NoticeAction,
     },
 }
 
@@ -177,6 +191,10 @@ impl Notification {
                     severity: AlertSeverity::Error,
                     ..
                 }
+                | Self::ActionableAlert {
+                    severity: AlertSeverity::Error,
+                    ..
+                }
         )
     }
 
@@ -187,7 +205,8 @@ impl Notification {
             Self::AiTurn { .. } | Self::AiTurnIssue { .. } => return true,
             Self::RecoverySummary { .. }
             | Self::ProcessAlert { .. }
-            | Self::TypedProcessAlert { .. } => return false,
+            | Self::TypedProcessAlert { .. }
+            | Self::ActionableAlert { .. } => return false,
             Self::Bell { program }
             | Self::CommandDone { program, .. }
             | Self::CommandFailed { program, .. }
@@ -247,7 +266,8 @@ impl Notification {
             },
             Self::RecoverySummary { text }
             | Self::ProcessAlert { text, .. }
-            | Self::TypedProcessAlert { text, .. } => (crate::brand::NAME.to_owned(), text.clone()),
+            | Self::TypedProcessAlert { text, .. }
+            | Self::ActionableAlert { text, .. } => (crate::brand::NAME.to_owned(), text.clone()),
             Self::AiTurn {
                 program,
                 message,
@@ -642,6 +662,8 @@ pub(crate) struct InAppNotice {
     pub(crate) severity: AlertSeverity,
     /// 带专属来源的错误提示：关闭通知即清除该任务栏错误来源。
     pub(crate) source: Option<crate::taskbar::ProcessErrorSource>,
+    /// 封闭动作：应用内保留面渲染对应入口。
+    pub(crate) action: Option<NoticeAction>,
 }
 
 #[derive(Default)]
@@ -657,20 +679,28 @@ static IN_APP_NOTICES: Mutex<InAppStore> = Mutex::new(InAppStore {
 
 /// 进程级提示进入应用内保留面；系统 toast 与前台门控不参与该判定。
 fn record_in_app(notification: &Notification) {
-    let (text, severity, source) = match notification {
-        Notification::ProcessAlert { text, severity } => (text, severity, None),
+    let (text, severity, source, action) = match notification {
+        Notification::ProcessAlert { text, severity } => (text, severity, None, None),
         Notification::TypedProcessAlert {
             text,
             severity,
             source,
-        } => (text, severity, Some(*source)),
+        } => (text, severity, Some(*source), None),
+        Notification::ActionableAlert {
+            text,
+            severity,
+            action,
+        } => (text, severity, None, Some(*action)),
         _ => return,
     };
     let mut store = IN_APP_NOTICES
         .lock()
         .unwrap_or_else(|error| error.into_inner());
     if store.notices.iter().any(|notice| {
-        notice.text == *text && notice.severity == *severity && notice.source == source
+        notice.text == *text
+            && notice.severity == *severity
+            && notice.source == source
+            && notice.action == action
     }) {
         return;
     }
@@ -681,6 +711,7 @@ fn record_in_app(notification: &Notification) {
         text: text.clone(),
         severity: *severity,
         source,
+        action,
     });
     while store.notices.len() > IN_APP_NOTICE_LIMIT {
         store.notices.remove(0);
@@ -812,7 +843,10 @@ fn taskbar_signals(
             Vec::new()
         };
     }
-    if matches!(notification, Notification::ProcessAlert { .. }) {
+    if matches!(
+        notification,
+        Notification::ProcessAlert { .. } | Notification::ActionableAlert { .. }
+    ) {
         // 无专属来源键的进程提示是瞬态反馈，不得点亮常驻任务栏错误。
         return Vec::new();
     }

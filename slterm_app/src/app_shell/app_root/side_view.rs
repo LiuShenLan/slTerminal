@@ -78,6 +78,8 @@ pub(crate) struct AppRootPersistence {
     repaired_side_view_count: usize,
     /// 启动期无法修复、保留原记录的侧栏记录数。
     damaged_side_view_count: usize,
+    /// 上次已确认的启动修复报告指纹；只用于抑制重复提示。
+    startup_notices_ack: Option<String>,
     /// Document 恢复前预载的 Agent 根注册表；首个 AppRoot 直接复用。
     startup_agent_roots: Option<crate::agent_root_service::AgentRootRegistry>,
 }
@@ -144,6 +146,7 @@ impl AppRootPersistence {
         let mut persistence = Self::empty(writer);
         persistence.startup_agent_roots = agent_roots.clone();
         persistence.local_root = Some(paths.local_root().to_path_buf());
+        persistence.startup_notices_ack = super::startup_notices::load_ack(paths.local_root());
         let mut store = match crate::persistence::workspace::WorkspaceDatabase::open(paths) {
             Ok(store) => store,
             Err(error) => {
@@ -441,6 +444,16 @@ impl AppRootPersistence {
     }
 
     /// 启动期无法修复、保留原记录的侧栏记录数。
+    /// 上次确认的启动修复报告指纹。
+    pub(crate) fn startup_notices_ack(&self) -> Option<String> {
+        self.startup_notices_ack.clone()
+    }
+
+    /// 本地数据根；没有持久根的测试根为 None。
+    pub(crate) fn local_root(&self) -> Option<std::path::PathBuf> {
+        self.local_root.clone()
+    }
+
     pub(crate) const fn damaged_side_view_count(&self) -> usize {
         self.damaged_side_view_count
     }
@@ -514,6 +527,7 @@ impl AppRootPersistence {
             agent_files_version_reset: false,
             repaired_side_view_count: 0,
             damaged_side_view_count: 0,
+            startup_notices_ack: None,
             quarantine: crate::history_quarantine::persist::QuarantineSnapshot::default(),
             local_root: None,
             startup_agent_roots: None,

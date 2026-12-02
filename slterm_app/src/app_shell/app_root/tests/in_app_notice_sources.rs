@@ -27,12 +27,14 @@ fn dismissing_a_notice_clears_only_its_process_error_source(cx: &mut TestAppCont
             text: "关闭失败".to_owned(),
             severity: AlertSeverity::Error,
             source: Some(ProcessErrorSource::CloseFailure),
+            action: None,
         });
         root.in_app_notices.push(InAppNotice {
             id: 2,
             text: "卸载待完成".to_owned(),
             severity: AlertSeverity::Error,
             source: Some(ProcessErrorSource::HookUninstall),
+            action: None,
         });
     });
 

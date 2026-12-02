@@ -55,6 +55,7 @@ fn settings_overlay_does_not_block_in_app_notices(cx: &mut TestAppContext) {
             text: "测试通知".to_owned(),
             severity: AlertSeverity::Warning,
             source: None,
+            action: None,
         });
     });
     draw_frame(&mut window);

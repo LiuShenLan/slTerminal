@@ -995,6 +995,7 @@ impl AppRoot {
         div()
             .id("app-root-settings-button")
             .debug_selector(|| "app-root-settings-button".to_owned())
+            .relative()
             .track_focus(&focus)
             .focus_visible(|_| side_button_focus_style(cx.theme().sidebar_focus_border()))
             .aria_label(label)
@@ -1028,6 +1029,18 @@ impl AppRoot {
                     .size(ui::px(15.0))
                     .text_color(cx.theme().muted_foreground),
             )
+            .when(self.settings_unread, |element| {
+                element.child(
+                    div()
+                        .absolute()
+                        .top(ui::px(5.0))
+                        .right(ui::px(5.0))
+                        .size(ui::px(6.0))
+                        .rounded_full()
+                        .bg(cx.theme().warning)
+                        .debug_selector(|| "settings-entry-unread".to_owned()),
+                )
+            })
             .children(self.render_settings_button_menu())
             .into_any_element()
     }

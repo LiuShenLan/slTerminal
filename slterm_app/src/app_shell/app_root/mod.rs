@@ -65,6 +65,7 @@ mod settings_runtime_panel;
 mod settings_shell;
 mod settings_shortcuts_page;
 mod settings_sidebar_panel;
+mod settings_startup_report;
 mod settings_tasks_page;
 mod settings_theme_library;
 mod settings_unfinished;
@@ -85,6 +86,7 @@ mod terminal_events;
 mod tests;
 mod titlebar;
 pub(crate) use titlebar::TITLE_BAR_HEIGHT;
+mod startup_notices;
 mod update_install;
 mod update_prompt;
 mod window_geometry;
@@ -660,6 +662,12 @@ pub(crate) struct AppRoot {
     /// 设置运行值世代：任一视图提交或保存回执推进，驱动跨视图控件回填。
     settings_revision: u64,
     settings_load_warning: Option<crate::settings_state::SettingsLoadWarning>,
+    /// 设置加载降级的未读标记：打开设置后清除，入口显示圆点。
+    settings_unread: bool,
+    /// 本次启动的修复聚合报告：首帧提示与设置页诊断记录共用。
+    startup_report: startup_notices::StartupRepairReport,
+    /// 上次已确认的报告指纹：同一报告不再重复提示。
+    startup_notices_ack: Option<String>,
     /// 应用内通知保留面：错误与警告与系统 toast 独立，关闭只由用户显式操作。
     in_app_notices: Vec<crate::notify::InAppNotice>,
     /// Runtime 写操作的持久提交等待队列；成功回执只由事务回执结算。
@@ -981,6 +989,7 @@ impl AppRoot {
         let settings_load_warning = cx
             .try_global::<crate::settings_state::SettingsLoadState>()
             .and_then(|state| state.warning);
+        let startup_notices_ack = persistence.startup_notices_ack();
         let visible_document_derived_views = Self::visible_document_derived_view_keys_in(&snapshot);
         let mut root = Self {
             snapshot,
@@ -1229,7 +1238,10 @@ impl AppRoot {
             ),
             visible_document_derived_views,
             settings_revision: 0,
+            settings_unread: settings_load_warning.is_some(),
             settings_load_warning,
+            startup_report: startup_notices::StartupRepairReport::default(),
+            startup_notices_ack,
             in_app_notices: Vec::new(),
             pending_snapshot_replies: Vec::new(),
             agent_integrations: None,
@@ -1263,25 +1275,50 @@ impl AppRoot {
         root.reconcile_split_dividers(cx);
         root.reconcile_tab_scrolls(None);
         root.start_plan_balance_runtime(cx);
-        let repair_count = root.side_view_persistence.recovery_warning_count();
-        if repair_count > 0 {
-            cx.defer(move |cx| {
-                events::notify_workspace_repairs(repair_count, cx);
-            });
+        let startup_report = startup_notices::StartupRepairReport {
+            workspace: root.side_view_persistence.recovery_warning_count(),
+            sidebar_version_reset: root.side_view_persistence.sidebar_version_reset(),
+            agent_files_version_reset: root.side_view_persistence.agent_files_version_reset(),
+            side_view_repaired: root.side_view_persistence.repaired_side_view_count(),
+            side_view_damaged: root.side_view_persistence.damaged_side_view_count(),
+        };
+        let repairs_suppressed =
+            !startup_notices::should_announce(root.startup_notices_ack.as_deref(), &startup_report);
+        root.startup_report = startup_report.clone();
+        if !repairs_suppressed {
+            if startup_report.workspace > 0 {
+                let repair_count = startup_report.workspace;
+                cx.defer(move |cx| {
+                    events::notify_workspace_repairs(repair_count, cx);
+                });
+            }
+            if startup_report.sidebar_version_reset {
+                cx.defer(events::notify_sidebar_layout_reset);
+            }
+            if startup_report.agent_files_version_reset {
+                cx.defer(events::notify_agent_files_state_reset);
+            }
+            if startup_report.side_view_repaired > 0 {
+                let repaired = startup_report.side_view_repaired;
+                cx.defer(move |cx| events::notify_side_view_states_repaired(repaired, cx));
+            }
+            if startup_report.side_view_damaged > 0 {
+                let damaged = startup_report.side_view_damaged;
+                cx.defer(move |cx| events::notify_side_view_states_damaged(damaged, cx));
+            }
         }
-        if root.side_view_persistence.sidebar_version_reset() {
-            cx.defer(events::notify_sidebar_layout_reset);
+        if let Some(warning) = root.settings_load_warning {
+            cx.defer(move |cx| events::notify_settings_degraded(warning, cx));
         }
-        if root.side_view_persistence.agent_files_version_reset() {
-            cx.defer(events::notify_agent_files_state_reset);
-        }
-        let repaired_side_views = root.side_view_persistence.repaired_side_view_count();
-        if repaired_side_views > 0 {
-            cx.defer(move |cx| events::notify_side_view_states_repaired(repaired_side_views, cx));
-        }
-        let damaged_side_views = root.side_view_persistence.damaged_side_view_count();
-        if damaged_side_views > 0 {
-            cx.defer(move |cx| events::notify_side_view_states_damaged(damaged_side_views, cx));
+        let unavailable_roots = root
+            .snapshot
+            .registry()
+            .projects()
+            .iter()
+            .filter(|project| project.root_status() != slterm_workspace::ProjectRootStatus::Ready)
+            .count();
+        if unavailable_roots > 0 {
+            cx.defer(move |cx| events::notify_project_roots_unavailable(unavailable_roots, cx));
         }
         root
     }

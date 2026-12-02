@@ -879,7 +879,15 @@ fn diagnostics_export_respects_full_path_selection(cx: &mut TestAppContext) {
         serde_json::from_slice(&std::fs::read(&plain).expect("诊断文件必须写盘")).unwrap();
     let sections = report["sections"].as_array().unwrap();
     assert!(sections.iter().any(|value| value == "environment"));
-    assert!(sections.iter().any(|value| value == "app-log"));
+    assert!(sections.iter().any(|value| value == "health"));
+    let has_logs = report["logs"]
+        .as_array()
+        .is_some_and(|logs| !logs.is_empty());
+    assert_eq!(
+        sections.iter().any(|value| value == "app-log"),
+        has_logs,
+        "日志类别只在真实收集到日志时声明"
+    );
     assert!(
         !sections.iter().any(|value| value == "full-paths"),
         "默认导出不得包含完整路径类别"
@@ -1164,5 +1172,39 @@ fn settings_group_headers_show_collapse_indicator(cx: &mut TestAppContext) {
             .debug_bounds("settings-nav-group-global-expanded")
             .is_some(),
         "再次点击后必须恢复展开指示"
+    );
+}
+
+/// 诊断复制必须报告真实降级事实，而不是恒为健康。
+#[gpui::test]
+fn diagnostics_copy_reports_real_degradations(cx: &mut TestAppContext) {
+    let (root, mut window, _state) = open_root(cx);
+    root.update(cx, |root, _| {
+        root.settings_load_warning = Some(crate::settings_state::SettingsLoadWarning::Corrupted);
+    });
+    focus_workspace(&root, &mut window);
+    open_settings(&mut window);
+    draw_frame(&mut window);
+    let page = window.debug_bounds("settings-page-application").unwrap();
+    window.simulate_click(page.center(), Modifiers::default());
+    draw_frame(&mut window);
+    let open = window.debug_bounds("settings-open-diagnostics").unwrap();
+    window.simulate_click(open.center(), Modifiers::default());
+    draw_frame(&mut window);
+    let copy = window.debug_bounds("diagnostics-copy").unwrap();
+    window.simulate_click(copy.center(), Modifiers::default());
+    for _ in 0..80 {
+        window.run_until_parked();
+        cx.run_until_parked();
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+    let text = cx
+        .update(|cx| cx.read_from_clipboard().and_then(|item| item.text()))
+        .expect("诊断复制必须写入剪贴板");
+    let report: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(report["snapshot"]["healthy"], false);
+    assert_eq!(
+        report["snapshot"]["last_error_code"], "settings_corrupted",
+        "最后错误必须来自真实设置降级"
     );
 }

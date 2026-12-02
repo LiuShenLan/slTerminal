@@ -698,6 +698,8 @@ impl SettingsView {
             .then(|| self.render_learning_panel(cx));
         let sidebar_panel = (self.selected_page == SettingsPageId::Application)
             .then(|| super::settings_sidebar_panel::render_sidebar_panel(&self.root, cx));
+        let startup_report_panel = (self.selected_page == SettingsPageId::Application)
+            .then(|| super::settings_startup_report::render_startup_report_panel(&self.root, cx));
         let unfinished_panel = (self.selected_page == SettingsPageId::Application)
             .then(|| {
                 super::settings_unfinished::render_unfinished_panel(
@@ -715,6 +717,7 @@ impl SettingsView {
             .children(learning_panel)
             .children(runtime_panel)
             .children(children)
+            .children(startup_report_panel)
             .children(sidebar_panel)
             .children(unfinished_panel)
             .into_any_element()
@@ -1120,6 +1123,12 @@ impl Render for SettingsView {
             .root
             .upgrade()
             .is_some_and(|root| root.read(cx).settings.persist_failed());
+        let reset_file = self.root.upgrade().is_some_and(|root| {
+            matches!(
+                root.read(cx).settings_load_warning,
+                Some(crate::settings_state::SettingsLoadWarning::UnsupportedVersion(_))
+            )
+        });
         let selected = self.selected_page;
         let filtered = crate::settings_state::filter_settings_pages(&self.nav_query, language);
         let page_row = |page: SettingsPageId| {
@@ -1330,6 +1339,29 @@ impl Render for SettingsView {
                                         }),
                                     )
                                     .child(language.text(crate::i18n::Message::PagedRetry)),
+                            )
+                        })
+                        .when(reset_file, |element| {
+                            element.child(
+                                div()
+                                    .debug_selector(|| "settings-reset-file".to_owned())
+                                    .text_xs()
+                                    .text_color(cx.theme().accent)
+                                    .cursor_pointer()
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(|view, _, _, cx| {
+                                            if let Some(root) = view.root.upgrade() {
+                                                root.update(cx, |root, cx| {
+                                                    root.reset_settings_file(cx)
+                                                });
+                                            }
+                                        }),
+                                    )
+                                    .child(
+                                        language
+                                            .text(crate::i18n::Message::SettingsStatusResetFile),
+                                    ),
                             )
                         }),
                 )

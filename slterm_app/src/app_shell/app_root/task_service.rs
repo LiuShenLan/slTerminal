@@ -50,6 +50,10 @@ pub(crate) enum TaskId {
     UpdateReleasePage,
     /// 读取失败后的显式重试：后台重读设置文件并重建快照。
     SettingsLoad,
+    /// 高版本只读设置的显式重置：后台备份并写回默认值，再走同一重读。
+    SettingsResetFile,
+    /// 启动修复报告确认：后台原子写入指纹，抑制后续启动重复提示。
+    StartupNoticeAck,
     /// 自定义主题定义的冷路径预载；热应用只查缓存。
     ThemeLoad,
     /// 主题库列表：后台扫描内置与自定义主题文档。

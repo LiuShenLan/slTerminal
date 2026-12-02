@@ -223,6 +223,11 @@ static RESET_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
 /// 恢复默认设置：与保存通道共用同一把锁；原文备份、主文件写与审计都在
 /// application 写通道内完成，值层只提供纯重置投影。
+/// 重置当前设置文件为默认值（先备份原件）；高版本只读场景的显式出口。
+pub(crate) fn restore_default_settings() -> io::Result<Option<PathBuf>> {
+    restore_default_settings_at(&settings_path())
+}
+
 pub(crate) fn restore_default_settings_at(path: &Path) -> io::Result<Option<PathBuf>> {
     let result = with_save_lock(|| restore_default_settings_locked(path));
     if result.is_err() {

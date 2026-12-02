@@ -459,7 +459,7 @@ mod acceptance_tests {
 
         let token = "sk-test-acceptance-secret";
         let mut report = crate::diagnostics::DiagnosticReport::new(
-            crate::diagnostics::DiagnosticSnapshot::current(false, false),
+            crate::diagnostics::DiagnosticSnapshot::current(Default::default()),
         );
         report.push_event(&format!("runtime handshake token={token}"));
         let bare = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";

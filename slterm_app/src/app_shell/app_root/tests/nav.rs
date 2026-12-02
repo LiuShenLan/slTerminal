@@ -1750,3 +1750,71 @@ fn agent_history_rows_use_two_line_layout_without_status_dot(cx: &mut TestAppCon
         "历史行不得渲染运行态状态点"
     );
 }
+
+/// 缺失根项目行显示状态徽标与直接重定位按钮；按钮走既有重定位链。
+#[gpui::test]
+fn nav_row_shows_root_status_and_direct_relocate_action(cx: &mut TestAppContext) {
+    use crate::platform::windows_integration::FakeWindowsIntegration;
+    use std::sync::Arc;
+
+    let temp = tempfile::tempdir().unwrap();
+    let gone = temp.path().join("gone");
+    let new = temp.path().join("new");
+    std::fs::create_dir_all(&gone).unwrap();
+    std::fs::create_dir_all(&new).unwrap();
+    let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
+    let mut snapshot = ProjectSnapshot::default();
+    snapshot
+        .registry_mut()
+        .add_project(
+            project_id(PROJECT_A),
+            CanonicalPath::new(gone.clone()).unwrap(),
+        )
+        .unwrap();
+    save_terminal_recovery_snapshot(&paths, &snapshot);
+    std::fs::remove_dir_all(&gone).unwrap();
+
+    let persistence = AppRootPersistence::load_for_production(&paths, None, None, None);
+    assert_eq!(persistence.domain_recovery_failure(), None);
+    let windows = Arc::new(FakeWindowsIntegration::default());
+    windows.set_folder_target(Some(new.clone()));
+    let (root, mut window) = open_root_with_windows(cx, persistence, windows);
+    window.run_until_parked();
+    let _view = open_nav(&root, &mut window, cx);
+
+    assert!(
+        window.debug_bounds("nav-root-status-0").is_some(),
+        "非就绪根必须显示状态徽标"
+    );
+    assert!(
+        window.debug_bounds("nav-relocate-0").is_some(),
+        "非就绪根必须提供直接重定位按钮"
+    );
+
+    let relocate = window.debug_bounds("nav-relocate-0").unwrap();
+    window.simulate_click(relocate.center(), Modifiers::default());
+    window.run_until_parked();
+    cx.run_until_parked();
+    draw_frame(&mut window);
+
+    let expected = CanonicalPath::new(dunce::canonicalize(&new).unwrap()).unwrap();
+    assert_eq!(
+        project_root(&root, cx, project_id(PROJECT_A)),
+        expected,
+        "直接按钮必须走既有重定位链"
+    );
+    assert_eq!(
+        root.read_with(cx, |root, _| {
+            root.snapshot()
+                .registry()
+                .project(project_id(PROJECT_A))
+                .unwrap()
+                .root_status()
+        }),
+        slterm_workspace::ProjectRootStatus::Ready
+    );
+    assert!(
+        window.debug_bounds("nav-root-status-0").is_none(),
+        "根就绪后徽标必须消失"
+    );
+}

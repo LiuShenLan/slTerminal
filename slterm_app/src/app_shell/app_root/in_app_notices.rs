@@ -1,6 +1,7 @@
 //! 应用内通知保留面：进程级错误与警告独立于系统 toast 与桌面开关。
 
 use crate::app_shell::ui_scale as ui;
+use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, Context, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _,
     Styled as _, div,
@@ -8,7 +9,7 @@ use gpui::{
 use gpui_component::ActiveTheme as _;
 
 use super::AppRoot;
-use crate::notify::{AlertSeverity, IN_APP_NOTICE_LIMIT};
+use crate::notify::{AlertSeverity, IN_APP_NOTICE_LIMIT, NoticeAction};
 
 impl AppRoot {
     /// 事件泵排出新增通知；同一文本与严重度只保留一份，超出上限淘汰最旧。
@@ -19,7 +20,9 @@ impl AppRoot {
         }
         for notice in incoming {
             if self.in_app_notices.iter().any(|existing| {
-                existing.text == notice.text && existing.severity == notice.severity
+                existing.text == notice.text
+                    && existing.severity == notice.severity
+                    && existing.action == notice.action
             }) {
                 continue;
             }
@@ -31,8 +34,54 @@ impl AppRoot {
         cx.notify();
     }
 
+    /// 用户处理启动修复提示：后台记录报告指纹，同一报告不再重复打扰。
+    fn acknowledge_startup_repairs(&mut self, cx: &mut Context<'_, Self>) {
+        let fingerprint = self.startup_report.fingerprint();
+        if self.startup_notices_ack.as_deref() == Some(fingerprint.as_str()) {
+            return;
+        }
+        self.startup_notices_ack = Some(fingerprint.clone());
+        let Some(local_root) = self.side_view_persistence.local_root() else {
+            return;
+        };
+        let task = super::task_service::TaskId::StartupNoticeAck;
+        if self.tasks.is_registered(task) {
+            return;
+        }
+        let executor = cx.background_executor().clone();
+        let registration = self.tasks.register_with(
+            task,
+            super::task_service::CancellationToken::new(),
+            move || {
+                let saved = executor.spawn(async move {
+                    super::startup_notices::save_ack(&local_root, &fingerprint)
+                });
+                cx.spawn(async move |this, cx| {
+                    let result = saved.await;
+                    let _ = this.update(cx, |root, _| {
+                        root.tasks.complete(task);
+                        if let Err(error) = result {
+                            log::warn!("启动修复报告确认写入失败: {error}");
+                        }
+                    });
+                })
+            },
+        );
+        if registration.is_err() {
+            log::debug!("启动修复报告确认任务未登记");
+        }
+    }
+
     /// 用户关闭一条通知；带来源的最后一条通知负责清除对应任务栏错误。
     pub(super) fn dismiss_in_app_notice(&mut self, id: u64, cx: &mut Context<'_, Self>) {
+        let action = self
+            .in_app_notices
+            .iter()
+            .find(|notice| notice.id == id)
+            .and_then(|notice| notice.action);
+        if action == Some(NoticeAction::OpenSettingsAcknowledgeRepairs) {
+            self.acknowledge_startup_repairs(cx);
+        }
         let Some(source) = self
             .in_app_notices
             .iter()
@@ -111,6 +160,44 @@ impl AppRoot {
                                 .text_color(color)
                                 .child(notice.text.clone()),
                         )
+                        .when(notice.action.is_some(), |element| {
+                            let action = notice.action.expect("动作分支必须存在");
+                            let language =
+                                cx.global::<crate::app_shell::config::Settings>().language;
+                            let label = match action {
+                                NoticeAction::OpenSettings
+                                | NoticeAction::OpenSettingsAcknowledgeRepairs => {
+                                    language.text(crate::i18n::Message::NotifyOpenSettings)
+                                }
+                            };
+                            element.child(
+                                div()
+                                    .id(("in-app-notice-action", id))
+                                    .cursor_pointer()
+                                    .text_xs()
+                                    .text_color(cx.theme().accent)
+                                    .debug_selector(|| "in-app-notice-action".to_owned())
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(move |root, _, window, cx| {
+                                            match action {
+                                                NoticeAction::OpenSettings
+                                                | NoticeAction::OpenSettingsAcknowledgeRepairs => {
+                                                    if let Err(error) =
+                                                        root.open_settings_from_request(window, cx)
+                                                    {
+                                                        log::warn!(
+                                                            "通知动作打开设置失败: {error:?}"
+                                                        );
+                                                    }
+                                                }
+                                            }
+                                            root.dismiss_in_app_notice(id, cx);
+                                        }),
+                                    )
+                                    .child(label),
+                            )
+                        })
                         .child(
                             div()
                                 .id(("in-app-notice-dismiss", id))

@@ -27,6 +27,7 @@ impl AppRoot {
         let project_id = self.active_project()?;
         let view_key = ViewKey::Settings { project_id };
         if self.panel_for_view(project_id, &view_key, cx).is_ok() {
+            self.settings_unread = false;
             return self.activate_view(view_key, window, cx);
         }
         let target_group = match self.focused_group(project_id, cx)? {
@@ -76,6 +77,7 @@ impl AppRoot {
         self.commit_project_snapshot(candidate, cx);
         self.bind_settings_panel(panel_id, project_id, cx);
         self.request_agent_hooks_if_selected(project_id, cx);
+        self.settings_unread = false;
         cx.notify();
         Ok(())
     }
@@ -91,6 +93,7 @@ impl AppRoot {
         if let Some(host) = &self.settings_overlay {
             self.focus_manager
                 .request_focus(host.registration.token(), window, cx)?;
+            self.settings_unread = false;
             cx.notify();
             return Ok(());
         }
@@ -152,6 +155,7 @@ impl AppRoot {
             self.request_agent_hooks_inspect(cx);
             self.ensure_agent_files_config_loading(cx);
         }
+        self.settings_unread = false;
         cx.notify();
         Ok(())
     }
@@ -513,6 +517,57 @@ impl AppRoot {
         }
     }
 
+    /// 高版本设置没有可写路径：显式重置为默认值（先备份原件），成功后走同一重读。
+    pub(in crate::app_shell::app_root) fn reset_settings_file(
+        &mut self,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let task = crate::app_shell::app_root::task_service::TaskId::SettingsResetFile;
+        if self.tasks.is_registered(task) {
+            return;
+        }
+        let executor = cx.background_executor().clone();
+        let registration = self.tasks.register_with(
+            task,
+            super::super::task_service::CancellationToken::new(),
+            move || {
+                let reset =
+                    executor.spawn(async { crate::settings_store::restore_default_settings() });
+                cx.spawn(async move |this, cx| {
+                    let result = reset.await;
+                    let _ = this.update(cx, |root, cx| {
+                        root.tasks.complete(task);
+                        root.finish_settings_file_reset(result, cx);
+                    });
+                })
+            },
+        );
+        if registration.is_err() {
+            log::debug!("设置文件重置任务未登记");
+        }
+    }
+
+    fn finish_settings_file_reset(
+        &mut self,
+        result: std::io::Result<Option<std::path::PathBuf>>,
+        cx: &mut Context<'_, Self>,
+    ) {
+        match result {
+            Ok(_) => {
+                self.settings_load_warning = None;
+                self.settings_unread = false;
+                cx.set_global(crate::settings_state::SettingsLoadState { warning: None });
+                // 文件已是默认值：同一重读链采纳运行值并热应用。
+                self.retry_settings_load(cx);
+            }
+            Err(error) => {
+                log::warn!("重置设置文件失败: {error}");
+                super::super::events::notify_settings_reset_failed(cx);
+            }
+        }
+        cx.notify();
+    }
+
     pub(in crate::app_shell::app_root) fn finish_settings_load_retry(
         &mut self,
         result: std::io::Result<crate::settings_store::LoadResult>,
@@ -537,6 +592,9 @@ impl AppRoot {
                 cx.set_global(crate::settings_state::SettingsLoadState {
                     warning: self.settings_load_warning,
                 });
+                if self.settings_load_warning.is_none() {
+                    self.settings_unread = false;
+                }
                 self.reload_settings_snapshot(cx);
                 self.bump_settings_revision();
                 self.notify_settings_views(cx);
