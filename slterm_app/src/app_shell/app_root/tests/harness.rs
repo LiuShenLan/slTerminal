@@ -94,3 +94,11 @@ pub(super) fn click_selector(window: &mut VisualTestContext, selector: &'static 
     window.simulate_click(bounds.center(), Modifiers::default());
     draw_frame(window);
 }
+
+pub(super) fn group_selector(id: &str) -> &'static str {
+    Box::leak(format!("app-root-group-{id}").into_boxed_str())
+}
+
+pub(super) fn terminal_selector(id: &str) -> &'static str {
+    Box::leak(format!("app-root-terminal-{id}").into_boxed_str())
+}

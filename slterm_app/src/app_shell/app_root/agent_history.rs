@@ -124,6 +124,8 @@ pub(super) struct AgentHistoryRuntime {
     _filter_change: Option<Subscription>,
     selected: Option<PathBuf>,
     scroll_handle: ScrollHandle,
+    /// 当前渲染顺序中的 (来源路径, 列表子元素下标)；键盘只在该序列移动。
+    rendered: Vec<(PathBuf, usize)>,
     restored_scroll: Option<f64>,
     /// 当前项目导航顺序；项目分组只按该顺序渲染。
     project_order: Vec<ProjectId>,
@@ -140,6 +142,7 @@ impl AgentHistoryRuntime {
             _filter_change: None,
             selected: None,
             scroll_handle: ScrollHandle::new(),
+            rendered: Vec::new(),
             restored_scroll: (scroll > 0.0).then_some(scroll),
             project_order: Vec::new(),
             scan_state: HistoryScanState::Loading,
@@ -213,13 +216,17 @@ impl SideView {
         let Some(runtime) = &mut self.agent_history else {
             return;
         };
-        if let Some(selected) = runtime.selected.clone()
-            && !rows.iter().any(|entry| entry.row.source_path == selected)
-        {
-            runtime.selected = None;
-        }
         runtime.rows = rows;
         runtime.project_order = project_order;
+        let query = runtime.query();
+        let selection_visible = runtime.selected.as_ref().is_some_and(|selected| {
+            runtime.rows.iter().any(|entry| {
+                &entry.row.source_path == selected && runtime.row_matches(entry, &query)
+            })
+        });
+        if !selection_visible {
+            runtime.selected = None;
+        }
         cx.notify();
     }
 
@@ -288,6 +295,15 @@ impl SideView {
             return;
         }
         runtime.filter = text.to_owned();
+        let query = runtime.query();
+        let selection_visible = runtime.selected.as_ref().is_some_and(|selected| {
+            runtime.rows.iter().any(|entry| {
+                &entry.row.source_path == selected && runtime.row_matches(entry, &query)
+            })
+        });
+        if !selection_visible {
+            runtime.selected = None;
+        }
         cx.notify();
     }
 
@@ -376,13 +392,55 @@ impl SideView {
         }
     }
 
+    /// Enter 只认可当前查询下的可见行；隐藏选中不得复活。
     fn agent_history_selected_index(&self) -> Option<usize> {
         let runtime = self.agent_history.as_ref()?;
         let selected = runtime.selected.as_ref()?;
-        runtime
-            .rows
-            .iter()
-            .position(|entry| &entry.row.source_path == selected)
+        let query = runtime.query();
+        runtime.rows.iter().position(|entry| {
+            &entry.row.source_path == selected && runtime.row_matches(entry, &query)
+        })
+    }
+
+    /// 键盘选择：只在当前渲染顺序的可见行间移动，并请求滚动 reveal。
+    fn agent_history_move_selection(
+        &mut self,
+        down: bool,
+        page: bool,
+        end: Option<bool>,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let Some(runtime) = self.agent_history.as_mut() else {
+            return;
+        };
+        if runtime.rendered.is_empty() {
+            return;
+        }
+        let last = runtime.rendered.len() - 1;
+        let current = runtime.selected.as_ref().and_then(|selected| {
+            runtime
+                .rendered
+                .iter()
+                .position(|(path, _)| path == selected)
+        });
+        let page_rows = (runtime.scroll_handle.bounds().size.height.as_f32() / 40.0)
+            .floor()
+            .max(1.0) as usize;
+        let target = match (end, page, down) {
+            (Some(true), _, _) => last,
+            (Some(false), _, _) => 0,
+            (None, true, true) => current.map_or(0, |index| (index + page_rows).min(last)),
+            (None, true, false) => current.map_or(0, |index| index.saturating_sub(page_rows)),
+            (None, false, true) => current.map_or(0, |index| (index + 1).min(last)),
+            (None, false, false) => current.map_or(0, |index| index.saturating_sub(1)),
+        };
+        if current == Some(target) {
+            return;
+        }
+        let (path, child_index) = runtime.rendered[target].clone();
+        runtime.selected = Some(path);
+        runtime.scroll_handle.scroll_to_item(child_index);
+        cx.notify();
     }
 
     fn agent_history_restore_selected(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
@@ -626,6 +684,7 @@ pub(super) fn render_agent_history(
 
     let mut list = div()
         .id("agent-history-list")
+        .debug_selector(|| "agent-history-list".to_owned())
         .flex()
         .flex_col()
         .flex_grow(1.0)
@@ -633,6 +692,8 @@ pub(super) fn render_agent_history(
         .overflow_y_scroll()
         .track_scroll(&scroll_handle)
         .text_sm();
+    let mut rendered_positions: Vec<(std::path::PathBuf, usize)> = Vec::new();
+    let mut child_index = 0;
 
     if truncated {
         list = list.child(
@@ -647,6 +708,7 @@ pub(super) fn render_agent_history(
                     &[("count", &crate::ai_sessions::HISTORY_SCAN_LIMIT.to_string())],
                 )),
         );
+        child_index += 1;
     }
     if scan_state == HistoryScanState::Failed {
         list = list.child(
@@ -681,6 +743,7 @@ pub(super) fn render_agent_history(
                         .child(language.text(Message::AgentHistoryRetry)),
                 ),
         );
+        child_index += 1;
     }
     if scan_state == HistoryScanState::Loading && !has_rows {
         list = list.child(
@@ -692,6 +755,7 @@ pub(super) fn render_agent_history(
                 .debug_selector(|| "agent-history-loading".to_owned())
                 .child(language.text(Message::AgentHistoryLoading)),
         );
+        child_index += 1;
     }
 
     let quarantine_count = view.agent_history_quarantine_count;
@@ -717,6 +781,7 @@ pub(super) fn render_agent_history(
                     language.text(Message::NavQuarantineOpen)
                 )),
         );
+        child_index += 1;
     }
 
     // 项目分组按导航顺序；其余会话按归一化仓库根形成路径分组；路径未知固定末尾。
@@ -770,22 +835,24 @@ pub(super) fn render_agent_history(
             .map(|project| project.expanded())
             .unwrap_or(true);
         let expanded = manually_expanded || !query.is_empty();
-        list = list
-            .child(render_group_header(
-                format!("agent-history-group-{project_id}"),
-                GroupTarget::Project(project_id),
-                project_name,
-                group_rows.len(),
-                expanded,
-                cx,
-            ))
-            .when(expanded, |element| {
-                element.children(
-                    group_rows.into_iter().map(|(index, row)| {
-                        render_history_row(index, row, selected.as_deref(), cx)
-                    }),
-                )
-            });
+        list = list.child(render_group_header(
+            format!("agent-history-group-{project_id}"),
+            GroupTarget::Project(project_id),
+            project_name,
+            group_rows.len(),
+            expanded,
+            cx,
+        ));
+        child_index += 1;
+        if expanded {
+            let mut rendered_rows = Vec::new();
+            for (index, row) in group_rows {
+                rendered_positions.push((row.row.source_path.clone(), child_index));
+                child_index += 1;
+                rendered_rows.push(render_history_row(index, row, selected.as_deref(), cx));
+            }
+            list = list.children(rendered_rows);
+        }
     }
 
     let mut path_groups = path_groups.into_values().collect::<Vec<_>>();
@@ -807,22 +874,24 @@ pub(super) fn render_agent_history(
             .map(|group| group.expanded())
             .unwrap_or(true);
         let expanded = manually_expanded || !query.is_empty();
-        list = list
-            .child(render_group_header(
-                format!("agent-history-path-{key}"),
-                GroupTarget::Path(key),
-                label,
-                group_rows.len(),
-                expanded,
-                cx,
-            ))
-            .when(expanded, |element| {
-                element.children(
-                    group_rows.into_iter().map(|(index, row)| {
-                        render_history_row(index, row, selected.as_deref(), cx)
-                    }),
-                )
-            });
+        list = list.child(render_group_header(
+            format!("agent-history-path-{key}"),
+            GroupTarget::Path(key),
+            label,
+            group_rows.len(),
+            expanded,
+            cx,
+        ));
+        child_index += 1;
+        if expanded {
+            let mut rendered_rows = Vec::new();
+            for (index, row) in group_rows {
+                rendered_positions.push((row.row.source_path.clone(), child_index));
+                child_index += 1;
+                rendered_rows.push(render_history_row(index, row, selected.as_deref(), cx));
+            }
+            list = list.children(rendered_rows);
+        }
     }
 
     let path_unknown_expanded =
@@ -836,13 +905,19 @@ pub(super) fn render_agent_history(
             path_unknown_expanded,
             cx,
         ));
+        child_index += 1;
         if path_unknown_expanded {
             for (index, row) in unknown {
+                rendered_positions.push((row.row.source_path.clone(), child_index));
+                child_index += 1;
                 list = list.child(render_history_row(index, row, selected.as_deref(), cx));
             }
         }
     }
 
+    if let Some(runtime) = view.agent_history.as_mut() {
+        runtime.rendered = rendered_positions;
+    }
     if scan_state == HistoryScanState::Ready && !has_visible_rows {
         list = list.child(
             div()
@@ -1031,6 +1106,13 @@ fn render_history_row(
 
 impl SideView {
     #[cfg(all(test, feature = "gpui-test-support"))]
+    pub(super) fn agent_history_selected_for_test(&self) -> Option<PathBuf> {
+        self.agent_history
+            .as_ref()
+            .and_then(|runtime| runtime.selected.clone())
+    }
+
+    #[cfg(all(test, feature = "gpui-test-support"))]
     pub(super) fn agent_history_group_labels_for_test(&self) -> Vec<String> {
         self.agent_history
             .as_ref()
@@ -1086,6 +1168,43 @@ pub(super) fn agent_history_key_down(
 ) {
     if event.keystroke.key == "enter" {
         view.agent_history_restore_selected(window, cx);
+        return;
+    }
+    if event.keystroke.modifiers.control
+        || event.keystroke.modifiers.alt
+        || event.keystroke.modifiers.shift
+    {
+        return;
+    }
+    let handled = match event.keystroke.key.as_str() {
+        "down" => {
+            view.agent_history_move_selection(true, false, None, cx);
+            true
+        }
+        "up" => {
+            view.agent_history_move_selection(false, false, None, cx);
+            true
+        }
+        "pagedown" => {
+            view.agent_history_move_selection(true, true, None, cx);
+            true
+        }
+        "pageup" => {
+            view.agent_history_move_selection(false, true, None, cx);
+            true
+        }
+        "home" => {
+            view.agent_history_move_selection(false, false, Some(false), cx);
+            true
+        }
+        "end" => {
+            view.agent_history_move_selection(true, false, Some(true), cx);
+            true
+        }
+        _ => false,
+    };
+    if handled {
+        cx.stop_propagation();
     }
 }
 

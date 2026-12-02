@@ -4,6 +4,7 @@ mod acceptance_runtime;
 mod agent_files;
 mod agent_files_missing;
 mod agent_files_ops;
+mod agent_history_selection;
 mod agent_roots_ui;
 mod application_close_receipts;
 mod batch_close;
@@ -469,14 +470,6 @@ fn open_side_menu_for_test(window: &mut VisualTestContext) {
     window.simulate_mouse_up(bounds.center(), MouseButton::Right, Modifiers::default());
     draw_frame(window);
     assert!(window.debug_bounds("app-root-side-button-menu").is_some());
-}
-
-fn group_selector(id: &str) -> &'static str {
-    Box::leak(format!("app-root-group-{id}").into_boxed_str())
-}
-
-fn terminal_selector(id: &str) -> &'static str {
-    Box::leak(format!("app-root-terminal-{id}").into_boxed_str())
 }
 
 fn add_project(
