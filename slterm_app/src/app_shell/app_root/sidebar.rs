@@ -4,7 +4,7 @@ use crate::app_shell::ui_scale as ui;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, Context, DismissEvent, Focusable as _, Hsla, InteractiveElement as _, IntoElement,
-    MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement as _, Point,
+    MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement as _, Point, SharedString,
     StatefulInteractiveElement as _, StyleRefinement, Styled as _, WeakEntity, Window, anchored,
     deferred, div, point, px,
 };
@@ -19,6 +19,8 @@ use crate::app_shell::theme::SidebarColors as _;
 use crate::i18n::{Message, UiLanguage};
 
 use super::command_registry::{CommandId, CommandParameters, CommandSource, CommandTarget};
+use super::keybind_config::KeybindConfig;
+use super::menu_shortcuts::shortcut_label;
 pub(super) use super::sidebar_drag::SideButtonDropTarget;
 use super::sidebar_drag::{
     SideButtonDragGeometry, effective_ratio, side_button_drop_target, side_button_insertion_y,
@@ -330,13 +332,12 @@ impl AppRoot {
 
     fn side_button_menu_item(
         root: &WeakEntity<Self>,
-        language: UiLanguage,
-        message: Message,
+        label: SharedString,
         view: SideViewId,
         command: SideButtonCommand,
     ) -> PopupMenuItem {
         let root = root.clone();
-        PopupMenuItem::new(language.text(message)).on_click(move |_, window, cx| {
+        PopupMenuItem::new(label).on_click(move |_, window, cx| {
             let _ = root.update(cx, |this, cx| {
                 let (id, parameters) = side_button_command_parts(command);
                 if let Err(error) = this.execute_command(
@@ -360,6 +361,7 @@ impl AppRoot {
         has_hidden: bool,
         root: WeakEntity<Self>,
         language: UiLanguage,
+        keybinds: &KeybindConfig,
     ) -> PopupMenu {
         let move_message = match target_slot {
             SideSlot::Upper => Message::SidebarButtonMoveUpper,
@@ -385,22 +387,34 @@ impl AppRoot {
             (move_message, SideButtonCommand::MoveToOtherSlot),
             (Message::SidebarButtonRemove, SideButtonCommand::Hide),
         ] {
-            menu = menu.item(Self::side_button_menu_item(
-                &root, language, message, view, command,
-            ));
+            let label = shortcut_label(
+                language,
+                message,
+                keybinds,
+                side_button_command_parts(command).0,
+            );
+            menu = menu.item(Self::side_button_menu_item(&root, label, view, command));
         }
         let mut menu = menu.separator().item(Self::side_button_menu_item(
             &root,
-            language,
-            Message::SidebarButtonResetOrder,
+            shortcut_label(
+                language,
+                Message::SidebarButtonResetOrder,
+                keybinds,
+                CommandId::ResetSideButtonOrder,
+            ),
             view,
             SideButtonCommand::ResetOrder,
         ));
         if has_hidden {
             menu = menu.item(Self::side_button_menu_item(
                 &root,
-                language,
-                Message::SidebarButtonRestoreRemoved,
+                shortcut_label(
+                    language,
+                    Message::SidebarButtonRestoreRemoved,
+                    keybinds,
+                    CommandId::RestoreHiddenSideButtons,
+                ),
                 view,
                 SideButtonCommand::RestoreHidden,
             ));
@@ -429,8 +443,17 @@ impl AppRoot {
         let language = cx.global::<crate::app_shell::config::Settings>().language;
         let has_hidden = self.side_views.state().has_hidden_buttons();
         let root = cx.weak_entity();
+        let keybinds = self.keybind_config.clone();
         let menu = PopupMenu::build(window, cx, |menu, _, _| {
-            Self::build_side_button_menu(menu, view, target_slot, has_hidden, root, language)
+            Self::build_side_button_menu(
+                menu,
+                view,
+                target_slot,
+                has_hidden,
+                root,
+                language,
+                &keybinds,
+            )
         });
         let registration =
             self.focus_manager
@@ -479,12 +502,11 @@ impl AppRoot {
 
     fn settings_menu_item(
         root: &WeakEntity<Self>,
-        language: UiLanguage,
-        message: Message,
+        label: SharedString,
         command: CommandId,
     ) -> PopupMenuItem {
         let root = root.clone();
-        PopupMenuItem::new(language.text(message)).on_click(move |_, window, cx| {
+        PopupMenuItem::new(label).on_click(move |_, window, cx| {
             let _ = root.update(cx, |this, cx| {
                 if let Err(error) = this.execute_command(
                     command,
@@ -516,21 +538,30 @@ impl AppRoot {
         let has_hidden = self.side_views.state().has_hidden_buttons();
         let has_visible = !self.side_views.state().visible_buttons().is_empty();
         let root = cx.weak_entity();
+        let keybinds = self.keybind_config.clone();
         let menu = PopupMenu::build(window, cx, |menu, _, _| {
             let mut menu = menu;
             if has_hidden {
                 menu = menu.item(Self::settings_menu_item(
                     &root,
-                    language,
-                    Message::SidebarOrganizationRestore,
+                    shortcut_label(
+                        language,
+                        Message::SidebarOrganizationRestore,
+                        &keybinds,
+                        CommandId::RestoreHiddenSideButtons,
+                    ),
                     CommandId::RestoreHiddenSideButtons,
                 ));
             }
             if has_visible {
                 menu = menu.item(Self::settings_menu_item(
                     &root,
-                    language,
-                    Message::SidebarOrganizationReset,
+                    shortcut_label(
+                        language,
+                        Message::SidebarOrganizationReset,
+                        &keybinds,
+                        CommandId::ResetSideButtonOrder,
+                    ),
                     CommandId::ResetSideButtonOrder,
                 ));
             }

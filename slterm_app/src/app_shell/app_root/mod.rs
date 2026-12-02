@@ -37,6 +37,7 @@ pub(crate) mod keymap;
 mod language_selector;
 mod layout;
 mod markdown_links;
+mod menu_shortcuts;
 mod nav;
 mod nav_header;
 mod nav_quarantine;

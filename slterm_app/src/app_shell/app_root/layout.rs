@@ -3,8 +3,8 @@
 use crate::app_shell::ui_scale as ui;
 use gpui::{
     AnyElement, App, Context, DismissEvent, Entity, Focusable as _, InteractiveElement as _,
-    IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement as _, Styled as _,
-    WeakEntity, Window, anchored, deferred, div,
+    IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement as _, SharedString,
+    Styled as _, WeakEntity, Window, anchored, deferred, div,
 };
 use gpui_component::menu::{PopupMenu, PopupMenuItem};
 use slterm_split::{DIVIDER_GAP, SplitDirection, SplitTree, commit_ratio, preview_ratio};
@@ -17,6 +17,7 @@ use uuid::Uuid;
 use super::command_registry::{CommandId, CommandParameters, CommandSource, CommandTarget};
 use super::commands::AppRootError;
 use super::focus_manager::FocusError;
+use super::menu_shortcuts::shortcut_label;
 use super::{AppRoot, LayoutMenu, ProjectView, SplitDividerFocus};
 use crate::i18n::{Message, UiLanguage};
 
@@ -622,6 +623,7 @@ impl AppRoot {
             .group(group)
             .map(|group| group.active().clone())
             .ok_or(LayoutError::GroupNotFound)?;
+        let keybinds = self.keybind_config.clone();
         let divider = layout
             .tree()
             .and_then(|tree| find_group_path(tree, group))
@@ -644,8 +646,7 @@ impl AppRoot {
                 let target_index = layout.group(target).unwrap().views().len();
                 menu = menu.item(layout_menu_item(
                     &root,
-                    language,
-                    message,
+                    shortcut_label(language, message, &keybinds, CommandId::MoveView),
                     CommandId::MoveView,
                     CommandParameters::MoveView {
                         view: active.clone(),
@@ -661,8 +662,7 @@ impl AppRoot {
                 ] {
                     menu = menu.item(layout_menu_item(
                         &root,
-                        language,
-                        message,
+                        shortcut_label(language, message, &keybinds, CommandId::SplitView),
                         CommandId::SplitView,
                         CommandParameters::SplitView {
                             view: active.clone(),
@@ -683,8 +683,7 @@ impl AppRoot {
             {
                 menu = menu.item(layout_menu_item(
                     &root,
-                    language,
-                    message,
+                    shortcut_label(language, message, &keybinds, CommandId::MergeGroups),
                     CommandId::MergeGroups,
                     CommandParameters::MergeGroups {
                         source_group: group,
@@ -695,8 +694,12 @@ impl AppRoot {
             if let Some(path) = divider {
                 menu = menu.item(layout_menu_item(
                     &root,
-                    language,
-                    Message::LayoutMenuFocusDivider,
+                    shortcut_label(
+                        language,
+                        Message::LayoutMenuFocusDivider,
+                        &keybinds,
+                        CommandId::FocusSplitDivider,
+                    ),
                     CommandId::FocusSplitDivider,
                     CommandParameters::FocusSplitDivider { path },
                 ));
@@ -727,13 +730,12 @@ impl AppRoot {
 
 fn layout_menu_item(
     root: &WeakEntity<AppRoot>,
-    language: UiLanguage,
-    message: Message,
+    label: SharedString,
     id: CommandId,
     parameters: CommandParameters,
 ) -> PopupMenuItem {
     let root = root.clone();
-    PopupMenuItem::new(language.text(message)).on_click(move |_, window, cx| {
+    PopupMenuItem::new(label).on_click(move |_, window, cx| {
         let _ = root.update(cx, |this, cx| {
             if let Err(error) = this.close_layout_menu(window, cx) {
                 log::warn!("布局菜单命令前收合失败: {error:?}");

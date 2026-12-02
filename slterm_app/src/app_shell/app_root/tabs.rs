@@ -491,12 +491,18 @@ impl AppRoot {
         let reconnect_enabled = record.run_intent() == RunIntent::Exited;
         let root = cx.weak_entity();
         let language = cx.global::<crate::app_shell::config::Settings>().language;
+        let reconnect_label = super::menu_shortcuts::shortcut_label(
+            language,
+            Message::TerminalReconnect,
+            &self.keybind_config,
+            CommandId::ReconnectTerminal,
+        );
         let menu = PopupMenu::build(window, cx, |mut menu, _, _| {
             let reconnect_root = root.clone();
             let rename_root = root.clone();
             menu = menu
                 .item(
-                    PopupMenuItem::new(language.text(Message::TerminalReconnect))
+                    PopupMenuItem::new(reconnect_label)
                         .disabled(!reconnect_enabled)
                         .on_click(move |_, window, cx| {
                             let _ = reconnect_root.update(cx, |root, cx| {

@@ -426,3 +426,39 @@ fn shortcuts_conflict_priority_survives_restart(cx: &mut TestAppContext) {
         "重启后冲突优先级必须保持，不得翻转为先录制者"
     );
 }
+
+/// 菜单标签在命令有有效绑定时追加组合键，解绑后只显示纯文案。
+#[test]
+fn menu_labels_show_effective_shortcuts() {
+    use crate::i18n::{Message, UiLanguage};
+
+    let message = Message::TerminalReconnect;
+    let language = UiLanguage::EnUs;
+    let keybinds = KeybindConfig::from_pairs(&pairs(&[]));
+    let shortcut = keybinds
+        .effective_combos(CommandId::ReconnectTerminal)
+        .first()
+        .map(|combo| super::super::settings_shortcuts_page::display_keystroke(combo))
+        .expect("重连命令必须有默认绑定");
+    assert_eq!(
+        super::super::menu_shortcuts::shortcut_label(
+            language,
+            message,
+            &keybinds,
+            CommandId::ReconnectTerminal
+        ),
+        gpui::SharedString::from(format!("{}    {shortcut}", language.text(message)))
+    );
+
+    let unbound =
+        KeybindConfig::from_pairs(&pairs(&[("unbound", "unbind:command.reconnect-terminal")]));
+    assert_eq!(
+        super::super::menu_shortcuts::shortcut_label(
+            language,
+            message,
+            &unbound,
+            CommandId::ReconnectTerminal
+        ),
+        gpui::SharedString::from(language.text(message).to_owned())
+    );
+}
