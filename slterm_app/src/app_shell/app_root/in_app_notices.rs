@@ -31,13 +31,33 @@ impl AppRoot {
         cx.notify();
     }
 
-    /// 用户关闭一条通知；这是错误态的唯一清除入口。
+    /// 用户关闭一条通知；带来源的最后一条通知负责清除对应任务栏错误。
     pub(super) fn dismiss_in_app_notice(&mut self, id: u64, cx: &mut Context<'_, Self>) {
-        let before = self.in_app_notices.len();
+        let Some(source) = self
+            .in_app_notices
+            .iter()
+            .find(|notice| notice.id == id)
+            .and_then(|notice| notice.source)
+        else {
+            let before = self.in_app_notices.len();
+            self.in_app_notices.retain(|notice| notice.id != id);
+            if self.in_app_notices.len() != before {
+                cx.notify();
+            }
+            return;
+        };
         self.in_app_notices.retain(|notice| notice.id != id);
-        if self.in_app_notices.len() != before {
-            cx.notify();
+        if !self
+            .in_app_notices
+            .iter()
+            .any(|notice| notice.source == Some(source))
+        {
+            crate::notify::apply_taskbar_signal(
+                crate::taskbar::TaskbarSignal::ProcessErrorCleared(source),
+                crate::windowing::focus::published_hwnd(),
+            );
         }
+        cx.notify();
     }
 
     /// 顶部居中通知条；模态面与关闭决定面仍在其上。

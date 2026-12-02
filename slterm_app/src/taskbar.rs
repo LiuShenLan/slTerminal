@@ -83,7 +83,6 @@ impl TaskProgress {
 /// 进程级错误的封闭来源键；清除时按同一身份移除，不合成 pane。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum ProcessErrorSource {
-    General,
     CloseFailure,
     HookUninstall,
 }
@@ -581,7 +580,7 @@ mod taskbar_tests {
         );
         assert_eq!(
             state.apply_signal(TaskbarSignal::ProcessErrorRaised(
-                ProcessErrorSource::General
+                ProcessErrorSource::HookUninstall
             )),
             None,
             "已是错误态，第二来源不改变显示"
@@ -595,7 +594,7 @@ mod taskbar_tests {
         );
         assert_eq!(
             state.apply_signal(TaskbarSignal::ProcessErrorCleared(
-                ProcessErrorSource::General
+                ProcessErrorSource::HookUninstall
             )),
             Some(TaskProgress::None)
         );

@@ -726,15 +726,12 @@ impl Render for AppRoot {
             .children(self.render_split_drag_overlay(cx))
             .children(self.render_side_button_drag_overlay(window, cx))
             .children(self.render_sidebar_drag_overlay(cx))
-            .children(self.render_nav_project_menu())
-            .children(self.render_nav_history_menu())
-            .children(self.render_nav_restore_confirm(cx))
-            .children(self.render_nav_remove_confirm(cx))
-            .children(self.render_build_directory_notice(cx))
-            .children(self.render_nav_quarantine_dialog(cx))
+            // 模态层序：非模态设置浮层 → 应用内通知 → 对话框/决定面 → 菜单。
+            // 焦点管理器同时只允许一个聚焦模态，同层内不存在多模态叠放。
+            .children(self.render_settings_overlay(cx))
+            .children(self.render_in_app_notices(cx))
             .children(self.render_settings_import(cx))
             .children(self.render_update_prompt(cx))
-            .children(self.render_in_app_notices(cx))
             .children(self.render_cleanup_dialog(cx))
             .children(self.render_diagnostics_dialog(cx))
             .children(self.render_backup_dialog(cx))
@@ -744,7 +741,6 @@ impl Render for AppRoot {
                 self, cx,
             ))
             .children(super::explorer::render_explorer_paste_dialog(self, cx))
-            .children(self.render_settings_overlay(cx))
             .children(self.render_plan_balance_dialog(cx))
             .children(super::commit::render_commit_confirmation(self, cx))
             .children(self.render_close_decision(cx))
@@ -752,6 +748,12 @@ impl Render for AppRoot {
             .children(self.render_close_failure(cx))
             .children(self.render_save_conflict(cx))
             .children(self.render_encoding_prompt(cx))
+            .children(self.render_nav_restore_confirm(cx))
+            .children(self.render_nav_remove_confirm(cx))
+            .children(self.render_build_directory_notice(cx))
+            .children(self.render_nav_quarantine_dialog(cx))
+            .children(self.render_nav_project_menu())
+            .children(self.render_nav_history_menu())
             .children(self.render_language_selector_menu())
     }
 }

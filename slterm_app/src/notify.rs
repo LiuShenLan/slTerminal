@@ -640,6 +640,8 @@ pub(crate) struct InAppNotice {
     pub(crate) id: u64,
     pub(crate) text: String,
     pub(crate) severity: AlertSeverity,
+    /// 带专属来源的错误提示：关闭通知即清除该任务栏错误来源。
+    pub(crate) source: Option<crate::taskbar::ProcessErrorSource>,
 }
 
 #[derive(Default)]
@@ -655,19 +657,21 @@ static IN_APP_NOTICES: Mutex<InAppStore> = Mutex::new(InAppStore {
 
 /// 进程级提示进入应用内保留面；系统 toast 与前台门控不参与该判定。
 fn record_in_app(notification: &Notification) {
-    let (text, severity) = match notification {
-        Notification::ProcessAlert { text, severity }
-        | Notification::TypedProcessAlert { text, severity, .. } => (text, severity),
+    let (text, severity, source) = match notification {
+        Notification::ProcessAlert { text, severity } => (text, severity, None),
+        Notification::TypedProcessAlert {
+            text,
+            severity,
+            source,
+        } => (text, severity, Some(*source)),
         _ => return,
     };
     let mut store = IN_APP_NOTICES
         .lock()
         .unwrap_or_else(|error| error.into_inner());
-    if store
-        .notices
-        .iter()
-        .any(|notice| notice.text == *text && notice.severity == *severity)
-    {
+    if store.notices.iter().any(|notice| {
+        notice.text == *text && notice.severity == *severity && notice.source == source
+    }) {
         return;
     }
     let id = store.next_id;
@@ -676,6 +680,7 @@ fn record_in_app(notification: &Notification) {
         id,
         text: text.clone(),
         severity: *severity,
+        source,
     });
     while store.notices.len() > IN_APP_NOTICE_LIMIT {
         store.notices.remove(0);
@@ -722,6 +727,16 @@ fn reset_taskbar_for_test() {
     *TASKBAR_STATE
         .lock()
         .unwrap_or_else(|error| error.into_inner()) = None;
+}
+
+#[cfg(test)]
+pub(crate) fn taskbar_progress_for_test() -> crate::taskbar::TaskProgress {
+    TASKBAR_STATE
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .as_ref()
+        .map(|state| state.progress())
+        .unwrap_or_default()
 }
 
 /// 应用一条任务栏信号；只把仲裁后的变化交给平台。
@@ -785,7 +800,7 @@ fn taskbar_signals(
     notification: &Notification,
     pane: PaneId,
 ) -> Vec<crate::taskbar::TaskbarSignal> {
-    use crate::taskbar::{ProcessErrorSource, TaskbarSignal};
+    use crate::taskbar::TaskbarSignal;
     if let Notification::TypedProcessAlert {
         severity, source, ..
     } = notification
@@ -797,15 +812,9 @@ fn taskbar_signals(
             Vec::new()
         };
     }
-    if let Notification::ProcessAlert { severity, .. } = notification {
-        return if *severity == AlertSeverity::Error {
-            // 无专属来源键的进程错误归入通用来源，不使用合成 pane。
-            vec![TaskbarSignal::ProcessErrorRaised(
-                ProcessErrorSource::General,
-            )]
-        } else {
-            Vec::new()
-        };
+    if matches!(notification, Notification::ProcessAlert { .. }) {
+        // 无专属来源键的进程提示是瞬态反馈，不得点亮常驻任务栏错误。
+        return Vec::new();
     }
     if notification.is_failure() {
         vec![TaskbarSignal::ErrorRaised(pane)]
@@ -1487,19 +1496,17 @@ mod notification_tests {
         assert!(!plan.flash);
     }
 
-    /// 错误级进程提示进入任务栏错误态；低优先级提示不得清除既有错误或等待态。
+    /// 无来源的进程错误只进入应用内保留面，不点亮不可清除的任务栏错误。
     #[test]
-    fn process_alert_error_maps_to_failure_and_taskbar_error_only() {
+    fn plain_process_alert_errors_do_not_raise_taskbar_error() {
         let error = Notification::ProcessAlert {
             text: "设置保存失败".into(),
             severity: AlertSeverity::Error,
         };
         assert!(error.is_failure());
-        assert_eq!(
-            taskbar_signals(&error, PaneId(0)),
-            vec![crate::taskbar::TaskbarSignal::ProcessErrorRaised(
-                crate::taskbar::ProcessErrorSource::General
-            )]
+        assert!(
+            taskbar_signals(&error, PaneId(0)).is_empty(),
+            "瞬态进程错误不得点亮常驻任务栏错误"
         );
         for severity in [AlertSeverity::Info, AlertSeverity::Warning] {
             let notice = Notification::ProcessAlert {
