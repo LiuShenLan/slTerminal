@@ -1107,3 +1107,124 @@
             .unwrap();
         assert!(cache.borrow().is_empty());
     }
+
+    #[gpui::test]
+    fn paged_page_word_and_document_navigation_moves_the_caret(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            crate::app_shell::theme::apply_dark_theme(cx);
+            crate::app_shell::text_view::init(cx);
+        });
+        let content = "one two\nthree\nfour\nfive\nsix";
+        let cache = Rc::new(RefCell::new(DocumentPageCache::new()));
+        let id: DocumentId = "018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0f2a".parse().unwrap();
+        cache
+            .borrow_mut()
+            .insert(slterm_document::PageKey::new(id, 0, 0), content.to_owned());
+        let reader: PageReader = Arc::new(|page| {
+            if page == 0 {
+                Ok(content.to_owned())
+            } else {
+                Err(io::Error::new(io::ErrorKind::InvalidInput, "页号越界"))
+            }
+        });
+        let window = cx.add_window(|_, cx| {
+            Host::with_source(cache.clone(), reader, source_for(&[content]), cx)
+        });
+        window
+            .update(cx, |host, window, cx| {
+                let focus = host.view.read(cx).focus.clone();
+                window.focus(&focus, cx);
+                host.view.update(cx, |view, _| {
+                    let mut metrics = super::super::layout::LayoutMetrics {
+                        bounds: gpui::Bounds::default(),
+                        cell_width: px(8.0),
+                        line_height: px(20.0),
+                    };
+                    metrics.bounds.size = gpui::size(px(80.0), px(40.0));
+                    *view.layout.borrow_mut() = Some(metrics);
+                });
+            })
+            .unwrap();
+        let mut visual = gpui::VisualTestContext::from_window(window.into(), cx);
+        visual.run_until_parked();
+        visual.refresh().unwrap();
+        visual.update(|window, cx| {
+            window.draw(cx).clear(cx);
+        });
+        visual.run_until_parked();
+
+        visual.simulate_keystrokes("ctrl-right");
+        visual.run_until_parked();
+        window
+            .update(cx, |host, _, cx| {
+                assert_eq!(host.view.read(cx).selection.range(), 3..3);
+            })
+            .unwrap();
+
+        visual.simulate_keystrokes("ctrl-right");
+        visual.run_until_parked();
+        window
+            .update(cx, |host, _, cx| {
+                assert_eq!(host.view.read(cx).selection.range(), 7..7);
+            })
+            .unwrap();
+
+        visual.simulate_keystrokes("ctrl-left");
+        visual.run_until_parked();
+        window
+            .update(cx, |host, _, cx| {
+                assert_eq!(host.view.read(cx).selection.range(), 4..4);
+            })
+            .unwrap();
+
+        visual.simulate_keystrokes("ctrl-end");
+        visual.run_until_parked();
+        window
+            .update(cx, |host, _, cx| {
+                assert_eq!(host.view.read(cx).selection.range(), 27..27);
+            })
+            .unwrap();
+
+        visual.simulate_keystrokes("ctrl-home");
+        visual.run_until_parked();
+        window
+            .update(cx, |host, _, cx| {
+                assert_eq!(host.view.read(cx).selection.range(), 0..0);
+            })
+            .unwrap();
+
+        visual.simulate_keystrokes("pagedown");
+        visual.run_until_parked();
+        let page_end = window
+            .update(cx, |host, _, cx| {
+                let view = host.view.read(cx);
+                assert!(view.head_line > 0, "PageDown 必须移动光标");
+                assert_eq!(view.selection.range(), view.selection.head..view.selection.head);
+                view.selection.head
+            })
+            .unwrap();
+
+        visual.simulate_keystrokes("shift-pageup");
+        visual.run_until_parked();
+        window
+            .update(cx, |host, _, cx| {
+                let view = host.view.read(cx);
+                assert_eq!(view.head_line, 0, "PageUp 必须回到首行");
+                assert_eq!(view.selection.range(), 0..page_end);
+                assert!(view.selection.anchor > view.selection.head);
+            })
+            .unwrap();
+
+        visual.simulate_keystrokes("ctrl-shift-end");
+        visual.run_until_parked();
+        window
+            .update(cx, |host, _, cx| {
+                assert_eq!(
+                    host.view.read(cx).selection.range(),
+                    page_end..27,
+                    "Shift+Ctrl+End 必须从现有锚点扩选到文末"
+                );
+            })
+            .unwrap();
+    }
