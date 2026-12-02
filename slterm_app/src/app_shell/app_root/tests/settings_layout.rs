@@ -1,0 +1,48 @@
+//! 设置浮层在窄窗口与高缩放下的布局约束。
+
+use slterm_settings::json::Value;
+
+use super::settings_pages::{focus_workspace, open_settings};
+use super::*;
+
+/// 窄窗口加高缩放时，设置浮层不得横向裁切字段控件。
+#[gpui::test]
+fn settings_overlay_fits_a_narrow_window_at_high_scale(cx: &mut TestAppContext) {
+    let (root, mut window, _state) = open_root(cx);
+    root.update(cx, |root, cx| {
+        root.apply_settings_field("ui_scale", Value::Number(200.0), cx);
+    });
+    window.simulate_resize(gpui::size(gpui::px(800.0), gpui::px(600.0)));
+    focus_workspace(&root, &mut window);
+    open_settings(&mut window);
+    draw_frame(&mut window);
+
+    let overlay = window
+        .debug_bounds("app-settings-overlay")
+        .expect("设置浮层必须绘制");
+    assert!(
+        overlay.size.width <= gpui::px(800.0) && overlay.size.height <= gpui::px(600.0),
+        "浮层不得超出窗口: {overlay:?}"
+    );
+    let page = window
+        .debug_bounds("settings-page-content")
+        .expect("设置页内容区必须绘制");
+    let input = window
+        .debug_bounds("settings-field-font_family-input")
+        .expect("外观页路径输入必须绘制");
+    assert!(
+        input.size.width <= page.size.width,
+        "字段控件宽度不得超过内容区: input={:?} page={:?}",
+        input.size,
+        page.size
+    );
+    assert!(
+        input.right() <= overlay.right() - gpui::px(8.0),
+        "字段控件不得溢出浮层: input={input:?} overlay={overlay:?}"
+    );
+    assert!(
+        page.right() <= overlay.right() - gpui::px(8.0),
+        "内容区不得溢出浮层: page={page:?} overlay={overlay:?}"
+    );
+    crate::app_shell::ui_scale::apply_percent(100.0);
+}

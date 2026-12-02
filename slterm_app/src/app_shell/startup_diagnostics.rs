@@ -498,6 +498,8 @@ fn init_diagnostic(cx: &mut App) {
     gpui_component::set_locale(settings.language.gpui_component_locale());
     cx.set_global(settings);
     gpui_component::Theme::change(gpui_component::ThemeMode::Dark, None, cx);
+    // 进程级缩放在进入诊断链前已应用；这里只同步主题字号，不读取设置文件。
+    crate::app_shell::theme::sync_ui_scale_font_size(cx);
 }
 
 fn handle_open_result<E: std::fmt::Display>(
@@ -699,6 +701,22 @@ mod tests {
             ),
             "The saved layout could not be restored. Records are unchanged; retry after fixing the corrupt data."
         );
+    }
+
+    /// 诊断窗初始化必须采用进程级界面缩放，不读取设置文件。
+    #[gpui::test]
+    fn diagnostic_init_uses_the_process_ui_scale(cx: &mut TestAppContext) {
+        crate::app_shell::ui_scale::apply_percent(150.0);
+        cx.update(super::init_diagnostic);
+        cx.update(|cx| {
+            use gpui_component::ActiveTheme as _;
+            assert_eq!(
+                cx.theme().font_size,
+                gpui::px(24.0),
+                "诊断窗主题字号必须跟随进程级缩放"
+            );
+        });
+        crate::app_shell::ui_scale::apply_percent(100.0);
     }
 
     #[gpui::test]

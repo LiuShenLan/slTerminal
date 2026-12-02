@@ -53,6 +53,7 @@ mod runtime_reads;
 mod runtime_snapshot;
 mod settings_degradation;
 mod settings_hooks_pending;
+mod settings_layout;
 mod settings_modal_layers;
 mod settings_overlay;
 mod settings_pages;

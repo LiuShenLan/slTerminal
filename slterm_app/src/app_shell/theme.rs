@@ -69,7 +69,11 @@ pub(crate) fn apply_dark_theme(cx: &mut App) {
 /// 因此它必须是缩放层的唯一输出端点，不能在视图层按变化帧临时覆盖。
 pub(crate) fn sync_ui_scale_font_size(cx: &mut App) {
     if cx.has_global::<Theme>() {
-        Theme::global_mut(cx).font_size = crate::app_shell::ui_scale::rem_size();
+        let theme = Theme::global_mut(cx);
+        theme.font_size = crate::app_shell::ui_scale::rem_size();
+        // 圆角是组件库的固定 px token；随缩放层同源重建，避免与文字/控件盒脱节。
+        theme.radius = crate::app_shell::ui_scale::px(6.0);
+        theme.radius_lg = crate::app_shell::ui_scale::px(8.0);
     }
 }
 

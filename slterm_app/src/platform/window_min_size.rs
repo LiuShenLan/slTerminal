@@ -82,7 +82,7 @@ pub(crate) fn resize_within_work_area(hwnd: isize, logical: Size<Pixels>) -> Res
         let border = border_offsets(hwnd);
         let work = monitor_work_area(hwnd)?;
         let (width, height) = min_track_size(logical, scale, border, (work.2, work.3));
-        let mut rect: RECT = unsafe { std::mem::zeroed() };
+        let mut rect: RECT = std::mem::zeroed();
         if GetWindowRect(hwnd, &mut rect) == 0 {
             return Err(GetLastError());
         }

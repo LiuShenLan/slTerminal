@@ -91,8 +91,8 @@ gpui = { git = "https://github.com/LiuShenLan/zed", rev = "398ddb60f3d188af95e36
 # GPUI v1.16.1 把平台启动入口拆到独立 crate。它必须与 `gpui` 使用完全相同
 # 的 Git URL 和 rev,否则 Cargo 会把同名类型解析成两套互不兼容的 crate。
 gpui_platform = { git = "https://github.com/LiuShenLan/zed", rev = "398ddb60f3d188af95e3661b1b1de8be0cbebbd7", version = "=0.1.0", features = ["font-kit"] }
-gpui-component = { git = "https://github.com/LiuShenLan/gpui-kit", rev = "d71650dd3f99d89cffa243147ed4c2f103974401", version = "=0.5.2" }
-gpui-component-assets = { git = "https://github.com/LiuShenLan/gpui-kit", rev = "d71650dd3f99d89cffa243147ed4c2f103974401", version = "=0.5.1" }
+gpui-component = { git = "https://github.com/LiuShenLan/gpui-kit", rev = "f9dde8c3e12d213bdf64346779cd5ee4d992aa4d", version = "=0.5.2" }
+gpui-component-assets = { git = "https://github.com/LiuShenLan/gpui-kit", rev = "f9dde8c3e12d213bdf64346779cd5ee4d992aa4d", version = "=0.5.1" }
 
 [patch.crates-io]
 # 上游 0.8.3 未强制 MSVC 环境；仓内补丁仅增加 Meson --vsenv。

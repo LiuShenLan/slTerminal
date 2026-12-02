@@ -27,6 +27,8 @@ fn ui_scale_rem_basis_survives_repeated_repaints(cx: &mut TestAppContext) {
             expected,
             "组件库主题字号必须与界面缩放同源"
         );
+        assert_eq!(cx.theme().radius, gpui::px(9.0), "主题圆角必须随界面缩放");
+        assert_eq!(cx.theme().radius_lg, gpui::px(12.0), "大圆角必须随界面缩放");
     });
 
     // Root 每次重绘都会重设 rem；第二次独立绘制不得让缩放回落。
@@ -35,6 +37,88 @@ fn ui_scale_rem_basis_survives_repeated_repaints(cx: &mut TestAppContext) {
         window.update(|window, _| window.rem_size()),
         expected,
         "多次重绘后 rem 不得回落"
+    );
+
+    crate::app_shell::ui_scale::apply_percent(100.0);
+}
+
+/// 组件库固定尺寸（页签、菜单）必须与界面缩放同比。
+#[gpui::test]
+fn component_metrics_scale_with_the_ui_scale(cx: &mut TestAppContext) {
+    let (root, mut window, _state) = open_root(cx);
+    crate::app_shell::ui_scale::apply_percent(100.0);
+    add_project(&root, &mut window, PROJECT_A, "D:/work/metrics");
+    new_terminal(&root, &mut window, PROJECT_A, GROUP_A, TERMINAL_A);
+    draw_frame(&mut window);
+
+    let tab_bar: &'static str =
+        Box::leak(format!("app-root-tab-bar-{}", group_id(GROUP_A)).into_boxed_str());
+    let tab_before = window
+        .debug_bounds(&tab_bar)
+        .expect("页签栏必须绘制")
+        .size
+        .height;
+    let terminal = window
+        .debug_bounds(terminal_selector(TERMINAL_A))
+        .expect("终端必须绘制");
+    window.simulate_mouse_down(
+        terminal.center(),
+        gpui::MouseButton::Right,
+        gpui::Modifiers::default(),
+    );
+    window.simulate_mouse_up(
+        terminal.center(),
+        gpui::MouseButton::Right,
+        gpui::Modifiers::default(),
+    );
+    draw_frame(&mut window);
+    let menu_before = window
+        .debug_bounds("terminal-context-menu")
+        .expect("终端菜单必须绘制")
+        .size
+        .height;
+    window.simulate_keystrokes("escape");
+    draw_frame(&mut window);
+
+    root.update(cx, |root, cx| {
+        root.apply_settings_field("ui_scale", Value::Number(150.0), cx);
+    });
+    draw_frame(&mut window);
+
+    let tab_after = window
+        .debug_bounds(&tab_bar)
+        .expect("缩放后页签栏必须绘制")
+        .size
+        .height;
+    let terminal = window
+        .debug_bounds(terminal_selector(TERMINAL_A))
+        .expect("缩放后终端必须绘制");
+    window.simulate_mouse_down(
+        terminal.center(),
+        gpui::MouseButton::Right,
+        gpui::Modifiers::default(),
+    );
+    window.simulate_mouse_up(
+        terminal.center(),
+        gpui::MouseButton::Right,
+        gpui::Modifiers::default(),
+    );
+    draw_frame(&mut window);
+    let menu_after = window
+        .debug_bounds("terminal-context-menu")
+        .expect("缩放后终端菜单必须绘制")
+        .size
+        .height;
+
+    let tab_ratio = f32::from(tab_after) / f32::from(tab_before).max(1.0);
+    let menu_ratio = f32::from(menu_after) / f32::from(menu_before).max(1.0);
+    assert!(
+        (tab_ratio - 1.5).abs() < 0.1,
+        "页签栏必须与界面缩放同比: before={tab_before:?} after={tab_after:?} ratio={tab_ratio}"
+    );
+    assert!(
+        (menu_ratio - 1.5).abs() < 0.1,
+        "菜单项必须与界面缩放同比: before={menu_before:?} after={menu_after:?} ratio={menu_ratio}"
     );
 
     crate::app_shell::ui_scale::apply_percent(100.0);

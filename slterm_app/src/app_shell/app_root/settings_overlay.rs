@@ -971,7 +971,9 @@ impl SettingsView {
             SettingsControl::Text | SettingsControl::Color => {
                 let input = self.inputs.get(key).expect("文本字段的输入实体必须已创建");
                 div()
-                    .w(ui::px(220.0))
+                    .w(relative(0.5))
+                    .max_w(ui::px(220.0))
+                    .min_w(ui::px(120.0))
                     .debug_selector(move || format!("settings-field-{key}-input"))
                     .child(Input::new(input))
                     .into_any_element()
@@ -992,6 +994,8 @@ impl SettingsView {
                 div()
                     .flex()
                     .flex_col()
+                    .flex_1()
+                    .min_w_0()
                     .gap_1()
                     .child(
                         div()
@@ -1433,6 +1437,8 @@ impl Render for SettingsView {
                     .child(
                         div()
                             .w(ui::px(180.0))
+                            .max_w(relative(0.35))
+                            .min_w(ui::px(96.0))
                             .flex()
                             .flex_col()
                             .border_r_1()
@@ -1536,6 +1542,7 @@ impl Render for SettingsView {
                             .min_w_0()
                             .h_full()
                             .overflow_y_scroll()
+                            .overflow_x_scroll()
                             .p_4()
                             .debug_selector(|| "settings-page-content".to_owned())
                             .child(self.render_page(window, cx)),
