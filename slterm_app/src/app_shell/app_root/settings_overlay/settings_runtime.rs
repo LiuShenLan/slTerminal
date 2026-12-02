@@ -383,9 +383,13 @@ impl AppRoot {
         let settings = crate::app_shell::config::Settings::from_runtime(&runtime);
         let language = settings.language;
         let tray = settings.tray;
-        crate::app_shell::ui_scale::apply_percent(settings.ui_scale);
+        let previous_scale = crate::app_shell::ui_scale::ui_scale();
+        let scale = crate::app_shell::ui_scale::apply_percent(settings.ui_scale);
         crate::app_shell::text_view::set_editor_font_size_px(settings.editor_font_size_px);
-        apply_ui_scale_to_windows(cx);
+        // 只有缩放变化允许触碰窗口几何；其他设置不得把用户缩小的窗口弹回下限。
+        if (scale - previous_scale).abs() > f32::EPSILON {
+            apply_ui_scale_to_windows(cx);
+        }
         self.refresh_shell_from_settings(&settings, cx);
         self.apply_settings_to_terminal_views(&settings, cx);
         self.apply_settings_to_document_views(cx);
@@ -720,6 +724,7 @@ impl AppRoot {
 fn apply_ui_scale_to_windows(cx: &mut gpui::App) {
     crate::app_shell::theme::sync_ui_scale_font_size(cx);
     let min = crate::app_shell::ui_scale::min_window_size();
+    crate::platform::window_min_size::update_logical_min_size(min);
     for handle in cx.windows() {
         let _ = handle.update(cx, |_, window, cx| {
             window.set_rem_size(crate::app_shell::ui_scale::rem_size());
@@ -731,7 +736,16 @@ fn apply_ui_scale_to_windows(cx: &mut gpui::App) {
             if let Some(display) = window.display(cx) {
                 target = target.min(&display.visible_bounds().size);
             }
-            window.resize(target);
+            // 原生窗口同帧完成尺寸变更并夹回工作区；虚拟窗口回退到 GPUI resize。
+            if let Some(hwnd) = crate::windowing::focus::window_hwnd_for(window) {
+                if let Err(error) =
+                    crate::platform::window_min_size::resize_within_work_area(hwnd, target)
+                {
+                    log::warn!("缩放窗口调整失败: {error}");
+                }
+            } else {
+                window.resize(target);
+            }
         });
     }
 }

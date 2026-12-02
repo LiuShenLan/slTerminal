@@ -48,7 +48,9 @@ fn startup_window_bounds(
             .map(|display| display.visible_bounds())
             .collect::<Vec<_>>();
         let primary = cx.primary_display().map(|display| display.visible_bounds());
-        if let Some(bounds) = geometry.restored_bounds(&visible, primary) {
+        if let Some(bounds) =
+            geometry.restored_bounds_with_min(&visible, primary, ui_scale::min_window_size())
+        {
             return bounds;
         }
     }
@@ -70,10 +72,11 @@ pub(crate) fn workspace_window_options(
     geometry: Option<crate::windowing::geometry::WindowGeometry>,
 ) -> WindowOptions {
     let bounds = startup_window_bounds(cx, geometry);
-    let restore_size = bounds.get_bounds().size;
+    // 有效下限 = 缩放后下限与恢复后可用尺寸取小；工作区小于下限时以工作区为准。
+    let effective_min = ui_scale::min_window_size().min(&bounds.get_bounds().size);
     WindowOptions {
         window_bounds: Some(bounds),
-        window_min_size: Some(ui_scale::min_window_size().min(&restore_size)),
+        window_min_size: Some(effective_min),
         titlebar: Some(TitleBar::title_bar_options()),
         app_id: Some(brand::WINDOWS_APP_ID.to_owned()),
         // 首帧即平台 backdrop:Mica/MicaAlt/Acrylic(22H2+)
@@ -176,6 +179,13 @@ pub(crate) fn open_initial_window(cx: &mut App, initial: InitialWindowSpec) {
             {
                 log::warn!("系统会话结束守卫安装失败: {error}");
             }
+            // 运行期缩放没有 GPUI 最小尺寸接口；由窗口消息子类持有动态下限。
+            if let Err(error) = crate::platform::window_min_size::install(
+                hwnd,
+                crate::app_shell::ui_scale::min_window_size(),
+            ) {
+                log::warn!("窗口最小尺寸守卫安装失败: {error}");
+            }
         }
         let root = cx.new(|cx| AppRoot::new(PanelIdAllocator::new(1), shell, services, cx));
         let close_root = root.downgrade();
@@ -236,6 +246,7 @@ pub(crate) fn open_initial_window(cx: &mut App, initial: InitialWindowSpec) {
 #[cfg(test)]
 mod windowing_tests {
     use super::*;
+    use gpui::TestAppContext;
 
     /// 首选尺寸大于显示器时收进可见区。
     #[test]
@@ -243,6 +254,37 @@ mod windowing_tests {
         let display = Bounds::new(gpui::point(px(0.0), px(0.0)), size(px(1000.0), px(600.0)));
         let bounds = fit_to_display(size(px(4000.0), px(3000.0)), Some(display)).unwrap();
         assert_eq!(bounds.size, display.size, "超屏尺寸收到显示器内");
+    }
+
+    /// 恢复几何必须夹到缩放后的下限，平台最小尺寸不得被旧恢复尺寸压低。
+    #[gpui::test]
+    fn restored_geometry_clamps_to_the_scaled_minimum(cx: &mut TestAppContext) {
+        crate::app_shell::ui_scale::apply_percent(200.0);
+        let display = cx
+            .update(|cx| cx.primary_display().map(|display| display.visible_bounds()))
+            .expect("虚拟窗口必须存在主显示器");
+        let geometry = crate::windowing::geometry::WindowGeometry::from_window(
+            WindowBounds::Windowed(Bounds::new(
+                gpui::point(px(10.0), px(10.0)),
+                size(px(700.0), px(500.0)),
+            )),
+            Some(display),
+        );
+        let bounds = cx.update(|cx| startup_window_bounds(cx, Some(geometry)));
+        let expected = ui_scale::min_window_size().min(&display.size);
+        assert_eq!(
+            bounds.get_bounds().size,
+            expected,
+            "恢复几何必须扩张到缩放后下限并按工作区夹取"
+        );
+
+        let options = cx.update(|cx| workspace_window_options(cx, false, Some(geometry)));
+        assert_eq!(
+            options.window_min_size,
+            Some(expected),
+            "平台最小尺寸必须等于缩放后的有效下限"
+        );
+        crate::app_shell::ui_scale::apply_percent(100.0);
     }
 
     /// 常规启动恢复既有项目，不额外打开 cwd；显式目录仍进入既有打开链。

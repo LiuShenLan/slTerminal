@@ -51,6 +51,7 @@ pub(crate) mod startup;
 pub(crate) mod system_proxy;
 pub(crate) mod window_icon;
 pub(crate) mod window_menu;
+pub(crate) mod window_min_size;
 pub(crate) mod windows_integration;
 // 安装器 handoff 的原生面:路径规范化/进程身份/helper 启动。
 pub(crate) mod update_installation;

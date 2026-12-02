@@ -40,6 +40,45 @@ fn ui_scale_rem_basis_survives_repeated_repaints(cx: &mut TestAppContext) {
     crate::app_shell::ui_scale::apply_percent(100.0);
 }
 
+/// 只有界面缩放变化允许调整窗口尺寸；其他设置不得把用户缩小的窗口弹回下限。
+#[gpui::test]
+fn unrelated_settings_do_not_resize_the_window(cx: &mut TestAppContext) {
+    let (root, mut window, _state) = open_root(cx);
+    crate::app_shell::ui_scale::apply_percent(100.0);
+    root.update(cx, |root, cx| {
+        root.apply_settings_field("ui_scale", Value::Number(100.0), cx);
+    });
+    window.simulate_resize(gpui::size(gpui::px(640.0), gpui::px(480.0)));
+    draw_frame(&mut window);
+    let before = window.update(|window, _| window.bounds().size);
+
+    root.update(cx, |root, cx| {
+        root.apply_settings_field("font_size", Value::Number(16.0), cx);
+    });
+    draw_frame(&mut window);
+    assert_eq!(
+        window.update(|window, _| window.bounds().size),
+        before,
+        "非缩放设置不得改变窗口尺寸"
+    );
+
+    root.update(cx, |root, cx| {
+        root.apply_settings_field("ui_scale", Value::Number(150.0), cx);
+    });
+    draw_frame(&mut window);
+    let display = window
+        .update(|window, cx| window.display(cx).map(|display| display.visible_bounds()))
+        .expect("虚拟窗口必须存在显示器");
+    let expected = crate::app_shell::ui_scale::min_window_size().min(&display.size);
+    assert_eq!(
+        window.update(|window, _| window.bounds().size),
+        expected,
+        "缩放变化必须扩张到当前显示器上的有效下限"
+    );
+
+    crate::app_shell::ui_scale::apply_percent(100.0);
+}
+
 fn execute_zoom(
     root: &Entity<AppRoot>,
     window: &mut VisualTestContext,

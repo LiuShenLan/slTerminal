@@ -3,7 +3,7 @@
 //! 恢复时把几何夹回当前可见工作区；显示器移除或工作区变化后窗口必须
 //! 保持标题栏与主要操作可达。
 
-use gpui::{Bounds, Pixels, WindowBounds, point, px, size};
+use gpui::{Bounds, Pixels, Size, WindowBounds, point, px, size};
 use serde::{Deserialize, Serialize};
 
 /// 显示器工作区的持久化矩形（逻辑像素）。
@@ -67,16 +67,21 @@ impl WindowGeometry {
     ///
     /// 保存时的显示器仍在则保留位置，只把越界部分拉回；显示器已移除或
     /// 工作区缩小则落到主显示器，窗口完整位于其工作区内。
-    pub(crate) fn restored_bounds(
+    /// 夹回当前可见工作区，并至少满足缩放后的最小尺寸；
+    /// 工作区本身小于下限时以下限为工作区尺寸，不制造越界窗口。
+    pub(crate) fn restored_bounds_with_min(
         &self,
         visible: &[Bounds<Pixels>],
         primary: Option<Bounds<Pixels>>,
+        min: Size<Pixels>,
     ) -> Option<WindowBounds> {
         let work_area = self.pick_work_area(visible, primary)?;
         let work_width = f32::from(work_area.size.width);
         let work_height = f32::from(work_area.size.height);
-        let width = self.width.min(work_width);
-        let height = self.height.min(work_height);
+        let min_width = f32::from(min.width).max(0.0).min(work_width);
+        let min_height = f32::from(min.height).max(0.0).min(work_height);
+        let width = self.width.max(min_width).min(work_width);
+        let height = self.height.max(min_height).min(work_height);
         let origin_x = f32::from(work_area.origin.x);
         let origin_y = f32::from(work_area.origin.y);
         let max_x = (origin_x + work_width - width).max(origin_x);
@@ -177,7 +182,7 @@ mod geometry_tests {
         let primary = area(0.0, 0.0, 1920.0, 1040.0);
 
         let restored = saved
-            .restored_bounds(&[primary], Some(primary))
+            .restored_bounds_with_min(&[primary], Some(primary), size(px(0.0), px(0.0)))
             .expect("必须产生可见几何");
         assert!(!matches!(restored, WindowBounds::Maximized(_)));
         assert_inside(restored.get_bounds(), primary);
@@ -202,7 +207,7 @@ mod geometry_tests {
         let primary = area(0.0, 0.0, 1920.0, 1040.0);
 
         let bounds = saved
-            .restored_bounds(&[primary], Some(primary))
+            .restored_bounds_with_min(&[primary], Some(primary), size(px(0.0), px(0.0)))
             .unwrap()
             .get_bounds();
         assert_eq!(bounds.origin, point(px(100.0), px(120.0)));
@@ -228,7 +233,7 @@ mod geometry_tests {
         let smaller = area(0.0, 0.0, 1280.0, 720.0);
 
         let bounds = saved
-            .restored_bounds(&[smaller], Some(smaller))
+            .restored_bounds_with_min(&[smaller], Some(smaller), size(px(0.0), px(0.0)))
             .unwrap()
             .get_bounds();
         assert_eq!(bounds.size, size(px(1200.0), px(720.0)));
@@ -248,7 +253,9 @@ mod geometry_tests {
         };
         let primary = area(0.0, 0.0, 1920.0, 1040.0);
 
-        let restored = saved.restored_bounds(&[primary], Some(primary)).unwrap();
+        let restored = saved
+            .restored_bounds_with_min(&[primary], Some(primary), size(px(0.0), px(0.0)))
+            .unwrap();
         assert!(matches!(restored, WindowBounds::Maximized(_)));
         assert_inside(restored.get_bounds(), primary);
     }
@@ -292,6 +299,10 @@ mod geometry_tests {
             maximized: false,
             display: None,
         };
-        assert!(saved.restored_bounds(&[], None).is_none());
+        assert!(
+            saved
+                .restored_bounds_with_min(&[], None, size(px(0.0), px(0.0)))
+                .is_none()
+        );
     }
 }
