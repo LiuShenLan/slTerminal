@@ -180,7 +180,13 @@ impl AppRoot {
             .filter(|(_, close)| matches!(close.coordinator.phase(), ClosePhase::Failed(_)))
             .map(|(id, _)| *id)
             .collect::<Vec<_>>();
+        let application_failed = self
+            .application_close
+            .as_ref()
+            .is_some_and(|close| matches!(close.coordinator.phase(), ClosePhase::Failed(_)));
         let _ = self.close_close_failure(window, cx);
+        // 重试后允许同阶段再次失败时重新打开决定面。
+        self.close_failure_dismissed = None;
         for (id, _) in terminals {
             let _ = self.close_terminal(id, window, cx);
         }
@@ -193,6 +199,9 @@ impl AppRoot {
             if let Err(error) = self.remove_project(id, window, cx) {
                 log::warn!("project close failure retry rejected: {error:?}");
             }
+        }
+        if application_failed {
+            self.retry_application_close(cx);
         }
         self.close_failure_resume_exit = resume_exit;
         cx.notify();
@@ -756,6 +765,52 @@ impl AppRoot {
     }
 
     /// 模态决定面：遮罩拦截背景命中，Escape 等同稍后处理。
+    /// 失败事实的常驻入口：决定面稍后收起后仍可重新打开。
+    pub(super) fn render_close_failure_entry(&self, cx: &Context<'_, Self>) -> Option<AnyElement> {
+        if self.close_failure.is_some() {
+            return None;
+        }
+        self.close_failure_key()?;
+        let language = cx.global::<crate::app_shell::config::Settings>().language;
+        let mode = if self.application_close.is_some() || self.pending_application_close.is_some() {
+            CloseFailureMode::Application
+        } else {
+            CloseFailureMode::Scope
+        };
+        Some(
+            div()
+                .absolute()
+                .top(ui::px(48.0))
+                .right(ui::px(12.0))
+                .occlude()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap_2()
+                .px_3()
+                .py_2()
+                .rounded_md()
+                .border_1()
+                .border_color(cx.theme().danger.opacity(0.5))
+                .bg(cx.theme().danger.opacity(0.12))
+                .text_xs()
+                .text_color(cx.theme().danger)
+                .debug_selector(|| "close-failure-entry".to_owned())
+                .child(language.text(Message::NotifyCloseFailureEntry))
+                .child(decision_button(
+                    "close-failure-entry-review",
+                    language.text(Message::NotifyCloseFailureReview),
+                    cx,
+                    cx.listener(move |root, _, window, cx| {
+                        if let Err(error) = root.open_close_failure(mode, window, cx) {
+                            log::warn!("关闭失败入口打开失败: {error:?}");
+                        }
+                    }),
+                ))
+                .into_any_element(),
+        )
+    }
+
     pub(super) fn render_close_failure(&self, cx: &Context<'_, Self>) -> Option<AnyElement> {
         let modal = self.close_failure.as_ref()?;
         let language = cx.global::<crate::app_shell::config::Settings>().language;

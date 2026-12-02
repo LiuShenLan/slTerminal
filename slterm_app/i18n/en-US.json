@@ -1048,6 +1048,8 @@
     "close_failure_retry": "Retry close",
     "close_failure_later": "Postpone",
     "close_failure_application": "Application exit",
+    "close_failure_entry": "Close did not finish",
+    "close_failure_review": "Review",
     "close_failure_untitled": "Untitled terminal",
     "close_failure_stage_collect": "Failed stage: collect",
     "close_failure_stage_save": "Failed stage: save",

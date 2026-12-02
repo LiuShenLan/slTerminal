@@ -1048,6 +1048,8 @@
     "close_failure_retry": "重试关闭",
     "close_failure_later": "稍后处理",
     "close_failure_application": "应用退出",
+    "close_failure_entry": "关闭未完成",
+    "close_failure_review": "查看",
     "close_failure_untitled": "未命名终端",
     "close_failure_stage_collect": "失败阶段：收集",
     "close_failure_stage_save": "失败阶段：保存",

@@ -10,6 +10,11 @@ impl AppRoot {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> Result<(), AppRootError> {
+        // 失败的应用关闭必须能进入「未完成操作」：设置入口走应用级浮层，
+        // 不提交项目快照或布局候选。
+        if self.application_close_failed() {
+            return self.open_settings_overlay_from_request(window, cx);
+        }
         // 浮层打开期间继续共享应用设置并保留草稿：入口先还焦既有浮层；
         // 项目 Settings 面板只在浮层关闭后的下一次入口使用。
         if self.settings_overlay.is_some() || self.snapshot.registry().active().is_none() {
@@ -80,15 +85,18 @@ impl AppRoot {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> Result<(), AppRootError> {
-        self.ensure_not_closing()?;
+        if !self.application_close_failed() {
+            self.ensure_not_closing()?;
+        }
         if let Some(host) = &self.settings_overlay {
             self.focus_manager
                 .request_focus(host.registration.token(), window, cx)?;
             cx.notify();
             return Ok(());
         }
-        // 项目 Settings 面板由设置阶段接入；此处不得把浮层伪装成项目面板。
-        if self.snapshot.registry().active().is_some() {
+        // 项目 Settings 面板由设置阶段接入；失败关闭态例外地允许应用级浮层，
+        // 用于「未完成操作」重试；其余情况不得把浮层伪装成项目面板。
+        if self.snapshot.registry().active().is_some() && !self.application_close_failed() {
             return Err(AppRootError::MissingPanel);
         }
         self.sync_focus(window, cx);

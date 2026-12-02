@@ -596,3 +596,189 @@ fn force_exit_archive_failure_keeps_hooks_drafts_and_skips_uninstall(cx: &mut Te
     let _ = runtime.shutdown(ControlPlaneCleanup::Succeeded);
     let _ = _state;
 }
+
+/// 应用关闭失败后「稍后处理」不得锁死：保留可见失败入口，设置仍可进入。
+#[gpui::test]
+fn postponed_application_close_failure_keeps_review_entry_and_settings_access(
+    cx: &mut TestAppContext,
+) {
+    let temp = tempfile::tempdir().unwrap();
+    let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
+    let (events, _event_rx) = std::sync::mpsc::sync_channel(64);
+    let runtime = WorkspaceWriterRuntime::start_at(&paths, events).unwrap();
+    let persistence =
+        AppRootPersistence::load_with_previous_run(&paths, Some(runtime.client()), None);
+    let (root, mut window, _state) = open_root_with_persistence(cx, persistence);
+    add_project(&root, &mut window, PROJECT_A, "D:/work/a");
+    flush_when_ready(&runtime.client());
+    let fault = rusqlite::Connection::open(paths.workspace_db_path()).unwrap();
+    fault
+        .execute_batch(
+            "CREATE TRIGGER reject_close_insert BEFORE INSERT ON close_intents \
+             BEGIN SELECT RAISE(ABORT, 'injected commit failure'); END;",
+        )
+        .unwrap();
+    let _ = window.update(|window, cx| root.update(cx, |root, cx| root.request_close(window, cx)));
+    let deadline = Instant::now() + std::time::Duration::from_secs(8);
+    loop {
+        window.run_until_parked();
+        if root.read_with(cx, |root, _| root.close_failure_key().is_some()) {
+            break;
+        }
+        assert!(Instant::now() < deadline, "等待应用关闭失败事实超时");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    window.update(|window, cx| {
+        root.update(cx, |root, cx| root.poll_close_failure(window, cx));
+    });
+    window.update(|window, cx| {
+        let _ = root.update(cx, |root, cx| root.postpone_close_failure(window, cx));
+    });
+    draw_frame(&mut window);
+    assert!(
+        window.debug_bounds("close-failure-dialog").is_none(),
+        "稍后处理后决定面应收起"
+    );
+    assert!(
+        root.read_with(cx, |root, _| root.application_close.is_some()),
+        "失败关闭事实必须保留"
+    );
+    assert!(
+        window.debug_bounds("close-failure-entry").is_some(),
+        "稍后处理必须保留可见失败入口"
+    );
+
+    // 设置入口在失败态仍可达，用于进入「未完成操作」重试。
+    let opened = window.update(|window, cx| {
+        root.update(cx, |root, cx| {
+            root.execute_command(
+                crate::app_shell::app_root::command_registry::CommandId::OpenSettings,
+                crate::app_shell::app_root::command_registry::CommandSource::Application,
+                crate::app_shell::app_root::command_registry::CommandTarget::Focused,
+                None,
+                window,
+                cx,
+            )
+        })
+    });
+    assert!(opened.is_ok(), "失败态必须允许打开设置: {opened:?}");
+    draw_frame(&mut window);
+    root.read_with(cx, |root, _| {
+        assert!(root.settings_overlay.is_some(), "必须打开应用级设置浮层");
+    });
+
+    fault
+        .execute_batch("DROP TRIGGER reject_close_insert")
+        .unwrap();
+    let _ = runtime.shutdown(ControlPlaneCleanup::Succeeded);
+}
+
+/// 失败决定面的「重试关闭」必须覆盖 Application 行。
+#[gpui::test]
+fn close_failure_modal_retries_the_application_row(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
+    let (events, _event_rx) = std::sync::mpsc::sync_channel(64);
+    let runtime = WorkspaceWriterRuntime::start_at(&paths, events).unwrap();
+    let persistence =
+        AppRootPersistence::load_with_previous_run(&paths, Some(runtime.client()), None);
+    let (root, mut window, _state) = open_root_with_persistence(cx, persistence);
+    add_project(&root, &mut window, PROJECT_A, "D:/work/a");
+    flush_when_ready(&runtime.client());
+    let fault = rusqlite::Connection::open(paths.workspace_db_path()).unwrap();
+    fault
+        .execute_batch(
+            "CREATE TRIGGER reject_close_insert BEFORE INSERT ON close_intents \
+             BEGIN SELECT RAISE(ABORT, 'injected commit failure'); END;",
+        )
+        .unwrap();
+    let _ = window.update(|window, cx| root.update(cx, |root, cx| root.request_close(window, cx)));
+    let deadline = Instant::now() + std::time::Duration::from_secs(8);
+    loop {
+        window.run_until_parked();
+        if root.read_with(cx, |root, _| root.close_failure_key().is_some()) {
+            break;
+        }
+        assert!(Instant::now() < deadline, "等待应用关闭失败事实超时");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    window.update(|window, cx| {
+        root.update(cx, |root, cx| root.poll_close_failure(window, cx));
+    });
+    draw_frame(&mut window);
+    fault
+        .execute_batch("DROP TRIGGER reject_close_insert")
+        .unwrap();
+    window.update(|window, cx| {
+        root.update(cx, |root, cx| root.retry_close_failures(window, cx));
+    });
+    let deadline = Instant::now() + std::time::Duration::from_secs(8);
+    loop {
+        window.run_until_parked();
+        if root.read_with(cx, |root, _| root.close_completed) {
+            break;
+        }
+        assert!(Instant::now() < deadline, "应用行重试必须完成关闭");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let _ = runtime.shutdown(ControlPlaneCleanup::Succeeded);
+}
+
+/// 同一阶段再次失败必须重新打开失败决定面，而不是只留任务栏提示。
+#[gpui::test]
+fn repeated_application_close_failure_reopens_the_decision_surface(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
+    let (events, _event_rx) = std::sync::mpsc::sync_channel(64);
+    let runtime = WorkspaceWriterRuntime::start_at(&paths, events).unwrap();
+    let persistence =
+        AppRootPersistence::load_with_previous_run(&paths, Some(runtime.client()), None);
+    let (root, mut window, _state) = open_root_with_persistence(cx, persistence);
+    add_project(&root, &mut window, PROJECT_A, "D:/work/a");
+    flush_when_ready(&runtime.client());
+    let fault = rusqlite::Connection::open(paths.workspace_db_path()).unwrap();
+    fault
+        .execute_batch(
+            "CREATE TRIGGER reject_close_insert BEFORE INSERT ON close_intents \
+             BEGIN SELECT RAISE(ABORT, 'injected commit failure'); END;",
+        )
+        .unwrap();
+    let _ = window.update(|window, cx| root.update(cx, |root, cx| root.request_close(window, cx)));
+    let deadline = Instant::now() + std::time::Duration::from_secs(8);
+    loop {
+        window.run_until_parked();
+        if root.read_with(cx, |root, _| root.close_failure_key().is_some()) {
+            break;
+        }
+        assert!(Instant::now() < deadline, "等待首次应用关闭失败超时");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    window.update(|window, cx| {
+        root.update(cx, |root, cx| root.poll_close_failure(window, cx));
+    });
+    draw_frame(&mut window);
+    assert!(window.debug_bounds("close-failure-dialog").is_some());
+
+    // 决定面重试；故障仍在，同阶段再次失败后决定面必须重新出现。
+    window.update(|window, cx| {
+        root.update(cx, |root, cx| root.retry_close_failures(window, cx));
+    });
+    let deadline = Instant::now() + std::time::Duration::from_secs(8);
+    loop {
+        window.run_until_parked();
+        window.update(|window, cx| {
+            root.update(cx, |root, cx| root.poll_close_failure(window, cx));
+        });
+        if root.read_with(cx, |root, _| root.close_failure.is_some()) {
+            break;
+        }
+        assert!(Instant::now() < deadline, "二次失败必须重新打开决定面");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    draw_frame(&mut window);
+    assert!(window.debug_bounds("close-failure-dialog").is_some());
+    fault
+        .execute_batch("DROP TRIGGER reject_close_insert")
+        .unwrap();
+    let _ = runtime.shutdown(ControlPlaneCleanup::Succeeded);
+}

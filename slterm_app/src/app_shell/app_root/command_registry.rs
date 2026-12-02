@@ -1230,9 +1230,6 @@ impl CommandRegistry {
         window: &mut Window,
         cx: &mut Context<'_, AppRoot>,
     ) -> Result<CommandOutcome, AppRootError> {
-        if root.close_in_progress || root.application_close.is_some() {
-            return Err(AppRootError::Closing);
-        }
         let CommandRequest {
             id,
             source,
@@ -1240,6 +1237,11 @@ impl CommandRegistry {
             context,
             parameters,
         } = request;
+        // 失败关闭态只放行设置入口：用户需要进入「未完成操作」重试或强制退出。
+        let settings_entry = id == CommandId::OpenSettings && root.application_close_failed();
+        if (root.close_in_progress || root.application_close.is_some()) && !settings_entry {
+            return Err(AppRootError::Closing);
+        }
         debug_assert!(matches!(
             source,
             CommandSource::Keyboard

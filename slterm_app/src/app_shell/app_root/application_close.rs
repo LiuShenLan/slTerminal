@@ -1295,6 +1295,15 @@ impl AppRoot {
         cx.notify();
     }
 
+    /// 应用关闭处于失败且未在途：允许设置入口进入「未完成操作」。
+    pub(super) fn application_close_failed(&self) -> bool {
+        !self.close_in_progress
+            && self
+                .application_close
+                .as_ref()
+                .is_some_and(|close| matches!(close.coordinator.phase(), ClosePhase::Failed(_)))
+    }
+
     /// 显式失败：保留失败关闭事实、恢复终态移交并点亮唯一失败面。
     fn surface_application_close_failure(&mut self, cx: &mut Context<'_, Self>) {
         // Runtime 显式失败必须回 NotReady；结果不明才放弃回执。
