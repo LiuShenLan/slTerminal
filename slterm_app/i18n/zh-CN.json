@@ -1187,7 +1187,11 @@
     "paste_confirm_lines": "将粘贴 {lines} 行；未启用括号粘贴的程序可能逐行执行。",
     "paste_confirm": "粘贴",
     "paste_cancel": "取消",
-    "paste_too_large": "粘贴内容超过 10 MiB，已拒绝。"
+    "paste_too_large": "粘贴内容超过 10 MiB，已拒绝。",
+    "command_failure_layout": "布局命令未完成：空间不足或目标不可用。",
+    "command_failure_terminal": "终端操作未完成。",
+    "command_failure_busy": "应用或目标正在关闭，命令未执行。",
+    "command_failure_other": "命令未完成。"
   },
   "startup_diagnostics": {
     "title": "启动诊断",

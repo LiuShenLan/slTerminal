@@ -1187,7 +1187,11 @@
     "paste_confirm_lines": "Pasting {lines} lines; programs without bracketed paste may execute them line by line.",
     "paste_confirm": "Paste",
     "paste_cancel": "Cancel",
-    "paste_too_large": "The paste exceeds 10 MiB and was rejected."
+    "paste_too_large": "The paste exceeds 10 MiB and was rejected.",
+    "command_failure_layout": "The layout command did not complete: not enough space or the target is unavailable.",
+    "command_failure_terminal": "The terminal operation did not complete.",
+    "command_failure_busy": "The app or target is closing; the command was not run.",
+    "command_failure_other": "The command did not complete."
   },
   "startup_diagnostics": {
     "title": "Startup diagnostics",

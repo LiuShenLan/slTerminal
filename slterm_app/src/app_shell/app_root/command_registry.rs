@@ -1794,7 +1794,7 @@ impl AppRoot {
             focused_side_button: self.focused_side_button(window, cx),
             modal: self.focus_manager.modal_is_active(),
         };
-        CommandRegistry::execute(
+        let result = CommandRegistry::execute(
             CommandRequest {
                 id,
                 source,
@@ -1805,7 +1805,66 @@ impl AppRoot {
             self,
             window,
             cx,
-        )
+        );
+        // 键盘、菜单与指针入口共用封闭失败原因；应用内部调用只返回错误。
+        if let Err(error) = &result
+            && !matches!(source, CommandSource::Application)
+        {
+            let language = cx.global::<crate::app_shell::config::Settings>().language;
+            crate::notify::deliver_process_alert(
+                &crate::notify::Notification::ProcessAlert {
+                    text: language.text(command_failure_message(id, error)).to_owned(),
+                    severity: crate::notify::AlertSeverity::Warning,
+                },
+                cx,
+            );
+        }
+        result
+    }
+}
+
+/// 交互入口的封闭失败原因：不携带命令参数、路径或底层错误正文。
+fn command_failure_message(id: CommandId, error: &AppRootError) -> crate::i18n::Message {
+    use crate::i18n::Message;
+    use AppRootError as E;
+    if matches!(
+        error,
+        E::Closing
+            | E::ProjectSnapshotCommitInFlight
+            | E::ProjectRelocationInFlight
+            | E::TerminalCloseRunning
+            | E::ProjectCloseRunning
+            | E::ProjectClosePending
+            | E::WorkspaceEpochUnavailable
+            | E::UpdateInstall
+    ) {
+        return Message::TerminalCommandFailureBusy;
+    }
+    if matches!(
+        error,
+        E::Launch(_) | E::Registry(_) | E::TerminalReconnect(_)
+    ) {
+        return Message::TerminalCommandFailureTerminal;
+    }
+    match id {
+        CommandId::SplitRight
+        | CommandId::SplitDown
+        | CommandId::MoveView
+        | CommandId::MergeGroups
+        | CommandId::SplitView
+        | CommandId::ResizeSplitLeft
+        | CommandId::ResizeSplitRight
+        | CommandId::ResizeSplitUp
+        | CommandId::ResizeSplitDown
+        | CommandId::FocusSplitDivider
+        | CommandId::CloseOtherViews
+        | CommandId::CloseAllViews
+        | CommandId::FocusNextPanel
+        | CommandId::FocusPreviousPanel => Message::TerminalCommandFailureLayout,
+        CommandId::NewTerminal | CommandId::ReconnectTerminal | CommandId::CloseActiveTerminal => {
+            Message::TerminalCommandFailureTerminal
+        }
+        _ => Message::TerminalCommandFailureOther,
     }
 }
 
