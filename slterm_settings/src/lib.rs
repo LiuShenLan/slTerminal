@@ -1327,10 +1327,7 @@ mod runtime_settings_tests {
         assert!(settings.terminal_proxy);
         assert!(!settings.refresh_environment);
         assert!(!settings.ai_toasts);
-        assert_eq!(
-            settings.notification_duration,
-            NotificationDuration::NinetySeconds
-        );
+        assert_eq!(settings.notification_duration, NotificationDuration::Long);
         assert!(!settings.tray);
         assert!(!settings.auto_check_updates);
         assert!(settings.auto_download_updates);

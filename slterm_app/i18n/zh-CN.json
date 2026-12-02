@@ -798,7 +798,7 @@
       "taskbar_flash": "任务栏闪烁",
       "taskbar_flash_description": "仅在窗口未聚焦时闪烁。",
       "notification_duration": "通知时长",
-      "notification_duration_description": "默认档不覆盖各消息自带时长。",
+      "notification_duration_description": "Windows 通知只有短与长两档；应用内提示的显示时长不受此项控制。",
       "bell": "终端铃声"
     },
     "interaction": {
@@ -904,11 +904,8 @@
       "popup": "弹窗",
       "hybrid": "混合",
       "duration_default": "默认",
-      "duration_five": "5 秒",
-      "duration_ten": "10 秒",
-      "duration_thirty": "30 秒",
-      "duration_ninety": "90 秒",
-      "persistent": "常驻",
+      "duration_short": "短",
+      "duration_long": "长",
       "blur_none": "无",
       "mica": "Mica",
       "mica_alt": "Mica Alt",

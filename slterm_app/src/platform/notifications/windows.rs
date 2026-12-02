@@ -204,10 +204,8 @@ fn xml(request: &Request, duration: NotificationDuration, icon: Option<&Path>) -
 pub(super) fn duration_attribute(duration: NotificationDuration) -> Option<&'static str> {
     match duration {
         NotificationDuration::Default => None,
-        NotificationDuration::FiveSeconds | NotificationDuration::TenSeconds => Some("short"),
-        NotificationDuration::ThirtySeconds
-        | NotificationDuration::NinetySeconds
-        | NotificationDuration::Persistent => Some("long"),
+        NotificationDuration::Short => Some("short"),
+        NotificationDuration::Long => Some("long"),
     }
 }
 
@@ -369,31 +367,15 @@ mod windows_tests {
         );
     }
 
-    /// duration 槽:Default 不写属性(与上游一致),六档设置映射到
-    /// WinRT 合法 short/long。
+    /// duration 槽:Default 不写属性，Short/Long 映射到 WinRT 合法值。
     #[test]
     fn notification_duration_maps_to_winrt_values() {
         assert_eq!(duration_attribute(NotificationDuration::Default), None);
         assert_eq!(
-            duration_attribute(NotificationDuration::FiveSeconds),
+            duration_attribute(NotificationDuration::Short),
             Some("short")
         );
-        assert_eq!(
-            duration_attribute(NotificationDuration::TenSeconds),
-            Some("short")
-        );
-        assert_eq!(
-            duration_attribute(NotificationDuration::ThirtySeconds),
-            Some("long")
-        );
-        assert_eq!(
-            duration_attribute(NotificationDuration::NinetySeconds),
-            Some("long")
-        );
-        assert_eq!(
-            duration_attribute(NotificationDuration::Persistent),
-            Some("long")
-        );
+        assert_eq!(duration_attribute(NotificationDuration::Long), Some("long"));
     }
 
     /// 非 Default 才注入 duration;标题/正文/动作按钮顺序稳定。
@@ -404,9 +386,9 @@ mod windows_tests {
         assert!(!document.contains("duration="));
         assert!(document.contains("<text>标题</text><text>正文</text>"));
 
-        let short = xml(&request(), NotificationDuration::FiveSeconds, None);
+        let short = xml(&request(), NotificationDuration::Short, None);
         assert!(short.starts_with("<toast duration=\"short\"><visual>"));
-        let long = xml(&request(), NotificationDuration::NinetySeconds, None);
+        let long = xml(&request(), NotificationDuration::Long, None);
         assert!(long.starts_with("<toast duration=\"long\"><visual>"));
     }
 

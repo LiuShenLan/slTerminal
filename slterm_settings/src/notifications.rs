@@ -7,32 +7,25 @@ pub enum NotificationDuration {
     /// 不覆盖:保留各调用方原有存活时长(Default 是不覆盖而非具体秒数)。
     #[default]
     Default,
-    FiveSeconds,
-    TenSeconds,
-    ThirtySeconds,
-    NinetySeconds,
-    Persistent,
+    /// 平台短档（Windows toast short）。
+    Short,
+    /// 平台长档（Windows toast long）；不是应用内提示的常驻语义。
+    Long,
 }
 
 impl NotificationDuration {
-    pub const ALL: [Self; 6] = [
-        Self::Default,
-        Self::FiveSeconds,
-        Self::TenSeconds,
-        Self::ThirtySeconds,
-        Self::NinetySeconds,
-        Self::Persistent,
-    ];
-    pub const VALUES: [&'static str; 6] = ["default", "5", "10", "30", "90", "persistent"];
+    pub const ALL: [Self; 3] = [Self::Default, Self::Short, Self::Long];
+    pub const VALUES: [&'static str; 3] = ["default", "short", "long"];
 
+    /// 旧持久值按平台能力迁移：5／10 秒落到短档，30／90 秒与常驻落到长档。
     pub fn from_settings(value: &str) -> Option<Self> {
         match value.trim() {
             value if value.eq_ignore_ascii_case("default") => Some(Self::Default),
-            "5" => Some(Self::FiveSeconds),
-            "10" => Some(Self::TenSeconds),
-            "30" => Some(Self::ThirtySeconds),
-            "90" => Some(Self::NinetySeconds),
-            value if value.eq_ignore_ascii_case("persistent") => Some(Self::Persistent),
+            value if value.eq_ignore_ascii_case("short") => Some(Self::Short),
+            value if value.eq_ignore_ascii_case("long") => Some(Self::Long),
+            "5" | "10" => Some(Self::Short),
+            "30" | "90" => Some(Self::Long),
+            value if value.eq_ignore_ascii_case("persistent") => Some(Self::Long),
             _ => None,
         }
     }
@@ -40,11 +33,8 @@ impl NotificationDuration {
     pub fn settings_value(self) -> &'static str {
         match self {
             Self::Default => "default",
-            Self::FiveSeconds => "5",
-            Self::TenSeconds => "10",
-            Self::ThirtySeconds => "30",
-            Self::NinetySeconds => "90",
-            Self::Persistent => "persistent",
+            Self::Short => "short",
+            Self::Long => "long",
         }
     }
 
@@ -52,11 +42,8 @@ impl NotificationDuration {
     pub fn timeout(self, default: Option<Duration>) -> Option<Duration> {
         match self {
             Self::Default => default,
-            Self::FiveSeconds => Some(Duration::from_secs(5)),
-            Self::TenSeconds => Some(Duration::from_secs(10)),
-            Self::ThirtySeconds => Some(Duration::from_secs(30)),
-            Self::NinetySeconds => Some(Duration::from_secs(90)),
-            Self::Persistent => None,
+            Self::Short => Some(Duration::from_secs(7)),
+            Self::Long => Some(Duration::from_secs(25)),
         }
     }
 }
@@ -74,19 +61,13 @@ mod notification_duration_tests {
             assert_eq!(duration.settings_value(), value);
             assert_eq!(NotificationDuration::from_settings(value), Some(duration));
         }
-        for (value, seconds) in [("5", 5), ("10", 10), ("30", 30), ("90", 90)] {
-            assert_eq!(
-                NotificationDuration::from_settings(value)
-                    .unwrap()
-                    .timeout(None),
-                Some(Duration::from_secs(seconds))
-            );
-        }
         assert_eq!(
-            NotificationDuration::from_settings(" PERSISTENT ")
-                .unwrap()
-                .timeout(Some(Duration::from_secs(5))),
-            None
+            NotificationDuration::Short.timeout(None),
+            Some(Duration::from_secs(7))
+        );
+        assert_eq!(
+            NotificationDuration::Long.timeout(None),
+            Some(Duration::from_secs(25))
         );
         // Default = 不覆盖:透传每种通知各自的原存活时长。
         for default in [
@@ -95,6 +76,24 @@ mod notification_duration_tests {
             None,
         ] {
             assert_eq!(NotificationDuration::Default.timeout(default), default);
+        }
+    }
+
+    #[test]
+    fn legacy_second_values_migrate_to_the_nearest_platform_bucket() {
+        for value in ["5", "10"] {
+            assert_eq!(
+                NotificationDuration::from_settings(value),
+                Some(NotificationDuration::Short),
+                "{value}"
+            );
+        }
+        for value in ["30", "90", "PERSISTENT", " persistent "] {
+            assert_eq!(
+                NotificationDuration::from_settings(value),
+                Some(NotificationDuration::Long),
+                "{value}"
+            );
         }
     }
 

@@ -798,7 +798,7 @@
       "taskbar_flash": "Taskbar flash",
       "taskbar_flash_description": "Flashes only while the window is unfocused.",
       "notification_duration": "Notification duration",
-      "notification_duration_description": "Default keeps each notification's own duration.",
+      "notification_duration_description": "Windows toasts have only short and long durations; in-app notices are not affected by this setting.",
       "bell": "Terminal bell"
     },
     "interaction": {
@@ -904,11 +904,8 @@
       "popup": "Popup",
       "hybrid": "Hybrid",
       "duration_default": "Default",
-      "duration_five": "5 seconds",
-      "duration_ten": "10 seconds",
-      "duration_thirty": "30 seconds",
-      "duration_ninety": "90 seconds",
-      "persistent": "Persistent",
+      "duration_short": "Short",
+      "duration_long": "Long",
       "blur_none": "None",
       "mica": "Mica",
       "mica_alt": "Mica Alt",

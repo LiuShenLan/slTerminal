@@ -210,11 +210,8 @@ const COMPLETION_STYLES: &[ChoiceOption] = &[
 
 const NOTIFICATION_DURATIONS: &[ChoiceOption] = &[
     option("default", Message::SettingsOptionsDurationDefault),
-    option("5", Message::SettingsOptionsDurationFive),
-    option("10", Message::SettingsOptionsDurationTen),
-    option("30", Message::SettingsOptionsDurationThirty),
-    option("90", Message::SettingsOptionsDurationNinety),
-    option("persistent", Message::SettingsOptionsPersistent),
+    option("short", Message::SettingsOptionsDurationShort),
+    option("long", Message::SettingsOptionsDurationLong),
 ];
 
 const fn field(
