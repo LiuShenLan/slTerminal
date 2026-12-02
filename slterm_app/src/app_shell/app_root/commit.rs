@@ -501,9 +501,10 @@ impl SideView {
         if let Some(scroll) = runtime.restoring_scroll.take()
             && scroll > 0.0
         {
+            let pixels = crate::app_shell::ui_scale::scroll_from_logical(scroll);
             runtime
                 .scroll_handle
-                .set_offset(gpui::point(gpui::px(0.0), gpui::px(-(scroll as f32))));
+                .set_offset(gpui::point(gpui::px(0.0), -pixels));
         }
         cx.notify();
     }
@@ -515,7 +516,8 @@ impl SideView {
         };
         let collapsed = runtime.collapsed;
         let show_ignored = runtime.show_ignored;
-        let scroll = f64::from(-runtime.scroll_handle.offset().y.as_f32()).max(0.0);
+        let pixels = (-runtime.scroll_handle.offset().y.as_f32()).max(0.0);
+        let scroll = crate::app_shell::ui_scale::scroll_to_logical(gpui::px(pixels));
         let _ = self.edit_state(|state| {
             let SideViewState::Commit(state) = state else {
                 return;

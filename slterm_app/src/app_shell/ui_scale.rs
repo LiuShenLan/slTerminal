@@ -53,6 +53,16 @@ pub(crate) fn min_window_size() -> Size<Pixels> {
     size(px(BASE_WINDOW_WIDTH), px(BASE_WINDOW_HEIGHT))
 }
 
+/// 滚动位置按 100% 逻辑单位持久化；跨缩放恢复时仍落在同一内容位置。
+pub(crate) fn scroll_to_logical(pixels: Pixels) -> f64 {
+    f64::from(pixels) / f64::from(ui_scale())
+}
+
+/// 100% 逻辑滚动位置换算为当前缩放下实际像素。
+pub(crate) fn scroll_from_logical(logical: f64) -> Pixels {
+    gpui::px((logical * f64::from(ui_scale())) as f32)
+}
+
 /// 实际内容视口换算为 100% 逻辑单位；core 布局校验的最小尺寸常量
 /// 因此随缩放生效。
 pub(crate) fn to_logical_units(
@@ -76,6 +86,14 @@ mod ui_scale_tests {
         assert_eq!(set_ui_scale(9.0), 2.0);
         assert_eq!(set_ui_scale(0.1), 0.5);
         assert_eq!(set_ui_scale(f32::NAN), 1.0);
+        set_ui_scale(1.0);
+    }
+
+    #[test]
+    fn scroll_positions_persist_in_logical_units() {
+        set_ui_scale(1.5);
+        assert_eq!(scroll_to_logical(gpui::px(150.0)), 100.0);
+        assert_eq!(scroll_from_logical(100.0), gpui::px(150.0));
         set_ui_scale(1.0);
     }
 

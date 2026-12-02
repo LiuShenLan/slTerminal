@@ -635,7 +635,7 @@ impl MarkdownView {
             return;
         }
         let viewport = f32::from(self.scroll.viewport_bounds().size.height);
-        let line = 56.0_f32;
+        let line = 56.0 * (self.zoom as f32 / 1_000.0) * crate::app_shell::ui_scale::ui_scale();
         let page = (viewport - line).max(line);
         match command {
             KeyboardScroll::LineUp => self.scroll.scroll_by(px(-line)),

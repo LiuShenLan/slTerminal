@@ -183,7 +183,8 @@ impl AgentHistoryRuntime {
     }
 
     fn scroll(&self) -> f64 {
-        (-(self.scroll_handle.offset().y.as_f32() as f64)).max(0.0)
+        let pixels = (-self.scroll_handle.offset().y.as_f32()).max(0.0);
+        crate::app_shell::ui_scale::scroll_to_logical(gpui::px(pixels))
     }
 
     #[cfg(all(test, feature = "gpui-test-support"))]
@@ -423,9 +424,10 @@ impl SideView {
                 .iter()
                 .position(|(path, _)| path == selected)
         });
-        let page_rows = (runtime.scroll_handle.bounds().size.height.as_f32() / 40.0)
-            .floor()
-            .max(1.0) as usize;
+        let page_rows = (runtime.scroll_handle.bounds().size.height.as_f32()
+            / crate::app_shell::ui_scale::px(40.0).as_f32())
+        .floor()
+        .max(1.0) as usize;
         let target = match (end, page, down) {
             (Some(true), _, _) => last,
             (Some(false), _, _) => 0,
@@ -635,7 +637,8 @@ pub(super) fn render_agent_history(
     let query = runtime.query();
     let scroll_handle = runtime.scroll_handle.clone();
     if let Some(scroll) = runtime.restored_scroll.take() {
-        scroll_handle.set_offset(gpui::point(ui::px(0.0), px(-(scroll as f32))));
+        let pixels = crate::app_shell::ui_scale::scroll_from_logical(scroll);
+        scroll_handle.set_offset(gpui::point(ui::px(0.0), -pixels));
     }
     let selected = runtime.selected.clone();
     let scan_state = runtime.scan_state;
