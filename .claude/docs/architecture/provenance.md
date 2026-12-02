@@ -12,7 +12,7 @@
 
 ### GPUI 补丁审计
 
-- **固定点**：2026-10-26 将图片解码限制为规格格式并迁移到 LiuShenLan fork，Zed 固定为 `398ddb60f3d188af95e3661b1b1de8be0cbebbd7`，gpui-kit 固定为 `d71650dd3f99d89cffa243147ed4c2f103974401`。规则：不升级 GPUI 版本线，应用与组件内部的 Zed 依赖必须同 URL、同 rev。原因：避免重复 GPUI 类型，并将 fork 限制在 Windows 产品所需最小补丁集。边界：后续补丁变更必须同提交更新审计表、应用 rev 与锁文件。
+- **固定点**：2026-10-26 将图片解码限制为规格格式并迁移到 LiuShenLan fork，Zed 固定为 `398ddb60f3d188af95e3661b1b1de8be0cbebbd7`，gpui-kit 固定为 `d71650dd3f99d89cffa243147ed4c2f103974401`（该固定点于 2026-12-02 更新为 `d9a130137a35b5a975964dcd2e74a0b8a1e740f5`，见下表组件度量缩放补丁）。规则：不升级 GPUI 版本线，应用与组件内部的 Zed 依赖必须同 URL、同 rev。原因：避免重复 GPUI 类型，并将 fork 限制在 Windows 产品所需最小补丁集。边界：后续补丁变更必须同提交更新审计表、应用 rev 与锁文件。
 - **删减落点**：Zed 在 `fc05d637cc7029d75de051fd7f52c1a0fb8fa6b4` 之后回退 X11 补丁；组件删减提交为 `0ac7d1c8841956def7a69bafe3dcf2dde5457634`，随后同步 Zed rev 与组件锁文件。原因：删除无产品用途的补丁，而不是保留编译关闭的旧能力。边界：不为数学、旧 GFM 或阴影 helper 留兼容入口。
 
 Zed 上游基线为 `eb8e1c8b5502b7007465fbbc465f4a736fa39210`。
@@ -40,6 +40,8 @@ gpui-component 的来源固定提交 `4ee9f274e990d6228e4f276f0a1e48f62f6a2048`�
 | `f6eb37879723b371e94afd5472ad2459908f7432`、`fc5f5cf63dd80686dafacd2a6e37345bbd1dc7ba` | 保留 | 仅同步彩色 emoji 与透明 glyph 保留补丁对应的 Zed rev；不引入额外产品语义。 |
 | `558ae28d01f871c6b1536f5070704239a9f3a490` | 保留 | 仅同步关窗输入处理器释放修复对应的 Zed rev 与组件锁文件；保持单一 GPUI 来源。 |
 | `d71650dd3f99d89cffa243147ed4c2f103974401` | 保留 | 将组件内部全部 Zed 依赖同步到 `LiuShenLan/zed` 的图片解码固定 rev；保持单一 GPUI source identity。 |
+| `f9dde8c3e12d213bdf64346779cd5ee4d992aa4d` | 保留 | 页签、页签栏、弹出菜单与滚动条的固定 px 度量按 rem 基准缩放；组件盒与文字共用同一缩放系数。 |
+| `d9a130137a35b5a975964dcd2e74a0b8a1e740f5` | 保留 | 输入框内边距、图标间距与工具提示圆角按 rem 基准缩放；只作用于本产品实际使用的组件。 |
 
 ## 验收与测试
 

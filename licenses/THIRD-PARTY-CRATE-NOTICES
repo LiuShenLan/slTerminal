@@ -33719,7 +33719,7 @@ File: LICENSE-APACHE
 
 =====================================================================
 Package: gpui-component 0.5.2
-Source: git+https://github.com/LiuShenLan/gpui-kit?rev=d71650dd3f99d89cffa243147ed4c2f103974401#d71650dd3f99d89cffa243147ed4c2f103974401
+Source: git+https://github.com/LiuShenLan/gpui-kit?rev=d9a130137a35b5a975964dcd2e74a0b8a1e740f5#d9a130137a35b5a975964dcd2e74a0b8a1e740f5
 License: Apache-2.0
 
 File: LICENSE-APACHE
@@ -33918,7 +33918,7 @@ END OF TERMS AND CONDITIONS
 
 =====================================================================
 Package: gpui-component-assets 0.5.1
-Source: git+https://github.com/LiuShenLan/gpui-kit?rev=d71650dd3f99d89cffa243147ed4c2f103974401#d71650dd3f99d89cffa243147ed4c2f103974401
+Source: git+https://github.com/LiuShenLan/gpui-kit?rev=d9a130137a35b5a975964dcd2e74a0b8a1e740f5#d9a130137a35b5a975964dcd2e74a0b8a1e740f5
 License: Apache-2.0
 
 File: ../../LICENSE-APACHE
@@ -34117,7 +34117,7 @@ END OF TERMS AND CONDITIONS
 
 =====================================================================
 Package: gpui-component-macros 0.5.1
-Source: git+https://github.com/LiuShenLan/gpui-kit?rev=d71650dd3f99d89cffa243147ed4c2f103974401#d71650dd3f99d89cffa243147ed4c2f103974401
+Source: git+https://github.com/LiuShenLan/gpui-kit?rev=d9a130137a35b5a975964dcd2e74a0b8a1e740f5#d9a130137a35b5a975964dcd2e74a0b8a1e740f5
 License: Apache-2.0
 
 File: LICENSE-APACHE
