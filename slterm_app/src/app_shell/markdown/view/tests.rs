@@ -130,6 +130,163 @@ fn markdown_body_blocks_are_laid_out_and_painted(cx: &mut TestAppContext) {
     );
 }
 
+/// 大纲打开时正文必须为浮层预留安全区，关闭后回收完整宽度。
+#[gpui::test]
+fn markdown_outline_reserves_body_width(cx: &mut TestAppContext) {
+    let (view, mut visual) = view_for_source(cx, "# Heading\n\nparagraph text\n");
+    // 窄窗口让正文可能落入大纲浮层区域，才能验证安全区。
+    visual.simulate_resize(gpui::size(gpui::px(1000.0), gpui::px(700.0)));
+    draw_until_document_ready(&view, &mut visual);
+    for _ in 0..4 {
+        visual.update(|window, cx| {
+            window.draw(cx).clear(cx);
+        });
+        visual.run_until_parked();
+    }
+    let block = visual
+        .debug_bounds("markdown-block-0")
+        .expect("正文首块必须进入绘制");
+    let outline = visual
+        .debug_bounds("markdown-outline")
+        .expect("大纲浮层必须可见");
+    assert!(
+        block.right() <= outline.left() + gpui::px(1.0),
+        "正文不得被大纲遮挡: block={block:?} outline={outline:?}"
+    );
+
+    visual.update(|window, cx| {
+        view.update(cx, |view, cx| view.toggle_outline_for_test(cx));
+        window.draw(cx).clear(cx);
+    });
+    visual.run_until_parked();
+    let expanded = visual
+        .debug_bounds("markdown-block-0")
+        .expect("关闭大纲后正文仍须绘制");
+    assert!(
+        expanded.size.width > block.size.width + gpui::px(40.0),
+        "关闭大纲后正文必须回收安全区: before={:?} after={:?}",
+        block.size,
+        expanded.size
+    );
+}
+
+/// 嵌套标题必须跟随面板 zoom，而不是只跟随界面缩放。
+#[gpui::test]
+fn markdown_nested_heading_scales_with_panel_zoom(cx: &mut TestAppContext) {
+    let (view, mut visual) = view_for_source(cx, "> # Nested heading\n");
+    draw_until_document_ready(&view, &mut visual);
+    for _ in 0..4 {
+        visual.update(|window, cx| {
+            window.draw(cx).clear(cx);
+        });
+        visual.run_until_parked();
+    }
+    let before = visual
+        .debug_bounds("markdown-quote-0-0")
+        .expect("嵌套标题必须进入绘制")
+        .size
+        .height;
+    visual.update(|window, cx| {
+        view.update(cx, |view, cx| view.set_zoom_for_test(2_000, cx));
+        window.draw(cx).clear(cx);
+    });
+    visual.run_until_parked();
+    for _ in 0..4 {
+        visual.update(|window, cx| {
+            window.draw(cx).clear(cx);
+        });
+        visual.run_until_parked();
+    }
+    let after = visual
+        .debug_bounds("markdown-quote-0-0")
+        .expect("缩放后嵌套标题仍须绘制")
+        .size
+        .height;
+    let ratio = f32::from(after) / f32::from(before).max(1.0);
+    assert!(
+        (ratio - 2.0).abs() < 0.2,
+        "嵌套标题必须与面板 zoom 同比缩放: before={before:?} after={after:?} ratio={ratio}"
+    );
+}
+
+/// 上下标必须跟随面板 zoom。
+#[gpui::test]
+fn markdown_subscript_scales_with_panel_zoom(cx: &mut TestAppContext) {
+    let (view, mut visual) = view_for_source(cx, "<div><sub>x</sub></div>\n");
+    draw_until_document_ready(&view, &mut visual);
+    for _ in 0..4 {
+        visual.update(|window, cx| {
+            window.draw(cx).clear(cx);
+        });
+        visual.run_until_parked();
+    }
+    let before = visual
+        .debug_bounds("markdown-html-text-0-1-script")
+        .expect("上下标文本必须进入绘制")
+        .size
+        .height;
+    visual.update(|window, cx| {
+        view.update(cx, |view, cx| view.set_zoom_for_test(2_000, cx));
+        window.draw(cx).clear(cx);
+    });
+    visual.run_until_parked();
+    for _ in 0..4 {
+        visual.update(|window, cx| {
+            window.draw(cx).clear(cx);
+        });
+        visual.run_until_parked();
+    }
+    let after = visual
+        .debug_bounds("markdown-html-text-0-1-script")
+        .expect("缩放后上下标文本仍须绘制")
+        .size
+        .height;
+    let ratio = f32::from(after) / f32::from(before).max(1.0);
+    assert!(
+        ratio > 1.8,
+        "上下标必须与面板 zoom 同比缩放: before={before:?} after={after:?} ratio={ratio}"
+    );
+}
+
+/// 脚注标记必须跟随面板 zoom。
+#[gpui::test]
+fn markdown_footnote_marker_scales_with_panel_zoom(cx: &mut TestAppContext) {
+    let (view, mut visual) = view_for_source(cx, "text[^1]\n\n[^1]: note\n");
+    draw_until_document_ready(&view, &mut visual);
+    for _ in 0..6 {
+        visual.update(|window, cx| {
+            window.draw(cx).clear(cx);
+        });
+        visual.run_until_parked();
+    }
+    let before = visual
+        .debug_bounds("markdown-footnote-marker-1")
+        .expect("脚注定义标记必须进入绘制")
+        .size
+        .height;
+    visual.update(|window, cx| {
+        view.update(cx, |view, cx| view.set_zoom_for_test(2_000, cx));
+        window.draw(cx).clear(cx);
+    });
+    visual.run_until_parked();
+    for _ in 0..6 {
+        visual.update(|window, cx| {
+            window.draw(cx).clear(cx);
+        });
+        visual.run_until_parked();
+    }
+    let after = visual
+        .debug_bounds("markdown-footnote-marker-1")
+        .expect("缩放后脚注标记仍须绘制")
+        .size
+        .height;
+    let ratio = f32::from(after) / f32::from(before).max(1.0);
+    assert!(
+        (ratio - 2.0).abs() < 0.2,
+        "脚注标记必须与面板 zoom 同比缩放: before={before:?} after={after:?} ratio={ratio}"
+    );
+}
+
 /// 等待后台解析完成并经持续绘制把文档投影交给视图。
 fn draw_until_document_ready(
     view: &gpui::Entity<MarkdownView>,

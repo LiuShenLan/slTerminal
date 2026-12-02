@@ -374,6 +374,10 @@ fn render_document(view: &MarkdownView, cx: &mut Context<'_, MarkdownView>) -> A
         .id("markdown-render")
         .size_full()
         .px_4()
+        // 大纲浮层不参与行宽分配，但正文内容必须预留等宽安全区避免被遮挡。
+        .when(view.outline, |element| {
+            element.pr(crate::app_shell::ui_scale::px(240.0))
+        })
         .flex()
         .flex_col()
         .min_h_0()
@@ -529,7 +533,7 @@ fn render_block(
             .into_any_element()
         }
         MarkdownBlockKind::Html(fragment) => {
-            let content = render_html_fragment(fragment, block, document, owner, window, cx);
+            let content = render_html_fragment(fragment, block, document, zoom, owner, window, cx);
             base.child(content).into_any_element()
         }
         _ => {
@@ -542,7 +546,7 @@ fn render_block(
                     let mut rows = v_flex().w_full().gap_1();
                     for (item_index, item) in list.items().iter().enumerate() {
                         rows = rows.child(render_list_item(
-                            item, item_index, block, document, owner, window, cx,
+                            item, item_index, block, document, zoom, owner, window, cx,
                         ));
                     }
                     rows.into_any_element()
@@ -598,6 +602,7 @@ fn render_block(
                     &format!("markdown-quote-{index}"),
                     block,
                     document,
+                    zoom,
                     owner,
                     window,
                     cx,
@@ -640,7 +645,14 @@ fn render_block(
                 .when_some(footnote, |element, marker| {
                     element.child(
                         div()
-                            .text_xs()
+                            .debug_selector({
+                                let selector = format!("markdown-footnote-marker-{index}");
+                                move || selector.clone()
+                            })
+                            .text_size(px(font_size
+                                * 0.75
+                                * zoom
+                                * crate::app_shell::ui_scale::ui_scale()))
                             .text_color(theme.muted_foreground)
                             .child(marker),
                     )
@@ -709,6 +721,7 @@ fn render_nested_blocks(
     id_prefix: &str,
     block: &MarkdownBlock,
     document: &MarkdownDocument,
+    zoom: f32,
     owner: &WeakEntity<MarkdownView>,
     window: &mut Window,
     cx: &mut App,
@@ -723,7 +736,7 @@ fn render_nested_blocks(
                     move || selector.clone()
                 })
                 .child(render_nested_block(
-                    nested, &selector, block, document, owner, window, cx,
+                    nested, &selector, block, document, zoom, owner, window, cx,
                 )),
         );
     }
@@ -736,6 +749,7 @@ fn render_nested_block(
     id_prefix: &str,
     block: &MarkdownBlock,
     document: &MarkdownDocument,
+    zoom: f32,
     owner: &WeakEntity<MarkdownView>,
     window: &mut Window,
     cx: &mut App,
@@ -765,6 +779,7 @@ fn render_nested_block(
                 .font_semibold()
                 .text_size(px((24.0
                     - f32::from((*depth).saturating_sub(1).min(4)) * 2.0)
+                    * zoom
                     * crate::app_shell::ui_scale::ui_scale()))
                 .child(content)
                 .into_any_element()
@@ -783,7 +798,7 @@ fn render_nested_block(
                 .into_any_element()
         }
         MarkdownNestedBlock::Html(fragment) => {
-            render_html_fragment(fragment, block, document, owner, window, cx)
+            render_html_fragment(fragment, block, document, zoom, owner, window, cx)
         }
         MarkdownNestedBlock::Table(table) => {
             render_nested_table(table, id_prefix, block, document, owner, window, cx)
@@ -831,7 +846,7 @@ fn render_nested_block(
             let mut rows = v_flex().w_full().gap_1();
             for (index, item) in list.items().iter().enumerate() {
                 rows = rows.child(render_list_item(
-                    item, index, block, document, owner, window, cx,
+                    item, index, block, document, zoom, owner, window, cx,
                 ));
             }
             rows.into_any_element()
@@ -842,7 +857,7 @@ fn render_nested_block(
             .border_color(theme.border)
             .pl_3()
             .child(render_nested_blocks(
-                blocks, id_prefix, block, document, owner, window, cx,
+                blocks, id_prefix, block, document, zoom, owner, window, cx,
             ))
             .into_any_element(),
         MarkdownNestedBlock::ThematicBreak => div()
@@ -905,6 +920,7 @@ fn render_list_item(
     item_index: usize,
     block: &MarkdownBlock,
     document: &MarkdownDocument,
+    zoom: f32,
     owner: &WeakEntity<MarkdownView>,
     window: &mut Window,
     cx: &mut App,
@@ -926,6 +942,7 @@ fn render_list_item(
             ),
             block,
             document,
+            zoom,
             owner,
             window,
             cx,
@@ -937,6 +954,7 @@ fn render_list_item(
             child_index,
             block,
             document,
+            zoom,
             owner,
             window,
             cx,
@@ -1138,13 +1156,34 @@ fn inline_formula_element(
 }
 
 /// 安全 HTML 的样式继承：链接、上下标与 kbd 沿子树向下传递。
-#[derive(Clone, Default)]
+#[derive(Clone)]
 struct HtmlInlineStyle {
     link: Option<String>,
     sub: bool,
     sup: bool,
     kbd: bool,
     bold: bool,
+    zoom: f32,
+}
+
+impl Default for HtmlInlineStyle {
+    fn default() -> Self {
+        Self {
+            link: None,
+            sub: false,
+            sup: false,
+            kbd: false,
+            bold: false,
+            zoom: 1.0,
+        }
+    }
+}
+
+impl HtmlInlineStyle {
+    fn with_zoom(mut self, zoom: f32) -> Self {
+        self.zoom = zoom.max(0.0);
+        self
+    }
 }
 
 /// 安全 HTML 流中的一项：文本、行内盒子或独立块。
@@ -1343,6 +1382,7 @@ fn html_flow_text(
             .position(|candidate| candidate == link)
             .map(|position| format!("markdown-html-link-{position}"))
     });
+    let script_selector = format!("{id}-script");
     let content = if let Some(link) = link {
         let link_owner = owner.clone();
         let links = [link];
@@ -1362,20 +1402,27 @@ fn html_flow_text(
         styled.into_any_element()
     };
     let mut wrapper = div();
+    let script = style.sub || style.sup;
     if style.sub {
         // 位图文本运行不支持基线偏移，用相对定位与较小字号近似上下标。
         wrapper = wrapper
             .relative()
             .top(crate::app_shell::ui_scale::px(3.0))
-            .text_size(px(12.0 * crate::app_shell::ui_scale::ui_scale()));
+            .text_size(px(12.0
+                * style.zoom
+                * crate::app_shell::ui_scale::ui_scale()));
     } else if style.sup {
         wrapper = wrapper
             .relative()
             .top(crate::app_shell::ui_scale::px(-5.0))
-            .text_size(px(12.0 * crate::app_shell::ui_scale::ui_scale()));
+            .text_size(px(12.0
+                * style.zoom
+                * crate::app_shell::ui_scale::ui_scale()));
     }
     if let Some(selector) = link_selector {
         wrapper = wrapper.debug_selector(move || selector.clone());
+    } else if script {
+        wrapper = wrapper.debug_selector(move || script_selector.clone());
     }
     Some(wrapper.child(content).into_any_element())
 }
@@ -1475,7 +1522,7 @@ fn collect_html_flow(
                 MarkdownHtmlTag::Source => {}
                 MarkdownHtmlTag::Details => {
                     output.push(HtmlFlowItem::Block(html_details_element(
-                        element, block, document, owner, window, cx, next_id,
+                        element, block, document, style.zoom, owner, window, cx, next_id,
                     )));
                 }
             },
@@ -1488,6 +1535,7 @@ fn html_details_element(
     element: &MarkdownHtmlElement,
     block: &MarkdownBlock,
     document: &MarkdownDocument,
+    zoom: f32,
     owner: &WeakEntity<MarkdownView>,
     window: &Window,
     cx: &mut App,
@@ -1499,7 +1547,7 @@ fn html_details_element(
         .any(|attribute| matches!(attribute, MarkdownHtmlAttribute::Open));
     let mut summary_items = Vec::new();
     let mut content_items = Vec::new();
-    let style = HtmlInlineStyle::default();
+    let style = HtmlInlineStyle::default().with_zoom(zoom);
     for child in element.children() {
         match child {
             MarkdownHtmlNode::Element(summary) if summary.tag() == MarkdownHtmlTag::Summary => {
@@ -1625,6 +1673,7 @@ fn render_html_fragment(
     fragment: &MarkdownHtmlFragment,
     block: &MarkdownBlock,
     document: &MarkdownDocument,
+    zoom: f32,
     owner: &WeakEntity<MarkdownView>,
     window: &Window,
     cx: &mut App,
@@ -1633,7 +1682,7 @@ fn render_html_fragment(
     let mut next_id = 0usize;
     collect_html_flow(
         fragment.nodes(),
-        &HtmlInlineStyle::default(),
+        &HtmlInlineStyle::default().with_zoom(zoom),
         block,
         document,
         owner,

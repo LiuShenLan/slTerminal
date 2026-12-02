@@ -858,6 +858,11 @@ impl MarkdownView {
     }
 
     #[cfg(all(test, feature = "gpui-test-support"))]
+    pub(crate) fn set_zoom_for_test(&mut self, zoom: u16, cx: &mut Context<'_, Self>) {
+        self.set_zoom(zoom, cx);
+    }
+
+    #[cfg(all(test, feature = "gpui-test-support"))]
     pub(crate) fn rendered_text_for_test(&self) -> String {
         self.document
             .as_deref()
