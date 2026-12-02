@@ -246,6 +246,7 @@ pub(crate) fn open_initial_window(cx: &mut App, initial: InitialWindowSpec) {
 #[cfg(test)]
 mod windowing_tests {
     use super::*;
+    #[cfg(feature = "gpui-test-support")]
     use gpui::TestAppContext;
 
     /// 首选尺寸大于显示器时收进可见区。
@@ -257,6 +258,7 @@ mod windowing_tests {
     }
 
     /// 恢复几何必须夹到缩放后的下限，平台最小尺寸不得被旧恢复尺寸压低。
+    #[cfg(feature = "gpui-test-support")]
     #[gpui::test]
     fn restored_geometry_clamps_to_the_scaled_minimum(cx: &mut TestAppContext) {
         crate::app_shell::ui_scale::apply_percent(200.0);
@@ -460,6 +462,7 @@ mod input_lifecycle_tests {
 
     /// 关窗标记返回时必须已释放输入处理器；不能等整个 Window 或平台
     /// 原生窗口稍后析构，否则真实 Windows 退出会先把强句柄报成泄漏。
+    #[cfg(feature = "gpui-test-support")]
     #[gpui::test]
     fn remove_window_releases_focused_input_handler(cx: &mut TestAppContext) {
         let live_handlers = Rc::new(Cell::new(0));
