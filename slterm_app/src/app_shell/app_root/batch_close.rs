@@ -324,7 +324,7 @@ impl AppRoot {
         )
     }
 
-    fn group_for_view(
+    pub(super) fn group_for_view(
         &self,
         project_id: ProjectId,
         view: &ViewKey,

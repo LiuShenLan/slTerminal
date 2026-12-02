@@ -78,7 +78,7 @@ pub struct Settings {
     pub diff_refresh_interval_ms: u64,
     /// 活跃项目内非聚焦终端的 OSC 52 写入授权；隐藏项目不受影响。
     pub osc52_unfocused: bool,
-    /// 危险控制字符或超过 50 行的粘贴是否需要显式确认。
+    /// 危险控制字符或含换行的粘贴是否需要显式确认。
     pub multiline_paste_confirm: bool,
     /// 重启或重连时是否恢复已持久化的 Agent 会话。
     pub resume_ai: bool,

@@ -30,7 +30,7 @@ impl TerminalSearchState {
 }
 
 impl TerminalView {
-    pub(super) fn open_terminal_search(&mut self, cx: &mut Context<'_, Self>) {
+    pub(crate) fn open_terminal_search(&mut self, cx: &mut Context<'_, Self>) {
         if self.terminal_search.is_none() {
             self.terminal_search = Some(TerminalSearchState::default());
         }

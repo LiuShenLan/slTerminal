@@ -5,6 +5,7 @@ use slterm_workspace::{PanelId, RunIntent};
 
 use crate::gpui_terminal::PaneId;
 use crate::gpui_terminal::view::TerminalViewEvent;
+use crate::i18n::Message;
 
 use super::AppRoot;
 
@@ -158,7 +159,7 @@ impl AppRoot {
         &mut self,
         panel_id: PanelId,
         event: &TerminalViewEvent,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
         match event {
@@ -177,6 +178,36 @@ impl AppRoot {
                         cx.notify();
                     }
                     Err(error) => log::warn!("终端退出状态提交失败: {error}"),
+                }
+            }
+            // 退出横幅按钮与快捷键共用同一重连命令；失败原因由视图横幅承载。
+            TerminalViewEvent::ContextMenuRequested { position } => {
+                let Some(terminal_id) = self.terminal_identity(panel_id, cx) else {
+                    return;
+                };
+                if let Err(error) =
+                    self.open_terminal_context_menu(terminal_id, *position, window, cx)
+                {
+                    log::warn!("终端右键菜单打开失败: {error}");
+                }
+            }
+            TerminalViewEvent::ReconnectRequested => {
+                let Some(terminal_id) = self.terminal_identity(panel_id, cx) else {
+                    return;
+                };
+                if let Err(error) = self.reconnect_terminal(terminal_id, cx) {
+                    log::warn!("终端重连失败: {error}");
+                    // 关闭/屏障类拒绝没有进入视图失败路径，补一条封闭提示。
+                    if !matches!(error, super::commands::AppRootError::TerminalReconnect(_)) {
+                        let language = cx.global::<crate::app_shell::config::Settings>().language;
+                        crate::notify::deliver_process_alert(
+                            &crate::notify::Notification::ProcessAlert {
+                                text: language.text(Message::TerminalReconnectFailed).to_owned(),
+                                severity: crate::notify::AlertSeverity::Warning,
+                            },
+                            cx,
+                        );
+                    }
                 }
             }
             TerminalViewEvent::CommandStarted => self.sync_agent_command(panel_id, true, cx),

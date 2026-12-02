@@ -366,8 +366,9 @@ impl TerminalView {
         true
     }
 
-    /// 右键:无上下文菜单——有选区复制、无选区粘贴
-    /// (对齐上游 copy_on_select=true 形态;菜单请求事件不立)。
+    /// 右键始终交给宿主打开上下文菜单；复制与粘贴都是菜单动作。
+    ///
+    /// 应用请求鼠标上报时仍把右键交给应用（TUI 的右键语义属于该程序）。
     pub(super) fn on_right_down(
         &mut self,
         event: &MouseDownEvent,
@@ -387,12 +388,9 @@ impl TerminalView {
             );
             return;
         }
-        let selected_text = self.selected_text();
-        if selected_text.is_some() {
-            self.copy_selection(true, window, cx);
-        } else {
-            self.paste(window, cx);
-        }
+        cx.emit(TerminalViewEvent::ContextMenuRequested {
+            position: event.position,
+        });
         cx.stop_propagation();
     }
 

@@ -378,7 +378,13 @@ fn ctrl_shift_v_pastes_bracketed_and_strips_sentinel(cx: &mut TestAppContext) {
     let propagate = press(&mut window, key("v", modifiers));
     assert!(!propagate);
     assert!(cx.has_pending_prompt(), "内嵌 ESC 属于危险控制字符");
-    cx.simulate_prompt_answer("粘贴");
+    let confirm = window.update(|_, cx| {
+        cx.global::<Settings>()
+            .language
+            .text(crate::i18n::Message::TerminalPasteConfirm)
+            .to_owned()
+    });
+    cx.simulate_prompt_answer(&confirm);
     window.run_until_parked();
     // 换行归一成 CR;内嵌收尾哨兵被剥掉,防注入截断。
     assert_eq!(pty_bytes(&rx), b"\x1b[200~abcd\ref\x1b[201~".to_vec());
@@ -402,12 +408,24 @@ fn dangerous_paste_confirmation_does_not_leak_or_write_early(cx: &mut TestAppCon
     assert!(cx.has_pending_prompt());
     let (message, detail) = cx.pending_prompt().unwrap();
     assert!(!message.contains("secret") && !detail.contains("secret"));
-    cx.simulate_prompt_answer("取消");
+    let cancel = window.update(|_, cx| {
+        cx.global::<Settings>()
+            .language
+            .text(crate::i18n::Message::TerminalPasteCancel)
+            .to_owned()
+    });
+    cx.simulate_prompt_answer(&cancel);
     window.run_until_parked();
     assert!(pty_bytes(&rx).is_empty(), "取消不得写 PTY");
 
     press(&mut window, key("v", modifiers));
-    cx.simulate_prompt_answer("粘贴");
+    let confirm = window.update(|_, cx| {
+        cx.global::<Settings>()
+            .language
+            .text(crate::i18n::Message::TerminalPasteConfirm)
+            .to_owned()
+    });
+    cx.simulate_prompt_answer(&confirm);
     window.run_until_parked();
     assert_eq!(pty_bytes(&rx), b"\x1b[200~secretvalue\x1b[201~");
 
@@ -478,14 +496,48 @@ fn oversized_paste_keeps_terminal_visible_with_dismissible_notice(cx: &mut TestA
 }
 
 #[test]
-fn paste_confirmation_thresholds_cover_controls_and_line_count() {
+fn paste_confirmation_thresholds_cover_controls_and_any_newline() {
     assert!(!paste_requires_confirmation("plain\ttext"));
-    assert!(!paste_requires_confirmation(&"line\n".repeat(50)));
-    assert!(paste_requires_confirmation(&"line\n".repeat(51)));
+    assert!(!paste_requires_confirmation(
+        "long single line without breaks"
+    ));
+    assert!(paste_requires_confirmation("first\nsecond"));
+    assert!(paste_requires_confirmation("trailing\n"));
+    assert!(paste_requires_confirmation("carriage\rreturn"));
     assert!(paste_requires_confirmation("bad\0text"));
     assert!(paste_requires_confirmation("bad\x1btext"));
 }
 
+#[gpui::test]
+fn multiline_paste_confirms_and_reports_the_line_count(cx: &mut TestAppContext) {
+    let (_terminal, mut window, rx, _registry) = open(cx);
+    window.update(|_, cx| {
+        cx.write_to_clipboard(ClipboardItem::new_string("a\nb".to_owned()));
+    });
+    press(
+        &mut window,
+        key(
+            "v",
+            Modifiers {
+                control: true,
+                shift: true,
+                ..Default::default()
+            },
+        ),
+    );
+    assert!(cx.has_pending_prompt(), "任何含换行的粘贴都必须确认");
+    let (_, detail) = cx.pending_prompt().unwrap();
+    assert!(detail.contains('2'), "确认必须显示行数: {detail}");
+    let cancel = window.update(|_, cx| {
+        cx.global::<Settings>()
+            .language
+            .text(crate::i18n::Message::TerminalPasteCancel)
+            .to_owned()
+    });
+    cx.simulate_prompt_answer(&cancel);
+    window.run_until_parked();
+    assert!(pty_bytes(&rx).is_empty(), "取消必须零写入");
+}
 #[gpui::test]
 fn shift_insert_pastes_plain_text(cx: &mut TestAppContext) {
     let (_terminal, mut window, rx, _registry) = open(cx);

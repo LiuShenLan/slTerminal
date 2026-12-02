@@ -83,6 +83,7 @@ mod tabs;
 mod task_service;
 mod terminal_close;
 mod terminal_close_confirm;
+mod terminal_context_menu;
 mod terminal_events;
 #[cfg(all(test, feature = "gpui-test-support"))]
 mod tests;
@@ -108,10 +109,12 @@ use slterm_path::{CanonicalPath, PathGrant};
 use slterm_split::SplitDirection;
 use slterm_workspace::{
     LogicalSize, PanelGroupId, PanelId, PanelIdAllocator, ProjectId, ProjectSnapshot, SideViewId,
+    TerminalId, ViewKey,
 };
 
 use crate::app_shell::global_close::GlobalCloseClient;
 use crate::gpui_terminal::registry::TerminalRegistry;
+use crate::i18n::Message;
 use crate::persistence::workspace_writer::WorkspaceWriterClient;
 use crate::platform::project_paths::{ProjectPathResolver, SystemProjectPathResolver};
 
@@ -260,6 +263,41 @@ struct NavRemoveConfirm {
     project_id: ProjectId,
     focus_handle: FocusHandle,
     registration: FocusRegistration,
+}
+
+/// 终端页签右键菜单：只承载当前页签的重连与重命名动作。
+struct TabContextMenu {
+    view: ViewKey,
+    group: PanelGroupId,
+    position: Point<Pixels>,
+    menu: Entity<PopupMenu>,
+    registration: FocusRegistration,
+    _dismiss: Subscription,
+    /// 只有已退出终端启用重连项；菜单展示事实与命令预检共用该快照。
+    #[allow(dead_code)] // 断言锚点：菜单项启用事实只由测试读取。
+    reconnect_enabled: bool,
+}
+
+/// 终端内容右键菜单：复制、粘贴与搜索都回到该终端的同一视图动作。
+struct TerminalContextMenu {
+    terminal_id: TerminalId,
+    position: Point<Pixels>,
+    /// 菜单打开时的选区事实；复制项按此禁用。
+    #[allow(dead_code)] // 断言锚点：菜单项启用事实只由测试读取。
+    copy_enabled: bool,
+    menu: Entity<PopupMenu>,
+    registration: FocusRegistration,
+    _dismiss: Subscription,
+}
+
+/// 终端重命名输入面：标题只写自定义标题，不触碰布局、焦点或 PTY。
+struct TerminalRenameDialog {
+    terminal_id: TerminalId,
+    input: Entity<gpui_component::input::InputState>,
+    focus_handle: FocusHandle,
+    registration: FocusRegistration,
+    _enter: Subscription,
+    error: Option<Message>,
 }
 
 /// 运行中终端关闭确认：成员在打开时聚合，确认后回到原关闭链。
@@ -457,6 +495,9 @@ pub(crate) struct AppRoot {
     nav_restore_confirm: Option<nav::NavRestoreConfirm>,
     nav_remove_confirm: Option<NavRemoveConfirm>,
     terminal_close_confirm: Option<TerminalCloseConfirm>,
+    tab_context_menu: Option<TabContextMenu>,
+    terminal_rename_dialog: Option<TerminalRenameDialog>,
+    terminal_context_menu: Option<TerminalContextMenu>,
     /// 测试注入的子进程探针：生产默认走 PTY 进程树快照。
     #[cfg(all(test, feature = "gpui-test-support"))]
     terminal_busy_probe_for_test: Option<Rc<dyn Fn(u32) -> bool>>,
@@ -1115,6 +1156,9 @@ impl AppRoot {
             nav_restore_confirm: None,
             nav_remove_confirm: None,
             terminal_close_confirm: None,
+            tab_context_menu: None,
+            terminal_rename_dialog: None,
+            terminal_context_menu: None,
             #[cfg(all(test, feature = "gpui-test-support"))]
             terminal_busy_probe_for_test: None,
             nav_rename_focus: None,

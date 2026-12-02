@@ -47,6 +47,7 @@ use super::registry::TerminalBinding;
 use super::session;
 use super::{KEY_CONTEXT, TerminalBackTab, TerminalTab};
 use crate::app_shell::config::Settings;
+use crate::i18n::Message;
 use typography::{CELL_WIDTH_MODE, FONT_OFFSET, mono_font};
 
 /// 拖选越过网格上/下边界后的自动回滚:tick 间隔与「每远离 20px 加一行」的
@@ -76,7 +77,7 @@ fn paste_requires_confirmation(text: &str) -> bool {
     let dangerous_control = text
         .chars()
         .any(|ch| ch.is_control() && !matches!(ch, '\r' | '\n' | '\t'));
-    dangerous_control || text.lines().count() > 50
+    dangerous_control || text.contains(['\r', '\n'])
 }
 
 fn cursor_blink_allowed(
@@ -134,6 +135,10 @@ pub enum TerminalViewEvent {
     TitleChanged,
     /// 会话结束(子进程退出或 PTY 故障),只发一次。
     Exited,
+    /// 用户在退出横幅点击重连；宿主复用统一重连命令。
+    ReconnectRequested,
+    /// 终端内容右键：宿主打开唯一上下文菜单，视图不自行复制或粘贴。
+    ContextMenuRequested { position: Point<Pixels> },
     /// 用户语义输入。宿主可按 tab 的广播状态扇出（广播本体归壳层）。
     /// 接收 pane 必须重新编码,不能复用发送方已受终端 mode 影响的字节。
     #[allow(dead_code)] // 载荷消费 = 广播扇出;宿主只收事件名。
@@ -434,6 +439,11 @@ impl TerminalView {
             .as_ref()
             .and_then(|frame| frame.selection_text())
             .filter(|text| !text.is_empty())
+    }
+
+    /// 右键菜单的复制项启用事实；只读当前帧选区。
+    pub(crate) fn has_selection(&self) -> bool {
+        self.selected_text().is_some()
     }
 
     /// 帧是唯一网格读取口；提示符回显同步驱动本地行镜像。
@@ -1022,7 +1032,7 @@ impl TerminalView {
         true
     }
 
-    /// 粘贴入口：超限直接拒绝；危险内容经异步原生确认后才写 PTY。
+    /// 粘贴入口：超限直接拒绝；任何含换行或危险控制字符的内容经异步确认。
     pub fn paste(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         const MAX_PASTE_BYTES: usize = 10 * 1024 * 1024;
         if self.pending_paste_task.is_some() {
@@ -1031,8 +1041,12 @@ impl TerminalView {
         let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) else {
             return;
         };
+        let language = cx
+            .try_global::<Settings>()
+            .map(|settings| settings.language)
+            .unwrap_or_else(|| Settings::default().language);
         if text.len() > MAX_PASTE_BYTES {
-            self.notice = Some("粘贴内容超过 10 MiB，已拒绝".to_owned());
+            self.notice = Some(language.text(Message::TerminalPasteTooLarge).to_owned());
             cx.notify();
             return;
         }
@@ -1044,12 +1058,31 @@ impl TerminalView {
             self.paste_now_impl(&text, true, cx);
             return;
         }
+        let dangerous = text
+            .chars()
+            .any(|ch| ch.is_control() && !matches!(ch, '\r' | '\n' | '\t'));
+        let mut details = Vec::new();
+        if dangerous {
+            details.push(
+                language
+                    .text(Message::TerminalPasteConfirmDanger)
+                    .to_owned(),
+            );
+        }
+        if text.contains(['\r', '\n']) {
+            let lines = text.lines().count().max(1).to_string();
+            details.push(language.format(Message::TerminalPasteConfirmLines, &[("lines", &lines)]));
+        }
+        let detail = details.join("\n");
+        let title = language.text(Message::TerminalPasteConfirmTitle).to_owned();
+        let accept = language.text(Message::TerminalPasteConfirm).to_owned();
+        let cancel = language.text(Message::TerminalPasteCancel).to_owned();
         let target = self.binding.as_ref().map(TerminalBinding::target);
         let response = window.prompt(
             PromptLevel::Warning,
-            "确认粘贴？",
-            Some("内容包含危险控制字符或超过 50 行。确认框不会展示剪贴板正文。"),
-            &["粘贴", "取消"],
+            title.as_str(),
+            Some(detail.as_str()),
+            &[accept.as_str(), cancel.as_str()],
             cx,
         );
         self.pending_paste_task = Some(cx.spawn(async move |this, cx| {
@@ -1063,7 +1096,6 @@ impl TerminalView {
             });
         }));
     }
-
     fn paste_now_impl(&mut self, text: &str, emit: bool, cx: &mut Context<'_, Self>) {
         let normalized = text.replace("\r\n", "\r").replace('\n', "\r");
         let bytes = if self.term_mode().contains(TermMode::BRACKETED_PASTE) {
@@ -1503,7 +1535,9 @@ impl Render for TerminalView {
             .on_mouse_up(MouseButton::Middle, cx.listener(Self::on_middle_up))
             .on_scroll_wheel(cx.listener(Self::on_scroll));
 
-        if let Some(error) = &self.error {
+        // 启动失败没有可保留的画面；重连失败必须保留最后画面与重试入口。
+        let fatal_error = self.error.as_ref().filter(|_| self.frame.is_none());
+        if let Some(error) = fatal_error {
             root = root.child(
                 div()
                     .p_4()
@@ -1584,6 +1618,19 @@ impl Render for TerminalView {
                 }
                 bottom_stack = bottom_stack.child(list);
             }
+            // 重连等可恢复失败：错误与画面并存，重试入口不被错误态吞掉。
+            if let Some(error) = &self.error {
+                bottom_stack = bottom_stack.child(
+                    div()
+                        .debug_selector(|| "slterm-terminal-error".to_owned())
+                        .px_2()
+                        .py_1()
+                        .rounded_md()
+                        .bg(gpui::opaque_grey(0.2, 0.9))
+                        .text_sm()
+                        .child(error.clone()),
+                );
+            }
             if let Some(notice) = &self.notice {
                 let view = cx.entity();
                 bottom_stack = bottom_stack.child(
@@ -1606,14 +1653,49 @@ impl Render for TerminalView {
                 );
             }
             if let Some(exited) = &self.exited {
+                let language = cx
+                    .try_global::<Settings>()
+                    .map(|settings| settings.language)
+                    .unwrap_or_else(|| Settings::default().language);
+                let view = cx.entity();
                 bottom_stack = bottom_stack.child(
                     div()
+                        .debug_selector(|| "slterm-terminal-exited".to_owned())
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap_2()
                         .px_2()
                         .py_1()
                         .rounded_md()
                         .bg(gpui::opaque_grey(0.2, 0.9))
                         .text_sm()
-                        .child(exited.clone()),
+                        .child(div().child(exited.clone()))
+                        .child(
+                            div()
+                                .id("slterm-terminal-reconnect")
+                                .debug_selector(|| "slterm-terminal-reconnect".to_owned())
+                                .cursor_pointer()
+                                .px_2()
+                                .rounded_sm()
+                                .bg(self.palette.selection)
+                                .text_color(self.palette.foreground)
+                                .child(language.text(Message::TerminalReconnect))
+                                .on_click(move |_, _, cx| {
+                                    view.update(cx, |view, cx| {
+                                        // 重试前清除上次失败，成功后才重新发布退出态。
+                                        view.error = None;
+                                        cx.emit(TerminalViewEvent::ReconnectRequested);
+                                        cx.notify();
+                                    });
+                                }),
+                        )
+                        .child(
+                            div()
+                                .debug_selector(|| "slterm-terminal-reconnect-shortcut".to_owned())
+                                .text_color(self.palette.dim_foreground)
+                                .child(language.text(Message::TerminalReconnectShortcut)),
+                        ),
                 );
             }
             root = root.child(bottom_stack);
