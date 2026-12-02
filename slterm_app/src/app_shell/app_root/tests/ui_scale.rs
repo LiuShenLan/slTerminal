@@ -1,8 +1,44 @@
 //! 应用全局缩放：命令目录、快捷键与内容字号手势的持久化接线。
 
+use gpui_component::ActiveTheme as _;
 use slterm_settings::json::Value;
 
 use super::*;
+
+/// 缩放基准必须由单一来源维持：任何一次重绘都不得把 rem 压回主题默认字号。
+#[gpui::test]
+fn ui_scale_rem_basis_survives_repeated_repaints(cx: &mut TestAppContext) {
+    let (root, mut window, _state) = open_root(cx);
+    crate::app_shell::ui_scale::apply_percent(100.0);
+    root.update(cx, |root, cx| {
+        root.apply_settings_field("ui_scale", Value::Number(150.0), cx);
+    });
+
+    let expected = gpui::px(24.0);
+    draw_frame(&mut window);
+    assert_eq!(
+        window.update(|window, _| window.rem_size()),
+        expected,
+        "缩放后首帧 rem 必须为 16 × scale"
+    );
+    cx.update(|cx| {
+        assert_eq!(
+            cx.theme().font_size,
+            expected,
+            "组件库主题字号必须与界面缩放同源"
+        );
+    });
+
+    // Root 每次重绘都会重设 rem；第二次独立绘制不得让缩放回落。
+    draw_frame(&mut window);
+    assert_eq!(
+        window.update(|window, _| window.rem_size()),
+        expected,
+        "多次重绘后 rem 不得回落"
+    );
+
+    crate::app_shell::ui_scale::apply_percent(100.0);
+}
 
 fn execute_zoom(
     root: &Entity<AppRoot>,

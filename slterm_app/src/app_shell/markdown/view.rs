@@ -171,10 +171,14 @@ impl MarkdownView {
         scroll.set_scroll_handler(move |event, _, cx| {
             let _ = owner.update(cx, |view, cx| {
                 view.schedule_blocks(event.visible_range.clone(), cx);
-                if event.is_scrolled {
-                    view.persist_state();
-                }
             });
+            if event.is_scrolled {
+                // 滚动回调持有 ListState 的可变借用；阅读位置必须延迟到借用释放后读取。
+                let owner = owner.clone();
+                cx.defer(move |cx| {
+                    let _ = owner.update(cx, |view, _| view.persist_state());
+                });
+            }
         });
         let (view_key, view_states, view_lease) = view_state.into_parts();
         let mut view = Self {

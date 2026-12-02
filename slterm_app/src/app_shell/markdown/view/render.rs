@@ -374,35 +374,42 @@ fn render_document(view: &MarkdownView, cx: &mut Context<'_, MarkdownView>) -> A
         .id("markdown-render")
         .size_full()
         .px_4()
-        .child(gpui::list(scroll, move |index, window, cx| {
-            let Some(block) = document.blocks().get(index) else {
-                return div().into_any_element();
-            };
-            let outcome = outcomes.get(&block.id()).cloned();
-            match outcome {
-                Some(MarkdownBlockOutcome::Rendered(prepared)) => render_block(
-                    &prepared,
-                    &document,
-                    index,
-                    zoom,
-                    &block_scrolls,
-                    &code_highlights,
-                    &owner,
-                    window,
-                    cx,
-                ),
-                Some(MarkdownBlockOutcome::Fallback { source, .. }) => div()
-                    .id(("markdown-block-fallback", index))
-                    .font_family(cx.theme().mono_font_family.clone())
-                    .whitespace_nowrap()
-                    .child(source)
-                    .into_any_element(),
-                None => div()
-                    .id(("markdown-block-pending", index))
-                    .min_h(px(24.0 * zoom * crate::app_shell::ui_scale::ui_scale()))
-                    .into_any_element(),
-            }
-        }))
+        .flex()
+        .flex_col()
+        .min_h_0()
+        .child(
+            gpui::list(scroll, move |index, window, cx| {
+                let Some(block) = document.blocks().get(index) else {
+                    return div().into_any_element();
+                };
+                let outcome = outcomes.get(&block.id()).cloned();
+                match outcome {
+                    Some(MarkdownBlockOutcome::Rendered(prepared)) => render_block(
+                        &prepared,
+                        &document,
+                        index,
+                        zoom,
+                        &block_scrolls,
+                        &code_highlights,
+                        &owner,
+                        window,
+                        cx,
+                    ),
+                    Some(MarkdownBlockOutcome::Fallback { source, .. }) => div()
+                        .id(("markdown-block-fallback", index))
+                        .font_family(cx.theme().mono_font_family.clone())
+                        .whitespace_nowrap()
+                        .child(source)
+                        .into_any_element(),
+                    None => div()
+                        .id(("markdown-block-pending", index))
+                        .min_h(px(24.0 * zoom * crate::app_shell::ui_scale::ui_scale()))
+                        .into_any_element(),
+                }
+            })
+            .flex_1()
+            .min_h_0(),
+        )
         .into_any_element()
 }
 

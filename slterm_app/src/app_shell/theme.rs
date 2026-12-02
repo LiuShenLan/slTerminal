@@ -65,9 +65,18 @@ pub(crate) fn apply_dark_theme(cx: &mut App) {
     crate::app_shell::wallpaper::refresh(cx);
 }
 
+/// 把界面缩放同步到组件库主题字号。`Root` 每次重绘都以该字号重建 rem 基准，
+/// 因此它必须是缩放层的唯一输出端点，不能在视图层按变化帧临时覆盖。
+pub(crate) fn sync_ui_scale_font_size(cx: &mut App) {
+    if cx.has_global::<Theme>() {
+        Theme::global_mut(cx).font_size = crate::app_shell::ui_scale::rem_size();
+    }
+}
+
 /// 把设置快照的 UI 槽写进组件库主题；`Theme::change` 会重置 token，
 /// 因此必须在其后调用。没有设置快照的早期路径保持内置暗色。
 pub(crate) fn bridge_theme_colors(cx: &mut App) {
+    sync_ui_scale_font_size(cx);
     let Some(settings) = cx.try_global::<crate::app_shell::config::Settings>() else {
         return;
     };

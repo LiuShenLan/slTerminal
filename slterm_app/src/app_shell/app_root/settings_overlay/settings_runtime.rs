@@ -716,8 +716,9 @@ impl AppRoot {
     }
 }
 
-/// 缩放热应用：rem 基准一次性重建；窗口低于新最小尺寸时扩大并夹到工作区。
+/// 缩放热应用：组件库主题字号与窗口 rem 同源；窗口低于新最小尺寸时扩大并夹到工作区。
 fn apply_ui_scale_to_windows(cx: &mut gpui::App) {
+    crate::app_shell::theme::sync_ui_scale_font_size(cx);
     let min = crate::app_shell::ui_scale::min_window_size();
     for handle in cx.windows() {
         let _ = handle.update(cx, |_, window, cx| {

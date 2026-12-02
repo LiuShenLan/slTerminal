@@ -381,12 +381,6 @@ impl AppRoot {
 
 impl Render for AppRoot {
     fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
-        // 缩放变化时才重建 rem 基准，不在每帧重复测量。
-        let scale_bits = crate::app_shell::ui_scale::ui_scale_bits();
-        if self.applied_ui_scale_bits != scale_bits {
-            self.applied_ui_scale_bits = scale_bits;
-            window.set_rem_size(crate::app_shell::ui_scale::rem_size());
-        }
         // 视图手势只登记意图；设置校验、持久化与热应用统一在本帧后执行。
         let intents = crate::app_shell::settings_intents::take_all();
         if !intents.is_empty() {

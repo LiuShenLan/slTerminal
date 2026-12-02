@@ -110,6 +110,26 @@ fn markdown_source_render_share_document(cx: &mut TestAppContext) {
     });
 }
 
+/// 正文虚拟列表必须占满内容区并真正绘制块；只有大纲可见不算渲染成功。
+#[gpui::test]
+fn markdown_body_blocks_are_laid_out_and_painted(cx: &mut TestAppContext) {
+    let (view, mut visual) = view_for_source(cx, "# Heading\n\nparagraph text\n");
+    draw_until_document_ready(&view, &mut visual);
+    for _ in 0..6 {
+        visual.update(|window, cx| {
+            window.draw(cx).clear(cx);
+        });
+        visual.run_until_parked();
+    }
+    let block = visual
+        .debug_bounds("markdown-block-0")
+        .expect("正文首块必须进入绘制");
+    assert!(
+        block.size.height > gpui::px(0.0),
+        "正文块高度必须大于 0: {block:?}"
+    );
+}
+
 /// 等待后台解析完成并经持续绘制把文档投影交给视图。
 fn draw_until_document_ready(
     view: &gpui::Entity<MarkdownView>,
@@ -451,13 +471,21 @@ fn markdown_rendered_search_navigates_visible_matches(cx: &mut TestAppContext) {
 
     visual.simulate_keystrokes("enter");
     assert_eq!(
-        view.read_with(&visual, |view, _| view.reading_top_for_test()),
-        (1, 0)
+        view.read_with(&visual, |view, _| view
+            .search
+            .as_ref()
+            .and_then(|search| search.active)),
+        Some(1),
+        "Enter 必须前进到下一个可见匹配"
     );
     visual.simulate_keystrokes("shift-enter");
     assert_eq!(
-        view.read_with(&visual, |view, _| view.reading_top_for_test()),
-        (0, 0)
+        view.read_with(&visual, |view, _| view
+            .search
+            .as_ref()
+            .and_then(|search| search.active)),
+        Some(0),
+        "Shift+Enter 必须回到上一个可见匹配"
     );
     visual.simulate_keystrokes("escape");
 
@@ -668,7 +696,7 @@ fn markdown_programmatic_jump_and_restore_schedule_target_blocks(cx: &mut TestAp
         (0..40)
             .map(|index| format!("paragraph {index}\n\n"))
             .collect::<String>(),
-        (0..40)
+        (0..200)
             .map(|index| format!("after {index}\n\n"))
             .collect::<String>()
     );
