@@ -37,7 +37,9 @@ fn markdown_local_link_opens_through_shared_document_pipeline(cx: &mut TestAppCo
 fn stale_markdown_anchor_receipt_does_not_move_new_revision(cx: &mut TestAppContext) {
     let (_temp, _root, mut window, _document, view, _source, _target) =
         open_watched_markdown(cx);
-    view.update(cx, |view, _| view.set_reading_for_test(0, 12));
+    replace_markdown_draft(&view, &mut window, &long_markdown_tail("old\n"));
+    let revision_before = view.read_with(cx, |view, _| view.rendered_revision_for_test());
+    view.update(cx, |view, _| view.set_reading_for_test(2, 12));
     let document = slterm_document::MarkdownDocument::parse("[top](#)");
 
     window.update(|_, cx| {
@@ -48,11 +50,18 @@ fn stale_markdown_anchor_receipt_does_not_move_new_revision(cx: &mut TestAppCont
         });
     });
     edit_markdown_draft(&view, &mut window);
+    window.executor().advance_clock(std::time::Duration::from_millis(
+        crate::app_shell::markdown::MARKDOWN_PARSE_DEBOUNCE_MS + 1,
+    ));
     window.run_until_parked();
 
     view.read_with(cx, |view, _| {
-        assert_eq!(view.rendered_revision_for_test(), 1);
-        assert_eq!(view.reading_top_for_test(), (0, 12));
+        assert_eq!(
+            view.rendered_revision_for_test(),
+            revision_before + 1,
+            "新编辑必须完成一次解析"
+        );
+        assert_eq!(view.reading_top_for_test(), (2, 12));
     });
 }
 
@@ -87,6 +96,40 @@ impl DocumentReadGate {
             root.update(cx, |root, cx| root.release_held_document_read(window, cx));
         });
     }
+}
+
+/// 追加足量段落，让阅读位置在虚拟视口内可真实滚动到达。
+fn long_markdown_tail(prefix: &str) -> String {
+    let mut text = String::from(prefix);
+    for index in 0..80 {
+        text.push_str(&format!("\nparagraph {index}\n"));
+    }
+    text
+}
+
+/// 用长正文替换当前草稿，并等待解析合并窗口到点。
+fn replace_markdown_draft(
+    view: &Entity<crate::app_shell::markdown::MarkdownView>,
+    window: &mut VisualTestContext,
+    text: &str,
+) {
+    let length = window.update(|_, cx| view.read(cx).input_text_for_test(cx).len());
+    window.update(|window, cx| {
+        let input = view.read(cx).source_for_test();
+        input.update(cx, |input, cx| {
+            gpui::EntityInputHandler::replace_text_in_range(
+                input,
+                Some(0..length),
+                text,
+                window,
+                cx,
+            );
+        });
+    });
+    window.executor().advance_clock(std::time::Duration::from_millis(
+        crate::app_shell::markdown::MARKDOWN_PARSE_DEBOUNCE_MS + 1,
+    ));
+    window.run_until_parked();
 }
 
 fn emit_markdown_link(
@@ -200,7 +243,8 @@ fn markdown_local_link_scrolls_to_current_target_anchor(cx: &mut TestAppContext)
     let (temp, root, mut window, _document, source, _source_path, _target) =
         open_watched_markdown(cx);
     let target = temp.path().join("project/target.md");
-    std::fs::write(&target, "intro\n\n# Target\n\nbody\n").unwrap();
+    let target_text = long_markdown_tail("intro\n\n# Target\n\n");
+    std::fs::write(&target, &target_text).unwrap();
 
     emit_markdown_link(&source, &mut window, "target.md#target");
     window.run_until_parked();
@@ -211,9 +255,7 @@ fn markdown_local_link_scrolls_to_current_target_anchor(cx: &mut TestAppContext)
             .panels
             .values()
             .filter_map(|panel| panel.markdown().cloned())
-            .find(|view| {
-                *view != source && view.read(cx).input_text_for_test(cx) == "intro\n\n# Target\n\nbody\n"
-            })
+            .find(|view| *view != source && view.read(cx).input_text_for_test(cx) == target_text)
             .unwrap()
     });
     target_view.read_with(cx, |view, _| {
@@ -227,7 +269,7 @@ fn missing_markdown_local_link_anchor_preserves_reading_position(cx: &mut TestAp
     let (temp, root, mut window, _document, source, _source_path, _target) =
         open_watched_markdown(cx);
     let target = temp.path().join("project/target.md");
-    std::fs::write(&target, "# One\n\n# Two\n").unwrap();
+    std::fs::write(&target, long_markdown_tail("# One\n\n# Two\n")).unwrap();
     open_document(
         &root,
         &mut window,
@@ -259,7 +301,7 @@ fn markdown_fragment_waits_for_current_comrak_revision(cx: &mut TestAppContext) 
     let (temp, root, mut window, _document, source, _source_path, _target) =
         open_watched_markdown(cx);
     let target = temp.path().join("project/target.md");
-    std::fs::write(&target, "# Target\n").unwrap();
+    std::fs::write(&target, long_markdown_tail("# Target\n\n")).unwrap();
     open_document(
         &root,
         &mut window,

@@ -1640,8 +1640,8 @@ fn markdown_panel_restores_persistent_reading_state(cx: &mut TestAppContext) {
     let project = temp.path().join("project");
     std::fs::create_dir(&project).unwrap();
     let file = project.join("note.md");
-    let source = "# One\n\nfirst\n\nsecond\n";
-    std::fs::write(&file, source).unwrap();
+    let source = long_markdown_tail("# One\n\nfirst\n\nsecond\n\n");
+    std::fs::write(&file, &source).unwrap();
     let file = CanonicalPath::new(dunce::canonicalize(&file).unwrap()).unwrap();
     let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
     let (events, _event_rx) = std::sync::mpsc::sync_channel(64);
