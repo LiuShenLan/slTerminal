@@ -115,6 +115,7 @@ pub(crate) fn validate_entry_name(name: &str) -> io::Result<()> {
     let invalid = name.is_empty()
         || name == "."
         || name == ".."
+        || name.encode_utf16().count() > 255
         || name.ends_with(' ')
         || name.ends_with('.')
         || name.chars().any(|character| {
@@ -333,8 +334,6 @@ fn write_reparse_data(path: &Path, data: &[u8]) -> io::Result<()> {
 
 /// 复制链接条目本身：保留链接目标文本、相对标志与 junction/symlink 形态。
 fn copy_link_object(from: &Path, to: &Path) -> io::Result<()> {
-    use std::os::windows::fs::OpenOptionsExt as _;
-
     if std::fs::symlink_metadata(to).is_ok() {
         return Err(io::Error::new(
             io::ErrorKind::AlreadyExists,
@@ -764,6 +763,18 @@ mod file_operations_tests {
             );
         }
         validate_entry_name("正常 文件-1.txt").unwrap();
+        validate_entry_name(&"a".repeat(255)).unwrap();
+        assert_eq!(
+            validate_entry_name(&"a".repeat(256)).unwrap_err().kind(),
+            io::ErrorKind::InvalidInput,
+            "UTF-16 码元超过 255 必须拒绝"
+        );
+        assert_eq!(
+            validate_entry_name(&"😀".repeat(128)).unwrap_err().kind(),
+            io::ErrorKind::InvalidInput,
+            "星平面字符按两个 UTF-16 码元计数"
+        );
+        validate_entry_name(&format!("{}a", "😀".repeat(127))).unwrap();
 
         let directory = tempfile::tempdir().unwrap();
         assert_eq!(

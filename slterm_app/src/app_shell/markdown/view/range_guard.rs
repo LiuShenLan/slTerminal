@@ -114,7 +114,8 @@ mod tests {
         assert!(valid_visible_range(text, &(0..3)));
         assert!(!valid_visible_range(text, &(1..3)));
         assert!(!valid_visible_range(text, &(0..text.len() + 1)));
-        assert!(!valid_visible_range(text, &(4..3)));
+        let reversed = std::ops::Range { start: 4, end: 3 };
+        assert!(!valid_visible_range(text, &reversed));
     }
 
     #[test]

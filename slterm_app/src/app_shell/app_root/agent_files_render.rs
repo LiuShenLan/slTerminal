@@ -241,7 +241,9 @@ pub(super) fn render_agent_files(
                     );
                 }
                 let terminal_allowed = capabilities.allows_terminal();
-                let terminal_cwd = if kind.is_directory() {
+                let terminal_cwd = if kind.is_broken() {
+                    None
+                } else if kind.is_directory() {
                     Some(path.clone())
                 } else {
                     path.as_path()
@@ -696,11 +698,30 @@ pub(super) fn render_agent_files(
             let is_selected = selected.as_ref() == Some(&row.path);
             let in_multi = multi_selection.contains(&row.path);
             let kind = row.kind;
-            let marker = match kind {
-                FileTreeEntryKind::LinkDirectory | FileTreeEntryKind::LinkFile => " ↗",
-                FileTreeEntryKind::BrokenLink => " ⊘",
-                FileTreeEntryKind::Directory | FileTreeEntryKind::File => "",
+            let cyclic = row.directory_status == Some(DirectoryStatus::Cycle);
+            let marker = if cyclic {
+                " ↻"
+            } else {
+                match kind {
+                    FileTreeEntryKind::LinkDirectory | FileTreeEntryKind::LinkFile => " ↗",
+                    FileTreeEntryKind::BrokenLink => " ⊘",
+                    FileTreeEntryKind::Directory | FileTreeEntryKind::File => "",
+                }
             };
+            let mut tooltip = path.as_path().to_string_lossy().replace('\\', "/");
+            if let Some(target) = &row.link_target {
+                tooltip.push_str(&format!("  →  {target}"));
+            }
+            if cyclic {
+                tooltip.push_str("  ·  ");
+                tooltip.push_str(language.text(Message::SidebarExplorerLinkCycle));
+            }
+            let unreadable = (kind.is_directory() && row.unreadable > 0).then(|| {
+                language.format(
+                    Message::SidebarExplorerUnreadable,
+                    &[("count", &row.unreadable.to_string())],
+                )
+            });
             let label = if kind.is_directory() {
                 format!(
                     "{} {}{marker}",
@@ -735,6 +756,11 @@ pub(super) fn render_agent_files(
                     .when(in_multi, |element| {
                         element.bg(cx.theme().multi_select_fill())
                     })
+                    .when(!is_selected && !in_multi, |element| {
+                        element
+                            .hover(|element| element.bg(cx.theme().sidebar_hover_bg()))
+                            .cursor_pointer()
+                    })
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |view, event: &gpui::MouseDownEvent, window, cx| {
@@ -761,10 +787,19 @@ pub(super) fn render_agent_files(
                             .debug_selector(move || arrow_selector.clone())
                             .child(super::sidebar_ui::truncated_label(
                                 format!("agent-files-label-{root_index}-{row_index}"),
-                                label.clone(),
-                                Some(label),
+                                label,
+                                Some(tooltip),
                             )),
-                    ),
+                    )
+                    .when_some(unreadable, |element, text| {
+                        element.child(
+                            div()
+                                .px_1()
+                                .text_xs()
+                                .text_color(cx.theme().warning)
+                                .child(text),
+                        )
+                    }),
             );
         }
     }

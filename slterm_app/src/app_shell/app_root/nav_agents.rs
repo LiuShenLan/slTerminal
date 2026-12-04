@@ -1,6 +1,7 @@
 //! 导航树的项目下 agent 页签行：过滤、状态徽标与点击激活。
 
 use crate::app_shell::ui_scale as ui;
+use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, Context, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _,
     Styled as _, div,
@@ -115,6 +116,7 @@ pub(super) fn render_agent_row(
     project_index: usize,
     agent_index: usize,
     agent: &NavAgentRow,
+    focused: bool,
     cx: &mut Context<'_, SideView>,
 ) -> AnyElement {
     let language = cx.global::<crate::app_shell::config::Settings>().language;
@@ -137,6 +139,9 @@ pub(super) fn render_agent_row(
         .text_xs()
         .text_color(cx.theme().muted_foreground)
         .hover(|element| element.bg(cx.theme().sidebar_hover_bg()))
+        .when(focused, |element| {
+            element.bg(cx.theme().sidebar_selected_bg())
+        })
         .on_mouse_down(
             MouseButton::Left,
             cx.listener(move |view, _, window, cx| {

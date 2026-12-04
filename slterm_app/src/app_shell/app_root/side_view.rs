@@ -1039,9 +1039,11 @@ impl Render for SideView {
                 )
             })
             .when(id == SideViewId::Nav, |element| {
-                element.on_key_down(cx.listener(|view, event: &gpui::KeyDownEvent, _, cx| {
+                element.on_key_down(cx.listener(|view, event: &gpui::KeyDownEvent, window, cx| {
                     if event.keystroke.key == "escape" {
                         view.nav_cancel_rename(cx);
+                    } else {
+                        view.nav_key_down(event, window, cx);
                     }
                 }))
             })
@@ -1121,6 +1123,36 @@ impl Render for SideView {
                     .on_action(cx.listener(
                         |view, _: &super::explorer::ExplorerSelectAll, _window, cx| {
                             view.explorer_select_all_visible(cx);
+                        },
+                    ))
+                    .on_action(cx.listener(
+                        |view, _: &super::explorer::ExplorerSelectPrevious, _window, cx| {
+                            view.explorer_move_selection(-1, cx);
+                        },
+                    ))
+                    .on_action(cx.listener(
+                        |view, _: &super::explorer::ExplorerSelectNext, _window, cx| {
+                            view.explorer_move_selection(1, cx);
+                        },
+                    ))
+                    .on_action(cx.listener(
+                        |view, _: &super::explorer::ExplorerSelectFirst, _window, cx| {
+                            view.explorer_select_edge(false, cx);
+                        },
+                    ))
+                    .on_action(cx.listener(
+                        |view, _: &super::explorer::ExplorerSelectLast, _window, cx| {
+                            view.explorer_select_edge(true, cx);
+                        },
+                    ))
+                    .on_action(cx.listener(
+                        |view, _: &super::explorer::ExplorerCollapse, _window, cx| {
+                            view.explorer_collapse_or_parent(cx);
+                        },
+                    ))
+                    .on_action(cx.listener(
+                        |view, _: &super::explorer::ExplorerExpand, _window, cx| {
+                            view.explorer_expand_or_child(cx);
                         },
                     ))
             })

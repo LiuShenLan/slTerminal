@@ -21,6 +21,7 @@ use super::AppRoot;
 use super::side_view::SideView;
 use crate::i18n::Message;
 
+mod keyboard;
 mod ops;
 mod render;
 
@@ -37,7 +38,13 @@ gpui::actions!(
         ExplorerCopySelected,
         ExplorerCutSelected,
         ExplorerPasteSelected,
-        ExplorerSelectAll
+        ExplorerSelectAll,
+        ExplorerSelectPrevious,
+        ExplorerSelectNext,
+        ExplorerSelectFirst,
+        ExplorerSelectLast,
+        ExplorerCollapse,
+        ExplorerExpand
     ]
 );
 
@@ -964,6 +971,11 @@ impl SideView {
     }
 
     #[cfg(all(test, feature = "gpui-test-support"))]
+    pub(super) fn explorer_notice_for_test(&self) -> Option<Message> {
+        self.explorer.as_ref().and_then(|runtime| runtime.notice)
+    }
+
+    #[cfg(test)]
     pub(super) fn explorer_status_char_for_test(&self, path: &CanonicalPath) -> Option<char> {
         self.explorer
             .as_ref()
@@ -1342,23 +1354,25 @@ impl SideView {
                 kind,
                 input,
                 ..
-            }) = runtime.menu.take()
+            }) = runtime.menu.as_ref()
             else {
                 return;
             };
+            let (root, directory, target, kind, input) = (
+                root.clone(),
+                directory.clone(),
+                target.clone(),
+                *kind,
+                input.clone(),
+            );
             let name = input.read(cx).value().trim().to_owned();
-            let valid = !name.is_empty()
-                && name.len() <= 255
-                && !name.contains(['/', '\\', ':', '*', '?', '"', '<', '>', '|'])
-                && name != "."
-                && name != ".."
-                && !name.ends_with(['.', ' ']);
-            if !valid {
+            if crate::platform::file_operations::validate_entry_name(&name).is_err() {
                 runtime.notice = Some(Message::ExplorerInvalidName);
                 cx.notify();
                 return;
             }
             runtime.notice = None;
+            runtime.menu.take();
             match kind {
                 ExplorerInputKind::NewFile | ExplorerInputKind::NewFolder => {
                     ExplorerIntent::CreateEntry {
@@ -1729,7 +1743,7 @@ impl SideView {
         self.explorer_begin_inline_edit(&path, window, cx);
     }
 
-    /// 显式提交才产生文件操作意图；空名、含分隔符或未改变一律视为取消。
+    /// 显式提交才产生文件操作意图；非法名称保留输入并显示封闭提示。
     pub(super) fn explorer_commit_inline_edit(
         &mut self,
         window: &mut Window,
@@ -1738,20 +1752,24 @@ impl SideView {
         let Some(runtime) = &mut self.explorer else {
             return;
         };
-        let Some(edit) = runtime.inline_edit.take() else {
+        let Some(input) = runtime.inline_edit.as_ref().map(|edit| edit.input.clone()) else {
             return;
         };
-        let name = edit.input.read(cx).value().to_string();
-        let name = name.trim();
-        if name.is_empty() || name.contains(['/', '\\']) || name == "." || name == ".." {
+        let name = input.read(cx).value().trim().to_owned();
+        if crate::platform::file_operations::validate_entry_name(&name).is_err() {
+            runtime.notice = Some(Message::ExplorerInvalidName);
             cx.notify();
             return;
         }
+        runtime.notice = None;
+        let Some(edit) = runtime.inline_edit.take() else {
+            return;
+        };
         let Some(parent) = edit.target.as_path().parent() else {
             cx.notify();
             return;
         };
-        let Ok(to) = CanonicalPath::new(parent.join(name)) else {
+        let Ok(to) = CanonicalPath::new(parent.join(&name)) else {
             cx.notify();
             return;
         };
@@ -1884,7 +1902,7 @@ mod explorer_scale_tests {
 
 #[cfg(test)]
 mod explorer_link_tests {
-    use super::{DirectoryStatus, read_directory, verify_terminal_cwd};
+    use super::{read_directory, verify_terminal_cwd};
     use slterm_path::CanonicalPath;
 
     fn create_junction(link: &std::path::Path, target: &std::path::Path) {

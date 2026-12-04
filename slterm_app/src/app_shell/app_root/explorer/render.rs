@@ -34,6 +34,28 @@ pub(crate) fn render_explorer(view: &mut SideView, cx: &mut Context<'_, SideView
         .collect::<Vec<_>>();
     let error = runtime.error;
     let notice = runtime.notice;
+    let scroll_top_for_anchor = -f32::from(scroll_handle.offset().y);
+    let menu_anchor = runtime.menu.as_ref().map(|menu| {
+        let target = match menu {
+            super::ExplorerMenu::Actions { path, .. } => Some(path),
+            super::ExplorerMenu::Input {
+                target, directory, ..
+            } => Some(target.as_ref().unwrap_or(directory)),
+            super::ExplorerMenu::ConfirmDelete { targets, .. } => targets.first(),
+        };
+        let index = target
+            .and_then(|target| rows.iter().position(|row| &row.path == target))
+            .unwrap_or(0);
+        let notice_offset = if notice.is_some() { 24.0 } else { 0.0 };
+        let top = super::super::sidebar_ui::SIDEBAR_HEADER_HEIGHT
+            + notice_offset
+            + index as f32 * EXPLORER_ROW_HEIGHT_PX
+            - scroll_top_for_anchor;
+        (
+            top.max(super::super::sidebar_ui::SIDEBAR_HEADER_HEIGHT),
+            8.0,
+        )
+    });
     let inline_target = runtime.inline_edit.as_ref().map(|edit| edit.target.clone());
     let show_ignored = runtime.show_ignored;
     let status_label = runtime.repo_root.as_ref().map(|_| {
@@ -135,6 +157,11 @@ pub(crate) fn render_explorer(view: &mut SideView, cx: &mut Context<'_, SideView
             .flex()
             .items_center()
             .when(selected || multi, |element| element.bg(selection))
+            .when(!(selected || multi), |element| {
+                element
+                    .hover(|element| element.bg(cx.theme().sidebar_hover_bg()))
+                    .cursor_pointer()
+            })
             .text_color(text_color)
             .debug_selector(move || selector.clone())
             .on_mouse_down(
@@ -172,7 +199,7 @@ pub(crate) fn render_explorer(view: &mut SideView, cx: &mut Context<'_, SideView
                 }
                 if cyclic {
                     tooltip.push_str("  ·  ");
-                    tooltip.push_str(&language.text(Message::SidebarExplorerLinkCycle));
+                    tooltip.push_str(language.text(Message::SidebarExplorerLinkCycle));
                 }
                 row_element.child(super::super::sidebar_ui::truncated_label(
                     format!("explorer-label-{relative}"),
@@ -306,6 +333,10 @@ pub(crate) fn render_explorer(view: &mut SideView, cx: &mut Context<'_, SideView
         .flex_col()
         .size_full()
         .min_h_0()
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|view, _, _, cx| view.explorer_close_menu(cx)),
+        )
         .child(header);
     if let Some(notice) = notice {
         panel = panel.child(
@@ -319,7 +350,10 @@ pub(crate) fn render_explorer(view: &mut SideView, cx: &mut Context<'_, SideView
         );
     }
     panel = panel.child(list);
-    if let Some(menu) = render_explorer_menu(view, cx) {
+    // 菜单锚定右键行：面板相对坐标由行序号与滚动偏移换算，不再固定右下角。
+    if let Some((top, left)) = menu_anchor
+        && let Some(menu) = render_explorer_menu(view, top, left, cx)
+    {
         panel = panel.child(menu);
     }
     panel.into_any_element()
@@ -329,14 +363,19 @@ pub(crate) fn render_explorer(view: &mut SideView, cx: &mut Context<'_, SideView
 type ExplorerMenuAction = Box<dyn Fn(&mut SideView, &mut Window, &mut Context<'_, SideView>)>;
 
 /// 行菜单是打开与文件操作的唯一鼠标入口；菜单本身不做授权判定。
-fn render_explorer_menu(view: &mut SideView, cx: &mut Context<'_, SideView>) -> Option<AnyElement> {
+fn render_explorer_menu(
+    view: &mut SideView,
+    top: f32,
+    left: f32,
+    cx: &mut Context<'_, SideView>,
+) -> Option<AnyElement> {
     let menu_state = view.explorer.as_ref()?.menu.as_ref()?;
     let language = cx.global::<crate::app_shell::config::Settings>().language;
     let mut menu = div()
         .id("explorer-menu")
         .absolute()
-        .right(ui::px(8.0))
-        .bottom(ui::px(8.0))
+        .left(ui::px(left))
+        .top(ui::px(top))
         .max_h_full()
         .overflow_y_scroll()
         .flex()
@@ -344,6 +383,8 @@ fn render_explorer_menu(view: &mut SideView, cx: &mut Context<'_, SideView>) -> 
         .border_1()
         .border_color(cx.theme().border)
         .bg(cx.theme().background)
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
         .debug_selector(|| "explorer-menu".to_owned());
     match menu_state {
         ExplorerMenu::Actions { kind, multi, .. } => {

@@ -142,7 +142,7 @@ mod tests {
     #[test]
     fn sidebar_renderers_share_header_and_empty_state_helpers() {
         let renderers: [(&str, &str); 5] = [
-            ("nav.rs", include_str!("nav.rs")),
+            ("nav_render.rs", include_str!("nav_render.rs")),
             ("agent_history.rs", include_str!("agent_history.rs")),
             (
                 "agent_files_render.rs",

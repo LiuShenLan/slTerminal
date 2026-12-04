@@ -38,6 +38,7 @@ pub(super) fn render_nav(
     let projects_empty = runtime.projects.is_empty();
     let language = cx.global::<crate::app_shell::config::Settings>().language;
     let query = runtime.filter_query.trim().to_lowercase();
+    let focused = runtime.focus;
     let rows = super::nav_agents::visible_projects(&runtime.projects, &query)
         .into_iter()
         .map(|(project_index, agent_indices)| {
@@ -148,6 +149,10 @@ pub(super) fn render_nav(
                         .text_color(cx.theme().muted_foreground)
                         .hover(|element| element.bg(cx.theme().sidebar_hover_bg()))
                 })
+                .when(
+                    focused == Some(super::nav::NavFocusRow::Project(id)),
+                    |element| element.bg(cx.theme().sidebar_selected_bg()),
+                )
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(move |view, _, window, cx| {
@@ -215,6 +220,13 @@ pub(super) fn render_nav(
                         .px_1()
                         .cursor_pointer()
                         .aria_label(language.text(Message::SidebarNavRemoveProject))
+                        .tooltip({
+                            let text = language.text(Message::SidebarNavRemoveProject).to_owned();
+                            move |window, cx| {
+                                gpui_component::tooltip::Tooltip::new(text.clone())
+                                    .build(window, cx)
+                            }
+                        })
                         .debug_selector(move || format!("nav-remove-{index}"))
                         .on_mouse_down(
                             MouseButton::Left,
@@ -233,6 +245,11 @@ pub(super) fn render_nav(
                     project_index,
                     agent_index,
                     &agent,
+                    focused
+                        == Some(super::nav::NavFocusRow::Agent {
+                            project: id,
+                            terminal: agent.terminal_id,
+                        }),
                     cx,
                 ));
             }

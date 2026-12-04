@@ -790,6 +790,214 @@ fn click_visible(window: &mut VisualTestContext, selector: &'static str) {
     draw_frame(window);
 }
 
+/// 内联重命名遇到保留设备名或超长名称时保留输入并给出 typed 提示。
+#[gpui::test]
+fn explorer_inline_rename_rejects_reserved_and_overlong_names_without_closing(
+    cx: &mut TestAppContext,
+) {
+    let temp = tempfile::tempdir().unwrap();
+    let project_root = temp.path().join("project");
+    std::fs::create_dir_all(&project_root).unwrap();
+    std::fs::write(project_root.join("old.txt"), "x\n").unwrap();
+    let (root, mut window, _) = open_root(cx);
+    add_project(
+        &root,
+        &mut window,
+        PROJECT_A,
+        project_root.to_str().unwrap(),
+    );
+    let explorer = open_explorer(&root, &mut window, cx);
+    wait_explorer(&mut window);
+    let old_path =
+        CanonicalPath::new(dunce::canonicalize(project_root.join("old.txt")).unwrap()).unwrap();
+    window.update(|window, cx| {
+        explorer.update(cx, |view, cx| {
+            view.explorer_begin_inline_edit(&old_path, window, cx);
+        });
+    });
+    let input = explorer
+        .read_with(cx, |view, _| view.explorer_inline_edit_input())
+        .expect("内联编辑必须存在");
+    for invalid in ["CON".to_owned(), "a".repeat(256), "a?b".to_owned()] {
+        window.update(|window, cx| {
+            input.update(cx, |state, cx| state.set_value(invalid.clone(), window, cx));
+            explorer.update(cx, |view, cx| view.explorer_commit_inline_edit(window, cx));
+        });
+        assert!(
+            explorer
+                .read_with(cx, |view, _| view.explorer_inline_edit_input())
+                .is_some(),
+            "非法名称必须保留输入: {invalid:?}"
+        );
+        assert_eq!(
+            explorer.read_with(cx, |view, _| view.explorer_notice_for_test()),
+            Some(crate::i18n::Message::ExplorerInvalidName),
+            "非法名称必须显示 typed 提示: {invalid:?}"
+        );
+        assert!(
+            project_root.join("old.txt").exists(),
+            "非法名称不得触碰磁盘"
+        );
+    }
+
+    window.update(|window, cx| {
+        input.update(cx, |state, cx| state.set_value("renamed.txt", window, cx));
+        explorer.update(cx, |view, cx| view.explorer_commit_inline_edit(window, cx));
+    });
+    wait_explorer(&mut window);
+    assert!(
+        project_root.join("renamed.txt").exists(),
+        "合法名称必须落盘"
+    );
+}
+
+/// 菜单输入遇到非法名称时保留菜单与输入，不静默关闭。
+#[gpui::test]
+fn explorer_menu_rename_rejects_invalid_names_without_closing(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let project_root = temp.path().join("project");
+    std::fs::create_dir_all(&project_root).unwrap();
+    std::fs::write(project_root.join("old.txt"), "x\n").unwrap();
+    let (root, mut window, _) = open_root(cx);
+    add_project(
+        &root,
+        &mut window,
+        PROJECT_A,
+        project_root.to_str().unwrap(),
+    );
+    let explorer = open_explorer(&root, &mut window, cx);
+    wait_explorer(&mut window);
+
+    open_row_menu(&mut window, "explorer-row-old.txt");
+    click_visible(&mut window, "explorer-menu-rename");
+    let input = explorer
+        .read_with(cx, |view, _| view.explorer_menu_input_for_test())
+        .expect("重命名必须出现输入框");
+    window.update(|window, cx| {
+        input.update(cx, |state, cx| state.set_value("NUL.txt", window, cx));
+    });
+    click_visible(&mut window, "explorer-menu-input-save");
+
+    assert!(
+        window.debug_bounds("explorer-menu-input").is_some(),
+        "非法名称必须保留菜单输入"
+    );
+    assert_eq!(
+        explorer.read_with(cx, |view, _| view.explorer_notice_for_test()),
+        Some(crate::i18n::Message::ExplorerInvalidName)
+    );
+    assert!(project_root.join("old.txt").exists());
+}
+
+/// 右键菜单锚定右键行，点击外部收起。
+#[gpui::test]
+fn explorer_context_menu_anchors_to_the_row_and_dismisses_outside(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let project_root = temp.path().join("project");
+    std::fs::create_dir_all(&project_root).unwrap();
+    std::fs::write(project_root.join("old.txt"), "x\n").unwrap();
+    let (root, mut window, _) = open_root(cx);
+    add_project(
+        &root,
+        &mut window,
+        PROJECT_A,
+        project_root.to_str().unwrap(),
+    );
+    open_explorer(&root, &mut window, cx);
+    wait_explorer(&mut window);
+
+    open_row_menu(&mut window, "explorer-row-old.txt");
+    let row = window.debug_bounds("explorer-row-old.txt").unwrap();
+    let menu = window.debug_bounds("explorer-menu").unwrap();
+    assert!(
+        menu.origin.y <= row.origin.y + px(1.0) && menu.origin.y >= row.origin.y - px(1.0),
+        "菜单必须锚定右键行而不是固定右下角: row={row:?} menu={menu:?}"
+    );
+
+    let panel = window.debug_bounds("app-root-side-view-explorer").unwrap();
+    let outside = gpui::point(
+        panel.origin.x + panel.size.width - px(4.0),
+        menu.origin.y + px(4.0),
+    );
+    window.simulate_click(outside, Modifiers::default());
+    draw_frame(&mut window);
+    assert!(
+        window.debug_bounds("explorer-menu").is_none(),
+        "点击菜单外部必须收起"
+    );
+}
+
+/// 方向键在可见行间移动选中，Left/Right 折叠或展开并进入子行。
+#[gpui::test]
+fn explorer_keyboard_navigation_moves_selection_and_expands(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let project_root = temp.path().join("project");
+    let docs = project_root.join("docs");
+    std::fs::create_dir_all(&docs).unwrap();
+    std::fs::write(docs.join("note.txt"), "note\n").unwrap();
+    std::fs::write(project_root.join("other.txt"), "other\n").unwrap();
+    let canonical =
+        |path: std::path::PathBuf| CanonicalPath::new(dunce::canonicalize(path).unwrap()).unwrap();
+    let docs = canonical(docs);
+    let note = canonical(project_root.join("docs/note.txt"));
+    let other = canonical(project_root.join("other.txt"));
+    let (root, mut window, _) = open_root(cx);
+    add_project(
+        &root,
+        &mut window,
+        PROJECT_A,
+        project_root.to_str().unwrap(),
+    );
+    let explorer = open_explorer(&root, &mut window, cx);
+    wait_explorer(&mut window);
+
+    window.simulate_keystrokes("down");
+    window.run_until_parked();
+    explorer.read_with(cx, |view, _| {
+        assert_eq!(view.explorer_selected(), Some(&docs), "Down 必须选中首行");
+    });
+
+    window.simulate_keystrokes("right");
+    wait_explorer(&mut window);
+    explorer.read_with(cx, |view, _| {
+        assert!(view.explorer_is_expanded(&docs), "Right 必须展开目录");
+    });
+
+    window.simulate_keystrokes("right");
+    window.run_until_parked();
+    explorer.read_with(cx, |view, _| {
+        assert_eq!(
+            view.explorer_selected(),
+            Some(&note),
+            "再次 Right 必须进入首个可见子行"
+        );
+    });
+
+    window.simulate_keystrokes("left");
+    window.run_until_parked();
+    explorer.read_with(cx, |view, _| {
+        assert_eq!(view.explorer_selected(), Some(&docs), "Left 必须回到父级");
+    });
+
+    window.simulate_keystrokes("left");
+    window.run_until_parked();
+    explorer.read_with(cx, |view, _| {
+        assert!(!view.explorer_is_expanded(&docs), "再次 Left 必须折叠目录");
+    });
+
+    window.simulate_keystrokes("end");
+    window.run_until_parked();
+    explorer.read_with(cx, |view, _| {
+        assert_eq!(view.explorer_selected(), Some(&other), "End 必须到末行");
+    });
+
+    window.simulate_keystrokes("home");
+    window.run_until_parked();
+    explorer.read_with(cx, |view, _| {
+        assert_eq!(view.explorer_selected(), Some(&docs), "Home 必须回首行");
+    });
+}
+
 /// 新建、重命名、删除全部经行菜单与统一文件操作执行体。
 #[gpui::test]
 fn explorer_menu_creates_renames_and_deletes_through_shared_executor(cx: &mut TestAppContext) {

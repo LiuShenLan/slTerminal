@@ -1087,6 +1087,56 @@
         });
     }
 
+    /// 选择位置落在多字节字符内部时按词移动夹紧到字符边界，不 panic。
+    #[gpui::test]
+    fn paged_word_motion_clamps_offsets_inside_multibyte_characters(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            crate::app_shell::theme::apply_dark_theme(cx);
+        });
+        let cache = Rc::new(RefCell::new(DocumentPageCache::new()));
+        let id: DocumentId = "018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0f2a".parse().unwrap();
+        cache
+            .borrow_mut()
+            .insert(slterm_document::PageKey::new(id, 0, 0), "中文 abc".to_owned());
+        let reader: PageReader = Arc::new(|_| Ok("中文 abc".to_owned()));
+        let view = cx.update(|cx| {
+            make_view(cache, reader, source_for(&["中文 abc"]), cx)
+        });
+        view.update(cx, |view, cx| {
+            let mut metrics = super::super::layout::LayoutMetrics {
+                bounds: gpui::Bounds::default(),
+                cell_width: px(8.0),
+                line_height: px(20.0),
+            };
+            metrics.bounds.size = gpui::size(px(80.0), px(20.0));
+            *view.layout.borrow_mut() = Some(metrics);
+            view.selection = super::super::source::TextSelection { anchor: 1, head: 1 };
+            view.start_motion(
+                PagedMotion::Word {
+                    left: false,
+                    select: false,
+                },
+                cx,
+            );
+            assert_eq!(
+                view.selection.range(),
+                6..6,
+                "右移必须夹紧到字符边界并停在词尾"
+            );
+
+            view.selection = super::super::source::TextSelection { anchor: 1, head: 1 };
+            view.start_motion(
+                PagedMotion::Word {
+                    left: true,
+                    select: false,
+                },
+                cx,
+            );
+            assert_eq!(view.selection.range(), 0..0, "左移必须夹紧到行首");
+        });
+    }
+
     #[gpui::test]
     fn paged_view_rejects_a_mismatched_source_generation(cx: &mut TestAppContext) {
         cx.update(|cx| {

@@ -1705,6 +1705,7 @@ fn html_flow_element(
     v_flex().w_full().gap_1().children(parts).into_any_element()
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_html_fragment(
     fragment: &MarkdownHtmlFragment,
     block: &MarkdownBlock,

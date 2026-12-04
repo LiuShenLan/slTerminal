@@ -523,11 +523,11 @@ impl TerminalView {
                 {
                     session.record_directory(&self.cwd);
                 }
-                if !title.starts_with("SLTERM|") {
-                    self.set_title(title, cx);
-                } else {
+                if title.starts_with("SLTERM|") {
                     cx.emit(TerminalViewEvent::TitleChanged);
                     cx.notify();
+                } else {
+                    self.set_title(title, cx);
                 }
             }
             TermEvent::ResetTitle => {

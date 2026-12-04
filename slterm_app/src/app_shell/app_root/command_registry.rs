@@ -21,9 +21,10 @@ use super::super::text_view::{
 };
 use super::agent_history::AgentHistoryRefresh;
 use super::explorer::{
-    ExplorerCancelInlineEdit, ExplorerCopySelected, ExplorerCutSelected, ExplorerDeleteSelected,
-    ExplorerOpenSelected, ExplorerPasteSelected, ExplorerRefresh, ExplorerRenameSelected,
-    ExplorerSelectAll,
+    ExplorerCancelInlineEdit, ExplorerCollapse, ExplorerCopySelected, ExplorerCutSelected,
+    ExplorerDeleteSelected, ExplorerExpand, ExplorerOpenSelected, ExplorerPasteSelected,
+    ExplorerRefresh, ExplorerRenameSelected, ExplorerSelectAll, ExplorerSelectFirst,
+    ExplorerSelectLast, ExplorerSelectNext, ExplorerSelectPrevious,
 };
 use super::{
     ActivateAgentFiles, ActivateAgentHistory, ActivateCommit, ActivateExplorer, ActivateNav,
@@ -127,6 +128,12 @@ pub(crate) enum CommandId {
     ExplorerCut,
     ExplorerPaste,
     ExplorerSelectAll,
+    ExplorerSelectPrevious,
+    ExplorerSelectNext,
+    ExplorerSelectFirst,
+    ExplorerSelectLast,
+    ExplorerCollapse,
+    ExplorerExpand,
     AgentHistoryRefresh,
 }
 
@@ -213,6 +220,12 @@ impl CommandId {
             Self::ExplorerCut => "command.explorer-cut",
             Self::ExplorerPaste => "command.explorer-paste",
             Self::ExplorerSelectAll => "command.explorer-select-all",
+            Self::ExplorerSelectPrevious => "command.explorer-select-previous",
+            Self::ExplorerSelectNext => "command.explorer-select-next",
+            Self::ExplorerSelectFirst => "command.explorer-select-first",
+            Self::ExplorerSelectLast => "command.explorer-select-last",
+            Self::ExplorerCollapse => "command.explorer-collapse",
+            Self::ExplorerExpand => "command.explorer-expand",
             Self::AgentHistoryRefresh => "command.agent-history-refresh",
         }
     }
@@ -298,6 +311,12 @@ impl CommandId {
             "command.explorer-cut" => Some(Self::ExplorerCut),
             "command.explorer-paste" => Some(Self::ExplorerPaste),
             "command.explorer-select-all" => Some(Self::ExplorerSelectAll),
+            "command.explorer-select-previous" => Some(Self::ExplorerSelectPrevious),
+            "command.explorer-select-next" => Some(Self::ExplorerSelectNext),
+            "command.explorer-select-first" => Some(Self::ExplorerSelectFirst),
+            "command.explorer-select-last" => Some(Self::ExplorerSelectLast),
+            "command.explorer-collapse" => Some(Self::ExplorerCollapse),
+            "command.explorer-expand" => Some(Self::ExplorerExpand),
             "command.agent-history-refresh" => Some(Self::AgentHistoryRefresh),
             _ => None,
         }
@@ -754,7 +773,7 @@ const SIDEBAR_DEFINITIONS: [CommandDefinition; 24] = [
 ];
 
 /// 其他模块已注册的键位：只进入快捷键页与覆盖应用，不重复注册默认绑定。
-const EXTERNAL_DEFINITIONS: [CommandDefinition; 29] = [
+const EXTERNAL_DEFINITIONS: [CommandDefinition; 35] = [
     CommandDefinition {
         id: CommandId::EditorSave,
         target: CommandTarget::Focused,
@@ -958,6 +977,48 @@ const EXTERNAL_DEFINITIONS: [CommandDefinition; 29] = [
         context: Some(super::EXPLORER_KEY_CONTEXT),
         action: || Box::new(ExplorerSelectAll),
     },
+    CommandDefinition {
+        id: CommandId::ExplorerSelectPrevious,
+        target: CommandTarget::Focused,
+        keystroke: "up",
+        context: Some(super::EXPLORER_KEY_CONTEXT),
+        action: || Box::new(ExplorerSelectPrevious),
+    },
+    CommandDefinition {
+        id: CommandId::ExplorerSelectNext,
+        target: CommandTarget::Focused,
+        keystroke: "down",
+        context: Some(super::EXPLORER_KEY_CONTEXT),
+        action: || Box::new(ExplorerSelectNext),
+    },
+    CommandDefinition {
+        id: CommandId::ExplorerSelectFirst,
+        target: CommandTarget::Focused,
+        keystroke: "home",
+        context: Some(super::EXPLORER_KEY_CONTEXT),
+        action: || Box::new(ExplorerSelectFirst),
+    },
+    CommandDefinition {
+        id: CommandId::ExplorerSelectLast,
+        target: CommandTarget::Focused,
+        keystroke: "end",
+        context: Some(super::EXPLORER_KEY_CONTEXT),
+        action: || Box::new(ExplorerSelectLast),
+    },
+    CommandDefinition {
+        id: CommandId::ExplorerCollapse,
+        target: CommandTarget::Focused,
+        keystroke: "left",
+        context: Some(super::EXPLORER_KEY_CONTEXT),
+        action: || Box::new(ExplorerCollapse),
+    },
+    CommandDefinition {
+        id: CommandId::ExplorerExpand,
+        target: CommandTarget::Focused,
+        keystroke: "right",
+        context: Some(super::EXPLORER_KEY_CONTEXT),
+        action: || Box::new(ExplorerExpand),
+    },
 ];
 
 /// 快捷键页分组；只表达目录来源，不是持久身份。
@@ -1081,6 +1142,12 @@ impl CommandId {
             Self::ExplorerCut => Some(Message::SettingsShortcutsExplorerCut),
             Self::ExplorerPaste => Some(Message::SettingsShortcutsExplorerPaste),
             Self::ExplorerSelectAll => Some(Message::SettingsShortcutsExplorerSelectAll),
+            Self::ExplorerSelectPrevious => Some(Message::SettingsShortcutsExplorerSelectPrevious),
+            Self::ExplorerSelectNext => Some(Message::SettingsShortcutsExplorerSelectNext),
+            Self::ExplorerSelectFirst => Some(Message::SettingsShortcutsExplorerSelectFirst),
+            Self::ExplorerSelectLast => Some(Message::SettingsShortcutsExplorerSelectLast),
+            Self::ExplorerCollapse => Some(Message::SettingsShortcutsExplorerCollapse),
+            Self::ExplorerExpand => Some(Message::SettingsShortcutsExplorerExpand),
             // 其余命令尚未并入快捷键目录；不得借用其他命令的标签。
             _ => None,
         }
@@ -1146,6 +1213,12 @@ impl CommandRegistry {
                         CommandId::ExplorerRename
                             | CommandId::ExplorerOpen
                             | CommandId::ExplorerCancelEdit
+                            | CommandId::ExplorerSelectPrevious
+                            | CommandId::ExplorerSelectNext
+                            | CommandId::ExplorerSelectFirst
+                            | CommandId::ExplorerSelectLast
+                            | CommandId::ExplorerCollapse
+                            | CommandId::ExplorerExpand
                     )
                 })
                 .collect(),

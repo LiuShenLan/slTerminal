@@ -1310,9 +1310,17 @@ impl SideView {
         let Some(root) = runtime.root_for_path(path) else {
             return;
         };
-        if !root.tree.kind_of(path).is_some_and(|kind| {
-            matches!(kind, FileTreeEntryKind::File | FileTreeEntryKind::LinkFile)
-        }) {
+        let Some(kind) = root.tree.kind_of(path) else {
+            return;
+        };
+        if kind == FileTreeEntryKind::BrokenLink {
+            if let Some(runtime) = &mut self.agent_files {
+                runtime.set_notice(Some(Message::SidebarExplorerBrokenLink));
+            }
+            cx.notify();
+            return;
+        }
+        if !matches!(kind, FileTreeEntryKind::File | FileTreeEntryKind::LinkFile) {
             return;
         }
         let Some(root_handle) = self.root_handle.clone() else {

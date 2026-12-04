@@ -645,6 +645,15 @@ impl PagedTextView {
         ch.is_alphanumeric() || ch == '_'
     }
 
+    /// 局部偏移夹紧到最近的字符起点；非法字节位置不得进入切片。
+    fn floor_char_boundary(text: &str, index: usize) -> usize {
+        let mut index = index.min(text.len());
+        while index > 0 && !text.is_char_boundary(index) {
+            index -= 1;
+        }
+        index
+    }
+
     /// 按词移动：逐行物化当前行，跨行时落到上一行末尾或下一行开头。
     fn word_target(&self, source: &mut PagedTextSource<'_>, left: bool) -> Option<(usize, usize)> {
         let last_line = self.source.line_index().line_count().saturating_sub(1);
@@ -662,7 +671,7 @@ impl PagedTextView {
                 };
                 let start = view.byte_range().start;
                 let text = view.text();
-                let local = pos.saturating_sub(start).min(text.len());
+                let local = Self::floor_char_boundary(text, pos.saturating_sub(start));
                 let mut word_start = None;
                 let mut in_word = false;
                 for (index, ch) in text[..local].char_indices().rev() {
@@ -704,7 +713,7 @@ impl PagedTextView {
                 };
                 let start = view.byte_range().start;
                 let text = view.text();
-                let local = pos.saturating_sub(start).min(text.len());
+                let local = Self::floor_char_boundary(text, pos.saturating_sub(start));
                 let mut in_word = false;
                 for (index, ch) in text[local..].char_indices() {
                     if Self::is_word_char(ch) {

@@ -431,9 +431,7 @@ impl FileOperationService {
         grants: &[PathGrant],
         current_authorization_generation: u64,
     ) -> Result<FileOperationOutcome, FileOperationError> {
-        let result = if plan.authorization_generation != current_authorization_generation {
-            Err(FileOperationError::Unauthorized)
-        } else {
+        let result = if plan.authorization_generation == current_authorization_generation {
             match plan.kind {
                 FileOperationKind::CreateFile | FileOperationKind::CreateDirectory => {
                     self.execute_create(plan, grants, current_authorization_generation)?;
@@ -451,6 +449,8 @@ impl FileOperationService {
                     self.execute_delete(plan, grants, current_authorization_generation)
                 }
             }
+        } else {
+            Err(FileOperationError::Unauthorized)
         };
         if plan.link_origin.is_some() {
             let operation = match plan.kind {

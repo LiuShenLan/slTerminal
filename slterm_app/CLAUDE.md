@@ -25,6 +25,8 @@
 - **i18n 合同**：`en-US`/`zh-CN` 目录 JSON 构建期展平为 typed 键；翻译键集是硬合同（缺键/多余键构建期红）。运行时只经 `Message` 查询，禁止字符串键、英文文案反查或双语即时分支等第二翻译通道；生成物携带每个消息的占位符元数据，`format` 在 debug 构建拒绝漏传／错传参数。`LanguagePref` 支持系统/英文/中文，系统按 locale 协商，未知 locale 回退英文。运行期切换只重建全局设置快照并重绘，不重建项目、布局、终端或 Document；通知投递语言经进程级 `notify::set_language` 随快照热应用，不读设置文件，切换与文案变化之间无写盘延迟。
 - **双数据根**：启动入口只读取一次 `SLTERM_CONFIG_DIR`、`SLTERM_LOCAL_DIR`，构造不可变 `AppPaths`；覆盖值仅接受绝对路径，空串与相对路径明确失败。默认经 Known Folder API 得 `%APPDATA%\slterm` 与 `%LOCALAPPDATA%\slterm`。设置、设置备份与主题归配置根；数据库、会话、历史、日志、实例锁、恢复材料与更新材料归本地根。生产调用点只读启动缓存，core 不读数据根环境。
 
+- **Agent 根链接例外**：Agent 根下的目录/文件链接目标按项目根完整文件能力授权（读写、打开与保存），忽略该根只读开关；链接条目本身的删除、重命名与复制仍受 Agent 根能力约束。经链接写入或删除到条目所在根之外时只经 `audit` 通道记录 operation/path/source/result。原因：链接目标是用户显式建立的内容通道，Agent 根只读保护的是根内条目而非其指向。边界：终端 cwd 不随链接授权；凭据、备份与恢复通道不放宽。
+
 ## 验收与测试
 
 - 定向测试：`cargo test -p slterm --test lib_tests <filter> -- --test-threads=1`；禁止 `--lib` 或裸 filter 直打默认 lib target。

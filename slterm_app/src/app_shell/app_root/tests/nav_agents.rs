@@ -213,3 +213,104 @@ fn nav_agent_row_click_activates_project_tab(cx: &mut TestAppContext) {
         "点击 agent 子行必须激活对应页签"
     );
 }
+
+/// 方向键跨项目与 agent 子行移动焦点；Enter 激活当前行。
+#[gpui::test]
+fn nav_keyboard_navigation_spans_projects_and_agents(cx: &mut TestAppContext) {
+    let temp_a = tempfile::tempdir().unwrap();
+    let temp_b = tempfile::tempdir().unwrap();
+    let (root, mut window, _) = open_root(cx);
+    add_project(
+        &root,
+        &mut window,
+        PROJECT_A,
+        temp_a.path().to_str().unwrap(),
+    );
+    add_project(
+        &root,
+        &mut window,
+        PROJECT_B,
+        temp_b.path().to_str().unwrap(),
+    );
+    activate_project(&root, &mut window, PROJECT_A);
+    let panel = new_terminal(&root, &mut window, PROJECT_A, GROUP_A, TERMINAL_A);
+    let pane = PaneId(panel.sequence());
+    let terminal = root.read_with(cx, |root, cx| {
+        root.terminal_panel(project_id(PROJECT_A), terminal_id(TERMINAL_A), cx)
+            .unwrap()
+            .1
+    });
+    window.update(|_, cx| {
+        terminal.update(cx, |view, cx| {
+            view.feed_event_for_test(TermEvent::Title("Claude Code".to_owned()), cx);
+        });
+    });
+    root.update(cx, |root, cx| {
+        root.agents.command_started(pane, Some("claude"));
+        root.sync_nav_rows(cx);
+    });
+    let view = super::nav::open_nav(&root, &mut window, cx);
+    draw_frame(&mut window);
+
+    let focused = |view: &Entity<super::super::side_view::SideView>, cx: &TestAppContext| {
+        view.read_with(cx, |view, _| view.nav.as_ref().unwrap().focus)
+    };
+    let project_a = super::super::nav::NavFocusRow::Project(project_id(PROJECT_A));
+    let agent_a = super::super::nav::NavFocusRow::Agent {
+        project: project_id(PROJECT_A),
+        terminal: terminal_id(TERMINAL_A),
+    };
+
+    window.simulate_keystrokes("down");
+    window.run_until_parked();
+    assert_eq!(
+        focused(&view, cx),
+        Some(project_a),
+        "Down 必须聚焦首个项目行"
+    );
+
+    window.simulate_keystrokes("right");
+    window.run_until_parked();
+    assert_eq!(
+        focused(&view, cx),
+        Some(agent_a),
+        "Right 必须进入首个 agent 子行"
+    );
+
+    window.simulate_keystrokes("left");
+    window.run_until_parked();
+    assert_eq!(focused(&view, cx), Some(project_a), "Left 必须回到父项目");
+
+    window.simulate_keystrokes("end");
+    window.run_until_parked();
+    assert_eq!(
+        focused(&view, cx),
+        Some(super::super::nav::NavFocusRow::Project(project_id(
+            PROJECT_B
+        ))),
+        "End 必须到末行"
+    );
+
+    window.simulate_keystrokes("home");
+    window.simulate_keystrokes("right");
+    window.simulate_keystrokes("enter");
+    window.run_until_parked();
+    let active_view = root.read_with(cx, |root, _| {
+        let active = root.snapshot().registry().active().unwrap();
+        root.snapshot()
+            .registry()
+            .project(active)
+            .unwrap()
+            .layout()
+            .group(group_id(GROUP_A))
+            .map(|group| group.active().clone())
+    });
+    assert_eq!(
+        active_view,
+        Some(ViewKey::Terminal {
+            project_id: project_id(PROJECT_A),
+            terminal_id: terminal_id(TERMINAL_A),
+        }),
+        "Enter 必须激活焦点 agent 子行"
+    );
+}

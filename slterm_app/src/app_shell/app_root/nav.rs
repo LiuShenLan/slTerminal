@@ -36,8 +36,19 @@ pub(super) struct NavProjectRow {
     pub(super) agents: Vec<nav_agents::NavAgentRow>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum NavFocusRow {
+    Project(ProjectId),
+    Agent {
+        project: ProjectId,
+        terminal: TerminalId,
+    },
+}
+
 pub(super) struct NavRuntime {
     pub(super) projects: Vec<NavProjectRow>,
+    /// 键盘焦点行；只存稳定身份，过滤或数据刷新后按当前可见行重新定位。
+    pub(super) focus: Option<NavFocusRow>,
     /// 添加项目在途：顶部按钮与空态按钮共享同一禁用态。
     pub(super) adding: bool,
     pub(super) rename: Option<NavRenameState>,
@@ -83,6 +94,7 @@ impl NavRuntime {
     pub(super) fn new() -> Self {
         Self {
             projects: Vec::new(),
+            focus: None,
             adding: false,
             rename: None,
             filter: None,
@@ -306,6 +318,131 @@ impl SideView {
         });
     }
 
+    /// 过滤后扁平可见行：项目行后紧跟其可见 agent 子行。
+    fn nav_focus_rows(runtime: &NavRuntime) -> Vec<NavFocusRow> {
+        let query = runtime.filter_query.trim().to_lowercase();
+        let mut rows = Vec::new();
+        for (project_index, agents) in nav_agents::visible_projects(&runtime.projects, &query) {
+            let project = &runtime.projects[project_index];
+            rows.push(NavFocusRow::Project(project.id));
+            for agent_index in agents {
+                rows.push(NavFocusRow::Agent {
+                    project: project.id,
+                    terminal: project.agents[agent_index].terminal_id,
+                });
+            }
+        }
+        rows
+    }
+
+    fn nav_reveal_row(runtime: &NavRuntime, rows: &[NavFocusRow], index: usize) {
+        let row_height = |row: &NavFocusRow| match row {
+            NavFocusRow::Project(_) => 24.0,
+            NavFocusRow::Agent { .. } => 22.0,
+        };
+        let top: f32 = rows.iter().take(index).map(row_height).sum();
+        let bottom = top + row_height(&rows[index]);
+        let viewport = f32::from(runtime.scroll.bounds().size.height);
+        if viewport <= 0.0 {
+            return;
+        }
+        let offset = -f32::from(runtime.scroll.offset().y);
+        let target = if top < offset {
+            top
+        } else if bottom > offset + viewport {
+            bottom - viewport
+        } else {
+            offset
+        };
+        if (target - offset).abs() > f32::EPSILON {
+            runtime
+                .scroll
+                .set_offset(gpui::point(gpui::px(0.0), gpui::px(-target)));
+        }
+    }
+
+    /// 导航方向键、Home/End 与 Enter；过滤或重命名输入聚焦时不抢占按键。
+    pub(super) fn nav_key_down(
+        &mut self,
+        event: &gpui::KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let Some(runtime) = &mut self.nav else {
+            return;
+        };
+        let input_focused = runtime
+            .filter
+            .as_ref()
+            .map(|filter| filter.input.read(cx).focus_handle(cx))
+            .into_iter()
+            .chain(
+                runtime
+                    .rename
+                    .as_ref()
+                    .map(|rename| rename.input.read(cx).focus_handle(cx)),
+            )
+            .any(|handle| handle.is_focused(window));
+        if input_focused {
+            return;
+        }
+        let rows = Self::nav_focus_rows(runtime);
+        if rows.is_empty() {
+            return;
+        }
+        let current = runtime
+            .focus
+            .and_then(|focus| rows.iter().position(|row| *row == focus));
+        let key = event.keystroke.key.as_str();
+        let target = match key {
+            "down" => match current {
+                Some(index) => (index + 1).min(rows.len() - 1),
+                None => 0,
+            },
+            "up" => match current {
+                Some(index) => index.saturating_sub(1),
+                None => rows.len() - 1,
+            },
+            "home" => 0,
+            "end" => rows.len() - 1,
+            "left" => match current.map(|index| rows[index]) {
+                Some(NavFocusRow::Agent { project, .. }) => rows
+                    .iter()
+                    .position(|row| *row == NavFocusRow::Project(project))
+                    .unwrap_or(0),
+                Some(NavFocusRow::Project(_)) | None => return,
+            },
+            "right" => match current.map(|index| rows[index]) {
+                Some(NavFocusRow::Project(project)) => {
+                    let index = current.unwrap_or(0);
+                    match rows.get(index + 1) {
+                        Some(NavFocusRow::Agent { project: next, .. }) if *next == project => {
+                            index + 1
+                        }
+                        _ => return,
+                    }
+                }
+                Some(NavFocusRow::Agent { .. }) | None => return,
+            },
+            "enter" => {
+                let Some(index) = current else {
+                    return;
+                };
+                match rows[index] {
+                    NavFocusRow::Project(id) => self.nav_activate(id, window, cx),
+                    NavFocusRow::Agent { terminal, .. } => {
+                        self.nav_activate_agent(terminal, window, cx);
+                    }
+                }
+                return;
+            }
+            _ => return,
+        };
+        runtime.focus = Some(rows[target]);
+        Self::nav_reveal_row(runtime, &rows, target);
+        cx.notify();
+    }
+
     /// 导航行直接重定位：复用既有目录选择与提交链。
     pub(super) fn nav_relocate(
         &mut self,
@@ -468,9 +605,7 @@ impl AppRoot {
                         let host = self
                             .agents
                             .host(crate::gpui_terminal::PaneId(panel_id.sequence()))?;
-                        if host.program().is_none() {
-                            return None;
-                        }
+                        host.program()?;
                         Some(NavAgentRow {
                             terminal_id: *terminal_id,
                             title: self.tab_display_title(view_key, &terminal_views, cx),

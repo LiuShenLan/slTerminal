@@ -306,7 +306,12 @@ impl TerminalView {
             self.refresh_suggestion(cx);
             return true;
         }
-        let replace_chars = line[span.start..].chars().count();
+        // 非法字节起点不得进入切片；候选直接拒绝且不写 PTY。
+        let Some(replace_chars) = completion_suffix_chars(&line, span.start) else {
+            self.suggest.clear_completion_hints();
+            self.refresh_suggestion(cx);
+            return true;
+        };
         if replace_chars > 0 {
             let backspace = encode_named("backspace", &mode).unwrap_or_else(|| vec![0x7f]);
             self.write_input(backspace.repeat(replace_chars), cx);
@@ -450,10 +455,32 @@ impl TerminalView {
     }
 }
 
+/// 行尾待替换字符数；起点越界或落在多字节字符内部时返回 None。
+fn completion_suffix_chars(line: &str, start: usize) -> Option<usize> {
+    line.get(start..).map(|suffix| suffix.chars().count())
+}
+
 #[cfg(test)]
 mod completion_key_tests {
     use super::TerminalView;
     use slterm_settings::AcceptKeyName;
+
+    /// 候选替换起点必须落在字符边界；多字节文本按字符计数。
+    #[test]
+    fn completion_suffix_rejects_offsets_inside_multibyte_characters() {
+        let line = "echo 中文";
+        let position = line.find('中').unwrap();
+        assert_eq!(
+            super::completion_suffix_chars(line, position),
+            Some("中文".chars().count())
+        );
+        assert_eq!(
+            super::completion_suffix_chars(line, position + 1),
+            None,
+            "字符内部起点必须拒绝"
+        );
+        assert_eq!(super::completion_suffix_chars(line, line.len() + 1), None);
+    }
 
     /// Right/Tab/Both 三档只放行各自声明的 ghost 接受键。
     #[test]
