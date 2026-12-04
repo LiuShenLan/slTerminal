@@ -6,7 +6,7 @@
 
 - **core 边界**：本目录只拥有 grid、VT、PTY、输入编码、回放和终端行为；不得依赖产品视图、窗口状态或 GPUI 组件。原因：终端语义必须能脱离 UI 独立测试。边界：不为 UI 需求在终端核心增加产品概念；确需新接口时公开最小命令/结果并保持状态私有。
 - **ANSI 类型锚点**：终端 frame 公共面使用的 `Color`／`CursorShape`／`CursorStyle`／`NamedColor`／`Rgb` 只经 `slterm_terminal::ansi` 再导出；application 不得直接依赖 VT 解析器 crate。原因：跨 crate 类型同一性由 core 公开 API 保证，解析器升级只改本 crate。边界：新增跨 crate 值类型先登记到 `ansi`；解析器实现类型不得进入生产公共面。
-- **bundled ConPTY 宿主**：优先加载 exe 旁 `runtime/` 或 exe 目录的完整 `conpty.dll` + `OpenConsole.exe` 文件对，不限操作系统版本；文件对缺失且 Windows build < 21376 时，才将内嵌文件对在首次 spawn 前提取到 `%LOCALAPPDATA%\slterm\conpty` 并动态加载（进程级单次解析）。原因：exe 旁显式部署在 Win11 同样有效；内嵌单文件形态则用于规避老 Win10 in-box conhost 不转发鼠标 VT 序列。边界：文件对不完整即不选该路径；内嵌提取仅在磁盘字节与嵌入内容完全一致时复用，否则经同目录临时文件原子替换（大小相同不能证明来源）；提取/加载任一失败记录警告并静默回退系统 ConPTY。
+- **bundled ConPTY 宿主**：优先加载 exe 旁 `runtime/` 或 exe 目录的完整 `conpty.dll` + `OpenConsole.exe` 文件对，不限操作系统版本；文件对缺失且 Windows build < 21376 时，才将内嵌文件对提取到 `%LOCALAPPDATA%\slterm\conpty` 并动态加载；每次 PTY 创建按同一加载链解析。原因：exe 旁显式部署在 Win11 同样有效；内嵌单文件形态则用于规避老 Win10 in-box conhost 不转发鼠标 VT 序列。边界：文件对不完整即不选该路径；内嵌提取仅在磁盘字节与嵌入内容完全一致时复用，否则经同目录临时文件原子替换（大小相同不能证明来源）；提取/加载任一失败记录警告并静默回退系统 ConPTY。
 - **ConPTY flags 能力矩阵**：捆绑宿主/Win11 系统走默认矩阵；Win10 系统回退走兼容矩阵。原因：不同 conhost 能力不同。边界：默认矩阵位翻转必须过真实 claude 全屏 TUI 滚轮与 Win10 build 阈值人工实测；非默认 flags 的自动化假阴性已登记豁免。
 - **DA1 后端全量接管**：DA1 查询（`ESC[c`/`ESC[0c`）一律后端检测、剥离，永不透传前端；应用查询逐条代答统一身份。bundled OpenConsole 首条宿主 DA1 到达读循环后，回写会成为 shell 输入，故只剥离不迟答。原因：前端自动应答与迟到应答都会经输入通道回灌，造成蜂鸣、身份序列污染、首字符丢失与恢复注入竞争。边界：首条抑制只由实际 bundled 后端注入且只消费一次；检测在剥离前的原始字节上进行；跨块查询前缀必须扣留；DA2/XTVERSION 未观测受害场景，暂不接管。
 - **DSR 按需代答与门控剥离**：启动窗口内检测到 `ESC[6n` 才代答；窗口外按 conhost 输入能力门控剥离，应答会被传输层损坏的主机只剥离不答。原因：Win10 键事件输入模式下任何 CPR 应答字节写入 stdin 都会变成杂散按键。边界：禁止盲注 CPR；禁止把应答会被损坏的查询透传前端。
@@ -15,7 +15,6 @@
 - **恢复注入边界**：core 只提供 PTY 输入与真实提示符帧，不持有产品恢复状态，也不增加第二套 Shell 就绪探测。应用层负责 AgentCatalog 校验、单次注入与有界等待；关闭、退出和代次切换必须取消旧注入。原因：ConPTY 输入排队不能证明 Agent 命令仍属于当前进程，旧代次就绪信号也不能授权新代次写入。
 - **输入兼容分别验证**：输入修复必须分别验证原生控制台读取方、翻译后字节流读取方和协商协议；不能用单一路径正常推断所有客户端兼容。原因：三类路径的行为分叉真实存在。边界：涉及 Win10 键事件模式的修复必须在该路径实测。
 - **测试覆盖**：字节流、解析器和回放测试要覆盖分块边界、静默源、错误/EOF 和平台差异；间歇问题需要能稳定失败的判据。热路径变更提供代表性成本证据；分配、吞吐或内存结论限定到实际测量的内容、尺寸、平台和构建配置。
-- **平台分支收敛**：Windows 适配收在 `tty/windows`；业务层不得散落平台条件编译。
 - **会话容量**：应用级存活 PTY 上限为 64，只统计存活进程；创建在 `SPAWN_LOCK` 内原子检查并取得额度，观察到子进程退出即归还，PTY 销毁是兜底归还且同一额度不得释放两次。超限必须在创建前拒绝并给出上限值；已退出但仍保留最后画面的 PTY 不占额度。容量测试走串行执行。
 - **有界命令端点**：每个 worker 的命令队列最多 64 条；输入与 resize 只经 `try_send` 非阻塞提交，`QueueFull` 与 `Disconnected` 必须返回调用方，不得静默丢命令。阻塞 `send` 只保留给后台关闭路径，保证 `Shutdown` 入队后再 join；GPUI 前台不得调用阻塞发送。
 - **输出双重背压**：专用读取线程只读原始字节并转发块，单块最多 64 KiB；队列最多 64 块且总字节不超过 4 MiB。块数或字节任一满载即阻塞读取线程，由 OS 管道向 ConPTY 施加背压；解析 worker 消费后按 FIFO 继续，不丢输出，不阻塞 GPUI 前台。EOF／错误必须关闭队列并唤醒消费者，显式 teardown 的 drain 不得因满载卡死。
@@ -30,8 +29,8 @@
 
 ## 验收与测试
 
-- 单元与集成：`cargo test -p slterm_terminal --test lib_tests <filter> -- --test-threads=1`；禁止 `--lib` 或裸 filter 直打默认 lib target。
-- 真机：`cargo test -p slterm_terminal --test pty_integration_tests -- --test-threads=1`；该 target 依赖真实 ConPTY，可能阻塞在 `ClosePseudoConsole` 冲刷，必须独立限时执行，超时终止并记录平台验证缺口，不得混入 workspace 全量等待。
+- 单元与集成命令见 `.claude/docs/operations/commands.md`。
+- 真机 target 为 `pty_integration_tests`；该 target 依赖真实 ConPTY，可能阻塞在 `ClosePseudoConsole` 冲刷，必须独立限时执行，超时终止并记录平台验证缺口，不得混入 workspace 全量等待。
 - 集成层覆盖 spawn/写入/读取/resize/关闭全链、默认 shell 解析与 OSC 语义、DA1 统一身份、捆绑资源归还、容量上限与并发抢占。
 - Win10 真机人工验收点与不可自动化边界见 `.claude/docs/testing/exemptions.md`。
 

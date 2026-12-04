@@ -4,19 +4,18 @@
 
 ## 决策与红线
 
-- **零生产依赖**：不得新增生产依赖；不得出现任何 UI 框架类型（GPUI/窗口/实体）。
+- **零生产依赖**：不得新增生产依赖；不得出现任何 UI 框架类型（GPUI/窗口/实体）。原因：分屏算法必须可独立测试且不携带 UI 类型。边界：由 `architecture/dependencies.toml` 机械强制。
 - **仅网格分屏**：分屏只允许网格切割，禁止 floating/popout。原因：非网格组的归属推导、持久化与恢复链会整体复杂化，且无产品需求。边界：壳不得调用浮动/弹出 API。
-- **坐标系合同**：屏幕像素、左上原点；`Rect` 是 pane 的真实分配矩形。壳负责把窗口尺寸与 padding 换算成 pane 矩形，换算属壳内细节，不进本 crate。
-- **契约常量**（`DIVIDER_GAP`/`HIT_SLOP`/`CLOSE_MARGIN`/`RATIO_CLAMP`）是行为合同；改动须同步壳层与 UI 用例。
+- **坐标系合同**：屏幕像素、左上原点；`Rect` 是 pane 的真实分配矩形。壳负责把窗口尺寸与 padding 换算成 pane 矩形，换算属壳内细节，不进本 crate。原因：壳与 core 的几何合同必须单一。边界：窗口尺寸与 padding 只由壳换算。
+- **契约常量**（`DIVIDER_GAP`/`HIT_SLOP`/`CLOSE_MARGIN`/`RATIO_CLAMP`）是行为合同；改动须同步壳层与 UI 用例。原因：分隔线与命中带是跨壳行为合同。边界：不得由调用方另行硬编码。
 - **泛型身份**：布局树只接收调用方提供的泛型叶身份，不定义 `PaneId`/`TabId` 或其他产品 ID。原因：core 分屏算法不得拥有应用或跨领域身份。边界：产品身份由所属 application/core 领域单点定义，本 crate 不反向依赖取得类型。
 - **删除/焦点语义**：关 pane 的结局由 `RemoveOutcome` 裁定（关整 tab / 兄弟收编），壳不得自行散判。原因：删除语义分散会产生孤儿 pane 与焦点错位。边界：新增删除路径必须经同一裁定。
-- **布局单点**：会话布局只经 session schema 的 layout 转换对存取；本 crate 只提供纯函数，不持序列化通道。
+- **布局单点**：布局持久化只经 `slterm_workspace::ProjectLayout` 规范 DTO；本 crate 只提供纯函数，不持序列化通道。
 
 ## 验收与测试
 
-- 定向测试：`cargo test -p slterm-split --test lib_tests <filter> -- --test-threads=1`；禁止 `--lib` 或裸 filter 直打默认 lib target。
+- 命令见 `.claude/docs/operations/commands.md`；包名是 `slterm-split`。
 - 切割数学、比例曲线、最近邻导航、树变换与删除结果是必测面；纯函数用例不得依赖窗口。
-- 测试分层与隔离规则见 `.claude/docs/testing/strategy.md`。
 
 ## 操作
 
