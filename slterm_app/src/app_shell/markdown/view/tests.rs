@@ -374,6 +374,38 @@ fn bitmap(red: u8) -> std::sync::Arc<gpui::RenderImage> {
     )]))
 }
 
+/// 公式失败移除任务句柄并允许有限次自动重试，成功后不再重发。
+#[gpui::test]
+fn formula_task_retries_after_failure_with_a_bound(cx: &mut TestAppContext) {
+    let (view, _) = resource_view(cx);
+    cx.update(|cx| {
+        view.update(cx, |view, cx| {
+            let key = [9; 32];
+            assert!(view.formula_can_schedule(key));
+            view.formula_tasks.insert(key, (1, gpui::Task::ready(())));
+            assert!(!view.formula_can_schedule(key), "在途任务不得重发");
+
+            let revision = view.revision;
+            view.complete_formula(key, 1, revision, Err(()), cx);
+            assert!(
+                !view.formula_tasks.contains_key(&key),
+                "失败必须移除任务句柄"
+            );
+            assert!(view.formula_can_schedule(key), "失败后必须允许重试");
+
+            view.formula_tasks.insert(key, (2, gpui::Task::ready(())));
+            view.complete_formula(key, 2, revision, Err(()), cx);
+            assert!(
+                !view.formula_can_schedule(key),
+                "连续失败达到上限后停止自动重试"
+            );
+
+            view.formula_images.insert(key, bitmap(1));
+            assert!(!view.formula_can_schedule(key), "已有成功结果不再重发");
+        });
+    });
+}
+
 #[gpui::test]
 fn stale_resource_receipts_cannot_overwrite_same_revision_retries(cx: &mut TestAppContext) {
     let (view, _) = resource_view(cx);

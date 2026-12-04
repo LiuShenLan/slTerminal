@@ -96,6 +96,8 @@ pub(crate) struct MarkdownView {
     formula_images: HashMap<[u8; 32], Arc<gpui::RenderImage>>,
     formula_blocks: HashMap<[u8; 32], BTreeSet<usize>>,
     formula_failures: HashSet<[u8; 32]>,
+    /// 连续失败次数；只作有界自动重试闸门，不进入持久状态。
+    formula_attempts: std::collections::HashMap<[u8; 32], u32>,
     formula_tasks: HashMap<[u8; 32], (u64, Task<()>)>,
     /// 公式位图最近一次的界面缩放位模式；变化时释放旧缩放结果。
     formula_scale_bits: u32,
@@ -198,6 +200,7 @@ impl MarkdownView {
             formula_images: HashMap::new(),
             formula_blocks: HashMap::new(),
             formula_failures: HashSet::new(),
+            formula_attempts: std::collections::HashMap::new(),
             formula_tasks: HashMap::new(),
             formula_scale_bits: crate::app_shell::ui_scale::ui_scale_bits(),
             next_resource_id: 0,
@@ -527,6 +530,7 @@ impl MarkdownView {
         self.formula_images.clear();
         self.image_failures.clear();
         self.formula_failures.clear();
+        self.formula_attempts.clear();
         self.selection = None;
         self.focused_link = None;
         if let Some(search) = &mut self.search {
@@ -553,6 +557,7 @@ impl MarkdownView {
         self.formula_images.clear();
         self.formula_blocks.clear();
         self.formula_failures.clear();
+        self.formula_attempts.clear();
         self.persist_state();
         cx.notify();
     }
@@ -803,6 +808,7 @@ impl MarkdownView {
                 self.formula_images.clear();
                 self.formula_blocks.clear();
                 self.formula_failures.clear();
+                self.formula_attempts.clear();
                 self.renderer.cancel();
                 let focus = self.source.read(cx).focus_handle(cx);
                 focus.focus(window, cx);
@@ -921,6 +927,7 @@ impl Render for MarkdownView {
             self.formula_images.clear();
             self.formula_blocks.clear();
             self.formula_failures.clear();
+            self.formula_attempts.clear();
         }
         render::render_markdown(self, window, cx)
     }

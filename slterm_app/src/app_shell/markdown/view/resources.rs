@@ -222,10 +222,7 @@ impl MarkdownView {
             return key;
         }
         self.formula_blocks.entry(key).or_default().insert(block);
-        if self.formula_images.contains_key(&key)
-            || self.formula_failures.contains(&key)
-            || self.formula_tasks.contains_key(&key)
-        {
+        if !self.formula_can_schedule(key) {
             return key;
         }
         let Some(cache) = self.render_services.formulas.clone() else {
@@ -280,12 +277,29 @@ impl MarkdownView {
         match result {
             Ok(image) => {
                 self.formula_images.insert(key, image);
+                self.formula_failures.remove(&key);
+                self.formula_attempts.remove(&key);
             }
             Err(()) => {
                 self.formula_failures.insert(key);
+                let attempts = self.formula_attempts.entry(key).or_default();
+                *attempts = attempts.saturating_add(1);
             }
         }
         cx.notify();
+    }
+
+    /// 公式可调度：已成功或在途时不重发；失败后允许有限次自动重试。
+    pub(super) fn formula_can_schedule(&self, key: [u8; 32]) -> bool {
+        const MAX_FORMULA_RETRIES: u32 = 2;
+        if self.formula_images.contains_key(&key) || self.formula_tasks.contains_key(&key) {
+            return false;
+        }
+        !self.formula_failures.contains(&key)
+            || self
+                .formula_attempts
+                .get(&key)
+                .is_some_and(|attempts| *attempts < MAX_FORMULA_RETRIES)
     }
 }
 

@@ -975,7 +975,7 @@ impl SideView {
         self.explorer.as_ref().and_then(|runtime| runtime.notice)
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, feature = "gpui-test-support"))]
     pub(super) fn explorer_status_char_for_test(&self, path: &CanonicalPath) -> Option<char> {
         self.explorer
             .as_ref()
