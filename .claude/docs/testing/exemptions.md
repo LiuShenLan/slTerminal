@@ -4,7 +4,7 @@
 
 ## 决策与红线
 
-- **登记先行**：改动的代码可自动化部分必须添加全量自动化测试；不可自动化部分必须先在本表登记根因与兜底层级，禁止未登记豁免。原因：豁免是覆盖缺口的显式债务，不是默认路径。边界：能自动化的部分不得以「难测」为由登记豁免。
+- **登记先行**：本表是豁免的唯一真值源；不可自动化部分必须先登记根因与兜底层级，禁止未登记豁免。原因：豁免是覆盖缺口的显式债务，不是默认路径。边界：能自动化的部分不得以「难测」为由登记豁免；覆盖判定见 `.claude/docs/testing/strategy.md`。
 - **判据**：只有真实不可自动化边界才可保留——操作系统/GPU/桌面会话/凭据库/安装器/真实网络/真实设备/物理输入，且兜底测试或人工验收仍存在。原因：区分真实边界与测试偷懒。边界：旧载体、已修复问题、重复纪律说明一律删除，不占豁免额度。
 - **复审结论口径**：保留 = 边界成立且兜底有效；改写 = 边界成立但引用或描述需更新；上报 = 兜底只有人工目测或无法确认覆盖真实存在，等待裁决；删除 = 不再成立或不应登记。
 - **来源锚点**：用归属模块路径或登记日期替代历史短标识；不复用过程编号。
@@ -25,7 +25,7 @@
 | 真实 OS 级按键与修饰键 CHORD（Shift+Enter、Ctrl+Space 等） | `slterm_app/src/gpui_terminal/keymap` + `scripts/win32_input_matrix.ps1` | `PostMessage` 不改变真实键盘状态，CHORD 需前台 `SendInput` + 值守空闲机；虚拟窗口只收合成事件 | 脚本键矩阵逐字节比对（`win32_input_matrix.ps1` + 基线）覆盖普通键路径；CHORD 由构建产物人工验收（真实键盘组合） | 保留 |
 | 会话容量上限拒绝与 bundled OpenConsole 提取/加载回退的残余 Win32 分支 | `slterm_terminal/src/tty/windows` | 清理段为 I/O + 平台 API 组合，不可纯函数化；上限判定已由用例锁死 | 单元层 `pty_capacity_*`/`conpty_prefers_complete_runtime_pair`/`conpty_does_not_mix_partial_runtime_with_legacy_pair`/`conpty_returns_none_without_complete_pair`/`ensure_extracted_writes_then_idempotent` + `pty_integration_tests`（`spawn_lock_serializes_capacity_check_and_reservation`/`bundled_conpty_resources_return_after_close_and_failed_spawn`） | 保留 |
 | Win11/Win10 真实终端 conda 激活（profile 加载链路 + conda 钩子 + prompt 包装链） | `slterm_terminal/src/tty/windows/shell.rs` | 依赖真实 conda/miniforge 环境与交互会话，测试机无此环境 | 单元层 `pwsh_args_respect_user_profile` + 双系统 debug build 人工实测 | 保留 |
-| 后台任务周期驱动循环（GPUI background executor 定时器、订阅生命周期、任务间节拍复用） | `slterm_app/src/background_tasks` | 真实计时器与 executor 唤醒不可在单元层按真实时间断言；循环本体属编排胶水 | 单元层 `background_task_tests`（注册表/订阅归零/重入闸门/失败续跑/配置热更新/Once/OnDemand）+ `startup_timing_tests` 虚拟时钟 + 人工观察（运行中改配置） | 保留 |
+| 后台任务周期驱动循环（GPUI background executor 定时器、订阅生命周期、任务间节拍复用） | `slterm_app/src/background_tasks.rs` | 真实计时器与 executor 唤醒不可在单元层按真实时间断言；循环本体属编排胶水 | 单元层 `background_task_tests`（注册表/订阅归零/重入闸门/失败续跑/配置热更新/Once/OnDemand）+ 人工观察（运行中改配置） | 保留 |
 | fs-notify 事件溢出/丢失与重扫补漏链 | `slterm_app/src/app_shell/fs_watch.rs` + 文件树 | notify 内部溢出与事件丢失无法从测试进程构造确定性复现；目录定时重扫已裁定不做 | 单元层 `fs_watch_tests`（树根/文件兴趣/共享父 watch/关闭停报）+ 构建产物人工验收（外部改文件后树与 gutter 刷新） | 保留 |
 | Win10 捆绑 conhost（OpenConsole 1.24）握手差异（DA1 多发 + DSR 不发）与键事件输入（CPR 应答 = F3 毒键）的端到端行为 | `slterm_terminal/src/tty/windows` | 本机 Win11 inbox conhost 握手形态与输入解析均不同——差异只在 Win10 路径触发，自动化不可达 | 单元层纯函数全分支（`strip_conpty_startup`/`strip_da1_queries`/`strip_dsr_queries`/`split_trailing_query_prefix`/`apply_output_strip` 门控两值/`mirror_dsr_query`/`should_answer_dsr`/`inject_da1_response`/`inject_cpr_response`；门控 `conhost_input_corrupts_cpr` 边界锁定）+ `pty_integration_tests` DA1 身份/句柄回收 + Win10 实机人工验收点（新建终端无蜂鸣无 `[?1;2c` / 敲键不丢首字符 / 双击恢复无前缀污染 / claude 功能正常） | 保留 |
 | 回收站真实落桶（`SHFileOperationW` 实际移入系统回收站） | `slterm_app/src/platform/file_operations.rs` | 真实调用会污染开发机/测试机用户回收站，且无法从测试进程断言系统落桶位置；不可重复 | `file_operations_tests` 锁死 `FOF_ALLOWUNDO`/静默位、双 NUL 编码、错误码与取消映射、缺失路径拒绝 + 构建产物人工验收（删文件后回收站可见） | 保留 |
@@ -71,7 +71,7 @@
 | 系统默认程序打开（浏览器、文件管理器、默认编辑器） | `slterm_app/src/platform/file_operations.rs`、`slterm_app/src/git/system_open.rs` | 依赖系统文件关联与真实桌面，测试进程无法断言实际程序 | `markdown_links_dispatch_anchors_system_handlers_and_dangerous_schemes`、`outside_markdown_link_click_grants_only_exact_session_read` 锁定分派与授权 + 构建产物人工验收 | 保留；构建产物人工验收（2026-11-27 复审） |
 | CJK 换行、标题省略与字体渲染观感 | `slterm_app/src/app_shell/text_view`、`slterm_app/src/app_shell/file_editor` | 最终排版由 GPUI 文本管线在真实 DPI 下完成，虚拟窗口不能代表观感 | `reveal_line_targets_the_display_row_under_soft_wrap`、`layout_cache_reuses_lines_and_invalidates_text_and_theme` 锁定换行与布局缓存 + 构建产物人工目测 | 保留；构建产物人工验收（2026-11-27 复审） |
 | 代码高亮与公式的视觉观感 | `slterm_app/src/math`、`slterm_app/src/app_shell/file_editor` | 语法 token 可单元层断言，最终字形与配色观感依赖真实渲染 | `every_registered_language_has_real_highlight_and_fold_queries`、`maintained_math_documents_generate_math_pixels` + 构建产物人工目测 | 保留；构建产物人工验收（2026-11-27 复审） |
-| 超大文件滚动与虚拟化观感 | `slterm_app/src/app_shell/text_view`、`slterm_app/src/app_shell/app_root/diff.rs` | 依赖真实 GPU 合成与连续输入，虚拟窗口无法代表滚动流畅度 | `layout_cache_pruning_keeps_only_the_window_around_the_visible_row`、`repeated_corpus_resize_uses_bounded_lru_and_keeps_geometry_finite` + 构建产物人工验收 | 保留；构建产物人工验收（2026-11-27 复审） |
+| 超大文件滚动与虚拟化观感 | `slterm_app/src/app_shell/text_view`、`slterm_app/src/app_shell/app_root/diff.rs` | 依赖真实 GPU 合成与连续输入，虚拟窗口无法代表滚动流畅度 | `layout_cache_pruning_keeps_recent_lines_within_capacity`、`repeated_corpus_resize_uses_bounded_lru_and_keeps_geometry_finite` + 构建产物人工验收 | 保留；构建产物人工验收（2026-11-27 复审） |
 | 原生托盘菜单与标题栏系统菜单跟随应用缩放 | `slterm_app/src/platform` | 原生菜单由操作系统按系统 DPI 绘制，应用内 rem 基准无法触达；属平台边界 | 应用内自绘菜单与页签尺寸比用例（`component_metrics_scale_with_the_ui_scale`）；构建产物在 100/150/200 人工核验原生菜单随系统 DPI、应用菜单随界面缩放 | 保留；2026-12-02 登记（平台边界） |
 | gpui-kit 输入框内边距、工具提示圆角与滚动条粗细的像素比例 | `gpui-kit` fork（依赖层） | 组件内部绘制参数不暴露为可查询几何；虚拟窗口只能断言外层盒与尺寸比，不能断言内边距、圆角与粗细像素 | 页签栏与菜单项尺寸比用例（`component_metrics_scale_with_the_ui_scale`）+ fork 修订编译验证 + 构建产物人工目测输入框与工具提示 | 保留；2026-12-02 登记 |
 
@@ -94,7 +94,7 @@
 ## 验收与测试
 
 - 新增/修改豁免行时，必须同步核验兜底用例名与路径仍存在。
-- 复审已核验所有被引用的测试函数/模块/路径存在；历史悬空来源标识已清除，不再保留编号。
+- 本次复审已核验本次修改所引用的测试函数/模块/路径存在；历史悬空来源标识已清除，不再保留编号。
 - 复审不补新测试；标注「上报待决」的条目由用户裁决是否补测或调整兜底。
 
 ## 操作

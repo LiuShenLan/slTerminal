@@ -6,9 +6,9 @@
 
 - **上游基线**：本项目 fork 自上游终端项目（Rust + GPUI 模块化单体终端），baseline commit 为 `e537d528c508e8607d0f5f9fd25e5902f40d661e`（上游 main，2026-10-04）。原因：增量参考需要一个固定比较点。边界：新改动在上游仓库 `git log e537d528..HEAD` 获取后逐个评审回采；不引入 remote/submodule。
 - **旧 WebView 双进程栈整体删除**：旧栈的 WebView 前端、IPC、xterm.js、Dockview、CodeMirror、Tauri 命令面与相关预览协议已全部删除，不与新 workspace 并存。原因：单进程 GPUI 定位下的状态双源与跨进程延迟是结构性负担。边界：旧栈实现只从 git 历史追溯，不回流到新代码；旧品牌名不得回流。
-- **数据零迁移**：新版只读写 `%APPDATA%\slterm`；旧版便携目录的 `settings.json` 不看不迁。原因：全新 fork，用户数据量小，迁移机制的成本高于重配。边界：旧数据不构成兼容义务。
+- **数据零迁移**：新版只读写 `%APPDATA%\slterm` 与 `%LOCALAPPDATA%\slterm` 两个数据根；旧版便携目录的 `settings.json` 不看不迁。原因：全新 fork，用户数据量小，迁移机制的成本高于重配。边界：旧数据不构成兼容义务。
 - **设计输入的事实订正**：上游 baseline 不含套餐余量模块；该能力的真实行为来源是 slTerminal 旧栈 `src-tauri/src/plan_balance/` 终态（旧栈提交 `c59f47f^`）。原因：避免把旧栈能力误记为上游能力。边界：追溯旧行为时以上述提交为准，不以 baseline 缺失为否定依据。
-- **版本线**：发布版本续 `0.3.0`；更新链对 `< 0.3.0` 一律视为需手动重装。原因：与既有用户感知连续。边界：版本线、安装器 AppId 与资产命名是发布后不可逆面。
+- **版本线**：发布版本续 `0.3.0`；更新链对 `< 0.3.0` 一律视为需手动重装。原因：与既有用户感知连续。边界：版本线、安装器 AppId 与资产命名是发布后不可逆面，具体合同见 `.claude/docs/release/packaging.md`。
 
 ### GPUI 补丁审计
 
@@ -47,7 +47,7 @@ gpui-component 的来源固定提交 `4ee9f274e990d6228e4f276f0a1e48f62f6a2048`�
 
 - 上游基线 commit 与旧栈来源提交作为证据锚点，不进入自动化断言。
 - GPUI 固定 rev、锁文件单一来源与补丁审计锚由 `GpuiPinTests` 机械核验。
-- 2026-10-26 真机验收（Windows 11 10.0.26300，当前固定 rev 的 debug 产物）：真实 GPUI 窗口非空上屏；首条 `Write-Output GPUI_FINAL_SMOKE_OK` 无 DA1 污染、首字符完整且输出正确；正常关窗后进程退出码为 0，未出现 `TerminalView` 实体泄漏。
+- 2026-10-26 真机验收（Windows 11 10.0.26300，当时代码固定 rev——Zed `398ddb60f3d188af95e3661b1b1de8be0cbebbd7`、gpui-kit `d71650dd3f99d89cffa243147ed4c2f103974401`——的 debug 产物）：真实 GPUI 窗口非空上屏；首条 `Write-Output GPUI_FINAL_SMOKE_OK` 无 DA1 污染、首字符完整且输出正确；正常关窗后进程退出码为 0，未出现 `TerminalView` 实体泄漏。
 - 旧栈删除的完整性由架构门禁与禁名门禁兜底：workspace 成员与依赖策略全等，旧品牌名不得出现在新增内容。
 
 ## 操作
