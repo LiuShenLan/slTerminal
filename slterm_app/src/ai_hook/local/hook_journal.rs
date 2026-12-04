@@ -111,7 +111,7 @@ impl HookJournal {
                     .ok_or_else(|| "hook journal path is not valid UTF-8".to_owned())?;
                 let backup = format!("{index}.before");
                 if let Some(before) = &plan.before {
-                    std::fs::write(root.join(&backup), before)
+                    crate::atomic_file::write(&root.join(&backup), before)
                         .map_err(|error| error.to_string())?;
                 }
                 let expected_after = plan.after.as_deref().map(|bytes| hex(&fingerprint(bytes)));

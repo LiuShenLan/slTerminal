@@ -100,6 +100,10 @@ jobs:
         shell: pwsh
         run: python scripts/check_test_registry.py full
 
+      - name: 代码红线门禁
+        shell: pwsh
+        run: python scripts/check_code_policy.py full
+
       - name: 许可清单核验
         shell: pwsh
         run: python scripts/check_licenses.py

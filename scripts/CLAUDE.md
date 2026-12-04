@@ -13,11 +13,12 @@
 - **禁名门禁**：本目录所有脚本与 iss 内的产品名只允许 `slTerminal` / `slterm`；提交前跑 `python scripts/check_brand_regress.py staged`。
 - **PowerShell 7**：本目录全部 `.ps1` 首行声明 `#Requires -Version 7`；5.1 下不保证解析语义，报错应明确指向版本而非晦涩语法错误。
 - **文档策略门禁**：新增/修改脚本不得在注释中引用过程编号、文档名或行号；提交前跑 `python scripts/check_doc_policy.py staged`。
+- **门禁白名单**：条目 = 路径 + 命中内容/次数 + 理由；脚本自测断言每条白名单当前仍命中，失配即 `allowlist-stale`；次数型白名单只减不增。原因：白名单自身会腐化，必须把失效条目变成红。边界：不使用目录级通配或带期限豁免；确需目录边界时写成显式平台路径常量并逐文件说明。
 
 ## 验收与测试
 
 - 钉测试（安装器参数化/清单/新鲜度/体积预算）由 `release.ps1` 自动执行；单跑入口 `scripts/tests/package-release.tests.ps1`。
-- 架构门禁：`python scripts/check_architecture.py [--base <commit>]`；CI 对 PR/push 传入变更基线，拒绝新增或增长债务。禁名门禁：`python scripts/check_brand_regress.py staged`；文档策略：`python scripts/check_doc_policy.py full`；文档一致性：`python scripts/check_doc_consistency.py full`；测试登记：`python scripts/check_test_registry.py full`；许可：`python scripts/check_licenses.py`；随包运行时：`python scripts/check_bundled_runtime.py`。
+- 架构门禁：`python scripts/check_architecture.py [--base <commit>]`；CI 对 PR/push 传入变更基线，拒绝新增或增长债务。禁名门禁：`python scripts/check_brand_regress.py staged`；文档策略：`python scripts/check_doc_policy.py full`；文档一致性：`python scripts/check_doc_consistency.py full`；测试登记：`python scripts/check_test_registry.py full`；代码红线：`python scripts/check_code_policy.py full`；许可：`python scripts/check_licenses.py`；随包运行时：`python scripts/check_bundled_runtime.py`。
 - 脚本门禁自测：`python -m unittest discover -s scripts/tests -p "test_*.py"`。
 - 发布链、体积预算与合规细节见 `.claude/docs/release/packaging.md`。
 

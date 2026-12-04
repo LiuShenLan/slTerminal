@@ -1,0 +1,165 @@
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT))
+
+from scripts import check_code_policy as policy
+
+
+class TempRepository:
+    def __init__(self, files):
+        self._temp = tempfile.TemporaryDirectory()
+        self.root = Path(self._temp.name)
+        for relative, content in files.items():
+            path = self.root / relative
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(content, encoding="utf-8")
+
+    def __enter__(self):
+        self._patch = patch.object(policy, "ROOT", self.root)
+        self._patch.start()
+        return self
+
+    def __exit__(self, *args):
+        self._patch.stop()
+        self._temp.cleanup()
+
+
+class CfgTests(unittest.TestCase):
+    def test_win32_in_business_cfg_is_rejected(self):
+        source = "#[cfg(windows)]\nfn f() {\n    windows_sys::Win32::System::x();\n}\n"
+        with TempRepository({"slterm_app/src/foo.rs": source}):
+            findings = policy.check_cfg_branches(["slterm_app/src/foo.rs"])
+        self.assertEqual(
+            findings,
+            [("slterm_app/src/foo.rs", 1, "cfg-win32", "业务模块的 cfg(windows) 含 Win32 调用")],
+        )
+
+    def test_std_metadata_branch_and_platform_file_are_allowed(self):
+        metadata = (
+            "#[cfg(windows)]\n"
+            "fn f(m: &Metadata) -> bool {\n"
+            "    use std::os::windows::fs::MetadataExt as _;\n"
+            "    m.file_attributes() & 0x400 != 0\n"
+            "}\n"
+        )
+        with TempRepository(
+            {
+                "slterm_app/src/foo.rs": metadata,
+                "slterm_app/src/tray.rs": "#[cfg(windows)]\nfn f() { windows_sys::x(); }\n",
+            }
+        ):
+            findings = policy.check_cfg_branches(
+                ["slterm_app/src/foo.rs", "slterm_app/src/tray.rs"]
+            )
+        self.assertEqual(findings, [])
+
+
+class ColorAndWriteTests(unittest.TestCase):
+    def test_component_color_is_rejected_but_theme_is_allowed(self):
+        color = "let c = gpui::hsla(0.1, 0.2, 0.3, 1.0);\n"
+        with TempRepository(
+            {
+                "slterm_app/src/app_shell/foo.rs": color,
+                "slterm_app/src/theme_library/theme.rs": color,
+            }
+        ):
+            findings = policy.check_colors(
+                ["slterm_app/src/app_shell/foo.rs", "slterm_app/src/theme_library/theme.rs"]
+            )
+        self.assertEqual(len(findings), 1)
+        self.assertEqual(findings[0][0], "slterm_app/src/app_shell/foo.rs")
+
+    def test_direct_write_is_rejected_unless_allowlisted(self):
+        write = "std::fs::write(path, bytes)?;\n"
+        with TempRepository(
+            {
+                "slterm_app/src/foo.rs": write,
+                "slterm_app/build/i18n.rs": write,
+            }
+        ):
+            findings = policy.check_writes(["slterm_app/src/foo.rs", "slterm_app/build/i18n.rs"])
+        self.assertEqual(
+            findings,
+            [("slterm_app/src/foo.rs", 1, "direct-write", "std::fs::write(path, bytes)?;")],
+        )
+
+    def test_test_modules_are_excluded_from_production_scan(self):
+        source = (
+            "fn production() {}\n"
+            "#[cfg(test)]\n"
+            "mod tests {\n"
+            "    fn helper() { std::fs::write(path, b\"x\"); }\n"
+            "}\n"
+        )
+        with TempRepository({"slterm_app/src/foo.rs": source}):
+            findings = policy.check_writes(["slterm_app/src/foo.rs"])
+        self.assertEqual(findings, [])
+
+
+class SecretTests(unittest.TestCase):
+    def test_realistic_secret_shape_is_rejected_and_placeholder_allowed(self):
+        with TempRepository(
+            {
+                "leak.txt": "sk-abcdefghijklmnopqrstuvwx\n",
+                "fixture.rs": "let token = \"sk-test-abcdefghijklmnop\";\n",
+            }
+        ):
+            findings = policy.check_secrets(["leak.txt", "fixture.rs"])
+        self.assertEqual(len(findings), 1)
+        self.assertEqual(findings[0][0], "leak.txt")
+
+
+class BlockingTests(unittest.TestCase):
+    def test_excess_blocking_call_is_reported(self):
+        source = "fn f() {\n    thread::sleep(x);\n    thread::sleep(y);\n}\n"
+        key = ("slterm_app/src/app_shell/foo.rs", "thread-sleep")
+        with TempRepository({"slterm_app/src/app_shell/foo.rs": source}):
+            with patch.dict(policy.BLOCK_ALLOWLIST, {key: (1, "test")}, clear=True):
+                findings = policy.check_blocking(["slterm_app/src/app_shell/foo.rs"])
+        self.assertEqual(
+            findings,
+            [("slterm_app/src/app_shell/foo.rs", 3, "foreground-block", "thread-sleep")],
+        )
+
+    def test_shrunk_allowlist_is_stale(self):
+        key = ("slterm_app/src/app_shell/foo.rs", "thread-sleep")
+        with TempRepository({"slterm_app/src/app_shell/foo.rs": "fn f() {}\n"}):
+            with patch.dict(policy.BLOCK_ALLOWLIST, {key: (1, "test")}, clear=True):
+                findings = policy.check_blocking(["slterm_app/src/app_shell/foo.rs"])
+        self.assertEqual(
+            findings,
+            [("slterm_app/src/app_shell/foo.rs", 1, "allowlist-stale", "thread-sleep 0<1")],
+        )
+
+
+class AllowlistTests(unittest.TestCase):
+    def test_stale_write_allowlist_is_reported(self):
+        with TempRepository({"other.rs": "fn f() {}\n"}):
+            with patch.dict(
+                policy.WRITE_ALLOWLIST,
+                {"missing.rs": ("fs::write", "test")},
+                clear=True,
+            ):
+                with patch.dict(policy.CFG_ALLOWLIST, {}, clear=True):
+                    findings = policy.check_write_allowlist(["other.rs"])
+        self.assertEqual(
+            findings,
+            [
+                (
+                    "scripts/check_code_policy.py",
+                    1,
+                    "allowlist-stale",
+                    "missing.rs:fs::write",
+                )
+            ],
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()
