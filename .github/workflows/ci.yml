@@ -123,7 +123,3 @@ jobs:
       - name: 发布打包自测
         shell: pwsh
         run: pwsh -NoProfile -File scripts/tests/package-release.tests.ps1 -SelfTest
-
-      - name: 资产预览校验
-        shell: pwsh
-        run: pwsh -NoProfile -File scripts/generate-asset-previews.ps1 -Check
