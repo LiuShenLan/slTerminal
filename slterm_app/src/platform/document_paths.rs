@@ -59,7 +59,10 @@ fn first_link_prefix(path: &std::path::Path) -> Option<CanonicalPath> {
         }
         match std::fs::symlink_metadata(&prefix) {
             Ok(metadata) => {
-                if crate::platform::file_operations::is_reparse_point(&metadata) {
+                // 只有名称代理类 reparse 点按链接授权；云占位等其余类型保持普通路径语义。
+                if crate::platform::file_operations::is_reparse_point(&metadata)
+                    && crate::platform::file_operations::is_name_surrogate_link(&prefix)
+                {
                     return CanonicalPath::new(prefix).ok();
                 }
             }

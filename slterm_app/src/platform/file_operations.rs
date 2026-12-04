@@ -299,6 +299,11 @@ fn read_reparse_data(path: &Path) -> io::Result<Vec<u8>> {
     Ok(buffer)
 }
 
+/// 是否为名称代理类链接（symlink／junction）；其他 reparse 点不按链接授权。
+pub(crate) fn is_name_surrogate_link(path: &Path) -> bool {
+    read_reparse_data(path).is_ok()
+}
+
 /// 设置目标条目的 reparse 数据；目标必须是已创建的空对象。
 fn write_reparse_data(path: &Path, data: &[u8]) -> io::Result<()> {
     use std::os::windows::fs::OpenOptionsExt as _;
