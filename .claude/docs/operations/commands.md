@@ -18,6 +18,7 @@
 - **文档一致性门禁**：`python scripts/check_doc_consistency.py full`；校验链接与锚点、路径与符号引用、文档结构、术语表交叉引用、文档地图、vendor 提交锚与命令事实。
 - **测试登记门禁**：`python scripts/check_test_registry.py full`；运行时跳过、`SLTERM_TEST_*` 门控与 `#[ignore]` 必须在豁免表条件跳过节登记。
 - **代码红线门禁**：`python scripts/check_code_policy.py full`；校验业务模块 `cfg(windows)` 内无 Win32 调用、组件无硬编码颜色、文件写盘走白名单、凭据形态与前台阻塞白名单。
+- **本地聚合门禁**：`python scripts/check_all.py`；串行运行上述全部 Python 静态门禁；CI 仍分步执行以保留失败归因。
 - **许可核验**：`python scripts/check_licenses.py`；随包字体与 ConPTY 资产必须有许可文本与版权行。
 - **随包运行时核验**：`python scripts/check_bundled_runtime.py`；固定 `slterm_terminal/vendor/conpty` 二进制 SHA256 与 x64 PE 架构。
 - **依赖审计**：`cargo audit`（CI 常驻）；漏洞必须修复，告警按 `audit.toml` 策略分类。

@@ -40,6 +40,13 @@ RULES = (
     ("line-ref", re.compile(r"\b[\w./\\-]+\.(?:rs|md|py|ps1|toml|iss|json|ts):\d{1,5}\b")),
     ("dead-doc", re.compile(r"\.claude/adr\.md|\.claude/test-exemptions\.md|\.claude/rules/|architecture/notes|docs/FIX-PLAN\.md|docs/REFACTOR-ISSUES\.md")),
     ("doc-ref-in-code", re.compile(r"CLAUDE\.md|\.claude/docs/|GLOSSARY\.md|release-notes/")),
+    (
+        "snapshot-count",
+        re.compile(
+            r"(?:\d+|[一二三四五六七八九十]+)\s*(?:个|种|类)\s*"
+            r"(?:变体|状态(?!栏|机|行)|字段|成员)"
+        ),
+    ),
 )
 
 ALLOW_TOKENS = {"C0", "C1", "R100"}
@@ -113,6 +120,9 @@ def should_flag(rule: str, token: str, text: str, is_code: bool) -> bool:
     if rule == "doc-ref-in-code":
         # 依赖策略文件不是文档，允许出现在注释中。
         return "dependencies.toml" not in text and "file-budgets.txt" not in text
+    if rule == "snapshot-count":
+        # 结构性计数只在文档中禁止；代码注释里的计数不承载文档事实。
+        return not is_code
     return True
 
 

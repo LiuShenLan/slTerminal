@@ -73,7 +73,7 @@ workspace 成员、ownership、类型锚点、错误信封、数据目录与命�
 - 构建：`cargo build -p slterm --bin slterm -p slterm_hook --bin slterm-hook`；验收用 `target/debug/slterm.exe` 实测，不走交互式 dev 模式。
 - 定向测试：`cargo test -p <package> --test lib_tests <filter> -- --test-threads=1`（包名与目录名不一定相同）。
 - 静态检查：`cargo clippy --workspace --all-targets`；`cargo fmt --all -- --check`。
-- 门禁：`python scripts/check_doc_policy.py full`；`python scripts/check_brand_regress.py staged`。
+- 门禁：`python scripts/check_all.py`（本地聚合全部 Python 静态门禁）；CI 分步执行以保留失败归因。
 - 完整命令矩阵见 `.claude/docs/operations/commands.md`。
 
 ## 发布

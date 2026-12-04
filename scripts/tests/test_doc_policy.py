@@ -35,6 +35,14 @@ class RuleTests(unittest.TestCase):
         self.assertIn("dead-doc", self.rules("见 .claude/adr.md"))
         self.assertIn("dead-doc", self.rules("见 architecture/notes/x.md"))
 
+    def test_structural_counts_are_rejected_in_documents(self):
+        self.assertIn("snapshot-count", self.rules("共 8 个变体"))
+        self.assertIn("snapshot-count", self.rules("五个状态"))
+        self.assertNotIn("snapshot-count", self.rules("8 个变体", is_code=True))
+        self.assertNotIn("snapshot-count", self.rules("64 个存活 PTY 上限"))
+        self.assertNotIn("snapshot-count", self.rules("五种材质"))
+        self.assertNotIn("snapshot-count", self.rules("只允许一个 AgentRoot"))
+
     def test_allowlisted_technical_tokens_do_not_fire(self):
         self.assertFalse(self.rules("C0 控制字符 与 R100 git 状态"))
         self.assertFalse(self.rules("L2 范数"))
