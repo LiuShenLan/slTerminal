@@ -1,0 +1,215 @@
+//! 导航树项目下的 agent 页签行：运行状态、过滤与命令边界实时更新。
+
+use super::*;
+use crate::ai_agents::AgentStatus;
+use crate::gpui_terminal::PaneId;
+use slterm_workspace::SideViewId;
+
+fn nav_agent_rows(root: &Entity<AppRoot>, cx: &TestAppContext) -> Vec<Vec<(String, AgentStatus)>> {
+    let view = root.read_with(cx, |root, _| {
+        root.side_views.instance(SideViewId::Nav).cloned().unwrap()
+    });
+    view.read_with(cx, |view, _| {
+        view.nav
+            .as_ref()
+            .unwrap()
+            .projects
+            .iter()
+            .map(|project| {
+                project
+                    .agents
+                    .iter()
+                    .map(|agent| (agent.title.clone(), agent.status))
+                    .collect()
+            })
+            .collect()
+    })
+}
+
+#[gpui::test]
+fn nav_lists_running_agents_and_updates_on_command_boundaries(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let (root, mut window, _) = open_root(cx);
+    add_project(&root, &mut window, PROJECT_A, temp.path().to_str().unwrap());
+    let panel = new_terminal(&root, &mut window, PROJECT_A, GROUP_A, TERMINAL_A);
+    let pane = PaneId(panel.sequence());
+    let terminal = root.read_with(cx, |root, cx| {
+        root.terminal_panel(project_id(PROJECT_A), terminal_id(TERMINAL_A), cx)
+            .unwrap()
+            .1
+    });
+    window.update(|_, cx| {
+        terminal.update(cx, |view, cx| {
+            view.feed_event_for_test(TermEvent::Title("Claude Code".to_owned()), cx);
+        });
+    });
+    root.update(cx, |root, cx| {
+        root.agents.command_started(pane, Some("claude"));
+        root.sync_nav_rows(cx);
+    });
+    let _view = super::nav::open_nav(&root, &mut window, cx);
+
+    assert_eq!(
+        nav_agent_rows(&root, cx),
+        vec![vec![("Claude Code".to_owned(), AgentStatus::Working)]],
+        "运行中的 agent 必须出现在所属项目下"
+    );
+    draw_frame(&mut window);
+    assert!(
+        window.debug_bounds("nav-agent-0-0").is_some(),
+        "agent 子行必须绘制"
+    );
+    assert!(
+        window.debug_bounds("nav-agent-status-0-0").is_some(),
+        "运行状态点必须绘制"
+    );
+
+    window.update(|_, cx| {
+        terminal.update(cx, |view, cx| {
+            view.feed_event_for_test(TermEvent::Title("Claude Code · plan".to_owned()), cx);
+        });
+    });
+    root.update(cx, |root, cx| root.sync_nav_rows(cx));
+    draw_frame(&mut window);
+    assert_eq!(
+        nav_agent_rows(&root, cx)[0][0].0,
+        "Claude Code · plan",
+        "标题变化必须实时同步到导航"
+    );
+
+    root.update(cx, |root, cx| {
+        root.agents.command_finished(pane);
+        root.sync_nav_rows(cx);
+    });
+    draw_frame(&mut window);
+    assert!(
+        nav_agent_rows(&root, cx)[0].is_empty(),
+        "命令结束后不得继续显示 agent 行"
+    );
+    assert!(window.debug_bounds("nav-agent-0-0").is_none());
+}
+
+#[gpui::test]
+fn nav_agent_rows_filter_by_agent_title(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let (root, mut window, _) = open_root(cx);
+    add_project(&root, &mut window, PROJECT_A, temp.path().to_str().unwrap());
+    let panel = new_terminal(&root, &mut window, PROJECT_A, GROUP_A, TERMINAL_A);
+    let pane = PaneId(panel.sequence());
+    let terminal = root.read_with(cx, |root, cx| {
+        root.terminal_panel(project_id(PROJECT_A), terminal_id(TERMINAL_A), cx)
+            .unwrap()
+            .1
+    });
+    window.update(|_, cx| {
+        terminal.update(cx, |view, cx| {
+            view.feed_event_for_test(TermEvent::Title("Claude Code".to_owned()), cx);
+        });
+    });
+    root.update(cx, |root, cx| {
+        root.agents.command_started(pane, Some("claude"));
+        root.sync_nav_rows(cx);
+    });
+    let view = super::nav::open_nav(&root, &mut window, cx);
+
+    window.update(|_, cx| {
+        view.update(cx, |view, cx| view.nav_set_filter("claude".to_owned(), cx));
+    });
+    draw_frame(&mut window);
+    assert!(window.debug_bounds("nav-agent-0-0").is_some());
+
+    window.update(|_, cx| {
+        view.update(cx, |view, cx| view.nav_set_filter("zzz".to_owned(), cx));
+    });
+    draw_frame(&mut window);
+    assert!(window.debug_bounds("nav-agent-0-0").is_none());
+    assert!(window.debug_bounds("nav-filter-empty").is_some());
+}
+
+#[gpui::test]
+fn nav_lists_agents_of_hidden_projects(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let (root, mut window, _) = open_root(cx);
+    add_project(&root, &mut window, PROJECT_A, temp.path().to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_B, temp.path().to_str().unwrap());
+    let panel = new_terminal(&root, &mut window, PROJECT_A, GROUP_A, TERMINAL_A);
+    let pane = PaneId(panel.sequence());
+    let terminal = root.read_with(cx, |root, cx| {
+        root.terminal_panel(project_id(PROJECT_A), terminal_id(TERMINAL_A), cx)
+            .unwrap()
+            .1
+    });
+    window.update(|_, cx| {
+        terminal.update(cx, |view, cx| {
+            view.feed_event_for_test(TermEvent::Title("Claude Code".to_owned()), cx);
+        });
+    });
+    root.update(cx, |root, cx| {
+        root.agents.command_started(pane, Some("claude"));
+        root.sync_nav_rows(cx);
+    });
+    super::nav::open_nav(&root, &mut window, cx);
+    draw_frame(&mut window);
+    assert!(
+        window.debug_bounds("nav-agent-0-0").is_some(),
+        "隐藏项目中的运行 agent 仍须可见"
+    );
+}
+
+#[gpui::test]
+fn nav_agent_row_click_activates_project_tab(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let (root, mut window, _) = open_root(cx);
+    add_project(&root, &mut window, PROJECT_A, temp.path().to_str().unwrap());
+    let panel = new_terminal(&root, &mut window, PROJECT_A, GROUP_A, TERMINAL_A);
+    let pane = PaneId(panel.sequence());
+    let terminal = root.read_with(cx, |root, cx| {
+        root.terminal_panel(project_id(PROJECT_A), terminal_id(TERMINAL_A), cx)
+            .unwrap()
+            .1
+    });
+    window.update(|_, cx| {
+        terminal.update(cx, |view, cx| {
+            view.feed_event_for_test(TermEvent::Title("Claude Code".to_owned()), cx);
+        });
+    });
+    root.update(cx, |root, cx| {
+        root.agents.command_started(pane, Some("claude"));
+        root.sync_nav_rows(cx);
+    });
+    new_terminal(&root, &mut window, PROJECT_A, GROUP_A, TERMINAL_B);
+    super::nav::open_nav(&root, &mut window, cx);
+    draw_frame(&mut window);
+
+    let target = ViewKey::Terminal {
+        project_id: project_id(PROJECT_A),
+        terminal_id: terminal_id(TERMINAL_A),
+    };
+    let active_view = |root: &Entity<AppRoot>, cx: &TestAppContext| -> Option<ViewKey> {
+        root.read_with(cx, |root, _| {
+            Some(
+                root.snapshot()
+                    .registry()
+                    .project(project_id(PROJECT_A))
+                    .unwrap()
+                    .layout()
+                    .group(group_id(GROUP_A))
+                    .unwrap()
+                    .active()
+                    .clone(),
+            )
+        })
+    };
+    assert_ne!(active_view(&root, cx), Some(target.clone()));
+
+    let bounds = window.debug_bounds("nav-agent-0-0").unwrap();
+    window.simulate_mouse_down(bounds.center(), MouseButton::Left, Modifiers::default());
+    window.simulate_mouse_up(bounds.center(), MouseButton::Left, Modifiers::default());
+    window.run_until_parked();
+    draw_frame(&mut window);
+    assert_eq!(
+        active_view(&root, cx),
+        Some(target),
+        "点击 agent 子行必须激活对应页签"
+    );
+}

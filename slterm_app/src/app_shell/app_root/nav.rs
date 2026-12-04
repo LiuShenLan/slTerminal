@@ -4,27 +4,24 @@
 //! `remove_project`），不在视图内复制守卫、布局或关闭逻辑。
 
 use crate::app_shell::ui_scale as ui;
-use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, AppContext as _, Context, DismissEvent, FocusHandle, Focusable as _,
-    InteractiveElement as _, IntoElement, MouseButton, ParentElement as _,
-    StatefulInteractiveElement as _, Styled as _, Subscription, Window, anchored, deferred, div,
-    point,
+    InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Styled as _,
+    Subscription, Window, anchored, deferred, div, point,
 };
 use gpui_component::ActiveTheme as _;
-use gpui_component::input::{Input, InputEvent, InputState};
+use gpui_component::input::{InputEvent, InputState};
 use gpui_component::menu::{PopupMenu, PopupMenuItem};
 use slterm_path::CanonicalPath;
-use slterm_workspace::{ProjectId, ProjectRootStatus};
+use slterm_workspace::{ProjectId, ProjectRootStatus, RunIntent, TerminalId, ViewKey};
 
 use super::AppRoot;
-use super::nav_header::{
-    NavFilterState, nav_add_button, nav_empty_state, nav_filter_empty_state, nav_row_matches,
-};
+use super::nav_agents;
+use super::nav_agents::{NavAgentRow, NavProjectSync};
+use super::nav_header::NavFilterState;
 use super::navigation::{self, deepest_project_for_cwd};
 use super::side_view::SideView;
 use super::task_service::{CancellationToken, TaskId};
-use crate::app_shell::theme::SidebarColors as _;
 use crate::i18n::Message;
 
 pub(super) struct NavProjectRow {
@@ -33,6 +30,10 @@ pub(super) struct NavProjectRow {
     pub(super) active: bool,
     /// 启动探测得到的根状态：非就绪行显示徽标与直接重定位入口。
     pub(super) root_status: ProjectRootStatus,
+    /// 项目根的展示路径；项目行 tooltip 使用，不参与项目身份。
+    pub(super) root_display: String,
+    /// 该项目下当前运行的 agent 页签；按布局顺序排列。
+    pub(super) agents: Vec<nav_agents::NavAgentRow>,
 }
 
 pub(super) struct NavRuntime {
@@ -50,7 +51,7 @@ pub(super) struct NavRuntime {
 
 pub(super) struct NavRenameState {
     pub(super) project_id: ProjectId,
-    input: gpui::Entity<InputState>,
+    pub(super) input: gpui::Entity<InputState>,
     _subscription: Subscription,
     /// 真实失焦取消；进入编辑时的还焦链抖动不触发。
     _blur: Subscription,
@@ -92,218 +93,6 @@ impl NavRuntime {
     }
 }
 
-/// 项目行 + 移除按钮；点击项目激活，点击 × 走统一移除命令。
-pub(super) fn render_nav(
-    view: &mut SideView,
-    window: &mut Window,
-    cx: &mut Context<'_, SideView>,
-) -> gpui::AnyElement {
-    if view.nav.is_none() {
-        return div().size_full().into_any_element();
-    }
-    view.ensure_nav_filter_input(window, cx);
-    let Some(runtime) = &view.nav else {
-        return div().size_full().into_any_element();
-    };
-    let adding = runtime.adding;
-    let rename = runtime
-        .rename
-        .as_ref()
-        .map(|rename| (rename.project_id, rename.input.clone()));
-    let filter_input = runtime.filter.as_ref().map(|filter| filter.input.clone());
-    let scroll = runtime.scroll.clone();
-    let scroll_active = runtime.scroll_active;
-    let projects_empty = runtime.projects.is_empty();
-    let language = cx.global::<crate::app_shell::config::Settings>().language;
-    let query = runtime.filter_query.trim().to_lowercase();
-    let rows = runtime
-        .projects
-        .iter()
-        .filter(|row| nav_row_matches(&row.display_name, &query))
-        .map(|row| {
-            (
-                row.id,
-                row.display_name.clone(),
-                row.active,
-                row.root_status,
-            )
-        })
-        .collect::<Vec<_>>();
-
-    let mut panel = div()
-        .id("nav-panel")
-        .flex()
-        .flex_col()
-        .size_full()
-        .min_h_0()
-        .debug_selector(|| "nav-panel".to_owned());
-    let title = language.text(Message::SidebarNavProjectsTitle).to_owned();
-    panel = panel.child(
-        div()
-            .debug_selector(|| "nav-header".to_owned())
-            .h(ui::px(super::sidebar_ui::SIDEBAR_HEADER_HEIGHT))
-            .px(ui::px(super::sidebar_ui::SIDEBAR_HEADER_PADDING_X))
-            .flex_shrink_0()
-            .flex()
-            .items_center()
-            .justify_between()
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(title),
-            )
-            .child(nav_add_button(
-                language.text(Message::SidebarNavAddProject).to_owned(),
-                adding,
-                window,
-                cx,
-            )),
-    );
-    if let Some(input) = filter_input {
-        panel = panel.child(
-            div()
-                .debug_selector(|| "nav-filter".to_owned())
-                .px_2()
-                .pb_1()
-                .flex_shrink_0()
-                .child(Input::new(&input).w_full()),
-        );
-    }
-    if rows.is_empty() {
-        panel = panel.child(if projects_empty {
-            nav_empty_state(language, adding, window, cx)
-        } else {
-            nav_filter_empty_state(language, cx)
-        });
-    } else {
-        if scroll_active {
-            if let Some(index) = rows.iter().position(|row| row.2) {
-                scroll.scroll_to_item(index);
-            }
-            if let Some(runtime) = view.nav.as_mut() {
-                runtime.scroll_active = false;
-            }
-        }
-        let mut list = div()
-            .id("nav-list")
-            .debug_selector(|| "nav-list".to_owned())
-            .flex()
-            .flex_col()
-            .flex_grow(1.0)
-            .min_h_0()
-            .overflow_y_scroll()
-            .track_scroll(&scroll)
-            .text_sm();
-        for (index, (id, display_name, active, root_status)) in rows.into_iter().enumerate() {
-            let editing = rename
-                .as_ref()
-                .filter(|(project, _)| *project == id)
-                .map(|(_, input)| input.clone());
-            let mut row = div()
-                .id(("nav-project", index))
-                .debug_selector(move || format!("nav-project-{index}"))
-                .h(ui::px(24.0))
-                .px_2()
-                .flex()
-                .items_center()
-                .rounded_sm()
-                .when(active, |element| {
-                    element
-                        .bg(cx.theme().sidebar_selected_bg())
-                        .text_color(cx.theme().foreground)
-                })
-                .when(!active, |element| {
-                    element
-                        .text_color(cx.theme().muted_foreground)
-                        .hover(|element| element.bg(cx.theme().sidebar_hover_bg()))
-                })
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(move |view, _, window, cx| {
-                        view.nav_activate(id, window, cx);
-                    }),
-                )
-                .on_mouse_down(
-                    MouseButton::Right,
-                    cx.listener(move |view, event: &gpui::MouseDownEvent, window, cx| {
-                        view.nav_open_project_menu(id, Some(event.position), window, cx);
-                    }),
-                );
-            if let Some(input) = editing {
-                row = row.child(Input::new(&input).w_full());
-            } else {
-                row = row.child(super::sidebar_ui::truncated_label(
-                    format!("nav-label-{index}"),
-                    display_name.clone(),
-                    Some(display_name),
-                ));
-                if root_status != ProjectRootStatus::Ready {
-                    // 状态徽标与直接重定位入口：不把处理方式只藏在右键菜单。
-                    let (status_text, status_color) = match root_status {
-                        ProjectRootStatus::RelocationRequired => (
-                            language.text(Message::NavRootRelocationRequired),
-                            cx.theme().warning,
-                        ),
-                        ProjectRootStatus::Inaccessible => (
-                            language.text(Message::NavRootInaccessible),
-                            cx.theme().danger,
-                        ),
-                        ProjectRootStatus::Ready => unreachable!(),
-                    };
-                    row = row
-                        .child(
-                            div()
-                                .debug_selector(move || format!("nav-root-status-{index}"))
-                                .px_1()
-                                .text_xs()
-                                .text_color(status_color)
-                                .child(status_text),
-                        )
-                        .child(
-                            div()
-                                .id(("nav-relocate", index))
-                                .px_1()
-                                .cursor_pointer()
-                                .text_xs()
-                                .aria_label(language.text(Message::NavRootRelocate))
-                                .debug_selector(move || format!("nav-relocate-{index}"))
-                                .on_mouse_down(
-                                    MouseButton::Left,
-                                    cx.listener(move |view, _, window, cx| {
-                                        // 重定位按钮独占命中：不得把同一点击升级为项目激活。
-                                        cx.stop_propagation();
-                                        view.nav_relocate(id, window, cx);
-                                    }),
-                                )
-                                .child(language.text(Message::NavRootRelocate)),
-                        );
-                }
-                row = row.child(
-                    div()
-                        .id(("nav-remove", index))
-                        .px_1()
-                        .cursor_pointer()
-                        .aria_label(language.text(Message::SidebarNavRemoveProject))
-                        .debug_selector(move || format!("nav-remove-{index}"))
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(move |view, _, window, cx| {
-                                // 移除按钮独占命中：不得把同一点击升级为项目激活。
-                                cx.stop_propagation();
-                                view.nav_remove(id, window, cx);
-                            }),
-                        )
-                        .child("×"),
-                );
-            }
-            list = list.child(row);
-        }
-        panel = panel.child(list);
-    }
-    panel.into_any_element()
-}
-
 impl SideView {
     pub(super) fn ensure_nav(&mut self) {
         if self.nav.is_none() {
@@ -313,7 +102,7 @@ impl SideView {
 
     pub(super) fn nav_set_projects(
         &mut self,
-        projects: Vec<(ProjectId, String, bool, ProjectRootStatus)>,
+        projects: Vec<NavProjectSync>,
         cx: &mut Context<'_, Self>,
     ) {
         let Some(runtime) = &mut self.nav else {
@@ -321,11 +110,13 @@ impl SideView {
         };
         runtime.projects = projects
             .into_iter()
-            .map(|(id, display_name, active, root_status)| NavProjectRow {
-                id,
-                display_name,
-                active,
-                root_status,
+            .map(|project| NavProjectRow {
+                id: project.id,
+                display_name: project.display_name,
+                active: project.active,
+                root_status: project.root_status,
+                root_display: project.root_display,
+                agents: project.agents,
             })
             .collect();
         if runtime.rename.as_ref().is_some_and(|rename| {
@@ -455,7 +246,7 @@ impl SideView {
         });
     }
 
-    fn nav_open_project_menu(
+    pub(super) fn nav_open_project_menu(
         &mut self,
         id: ProjectId,
         position: Option<gpui::Point<gpui::Pixels>>,
@@ -477,7 +268,12 @@ impl SideView {
         });
     }
 
-    fn nav_activate(&mut self, id: ProjectId, window: &mut Window, cx: &mut Context<'_, Self>) {
+    pub(super) fn nav_activate(
+        &mut self,
+        id: ProjectId,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
         let Some(root_handle) = self.root_handle.clone() else {
             return;
         };
@@ -491,8 +287,32 @@ impl SideView {
         });
     }
 
+    pub(super) fn nav_activate_agent(
+        &mut self,
+        terminal_id: TerminalId,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let Some(root_handle) = self.root_handle.clone() else {
+            return;
+        };
+        let window_handle = window.window_handle();
+        cx.defer(move |cx| {
+            let _ = window_handle.update(cx, |_, window, cx| {
+                let _ = root_handle.update(cx, |root, cx| {
+                    let _ = root.handle_nav_activate_terminal(terminal_id, window, cx);
+                });
+            });
+        });
+    }
+
     /// 导航行直接重定位：复用既有目录选择与提交链。
-    fn nav_relocate(&mut self, id: ProjectId, window: &mut Window, cx: &mut Context<'_, Self>) {
+    pub(super) fn nav_relocate(
+        &mut self,
+        id: ProjectId,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
         let Some(root_handle) = self.root_handle.clone() else {
             return;
         };
@@ -506,7 +326,12 @@ impl SideView {
         });
     }
 
-    fn nav_remove(&mut self, id: ProjectId, window: &mut Window, cx: &mut Context<'_, Self>) {
+    pub(super) fn nav_remove(
+        &mut self,
+        id: ProjectId,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
         let Some(root_handle) = self.root_handle.clone() else {
             return;
         };
@@ -597,32 +422,80 @@ impl AgentHistoryAttributionCache {
 impl AppRoot {
     /// 项目列表同步：名称与活跃项来自唯一快照。
     pub(super) fn sync_nav_projects(&mut self, cx: &mut Context<'_, Self>) {
-        if let Some(view) = self
+        self.sync_nav_rows(cx);
+        self.sync_agent_history(cx);
+    }
+
+    /// 导航行同步：项目快照、agent 生命周期与终端标题变化共用这一入口。
+    pub(super) fn sync_nav_rows(&mut self, cx: &mut Context<'_, Self>) {
+        let Some(view) = self
             .side_views
             .instance(slterm_workspace::SideViewId::Nav)
             .cloned()
-        {
-            let active = self.snapshot.registry().active();
-            let projects = self
-                .snapshot
-                .registry()
-                .projects()
-                .iter()
-                .map(|project| {
-                    (
-                        project.id(),
-                        project.display_name().to_owned(),
-                        Some(project.id()) == active,
-                        project.root_status(),
-                    )
-                })
-                .collect::<Vec<_>>();
-            view.update(cx, |view, cx| {
-                view.ensure_nav();
-                view.nav_set_projects(projects, cx);
-            });
-        }
-        self.sync_agent_history(cx);
+        else {
+            return;
+        };
+        let active = self.snapshot.registry().active();
+        let projects = self
+            .snapshot
+            .registry()
+            .projects()
+            .iter()
+            .map(|project| {
+                let project_id = project.id();
+                let layout = project.layout();
+                let mut terminal_views = Vec::new();
+                for group_id in layout.group_ids() {
+                    if let Some(group) = layout.group(group_id) {
+                        for view in group.views() {
+                            if matches!(view, ViewKey::Terminal { .. }) {
+                                terminal_views.push(view.clone());
+                            }
+                        }
+                    }
+                }
+                let agents = terminal_views
+                    .iter()
+                    .filter_map(|view_key| {
+                        let ViewKey::Terminal { terminal_id, .. } = view_key else {
+                            return None;
+                        };
+                        let record = self.snapshot.terminal(*terminal_id)?;
+                        if record.run_intent() == RunIntent::Exited {
+                            return None;
+                        }
+                        let panel_id = self.panel_for_view(project_id, view_key, cx).ok()?;
+                        let host = self
+                            .agents
+                            .host(crate::gpui_terminal::PaneId(panel_id.sequence()))?;
+                        if host.program().is_none() {
+                            return None;
+                        }
+                        Some(NavAgentRow {
+                            terminal_id: *terminal_id,
+                            title: self.tab_display_title(view_key, &terminal_views, cx),
+                            status: self.terminal_agent_status(*terminal_id, cx),
+                        })
+                    })
+                    .collect();
+                NavProjectSync {
+                    id: project_id,
+                    display_name: project.display_name().to_owned(),
+                    active: Some(project_id) == active,
+                    root_status: project.root_status(),
+                    root_display: project
+                        .root()
+                        .as_path()
+                        .to_string_lossy()
+                        .replace('\\', "/"),
+                    agents,
+                }
+            })
+            .collect::<Vec<_>>();
+        view.update(cx, |view, cx| {
+            view.ensure_nav();
+            view.nav_set_projects(projects, cx);
+        });
     }
 
     /// 导航激活入口：与命令目录共用同一激活链。
@@ -633,6 +506,22 @@ impl AppRoot {
         cx: &mut Context<'_, Self>,
     ) -> Result<(), super::commands::AppRootError> {
         self.activate_project(id, window, cx)
+    }
+
+    /// 导航 agent 子行入口：先激活项目，再复用统一终端激活链。
+    pub(super) fn handle_nav_activate_terminal(
+        &mut self,
+        terminal_id: TerminalId,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) -> Result<(), super::commands::AppRootError> {
+        let project_id = self
+            .snapshot
+            .terminal(terminal_id)
+            .map(|record| record.project_id())
+            .ok_or(super::commands::AppRootError::MissingPanel)?;
+        self.activate_project(project_id, window, cx)?;
+        self.activate_terminal(terminal_id, window, cx)
     }
 
     /// 导航移除入口：与项目关闭共用同一守卫、删除意图与持久阶段。

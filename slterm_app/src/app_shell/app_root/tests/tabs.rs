@@ -382,10 +382,6 @@ fn tab_titles_use_human_labels(cx: &mut TestAppContext) {
             .unwrap()
             .1
     });
-    let view = ViewKey::Terminal {
-        project_id: project_id(PROJECT_A),
-        terminal_id: terminal_id(TERMINAL_A),
-    };
     window.update(|_, cx| {
         terminal.update(cx, |view, _| view.title.clear());
     });

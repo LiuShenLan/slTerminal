@@ -101,6 +101,7 @@ impl AppRoot {
                 view.update(cx, |view, cx| view.restore_title_after_agent(cx));
             }
         }
+        self.sync_nav_rows(cx);
         cx.notify();
     }
 
@@ -159,6 +160,7 @@ impl AppRoot {
         } else {
             self.agents.command_finished(pane_id);
         }
+        self.sync_nav_rows(cx);
         let agent = self.agents.session_agent(pane_id);
         let current = self
             .snapshot
@@ -185,7 +187,10 @@ impl AppRoot {
         cx: &mut Context<'_, Self>,
     ) {
         match event {
-            TerminalViewEvent::TitleChanged => cx.notify(),
+            TerminalViewEvent::TitleChanged => {
+                cx.notify();
+                self.sync_nav_rows(cx);
+            }
             TerminalViewEvent::Exited => {
                 let Some(terminal_id) = self.terminal_identity(panel_id, cx) else {
                     return;
@@ -201,6 +206,7 @@ impl AppRoot {
                     }
                     Err(error) => log::warn!("终端退出状态提交失败: {error}"),
                 }
+                self.sync_nav_rows(cx);
             }
             // 退出横幅按钮与快捷键共用同一重连命令；失败原因由视图横幅承载。
             TerminalViewEvent::ContextMenuRequested { position } => {

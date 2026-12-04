@@ -1026,7 +1026,7 @@ impl Render for SideView {
             SideViewId::AgentHistory => {
                 Some(super::agent_history::render_agent_history(self, window, cx))
             }
-            SideViewId::Nav => Some(super::nav::render_nav(self, window, cx)),
+            SideViewId::Nav => Some(super::nav_render::render_nav(self, window, cx)),
         };
         div()
             .size_full()
