@@ -1,4 +1,4 @@
-//! ManagedOperationJournal 的持久状态、步骤事实与恢复边界。
+//! ManagedJournal 的持久状态、步骤事实与恢复边界。
 
 use std::collections::BTreeSet;
 use std::fmt;
