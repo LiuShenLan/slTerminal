@@ -11,11 +11,11 @@
 - **COM 生命周期红线**：WinRT 对象必须先于 `CoUninitialize` 释放（反序真机实测 0xc0000005）；worker 收尾与 `show_sync` 同序。
 - **时长映射**：`notification_duration` 在组装 xml 的 worker 处读取；设置只暴露 Default／Short／Long，Default 不写 `duration` 属性，Short → `short`、Long → `long`（WinRT toast 只有 short/long，无常驻档；应用内常驻语义不由此设置表达）。旧持久值在值模型解析时封闭迁移：5／10 秒归档 Short，30／90 秒与 persistent 归档 Long，未知值回默认；设置页不显示秒数或常驻选项。
 - **测试隔离**：`cfg(test)` 构建短路真实投递（`show`/`dispatch`），系统面由 `.claude/docs/testing/exemptions.md` 登记、`notify-test` 诊断命令与人工 smoke 兜底。
-- **图标资产**：IconUri 只认 exe 旁 `assets/app-icon.png`（与窗口／exe 图标同一母版），不再探测数据目录或历史散落文件名；缺失时不写 logo。原因：Toast、窗口与安装器必须共享同一视觉来源。边界：本模块只发现路径并写 IconUri，不负责生成或嵌入资产。
+- **图标资产**：IconUri 只认 exe 旁 `assets/app-icon.png`（与窗口／exe 图标同一母版）；缺失时不写 logo。原因：Toast、窗口与安装器必须共享同一视觉来源。边界：本模块只发现路径并写 IconUri，不负责生成或嵌入资产。
 
 ## 验收与测试
 
-- 定向测试：`cargo test -p slterm --test lib_tests <filter> -- --test-threads=1`；禁止 `--lib` 或裸 filter 直打默认 lib target。
+- 命令见 `.claude/docs/operations/commands.md`。
 - 漏斗策略单元层全量：前台门控、闪烁先行、全局与 pane 节流、失败 episode、截断、时长 XML 映射（`notification_tests`）。
 - 真实系统投递、AUMID 生效与视觉呈现由构建产物人工 smoke 兜底，边界见 `.claude/docs/testing/exemptions.md`。
 

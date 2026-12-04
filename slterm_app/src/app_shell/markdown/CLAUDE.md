@@ -4,7 +4,7 @@
 
 ## 决策与红线
 
-- **单向安全链**：SVG 先经 core 白名单 XML 投影，再由禁用外部图片、字体和网络的光栅化器输出静态像素；源 XML 不进入视图。本地图片只经 `PathOperation::ResourceRead` 的持久授权与真实文件身份复核。原因：文档可读或路径可解析均不等于资源可读。边界：远程 URL 与链接分派不属于本模块当前切片。
+- **单向安全链**：SVG 先经 core 白名单 XML 投影，再由禁用外部图片、字体和网络的光栅化器输出静态像素；源 XML 不进入视图。本地图片只经 `PathOperation::ResourceRead` 的持久授权与真实文件身份复核。原因：文档可读或路径可解析均不等于资源可读。边界：远程资源与链接分派只消费本节授权与缓存合同，渲染期不扩展新能力。
 - **预算与缓存**：单资源编码字节、解码分配、像素面积和缓存字节均有上限；动画只解出静态首帧，失败不伪造图片。本地、远程与 data 图片共享同一 LRU；本地键绑定规范位置、文件身份和内容版本，远程键绑定 DocumentId、精确 URL、授权代次和内容版本。原因：缓存不得跨文件替换、未授权资源或授权代次复用。边界：后台执行与 GPUI 图片适配由视图接线，前台不得调用阻塞读取。
 - **远程单次授权**：未点击只查询成功缓存；新 URL、Document 或代次必须重新点击，失败不缓存并允许显式重试。HTTP 只发起一次零重定向请求，10 秒总超时，不使用环境代理，不携带凭据、Cookie 或 Referer；`srcset` 候选各自使用独立 URL 键。data URL 使用标准流式解码并复用相同格式与预算，非图片媒体拒绝。
 - **链接分派**：锚点只消费 Comrak 投影的已解析目标；HTTP／HTTPS、mailto、tel 经可注入系统端口打开。其他协议拒绝；本地路径先尝试持久 Read，显式点击的根外目标只获得精确文件 Session Read，不派生写、资源或终端能力。该授权由 AppRoot 按 DocumentId 保活到最后布局引用，只并入链接读取与 watcher 外部刷新，重启不持久化。已解析链接与普通打开共享同一 FIFO；跨文件 fragment 只在目标当前 revision 的 Comrak 投影中解析，不存在锚点不得滚动。链接仍经统一 Document 打开服务，不另建面板或读盘通道。
@@ -16,7 +16,7 @@
 - **渲染态状态机**：解析未就绪显示加载态，空文档显示空态，解析失败显示封闭错误与显式「切换到源码」入口；失败不自动改变用户模式，工具栏保持可见。`document == None` 不得返回纯空 div。原因：静默空白会让用户误判文档损坏。边界：解析任务取消或 stale 回执不得把新正文标成失败。
 - **列表快照读取**：虚拟列表闭包只消费渲染前捕获的块结果快照，不在视图自身渲染期回借实体；同一 revision 重新调度时把已取消批次的 in-flight 块重新排队。原因：渲染期回借失败会让所有块停在永久空白占位。边界：快照只复制有界块结果，不复制正文或资源。
 - **围栏代码着色**：按 info string 已解析的 `LanguageId` 在后台一次性高亮围栏源码，单块上限 256 KiB、整篇上限 1 MiB，超限或未知语言保持纯文本；复用 core 的 `SyntaxHighlighter::highlight_source`、capture 语义色与 TextRun 构造，不按块常驻线程。原因：代码块着色不得阻塞前台或形成第二套语法执行体。边界：高亮回执按 Document revision 丢弃，不改变正文、选区或查找范围。
-- **面板缩放**：渲染态 zoom 只由 `Ctrl+滚轮` 与工具栏按钮调整；工具栏百分比标签点击重置。`MarkdownZoomReset` 保留为动作，可被用户重绑；`Ctrl+=`／`Ctrl+-`／`Ctrl+0` 不再绑定面板 zoom。原因：全局缩放将接管这些组合键，面板内不得形成第二套快捷键。边界：面板 zoom 持久化在 Markdown ViewState，不写入全局设置。
+- **面板缩放**：渲染态 zoom 只由 `Ctrl+滚轮` 与工具栏按钮调整；工具栏百分比标签点击重置。`MarkdownZoomReset` 保留为动作，可被用户重绑；`Ctrl+=`／`Ctrl+-`／`Ctrl+0` 归全局界面缩放，面板内不得形成第二套快捷键。原因：全局缩放与面板缩放必须各守单一入口。边界：面板 zoom 持久化在 Markdown ViewState，不写入全局设置。
 
 - **双态与共享正文**：Markdown 首开使用渲染态；源码与渲染共享同一 DocumentSession，源码编辑经 AppRoot 同步事务入口，渲染态只读且没有块级编辑。两态共用稳定 FocusHandle 与 ViewState 租约；源码子视图只更新源态度量，不提供独立语言覆盖，不得覆盖渲染阅读状态。原因：切换不得读盘、丢草稿或产生第二撤销／保存链。边界：大文档降级优先于持久形态，当次显式覆盖不持久化。
 - **渲染态键盘**：`Ctrl+Shift+O` 切换大纲；方向键与 PageUp／PageDown／Home／End 只滚动渲染列表，源码态一律传播给内嵌编辑器；`Alt+↑`／`Alt+↓` 按文档顺序循环链接焦点并滚入视口，`Alt+Enter` 激活焦点链接，`Escape` 清除；焦点链接以选区色标识，大纲按钮经 Tab 可达并在工具提示展示快捷键。原因：键盘与辅助技术用户需要完成形态、滚动、链接、大纲、查找和重置全路径，且不得与源码编辑器键位抢占。边界：链接焦点不进入持久状态，正文变化即清空。
@@ -28,5 +28,5 @@
 
 ## 验收与测试
 
-- 定向测试：`cargo test -p slterm --test lib_tests markdown -- --test-threads=1`。
+- 命令见 `.claude/docs/operations/commands.md`。
 - 必测面：危险 HTML／SVG、DTD／实体／外部引用、根外文档相邻图片、文件替换、尺寸与字节预算、静态首帧和 LRU 内容版本失效；远程点击前零请求、精确 URL／Document／代次隔离、失败重试、逐出重授权、真实回环请求头与零重定向；data 非图片拒绝、锚点与危险协议分派、根外链接精确会话读授权、统一 FIFO 与跨文件 fragment；公式缓存键与失败源码保留；大文档阈值、当次覆盖、视口分片、代次丢弃、单块源码回退与取消批次重排；双态共享最新正文、统一自动保存、真实 SQLite 渲染阅读位置恢复、行内与代码块真实拖选复制、查找导航、Ctrl 滚轮缩放、工具栏标签重置、资源视口回收与瞬态字段拒绝；`markdown_rendered_mode_shows_loading_before_document`、`markdown_empty_document_shows_empty_state`、`markdown_runs_use_explicit_theme_colors`、`markdown_parse_failure_offers_source_fallback`、`markdown_fenced_code_uses_language_highlighting`、`markdown_fenced_code_highlighting_is_scheduled_for_visible_blocks`、`canceled_inflight_batch_is_released_for_retry`。
