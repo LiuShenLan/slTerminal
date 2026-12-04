@@ -26,11 +26,12 @@
 - **命名约定**：内嵌测试模块 = `mod <领域>_tests`（一文件多测试模块用功能具名）；测试函数 = 「对象_行为_场景」snake_case 裸名，禁 `test_` 前缀与规格编号前缀；集成测试 = `<域>_tests.rs`；脚本 = `test_*.py` / `*.tests.ps1`。原因：例名即验收事实，前缀与编号无检索价值。边界：`slterm_terminal` 的 `test_iter`/`test_escape`/`test_cmdline` 与 `windows_console_startup.rs` 为存量例外；新增测试遵守本条，不因存量例外放宽。
 - **例名即验收事实**：不维护手工「场景 → 测试例名」矩阵；验收以真实测试与规格验收清单为准，例名必须对象_行为_场景且自解释。原因：手抄台账与测试名重复，随重构漂移，只增加维护面而不产生新证据。边界：不因取消台账降低覆盖门禁；不可自动化面仍须登记豁免。
 - **覆盖面判定**：「可自动化」= Rust 可测或 GPUI 虚拟窗口可测；其余登记豁免并注明根因与兜底层级，禁止未登记豁免。
+- **跳过即登记**：运行时跳过（打印跳过后返回）、`SLTERM_TEST_*` 环境门控与 `#[ignore]` 都必须在豁免表「条件跳过用例」登记函数名；`python scripts/check_test_registry.py full` 双向核对，未登记即失败。原因：跳过不是通过，未登记的跳过会静默丢失覆盖。边界：豁免表该节可引用覆盖兜底的纯函数名，门禁只核对这些名字能解析，不要求它们是测试函数。
 
 ## 验收与测试
 
 - 全量、core 发布模式、定向、虚拟窗口、平台与脚本门禁的完整命令见 `.claude/docs/operations/commands.md`；本文件只定义分层口径与隔离规则。
-- 豁免明细见 `.claude/docs/testing/exemptions.md`。
+- 豁免明细见 `.claude/docs/testing/exemptions.md`；条件跳过登记由 `python scripts/check_test_registry.py full` 核对。
 
 ## 操作
 

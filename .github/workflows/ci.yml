@@ -96,6 +96,10 @@ jobs:
         shell: pwsh
         run: python scripts/check_doc_consistency.py full
 
+      - name: 测试登记门禁
+        shell: pwsh
+        run: python scripts/check_test_registry.py full
+
       - name: 许可清单核验
         shell: pwsh
         run: python scripts/check_licenses.py

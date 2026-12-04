@@ -88,12 +88,16 @@
 - **真实 ConPTY 的 PowerShell 观察用例**：本机无 `powershell.exe` 时打印跳过并计通过。
   - `pty_integration_tests.rs::conpty_alternate_screen_mode_round_trip`：真实备用屏序列；兜底 = `term::tests::alternate_screen_private_mode_round_trip_updates_term_mode` + cmd 真实 spawn 链。
   - `pty_integration_tests.rs::conpty_utf8_across_chunks_preserves_text`：真实多字节输出；兜底 = `term::tests::split_utf8_character_across_parser_advances_is_reassembled` 与 `scrollback_text_includes_history_and_visible_grid` 的解析器分块/宽字符用例。
+- **默认 shell 探测链与 PowerShell 集成脚本**：本机无 `pwsh.exe`/`powershell.exe` 时默认链回退 cmd，OSC 集成注入不存在，打印跳过并计通过。
+  - `pty_integration_tests.rs::default_shell_resolve_chain_osc_marks`：兜底 = 单元层 `resolve_shell_fallback_order`/`resolve_shell_returns_full_path` + `osc_cwd` 的 OSC 7/133 解析用例；具备 PowerShell 的机器执行本 target 真跑。
+  - `pty_integration_tests.rs::pwsh_integration_script_osc_semantics`：兜底 = `pwsh_args_respect_user_profile` 与 `osc_cwd` 的 OSC 7/133 语义用例；脚本本体仅在具备 PowerShell 的机器真跑，无环境记为「不确定」。
+- **bundled PSReadLine 首输入**：本机无 PowerShell 时 `pty_integration_tests.rs::bundled_psreadline_first_input_is_not_polluted` 打印跳过；兜底 = `conpty_spawn_write_read_resize_close_full_chain` 等 bundled ConPTY 全链用例 + 输入编码单元用例；无环境时首输入覆盖记为「不确定」，不得虚构通过。
 
 本地开发机（已开开发者模式）为真实覆盖来源；环境不满足时上述分支覆盖记为「不确定」，不得虚构通过。
 
 ## 验收与测试
 
-- 新增/修改豁免行时，必须同步核验兜底用例名与路径仍存在。
+- 新增/修改豁免行时，必须同步核验兜底用例名与路径仍存在；`python scripts/check_test_registry.py full` 核对条件跳过与真实跳过点双向一致。
 - 本次复审已核验本次修改所引用的测试函数/模块/路径存在；历史悬空来源标识已清除，不再保留编号。
 - 复审不补新测试；标注「上报待决」的条目由用户裁决是否补测或调整兜底。
 
