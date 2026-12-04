@@ -82,6 +82,8 @@ pub enum DirectoryStatus {
     NotRequested,
     Loading,
     Loaded,
+    /// 展开目标已出现在祖先链中：保留行与提示，不再继续读取。
+    Cycle,
     Failed {
         partial: bool,
     },
@@ -222,7 +224,7 @@ impl FileTreeModel {
             || !node.expanded
             || matches!(
                 node.status,
-                DirectoryStatus::Loading | DirectoryStatus::Loaded
+                DirectoryStatus::Loading | DirectoryStatus::Loaded | DirectoryStatus::Cycle
             )
         {
             return None;
@@ -338,6 +340,17 @@ impl FileTreeModel {
         node.status = DirectoryStatus::Failed {
             partial: node.received > 0,
         };
+        Ok(())
+    }
+
+    /// 链接目录目标命中祖先链：停止读取并保留循环状态。
+    pub fn mark_cycle(&mut self, request: &DirectoryReadRequest) -> Result<(), FileTreeError> {
+        self.validate_request(request)?;
+        let node = self
+            .nodes
+            .get_mut(&request.directory)
+            .expect("请求目录必须存在");
+        node.status = DirectoryStatus::Cycle;
         Ok(())
     }
 

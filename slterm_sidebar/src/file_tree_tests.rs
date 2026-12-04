@@ -388,3 +388,46 @@ fn file_tree_preserves_link_kinds_expands_link_directories_and_counts_unreadable
         "损坏链接不得展开"
     );
 }
+
+/// 刷新按最新元数据重新分类：普通目录变为链接时替换节点并丢弃旧后代。
+#[test]
+fn file_tree_reclassifies_a_retained_entry_when_kind_or_link_target_changes() {
+    let mut tree = model();
+    let root = path("D:/work/project");
+    let dir_path = path("D:/work/project/dir");
+    let child = path("D:/work/project/dir/child.txt");
+
+    let request = tree.request_directory(&root).unwrap();
+    apply(
+        &mut tree,
+        &request,
+        vec![directory("D:/work/project/dir")],
+        true,
+    );
+    let request = tree.expand(&dir_path).unwrap().unwrap();
+    apply(
+        &mut tree,
+        &request,
+        vec![file("D:/work/project/dir/child.txt")],
+        true,
+    );
+    assert_eq!(tree.kind_of(&child), Some(FileTreeEntryKind::File));
+
+    let request = tree.refresh(&root).unwrap().unwrap();
+    apply(
+        &mut tree,
+        &request,
+        vec![
+            FileTreeEntry::new(dir_path.clone(), FileTreeEntryKind::LinkDirectory)
+                .with_link_target(Some("D:/outside".to_owned())),
+        ],
+        true,
+    );
+
+    assert_eq!(
+        tree.kind_of(&dir_path),
+        Some(FileTreeEntryKind::LinkDirectory)
+    );
+    assert_eq!(tree.link_target_of(&dir_path), Some("D:/outside"));
+    assert_eq!(tree.kind_of(&child), None, "重新分类必须丢弃旧后代");
+}

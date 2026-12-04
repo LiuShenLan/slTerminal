@@ -61,6 +61,8 @@ pub(crate) struct OperationPlan {
     recycle_policy: RecyclePolicy,
     document_revision: Option<u64>,
     operation_id: Uuid,
+    /// 计划是否经链接访问目标；执行成功或失败都进入审计通道。
+    link_origin: Option<CanonicalPath>,
 }
 
 impl OperationPlan {
@@ -212,6 +214,7 @@ impl FileOperationService {
             recycle_policy: RecyclePolicy::NotApplicable,
             document_revision: None,
             operation_id: Uuid::now_v7(),
+            link_origin: resolved.link_origin().cloned(),
         })
     }
 
@@ -222,7 +225,7 @@ impl FileOperationService {
         grants: &[PathGrant],
         authorization_generation: u64,
     ) -> Result<PasteSnapshot, FileOperationError> {
-        let resolved = self.resolver.resolve(source)?;
+        let resolved = self.resolver.resolve_entry(source)?;
         let resolved = self.authorize_with(
             operation,
             source,
@@ -231,7 +234,7 @@ impl FileOperationService {
             authorization_generation,
             authorization_generation,
         )?;
-        let fingerprint = fingerprint(&resolved)?;
+        let fingerprint = entry_fingerprint(&resolved)?;
         Ok(PasteSnapshot {
             lexical_path: source.clone(),
             resolved,
@@ -289,6 +292,10 @@ impl FileOperationService {
             recycle_policy: RecyclePolicy::NotApplicable,
             document_revision: None,
             operation_id: Uuid::now_v7(),
+            link_origin: resolved
+                .link_origin()
+                .or(destination_resolved.link_origin())
+                .cloned(),
         })
     }
 
@@ -301,7 +308,7 @@ impl FileOperationService {
         authorization_generation: u64,
     ) -> Result<OperationPlan, FileOperationError> {
         validate_entry_path(destination)?;
-        let resolved = self.resolver.resolve(source)?;
+        let resolved = self.resolver.resolve_entry(source)?;
         let resolved = self.authorize(
             source,
             &resolved,
@@ -309,8 +316,8 @@ impl FileOperationService {
             authorization_generation,
             authorization_generation,
         )?;
-        let expected_fingerprint = fingerprint(&resolved)?;
-        let destination_resolved = self.resolver.resolve_write_target(destination)?;
+        let expected_fingerprint = entry_fingerprint(&resolved)?;
+        let destination_resolved = self.resolve_existing_entry(destination)?;
         if destination_resolved.file_identity().is_some()
             && destination_resolved.file_identity() != resolved.file_identity()
         {
@@ -343,6 +350,10 @@ impl FileOperationService {
             recycle_policy: RecyclePolicy::NotApplicable,
             document_revision: None,
             operation_id: Uuid::now_v7(),
+            link_origin: resolved
+                .link_origin()
+                .or(destination_resolved.link_origin())
+                .cloned(),
         })
     }
 
@@ -387,7 +398,7 @@ impl FileOperationService {
         authorization_generation: u64,
         recycle_policy: RecyclePolicy,
     ) -> Result<OperationPlan, FileOperationError> {
-        let resolved = self.resolver.resolve(target)?;
+        let resolved = self.resolver.resolve_entry(target)?;
         let resolved = self.authorize(
             target,
             &resolved,
@@ -395,7 +406,7 @@ impl FileOperationService {
             authorization_generation,
             authorization_generation,
         )?;
-        let expected_fingerprint = fingerprint(&resolved)?;
+        let expected_fingerprint = entry_fingerprint(&resolved)?;
         Ok(OperationPlan {
             kind: FileOperationKind::Delete,
             root_id,
@@ -410,6 +421,7 @@ impl FileOperationService {
             recycle_policy,
             document_revision: None,
             operation_id: Uuid::now_v7(),
+            link_origin: resolved.link_origin().cloned(),
         })
     }
 
@@ -419,24 +431,46 @@ impl FileOperationService {
         grants: &[PathGrant],
         current_authorization_generation: u64,
     ) -> Result<FileOperationOutcome, FileOperationError> {
-        if plan.authorization_generation != current_authorization_generation {
-            return Err(FileOperationError::Unauthorized);
+        let result = if plan.authorization_generation != current_authorization_generation {
+            Err(FileOperationError::Unauthorized)
+        } else {
+            match plan.kind {
+                FileOperationKind::CreateFile | FileOperationKind::CreateDirectory => {
+                    self.execute_create(plan, grants, current_authorization_generation)?;
+                    Ok(FileOperationOutcome::Completed)
+                }
+                FileOperationKind::Rename => {
+                    self.execute_rename(plan, grants, current_authorization_generation)?;
+                    Ok(FileOperationOutcome::Completed)
+                }
+                FileOperationKind::Copy => {
+                    self.execute_copy(plan, grants, current_authorization_generation)?;
+                    Ok(FileOperationOutcome::Completed)
+                }
+                FileOperationKind::Delete => {
+                    self.execute_delete(plan, grants, current_authorization_generation)
+                }
+            }
+        };
+        if plan.link_origin.is_some() {
+            let operation = match plan.kind {
+                FileOperationKind::Delete => "file_link_delete",
+                _ => "file_link_write",
+            };
+            crate::audit::record(
+                crate::audit::AuditEvent::new(
+                    operation,
+                    "link_target",
+                    if result.is_ok() {
+                        crate::audit::AuditResult::Ok
+                    } else {
+                        crate::audit::AuditResult::Error
+                    },
+                )
+                .with_path(plan.canonical_path.as_path()),
+            );
         }
-        match plan.kind {
-            FileOperationKind::CreateFile | FileOperationKind::CreateDirectory => {
-                self.execute_create(plan, grants, current_authorization_generation)?;
-            }
-            FileOperationKind::Rename => {
-                self.execute_rename(plan, grants, current_authorization_generation)?;
-            }
-            FileOperationKind::Copy => {
-                self.execute_copy(plan, grants, current_authorization_generation)?;
-            }
-            FileOperationKind::Delete => {
-                return self.execute_delete(plan, grants, current_authorization_generation);
-            }
-        }
-        Ok(FileOperationOutcome::Completed)
+        result
     }
 
     fn execute_create(
@@ -520,9 +554,7 @@ impl FileOperationService {
             current_authorization_generation,
         )?;
         let destination = plan.destination.as_ref().expect("重命名计划必须包含目标");
-        let resolved = self
-            .resolver
-            .resolve_write_target(&destination.lexical_path)?;
+        let resolved = self.resolve_existing_entry(&destination.lexical_path)?;
         let resolved = self.authorize(
             &destination.lexical_path,
             &resolved,
@@ -574,7 +606,7 @@ impl FileOperationService {
                     .map_err(FileOperationError::RecycleBin)?;
             }
             RecyclePolicy::Permanent => {
-                std::fs::remove_file(plan.lexical_path.as_path())?;
+                remove_entry_permanently(plan.lexical_path.as_path())?;
             }
             RecyclePolicy::NotApplicable => {
                 unreachable!("删除计划必须携带删除策略");
@@ -590,7 +622,7 @@ impl FileOperationService {
         grants: &[PathGrant],
         current_authorization_generation: u64,
     ) -> Result<(), FileOperationError> {
-        let resolved = self.resolver.resolve(&plan.lexical_path)?;
+        let resolved = self.resolver.resolve_entry(&plan.lexical_path)?;
         let resolved = self.authorize_with(
             operation,
             &plan.lexical_path,
@@ -604,10 +636,24 @@ impl FileOperationService {
         {
             return Err(FileOperationError::Changed);
         }
-        if Some(fingerprint(&resolved)?) != plan.expected_fingerprint {
+        if Some(entry_fingerprint(&resolved)?) != plan.expected_fingerprint {
             return Err(FileOperationError::Changed);
         }
         Ok(())
+    }
+
+    /// 既有目标按条目解析（不跟随最终链接）；不存在的名称才按写入目标解析。
+    fn resolve_existing_entry(
+        &self,
+        lexical: &CanonicalPath,
+    ) -> Result<ResolvedPath, FileOperationError> {
+        match std::fs::symlink_metadata(lexical.as_path()) {
+            Ok(_) => Ok(self.resolver.resolve_entry(lexical)?),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                Ok(self.resolver.resolve_write_target(lexical)?)
+            }
+            Err(error) => Err(error.into()),
+        }
     }
 
     fn resolve_parent(&self, target: &ResolvedPath) -> Result<ResolvedPath, FileOperationError> {
@@ -623,7 +669,9 @@ impl FileOperationService {
 
     fn recheck_parent(&self, expected: &ResolvedPath) -> Result<(), FileOperationError> {
         let current = self.resolver.resolve(expected.canonical_path())?;
-        if &current != expected {
+        if current.canonical_path() != expected.canonical_path()
+            || current.file_identity() != expected.file_identity()
+        {
             return Err(FileOperationError::Changed);
         }
         Ok(())
@@ -685,19 +733,28 @@ fn validate_entry_path(path: &CanonicalPath) -> Result<(), FileOperationError> {
     Ok(())
 }
 
-/// 文件指纹覆盖元数据与完整字节；目录指纹覆盖其自身元数据，不递归读取后代。
-fn fingerprint(resolved: &ResolvedPath) -> io::Result<[u8; 32]> {
+/// 条目指纹覆盖条目自身元数据与字节；链接条目额外覆盖目标文本。
+///
+/// 链接目标被改指时目标文本变化，计划与执行之间的复核必然失败。
+fn entry_fingerprint(resolved: &ResolvedPath) -> io::Result<[u8; 32]> {
+    use std::os::windows::ffi::OsStrExt as _;
+
     let path = resolved.canonical_path().as_path();
-    let metadata = std::fs::metadata(path)?;
+    let metadata = std::fs::symlink_metadata(path)?;
     let modified = metadata
         .modified()?
         .duration_since(UNIX_EPOCH)
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "文件时间早于 Unix epoch"))?;
     let mut hasher = Sha256::new();
-    hasher.update([u8::from(metadata.is_dir())]);
+    hasher.update([u8::from(metadata.file_type().is_dir())]);
     hasher.update(metadata.len().to_le_bytes());
     hasher.update(modified.as_nanos().to_le_bytes());
-    if metadata.is_file() {
+    if file_operations::is_reparse_point(&metadata) {
+        let target = std::fs::read_link(path)?;
+        for unit in target.as_os_str().encode_wide() {
+            hasher.update(unit.to_le_bytes());
+        }
+    } else if metadata.is_file() {
         let mut file = std::fs::File::open(path)?;
         let mut buffer = [0_u8; 64 * 1024];
         loop {
@@ -709,4 +766,20 @@ fn fingerprint(resolved: &ResolvedPath) -> io::Result<[u8; 32]> {
         }
     }
     Ok(hasher.finalize().into())
+}
+
+/// 永久删除只作用于条目本身：链接目录必须移除链接对象而不是跟随目标。
+fn remove_entry_permanently(path: &std::path::Path) -> io::Result<()> {
+    let metadata = std::fs::symlink_metadata(path)?;
+    if file_operations::is_reparse_point(&metadata) {
+        match std::fs::remove_dir(path) {
+            Ok(()) => Ok(()),
+            Err(directory_error) => match std::fs::remove_file(path) {
+                Ok(()) => Ok(()),
+                Err(_) => Err(directory_error),
+            },
+        }
+    } else {
+        std::fs::remove_file(path)
+    }
 }

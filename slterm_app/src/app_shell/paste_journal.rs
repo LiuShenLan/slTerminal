@@ -333,10 +333,14 @@ fn hash_outcome_entry(hasher: &mut Sha256, path: &std::path::Path, depth: usize)
         Err(error) => return Err(error),
     };
     if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "outcome 不得跟随 reparse point",
-        ));
+        // 链接条目按目标文本记账；不跟随目标，也不把链接复制误判为失败。
+        use std::os::windows::ffi::OsStrExt as _;
+        hasher.update([2]);
+        let target = std::fs::read_link(path)?;
+        for unit in target.as_os_str().encode_wide() {
+            hasher.update(unit.to_le_bytes());
+        }
+        return Ok(());
     }
     hasher.update([1]);
     hasher.update([u8::from(metadata.is_dir())]);

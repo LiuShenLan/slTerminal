@@ -98,10 +98,15 @@ pub(crate) fn render_explorer(view: &mut SideView, cx: &mut Context<'_, SideView
         let is_directory = row.kind.is_directory();
         let open = expanded.contains(&row.path);
         let relative = relative_text(&root, &row.path).unwrap_or_default();
-        let marker = match row.kind {
-            FileTreeEntryKind::LinkDirectory | FileTreeEntryKind::LinkFile => " ↗",
-            FileTreeEntryKind::BrokenLink => " ⊘",
-            FileTreeEntryKind::Directory | FileTreeEntryKind::File => "",
+        let cyclic = row.directory_status == Some(DirectoryStatus::Cycle);
+        let marker = if cyclic {
+            " ↻"
+        } else {
+            match row.kind {
+                FileTreeEntryKind::LinkDirectory | FileTreeEntryKind::LinkFile => " ↗",
+                FileTreeEntryKind::BrokenLink => " ⊘",
+                FileTreeEntryKind::Directory | FileTreeEntryKind::File => "",
+            }
         };
         let label = if is_directory {
             format!("{} {}{marker}", if open { "▾" } else { "▸" }, row.name)
@@ -164,6 +169,10 @@ pub(crate) fn render_explorer(view: &mut SideView, cx: &mut Context<'_, SideView
                 let mut tooltip = tooltip_path.clone();
                 if let Some(target) = &row.link_target {
                     tooltip.push_str(&format!("  →  {target}"));
+                }
+                if cyclic {
+                    tooltip.push_str("  ·  ");
+                    tooltip.push_str(&language.text(Message::SidebarExplorerLinkCycle));
                 }
                 row_element.child(super::super::sidebar_ui::truncated_label(
                     format!("explorer-label-{relative}"),

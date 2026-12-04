@@ -33,7 +33,16 @@ impl TestRecycleBin {
 impl RecycleBin for TestRecycleBin {
     fn send_to_recycle_bin(&self, path: &Path) -> io::Result<()> {
         self.paths.lock().unwrap().push(path.to_path_buf());
-        if path.is_dir() {
+        let metadata = std::fs::symlink_metadata(path)?;
+        if crate::platform::file_operations::is_reparse_point(&metadata) {
+            match std::fs::remove_dir(path) {
+                Ok(()) => Ok(()),
+                Err(error) => match std::fs::remove_file(path) {
+                    Ok(()) => Ok(()),
+                    Err(_) => Err(error),
+                },
+            }
+        } else if metadata.is_dir() {
             std::fs::remove_dir_all(path)
         } else {
             std::fs::remove_file(path)
@@ -347,11 +356,210 @@ fn explorer_rechecks_links_before_mutation() {
 
     assert!(matches!(
         service.execute(&plan, &grants, 0),
-        Err(FileOperationError::Unauthorized)
+        Err(FileOperationError::Changed)
     ));
     assert!(outside_path.join("outside.txt").is_file());
     assert!(original_path.join("original.txt").is_file());
     assert!(recycle_bin.paths().is_empty());
+}
+
+/// 删除链接条目只移除链接对象；目标内容与另一个链接目标都保留。
+#[test]
+fn deleting_a_link_entry_keeps_the_link_target() {
+    let temp = tempfile::tempdir().unwrap();
+    let project_path = temp.path().join("project");
+    let outside_path = temp.path().join("outside");
+    std::fs::create_dir(&project_path).unwrap();
+    std::fs::create_dir(&outside_path).unwrap();
+    std::fs::write(outside_path.join("keep.txt"), b"keep").unwrap();
+    let link_path = project_path.join("linked");
+    create_junction(&link_path, &outside_path);
+
+    let project = canonical(&project_path);
+    let grants = vec![PathGrant::project_root(project)];
+    let link = canonical(&link_path);
+    let (service, recycle_bin) = service();
+    let plan = service.plan_delete(root(), &link, &grants, 0).unwrap();
+    assert_eq!(
+        service.execute(&plan, &grants, 0).unwrap(),
+        FileOperationOutcome::Completed
+    );
+
+    assert_eq!(recycle_bin.paths(), vec![link_path.clone()]);
+    assert_eq!(
+        std::fs::read(outside_path.join("keep.txt")).unwrap(),
+        b"keep"
+    );
+}
+
+/// 重命名链接条目搬移链接对象，目标目录与内容保持原位。
+#[test]
+fn renaming_a_link_entry_keeps_the_link_target_in_place() {
+    let temp = tempfile::tempdir().unwrap();
+    let project_path = temp.path().join("project");
+    let outside_path = temp.path().join("outside");
+    std::fs::create_dir(&project_path).unwrap();
+    std::fs::create_dir(&outside_path).unwrap();
+    std::fs::write(outside_path.join("keep.txt"), b"keep").unwrap();
+    let link_path = project_path.join("linked");
+    create_junction(&link_path, &outside_path);
+
+    let project = canonical(&project_path);
+    let grants = vec![PathGrant::project_root(project)];
+    let (service, _) = service();
+    let source = canonical(&link_path);
+    let destination = canonical(project_path.join("renamed"));
+    let plan = service
+        .plan_rename(root(), &source, &destination, &grants, 0)
+        .unwrap();
+    service.execute(&plan, &grants, 0).unwrap();
+
+    assert_eq!(
+        std::fs::read(outside_path.join("keep.txt")).unwrap(),
+        b"keep"
+    );
+    assert!(
+        std::fs::symlink_metadata(&link_path).is_err(),
+        "旧链接条目必须消失"
+    );
+    assert!(
+        std::fs::symlink_metadata(project_path.join("renamed"))
+            .unwrap()
+            .file_type()
+            .is_symlink(),
+        "新位置必须是链接对象"
+    );
+    assert_eq!(
+        std::fs::read(project_path.join("renamed/keep.txt")).unwrap(),
+        b"keep"
+    );
+}
+
+/// 链接目录内部的新建作用于目标内容；链接目标在项目根外同样可写。
+#[test]
+fn creating_inside_a_link_directory_writes_to_the_target_outside_the_root() {
+    let temp = tempfile::tempdir().unwrap();
+    let project_path = temp.path().join("project");
+    let outside_path = temp.path().join("outside");
+    std::fs::create_dir(&project_path).unwrap();
+    std::fs::create_dir(&outside_path).unwrap();
+    let link_path = project_path.join("linked");
+    create_junction(&link_path, &outside_path);
+
+    let project = canonical(&project_path);
+    let grants = vec![PathGrant::project_root(project)];
+    let (service, _) = service();
+    let target = canonical(link_path.join("created.txt"));
+    let audit = crate::audit::test_support::capture_events();
+    let plan = service
+        .plan_create_file(root(), &target, &grants, 0)
+        .unwrap();
+    service.execute(&plan, &grants, 0).unwrap();
+
+    assert!(outside_path.join("created.txt").is_file());
+    let events = audit.text();
+    assert!(
+        events.contains("file_link_write"),
+        "经链接写入必须进入审计通道: {events}"
+    );
+    assert!(events.contains("link_target"), "审计来源必须标记链接目标");
+}
+
+/// Agent 根只读不约束链接目标内容，但链接条目本身仍拒绝写操作。
+#[test]
+fn agent_root_link_grants_target_writes_but_not_entry_operations() {
+    let temp = tempfile::tempdir().unwrap();
+    let agent_path = temp.path().join("agent");
+    let outside_path = temp.path().join("outside");
+    std::fs::create_dir(&agent_path).unwrap();
+    std::fs::create_dir(&outside_path).unwrap();
+    let link_path = agent_path.join("linked");
+    create_junction(&link_path, &outside_path);
+
+    let agent = canonical(&agent_path);
+    let grants = vec![PathGrant::agent_root(agent, false, false)];
+    let (service, _) = service();
+    let target = canonical(link_path.join("created.txt"));
+    let plan = service
+        .plan_create_file(root(), &target, &grants, 0)
+        .unwrap();
+    service.execute(&plan, &grants, 0).unwrap();
+    assert!(outside_path.join("created.txt").is_file());
+
+    let link = canonical(&link_path);
+    assert!(matches!(
+        service.plan_delete(root(), &link, &grants, 0),
+        Err(FileOperationError::Unauthorized)
+    ));
+}
+
+/// 计划与执行之间链接目标被改指：操作失败且目标目录零修改。
+#[test]
+fn retargeted_link_aborts_plan_with_zero_writes() {
+    let temp = tempfile::tempdir().unwrap();
+    let project_path = temp.path().join("project");
+    let outside_path = temp.path().join("outside");
+    let other_path = temp.path().join("other");
+    for directory in [&project_path, &outside_path, &other_path] {
+        std::fs::create_dir(directory).unwrap();
+    }
+    let link_path = project_path.join("linked");
+    create_junction(&link_path, &outside_path);
+
+    let project = canonical(&project_path);
+    let grants = vec![PathGrant::project_root(project)];
+    let (service, _) = service();
+    let target = canonical(link_path.join("created.txt"));
+    let plan = service
+        .plan_create_file(root(), &target, &grants, 0)
+        .unwrap();
+
+    std::fs::remove_dir(&link_path).unwrap();
+    create_junction(&link_path, &other_path);
+
+    assert!(matches!(
+        service.execute(&plan, &grants, 0),
+        Err(FileOperationError::Changed)
+    ));
+    assert!(!outside_path.join("created.txt").exists());
+    assert!(!other_path.join("created.txt").exists());
+}
+
+/// 复制链接条目复制链接对象，不递归复制目标内容。
+#[test]
+fn copying_a_link_entry_copies_the_link_object() {
+    let temp = tempfile::tempdir().unwrap();
+    let project_path = temp.path().join("project");
+    let outside_path = temp.path().join("outside");
+    std::fs::create_dir(&project_path).unwrap();
+    std::fs::create_dir(&outside_path).unwrap();
+    std::fs::write(outside_path.join("keep.txt"), b"keep").unwrap();
+    let link_path = project_path.join("linked");
+    create_junction(&link_path, &outside_path);
+
+    let project = canonical(&project_path);
+    let grants = vec![PathGrant::project_root(project)];
+    let (service, _) = service();
+    let source = canonical(&link_path);
+    let destination = canonical(project_path.join("copied"));
+    let plan = service
+        .plan_copy(root(), root(), &source, &destination, &grants, 0)
+        .unwrap();
+    service.execute(&plan, &grants, 0).unwrap();
+
+    let copied = project_path.join("copied");
+    assert!(
+        std::fs::symlink_metadata(&copied)
+            .unwrap()
+            .file_type()
+            .is_symlink(),
+        "复制结果必须是链接对象"
+    );
+    assert_eq!(std::fs::read(copied.join("keep.txt")).unwrap(), b"keep");
+    assert_eq!(
+        std::fs::read(outside_path.join("keep.txt")).unwrap(),
+        b"keep"
+    );
 }
 
 /// 托管文件与 sidecar marker 在 CRUD 计划层即被硬拒绝，不依赖子树授权排除。

@@ -74,7 +74,15 @@ impl DocumentSaveReceipt {
         disk_baseline: Arc<[u8]>,
         file_identity: Option<FileIdentity>,
     ) -> Self {
-        let location = ResolvedPath::new(request.location.canonical_path().clone(), file_identity);
+        // 覆盖保存仍绑定原词法入口与链接来源，后续保存继续经同一授权路径。
+        let mut location =
+            ResolvedPath::new(request.location.canonical_path().clone(), file_identity);
+        if let Some(lexical) = request.location.lexical_path() {
+            location = location.with_lexical(lexical.clone());
+        }
+        if let Some(link_origin) = request.location.link_origin() {
+            location = location.with_link_origin(link_origin.clone());
+        }
         Self {
             request,
             disk_baseline,
@@ -254,11 +262,19 @@ impl DocumentRegistry {
         if save_as {
             session.location = receipt.location;
         } else {
-            // 普通保存已核对当前位置未偏离，只更新替换后的文件身份。
-            session.location = ResolvedPath::new(
+            // 普通保存已核对当前位置未偏离，只更新替换后的文件身份；
+            // 词法入口与链接来源保持不变，后续保存继续经同一授权路径。
+            let mut location = ResolvedPath::new(
                 session.location.canonical_path().clone(),
                 receipt.location.file_identity(),
             );
+            if let Some(lexical) = session.location.lexical_path() {
+                location = location.with_lexical(lexical.clone());
+            }
+            if let Some(link_origin) = session.location.link_origin() {
+                location = location.with_link_origin(link_origin.clone());
+            }
+            session.location = location;
         }
         session.active_save = None;
         session.history.barrier();

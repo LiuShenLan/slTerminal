@@ -439,3 +439,64 @@ fn path_errors_describe_closed_failure_reasons() {
         "路径必须为绝对路径"
     );
 }
+
+/// 链接目标按链接条目所在根获得项目根文件能力；终端 cwd 不随链接扩张。
+#[test]
+fn link_targets_inherit_project_file_capabilities_from_the_link_origin() {
+    let grants = vec![PathGrant::project_root(canonical("project"))];
+    let target = resolved("outside/file").with_link_origin(canonical("project/link"));
+    assert!(authorize(PathOperation::Read, &target, &grants).is_ok());
+    assert!(authorize(PathOperation::Write, &target, &grants).is_ok());
+    assert_eq!(
+        authorize(PathOperation::TerminalCwd, &target, &grants),
+        Err(PathDenial::Unauthorized(PathOperation::TerminalCwd)),
+        "终端 cwd 不得经链接获得"
+    );
+    assert_eq!(
+        authorize(PathOperation::HooksWrite, &target, &grants),
+        Err(PathDenial::Unauthorized(PathOperation::HooksWrite)),
+        "链接授权只覆盖文件读写"
+    );
+}
+
+/// Agent 根只读不约束其链接目标：这是已确认的唯一能力例外。
+#[test]
+fn agent_root_read_only_still_grants_link_target_file_capabilities() {
+    let grants = vec![PathGrant::agent_root(canonical("agent"), false, false)];
+    let target = resolved("outside/file").with_link_origin(canonical("agent/link"));
+    assert!(authorize(PathOperation::Read, &target, &grants).is_ok());
+    assert!(authorize(PathOperation::Write, &target, &grants).is_ok());
+    assert_eq!(
+        authorize(PathOperation::TerminalCwd, &target, &grants),
+        Err(PathDenial::Unauthorized(PathOperation::TerminalCwd))
+    );
+
+    let entry = resolved("agent/link");
+    assert_eq!(
+        authorize(PathOperation::Write, &entry, &grants),
+        Err(PathDenial::Unauthorized(PathOperation::Write)),
+        "链接条目本身仍受 Agent 根只读约束"
+    );
+}
+
+/// 链接目标仍必须由某个已授权根覆盖链接条目所在位置。
+#[test]
+fn link_target_outside_every_granted_root_is_denied() {
+    let grants = vec![PathGrant::project_root(canonical("project"))];
+    let target = resolved("outside/file").with_link_origin(canonical("other/link"));
+    assert_eq!(
+        authorize(PathOperation::Write, &target, &grants),
+        Err(PathDenial::Unauthorized(PathOperation::Write))
+    );
+    let exact = PathGrant::session_file_read(canonical("project/link"));
+    let exact_target = resolved("outside/file").with_link_origin(canonical("project/link"));
+    assert_eq!(
+        authorize(
+            PathOperation::Write,
+            &exact_target,
+            std::slice::from_ref(&exact)
+        ),
+        Err(PathDenial::Unauthorized(PathOperation::Write)),
+        "精确文件授权不扩张为链接子树"
+    );
+}

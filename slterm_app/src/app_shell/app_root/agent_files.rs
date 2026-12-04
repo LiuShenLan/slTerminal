@@ -816,6 +816,9 @@ impl SideView {
         };
         let is_root = request.directory == root.path;
         match result {
+            Ok(outcome) if outcome.cycle => {
+                let _ = root.tree.mark_cycle(request);
+            }
             Ok(outcome) => {
                 match root
                     .tree

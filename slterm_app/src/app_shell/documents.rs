@@ -1070,4 +1070,68 @@ mod documents_tests {
         assert!(matches!(error, DocumentOpenError::Unauthorized));
         assert!(registry.is_empty());
     }
+
+    fn create_junction(link: &std::path::Path, target: &std::path::Path) {
+        let status = std::process::Command::new("cmd.exe")
+            .args(["/C", "mklink", "/J"])
+            .arg(link)
+            .arg(target)
+            .status()
+            .unwrap();
+        assert!(status.success(), "Windows 必须能创建临时目录 junction");
+    }
+
+    /// 链接目录内文件按项目根文件能力打开与保存；目标在根外同样可写。
+    #[test]
+    fn document_opens_and_saves_through_a_directory_link_outside_the_root() {
+        let temp = tempfile::tempdir().unwrap();
+        let project_path = temp.path().join("project");
+        let outside_path = temp.path().join("outside");
+        std::fs::create_dir(&project_path).unwrap();
+        std::fs::create_dir(&outside_path).unwrap();
+        std::fs::write(outside_path.join("note.txt"), "original").unwrap();
+        create_junction(&project_path.join("linked"), &outside_path);
+
+        let root = CanonicalPath::new(project_path.clone()).unwrap();
+        let lexical = CanonicalPath::new(project_path.join("linked/note.txt")).unwrap();
+        let service = DocumentOpenService::default();
+        let mut registry = DocumentRegistry::new();
+        let opened = service.open(&mut registry, &root, &lexical).unwrap();
+        let session = registry.session(opened.id).unwrap();
+        assert_eq!(
+            session.location().canonical_path().as_path(),
+            dunce::canonicalize(outside_path.join("note.txt")).unwrap()
+        );
+        assert!(
+            session.location().link_origin().is_some(),
+            "打开必须记录链接条目来源"
+        );
+
+        let generation = crate::app_shell::authorization::current_generation();
+        let request = edited_save_request(&mut registry, opened.id, "draft", generation);
+        let save_service = DocumentSaveService::default();
+        let receipt = save_service
+            .save(
+                request,
+                &[PathGrant::project_root(root.clone())],
+                generation,
+            )
+            .unwrap();
+        registry.complete_save(receipt).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(outside_path.join("note.txt")).unwrap(),
+            "draft"
+        );
+
+        // 保存后的位置仍保留词法入口，第二次保存继续经同一链接授权。
+        let request = edited_save_request(&mut registry, opened.id, "second", generation);
+        let receipt = save_service
+            .save(request, &[PathGrant::project_root(root)], generation)
+            .unwrap();
+        registry.complete_save(receipt).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(outside_path.join("note.txt")).unwrap(),
+            "second"
+        );
+    }
 }

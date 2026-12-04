@@ -25,7 +25,8 @@ fn recycle_bin_flags() -> u16 {
 pub(crate) fn send_to_recycle_bin(path: &Path) -> Result<(), String> {
     use std::os::windows::ffi::OsStrExt as _;
 
-    if !path.exists() {
+    // 悬空链接仍是既有条目，删除必须作用于链接对象而不是报缺失。
+    if std::fs::symlink_metadata(path).is_err() {
         return Err("路径已不存在".to_owned());
     }
     let mut source: Vec<u16> = path.as_os_str().encode_wide().collect();
@@ -222,17 +223,14 @@ pub(crate) fn create_directory(path: &Path) -> io::Result<()> {
     std::fs::create_dir(path)
 }
 
-/// 复制普通文件或目录；reparse point 一律拒绝，不跟随到未授权目标。
+/// 复制普通文件、目录或链接对象；链接只复制 reparse 数据，不递归目标。
 /// 文件先写同目录临时文件并 flush，再以不覆盖目标的 rename 提交。
 pub(crate) fn copy_path(from: &Path, to: &Path) -> io::Result<()> {
     validate_entry_path(to)?;
     ensure_parent_directory(to)?;
     let metadata = std::fs::symlink_metadata(from)?;
     if is_reparse_point(&metadata) {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "复制不得跟随或复制 reparse point",
-        ));
+        return copy_link_object(from, to);
     }
     if metadata.is_file() {
         copy_file_atomically(from, to)
@@ -244,6 +242,127 @@ pub(crate) fn copy_path(from: &Path, to: &Path) -> io::Result<()> {
             "仅支持普通文件与目录",
         ))
     }
+}
+
+use windows_sys::Win32::Storage::FileSystem::{
+    FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+};
+
+const FSCTL_GET_REPARSE_POINT: u32 = 0x0009_00A8;
+const FSCTL_SET_REPARSE_POINT: u32 = 0x0009_00A4;
+const MAXIMUM_REPARSE_DATA_BUFFER_SIZE: usize = 16 * 1024;
+const IO_REPARSE_TAG_MOUNT_POINT: u32 = 0xA000_0003;
+const IO_REPARSE_TAG_SYMLINK: u32 = 0xA000_000C;
+
+/// 读取链接条目的原始 reparse 数据；非 name-surrogate 标签拒绝。
+fn read_reparse_data(path: &Path) -> io::Result<Vec<u8>> {
+    use std::os::windows::fs::OpenOptionsExt as _;
+    use std::os::windows::io::AsRawHandle as _;
+    use windows_sys::Win32::Foundation::GENERIC_READ;
+    use windows_sys::Win32::System::IO::DeviceIoControl;
+
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .access_mode(GENERIC_READ)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
+        .open(path)?;
+    let mut buffer = vec![0_u8; MAXIMUM_REPARSE_DATA_BUFFER_SIZE];
+    let mut returned = 0_u32;
+    // SAFETY: 源句柄有效，输出缓冲区在本栈帧内可写且长度与切片一致。
+    let queried = unsafe {
+        DeviceIoControl(
+            file.as_raw_handle(),
+            FSCTL_GET_REPARSE_POINT,
+            std::ptr::null(),
+            0,
+            buffer.as_mut_ptr().cast(),
+            buffer.len() as u32,
+            &raw mut returned,
+            std::ptr::null_mut(),
+        )
+    };
+    if queried == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    buffer.truncate(returned as usize);
+    let tag = buffer
+        .get(..4)
+        .map(|bytes| u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "reparse 数据为空"))?;
+    if !matches!(tag, IO_REPARSE_TAG_MOUNT_POINT | IO_REPARSE_TAG_SYMLINK) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "仅支持名称代理类链接",
+        ));
+    }
+    Ok(buffer)
+}
+
+/// 设置目标条目的 reparse 数据；目标必须是已创建的空对象。
+fn write_reparse_data(path: &Path, data: &[u8]) -> io::Result<()> {
+    use std::os::windows::fs::OpenOptionsExt as _;
+    use std::os::windows::io::AsRawHandle as _;
+    use windows_sys::Win32::Foundation::{GENERIC_READ, GENERIC_WRITE};
+    use windows_sys::Win32::System::IO::DeviceIoControl;
+
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .access_mode(GENERIC_READ | GENERIC_WRITE)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
+        .open(path)?;
+    let mut returned = 0_u32;
+    // SAFETY: 目标句柄有效，输入缓冲区在调用期间存活且长度与切片一致。
+    let written = unsafe {
+        DeviceIoControl(
+            file.as_raw_handle(),
+            FSCTL_SET_REPARSE_POINT,
+            data.as_ptr().cast(),
+            data.len() as u32,
+            std::ptr::null_mut(),
+            0,
+            &raw mut returned,
+            std::ptr::null_mut(),
+        )
+    };
+    if written == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// 复制链接条目本身：保留链接目标文本、相对标志与 junction/symlink 形态。
+fn copy_link_object(from: &Path, to: &Path) -> io::Result<()> {
+    use std::os::windows::fs::OpenOptionsExt as _;
+
+    if std::fs::symlink_metadata(to).is_ok() {
+        return Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            "Target path already exists",
+        ));
+    }
+    let data = read_reparse_data(from)?;
+    let tag = u32::from_le_bytes([data[0], data[1], data[2], data[3]]);
+    // 目录 junction 必须由目录对象承载；symlink 依真实目标类型决定。
+    let directory = tag == IO_REPARSE_TAG_MOUNT_POINT
+        || std::fs::metadata(from).is_ok_and(|metadata| metadata.is_dir());
+    if directory {
+        std::fs::create_dir(to)?;
+    } else {
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(to)?;
+    }
+    if let Err(error) = write_reparse_data(to, &data) {
+        let _ = if directory {
+            std::fs::remove_dir(to)
+        } else {
+            std::fs::remove_file(to)
+        };
+        return Err(error);
+    }
+    Ok(())
 }
 
 pub(crate) fn is_reparse_point(metadata: &std::fs::Metadata) -> bool {
@@ -311,14 +430,11 @@ fn copy_directory(from: &Path, to: &Path) -> io::Result<()> {
             let entry = entry?;
             let source_path = entry.path();
             let metadata = std::fs::symlink_metadata(&source_path)?;
-            if is_reparse_point(&metadata) {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "目录复制遇到 reparse point",
-                ));
-            }
             let target_path = target.join(entry.file_name());
-            if metadata.is_dir() {
+            if is_reparse_point(&metadata) {
+                // 目录复制中的链接保留为链接对象，不递归目标内容。
+                copy_link_object(&source_path, &target_path)?;
+            } else if metadata.is_dir() {
                 create_directory(&target_path)?;
                 pending.push((source_path, target_path));
             } else if metadata.is_file() {
@@ -562,7 +678,7 @@ mod file_operations_tests {
     }
 
     #[test]
-    fn copy_directory_recurses_but_rejects_reparse_points() {
+    fn copy_directory_recurses_and_preserves_links_as_link_objects() {
         let directory = tempfile::tempdir().unwrap();
         let source = directory.path().join("source");
         let outside = directory.path().join("outside");
@@ -586,12 +702,20 @@ mod file_operations_tests {
             .status()
             .unwrap();
         assert!(status.success(), "Windows 必须能创建临时目录 junction");
-        let rejected = directory.path().join("rejected");
-        assert_eq!(
-            copy_path(&source, &rejected).unwrap_err().kind(),
-            io::ErrorKind::InvalidData
+        let copied = directory.path().join("copied");
+        copy_path(&source, &copied).unwrap();
+        let copied_link = copied.join("linked");
+        assert!(
+            std::fs::symlink_metadata(&copied_link)
+                .unwrap()
+                .file_type()
+                .is_symlink(),
+            "目录复制必须保留链接对象"
         );
-        assert!(!rejected.join("linked/secret.txt").exists());
+        assert_eq!(
+            std::fs::read_link(&copied_link).unwrap(),
+            std::fs::read_link(source.join("linked")).unwrap()
+        );
         assert_eq!(
             std::fs::read(outside.join("secret.txt")).unwrap(),
             b"outside"

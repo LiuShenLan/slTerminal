@@ -352,6 +352,7 @@
     "agent_rescan_failed": "Rescan failed; try again.",
     "agent_no_readable_roots": "No readable Agent roots.",
     "explorer_broken_link": "Broken link target",
+    "explorer_link_cycle": "Cyclic link target",
     "explorer_unreadable": "{count} unreadable",
     "explorer_changes": "Changes: {count}",
     "explorer_status_untracked": "Untracked",

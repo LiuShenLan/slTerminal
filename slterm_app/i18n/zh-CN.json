@@ -352,6 +352,7 @@
     "agent_rescan_failed": "重新扫描失败，请重试。",
     "agent_no_readable_roots": "当前没有可读取的 Agent 根。",
     "explorer_broken_link": "链接目标不可用",
+    "explorer_link_cycle": "链接目标形成环路",
     "explorer_unreadable": "{count} 个条目不可读",
     "explorer_changes": "变更: {count}",
     "explorer_status_untracked": "未跟踪",

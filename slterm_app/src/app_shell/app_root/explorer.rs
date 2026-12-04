@@ -353,6 +353,8 @@ pub(super) struct DirectoryReadOutcome {
     pub(super) entries: Vec<FileTreeEntry>,
     pub(super) truncated: bool,
     pub(super) unreadable: usize,
+    /// 目标规范身份已出现在祖先链中；行保留并显示循环状态。
+    pub(super) cycle: bool,
 }
 
 /// 链接目标的展示文本；读取失败只丢目标文本，不影响链接条目本身。
@@ -428,11 +430,35 @@ pub(super) fn read_directory_limited(
         entries,
         truncated,
         unreadable,
+        cycle: false,
     })
 }
 
-/// 生产目录读取统一走单目录上限。
+/// 目录目标是否命中自身祖先链；只在后台读取任务内调用。
+fn directory_reads_into_ancestor(directory: &CanonicalPath) -> bool {
+    let Ok(target) = dunce::canonicalize(directory.as_path()) else {
+        return false;
+    };
+    let mut parent = directory.as_path().parent();
+    while let Some(path) = parent {
+        if dunce::canonicalize(path).is_ok_and(|canonical| canonical == target) {
+            return true;
+        }
+        parent = path.parent();
+    }
+    false
+}
+
+/// 生产目录读取统一走单目录上限；循环链接在读取前收敛为显式状态。
 pub(super) fn read_directory(directory: &CanonicalPath) -> io::Result<DirectoryReadOutcome> {
+    if directory_reads_into_ancestor(directory) {
+        return Ok(DirectoryReadOutcome {
+            entries: Vec::new(),
+            truncated: false,
+            unreadable: 0,
+            cycle: true,
+        });
+    }
     read_directory_limited(directory, EXPLORER_DIRECTORY_ENTRY_LIMIT)
 }
 
@@ -653,6 +679,9 @@ impl SideView {
         };
         runtime.reading = false;
         match result {
+            Ok(outcome) if outcome.cycle => {
+                let _ = runtime.tree.mark_cycle(&request);
+            }
             Ok(outcome) => {
                 match runtime
                     .tree
@@ -1850,5 +1879,86 @@ mod explorer_scale_tests {
         crate::app_shell::ui_scale::set_ui_scale(1.5);
         assert_eq!(explorer_render_window(100, 0.0, 660.0), 0..60);
         crate::app_shell::ui_scale::set_ui_scale(1.0);
+    }
+}
+
+#[cfg(test)]
+mod explorer_link_tests {
+    use super::{DirectoryStatus, read_directory, verify_terminal_cwd};
+    use slterm_path::CanonicalPath;
+
+    fn create_junction(link: &std::path::Path, target: &std::path::Path) {
+        let status = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(link)
+            .arg(target)
+            .status()
+            .unwrap();
+        assert!(status.success(), "必须真实创建 NTFS junction");
+    }
+
+    /// 链接目录目标包含自身祖先时读取收敛为循环状态，不递归、不耗尽栈。
+    #[test]
+    fn directory_link_cycle_is_reported_without_reading() {
+        let temp = tempfile::tempdir().unwrap();
+        let root_path = temp.path().join("root");
+        std::fs::create_dir(&root_path).unwrap();
+        create_junction(&root_path.join("loop"), &root_path);
+
+        let link = CanonicalPath::new(root_path.join("loop")).unwrap();
+        let outcome = read_directory(&link).unwrap();
+        assert!(outcome.cycle, "链接目标命中祖先必须报告循环");
+        assert!(outcome.entries.is_empty(), "循环目录不得继续读取");
+    }
+
+    /// 硬链接不是 reparse point：按普通文件显示，编辑共享同一磁盘内容。
+    #[test]
+    fn hardlinks_are_regular_files_that_share_content() {
+        let temp = tempfile::tempdir().unwrap();
+        let project_path = temp.path().join("project");
+        std::fs::create_dir(&project_path).unwrap();
+        let original = project_path.join("original.txt");
+        std::fs::write(&original, b"shared").unwrap();
+        let hardlink = project_path.join("hardlink.txt");
+        let status = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/H"])
+            .arg(&hardlink)
+            .arg(&original)
+            .status()
+            .unwrap();
+        assert!(status.success(), "必须真实创建 NTFS 硬链接");
+
+        let root = CanonicalPath::new(dunce::canonicalize(&project_path).unwrap()).unwrap();
+        let outcome = read_directory(&root).unwrap();
+        let entry = outcome
+            .entries
+            .iter()
+            .find(|entry| entry.path.as_path().ends_with("hardlink.txt"))
+            .unwrap();
+        assert_eq!(entry.kind, slterm_sidebar::FileTreeEntryKind::File);
+        assert!(entry.link_target.is_none());
+
+        std::fs::write(&hardlink, b"edited").unwrap();
+        assert_eq!(std::fs::read(&original).unwrap(), b"edited");
+    }
+
+    /// 终端 cwd 不随链接授权扩张：根外目标明确拒绝。
+    #[test]
+    fn terminal_cwd_through_a_link_outside_the_root_is_rejected() {
+        let temp = tempfile::tempdir().unwrap();
+        let project_path = temp.path().join("project");
+        let outside_path = temp.path().join("outside");
+        std::fs::create_dir(&project_path).unwrap();
+        std::fs::create_dir(&outside_path).unwrap();
+        create_junction(&project_path.join("linked"), &outside_path);
+
+        let root = CanonicalPath::new(dunce::canonicalize(&project_path).unwrap()).unwrap();
+        let cwd = CanonicalPath::new(project_path.join("linked")).unwrap();
+        let resolver: std::sync::Arc<dyn crate::platform::document_paths::DocumentPathResolver> =
+            std::sync::Arc::new(crate::platform::document_paths::SystemDocumentPathResolver);
+        assert!(
+            verify_terminal_cwd(&resolver, &root, &cwd).is_err(),
+            "终端 cwd 不得经链接逃逸项目根"
+        );
     }
 }

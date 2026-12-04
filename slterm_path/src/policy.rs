@@ -89,6 +89,14 @@ impl PathOperation {
             Self::AutomaticRead | Self::ResourceRead | Self::RestoreTerminalCwd
         )
     }
+
+    /// 经链接访问目标内容只适用于普通文件读写；终端 cwd、Hooks 与历史通道不扩张。
+    fn allows_link_target(self) -> bool {
+        matches!(
+            self,
+            Self::Read | Self::AutomaticRead | Self::ResourceRead | Self::Write
+        )
+    }
 }
 
 /// 路径输入错误。
@@ -148,10 +156,14 @@ pub struct FileIdentity {
 }
 
 /// application 对同一词法请求本次重新解析得到的结果。
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 pub struct ResolvedPath {
     canonical_path: CanonicalPath,
     file_identity: Option<FileIdentity>,
+    /// 解析请求的原始词法路径；保存与重检必须沿同一词法入口重新解析。
+    lexical_path: Option<CanonicalPath>,
+    /// 词法路径中第一个链接条目的位置；存在时目标内容按该条目所在根授权。
+    link_origin: Option<CanonicalPath>,
 }
 
 impl ResolvedPath {
@@ -159,7 +171,21 @@ impl ResolvedPath {
         Self {
             canonical_path,
             file_identity,
+            lexical_path: None,
+            link_origin: None,
         }
+    }
+
+    /// 记录解析请求的原始词法路径，供后续保存沿同一条目复检。
+    pub fn with_lexical(mut self, lexical_path: CanonicalPath) -> Self {
+        self.lexical_path = Some(lexical_path);
+        self
+    }
+
+    /// 记录解析经过的链接条目；目标能力由该条目所在根决定。
+    pub fn with_link_origin(mut self, link_origin: CanonicalPath) -> Self {
+        self.link_origin = Some(link_origin);
+        self
     }
 
     pub fn canonical_path(&self) -> &CanonicalPath {
@@ -169,7 +195,25 @@ impl ResolvedPath {
     pub const fn file_identity(&self) -> Option<FileIdentity> {
         self.file_identity
     }
+
+    /// 原始词法入口；测试与恢复构造可能缺失，此时调用方退回规范路径。
+    pub fn lexical_path(&self) -> Option<&CanonicalPath> {
+        self.lexical_path.as_ref()
+    }
+
+    pub fn link_origin(&self) -> Option<&CanonicalPath> {
+        self.link_origin.as_ref()
+    }
 }
+
+/// 身份语义只看真实目标与文件身份；词法入口与链接来源是能力元数据，不参与相等。
+impl PartialEq for ResolvedPath {
+    fn eq(&self, other: &Self) -> bool {
+        self.canonical_path == other.canonical_path && self.file_identity == other.file_identity
+    }
+}
+
+impl Eq for ResolvedPath {}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum GrantScope {
@@ -305,6 +349,14 @@ impl PathGrant {
 
     pub const fn persistence(&self) -> GrantPersistence {
         self.persistence
+    }
+
+    /// 是否以子树范围覆盖链接条目位置；精确文件授权不得扩张为链接子树。
+    fn subtree_covers(&self, target: &CanonicalPath) -> bool {
+        match self.scope {
+            GrantScope::Subtree => target.as_path().starts_with(self.path.as_path()),
+            GrantScope::ExactFile => false,
+        }
     }
 
     fn covers(&self, target: &CanonicalPath) -> bool {
@@ -459,6 +511,32 @@ impl PathPolicy {
         }
 
         let required = request.operation.required_capabilities();
+        // 链接目标按链接条目所在根获得项目根文件能力；该能力不包含终端 cwd 等通道。
+        if request.operation.allows_link_target()
+            && let Some(origin) = resolved_path.link_origin.as_ref()
+        {
+            let origins = persistent_grants
+                .iter()
+                .chain(request.session_grant.as_ref())
+                .filter(|grant| grant.subtree_covers(origin))
+                .collect::<Vec<_>>();
+            let persistence =
+                origins
+                    .iter()
+                    .map(|grant| grant.persistence)
+                    .max()
+                    .filter(|persistence| {
+                        !request.operation.requires_persistent_grant()
+                            || *persistence == GrantPersistence::Persistent
+                    });
+            if let Some(persistence) = persistence {
+                return Ok(PathAuthorization {
+                    resolved_path: resolved_path.clone(),
+                    capabilities: required,
+                    persistence,
+                });
+            }
+        }
         let candidates = persistent_grants
             .iter()
             .chain(request.session_grant.as_ref())

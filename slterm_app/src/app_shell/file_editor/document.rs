@@ -192,7 +192,11 @@ impl Document {
     /// 写前重新解析并授权，再比较真实句柄身份、权限与完整磁盘基线。
     fn authorize_current(&self) -> Result<ResolvedPath, SaveError> {
         let write = self.write.as_ref().ok_or(SaveError::Unauthorized)?;
-        let lexical = self.location.canonical_path();
+        // 沿打开时的词法入口复检；链接目标被改指时规范位置或身份必须变化。
+        let lexical = self
+            .location
+            .lexical_path()
+            .unwrap_or_else(|| self.location.canonical_path());
         let resolved = write.resolver.resolve(lexical)?;
         let request = PathRequest {
             operation: PathOperation::Write,
@@ -275,7 +279,13 @@ impl Document {
         let modified = fs::metadata(resolved.canonical_path().as_path())
             .and_then(|metadata| metadata.modified())
             .ok();
-        let location = ResolvedPath::new(resolved.canonical_path().clone(), Some(identity));
+        let mut location = ResolvedPath::new(resolved.canonical_path().clone(), Some(identity));
+        if let Some(lexical) = resolved.lexical_path() {
+            location = location.with_lexical(lexical.clone());
+        }
+        if let Some(origin) = resolved.link_origin() {
+            location = location.with_link_origin(origin.clone());
+        }
         let total_bytes = bytes.len() as u64;
         let content = DocumentContent::decode(bytes, total_bytes, Some(self.encoding.encoding));
         Ok(Self {
@@ -367,7 +377,13 @@ impl Document {
         }
         let identity =
             crate::atomic_file::write_with_identity(target.canonical_path().as_path(), &bytes)?;
-        let location = ResolvedPath::new(target.canonical_path().clone(), Some(identity));
+        let mut location = ResolvedPath::new(target.canonical_path().clone(), Some(identity));
+        if let Some(lexical) = target.lexical_path() {
+            location = location.with_lexical(lexical.clone());
+        }
+        if let Some(origin) = target.link_origin() {
+            location = location.with_link_origin(origin.clone());
+        }
         Ok(DocumentSaveReceipt::for_save_as(
             request,
             Arc::from(bytes),
