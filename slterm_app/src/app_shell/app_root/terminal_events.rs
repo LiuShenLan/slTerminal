@@ -11,6 +11,18 @@ use super::AppRoot;
 
 impl AppRoot {
     /// pane 序号 → 当前实例中的 PanelId；只用于把 hook 路由回已注册面板。
+    fn terminal_view_for_pane(
+        &self,
+        pane: PaneId,
+        cx: &gpui::App,
+    ) -> Option<gpui::Entity<crate::gpui_terminal::view::TerminalView>> {
+        let panel = self.panel_for_pane(pane, cx)?;
+        let terminal_id = self.terminal_identity(panel, cx)?;
+        let project_id = self.snapshot.terminal(terminal_id)?.project_id();
+        self.terminal_panel(project_id, terminal_id, cx)
+            .map(|(_, view)| view)
+    }
+
     fn panel_for_pane(&self, pane: PaneId, cx: &gpui::App) -> Option<PanelId> {
         self.projects.values().find_map(|project| {
             project
@@ -78,7 +90,17 @@ impl AppRoot {
                 crate::notify::deliver_gpui(&notification, pane, cx);
             }
         }
+        let ended_panes: Vec<PaneId> = accepted_events
+            .iter()
+            .filter(|event| event.kind == crate::ai_hook::AiHookKind::SessionEnd)
+            .filter_map(|event| event.pane.map(PaneId))
+            .collect();
         self.sync_hook_agent_sessions(cx);
+        for pane in ended_panes {
+            if let Some(view) = self.terminal_view_for_pane(pane, cx) {
+                view.update(cx, |view, cx| view.restore_title_after_agent(cx));
+            }
+        }
         cx.notify();
     }
 

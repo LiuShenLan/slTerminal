@@ -315,6 +315,59 @@ fn narrow_tab_bar_scrolls_horizontally_without_losing_views(cx: &mut TestAppCont
     );
 }
 
+#[gpui::test]
+fn tab_title_follows_osc_and_sanitizes_untrusted_text(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let (root, mut window, _) = open_root(cx);
+    add_project(&root, &mut window, PROJECT_A, temp.path().to_str().unwrap());
+    new_terminal(&root, &mut window, PROJECT_A, GROUP_A, TERMINAL_A);
+    draw_frame(&mut window);
+    let terminal = root.read_with(cx, |root, cx| {
+        root.terminal_panel(project_id(PROJECT_A), terminal_id(TERMINAL_A), cx)
+            .unwrap()
+            .1
+    });
+    let view = ViewKey::Terminal {
+        project_id: project_id(PROJECT_A),
+        terminal_id: terminal_id(TERMINAL_A),
+    };
+    window.update(|_, cx| {
+        terminal.update(cx, |view, cx| {
+            view.feed_event_for_test(TermEvent::Title("Claude\nCode\u{202E}".to_owned()), cx)
+        });
+    });
+    draw_frame(&mut window);
+    root.read_with(cx, |root, cx| {
+        assert_eq!(
+            root.tab_title(&view, cx),
+            "Claude Code",
+            "页签必须跟随 OSC 标题并清洗控制字符"
+        );
+        assert_eq!(root.tab_tooltip(&view, cx), "Claude Code");
+    });
+
+    window.update(|_, cx| {
+        terminal.update(cx, |view, cx| {
+            view.feed_event_for_test(TermEvent::ResetTitle, cx)
+        });
+    });
+    draw_frame(&mut window);
+    root.read_with(cx, |root, cx| {
+        let number = root
+            .snapshot()
+            .terminal(terminal_id(TERMINAL_A))
+            .unwrap()
+            .number()
+            .to_string();
+        let language = cx.global::<crate::app_shell::config::Settings>().language;
+        assert_eq!(
+            root.tab_title(&view, cx),
+            language.format(crate::i18n::Message::PanelTerminal, &[("number", &number)]),
+            "空标题必须回退本地化终端编号"
+        );
+    });
+}
+
 /// 页签标题必须使用人类可读文案，不暴露 `terminal-N` 等技术名，并随语言热切换。
 #[gpui::test]
 fn tab_titles_use_human_labels(cx: &mut TestAppContext) {
@@ -329,6 +382,10 @@ fn tab_titles_use_human_labels(cx: &mut TestAppContext) {
             .unwrap()
             .1
     });
+    let view = ViewKey::Terminal {
+        project_id: project_id(PROJECT_A),
+        terminal_id: terminal_id(TERMINAL_A),
+    };
     window.update(|_, cx| {
         terminal.update(cx, |view, _| view.title.clear());
     });

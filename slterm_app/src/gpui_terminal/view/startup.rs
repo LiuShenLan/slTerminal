@@ -21,7 +21,6 @@ struct PreparedTerminal {
     initial: WindowSize,
     initial_cwd: String,
     initial_title: String,
-    title_locked: bool,
     cwd_fallback: bool,
     exec_context: Option<crate::completion::PaneExecContext>,
 }
@@ -265,62 +264,55 @@ impl TerminalView {
             cell_width: (cell_w.as_f32() * scale).round().max(1.0) as u16,
             cell_height: (line_h.as_f32() * scale).round().max(1.0) as u16,
         };
-        let (initial_cwd, initial_title, title_locked, cwd_fallback, spawned, exec_context) =
-            match launch {
-                TerminalLaunch::Local {
-                    cwd,
-                    shell,
-                    shell_name,
-                    explicit_command,
-                } => {
-                    let mut initial_cwd = cwd
-                        .as_ref()
-                        .map(|path| path.to_string_lossy().into_owned())
-                        .unwrap_or_default();
-                    let mut cwd_fallback = false;
-                    // 无设置 shell 键:launch 未指定即 None,core 探测链接手。
-                    // 只有恢复上下文允许在真实目录错误后回退项目根。
-                    let (spawned, exec_context) = if spawn {
-                        match session::local_options(
-                            shell,
-                            explicit_command,
-                            pane_id,
-                            cwd,
-                            local_options_policy,
+        let (initial_cwd, initial_title, cwd_fallback, spawned, exec_context) = match launch {
+            TerminalLaunch::Local {
+                cwd,
+                shell,
+                shell_name,
+                explicit_command,
+            } => {
+                let mut initial_cwd = cwd
+                    .as_ref()
+                    .map(|path| path.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                let mut cwd_fallback = false;
+                // 无设置 shell 键:launch 未指定即 None,core 探测链接手。
+                // 只有恢复上下文允许在真实目录错误后回退项目根。
+                let (spawned, exec_context) = if spawn {
+                    match session::local_options(
+                        shell,
+                        explicit_command,
+                        pane_id,
+                        cwd,
+                        local_options_policy,
+                    ) {
+                        Ok(options) => match session::spawn_local(
+                            initial,
+                            term_config,
+                            options,
+                            recovery_root.as_deref(),
+                            None,
                         ) {
-                            Ok(options) => match session::spawn_local(
-                                initial,
-                                term_config,
-                                options,
-                                recovery_root.as_deref(),
-                                None,
-                            ) {
-                                Ok(local) => {
-                                    if let Some(cwd) = local.cwd {
-                                        initial_cwd = cwd.to_string_lossy().into_owned();
-                                    }
-                                    cwd_fallback = local.cwd_fallback;
-                                    (Some(Ok(local.spawned)), local.exec_context)
+                            Ok(local) => {
+                                if let Some(cwd) = local.cwd {
+                                    initial_cwd = cwd.to_string_lossy().into_owned();
                                 }
-                                Err(error) => (Some(Err(error)), None),
-                            },
+                                cwd_fallback = local.cwd_fallback;
+                                (Some(Ok(local.spawned)), local.exec_context)
+                            }
                             Err(error) => (Some(Err(error)), None),
-                        }
-                    } else {
-                        (None, None)
-                    };
-                    let title_locked = shell_name.is_some();
-                    let title = shell_name.unwrap_or_else(|| String::from("shell"));
-                    (
-                        initial_cwd,
-                        title,
-                        title_locked,
-                        cwd_fallback,
-                        spawned,
-                        exec_context,
-                    )
-                }
-            };
+                        },
+                        Err(error) => (Some(Err(error)), None),
+                    }
+                } else {
+                    (None, None)
+                };
+                // 自定义标题只在展示层优先；视图从空标题开始接收 OSC。
+                let _ = shell_name;
+                let title = String::new();
+                (initial_cwd, title, cwd_fallback, spawned, exec_context)
+            }
+        };
         (
             PreparedTerminal {
                 pane_id,
@@ -337,7 +329,6 @@ impl TerminalView {
                 initial,
                 initial_cwd,
                 initial_title,
-                title_locked,
                 cwd_fallback,
                 exec_context,
             },
@@ -366,7 +357,6 @@ impl TerminalView {
             initial,
             initial_cwd,
             initial_title,
-            title_locked,
             cwd_fallback,
             exec_context,
         } = prepared;
@@ -464,7 +454,8 @@ impl TerminalView {
             marked_text: None,
             ime_bounds: Bounds::default(),
             title: initial_title,
-            title_locked,
+            title_snapshot: None,
+            command_title_active: false,
             cwd_fallback,
             cwd: initial_cwd,
             branch: String::new(),
@@ -559,6 +550,9 @@ impl TerminalView {
         self.pending_resume = None;
         self.marked_text = None;
         self.running_program = None;
+        self.title_snapshot = None;
+        self.command_title_active = false;
+        self.set_title(String::new(), cx);
         self.error = None;
         self.exited = None;
         self.pending_resize = None;
@@ -611,14 +605,17 @@ mod startup_tests {
         }
     }
 
-    #[gpui::test]
-    fn custom_title_survives_cli_title_and_reset_signals(cx: &mut TestAppContext) {
+    fn test_terminal_view<'a>(
+        cx: &'a mut TestAppContext,
+        shell_name: Option<&str>,
+    ) -> (gpui::Entity<TerminalView>, &'a mut gpui::VisualTestContext) {
         cx.update(|cx| {
             gpui_component::init(cx);
             cx.set_global(Settings::default());
             crate::app_shell::theme::apply_dark_theme(cx);
         });
         let (_root, window) = cx.add_window_view(|_window, _cx| StartupHarness);
+        let shell_name = shell_name.map(str::to_owned);
         let terminal = window.update(|window, cx| {
             cx.new(|cx| {
                 TerminalView::restore_error(
@@ -627,7 +624,7 @@ mod startup_tests {
                     TerminalLaunch::Local {
                         cwd: None,
                         shell: None,
-                        shell_name: Some("我的终端".to_owned()),
+                        shell_name,
                         explicit_command: false,
                     },
                     "测试禁用真实 PTY".to_owned(),
@@ -636,13 +633,67 @@ mod startup_tests {
                 )
             })
         });
+        (terminal, window)
+    }
+
+    #[gpui::test]
+    fn command_boundary_restores_pre_command_title(cx: &mut TestAppContext) {
+        let (terminal, window) = test_terminal_view(cx, None);
+        window.update(|_, cx| {
+            terminal.update(cx, |view, cx| {
+                view.feed_event_for_test(TermEvent::Title("shell-title".to_owned()), cx);
+                view.feed_event_for_test(TermEvent::CommandStart, cx);
+                view.feed_event_for_test(TermEvent::Title("Claude Code".to_owned()), cx);
+                view.feed_event_for_test(TermEvent::CommandDone { exit_code: None }, cx);
+            });
+        });
+        terminal.read_with(cx, |view, _| {
+            assert_eq!(view.title, "shell-title", "命令结束必须恢复命令前标题");
+        });
+    }
+
+    #[gpui::test]
+    fn reset_title_clears_to_show_the_localized_fallback(cx: &mut TestAppContext) {
+        let (terminal, window) = test_terminal_view(cx, None);
         window.update(|_, cx| {
             terminal.update(cx, |view, cx| {
                 view.feed_event_for_test(TermEvent::Title("Claude Code".to_owned()), cx);
                 view.feed_event_for_test(TermEvent::ResetTitle, cx);
             });
         });
-        terminal.read_with(cx, |view, _| assert_eq!(view.title, "我的终端"));
+        terminal.read_with(cx, |view, _| {
+            assert!(view.title.is_empty(), "标题复位必须回到空标题回退");
+        });
+    }
+
+    #[gpui::test]
+    fn agent_end_clears_residual_title_without_command_snapshot(cx: &mut TestAppContext) {
+        let (terminal, window) = test_terminal_view(cx, None);
+        window.update(|_, cx| {
+            terminal.update(cx, |view, cx| {
+                view.feed_event_for_test(TermEvent::Title("Claude Code".to_owned()), cx);
+                view.restore_title_after_agent(cx);
+            });
+        });
+        terminal.read_with(cx, |view, _| {
+            assert!(view.title.is_empty(), "agent 结束必须撤销残留标题");
+        });
+    }
+
+    #[gpui::test]
+    fn live_osc_title_is_recorded_even_with_a_custom_terminal_title(cx: &mut TestAppContext) {
+        let (terminal, window) = test_terminal_view(cx, Some("我的终端"));
+        window.update(|_, cx| {
+            terminal.update(cx, |view, cx| {
+                view.feed_event_for_test(TermEvent::Title("Claude Code".to_owned()), cx)
+            });
+        });
+        terminal.read_with(cx, |view, _| {
+            assert_eq!(
+                view.title, "Claude Code",
+                "自定义标题只在展示层优先，实时标题仍须记录"
+            );
+        });
     }
 
     /// 存活额度拒绝必须先于真实 PTY 创建：额满时错误必须是上限错误，

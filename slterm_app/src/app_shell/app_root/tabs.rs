@@ -862,7 +862,7 @@ impl AppRoot {
         format!("{base} · {}", index + 1)
     }
 
-    /// 页签 tooltip：文档给出完整规范路径，其他页签给出可见标题。
+    /// 页签 tooltip：文档给出完整规范路径，终端给出清洗后的完整标题。
     pub(super) fn tab_tooltip(&self, view: &ViewKey, cx: &App) -> String {
         match view {
             ViewKey::Editor { document_id, .. }
@@ -878,8 +878,32 @@ impl AppRoot {
                         .into_owned()
                 })
                 .unwrap_or_else(|| self.tab_title(view, cx)),
+            ViewKey::Terminal {
+                project_id,
+                terminal_id,
+            } => self
+                .raw_terminal_title(*project_id, *terminal_id, cx)
+                .map(|raw| sanitize_title(&raw, TITLE_TOOLTIP_LIMIT))
+                .filter(|title| !title.is_empty())
+                .unwrap_or_else(|| self.tab_title(view, cx)),
             _ => self.tab_title(view, cx),
         }
+    }
+
+    /// 终端标题的原始来源：自定义标题优先，否则是最新 OSC 标题。
+    fn raw_terminal_title(
+        &self,
+        project_id: slterm_workspace::ProjectId,
+        terminal_id: slterm_workspace::TerminalId,
+        cx: &App,
+    ) -> Option<String> {
+        let record = self.snapshot.terminal(terminal_id)?;
+        if let Some(custom) = record.custom_title() {
+            return Some(custom.to_owned());
+        }
+        self.terminal_panel(project_id, terminal_id, cx)
+            .map(|(_, terminal)| terminal.read(cx).title.clone())
+            .filter(|title| !title.is_empty())
     }
 
     /// 文档显示路径：优先项目相对路径，项目外使用完整规范路径。
@@ -913,16 +937,17 @@ impl AppRoot {
                     .snapshot
                     .terminal(*terminal_id)
                     .expect("布局中的终端必须有逻辑记录");
-                if let Some(custom) = record.custom_title() {
-                    return custom.to_owned();
+                let fallback = || {
+                    let number = record.number().to_string();
+                    language.format(Message::PanelTerminal, &[("number", &number)])
+                };
+                match self.raw_terminal_title(*project_id, *terminal_id, cx) {
+                    Some(raw) => {
+                        let title = sanitize_title(&raw, TITLE_DISPLAY_LIMIT);
+                        if title.is_empty() { fallback() } else { title }
+                    }
+                    None => fallback(),
                 }
-                self.terminal_panel(*project_id, *terminal_id, cx)
-                    .map(|(_, terminal)| terminal.read(cx).title.clone())
-                    .filter(|title| !title.is_empty())
-                    .unwrap_or_else(|| {
-                        let number = record.number().to_string();
-                        language.format(Message::PanelTerminal, &[("number", &number)])
-                    })
             }
             ViewKey::Editor { document_id, .. } | ViewKey::Markdown { document_id, .. } => self
                 .document_file_name(*document_id)
@@ -958,5 +983,72 @@ impl AppRoot {
                 .file_name()
                 .map(|name| name.to_string_lossy().into_owned())
         })
+    }
+}
+
+const TITLE_DISPLAY_LIMIT: usize = 128;
+const TITLE_TOOLTIP_LIMIT: usize = 1024;
+
+/// OSC/自定义标题是不可信输入：压成单行、去控制与双向控制符，并按标量值限长。
+fn sanitize_title(raw: &str, limit: usize) -> String {
+    let mut output = String::new();
+    let mut count = 0usize;
+    let mut pending_space = false;
+    let mut truncated = false;
+    for character in raw.chars() {
+        if character.is_whitespace() {
+            pending_space = !output.is_empty();
+            continue;
+        }
+        if character.is_control()
+            || matches!(
+                character,
+                '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'
+            )
+        {
+            continue;
+        }
+        if pending_space {
+            if count == limit {
+                truncated = true;
+                break;
+            }
+            output.push(' ');
+            count += 1;
+            pending_space = false;
+        }
+        if count == limit {
+            truncated = true;
+            break;
+        }
+        output.push(character);
+        count += 1;
+    }
+    let mut output = output.trim_end().to_owned();
+    if truncated {
+        output.push('…');
+    }
+    output
+}
+
+#[cfg(test)]
+mod title_sanitize_tests {
+    use super::sanitize_title;
+
+    #[test]
+    fn title_is_single_line_without_controls_or_bidi_overrides() {
+        assert_eq!(
+            sanitize_title("a\n\tb\u{202E}c\u{2066}d  e", 128),
+            "a bcd e"
+        );
+        assert_eq!(sanitize_title("\u{0007}\r\n", 128), "");
+    }
+
+    #[test]
+    fn title_is_bounded_and_marked_when_truncated() {
+        let long = "界".repeat(200);
+        let title = sanitize_title(&long, 128);
+        assert_eq!(title.chars().count(), 129);
+        assert!(title.ends_with('…'));
     }
 }

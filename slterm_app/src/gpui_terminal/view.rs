@@ -218,8 +218,10 @@ pub struct TerminalView {
     pub marked_text: Option<String>,
     pub ime_bounds: Bounds<Pixels>,
     pub title: String,
-    /// 用户自定义标题优先于 CLI/OSC 标题与重置信号。
-    pub(super) title_locked: bool,
+    /// 命令开始前的 OSC 标题快照；命令结束、agent 结束或退出时恢复。
+    pub(super) title_snapshot: Option<String>,
+    /// 当前命令边界是否已开启快照；迟到的结束事件不得重复恢复。
+    pub(super) command_title_active: bool,
     /// 本代次是否因保存目录失效而回退项目根；只用于一次性提示。
     pub(super) cwd_fallback: bool,
     /// shell 集成 `SLTERM|cwd|branch|program` 标题上报 / OSC 7 的工作目录;
@@ -521,18 +523,15 @@ impl TerminalView {
                 {
                     session.record_directory(&self.cwd);
                 }
-                if !self.title_locked && !title.starts_with("SLTERM|") {
-                    self.title = title;
+                if !title.starts_with("SLTERM|") {
+                    self.set_title(title, cx);
+                } else {
+                    cx.emit(TerminalViewEvent::TitleChanged);
+                    cx.notify();
                 }
-                cx.emit(TerminalViewEvent::TitleChanged);
-                cx.notify();
             }
             TermEvent::ResetTitle => {
-                if !self.title_locked {
-                    self.title = String::from("shell");
-                }
-                cx.emit(TerminalViewEvent::TitleChanged);
-                cx.notify();
+                self.set_title(String::new(), cx);
             }
             TermEvent::PtyWrite(text) => self.write_bytes(text.into_bytes()),
             // OSC 52 只写不读：隐藏项目永远拒绝；非聚焦写入还需显式设置。
@@ -592,6 +591,7 @@ impl TerminalView {
             // 命令边界:OSC 133;C/D 推进 agent 生命周期。屏幕采样仍走
             // workspace 的 1 Hz 看门狗。
             TermEvent::CommandStart => {
+                self.begin_command_title();
                 if let Some(line) = self.shell_line.command_start() {
                     if self.running_program.is_none() {
                         self.running_program = crate::suggest::extract_program(&line);
@@ -613,6 +613,7 @@ impl TerminalView {
                     cx.emit(TerminalViewEvent::CommandSubmitted(line));
                 }
                 self.running_program = None;
+                self.finish_command_title(cx);
                 cx.emit(TerminalViewEvent::CommandFinished);
             }
             // BEL 与 OSC 9 都进入唯一通知漏斗；程序名只作来源分类。
@@ -663,6 +664,46 @@ impl TerminalView {
             .map(|pending| pending.command.as_str())
     }
 
+    fn set_title(&mut self, title: String, cx: &mut Context<'_, Self>) {
+        if self.title == title {
+            return;
+        }
+        self.title = title;
+        cx.emit(TerminalViewEvent::TitleChanged);
+        cx.notify();
+    }
+
+    /// OSC 133;C：在命令真正运行前冻结当时的 OSC 标题。
+    fn begin_command_title(&mut self) {
+        if !self.command_title_active {
+            self.title_snapshot = (!self.title.is_empty()).then(|| self.title.clone());
+        }
+        self.command_title_active = true;
+    }
+
+    /// OSC 133;D：恢复命令前标题；无快照时回到空标题。
+    fn finish_command_title(&mut self, cx: &mut Context<'_, Self>) {
+        if !self.command_title_active {
+            return;
+        }
+        self.command_title_active = false;
+        let restored = self.title_snapshot.take().unwrap_or_default();
+        self.set_title(restored, cx);
+    }
+
+    /// Agent 会话结束：没有命令边界时同样撤销 agent 标题。
+    pub(crate) fn restore_title_after_agent(&mut self, cx: &mut Context<'_, Self>) {
+        if self.command_title_active && self.running_program.is_some() {
+            // 已有更新的 agent 命令在运行，迟到结束事件不得改写当前标题。
+            return;
+        }
+        if self.command_title_active {
+            self.finish_command_title(cx);
+        } else {
+            self.set_title(String::new(), cx);
+        }
+    }
+
     /// `Exited` 只对宿主发一次;重复的退出信号(ChildExit 之后必然跟 Exit)
     /// 只更新文案。
     fn mark_exited(&mut self, message: String, cx: &mut Context<'_, Self>) {
@@ -671,6 +712,9 @@ impl TerminalView {
         // 输入能力退休后任何补全都失去输入事实；候选与在途计算一并停止。
         self.cancel_completion();
         self.pending_resume = None;
+        self.title_snapshot = None;
+        self.command_title_active = false;
+        self.set_title(String::new(), cx);
         if let Some(binding) = &self.binding
             && let Err(error) = binding.mark_process_exited()
         {
