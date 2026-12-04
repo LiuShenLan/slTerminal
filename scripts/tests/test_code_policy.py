@@ -106,7 +106,7 @@ class SecretTests(unittest.TestCase):
     def test_realistic_secret_shape_is_rejected_and_placeholder_allowed(self):
         with TempRepository(
             {
-                "leak.txt": "sk-abcdefghijklmnopqrstuvwx\n",
+                "leak.txt": "sk-" + "a" * 24 + "\n",
                 "fixture.rs": "let token = \"sk-test-abcdefghijklmnop\";\n",
             }
         ):
