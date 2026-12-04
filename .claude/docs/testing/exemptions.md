@@ -13,7 +13,7 @@
 
 | 项目 | 归属模块 | 豁免原因（根因） | 当前兜底层级 | 复审结论/登记锚点 |
 |---|---|---|---|---|
-| `EventLoop` 读/写 I/O 编排残余分支（输入通道投递失败、子进程退出事件、DA1/DSR 代答注入、跨块查询残片扣留、EOF 冲刷、读/写错误） | `slterm_terminal/src/event_loop.rs` | 依赖 Mutex/Channel/系统调用与真实管道，无法纯函数化；决策点已抽为纯函数 | 单元层 `event_loop` 纯函数全分支用例（含 EOF 残片冲刷）+ `pty_integration_tests` 真实 ConPTY 往返/DA1 身份/句柄回收 | 保留 |
+| `EventLoop` 读/写 I/O 编排残余分支（输入通道投递失败、子进程退出事件、DA1/DSR 代答注入、跨块查询残片扣留、EOF 冲刷、读/写错误） | `slterm_terminal/src/event_loop/mod.rs` | 依赖 Mutex/Channel/系统调用与真实管道，无法纯函数化；决策点已抽为纯函数 | 单元层 `event_loop` 纯函数全分支用例（含 EOF 残片冲刷）+ `pty_integration_tests` 真实 ConPTY 往返/DA1 身份/句柄回收 | 保留 |
 | PTY 收尾的 `ClosePseudoConsole` 阻塞路径（`Pty::drop` → `TerminateProcess` → `conout.drain_detached` → backend close） | `slterm_terminal/src/tty/windows` | `ClosePseudoConsole` 等待 conhost 冲刷剩余输出，阻塞不可在单元层构造；收尾顺序错误会留下孤儿进程/线程 | `drain_detached` + `conpty_spawn_write_read_resize_close_full_chain`/`bundled_conpty_resources_return_after_close_and_failed_spawn` + 句柄计数断言 + 实机人工验收（杀会话后应用无挂起） | 保留 |
 | ConPTY spawn 纯 Win32 组合（`UpdateProcThreadAttribute(PSEUDOCONSOLE)` → `CreateProcessW` → Job Object 指派） | `slterm_terminal/src/tty/windows` | Win32 API 组合，参数错误无单测定位价值；可纯化部分已抽出补测 | `pty_integration_tests`（全链/显式命令绕过白名单/捆绑资源归还）+ Windows runner | 保留 |
 | `slterm_app::run()` 启动链胶水（CLI 解析/同 exe 分流、panic 钩、console 准备、日志初始化、`run_shell`） | `slterm_app/src/lib.rs` | 完整进程入口与真实窗口事件循环不可在单元层启动；子命令人格直接 `process::exit` | `windows_console_startup` 集成 target + 独立实例锁单元用例 + AppRoot 虚拟窗口挂载与绘制用例；各副作用由单元层用例锁死 | 保留 |

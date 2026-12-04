@@ -18,7 +18,7 @@
 
 ## 验收与测试
 
-- 文档策略门禁 `python scripts/check_doc_policy.py full` 检查过程编号、行号引用与固定失效路径；Markdown 相对链接存在性由提交前人工核验。
+- 文档策略门禁 `python scripts/check_doc_policy.py full` 检查过程编号、行号引用与固定失效路径；`python scripts/check_doc_consistency.py full` 检查链接与锚点、路径与符号引用、文档结构、术语表交叉引用、文档地图与命令事实。
 - 文档内容以代码、测试与实测为真值源，不以文档反推实现。
 
 ## 操作
