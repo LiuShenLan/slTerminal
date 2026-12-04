@@ -227,7 +227,7 @@ pub(super) fn render_agent_files(
                         .text_color(cx.theme().accent)
                         .child(language.text(label))
                 };
-                if kind == FileTreeEntryKind::File {
+                if matches!(kind, FileTreeEntryKind::File | FileTreeEntryKind::LinkFile) {
                     let open_path = path.clone();
                     actions = actions.child(
                         button("agent-files-menu-open", Message::SidebarAgentMenuOpen)
@@ -241,7 +241,7 @@ pub(super) fn render_agent_files(
                     );
                 }
                 let terminal_allowed = capabilities.allows_terminal();
-                let terminal_cwd = if kind == FileTreeEntryKind::Directory {
+                let terminal_cwd = if kind.is_directory() {
                     Some(path.clone())
                 } else {
                     path.as_path()
@@ -266,7 +266,7 @@ pub(super) fn render_agent_files(
                     actions = actions.child(item);
                 }
                 let write_allowed = capabilities.allows_write();
-                if kind == FileTreeEntryKind::Directory {
+                if kind.is_directory() {
                     for (input_kind, id, label) in [
                         (
                             AgentFilesInputKind::NewFile,
@@ -360,7 +360,7 @@ pub(super) fn render_agent_files(
                     ));
                 }
                 if clipboard_available {
-                    let paste_dir = if kind == FileTreeEntryKind::Directory {
+                    let paste_dir = if kind.is_directory() {
                         Some(path.clone())
                     } else {
                         path.as_path()
@@ -696,11 +696,19 @@ pub(super) fn render_agent_files(
             let is_selected = selected.as_ref() == Some(&row.path);
             let in_multi = multi_selection.contains(&row.path);
             let kind = row.kind;
-            let label = match kind {
-                FileTreeEntryKind::Directory => {
-                    format!("{} {}", if is_expanded { "▾" } else { "▸" }, row.name)
-                }
-                FileTreeEntryKind::File => format!("  {}", row.name),
+            let marker = match kind {
+                FileTreeEntryKind::LinkDirectory | FileTreeEntryKind::LinkFile => " ↗",
+                FileTreeEntryKind::BrokenLink => " ⊘",
+                FileTreeEntryKind::Directory | FileTreeEntryKind::File => "",
+            };
+            let label = if kind.is_directory() {
+                format!(
+                    "{} {}{marker}",
+                    if is_expanded { "▾" } else { "▸" },
+                    row.name
+                )
+            } else {
+                format!("  {}{marker}", row.name)
             };
             let arrow_selector = format!(
                 "agent-files-arrow-{root_index}-{row_index}-{}",

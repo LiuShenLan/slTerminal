@@ -352,40 +352,83 @@ const EXPLORER_RENDER_OVERSCAN: usize = 20;
 pub(super) struct DirectoryReadOutcome {
     pub(super) entries: Vec<FileTreeEntry>,
     pub(super) truncated: bool,
+    pub(super) unreadable: usize,
 }
 
-/// 读取单层目录；非目录/文件条目（链接、设备等）不进入树。
+/// 链接目标的展示文本；读取失败只丢目标文本，不影响链接条目本身。
+fn link_target_display(path: &CanonicalPath) -> Option<String> {
+    let target = std::fs::read_link(path.as_path()).ok()?;
+    let display = if target.is_absolute() {
+        target
+    } else {
+        path.as_path()
+            .parent()
+            .map(|parent| parent.join(&target))
+            .unwrap_or(target)
+    };
+    Some(display.to_string_lossy().replace('\\', "/"))
+}
+
+/// 读取单层目录；name-surrogate 链接按目标类型分类，其他特殊条目计入不可读。
 pub(super) fn read_directory_limited(
     directory: &CanonicalPath,
     limit: usize,
 ) -> io::Result<DirectoryReadOutcome> {
     let mut entries = Vec::new();
     let mut truncated = false;
+    let mut unreadable = 0usize;
     for entry in std::fs::read_dir(directory.as_path())? {
         if entries.len() >= limit {
             truncated = true;
             break;
         }
-        let Ok(entry) = entry else {
-            continue;
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(_) => {
+                unreadable += 1;
+                continue;
+            }
         };
-        let Ok(file_type) = entry.file_type() else {
-            continue;
+        let file_type = match entry.file_type() {
+            Ok(file_type) => file_type,
+            Err(_) => {
+                unreadable += 1;
+                continue;
+            }
         };
+        let path = match CanonicalPath::new(entry.path()) {
+            Ok(path) => path,
+            Err(_) => {
+                unreadable += 1;
+                continue;
+            }
+        };
+        if file_type.is_symlink() {
+            let target = link_target_display(&path);
+            let kind = match std::fs::metadata(path.as_path()) {
+                Ok(metadata) if metadata.is_dir() => FileTreeEntryKind::LinkDirectory,
+                Ok(metadata) if metadata.is_file() => FileTreeEntryKind::LinkFile,
+                Ok(_) | Err(_) => FileTreeEntryKind::BrokenLink,
+            };
+            entries.push(FileTreeEntry::new(path, kind).with_link_target(target));
+            continue;
+        }
         let kind = if file_type.is_dir() {
             FileTreeEntryKind::Directory
         } else if file_type.is_file() {
             FileTreeEntryKind::File
         } else {
-            // 链接与重解析点不跟随，避免越过树根或形成环。
-            continue;
-        };
-        let Ok(path) = CanonicalPath::new(entry.path()) else {
+            // 设备等非普通条目不可读取，但仍需让用户知道目录内容不完整。
+            unreadable += 1;
             continue;
         };
         entries.push(FileTreeEntry::new(path, kind));
     }
-    Ok(DirectoryReadOutcome { entries, truncated })
+    Ok(DirectoryReadOutcome {
+        entries,
+        truncated,
+        unreadable,
+    })
 }
 
 /// 生产目录读取统一走单目录上限。
@@ -610,16 +653,21 @@ impl SideView {
         };
         runtime.reading = false;
         match result {
-            Ok(outcome) => match runtime.tree.apply_batch(&request, outcome.entries, true) {
-                Ok(_) => {
-                    runtime.error = None;
-                    runtime.truncated = outcome.truncated;
+            Ok(outcome) => {
+                match runtime
+                    .tree
+                    .apply_batch(&request, outcome.entries, true, outcome.unreadable)
+                {
+                    Ok(_) => {
+                        runtime.error = None;
+                        runtime.truncated = outcome.truncated;
+                    }
+                    Err(FileTreeError::StaleRoot | FileTreeError::StaleRead) => {}
+                    Err(_) => {
+                        runtime.error = Some(ExplorerError::DirectoryRead);
+                    }
                 }
-                Err(FileTreeError::StaleRoot | FileTreeError::StaleRead) => {}
-                Err(_) => {
-                    runtime.error = Some(ExplorerError::DirectoryRead);
-                }
-            },
+            }
             Err(_) => {
                 // 根读取失败与子目录失败同样只标记，不伪装为空目录。
                 if runtime.tree.fail_directory(&request).is_ok() {
@@ -646,7 +694,7 @@ impl SideView {
             let Some(kind) = runtime.tree.kind_of(&path) else {
                 continue;
             };
-            if kind != FileTreeEntryKind::Directory {
+            if !kind.is_directory() {
                 runtime.pending_expanded.remove(&path);
                 continue;
             }
@@ -712,7 +760,11 @@ impl SideView {
         let Some(runtime) = &mut self.explorer else {
             return;
         };
-        if runtime.tree.kind_of(path) != Some(FileTreeEntryKind::Directory) {
+        if !runtime
+            .tree
+            .kind_of(path)
+            .is_some_and(|kind| kind.is_directory())
+        {
             return;
         }
         runtime.dirty = true;
@@ -916,7 +968,7 @@ impl SideView {
         };
         runtime.dirty = true;
         match kind {
-            FileTreeEntryKind::File => {
+            FileTreeEntryKind::File | FileTreeEntryKind::LinkFile => {
                 let _ = runtime.tree.select(path);
                 let intent = ExplorerIntent::OpenDocument {
                     project_id: runtime.project,
@@ -924,7 +976,7 @@ impl SideView {
                 };
                 self.dispatch_explorer_intent(intent, window, cx);
             }
-            FileTreeEntryKind::Directory => {
+            FileTreeEntryKind::Directory | FileTreeEntryKind::LinkDirectory => {
                 let expanded = runtime.tree.is_expanded(path);
                 let outcome = if expanded {
                     runtime.tree.collapse(path).map(|_| None)
@@ -935,6 +987,10 @@ impl SideView {
                     runtime.pending_reads.push_back(request);
                 }
                 self.start_explorer_reads(cx);
+            }
+            FileTreeEntryKind::BrokenLink => {
+                let _ = runtime.tree.select(path);
+                runtime.notice = Some(Message::SidebarExplorerBrokenLink);
             }
         }
         cx.notify();
@@ -1092,7 +1148,7 @@ impl SideView {
             return;
         };
         cx.notify();
-        if multi || kind != FileTreeEntryKind::File {
+        if multi || !matches!(kind, FileTreeEntryKind::File | FileTreeEntryKind::LinkFile) {
             return;
         }
         self.explorer_activate_at(&path, window, cx);
@@ -1141,7 +1197,7 @@ impl SideView {
         let ExplorerMenu::Actions { path, kind, .. } = runtime.menu.as_ref()? else {
             return None;
         };
-        if *kind == FileTreeEntryKind::Directory {
+        if kind.is_directory() {
             Some(path.clone())
         } else {
             CanonicalPath::new(path.as_path().parent()?.to_path_buf()).ok()
@@ -1535,7 +1591,11 @@ impl SideView {
         let Some(selected) = runtime.tree.selected().cloned() else {
             return;
         };
-        let directory = if runtime.tree.kind_of(&selected) == Some(FileTreeEntryKind::Directory) {
+        let directory = if runtime
+            .tree
+            .kind_of(&selected)
+            .is_some_and(|kind| kind.is_directory())
+        {
             selected
         } else {
             let Some(parent) = selected
@@ -1583,7 +1643,12 @@ impl SideView {
             .tree
             .selected()
             .cloned()
-            .filter(|path| runtime.tree.kind_of(path) == Some(FileTreeEntryKind::Directory))
+            .filter(|path| {
+                runtime
+                    .tree
+                    .kind_of(path)
+                    .is_some_and(|kind| kind.is_directory())
+            })
             .or_else(|| {
                 runtime.tree.selected().and_then(|path| {
                     path.as_path()
@@ -1702,7 +1767,11 @@ impl SideView {
         {
             return;
         }
-        if runtime.tree.kind_of(directory) != Some(FileTreeEntryKind::Directory) {
+        if !runtime
+            .tree
+            .kind_of(directory)
+            .is_some_and(|kind| kind.is_directory())
+        {
             return;
         }
         match runtime.tree.refresh(directory) {
@@ -1728,8 +1797,8 @@ impl SideView {
             return;
         };
         let cwd = match kind {
-            FileTreeEntryKind::Directory => path.clone(),
-            FileTreeEntryKind::File => {
+            FileTreeEntryKind::Directory | FileTreeEntryKind::LinkDirectory => path.clone(),
+            FileTreeEntryKind::File | FileTreeEntryKind::LinkFile => {
                 let Some(parent) = path.as_path().parent() else {
                     return;
                 };
@@ -1738,6 +1807,7 @@ impl SideView {
                 };
                 parent
             }
+            FileTreeEntryKind::BrokenLink => return,
         };
         let intent = ExplorerIntent::OpenTerminal {
             project_id: runtime.project,

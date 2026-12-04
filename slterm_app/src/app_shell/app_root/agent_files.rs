@@ -628,7 +628,7 @@ impl AgentFilesRuntime {
         self.multi_selection.clear();
         self.retained_current_row = None;
         self.dirty = true;
-        if kind != FileTreeEntryKind::Directory {
+        if !kind.is_directory() {
             return;
         }
         let root_id = self.roots[index].root_id;
@@ -816,14 +816,19 @@ impl SideView {
         };
         let is_root = request.directory == root.path;
         match result {
-            Ok(outcome) => match root.tree.apply_batch(request, outcome.entries, true) {
-                Ok(_) => {
-                    runtime.error = None;
-                    runtime.truncated = outcome.truncated;
+            Ok(outcome) => {
+                match root
+                    .tree
+                    .apply_batch(request, outcome.entries, true, outcome.unreadable)
+                {
+                    Ok(_) => {
+                        runtime.error = None;
+                        runtime.truncated = outcome.truncated;
+                    }
+                    Err(FileTreeError::StaleRoot | FileTreeError::StaleRead) => {}
+                    Err(_) => runtime.error = Some(AgentFilesError::DirectoryRead),
                 }
-                Err(FileTreeError::StaleRoot | FileTreeError::StaleRead) => {}
-                Err(_) => runtime.error = Some(AgentFilesError::DirectoryRead),
-            },
+            }
             Err(_) => {
                 if root.tree.fail_directory(request).is_ok() {
                     runtime.error = Some(if is_root {
@@ -855,7 +860,7 @@ impl SideView {
                 runtime.pending_expanded.push((root_id, path));
                 continue;
             };
-            if kind != FileTreeEntryKind::Directory
+            if !kind.is_directory()
                 || runtime.roots[index].tree.is_expanded(&path)
                 || !runtime.roots[index].path_visible(&path)
             {
@@ -1242,7 +1247,11 @@ impl SideView {
             let Some(index) = runtime.root_index_for_path(path) else {
                 continue;
             };
-            if runtime.roots[index].tree.kind_of(path) != Some(FileTreeEntryKind::Directory) {
+            if !runtime.roots[index]
+                .tree
+                .kind_of(path)
+                .is_some_and(|kind| kind.is_directory())
+            {
                 continue;
             }
             if let Ok(Some(request)) = runtime.roots[index].tree.refresh(path) {
@@ -1298,7 +1307,9 @@ impl SideView {
         let Some(root) = runtime.root_for_path(path) else {
             return;
         };
-        if root.tree.kind_of(path) != Some(FileTreeEntryKind::File) {
+        if !root.tree.kind_of(path).is_some_and(|kind| {
+            matches!(kind, FileTreeEntryKind::File | FileTreeEntryKind::LinkFile)
+        }) {
             return;
         }
         let Some(root_handle) = self.root_handle.clone() else {

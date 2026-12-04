@@ -37,7 +37,7 @@ fn apply(
     entries: Vec<FileTreeEntry>,
     complete: bool,
 ) -> Option<DirectoryReadRequest> {
-    tree.apply_batch(request, entries, complete).unwrap()
+    tree.apply_batch(request, entries, complete, 0).unwrap()
 }
 
 #[test]
@@ -97,6 +97,7 @@ fn file_tree_filters_hidden_git_and_enforces_direct_child_boundaries() {
             &request,
             vec![file("D:/work/project/nested/escape.txt")],
             true,
+            0,
         )
         .unwrap_err();
     assert_eq!(error, FileTreeError::NotDirectChild);
@@ -253,7 +254,7 @@ fn file_tree_rejects_stale_root_and_directory_read_generations() {
     let current = tree.invalidate(&root).unwrap().unwrap();
     assert_ne!(old.read_generation, current.read_generation);
     assert_eq!(
-        tree.apply_batch(&old, vec![file("D:/work/project/stale.txt")], true),
+        tree.apply_batch(&old, vec![file("D:/work/project/stale.txt")], true, 0),
         Err(FileTreeError::StaleRead)
     );
     apply(
@@ -269,7 +270,7 @@ fn file_tree_rejects_stale_root_and_directory_read_generations() {
         path("D:/work/new-root"),
     );
     assert_eq!(
-        tree.apply_batch(&old_root, Vec::new(), true),
+        tree.apply_batch(&old_root, Vec::new(), true, 0),
         Err(FileTreeError::StaleRoot)
     );
     assert!(tree.visible_rows().is_empty());
@@ -324,5 +325,66 @@ fn file_tree_exposes_expanded_and_selected_paths_for_restore() {
         tree.expanded_paths(),
         Vec::<CanonicalPath>::new(),
         "折叠祖先不得把不可见后代导出为恢复快照"
+    );
+}
+
+#[test]
+fn file_tree_preserves_link_kinds_expands_link_directories_and_counts_unreadable() {
+    let mut tree = model();
+    let root = path("D:/work/project");
+    let request = tree.request_directory(&root).unwrap();
+    let link_dir = entry("D:/work/project/linked", FileTreeEntryKind::LinkDirectory)
+        .with_link_target(Some("D:/other/target".to_owned()));
+    let link_file = entry("D:/work/project/file-link", FileTreeEntryKind::LinkFile)
+        .with_link_target(Some("D:/other/file.txt".to_owned()));
+    let broken = entry("D:/work/project/broken", FileTreeEntryKind::BrokenLink)
+        .with_link_target(Some("D:/missing".to_owned()));
+    tree.apply_batch(
+        &request,
+        vec![
+            link_dir,
+            link_file,
+            broken,
+            directory("D:/work/project/plain"),
+        ],
+        true,
+        3,
+    )
+    .unwrap();
+
+    let rows = tree.visible_rows();
+    let kinds = rows
+        .iter()
+        .map(|row| (row.name.as_str(), row.kind, row.link_target.as_deref()))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        kinds,
+        vec![
+            (
+                "linked",
+                FileTreeEntryKind::LinkDirectory,
+                Some("D:/other/target")
+            ),
+            ("plain", FileTreeEntryKind::Directory, None),
+            ("broken", FileTreeEntryKind::BrokenLink, Some("D:/missing")),
+            (
+                "file-link",
+                FileTreeEntryKind::LinkFile,
+                Some("D:/other/file.txt")
+            ),
+        ],
+        "目录链接与目录同组，文件/损坏链接与文件同组"
+    );
+    assert_eq!(tree.unreadable_entries(&root), 3);
+    assert!(tree.is_expanded(&root));
+    assert!(
+        tree.expand(&path("D:/work/project/linked"))
+            .unwrap()
+            .is_some(),
+        "目录链接必须可展开并产生目录读取请求"
+    );
+    assert!(
+        tree.expand(&path("D:/work/project/broken")).is_err(),
+        "损坏链接不得展开"
     );
 }

@@ -36,10 +36,12 @@ pub(crate) fn render_explorer(view: &mut SideView, cx: &mut Context<'_, SideView
     let notice = runtime.notice;
     let inline_target = runtime.inline_edit.as_ref().map(|edit| edit.target.clone());
     let show_ignored = runtime.show_ignored;
-    let status_label = runtime
-        .repo_root
-        .as_ref()
-        .map(|_| format!("changes: {}", runtime.status_entries));
+    let status_label = runtime.repo_root.as_ref().map(|_| {
+        language.format(
+            Message::SidebarExplorerChanges,
+            &[("count", &runtime.status_entries.to_string())],
+        )
+    });
     let truncated = runtime.truncated;
     let expanded = rows
         .iter()
@@ -93,13 +95,18 @@ pub(crate) fn render_explorer(view: &mut SideView, cx: &mut Context<'_, SideView
     for (offset, row) in rows[visible_rows.clone()].iter().enumerate() {
         let index = visible_rows.start + offset;
         let selected = row.selected;
-        let is_directory = row.kind == FileTreeEntryKind::Directory;
+        let is_directory = row.kind.is_directory();
         let open = expanded.contains(&row.path);
         let relative = relative_text(&root, &row.path).unwrap_or_default();
+        let marker = match row.kind {
+            FileTreeEntryKind::LinkDirectory | FileTreeEntryKind::LinkFile => " ↗",
+            FileTreeEntryKind::BrokenLink => " ⊘",
+            FileTreeEntryKind::Directory | FileTreeEntryKind::File => "",
+        };
         let label = if is_directory {
-            format!("{} {}", if open { "▾" } else { "▸" }, row.name)
+            format!("{} {}{marker}", if open { "▾" } else { "▸" }, row.name)
         } else {
-            row.name.clone()
+            format!("{}{marker}", row.name)
         };
         let status_char = status.get(&row.path).map(|(label, _)| *label);
         let indent = 8.0 + row.depth as f32 * 12.0;
@@ -108,6 +115,7 @@ pub(crate) fn render_explorer(view: &mut SideView, cx: &mut Context<'_, SideView
         let multi = multi_selection.contains(&row.path);
         let path = row.path.clone();
         let menu_path = path.clone();
+        let tooltip_path = path.as_path().to_string_lossy().replace('\\', "/");
         let text_color = if selected {
             cx.theme().foreground
         } else {
@@ -153,7 +161,10 @@ pub(crate) fn render_explorer(view: &mut SideView, cx: &mut Context<'_, SideView
         row_element = match editing_input {
             Some(input) => row_element.child(gpui_component::input::Input::new(&input)),
             None => {
-                let tooltip = label.clone();
+                let mut tooltip = tooltip_path.clone();
+                if let Some(target) = &row.link_target {
+                    tooltip.push_str(&format!("  →  {target}"));
+                }
                 row_element.child(super::super::sidebar_ui::truncated_label(
                     format!("explorer-label-{relative}"),
                     label,
@@ -161,21 +172,64 @@ pub(crate) fn render_explorer(view: &mut SideView, cx: &mut Context<'_, SideView
                 ))
             }
         };
-        if let Some(label) = status_char {
-            let color = match label {
-                'U' | 'D' => cx.theme().danger,
-                'A' => cx.theme().success,
-                'M' | 'R' => cx.theme().warning,
-                _ => cx.theme().muted_foreground,
-            };
+        if row.kind.is_directory() && row.unreadable > 0 {
+            let text = language.format(
+                Message::SidebarExplorerUnreadable,
+                &[("count", &row.unreadable.to_string())],
+            );
             row_element = row_element.child(
                 div()
-                    .ml_auto()
-                    .pr_2()
-                    .text_color(color)
-                    .debug_selector(move || format!("explorer-status-{label}"))
-                    .child(label.to_string()),
+                    .px_1()
+                    .text_xs()
+                    .text_color(cx.theme().warning)
+                    .debug_selector(move || format!("explorer-unreadable-{relative}"))
+                    .child(text),
             );
+        }
+        if let Some(label) = status_char {
+            let (color, message) = match label {
+                'U' => (
+                    cx.theme().danger,
+                    Some(Message::SidebarExplorerStatusUntracked),
+                ),
+                'D' => (
+                    cx.theme().danger,
+                    Some(Message::SidebarExplorerStatusDeleted),
+                ),
+                'A' => (
+                    cx.theme().success,
+                    Some(Message::SidebarExplorerStatusAdded),
+                ),
+                'M' => (
+                    cx.theme().warning,
+                    Some(Message::SidebarExplorerStatusModified),
+                ),
+                'R' => (
+                    cx.theme().warning,
+                    Some(Message::SidebarExplorerStatusRenamed),
+                ),
+                'I' => (
+                    cx.theme().muted_foreground,
+                    Some(Message::SidebarExplorerStatusIgnored),
+                ),
+                _ => (cx.theme().muted_foreground, None),
+            };
+            let status_text = message.map(|message| language.text(message).to_owned());
+            let mut badge = div()
+                .id(("explorer-status", index))
+                .ml_auto()
+                .pr_2()
+                .text_color(color)
+                .debug_selector(move || format!("explorer-status-{label}"))
+                .child(label.to_string());
+            if let Some(status_text) = status_text {
+                badge = badge
+                    .aria_label(status_text.clone())
+                    .tooltip(move |window, cx| {
+                        gpui_component::tooltip::Tooltip::new(status_text.clone()).build(window, cx)
+                    });
+            }
+            row_element = row_element.child(badge);
         }
         list = list.child(row_element);
     }
@@ -285,7 +339,8 @@ fn render_explorer_menu(view: &mut SideView, cx: &mut Context<'_, SideView>) -> 
     match menu_state {
         ExplorerMenu::Actions { kind, multi, .. } => {
             let (kind, multi) = (*kind, *multi);
-            let can_open = kind == FileTreeEntryKind::File && !multi;
+            let can_open =
+                matches!(kind, FileTreeEntryKind::File | FileTreeEntryKind::LinkFile) && !multi;
             let button = |id: &'static str,
                           label: &'static str,
                           enabled: bool,
@@ -629,6 +684,70 @@ fn dialog_button(
 mod explorer_status_tests {
     use super::*;
     use std::str::FromStr as _;
+
+    fn create_junction(link: &std::path::Path, target: &std::path::Path) {
+        let status = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(link)
+            .arg(target)
+            .status()
+            .unwrap();
+        assert!(status.success(), "必须真实创建 NTFS junction");
+    }
+
+    #[test]
+    fn directory_read_classifies_junctions_and_broken_links() {
+        let temp = tempfile::tempdir().unwrap();
+        let target = temp.path().join("target");
+        std::fs::create_dir(&target).unwrap();
+        std::fs::write(target.join("inside.txt"), b"x").unwrap();
+        let missing = temp.path().join("missing");
+        std::fs::create_dir(&missing).unwrap();
+        let link = temp.path().join("linked");
+        let broken = temp.path().join("broken");
+        create_junction(&link, &target);
+        create_junction(&broken, &missing);
+        std::fs::remove_dir(&missing).unwrap();
+        std::fs::write(temp.path().join("plain.txt"), b"x").unwrap();
+
+        let root = CanonicalPath::new(dunce::canonicalize(temp.path()).unwrap()).unwrap();
+        let outcome = read_directory_limited(&root, 100).unwrap();
+        assert_eq!(outcome.unreadable, 0);
+        let by_name = |name: &str| {
+            outcome
+                .entries
+                .iter()
+                .find(|entry| {
+                    entry
+                        .path
+                        .as_path()
+                        .file_name()
+                        .is_some_and(|value| value == name)
+                })
+                .unwrap_or_else(|| panic!("缺少条目 {name}: {:?}", outcome.entries))
+        };
+        let linked = by_name("linked");
+        assert_eq!(linked.kind, FileTreeEntryKind::LinkDirectory);
+        assert!(
+            linked
+                .link_target
+                .as_deref()
+                .is_some_and(|target| target.ends_with("target")),
+            "目录链接必须携带目标展示文本: {linked:?}"
+        );
+        assert_eq!(by_name("broken").kind, FileTreeEntryKind::BrokenLink);
+        assert_eq!(by_name("plain.txt").kind, FileTreeEntryKind::File);
+
+        let link_path = CanonicalPath::new(link).unwrap();
+        let children = read_directory_limited(&link_path, 100).unwrap();
+        assert!(
+            children
+                .entries
+                .iter()
+                .any(|entry| entry.path.as_path().ends_with("inside.txt")),
+            "目录链接必须可读取目标内容"
+        );
+    }
 
     /// 单目录读取有上限，超限必须显式报告截断而不是静默伪装成完整目录。
     #[test]

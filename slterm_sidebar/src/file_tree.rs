@@ -16,17 +16,55 @@ pub enum FileTreeRoot {
 pub enum FileTreeEntryKind {
     Directory,
     File,
+    /// 目录符号链接/目录联接：可展开，按所在根的文件能力访问目标。
+    LinkDirectory,
+    /// 文件符号链接：打开时跟随目标。
+    LinkFile,
+    /// 目标缺失或不可解析的链接；保留展示但不可展开或打开。
+    BrokenLink,
+}
+
+impl FileTreeEntryKind {
+    pub const fn is_directory(self) -> bool {
+        matches!(self, Self::Directory | Self::LinkDirectory)
+    }
+
+    pub const fn is_link(self) -> bool {
+        matches!(
+            self,
+            Self::LinkDirectory | Self::LinkFile | Self::BrokenLink
+        )
+    }
+
+    pub const fn is_broken(self) -> bool {
+        matches!(self, Self::BrokenLink)
+    }
+
+    fn directory_rank(self) -> u8 {
+        if self.is_directory() { 0 } else { 1 }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FileTreeEntry {
     pub path: CanonicalPath,
     pub kind: FileTreeEntryKind,
+    /// 链接目标展示文本（可能是悬空目标）；非链接为空。
+    pub link_target: Option<String>,
 }
 
 impl FileTreeEntry {
     pub fn new(path: CanonicalPath, kind: FileTreeEntryKind) -> Self {
-        Self { path, kind }
+        Self {
+            path,
+            kind,
+            link_target: None,
+        }
+    }
+
+    pub fn with_link_target(mut self, target: Option<String>) -> Self {
+        self.link_target = target;
+        self
     }
 }
 
@@ -57,6 +95,9 @@ pub struct FileTreeRow {
     pub kind: FileTreeEntryKind,
     pub selected: bool,
     pub directory_status: Option<DirectoryStatus>,
+    pub link_target: Option<String>,
+    /// 该目录读取时被跳过的不可读条目数。
+    pub unreadable: usize,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -74,11 +115,13 @@ pub enum FileTreeError {
 struct FileTreeNode {
     name: String,
     kind: FileTreeEntryKind,
+    link_target: Option<String>,
     expanded: bool,
     children: Vec<CanonicalPath>,
     retained_children: BTreeSet<CanonicalPath>,
     received_paths: BTreeSet<CanonicalPath>,
     received: usize,
+    unreadable: usize,
     read_generation: u64,
     status: DirectoryStatus,
 }
@@ -88,11 +131,13 @@ impl FileTreeNode {
         Self {
             name: String::new(),
             kind: FileTreeEntryKind::Directory,
+            link_target: None,
             expanded: true,
             children: Vec::new(),
             retained_children: BTreeSet::new(),
             received_paths: BTreeSet::new(),
             received: 0,
+            unreadable: 0,
             read_generation: 0,
             status: DirectoryStatus::NotRequested,
         }
@@ -109,11 +154,13 @@ impl FileTreeNode {
         Ok(Self {
             name,
             kind: entry.kind,
+            link_target: entry.link_target.clone(),
             expanded: false,
             children: Vec::new(),
             retained_children: BTreeSet::new(),
             received_paths: BTreeSet::new(),
             received: 0,
+            unreadable: 0,
             read_generation: 0,
             status: DirectoryStatus::NotRequested,
         })
@@ -171,7 +218,7 @@ impl FileTreeModel {
 
     pub fn request_directory(&mut self, directory: &CanonicalPath) -> Option<DirectoryReadRequest> {
         let node = self.nodes.get(directory)?;
-        if node.kind != FileTreeEntryKind::Directory
+        if !node.kind.is_directory()
             || !node.expanded
             || matches!(
                 node.status,
@@ -196,7 +243,7 @@ impl FileTreeModel {
             .nodes
             .get_mut(directory)
             .ok_or(FileTreeError::NotFound)?;
-        if node.kind != FileTreeEntryKind::Directory {
+        if !node.kind.is_directory() {
             return Err(FileTreeError::NotDirectory);
         }
         node.expanded = true;
@@ -208,7 +255,7 @@ impl FileTreeModel {
             .nodes
             .get_mut(directory)
             .ok_or(FileTreeError::NotFound)?;
-        if node.kind != FileTreeEntryKind::Directory {
+        if !node.kind.is_directory() {
             return Err(FileTreeError::NotDirectory);
         }
         node.expanded = false;
@@ -224,10 +271,11 @@ impl FileTreeModel {
             .nodes
             .get_mut(directory)
             .ok_or(FileTreeError::NotFound)?;
-        if node.kind != FileTreeEntryKind::Directory {
+        if !node.kind.is_directory() {
             return Err(FileTreeError::NotDirectory);
         }
         node.received = 0;
+        node.unreadable = 0;
         node.received_paths.clear();
         node.retained_children = node.children.iter().cloned().collect();
         node.status = DirectoryStatus::NotRequested;
@@ -246,7 +294,7 @@ impl FileTreeModel {
             .nodes
             .get_mut(directory)
             .ok_or(FileTreeError::NotFound)?;
-        if node.kind != FileTreeEntryKind::Directory {
+        if !node.kind.is_directory() {
             return Err(FileTreeError::NotDirectory);
         }
         let removed = std::mem::take(&mut node.children);
@@ -255,6 +303,7 @@ impl FileTreeModel {
         }
         let node = self.nodes.get_mut(directory).expect("失效目录必须保留");
         node.received = 0;
+        node.unreadable = 0;
         node.received_paths.clear();
         node.retained_children.clear();
         node.status = DirectoryStatus::NotRequested;
@@ -300,7 +349,7 @@ impl FileTreeModel {
             .nodes
             .get(&request.directory)
             .ok_or(FileTreeError::NotFound)?;
-        if node.kind != FileTreeEntryKind::Directory {
+        if !node.kind.is_directory() {
             return Err(FileTreeError::NotDirectory);
         }
         if node.read_generation != request.read_generation
@@ -317,6 +366,7 @@ impl FileTreeModel {
         request: &DirectoryReadRequest,
         entries: Vec<FileTreeEntry>,
         complete: bool,
+        unreadable: usize,
     ) -> Result<Option<DirectoryReadRequest>, FileTreeError> {
         self.validate_request(request)?;
         let mut batch_paths = BTreeSet::new();
@@ -346,6 +396,7 @@ impl FileTreeModel {
             .get_mut(&request.directory)
             .expect("请求目录必须存在");
         node.received += entries.len();
+        node.unreadable = node.unreadable.saturating_add(unreadable);
         node.received_paths.extend(batch_paths);
         for (entry, child) in entries.iter().zip(prepared) {
             if entry
@@ -362,14 +413,14 @@ impl FileTreeModel {
                 .retained_children
                 .contains(&entry.path);
             if retained {
-                if self.nodes[&entry.path].kind != child.kind {
+                let existing = self.nodes.get(&entry.path).expect("保留子项必须存在");
+                if existing.kind != child.kind || existing.link_target != child.link_target {
                     self.remove_subtree(&entry.path);
                     self.nodes.insert(entry.path.clone(), child);
                 } else {
-                    self.nodes
-                        .get_mut(&entry.path)
-                        .expect("保留子项必须存在")
-                        .name = child.name;
+                    let existing = self.nodes.get_mut(&entry.path).expect("保留子项必须存在");
+                    existing.name = child.name;
+                    existing.link_target = child.link_target;
                 }
                 self.nodes
                     .get_mut(&request.directory)
@@ -474,11 +525,23 @@ impl FileTreeModel {
         self.nodes.get(path).map(|node| node.kind)
     }
 
+    /// 链接目标展示文本；非链接或未加载路径返回 None。
+    pub fn link_target_of(&self, path: &CanonicalPath) -> Option<&str> {
+        self.nodes
+            .get(path)
+            .and_then(|node| node.link_target.as_deref())
+    }
+
+    /// 目录读取时被跳过的不可读条目数。
+    pub fn unreadable_entries(&self, directory: &CanonicalPath) -> usize {
+        self.nodes.get(directory).map_or(0, |node| node.unreadable)
+    }
+
     /// 目录的展开意图；未加载路径与非目录均为 false。
     pub fn is_expanded(&self, path: &CanonicalPath) -> bool {
         self.nodes
             .get(path)
-            .is_some_and(|node| node.kind == FileTreeEntryKind::Directory && node.expanded)
+            .is_some_and(|node| node.kind.is_directory() && node.expanded)
     }
 
     /// 可见投影中的展开目录，作为按项目持久恢复快照；根不计入。
@@ -495,7 +558,7 @@ impl FileTreeModel {
                 let Some(child_node) = model.nodes.get(child) else {
                     continue;
                 };
-                if child_node.kind != FileTreeEntryKind::Directory {
+                if !child_node.kind.is_directory() {
                     continue;
                 }
                 if child_node.expanded {
@@ -529,7 +592,7 @@ impl FileTreeModel {
                 continue;
             };
             let mut descendants = Vec::new();
-            if child.kind == FileTreeEntryKind::Directory && child.expanded {
+            if child.kind.is_directory() && child.expanded {
                 self.collect_visible(path, depth + 1, &mut descendants);
             }
             rows.push(FileTreeRow {
@@ -538,19 +601,11 @@ impl FileTreeModel {
                 depth,
                 kind: child.kind,
                 selected: self.selected.as_ref() == Some(path),
-                directory_status: (child.kind == FileTreeEntryKind::Directory)
-                    .then_some(child.status),
+                directory_status: child.kind.is_directory().then_some(child.status),
+                link_target: child.link_target.clone(),
+                unreadable: child.unreadable,
             });
             rows.extend(descendants);
-        }
-    }
-}
-
-impl FileTreeEntryKind {
-    fn directory_rank(self) -> u8 {
-        match self {
-            Self::Directory => 0,
-            Self::File => 1,
         }
     }
 }
