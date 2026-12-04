@@ -1,5 +1,6 @@
 //! Markdown 双态生产视图。
 
+mod range_guard;
 mod render;
 mod resources;
 mod search;
@@ -123,7 +124,6 @@ pub(crate) struct MarkdownView {
     scroll: ListState,
     block_scrolls: Rc<RefCell<HashMap<usize, ScrollHandle>>>,
     text_layouts: Rc<RefCell<HashMap<String, selection::TextLayoutRecord>>>,
-    selection_cursors: Rc<RefCell<HashMap<usize, usize>>>,
     selection: Option<selection::MarkdownSelection>,
     search: Option<search::MarkdownSearch>,
     selecting: bool,
@@ -225,7 +225,6 @@ impl MarkdownView {
             scroll,
             block_scrolls: Rc::default(),
             text_layouts: Rc::default(),
-            selection_cursors: Rc::default(),
             selection: None,
             search: None,
             selecting: false,
@@ -346,6 +345,9 @@ impl MarkdownView {
                 view.scroll.scroll_to(restore.resolve(&document));
                 view.renderer.cancel();
                 view.block_scrolls.borrow_mut().clear();
+                // 选区绑定旧文档的可见文本偏移；新 revision 到达时必须失效。
+                view.selection = None;
+                view.selecting = false;
                 view.document = Some(Arc::new(document));
                 view.document_revision = Some(revision);
                 view.schedule_code_highlights(cx);

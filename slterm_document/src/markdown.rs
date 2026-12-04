@@ -480,22 +480,11 @@ impl Projection {
         let id = BlockId(self.blocks.len());
         let source_range = source_range(source, node);
         let kind = block_kind(node);
-        let structure = block_structure(source, node);
-        let inline = if matches!(
-            &kind,
-            MarkdownBlockKind::Code(_)
-                | MarkdownBlockKind::FrontMatter
-                | MarkdownBlockKind::Html(_)
-        ) {
-            InlineProjection::default()
-        } else {
-            project_inlines(source, node)
-        };
-        let visible = match &kind {
-            MarkdownBlockKind::Code(code) => code.source.clone(),
-            MarkdownBlockKind::FrontMatter => String::new(),
-            MarkdownBlockKind::Html(fragment) => fragment.visible_text(),
-            _ => inline.visible.clone(),
+        let (visible, inlines, structure) = match &kind {
+            MarkdownBlockKind::Code(code) => (code.source.clone(), Vec::new(), None),
+            MarkdownBlockKind::FrontMatter => (String::new(), Vec::new(), None),
+            MarkdownBlockKind::Html(fragment) => (fragment.visible_text(), Vec::new(), None),
+            _ => project_block(source, node),
         };
         if matches!(kind, MarkdownBlockKind::Heading(_)) {
             let base = anchor_base(&visible);
@@ -545,11 +534,7 @@ impl Projection {
         self.blocks.push(MarkdownBlock {
             id,
             kind,
-            inlines: if structure.is_some() {
-                Vec::new()
-            } else {
-                inline.inlines
-            },
+            inlines,
             structure,
             source_range,
             visible_range,
@@ -723,12 +708,6 @@ impl InlineHtmlState {
 }
 
 #[derive(Default)]
-struct InlineProjection {
-    visible: String,
-    inlines: Vec<MarkdownInline>,
-}
-
-#[derive(Default)]
 struct RenderInlineState {
     html: InlineHtmlState,
     style: MarkdownStyle,
@@ -752,40 +731,71 @@ impl RenderInlineState {
     }
 }
 
-fn project_inlines<'a>(source: &str, node: &'a AstNode<'a>) -> InlineProjection {
-    let mut projection = InlineProjection::default();
+/// 顶层块投影：结构块与可见文本在同一遍生成，嵌套行内范围统一相对于块可见文本。
+fn project_block<'a>(
+    source: &str,
+    node: &'a AstNode<'a>,
+) -> (String, Vec<MarkdownInline>, Option<MarkdownStructure>) {
+    let mut visible = String::new();
+    let mut inlines = Vec::new();
     let mut state = RenderInlineState::default();
     if let Some(math) = display_math(node) {
         push_inline(
             source,
             node,
             MarkdownInlineKind::Math,
-            math.clone(),
+            math,
             &state,
-            &mut projection,
+            &mut visible,
+            &mut inlines,
         );
-        return projection;
+        return (visible, inlines, None);
     }
-    project_inline_node(source, node, &mut state, &mut projection);
-    projection
+    let structure = match &node.data.borrow().value {
+        NodeValue::List(_) => Some(MarkdownStructure::List(build_list(
+            source,
+            node,
+            0,
+            &mut visible,
+        ))),
+        NodeValue::Table(_) => Some(MarkdownStructure::Table(build_table(
+            source,
+            node,
+            &mut visible,
+        ))),
+        NodeValue::BlockQuote | NodeValue::MultilineBlockQuote(_) => Some(
+            MarkdownStructure::Quote(build_nested_blocks(source, node, &mut visible)),
+        ),
+        _ => {
+            project_inline_node(source, node, &mut state, &mut visible, &mut inlines);
+            None
+        }
+    };
+    (visible, inlines, structure)
+}
+
+/// 纯可见分隔符：结构层使用，不生成可渲染行内运行。
+fn push_separator_text(visible: &mut String, blank_line: bool) -> bool {
+    if visible.is_empty() || visible.ends_with('\n') {
+        return false;
+    }
+    visible.push_str(if blank_line { "\n\n" } else { "\n" });
+    true
 }
 
 /// 块边界进入可见文本；引用/列表项内的多段内容不得粘成一句。
-fn push_block_separator(projection: &mut InlineProjection, blank_line: bool) {
-    if projection.visible.is_empty() || projection.visible.ends_with('\n') {
+fn push_block_separator(visible: &mut String, inlines: &mut Vec<MarkdownInline>, blank_line: bool) {
+    let start = visible.len();
+    if !push_separator_text(visible, blank_line) {
         return;
     }
-    let separator = if blank_line { "\n\n" } else { "\n" };
-    let start = projection.visible.len();
-    projection.visible.push_str(separator);
-    let end = projection.visible.len();
-    projection.inlines.push(MarkdownInline {
+    inlines.push(MarkdownInline {
         kind: MarkdownInlineKind::LineBreak,
-        text: separator.to_owned(),
+        text: visible[start..].to_owned(),
         style: MarkdownStyle::default(),
         url: None,
         source_range: 0..0,
-        visible_range: start..end,
+        visible_range: start..visible.len(),
     });
 }
 
@@ -793,7 +803,8 @@ fn project_inline_node<'a>(
     source: &str,
     node: &'a AstNode<'a>,
     state: &mut RenderInlineState,
-    projection: &mut InlineProjection,
+    visible: &mut String,
+    inlines: &mut Vec<MarkdownInline>,
 ) {
     if let NodeValue::HtmlInline(raw) = &node.data.borrow().value {
         let Some(tag) = crate::markdown_html::inline_tag(raw) else {
@@ -807,7 +818,8 @@ fn project_inline_node<'a>(
                 MarkdownInlineKind::LineBreak,
                 "\n".to_owned(),
                 state,
-                projection,
+                visible,
+                inlines,
             );
         }
         if tag.closing {
@@ -844,7 +856,8 @@ fn project_inline_node<'a>(
             MarkdownInlineKind::Text,
             text.to_string(),
             state,
-            projection,
+            visible,
+            inlines,
         ),
         NodeValue::Code(code) => push_inline(
             source,
@@ -852,7 +865,8 @@ fn project_inline_node<'a>(
             MarkdownInlineKind::Code,
             code.literal.clone(),
             state,
-            projection,
+            visible,
+            inlines,
         ),
         NodeValue::Math(math) => push_inline(
             source,
@@ -860,7 +874,8 @@ fn project_inline_node<'a>(
             MarkdownInlineKind::Math,
             math.literal.clone(),
             state,
-            projection,
+            visible,
+            inlines,
         ),
         NodeValue::SoftBreak | NodeValue::LineBreak => push_inline(
             source,
@@ -868,15 +883,16 @@ fn project_inline_node<'a>(
             MarkdownInlineKind::LineBreak,
             "\n".to_owned(),
             state,
-            projection,
+            visible,
+            inlines,
         ),
         NodeValue::Image(image) => {
             let mut alt = String::new();
             for child in node.children() {
                 collect_visible_text(child, &mut alt, &mut InlineHtmlState::default());
             }
-            let start = projection.visible.len();
-            projection.inlines.push(MarkdownInline {
+            let start = visible.len();
+            inlines.push(MarkdownInline {
                 kind: MarkdownInlineKind::Image,
                 text: alt,
                 style: state.style,
@@ -889,10 +905,10 @@ fn project_inline_node<'a>(
         NodeValue::FootnoteReference(reference) => {
             // 脚注引用必须作为可见上标标记进入正文与查找事实。
             let marker = format!("[^{}]", reference.name);
-            let start = projection.visible.len();
-            projection.visible.push_str(&marker);
-            let end = projection.visible.len();
-            projection.inlines.push(MarkdownInline {
+            let start = visible.len();
+            visible.push_str(&marker);
+            let end = visible.len();
+            inlines.push(MarkdownInline {
                 kind: MarkdownInlineKind::FootnoteReference,
                 text: marker,
                 style: state.style,
@@ -905,7 +921,7 @@ fn project_inline_node<'a>(
         NodeValue::Link(link) => {
             let previous = state.markdown_link.replace(link.url.clone());
             for child in node.children() {
-                project_inline_node(source, child, state, projection);
+                project_inline_node(source, child, state, visible, inlines);
             }
             state.markdown_link = previous;
             return;
@@ -920,7 +936,7 @@ fn project_inline_node<'a>(
             let previous = *field;
             *field = true;
             for child in node.children() {
-                project_inline_node(source, child, state, projection);
+                project_inline_node(source, child, state, visible, inlines);
             }
             match &node.data.borrow().value {
                 NodeValue::Emph => state.style.emphasis = previous,
@@ -931,19 +947,20 @@ fn project_inline_node<'a>(
             return;
         }
         NodeValue::CodeBlock(code) => {
-            push_block_separator(projection, false);
+            push_block_separator(visible, inlines, false);
             push_inline(
                 source,
                 node,
                 MarkdownInlineKind::Code,
                 code.literal.clone(),
                 state,
-                projection,
+                visible,
+                inlines,
             );
             return;
         }
         NodeValue::HtmlBlock(html) => {
-            push_block_separator(projection, false);
+            push_block_separator(visible, inlines, false);
             let fragment = crate::markdown_html::project(&html.literal);
             let text = fragment.visible_text();
             if !text.is_empty() {
@@ -953,13 +970,14 @@ fn project_inline_node<'a>(
                     MarkdownInlineKind::Text,
                     text,
                     state,
-                    projection,
+                    visible,
+                    inlines,
                 );
             }
             return;
         }
         NodeValue::Table(_) => {
-            push_block_separator(projection, false);
+            push_block_separator(visible, inlines, false);
             let mut text = String::new();
             collect_visible_text(node, &mut text, &mut InlineHtmlState::default());
             if !text.is_empty() {
@@ -969,15 +987,16 @@ fn project_inline_node<'a>(
                     MarkdownInlineKind::Text,
                     text,
                     state,
-                    projection,
+                    visible,
+                    inlines,
                 );
             }
             return;
         }
         NodeValue::Paragraph | NodeValue::Heading(_) => {
-            push_block_separator(projection, true);
+            push_block_separator(visible, inlines, true);
             for child in node.children() {
-                project_inline_node(source, child, state, projection);
+                project_inline_node(source, child, state, visible, inlines);
             }
             return;
         }
@@ -987,31 +1006,94 @@ fn project_inline_node<'a>(
         | NodeValue::Item(_)
         | NodeValue::TaskItem(_)
         | NodeValue::Alert(_) => {
-            push_block_separator(projection, true);
+            push_block_separator(visible, inlines, true);
             for child in node.children() {
-                project_inline_node(source, child, state, projection);
+                project_inline_node(source, child, state, visible, inlines);
             }
             return;
         }
         _ => {}
     }
     for child in node.children() {
-        project_inline_node(source, child, state, projection);
+        project_inline_node(source, child, state, visible, inlines);
     }
 }
 
-fn block_structure<'a>(source: &str, node: &'a AstNode<'a>) -> Option<MarkdownStructure> {
-    match &node.data.borrow().value {
-        NodeValue::List(_) => Some(MarkdownStructure::List(build_list(source, node, 0))),
-        NodeValue::Table(_) => Some(MarkdownStructure::Table(build_table(source, node))),
-        NodeValue::BlockQuote | NodeValue::MultilineBlockQuote(_) => {
-            Some(MarkdownStructure::Quote(build_nested_blocks(source, node)))
+/// 段落/标题只收集自身行内运行；可见文本由调用方提前推入分隔符。
+fn project_paragraph_inlines<'a>(
+    source: &str,
+    node: &'a AstNode<'a>,
+    visible: &mut String,
+) -> Vec<MarkdownInline> {
+    let mut inlines = Vec::new();
+    let mut state = RenderInlineState::default();
+    for child in node.children() {
+        project_inline_node(source, child, &mut state, visible, &mut inlines);
+    }
+    inlines
+}
+
+fn build_nested_child<'a>(
+    source: &str,
+    child: &'a AstNode<'a>,
+    visible: &mut String,
+) -> MarkdownNestedBlock {
+    if let Some(math) = display_math(child) {
+        push_separator_text(visible, true);
+        visible.push_str(&math);
+        return MarkdownNestedBlock::Math { source: math };
+    }
+    match &child.data.borrow().value {
+        NodeValue::Paragraph => {
+            push_separator_text(visible, true);
+            MarkdownNestedBlock::Paragraph {
+                inlines: project_paragraph_inlines(source, child, visible),
+            }
         }
-        _ => None,
+        NodeValue::Heading(_) => {
+            push_separator_text(visible, true);
+            MarkdownNestedBlock::Heading {
+                depth: heading_depth(child),
+                inlines: project_paragraph_inlines(source, child, visible),
+            }
+        }
+        NodeValue::CodeBlock(_) => {
+            push_separator_text(visible, false);
+            match block_kind(child) {
+                MarkdownBlockKind::Code(code) => {
+                    visible.push_str(code.source());
+                    MarkdownNestedBlock::Code(code)
+                }
+                _ => MarkdownNestedBlock::Paragraph {
+                    inlines: Vec::new(),
+                },
+            }
+        }
+        NodeValue::HtmlBlock(html) => {
+            push_separator_text(visible, false);
+            let fragment = crate::markdown_html::project(&html.literal);
+            visible.push_str(fragment.visible_text().as_str());
+            MarkdownNestedBlock::Html(fragment)
+        }
+        NodeValue::Table(_) => MarkdownNestedBlock::Table(build_table(source, child, visible)),
+        NodeValue::List(_) => MarkdownNestedBlock::List(build_list(source, child, 0, visible)),
+        NodeValue::BlockQuote | NodeValue::MultilineBlockQuote(_) => {
+            MarkdownNestedBlock::Quote(build_nested_blocks(source, child, visible))
+        }
+        NodeValue::ThematicBreak => MarkdownNestedBlock::ThematicBreak,
+        _ => {
+            let mut inlines = Vec::new();
+            let mut state = RenderInlineState::default();
+            for grandchild in child.children() {
+                project_inline_node(source, grandchild, &mut state, visible, &mut inlines);
+            }
+            MarkdownNestedBlock::Paragraph { inlines }
+        }
     }
 }
 
-fn build_table<'a>(source: &str, node: &'a AstNode<'a>) -> MarkdownTable {
+fn build_table<'a>(source: &str, node: &'a AstNode<'a>, visible: &mut String) -> MarkdownTable {
+    push_separator_text(visible, false);
     let NodeValue::Table(table) = &node.data.borrow().value else {
         return MarkdownTable {
             alignments: Vec::new(),
@@ -1038,7 +1120,7 @@ fn build_table<'a>(source: &str, node: &'a AstNode<'a>) -> MarkdownTable {
             let cells = row
                 .children()
                 .map(|cell| MarkdownTableCell {
-                    inlines: project_inlines(source, cell).inlines,
+                    inlines: project_paragraph_inlines(source, cell, visible),
                 })
                 .collect();
             Some(MarkdownTableRow { header, cells })
@@ -1048,79 +1130,24 @@ fn build_table<'a>(source: &str, node: &'a AstNode<'a>) -> MarkdownTable {
 }
 
 /// 子块分类保持真实类型；未知块只按段落行内文本降级。
-fn build_nested_blocks<'a>(source: &str, node: &'a AstNode<'a>) -> Vec<MarkdownNestedBlock> {
-    let mut output = Vec::new();
-    for child in node.children() {
-        if let Some(math) = display_math(child) {
-            output.push(MarkdownNestedBlock::Math { source: math });
-            continue;
-        }
-        match &child.data.borrow().value {
-            NodeValue::Paragraph => output.push(MarkdownNestedBlock::Paragraph {
-                inlines: project_inlines(source, child).inlines,
-            }),
-            NodeValue::Heading(_) => output.push(MarkdownNestedBlock::Heading {
-                depth: heading_depth(child),
-                inlines: project_inlines(source, child).inlines,
-            }),
-            NodeValue::CodeBlock(_) => {
-                if let MarkdownBlockKind::Code(code) = block_kind(child) {
-                    output.push(MarkdownNestedBlock::Code(code));
-                }
-            }
-            NodeValue::HtmlBlock(html) => output.push(MarkdownNestedBlock::Html(
-                crate::markdown_html::project(&html.literal),
-            )),
-            NodeValue::Table(_) => {
-                output.push(MarkdownNestedBlock::Table(build_table(source, child)))
-            }
-            NodeValue::List(_) => {
-                output.push(MarkdownNestedBlock::List(build_list(source, child, 0)))
-            }
-            NodeValue::BlockQuote | NodeValue::MultilineBlockQuote(_) => output.push(
-                MarkdownNestedBlock::Quote(build_nested_blocks(source, child)),
-            ),
-            NodeValue::ThematicBreak => output.push(MarkdownNestedBlock::ThematicBreak),
-            _ => output.push(MarkdownNestedBlock::Paragraph {
-                inlines: project_inlines(source, child).inlines,
-            }),
-        }
-    }
-    output
-}
-
-/// 列表项子块复用已投影行内文本，只在需要真实块类型时替换载体。
-fn nested_block_from_child<'a>(
+fn build_nested_blocks<'a>(
     source: &str,
-    child: &'a AstNode<'a>,
-    inlines: Vec<MarkdownInline>,
-) -> MarkdownNestedBlock {
-    if let Some(math) = display_math(child) {
-        return MarkdownNestedBlock::Math { source: math };
-    }
-    match &child.data.borrow().value {
-        NodeValue::Heading(_) => MarkdownNestedBlock::Heading {
-            depth: heading_depth(child),
-            inlines,
-        },
-        NodeValue::CodeBlock(_) => match block_kind(child) {
-            MarkdownBlockKind::Code(code) => MarkdownNestedBlock::Code(code),
-            _ => MarkdownNestedBlock::Paragraph { inlines },
-        },
-        NodeValue::HtmlBlock(html) => {
-            MarkdownNestedBlock::Html(crate::markdown_html::project(&html.literal))
-        }
-        NodeValue::Table(_) => MarkdownNestedBlock::Table(build_table(source, child)),
-        NodeValue::List(_) => MarkdownNestedBlock::List(build_list(source, child, 0)),
-        NodeValue::BlockQuote | NodeValue::MultilineBlockQuote(_) => {
-            MarkdownNestedBlock::Quote(build_nested_blocks(source, child))
-        }
-        NodeValue::ThematicBreak => MarkdownNestedBlock::ThematicBreak,
-        _ => MarkdownNestedBlock::Paragraph { inlines },
-    }
+    node: &'a AstNode<'a>,
+    visible: &mut String,
+) -> Vec<MarkdownNestedBlock> {
+    push_separator_text(visible, true);
+    node.children()
+        .map(|child| build_nested_child(source, child, visible))
+        .collect()
 }
 
-fn build_list<'a>(source: &str, list: &'a AstNode<'a>, depth: usize) -> MarkdownList {
+fn build_list<'a>(
+    source: &str,
+    list: &'a AstNode<'a>,
+    depth: usize,
+    visible: &mut String,
+) -> MarkdownList {
+    push_separator_text(visible, true);
     let NodeValue::List(metadata) = &list.data.borrow().value else {
         return MarkdownList { items: Vec::new() };
     };
@@ -1128,6 +1155,7 @@ fn build_list<'a>(source: &str, list: &'a AstNode<'a>, depth: usize) -> Markdown
         .children()
         .enumerate()
         .map(|(index, item)| {
+            push_separator_text(visible, true);
             let checked = match &item.data.borrow().value {
                 NodeValue::TaskItem(task) => Some(task.symbol.is_some()),
                 _ => None,
@@ -1136,25 +1164,12 @@ fn build_list<'a>(source: &str, list: &'a AstNode<'a>, depth: usize) -> Markdown
                 .then_some(metadata.start + index);
             let mut blocks = Vec::new();
             let mut children = Vec::new();
-            let mut visible_offset = 0;
             for child in item.children() {
                 if matches!(child.data.borrow().value, NodeValue::List(_)) {
-                    children.extend(build_list(source, child, depth + 1).items);
+                    children.extend(build_list(source, child, depth + 1, visible).items);
                     continue;
                 }
-                if visible_offset > 0 {
-                    let start = visible_offset;
-                    let end = start + 2;
-                    // 分隔符只存在于块的可见文本偏移，不进入嵌套行内运行
-                    visible_offset = end;
-                }
-                let mut projected = project_inlines(source, child);
-                for inline in &mut projected.inlines {
-                    inline.visible_range.start += visible_offset;
-                    inline.visible_range.end += visible_offset;
-                }
-                visible_offset += projected.visible.len();
-                blocks.push(nested_block_from_child(source, child, projected.inlines));
+                blocks.push(build_nested_child(source, child, visible));
             }
             MarkdownListItem {
                 ordinal,
@@ -1174,12 +1189,13 @@ fn push_inline(
     kind: MarkdownInlineKind,
     text: String,
     state: &RenderInlineState,
-    projection: &mut InlineProjection,
+    visible: &mut String,
+    inlines: &mut Vec<MarkdownInline>,
 ) {
-    let start = projection.visible.len();
-    projection.visible.push_str(&text);
-    let end = projection.visible.len();
-    projection.inlines.push(MarkdownInline {
+    let start = visible.len();
+    visible.push_str(&text);
+    let end = visible.len();
+    inlines.push(MarkdownInline {
         kind,
         text,
         style: state.style,
@@ -1805,6 +1821,119 @@ mod tests {
         assert_eq!(matches.len(), 12);
         for (index, matched) in matches.iter().enumerate() {
             assert_eq!(matched.block(), BlockId(index));
+        }
+    }
+
+    fn assert_inline_visible_range(block_visible: &str, inline: &MarkdownInline) {
+        if inline.kind() == MarkdownInlineKind::Image {
+            return;
+        }
+        let range = inline.visible_range();
+        assert!(
+            range.end <= block_visible.len(),
+            "范围越界: {range:?} / {}",
+            block_visible.len()
+        );
+        assert!(
+            block_visible.is_char_boundary(range.start)
+                && block_visible.is_char_boundary(range.end),
+            "范围不在字符边界: {range:?}"
+        );
+        assert_eq!(
+            &block_visible[range.clone()],
+            inline.text(),
+            "行内范围必须指向自身文本"
+        );
+    }
+
+    fn assert_list_item_ranges(block_visible: &str, items: &[MarkdownListItem]) {
+        for item in items {
+            assert_nested_visible_ranges(block_visible, item.blocks());
+            assert_list_item_ranges(block_visible, item.children());
+        }
+    }
+
+    fn assert_nested_visible_ranges(block_visible: &str, blocks: &[MarkdownNestedBlock]) {
+        for block in blocks {
+            match block {
+                MarkdownNestedBlock::Paragraph { inlines }
+                | MarkdownNestedBlock::Heading { inlines, .. } => {
+                    for inline in inlines {
+                        assert_inline_visible_range(block_visible, inline);
+                    }
+                }
+                MarkdownNestedBlock::Table(table) => {
+                    for row in table.rows() {
+                        for cell in row.cells() {
+                            for inline in cell.inlines() {
+                                assert_inline_visible_range(block_visible, inline);
+                            }
+                        }
+                    }
+                }
+                MarkdownNestedBlock::List(list) => {
+                    assert_list_item_ranges(block_visible, list.items());
+                }
+                MarkdownNestedBlock::Quote(blocks) => {
+                    assert_nested_visible_ranges(block_visible, blocks);
+                }
+                MarkdownNestedBlock::Code(_)
+                | MarkdownNestedBlock::Html(_)
+                | MarkdownNestedBlock::Math { .. }
+                | MarkdownNestedBlock::ThematicBreak => {}
+            }
+        }
+    }
+
+    fn assert_block_structure_ranges(document: &MarkdownDocument, block: &MarkdownBlock) {
+        let block_visible = &document.visible_text()[block.visible_range()];
+        match block.structure() {
+            Some(MarkdownStructure::List(list)) => {
+                assert_list_item_ranges(block_visible, list.items());
+            }
+            Some(MarkdownStructure::Quote(blocks)) => {
+                assert_nested_visible_ranges(block_visible, blocks);
+            }
+            Some(MarkdownStructure::Table(table)) => {
+                for row in table.rows() {
+                    for cell in row.cells() {
+                        for inline in cell.inlines() {
+                            assert_inline_visible_range(block_visible, inline);
+                        }
+                    }
+                }
+            }
+            None => {}
+        }
+    }
+
+    #[test]
+    fn nested_inline_visible_ranges_track_block_visible_text() {
+        let source = "\
+- outer first
+
+  1. inner one
+  2. inner two
+
+  outer second
+
+> quote first
+>
+> quote second
+
+| left | right |
+| --- | --- |
+| lower left | lower right |
+
+- parent
+
+  - child [^note]
+
+[^note]: footnote body
+";
+        let document = MarkdownDocument::parse(source);
+        for block in document.blocks() {
+            assert_block_structure_ranges(&document, block);
         }
     }
 }

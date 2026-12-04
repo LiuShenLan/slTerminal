@@ -240,14 +240,14 @@ impl MarkdownView {
                 .lock()
                 .map_err(|_| ())
                 .and_then(|mut cache| cache.render(&request).map_err(|_| ()))
-                .map(|bitmap| {
+                .and_then(|bitmap| {
                     let image = image::RgbaImage::from_raw(
                         bitmap.width,
                         bitmap.height,
                         bitmap.pixels.clone(),
                     )
-                    .expect("公式位图尺寸已经由预算校验");
-                    Arc::new(RenderImage::new([Frame::new(image)]))
+                    .ok_or(())?;
+                    Ok(Arc::new(RenderImage::new([Frame::new(image)])))
                 })
         });
         let target = owner.clone();

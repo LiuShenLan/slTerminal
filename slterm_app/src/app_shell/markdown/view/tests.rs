@@ -221,7 +221,7 @@ fn markdown_subscript_scales_with_panel_zoom(cx: &mut TestAppContext) {
         visual.run_until_parked();
     }
     let before = visual
-        .debug_bounds("markdown-html-text-0-1-script")
+        .debug_bounds("markdown-html-0-text-1-script")
         .expect("上下标文本必须进入绘制")
         .size
         .height;
@@ -237,7 +237,7 @@ fn markdown_subscript_scales_with_panel_zoom(cx: &mut TestAppContext) {
         visual.run_until_parked();
     }
     let after = visual
-        .debug_bounds("markdown-html-text-0-1-script")
+        .debug_bounds("markdown-html-0-text-1-script")
         .expect("缩放后上下标文本仍须绘制")
         .size
         .height;

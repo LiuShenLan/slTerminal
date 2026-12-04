@@ -250,6 +250,52 @@ fn markdown_code_block_drag_selection_copies_visible_source(cx: &mut TestAppCont
 }
 
 /// 行内图片必须留在文本流中：前后文本独立成段，图片盒子位于两者之间同一行。
+/// 多 span 高亮代码块上的任意点击都必须保留全部 run，不能触发 with_runs 断言。
+#[gpui::test]
+fn markdown_highlighted_code_block_click_selection_stays_alive(cx: &mut TestAppContext) {
+    let source = "```rust\nfn main() {}\n```\n";
+    let view = selection_view(cx, source);
+    let mut window = open_selection_window(cx, view.clone(), source);
+    drag_copy_first_two_characters(&mut window, &view, "markdown-selection-markdown-code-0");
+    assert_eq!(
+        cx.update(|cx| cx.read_from_clipboard().and_then(|item| item.text())),
+        Some("fn".to_owned()),
+        "高亮代码块拖选必须复制真实源码"
+    );
+}
+
+/// 嵌套列表中间夹着引用/表格时仍按纯文本投影连续渲染，不因内部游标失配崩溃。
+#[gpui::test]
+fn markdown_nested_list_cjk_render_is_stable(cx: &mut TestAppContext) {
+    let source = "\
+- 外层第一段
+
+  1. 内层一
+  2. 内层二
+
+  外层第二段
+
+> 引用第一段
+>
+> 引用第二段
+
+| 左 | 右 |
+| --- | --- |
+| 左下 | 右下 |
+";
+    let view = selection_view(cx, source);
+    let mut window = open_selection_window(cx, view.clone(), source);
+    window.refresh().unwrap();
+    window.update(|window, cx| {
+        window.draw(cx).clear(cx);
+    });
+    let ids = view.read_with(&window, |view, _| view.text_layout_ids_for_test());
+    assert!(
+        ids.iter().any(|id| id.contains("markdown-list-item")),
+        "嵌套列表必须登记文本布局: {ids:?}"
+    );
+}
+
 #[gpui::test]
 fn markdown_inline_image_stays_between_surrounding_text(cx: &mut TestAppContext) {
     let source = "前 ![图](https://example.com/a.png) 后\n";
@@ -407,7 +453,7 @@ fn safe_html_block_renders_details_image_and_clickable_link(cx: &mut TestAppCont
     let view = selection_view(cx, source);
     let mut window = open_selection_window(cx, view.clone(), source);
     assert!(
-        window.debug_bounds("markdown-html-details-0").is_some(),
+        window.debug_bounds("markdown-html-0-details").is_some(),
         "details 必须渲染为独立结构块"
     );
     assert!(
@@ -482,7 +528,7 @@ fn nested_blocks_render_code_and_html_as_structures(cx: &mut TestAppContext) {
         );
     }
     assert!(
-        window.debug_bounds("markdown-html-details-0").is_some(),
+        window.debug_bounds("markdown-quote-0-2-details").is_some(),
         "引用内 HTML 必须按 details 结构绘制"
     );
 

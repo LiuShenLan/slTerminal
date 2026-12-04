@@ -168,7 +168,22 @@ impl MarkdownView {
     }
 }
 
+fn push_run(output: &mut Vec<TextRun>, run: &TextRun, len: usize, highlighted: bool, color: Hsla) {
+    if len == 0 {
+        return;
+    }
+    let mut part = run.clone();
+    part.len = len;
+    if highlighted {
+        part.background_color = Some(color);
+    }
+    output.push(part);
+}
+
 /// 将全局可见文本选区投影回每个行内 run；run 分裂保留原样式。
+///
+/// run 与 segment 不要求一一对应：按 run 的累计局部偏移逐个查找覆盖它的
+/// segment，代码块多 run 共享一个 segment 时也不会丢 run。
 pub(super) fn highlight_selected_runs(
     runs: Vec<TextRun>,
     segments: &[LayoutSegment],
@@ -179,29 +194,34 @@ pub(super) fn highlight_selected_runs(
         return runs;
     };
     let mut output = Vec::with_capacity(runs.len());
-    for (run, segment) in runs.into_iter().zip(segments) {
-        let start = selection.start.max(segment.visible.start);
-        let end = selection.end.min(segment.visible.end);
-        if start >= end {
-            output.push(run);
-            continue;
+    let mut local_cursor = 0usize;
+    for run in runs {
+        let run_end = local_cursor + run.len;
+        let mut cursor = local_cursor;
+        while cursor < run_end {
+            let Some(segment) = segments
+                .iter()
+                .find(|segment| segment.local.start <= cursor && cursor < segment.local.end)
+            else {
+                break;
+            };
+            let chunk_end = run_end.min(segment.local.end);
+            let visible_start = segment.visible.start + (cursor - segment.local.start);
+            let visible_end = visible_start + (chunk_end - cursor);
+            let selected_start = selection.start.max(visible_start).min(visible_end);
+            let selected_end = selection.end.min(visible_end).max(selected_start);
+            let before = selected_start - visible_start;
+            let after = selected_end - visible_start;
+            push_run(&mut output, &run, before, false, color);
+            push_run(&mut output, &run, after - before, true, color);
+            push_run(&mut output, &run, chunk_end - cursor - after, false, color);
+            cursor = chunk_end;
         }
-        let selected = segment.local.start + (start - segment.visible.start)
-            ..segment.local.start + (end - segment.visible.start);
-        let mut push = |range: Range<usize>, highlighted: bool| {
-            if range.is_empty() {
-                return;
-            }
-            let mut part = run.clone();
-            part.len = range.len();
-            if highlighted {
-                part.background_color = Some(color);
-            }
-            output.push(part);
-        };
-        push(segment.local.start..selected.start, false);
-        push(selected.clone(), true);
-        push(selected.end..segment.local.end, false);
+        if cursor < run_end {
+            // 没有 segment 覆盖的尾段保持原样，run 总长不被截断。
+            push_run(&mut output, &run, run_end - cursor, false, color);
+        }
+        local_cursor = run_end;
     }
     output
 }
@@ -222,6 +242,39 @@ mod tests {
     }
 
     #[test]
+    fn selection_splits_multi_run_code_through_one_segment() {
+        let color = Hsla {
+            h: 0.5,
+            s: 0.5,
+            l: 0.5,
+            a: 1.0,
+        };
+        let runs = vec![run(2), run(1), run(5)];
+        let segments = [LayoutSegment {
+            local: 0..8,
+            visible: 100..108,
+        }];
+        let output = highlight_selected_runs(
+            runs,
+            &segments,
+            Some(MarkdownSelection {
+                anchor: 102,
+                head: 104,
+            }),
+            color,
+        );
+        assert_eq!(output.iter().map(|run| run.len).sum::<usize>(), 8);
+        assert_eq!(
+            output
+                .iter()
+                .filter(|run| run.background_color.is_some())
+                .map(|run| run.len)
+                .sum::<usize>(),
+            2,
+            "选中的两个字节必须以高亮 run 输出: {output:?}"
+        );
+    }
+
     fn selection_splits_runs_without_changing_visible_byte_ranges() {
         let color = Hsla {
             h: 0.5,

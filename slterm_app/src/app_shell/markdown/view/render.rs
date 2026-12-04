@@ -27,6 +27,7 @@ use super::super::{
     ScrollMarkdownDown, ScrollMarkdownPageDown, ScrollMarkdownPageUp, ScrollMarkdownTop,
     ScrollMarkdownUp, ToggleMarkdownMode, ToggleMarkdownOutline,
 };
+use super::range_guard::{block_projection_valid, block_source_fallback};
 use super::selection::{LayoutSegment, highlight_selected_runs};
 use super::{KeyboardScroll, MarkdownView, MarkdownViewEvent};
 use crate::app_shell::config::Settings;
@@ -364,7 +365,6 @@ fn render_document(view: &MarkdownView, cx: &mut Context<'_, MarkdownView>) -> A
     }
     let owner = cx.entity().downgrade();
     view.text_layouts.borrow_mut().clear();
-    view.selection_cursors.borrow_mut().clear();
     let scroll = view.scroll.clone();
     let block_scrolls = view.block_scrolls.clone();
     let outcomes = view.renderer.outcomes_snapshot();
@@ -429,6 +429,9 @@ fn render_block(
     window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
+    if !block_projection_valid(document, block) {
+        return block_source_fallback(block, document, index, cx);
+    }
     let theme = cx.theme().clone();
     let block_selector = format!("markdown-block-{index}");
     let base = div()
@@ -491,7 +494,11 @@ fn render_block(
             .into_any_element()
         }
         MarkdownBlockKind::Math => {
-            let source = document.visible_text()[block.visible_range()].to_owned();
+            let source = document
+                .visible_text()
+                .get(block.visible_range())
+                .unwrap_or_default()
+                .to_owned();
             let settings = cx.global::<Settings>();
             let color = settings.editor_theme.foreground;
             let scale = window.scale_factor();
@@ -533,7 +540,16 @@ fn render_block(
             .into_any_element()
         }
         MarkdownBlockKind::Html(fragment) => {
-            let content = render_html_fragment(fragment, block, document, zoom, owner, window, cx);
+            let content = render_html_fragment(
+                fragment,
+                block,
+                document,
+                zoom,
+                &format!("markdown-html-{index}"),
+                owner,
+                window,
+                cx,
+            );
             base.child(content).into_any_element()
         }
         _ => {
@@ -544,9 +560,18 @@ fn render_block(
             let content = match block.structure() {
                 Some(MarkdownStructure::List(list)) => {
                     let mut rows = v_flex().w_full().gap_1();
+                    let prefix = format!("markdown-list-item-{}", block.id().index());
                     for (item_index, item) in list.items().iter().enumerate() {
                         rows = rows.child(render_list_item(
-                            item, item_index, block, document, zoom, owner, window, cx,
+                            item,
+                            item_index,
+                            &format!("{prefix}-{}", item.depth()),
+                            block,
+                            document,
+                            zoom,
+                            owner,
+                            window,
+                            cx,
                         ));
                     }
                     rows.into_any_element()
@@ -696,7 +721,12 @@ fn code_block_runs(
         });
     };
     for (range, capture) in spans {
-        if range.start < cursor || range.start >= range.end || range.end > source.len() {
+        if range.start < cursor
+            || range.start >= range.end
+            || range.end > source.len()
+            || !source.is_char_boundary(range.start)
+            || !source.is_char_boundary(range.end)
+        {
             continue;
         }
         push(&mut runs, &source[cursor..range.start], foreground);
@@ -797,9 +827,9 @@ fn render_nested_block(
                 .child(code.source().to_owned())
                 .into_any_element()
         }
-        MarkdownNestedBlock::Html(fragment) => {
-            render_html_fragment(fragment, block, document, zoom, owner, window, cx)
-        }
+        MarkdownNestedBlock::Html(fragment) => render_html_fragment(
+            fragment, block, document, zoom, id_prefix, owner, window, cx,
+        ),
         MarkdownNestedBlock::Table(table) => {
             render_nested_table(table, id_prefix, block, document, owner, window, cx)
         }
@@ -846,7 +876,7 @@ fn render_nested_block(
             let mut rows = v_flex().w_full().gap_1();
             for (index, item) in list.items().iter().enumerate() {
                 rows = rows.child(render_list_item(
-                    item, index, block, document, zoom, owner, window, cx,
+                    item, index, id_prefix, block, document, zoom, owner, window, cx,
                 ));
             }
             rows.into_any_element()
@@ -918,6 +948,7 @@ fn render_nested_table(
 fn render_list_item(
     item: &MarkdownListItem,
     item_index: usize,
+    id_prefix: &str,
     block: &MarkdownBlock,
     document: &MarkdownDocument,
     zoom: f32,
@@ -925,6 +956,7 @@ fn render_list_item(
     window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
+    let item_prefix = format!("{id_prefix}-{item_index}");
     let marker = match (item.checked(), item.ordinal()) {
         (Some(true), _) => "[x]".to_owned(),
         (Some(false), _) => "[ ]".to_owned(),
@@ -935,11 +967,7 @@ fn render_list_item(
     if !item.blocks().is_empty() {
         children = children.child(render_nested_blocks(
             item.blocks(),
-            &format!(
-                "markdown-list-item-{}-{}-{item_index}",
-                block.id().index(),
-                item.depth()
-            ),
+            &item_prefix,
             block,
             document,
             zoom,
@@ -952,6 +980,7 @@ fn render_list_item(
         children = children.child(div().pl_4().child(render_list_item(
             child,
             child_index,
+            &format!("{item_prefix}-child"),
             block,
             document,
             zoom,
@@ -1434,6 +1463,7 @@ fn collect_html_flow(
     style: &HtmlInlineStyle,
     block: &MarkdownBlock,
     document: &MarkdownDocument,
+    id_prefix: &str,
     owner: &WeakEntity<MarkdownView>,
     window: &Window,
     cx: &mut App,
@@ -1478,6 +1508,7 @@ fn collect_html_flow(
                         &style,
                         block,
                         document,
+                        id_prefix,
                         owner,
                         window,
                         cx,
@@ -1499,6 +1530,7 @@ fn collect_html_flow(
                         &style,
                         block,
                         document,
+                        id_prefix,
                         owner,
                         window,
                         cx,
@@ -1522,7 +1554,7 @@ fn collect_html_flow(
                 MarkdownHtmlTag::Source => {}
                 MarkdownHtmlTag::Details => {
                     output.push(HtmlFlowItem::Block(html_details_element(
-                        element, block, document, style.zoom, owner, window, cx, next_id,
+                        element, block, document, style.zoom, id_prefix, owner, window, cx, next_id,
                     )));
                 }
             },
@@ -1537,6 +1569,7 @@ fn html_details_element(
     block: &MarkdownBlock,
     document: &MarkdownDocument,
     zoom: f32,
+    id_prefix: &str,
     owner: &WeakEntity<MarkdownView>,
     window: &Window,
     cx: &mut App,
@@ -1557,6 +1590,7 @@ fn html_details_element(
                     &style,
                     block,
                     document,
+                    id_prefix,
                     owner,
                     window,
                     cx,
@@ -1569,6 +1603,7 @@ fn html_details_element(
                 &style,
                 block,
                 document,
+                id_prefix,
                 owner,
                 window,
                 cx,
@@ -1581,6 +1616,7 @@ fn html_details_element(
         summary_items,
         block,
         document,
+        &format!("{id_prefix}-summary"),
         owner,
         window,
         cx,
@@ -1590,12 +1626,13 @@ fn html_details_element(
             content_items,
             block,
             document,
+            &format!("{id_prefix}-content"),
             owner,
             window,
             cx,
         ));
     }
-    let selector = format!("markdown-html-details-{}", block.id().index());
+    let selector = format!("{id_prefix}-details");
     div()
         .debug_selector(move || selector.clone())
         .rounded(crate::app_shell::ui_scale::px(5.0))
@@ -1612,6 +1649,7 @@ fn html_flow_element(
     items: Vec<HtmlFlowItem>,
     block: &MarkdownBlock,
     document: &MarkdownDocument,
+    id_prefix: &str,
     owner: &WeakEntity<MarkdownView>,
     window: &Window,
     cx: &mut App,
@@ -1651,10 +1689,7 @@ fn html_flow_element(
             HtmlFlowItem::Inline(element) => inline.push(element),
             HtmlFlowItem::Text { text, style } => {
                 inline_index += 1;
-                let id = SharedString::from(format!(
-                    "markdown-html-text-{}-{inline_index}",
-                    block.id().index()
-                ));
+                let id = SharedString::from(format!("{id_prefix}-text-{inline_index}"));
                 if let Some(element) =
                     html_flow_text(text, style, id, document, block, owner, window, cx)
                 {
@@ -1675,6 +1710,7 @@ fn render_html_fragment(
     block: &MarkdownBlock,
     document: &MarkdownDocument,
     zoom: f32,
+    id_prefix: &str,
     owner: &WeakEntity<MarkdownView>,
     window: &Window,
     cx: &mut App,
@@ -1686,13 +1722,14 @@ fn render_html_fragment(
         &HtmlInlineStyle::default().with_zoom(zoom),
         block,
         document,
+        id_prefix,
         owner,
         window,
         cx,
         &mut next_id,
         &mut items,
     );
-    let content = html_flow_element(items, block, document, owner, window, cx);
+    let content = html_flow_element(items, block, document, id_prefix, owner, window, cx);
     if fragment.is_degraded() {
         // 超限降级必须对用户可见，而不是静默丢结构
         let language = cx.global::<Settings>().language;
@@ -1722,26 +1759,8 @@ fn rich_text(
     window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
-    let sequence = inlines
-        .iter()
-        .filter(|inline| !matches!(inline.kind(), MarkdownInlineKind::Image))
-        .map(|inline| inline.text())
-        .collect::<String>();
-    let sequence_base = if block.structure().is_some() && !sequence.is_empty() {
-        owner
-            .update(cx, |view, _| {
-                let block_range = block.visible_range();
-                let visible = &document.visible_text()[block_range.clone()];
-                let mut cursors = view.selection_cursors.borrow_mut();
-                let cursor = cursors.entry(block.id().index()).or_insert(0);
-                let relative = visible[*cursor..].find(&sequence).unwrap_or(0);
-                *cursor = relative + sequence.len();
-                block_range.start + relative
-            })
-            .unwrap_or_else(|_| block.visible_range().start)
-    } else {
-        block.visible_range().start
-    };
+    // 行内可见范围在投影阶段已统一为块可见文本坐标，渲染只加块起点。
+    let sequence_base = block.visible_range().start;
     let math_color = cx.global::<Settings>().editor_theme.foreground;
     let focused_link = owner
         .update(cx, |view, _| view.focused_link.clone())
