@@ -94,7 +94,7 @@ class ScopeTests(unittest.TestCase):
         self.assertFalse(policy.in_scope(ROOT / "scripts/check_doc_policy.py"))
 
     def test_project_docs_and_source_are_in_scope(self):
-        self.assertTrue(policy.in_scope(ROOT / "CONTEXT.md"))
+        self.assertTrue(policy.in_scope(ROOT / "GLOSSARY.md"))
         self.assertTrue(policy.in_scope(ROOT / "slterm_app/src/lib.rs"))
         self.assertTrue(policy.in_scope(ROOT / "scripts/release.ps1"))
 

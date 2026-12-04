@@ -56,7 +56,7 @@ Use the explicit `lib_tests` target for filtered tests; `--lib` and bare filters
 ## Documentation
 
 - `.claude/CLAUDE.md` — project rules and development constraints (module details load from the nearest directory `CLAUDE.md`).
-- `CONTEXT.md` — domain glossary.
+- `GLOSSARY.md` — domain glossary.
 - `.claude/docs/architecture/overview.md` — architecture, dependencies and ownership boundaries.
 - `.claude/docs/testing/strategy.md` and `.claude/docs/testing/exemptions.md` — test strategy and registered exemptions.
 - `.claude/docs/release/packaging.md` — release chain, size budget and compliance.

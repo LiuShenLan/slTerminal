@@ -439,7 +439,7 @@ mod acceptance_tests {
         for relative in [".claude/docs", "release-notes"] {
             scan_tree(&repo.join(relative), &mut violations);
         }
-        for relative in ["CONTEXT.md", "README.md"] {
+        for relative in ["GLOSSARY.md", "README.md"] {
             let path = repo.join(relative);
             if path.is_file() {
                 scan_file(&path, &mut violations);

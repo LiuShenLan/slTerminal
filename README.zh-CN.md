@@ -56,7 +56,7 @@ python scripts/check_brand_regress.py staged
 ## 文档
 
 - `.claude/CLAUDE.md` — 项目规则与开发约束（模块细节按最近目录的 `CLAUDE.md` 渐进加载）。
-- `CONTEXT.md` — 领域术语表。
+- `GLOSSARY.md` — 领域术语表。
 - `.claude/docs/architecture/overview.md` — 架构、依赖与 ownership 边界。
 - `.claude/docs/testing/strategy.md` 与 `.claude/docs/testing/exemptions.md` — 测试策略与豁免登记。
 - `.claude/docs/release/packaging.md` — 发布链、体积预算与合规。

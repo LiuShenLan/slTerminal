@@ -39,7 +39,7 @@ RULES = (
     ("batch", re.compile(r"\b[ABCDR]\d{1,3}\b")),
     ("line-ref", re.compile(r"\b[\w./\\-]+\.(?:rs|md|py|ps1|toml|iss|json|ts):\d{1,5}\b")),
     ("dead-doc", re.compile(r"\.claude/adr\.md|\.claude/test-exemptions\.md|\.claude/rules/|architecture/notes|docs/FIX-PLAN\.md|docs/REFACTOR-ISSUES\.md")),
-    ("doc-ref-in-code", re.compile(r"CLAUDE\.md|\.claude/docs/|CONTEXT\.md|release-notes/")),
+    ("doc-ref-in-code", re.compile(r"CLAUDE\.md|\.claude/docs/|GLOSSARY\.md|release-notes/")),
 )
 
 ALLOW_TOKENS = {"C0", "C1", "R100"}

@@ -33,7 +33,7 @@ EXEMPT_PATHS = {
 # 旧名属于必要事实而非品牌文案。逐路径登记,新增豁免须注明理由。
 HISTORICAL_CONTEXT_PATHS = {
     "CHANGELOG.md",            # 版本历史含上游来源锚点
-    "CONTEXT.md",              # 术语表记录来源与演进
+    "GLOSSARY.md",             # 术语表记录来源与演进
     "README.md",               # 项目来源声明
     "README.zh-CN.md",         # 同上(中文)
 }
