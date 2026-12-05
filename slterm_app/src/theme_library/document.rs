@@ -250,26 +250,6 @@ impl ThemeDocument {
         Self::from_value(value)
     }
 
-    /// 首次保存恒 fork 的载体:复制定义与未知字段,换身份/名字并记下
-    /// 基于哪份文档;修订号从 0 起(由 store 落盘时分配 1)。
-    #[allow(dead_code)] // 消费点 = 主题库 fork_builtin 与编辑器保存路径的替代入口。
-    pub fn fork(&self, id: ThemeId, name: impl Into<String>) -> Result<Self, DocumentError> {
-        let mut value = self.value.clone();
-        if let Some(object) = value.as_object_mut() {
-            object.insert("id".to_owned(), Value::String(id.to_string()));
-            object.insert("revision".to_owned(), Value::Number(0.into()));
-            object.insert("builtin".to_owned(), Value::Bool(false));
-            object.insert("name".to_owned(), Value::String(name.into()));
-            object
-                .entry("metadata".to_owned())
-                .or_insert_with(|| json!({}));
-            if let Some(metadata) = object.get_mut("metadata").and_then(Value::as_object_mut) {
-                metadata.insert("based_on".to_owned(), json!(self.name()));
-            }
-        }
-        Self::from_value(value)
-    }
-
     /// 取某个区段的颜色文本值。`section` = `terminal` / `ui`。
     #[allow(dead_code)] // 消费点 = 取色器/导出预览按区段读值(测试已用)。
     pub fn color(&self, section: &str, key: &str) -> Option<Rgb8> {
@@ -994,19 +974,6 @@ mod document_tests {
             slterm_settings::ThemeId::from_str(id).unwrap().to_string(),
             id
         );
-    }
-
-    #[test]
-    fn forks_get_a_fresh_identity_and_keep_the_source_name() {
-        let builtin = builtin_document(ThemeName::Nord).unwrap();
-        let id = "018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0e2b";
-        let fork = builtin
-            .fork(ThemeId::from_str(id).unwrap(), "My Nord")
-            .unwrap();
-        assert_eq!(fork.id(), Some(id));
-        assert_eq!(fork.revision(), 0);
-        assert!(!fork.is_builtin());
-        assert_eq!(fork.to_value()["metadata"]["based_on"], "Nord");
     }
 
     #[test]

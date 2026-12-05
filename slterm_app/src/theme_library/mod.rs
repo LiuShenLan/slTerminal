@@ -5,10 +5,9 @@
 
 pub(crate) mod cache;
 pub(crate) mod document;
-pub(crate) mod preferences;
 mod store;
 
-pub(crate) use document::{DocumentError, ThemeDocument};
+pub(crate) use document::ThemeDocument;
 #[cfg(test)]
 pub(crate) use document::{builtin_documents, from_definition};
 #[allow(unused_imports)] // 消费点归主题设置页删除入口。

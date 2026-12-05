@@ -13,7 +13,7 @@ use std::fs;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
-use slterm_settings::{ThemeId, ThemeName};
+use slterm_settings::ThemeId;
 
 use super::document::{DocumentError, MAX_DOCUMENT_BYTES, ThemeDocument, builtin_documents};
 
@@ -330,25 +330,6 @@ impl ThemeLibraryStore {
         crate::atomic_file::write(&path, &bytes).map_err(|error| io_error(&path, error))?;
         super::cache::invalidate();
         Ok(stored)
-    }
-
-    /// 克隆内置主题并立即保存:返回的自定义主题从修订 1 起。
-    #[allow(dead_code)] // 消费点 = 主题库管理 UI(测试已用)。
-    pub fn fork_builtin(&self, theme: ThemeName, name: &str) -> Result<ThemeDocument, StoreError> {
-        let builtin = builtin_documents()
-            .into_iter()
-            .find(|document| document.name() == theme.prompt_name())
-            .ok_or_else(|| StoreError::NotFound(theme.prompt_name().to_owned()))?;
-        let snapshot = self.list()?;
-        let name = name.trim();
-        if name.is_empty() {
-            return Err(StoreError::InvalidDocument(
-                "theme name must not be empty".to_owned(),
-            ));
-        }
-        reject_name_conflict(name, &snapshot)?;
-        let candidate = builtin.fork(fresh_theme_id(), name)?;
-        self.save(&candidate, RevisionPrecondition::Absent)
     }
 
     /// 导入已校验文档为新自定义主题。原生 id 被忽略,导入不可能覆盖
@@ -670,7 +651,7 @@ fn io_error(path: &Path, source: io::Error) -> StoreError {
 #[cfg(test)]
 mod store_tests {
     use super::*;
-    use slterm_settings::ThemeDefinition;
+    use slterm_settings::{ThemeDefinition, ThemeName};
 
     fn fixture() -> (tempfile::TempDir, ThemeLibraryStore) {
         let directory = tempfile::tempdir().unwrap();
@@ -695,9 +676,9 @@ mod store_tests {
     }
 
     #[test]
-    fn first_save_forks_and_revisions_increment() {
+    fn saved_themes_revision_increments() {
         let (_directory, store) = fixture();
-        let forked = store.fork_builtin(ThemeName::Nord, "My Nord").unwrap();
+        let forked = custom_document(&store, "My Nord");
         let id = forked.theme_id().unwrap();
         assert_eq!(forked.revision(), 1);
         assert!(!forked.is_builtin());
@@ -718,7 +699,7 @@ mod store_tests {
     #[test]
     fn external_edits_are_never_silently_overwritten() {
         let (_directory, store) = fixture();
-        let forked = store.fork_builtin(ThemeName::Nord, "Guarded").unwrap();
+        let forked = custom_document(&store, "Guarded");
         let id = forked.theme_id().unwrap();
         // 外部写入者把文件改成修订 2(同 id)。
         let external = forked
@@ -809,9 +790,7 @@ mod store_tests {
     #[test]
     fn absent_precondition_refuses_to_replace_an_existing_file() {
         let (_directory, store) = fixture();
-        let forked = store
-            .fork_builtin(ThemeName::MintDark, "Mint copy")
-            .unwrap();
+        let forked = custom_document(&store, "Mint copy");
         let error = store
             .save(&forked, RevisionPrecondition::Absent)
             .unwrap_err();
@@ -873,26 +852,6 @@ mod store_tests {
         );
         assert_eq!(store.list().unwrap().custom.len(), 1, "冲突导入零写入");
         assert_eq!(store.load(id).unwrap().name(), "Identity One");
-    }
-
-    #[test]
-    fn fork_assigns_a_uuid_v7_identity_independent_from_the_name() {
-        use std::str::FromStr as _;
-
-        let (_directory, store) = fixture();
-        let forked = store.fork_builtin(ThemeName::Nord, "My Nord").unwrap();
-        let id = forked.id().expect("自定义主题必须有身份");
-        assert!(
-            slterm_settings::ThemeId::from_str(id).is_ok(),
-            "新身份必须是 UUIDv7: {id}"
-        );
-        assert_eq!(forked.name(), "My Nord");
-        assert!(
-            store
-                .path_for(slterm_settings::ThemeId::from_str(id).unwrap())
-                .unwrap()
-                .exists()
-        );
     }
 
     /// 完整主题才可导入；缺项、未知字段与非法色值全部零写入。
@@ -1092,9 +1051,7 @@ mod store_tests {
     #[test]
     fn delete_requires_the_observed_revision() {
         let (_directory, store) = fixture();
-        let id = store
-            .fork_builtin(ThemeName::Nord, "Deletable")
-            .unwrap()
+        let id = custom_document(&store, "Deletable")
             .theme_id()
             .unwrap()
             .to_string();
