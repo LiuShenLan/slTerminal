@@ -121,6 +121,11 @@ pub(super) struct AgentFilesRuntime {
     pub(super) multi_selection: BTreeSet<CanonicalPath>,
     /// 行菜单与操作提示；瞬态，不进入 ViewState。
     pub(super) menu: Option<AgentFilesMenu>,
+    /// 行菜单锚点（窗口坐标）与键盘焦点；只在菜单打开期间存在。
+    pub(super) menu_position: Option<gpui::Point<gpui::Pixels>>,
+    pub(super) menu_focus: Option<gpui::FocusHandle>,
+    /// 菜单焦点丢失即收起（点击主区或其它焦点面）。
+    menu_blur: Option<gpui::Subscription>,
     pub(super) notice: Option<crate::i18n::Message>,
     /// 根层显示过滤：只影响渲染与读取调度，不是授权边界。
     pub(super) filter: String,
@@ -222,6 +227,9 @@ impl AgentFilesRuntime {
             selected: None,
             multi_selection: BTreeSet::new(),
             menu: None,
+            menu_position: None,
+            menu_focus: None,
+            menu_blur: None,
             notice: None,
             filter: String::new(),
             filter_input: None,
@@ -572,6 +580,11 @@ impl AgentFilesRuntime {
     }
 
     pub(super) fn set_menu(&mut self, menu: Option<AgentFilesMenu>) {
+        if menu.is_none() {
+            self.menu_position = None;
+            self.menu_focus = None;
+            self.menu_blur = None;
+        }
         self.menu = menu;
     }
 
@@ -969,6 +982,8 @@ impl SideView {
         root_id: AgentRootId,
         path: CanonicalPath,
         kind: FileTreeEntryKind,
+        position: gpui::Point<gpui::Pixels>,
+        window: &mut gpui::Window,
         cx: &mut Context<'_, Self>,
     ) {
         let Some(runtime) = &mut self.agent_files else {
@@ -985,6 +1000,14 @@ impl SideView {
         if !runtime.multi_selection.contains(&path) {
             runtime.multi_selection.clear();
         }
+        let focus = cx.focus_handle();
+        window.focus(&focus, cx);
+        let blur = cx.on_blur(&focus, window, |view, _, cx| {
+            view.agent_files_close_menu(cx);
+        });
+        runtime.menu_position = Some(position);
+        runtime.menu_focus = Some(focus);
+        runtime.menu_blur = Some(blur);
         runtime.set_menu(Some(AgentFilesMenu::Actions {
             root_id,
             path,

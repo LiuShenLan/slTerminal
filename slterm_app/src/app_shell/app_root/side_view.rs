@@ -1022,7 +1022,9 @@ impl Render for SideView {
         let content = match id {
             SideViewId::Explorer => Some(super::explorer::render_explorer(self, cx)),
             SideViewId::Commit => Some(super::commit::render_commit(self, cx)),
-            SideViewId::AgentFiles => Some(super::agent_files_render::render_agent_files(self, cx)),
+            SideViewId::AgentFiles => Some(super::agent_files_render::render_agent_files(
+                self, window, cx,
+            )),
             SideViewId::AgentHistory => {
                 Some(super::agent_history::render_agent_history(self, window, cx))
             }

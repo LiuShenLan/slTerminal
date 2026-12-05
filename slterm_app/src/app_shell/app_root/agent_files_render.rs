@@ -3,8 +3,8 @@
 use crate::app_shell::ui_scale as ui;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    Context, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _,
-    StatefulInteractiveElement as _, Styled as _, div,
+    Context, InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton, ParentElement as _,
+    StatefulInteractiveElement as _, Styled as _, anchored, deferred, div,
 };
 use gpui_component::ActiveTheme as _;
 use gpui_component::input::Input;
@@ -35,6 +35,7 @@ fn agent_logo(path: Option<&'static str>, color: gpui::Hsla) -> gpui::AnyElement
 /// 渲染：根标题行 + 展开根的可见行，共享一个滚动区。
 pub(super) fn render_agent_files(
     view: &mut SideView,
+    window: &mut gpui::Window,
     cx: &mut Context<'_, SideView>,
 ) -> gpui::AnyElement {
     let Some(runtime) = &view.agent_files else {
@@ -183,6 +184,12 @@ pub(super) fn render_agent_files(
     }
 
     if runtime.menu.is_some() {
+        // 右键默认焦点可能落回行元素；菜单每帧确保自己持有键盘焦点。
+        if let Some(handle) = &runtime.menu_focus
+            && !handle.is_focused(window)
+        {
+            window.focus(handle, cx);
+        }
         let mut menu_panel = div()
             .px_2()
             .py_1()
@@ -191,7 +198,10 @@ pub(super) fn render_agent_files(
             .gap_1()
             .border_1()
             .border_color(cx.theme().border)
-            .debug_selector(|| "agent-files-menu".to_owned());
+            .debug_selector(|| "agent-files-menu".to_owned())
+            // 菜单内点击不冒泡到侧栏根，避免按钮刚打开输入态就被关闭。
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation());
         match runtime.menu.as_ref() {
             Some(AgentFilesMenu::Actions {
                 root_id,
@@ -579,7 +589,28 @@ pub(super) fn render_agent_files(
             }
             None => {}
         }
-        panel = panel.child(menu_panel);
+        // 菜单锚定右键位置并提升到窗口层；不再插入列表前的侧栏顶部。
+        let anchor = runtime
+            .menu_position
+            .unwrap_or_else(|| gpui::point(ui::px(8.0), ui::px(22.0)));
+        let focus_handle = runtime.menu_focus.clone();
+        panel = panel.child(
+            deferred(
+                anchored()
+                    .snap_to_window_with_margin(ui::px(8.0))
+                    .position(anchor)
+                    .child(menu_panel.when_some(focus_handle, |element, handle| {
+                        element.track_focus(&handle).on_key_down(cx.listener(
+                            |view, event: &KeyDownEvent, _, cx| {
+                                if event.keystroke.key == "escape" {
+                                    view.agent_files_close_menu(cx);
+                                }
+                            },
+                        ))
+                    })),
+            )
+            .with_priority(1),
+        );
     }
 
     let mut list = div()
@@ -775,8 +806,15 @@ pub(super) fn render_agent_files(
                     )
                     .on_mouse_down(
                         MouseButton::Right,
-                        cx.listener(move |view, _, _, cx| {
-                            view.agent_files_open_menu(root_id, right_path.clone(), kind, cx);
+                        cx.listener(move |view, event: &gpui::MouseDownEvent, window, cx| {
+                            view.agent_files_open_menu(
+                                root_id,
+                                right_path.clone(),
+                                kind,
+                                event.position,
+                                window,
+                                cx,
+                            );
                         }),
                     )
                     .child(
@@ -920,5 +958,19 @@ pub(super) fn render_agent_files(
             );
     }
 
-    panel.child(list).child(rescan).into_any_element()
+    let menu_open = view
+        .agent_files
+        .as_ref()
+        .is_some_and(|runtime| runtime.menu.is_some());
+    let mut panel = panel.child(list).child(rescan);
+    if menu_open {
+        // 菜单打开时点击侧栏其它位置即收起；菜单内部已阻止冒泡。
+        panel = panel.on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|view, _: &gpui::MouseDownEvent, _, cx| {
+                view.agent_files_close_menu(cx);
+            }),
+        );
+    }
+    panel.into_any_element()
 }

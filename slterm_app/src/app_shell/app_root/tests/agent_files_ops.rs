@@ -751,3 +751,38 @@ fn agent_files_delete_confirm_marks_directory_scope(cx: &mut TestAppContext) {
     click(&mut window, "agent-files-menu-cancel");
     assert!(agent_dir.join("folder/a.txt").exists(), "取消零副作用");
 }
+
+/// 行菜单锚定右键位置，不再固定渲染在侧栏顶部；Escape 收起。
+#[gpui::test]
+fn agent_files_menu_anchors_to_right_click_position(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let agent_dir = temp.path().join("anchor-root");
+    std::fs::create_dir_all(agent_dir.join("box")).unwrap();
+    let custom = custom_root(1, "Anchor", &agent_dir, true, false);
+    let (root, mut window, _) = open_root(cx);
+    root.update(cx, |root, _| {
+        root.replace_agent_global_dirs_for_test(Vec::new());
+        root.replace_custom_agent_roots_for_test(vec![custom]);
+    });
+    let _view = open_agent_files_view(&root, &mut window, cx);
+    wait_for_bounds(&mut window, "agent-files-root-0");
+    right_click(&mut window, "agent-files-row-0-0-box");
+
+    let row = window
+        .debug_bounds("agent-files-row-0-0-box")
+        .expect("行必须绘制");
+    let menu = window
+        .debug_bounds("agent-files-menu")
+        .expect("菜单必须绘制");
+    assert!(
+        menu.top() >= row.top(),
+        "菜单必须锚定右键行而不是侧栏顶部: row={row:?} menu={menu:?}"
+    );
+
+    window.simulate_keystrokes("escape");
+    window.run_until_parked();
+    assert!(
+        window.debug_bounds("agent-files-menu").is_none(),
+        "Escape 必须收起菜单"
+    );
+}
