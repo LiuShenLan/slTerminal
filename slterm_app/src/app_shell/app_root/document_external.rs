@@ -167,8 +167,10 @@ impl AppRoot {
                             });
                             refreshed = true;
                         }
+                        self.refresh_explorer_status_for_project(project_id, window, cx);
                     }
                     if self.side_view_visible(SideViewId::Commit) {
+                        self.git.invalidate();
                         self.refresh_commit_view_for_project(project_id, window, cx);
                         refreshed = true;
                     }

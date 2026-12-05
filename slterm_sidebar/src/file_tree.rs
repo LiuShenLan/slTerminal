@@ -528,6 +528,15 @@ impl FileTreeModel {
         Ok(())
     }
 
+    /// 选中已加载节点，不要求处于展开可见投影；过滤投影用。
+    pub fn select_known(&mut self, path: &CanonicalPath) -> Result<(), FileTreeError> {
+        if !self.nodes.contains_key(path) || path == &self.root_path {
+            return Err(FileTreeError::NotFound);
+        }
+        self.selected = Some(path.clone());
+        Ok(())
+    }
+
     /// 当前选择行；缺失表达根或仅展开未选中。
     pub fn selected(&self) -> Option<&CanonicalPath> {
         self.selected.as_ref()
@@ -589,6 +598,37 @@ impl FileTreeModel {
         let mut rows = Vec::new();
         self.collect_visible(&self.root_path.clone(), 0, &mut rows);
         rows
+    }
+
+    /// 全部已加载节点的树序投影；不依赖展开态，供过滤索引计算匹配与祖先。
+    pub fn all_rows(&self) -> Vec<FileTreeRow> {
+        let mut rows = Vec::new();
+        self.collect_all(&self.root_path.clone(), 0, &mut rows);
+        rows
+    }
+
+    fn collect_all(&self, directory: &CanonicalPath, depth: usize, rows: &mut Vec<FileTreeRow>) {
+        let Some(node) = self.nodes.get(directory) else {
+            return;
+        };
+        for path in &node.children {
+            let Some(child) = self.nodes.get(path) else {
+                continue;
+            };
+            rows.push(FileTreeRow {
+                path: path.clone(),
+                name: child.name.clone(),
+                depth,
+                kind: child.kind,
+                selected: self.selected.as_ref() == Some(path),
+                directory_status: child.kind.is_directory().then_some(child.status),
+                link_target: child.link_target.clone(),
+                unreadable: child.unreadable,
+            });
+            if child.kind.is_directory() {
+                self.collect_all(path, depth + 1, rows);
+            }
+        }
     }
 
     fn collect_visible(

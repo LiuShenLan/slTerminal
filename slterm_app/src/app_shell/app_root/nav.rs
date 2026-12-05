@@ -424,6 +424,10 @@ impl SideView {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
+        if event.keystroke.key == "f5" {
+            self.nav_refresh(window, cx);
+            return;
+        }
         let Some(runtime) = &mut self.nav else {
             return;
         };
@@ -637,7 +641,7 @@ impl AppRoot {
                     id: project_id,
                     display_name: project.display_name().to_owned(),
                     active: Some(project_id) == active,
-                    root_status: project.root_status(),
+                    root_status: self.effective_root_status(project_id),
                     root_display: project
                         .root()
                         .as_path()
@@ -666,7 +670,9 @@ impl AppRoot {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> Result<(), super::commands::AppRootError> {
-        self.activate_project(id, window, cx)
+        self.activate_project(id, window, cx)?;
+        self.request_project_root_recheck(window, cx);
+        Ok(())
     }
 
     /// 导航 agent 子行入口：先激活项目，再复用统一终端激活链。

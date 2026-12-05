@@ -43,6 +43,21 @@ pub(super) fn nav_filter_empty_state(
 }
 
 impl SideView {
+    /// 导航刷新：F5 与头部按钮共用同一入口，只复核运行态不重建视图。
+    pub(super) fn nav_refresh(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        let Some(root_handle) = self.root_handle.clone() else {
+            return;
+        };
+        let window_handle = window.window_handle();
+        cx.defer(move |cx| {
+            let _ = window_handle.update(cx, |_, window, cx| {
+                let _ = root_handle.update(cx, |root, cx| {
+                    root.refresh_navigation_runtime(window, cx);
+                });
+            });
+        });
+    }
+
     /// 过滤输入框只在导航实例存活期间创建一次；变化只改展示查询。
     pub(super) fn ensure_nav_filter_input(
         &mut self,
@@ -114,6 +129,28 @@ impl SideView {
     pub(super) fn nav_scroll_handle(&self) -> Option<gpui::ScrollHandle> {
         self.nav.as_ref().map(|runtime| runtime.scroll.clone())
     }
+}
+
+/// 导航刷新按钮：与 F5 同入口，只复核运行投影。
+pub(super) fn nav_refresh_button(label: String, cx: &mut Context<'_, SideView>) -> AnyElement {
+    div()
+        .id("nav-refresh")
+        .debug_selector(|| "nav-refresh".to_owned())
+        .size(ui::px(20.0))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded_md()
+        .text_sm()
+        .cursor_pointer()
+        .aria_label(label)
+        .hover(|button| button.bg(cx.theme().sidebar_hover_bg()))
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|view, _, window, cx| view.nav_refresh(window, cx)),
+        )
+        .child("⟳")
+        .into_any_element()
 }
 
 pub(super) fn nav_add_button(

@@ -160,7 +160,15 @@ impl AppRoot {
                                     if tray_tick.is_multiple_of(8) {
                                         root.poll_agent_identity(cx);
                                         root.poll_agent_screen(cx);
+                                        root.poll_explorer_status_refresh(window, cx);
                                         root.poll_tray(cx);
+                                        // 可见历史视图的相对时间按 1 Hz 重绘；隐藏时不通知。
+                                        root.tick_agent_history(cx);
+                                        if tray_tick.is_multiple_of(240) {
+                                            // 约 30 秒低频复核：缺失 Agent 根自动重新发现。
+                                            root.recheck_agent_roots_if_visible(cx);
+                                            root.recheck_nav_roots_if_visible(window, cx);
+                                        }
                                     }
                                 }
                             });

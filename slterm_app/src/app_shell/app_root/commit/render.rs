@@ -15,14 +15,25 @@ use crate::app_shell::theme::SidebarColors as _;
 /// 分组标题与行列表；折叠标题可点击切换。
 pub(in crate::app_shell::app_root) fn render_commit(
     view: &mut SideView,
+    window: &mut gpui::Window,
     cx: &mut Context<'_, SideView>,
 ) -> AnyElement {
     let scroll_handle = view.commit_scroll_handle().cloned();
     let Some(runtime) = &view.commit else {
-        return div().size_full().into_any_element();
+        return super::super::explorer::render_no_ready_root(
+            view,
+            slterm_workspace::SideViewId::Commit,
+            window,
+            cx,
+        );
     };
     let Some(scroll_handle) = scroll_handle else {
-        return div().size_full().into_any_element();
+        return super::super::explorer::render_no_ready_root(
+            view,
+            slterm_workspace::SideViewId::Commit,
+            window,
+            cx,
+        );
     };
     let visible = runtime
         .visible_rows()
@@ -45,6 +56,11 @@ pub(in crate::app_shell::app_root) fn render_commit(
     let filter_input = runtime.filter_input.clone();
     let loading = runtime.loading;
     let stale = runtime.stale;
+    let status_error = runtime.status_error;
+    let not_repository = runtime.not_repository;
+    let filter_active = !runtime.filter.trim().is_empty();
+    let visible_empty = visible.is_empty();
+    let failed_without_rows = status_error && runtime.rows.is_empty();
 
     let mut list = div()
         .id("commit-list")
@@ -66,32 +82,134 @@ pub(in crate::app_shell::app_root) fn render_commit(
                 .child(language.text(crate::i18n::Message::SidebarCommitLoading)),
         );
     }
-    if stale {
+    if failed_without_rows {
+        list = list.child(
+            div()
+                .px_2()
+                .py_2()
+                .flex()
+                .items_center()
+                .gap_2()
+                .debug_selector(|| "commit-status-error".to_owned())
+                .child(
+                    div()
+                        .flex_grow(1.0)
+                        .text_xs()
+                        .text_color(cx.theme().warning)
+                        .child(language.text(crate::i18n::Message::CommitStatusError)),
+                )
+                .child(
+                    div()
+                        .id("commit-status-retry")
+                        .flex_shrink_0()
+                        .cursor_pointer()
+                        .text_xs()
+                        .text_color(cx.theme().accent)
+                        .debug_selector(|| "commit-status-retry".to_owned())
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|view, _, window, cx| {
+                                view.commit_retry_status(window, cx);
+                            }),
+                        )
+                        .child(language.text(crate::i18n::Message::CommitStatusRetry)),
+                ),
+        );
+    } else if stale {
         list = list.child(
             div()
                 .px_2()
                 .py_1()
-                .text_color(cx.theme().muted_foreground)
+                .flex()
+                .items_center()
+                .gap_2()
                 .debug_selector(|| "commit-stale".to_owned())
-                .child(language.text(crate::i18n::Message::SidebarCommitStale)),
+                .child(
+                    div()
+                        .flex_grow(1.0)
+                        .text_xs()
+                        .text_color(cx.theme().warning)
+                        .child(language.text(crate::i18n::Message::SidebarCommitStale)),
+                )
+                .child(
+                    div()
+                        .id("commit-stale-retry")
+                        .flex_shrink_0()
+                        .cursor_pointer()
+                        .text_xs()
+                        .text_color(cx.theme().accent)
+                        .debug_selector(|| "commit-stale-retry".to_owned())
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|view, _, window, cx| {
+                                view.commit_retry_status(window, cx);
+                            }),
+                        )
+                        .child(language.text(crate::i18n::Message::CommitStatusRetry)),
+                ),
         );
     }
 
-    if runtime.rows.is_empty() && !loading {
-        list = list.child(div().debug_selector(|| "commit-empty".to_owned()).child(
-            super::super::sidebar_ui::empty_state(
-                slterm_workspace::SideViewId::Commit,
-                crate::i18n::Message::SidebarCommitNoChanges,
-                None,
-                cx,
-            ),
-        ));
+    if visible_empty && !loading && !stale && !failed_without_rows {
+        if filter_active {
+            list = list.child(
+                super::super::sidebar_ui::empty_state_container(cx)
+                    .id("commit-filter-empty")
+                    .debug_selector(|| "commit-filter-empty".to_owned())
+                    .child(super::super::sidebar_ui::empty_state_icon_element(
+                        slterm_workspace::SideViewId::Commit,
+                        cx,
+                    ))
+                    .child(language.text(crate::i18n::Message::CommitFilterEmpty))
+                    .child(
+                        div()
+                            .id("commit-filter-clear")
+                            .debug_selector(|| "commit-filter-clear".to_owned())
+                            .px_2()
+                            .py_1()
+                            .rounded_md()
+                            .cursor_pointer()
+                            .border_1()
+                            .border_color(cx.theme().border)
+                            .text_color(cx.theme().foreground)
+                            .hover(|element| element.bg(cx.theme().sidebar_hover_bg()))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|view, _, window, cx| {
+                                    view.commit_clear_filter(window, cx);
+                                }),
+                            )
+                            .child(language.text(crate::i18n::Message::CommitFilterClear)),
+                    ),
+            );
+        } else if not_repository {
+            list = list.child(div().debug_selector(|| "commit-empty".to_owned()).child(
+                super::super::sidebar_ui::empty_state(
+                    slterm_workspace::SideViewId::Commit,
+                    crate::i18n::Message::SidebarCommitEmpty,
+                    None,
+                    cx,
+                ),
+            ));
+        } else if runtime.rows.is_empty() {
+            list = list.child(div().debug_selector(|| "commit-empty".to_owned()).child(
+                super::super::sidebar_ui::empty_state(
+                    slterm_workspace::SideViewId::Commit,
+                    crate::i18n::Message::SidebarCommitNoChanges,
+                    None,
+                    cx,
+                ),
+            ));
+        }
     }
     for group in CommitGroup::ALL {
         if group == CommitGroup::Ignored && !show_ignored {
             continue;
         }
         let index = CommitRuntime::group_index(group);
+        if filter_active && counts[index] == 0 {
+            continue;
+        }
         let is_collapsed = collapsed[index];
         let selector = format!("commit-group-{}", index);
         list = list.child(

@@ -105,7 +105,7 @@ impl AppRoot {
         let active = self.snapshot.registry().active();
         let target = active.and_then(|project_id| {
             let project = self.snapshot.registry().project(project_id)?;
-            (project.root_status() == ProjectRootStatus::Ready)
+            (self.effective_root_status(project_id) == ProjectRootStatus::Ready)
                 .then(|| (project_id, project.root().clone()))
         });
         let weak = cx.entity().downgrade();
@@ -213,6 +213,15 @@ impl AppRoot {
                 root,
                 generation,
             } => self.start_explorer_status(project_id, root, generation, window, cx),
+            ExplorerIntent::RefreshStatus {
+                project_id,
+                root,
+                generation,
+            } => {
+                // 显式刷新必须绕过短 TTL 缓存看到最新磁盘事实。
+                self.git.invalidate();
+                self.start_explorer_status(project_id, root, generation, window, cx)
+            }
         }
     }
 
@@ -237,6 +246,8 @@ impl AppRoot {
             for directory in refresh {
                 view.explorer_refresh_directory(&directory, cx);
             }
+            view.explorer_mark_status_stale();
+            view.explorer_invalidate_filter_index(cx);
             cx.notify();
         });
     }
@@ -607,6 +618,82 @@ impl AppRoot {
         cx.notify();
     }
 
+    #[cfg(all(test, feature = "gpui-test-support"))]
+    pub(in crate::app_shell::app_root) fn inject_explorer_status_failure_for_test(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let target = self
+            .side_views
+            .instance(slterm_workspace::SideViewId::Explorer)
+            .cloned()
+            .and_then(|view| view.read(cx).explorer_status_target());
+        let Some((project, _root, generation)) = target else {
+            return;
+        };
+        self.finish_explorer_status(
+            project,
+            generation,
+            Err(crate::git::GitError::Command("injected".to_owned())),
+            window,
+            cx,
+        );
+    }
+
+    /// watcher 与文件操作后的同一状态刷新入口；隐藏视图也保持投影正确。
+    pub(in crate::app_shell::app_root) fn refresh_explorer_status_for_project(
+        &mut self,
+        project_id: ProjectId,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let target = self
+            .side_views
+            .instance(slterm_workspace::SideViewId::Explorer)
+            .cloned()
+            .and_then(|view| view.read(cx).explorer_status_target());
+        let Some((project, root, generation)) = target else {
+            return;
+        };
+        if project != project_id || self.snapshot.registry().project(project).is_none() {
+            return;
+        }
+        // watcher 事件来自磁盘外部变化，短 TTL 缓存必须失效后才能看到新状态。
+        self.git.invalidate();
+        self.start_explorer_status(project, root, generation, window, cx);
+    }
+
+    /// 1 Hz 节拍：合并文件操作后的状态刷新，避免每次回投单独起任务。
+    pub(in crate::app_shell::app_root) fn poll_explorer_status_refresh(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let stale = self
+            .side_views
+            .instance(slterm_workspace::SideViewId::Explorer)
+            .cloned()
+            .is_some_and(|view| view.update(cx, |view, _| view.explorer_take_status_stale()));
+        if !stale {
+            return;
+        }
+        let target = self
+            .side_views
+            .instance(slterm_workspace::SideViewId::Explorer)
+            .cloned()
+            .and_then(|view| view.read(cx).explorer_status_target());
+        let Some((project, root, generation)) = target else {
+            return;
+        };
+        if self.snapshot.registry().project(project).is_none() {
+            return;
+        }
+        // 文件操作已改变工作树；短 TTL 缓存必须失效后才能看到新状态。
+        self.git.invalidate();
+        self.start_explorer_status(project, root, generation, window, cx);
+    }
+
     /// 状态读取先发现父仓库根，再以 ProjectRoot 与只读 RepoRoot 并集授权。
     fn start_explorer_status(
         &mut self,
@@ -680,6 +767,11 @@ impl AppRoot {
             .is_some_and(|(project, _, current_generation)| {
                 *project == project_id && *current_generation == generation
             });
+        if matches && let Some(view) = explorer_view.as_ref() {
+            view.update(cx, |view, cx| {
+                view.explorer_set_status_error(result.is_err(), cx);
+            });
+        }
         if matches
             && let Ok(snapshot) = result
             && let Some(view) = explorer_view.as_ref()

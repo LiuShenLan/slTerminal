@@ -67,3 +67,24 @@ fn empty_project_renders_empty_state_without_terminal(cx: &mut TestAppContext) {
     assert!(window.debug_bounds("slterm-terminal").is_none());
     assert_eq!(state.borrow().attempts, 0);
 }
+
+/// 无活跃项目必须显示 typed 空态与两个真实入口，不得是纯空白。
+#[gpui::test]
+fn no_active_project_shows_typed_empty_state_with_actions(cx: &mut TestAppContext) {
+    let (_root, mut window, _) = open_root(cx);
+    draw_frame(&mut window);
+    assert!(
+        window.debug_bounds("app-root-empty").is_some(),
+        "无活跃项目必须显示空态"
+    );
+    assert!(
+        window.debug_bounds("app-root-empty-add-project").is_some(),
+        "空态必须提供添加项目入口"
+    );
+    assert!(
+        window
+            .debug_bounds("app-root-empty-open-settings")
+            .is_some(),
+        "空态必须提供打开设置入口"
+    );
+}

@@ -869,6 +869,12 @@ impl AppRoot {
         }
     }
 
+    /// 侧栏运行态可见性：侧栏展开且视图位于任一槽位。
+    pub(super) fn side_view_runtime_visible(&self, view: SideViewId) -> bool {
+        let state = self.side_views.state();
+        state.is_visible() && state.open_slot(view).is_some()
+    }
+
     pub(super) fn activate_side_view(
         &mut self,
         view: SideViewId,
@@ -893,6 +899,7 @@ impl AppRoot {
         // 打开导航时按当前 Agent 状态重投影，避免只依赖历史事件。
         if view == slterm_workspace::SideViewId::Nav {
             self.sync_nav_rows(cx);
+            self.request_project_root_recheck(window, cx);
         }
         Ok(())
     }
@@ -918,6 +925,7 @@ impl AppRoot {
         )?;
         if view == slterm_workspace::SideViewId::Nav {
             self.sync_nav_rows(cx);
+            self.request_project_root_recheck(window, cx);
         }
         Ok(())
     }
@@ -1015,7 +1023,11 @@ impl AppRoot {
             .into_any_element()
     }
 
-    fn open_settings_overlay(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+    pub(super) fn open_settings_overlay(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
         if let Err(error) = self.execute_command(
             CommandId::OpenSettings,
             CommandSource::Pointer,

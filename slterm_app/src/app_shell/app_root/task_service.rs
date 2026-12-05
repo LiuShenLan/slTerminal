@@ -122,6 +122,8 @@ pub(crate) enum TaskId {
     ProjectRelocation(slterm_workspace::ProjectId),
     /// 导航历史扫描：后台读取 CLI 原生档案，前台只接收归属结果。
     NavHistoryScan,
+    /// 项目根运行期复核：后台真实解析，前台只接收状态投影。
+    ProjectRootProbe,
     /// 导航历史恢复：后台复核真实 cwd 与项目根后回前台建终端。
     NavHistoryRestore,
     /// 导航历史删除：后台哈希来源并形成隔离批次。

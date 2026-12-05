@@ -633,6 +633,16 @@ impl AppRoot {
     }
 
     /// watcher 根失败回投：对失败的内置/自定义根触发一次存在性复核。
+    /// 低频自动复核：只在 Agent 文件树真实可见时登记同一扫描任务；
+    /// 缺失目录重新出现后按既有根注册、查重、授权与 watcher 链恢复。
+    pub(super) fn recheck_agent_roots_if_visible(&mut self, cx: &mut Context<'_, Self>) {
+        let state = self.side_views.state();
+        if !(state.is_visible() && state.open_slot(SideViewId::AgentFiles).is_some()) {
+            return;
+        }
+        self.start_agent_roots_scan(false, cx);
+    }
+
     pub(super) fn recheck_agent_roots_after_watch_failure(
         &mut self,
         failed: &[std::path::PathBuf],

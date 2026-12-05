@@ -248,3 +248,81 @@ fn history_project_changes_rebuild_projection_without_rescan(cx: &mut TestAppCon
         );
     });
 }
+
+/// 历史过滤无结果必须显示 typed 无匹配与清除动作，不复用「没有历史」。
+#[gpui::test]
+fn history_filter_no_match_shows_typed_empty_state(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let home = session_home(temp.path());
+    write_session(&home, "filter.jsonl", "过滤目标", None);
+    let (root, mut window, _) = open_root(cx);
+    root.update(cx, |root, _| root.set_session_home_for_test(home));
+    let view = open_agent_history(&root, &mut window, cx);
+    pump(&mut window, cx);
+    assert!(
+        window.debug_bounds("agent-history-row-0").is_some(),
+        "扫描必须产生可见行"
+    );
+
+    window.update(|_, cx| {
+        view.update(cx, |view, cx| {
+            view.agent_history_set_filter("zzz-no-match", cx)
+        });
+    });
+    draw_frame(&mut window);
+    assert!(
+        view.read_with(cx, |view, _| view.agent_history_filter_input_for_test())
+            .is_some(),
+        "过滤输入必须存在"
+    );
+    assert!(
+        window.debug_bounds("agent-history-filter-empty").is_some(),
+        "过滤无结果必须显示 typed 无匹配"
+    );
+    assert!(
+        window.debug_bounds("agent-history-filter-clear").is_some(),
+        "无匹配必须提供清除动作"
+    );
+    assert!(
+        window.debug_bounds("agent-history-empty").is_none(),
+        "过滤无结果不得显示「没有历史会话」"
+    );
+
+    let clear = window.debug_bounds("agent-history-filter-clear").unwrap();
+    window.simulate_click(clear.center(), Modifiers::default());
+    pump(&mut window, cx);
+    assert!(
+        window.debug_bounds("agent-history-filter-empty").is_none(),
+        "清除过滤后无匹配态消失"
+    );
+    assert!(
+        window.debug_bounds("agent-history-row-0").is_some(),
+        "清除过滤后行恢复"
+    );
+}
+
+/// 相对时间节拍只在历史视图真实可见时生效。
+#[gpui::test]
+fn history_relative_time_tick_follows_visibility(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let home = session_home(temp.path());
+    let (root, mut window, _) = open_root(cx);
+    root.update(cx, |root, _| root.set_session_home_for_test(home));
+    let _view = open_agent_history(&root, &mut window, cx);
+    pump(&mut window, cx);
+    assert!(
+        root.read_with(cx, |root, _| root.agent_history_tick_visible()),
+        "历史可见时节拍必须生效"
+    );
+
+    window.update(|window, cx| {
+        root.update(cx, |root, cx| {
+            root.toggle_sidebar(window, cx).unwrap();
+        });
+    });
+    draw_frame(&mut window);
+    assert!(
+        !root.read_with(cx, |root, _| root.agent_history_tick_visible()),
+        "侧栏隐藏时不得为历史视图重绘"
+    );
+}

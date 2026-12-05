@@ -300,12 +300,16 @@ impl SideView {
             }
             return;
         }
-        // 过滤输入聚焦时所有导航键归输入框。
+        // 过滤输入聚焦时所有导航键归输入框；Escape 先清空非空查询。
         if runtime
             .filter_input
             .as_ref()
             .is_some_and(|input| input.read(cx).focus_handle(cx).is_focused(window))
         {
+            if event.keystroke.key == "escape" && !runtime.filter.trim().is_empty() {
+                self.agent_files_clear_filter(window, cx);
+                cx.stop_propagation();
+            }
             return;
         }
         let modifiers = event.keystroke.modifiers;

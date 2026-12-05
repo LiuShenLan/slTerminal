@@ -246,7 +246,11 @@
     "menu_copy_relative_path": "Copy relative path",
     "menu_refresh": "Refresh",
     "menu_disabled": "Unavailable for this row",
-    "rollback_disabled": "This row cannot be rolled back."
+    "rollback_disabled": "This row cannot be rolled back.",
+    "status_error": "Could not read changes.",
+    "status_retry": "Retry",
+    "filter_empty": "No matching changes",
+    "filter_clear": "Clear filter"
   },
   "explorer": {
     "empty": "This folder is empty",
@@ -287,7 +291,12 @@
     "paste_cancel": "Cancel",
     "truncated": "Showing the first {count} items",
     "menu_disabled": "Unavailable in the current state.",
-    "menu_copy_absolute_path": "Copy absolute path"
+    "menu_copy_absolute_path": "Copy absolute path",
+    "status_stale": "Git status is unavailable; the list may be stale.",
+    "status_retry": "Retry",
+    "filter_placeholder": "Filter files…",
+    "filter_empty": "No matching files or paths",
+    "filter_clear": "Clear filter"
   },
   "sidebar": {
     "loading": "Loading…",
@@ -323,7 +332,7 @@
     "commit_history": "Recent commits",
     "agent_empty": "No agent configuration directories found",
     "agent_missing": "Not installed",
-    "agent_filter_placeholder": "Filter roots",
+    "agent_filter_placeholder": "Filter agent roots…",
     "agent_filter_empty": "No visible entries under the current filter",
     "agent_hidden_count": "{count} hidden",
     "agent_menu_new_file": "New file",
@@ -400,7 +409,11 @@
     "explorer_status_deleted": "Deleted",
     "explorer_status_modified": "Modified",
     "agent_menu_refresh": "Refresh",
-    "agent_menu_copy_relative_path": "Copy relative path"
+    "agent_menu_copy_relative_path": "Copy relative path",
+    "no_ready_root": "The project root is unavailable. Relocate it from Navigation or check the directory.",
+    "go_nav": "Go to Navigation",
+    "refresh": "Refresh",
+    "agent_filter_clear": "Clear filter"
   },
   "layout": {
     "empty_project_hint": "This project has no panels yet.",
@@ -412,7 +425,8 @@
     "menu_merge_next": "Merge into Next Group",
     "menu_focus_divider": "Adjust Split Divider",
     "menu_close_others": "Close Other Views",
-    "menu_close_all": "Close All Views"
+    "menu_close_all": "Close All Views",
+    "no_active_project": "No active project. Add a project or open Settings to begin."
   },
   "settings": {
     "plan_balance": {
@@ -1294,7 +1308,9 @@
     "loading": "Loading history…",
     "load_failed": "Could not load history.",
     "retry": "Retry",
-    "truncated": "Showing the latest {count} sessions."
+    "truncated": "Showing the latest {count} sessions.",
+    "filter_empty": "No matching sessions",
+    "filter_clear": "Clear filter"
   },
   "nav": {
     "project_menu_rename": "Rename",
@@ -1352,7 +1368,8 @@
     "agent_status_working": "Working",
     "agent_status_blocked": "Needs input",
     "agent_status_done": "Done",
-    "agent_status_idle": "Idle"
+    "agent_status_idle": "Idle",
+    "refresh": "Refresh"
   },
   "backup": {
     "close": "Close",

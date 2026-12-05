@@ -442,10 +442,6 @@ impl AgentFilesRuntime {
             return true;
         }
         root.display_name.to_lowercase().contains(&filter)
-            || root
-                .expected_path
-                .as_deref()
-                .is_some_and(|path| path.to_lowercase().contains(&filter))
     }
 
     pub(super) fn toggle_missing_group(&mut self) {
@@ -1780,6 +1776,23 @@ impl SideView {
     }
 
     /// 根层过滤变化：只重排显示与读取调度，不改变任何授权来源。
+    pub(super) fn agent_files_clear_filter(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let Some(runtime) = &mut self.agent_files else {
+            return;
+        };
+        if let Some(input) = runtime.filter_input.clone() {
+            input.update(cx, |state, cx| {
+                state.set_value(String::new(), window, cx);
+            });
+        }
+        runtime.set_filter("");
+        cx.notify();
+    }
+
     pub(super) fn agent_files_set_filter(&mut self, filter: &str, cx: &mut Context<'_, Self>) {
         if let Some(runtime) = &mut self.agent_files {
             runtime.set_filter(filter);

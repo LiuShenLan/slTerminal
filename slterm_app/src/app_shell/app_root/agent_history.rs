@@ -445,6 +445,40 @@ impl SideView {
         cx.notify();
     }
 
+    /// 过滤清除：输入框与查询同步复位；不改变选中与分组展开。
+    fn agent_history_clear_filter(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        let input = self
+            .agent_history
+            .as_ref()
+            .and_then(|runtime| runtime.filter_input.clone());
+        if let Some(input) = input {
+            input.update(cx, |state, cx| {
+                state.set_value(String::new(), window, cx);
+            });
+        }
+        self.agent_history_set_filter("", cx);
+    }
+
+    /// Delete 键：与右键删除共用同一隔离与撤销链。
+    fn agent_history_delete_selected(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        let Some(index) = self.agent_history_selected_index() else {
+            return;
+        };
+        let Some(root_handle) = self.root_handle.clone() else {
+            return;
+        };
+        let window_handle = window.window_handle();
+        cx.defer(move |cx| {
+            let _ = window_handle.update(cx, |_, window, cx| {
+                let _ = root_handle.update(cx, |root, cx| {
+                    if let Err(error) = root.handle_nav_delete_history(index, window, cx) {
+                        log::debug!("Agent 历史删除未开始: {error:?}");
+                    }
+                });
+            });
+        });
+    }
+
     fn agent_history_restore_selected(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         let Some(index) = self.agent_history_selected_index() else {
             return;
@@ -922,16 +956,49 @@ pub(super) fn render_agent_history(
         runtime.rendered = rendered_positions;
     }
     if scan_state == HistoryScanState::Ready && !has_visible_rows {
-        list = list.child(
-            div()
-                .debug_selector(|| "agent-history-empty".to_owned())
-                .child(super::sidebar_ui::empty_state(
-                    SideViewId::AgentHistory,
-                    Message::AgentHistoryEmpty,
-                    None,
-                    cx,
-                )),
-        );
+        if query.is_empty() {
+            list = list.child(
+                div()
+                    .debug_selector(|| "agent-history-empty".to_owned())
+                    .child(super::sidebar_ui::empty_state(
+                        SideViewId::AgentHistory,
+                        Message::AgentHistoryEmpty,
+                        None,
+                        cx,
+                    )),
+            );
+        } else {
+            list = list.child(
+                super::sidebar_ui::empty_state_container(cx)
+                    .id("agent-history-filter-empty")
+                    .debug_selector(|| "agent-history-filter-empty".to_owned())
+                    .child(super::sidebar_ui::empty_state_icon_element(
+                        SideViewId::AgentHistory,
+                        cx,
+                    ))
+                    .child(language.text(Message::AgentHistoryFilterEmpty))
+                    .child(
+                        div()
+                            .id("agent-history-filter-clear")
+                            .debug_selector(|| "agent-history-filter-clear".to_owned())
+                            .px_2()
+                            .py_1()
+                            .rounded_md()
+                            .cursor_pointer()
+                            .border_1()
+                            .border_color(cx.theme().border)
+                            .text_color(cx.theme().foreground)
+                            .hover(|element| element.bg(cx.theme().sidebar_hover_bg()))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|view, _, window, cx| {
+                                    view.agent_history_clear_filter(window, cx);
+                                }),
+                            )
+                            .child(language.text(Message::AgentHistoryFilterClear)),
+                    ),
+            );
+        }
     }
     panel.child(list).into_any_element()
 }
@@ -1109,6 +1176,15 @@ fn render_history_row(
 
 impl SideView {
     #[cfg(all(test, feature = "gpui-test-support"))]
+    pub(super) fn agent_history_filter_input_for_test(
+        &self,
+    ) -> Option<gpui::Entity<gpui_component::input::InputState>> {
+        self.agent_history
+            .as_ref()
+            .and_then(|runtime| runtime.filter_input.clone())
+    }
+
+    #[cfg(all(test, feature = "gpui-test-support"))]
     pub(super) fn agent_history_selected_for_test(&self) -> Option<PathBuf> {
         self.agent_history
             .as_ref()
@@ -1169,6 +1245,16 @@ pub(super) fn agent_history_key_down(
     window: &mut Window,
     cx: &mut Context<'_, SideView>,
 ) {
+    if event.keystroke.key == "escape" {
+        let has_filter = !view
+            .agent_history
+            .as_ref()
+            .is_some_and(|runtime| runtime.filter.trim().is_empty());
+        if has_filter {
+            view.agent_history_clear_filter(window, cx);
+            return;
+        }
+    }
     if event.keystroke.key == "enter" {
         view.agent_history_restore_selected(window, cx);
         return;
@@ -1177,6 +1263,11 @@ pub(super) fn agent_history_key_down(
         || event.keystroke.modifiers.alt
         || event.keystroke.modifiers.shift
     {
+        return;
+    }
+    if event.keystroke.key == "delete" {
+        view.agent_history_delete_selected(window, cx);
+        cx.stop_propagation();
         return;
     }
     let handled = match event.keystroke.key.as_str() {
@@ -1212,7 +1303,29 @@ pub(super) fn agent_history_key_down(
 }
 
 impl super::AppRoot {
-    /// 终端当前 Agent 状态：状态徽标与恢复测试共用同一仲裁事实。
+    /// 历史相对时间节拍：只在视图真实可见时重绘；隐藏期间不产生绘制。
+    pub(super) fn tick_agent_history(&mut self, cx: &mut gpui::Context<'_, Self>) {
+        if !self.agent_history_tick_visible() {
+            return;
+        }
+        if let Some(view) = self
+            .side_views
+            .instance(slterm_workspace::SideViewId::AgentHistory)
+            .cloned()
+        {
+            view.update(cx, |_, cx| cx.notify());
+        }
+    }
+
+    /// 可见性判定：侧栏展开且历史视图位于任一槽位。
+    pub(super) fn agent_history_tick_visible(&self) -> bool {
+        let state = self.side_views.state();
+        state.is_visible()
+            && state
+                .open_slot(slterm_workspace::SideViewId::AgentHistory)
+                .is_some()
+    }
+
     #[allow(dead_code)] // 状态徽标归 Agent 展示接线；当前恢复测试直接核验仲裁事实。
     pub(crate) fn terminal_agent_status(
         &self,

@@ -62,13 +62,13 @@ impl AppRoot {
     /// 只铺陈活跃项目；隐藏项目的实体仍由 ProjectView 强持。
     fn render_active_project(&self, cx: &Context<'_, Self>) -> AnyElement {
         let Some(project_id) = self.snapshot.registry().active() else {
-            return render_empty();
+            return self.render_no_project_empty(cx);
         };
         let Some(project) = self.snapshot.registry().project(project_id) else {
-            return render_empty();
+            return self.render_no_project_empty(cx);
         };
         let Some(project_entity) = self.projects.get(&project_id) else {
-            return render_empty();
+            return self.render_no_project_empty(cx);
         };
         let project_view = project_entity.read(cx);
         let layout = project.layout();
@@ -334,14 +334,59 @@ impl AppRoot {
     }
 }
 
-fn render_empty() -> AnyElement {
-    div()
-        .size_full()
-        .debug_selector(|| "app-root-empty".to_owned())
-        .into_any_element()
-}
-
 impl AppRoot {
+    /// 无活跃项目：typed 说明与添加项目／打开设置两个真实入口。
+    fn render_no_project_empty(&self, cx: &Context<'_, Self>) -> AnyElement {
+        let language = cx.global::<crate::app_shell::config::Settings>().language;
+        let root = cx.weak_entity();
+        div()
+            .size_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .debug_selector(|| "app-root-empty".to_owned())
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap_3()
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(language.text(Message::LayoutNoActiveProject)),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .gap_2()
+                            .child({
+                                let root = root.clone();
+                                Button::new("empty-add-project")
+                                    .label(language.text(Message::SidebarNavAddProject))
+                                    .debug_selector(|| "app-root-empty-add-project".to_owned())
+                                    .on_click(move |_, window, cx| {
+                                        let _ = root.update(cx, |root, cx| {
+                                            root.start_add_project(window, cx);
+                                        });
+                                    })
+                            })
+                            .child(
+                                Button::new("empty-open-settings")
+                                    .label(language.text(Message::SidebarSettingsButton))
+                                    .debug_selector(|| "app-root-empty-open-settings".to_owned())
+                                    .on_click(move |_, window, cx| {
+                                        let _ = root.update(cx, |root, cx| {
+                                            root.open_settings_overlay(window, cx);
+                                        });
+                                    }),
+                            ),
+                    ),
+            )
+            .into_any_element()
+    }
+
     /// 活跃项目布局为空时的主区空态；按钮走统一命令目录。
     fn render_project_empty(&self, cx: &Context<'_, Self>) -> AnyElement {
         let language = cx.global::<crate::app_shell::config::Settings>().language;

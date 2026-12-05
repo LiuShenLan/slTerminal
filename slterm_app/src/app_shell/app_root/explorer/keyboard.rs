@@ -10,8 +10,7 @@ impl SideView {
     /// 可见行按渲染过滤后的稳定顺序；键盘导航与画面一致。
     fn explorer_navigation_paths(runtime: &ExplorerRuntime) -> Vec<CanonicalPath> {
         runtime
-            .tree
-            .visible_rows()
+            .ui_rows()
             .into_iter()
             .filter(|row| {
                 runtime.show_ignored
@@ -33,7 +32,7 @@ impl SideView {
         let Some(path) = paths.get(index) else {
             return false;
         };
-        if runtime.tree.select(path).is_err() {
+        if runtime.tree.select_known(path).is_err() {
             return false;
         }
         runtime.dirty = true;

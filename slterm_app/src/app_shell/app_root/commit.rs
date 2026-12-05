@@ -22,6 +22,7 @@ use super::task_service::{CancellationToken, TaskId};
 
 mod confirm;
 mod menu;
+mod refresh;
 mod render;
 pub(super) use render::render_commit;
 
@@ -135,6 +136,12 @@ pub(super) enum CommitIntent {
         kind: CommitOpenKind,
     },
     LoadStatus {
+        project_id: ProjectId,
+        root: CanonicalPath,
+        generation: u64,
+    },
+    /// 显式刷新（F5／菜单／重试）：先失效短 TTL 缓存再读取。
+    RefreshStatus {
         project_id: ProjectId,
         root: CanonicalPath,
         generation: u64,
@@ -289,6 +296,13 @@ pub(crate) fn open_kind_for_status(
     Some(CommitOpenKind::Document)
 }
 
+/// 状态读取失败类别：非仓库与真实失败必须是不同事实。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum CommitStatusError {
+    NotRepository,
+    Failure,
+}
+
 pub(super) struct CommitRuntime {
     project: ProjectId,
     /// 活跃项目根：写能力与打开落点只认它。
@@ -306,6 +320,10 @@ pub(super) struct CommitRuntime {
     _filter_change: Option<gpui::Subscription>,
     loading: bool,
     stale: bool,
+    /// 首载失败：没有旧数据可保留时显示错误与重试，而非「无变更」。
+    status_error: bool,
+    /// 根不在 Git 仓库中：显示 typed 非仓库空态，不是读取失败。
+    not_repository: bool,
     /// 回收站删除失败后的待永久确认目标；仅该路径允许再次按 Delete 永久删除。
     pending_permanent: Option<CanonicalPath>,
     generation: u64,
@@ -331,6 +349,8 @@ impl CommitRuntime {
             _filter_change: None,
             loading: false,
             stale: false,
+            status_error: false,
+            not_repository: false,
             pending_permanent: None,
             generation: 0,
             pending_status: false,
@@ -479,7 +499,7 @@ impl SideView {
         &mut self,
         generation: u64,
         repo_root: CanonicalPath,
-        snapshot: Result<std::sync::Arc<crate::git::StatusSnapshot>, ()>,
+        snapshot: Result<std::sync::Arc<crate::git::StatusSnapshot>, CommitStatusError>,
         cx: &mut Context<'_, Self>,
     ) {
         let Some(runtime) = &mut self.commit else {
@@ -494,9 +514,14 @@ impl SideView {
                 runtime.repo_root = Some(repo_root.clone());
                 runtime.rows = build_rows(&repo_root, &snapshot);
                 runtime.stale = false;
+                runtime.status_error = false;
+                runtime.not_repository = false;
             }
-            Err(()) => {
-                runtime.stale = !runtime.rows.is_empty();
+            Err(error) => {
+                let has_rows = !runtime.rows.is_empty();
+                runtime.stale = has_rows;
+                runtime.status_error = !has_rows && error == CommitStatusError::Failure;
+                runtime.not_repository = !has_rows && error == CommitStatusError::NotRepository;
             }
         }
         if let Some(scroll) = runtime.restoring_scroll.take()
@@ -616,6 +641,40 @@ impl SideView {
     pub(super) fn commit_scroll_handle(&self) -> Option<&gpui::ScrollHandle> {
         self.commit.as_ref().map(|runtime| &runtime.scroll_handle)
     }
+    #[cfg(all(test, feature = "gpui-test-support"))]
+    pub(super) fn commit_filter_input(
+        &self,
+    ) -> Option<gpui::Entity<gpui_component::input::InputState>> {
+        self.commit
+            .as_ref()
+            .and_then(|runtime| runtime.filter_input.clone())
+    }
+
+    /// 测试接缝：注入失败回执；`clear_rows` 模拟首载无旧数据。
+    #[cfg(all(test, feature = "gpui-test-support"))]
+    pub(super) fn inject_commit_status_failure_for_test(
+        &mut self,
+        clear_rows: bool,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let Some((_, root, generation)) = self.commit_refresh_target() else {
+            return;
+        };
+        if clear_rows && let Some(runtime) = &mut self.commit {
+            runtime.rows.clear();
+            runtime.repo_root = None;
+        }
+        self.commit_apply_status(generation, root, Err(CommitStatusError::Failure), cx);
+    }
+
+    /// 键盘分流：过滤输入持有焦点时导航键归输入框。
+    pub(super) fn commit_filter_input_for_key(
+        &self,
+    ) -> Option<gpui::Entity<gpui_component::input::InputState>> {
+        self.commit
+            .as_ref()
+            .and_then(|runtime| runtime.filter_input.clone())
+    }
 
     /// 待永久确认目标；只有该路径的 Delete 会被提升为永久删除。
     pub(super) fn commit_pending_permanent_path(&self) -> Option<&CanonicalPath> {
@@ -678,7 +737,9 @@ impl SideView {
             .as_ref()
             .and_then(|selected| paths.iter().position(|path| path == selected));
         let index = match current {
-            Some(current) => (current as isize + delta).clamp(0, paths.len() as isize - 1) as usize,
+            Some(current) => (current as isize)
+                .saturating_add(delta)
+                .clamp(0, paths.len() as isize - 1) as usize,
             None if delta >= 0 => 0,
             None => paths.len() - 1,
         };
@@ -703,6 +764,17 @@ impl SideView {
             }
         }
         cx.notify();
+    }
+
+    /// 分页移动：页高按视口与固定行高换算；首尾由既有夹取保证。
+    pub(super) fn commit_move_selection_page(&mut self, down: bool, cx: &mut Context<'_, Self>) {
+        let Some(runtime) = &self.commit else {
+            return;
+        };
+        let row_height = crate::app_shell::ui_scale::px(22.0).as_f32();
+        let viewport = f32::from(runtime.scroll_handle.bounds().size.height);
+        let page = (viewport / row_height).floor().max(1.0) as isize;
+        self.commit_move_selection(if down { page } else { -page }, cx);
     }
 
     /// 单击选中不打开；选中行是 Ctrl+R 回滚与后续菜单动作的目标。
@@ -900,6 +972,15 @@ impl AppRoot {
                 root,
                 generation,
             } => self.start_commit_status(project_id, root, generation, window, cx),
+            CommitIntent::RefreshStatus {
+                project_id,
+                root,
+                generation,
+            } => {
+                // 显式刷新必须绕过短 TTL 缓存看到最新磁盘事实。
+                self.git.invalidate();
+                self.start_commit_status(project_id, root, generation, window, cx)
+            }
             CommitIntent::Rollback {
                 project_id,
                 root,
@@ -1042,8 +1123,12 @@ impl AppRoot {
                     .unwrap_or(project_root),
                 Err(_) => project_root,
             };
+            let result = result.map_err(|error| match error {
+                crate::git::GitError::NotRepository(_) => CommitStatusError::NotRepository,
+                _ => CommitStatusError::Failure,
+            });
             view.update(cx, |view, cx| {
-                view.commit_apply_status(generation, repo_root, result.map_err(|_| ()), cx)
+                view.commit_apply_status(generation, repo_root, result, cx)
             });
         }
         if reload
@@ -1734,6 +1819,7 @@ impl AppRoot {
             return;
         }
         let _ = window;
+        self.git.invalidate();
         self.handle_commit_intent(
             CommitIntent::LoadStatus {
                 project_id,

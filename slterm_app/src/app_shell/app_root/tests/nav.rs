@@ -1849,3 +1849,114 @@ fn nav_row_shows_root_status_and_direct_relocate_action(cx: &mut TestAppContext)
         "根就绪后徽标必须消失"
     );
 }
+
+/// Delete 键与右键共用同一隔离删除链；删除后行从视图消失。
+#[gpui::test]
+fn nav_history_delete_key_uses_quarantine_chain(cx: &mut TestAppContext) {
+    let (root, mut window, _paths, _home, source, _runtime) = quarantine_fixture(cx);
+    let _view = open_agent_history(&root, &mut window, cx);
+    draw_frame(&mut window);
+    let index = root.read_with(cx, |root, _| {
+        root.agent_history
+            .iter()
+            .position(|row| row.source_path == source)
+            .expect("扫描必须发现待删除会话")
+    });
+    let selector: &'static str = Box::leak(format!("agent-history-row-{index}").into_boxed_str());
+    let row = window.debug_bounds(selector).expect("历史行必须渲染");
+    window.simulate_click(row.center(), Modifiers::default());
+    draw_frame(&mut window);
+
+    window.simulate_keystrokes("delete");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
+    while source.exists() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "Delete 必须走真实隔离删除"
+        );
+        window.run_until_parked();
+        draw_frame(&mut window);
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+    assert!(
+        root.read_with(cx, |root, _| !root.quarantine.records.is_empty()),
+        "Delete 必须形成隔离批次"
+    );
+    assert!(
+        root.read_with(cx, |root, _| root
+            .agent_history
+            .iter()
+            .all(|row| row.source_path != source)),
+        "已删除行不得残留在历史模型"
+    );
+}
+
+/// 运行期根状态复核：徽标随目录出现/消失，但不改写持久根与快照状态。
+#[gpui::test]
+fn nav_root_status_recheck_is_runtime_projection(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let project_dir = temp.path().join("probe-project");
+    std::fs::create_dir_all(&project_dir).unwrap();
+    let (root, mut window, _) = open_root(cx);
+    add_project(&root, &mut window, PROJECT_A, project_dir.to_str().unwrap());
+    let _view = open_nav(&root, &mut window, cx);
+    draw_frame(&mut window);
+    window.run_until_parked();
+    assert!(
+        window.debug_bounds("nav-root-status-0").is_none(),
+        "目录存在时不得显示根异常徽标"
+    );
+
+    std::fs::remove_dir_all(&project_dir).unwrap();
+    window.update(|window, cx| {
+        root.update(cx, |root, cx| root.refresh_navigation_runtime(window, cx));
+    });
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
+    loop {
+        window.run_until_parked();
+        draw_frame(&mut window);
+        if window.debug_bounds("nav-root-status-0").is_some() {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "目录消失后复核必须显示根状态徽标"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+    root.read_with(cx, |root, _| {
+        let project = root
+            .snapshot
+            .registry()
+            .project(project_id(PROJECT_A))
+            .unwrap();
+        assert_eq!(
+            project.root_status(),
+            slterm_workspace::ProjectRootStatus::Ready,
+            "运行期复核不得写回 ProjectSnapshot 状态"
+        );
+        assert_eq!(
+            project.root().as_path(),
+            dunce::canonicalize(&project_dir).unwrap_or_else(|_| project_dir.clone()),
+            "运行期复核不得改写持久根"
+        );
+    });
+
+    std::fs::create_dir_all(&project_dir).unwrap();
+    window.update(|window, cx| {
+        root.update(cx, |root, cx| root.refresh_navigation_runtime(window, cx));
+    });
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
+    loop {
+        window.run_until_parked();
+        draw_frame(&mut window);
+        if window.debug_bounds("nav-root-status-0").is_none() {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "目录恢复后徽标必须同步消失"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+}

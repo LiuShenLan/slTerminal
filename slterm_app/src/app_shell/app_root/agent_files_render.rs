@@ -236,20 +236,45 @@ pub(super) fn render_agent_files(
         );
     }
 
-    let empty_message = if !roots.is_empty() || missing_visible {
-        None
-    } else if filter_active {
-        Some(Message::SidebarAgentFilterEmpty)
-    } else {
-        Some(Message::SidebarAgentEmpty)
-    };
-    if let Some(message) = empty_message {
+    let roots_empty = roots.is_empty() && !missing_visible;
+    if roots_empty && filter_active {
+        list = list.child(
+            super::sidebar_ui::empty_state_container(cx)
+                .id("agent-files-filter-empty")
+                .debug_selector(|| "agent-files-filter-empty".to_owned())
+                .child(super::sidebar_ui::empty_state_icon_element(
+                    slterm_workspace::SideViewId::AgentFiles,
+                    cx,
+                ))
+                .child(language.text(Message::SidebarAgentFilterEmpty))
+                .child(
+                    div()
+                        .id("agent-files-filter-clear")
+                        .debug_selector(|| "agent-files-filter-clear".to_owned())
+                        .px_2()
+                        .py_1()
+                        .rounded_md()
+                        .cursor_pointer()
+                        .border_1()
+                        .border_color(cx.theme().border)
+                        .text_color(cx.theme().foreground)
+                        .hover(|element| element.bg(cx.theme().sidebar_hover_bg()))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|view, _, window, cx| {
+                                view.agent_files_clear_filter(window, cx);
+                            }),
+                        )
+                        .child(language.text(Message::SidebarAgentFilterClear)),
+                ),
+        );
+    } else if roots_empty {
         list = list.child(
             div()
                 .debug_selector(|| "agent-files-empty".to_owned())
                 .child(super::sidebar_ui::empty_state(
                     slterm_workspace::SideViewId::AgentFiles,
-                    message,
+                    Message::SidebarAgentEmpty,
                     None,
                     cx,
                 )),

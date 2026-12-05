@@ -10,7 +10,9 @@ use gpui_component::ActiveTheme as _;
 use gpui_component::input::Input;
 use slterm_workspace::ProjectRootStatus;
 
-use super::nav_header::{nav_add_button, nav_empty_state, nav_filter_empty_state};
+use super::nav_header::{
+    nav_add_button, nav_empty_state, nav_filter_empty_state, nav_refresh_button,
+};
 use super::side_view::SideView;
 use crate::app_shell::theme::SidebarColors as _;
 use crate::i18n::Message;
@@ -96,12 +98,22 @@ pub(super) fn render_nav(
                     .text_color(cx.theme().muted_foreground)
                     .child(title),
             )
-            .child(nav_add_button(
-                language.text(Message::SidebarNavAddProject).to_owned(),
-                adding,
-                window,
-                cx,
-            )),
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .child(nav_refresh_button(
+                        language.text(Message::NavRefresh).to_owned(),
+                        cx,
+                    ))
+                    .child(nav_add_button(
+                        language.text(Message::SidebarNavAddProject).to_owned(),
+                        adding,
+                        window,
+                        cx,
+                    )),
+            ),
     );
     if let Some(input) = filter_input {
         panel = panel.child(

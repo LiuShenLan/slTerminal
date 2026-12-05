@@ -8,8 +8,8 @@ use std::sync::Arc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    App, AppContext as _, Context, Entity, FocusHandle, InteractiveElement as _, IntoElement,
-    MouseButton, ParentElement as _, Render, Styled as _, WeakEntity, Window, div,
+    App, AppContext as _, Context, Entity, FocusHandle, Focusable as _, InteractiveElement as _,
+    IntoElement, MouseButton, ParentElement as _, Render, Styled as _, WeakEntity, Window, div,
 };
 use gpui_component::ActiveTheme as _;
 use slterm_sidebar::{SideViewState, SidebarRecoveryError, SidebarState, side_view_state_schema};
@@ -880,6 +880,16 @@ impl SideView {
     /// 关闭重试测试直接替换私有运行态，仍经既有 schema 落盘。
     #[cfg(all(test, feature = "gpui-test-support"))]
     pub(super) fn replace_state_for_test(&mut self, state: SideViewState) {
+        // 替换强类型状态时同步存活导航实例的滚动投影；否则关闭检点会
+        // 用旧实例的 0 偏移覆盖刚注入的持久滚动位置。
+        if let SideViewState::Nav(nav) = &state
+            && let Some(runtime) = &self.nav
+        {
+            let pixels = crate::app_shell::ui_scale::scroll_from_logical(nav.scroll());
+            runtime
+                .scroll
+                .set_offset(gpui::point(gpui::px(0.0), -pixels));
+        }
         self.state = state;
     }
 
@@ -1037,7 +1047,7 @@ impl Render for SideView {
         let focus = self.focus_handle.clone();
         let content = match id {
             SideViewId::Explorer => Some(super::explorer::render_explorer(self, window, cx)),
-            SideViewId::Commit => Some(super::commit::render_commit(self, cx)),
+            SideViewId::Commit => Some(super::commit::render_commit(self, window, cx)),
             SideViewId::AgentFiles => Some(super::agent_files_render::render_agent_files(
                 self, window, cx,
             )),
@@ -1087,6 +1097,16 @@ impl Render for SideView {
             })
             .when(id == SideViewId::Commit, |element| {
                 element.on_key_down(cx.listener(|view, event: &gpui::KeyDownEvent, window, cx| {
+                    // 过滤输入聚焦时导航键归输入框；Escape 清空查询。
+                    let filter_focused = view
+                        .commit_filter_input_for_key()
+                        .is_some_and(|input| input.read(cx).focus_handle(cx).is_focused(window));
+                    if filter_focused {
+                        if event.keystroke.key == "escape" {
+                            view.commit_clear_filter(window, cx);
+                        }
+                        return;
+                    }
                     if event.keystroke.key == "r" && event.keystroke.modifiers.control {
                         view.commit_rollback_selected(window, cx);
                     } else if event.keystroke.key == "down"
@@ -1099,6 +1119,16 @@ impl Render for SideView {
                         && !event.keystroke.modifiers.alt
                     {
                         view.commit_move_selection(-1, cx);
+                    } else if event.keystroke.key == "pagedown" {
+                        view.commit_move_selection_page(true, cx);
+                    } else if event.keystroke.key == "pageup" {
+                        view.commit_move_selection_page(false, cx);
+                    } else if event.keystroke.key == "home" {
+                        view.commit_move_selection(isize::MIN, cx);
+                    } else if event.keystroke.key == "end" {
+                        view.commit_move_selection(isize::MAX, cx);
+                    } else if event.keystroke.key == "f5" {
+                        view.commit_refresh(window, cx);
                     } else if event.keystroke.key == "enter" {
                         view.commit_activate_selected(window, cx);
                     } else if event.keystroke.key == "delete" {
@@ -1134,8 +1164,12 @@ impl Render for SideView {
                         },
                     ))
                     .on_action(cx.listener(
-                        |view, _: &super::explorer::ExplorerCancelInlineEdit, _window, cx| {
-                            view.explorer_cancel_inline_edit(cx);
+                        |view, _: &super::explorer::ExplorerCancelInlineEdit, window, cx| {
+                            if view.explorer_has_inline_input() {
+                                view.explorer_cancel_inline_edit(cx);
+                            } else if view.explorer_filter_active() {
+                                view.explorer_clear_filter(window, cx);
+                            }
                         },
                     ))
                     .on_action(cx.listener(
@@ -1147,11 +1181,11 @@ impl Render for SideView {
                         },
                     ))
                     .on_action(cx.listener(
-                        |view, _: &super::explorer::ExplorerRefresh, _window, cx| {
+                        |view, _: &super::explorer::ExplorerRefresh, window, cx| {
                             if view.explorer_has_inline_input() {
                                 return;
                             }
-                            view.explorer_refresh_selected(cx);
+                            view.explorer_refresh_selected(window, cx);
                         },
                     ))
                     .on_action(cx.listener(

@@ -62,6 +62,27 @@ pub(super) fn probe_with_system_resolver(
     )
 }
 
+/// 运行期根状态复核：只按真实解析结果给出状态投影。
+///
+/// 别名可用即视为就绪，但不在运行期改写持久根；缺失与不可访问分别
+/// 映射为需重定位与不可访问。调用方负责后台执行与代次对账。
+pub(super) fn probe_runtime_statuses(
+    projects: impl IntoIterator<Item = (slterm_workspace::ProjectId, slterm_path::CanonicalPath)>,
+    resolver: &dyn ProjectPathResolver,
+) -> Vec<(slterm_workspace::ProjectId, ProjectRootStatus)> {
+    projects
+        .into_iter()
+        .map(|(id, root)| {
+            let status = match resolver.resolve(&root) {
+                Ok(_) => ProjectRootStatus::Ready,
+                Err(error) if root_missing(&error) => ProjectRootStatus::RelocationRequired,
+                Err(_) => ProjectRootStatus::Inaccessible,
+            };
+            (id, status)
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
@@ -216,5 +237,201 @@ mod tests {
             snapshot.registry().projects()[0].root_status(),
             ProjectRootStatus::Ready
         );
+    }
+}
+
+#[cfg(test)]
+mod runtime_status_tests {
+    use super::*;
+    use slterm_path::CanonicalPath;
+    use slterm_workspace::{ProjectId, ProjectSnapshot};
+    use std::collections::BTreeMap;
+    use std::io;
+    use std::path::PathBuf;
+    use std::str::FromStr;
+
+    #[derive(Clone)]
+    enum FakeOutcome {
+        Ok(CanonicalPath),
+        Kind(io::ErrorKind),
+    }
+
+    struct FakeResolver {
+        results: BTreeMap<PathBuf, FakeOutcome>,
+    }
+
+    impl ProjectPathResolver for FakeResolver {
+        fn resolve(&self, path: &CanonicalPath) -> io::Result<CanonicalPath> {
+            match self.results.get(path.as_path()).cloned() {
+                Some(FakeOutcome::Ok(resolved)) => Ok(resolved),
+                Some(FakeOutcome::Kind(kind)) => Err(io::Error::from(kind)),
+                None => Err(io::Error::from(io::ErrorKind::NotFound)),
+            }
+        }
+    }
+
+    fn path(text: &str) -> CanonicalPath {
+        CanonicalPath::new(text).unwrap()
+    }
+
+    /// 运行期复核只回状态：别名可用视作就绪但不得改写持久根。
+    #[test]
+    fn runtime_probe_reports_status_without_rebinding() {
+        let project = ProjectId::from_str("018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0e2b").unwrap();
+        let mut snapshot = ProjectSnapshot::default();
+        snapshot
+            .registry_mut()
+            .add_project(project, path("D:/alias"))
+            .unwrap();
+        let resolver = FakeResolver {
+            results: BTreeMap::from([
+                (PathBuf::from("D:/alias"), FakeOutcome::Ok(path("D:/real"))),
+                (
+                    PathBuf::from("D:/gone"),
+                    FakeOutcome::Kind(io::ErrorKind::NotFound),
+                ),
+                (
+                    PathBuf::from("D:/locked"),
+                    FakeOutcome::Kind(io::ErrorKind::PermissionDenied),
+                ),
+            ]),
+        };
+
+        let statuses =
+            probe_runtime_statuses(std::iter::once((project, path("D:/alias"))), &resolver);
+        assert_eq!(statuses, vec![(project, ProjectRootStatus::Ready)]);
+
+        let gone = probe_runtime_statuses(std::iter::once((project, path("D:/gone"))), &resolver);
+        assert_eq!(gone, vec![(project, ProjectRootStatus::RelocationRequired)]);
+
+        let locked =
+            probe_runtime_statuses(std::iter::once((project, path("D:/locked"))), &resolver);
+        assert_eq!(locked, vec![(project, ProjectRootStatus::Inaccessible)]);
+        assert_eq!(
+            snapshot.registry().project(project).unwrap().root(),
+            &path("D:/alias"),
+            "运行期复核不得改写快照根"
+        );
+    }
+}
+
+impl super::AppRoot {
+    /// 有效根状态：运行期复核结果优先；未复核时沿用启动探测事实。
+    pub(super) fn effective_root_status(
+        &self,
+        id: slterm_workspace::ProjectId,
+    ) -> slterm_workspace::ProjectRootStatus {
+        let project = self.snapshot.registry().project(id);
+        let Some(project) = project else {
+            return slterm_workspace::ProjectRootStatus::Ready;
+        };
+        self.root_status_runtime
+            .get(&id)
+            .filter(|(root, _)| root == project.root())
+            .map(|(_, status)| *status)
+            .unwrap_or_else(|| project.root_status())
+    }
+
+    /// 后台复核全部项目根可用性；同一时刻至多一个任务。
+    pub(super) fn request_project_root_recheck(
+        &mut self,
+        window: &mut gpui::Window,
+        cx: &mut gpui::Context<'_, Self>,
+    ) {
+        if self.tasks.is_registered(super::TaskId::ProjectRootProbe) {
+            return;
+        }
+        let projects = self
+            .snapshot
+            .registry()
+            .projects()
+            .iter()
+            .map(|project| (project.id(), project.root().clone()))
+            .collect::<Vec<_>>();
+        let generation = self.snapshot_generation;
+        let executor = cx.background_executor().clone();
+        let window_handle = window.window_handle();
+        let task = super::TaskId::ProjectRootProbe;
+        self.tasks
+            .register_with(
+                task,
+                super::task_service::CancellationToken::new(),
+                move || {
+                    let probed = executor.spawn(async move {
+                        probe_runtime_statuses(
+                            projects,
+                            &crate::platform::project_paths::SystemProjectPathResolver,
+                        )
+                    });
+                    cx.spawn(async move |this, cx| {
+                        let probed = probed.await;
+                        let _ = window_handle.update(cx, |_, window, cx| {
+                            let _ = this.update(cx, |root, cx| {
+                                root.finish_project_root_recheck(generation, probed, window, cx);
+                            });
+                        });
+                    })
+                },
+            )
+            .expect("ProjectRootProbe 单任务登记必须唯一");
+    }
+
+    fn finish_project_root_recheck(
+        &mut self,
+        generation: u64,
+        probed: Vec<(
+            slterm_workspace::ProjectId,
+            slterm_workspace::ProjectRootStatus,
+        )>,
+        window: &mut gpui::Window,
+        cx: &mut gpui::Context<'_, Self>,
+    ) {
+        self.tasks.complete(super::TaskId::ProjectRootProbe);
+        if generation != self.snapshot_generation {
+            // 项目事实已变化；结果不得套用到新集合，下一轮复核重投。
+            return;
+        }
+        let roots = self
+            .snapshot
+            .registry()
+            .projects()
+            .iter()
+            .map(|project| (project.id(), project.root().clone()))
+            .collect::<std::collections::BTreeMap<_, _>>();
+        self.root_status_runtime = probed
+            .into_iter()
+            .filter_map(|(id, status)| {
+                let root = roots.get(&id)?.clone();
+                Some((id, (root, status)))
+            })
+            .collect();
+        // 根可用性变化必须同步 Explorer/Commit 的根接线与导航徽标。
+        self.sync_side_view_roots(window, cx);
+        cx.notify();
+    }
+
+    /// 导航刷新统一入口：进程树身份复核、根状态复核与投影对账。
+    pub(super) fn refresh_navigation_runtime(
+        &mut self,
+        window: &mut gpui::Window,
+        cx: &mut gpui::Context<'_, Self>,
+    ) {
+        self.poll_agent_identity(cx);
+        self.request_project_root_recheck(window, cx);
+        self.sync_nav_rows(cx);
+        self.sync_side_view_roots(window, cx);
+        cx.notify();
+    }
+
+    /// 低频复核：仅导航真实可见时执行。
+    pub(super) fn recheck_nav_roots_if_visible(
+        &mut self,
+        window: &mut gpui::Window,
+        cx: &mut gpui::Context<'_, Self>,
+    ) {
+        if !self.side_view_runtime_visible(slterm_workspace::SideViewId::Nav) {
+            return;
+        }
+        self.request_project_root_recheck(window, cx);
     }
 }

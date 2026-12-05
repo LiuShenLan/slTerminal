@@ -430,6 +430,14 @@ type AgentHookCleanupPort = fn(slterm_settings::AgentHook) -> bool;
 pub(crate) struct AppRoot {
     snapshot: ProjectSnapshot,
     snapshot_generation: u64,
+    /// 项目根运行期状态投影；不写回 `ProjectSnapshot`，复核失败保留上次值。
+    root_status_runtime: std::collections::BTreeMap<
+        ProjectId,
+        (
+            slterm_path::CanonicalPath,
+            slterm_workspace::ProjectRootStatus,
+        ),
+    >,
     /// Runtime 轻量事件发布端口；关闭开始后不再发布。
     runtime_events: Option<crate::local_control::RuntimeEventPublisher>,
     /// Windows 集成端口：设置页对账与平台副作用只经此访问。
@@ -1089,6 +1097,7 @@ impl AppRoot {
         let mut root = Self {
             snapshot,
             snapshot_generation: 0,
+            root_status_runtime: std::collections::BTreeMap::new(),
             runtime_events,
             windows,
             window_geometry: None,

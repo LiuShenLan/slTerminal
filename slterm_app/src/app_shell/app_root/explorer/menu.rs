@@ -259,9 +259,10 @@ impl SideView {
                 sidebar_menu::SidebarMenuEntry::new(
                     Message::ExplorerMenuRefresh,
                     "explorer-menu-refresh",
-                    move |_, cx| {
-                        let _ = weak
-                            .update(cx, |view, cx| view.explorer_menu_refresh_at(&directory, cx));
+                    move |window, cx| {
+                        let _ = weak.update(cx, |view, cx| {
+                            view.explorer_menu_refresh_at(&directory, window, cx)
+                        });
                     },
                 )
                 .shortcut(command_registry::CommandId::ExplorerRefresh),
@@ -342,9 +343,10 @@ impl SideView {
             entries.push(sidebar_menu::SidebarMenuEntry::new(
                 Message::ExplorerMenuRefresh,
                 "explorer-menu-refresh",
-                move |_, cx| {
-                    let _ =
-                        weak.update(cx, |view, cx| view.explorer_menu_refresh_at(&directory, cx));
+                move |window, cx| {
+                    let _ = weak.update(cx, |view, cx| {
+                        view.explorer_menu_refresh_at(&directory, window, cx)
+                    });
                 },
             ));
         }
@@ -565,6 +567,7 @@ impl SideView {
     pub(super) fn explorer_menu_refresh_at(
         &mut self,
         directory: &CanonicalPath,
+        window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
         let Some(runtime) = &mut self.explorer else {
@@ -576,7 +579,9 @@ impl SideView {
             Ok(None) => {}
             Err(_) => runtime.notice = Some(Message::ExplorerOpFailed),
         }
+        self.explorer_invalidate_filter_index(cx);
         self.start_explorer_reads(cx);
+        self.explorer_refresh_status(window, cx);
         cx.notify();
     }
 

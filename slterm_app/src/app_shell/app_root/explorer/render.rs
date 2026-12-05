@@ -15,6 +15,7 @@ pub(crate) fn render_explorer(
     window: &mut Window,
     cx: &mut Context<'_, SideView>,
 ) -> AnyElement {
+    view.ensure_explorer_filter_input(window, cx);
     let inline_input = view.explorer_inline_edit_input();
     let scroll_handle = view.explorer_scroll_handle().cloned();
     let multi_selection = view.explorer_multi_selection().cloned().unwrap_or_default();
@@ -27,17 +28,20 @@ pub(crate) fn render_explorer(
         }
     }
     let Some(runtime) = &view.explorer else {
-        return div().size_full().into_any_element();
+        return render_no_ready_root(view, slterm_workspace::SideViewId::Explorer, window, cx);
     };
     let Some(scroll_handle) = scroll_handle else {
-        return div().size_full().into_any_element();
+        return render_no_ready_root(view, slterm_workspace::SideViewId::Explorer, window, cx);
     };
     let root = runtime.tree.root_path().clone();
     let show_ignored_now = runtime.show_ignored;
     let status = runtime.status.clone();
+    let filter_active = runtime.filter_active();
+    let index_building = runtime.filter_index_building();
+    let index_truncated = runtime.filter_index_truncated();
+    let filter_input = runtime.filter_input.clone();
     let rows = runtime
-        .tree
-        .visible_rows()
+        .ui_rows()
         .into_iter()
         .filter(|row| {
             show_ignored_now || !status.get(&row.path).is_some_and(|(_, ignored)| *ignored)
@@ -107,7 +111,30 @@ pub(crate) fn render_explorer(
                 .child(language.text(message)),
         );
     }
-    if rows.is_empty() && error.is_none() && runtime.reading {
+    if index_building {
+        list = list.child(
+            div()
+                .px_2()
+                .py_1()
+                .text_xs()
+                .text_color(cx.theme().muted_foreground)
+                .debug_selector(|| "explorer-index-loading".to_owned())
+                .child(language.text(Message::SidebarLoading)),
+        );
+    }
+    if index_truncated {
+        let count = super::index::EXPLORER_FILTER_ENTRY_LIMIT.to_string();
+        list = list.child(
+            div()
+                .px_2()
+                .py_1()
+                .text_xs()
+                .text_color(cx.theme().muted_foreground)
+                .debug_selector(|| "explorer-index-truncated".to_owned())
+                .child(language.format(Message::ExplorerTruncated, &[("count", &count)])),
+        );
+    }
+    if rows.is_empty() && error.is_none() && runtime.reading && !index_building {
         // 读取中显示行内占位，不留无说明空白，也不冒充空目录。
         list = list.child(
             div()
@@ -119,7 +146,9 @@ pub(crate) fn render_explorer(
                 .child(language.text(Message::SidebarLoading)),
         );
     }
-    if rows.is_empty() && error.is_none() && !runtime.reading {
+    if filter_active && rows.is_empty() && error.is_none() && !runtime.reading && !index_building {
+        list = list.child(super::index::explorer_filter_empty(cx));
+    } else if rows.is_empty() && error.is_none() && !runtime.reading && !index_building {
         list = list.child(
             div()
                 .debug_selector(|| "explorer-empty".to_owned())
@@ -359,7 +388,15 @@ pub(crate) fn render_explorer(
         .gap(ui::px(4.0))
         .h(ui::px(super::super::sidebar_ui::SIDEBAR_HEADER_HEIGHT))
         .px(ui::px(super::super::sidebar_ui::SIDEBAR_HEADER_PADDING_X));
-    if let Some(label) = status_label {
+    if let Some(input) = filter_input {
+        header = header.child(
+            div()
+                .flex_grow(1.0)
+                .min_w_0()
+                .debug_selector(|| "explorer-filter-input".to_owned())
+                .child(gpui_component::input::Input::new(&input)),
+        );
+    } else if let Some(label) = status_label {
         header = header.child(
             div()
                 .flex_grow(1.0)
@@ -380,6 +417,30 @@ pub(crate) fn render_explorer(
                 .debug_selector(|| "explorer-truncated".to_owned())
                 .text_color(cx.theme().muted_foreground)
                 .child(language.format(Message::ExplorerTruncated, &[("count", &count)])),
+        );
+    }
+    if runtime.status_error {
+        header = header.child(
+            div()
+                .flex_none()
+                .debug_selector(|| "explorer-status-stale".to_owned())
+                .text_color(cx.theme().warning)
+                .child(language.text(Message::ExplorerStatusStale)),
+        );
+        header = header.child(
+            div()
+                .id("explorer-status-retry")
+                .flex_none()
+                .cursor_pointer()
+                .debug_selector(|| "explorer-status-retry".to_owned())
+                .text_color(cx.theme().accent)
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|view, _, window, cx| {
+                        view.explorer_retry_status(window, cx);
+                    }),
+                )
+                .child(language.text(Message::ExplorerStatusRetry)),
         );
     }
     header = header.child(
@@ -445,6 +506,72 @@ pub(crate) fn render_explorer(
     }
     panel = panel.child(list);
     panel.into_any_element()
+}
+
+/// 无就绪根：typed 说明与去导航／刷新两个真实入口。
+pub(crate) fn render_no_ready_root(
+    _view: &mut SideView,
+    id: slterm_workspace::SideViewId,
+    _window: &mut Window,
+    cx: &mut Context<'_, SideView>,
+) -> AnyElement {
+    let language = cx.global::<crate::app_shell::config::Settings>().language;
+    let prefix = match id {
+        slterm_workspace::SideViewId::Explorer => "explorer",
+        slterm_workspace::SideViewId::Commit => "commit",
+        _ => "side-view",
+    };
+    let nav_selector = format!("{prefix}-no-ready-root-nav");
+    let refresh_selector = format!("{prefix}-no-ready-root-refresh");
+    super::super::sidebar_ui::empty_state_container(cx)
+        .id(format!("{prefix}-no-ready-root"))
+        .debug_selector(move || format!("{prefix}-no-ready-root"))
+        .child(super::super::sidebar_ui::empty_state_icon_element(id, cx))
+        .child(language.text(Message::SidebarNoReadyRoot))
+        .child(
+            div()
+                .flex()
+                .gap_2()
+                .child(
+                    div()
+                        .id(nav_selector.clone())
+                        .debug_selector(move || nav_selector.clone())
+                        .px_2()
+                        .py_1()
+                        .rounded_md()
+                        .border_1()
+                        .border_color(cx.theme().border)
+                        .cursor_pointer()
+                        .text_color(cx.theme().foreground)
+                        .hover(|element| element.bg(cx.theme().sidebar_hover_bg()))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|view, _, window, cx| view.open_nav_view(window, cx)),
+                        )
+                        .child(language.text(Message::SidebarGoNav)),
+                )
+                .child(
+                    div()
+                        .id(refresh_selector.clone())
+                        .debug_selector(move || refresh_selector.clone())
+                        .px_2()
+                        .py_1()
+                        .rounded_md()
+                        .border_1()
+                        .border_color(cx.theme().border)
+                        .cursor_pointer()
+                        .text_color(cx.theme().foreground)
+                        .hover(|element| element.bg(cx.theme().sidebar_hover_bg()))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|view, _, window, cx| {
+                                view.refresh_root_availability(window, cx);
+                            }),
+                        )
+                        .child(language.text(Message::SidebarRefresh)),
+                ),
+        )
+        .into_any_element()
 }
 
 /// 新建输入行：与树行同高，调试锚点固定，Enter 提交由输入实体订阅。

@@ -431,3 +431,74 @@ fn file_tree_reclassifies_a_retained_entry_when_kind_or_link_target_changes() {
     assert_eq!(tree.link_target_of(&dir_path), Some("D:/outside"));
     assert_eq!(tree.kind_of(&child), None, "重新分类必须丢弃旧后代");
 }
+
+/// 索引投影：已加载子树不随折叠丢失，按树序给出全部节点供过滤匹配。
+#[test]
+fn file_tree_all_rows_include_collapsed_descendants_in_tree_order() {
+    let mut tree = model();
+    let root = path("D:/work/project");
+    let request = tree.request_directory(&root).unwrap();
+    apply(
+        &mut tree,
+        &request,
+        vec![
+            directory("D:/work/project/docs"),
+            directory("D:/work/project/src"),
+            file("D:/work/project/root.txt"),
+        ],
+        true,
+    );
+    let docs = tree.expand(&path("D:/work/project/docs")).unwrap().unwrap();
+    apply(
+        &mut tree,
+        &docs,
+        vec![file("D:/work/project/docs/guide.md")],
+        true,
+    );
+    tree.collapse(&path("D:/work/project/docs")).unwrap();
+
+    let names = tree
+        .all_rows()
+        .into_iter()
+        .map(|row| (row.name, row.depth))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        names,
+        vec![
+            ("docs".to_owned(), 0),
+            ("guide.md".to_owned(), 1),
+            ("src".to_owned(), 0),
+            ("root.txt".to_owned(), 0),
+        ],
+        "折叠只影响可见投影，索引必须保留已加载后代"
+    );
+}
+
+/// 过滤投影可选中已加载但被折叠隐藏的节点。
+#[test]
+fn file_tree_select_known_accepts_collapsed_descendants() {
+    let mut tree = model();
+    let root = path("D:/work/project");
+    let request = tree.request_directory(&root).unwrap();
+    apply(
+        &mut tree,
+        &request,
+        vec![directory("D:/work/project/docs")],
+        true,
+    );
+    let docs = tree.expand(&path("D:/work/project/docs")).unwrap().unwrap();
+    apply(
+        &mut tree,
+        &docs,
+        vec![file("D:/work/project/docs/guide.md")],
+        true,
+    );
+    tree.collapse(&path("D:/work/project/docs")).unwrap();
+    tree.select_known(&path("D:/work/project/docs/guide.md"))
+        .unwrap();
+    assert_eq!(
+        tree.selected(),
+        Some(&path("D:/work/project/docs/guide.md"))
+    );
+    assert!(tree.select_known(&path("D:/work/project/missing")).is_err());
+}

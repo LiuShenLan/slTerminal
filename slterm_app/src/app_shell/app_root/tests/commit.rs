@@ -1127,3 +1127,272 @@ fn commit_empty_project_renders_typed_empty_state(cx: &mut TestAppContext) {
         "读取结算后不得残留加载态"
     );
 }
+
+/// 首载失败必须显示错误与重试，不得伪装成「无变更」；重试走同一刷新入口。
+#[gpui::test]
+fn commit_initial_failure_shows_error_and_retry(cx: &mut TestAppContext) {
+    let (_temp, repository, _binding) = super::gitshow::repository();
+    std::fs::write(repository.join("first.txt"), "changed\n").unwrap();
+    let (root, mut window, _) = open_root(cx);
+    add_project(&root, &mut window, PROJECT_A, repository.to_str().unwrap());
+    let commit = open_commit(&root, &mut window, cx);
+    window.run_until_parked();
+    draw_frame(&mut window);
+
+    window.update(|_, cx| {
+        commit.update(cx, |view, cx| {
+            view.inject_commit_status_failure_for_test(true, cx);
+        });
+    });
+    draw_frame(&mut window);
+    assert!(
+        window.debug_bounds("commit-status-error").is_some(),
+        "首载失败必须显示错误态"
+    );
+    assert!(
+        window.debug_bounds("commit-status-retry").is_some(),
+        "失败态必须提供重试入口"
+    );
+    assert!(
+        window.debug_bounds("commit-empty").is_none(),
+        "失败不得显示「无变更」"
+    );
+
+    let retry = window.debug_bounds("commit-status-retry").unwrap();
+    window.simulate_click(retry.center(), Modifiers::default());
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
+    loop {
+        window.run_until_parked();
+        draw_frame(&mut window);
+        if window.debug_bounds("commit-row-first.txt").is_some() {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "重试必须重新读取并显示真实行"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+    assert!(
+        window.debug_bounds("commit-status-error").is_none(),
+        "重试成功后错误态必须消失"
+    );
+}
+
+/// 旧数据读取失败保留列表并显示 stale 与刷新入口。
+#[gpui::test]
+fn commit_stale_status_exposes_refresh_entry(cx: &mut TestAppContext) {
+    let (_temp, repository, _binding) = super::gitshow::repository();
+    std::fs::write(repository.join("first.txt"), "changed\n").unwrap();
+    let (root, mut window, _) = open_root(cx);
+    add_project(&root, &mut window, PROJECT_A, repository.to_str().unwrap());
+    let commit = open_commit(&root, &mut window, cx);
+    window.run_until_parked();
+    draw_frame(&mut window);
+
+    window.update(|_, cx| {
+        commit.update(cx, |view, cx| {
+            view.inject_commit_status_failure_for_test(false, cx);
+        });
+    });
+    draw_frame(&mut window);
+    assert!(
+        window.debug_bounds("commit-stale").is_some(),
+        "有旧数据时读取失败必须标记过期"
+    );
+    assert!(
+        window.debug_bounds("commit-stale-retry").is_some(),
+        "过期标记必须提供刷新入口"
+    );
+    assert!(
+        window.debug_bounds("commit-row-first.txt").is_some(),
+        "失败不得清空旧列表"
+    );
+
+    let retry = window.debug_bounds("commit-stale-retry").unwrap();
+    window.simulate_click(retry.center(), Modifiers::default());
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
+    loop {
+        window.run_until_parked();
+        draw_frame(&mut window);
+        if window.debug_bounds("commit-stale").is_none() {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "刷新成功后过期标记必须消失"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+}
+
+/// 过滤无结果显示 typed 无匹配与清除动作，不显示空分组；清除后恢复行。
+#[gpui::test]
+fn commit_filter_no_match_shows_typed_empty_state(cx: &mut TestAppContext) {
+    let (_temp, repository, _binding) = super::gitshow::repository();
+    std::fs::write(repository.join("first.txt"), "changed\n").unwrap();
+    let (root, mut window, _) = open_root(cx);
+    add_project(&root, &mut window, PROJECT_A, repository.to_str().unwrap());
+    let commit = open_commit(&root, &mut window, cx);
+    window.run_until_parked();
+    draw_frame(&mut window);
+
+    let input = commit
+        .read_with(cx, |view, _| view.commit_filter_input())
+        .expect("过滤输入必须存在");
+    window.update(|window, cx| {
+        input.update(cx, |state, cx| {
+            state.set_value("zzz-no-match".to_owned(), window, cx);
+        });
+        commit.update(cx, |view, cx| view.commit_set_filter("zzz-no-match", cx));
+    });
+    window.run_until_parked();
+    draw_frame(&mut window);
+    assert!(
+        window.debug_bounds("commit-filter-empty").is_some(),
+        "过滤无结果必须显示 typed 空态"
+    );
+    assert!(
+        window.debug_bounds("commit-group-0").is_none(),
+        "过滤无结果不得显示空分组"
+    );
+    assert!(
+        window.debug_bounds("commit-empty").is_none(),
+        "过滤无结果不得复用「无变更」空态"
+    );
+
+    let clear = window.debug_bounds("commit-filter-clear").unwrap();
+    window.simulate_click(clear.center(), Modifiers::default());
+    draw_frame(&mut window);
+    assert!(
+        window.debug_bounds("commit-filter-empty").is_none(),
+        "清除过滤后空态必须消失"
+    );
+    assert!(
+        window.debug_bounds("commit-row-first.txt").is_some(),
+        "清除过滤后行必须恢复"
+    );
+}
+
+/// Home/End/PageUp/PageDown 在可见行间移动选中。
+#[gpui::test]
+fn commit_home_end_and_page_keys_move_selection(cx: &mut TestAppContext) {
+    let (_temp, repository, _binding) = super::gitshow::repository();
+    std::fs::write(repository.join("first.txt"), "changed\n").unwrap();
+    std::fs::write(repository.join("second.txt"), "changed\n").unwrap();
+    std::fs::write(repository.join("third.txt"), "changed\n").unwrap();
+    let (root, mut window, _) = open_root(cx);
+    add_project(&root, &mut window, PROJECT_A, repository.to_str().unwrap());
+    open_commit(&root, &mut window, cx);
+    window.run_until_parked();
+    draw_frame(&mut window);
+
+    let first = window.debug_bounds("commit-row-first.txt").unwrap();
+    window.simulate_click(first.center(), Modifiers::default());
+    draw_frame(&mut window);
+
+    window.simulate_keystrokes("end");
+    draw_frame(&mut window);
+    assert!(
+        window
+            .debug_bounds("commit-row-selected-third.txt")
+            .is_some(),
+        "End 必须移到末行"
+    );
+
+    window.simulate_keystrokes("home");
+    draw_frame(&mut window);
+    assert!(
+        window
+            .debug_bounds("commit-row-selected-first.txt")
+            .is_some(),
+        "Home 必须移到首行"
+    );
+
+    window.simulate_keystrokes("pagedown");
+    draw_frame(&mut window);
+    assert!(
+        window
+            .debug_bounds("commit-row-selected-first.txt")
+            .is_none(),
+        "PageDown 必须离开首行"
+    );
+
+    window.simulate_keystrokes("pageup");
+    draw_frame(&mut window);
+    assert!(
+        window
+            .debug_bounds("commit-row-selected-first.txt")
+            .is_some(),
+        "PageUp 必须回到首行"
+    );
+}
+
+/// F5 刷新状态必须绕过短 TTL 缓存看到新文件。
+#[gpui::test]
+fn commit_f5_refreshes_status_and_bypasses_cache(cx: &mut TestAppContext) {
+    let (_temp, repository, _binding) = super::gitshow::repository();
+    std::fs::write(repository.join("first.txt"), "changed\n").unwrap();
+    let (root, mut window, _) = open_root(cx);
+    add_project(&root, &mut window, PROJECT_A, repository.to_str().unwrap());
+    open_commit(&root, &mut window, cx);
+    window.run_until_parked();
+    draw_frame(&mut window);
+    assert!(
+        window.debug_bounds("commit-row-first.txt").is_some(),
+        "初始状态必须有行"
+    );
+
+    std::fs::write(repository.join("fresh.txt"), "new\n").unwrap();
+    window.simulate_keystrokes("f5");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
+    loop {
+        window.run_until_parked();
+        draw_frame(&mut window);
+        if window.debug_bounds("commit-row-fresh.txt").is_some() {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "F5 必须刷新 Git 状态并显示新文件"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+}
+
+/// Commit 无就绪根时同样显示 typed 空态与动作。
+#[gpui::test]
+fn commit_no_ready_root_offers_navigation_and_refresh(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let project = temp.path().join("commit-root-probe");
+    std::fs::create_dir_all(&project).unwrap();
+    let (root, mut window, _) = open_root(cx);
+    add_project(&root, &mut window, PROJECT_A, project.to_str().unwrap());
+    open_commit(&root, &mut window, cx);
+    window.run_until_parked();
+    draw_frame(&mut window);
+
+    std::fs::remove_dir_all(&project).unwrap();
+    window.update(|window, cx| {
+        root.update(cx, |root, cx| root.refresh_navigation_runtime(window, cx));
+    });
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
+    loop {
+        window.run_until_parked();
+        draw_frame(&mut window);
+        if window.debug_bounds("commit-no-ready-root").is_some() {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "根失效后 Commit 必须显示无就绪根空态"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+    assert!(window.debug_bounds("commit-no-ready-root-nav").is_some());
+    assert!(
+        window
+            .debug_bounds("commit-no-ready-root-refresh")
+            .is_some()
+    );
+}

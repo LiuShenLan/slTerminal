@@ -246,7 +246,11 @@
     "menu_copy_relative_path": "复制相对路径",
     "menu_refresh": "刷新",
     "menu_disabled": "当前行不可用",
-    "rollback_disabled": "当前状态不可回滚。"
+    "rollback_disabled": "当前状态不可回滚。",
+    "status_error": "读取变更失败。",
+    "status_retry": "重试",
+    "filter_empty": "没有匹配的变更",
+    "filter_clear": "清除过滤"
   },
   "explorer": {
     "empty": "此文件夹为空",
@@ -287,7 +291,12 @@
     "paste_cancel": "取消",
     "truncated": "仅显示前 {count} 项",
     "menu_disabled": "当前状态下不可用。",
-    "menu_copy_absolute_path": "复制绝对路径"
+    "menu_copy_absolute_path": "复制绝对路径",
+    "status_stale": "Git 状态读取失败，列表可能已过期。",
+    "status_retry": "重试",
+    "filter_placeholder": "过滤文件…",
+    "filter_empty": "没有匹配的文件或路径",
+    "filter_clear": "清除过滤"
   },
   "sidebar": {
     "loading": "加载中…",
@@ -323,7 +332,7 @@
     "commit_history": "最近提交",
     "agent_empty": "未找到 Agent 全局目录",
     "agent_missing": "未安装",
-    "agent_filter_placeholder": "过滤根",
+    "agent_filter_placeholder": "过滤 Agent 根…",
     "agent_filter_empty": "当前过滤条件下无可见条目",
     "agent_hidden_count": "{count} 项被隐藏",
     "agent_menu_new_file": "新建文件",
@@ -400,7 +409,11 @@
     "explorer_status_deleted": "已删除",
     "explorer_status_modified": "已修改",
     "agent_menu_refresh": "刷新",
-    "agent_menu_copy_relative_path": "复制相对路径"
+    "agent_menu_copy_relative_path": "复制相对路径",
+    "no_ready_root": "项目根不可用。请先在导航中重定位或检查目录。",
+    "go_nav": "去导航",
+    "refresh": "刷新",
+    "agent_filter_clear": "清除过滤"
   },
   "layout": {
     "empty_project_hint": "此项目还没有面板。",
@@ -412,7 +425,8 @@
     "menu_merge_next": "合并到下一组",
     "menu_focus_divider": "调整分隔线",
     "menu_close_others": "关闭其他视图",
-    "menu_close_all": "关闭全部视图"
+    "menu_close_all": "关闭全部视图",
+    "no_active_project": "没有活跃项目。添加项目或打开设置开始使用。"
   },
   "settings": {
     "plan_balance": {
@@ -1294,7 +1308,9 @@
     "loading": "正在加载历史会话…",
     "load_failed": "加载历史会话失败。",
     "retry": "重试",
-    "truncated": "仅显示最近 {count} 个会话。"
+    "truncated": "仅显示最近 {count} 个会话。",
+    "filter_empty": "没有匹配的历史会话",
+    "filter_clear": "清除过滤"
   },
   "nav": {
     "project_menu_rename": "重命名",
@@ -1352,7 +1368,8 @@
     "agent_status_working": "工作中",
     "agent_status_blocked": "等待输入",
     "agent_status_done": "已完成",
-    "agent_status_idle": "空闲"
+    "agent_status_idle": "空闲",
+    "refresh": "刷新"
   },
   "backup": {
     "close": "关闭",

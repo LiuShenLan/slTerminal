@@ -497,3 +497,160 @@ fn agent_files_settings_removal_cleans_partition_without_open_view(cx: &mut Test
         );
     });
 }
+
+/// 缺失根在视图可见期间低频自动复核；目录出现后登记并显示，隐藏时跳过。
+#[gpui::test]
+fn agent_files_missing_root_is_auto_rediscovered_while_visible(cx: &mut TestAppContext) {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex};
+    let temp = tempfile::tempdir().unwrap();
+    let project_root = temp.path().join("auto-project");
+    let missing = temp.path().join("agent-late");
+    std::fs::create_dir_all(&project_root).unwrap();
+    let (root, mut window, _) = open_root(cx);
+    add_project(
+        &root,
+        &mut window,
+        PROJECT_A,
+        project_root.to_str().unwrap(),
+    );
+    let scans = Arc::new(Mutex::new(std::collections::VecDeque::from([
+        scan_from(
+            vec![agent_dir(
+                "claude",
+                agent_root_id(),
+                "Alpha",
+                &missing,
+                false,
+            )],
+            Vec::new(),
+            None,
+        ),
+        scan_from(
+            vec![agent_dir(
+                "claude",
+                agent_root_id(),
+                "Alpha",
+                &missing,
+                true,
+            )],
+            Vec::new(),
+            None,
+        ),
+    ])));
+    let scans_for_hook = scans.clone();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let calls_for_hook = calls.clone();
+    root.update(cx, |root, _| {
+        root.set_agent_roots_scan_for_test(Arc::new(move || {
+            calls_for_hook.fetch_add(1, Ordering::SeqCst);
+            scans_for_hook
+                .lock()
+                .unwrap()
+                .pop_front()
+                .expect("测试扫描队列必须就绪")
+        }));
+    });
+    let view = open_agent_files(&root, &mut window, cx);
+    window.run_until_parked();
+    draw_frame(&mut window);
+    view.read_with(cx, |view, _| {
+        assert_eq!(view.agent_files_missing_names_for_test(), vec!["Alpha"]);
+    });
+
+    std::fs::create_dir_all(&missing).unwrap();
+    window.update(|_, cx| {
+        root.update(cx, |root, cx| root.recheck_agent_roots_if_visible(cx));
+    });
+    window.run_until_parked();
+    draw_frame(&mut window);
+    view.read_with(cx, |view, _| {
+        assert_eq!(
+            view.agent_files_visible_roots_for_test(),
+            vec!["Alpha"],
+            "目录出现后必须登记为可见根"
+        );
+        assert!(view.agent_files_missing_names_for_test().is_empty());
+    });
+
+    let scanned_before_hide = calls.load(Ordering::SeqCst);
+    window.update(|window, cx| {
+        root.update(cx, |root, cx| {
+            root.toggle_sidebar(window, cx).unwrap();
+            root.recheck_agent_roots_if_visible(cx);
+        });
+    });
+    window.run_until_parked();
+    assert_eq!(
+        calls.load(Ordering::SeqCst),
+        scanned_before_hide,
+        "侧栏隐藏时不得自动复核"
+    );
+}
+
+/// AgentFiles 过滤只匹配根显示名：目录路径命中不得伪装成文件搜索结果。
+#[gpui::test]
+fn agent_files_filter_matches_root_names_only_and_can_clear(cx: &mut TestAppContext) {
+    use std::sync::{Arc, Mutex};
+    let temp = tempfile::tempdir().unwrap();
+    let project_root = temp.path().join("filter-project");
+    let root_dir = temp.path().join("agent-needle");
+    std::fs::create_dir_all(&project_root).unwrap();
+    std::fs::create_dir_all(&root_dir).unwrap();
+    let (root, mut window, _) = open_root(cx);
+    add_project(
+        &root,
+        &mut window,
+        PROJECT_A,
+        project_root.to_str().unwrap(),
+    );
+    let scans = Arc::new(Mutex::new(std::collections::VecDeque::from([scan_from(
+        vec![agent_dir(
+            "claude",
+            agent_root_id(),
+            "Alpha",
+            &root_dir,
+            true,
+        )],
+        Vec::new(),
+        None,
+    )])));
+    let scans_for_hook = scans.clone();
+    root.update(cx, |root, _| {
+        root.set_agent_roots_scan_for_test(Arc::new(move || {
+            scans_for_hook
+                .lock()
+                .unwrap()
+                .pop_front()
+                .expect("测试扫描队列必须就绪")
+        }));
+    });
+    let view = open_agent_files(&root, &mut window, cx);
+    window.run_until_parked();
+    draw_frame(&mut window);
+
+    window.update(|_, cx| {
+        view.update(cx, |view, cx| view.agent_files_set_filter("needle", cx));
+    });
+    draw_frame(&mut window);
+    assert!(
+        window.debug_bounds("agent-files-filter-empty").is_some(),
+        "目录路径命中不得被当作根过滤结果"
+    );
+    assert!(
+        window.debug_bounds("agent-files-filter-clear").is_some(),
+        "根过滤无匹配必须提供清除动作"
+    );
+    assert!(
+        window.debug_bounds("agent-files-empty").is_none(),
+        "根过滤无匹配不得复用空根文案"
+    );
+
+    let clear = window.debug_bounds("agent-files-filter-clear").unwrap();
+    window.simulate_click(clear.center(), Modifiers::default());
+    draw_frame(&mut window);
+    assert!(
+        view.read_with(cx, |view, _| view.agent_files_visible_roots_for_test()) == vec!["Alpha"],
+        "清除过滤后根必须恢复"
+    );
+}

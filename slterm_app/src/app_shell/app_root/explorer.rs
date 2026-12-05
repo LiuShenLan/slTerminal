@@ -21,13 +21,15 @@ use super::AppRoot;
 use super::side_view::SideView;
 use crate::i18n::Message;
 
+mod index;
 mod keyboard;
 mod menu;
 mod ops;
 mod render;
 
-pub(super) use render::{
+pub(crate) use render::{
     render_explorer, render_explorer_delete_confirm, render_explorer_paste_dialog,
+    render_no_ready_root,
 };
 
 gpui::actions!(
@@ -87,6 +89,12 @@ pub(super) enum ExplorerIntent {
         directory: CanonicalPath,
     },
     LoadStatus {
+        project_id: ProjectId,
+        root: CanonicalPath,
+        generation: u64,
+    },
+    /// 显式刷新（F5／菜单）：先失效短 TTL 缓存再读取。
+    RefreshStatus {
         project_id: ProjectId,
         root: CanonicalPath,
         generation: u64,
@@ -245,9 +253,18 @@ pub(super) struct ExplorerRuntime {
     pending_status: bool,
     /// 只显示封闭操作结果，不携带路径或底层错误。
     notice: Option<Message>,
+    /// 最近一次 Git 状态读取失败；保留旧状态并给出重试入口。
+    status_error: bool,
+    /// 文件操作或 watcher 让状态过期；由 1 Hz 节拍合并刷新。
+    status_stale: bool,
     reading: bool,
     /// 最近一次目录读取是否因单目录上限被截断。
     truncated: bool,
+    /// 过滤查询与有界索引；空查询不构建。
+    filter: String,
+    filter_input: Option<gpui::Entity<gpui_component::input::InputState>>,
+    filter_change: Option<gpui::Subscription>,
+    index: Option<index::ExplorerFilterIndex>,
     /// 用户动作产生的持久变更；恢复本身不写盘。
     dirty: bool,
     task: Option<Task<()>>,
@@ -277,8 +294,14 @@ impl ExplorerRuntime {
             generation: 1,
             pending_status: false,
             notice: None,
+            status_error: false,
+            status_stale: false,
             reading: false,
             truncated: false,
+            filter: String::new(),
+            filter_input: None,
+            filter_change: None,
+            index: None,
             dirty: false,
             task: None,
             error: None,
@@ -318,11 +341,15 @@ impl ExplorerRuntime {
         self.repo_root = None;
         self.status_entries = 0;
         self.status.clear();
+        self.status_error = false;
+        self.status_stale = false;
         self.inline_edit = None;
         self.generation = self.generation.wrapping_add(1);
         self.pending_status = false;
         self.reading = false;
         self.truncated = false;
+        self.filter.clear();
+        self.index = None;
         self.notice = None;
         self.dirty = false;
         self.error = None;
@@ -512,6 +539,44 @@ pub(super) fn persistent_path(root: &CanonicalPath, path: &CanonicalPath) -> Opt
 
 impl SideView {
     /// AppRoot 在实例创建后注入弱引用；迟到的根变化由 defer 串行执行。
+    /// 根不可用空态：打开导航以重定位/检查项目根。
+    pub(super) fn open_nav_view(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        let Some(root_handle) = self.root_handle.clone() else {
+            return;
+        };
+        let window_handle = window.window_handle();
+        cx.defer(move |cx| {
+            let _ = window_handle.update(cx, |_, window, cx| {
+                let _ = root_handle.update(cx, |root, cx| {
+                    if let Err(error) =
+                        root.activate_side_view(slterm_workspace::SideViewId::Nav, window, cx)
+                    {
+                        log::warn!("打开导航侧栏失败: {error:?}");
+                    }
+                });
+            });
+        });
+    }
+
+    /// 根不可用空态：触发根状态复核与侧栏根接线。
+    pub(super) fn refresh_root_availability(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let Some(root_handle) = self.root_handle.clone() else {
+            return;
+        };
+        let window_handle = window.window_handle();
+        cx.defer(move |cx| {
+            let _ = window_handle.update(cx, |_, window, cx| {
+                let _ = root_handle.update(cx, |root, cx| {
+                    root.refresh_navigation_runtime(window, cx);
+                });
+            });
+        });
+    }
+
     pub(super) fn set_root_handle(&mut self, root: WeakEntity<AppRoot>) {
         self.root_handle = Some(root);
     }
@@ -542,6 +607,15 @@ impl SideView {
             None => {
                 self.explorer = Some(ExplorerRuntime::new(project, root, restored.as_ref()));
             }
+        }
+        if let Some(input) = self
+            .explorer
+            .as_ref()
+            .and_then(|runtime| runtime.filter_input.clone())
+        {
+            input.update(cx, |state, cx| {
+                state.set_value(String::new(), window, cx);
+            });
         }
         self.request_explorer_root(cx);
         let generation = self
@@ -713,6 +787,7 @@ impl SideView {
             }
         }
         self.restore_explorer_pending(cx);
+        self.explorer_build_filter_index(cx);
         self.start_explorer_reads(cx);
         cx.notify();
     }
@@ -841,6 +916,7 @@ impl SideView {
         }
         runtime.show_ignored = show;
         runtime.dirty = true;
+        self.explorer_invalidate_filter_index(cx);
         cx.notify();
     }
 
@@ -849,6 +925,78 @@ impl SideView {
     }
 
     /// 状态回执只更新展示事实；树根与已加载行保持原样。
+    /// 状态读取失败：保留旧投影并显示重试入口。
+    pub(super) fn explorer_set_status_error(&mut self, failed: bool, cx: &mut Context<'_, Self>) {
+        if let Some(runtime) = &mut self.explorer
+            && runtime.status_error != failed
+        {
+            runtime.status_error = failed;
+            cx.notify();
+        }
+    }
+
+    /// 显式刷新 Git 状态（F5／菜单）：失效短 TTL 缓存后走同一读取链。
+    pub(super) fn explorer_refresh_status(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let Some((project, root, generation)) = self.explorer_status_target() else {
+            return;
+        };
+        self.explorer_set_status_error(false, cx);
+        self.dispatch_explorer_intent(
+            ExplorerIntent::RefreshStatus {
+                project_id: project,
+                root,
+                generation,
+            },
+            window,
+            cx,
+        );
+    }
+
+    #[cfg(all(test, feature = "gpui-test-support"))]
+    pub(super) fn explorer_status_failed(&self) -> bool {
+        self.explorer
+            .as_ref()
+            .is_some_and(|runtime| runtime.status_error)
+    }
+
+    /// 标记状态需要后台刷新；由 1 Hz 节拍或 watcher 事件消费。
+    pub(super) fn explorer_mark_status_stale(&mut self) {
+        if let Some(runtime) = &mut self.explorer {
+            runtime.status_stale = true;
+        }
+    }
+
+    pub(super) fn explorer_take_status_stale(&mut self) -> bool {
+        self.explorer
+            .as_mut()
+            .is_some_and(|runtime| std::mem::take(&mut runtime.status_stale))
+    }
+
+    /// 失败后的显式重试：复用同一 LoadStatus 意图。
+    pub(super) fn explorer_retry_status(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let Some((project, root, generation)) = self.explorer_status_target() else {
+            return;
+        };
+        self.explorer_set_status_error(false, cx);
+        self.dispatch_explorer_intent(
+            ExplorerIntent::LoadStatus {
+                project_id: project,
+                root,
+                generation,
+            },
+            window,
+            cx,
+        );
+    }
+
     pub(super) fn explorer_set_status(
         &mut self,
         repo_root: Option<CanonicalPath>,
@@ -1292,8 +1440,12 @@ impl SideView {
         cx.notify();
     }
 
-    /// F5：重读当前目录或根。
-    pub(super) fn explorer_refresh_selected(&mut self, cx: &mut Context<'_, Self>) {
+    /// F5：重读当前目录或根，并同步刷新 Git 状态。
+    pub(super) fn explorer_refresh_selected(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
         let Some(runtime) = &mut self.explorer else {
             return;
         };
@@ -1320,7 +1472,9 @@ impl SideView {
             Ok(None) => {}
             Err(_) => runtime.notice = Some(Message::ExplorerOpFailed),
         }
+        self.explorer_build_filter_index(cx);
         self.start_explorer_reads(cx);
+        self.explorer_refresh_status(window, cx);
         cx.notify();
     }
 
@@ -1435,6 +1589,7 @@ impl SideView {
             Ok(None) => {}
             Err(_) => return,
         }
+        self.explorer_invalidate_filter_index(cx);
         self.start_explorer_reads(cx);
         cx.notify();
     }

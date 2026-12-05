@@ -34,6 +34,11 @@ fn mark_agent_working(
     });
     window.update(|window, cx| {
         root.update(cx, |root, cx| {
+            // 进程树确认的 Agent 身份是命令开始视为工作的前提；标题不建立身份。
+            root.agents.observe_process_identity(
+                crate::gpui_terminal::PaneId(panel.sequence()),
+                Some("claude"),
+            );
             root.on_terminal_event(panel, &TerminalViewEvent::CommandStarted, window, cx);
         });
     });
