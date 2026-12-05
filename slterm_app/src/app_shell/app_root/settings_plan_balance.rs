@@ -50,6 +50,8 @@ pub(super) struct PlanBalanceDialog {
     selected: PlanBalanceSource,
     token: Entity<InputState>,
     busy: bool,
+    /// 删除 Token 的行内二次确认：首次点击只进入确认态。
+    delete_armed: bool,
     error: Option<Message>,
     notice: Option<Message>,
     focus_handle: FocusHandle,
@@ -355,6 +357,7 @@ impl AppRoot {
             selected: PlanBalanceSource::DeepSeek,
             token,
             busy: false,
+            delete_armed: false,
             error: None,
             notice: None,
             focus_handle,
@@ -387,6 +390,8 @@ impl AppRoot {
     ) {
         if let Some(dialog) = self.plan_balance_dialog.as_mut() {
             dialog.selected = source;
+            // 切换来源后旧的删除确认不再对应当前 Token。
+            dialog.delete_armed = false;
             dialog.error = None;
             dialog.notice = None;
             cx.notify();
@@ -459,10 +464,18 @@ impl AppRoot {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        let Some(dialog) = self.plan_balance_dialog.as_ref() else {
+        let Some(dialog) = self.plan_balance_dialog.as_mut() else {
             return;
         };
         if dialog.busy {
+            return;
+        }
+        if !dialog.delete_armed {
+            // 首次点击只进入确认态；取消／切换来源／关闭零副作用。
+            dialog.delete_armed = true;
+            dialog.error = None;
+            dialog.notice = None;
+            cx.notify();
             return;
         }
         let source = dialog.selected;
@@ -476,6 +489,7 @@ impl AppRoot {
         let task = TaskId::PlanBalanceTokenDelete;
         if let Some(dialog) = self.plan_balance_dialog.as_mut() {
             dialog.busy = true;
+            dialog.delete_armed = false;
             dialog.error = None;
             dialog.notice = None;
         }
@@ -738,7 +752,11 @@ impl AppRoot {
                 .child(plan_balance_action(
                     cx,
                     "plan-balance-delete-token",
-                    language.text(Message::SettingsPlanBalanceDelete),
+                    language.text(if dialog.delete_armed {
+                        Message::SettingsPlanBalanceDeleteConfirm
+                    } else {
+                        Message::SettingsPlanBalanceDelete
+                    }),
                     cx.theme().danger,
                     |root, window, cx| root.delete_plan_balance_token(window, cx),
                 ))
@@ -749,6 +767,15 @@ impl AppRoot {
                     cx.theme().accent,
                     |root, _window, cx| root.manual_plan_balance_refresh(cx),
                 ));
+            if dialog.delete_armed {
+                actions = actions.child(
+                    div()
+                        .debug_selector(|| "plan-balance-delete-armed".to_owned())
+                        .text_xs()
+                        .text_color(cx.theme().danger)
+                        .child(language.text(Message::SettingsPlanBalanceDeleteArmedHint)),
+                );
+            }
         }
         actions = actions.child(plan_balance_action(
             cx,

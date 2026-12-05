@@ -151,6 +151,17 @@ fn plan_balance_token_save_and_delete_round_trip(cx: &mut TestAppContext) {
 
     let delete = window.debug_bounds("plan-balance-delete-token").unwrap();
     window.simulate_click(delete.center(), Modifiers::default());
+    draw_frame(&mut window);
+    assert!(
+        store.load(&target).unwrap().is_some(),
+        "首次点击只进入确认态，不得删除凭据"
+    );
+    assert!(
+        window.debug_bounds("plan-balance-delete-armed").is_some(),
+        "首次点击必须显示删除确认提示"
+    );
+    let delete = window.debug_bounds("plan-balance-delete-token").unwrap();
+    window.simulate_click(delete.center(), Modifiers::default());
     wait_until(&root, &mut window, cx, |root| {
         !root.plan_balance_configured(PlanBalanceSource::DeepSeek)
     });
@@ -508,6 +519,9 @@ fn deleting_token_invalidates_previous_result(cx: &mut TestAppContext) {
         root.plan_balance_view(PlanBalanceSource::DeepSeek)
             .is_some_and(|view| view.result.is_some())
     });
+    let delete = window.debug_bounds("plan-balance-delete-token").unwrap();
+    window.simulate_click(delete.center(), Modifiers::default());
+    draw_frame(&mut window);
     let delete = window.debug_bounds("plan-balance-delete-token").unwrap();
     window.simulate_click(delete.center(), Modifiers::default());
     wait_until(&root, &mut window, cx, |root| {

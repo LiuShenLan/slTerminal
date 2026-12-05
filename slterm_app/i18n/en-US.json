@@ -413,6 +413,8 @@
       "token_placeholder": "Enter this source's dedicated token",
       "save": "Save token",
       "delete": "Delete token",
+      "delete_confirm": "Confirm delete",
+      "delete_armed_hint": "Click delete again to remove the stored token.",
       "refresh": "Refresh all",
       "loading": "Loading...",
       "stale": "Data is stale",

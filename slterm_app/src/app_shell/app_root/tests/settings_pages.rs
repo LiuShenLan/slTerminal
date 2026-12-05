@@ -1621,3 +1621,26 @@ fn backup_restore_dirty_document_block_lists_files(cx: &mut TestAppContext) {
     drop(observer);
     drop(writer);
 }
+
+/// 导入预览使用页面字段标签；未知内部键保留原文。
+#[test]
+fn import_preview_labels_use_field_catalog() {
+    use crate::i18n::{Message, UiLanguage};
+
+    let language = UiLanguage::ZhCn;
+    assert_eq!(
+        super::super::settings_import::preview_field_label(language, "theme"),
+        language.text(Message::SettingsAppearanceTheme),
+        "已知字段必须显示页面标签"
+    );
+    assert_eq!(
+        super::super::settings_import::preview_field_label(language, "blur"),
+        language.text(Message::SettingsAppearanceBlur),
+        "已知字段必须显示页面标签"
+    );
+    assert_eq!(
+        super::super::settings_import::preview_field_label(language, "external.segment"),
+        "external.segment",
+        "未知键不得被静默丢弃或改写"
+    );
+}

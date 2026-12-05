@@ -15,10 +15,19 @@ use super::AppRoot;
 use super::commands::AppRootError;
 use super::focus_manager::FocusRegistration;
 use super::task_service::{CancellationToken, TaskId};
-use crate::i18n::Message;
+use crate::i18n::{Message, UiLanguage};
 
 /// 导入文件上限：与设置文件单份持久上限一致。
 const MAX_IMPORT_BYTES: u64 = 1024 * 1024;
+
+/// 导入预览字段名：已知字段用页面标签，未知键保留原文。
+pub(super) fn preview_field_label(language: UiLanguage, key: &str) -> String {
+    super::settings_controls::FIELDS
+        .iter()
+        .find(|field| field.key == key)
+        .map(|field| language.text(field.label).to_owned())
+        .unwrap_or_else(|| key.to_owned())
+}
 
 type ImportUpdates = Vec<(&'static str, Value)>;
 
@@ -239,7 +248,7 @@ impl AppRoot {
             .text_xs()
             .text_color(cx.theme().muted_foreground);
         for (key, _) in &preview.updates {
-            keys = keys.child(div().child((*key).to_owned()));
+            keys = keys.child(div().child(preview_field_label(language, key)));
         }
         let dialog = div()
             .debug_selector(|| "settings-import-preview".to_owned())
