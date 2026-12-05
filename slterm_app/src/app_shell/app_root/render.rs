@@ -738,6 +738,12 @@ impl Render for AppRoot {
             .children(super::explorer::render_explorer_paste_dialog(
                 self, window, cx,
             ))
+            .children(super::explorer::render_explorer_delete_confirm(
+                self, window, cx,
+            ))
+            .children(
+                super::agent_files_render::render_agent_files_delete_confirm(self, window, cx),
+            )
             .children(self.render_plan_balance_dialog(cx))
             .children(super::commit::render_commit_confirmation(self, cx))
             .children(self.render_close_decision(cx))
@@ -754,6 +760,7 @@ impl Render for AppRoot {
             .children(self.render_terminal_context_menu())
             .children(self.render_nav_project_menu())
             .children(self.render_nav_history_menu())
+            .children(self.render_sidebar_menu())
             .children(self.render_language_selector_menu())
     }
 }

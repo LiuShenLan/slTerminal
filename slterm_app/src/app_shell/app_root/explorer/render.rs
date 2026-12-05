@@ -10,11 +10,22 @@ use super::*;
 use crate::app_shell::theme::SidebarColors as _;
 use crate::i18n::Message;
 
-pub(crate) fn render_explorer(view: &mut SideView, cx: &mut Context<'_, SideView>) -> AnyElement {
+pub(crate) fn render_explorer(
+    view: &mut SideView,
+    window: &mut Window,
+    cx: &mut Context<'_, SideView>,
+) -> AnyElement {
     let inline_input = view.explorer_inline_edit_input();
     let scroll_handle = view.explorer_scroll_handle().cloned();
     let multi_selection = view.explorer_multi_selection().cloned().unwrap_or_default();
     let language = cx.global::<crate::app_shell::config::Settings>().language;
+    // 行内输入每帧确保持有焦点；焦点丢失由订阅收合草稿。
+    if let Some(input) = view.explorer_inline_edit_input() {
+        let handle = input.read(cx).focus_handle(cx);
+        if !handle.is_focused(window) {
+            window.focus(&handle, cx);
+        }
+    }
     let Some(runtime) = &view.explorer else {
         return div().size_full().into_any_element();
     };
@@ -34,29 +45,28 @@ pub(crate) fn render_explorer(view: &mut SideView, cx: &mut Context<'_, SideView
         .collect::<Vec<_>>();
     let error = runtime.error;
     let notice = runtime.notice;
-    let scroll_top_for_anchor = -f32::from(scroll_handle.offset().y);
-    let menu_anchor = runtime.menu.as_ref().map(|menu| {
-        let target = match menu {
-            super::ExplorerMenu::Actions { path, .. } => Some(path),
-            super::ExplorerMenu::Input {
-                target, directory, ..
-            } => Some(target.as_ref().unwrap_or(directory)),
-            super::ExplorerMenu::ConfirmDelete { targets, .. } => targets.first(),
-        };
-        let index = target
-            .and_then(|target| rows.iter().position(|row| &row.path == target))
-            .unwrap_or(0);
-        let notice_offset = if notice.is_some() { 24.0 } else { 0.0 };
-        let top = super::super::sidebar_ui::SIDEBAR_HEADER_HEIGHT
-            + notice_offset
-            + index as f32 * EXPLORER_ROW_HEIGHT_PX
-            - scroll_top_for_anchor;
-        (
-            top.max(super::super::sidebar_ui::SIDEBAR_HEADER_HEIGHT),
-            8.0,
-        )
+    let inline_target = runtime
+        .inline_edit
+        .as_ref()
+        .and_then(|edit| edit.target.clone());
+    let create_directory = runtime
+        .inline_edit
+        .as_ref()
+        .and_then(super::InlineEdit::create_target);
+    let create_is_folder = runtime
+        .inline_edit
+        .as_ref()
+        .is_some_and(|edit| edit.kind == super::ExplorerInputKind::NewFolder);
+    let create_index = create_directory.as_ref().map(|directory| {
+        if directory == &root {
+            0
+        } else {
+            rows.iter()
+                .position(|row| &row.path == directory)
+                .map(|index| index + 1)
+                .unwrap_or(0)
+        }
     });
-    let inline_target = runtime.inline_edit.as_ref().map(|edit| edit.target.clone());
     let show_ignored = runtime.show_ignored;
     let status_label = runtime.repo_root.as_ref().map(|_| {
         language.format(
@@ -110,14 +120,45 @@ pub(crate) fn render_explorer(view: &mut SideView, cx: &mut Context<'_, SideView
         );
     }
     if rows.is_empty() && error.is_none() && !runtime.reading {
-        list = list.child(div().debug_selector(|| "explorer-empty".to_owned()).child(
-            super::super::sidebar_ui::empty_state(
-                slterm_workspace::SideViewId::Explorer,
-                Message::ExplorerEmpty,
-                None,
-                cx,
-            ),
-        ));
+        list = list.child(
+            div()
+                .debug_selector(|| "explorer-empty".to_owned())
+                .flex()
+                .flex_col()
+                .items_center()
+                .gap_2()
+                .child(super::super::sidebar_ui::empty_state(
+                    slterm_workspace::SideViewId::Explorer,
+                    Message::ExplorerEmpty,
+                    None,
+                    cx,
+                ))
+                .child(
+                    div()
+                        .id("explorer-empty-new-file")
+                        .debug_selector(|| "explorer-empty-new-file".to_owned())
+                        .px_2()
+                        .py_1()
+                        .rounded(ui::px(4.0))
+                        .cursor_pointer()
+                        .text_xs()
+                        .text_color(cx.theme().accent)
+                        .hover(|element| element.bg(cx.theme().sidebar_hover_bg()))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|view, _, window, cx| {
+                                let directory = view
+                                    .explorer
+                                    .as_ref()
+                                    .map(|runtime| runtime.tree.root_path().clone());
+                                if let Some(directory) = directory {
+                                    view.explorer_begin_inline_create(directory, false, window, cx);
+                                }
+                            }),
+                        )
+                        .child(language.text(Message::ExplorerMenuNewFile)),
+                ),
+        );
     }
     if visible_rows.start > 0 {
         list = list.child(
@@ -125,6 +166,11 @@ pub(crate) fn render_explorer(view: &mut SideView, cx: &mut Context<'_, SideView
                 .flex_none()
                 .h(ui::px(visible_rows.start as f32 * EXPLORER_ROW_HEIGHT_PX)),
         );
+    }
+    if create_index == Some(0)
+        && let Some(input) = inline_input.as_ref()
+    {
+        list = list.child(explorer_inline_row(input, create_is_folder, cx));
     }
     for (offset, row) in rows[visible_rows.clone()].iter().enumerate() {
         let index = visible_rows.start + offset;
@@ -185,10 +231,8 @@ pub(crate) fn render_explorer(view: &mut SideView, cx: &mut Context<'_, SideView
                             view.explorer_double_click_at(&path, window, cx);
                         }
                     } else if event.modifiers.control {
-                        view.explorer_note_single_click();
                         view.explorer_toggle_multi_selection(&path, cx);
                     } else {
-                        view.explorer_note_single_click();
                         view.explorer_select_at(&path, cx);
                         if is_directory {
                             view.explorer_toggle_directory_at(&path, cx);
@@ -198,8 +242,9 @@ pub(crate) fn render_explorer(view: &mut SideView, cx: &mut Context<'_, SideView
             )
             .on_mouse_down(
                 MouseButton::Right,
-                cx.listener(move |view, _, _, cx| {
-                    view.explorer_open_menu_at(&menu_path, cx);
+                cx.listener(move |view, event: &MouseDownEvent, window, cx| {
+                    cx.stop_propagation();
+                    view.explorer_open_menu_at(&menu_path, Some(event.position), window, cx);
                 }),
             );
         row_element = match editing_input {
@@ -295,6 +340,11 @@ pub(crate) fn render_explorer(view: &mut SideView, cx: &mut Context<'_, SideView
             row_element = row_element.child(badge);
         }
         list = list.child(row_element);
+        if create_index == Some(index + 1)
+            && let Some(input) = inline_input.as_ref()
+        {
+            list = list.child(explorer_inline_row(input, create_is_folder, cx));
+        }
     }
     if visible_rows.end < rows.len() {
         list = list.child(div().flex_none().h(ui::px(
@@ -334,6 +384,21 @@ pub(crate) fn render_explorer(view: &mut SideView, cx: &mut Context<'_, SideView
     }
     header = header.child(
         div()
+            .id("explorer-header-new")
+            .flex_none()
+            .cursor_pointer()
+            .debug_selector(|| "explorer-header-new".to_owned())
+            .text_color(cx.theme().muted_foreground)
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|view, event: &MouseDownEvent, window, cx| {
+                    view.explorer_open_blank_menu(Some(event.position), window, cx);
+                }),
+            )
+            .child("+"),
+    );
+    header = header.child(
+        div()
             .id("explorer-show-ignored")
             .flex_none()
             .cursor_pointer()
@@ -361,8 +426,10 @@ pub(crate) fn render_explorer(view: &mut SideView, cx: &mut Context<'_, SideView
         .size_full()
         .min_h_0()
         .on_mouse_down(
-            MouseButton::Left,
-            cx.listener(|view, _, _, cx| view.explorer_close_menu(cx)),
+            MouseButton::Right,
+            cx.listener(|view, event: &MouseDownEvent, window, cx| {
+                view.explorer_open_blank_menu(Some(event.position), window, cx);
+            }),
         )
         .child(header);
     if let Some(notice) = notice {
@@ -377,290 +444,128 @@ pub(crate) fn render_explorer(view: &mut SideView, cx: &mut Context<'_, SideView
         );
     }
     panel = panel.child(list);
-    // 菜单锚定右键行：面板相对坐标由行序号与滚动偏移换算，不再固定右下角。
-    if let Some((top, left)) = menu_anchor
-        && let Some(menu) = render_explorer_menu(view, top, left, cx)
-    {
-        panel = panel.child(menu);
-    }
     panel.into_any_element()
 }
 
-/// 行菜单动作回调；菜单本身不做授权判定。
-type ExplorerMenuAction = Box<dyn Fn(&mut SideView, &mut Window, &mut Context<'_, SideView>)>;
-
-/// 行菜单是打开与文件操作的唯一鼠标入口；菜单本身不做授权判定。
-fn render_explorer_menu(
-    view: &mut SideView,
-    top: f32,
-    left: f32,
-    cx: &mut Context<'_, SideView>,
-) -> Option<AnyElement> {
-    let menu_state = view.explorer.as_ref()?.menu.as_ref()?;
-    let language = cx.global::<crate::app_shell::config::Settings>().language;
-    // 任一侧栏文件操作在途：相关菜单项禁用并就近显示原因。
-    let busy = view
-        .root_handle
-        .as_ref()
-        .and_then(|root| root.upgrade())
-        .is_some_and(|root| root.read(cx).file_operations_busy());
-    let mut menu = div()
-        .id("explorer-menu")
-        .absolute()
-        .left(ui::px(left))
-        .top(ui::px(top))
-        .max_h_full()
-        .overflow_y_scroll()
+/// 新建输入行：与树行同高，调试锚点固定，Enter 提交由输入实体订阅。
+fn explorer_inline_row(
+    input: &gpui::Entity<gpui_component::input::InputState>,
+    folder: bool,
+    cx: &Context<'_, SideView>,
+) -> AnyElement {
+    let marker = if folder { "▸ " } else { "" };
+    div()
+        .h(ui::px(EXPLORER_ROW_HEIGHT_PX))
+        .pl(ui::px(8.0))
         .flex()
-        .flex_col()
-        .border_1()
-        .border_color(cx.theme().border)
-        .bg(cx.theme().background)
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
-        .debug_selector(|| "explorer-menu".to_owned());
-    match menu_state {
-        ExplorerMenu::Actions { kind, multi, .. } => {
-            let (kind, multi) = (*kind, *multi);
-            let can_open =
-                matches!(kind, FileTreeEntryKind::File | FileTreeEntryKind::LinkFile) && !multi;
-            if busy {
-                menu = menu.child(
-                    div()
-                        .px_2()
-                        .py_1()
-                        .text_xs()
-                        .text_color(cx.theme().muted_foreground)
-                        .debug_selector(|| "explorer-menu-busy".to_owned())
-                        .child(language.text(Message::SidebarFileOperationBusy)),
-                );
-            }
-            let button = |id: &'static str,
-                          label: &'static str,
-                          enabled: bool,
-                          on_click: ExplorerMenuAction| {
-                let color = if enabled {
-                    cx.theme().foreground
-                } else {
-                    cx.theme().muted_foreground
-                };
-                div()
-                    .id(id)
-                    .debug_selector(move || id.to_owned())
-                    .px_2()
-                    .py_1()
-                    .text_sm()
-                    .text_color(color)
-                    .when(enabled, |element| element.cursor_pointer())
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |view, _, window, cx| {
-                            if enabled {
-                                on_click(view, window, cx);
-                            }
-                        }),
-                    )
-                    .child(label)
-                    .into_any_element()
-            };
-            menu = menu
-                .child(button(
-                    "explorer-menu-open",
-                    language.text(Message::ExplorerMenuOpen),
-                    can_open,
-                    Box::new(|view, window, cx| view.explorer_menu_open(window, cx)),
-                ))
-                .child(button(
-                    "explorer-menu-open-terminal",
-                    language.text(Message::ExplorerMenuOpenTerminal),
-                    !multi,
-                    Box::new(|view, window, cx| view.explorer_menu_open_terminal(window, cx)),
-                ))
-                .child(button(
-                    "explorer-menu-new-file",
-                    language.text(Message::ExplorerMenuNewFile),
-                    !busy,
-                    Box::new(|view, window, cx| view.explorer_menu_new(false, window, cx)),
-                ))
-                .child(button(
-                    "explorer-menu-new-folder",
-                    language.text(Message::ExplorerMenuNewFolder),
-                    !busy,
-                    Box::new(|view, window, cx| view.explorer_menu_new(true, window, cx)),
-                ))
-                .child(button(
-                    "explorer-menu-rename",
-                    language.text(Message::ExplorerMenuRename),
-                    !multi && !busy,
-                    Box::new(|view, window, cx| view.explorer_menu_rename(window, cx)),
-                ))
-                .child(button(
-                    "explorer-menu-delete",
-                    language.text(Message::ExplorerMenuDelete),
-                    !busy,
-                    Box::new(|view, _, cx| view.explorer_menu_delete(cx)),
-                ))
-                .child(button(
-                    "explorer-menu-copy",
-                    language.text(Message::ExplorerMenuCopy),
-                    !busy,
-                    Box::new(|view, _, cx| {
-                        view.explorer_menu_clipboard(slterm_sidebar::FileClipboardMode::Copy, cx)
-                    }),
-                ))
-                .child(button(
-                    "explorer-menu-cut",
-                    language.text(Message::ExplorerMenuCut),
-                    !busy,
-                    Box::new(|view, _, cx| {
-                        view.explorer_menu_clipboard(slterm_sidebar::FileClipboardMode::Cut, cx)
-                    }),
-                ))
-                .child(button(
-                    "explorer-menu-paste",
-                    language.text(Message::ExplorerMenuPaste),
-                    !busy,
-                    Box::new(|view, window, cx| view.explorer_menu_paste(window, cx)),
-                ))
-                .child(button(
-                    "explorer-menu-copy-path",
-                    language.text(Message::ExplorerMenuCopyPath),
-                    true,
-                    Box::new(|view, _, cx| view.explorer_menu_copy_path(cx)),
-                ))
-                .child(button(
-                    "explorer-menu-refresh",
-                    language.text(Message::ExplorerMenuRefresh),
-                    true,
-                    Box::new(|view, _, cx| view.explorer_menu_refresh(cx)),
-                ))
-                .child(button(
-                    "explorer-menu-cancel",
-                    language.text(Message::ExplorerMenuCancel),
-                    true,
-                    Box::new(|view, _, cx| view.explorer_close_menu(cx)),
-                ));
-        }
-        ExplorerMenu::Input { kind, input, .. } => {
-            let kind = *kind;
-            let title = match kind {
-                ExplorerInputKind::NewFile => Message::ExplorerMenuNewFile,
-                ExplorerInputKind::NewFolder => Message::ExplorerMenuNewFolder,
-                ExplorerInputKind::Rename => Message::ExplorerMenuRename,
-            };
-            menu = menu
-                .child(
-                    div()
-                        .px_2()
-                        .py_1()
-                        .text_xs()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(language.text(title)),
-                )
-                .child(
-                    div()
-                        .px_2()
-                        .debug_selector(|| "explorer-menu-input".to_owned())
-                        .child(gpui_component::input::Input::new(input)),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .justify_end()
-                        .gap_2()
-                        .px_2()
-                        .py_1()
-                        .child(
-                            div()
-                                .id("explorer-menu-input-save")
-                                .debug_selector(|| "explorer-menu-input-save".to_owned())
-                                .text_xs()
-                                .cursor_pointer()
-                                .text_color(cx.theme().accent)
-                                .on_mouse_down(
-                                    MouseButton::Left,
-                                    cx.listener(|view, _, window, cx| {
-                                        view.explorer_commit_menu_input(window, cx)
-                                    }),
-                                )
-                                .child(language.text(Message::ExplorerConfirm)),
-                        )
-                        .child(
-                            div()
-                                .id("explorer-menu-input-cancel")
-                                .debug_selector(|| "explorer-menu-input-cancel".to_owned())
-                                .text_xs()
-                                .cursor_pointer()
-                                .text_color(cx.theme().muted_foreground)
-                                .on_mouse_down(
-                                    MouseButton::Left,
-                                    cx.listener(|view, _, _, cx| {
-                                        view.explorer_cancel_menu_input(cx)
-                                    }),
-                                )
-                                .child(language.text(Message::ExplorerMenuCancel)),
-                        ),
-                );
-        }
-        ExplorerMenu::ConfirmDelete { permanent, .. } => {
-            menu = menu
-                .child(
-                    div()
-                        .px_2()
-                        .py_1()
-                        .text_sm()
-                        .child(language.text(Message::ExplorerConfirmDeleteTitle)),
-                )
-                .child(
-                    div()
-                        .px_2()
-                        .text_xs()
-                        .text_color(if *permanent {
-                            cx.theme().danger
-                        } else {
-                            cx.theme().muted_foreground
-                        })
-                        .child(language.text(Message::ExplorerConfirmDeleteBody)),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .justify_end()
-                        .gap_2()
-                        .px_2()
-                        .py_1()
-                        .child(
-                            div()
-                                .id("explorer-menu-delete-confirm")
-                                .debug_selector(|| "explorer-menu-delete-confirm".to_owned())
-                                .text_xs()
-                                .cursor_pointer()
-                                .text_color(cx.theme().danger)
-                                .on_mouse_down(
-                                    MouseButton::Left,
-                                    cx.listener(|view, _, window, cx| {
-                                        view.explorer_confirm_delete(window, cx)
-                                    }),
-                                )
-                                .child(language.text(Message::ExplorerConfirm)),
-                        )
-                        .child(
-                            div()
-                                .id("explorer-menu-delete-cancel")
-                                .debug_selector(|| "explorer-menu-delete-cancel".to_owned())
-                                .text_xs()
-                                .cursor_pointer()
-                                .text_color(cx.theme().muted_foreground)
-                                .on_mouse_down(
-                                    MouseButton::Left,
-                                    cx.listener(|view, _, _, cx| view.explorer_close_menu(cx)),
-                                )
-                                .child(language.text(Message::ExplorerMenuCancel)),
-                        ),
-                );
-        }
+        .items_center()
+        .gap_1()
+        .debug_selector(|| "explorer-inline-create".to_owned())
+        .text_color(cx.theme().foreground)
+        .child(marker)
+        .child(
+            div()
+                .flex_grow(1.0)
+                .child(gpui_component::input::Input::new(input)),
+        )
+        .into_any_element()
+}
+
+/// Explorer 删除确认面：目标集合、永久标记与焦点都来自 AppRoot 唯一状态。
+pub(crate) fn render_explorer_delete_confirm(
+    root: &AppRoot,
+    window: &mut Window,
+    cx: &mut Context<'_, AppRoot>,
+) -> Option<AnyElement> {
+    let confirm = root.explorer_delete_confirm.as_ref()?;
+    let language = cx.global::<crate::app_shell::config::Settings>().language;
+    let danger = cx.theme().danger;
+    let focus = confirm.focus_handle.clone();
+    if !focus.is_focused(window) {
+        window.focus(&focus, cx);
     }
-    Some(menu.into_any_element())
+    Some(
+        div()
+            .absolute()
+            .inset_0()
+            .occlude()
+            .track_focus(&focus)
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_key_down(
+                cx.listener(|root, event: &gpui::KeyDownEvent, _window, cx| {
+                    if event.keystroke.key == "escape" {
+                        root.explorer_delete_confirm_cancel(cx);
+                    }
+                }),
+            )
+            .bg(cx.theme().background.opacity(0.7))
+            .debug_selector(|| "explorer-delete-dialog".to_owned())
+            .child(
+                div()
+                    .absolute()
+                    .top(ui::px(90.0))
+                    .left_0()
+                    .right_0()
+                    .flex()
+                    .justify_center()
+                    .child(
+                        div()
+                            .w(ui::px(520.0))
+                            .p_4()
+                            .flex()
+                            .flex_col()
+                            .gap_2()
+                            .bg(cx.theme().background)
+                            .border_1()
+                            .border_color(cx.theme().border)
+                            .text_color(cx.theme().foreground)
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .child(language.text(Message::ExplorerConfirmDeleteTitle)),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(if confirm.permanent {
+                                        danger
+                                    } else {
+                                        cx.theme().muted_foreground
+                                    })
+                                    .child(language.text(Message::ExplorerConfirmDeleteBody)),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .justify_end()
+                                    .gap_3()
+                                    .child(dialog_button(
+                                        "explorer-delete-cancel",
+                                        language.text(Message::ExplorerMenuCancel),
+                                        cx.theme().foreground,
+                                        cx.theme().accent,
+                                        cx.theme().sidebar_focus_fill(),
+                                        false,
+                                        cx.listener(|root, _, _, cx| {
+                                            root.explorer_delete_confirm_cancel(cx);
+                                        }),
+                                    ))
+                                    .child(dialog_button(
+                                        "explorer-delete-confirm",
+                                        language.text(Message::ExplorerConfirm),
+                                        danger,
+                                        danger,
+                                        cx.theme().sidebar_focus_fill(),
+                                        true,
+                                        cx.listener(|root, _, window, cx| {
+                                            root.explorer_delete_confirm_decision(window, cx);
+                                        }),
+                                    )),
+                            ),
+                    ),
+            )
+            .into_any_element(),
+    )
 }
 
 /// Explorer 粘贴冲突决定面；只有存在冲突预检结果时出现。

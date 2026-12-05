@@ -5,6 +5,7 @@ mod agent_files_ops;
 mod agent_files_render;
 mod agent_files_roots;
 mod agent_history;
+mod agent_identity;
 mod agent_screen;
 mod application_close;
 mod batch_close;
@@ -85,6 +86,7 @@ pub(crate) use side_view::workspace_view_state_registry;
 mod side_view_host;
 mod side_view_reset;
 mod sidebar;
+mod sidebar_menu;
 mod sidebar_ui;
 mod snapshot;
 mod tabs;
@@ -495,12 +497,16 @@ pub(crate) struct AppRoot {
     project_open_draining: bool,
     nav_project_menu: Option<NavProjectMenu>,
     nav_history_menu: Option<NavHistoryMenu>,
+    /// 侧栏动作菜单：PopupMenu 实体、焦点模态与位置。
+    sidebar_menu: Option<sidebar_menu::SidebarMenuState>,
+    /// 导航投影跳过计数；仅诊断，不进入持久状态。
+    nav_gate_skips: nav::NavGateSkips,
     /// 导航历史行：扫描结果与词法归属，不进入持久状态。
     agent_history: Vec<agent_history::AgentHistoryRow>,
     /// 历史视图可见性：只在首次可见时发起扫描，隐藏时取消在途扫描。
     agent_history_visible: bool,
     /// 历史归属派生缓存；项目快照代次变化即失效。
-    agent_history_attribution: nav::AgentHistoryAttributionCache,
+    agent_history_attribution: agent_history::AgentHistoryAttributionCache,
     nav_history_generation: u64,
     nav_restore_confirm: Option<nav::NavRestoreConfirm>,
     nav_remove_confirm: Option<NavRemoveConfirm>,
@@ -629,8 +635,14 @@ pub(crate) struct AppRoot {
     file_clipboard: Option<slterm_sidebar::FileClipboard>,
     /// Agent 粘贴冲突预检结果；等待用户决定时保留。
     agent_files_paste: Option<agent_files_ops::AgentFilesPastePending>,
+    /// Agent 文件删除确认面；目标快照在打开时捕获。
+    agent_files_delete_confirm: Option<agent_files::AgentFilesDeleteConfirm>,
     /// Explorer 粘贴冲突预检结果；与 Agent 共用 PasteService，不共用视图。
     explorer_paste: Option<explorer::ExplorerPastePending>,
+    /// Explorer 删除确认面；回收站不可用时携带永久标记。
+    explorer_delete_confirm: Option<explorer::ExplorerDeleteConfirm>,
+    /// 回收站不可用后等待再次确认永久删除的目标集合。
+    explorer_pending_permanent_delete: Option<Vec<CanonicalPath>>,
     system_open: Arc<dyn Fn(CanonicalPath) + Send + Sync>,
     #[allow(dead_code)] // 消费点 = Document 真实后台打开。
     document_open_service: Arc<crate::app_shell::documents::DocumentOpenService>,
@@ -1162,9 +1174,11 @@ impl AppRoot {
             project_open_draining: false,
             nav_project_menu: None,
             nav_history_menu: None,
+            sidebar_menu: None,
+            nav_gate_skips: nav::NavGateSkips::default(),
             agent_history: Vec::new(),
             agent_history_visible: false,
-            agent_history_attribution: nav::AgentHistoryAttributionCache::default(),
+            agent_history_attribution: agent_history::AgentHistoryAttributionCache::default(),
             nav_history_generation: 0,
             nav_restore_confirm: None,
             nav_remove_confirm: None,
@@ -1209,7 +1223,10 @@ impl AppRoot {
             agent_files_config_saving: false,
             file_clipboard: None,
             agent_files_paste: None,
+            agent_files_delete_confirm: None,
             explorer_paste: None,
+            explorer_delete_confirm: None,
+            explorer_pending_permanent_delete: None,
             runtime_status: settings_runtime_panel::RuntimeStatus::default(),
             update_prompt: None,
             project_relocation_in_flight: None,

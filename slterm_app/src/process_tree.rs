@@ -120,6 +120,49 @@ fn resolve_descendant(
     false
 }
 
+/// 沿 `pid` 的后代找最浅的 AI CLI 进程。
+/// 外层 `None` 表示进程快照不可用；`Some(None)` 表示成功扫描且无 Agent。
+pub(crate) fn scan_agent_descendant(root_pid: u32) -> Option<Option<(u32, String)>> {
+    with_cached_snapshot(|processes| resolve_agent_descendant(processes, root_pid))
+}
+
+/// [`nearest_agent_descendant`] 的纯函数内核：BFS 保证顶层 Agent 优先于嵌套子 Agent。
+fn resolve_agent_descendant(
+    processes: &std::collections::HashMap<u32, (u32, String)>,
+    root: u32,
+) -> Option<(u32, String)> {
+    use std::collections::{HashMap, HashSet, VecDeque};
+
+    let mut children: HashMap<u32, Vec<u32>> = HashMap::new();
+    for (pid, (parent, _)) in processes {
+        children.entry(*parent).or_default().push(*pid);
+    }
+    for kids in children.values_mut() {
+        kids.sort_unstable();
+    }
+
+    let mut visited = HashSet::from([root]);
+    let mut queue = VecDeque::from([(root, 0_u32)]);
+    while let Some((pid, depth)) = queue.pop_front() {
+        if depth > MAX_ANCESTRY_DEPTH {
+            break;
+        }
+        if let Some((_, executable)) = processes.get(&pid)
+            && let Some(kind) = crate::ai_agents::resolve_agent_kind(&display_name(executable))
+        {
+            return Some((pid, kind.slug().to_owned()));
+        }
+        if let Some(kids) = children.get(&pid) {
+            for kid in kids {
+                if visited.insert(*kid) {
+                    queue.push_back((*kid, depth.saturating_add(1)));
+                }
+            }
+        }
+    }
+    None
+}
+
 /// [`nearest_agent_ancestor`] 的纯函数内核。
 fn resolve_agent_ancestor(
     processes: &std::collections::HashMap<u32, (u32, String)>,
@@ -202,6 +245,39 @@ mod tests {
         // 链上没有任何认得的 CLI:不许瞎猜。
         let plain = named_table(&[(100, 4, "pwsh.exe"), (200, 100, "slterm-hook.exe")]);
         assert_eq!(resolve_agent_ancestor(&plain, 200), None);
+    }
+
+    #[test]
+    fn shallowest_agent_descendant_identifies_the_pane_foreground_agent() {
+        let processes = named_table(&[
+            (100, 4, "pwsh.exe"),
+            (200, 100, "claude.exe"),
+            (300, 200, "cmd.exe"),
+            (400, 300, "slterm-hook.exe"),
+        ]);
+        assert_eq!(
+            super::resolve_agent_descendant(&processes, 100),
+            Some((200, "claude".to_owned()))
+        );
+        // shell 自身就是 agent 时也要认领。
+        assert_eq!(
+            super::resolve_agent_descendant(&processes, 200),
+            Some((200, "claude".to_owned()))
+        );
+
+        let nested = named_table(&[
+            (100, 4, "pwsh.exe"),
+            (200, 100, "claude.exe"),
+            (500, 200, "claude.exe"),
+        ]);
+        assert_eq!(
+            super::resolve_agent_descendant(&nested, 100),
+            Some((200, "claude".to_owned())),
+            "嵌套子 Agent 不得覆盖顶层 Agent"
+        );
+
+        let plain = named_table(&[(100, 4, "pwsh.exe"), (200, 100, "slterm-hook.exe")]);
+        assert_eq!(super::resolve_agent_descendant(&plain, 100), None);
     }
 
     #[test]

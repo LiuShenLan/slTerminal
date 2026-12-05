@@ -889,7 +889,12 @@ impl AppRoot {
             &previous_state,
             window,
             cx,
-        )
+        )?;
+        // 打开导航时按当前 Agent 状态重投影，避免只依赖历史事件。
+        if view == slterm_workspace::SideViewId::Nav {
+            self.sync_nav_rows(cx);
+        }
+        Ok(())
     }
 
     pub(super) fn click_side_view(
@@ -910,7 +915,11 @@ impl AppRoot {
             &previous_state,
             window,
             cx,
-        )
+        )?;
+        if view == slterm_workspace::SideViewId::Nav {
+            self.sync_nav_rows(cx);
+        }
+        Ok(())
     }
 
     pub(super) fn toggle_sidebar(

@@ -168,19 +168,6 @@ impl Render for DocumentTextView {
             .on_action(cx.listener(|view, _: &OutdentEditor, _, cx| {
                 view.indent(true, cx);
             }))
-            .on_mouse_down(MouseButton::Left, cx.listener(DocumentTextView::mouse_down))
-            .on_mouse_move(cx.listener(|view, event: &MouseMoveEvent, _, cx| {
-                view.mouse_move(event, cx);
-            }))
-            .on_mouse_up(
-                MouseButton::Left,
-                cx.listener(|view, event: &MouseUpEvent, _, _| {
-                    view.mouse_up(event);
-                }),
-            )
-            .on_scroll_wheel(cx.listener(|view, event: &ScrollWheelEvent, _, cx| {
-                view.scroll_wheel(event, cx);
-            }))
             .child(
                 div()
                     .relative()
@@ -188,6 +175,20 @@ impl Render for DocumentTextView {
                     .min_h_0()
                     .w_full()
                     .overflow_hidden()
+                    .cursor(self.hover_cursor)
+                    .on_mouse_down(MouseButton::Left, cx.listener(DocumentTextView::mouse_down))
+                    .on_mouse_move(cx.listener(|view, event: &MouseMoveEvent, _, cx| {
+                        view.mouse_move(event, cx);
+                    }))
+                    .on_mouse_up(
+                        MouseButton::Left,
+                        cx.listener(|view, event: &MouseUpEvent, _, _| {
+                            view.mouse_up(event);
+                        }),
+                    )
+                    .on_scroll_wheel(cx.listener(|view, event: &ScrollWheelEvent, _, cx| {
+                        view.scroll_wheel(event, cx);
+                    }))
                     .child(div().size_full().pl(git_gutter_width).child(canvas))
                     .children(git_markers)
                     .children(completion_popup),

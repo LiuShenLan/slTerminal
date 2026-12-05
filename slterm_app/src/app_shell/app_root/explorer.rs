@@ -22,10 +22,13 @@ use super::side_view::SideView;
 use crate::i18n::Message;
 
 mod keyboard;
+mod menu;
 mod ops;
 mod render;
 
-pub(super) use render::{render_explorer, render_explorer_paste_dialog};
+pub(super) use render::{
+    render_explorer, render_explorer_delete_confirm, render_explorer_paste_dialog,
+};
 
 gpui::actions!(
     slterm_explorer,
@@ -90,29 +93,13 @@ pub(super) enum ExplorerIntent {
     },
 }
 
-/// 行菜单：打开、文件操作与内联输入都只从这里产生显式意图。
-pub(super) enum ExplorerMenu {
-    Actions {
-        path: CanonicalPath,
-        kind: FileTreeEntryKind,
-        root: CanonicalPath,
-        /// 右键落在多选集合内时保留多选；菜单打开动作只对单选可用。
-        multi: bool,
-    },
-    Input {
-        root: CanonicalPath,
-        directory: CanonicalPath,
-        target: Option<CanonicalPath>,
-        kind: ExplorerInputKind,
-        input: gpui::Entity<gpui_component::input::InputState>,
-        _enter: gpui::Subscription,
-    },
-    ConfirmDelete {
-        root: CanonicalPath,
-        project_id: ProjectId,
-        targets: Vec<CanonicalPath>,
-        permanent: bool,
-    },
+/// 删除确认面：目标集合来自右键或 Delete 入口；永久标记只来自回收站失败事实。
+pub(super) struct ExplorerDeleteConfirm {
+    pub(super) project_id: ProjectId,
+    pub(super) root: CanonicalPath,
+    pub(super) targets: Vec<CanonicalPath>,
+    pub(super) permanent: bool,
+    pub(super) focus_handle: gpui::FocusHandle,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -135,11 +122,28 @@ pub(super) struct ExplorerPastePending {
     action_focus: super::modal_actions::ActionFocus,
 }
 
-/// 未确认的内联编辑只存在于运行态；视图销毁即丢弃，不产生文件副作用。
+/// 未确认的行内输入只存在于运行态；视图销毁即丢弃，不产生文件副作用。
 pub(super) struct InlineEdit {
-    target: CanonicalPath,
+    kind: ExplorerInputKind,
+    /// 新建目标目录；重命名时为目标的父目录。
+    directory: CanonicalPath,
+    /// 重命名目标；新建时为空。
+    target: Option<CanonicalPath>,
+    /// 焦点丢失即取消草稿；必须在 input 之前释放观察。
+    _blur: gpui::Subscription,
     input: gpui::Entity<gpui_component::input::InputState>,
     _enter: gpui::Subscription,
+}
+
+impl InlineEdit {
+    /// 新建输入行锚定目录：根为 0，否则紧随目录行之后。
+    pub(super) fn create_target(&self) -> Option<CanonicalPath> {
+        matches!(
+            self.kind,
+            ExplorerInputKind::NewFile | ExplorerInputKind::NewFolder
+        )
+        .then(|| self.directory.clone())
+    }
 }
 
 /// Explorer 错误只区分根不可读与目录读取失败，不回显路径。
@@ -239,13 +243,8 @@ pub(super) struct ExplorerRuntime {
     generation: u64,
     /// 在途状态读取期间的新数据根：只保留合并位，回执后重投。
     pending_status: bool,
-    menu: Option<ExplorerMenu>,
     /// 只显示封闭操作结果，不携带路径或底层错误。
     notice: Option<Message>,
-    /// 回收站不可用后等待再次确认永久删除的目标集合。
-    pending_permanent_delete: Option<Vec<CanonicalPath>>,
-    /// 双击序列的第一次点击来自多选：第二次点击不得打开文件。
-    double_click_suppressed: bool,
     reading: bool,
     /// 最近一次目录读取是否因单目录上限被截断。
     truncated: bool,
@@ -277,10 +276,7 @@ impl ExplorerRuntime {
             status: std::collections::BTreeMap::new(),
             generation: 1,
             pending_status: false,
-            menu: None,
             notice: None,
-            pending_permanent_delete: None,
-            double_click_suppressed: false,
             reading: false,
             truncated: false,
             dirty: false,
@@ -322,14 +318,12 @@ impl ExplorerRuntime {
         self.repo_root = None;
         self.status_entries = 0;
         self.status.clear();
+        self.inline_edit = None;
         self.generation = self.generation.wrapping_add(1);
         self.pending_status = false;
         self.reading = false;
         self.truncated = false;
-        self.menu = None;
         self.notice = None;
-        self.pending_permanent_delete = None;
-        self.double_click_suppressed = false;
         self.dirty = false;
         self.error = None;
         self.restore(restored);
@@ -972,16 +966,6 @@ impl SideView {
     }
 
     #[cfg(all(test, feature = "gpui-test-support"))]
-    pub(super) fn explorer_menu_input_for_test(
-        &self,
-    ) -> Option<gpui::Entity<gpui_component::input::InputState>> {
-        match self.explorer.as_ref()?.menu.as_ref()? {
-            ExplorerMenu::Input { input, .. } => Some(input.clone()),
-            _ => None,
-        }
-    }
-
-    #[cfg(all(test, feature = "gpui-test-support"))]
     pub(super) fn explorer_notice_for_test(&self) -> Option<Message> {
         self.explorer.as_ref().and_then(|runtime| runtime.notice)
     }
@@ -1048,34 +1032,98 @@ impl SideView {
         cx.notify();
     }
 
-    /// 开始内联重命名；草稿输入实体由运行态独占，销毁即丢弃。
+    /// 开始内联重命名：目标行原位替换为输入框。
     pub(super) fn explorer_begin_inline_edit(
         &mut self,
         path: &CanonicalPath,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        let Some(runtime) = &mut self.explorer else {
+        let Some(directory) = path
+            .as_path()
+            .parent()
+            .and_then(|parent| CanonicalPath::new(parent.to_path_buf()).ok())
+        else {
             return;
         };
-        if runtime.tree.kind_of(path).is_none() {
-            return;
-        }
-        if runtime
-            .inline_edit
-            .as_ref()
-            .is_some_and(|edit| &edit.target == path)
-        {
-            return;
-        }
         let name = path
             .as_path()
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_default();
+        self.explorer_begin_inline_input(
+            ExplorerInputKind::Rename,
+            directory,
+            Some(path.clone()),
+            name,
+            window,
+            cx,
+        );
+    }
+
+    /// 新建文件/文件夹：展开目标目录后在首个子行前显示临时输入行。
+    pub(super) fn explorer_begin_inline_create(
+        &mut self,
+        directory: CanonicalPath,
+        directory_entry: bool,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let Some(runtime) = &mut self.explorer else {
+            return;
+        };
+        let root = runtime.tree.root_path().clone();
+        if directory != root {
+            let Some(kind) = runtime.tree.kind_of(&directory) else {
+                return;
+            };
+            if !kind.is_directory() {
+                return;
+            }
+            if !runtime.tree.is_expanded(&directory)
+                && let Ok(Some(request)) = runtime.tree.expand(&directory)
+            {
+                runtime.pending_reads.push_back(request);
+            }
+            let _ = runtime.tree.select(&directory);
+        }
+        self.start_explorer_reads(cx);
+        self.explorer_begin_inline_input(
+            if directory_entry {
+                ExplorerInputKind::NewFolder
+            } else {
+                ExplorerInputKind::NewFile
+            },
+            directory,
+            None,
+            String::new(),
+            window,
+            cx,
+        );
+    }
+
+    fn explorer_begin_inline_input(
+        &mut self,
+        kind: ExplorerInputKind,
+        directory: CanonicalPath,
+        target: Option<CanonicalPath>,
+        value: String,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let Some(runtime) = &mut self.explorer else {
+            return;
+        };
+        if let Some(edit) = runtime.inline_edit.as_ref()
+            && edit.kind == kind
+            && edit.target == target
+            && edit.directory == directory
+        {
+            return;
+        }
         let input = cx.new(|cx| {
             let mut state = gpui_component::input::InputState::new(window, cx);
-            state.set_value(name, window, cx);
+            state.set_value(value, window, cx);
             state
         });
         let enter = cx.subscribe_in(
@@ -1083,18 +1131,33 @@ impl SideView {
             window,
             |view, _, event: &gpui_component::input::InputEvent, window, cx| {
                 if matches!(event, gpui_component::input::InputEvent::PressEnter { .. }) {
+                    cx.stop_propagation();
                     view.explorer_commit_inline_edit(window, cx);
                 }
             },
         );
         let focus = input.read(cx).focus_handle(cx);
-        focus.focus(window, cx);
+        let blur = cx.on_blur(&focus, window, |view, _, cx| {
+            view.explorer_cancel_inline_edit(cx);
+        });
+        runtime.notice = None;
         runtime.inline_edit = Some(InlineEdit {
-            target: path.clone(),
+            kind,
+            directory,
+            target,
+            _blur: blur,
             input,
             _enter: enter,
         });
+        focus.focus(window, cx);
         cx.notify();
+    }
+
+    /// 行内输入是否占用键盘：树动作必须让位。
+    pub(super) fn explorer_has_inline_input(&self) -> bool {
+        self.explorer
+            .as_ref()
+            .is_some_and(|runtime| runtime.inline_edit.is_some())
     }
 
     /// 渲染或测试读取当前草稿输入实体；未编辑时为 None。
@@ -1127,479 +1190,18 @@ impl SideView {
         self.explorer_activate_at(&path, window, cx);
     }
 
-    /// 目录双击只切换展开；文件双击才走统一打开路由。
+    /// 双击文件：收敛多选到被双击行后走统一打开路由。
     pub(super) fn explorer_double_click_at(
         &mut self,
         path: &CanonicalPath,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        let suppressed = self
-            .explorer
-            .as_mut()
-            .map(|runtime| std::mem::take(&mut runtime.double_click_suppressed))
-            .unwrap_or(false);
-        if suppressed {
-            // 双击序列始于多选：第二次点击不得把浏览动作变成打开。
-            return;
+        if let Some(runtime) = &mut self.explorer {
+            runtime.multi_selection.clear();
+            let _ = runtime.tree.select(path);
         }
         self.explorer_activate_at(path, window, cx);
-    }
-
-    /// 记录单击时的多选事实；双击的回投据此决定是否允许打开。
-    pub(super) fn explorer_note_single_click(&mut self) {
-        if let Some(runtime) = &mut self.explorer {
-            runtime.double_click_suppressed = !runtime.multi_selection.is_empty();
-        }
-    }
-
-    /// 右键行菜单：多选集合内的行保留多选，集合外改为单选。
-    pub(super) fn explorer_open_menu_at(
-        &mut self,
-        path: &CanonicalPath,
-        cx: &mut Context<'_, Self>,
-    ) {
-        let Some(runtime) = &mut self.explorer else {
-            return;
-        };
-        let Some(kind) = runtime.tree.kind_of(path) else {
-            return;
-        };
-        if !runtime.multi_selection.contains(path) {
-            if runtime.tree.select(path).is_err() {
-                return;
-            }
-            runtime.multi_selection.clear();
-        }
-        runtime.menu = Some(ExplorerMenu::Actions {
-            path: path.clone(),
-            kind,
-            root: runtime.tree.root_path().clone(),
-            multi: !runtime.multi_selection.is_empty(),
-        });
-        cx.notify();
-    }
-
-    pub(super) fn explorer_close_menu(&mut self, cx: &mut Context<'_, Self>) {
-        if let Some(runtime) = &mut self.explorer
-            && runtime.menu.take().is_some()
-        {
-            cx.notify();
-        }
-    }
-
-    /// 菜单“打开”：只对单选文件生效，走统一文件路由。
-    pub(super) fn explorer_menu_open(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
-        let Some(runtime) = &mut self.explorer else {
-            return;
-        };
-        let Some(ExplorerMenu::Actions {
-            path, kind, multi, ..
-        }) = runtime.menu.take()
-        else {
-            return;
-        };
-        cx.notify();
-        if multi || !matches!(kind, FileTreeEntryKind::File | FileTreeEntryKind::LinkFile) {
-            return;
-        }
-        self.explorer_activate_at(&path, window, cx);
-    }
-
-    /// 菜单“在终端中打开”：文件取父目录，目录取自身；与右键路径同一入口。
-    pub(super) fn explorer_menu_open_terminal(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<'_, Self>,
-    ) {
-        let Some(runtime) = &mut self.explorer else {
-            return;
-        };
-        let Some(ExplorerMenu::Actions { path, multi, .. }) = runtime.menu.take() else {
-            return;
-        };
-        cx.notify();
-        if multi {
-            return;
-        }
-        self.explorer_open_terminal_at(&path, window, cx);
-    }
-
-    /// 菜单目标：多选集合内右键作用于整个集合，否则只作用于当前行。
-    fn explorer_menu_targets(&self) -> Option<(Vec<CanonicalPath>, CanonicalPath, ProjectId)> {
-        let runtime = self.explorer.as_ref()?;
-        let ExplorerMenu::Actions {
-            path, root, multi, ..
-        } = runtime.menu.as_ref()?
-        else {
-            return None;
-        };
-        let mut targets = if *multi {
-            runtime.multi_selection.iter().cloned().collect::<Vec<_>>()
-        } else {
-            vec![path.clone()]
-        };
-        targets.sort();
-        targets.dedup();
-        Some((targets, root.clone(), runtime.project))
-    }
-
-    fn explorer_menu_directory(&self) -> Option<CanonicalPath> {
-        let runtime = self.explorer.as_ref()?;
-        let ExplorerMenu::Actions { path, kind, .. } = runtime.menu.as_ref()? else {
-            return None;
-        };
-        if kind.is_directory() {
-            Some(path.clone())
-        } else {
-            CanonicalPath::new(path.as_path().parent()?.to_path_buf()).ok()
-        }
-    }
-
-    fn explorer_open_menu_input(
-        &mut self,
-        kind: ExplorerInputKind,
-        directory: CanonicalPath,
-        target: Option<CanonicalPath>,
-        window: &mut Window,
-        cx: &mut Context<'_, Self>,
-    ) {
-        let Some(runtime) = &self.explorer else {
-            return;
-        };
-        let root = runtime.tree.root_path().clone();
-        let value = target
-            .as_ref()
-            .and_then(|path| path.as_path().file_name())
-            .map(|name| name.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        let input = cx.new(|cx| {
-            let mut state = gpui_component::input::InputState::new(window, cx);
-            state.set_value(value, window, cx);
-            state
-        });
-        let enter = cx.subscribe_in(
-            &input,
-            window,
-            |view, _, event: &gpui_component::input::InputEvent, window, cx| {
-                if matches!(event, gpui_component::input::InputEvent::PressEnter { .. }) {
-                    view.explorer_commit_menu_input(window, cx);
-                }
-            },
-        );
-        let focus = input.read(cx).focus_handle(cx);
-        focus.focus(window, cx);
-        if let Some(runtime) = &mut self.explorer {
-            runtime.menu = Some(ExplorerMenu::Input {
-                root,
-                directory,
-                target,
-                kind,
-                input,
-                _enter: enter,
-            });
-        }
-        cx.notify();
-    }
-
-    pub(super) fn explorer_menu_new(
-        &mut self,
-        directory_entry: bool,
-        window: &mut Window,
-        cx: &mut Context<'_, Self>,
-    ) {
-        let Some(directory) = self.explorer_menu_directory() else {
-            return;
-        };
-        self.explorer_open_menu_input(
-            if directory_entry {
-                ExplorerInputKind::NewFolder
-            } else {
-                ExplorerInputKind::NewFile
-            },
-            directory,
-            None,
-            window,
-            cx,
-        );
-    }
-
-    pub(super) fn explorer_menu_rename(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
-        let Some((targets, _, _)) = self.explorer_menu_targets() else {
-            return;
-        };
-        if targets.len() != 1 {
-            return;
-        }
-        let target = targets[0].clone();
-        let Some(directory) = target
-            .as_path()
-            .parent()
-            .and_then(|parent| CanonicalPath::new(parent.to_path_buf()).ok())
-        else {
-            return;
-        };
-        self.explorer_open_menu_input(
-            ExplorerInputKind::Rename,
-            directory,
-            Some(target),
-            window,
-            cx,
-        );
-    }
-
-    /// 显式提交输入才产生意图；非法名称保留输入并显示封闭提示。
-    pub(super) fn explorer_commit_menu_input(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<'_, Self>,
-    ) {
-        let intent = {
-            let Some(runtime) = &mut self.explorer else {
-                return;
-            };
-            let Some(ExplorerMenu::Input {
-                root,
-                directory,
-                target,
-                kind,
-                input,
-                ..
-            }) = runtime.menu.as_ref()
-            else {
-                return;
-            };
-            let (root, directory, target, kind, input) = (
-                root.clone(),
-                directory.clone(),
-                target.clone(),
-                *kind,
-                input.clone(),
-            );
-            let name = input.read(cx).value().trim().to_owned();
-            if crate::platform::file_operations::validate_entry_name(&name).is_err() {
-                runtime.notice = Some(Message::ExplorerInvalidName);
-                cx.notify();
-                return;
-            }
-            runtime.notice = None;
-            runtime.menu.take();
-            match kind {
-                ExplorerInputKind::NewFile | ExplorerInputKind::NewFolder => {
-                    ExplorerIntent::CreateEntry {
-                        project_id: runtime.project,
-                        root,
-                        directory,
-                        name,
-                        directory_entry: kind == ExplorerInputKind::NewFolder,
-                    }
-                }
-                ExplorerInputKind::Rename => {
-                    let Some(target) = target else {
-                        return;
-                    };
-                    let Ok(to) = CanonicalPath::new(directory.as_path().join(&name)) else {
-                        return;
-                    };
-                    if to == target {
-                        return;
-                    }
-                    ExplorerIntent::RenameFile {
-                        project_id: runtime.project,
-                        root,
-                        from: target,
-                        to,
-                    }
-                }
-            }
-        };
-        self.dispatch_explorer_intent(intent, window, cx);
-        cx.notify();
-    }
-
-    pub(super) fn explorer_cancel_menu_input(&mut self, cx: &mut Context<'_, Self>) {
-        if let Some(runtime) = &mut self.explorer
-            && runtime.menu.take().is_some()
-        {
-            cx.notify();
-        }
-    }
-
-    /// 删除先进入菜单内确认；回收站不可用后同一集合再次删除才是永久删除。
-    pub(super) fn explorer_menu_delete(&mut self, cx: &mut Context<'_, Self>) {
-        let Some((targets, root, project_id)) = self.explorer_menu_targets() else {
-            return;
-        };
-        let permanent = self
-            .explorer
-            .as_ref()
-            .and_then(|runtime| runtime.pending_permanent_delete.as_ref())
-            .is_some_and(|pending| pending == &targets);
-        if let Some(runtime) = &mut self.explorer {
-            runtime.menu = Some(ExplorerMenu::ConfirmDelete {
-                root,
-                project_id,
-                targets,
-                permanent,
-            });
-        }
-        cx.notify();
-    }
-
-    pub(super) fn explorer_confirm_delete(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<'_, Self>,
-    ) {
-        let Some(runtime) = &mut self.explorer else {
-            return;
-        };
-        let Some(ExplorerMenu::ConfirmDelete {
-            root,
-            project_id,
-            targets,
-            permanent,
-        }) = runtime.menu.take()
-        else {
-            return;
-        };
-        let intent = ExplorerIntent::DeleteEntries {
-            project_id,
-            root,
-            items: targets.clone(),
-            permanent,
-        };
-        if let Some(runtime) = &mut self.explorer {
-            runtime.pending_permanent_delete = None;
-            runtime.notice = None;
-        }
-        self.dispatch_explorer_intent(intent, window, cx);
-        cx.notify();
-    }
-
-    /// 菜单内复制/剪切只写应用会话剪贴板；真实副作用在粘贴执行体。
-    pub(super) fn explorer_menu_clipboard(
-        &mut self,
-        mode: slterm_sidebar::FileClipboardMode,
-        cx: &mut Context<'_, Self>,
-    ) {
-        let Some((targets, _root, project_id)) = self.explorer_menu_targets() else {
-            return;
-        };
-        let Some(runtime) = &self.explorer else {
-            return;
-        };
-        let root_id = slterm_sidebar::FileTreeRoot::Project(project_id);
-        let items = targets
-            .into_iter()
-            .filter_map(|path| {
-                let kind = runtime.tree.kind_of(&path)?;
-                Some(slterm_sidebar::FileClipboardItem {
-                    root: root_id.clone(),
-                    path,
-                    kind,
-                })
-            })
-            .collect::<Vec<_>>();
-        if let Some(runtime) = &mut self.explorer {
-            runtime.menu = None;
-            runtime.notice = if items.is_empty() {
-                Some(Message::ExplorerOpFailed)
-            } else {
-                None
-            };
-        }
-        if (!items.is_empty())
-            && let Some(root) = self.root_handle.clone()
-        {
-            let _ = root.update(cx, |root, _| {
-                root.file_clipboard = Some(slterm_sidebar::FileClipboard::new(mode, items));
-            });
-        }
-        cx.notify();
-    }
-
-    /// 菜单粘贴：目标为当前目录；真实预检与冲突决定由 AppRoot 执行。
-    pub(super) fn explorer_menu_paste(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
-        let Some(directory) = self.explorer_menu_directory() else {
-            return;
-        };
-        let Some(runtime) = &self.explorer else {
-            return;
-        };
-        let root = runtime.tree.root_path().clone();
-        let project_id = runtime.project;
-        if let Some(runtime) = &mut self.explorer {
-            runtime.menu = None;
-            runtime.notice = None;
-        }
-        self.dispatch_explorer_intent(
-            ExplorerIntent::PasteEntries {
-                project_id,
-                root,
-                directory,
-            },
-            window,
-            cx,
-        );
-        cx.notify();
-    }
-
-    /// 复制相对路径：只写系统文本剪贴板，不写内部文件剪贴板。
-    pub(super) fn explorer_menu_copy_path(&mut self, cx: &mut Context<'_, Self>) {
-        let Some((targets, root, _)) = self.explorer_menu_targets() else {
-            return;
-        };
-        let text = targets
-            .iter()
-            .filter_map(|path| relative_text(&root, path))
-            .collect::<Vec<_>>()
-            .join("\n");
-        if !text.is_empty() {
-            cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
-            self.copy_feedback
-                .mark_copied(cx, |view| &mut view.copy_feedback);
-        }
-        if let Some(runtime) = &mut self.explorer {
-            runtime.menu = None;
-        }
-        cx.notify();
-    }
-
-    fn explorer_selection_targets(&self) -> Vec<CanonicalPath> {
-        let Some(runtime) = &self.explorer else {
-            return Vec::new();
-        };
-        let mut targets: Vec<CanonicalPath> = if runtime.multi_selection.is_empty() {
-            runtime.tree.selected().cloned().into_iter().collect()
-        } else {
-            runtime.multi_selection.iter().cloned().collect()
-        };
-        targets.sort();
-        targets.dedup();
-        targets
-    }
-
-    /// Delete 键：对选中集打开确认面；与右键菜单共用同一删除意图。
-    pub(super) fn explorer_delete_selection(&mut self, cx: &mut Context<'_, Self>) {
-        let targets = self.explorer_selection_targets();
-        if targets.is_empty() {
-            return;
-        }
-        let Some(runtime) = &mut self.explorer else {
-            return;
-        };
-        let permanent = runtime
-            .pending_permanent_delete
-            .as_ref()
-            .is_some_and(|pending| pending == &targets);
-        runtime.menu = Some(ExplorerMenu::ConfirmDelete {
-            root: runtime.tree.root_path().clone(),
-            project_id: runtime.project,
-            targets,
-            permanent,
-        });
-        cx.notify();
     }
 
     /// Ctrl+C / Ctrl+X：写入应用会话文件剪贴板。
@@ -1722,25 +1324,6 @@ impl SideView {
         cx.notify();
     }
 
-    /// 菜单刷新：重读当前行所在目录；根行刷新整根。
-    pub(super) fn explorer_menu_refresh(&mut self, cx: &mut Context<'_, Self>) {
-        let Some(directory) = self.explorer_menu_directory() else {
-            return;
-        };
-        let Some(runtime) = &mut self.explorer else {
-            return;
-        };
-        runtime.menu = None;
-        runtime.notice = None;
-        match runtime.tree.refresh(&directory) {
-            Ok(Some(request)) => runtime.pending_reads.push_back(request),
-            Ok(None) => {}
-            Err(_) => runtime.notice = Some(Message::ExplorerOpFailed),
-        }
-        self.start_explorer_reads(cx);
-        cx.notify();
-    }
-
     /// F2 入口：对当前选中行开始内联重命名。
     pub(super) fn explorer_begin_rename_selected(
         &mut self,
@@ -1778,23 +1361,38 @@ impl SideView {
         let Some(edit) = runtime.inline_edit.take() else {
             return;
         };
-        let Some(parent) = edit.target.as_path().parent() else {
-            cx.notify();
-            return;
-        };
-        let Ok(to) = CanonicalPath::new(parent.join(&name)) else {
-            cx.notify();
-            return;
-        };
-        if to == edit.target {
-            cx.notify();
-            return;
-        }
-        let intent = ExplorerIntent::RenameFile {
-            project_id: runtime.project,
-            root: runtime.tree.root_path().clone(),
-            from: edit.target.clone(),
-            to,
+        let project_id = runtime.project;
+        let root = runtime.tree.root_path().clone();
+        let intent = match edit.kind {
+            ExplorerInputKind::NewFile | ExplorerInputKind::NewFolder => {
+                ExplorerIntent::CreateEntry {
+                    project_id,
+                    root,
+                    directory: edit.directory.clone(),
+                    name,
+                    directory_entry: edit.kind == ExplorerInputKind::NewFolder,
+                }
+            }
+            ExplorerInputKind::Rename => {
+                let Some(target) = edit.target.clone() else {
+                    cx.notify();
+                    return;
+                };
+                let Ok(to) = CanonicalPath::new(edit.directory.as_path().join(&name)) else {
+                    cx.notify();
+                    return;
+                };
+                if to == target {
+                    cx.notify();
+                    return;
+                }
+                ExplorerIntent::RenameFile {
+                    project_id,
+                    root,
+                    from: target,
+                    to,
+                }
+            }
         };
         self.dispatch_explorer_intent(intent, window, cx);
         cx.notify();
@@ -1805,9 +1403,7 @@ impl SideView {
         let Some(runtime) = &mut self.explorer else {
             return;
         };
-        let cleared_edit = runtime.inline_edit.take().is_some();
-        let cleared_menu = runtime.menu.take().is_some();
-        if cleared_edit || cleared_menu {
+        if runtime.inline_edit.take().is_some() {
             cx.notify();
         }
     }

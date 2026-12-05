@@ -830,6 +830,17 @@ impl SideView {
         self.state.to_view_state(&self.registry)
     }
 
+    /// 导航滚动只在关闭检点写回；运行期滚动不进持久队列。
+    fn checkpoint_nav_scroll(&mut self) {
+        let Some(runtime) = &self.nav else {
+            return;
+        };
+        let scroll = (-f32::from(runtime.scroll.offset().y) as f64).max(0.0);
+        if let slterm_sidebar::SideViewState::Nav(nav) = &mut self.state {
+            nav.set_scroll(scroll);
+        }
+    }
+
     /// 项目清理提交后同步内存分区；后续检查点与析构只能写出已清理状态。
     pub(super) fn remove_project(&mut self, project_id: ProjectId) {
         if !self.state.remove_project(project_id) {
@@ -918,6 +929,7 @@ impl SideView {
         self.checkpoint_commit_state();
         self.checkpoint_agent_files_state();
         self.checkpoint_agent_history_scroll();
+        self.checkpoint_nav_scroll();
         self.closed = true;
         let id = self.state.id();
         self.cache.borrow_mut().insert(id, self.state.clone());
@@ -1024,7 +1036,7 @@ impl Render for SideView {
         let id = self.state.id();
         let focus = self.focus_handle.clone();
         let content = match id {
-            SideViewId::Explorer => Some(super::explorer::render_explorer(self, cx)),
+            SideViewId::Explorer => Some(super::explorer::render_explorer(self, window, cx)),
             SideViewId::Commit => Some(super::commit::render_commit(self, cx)),
             SideViewId::AgentFiles => Some(super::agent_files_render::render_agent_files(
                 self, window, cx,
@@ -1055,7 +1067,7 @@ impl Render for SideView {
             .when(id == SideViewId::Nav, |element| {
                 element.on_key_down(cx.listener(|view, event: &gpui::KeyDownEvent, window, cx| {
                     if event.keystroke.key == "escape" {
-                        view.nav_cancel_rename(cx);
+                        view.nav_escape(window, cx);
                     } else {
                         view.nav_key_down(event, window, cx);
                     }
@@ -1091,6 +1103,8 @@ impl Render for SideView {
                         view.commit_activate_selected(window, cx);
                     } else if event.keystroke.key == "delete" {
                         view.commit_delete_selected(window, cx);
+                    } else if event.keystroke.key == "f10" && event.keystroke.modifiers.shift {
+                        view.commit_open_selected_menu(window, cx);
                     }
                 }))
             })
@@ -1105,11 +1119,17 @@ impl Render for SideView {
                     .key_context(super::EXPLORER_KEY_CONTEXT)
                     .on_action(cx.listener(
                         |view, _: &super::explorer::ExplorerRenameSelected, window, cx| {
+                            if view.explorer_has_inline_input() {
+                                return;
+                            }
                             view.explorer_begin_rename_selected(window, cx);
                         },
                     ))
                     .on_action(cx.listener(
                         |view, _: &super::explorer::ExplorerOpenSelected, window, cx| {
+                            if view.explorer_has_inline_input() {
+                                return;
+                            }
                             view.explorer_activate_selected(window, cx);
                         },
                     ))
@@ -1120,16 +1140,25 @@ impl Render for SideView {
                     ))
                     .on_action(cx.listener(
                         |view, _: &super::explorer::ExplorerDeleteSelected, _window, cx| {
+                            if view.explorer_has_inline_input() {
+                                return;
+                            }
                             view.explorer_delete_selection(cx);
                         },
                     ))
                     .on_action(cx.listener(
                         |view, _: &super::explorer::ExplorerRefresh, _window, cx| {
+                            if view.explorer_has_inline_input() {
+                                return;
+                            }
                             view.explorer_refresh_selected(cx);
                         },
                     ))
                     .on_action(cx.listener(
                         |view, _: &super::explorer::ExplorerCopySelected, _window, cx| {
+                            if view.explorer_has_inline_input() {
+                                return;
+                            }
                             view.explorer_clipboard_selection(
                                 slterm_sidebar::FileClipboardMode::Copy,
                                 cx,
@@ -1138,6 +1167,9 @@ impl Render for SideView {
                     ))
                     .on_action(cx.listener(
                         |view, _: &super::explorer::ExplorerCutSelected, _window, cx| {
+                            if view.explorer_has_inline_input() {
+                                return;
+                            }
                             view.explorer_clipboard_selection(
                                 slterm_sidebar::FileClipboardMode::Cut,
                                 cx,
@@ -1146,44 +1178,73 @@ impl Render for SideView {
                     ))
                     .on_action(cx.listener(
                         |view, _: &super::explorer::ExplorerPasteSelected, window, cx| {
+                            if view.explorer_has_inline_input() {
+                                return;
+                            }
                             view.explorer_paste_selection(window, cx);
                         },
                     ))
                     .on_action(cx.listener(
                         |view, _: &super::explorer::ExplorerSelectAll, _window, cx| {
+                            if view.explorer_has_inline_input() {
+                                return;
+                            }
                             view.explorer_select_all_visible(cx);
                         },
                     ))
                     .on_action(cx.listener(
                         |view, _: &super::explorer::ExplorerSelectPrevious, _window, cx| {
+                            if view.explorer_has_inline_input() {
+                                return;
+                            }
                             view.explorer_move_selection(-1, cx);
                         },
                     ))
                     .on_action(cx.listener(
                         |view, _: &super::explorer::ExplorerSelectNext, _window, cx| {
+                            if view.explorer_has_inline_input() {
+                                return;
+                            }
                             view.explorer_move_selection(1, cx);
                         },
                     ))
                     .on_action(cx.listener(
                         |view, _: &super::explorer::ExplorerSelectFirst, _window, cx| {
+                            if view.explorer_has_inline_input() {
+                                return;
+                            }
                             view.explorer_select_edge(false, cx);
                         },
                     ))
                     .on_action(cx.listener(
                         |view, _: &super::explorer::ExplorerSelectLast, _window, cx| {
+                            if view.explorer_has_inline_input() {
+                                return;
+                            }
                             view.explorer_select_edge(true, cx);
                         },
                     ))
                     .on_action(cx.listener(
                         |view, _: &super::explorer::ExplorerCollapse, _window, cx| {
+                            if view.explorer_has_inline_input() {
+                                return;
+                            }
                             view.explorer_collapse_or_parent(cx);
                         },
                     ))
                     .on_action(cx.listener(
                         |view, _: &super::explorer::ExplorerExpand, _window, cx| {
+                            if view.explorer_has_inline_input() {
+                                return;
+                            }
                             view.explorer_expand_or_child(cx);
                         },
                     ))
+                    .on_key_down(cx.listener(|view, event: &gpui::KeyDownEvent, window, cx| {
+                        if event.keystroke.key == "f10" && event.keystroke.modifiers.shift {
+                            view.explorer_open_selected_menu(window, cx);
+                        }
+                    }))
             })
             .when_some(content, |element, content| element.child(content))
             .when(copied, |element| {

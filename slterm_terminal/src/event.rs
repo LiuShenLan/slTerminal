@@ -22,9 +22,9 @@ pub enum Event {
 
     /// Shell-reported working directory (OSC 7 `file://` URI or OSC 9;9 path).
     ///
-    /// vte drops these as "unhandled"; Slterm sniffs them out of the raw PTY
+    /// vte drops these as "unhandled"; the host sniffs them out of the raw PTY
     /// stream so new tabs/splits can inherit the focused pane's directory,
-    /// independent of the `SLTERM|cwd|branch` title convention (which only the
+    /// independent of any title convention (which only the
     /// bundled PowerShell prompt emits).
     CwdReport {
         cwd: String,

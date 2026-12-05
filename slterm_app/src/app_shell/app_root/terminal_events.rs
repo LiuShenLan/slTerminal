@@ -191,6 +191,11 @@ impl AppRoot {
                 cx.notify();
                 self.sync_nav_rows(cx);
             }
+            TerminalViewEvent::PromptBoundary => {
+                self.agents.prompt_boundary(PaneId(panel_id.sequence()));
+                self.sync_nav_rows(cx);
+                cx.notify();
+            }
             TerminalViewEvent::Exited => {
                 let Some(terminal_id) = self.terminal_identity(panel_id, cx) else {
                     return;

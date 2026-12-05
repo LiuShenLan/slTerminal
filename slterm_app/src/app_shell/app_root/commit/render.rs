@@ -122,6 +122,7 @@ pub(in crate::app_shell::app_root) fn render_commit(
         }
         for (row_index, row) in visible.iter().filter(|row| row.group == group).enumerate() {
             let path = row.path.clone();
+            let menu_path = row.path.clone();
             let relative = row.repo_relative.clone();
             let selector = format!("commit-row-{relative}");
             let selected = runtime.selected.as_ref() == Some(&row.path);
@@ -164,6 +165,12 @@ pub(in crate::app_shell::app_root) fn render_commit(
                             } else {
                                 view.commit_select_at(&path, cx);
                             }
+                        }),
+                    )
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |view, event: &MouseDownEvent, window, cx| {
+                            view.commit_open_menu(&menu_path, event.position, window, cx);
                         }),
                     )
                     .child(

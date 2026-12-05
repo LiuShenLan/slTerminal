@@ -20,6 +20,7 @@ include!("editor_tests/wrap.rs");
 include!("editor_tests/search.rs");
 include!("editor_tests/capabilities.rs");
 include!("editor_tests/interaction.rs");
+include!("editor_tests/pointer.rs");
 
 use super::{
     DocumentEditRequest, DocumentEditResponse, DocumentTextSnapshot, DocumentTextView,

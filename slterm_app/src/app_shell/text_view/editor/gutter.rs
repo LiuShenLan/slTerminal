@@ -110,6 +110,8 @@ impl DocumentTextView {
                         .on_mouse_down(
                             MouseButton::Left,
                             cx.listener(move |view, _, _, cx| {
+                                // 行标点击只打开 Diff；不得继续冒泡到行号槽折叠逻辑。
+                                cx.stop_propagation();
                                 cx.emit(DocumentTextEvent::OpenGitDiff {
                                     line,
                                     side: view.diff_line_side,

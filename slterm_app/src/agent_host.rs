@@ -29,6 +29,16 @@ use crate::ai_hook::{
 };
 use crate::session::AgentSession;
 
+/// 程序身份的来源；可见性只认非 Seed 来源，状态只认 Hook/Screen。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum AgentIdentitySource {
+    SessionSeed,
+    Process,
+    CommandLine,
+    Screen,
+    Hook,
+}
+
 /// 一个 pane 的 agent 宿主状态。
 pub(crate) struct AgentPaneHost {
     pane_id: PaneId,
@@ -40,6 +50,8 @@ pub(crate) struct AgentPaneHost {
     /// hook 反填的会话身份;快照落布局叶的 `agent` 字段,恢复注入据此
     /// 重建 resume 命令。
     session: Option<AgentSession>,
+    /// 程序身份来源；避免命令开始/提示符边界误清更高优先级的身份。
+    program_source: Option<AgentIdentitySource>,
 }
 
 impl AgentPaneHost {
@@ -49,6 +61,7 @@ impl AgentPaneHost {
             activity: AgentActivity::default(),
             program: None,
             session: None,
+            program_source: None,
         }
     }
 
@@ -76,9 +89,11 @@ impl AgentPaneHost {
         self.activity.apply_hook(event);
         if event.kind == AiHookKind::SessionEnd {
             self.program = None;
+            self.program_source = None;
             self.session = None;
         } else {
             self.program = Some(event.source.clone());
+            self.program_source = Some(AgentIdentitySource::Hook);
             if event.session_id.is_some() || event.session_file.is_some() {
                 // 同一会话的后续事件可能只带 id 或只带原生文件:两个缺省
                 // 字段都沿用同来源的既有值,一次半量更新不能抹掉恢复线索。
@@ -107,19 +122,98 @@ impl AgentPaneHost {
     }
 
     /// OSC 133;C 的命令启动边：只有识别为 Agent 的程序才产生工作状态。
+    /// 程序名缺省或非 Agent 时不得清除 Process/Screen/Seed 身份。
     pub(crate) fn command_started(&mut self, program: Option<&str>) {
-        self.program = program
+        let command_agent = program
             .and_then(crate::ai_agents::resolve_agent_kind)
             .map(|agent| agent.slug().to_owned());
-        self.session = None;
-        self.activity.begin_command(self.program.is_some());
+        let has_command_agent = command_agent.is_some();
+        if let Some(slug) = command_agent {
+            self.program = Some(slug);
+            self.program_source = Some(AgentIdentitySource::CommandLine);
+        } else if self.program_source == Some(AgentIdentitySource::CommandLine) {
+            self.program = None;
+            self.program_source = None;
+        }
+        // 进程树已确认的前台 Agent 同样把命令开始视为工作开始；seed 不参与。
+        self.activity
+            .begin_command(has_command_agent || self.has_visible_identity());
     }
 
     /// OSC 133;D 的完成边同时结束前台程序身份。
     pub(crate) fn command_finished(&mut self) {
         self.activity.command_finished();
         self.program = None;
+        self.program_source = None;
         self.session = None;
+    }
+
+    /// 未配对 OSC 133;D 的提示符边界：只清观察性身份，保留进程、seed 与 hook。
+    pub(crate) fn prompt_boundary(&mut self) {
+        if matches!(
+            self.program_source,
+            Some(AgentIdentitySource::CommandLine | AgentIdentitySource::Screen)
+        ) {
+            self.program = None;
+            self.program_source = None;
+        }
+    }
+
+    /// 恢复/注入只提供提示身份；不单独成行，等高优先级来源或进程树确认。
+    pub(crate) fn seed_identity(&mut self, session: &AgentSession) {
+        if self.program.is_none()
+            || matches!(self.program_source, Some(AgentIdentitySource::SessionSeed))
+        {
+            self.program = Some(session.source.clone());
+            self.program_source = Some(AgentIdentitySource::SessionSeed);
+        }
+        self.session = Some(session.clone());
+    }
+
+    /// 进程树扫描结果：只补/清 Process 来源，不覆盖更高优先级来源。
+    pub(crate) fn observe_process_identity(&mut self, program: Option<&str>) -> bool {
+        match program {
+            Some(slug) => {
+                if self.program.is_none()
+                    || matches!(
+                        self.program_source,
+                        Some(AgentIdentitySource::SessionSeed | AgentIdentitySource::Process)
+                    )
+                {
+                    let next = slug.to_owned();
+                    if self.program.as_deref() == Some(next.as_str())
+                        && self.program_source == Some(AgentIdentitySource::Process)
+                    {
+                        return false;
+                    }
+                    self.program = Some(next);
+                    self.program_source = Some(AgentIdentitySource::Process);
+                    return true;
+                }
+                false
+            }
+            None => {
+                if self.program_source == Some(AgentIdentitySource::Process) {
+                    self.program = None;
+                    self.program_source = None;
+                    true
+                } else {
+                    false
+                }
+            }
+        }
+    }
+
+    /// 导航可见性：seed 只是提示，不单独成行。
+    pub(crate) fn has_visible_identity(&self) -> bool {
+        self.program_source
+            .is_some_and(|source| source != AgentIdentitySource::SessionSeed)
+    }
+
+    /// 程序身份来源（诊断与测试）。
+    #[allow(dead_code)]
+    pub(crate) fn program_source(&self) -> Option<AgentIdentitySource> {
+        self.program_source
     }
 
     /// 一次屏幕样本(最近至多 24 行)进仲裁器。身份只在没有 hook 权威时
@@ -141,6 +235,7 @@ impl AgentPaneHost {
                 return false;
             };
             self.program = Some(agent.slug().to_owned());
+            self.program_source = Some(AgentIdentitySource::Screen);
             self.activity.identify(AgentStatusSource::Screen);
             // 身份是导航/徽标可见性的事实，即使状态尚未推进也必须上报变化。
             identified = true;
@@ -216,7 +311,7 @@ impl AgentHub {
     /// 恢复注入:把保存的会话身份放回宿主。hook 到达后照常覆盖/清除。
     pub(crate) fn seed_session(&mut self, pane_id: PaneId, session: AgentSession) {
         if let Some(host) = self.hosts.get_mut(&pane_id) {
-            host.session = Some(session);
+            host.seed_identity(&session);
         }
     }
 
@@ -224,13 +319,21 @@ impl AgentHub {
     /// 的前台程序名(仍可在 claude 上按目录 `--continue`)。
     pub(crate) fn session_agent(&self, pane_id: PaneId) -> Option<AgentSession> {
         let host = self.hosts.get(&pane_id)?;
-        host.session().cloned().or_else(|| {
-            host.program.as_ref().map(|source| AgentSession {
-                source: source.clone(),
-                session_id: None,
-                session_file: None,
+        // 已识别的会话源优先保留原生会话身份；无法识别的残留种子不得压过
+        // 进程树确认的前台 Agent。
+        let recognized_session = host
+            .session()
+            .filter(|session| crate::ai_agents::resolve_agent_kind(&session.source).is_some())
+            .cloned();
+        recognized_session
+            .or_else(|| {
+                host.program.as_ref().map(|source| AgentSession {
+                    source: source.clone(),
+                    session_id: None,
+                    session_file: None,
+                })
             })
-        })
+            .or_else(|| host.session().cloned())
     }
 
     /// 按 pane 读取宿主（关闭守卫、托盘与测试）。
@@ -306,6 +409,24 @@ impl AgentHub {
         if let Some(host) = self.hosts.get_mut(&pane_id) {
             host.activity.reset();
         }
+    }
+
+    /// 未配对 D 的提示符边界。
+    pub(crate) fn prompt_boundary(&mut self, pane_id: PaneId) {
+        if let Some(host) = self.hosts.get_mut(&pane_id) {
+            host.prompt_boundary();
+        }
+    }
+
+    /// 进程树身份回投；扫描失败由调用方保留旧值。
+    pub(crate) fn observe_process_identity(
+        &mut self,
+        pane_id: PaneId,
+        program: Option<&str>,
+    ) -> bool {
+        self.hosts
+            .get_mut(&pane_id)
+            .is_some_and(|host| host.observe_process_identity(program))
     }
 
     /// 屏幕看门狗单步(1 Hz 节奏由 workspace 调度)。无宿主的 pane 静默跳过。
@@ -522,5 +643,117 @@ mod host_tests {
             rule_id: "test.injected".into(),
         })));
         assert_eq!(host.status(), AgentStatus::Blocked);
+    }
+}
+
+#[cfg(test)]
+mod identity_tests {
+    use super::*;
+
+    fn session(source: &str) -> AgentSession {
+        AgentSession {
+            source: source.to_owned(),
+            session_id: None,
+            session_file: None,
+        }
+    }
+
+    #[test]
+    fn seed_identity_is_invisible_until_process_confirms() {
+        let mut hub = AgentHub::new();
+        hub.register(PaneId(11));
+        hub.seed_session(PaneId(11), session("claude"));
+        assert!(!hub.host(PaneId(11)).unwrap().has_visible_identity());
+        assert_eq!(
+            hub.host(PaneId(11)).unwrap().program_source(),
+            Some(AgentIdentitySource::SessionSeed)
+        );
+        assert!(hub.observe_process_identity(PaneId(11), Some("claude")));
+        assert!(hub.host(PaneId(11)).unwrap().has_visible_identity());
+        assert_eq!(
+            hub.host(PaneId(11)).unwrap().program_source(),
+            Some(AgentIdentitySource::Process)
+        );
+    }
+
+    #[test]
+    fn prompt_boundary_clears_observation_but_keeps_process_identity() {
+        let mut hub = AgentHub::new();
+        hub.register(PaneId(12));
+        hub.command_started(PaneId(12), Some("claude"));
+        assert!(hub.host(PaneId(12)).unwrap().has_visible_identity());
+        hub.prompt_boundary(PaneId(12));
+        assert!(!hub.host(PaneId(12)).unwrap().has_visible_identity());
+
+        assert!(hub.observe_process_identity(PaneId(12), Some("claude")));
+        hub.prompt_boundary(PaneId(12));
+        assert!(hub.host(PaneId(12)).unwrap().has_visible_identity());
+        assert_eq!(
+            hub.host(PaneId(12)).unwrap().program_source(),
+            Some(AgentIdentitySource::Process)
+        );
+    }
+
+    #[test]
+    fn command_start_without_program_keeps_process_identity() {
+        let mut hub = AgentHub::new();
+        hub.register(PaneId(13));
+        assert!(hub.observe_process_identity(PaneId(13), Some("claude")));
+        hub.command_started(PaneId(13), None);
+        assert!(hub.host(PaneId(13)).unwrap().has_visible_identity());
+        assert_eq!(
+            hub.host(PaneId(13)).unwrap().program_source(),
+            Some(AgentIdentitySource::Process)
+        );
+    }
+
+    #[test]
+    fn unrecognized_seed_session_does_not_override_process_identity() {
+        let mut hub = AgentHub::new();
+        hub.register(PaneId(16));
+        hub.seed_session(
+            PaneId(16),
+            AgentSession {
+                source: "unknown-cli".to_owned(),
+                session_id: Some("s".to_owned()),
+                session_file: None,
+            },
+        );
+        assert!(hub.observe_process_identity(PaneId(16), Some("claude")));
+        assert_eq!(
+            hub.session_agent(PaneId(16)).map(|session| session.source),
+            Some("claude".to_owned()),
+            "无法识别的种子源不得压过进程身份"
+        );
+    }
+
+    #[test]
+    fn process_identity_marks_command_start_as_working() {
+        let mut hub = AgentHub::new();
+        hub.register(PaneId(15));
+        assert!(hub.observe_process_identity(PaneId(15), Some("claude")));
+        hub.command_started(PaneId(15), None);
+        assert_eq!(
+            hub.host(PaneId(15)).unwrap().activity.status(),
+            AgentStatus::Working,
+            "进程树确认的 Agent 在命令开始后必须进入工作态"
+        );
+        assert_eq!(
+            hub.host(PaneId(15)).unwrap().program_source(),
+            Some(AgentIdentitySource::Process),
+            "无命令行的开始边界不得覆盖进程身份"
+        );
+    }
+
+    #[test]
+    fn higher_priority_identity_is_not_overwritten_by_process_scan() {
+        let mut hub = AgentHub::new();
+        hub.register(PaneId(14));
+        hub.command_started(PaneId(14), Some("claude"));
+        assert!(!hub.observe_process_identity(PaneId(14), Some("codex")));
+        assert_eq!(
+            hub.host(PaneId(14)).unwrap().program_source(),
+            Some(AgentIdentitySource::CommandLine)
+        );
     }
 }

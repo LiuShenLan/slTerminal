@@ -1231,3 +1231,75 @@ impl super::AppRoot {
             .unwrap_or(crate::ai_agents::AgentStatus::Unknown)
     }
 }
+
+#[derive(Default)]
+pub(super) struct AgentHistoryAttributionCache {
+    generation: Option<u64>,
+    by_cwd: std::collections::BTreeMap<String, Option<(ProjectId, String, CanonicalPath)>>,
+    /// 代次内按路径深度降序的根索引，避免每个新 cwd 重复扫描全部项目。
+    roots: Vec<(ProjectId, CanonicalPath)>,
+    names: std::collections::BTreeMap<ProjectId, String>,
+}
+
+impl AgentHistoryAttributionCache {
+    /// 按当前项目事实生成渲染投影；代次变化清空 cwd 记忆化。
+    pub(super) fn derive(
+        &mut self,
+        generation: u64,
+        rows: &[super::agent_history::AgentHistoryRow],
+        projects: &[(ProjectId, CanonicalPath, String)],
+    ) -> Vec<super::agent_history::AgentHistoryEntry> {
+        if self.generation != Some(generation) {
+            self.by_cwd.clear();
+            self.roots = projects
+                .iter()
+                .map(|(id, root, _)| (*id, root.clone()))
+                .collect();
+            self.roots
+                .sort_by_key(|(_, root)| std::cmp::Reverse(root.as_path().components().count()));
+            self.names = projects
+                .iter()
+                .map(|(id, _, name)| (*id, name.clone()))
+                .collect();
+            self.generation = Some(generation);
+        }
+        let roots = &self.roots;
+        let names = &self.names;
+        rows.iter()
+            .map(|row| {
+                let attribution = row.cwd.as_ref().and_then(|cwd| {
+                    self.by_cwd
+                        .entry(slterm_path::lexical_key(cwd.as_path()))
+                        .or_insert_with(|| {
+                            let (id, root) = roots
+                                .iter()
+                                .find(|(_, root)| {
+                                    slterm_path::lexical_covers(root.as_path(), cwd.as_path())
+                                })
+                                .map(|(id, root)| (*id, root.clone()))?;
+                            let name = names.get(&id).cloned().unwrap_or_default();
+                            Some((id, name, root))
+                        })
+                        .clone()
+                });
+                let group = match attribution {
+                    Some((id, name, root)) => {
+                        super::agent_history::HistoryEntryGroup::Project { id, name, root }
+                    }
+                    None => match row.group_root.as_ref() {
+                        Some(root) => super::agent_history::HistoryEntryGroup::Path {
+                            key: super::agent_history::path_group_key(root),
+                            label: super::agent_history::path_group_label(root),
+                            root: root.clone(),
+                        },
+                        None => super::agent_history::HistoryEntryGroup::Unknown,
+                    },
+                };
+                super::agent_history::AgentHistoryEntry {
+                    row: row.clone(),
+                    group,
+                }
+            })
+            .collect()
+    }
+}

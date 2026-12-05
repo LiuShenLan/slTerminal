@@ -23,8 +23,14 @@ function Update-Cwd {
 
 function Send-PrePrompt { Write-Osc 133 A }
 
-function Send-ExitCode($code) {
-    Write-Osc "133;D" $code
+# 只有真实发出过 C 才允许发 D；空提示符重绘与注入命令不得伪造完成边界。
+$global:sltermCommandStarted = $false
+
+function Send-CommandDone($code) {
+    if ($global:sltermCommandStarted) {
+        $global:sltermCommandStarted = $false
+        Write-Osc "133;D" $code
+    }
 }
 
 # 保存原始 prompt，用 OSC 133 包裹
@@ -35,7 +41,7 @@ function prompt {
     $origDollarQuestion = $global:?
     $origLastExitCode = $global:LASTEXITCODE
 
-    Send-ExitCode $origLastExitCode
+    Send-CommandDone $origLastExitCode
     Send-PrePrompt
     Update-Cwd
     # prompt 的返回值由宿主统一显示；把 133;B 拼在提示符返回值之后，
@@ -57,6 +63,7 @@ Set-PSReadLineKeyHandler -Chord Enter -ScriptBlock {
     $cursor = 0
     [Microsoft.PowerShell.PSConsoleReadLine]::GetBufferState([ref]$line, [ref]$cursor)
     if ($line -and $line.Trim()) {
+        $global:sltermCommandStarted = $true
         Write-Osc 133 C
     }
     [Microsoft.PowerShell.PSConsoleReadLine]::AcceptLine()

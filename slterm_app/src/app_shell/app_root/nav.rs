@@ -36,6 +36,16 @@ pub(super) struct NavProjectRow {
     pub(super) agents: Vec<nav_agents::NavAgentRow>,
 }
 
+/// 导航投影跳过原因；只作诊断计数，不进入持久状态。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct NavGateSkips {
+    pub missing_record: usize,
+    pub exited: usize,
+    pub missing_panel: usize,
+    pub missing_host: usize,
+    pub invisible_identity: usize,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum NavFocusRow {
     Project(ProjectId),
@@ -56,6 +66,8 @@ pub(super) struct NavRuntime {
     pub(super) filter: Option<NavFilterState>,
     pub(super) filter_query: String,
     pub(super) scroll: gpui::ScrollHandle,
+    /// 待项目批次就绪后应用的持久滚动偏移。
+    pub(super) restoring_scroll: Option<f64>,
     /// 下一次渲染请求把活动行滚入可见；成功后清除，避免锁住用户滚动。
     pub(super) scroll_active: bool,
 }
@@ -100,6 +112,7 @@ impl NavRuntime {
             filter: None,
             filter_query: String::new(),
             scroll: gpui::ScrollHandle::new(),
+            restoring_scroll: None,
             scroll_active: false,
         }
     }
@@ -108,7 +121,13 @@ impl NavRuntime {
 impl SideView {
     pub(super) fn ensure_nav(&mut self) {
         if self.nav.is_none() {
-            self.nav = Some(NavRuntime::new());
+            let restored = match &self.state {
+                slterm_sidebar::SideViewState::Nav(nav) => Some(nav.scroll()),
+                _ => None,
+            };
+            let mut runtime = NavRuntime::new();
+            runtime.restoring_scroll = restored.filter(|scroll| *scroll > 0.0);
+            self.nav = Some(runtime);
         }
     }
 
@@ -120,6 +139,11 @@ impl SideView {
         let Some(runtime) = &mut self.nav else {
             return;
         };
+        let previous_active = runtime
+            .projects
+            .iter()
+            .find(|project| project.active)
+            .map(|project| project.id);
         runtime.projects = projects
             .into_iter()
             .map(|project| NavProjectRow {
@@ -139,7 +163,14 @@ impl SideView {
         }) {
             runtime.rename = None;
         }
-        runtime.scroll_active = true;
+        let next_active = runtime
+            .projects
+            .iter()
+            .find(|project| project.active)
+            .map(|project| project.id);
+        // 仅在活跃项目变化/首次装载时把活动行滚入视野；状态/标题刷新
+        // 不得抢回用户滚动位置。过滤变化由 nav_set_filter 单独触发。
+        runtime.scroll_active = previous_active != next_active;
         cx.notify();
     }
 
@@ -364,6 +395,29 @@ impl SideView {
     }
 
     /// 导航方向键、Home/End 与 Enter；过滤或重命名输入聚焦时不抢占按键。
+    /// Escape：先清过滤，再取消重命名；不会关闭导航视图。
+    pub(super) fn nav_escape(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        let has_query = self
+            .nav
+            .as_ref()
+            .is_some_and(|runtime| !runtime.filter_query.trim().is_empty());
+        if has_query {
+            let input = self
+                .nav
+                .as_ref()
+                .and_then(|runtime| runtime.filter.as_ref())
+                .map(|filter| filter.input.clone());
+            if let Some(input) = input {
+                input.update(cx, |state, cx| {
+                    state.set_value(String::new(), window, cx);
+                });
+            }
+            self.nav_set_filter(String::new(), cx);
+        } else {
+            self.nav_cancel_rename(cx);
+        }
+    }
+
     pub(super) fn nav_key_down(
         &mut self,
         event: &gpui::KeyDownEvent,
@@ -487,78 +541,6 @@ impl SideView {
 }
 
 /// 历史归属派生缓存：按项目快照代次与词法 cwd 键记忆化，代次变化立即失效。
-#[derive(Default)]
-pub(super) struct AgentHistoryAttributionCache {
-    generation: Option<u64>,
-    by_cwd: std::collections::BTreeMap<String, Option<(ProjectId, String, CanonicalPath)>>,
-    /// 代次内按路径深度降序的根索引，避免每个新 cwd 重复扫描全部项目。
-    roots: Vec<(ProjectId, CanonicalPath)>,
-    names: std::collections::BTreeMap<ProjectId, String>,
-}
-
-impl AgentHistoryAttributionCache {
-    /// 按当前项目事实生成渲染投影；代次变化清空 cwd 记忆化。
-    pub(super) fn derive(
-        &mut self,
-        generation: u64,
-        rows: &[super::agent_history::AgentHistoryRow],
-        projects: &[(ProjectId, CanonicalPath, String)],
-    ) -> Vec<super::agent_history::AgentHistoryEntry> {
-        if self.generation != Some(generation) {
-            self.by_cwd.clear();
-            self.roots = projects
-                .iter()
-                .map(|(id, root, _)| (*id, root.clone()))
-                .collect();
-            self.roots
-                .sort_by_key(|(_, root)| std::cmp::Reverse(root.as_path().components().count()));
-            self.names = projects
-                .iter()
-                .map(|(id, _, name)| (*id, name.clone()))
-                .collect();
-            self.generation = Some(generation);
-        }
-        let roots = &self.roots;
-        let names = &self.names;
-        rows.iter()
-            .map(|row| {
-                let attribution = row.cwd.as_ref().and_then(|cwd| {
-                    self.by_cwd
-                        .entry(slterm_path::lexical_key(cwd.as_path()))
-                        .or_insert_with(|| {
-                            let (id, root) = roots
-                                .iter()
-                                .find(|(_, root)| {
-                                    slterm_path::lexical_covers(root.as_path(), cwd.as_path())
-                                })
-                                .map(|(id, root)| (*id, root.clone()))?;
-                            let name = names.get(&id).cloned().unwrap_or_default();
-                            Some((id, name, root))
-                        })
-                        .clone()
-                });
-                let group = match attribution {
-                    Some((id, name, root)) => {
-                        super::agent_history::HistoryEntryGroup::Project { id, name, root }
-                    }
-                    None => match row.group_root.as_ref() {
-                        Some(root) => super::agent_history::HistoryEntryGroup::Path {
-                            key: super::agent_history::path_group_key(root),
-                            label: super::agent_history::path_group_label(root),
-                            root: root.clone(),
-                        },
-                        None => super::agent_history::HistoryEntryGroup::Unknown,
-                    },
-                };
-                super::agent_history::AgentHistoryEntry {
-                    row: row.clone(),
-                    group,
-                }
-            })
-            .collect()
-    }
-}
-
 impl AppRoot {
     /// 项目列表同步：名称与活跃项来自唯一快照。
     pub(super) fn sync_nav_projects(&mut self, cx: &mut Context<'_, Self>) {
@@ -576,6 +558,7 @@ impl AppRoot {
             return;
         };
         let active = self.snapshot.registry().active();
+        let mut skips = NavGateSkips::default();
         let projects = self
             .snapshot
             .registry()
@@ -600,19 +583,53 @@ impl AppRoot {
                         let ViewKey::Terminal { terminal_id, .. } = view_key else {
                             return None;
                         };
-                        let record = self.snapshot.terminal(*terminal_id)?;
+                        let Some(record) = self.snapshot.terminal(*terminal_id) else {
+                            skips.missing_record += 1;
+                            return None;
+                        };
                         if record.run_intent() == RunIntent::Exited {
+                            skips.exited += 1;
                             return None;
                         }
-                        let panel_id = self.panel_for_view(project_id, view_key, cx).ok()?;
-                        let host = self
-                            .agents
-                            .host(crate::gpui_terminal::PaneId(panel_id.sequence()))?;
-                        host.program()?;
+                        let Ok(panel_id) = self.panel_for_view(project_id, view_key, cx) else {
+                            skips.missing_panel += 1;
+                            return None;
+                        };
+                        let (visible, program) = {
+                            let Some(host) = self
+                                .agents
+                                .host(crate::gpui_terminal::PaneId(panel_id.sequence()))
+                            else {
+                                skips.missing_host += 1;
+                                return None;
+                            };
+                            // Seed 只是恢复提示，不单独成行；Process/命令边界/hook/屏幕任一可见。
+                            (
+                                host.has_visible_identity(),
+                                host.program().map(str::to_owned),
+                            )
+                        };
+                        if !visible {
+                            skips.invisible_identity += 1;
+                            return None;
+                        }
+                        let kind = program
+                            .as_deref()
+                            .and_then(crate::ai_agents::resolve_agent_kind);
+                        let title = if self.terminal_has_display_title(project_id, *terminal_id, cx)
+                        {
+                            self.tab_display_title(view_key, &terminal_views, cx)
+                        } else {
+                            kind.map(|kind| kind.display_name().to_owned())
+                                .unwrap_or_else(|| {
+                                    self.tab_display_title(view_key, &terminal_views, cx)
+                                })
+                        };
                         Some(NavAgentRow {
                             terminal_id: *terminal_id,
-                            title: self.tab_display_title(view_key, &terminal_views, cx),
+                            title,
                             status: self.terminal_agent_status(*terminal_id, cx),
+                            kind,
                         })
                     })
                     .collect();
@@ -630,10 +647,16 @@ impl AppRoot {
                 }
             })
             .collect::<Vec<_>>();
+        self.nav_gate_skips = skips;
         view.update(cx, |view, cx| {
             view.ensure_nav();
             view.nav_set_projects(projects, cx);
         });
+    }
+
+    #[cfg(all(test, feature = "gpui-test-support"))]
+    pub(super) fn nav_gate_skips_for_test(&self) -> super::nav::NavGateSkips {
+        self.nav_gate_skips
     }
 
     /// 导航激活入口：与命令目录共用同一激活链。

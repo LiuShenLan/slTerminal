@@ -83,7 +83,9 @@ impl AgentActivity {
         self.owner.as_ref().and_then(|owner| owner.pid)
     }
     pub fn allows_screen(&self) -> bool {
-        !self.command_ended && self.coverage != HookCoverage::Lifecycle
+        // 命令结束只关闭迟到 hook 的受理，不关闭屏幕观察：新 Agent 可能由
+        // 注入、恢复或无 hook 启动，屏幕看门狗必须在提示符之后继续工作。
+        self.coverage != HookCoverage::Lifecycle
     }
 
     pub fn reset(&mut self) {

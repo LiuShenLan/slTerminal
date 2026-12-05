@@ -19,6 +19,7 @@ pub(super) struct NavAgentRow {
     pub(super) terminal_id: TerminalId,
     pub(super) title: String,
     pub(super) status: crate::ai_agents::AgentStatus,
+    pub(super) kind: Option<crate::ai_agents::AgentKind>,
 }
 
 pub(super) struct NavProjectSync {
@@ -48,6 +49,7 @@ pub(super) fn visible_projects(
             .filter(|(_, agent)| {
                 query.is_empty()
                     || super::nav_header::nav_row_matches(&agent.title, query)
+                    || agent.kind.is_some_and(|kind| kind_matches(kind, query))
                     || status_matches(agent.status, query, language)
             })
             .map(|(index, _)| index)
@@ -63,6 +65,16 @@ pub(super) fn visible_projects(
         rows.push((project_index, agents));
     }
     rows
+}
+
+/// CLI 身份过滤：显示名、slug 与别名等价。
+fn kind_matches(kind: crate::ai_agents::AgentKind, query: &str) -> bool {
+    super::nav_header::nav_row_matches(kind.display_name(), query)
+        || super::nav_header::nav_row_matches(kind.slug(), query)
+        || kind
+            .aliases()
+            .iter()
+            .any(|alias| super::nav_header::nav_row_matches(alias, query))
 }
 
 /// 状态词过滤：英文 slug 与当前语言的状态标签等价。
@@ -173,6 +185,21 @@ pub(super) fn render_agent_row(
                 view.nav_activate_agent(terminal_id, window, cx);
             }),
         );
+    let logo = agent
+        .kind
+        .and_then(crate::app_shell::assets::agent_logo_path);
+    row = row.child(
+        div()
+            .id(("nav-agent-logo", project_index * 10_000 + agent_index))
+            .debug_selector(move || format!("nav-agent-logo-{project_index}-{agent_index}"))
+            .w(ui::px(14.0))
+            .h(ui::px(14.0))
+            .flex_shrink_0()
+            .child(super::agent_files_render::agent_logo(
+                logo,
+                cx.theme().muted_foreground,
+            )),
+    );
     match status_badge(agent.status, project_index, agent_index, cx) {
         Some(badge) => row = row.child(badge),
         None => {
@@ -197,6 +224,7 @@ mod tests {
             terminal_id: TerminalId::from_str("018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0e2a").unwrap(),
             title: title.to_owned(),
             status: crate::ai_agents::AgentStatus::Working,
+            kind: None,
         }
     }
 

@@ -3,22 +3,20 @@
 use crate::app_shell::ui_scale as ui;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    Context, InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton, ParentElement as _,
-    StatefulInteractiveElement as _, Styled as _, anchored, deferred, div,
+    Context, Focusable as _, InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton,
+    ParentElement as _, StatefulInteractiveElement as _, Styled as _, div,
 };
 use gpui_component::ActiveTheme as _;
 use gpui_component::input::Input;
-use slterm_path::CanonicalPath;
-use slterm_settings::AgentRootCapabilities;
 use slterm_sidebar::{DirectoryStatus, FileTreeEntryKind};
 
-use super::agent_files::{AgentFilesInputKind, AgentFilesMenu};
+use super::agent_files::AgentFilesInputKind;
 use super::side_view::SideView;
 use crate::app_shell::theme::SidebarColors as _;
 use crate::i18n::Message;
 
 /// Agent 品牌 Logo：登记资产优先，缺失或自定义根回退通用机器人图标。
-fn agent_logo(path: Option<&'static str>, color: gpui::Hsla) -> gpui::AnyElement {
+pub(super) fn agent_logo(path: Option<&'static str>, color: gpui::Hsla) -> gpui::AnyElement {
     if let Some(path) = path {
         return gpui::svg()
             .path(path)
@@ -42,6 +40,13 @@ pub(super) fn render_agent_files(
         return div().size_full().into_any_element();
     };
     let language = cx.global::<crate::app_shell::config::Settings>().language;
+    // 行内输入每帧确保持有焦点；焦点丢失由订阅收合草稿。
+    if let Some(input) = runtime.inline_input.as_ref() {
+        let handle = input.input.read(cx).focus_handle(cx);
+        if !handle.is_focused(window) {
+            window.focus(&handle, cx);
+        }
+    }
     let scroll_handle = runtime.scroll_handle.clone();
     let filter_input = runtime.filter_input.clone();
     let missing_entries = runtime.missing_roots().cloned().collect::<Vec<_>>();
@@ -69,6 +74,7 @@ pub(super) fn render_agent_files(
             (
                 root.root_id,
                 root.display_name.clone(),
+                root.path.clone(),
                 root.expanded,
                 hidden_top_level,
                 raw_top_level,
@@ -90,18 +96,28 @@ pub(super) fn render_agent_files(
         .collect::<Vec<_>>();
     let selected = runtime.selected.clone();
     let multi_selection = runtime.multi_selection.clone();
+    let inline_input = runtime
+        .inline_input
+        .as_ref()
+        .map(|input| input.input.clone());
+    let inline_rename = runtime
+        .inline_input
+        .as_ref()
+        .filter(|input| input.kind == AgentFilesInputKind::Rename)
+        .and_then(|input| input.target.clone());
+    let inline_create = runtime
+        .inline_input
+        .as_ref()
+        .filter(|input| input.kind != AgentFilesInputKind::Rename)
+        .map(|input| {
+            (
+                input.root_id,
+                input.directory.clone(),
+                input.kind == AgentFilesInputKind::NewFolder,
+            )
+        });
     let has_error = runtime.error.is_some();
     let notice = runtime.notice;
-    let clipboard_available = view
-        .root_handle
-        .as_ref()
-        .and_then(|root| root.upgrade())
-        .is_some_and(|root| root.read(cx).file_clipboard.is_some());
-    let busy = view
-        .root_handle
-        .as_ref()
-        .and_then(|root| root.upgrade())
-        .is_some_and(|root| root.read(cx).file_operations_busy());
 
     let mut panel = div()
         .id("agent-files-panel")
@@ -192,451 +208,6 @@ pub(super) fn render_agent_files(
         );
     }
 
-    if runtime.menu.is_some() {
-        // 右键默认焦点可能落回行元素；菜单每帧确保自己持有键盘焦点。
-        if let Some(handle) = &runtime.menu_focus
-            && !handle.is_focused(window)
-        {
-            window.focus(handle, cx);
-        }
-        let mut menu_panel = div()
-            .px_2()
-            .py_1()
-            .flex()
-            .flex_col()
-            .gap_1()
-            .border_1()
-            .border_color(cx.theme().border)
-            .debug_selector(|| "agent-files-menu".to_owned())
-            // 菜单内点击不冒泡到侧栏根，避免按钮刚打开输入态就被关闭。
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation());
-        match runtime.menu.as_ref() {
-            Some(AgentFilesMenu::Actions {
-                root_id,
-                path,
-                kind,
-            }) => {
-                let root_id = *root_id;
-                let path = path.clone();
-                let kind = *kind;
-                let capabilities = runtime
-                    .root_for_id(root_id)
-                    .map(|root| root.capabilities)
-                    .unwrap_or(AgentRootCapabilities::READ_ONLY);
-                let name = path
-                    .as_path()
-                    .file_name()
-                    .map(|name| name.to_string_lossy().into_owned())
-                    .unwrap_or_else(|| path.as_path().to_string_lossy().into_owned());
-                menu_panel = menu_panel.child(
-                    div()
-                        .text_xs()
-                        .text_color(cx.theme().foreground)
-                        .child(name),
-                );
-                if busy {
-                    menu_panel = menu_panel.child(
-                        div()
-                            .text_xs()
-                            .text_color(cx.theme().muted_foreground)
-                            .debug_selector(|| "agent-files-menu-busy".to_owned())
-                            .child(language.text(Message::SidebarFileOperationBusy)),
-                    );
-                }
-                let mut actions = div().flex().flex_wrap().gap_2();
-                let button = |id: &'static str, label: Message| {
-                    div()
-                        .id(gpui::ElementId::Name(id.into()))
-                        .debug_selector(move || id.to_owned())
-                        .px_1()
-                        .text_xs()
-                        .cursor_pointer()
-                        .text_color(cx.theme().accent)
-                        .child(language.text(label))
-                };
-                if matches!(kind, FileTreeEntryKind::File | FileTreeEntryKind::LinkFile) {
-                    let open_path = path.clone();
-                    actions = actions.child(
-                        button("agent-files-menu-open", Message::SidebarAgentMenuOpen)
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(move |view, _, window, cx| {
-                                    view.agent_files_open_at(&open_path, window, cx);
-                                    view.agent_files_close_menu(cx);
-                                }),
-                            ),
-                    );
-                }
-                let terminal_allowed = capabilities.allows_terminal();
-                let terminal_cwd = if kind.is_broken() {
-                    None
-                } else if kind.is_directory() {
-                    Some(path.clone())
-                } else {
-                    path.as_path()
-                        .parent()
-                        .and_then(|parent| CanonicalPath::new(parent.to_path_buf()).ok())
-                };
-                if let Some(cwd) = terminal_cwd {
-                    let mut item = button(
-                        "agent-files-menu-open-terminal",
-                        Message::SidebarAgentMenuOpenTerminal,
-                    );
-                    if terminal_allowed {
-                        item = item.on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(move |view, _, window, cx| {
-                                view.agent_files_open_terminal(root_id, cwd.clone(), window, cx);
-                            }),
-                        );
-                    } else {
-                        item = item.text_color(cx.theme().muted_foreground);
-                    }
-                    actions = actions.child(item);
-                }
-                let write_allowed = capabilities.allows_write();
-                if kind.is_directory() {
-                    for (input_kind, id, label) in [
-                        (
-                            AgentFilesInputKind::NewFile,
-                            "agent-files-menu-new-file",
-                            Message::SidebarAgentMenuNewFile,
-                        ),
-                        (
-                            AgentFilesInputKind::NewFolder,
-                            "agent-files-menu-new-folder",
-                            Message::SidebarAgentMenuNewFolder,
-                        ),
-                    ] {
-                        let mut item = button(id, label);
-                        if write_allowed && !busy {
-                            let directory = path.clone();
-                            item = item.on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(move |view, _, window, cx| {
-                                    view.agent_files_begin_input(
-                                        input_kind,
-                                        root_id,
-                                        directory.clone(),
-                                        None,
-                                        window,
-                                        cx,
-                                    );
-                                }),
-                            );
-                        } else {
-                            item = item.text_color(cx.theme().muted_foreground);
-                        }
-                        actions = actions.child(item);
-                    }
-                }
-                let mut rename = button("agent-files-menu-rename", Message::SidebarAgentMenuRename);
-                if write_allowed && !busy {
-                    let target = path.clone();
-                    rename = rename.on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |view, _, window, cx| {
-                            view.agent_files_begin_input(
-                                AgentFilesInputKind::Rename,
-                                root_id,
-                                target
-                                    .as_path()
-                                    .parent()
-                                    .and_then(|parent| {
-                                        CanonicalPath::new(parent.to_path_buf()).ok()
-                                    })
-                                    .unwrap_or_else(|| target.clone()),
-                                Some(target.clone()),
-                                window,
-                                cx,
-                            );
-                        }),
-                    );
-                } else {
-                    rename = rename.text_color(cx.theme().muted_foreground);
-                }
-                actions = actions.child(rename);
-                let create_targets = runtime.action_targets(&path);
-                let delete_targets = create_targets.clone();
-                let mut delete_item =
-                    button("agent-files-menu-delete", Message::SidebarAgentMenuDelete);
-                if write_allowed && !busy {
-                    delete_item = delete_item.on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |view, _, _, cx| {
-                            view.agent_files_confirm_delete(delete_targets.clone(), cx);
-                        }),
-                    );
-                } else {
-                    delete_item = delete_item.text_color(cx.theme().muted_foreground);
-                }
-                actions = actions.child(delete_item);
-                // 复制/剪切属于剪贴板，只要求源可读。
-                for (id, label, cut) in [
-                    (
-                        "agent-files-menu-copy",
-                        Message::SidebarAgentMenuCopy,
-                        false,
-                    ),
-                    ("agent-files-menu-cut", Message::SidebarAgentMenuCut, true),
-                ] {
-                    let targets = create_targets.clone();
-                    let mut item = button(id, label);
-                    if busy {
-                        item = item.text_color(cx.theme().muted_foreground);
-                    } else {
-                        item = item.on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(move |view, _, _, cx| {
-                                view.agent_files_copy_targets(targets.clone(), cut, cx);
-                            }),
-                        );
-                    }
-                    actions = actions.child(item);
-                }
-                if clipboard_available {
-                    let paste_dir = if kind.is_directory() {
-                        Some(path.clone())
-                    } else {
-                        path.as_path()
-                            .parent()
-                            .and_then(|parent| CanonicalPath::new(parent.to_path_buf()).ok())
-                    };
-                    if let Some(directory) = paste_dir {
-                        let mut paste =
-                            button("agent-files-menu-paste", Message::SidebarAgentMenuPaste);
-                        if write_allowed && !busy {
-                            paste = paste.on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(move |view, _, window, cx| {
-                                    view.agent_files_paste(root_id, directory.clone(), window, cx);
-                                }),
-                            );
-                        } else {
-                            paste = paste.text_color(cx.theme().muted_foreground);
-                        }
-                        actions = actions.child(paste);
-                    }
-                }
-                let copy_paths = path.clone();
-                actions = actions.child(
-                    button(
-                        "agent-files-menu-copy-path",
-                        Message::SidebarAgentMenuCopyPath,
-                    )
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |view, _, _, cx| {
-                            view.agent_files_copy_path(&copy_paths, cx);
-                            view.agent_files_close_menu(cx);
-                        }),
-                    ),
-                );
-                menu_panel = menu_panel.child(actions);
-                if !write_allowed {
-                    menu_panel = menu_panel.child(
-                        div()
-                            .text_xs()
-                            .text_color(cx.theme().muted_foreground)
-                            .debug_selector(|| "agent-files-menu-write-denied".to_owned())
-                            .child(language.text(Message::SidebarAgentMenuWriteDenied)),
-                    );
-                }
-                if !terminal_allowed {
-                    menu_panel = menu_panel.child(
-                        div()
-                            .text_xs()
-                            .text_color(cx.theme().muted_foreground)
-                            .debug_selector(|| "agent-files-menu-terminal-denied".to_owned())
-                            .child(language.text(Message::SidebarAgentMenuTerminalDenied)),
-                    );
-                }
-            }
-            Some(AgentFilesMenu::Input(input)) => {
-                let title = match input.kind {
-                    AgentFilesInputKind::NewFile => Message::SidebarAgentMenuNewFile,
-                    AgentFilesInputKind::NewFolder => Message::SidebarAgentMenuNewFolder,
-                    AgentFilesInputKind::Rename => Message::SidebarAgentMenuRename,
-                };
-                let input_entity = input.input.clone();
-                menu_panel = menu_panel
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(cx.theme().foreground)
-                            .child(language.text(title)),
-                    )
-                    .child(
-                        div()
-                            .w(ui::px(220.0))
-                            .debug_selector(|| "agent-files-menu-input".to_owned())
-                            .child(Input::new(&input_entity)),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .id("agent-files-menu-save")
-                                    .debug_selector(|| "agent-files-menu-save".to_owned())
-                                    .text_xs()
-                                    .cursor_pointer()
-                                    .text_color(cx.theme().accent)
-                                    .child(language.text(Message::SidebarAgentConfirm))
-                                    .on_mouse_down(
-                                        MouseButton::Left,
-                                        cx.listener(move |view, _, window, cx| {
-                                            view.agent_files_commit_input(window, cx);
-                                        }),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .id("agent-files-menu-cancel")
-                                    .debug_selector(|| "agent-files-menu-cancel".to_owned())
-                                    .text_xs()
-                                    .cursor_pointer()
-                                    .text_color(cx.theme().foreground)
-                                    .child(language.text(Message::SidebarAgentCancel))
-                                    .on_mouse_down(
-                                        MouseButton::Left,
-                                        cx.listener(move |view, _, _, cx| {
-                                            view.agent_files_close_menu(cx);
-                                        }),
-                                    ),
-                            ),
-                    );
-            }
-            Some(AgentFilesMenu::ConfirmDelete { targets }) => {
-                let count = targets.len().to_string();
-                menu_panel = menu_panel
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(cx.theme().foreground)
-                            .child(language.text(Message::SidebarAgentConfirmDeleteTitle)),
-                    )
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(language.text(Message::SidebarAgentConfirmDeleteBody)),
-                    )
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(count),
-                    )
-                    .children(targets.iter().enumerate().map(|(index, target)| {
-                        let name = target
-                            .path
-                            .as_path()
-                            .file_name()
-                            .map(|name| name.to_string_lossy().into_owned())
-                            .unwrap_or_else(|| target.path.as_path().display().to_string());
-                        let dir = target
-                            .path
-                            .as_path()
-                            .parent()
-                            .map(|dir| dir.display().to_string())
-                            .unwrap_or_default();
-                        let label = language.format(
-                            Message::SidebarAgentConfirmDeleteTarget,
-                            &[("name", &name), ("dir", &dir)],
-                        );
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap_1()
-                            .child(
-                                div()
-                                    .debug_selector(move || {
-                                        format!("agent-files-menu-delete-target-{index}")
-                                    })
-                                    .text_xs()
-                                    .text_color(cx.theme().muted_foreground)
-                                    .child(format!("{} · {}", target.root_name, label)),
-                            )
-                            .when(target.is_dir, |element| {
-                                element.child(
-                                    div()
-                                        .debug_selector(move || {
-                                            format!("agent-files-menu-delete-dir-{index}")
-                                        })
-                                        .text_xs()
-                                        .text_color(cx.theme().danger)
-                                        .child(
-                                            language
-                                                .text(Message::SidebarAgentConfirmDeleteDirectory),
-                                        ),
-                                )
-                            })
-                    }))
-                    .child(
-                        div()
-                            .flex()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .id("agent-files-menu-confirm")
-                                    .debug_selector(|| "agent-files-menu-confirm".to_owned())
-                                    .text_xs()
-                                    .cursor_pointer()
-                                    .text_color(cx.theme().danger)
-                                    .child(language.text(Message::SidebarAgentConfirm))
-                                    .on_mouse_down(
-                                        MouseButton::Left,
-                                        cx.listener(move |view, _, window, cx| {
-                                            view.agent_files_commit_delete(window, cx);
-                                        }),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .id("agent-files-menu-cancel")
-                                    .debug_selector(|| "agent-files-menu-cancel".to_owned())
-                                    .text_xs()
-                                    .cursor_pointer()
-                                    .text_color(cx.theme().foreground)
-                                    .child(language.text(Message::SidebarAgentCancel))
-                                    .on_mouse_down(
-                                        MouseButton::Left,
-                                        cx.listener(move |view, _, _, cx| {
-                                            view.agent_files_close_menu(cx);
-                                        }),
-                                    ),
-                            ),
-                    );
-            }
-            None => {}
-        }
-        // 菜单锚定右键位置并提升到窗口层；不再插入列表前的侧栏顶部。
-        let anchor = runtime
-            .menu_position
-            .unwrap_or_else(|| gpui::point(ui::px(8.0), ui::px(22.0)));
-        let focus_handle = runtime.menu_focus.clone();
-        panel = panel.child(
-            deferred(
-                anchored()
-                    .snap_to_window_with_margin(ui::px(8.0))
-                    .position(anchor)
-                    .child(menu_panel.when_some(focus_handle, |element, handle| {
-                        element.track_focus(&handle).on_key_down(cx.listener(
-                            |view, event: &KeyDownEvent, _, cx| {
-                                if event.keystroke.key == "escape" {
-                                    view.agent_files_close_menu(cx);
-                                }
-                            },
-                        ))
-                    })),
-            )
-            .with_priority(1),
-        );
-    }
-
     let mut list = div()
         .id("agent-files-list")
         .flex()
@@ -646,6 +217,12 @@ pub(super) fn render_agent_files(
         .overflow_y_scroll()
         .track_scroll(&scroll_handle)
         .debug_selector(|| "agent-files-list".to_owned())
+        .on_mouse_down(
+            MouseButton::Right,
+            cx.listener(|view, event: &gpui::MouseDownEvent, window, cx| {
+                view.agent_files_open_blank_menu(event.position, window, cx);
+            }),
+        )
         .text_sm();
 
     if has_error {
@@ -687,8 +264,10 @@ pub(super) fn render_agent_files(
                 .child(language.text(Message::SidebarAgentNoReadableRoots)),
         );
     }
-    for (root_index, (root_id, display_name, expanded, hidden, raw_top_level, rows, status)) in
-        roots.into_iter().enumerate()
+    for (
+        root_index,
+        (root_id, display_name, root_path, expanded, hidden, raw_top_level, rows, status),
+    ) in roots.into_iter().enumerate()
     {
         let hidden_label = (hidden > 0).then(|| {
             let count = hidden.to_string();
@@ -696,6 +275,7 @@ pub(super) fn render_agent_files(
         });
         let logo = crate::app_shell::assets::builtin_agent_kind(root_id)
             .and_then(crate::app_shell::assets::agent_logo_path);
+        let root_menu_path = root_path.clone();
         list = list.child(
             div()
                 .id(("agent-files-root", root_index))
@@ -710,6 +290,20 @@ pub(super) fn render_agent_files(
                     MouseButton::Left,
                     cx.listener(move |view, _, _, cx| {
                         view.agent_files_toggle_root(root_id, cx);
+                    }),
+                )
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |view, event: &gpui::MouseDownEvent, window, cx| {
+                        cx.stop_propagation();
+                        view.agent_files_open_menu(
+                            root_id,
+                            root_menu_path.clone(),
+                            FileTreeEntryKind::Directory,
+                            event.position,
+                            window,
+                            cx,
+                        );
                     }),
                 )
                 .child(agent_logo(logo, cx.theme().foreground))
@@ -729,6 +323,13 @@ pub(super) fn render_agent_files(
         );
         if !expanded {
             continue;
+        }
+        if let Some(input) = inline_input.as_ref()
+            && let Some((create_root, directory, folder)) = inline_create.as_ref()
+            && *create_root == root_id
+            && *directory == root_path
+        {
+            list = list.child(agent_files_inline_row(input, *folder, cx));
         }
         if rows.is_empty() && scanning {
             // 根扫描中显示行内占位，不留无说明空白，也不冒充空目录。
@@ -838,6 +439,7 @@ pub(super) fn render_agent_files(
                             if event.modifiers.control || event.modifiers.platform {
                                 view.agent_files_toggle_multi(&left_path, cx);
                             } else if event.click_count >= 2 {
+                                view.agent_files_clear_multi_selection(cx);
                                 view.agent_files_open_at(&left_path, window, cx);
                             } else {
                                 view.agent_files_activate_path(&left_path, cx);
@@ -847,6 +449,7 @@ pub(super) fn render_agent_files(
                     .on_mouse_down(
                         MouseButton::Right,
                         cx.listener(move |view, event: &gpui::MouseDownEvent, window, cx| {
+                            cx.stop_propagation();
                             view.agent_files_open_menu(
                                 root_id,
                                 right_path.clone(),
@@ -857,18 +460,29 @@ pub(super) fn render_agent_files(
                             );
                         }),
                     )
-                    .child(
+                    .child({
+                        let editing = inline_rename.as_ref() == Some(&path);
                         div()
                             .flex_grow(1.0)
                             .min_w_0()
                             .flex()
                             .debug_selector(move || arrow_selector.clone())
-                            .child(super::sidebar_ui::truncated_label(
-                                format!("agent-files-label-{root_index}-{row_index}"),
-                                label,
-                                Some(tooltip),
-                            )),
-                    )
+                            .when_some(
+                                inline_input.as_ref().filter(|_| editing),
+                                |element, input| {
+                                    element
+                                        .debug_selector(|| "agent-files-menu-input".to_owned())
+                                        .child(Input::new(input))
+                                },
+                            )
+                            .when(!editing, |element| {
+                                element.child(super::sidebar_ui::truncated_label(
+                                    format!("agent-files-label-{root_index}-{row_index}"),
+                                    label,
+                                    Some(tooltip),
+                                ))
+                            })
+                    })
                     .when_some(unreadable, |element, text| {
                         element.child(
                             div()
@@ -891,6 +505,13 @@ pub(super) fn render_agent_files(
                         )
                     }),
             );
+            if let Some(input) = inline_input.as_ref()
+                && let Some((create_root, directory, folder)) = inline_create.as_ref()
+                && *create_root == root_id
+                && *directory == path
+            {
+                list = list.child(agent_files_inline_row(input, *folder, cx));
+            }
         }
     }
 
@@ -1010,19 +631,180 @@ pub(super) fn render_agent_files(
             );
     }
 
-    let menu_open = view
-        .agent_files
-        .as_ref()
-        .is_some_and(|runtime| runtime.menu.is_some());
-    let mut panel = panel.child(list).child(rescan);
-    if menu_open {
-        // 菜单打开时点击侧栏其它位置即收起；菜单内部已阻止冒泡。
-        panel = panel.on_mouse_down(
-            MouseButton::Left,
-            cx.listener(|view, _: &gpui::MouseDownEvent, _, cx| {
-                view.agent_files_close_menu(cx);
-            }),
-        );
-    }
+    let panel = panel.child(list).child(rescan);
     panel.into_any_element()
+}
+
+/// 行内新建输入行：与树行同高，Enter 提交由输入实体订阅。
+fn agent_files_inline_row(
+    input: &gpui::Entity<gpui_component::input::InputState>,
+    folder: bool,
+    cx: &Context<'_, SideView>,
+) -> gpui::AnyElement {
+    let marker = if folder { "▸ " } else { "" };
+    div()
+        .h(ui::px(22.0))
+        .pl(ui::px(16.0))
+        .flex()
+        .items_center()
+        .gap_1()
+        .debug_selector(|| "agent-files-menu-input".to_owned())
+        .text_color(cx.theme().foreground)
+        .child(marker)
+        .child(div().flex_grow(1.0).child(Input::new(input)))
+        .into_any_element()
+}
+
+/// Agent 文件删除确认面：逐项列出根名、名称、目录与目录回收站提示。
+pub(crate) fn render_agent_files_delete_confirm(
+    root: &super::AppRoot,
+    window: &mut gpui::Window,
+    cx: &mut Context<'_, super::AppRoot>,
+) -> Option<gpui::AnyElement> {
+    let confirm = root.agent_files_delete_confirm.as_ref()?;
+    let language = cx.global::<crate::app_shell::config::Settings>().language;
+    let danger = cx.theme().danger;
+    let focus = confirm.focus_handle.clone();
+    if !focus.is_focused(window) {
+        window.focus(&focus, cx);
+    }
+    let count = confirm.targets.len().to_string();
+    Some(
+        div()
+            .absolute()
+            .inset_0()
+            .occlude()
+            .track_focus(&focus)
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_key_down(cx.listener(|root, event: &KeyDownEvent, _window, cx| {
+                if event.keystroke.key == "escape" {
+                    root.agent_files_delete_confirm_cancel(cx);
+                }
+            }))
+            .bg(cx.theme().background.opacity(0.7))
+            .debug_selector(|| "agent-files-delete-dialog".to_owned())
+            .child(
+                div()
+                    .absolute()
+                    .top(ui::px(90.0))
+                    .left_0()
+                    .right_0()
+                    .flex()
+                    .justify_center()
+                    .child(
+                        div()
+                            .w(ui::px(520.0))
+                            .p_4()
+                            .flex()
+                            .flex_col()
+                            .gap_2()
+                            .bg(cx.theme().background)
+                            .border_1()
+                            .border_color(cx.theme().border)
+                            .text_color(cx.theme().foreground)
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .child(language.text(Message::SidebarAgentConfirmDeleteTitle)),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child(language.text(Message::SidebarAgentConfirmDeleteBody)),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child(count),
+                            )
+                            .children(confirm.targets.iter().enumerate().map(|(index, target)| {
+                                let name = target
+                                    .path
+                                    .as_path()
+                                    .file_name()
+                                    .map(|name| name.to_string_lossy().into_owned())
+                                    .unwrap_or_else(|| target.path.as_path().display().to_string());
+                                let dir = target
+                                    .path
+                                    .as_path()
+                                    .parent()
+                                    .map(|dir| dir.display().to_string())
+                                    .unwrap_or_default();
+                                let label = language.format(
+                                    Message::SidebarAgentConfirmDeleteTarget,
+                                    &[("name", &name), ("dir", &dir)],
+                                );
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap_1()
+                                    .child(
+                                        div()
+                                            .debug_selector(move || {
+                                                format!("agent-files-menu-delete-target-{index}")
+                                            })
+                                            .text_xs()
+                                            .text_color(cx.theme().muted_foreground)
+                                            .child(format!("{} · {}", target.root_name, label)),
+                                    )
+                                    .when(target.is_dir, |element| {
+                                        element.child(
+                                            div()
+                                                .debug_selector(move || {
+                                                    format!("agent-files-menu-delete-dir-{index}")
+                                                })
+                                                .text_xs()
+                                                .text_color(danger)
+                                                .child(language.text(
+                                                    Message::SidebarAgentConfirmDeleteDirectory,
+                                                )),
+                                        )
+                                    })
+                            }))
+                            .child(
+                                div()
+                                    .flex()
+                                    .justify_end()
+                                    .gap_3()
+                                    .child(
+                                        div()
+                                            .id("agent-files-menu-cancel")
+                                            .debug_selector(|| "agent-files-menu-cancel".to_owned())
+                                            .text_xs()
+                                            .cursor_pointer()
+                                            .text_color(cx.theme().foreground)
+                                            .child(language.text(Message::SidebarAgentCancel))
+                                            .on_mouse_down(
+                                                MouseButton::Left,
+                                                cx.listener(|root, _, _, cx| {
+                                                    root.agent_files_delete_confirm_cancel(cx);
+                                                }),
+                                            ),
+                                    )
+                                    .child(
+                                        div()
+                                            .id("agent-files-menu-confirm")
+                                            .debug_selector(|| {
+                                                "agent-files-menu-confirm".to_owned()
+                                            })
+                                            .text_xs()
+                                            .cursor_pointer()
+                                            .text_color(danger)
+                                            .child(language.text(Message::SidebarAgentConfirm))
+                                            .on_mouse_down(
+                                                MouseButton::Left,
+                                                cx.listener(|root, _, window, cx| {
+                                                    root.agent_files_delete_confirm_decision(
+                                                        window, cx,
+                                                    );
+                                                }),
+                                            ),
+                                    ),
+                            ),
+                    ),
+            )
+            .into_any_element(),
+    )
 }

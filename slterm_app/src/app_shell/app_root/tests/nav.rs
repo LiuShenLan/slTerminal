@@ -1484,7 +1484,7 @@ fn agent_history_attribution_tracks_project_changes_by_generation() {
         modified: std::time::SystemTime::UNIX_EPOCH,
         source_path: std::path::PathBuf::from("C:/sessions/a.jsonl"),
     };
-    let mut cache = super::super::nav::AgentHistoryAttributionCache::default();
+    let mut cache = super::super::agent_history::AgentHistoryAttributionCache::default();
 
     let entries = cache.derive(
         1,
@@ -1534,7 +1534,7 @@ fn agent_history_attribution_uses_deepest_nested_root_within_generation() {
         modified: std::time::SystemTime::UNIX_EPOCH,
         source_path: std::path::PathBuf::from("C:/sessions/nested.jsonl"),
     };
-    let mut cache = super::super::nav::AgentHistoryAttributionCache::default();
+    let mut cache = super::super::agent_history::AgentHistoryAttributionCache::default();
     let projects = [
         (project_id(PROJECT_A), outer, "Outer".to_owned()),
         (project_id(PROJECT_B), inner, "Inner".to_owned()),

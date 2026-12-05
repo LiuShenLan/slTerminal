@@ -24,6 +24,20 @@ pub(super) fn render_nav(
         return div().size_full().into_any_element();
     }
     view.ensure_nav_filter_input(window, cx);
+    // 视口已有真实高度后应用一次持久滚动，避免首帧被空布局夹到 0。
+    if let Some(runtime) = &mut view.nav
+        && let Some(scroll) = runtime.restoring_scroll
+        && scroll > 0.0
+    {
+        // 内容布局完成后才应用；内容不足时保留到下一帧，避免被空范围夹到 0。
+        let target = gpui::px(-(scroll as f32));
+        if runtime.scroll.max_offset().y >= -target {
+            runtime.restoring_scroll = None;
+            runtime
+                .scroll
+                .set_offset(gpui::point(gpui::px(0.0), target));
+        }
+    }
     let Some(runtime) = &view.nav else {
         return div().size_full().into_any_element();
     };

@@ -861,6 +861,16 @@ impl PagedTextView {
         let x = (point.x - metrics.bounds.origin.x).max(px(0.0));
         let y = (point.y - metrics.bounds.origin.y).max(px(0.0));
         let row = self.scroll_line + (y / metrics.line_height).floor() as usize;
+        let line_count = self.source.line_index().line_count();
+        if row >= line_count {
+            // 分页正文最后一行之下的空白：选区落到文档末尾。
+            let byte = usize::try_from(self.source.index().total_bytes()).ok()?;
+            return Some(PagedCursor {
+                byte,
+                line: line_count.saturating_sub(1),
+                column: None,
+            });
+        }
         let map = DisplayMap::new(4);
         let mut cache = self.cache.borrow_mut();
         let mut source = PagedTextSource::new(self.document_id, &self.source, &mut cache, map);
@@ -1300,7 +1310,11 @@ impl Render for PagedTextView {
         .size_full()
         .overflow_hidden()
         .bg(background);
-        let mut root = div().relative().size_full().child(content);
+        let mut root = div()
+            .relative()
+            .size_full()
+            .cursor(gpui::CursorStyle::IBeam)
+            .child(content);
         if !self.failed_pages.is_empty() {
             let view = cx.entity();
             root = root.child(

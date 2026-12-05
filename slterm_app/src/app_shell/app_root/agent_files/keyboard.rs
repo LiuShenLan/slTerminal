@@ -223,7 +223,7 @@ impl SideView {
             };
             runtime.action_targets(&selected)
         };
-        self.agent_files_confirm_delete(targets, cx);
+        self.agent_files_request_delete(targets, cx);
     }
 
     /// F2：选中行进入行内重命名。
@@ -249,7 +249,7 @@ impl SideView {
         else {
             return;
         };
-        self.agent_files_begin_input(
+        self.agent_files_begin_inline_input(
             AgentFilesInputKind::Rename,
             root_id,
             parent,
@@ -292,10 +292,10 @@ impl SideView {
         let Some(runtime) = &self.agent_files else {
             return;
         };
-        if runtime.menu.is_some() {
-            // 输入态/动作菜单打开时，Escape 统一收起；其余导航键归菜单。
+        if runtime.inline_input.is_some() {
+            // 行内输入打开时，Escape 取消草稿；其余导航键归输入框。
             if event.keystroke.key == "escape" {
-                self.agent_files_close_menu(cx);
+                self.agent_files_cancel_inline_input(cx);
                 cx.stop_propagation();
             }
             return;

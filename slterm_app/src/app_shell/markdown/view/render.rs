@@ -1017,6 +1017,7 @@ fn selection_container(
     div()
         .id(SharedString::from(selection_selector.clone()))
         .debug_selector(move || selection_selector.clone())
+        .cursor_text()
         .on_mouse_down(gpui::MouseButton::Left, move |event, window, cx| {
             let _ = down_owner.update(cx, |view, cx| {
                 view.begin_text_selection(&down_id, event.position, window, cx);

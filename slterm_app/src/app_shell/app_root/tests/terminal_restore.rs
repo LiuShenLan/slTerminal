@@ -485,10 +485,7 @@ fn integration_terminal_restore(cx: &mut TestAppContext) {
     );
     window.update(|_, cx| {
         hidden.update(cx, |view, cx| {
-            view.feed_event_for_test(
-                TermEvent::Title("SLTERM|D:/work/b|main|claude".to_owned()),
-                cx,
-            );
+            view.feed_event_for_test(TermEvent::Title("work-b".to_owned()), cx);
             view.feed_event_for_test(TermEvent::Title("Claude Code".to_owned()), cx);
         });
     });
@@ -504,7 +501,14 @@ fn integration_terminal_restore(cx: &mut TestAppContext) {
         }),
         "Claude Code"
     );
+    // 标题协议已删除：程序身份改由进程树扫描建立。
     window.update(|window, cx| {
+        root.update(cx, |root, _| {
+            root.agents.observe_process_identity(
+                crate::gpui_terminal::PaneId(hidden_panel.sequence()),
+                Some("claude"),
+            );
+        });
         root.update(cx, |root, cx| {
             root.on_terminal_event(hidden_panel, &TerminalViewEvent::CommandStarted, window, cx);
         });

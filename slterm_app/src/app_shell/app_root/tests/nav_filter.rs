@@ -35,6 +35,80 @@ fn assert_row_visible(window: &mut VisualTestContext, index: usize) {
     );
 }
 
+/// Escape 先清过滤，不关闭导航视图；无查询时才取消重命名。
+#[gpui::test]
+fn nav_escape_clears_query_without_closing_view(cx: &mut TestAppContext) {
+    let (root, mut window, _state) = open_root(cx);
+    add_project(&root, &mut window, PROJECT_A, "D:/work/Alpha");
+    add_project(&root, &mut window, PROJECT_B, "D:/work/Beta");
+    super::nav::open_nav(&root, &mut window, cx);
+    let view = nav_view(&root, cx);
+    set_nav_filter(&root, &mut window, cx, "bet");
+    window.update(|window, cx| {
+        if let Some(handle) = view.read(cx).focus_handle.clone() {
+            window.focus(&handle, cx);
+        }
+    });
+    window.simulate_keystrokes("escape");
+    draw_frame(&mut window);
+    assert_eq!(
+        view.read_with(cx, |view, _| view.nav_filter_query().map(str::to_owned)),
+        Some(String::new()),
+        "Escape 必须清空过滤查询"
+    );
+    assert!(
+        window.debug_bounds("nav-list").is_some(),
+        "清空过滤不得关闭导航视图"
+    );
+}
+
+/// 关闭检点写入滚动；下次构造从同一状态恢复偏移。
+#[gpui::test]
+fn nav_restores_persisted_scroll(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let paths =
+        slterm_path::AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
+    let writer =
+        crate::persistence::workspace_writer::WorkspaceWriter::start(paths.clone()).unwrap();
+    let registry = super::super::workspace_view_state_registry();
+    let key = slterm_workspace::ViewKey::SideView {
+        side_view_id: SideViewId::Nav,
+    };
+    let state = slterm_workspace::ViewState::new(
+        &key,
+        serde_json::json!({"projects": [], "scroll": 42.0}),
+        &registry,
+    )
+    .unwrap();
+    writer.save_view_state(&key, &state).unwrap();
+    writer.flush().unwrap();
+    let persistence = AppRootPersistence::load(&paths, Some(writer.client()));
+
+    let (root, mut window, _state) = open_root_with_persistence(cx, persistence);
+    for index in 0..60 {
+        let id = uuid::Uuid::now_v7().to_string();
+        add_project(
+            &root,
+            &mut window,
+            Box::leak(id.into_boxed_str()),
+            Box::leak(format!("D:/work/P{index:02}").into_boxed_str()),
+        );
+    }
+    super::nav::open_nav(&root, &mut window, cx);
+    let view = nav_view(&root, cx);
+    for _ in 0..6 {
+        draw_frame(&mut window);
+    }
+    let offset = view.read_with(cx, |view, _| {
+        view.nav_scroll_handle()
+            .map(|handle| -f32::from(handle.offset().y))
+    });
+    assert!(
+        offset.is_some_and(|offset| offset >= 30.0),
+        "导航必须恢复持久滚动: {offset:?}"
+    );
+}
+
 #[gpui::test]
 fn nav_filter_hides_non_matching_rows_and_shows_a_typed_empty_state(cx: &mut TestAppContext) {
     let (root, mut window, _state) = open_root(cx);

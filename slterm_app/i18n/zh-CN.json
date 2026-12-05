@@ -237,7 +237,16 @@
     "confirm_discard": "不保存并继续",
     "confirm_cancel": "取消",
     "action_failed": "Git 操作失败。",
-    "diff_unavailable": "无法打开差异；列表行保持不变，可重试。"
+    "diff_unavailable": "无法打开差异；列表行保持不变，可重试。",
+    "menu_open": "打开",
+    "menu_open_deleted": "打开已删除版本",
+    "menu_rollback": "回滚更改",
+    "menu_delete": "删除文件",
+    "menu_copy_path": "复制绝对路径",
+    "menu_copy_relative_path": "复制相对路径",
+    "menu_refresh": "刷新",
+    "menu_disabled": "当前行不可用",
+    "rollback_disabled": "当前状态不可回滚。"
   },
   "explorer": {
     "empty": "此文件夹为空",
@@ -276,7 +285,9 @@
     "paste_replace": "替换",
     "paste_skip": "跳过",
     "paste_cancel": "取消",
-    "truncated": "仅显示前 {count} 项"
+    "truncated": "仅显示前 {count} 项",
+    "menu_disabled": "当前状态下不可用。",
+    "menu_copy_absolute_path": "复制绝对路径"
   },
   "sidebar": {
     "loading": "加载中…",
@@ -387,7 +398,9 @@
     "explorer_status_added": "已添加",
     "explorer_status_renamed": "已重命名",
     "explorer_status_deleted": "已删除",
-    "explorer_status_modified": "已修改"
+    "explorer_status_modified": "已修改",
+    "agent_menu_refresh": "刷新",
+    "agent_menu_copy_relative_path": "复制相对路径"
   },
   "layout": {
     "empty_project_hint": "此项目还没有面板。",
@@ -586,7 +599,7 @@
       "effective_font_size": "有效字号：{size} px（基准 × 界面缩放）。",
       "ui_scale": "界面缩放（%）",
       "ui_scale_description": "50-200%，缩放全部界面尺寸与文字；终端与编辑器内容字号按同一比例相乘；快捷键 {shortcuts}。",
-    "ui_scale_description_no_shortcut": "50-200%，缩放全部界面尺寸与文字；终端与编辑器内容字号按同一比例相乘。",
+      "ui_scale_description_no_shortcut": "50-200%，缩放全部界面尺寸与文字；终端与编辑器内容字号按同一比例相乘。",
       "font_size_description": "逻辑像素，8–32；终端内 Ctrl+滚轮调整同一设置，已打开终端立即更新。",
       "ligatures": "连字",
       "ligatures_description": "跟随主题时由主题声明决定。",

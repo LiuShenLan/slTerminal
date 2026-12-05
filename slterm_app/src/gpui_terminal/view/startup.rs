@@ -458,9 +458,9 @@ impl TerminalView {
             command_title_active: false,
             cwd_fallback,
             cwd: initial_cwd,
-            branch: String::new(),
             running_program: None,
             command_started_at: None,
+            command_observed: false,
             error,
             notice: None,
             exited,
@@ -551,6 +551,7 @@ impl TerminalView {
         self.pending_resume = None;
         self.marked_text = None;
         self.running_program = None;
+        self.command_observed = false;
         self.title_snapshot = None;
         self.command_title_active = false;
         self.set_title(String::new(), cx);

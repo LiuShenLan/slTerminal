@@ -343,17 +343,28 @@ fn shell_command_end_rejects_late_hooks_until_a_new_command_starts() {
     let mut activity = AgentActivity::default();
     activity.apply_hook(&event("claude", "old", "UserPromptSubmit"));
     activity.command_finished();
-    for status in [
-        AgentStatus::Working,
-        AgentStatus::Blocked,
-        AgentStatus::Idle,
-    ] {
-        assert!(!activity.observe_screen(screen(status)));
-    }
+    assert!(
+        activity.allows_screen(),
+        "命令结束只拒绝迟到 hook，不关闭屏幕观察"
+    );
     for name in ["PostToolUse", "PermissionRequest", "Stop"] {
         assert!(!activity.apply_hook(&event("claude", "old", name)));
         assert_eq!(activity.status(), AgentStatus::Unknown);
     }
     activity.begin_command(true);
     assert!(activity.apply_hook(&event("codex", "new", "notify")));
+}
+
+#[test]
+fn screen_observation_stays_enabled_after_command_end() {
+    let mut activity = AgentActivity::default();
+    activity.apply_hook(&event("claude", "old", "UserPromptSubmit"));
+    activity.command_finished();
+    assert!(
+        activity.allows_screen(),
+        "命令结束后屏幕看门狗必须继续能识别新 Agent"
+    );
+    for name in ["PostToolUse", "PermissionRequest", "Stop"] {
+        assert!(!activity.apply_hook(&event("claude", "old", name)));
+    }
 }

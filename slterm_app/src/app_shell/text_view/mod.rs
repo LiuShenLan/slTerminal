@@ -1,4 +1,5 @@
 mod editor;
+mod interaction;
 pub(crate) use editor::{
     DiffLineDecoration, DiffLineKind, DocumentEditRequest, DocumentEditResponse, DocumentEditSink,
     DocumentTextEvent, DocumentTextSnapshot, DocumentTextView, GitMark, GitMarkKind,

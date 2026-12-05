@@ -124,6 +124,9 @@ pub(crate) fn bridge_theme_colors(cx: &mut App) {
     theme.sidebar = shell;
     theme.title_bar = shell;
     theme.selection = selection;
+    // 动作菜单与输入弹层共用 popover 表面；必须与自定义背景、前景同源。
+    theme.popover = background;
+    theme.popover_foreground = foreground;
     theme.tokens.background = background.into();
     theme.tokens.foreground = foreground.into();
     theme.tokens.muted_foreground = muted.into();
@@ -140,6 +143,8 @@ pub(crate) fn bridge_theme_colors(cx: &mut App) {
     theme.tokens.sidebar = shell.into();
     theme.tokens.title_bar = shell.into();
     theme.tokens.selection = selection.into();
+    theme.tokens.popover = background.into();
+    theme.tokens.popover_foreground = foreground.into();
     // 只换颜色，保留组件库为 accent token 准备的弱化背景，避免 hover 变成实心块。
     theme.tokens.accent.color = accent;
 }
@@ -234,6 +239,14 @@ mod accent_bridge_tests {
             assert_eq!(cx.theme().info_foreground, color([0x91, 0x92, 0x93]));
             assert_eq!(cx.theme().danger_foreground, color([0x81, 0x82, 0x83]));
             assert_eq!(cx.theme().sidebar, color([0xa1, 0xa2, 0xa3]));
+            // 动作菜单的 popover 表面与文字必须跟随自定义主题。
+            assert_eq!(cx.theme().popover, color([0x10, 0x11, 0x12]));
+            assert_eq!(cx.theme().popover_foreground, color([0x21, 0x22, 0x23]));
+            assert_eq!(
+                cx.theme().tokens.popover.color,
+                color([0x10, 0x11, 0x12]),
+                "PopupMenu 底色读 tokens.popover"
+            );
             let mut selection = color([0xb1, 0xb2, 0xb3]);
             selection.a = 0x80 as f32 / 255.0;
             assert_eq!(cx.theme().selection, selection);

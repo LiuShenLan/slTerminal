@@ -1346,3 +1346,39 @@ fn commit_line_cancels_inflight_completion(cx: &mut TestAppContext) {
         );
     });
 }
+/// PowerShell 每个提示符先发 D：未见 C 的 D 只能算提示符边界。
+#[gpui::test]
+fn command_done_without_start_emits_prompt_boundary(cx: &mut TestAppContext) {
+    let (terminal, mut window, _rx, _registry) = open(cx, CompletionStyle::Inline, false);
+    let seen: Rc<RefCell<Vec<&'static str>>> = Rc::default();
+    let observed = seen.clone();
+    let _subscription = window.update(|_, cx| {
+        cx.subscribe(&terminal, move |_, event, _| {
+            let tag = match event {
+                TerminalViewEvent::PromptBoundary => "prompt",
+                TerminalViewEvent::CommandStarted => "started",
+                TerminalViewEvent::CommandFinished(_) => "finished",
+                _ => return,
+            };
+            observed.borrow_mut().push(tag);
+        })
+    });
+
+    terminal.update_in(&mut window, |view, _, cx| {
+        view.feed_event_for_test(TermEvent::CommandDone { exit_code: Some(0) }, cx);
+    });
+    assert_eq!(
+        *seen.borrow(),
+        vec!["prompt"],
+        "未见命令开始的 D 只能是提示符边界"
+    );
+    terminal.update_in(&mut window, |view, _, cx| {
+        view.feed_event_for_test(TermEvent::CommandStart, cx);
+        view.feed_event_for_test(TermEvent::CommandDone { exit_code: Some(0) }, cx);
+    });
+    assert_eq!(
+        *seen.borrow(),
+        vec!["prompt", "started", "finished"],
+        "成对边界必须保持命令完成语义"
+    );
+}

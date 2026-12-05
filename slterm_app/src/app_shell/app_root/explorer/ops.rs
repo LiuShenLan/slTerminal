@@ -43,6 +43,63 @@ impl AppRoot {
         .any(|task| self.tasks.is_registered(task))
     }
 
+    /// 唯一删除确认入口：右键与 Delete 键都只登记目标，真实副作用在确认后执行。
+    pub(super) fn request_explorer_delete(
+        &mut self,
+        project_id: ProjectId,
+        root: CanonicalPath,
+        targets: Vec<CanonicalPath>,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if targets.is_empty() {
+            return;
+        }
+        if self.file_operations_busy() {
+            super::super::events::notify_file_operation_busy(cx);
+            return;
+        }
+        let permanent = self
+            .explorer_pending_permanent_delete
+            .as_ref()
+            .is_some_and(|pending| pending == &targets);
+        self.explorer_delete_confirm = Some(super::ExplorerDeleteConfirm {
+            project_id,
+            root,
+            targets,
+            permanent,
+            focus_handle: cx.focus_handle(),
+        });
+        cx.notify();
+    }
+
+    pub(super) fn explorer_delete_confirm_decision(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let Some(confirm) = self.explorer_delete_confirm.take() else {
+            return;
+        };
+        self.explorer_pending_permanent_delete = None;
+        self.handle_explorer_intent(
+            ExplorerIntent::DeleteEntries {
+                project_id: confirm.project_id,
+                root: confirm.root,
+                items: confirm.targets,
+                permanent: confirm.permanent,
+            },
+            window,
+            cx,
+        );
+        cx.notify();
+    }
+
+    pub(super) fn explorer_delete_confirm_cancel(&mut self, cx: &mut Context<'_, Self>) {
+        if self.explorer_delete_confirm.take().is_some() {
+            cx.notify();
+        }
+    }
+
     /// 实例生命周期或活跃项目根变化后同步 Explorer 根；根未变时零副作用。
     pub(crate) fn sync_side_view_roots(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         let active = self.snapshot.registry().active();
@@ -339,19 +396,7 @@ impl AppRoot {
                 root.tasks.complete(TaskId::ExplorerFileOperation);
                 let (failures, recycle_unavailable) = result;
                 if recycle_unavailable && !permanent {
-                    let pending = items_for_pending.clone();
-                    if let Some(view) = root
-                        .side_views
-                        .instance(slterm_workspace::SideViewId::Explorer)
-                        .cloned()
-                    {
-                        view.update(cx, |view, cx| {
-                            if let Some(runtime) = &mut view.explorer {
-                                runtime.pending_permanent_delete = Some(pending);
-                            }
-                            cx.notify();
-                        });
-                    }
+                    root.explorer_pending_permanent_delete = Some(items_for_pending.clone());
                 }
                 let notice = (failures > 0).then_some(Message::ExplorerOpPartial);
                 root.notify_explorer(notice, refresh, cx);

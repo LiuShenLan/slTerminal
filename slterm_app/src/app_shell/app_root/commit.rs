@@ -21,6 +21,7 @@ use super::side_view::SideView;
 use super::task_service::{CancellationToken, TaskId};
 
 mod confirm;
+mod menu;
 mod render;
 pub(super) use render::render_commit;
 

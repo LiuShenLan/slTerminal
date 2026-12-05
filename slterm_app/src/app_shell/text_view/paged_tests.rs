@@ -676,6 +676,55 @@
     }
 
     #[gpui::test]
+    fn paged_click_below_last_line_selects_document_end(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            crate::app_shell::theme::apply_dark_theme(cx);
+        });
+        let cache = Rc::new(RefCell::new(DocumentPageCache::new()));
+        let reader: PageReader = Arc::new(|page| {
+            Ok(match page {
+                0 => "ab
+cd
+".to_owned(),
+                _ => return Err(io::Error::new(io::ErrorKind::InvalidInput, "页号越界")),
+            })
+        });
+        let window = cx.add_window(|_, cx| {
+            Host::with_source(cache, reader, source_for(&["ab
+cd
+"]), cx)
+        });
+        let mut visual = gpui::VisualTestContext::from_window(window.into(), cx);
+        visual.run_until_parked();
+        visual.refresh().unwrap();
+        visual.update(|window, cx| {
+            window.draw(cx).clear(cx);
+        });
+        visual.run_until_parked();
+        visual.refresh().unwrap();
+        visual.update(|window, cx| {
+            window.draw(cx).clear(cx);
+        });
+        let metrics = window
+            .update(cx, |host, _, cx| *host.view.read(cx).layout.borrow())
+            .unwrap()
+            .unwrap();
+        visual.simulate_click(
+            gpui::point(
+                metrics.bounds.origin.x + metrics.cell_width,
+                metrics.bounds.origin.y + metrics.line_height * 5.0,
+            ),
+            gpui::Modifiers::default(),
+        );
+        window
+            .update(cx, |host, _, cx| {
+                assert_eq!(host.view.read(cx).selection.head, 6);
+            })
+            .unwrap();
+    }
+
+    #[gpui::test]
     fn paged_mouse_drag_selects_across_cached_pages(cx: &mut TestAppContext) {
         cx.update(|cx| {
             gpui_component::init(cx);

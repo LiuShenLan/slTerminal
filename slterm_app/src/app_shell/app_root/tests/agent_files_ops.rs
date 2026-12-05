@@ -2,7 +2,7 @@
 
 use std::sync::{Arc, Mutex};
 
-use gpui::{Modifiers, MouseButton};
+use gpui::{Focusable as _, Modifiers, MouseButton};
 use slterm_settings::{AgentDisplayMode, AgentFilesConfig, AgentRoot};
 use slterm_workspace::SideViewId;
 
@@ -460,18 +460,12 @@ fn agent_files_tree_creates_renames_and_deletes_through_menu(cx: &mut TestAppCon
     });
     window.update(|window, cx| {
         input.update(cx, |state, cx| state.set_value("a.txt", window, cx));
+        view.update(cx, |view, cx| view.agent_files_commit_input(window, cx));
     });
-    click(&mut window, "agent-files-menu-save");
     let created = agent_dir.join("box/a.txt");
     wait_until(&root, &mut window, cx, "new file", |_| created.exists());
 
-    // 展开目录后刷新到新行。
-    let box_path = canonical(agent_dir.join("box"));
-    window.update(|_, cx| {
-        view.update(cx, |view, cx| {
-            view.agent_files_activate_path(&box_path, cx);
-        });
-    });
+    // 新建已展开目录，操作回投后直接刷新到新行。
     let row = wait_for_row(&mut window, 0, "a.txt");
     let row_selector = selector(format!("agent-files-row-0-{row}-a.txt"));
     right_click(&mut window, row_selector);
@@ -482,8 +476,8 @@ fn agent_files_tree_creates_renames_and_deletes_through_menu(cx: &mut TestAppCon
     });
     window.update(|window, cx| {
         input.update(cx, |state, cx| state.set_value("b.txt", window, cx));
+        view.update(cx, |view, cx| view.agent_files_commit_input(window, cx));
     });
-    click(&mut window, "agent-files-menu-save");
     let renamed = agent_dir.join("box/b.txt");
     wait_until(&root, &mut window, cx, "rename", |_| {
         renamed.exists() && !created.exists()
@@ -982,6 +976,47 @@ fn agent_files_keyboard_rename_delete_and_menu(cx: &mut TestAppContext) {
     );
 }
 
+/// 根节点右键允许新建，但重命名与删除必须禁用并说明原因。
+#[gpui::test]
+fn agent_files_root_menu_allows_create_but_not_rename_or_delete(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let agent_dir = temp.path().join("root-menu");
+    std::fs::create_dir_all(&agent_dir).unwrap();
+    let custom = custom_root(9, "RootMenu", &agent_dir, true, false);
+    let (root, mut window, _) = open_root(cx);
+    root.update(cx, |root, _| {
+        root.replace_agent_global_dirs_for_test(Vec::new());
+        root.replace_custom_agent_roots_for_test(vec![custom]);
+    });
+    let view = open_agent_files_view(&root, &mut window, cx);
+    wait_for_bounds(&mut window, "agent-files-root-0");
+
+    right_click(&mut window, "agent-files-root-0");
+    assert!(
+        window.debug_bounds("agent-files-menu-new-file").is_some(),
+        "根节点必须允许新建"
+    );
+    assert!(
+        window
+            .debug_bounds("agent-files-menu-rename-reason")
+            .is_some(),
+        "根节点重命名必须禁用并说明原因"
+    );
+    assert!(
+        window
+            .debug_bounds("agent-files-menu-delete-reason")
+            .is_some(),
+        "根节点删除必须禁用并说明原因"
+    );
+    click(&mut window, "agent-files-menu-new-file");
+    assert!(
+        view.read_with(cx, |view, _| view
+            .agent_files_menu_input_for_test()
+            .is_some()),
+        "根节点新建必须进入行内输入"
+    );
+}
+
 /// 文件操作在途时菜单项禁用并显示忙碌原因；点击不再触发动作。
 #[gpui::test]
 fn agent_files_menu_disables_actions_while_a_file_operation_runs(cx: &mut TestAppContext) {
@@ -1069,5 +1104,41 @@ fn agent_files_copy_path_shows_confirmation(cx: &mut TestAppContext) {
     assert!(
         window.debug_bounds("agent-files-copy-feedback").is_some(),
         "复制路径成功后必须显示确认"
+    );
+}
+
+#[gpui::test]
+fn agent_files_inline_rename_focuses_input_and_commits_on_enter(cx: &mut TestAppContext) {
+    let (temp, _root, mut window, view, _note) = keyboard_fixture(cx);
+    focus_side_view(&view, &mut window);
+    window.simulate_keystrokes("down");
+    draw(&mut window);
+    window.simulate_keystrokes("f2");
+    draw(&mut window);
+    assert!(
+        window.debug_bounds("agent-files-menu-input").is_some(),
+        "F2 必须进入行内重命名"
+    );
+    let input = view
+        .read_with(cx, |view, _| view.agent_files_menu_input_for_test())
+        .expect("重命名输入态必须存在");
+    window.update(|window, cx| {
+        input.update(cx, |state, cx| {
+            state.set_value("renamed-dir".to_owned(), window, cx);
+        });
+    });
+    let focused = window.update(|window, cx| input.read(cx).focus_handle(cx).is_focused(window));
+    assert!(focused, "行内重命名输入必须持有键盘焦点");
+    window.simulate_keystrokes("enter");
+    wait_for_bounds(&mut window, "agent-files-row-0-0-renamed-dir");
+    assert!(
+        temp.path().join("keyboard-root/renamed-dir").exists(),
+        "Enter 必须提交重命名并真实落盘"
+    );
+    assert!(
+        view.read_with(cx, |view, _| view
+            .agent_files_menu_input_for_test()
+            .is_none()),
+        "提交后必须退出输入态"
     );
 }

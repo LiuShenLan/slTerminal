@@ -19,7 +19,7 @@ use slterm_sidebar::{FileClipboardMode, FileTreeRoot, PasteTarget};
 use slterm_workspace::{NewTerminalSpec, PanelGroupId, SideViewId, TerminalId};
 
 use super::AppRoot;
-use super::agent_files::AgentFilesIntent;
+use super::agent_files::{AgentDeleteTarget, AgentFilesDeleteConfirm, AgentFilesIntent};
 use super::task_service::{CancellationToken, TaskId};
 use crate::app_shell::paste_service::{PasteConflictDecision, PasteService, PreparedPaste};
 use crate::i18n::Message;
@@ -57,6 +57,53 @@ pub(super) struct AgentFilesPastePending {
 }
 
 impl AppRoot {
+    /// 唯一删除确认入口：只登记目标快照，授权与副作用在确认后重检。
+    pub(super) fn request_agent_files_delete(
+        &mut self,
+        targets: Vec<AgentDeleteTarget>,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if targets.is_empty() {
+            return;
+        }
+        if self.file_operations_busy() {
+            super::events::notify_file_operation_busy(cx);
+            return;
+        }
+        self.agent_files_delete_confirm = Some(AgentFilesDeleteConfirm {
+            targets,
+            focus_handle: cx.focus_handle(),
+        });
+        cx.notify();
+    }
+
+    pub(super) fn agent_files_delete_confirm_decision(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let Some(confirm) = self.agent_files_delete_confirm.take() else {
+            return;
+        };
+        let items = self
+            .side_views
+            .instance(SideViewId::AgentFiles)
+            .cloned()
+            .map(|view| view.read(cx).agent_files_delete_items(&confirm.targets))
+            .unwrap_or_default();
+        if items.is_empty() {
+            cx.notify();
+            return;
+        }
+        self.handle_agent_files_intent(AgentFilesIntent::Delete { items }, window, cx);
+        cx.notify();
+    }
+
+    pub(super) fn agent_files_delete_confirm_cancel(&mut self, cx: &mut Context<'_, Self>) {
+        if self.agent_files_delete_confirm.take().is_some() {
+            cx.notify();
+        }
+    }
     /// Agent 树意图统一入口：菜单已做展示裁量，这里重新判定真实能力。
     pub(super) fn handle_agent_files_intent(
         &mut self,

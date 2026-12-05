@@ -1,6 +1,6 @@
 //! Explorer 真实文件树、Document 复用与视图状态测试。
 
-use gpui::px;
+use gpui::{Focusable as _, px};
 
 use super::*;
 
@@ -871,16 +871,18 @@ fn explorer_menu_rename_rejects_invalid_names_without_closing(cx: &mut TestAppCo
     open_row_menu(&mut window, "explorer-row-old.txt");
     click_visible(&mut window, "explorer-menu-rename");
     let input = explorer
-        .read_with(cx, |view, _| view.explorer_menu_input_for_test())
+        .read_with(cx, |view, _| view.explorer_inline_edit_input())
         .expect("重命名必须出现输入框");
     window.update(|window, cx| {
         input.update(cx, |state, cx| state.set_value("NUL.txt", window, cx));
+        explorer.update(cx, |view, cx| view.explorer_commit_inline_edit(window, cx));
     });
-    click_visible(&mut window, "explorer-menu-input-save");
 
     assert!(
-        window.debug_bounds("explorer-menu-input").is_some(),
-        "非法名称必须保留菜单输入"
+        explorer
+            .read_with(cx, |view, _| view.explorer_inline_edit_input())
+            .is_some(),
+        "非法名称必须保留行内输入"
     );
     assert_eq!(
         explorer.read_with(cx, |view, _| view.explorer_notice_for_test()),
@@ -889,9 +891,9 @@ fn explorer_menu_rename_rejects_invalid_names_without_closing(cx: &mut TestAppCo
     assert!(project_root.join("old.txt").exists());
 }
 
-/// 右键菜单锚定右键行，点击外部收起。
+/// 右键菜单锚定指针位置，点击外部收起。
 #[gpui::test]
-fn explorer_context_menu_anchors_to_the_row_and_dismisses_outside(cx: &mut TestAppContext) {
+fn explorer_menu_anchors_at_pointer_and_avoids_clip(cx: &mut TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
     let project_root = temp.path().join("project");
     std::fs::create_dir_all(&project_root).unwrap();
@@ -906,24 +908,86 @@ fn explorer_context_menu_anchors_to_the_row_and_dismisses_outside(cx: &mut TestA
     open_explorer(&root, &mut window, cx);
     wait_explorer(&mut window);
 
-    open_row_menu(&mut window, "explorer-row-old.txt");
     let row = window.debug_bounds("explorer-row-old.txt").unwrap();
+    open_row_menu(&mut window, "explorer-row-old.txt");
     let menu = window.debug_bounds("explorer-menu").unwrap();
+    let pointer = row.center();
     assert!(
-        menu.origin.y <= row.origin.y + px(1.0) && menu.origin.y >= row.origin.y - px(1.0),
-        "菜单必须锚定右键行而不是固定右下角: row={row:?} menu={menu:?}"
+        menu.origin.x >= pointer.x - px(2.0)
+            && menu.origin.x <= pointer.x + px(2.0)
+            && menu.origin.y >= pointer.y - px(2.0)
+            && menu.origin.y <= pointer.y + px(2.0),
+        "菜单必须锚定右键指针而不是固定角落: pointer={pointer:?} menu={menu:?}"
     );
 
     let panel = window.debug_bounds("app-root-side-view-explorer").unwrap();
     let outside = gpui::point(
-        panel.origin.x + panel.size.width - px(4.0),
-        menu.origin.y + px(4.0),
+        panel.origin.x + px(4.0),
+        panel.origin.y + panel.size.height - px(4.0),
     );
     window.simulate_click(outside, Modifiers::default());
     draw_frame(&mut window);
     assert!(
         window.debug_bounds("explorer-menu").is_none(),
         "点击菜单外部必须收起"
+    );
+}
+
+/// 菜单打开期间底层树键不得执行；Escape 只收合菜单并恢复视图焦点。
+#[gpui::test]
+fn explorer_menu_blocks_tree_keys_on_escape(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let project_root = temp.path().join("project");
+    std::fs::create_dir_all(&project_root).unwrap();
+    std::fs::write(
+        project_root.join("a.txt"),
+        "a
+",
+    )
+    .unwrap();
+    std::fs::write(
+        project_root.join("b.txt"),
+        "b
+",
+    )
+    .unwrap();
+    let a = CanonicalPath::new(dunce::canonicalize(project_root.join("a.txt")).unwrap()).unwrap();
+    let b = CanonicalPath::new(dunce::canonicalize(project_root.join("b.txt")).unwrap()).unwrap();
+    let (root, mut window, _) = open_root(cx);
+    add_project(
+        &root,
+        &mut window,
+        PROJECT_A,
+        project_root.to_str().unwrap(),
+    );
+    let explorer = open_explorer(&root, &mut window, cx);
+    wait_explorer(&mut window);
+
+    open_row_menu(&mut window, "explorer-row-a.txt");
+    assert_eq!(
+        explorer.read_with(cx, |view, _| view.explorer_selected().cloned()),
+        Some(a.clone())
+    );
+    window.simulate_keystrokes("down");
+    window.run_until_parked();
+    assert_eq!(
+        explorer.read_with(cx, |view, _| view.explorer_selected().cloned()),
+        Some(a.clone()),
+        "菜单打开期间 Down 只能移动菜单选中，不得移动树选中"
+    );
+
+    window.simulate_keystrokes("escape");
+    draw_frame(&mut window);
+    assert!(
+        window.debug_bounds("explorer-menu").is_none(),
+        "Escape 必须收合菜单"
+    );
+    window.simulate_keystrokes("down");
+    window.run_until_parked();
+    assert_eq!(
+        explorer.read_with(cx, |view, _| view.explorer_selected().cloned()),
+        Some(b),
+        "收合后键盘焦点必须回到树视图"
     );
 }
 
@@ -998,6 +1062,253 @@ fn explorer_keyboard_navigation_moves_selection_and_expands(cx: &mut TestAppCont
     });
 }
 
+/// 全部侧栏动作菜单共用同一 PopupMenu 构造器与主题 token。
+#[test]
+fn sidebar_menus_share_popup_surface_and_theme_tokens() {
+    let menu = include_str!("../sidebar_menu.rs");
+    for required in [
+        "PopupMenu::build",
+        "popover_foreground",
+        "scrollable(true)",
+        "open_sidebar_menu",
+    ] {
+        assert!(menu.contains(required), "侧栏菜单单点缺少 {required}");
+    }
+    for (name, source) in [
+        ("explorer/menu.rs", include_str!("../explorer/menu.rs")),
+        ("agent_files.rs", include_str!("../agent_files.rs")),
+        ("commit/menu.rs", include_str!("../commit/menu.rs")),
+    ] {
+        assert!(
+            source.contains("open_sidebar_menu"),
+            "{name} 仍绕过统一侧栏菜单入口"
+        );
+    }
+    for (name, source) in [
+        ("nav.rs", include_str!("../nav.rs")),
+        ("sidebar.rs", include_str!("../sidebar.rs")),
+    ] {
+        assert!(
+            source.contains("PopupMenu::build"),
+            "{name} 未复用 PopupMenu 唯一构造器"
+        );
+    }
+}
+
+/// 空根可从头部＋与空白右键创建第一个文件。
+#[gpui::test]
+fn empty_root_header_and_blank_context_menu_create_first_file(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let project_root = temp.path().join("empty-project");
+    std::fs::create_dir_all(&project_root).unwrap();
+    let (root, mut window, _) = open_root(cx);
+    add_project(
+        &root,
+        &mut window,
+        PROJECT_A,
+        project_root.to_str().unwrap(),
+    );
+    let explorer = open_explorer(&root, &mut window, cx);
+    wait_explorer(&mut window);
+    assert!(
+        window.debug_bounds("explorer-empty-new-file").is_some(),
+        "空态必须提供新建入口"
+    );
+
+    click_visible(&mut window, "explorer-header-new");
+    assert!(
+        window.debug_bounds("explorer-menu").is_some(),
+        "头部＋必须打开新建菜单"
+    );
+    click_visible(&mut window, "explorer-menu-new-file");
+    let input = explorer
+        .read_with(cx, |view, _| view.explorer_inline_edit_input())
+        .expect("新建必须出现行内输入");
+    window.update(|window, cx| {
+        input.update(cx, |state, cx| {
+            state.set_value("first.txt".to_owned(), window, cx);
+        });
+        explorer.update(cx, |view, cx| view.explorer_commit_inline_edit(window, cx));
+    });
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
+    while !project_root.join("first.txt").exists() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "头部入口必须创建首个文件"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(25));
+        window.run_until_parked();
+        draw_frame(&mut window);
+    }
+
+    // 空白右键菜单同样可用。
+    draw_frame(&mut window);
+    let panel = window
+        .debug_bounds("app-root-side-view-explorer")
+        .expect("Explorer 侧栏必须渲染");
+    let blank = gpui::point(
+        panel.origin.x + px(8.0),
+        panel.origin.y + panel.size.height - px(8.0),
+    );
+    window.simulate_mouse_down(blank, MouseButton::Right, Modifiers::default());
+    window.simulate_mouse_up(blank, MouseButton::Right, Modifiers::default());
+    draw_frame(&mut window);
+    assert!(
+        window.debug_bounds("explorer-menu-new-folder").is_some(),
+        "空白右键必须打开新建菜单"
+    );
+}
+
+/// 行内新建：输入框持有焦点，Enter 提交并真实落盘。
+#[gpui::test]
+fn explorer_inline_create_focuses_input_and_commits_on_enter(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let project_root = temp.path().join("project");
+    let docs = project_root.join("docs");
+    std::fs::create_dir_all(&docs).unwrap();
+    let (root, mut window, _) = open_root(cx);
+    add_project(
+        &root,
+        &mut window,
+        PROJECT_A,
+        project_root.to_str().unwrap(),
+    );
+    let explorer = open_explorer(&root, &mut window, cx);
+    wait_explorer(&mut window);
+
+    open_row_menu(&mut window, "explorer-row-docs");
+    click_visible(&mut window, "explorer-menu-new-file");
+    let input = explorer
+        .read_with(cx, |view, _| view.explorer_inline_edit_input())
+        .expect("新建必须出现行内输入");
+    assert!(
+        window.debug_bounds("explorer-inline-create").is_some(),
+        "新建输入行必须渲染"
+    );
+    window.update(|window, cx| {
+        input.update(cx, |state, cx| {
+            state.set_value("created.txt".to_owned(), window, cx);
+        });
+        assert!(
+            input.read(cx).focus_handle(cx).is_focused(window),
+            "新建输入必须持有键盘焦点"
+        );
+    });
+    window.simulate_keystrokes("enter");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
+    loop {
+        if docs.join("created.txt").exists() {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "Enter 必须提交新建并落盘"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(25));
+        window.run_until_parked();
+        draw_frame(&mut window);
+    }
+    assert!(
+        explorer
+            .read_with(cx, |view, _| view.explorer_inline_edit_input())
+            .is_none(),
+        "提交后必须退出输入态"
+    );
+}
+
+/// 多选存在时双击文件：打开被双击文件并把选择收敛到该行。
+#[gpui::test]
+fn file_tree_multi_selection_double_click_opens_clicked_file(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let project_root = temp.path().join("project");
+    std::fs::create_dir_all(&project_root).unwrap();
+    std::fs::write(
+        project_root.join("a.txt"),
+        "a
+",
+    )
+    .unwrap();
+    std::fs::write(
+        project_root.join("b.txt"),
+        "b
+",
+    )
+    .unwrap();
+    let b = CanonicalPath::new(dunce::canonicalize(project_root.join("b.txt")).unwrap()).unwrap();
+    let (root, mut window, _) = open_root(cx);
+    add_project(
+        &root,
+        &mut window,
+        PROJECT_A,
+        project_root.to_str().unwrap(),
+    );
+    let explorer = open_explorer(&root, &mut window, cx);
+    wait_explorer(&mut window);
+
+    let a = window.debug_bounds("explorer-row-a.txt").unwrap().center();
+    window.simulate_click(
+        a,
+        Modifiers {
+            control: true,
+            ..Default::default()
+        },
+    );
+    draw_frame(&mut window);
+    assert!(
+        explorer.read_with(cx, |view, _| view
+            .explorer_multi_selection()
+            .is_some_and(|selection| !selection.is_empty())),
+        "Ctrl 单击必须建立多选"
+    );
+
+    let b_position = window.debug_bounds("explorer-row-b.txt").unwrap().center();
+    window.simulate_event(gpui::MouseDownEvent {
+        position: b_position,
+        modifiers: Modifiers::default(),
+        button: MouseButton::Left,
+        click_count: 2,
+        first_mouse: false,
+    });
+    window.simulate_event(gpui::MouseUpEvent {
+        position: b_position,
+        modifiers: Modifiers::default(),
+        button: MouseButton::Left,
+        click_count: 2,
+    });
+    window.run_until_parked();
+    draw_frame(&mut window);
+
+    assert!(
+        explorer.read_with(cx, |view, _| view
+            .explorer_multi_selection()
+            .is_some_and(|selection| selection.is_empty())),
+        "双击必须把选择收敛到被双击行"
+    );
+    assert_eq!(
+        explorer.read_with(cx, |view, _| view.explorer_selected().cloned()),
+        Some(b.clone()),
+        "双击行必须成为当前行"
+    );
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
+    loop {
+        let opened = root.read_with(cx, |root, _| {
+            root.snapshot()
+                .documents()
+                .any(|(_, location)| location.canonical_path() == &b)
+        });
+        if opened {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "双击必须打开被双击文件"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(25));
+        window.run_until_parked();
+        draw_frame(&mut window);
+    }
+}
+
 /// 新建、重命名、删除全部经行菜单与统一文件操作执行体。
 #[gpui::test]
 fn explorer_menu_creates_renames_and_deletes_through_shared_executor(cx: &mut TestAppContext) {
@@ -1020,31 +1331,25 @@ fn explorer_menu_creates_renames_and_deletes_through_shared_executor(cx: &mut Te
     open_row_menu(&mut window, "explorer-row-docs");
     click_visible(&mut window, "explorer-menu-new-file");
     let input = explorer
-        .read_with(cx, |view, _| view.explorer_menu_input_for_test())
+        .read_with(cx, |view, _| view.explorer_inline_edit_input())
         .expect("新建文件必须出现输入框");
     window.update(|window, cx| {
         input.update(cx, |state, cx| state.set_value("new.txt", window, cx));
+        explorer.update(cx, |view, cx| view.explorer_commit_inline_edit(window, cx));
     });
-    click_visible(&mut window, "explorer-menu-input-save");
     wait_explorer(&mut window);
     assert!(docs.join("new.txt").exists(), "新建文件必须落盘");
-    let docs_canonical = CanonicalPath::new(dunce::canonicalize(&docs).unwrap()).unwrap();
-    window.update(|window, cx| {
-        explorer.update(cx, |view, cx| {
-            view.explorer_activate_at(&docs_canonical, window, cx);
-        });
-    });
     wait_explorer(&mut window);
 
     open_row_menu(&mut window, "explorer-row-docs/new.txt");
     click_visible(&mut window, "explorer-menu-rename");
     let input = explorer
-        .read_with(cx, |view, _| view.explorer_menu_input_for_test())
+        .read_with(cx, |view, _| view.explorer_inline_edit_input())
         .expect("重命名必须出现输入框");
     window.update(|window, cx| {
         input.update(cx, |state, cx| state.set_value("renamed.txt", window, cx));
+        explorer.update(cx, |view, cx| view.explorer_commit_inline_edit(window, cx));
     });
-    click_visible(&mut window, "explorer-menu-input-save");
     wait_explorer(&mut window);
     assert!(!docs.join("new.txt").exists());
     assert!(docs.join("renamed.txt").exists(), "重命名必须落盘");
@@ -1052,12 +1357,10 @@ fn explorer_menu_creates_renames_and_deletes_through_shared_executor(cx: &mut Te
     open_row_menu(&mut window, "explorer-row-docs/renamed.txt");
     click_visible(&mut window, "explorer-menu-delete");
     assert!(
-        window
-            .debug_bounds("explorer-menu-delete-confirm")
-            .is_some(),
+        window.debug_bounds("explorer-delete-confirm").is_some(),
         "删除必须先确认"
     );
-    click_visible(&mut window, "explorer-menu-delete-confirm");
+    click_visible(&mut window, "explorer-delete-confirm");
     wait_explorer(&mut window);
     assert!(!docs.join("renamed.txt").exists(), "删除必须移除工作区文件");
     assert!(
@@ -1215,6 +1518,16 @@ fn explorer_copy_path_shows_and_expires_confirmation(cx: &mut TestAppContext) {
         .expect("文件行必须渲染");
     window.simulate_mouse_down(row.center(), MouseButton::Right, Modifiers::default());
     window.simulate_mouse_up(row.center(), MouseButton::Right, Modifiers::default());
+    draw_frame(&mut window);
+    // 受限高度下菜单内部滚动，底部动作必须可达。
+    let menu = window
+        .debug_bounds("explorer-menu")
+        .expect("行菜单必须渲染");
+    window.simulate_event(gpui::ScrollWheelEvent {
+        position: menu.center(),
+        delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.0), px(-120.0))),
+        ..Default::default()
+    });
     draw_frame(&mut window);
     let copy_path = window
         .debug_bounds("explorer-menu-copy-path")

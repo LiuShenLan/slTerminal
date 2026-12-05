@@ -930,6 +930,17 @@ impl AppRoot {
         })
     }
 
+    /// 终端是否有自定义/OSC 标题；仅用于导航回退 CLI 显示名。
+    pub(super) fn terminal_has_display_title(
+        &self,
+        project_id: slterm_workspace::ProjectId,
+        terminal_id: slterm_workspace::TerminalId,
+        cx: &App,
+    ) -> bool {
+        self.raw_terminal_title(project_id, terminal_id, cx)
+            .is_some_and(|raw| !sanitize_title(&raw, TITLE_DISPLAY_LIMIT).is_empty())
+    }
+
     pub(super) fn tab_title(&self, view: &ViewKey, cx: &App) -> String {
         let language = cx.global::<crate::app_shell::config::Settings>().language;
         match view {

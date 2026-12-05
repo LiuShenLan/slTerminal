@@ -26,8 +26,8 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use gpui::{
-    App, Bounds, ContentMask, Context, ElementInputHandler, EntityId, EventEmitter, FocusHandle,
-    Font, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point,
+    App, Bounds, ContentMask, Context, CursorStyle, ElementInputHandler, EntityId, EventEmitter,
+    FocusHandle, Font, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point,
     ScrollWheelEvent, SharedString, Styled as _, Subscription, Task, TextAlign, TextRun, Window,
     canvas, fill, point, px, size,
 };
@@ -190,6 +190,8 @@ pub(crate) struct DocumentTextView {
     wrap_reveal_line: Option<usize>,
     wheel_remainder: f32,
     mouse_anchor: Option<usize>,
+    /// 鼠标指针样式只随命中区域变化；绘制层据此请求 I-beam 或箭头。
+    hover_cursor: CursorStyle,
     /// 查找／替换栏与匹配结果全部瞬态；不进入 EditorViewState。
     search: Option<search::EditorSearchState>,
     focus: FocusHandle,
@@ -1014,6 +1016,10 @@ impl DocumentTextView {
 
     fn byte_for_point(&self, point: Point<Pixels>) -> Option<usize> {
         let metrics = self.metrics()?;
+        // 状态栏与工具栏在文本画布之外，不能把空白点击换算成视口外的行。
+        if point.y > metrics.bounds.origin.y + metrics.bounds.size.height {
+            return None;
+        }
         let x = point.x - metrics.bounds.origin.x;
         if x < px(0.0) {
             // 行号槽不属于正文命中区；折叠点击由 mouse_down 单独处理。
@@ -1024,13 +1030,22 @@ impl DocumentTextView {
         let visible_row = self
             .clamped_scroll_line()
             .saturating_add((y / metrics.line_height).floor() as usize);
-        let raw = self.raw_row_of_visible(visible_row)?;
         if self.wrap {
-            return self.wrap_index.borrow().as_ref()?.byte_at(DisplayPosition {
+            let index = self.wrap_index.borrow();
+            let index = index.as_ref()?;
+            if visible_row >= index.display_row_count() {
+                return Some(self.text.len());
+            }
+            let raw = self.raw_row_of_visible(visible_row)?;
+            return index.byte_at(DisplayPosition {
                 row: raw,
                 column: viewport_column,
             });
         }
+        let Some(raw) = self.raw_row_of_visible(visible_row) else {
+            // 文本内容区最后一行之下的空白：定位到文档末尾。
+            return Some(self.text.len());
+        };
         let map = DisplayMap::new(4);
         let line = RopeTextSource::new(&self.text, map)
             .visible_line_windows(
@@ -1044,6 +1059,7 @@ impl DocumentTextView {
         Some(line.byte_range().start + local)
     }
 
+    /// 拖拽越过文本内容区底部时夹到文档末尾；点击仍由 `byte_for_point` 拒绝状态栏。
     /// 行号槽点击：命中有折叠区域的行则切换折叠，否则保持选区不变。
     fn gutter_mouse_down(&mut self, event: &MouseDownEvent, cx: &mut Context<'_, Self>) -> bool {
         let Some(metrics) = self.metrics() else {
@@ -1124,6 +1140,13 @@ impl DocumentTextView {
     }
 
     fn mouse_move(&mut self, event: &MouseMoveEvent, cx: &mut Context<'_, Self>) {
+        if let Some(metrics) = self.metrics() {
+            let next = super::interaction::text_area_cursor(event.position, metrics.bounds);
+            if next != self.hover_cursor {
+                self.hover_cursor = next;
+                cx.notify();
+            }
+        }
         if self.marked_range.is_some() {
             self.mouse_anchor = None;
             return;
@@ -1135,7 +1158,7 @@ impl DocumentTextView {
             self.mouse_anchor = None;
             return;
         }
-        let Some(position) = self.byte_for_point(event.position) else {
+        let Some(position) = self.byte_for_point_for_drag(event.position) else {
             return;
         };
         self.selection = TextSelection {

@@ -1268,6 +1268,24 @@ mod shell_tests {
         );
     }
 
+    /// D 只在真实发出过 C 后出现；空提示符重绘不得伪造命令结束。
+    #[test]
+    fn powershell_integration_emits_done_only_after_start() {
+        let script = shell_integration_script();
+        assert!(
+            script.contains("$global:sltermCommandStarted = $true"),
+            "Enter 执行边界必须登记命令已开始"
+        );
+        assert!(
+            script.contains("if ($global:sltermCommandStarted)"),
+            "提示符只允许在命令开始后发 D"
+        );
+        assert!(
+            script.contains("$global:sltermCommandStarted = $false"),
+            "发 D 后必须复位命令开始标记"
+        );
+    }
+
     #[test]
     fn shell_integration_script_embedded() {
         let script = shell_integration_script();

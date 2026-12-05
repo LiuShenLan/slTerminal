@@ -215,7 +215,18 @@ impl EntityInputHandler for DocumentTextView {
         _: &mut Window,
         _: &mut Context<'_, Self>,
     ) -> Option<usize> {
-        let byte = self.byte_for_point(point)?;
+        let byte = self.byte_for_point_for_drag(point)?;
         Some(self.text.byte_to_utf16_idx(byte))
+    }
+}
+
+impl DocumentTextView {
+    /// 拖拽命中：最后一行下方夹取到文末；其余命中沿用正文坐标。
+    pub(super) fn byte_for_point_for_drag(&self, point: Point<Pixels>) -> Option<usize> {
+        let metrics = self.metrics()?;
+        if point.y > metrics.bounds.origin.y + metrics.bounds.size.height {
+            return Some(self.text.len());
+        }
+        self.byte_for_point(point)
     }
 }

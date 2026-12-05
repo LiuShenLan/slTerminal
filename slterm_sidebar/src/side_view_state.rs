@@ -383,6 +383,10 @@ impl NavigationState {
     pub fn scroll(&self) -> f64 {
         self.scroll
     }
+
+    pub fn set_scroll(&mut self, scroll: f64) {
+        self.scroll = scroll;
+    }
 }
 
 impl Normalize for NavigationState {

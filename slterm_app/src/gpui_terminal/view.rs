@@ -161,6 +161,8 @@ pub enum TerminalViewEvent {
     CommandStarted,
     /// OSC 133;D:命令结束。宿主收尾 AgentActivity、发布快照并进入通知漏斗。
     CommandFinished(CommandCompletion),
+    /// 未配对 OSC 133;D 的提示符边界：只清观察性身份，不结束命令。
+    PromptBoundary,
     /// OSC 9;4 任务进度(五态已映射,规范外码已归清除)。宿主按「活跃 tab
     /// 的聚焦 pane」路由到任务栏。
     #[allow(dead_code)] // 任务栏路由归 Windows 协调器。
@@ -235,15 +237,16 @@ pub struct TerminalView {
     pub(super) command_title_active: bool,
     /// 本代次是否因保存目录失效而回退项目根；只用于一次性提示。
     pub(super) cwd_fallback: bool,
-    /// shell 集成 `SLTERM|cwd|branch|program` 标题上报 / OSC 7 的工作目录;
+    /// 标准 OSC 7 / 9;9 上报的工作目录;
     /// tab 标签的第一优先来源。
     pub cwd: String,
     /// 标题协议里的分支字段(工作区 chrome 消费);OSC 7 不动它。
-    pub branch: String,
     /// 标题协议里的前台程序名;Agent 身份与命令生命周期共用。
     pub running_program: Option<String>,
     /// 最近一次 OSC 133;C 的本地时刻；完成边据此计算命令时长。
     pub(super) command_started_at: Option<std::time::Instant>,
+    /// 当前 PTY 代次是否真正观察到 OSC 133;C；未配对的 D 只是提示符边界。
+    pub(super) command_observed: bool,
     pub(super) error: Option<String>,
     /// 单次操作被拒绝的瞬态提示；不替换终端画面，可点击关闭。
     pub(super) notice: Option<String>,
@@ -489,9 +492,6 @@ impl TerminalView {
     /// 消费须先查归属表,不在此自由发挥。
     pub(super) fn process_event(&mut self, event: TermEvent, cx: &mut Context<'_, Self>) {
         let cwd_changed = cwd_report::apply(&mut self.cwd, &event);
-        // 标题协议的第二/三段(branch/program)与 cwd 同一信封;OSC 7 只
-        // 携带目录,不得清掉这两项。
-        cwd_report::apply_title_metadata(&mut self.branch, &mut self.running_program, &event);
         match event {
             TermEvent::Frame(frame) => {
                 // 输入身份 = 行文本 + revision；回显使镜像重新可信时文本
@@ -526,9 +526,6 @@ impl TerminalView {
             }
             TermEvent::CursorBlinkingChange => self.restart_cursor_blink(cx),
             TermEvent::Title(title) => {
-                // `SLTERM|cwd|branch` 标题协议:cwd 已由上面的 cwd_report
-                // 摘走;协议串不是窗口标题,更不是 tab 名。branch 字段的
-                // 消费归工作区 chrome,不存。
                 if cwd_changed
                     && self.shell_line.completion_line().is_some()
                     && Self::directory_learning_enabled(cx)
@@ -536,12 +533,7 @@ impl TerminalView {
                 {
                     session.record_directory(&self.cwd);
                 }
-                if title.starts_with("SLTERM|") {
-                    cx.emit(TerminalViewEvent::TitleChanged);
-                    cx.notify();
-                } else {
-                    self.set_title(title, cx);
-                }
+                self.set_title(title, cx);
             }
             TermEvent::ResetTitle => {
                 self.set_title(String::new(), cx);
@@ -607,38 +599,48 @@ impl TerminalView {
                 self.begin_command_title();
                 self.command_started_at
                     .get_or_insert_with(std::time::Instant::now);
-                if let Some(line) = self.shell_line.command_start() {
-                    if self.running_program.is_none() {
-                        self.running_program = crate::suggest::extract_program(&line);
-                    }
-                    cx.emit(TerminalViewEvent::CommandStarted);
+                // 注入/恢复命令没有本地行镜像；命令开始信号仍须送达宿主，
+                // 否则 Agent 生命周期与屏幕兜底无法重新武装。
+                if let Some(line) = self.shell_line.command_start()
+                    && self.running_program.is_none()
+                {
+                    self.running_program = crate::suggest::extract_program(&line);
                 }
+                self.command_observed = true;
+                cx.emit(TerminalViewEvent::CommandStarted);
             }
             TermEvent::CommandDone { exit_code } => {
-                let duration = self
-                    .command_started_at
-                    .take()
-                    .map_or(std::time::Duration::ZERO, |started| started.elapsed());
-                let program = self.running_program.clone();
-                if let Some(line) = self.shell_line.command_done() {
-                    if Self::command_learning_enabled(cx)
-                        && let Some(session) = &self.completion_session
-                        && let Some(shell) = self
-                            .exec_context
-                            .as_ref()
-                            .and_then(crate::completion::PaneExecContext::shell_program)
-                    {
-                        session.record_command(shell, &line, &self.cwd);
+                if self.command_observed {
+                    self.command_observed = false;
+                    let duration = self
+                        .command_started_at
+                        .take()
+                        .map_or(std::time::Duration::ZERO, |started| started.elapsed());
+                    let program = self.running_program.clone();
+                    if let Some(line) = self.shell_line.command_done() {
+                        if Self::command_learning_enabled(cx)
+                            && let Some(session) = &self.completion_session
+                            && let Some(shell) = self
+                                .exec_context
+                                .as_ref()
+                                .and_then(crate::completion::PaneExecContext::shell_program)
+                        {
+                            session.record_command(shell, &line, &self.cwd);
+                        }
+                        cx.emit(TerminalViewEvent::CommandSubmitted(line));
                     }
-                    cx.emit(TerminalViewEvent::CommandSubmitted(line));
+                    self.running_program = None;
+                    self.finish_command_title(cx);
+                    cx.emit(TerminalViewEvent::CommandFinished(CommandCompletion {
+                        exit_code,
+                        duration,
+                        program,
+                    }));
+                } else {
+                    // PowerShell 集成在每个提示符先发 D；未见 C 的 D 只是
+                    // 提示符边界，不得清标题、记录或产生完成通知。
+                    cx.emit(TerminalViewEvent::PromptBoundary);
                 }
-                self.running_program = None;
-                self.finish_command_title(cx);
-                cx.emit(TerminalViewEvent::CommandFinished(CommandCompletion {
-                    exit_code,
-                    duration,
-                    program,
-                }));
             }
             // BEL 与 OSC 9 都进入唯一通知漏斗；程序名只作来源分类。
             // BEL 的响声与视觉通道由设置 `bell` 独立门控。

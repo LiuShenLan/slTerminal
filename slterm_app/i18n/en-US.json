@@ -237,7 +237,16 @@
     "confirm_discard": "Continue without saving",
     "confirm_cancel": "Cancel",
     "action_failed": "The Git operation failed.",
-    "diff_unavailable": "The diff could not be opened; the row is unchanged. Try again."
+    "diff_unavailable": "The diff could not be opened; the row is unchanged. Try again.",
+    "menu_open": "Open",
+    "menu_open_deleted": "Open deleted version",
+    "menu_rollback": "Roll back changes",
+    "menu_delete": "Delete file",
+    "menu_copy_path": "Copy absolute path",
+    "menu_copy_relative_path": "Copy relative path",
+    "menu_refresh": "Refresh",
+    "menu_disabled": "Unavailable for this row",
+    "rollback_disabled": "This row cannot be rolled back."
   },
   "explorer": {
     "empty": "This folder is empty",
@@ -276,7 +285,9 @@
     "paste_replace": "Replace",
     "paste_skip": "Skip",
     "paste_cancel": "Cancel",
-    "truncated": "Showing the first {count} items"
+    "truncated": "Showing the first {count} items",
+    "menu_disabled": "Unavailable in the current state.",
+    "menu_copy_absolute_path": "Copy absolute path"
   },
   "sidebar": {
     "loading": "Loading…",
@@ -387,7 +398,9 @@
     "explorer_status_added": "Added",
     "explorer_status_renamed": "Renamed",
     "explorer_status_deleted": "Deleted",
-    "explorer_status_modified": "Modified"
+    "explorer_status_modified": "Modified",
+    "agent_menu_refresh": "Refresh",
+    "agent_menu_copy_relative_path": "Copy relative path"
   },
   "layout": {
     "empty_project_hint": "This project has no panels yet.",
@@ -586,7 +599,7 @@
       "effective_font_size": "Effective size: {size} px (base × interface scale).",
       "ui_scale": "Interface scale (%)",
       "ui_scale_description": "50-200%; scales all interface sizes and text; terminal and editor content fonts multiply by the same factor; shortcuts: {shortcuts}.",
-    "ui_scale_description_no_shortcut": "50-200%; scales all interface sizes and text; terminal and editor content fonts multiply by the same factor.",
+      "ui_scale_description_no_shortcut": "50-200%; scales all interface sizes and text; terminal and editor content fonts multiply by the same factor.",
       "font_size_description": "Logical pixels, 8-32; Ctrl+wheel in the terminal adjusts the same value and open terminals update immediately.",
       "ligatures": "Ligatures",
       "ligatures_description": "Follow theme defers to the theme typography.",

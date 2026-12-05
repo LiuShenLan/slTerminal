@@ -1013,6 +1013,58 @@ fn commit_selected_row_is_visible_and_enter_opens(cx: &mut TestAppContext) {
     });
 }
 
+/// 行菜单锚定指针、Escape 收合，并为不可回滚行显示禁用原因。
+#[gpui::test]
+fn commit_row_menu_exposes_actions_with_reasons(cx: &mut TestAppContext) {
+    let (_temp, repository, _binding) = super::gitshow::repository();
+    std::fs::write(
+        repository.join("first.txt"),
+        "changed
+",
+    )
+    .unwrap();
+    std::fs::write(
+        repository.join("untracked.txt"),
+        "new
+",
+    )
+    .unwrap();
+    let (root, mut window, _) = open_root(cx);
+    add_project(&root, &mut window, PROJECT_A, repository.to_str().unwrap());
+    open_commit(&root, &mut window, cx);
+    window.run_until_parked();
+    draw_frame(&mut window);
+    window.run_until_parked();
+
+    let row = window
+        .debug_bounds("commit-row-untracked.txt")
+        .expect("未跟踪行必须渲染");
+    window.simulate_mouse_down(row.center(), MouseButton::Right, Modifiers::default());
+    window.simulate_mouse_up(row.center(), MouseButton::Right, Modifiers::default());
+    draw_frame(&mut window);
+    let menu = window
+        .debug_bounds("commit-menu")
+        .expect("右键必须打开行菜单");
+    assert!(
+        menu.origin.x >= row.center().x - px(2.0)
+            && menu.origin.x <= row.center().x + px(2.0)
+            && menu.origin.y >= row.center().y - px(2.0)
+            && menu.origin.y <= row.center().y + px(2.0),
+        "菜单必须锚定右键指针: pointer={:?} menu={menu:?}",
+        row.center()
+    );
+    assert!(
+        window.debug_bounds("commit-menu-rollback-reason").is_some(),
+        "不可回滚行必须就近说明原因"
+    );
+    window.simulate_keystrokes("escape");
+    draw_frame(&mut window);
+    assert!(
+        window.debug_bounds("commit-menu").is_none(),
+        "Escape 必须收合行菜单"
+    );
+}
+
 /// Up/Down 在可见行间移动选中，视觉选中态与 Enter 共用同一选中事实。
 #[gpui::test]
 fn commit_arrow_keys_move_selection(cx: &mut TestAppContext) {

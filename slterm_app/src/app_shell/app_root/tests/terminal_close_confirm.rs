@@ -28,10 +28,7 @@ fn mark_agent_working(
     });
     window.update(|_, cx| {
         entity.update(cx, |view, cx| {
-            view.feed_event_for_test(
-                TermEvent::Title("SLTERM|D:/work/a|main|claude".to_owned()),
-                cx,
-            );
+            view.feed_event_for_test(TermEvent::Title("work-a".to_owned()), cx);
             view.feed_event_for_test(TermEvent::Title("Claude Code".to_owned()), cx);
         });
     });
