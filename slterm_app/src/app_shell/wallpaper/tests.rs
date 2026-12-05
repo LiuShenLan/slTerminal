@@ -128,6 +128,63 @@ fn latest_request_wins_and_clearing_during_decode_cannot_restore_an_image(cx: &m
     });
 }
 
+/// 设置页预览与运行期共用同一有界解码；成功返回纹理，缺失文件报读取失败。
+#[gpui::test]
+fn preview_pipeline_loads_images_and_reports_read_failures(cx: &mut TestAppContext) {
+    let directory = tempfile::tempdir().unwrap();
+    let good = directory.path().join("good.png");
+    fixture(&good, [1, 2, 3, 255]);
+    let missing = directory.path().join("missing.png");
+    type Slot =
+        std::rc::Rc<std::cell::RefCell<Option<Result<WallpaperPreview, WallpaperPreviewError>>>>;
+    let outcomes: Vec<Slot> = (0..2).map(|_| Slot::default()).collect();
+    cx.update(|cx| {
+        for (path, slot) in [(&good, &outcomes[0]), (&missing, &outcomes[1])] {
+            let task = load_preview_async(path.clone(), cx);
+            let slot = slot.clone();
+            cx.spawn(async move |cx| {
+                let outcome = task.await;
+                *slot.borrow_mut() = Some(outcome);
+                cx.update(|cx| cx.refresh_windows());
+            })
+            .detach();
+        }
+    });
+    cx.run_until_parked();
+    let loaded = outcomes[0].borrow_mut().take().expect("预览任务必须完成");
+    let preview = loaded.expect("有效图片必须产出预览");
+    assert_eq!((preview.width, preview.height), (64, 32));
+    let failed = outcomes[1].borrow_mut().take().expect("预览任务必须完成");
+    assert!(
+        matches!(failed, Err(WallpaperPreviewError::Read)),
+        "缺失文件必须报读取失败"
+    );
+}
+
+/// 运行期解码失败必须在应用内可见，不得只写日志。
+#[gpui::test]
+fn runtime_wallpaper_failure_surfaces_an_in_app_warning(cx: &mut TestAppContext) {
+    crate::notify::reset_in_app_notices_for_test();
+    let directory = tempfile::tempdir().unwrap();
+    let missing = directory.path().join("missing.png");
+    let expected = cx.update(|cx| {
+        cx.set_global(Settings::default());
+        let language = cx.global::<Settings>().language;
+        update_wallpaper(&visual_settings(Some(missing)), cx);
+        language
+            .text(crate::i18n::Message::SettingsAppearanceWallpaperErrorRead)
+            .to_owned()
+    });
+    cx.run_until_parked();
+    let notices = crate::notify::drain_in_app_notices();
+    assert!(
+        notices.iter().any(|notice| {
+            notice.severity == crate::notify::AlertSeverity::Warning && notice.text == expected
+        }),
+        "壁纸解码失败必须投递应用内警告: {notices:?}"
+    );
+}
+
 /// 卡层与整窗层共用同一锚点数学;native 尺寸按物理像素保持。
 #[test]
 fn card_and_chrome_share_the_window_anchor_and_preserve_native_physical_size() {

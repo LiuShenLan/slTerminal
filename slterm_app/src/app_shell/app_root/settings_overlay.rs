@@ -11,7 +11,8 @@ use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable as _,
     InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton, ParentElement as _, Render,
-    StatefulInteractiveElement as _, Styled as _, Subscription, WeakEntity, Window, div, relative,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, WeakEntity, Window,
+    div, relative,
 };
 use gpui_component::ActiveTheme as _;
 use gpui_component::input::{Input, InputEvent, InputState};
@@ -97,6 +98,8 @@ pub(super) struct SettingsView {
     hooks_diagnostics_expanded: bool,
     /// 「关于」页第三方声明是否展开；瞬态，不进入 ViewState。
     pub(super) about_notices_open: bool,
+    /// 外观页壁纸预览；瞬态，路径变化时后台重载。
+    pub(super) wallpaper_preview: super::settings_wallpaper::WallpaperPreviewState,
     /// Hooks 草稿的危险动作确认：重载/丢弃同一键。
     pub(super) hooks_confirm: Option<(
         crate::ai_hook::draft_host::HooksDraftKey,
@@ -304,6 +307,7 @@ impl SettingsView {
             hooks_form: super::hooks_page::HooksFormState::default(),
             hooks_diagnostics_expanded: false,
             about_notices_open: false,
+            wallpaper_preview: super::settings_wallpaper::WallpaperPreviewState::default(),
             hooks_confirm: None,
             learning_clear_state: LearningClearState::Idle,
             learning_clear_task: None,
@@ -451,7 +455,12 @@ impl SettingsView {
     }
 
     /// 控件提交：注册表校验是唯一闸门；非法值只显示瞬态提示。
-    fn commit_field(&mut self, key: &'static str, value: Value, cx: &mut Context<'_, Self>) {
+    pub(super) fn commit_field(
+        &mut self,
+        key: &'static str,
+        value: Value,
+        cx: &mut Context<'_, Self>,
+    ) {
         if let Some(rule) = path_rule(key) {
             self.commit_path_field(key, value, rule, cx);
             return;
@@ -486,6 +495,17 @@ impl SettingsView {
         };
         if !path_shape_ok(&text, rule) {
             self.invalid_fields.insert(key, Instant::now());
+            cx.notify();
+            return;
+        }
+        // 空壁纸路径表示「无壁纸」，直接落运行值，不做后台目标检查。
+        if text.trim().is_empty() {
+            self.invalid_fields.remove(key);
+            if let Some(root) = self.root.upgrade() {
+                root.update(cx, |root, cx| {
+                    root.apply_settings_field(key, Value::String(String::new()), cx)
+                });
+            }
             cx.notify();
             return;
         }
@@ -711,6 +731,9 @@ impl SettingsView {
         if self.selected_page == SettingsPageId::About {
             return super::settings_about::render_about_page(self, cx);
         }
+        if self.selected_page == SettingsPageId::Appearance {
+            self.sync_wallpaper_preview(cx);
+        }
         let values = self.field_values(cx);
         let mut children: Vec<AnyElement> = Vec::new();
         let mut current_section = None;
@@ -737,6 +760,9 @@ impl SettingsView {
                 window,
                 cx,
             ));
+            if field.key == "background_image" {
+                children.push(self.render_wallpaper_preview(cx));
+            }
         }
         if children.is_empty() {
             children.push(
@@ -1081,13 +1107,48 @@ impl SettingsView {
             }
             SettingsControl::Text | SettingsControl::Color => {
                 let input = self.inputs.get(key).expect("文本字段的输入实体必须已创建");
-                div()
+                let field = div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
                     .w(relative(0.5))
                     .max_w(ui::px(220.0))
                     .min_w(ui::px(120.0))
                     .debug_selector(move || format!("settings-field-{key}-input"))
-                    .child(Input::new(input))
-                    .into_any_element()
+                    .child(Input::new(input));
+                if key == "background_image" {
+                    // 选择与清除共用字段行；文本输入保留为直接路径入口。
+                    let pick_root = self.root.clone();
+                    let pick = field_action(
+                        window,
+                        cx,
+                        "settings-wallpaper-picker",
+                        language
+                            .text(crate::i18n::Message::SettingsAppearanceWallpaperPickPrompt)
+                            .to_owned()
+                            .into(),
+                        move |_view, window, cx| {
+                            if let Some(root) = pick_root.upgrade() {
+                                root.update(cx, |root, cx| root.pick_wallpaper_image(window, cx));
+                            }
+                        },
+                    );
+                    let clear = field_action(
+                        window,
+                        cx,
+                        "settings-wallpaper-clear",
+                        language
+                            .text(crate::i18n::Message::SettingsAppearanceWallpaperClear)
+                            .to_owned()
+                            .into(),
+                        |view, _, cx| view.clear_wallpaper(cx),
+                    );
+                    field
+                        .child(div().flex().flex_row().gap_2().child(pick).child(clear))
+                        .into_any_element()
+                } else {
+                    field.into_any_element()
+                }
             }
         };
         let invalid = self.invalid_fields.contains_key(key);
@@ -1796,6 +1857,43 @@ pub(super) struct SettingsOverlayHost {
     registration: FocusRegistration,
     return_focus: FocusToken,
     _close: Subscription,
+}
+
+/// 字段行内动作：鼠标与键盘 Enter/Space 共用同一激活闭包，焦点身份按 id 持久化。
+fn field_action(
+    window: &mut Window,
+    cx: &mut Context<'_, SettingsView>,
+    id: &'static str,
+    label: SharedString,
+    activate: impl Fn(&mut SettingsView, &mut Window, &mut Context<'_, SettingsView>) + Clone + 'static,
+) -> AnyElement {
+    let focus = SettingsView::control_focus(window, cx, format!("action-{id}"));
+    let activate_key = activate.clone();
+    div()
+        .id(gpui::ElementId::Name(id.into()))
+        .track_focus(&focus)
+        .tab_stop(true)
+        .focus_visible(|_| super::sidebar::side_button_focus_style(cx.theme().accent))
+        .debug_selector(move || id.to_owned())
+        .px_2()
+        .py_1()
+        .rounded_md()
+        .border_1()
+        .border_color(cx.theme().border)
+        .text_xs()
+        .cursor_pointer()
+        .text_color(cx.theme().muted_foreground)
+        .on_key_down(cx.listener(move |view, event: &KeyDownEvent, window, cx| {
+            if matches!(event.keystroke.key.as_str(), "enter" | "space") {
+                activate_key(view, window, cx);
+            }
+        }))
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |view, _, window, cx| activate(view, window, cx)),
+        )
+        .child(label)
+        .into_any_element()
 }
 
 /// Windows 实际状态说明 → typed 文案；只有「指向其他程序」携带路径参数。

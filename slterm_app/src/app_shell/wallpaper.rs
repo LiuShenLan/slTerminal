@@ -191,8 +191,30 @@ fn start_load(cx: &mut App) {
                     // 文件戳未变 = 缓存命中,保留现纹理。
                     Ok(None) => (false, false, None),
                     Err(error) => {
-                        // 解码失败降级:保留旧纹理或空壁纸,只记日志,不打断启动。
+                        // 解码失败降级:保留旧纹理或空壁纸,不打断启动;
+                        // 但必须投递应用内警告,不能只留日志。
                         log::warn!("background image load failed: {error:?}");
+                        let message = match error {
+                            image_loader::LoadError::TooLarge => {
+                                crate::i18n::Message::SettingsAppearanceWallpaperErrorTooLarge
+                            }
+                            image_loader::LoadError::Read => {
+                                crate::i18n::Message::SettingsAppearanceWallpaperErrorRead
+                            }
+                            image_loader::LoadError::Decode => {
+                                crate::i18n::Message::SettingsAppearanceWallpaperErrorDecode
+                            }
+                        };
+                        let language = cx
+                            .try_global::<Settings>()
+                            .map_or(crate::i18n::UiLanguage::EnUs, |settings| settings.language);
+                        crate::notify::deliver_process_alert(
+                            &crate::notify::Notification::ProcessAlert {
+                                text: language.text(message).to_owned(),
+                                severity: crate::notify::AlertSeverity::Warning,
+                            },
+                            cx,
+                        );
                         (false, false, None)
                     }
                 }
@@ -284,6 +306,19 @@ pub(crate) enum WallpaperPreviewError {
     Read,
     Decode,
     TooLarge,
+}
+
+/// 预览失败原因 → typed 文案;设置页与运行期共用同一封闭映射。
+pub(crate) const fn preview_error_message(error: WallpaperPreviewError) -> crate::i18n::Message {
+    match error {
+        WallpaperPreviewError::Read => crate::i18n::Message::SettingsAppearanceWallpaperErrorRead,
+        WallpaperPreviewError::Decode => {
+            crate::i18n::Message::SettingsAppearanceWallpaperErrorDecode
+        }
+        WallpaperPreviewError::TooLarge => {
+            crate::i18n::Message::SettingsAppearanceWallpaperErrorTooLarge
+        }
+    }
 }
 
 /// 设置页预览加载:后台执行器上走同一条有界解码管线(预览 512 边)。

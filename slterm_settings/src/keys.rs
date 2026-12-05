@@ -500,8 +500,9 @@ fn valid_diff_refresh_interval(value: &Value) -> bool {
     })
 }
 
-fn valid_non_blank_string(value: &Value) -> bool {
-    value.as_str().is_some_and(|text| !text.trim().is_empty())
+/// 任意字符串（含空串）；空值由字段语义解释（如空壁纸 = 无壁纸）。
+fn valid_string(value: &Value) -> bool {
+    value.as_str().is_some()
 }
 
 macro_rules! string_validator {
@@ -657,7 +658,7 @@ pub static KEYS: &[SettingsKeyDef] = &[
         "background_image",
         SettingsDomain::Appearance,
         "wallpaper 壁纸 image 图片",
-        valid_non_blank_string,
+        valid_string,
     ),
     number(
         "background_image_opacity",
@@ -1288,6 +1289,15 @@ mod registry_tests {
             ("diff_refresh_interval_ms", Value::Number(300.5), false),
             ("copy_on_select", Value::Bool(true), true),
             ("copy_on_select", Value::String("true".into()), false),
+            // 空壁纸路径表示「无壁纸」，是清除动作的合法持久形态。
+            ("background_image", Value::String(String::new()), true),
+            ("background_image", Value::String("   ".into()), true),
+            (
+                "background_image",
+                Value::String("C:/wallpapers/night.png".into()),
+                true,
+            ),
+            ("background_image", Value::Bool(true), false),
         ];
         for (key, value, expected) in cases {
             assert_eq!(registry.validate(key, &value), Some(expected), "{key}");

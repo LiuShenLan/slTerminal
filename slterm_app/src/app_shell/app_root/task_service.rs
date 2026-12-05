@@ -36,6 +36,8 @@ pub(crate) enum TaskId {
     RuntimeStatus,
     /// 默认 Shell 设置热解析：后台真实探测链。
     ShellResolve,
+    /// 外观页壁纸选择：后台原生文件对话框。
+    WallpaperPick,
     /// 更新安装包下载：后台流式下载与校验。
     UpdateDownload,
     /// 启动自动更新检查：Once 订阅、缓存恢复与延迟联网。

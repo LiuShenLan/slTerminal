@@ -69,7 +69,11 @@ pub(super) fn path_rule(key: &str) -> Option<PathRule> {
 }
 
 /// 无需 I/O 的形状校验：绝对路径；Shell 还要求可执行扩展名。
+/// 背景图允许空值表示「无壁纸」，其余路径字段仍必须非空。
 pub(super) fn path_shape_ok(text: &str, rule: PathRule) -> bool {
+    if text.trim().is_empty() {
+        return matches!(rule, PathRule::File);
+    }
     let path = std::path::Path::new(text);
     if !path.is_absolute() {
         return false;
@@ -647,7 +651,7 @@ mod settings_control_tests {
     use slterm_settings::SettingsRegistry;
     use slterm_settings::keys::{SettingsDomain, SettingsValueType};
 
-    use super::{FIELDS, LANGUAGES, SettingsControl};
+    use super::{FIELDS, LANGUAGES, PathRule, SettingsControl, path_shape_ok};
     use crate::i18n::LanguagePreference;
     use crate::settings_state::SettingsPageId;
 
@@ -848,6 +852,15 @@ mod settings_control_tests {
             })
             .collect::<Vec<_>>();
         assert_eq!(labels, ["Follow system", "简体中文", "English"]);
+    }
+
+    /// 背景图空值表示「无壁纸」；Shell 与启动目录仍必须非空绝对路径。
+    #[test]
+    fn blank_wallpaper_path_is_allowed_but_other_path_fields_are_not() {
+        assert!(path_shape_ok("", PathRule::File));
+        assert!(path_shape_ok("   ", PathRule::File));
+        assert!(!path_shape_ok("", PathRule::ShellExecutable));
+        assert!(!path_shape_ok("", PathRule::Directory));
     }
 
     #[test]

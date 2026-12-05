@@ -648,6 +648,7 @@
       "wallpaper_align_bottom_left": "左下",
       "wallpaper_align_bottom": "下",
       "wallpaper_align_bottom_right": "右下",
+      "wallpaper_pick_failed": "无法打开壁纸文件选择对话框。",
       "wallpaper_error_read": "无法读取所选图片文件。",
       "wallpaper_error_decode": "所选文件不是可解码的图片。",
       "wallpaper_error_too_large": "图片超出壁纸尺寸上限。",

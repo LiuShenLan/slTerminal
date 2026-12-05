@@ -648,6 +648,7 @@
       "wallpaper_align_bottom_left": "Bottom left",
       "wallpaper_align_bottom": "Bottom",
       "wallpaper_align_bottom_right": "Bottom right",
+      "wallpaper_pick_failed": "Could not open the file picker for the wallpaper.",
       "wallpaper_error_read": "Cannot read the selected image file.",
       "wallpaper_error_decode": "The selected file is not a decodable image.",
       "wallpaper_error_too_large": "The image exceeds the wallpaper size limits.",
