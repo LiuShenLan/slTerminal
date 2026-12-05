@@ -14,6 +14,21 @@ fn open_terminal_menu(window: &mut VisualTestContext) -> gpui::Bounds<gpui::Pixe
     bounds
 }
 
+/// 复制项文案随选区状态变化：无选区时直接说明原因。
+#[test]
+fn copy_menu_label_explains_missing_selection() {
+    use crate::i18n::Message;
+
+    assert_eq!(
+        super::super::terminal_context_menu::copy_menu_label(true),
+        Message::TerminalMenuCopy
+    );
+    assert_eq!(
+        super::super::terminal_context_menu::copy_menu_label(false),
+        Message::TerminalMenuCopyUnavailable
+    );
+}
+
 #[gpui::test]
 fn right_click_opens_the_menu_without_copying_or_pasting(cx: &mut TestAppContext) {
     let (root, mut window, state) = open_root(cx);

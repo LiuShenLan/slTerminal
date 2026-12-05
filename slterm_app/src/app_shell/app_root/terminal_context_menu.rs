@@ -12,6 +12,15 @@ use super::commands::AppRootError;
 use crate::app_shell::ui_scale as ui;
 use crate::i18n::Message;
 
+/// 复制项文案：无选区时直接说明禁用原因，不留下无解释的灰项。
+pub(super) fn copy_menu_label(enabled: bool) -> Message {
+    if enabled {
+        Message::TerminalMenuCopy
+    } else {
+        Message::TerminalMenuCopyUnavailable
+    }
+}
+
 impl AppRoot {
     /// 打开终端右键菜单；视图只发位置请求，执行仍回到同一终端实体。
     pub(super) fn open_terminal_context_menu(
@@ -54,7 +63,7 @@ impl AppRoot {
             let search_root = root.clone();
             menu = menu
                 .item(
-                    PopupMenuItem::new(language.text(Message::TerminalMenuCopy))
+                    PopupMenuItem::new(language.text(copy_menu_label(copy_enabled)))
                         .disabled(!copy_enabled)
                         .on_click(move |_, window, cx| {
                             let _ = copy_root.update(cx, |root, cx| {

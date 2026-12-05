@@ -1212,6 +1212,7 @@
     "rename_placeholder": "输入新标题；留空恢复默认",
     "rename_rejected": "标题不可用。",
     "menu_copy": "复制",
+    "menu_copy_unavailable": "复制（先选择文本）",
     "menu_paste": "粘贴",
     "menu_search": "搜索…",
     "paste_confirm_title": "确认粘贴？",

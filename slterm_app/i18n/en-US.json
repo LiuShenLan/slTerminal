@@ -1212,6 +1212,7 @@
     "rename_placeholder": "Enter a title; leave empty to restore the default",
     "rename_rejected": "That title is not available.",
     "menu_copy": "Copy",
+    "menu_copy_unavailable": "Copy (select text first)",
     "menu_paste": "Paste",
     "menu_search": "Search…",
     "paste_confirm_title": "Paste anyway?",
