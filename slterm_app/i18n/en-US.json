@@ -1378,6 +1378,11 @@
     "no_recovery_points": "None",
     "undo_staged": "Undo prepared; it applies on next launch."
   },
+  "tabbar": {
+    "new_terminal": "New terminal",
+    "complete_list": "All tabs",
+    "close_tab": "Close tab"
+  },
   "diagnostics": {
     "open": "Diagnostics…",
     "title": "Diagnostics",

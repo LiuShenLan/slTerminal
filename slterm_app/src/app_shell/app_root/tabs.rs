@@ -111,6 +111,7 @@ impl AppRoot {
             .iter()
             .map(|view| self.tab_display_title(view, &views, cx))
             .collect::<Vec<_>>();
+        let language = cx.global::<crate::app_shell::config::Settings>().language;
         let clicked_views = views.clone();
         let root = cx.weak_entity();
         let click_root = root.clone();
@@ -170,6 +171,7 @@ impl AppRoot {
                 .ghost()
                 .xsmall()
                 .label("×")
+                .tooltip(language.text(Message::TabbarCloseTab))
                 .debug_selector(move || close_selector.clone())
                 .on_click(move |_, window, cx| {
                     let _ = close_root.update(cx, |root, cx| {
@@ -243,6 +245,7 @@ impl AppRoot {
             .ghost()
             .xsmall()
             .icon(IconName::Ellipsis)
+            .tooltip(language.text(Message::TabbarCompleteList))
             .debug_selector(move || list_selector.clone())
             .on_click(move |event, window, cx| {
                 let _ = list_root.update(cx, |root, cx| {
@@ -256,6 +259,7 @@ impl AppRoot {
             .ghost()
             .xsmall()
             .icon(IconName::Plus)
+            .tooltip(language.text(Message::TabbarNewTerminal))
             .debug_selector(|| "app-root-new-terminal".to_owned())
             .on_click(move |_, window, cx| {
                 let _ = new_terminal_root.update(cx, |root, cx| {

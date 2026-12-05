@@ -1378,6 +1378,11 @@
     "no_recovery_points": "无",
     "undo_staged": "撤回已准备，下次启动生效。"
   },
+  "tabbar": {
+    "new_terminal": "新建终端",
+    "complete_list": "全部页签",
+    "close_tab": "关闭页签"
+  },
   "diagnostics": {
     "open": "诊断…",
     "title": "诊断",

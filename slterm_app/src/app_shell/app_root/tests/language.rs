@@ -206,3 +206,22 @@ fn cleanup_dialog_uses_dedicated_progress_copy() {
         "收集诊断不得显示备份准备文案"
     );
 }
+
+/// 页签栏动作 tooltip 走 typed i18n：两种语言均有独立文案。
+#[test]
+fn tab_bar_action_tooltips_are_typed() {
+    for message in [
+        crate::i18n::Message::TabbarNewTerminal,
+        crate::i18n::Message::TabbarCompleteList,
+        crate::i18n::Message::TabbarCloseTab,
+    ] {
+        assert!(
+            !UiLanguage::ZhCn.text(message).is_empty(),
+            "缺少中文文案: {message:?}"
+        );
+        assert!(
+            !UiLanguage::EnUs.text(message).is_empty(),
+            "缺少英文文案: {message:?}"
+        );
+    }
+}

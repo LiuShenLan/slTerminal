@@ -48,6 +48,8 @@ impl AppRoot {
             .and_then(|id| self.snapshot.registry().project(id))
             .map(|project| project.display_name());
         let title = titlebar_text(project);
+        // 有项目时提供完整标题 tooltip：中间标题至少被品牌前缀占据宽度。
+        let title_tooltip = project.map(|_| title.clone());
         let maximized = window.is_maximized();
         let native_controls = cfg!(windows);
         let draw_controls = !cfg!(windows) || cfg!(all(test, feature = "gpui-test-support"));
@@ -116,9 +118,16 @@ impl AppRoot {
                     )
                     .child(
                         div()
+                            .id("titlebar-title")
                             .debug_selector(|| "titlebar-title".to_owned())
                             .min_w_0()
                             .truncate()
+                            .when_some(title_tooltip, |element, tooltip| {
+                                element.tooltip(move |window, cx| {
+                                    gpui_component::tooltip::Tooltip::new(tooltip.clone())
+                                        .build(window, cx)
+                                })
+                            })
                             .child(title),
                     ),
             )
