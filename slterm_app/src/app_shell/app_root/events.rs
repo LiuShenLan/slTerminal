@@ -808,6 +808,30 @@ pub(crate) fn notify_open_file_failed(cx: &mut App) {
     );
 }
 
+/// 打开文件失败的分类反馈：权限与路径缺失给具体原因，其余保持泛化。
+pub(crate) fn notify_open_file_failed_with(error: &AppRootError, cx: &mut App) {
+    use crate::text_document::{SaveIoFailure, classify_save_io};
+    let message = match error {
+        AppRootError::DocumentOpen(DocumentOpenError::Unauthorized) => {
+            crate::i18n::Message::NotifyOpenFileFailedPermission
+        }
+        AppRootError::DocumentOpen(DocumentOpenError::Io(error)) => match classify_save_io(error) {
+            SaveIoFailure::PermissionDenied => crate::i18n::Message::NotifyOpenFileFailedPermission,
+            SaveIoFailure::PathMissing => crate::i18n::Message::NotifyOpenFileFailedNotFound,
+            _ => crate::i18n::Message::NotifyOpenFileFailed,
+        },
+        _ => crate::i18n::Message::NotifyOpenFileFailed,
+    };
+    let language = cx.global::<crate::app_shell::config::Settings>().language;
+    crate::notify::deliver_process_alert(
+        &crate::notify::Notification::ProcessAlert {
+            text: language.text(message).to_owned(),
+            severity: crate::notify::AlertSeverity::Warning,
+        },
+        cx,
+    );
+}
+
 /// 重开撤销快照时真实读盘失败：保留撤销状态并给出 typed 可见反馈。
 pub(crate) fn notify_document_reauthorization_failed(cx: &mut App) {
     let language = cx.global::<crate::app_shell::config::Settings>().language;
@@ -862,17 +886,65 @@ pub(crate) fn notify_settings_imported(cx: &mut App) {
     );
 }
 
-pub(crate) fn notify_settings_import_failed(cx: &mut App) {
+fn notify_settings_transfer_alert(message: crate::i18n::Message, cx: &mut App) {
     let language = cx.global::<crate::app_shell::config::Settings>().language;
     crate::notify::deliver_process_alert(
         &crate::notify::Notification::ProcessAlert {
-            text: language
-                .text(crate::i18n::Message::NotifySettingsImportFailed)
-                .to_owned(),
+            text: language.text(message).to_owned(),
             severity: crate::notify::AlertSeverity::Error,
         },
         cx,
     );
+}
+
+/// 设置导入/导出的 I/O 失败分类；导入额外区分信封无效。
+fn settings_transfer_failure_message(
+    error: &std::io::Error,
+    importing: bool,
+) -> crate::i18n::Message {
+    use crate::i18n::Message;
+    use crate::text_document::{SaveIoFailure, classify_save_io};
+    if importing && error.kind() == std::io::ErrorKind::InvalidData {
+        return Message::NotifySettingsImportFailedInvalid;
+    }
+    match classify_save_io(error) {
+        SaveIoFailure::PermissionDenied => {
+            if importing {
+                Message::NotifySettingsImportFailedPermission
+            } else {
+                Message::NotifySettingsExportFailedPermission
+            }
+        }
+        SaveIoFailure::DiskFull => {
+            if importing {
+                Message::NotifySettingsImportFailedDiskFull
+            } else {
+                Message::NotifySettingsExportFailedDiskFull
+            }
+        }
+        SaveIoFailure::PathMissing => {
+            if importing {
+                Message::NotifySettingsImportFailedPathMissing
+            } else {
+                Message::NotifySettingsExportFailedPathMissing
+            }
+        }
+        _ => {
+            if importing {
+                Message::NotifySettingsImportFailed
+            } else {
+                Message::NotifySettingsExportFailed
+            }
+        }
+    }
+}
+
+pub(crate) fn notify_settings_import_failed(cx: &mut App) {
+    notify_settings_transfer_alert(crate::i18n::Message::NotifySettingsImportFailed, cx);
+}
+
+pub(crate) fn notify_settings_import_failed_with(error: &std::io::Error, cx: &mut App) {
+    notify_settings_transfer_alert(settings_transfer_failure_message(error, true), cx);
 }
 
 pub(crate) fn notify_settings_exported(cx: &mut App) {
@@ -888,17 +960,8 @@ pub(crate) fn notify_settings_exported(cx: &mut App) {
     );
 }
 
-pub(crate) fn notify_settings_export_failed(cx: &mut App) {
-    let language = cx.global::<crate::app_shell::config::Settings>().language;
-    crate::notify::deliver_process_alert(
-        &crate::notify::Notification::ProcessAlert {
-            text: language
-                .text(crate::i18n::Message::NotifySettingsExportFailed)
-                .to_owned(),
-            severity: crate::notify::AlertSeverity::Error,
-        },
-        cx,
-    );
+pub(crate) fn notify_settings_export_failed_with(error: &std::io::Error, cx: &mut App) {
+    notify_settings_transfer_alert(settings_transfer_failure_message(error, false), cx);
 }
 
 pub(crate) fn notify_update_up_to_date(cx: &mut App) {
@@ -962,6 +1025,20 @@ pub(crate) fn notify_backup_exported(cx: &mut App) {
                 .text(crate::i18n::Message::BackupExported)
                 .to_owned(),
             severity: crate::notify::AlertSeverity::Info,
+        },
+        cx,
+    );
+}
+
+/// 历史删除失败：与项目重定位是不同动作，不得复用其文案。
+pub(crate) fn notify_nav_history_delete_failed(cx: &mut App) {
+    let language = cx.global::<crate::app_shell::config::Settings>().language;
+    crate::notify::deliver_process_alert(
+        &crate::notify::Notification::ProcessAlert {
+            text: language
+                .text(crate::i18n::Message::NavHistoryDeleteFailed)
+                .to_owned(),
+            severity: crate::notify::AlertSeverity::Error,
         },
         cx,
     );
@@ -1758,5 +1835,37 @@ mod handover_completion_guard_tests {
         HandoverCompletionGuard::new(completion).send(Ok(HandoverResponse::accepted()));
         assert!(response.try_recv().unwrap().unwrap().is_accepted());
         assert!(response.try_recv().is_err());
+    }
+}
+
+#[cfg(test)]
+mod settings_transfer_error_tests {
+    use std::io::{Error, ErrorKind};
+
+    use super::*;
+    use crate::i18n::Message;
+
+    #[test]
+    fn settings_transfer_errors_are_classified() {
+        assert_eq!(
+            settings_transfer_failure_message(&Error::new(ErrorKind::InvalidData, "x"), true),
+            Message::NotifySettingsImportFailedInvalid
+        );
+        assert_eq!(
+            settings_transfer_failure_message(&Error::from_raw_os_error(5), true),
+            Message::NotifySettingsImportFailedPermission
+        );
+        assert_eq!(
+            settings_transfer_failure_message(&Error::from_raw_os_error(112), false),
+            Message::NotifySettingsExportFailedDiskFull
+        );
+        assert_eq!(
+            settings_transfer_failure_message(&Error::from_raw_os_error(2), true),
+            Message::NotifySettingsImportFailedPathMissing
+        );
+        assert_eq!(
+            settings_transfer_failure_message(&Error::other("x"), false),
+            Message::NotifySettingsExportFailed
+        );
     }
 }

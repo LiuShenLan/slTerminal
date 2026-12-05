@@ -9,6 +9,25 @@ use super::super::task_service::{CancellationToken, TaskId};
 use super::*;
 use crate::i18n::Message;
 
+/// 文件操作失败类别到用户文案；不展示底层错误文本。
+fn operation_failure_message(
+    failure: crate::app_shell::file_operation_service::FileOperationFailure,
+) -> Message {
+    use crate::app_shell::file_operation_service::FileOperationFailure;
+    match failure {
+        FileOperationFailure::Unauthorized | FileOperationFailure::PermissionDenied => {
+            Message::ExplorerOpFailedPermission
+        }
+        FileOperationFailure::Changed => Message::ExplorerOpFailedChanged,
+        FileOperationFailure::Journal => Message::ExplorerOpFailedJournal,
+        FileOperationFailure::RecycleBin => Message::ExplorerOpFailedRecycleBin,
+        FileOperationFailure::Locked => Message::ExplorerOpFailedLocked,
+        FileOperationFailure::DiskFull => Message::ExplorerOpFailedDiskFull,
+        FileOperationFailure::PathMissing => Message::ExplorerOpFailedNotFound,
+        FileOperationFailure::Other => Message::ExplorerOpFailed,
+    }
+}
+
 impl AppRoot {
     /// 实例生命周期或活跃项目根变化后同步 Explorer 根；根未变时零副作用。
     pub(crate) fn sync_side_view_roots(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
@@ -74,15 +93,15 @@ impl AppRoot {
                         Ok(request) => request,
                         Err(error) => {
                             log::warn!("Explorer 打开准备失败: {error:?}");
-                            super::super::events::notify_open_file_failed(cx);
+                            super::super::events::notify_open_file_failed_with(&error, cx);
                             return;
                         }
                     };
                 self.queue_document_open(
                     request,
                     Some(Box::new(|result, _window, cx| {
-                        if result.is_err() {
-                            super::super::events::notify_open_file_failed(cx);
+                        if let Err(error) = result {
+                            super::super::events::notify_open_file_failed_with(&error, cx);
                         }
                     })),
                     window,
@@ -213,7 +232,11 @@ impl AppRoot {
                 .await;
             let _ = this.update(cx, |root, cx| {
                 root.tasks.complete(TaskId::ExplorerFileOperation);
-                let notice = result.err().map(|_| Message::ExplorerOpFailed);
+                let notice = result.err().map(|error| {
+                    operation_failure_message(
+                        crate::app_shell::file_operation_service::classify_operation_error(&error),
+                    )
+                });
                 root.notify_explorer(notice, refresh, cx);
             });
         });

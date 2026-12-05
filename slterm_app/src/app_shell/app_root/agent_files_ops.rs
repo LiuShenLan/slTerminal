@@ -25,6 +25,25 @@ use crate::app_shell::paste_service::{PasteConflictDecision, PasteService, Prepa
 use crate::i18n::Message;
 
 /// 已预检、等待冲突决定的粘贴；取消时零修改。
+/// 文件操作失败类别到 Agent 文件树文案；不展示底层错误文本。
+fn agent_operation_failure_message(
+    failure: crate::app_shell::file_operation_service::FileOperationFailure,
+) -> Message {
+    use crate::app_shell::file_operation_service::FileOperationFailure;
+    match failure {
+        FileOperationFailure::Unauthorized | FileOperationFailure::PermissionDenied => {
+            Message::SidebarAgentOpFailedPermission
+        }
+        FileOperationFailure::Changed => Message::SidebarAgentOpFailedChanged,
+        FileOperationFailure::Journal => Message::SidebarAgentOpFailedJournal,
+        FileOperationFailure::RecycleBin => Message::SidebarAgentOpFailedRecycleBin,
+        FileOperationFailure::Locked => Message::SidebarAgentOpFailedLocked,
+        FileOperationFailure::DiskFull => Message::SidebarAgentOpFailedDiskFull,
+        FileOperationFailure::PathMissing => Message::SidebarAgentOpFailedNotFound,
+        FileOperationFailure::Other => Message::SidebarAgentOpFailed,
+    }
+}
+
 pub(super) struct AgentFilesPastePending {
     prepared: PreparedPaste,
     grants: Vec<PathGrant>,
@@ -149,7 +168,11 @@ impl AppRoot {
                     )
                     .with_path(audit_path.as_path()),
                 );
-                let notice = result.err().map(|_| Message::SidebarAgentOpFailed);
+                let notice = result.err().map(|error| {
+                    agent_operation_failure_message(
+                        crate::app_shell::file_operation_service::classify_operation_error(&error),
+                    )
+                });
                 root.notify_agent_files(notice, refresh, cx);
             });
         });
@@ -220,7 +243,11 @@ impl AppRoot {
                     )
                     .with_path(audit_path.as_path()),
                 );
-                let notice = result.err().map(|_| Message::SidebarAgentOpFailed);
+                let notice = result.err().map(|error| {
+                    agent_operation_failure_message(
+                        crate::app_shell::file_operation_service::classify_operation_error(&error),
+                    )
+                });
                 root.notify_agent_files(notice, refresh, cx);
             });
         });

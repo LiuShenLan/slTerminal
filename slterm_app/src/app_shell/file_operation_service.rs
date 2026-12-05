@@ -111,6 +111,37 @@ impl From<io::Error> for FileOperationError {
     }
 }
 
+/// 文件操作失败的封闭类别；UI 按类别给原因，不展示底层错误文本。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum FileOperationFailure {
+    Unauthorized,
+    Changed,
+    Journal,
+    RecycleBin,
+    PermissionDenied,
+    Locked,
+    DiskFull,
+    PathMissing,
+    Other,
+}
+
+pub(crate) fn classify_operation_error(error: &FileOperationError) -> FileOperationFailure {
+    use crate::text_document::{SaveIoFailure, classify_save_io};
+    match error {
+        FileOperationError::Unauthorized => FileOperationFailure::Unauthorized,
+        FileOperationError::Changed => FileOperationFailure::Changed,
+        FileOperationError::Journal => FileOperationFailure::Journal,
+        FileOperationError::RecycleBin(_) => FileOperationFailure::RecycleBin,
+        FileOperationError::Io(error) => match classify_save_io(error) {
+            SaveIoFailure::PermissionDenied => FileOperationFailure::PermissionDenied,
+            SaveIoFailure::Locked => FileOperationFailure::Locked,
+            SaveIoFailure::DiskFull => FileOperationFailure::DiskFull,
+            SaveIoFailure::PathMissing => FileOperationFailure::PathMissing,
+            SaveIoFailure::Other => FileOperationFailure::Other,
+        },
+    }
+}
+
 pub(crate) trait RecycleBin: Send + Sync {
     fn send_to_recycle_bin(&self, path: &std::path::Path) -> io::Result<()>;
 }
@@ -781,5 +812,52 @@ fn remove_entry_permanently(path: &std::path::Path) -> io::Result<()> {
         }
     } else {
         std::fs::remove_file(path)
+    }
+}
+
+#[cfg(test)]
+mod operation_failure_tests {
+    use super::*;
+
+    #[test]
+    fn operation_errors_classify_for_user_facing_messages() {
+        use std::io;
+
+        assert_eq!(
+            classify_operation_error(&FileOperationError::Unauthorized),
+            FileOperationFailure::Unauthorized
+        );
+        assert_eq!(
+            classify_operation_error(&FileOperationError::Changed),
+            FileOperationFailure::Changed
+        );
+        assert_eq!(
+            classify_operation_error(&FileOperationError::Journal),
+            FileOperationFailure::Journal
+        );
+        assert_eq!(
+            classify_operation_error(&FileOperationError::RecycleBin(io::Error::other("x"))),
+            FileOperationFailure::RecycleBin
+        );
+        assert_eq!(
+            classify_operation_error(&FileOperationError::Io(io::Error::from_raw_os_error(5))),
+            FileOperationFailure::PermissionDenied
+        );
+        assert_eq!(
+            classify_operation_error(&FileOperationError::Io(io::Error::from_raw_os_error(32))),
+            FileOperationFailure::Locked
+        );
+        assert_eq!(
+            classify_operation_error(&FileOperationError::Io(io::Error::from_raw_os_error(112))),
+            FileOperationFailure::DiskFull
+        );
+        assert_eq!(
+            classify_operation_error(&FileOperationError::Io(io::Error::from_raw_os_error(2))),
+            FileOperationFailure::PathMissing
+        );
+        assert_eq!(
+            classify_operation_error(&FileOperationError::Io(io::Error::other("x"))),
+            FileOperationFailure::Other
+        );
     }
 }

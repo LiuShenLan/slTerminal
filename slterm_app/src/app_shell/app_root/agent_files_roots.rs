@@ -248,7 +248,7 @@ impl AppRoot {
             Ok(request) => request,
             Err(error) => {
                 log::warn!("Agent 文件打开准备失败: {error:?}");
-                super::events::notify_open_file_failed(cx);
+                super::events::notify_open_file_failed_with(&error, cx);
                 return;
             }
         };
@@ -256,8 +256,8 @@ impl AppRoot {
         self.queue_document_open(
             request,
             Some(Box::new(|result, _window, cx| {
-                if result.is_err() {
-                    super::events::notify_open_file_failed(cx);
+                if let Err(error) = result {
+                    super::events::notify_open_file_failed_with(&error, cx);
                 }
             })),
             window,

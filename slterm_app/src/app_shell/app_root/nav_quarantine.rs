@@ -265,7 +265,7 @@ impl AppRoot {
             }
             Err(error) => {
                 log::warn!("导航历史删除失败: {error:?}");
-                super::events::notify_project_relocation_failed(cx);
+                super::events::notify_nav_history_delete_failed(cx);
             }
         }
         cx.notify();

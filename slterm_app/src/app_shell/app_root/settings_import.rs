@@ -96,7 +96,7 @@ impl AppRoot {
             Ok(None) => return,
             Err(error) => {
                 log::warn!("导入设置预检失败: {error}");
-                super::events::notify_settings_import_failed(cx);
+                super::events::notify_settings_import_failed_with(&error, cx);
                 return;
             }
         };
@@ -205,7 +205,7 @@ impl AppRoot {
                                 }
                                 Err(error) => {
                                     log::warn!("导入设置写盘失败: {error}");
-                                    super::events::notify_settings_import_failed(cx);
+                                    super::events::notify_settings_import_failed_with(&error, cx);
                                 }
                             }
                         });

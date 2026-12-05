@@ -502,7 +502,7 @@ impl AppRoot {
             Err(error) => {
                 log::warn!("备份文件读取失败: {error}");
                 dialog.phase = RestorePhase::None;
-                dialog.error = Some(Message::BackupRestoreFailed);
+                dialog.error = Some(Message::BackupRestoreReadFailed);
             }
         }
         cx.notify();
@@ -575,7 +575,7 @@ impl AppRoot {
             Err(error) => {
                 log::warn!("备份解密或校验失败: {error}");
                 dialog.phase = RestorePhase::None;
-                dialog.error = Some(Message::BackupRestoreFailed);
+                dialog.error = Some(backup_open_failure_message(&error));
             }
         }
         cx.notify();
@@ -1261,5 +1261,44 @@ impl AppRoot {
                 )
                 .into_any_element(),
         )
+    }
+}
+
+/// 加密归档打开失败的封闭分类：口令/认证失败与文件无效区分呈现。
+///
+/// `encrypted_backup::open` 当前以固定错误文本返回失败类别；匹配只用于
+/// 用户可见分类，不进入日志或持久状态。
+fn backup_open_failure_message(error: &str) -> Message {
+    if error.contains("认证失败") {
+        Message::BackupRestoreAuthFailed
+    } else if error.contains("不是本应用") || error.contains("内容无效") {
+        Message::BackupRestoreFileInvalid
+    } else {
+        Message::BackupRestoreFailed
+    }
+}
+
+#[cfg(test)]
+mod backup_error_tests {
+    use super::*;
+
+    #[test]
+    fn backup_open_errors_distinguish_auth_and_invalid_file() {
+        assert_eq!(
+            backup_open_failure_message("备份认证失败: 口令错误或文件已被篡改"),
+            Message::BackupRestoreAuthFailed
+        );
+        assert_eq!(
+            backup_open_failure_message("不是本应用的加密备份或版本不受支持"),
+            Message::BackupRestoreFileInvalid
+        );
+        assert_eq!(
+            backup_open_failure_message("备份归档内容无效: x"),
+            Message::BackupRestoreFileInvalid
+        );
+        assert_eq!(
+            backup_open_failure_message("other"),
+            Message::BackupRestoreFailed
+        );
     }
 }

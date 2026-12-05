@@ -49,7 +49,7 @@ impl AppRoot {
                                 Ok(false) => {}
                                 Err(error) => {
                                     log::warn!("导出设置失败: {error}");
-                                    super::events::notify_settings_export_failed(cx);
+                                    super::events::notify_settings_export_failed_with(&error, cx);
                                 }
                             }
                         });
