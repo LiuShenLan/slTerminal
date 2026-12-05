@@ -37,11 +37,11 @@ pub(super) enum CommitGroup {
 impl CommitGroup {
     const ALL: [Self; 3] = [Self::Changes, Self::Unversioned, Self::Ignored];
 
-    fn title(self) -> &'static str {
+    fn message(self) -> crate::i18n::Message {
         match self {
-            Self::Changes => "Changes",
-            Self::Unversioned => "Unversioned Files",
-            Self::Ignored => "Ignored",
+            Self::Changes => crate::i18n::Message::CommitGroupChanges,
+            Self::Unversioned => crate::i18n::Message::CommitGroupUnversioned,
+            Self::Ignored => crate::i18n::Message::CommitGroupIgnored,
         }
     }
 }
@@ -1779,6 +1779,29 @@ pub(crate) fn offers_permanent_retry(
             result,
             Err(super::git_changes::GitChangeError::RecycleUnavailable)
         )
+}
+
+#[cfg(test)]
+mod commit_group_tests {
+    use super::*;
+
+    /// 分组标题只经 typed i18n，两种语言不得复用同一文本。
+    #[test]
+    fn commit_group_titles_are_typed_i18n() {
+        let zh = crate::i18n::UiLanguage::ZhCn;
+        let en = crate::i18n::UiLanguage::EnUs;
+        for group in CommitGroup::ALL {
+            assert!(
+                !en.text(group.message()).is_empty(),
+                "{group:?} 英文标题不得为空"
+            );
+            assert_ne!(
+                zh.text(group.message()),
+                en.text(group.message()),
+                "{group:?} 必须经翻译目录而非硬编码"
+            );
+        }
+    }
 }
 
 #[cfg(test)]

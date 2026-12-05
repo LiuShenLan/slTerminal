@@ -99,3 +99,25 @@ fn all_font_faces_explicitly_control_ligatures_without_enabling_kerning() {
         }
     }
 }
+
+/// 补全来源标签只经 typed i18n；两种语言不得复用硬编码 slug。
+#[test]
+fn completion_source_labels_come_from_typed_i18n() {
+    use super::completion_kind_message;
+    use crate::i18n::UiLanguage;
+    use crate::suggest::SltermCompletionKind;
+
+    let kinds = [
+        SltermCompletionKind::History,
+        SltermCompletionKind::Command,
+        SltermCompletionKind::Dir,
+        SltermCompletionKind::File,
+    ];
+    for kind in kinds {
+        assert_ne!(
+            UiLanguage::ZhCn.text(completion_kind_message(kind)),
+            UiLanguage::EnUs.text(completion_kind_message(kind)),
+            "{kind:?} 必须经翻译目录而非硬编码"
+        );
+    }
+}

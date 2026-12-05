@@ -222,6 +222,11 @@
     "check_failed": "检查更新失败。"
   },
   "commit": {
+    "group_changes": "变更",
+    "group_unversioned": "未跟踪文件",
+    "group_ignored": "已忽略",
+    "ignored_on": "忽略文件：开",
+    "ignored_off": "忽略文件：关",
     "confirm_rollback_title": "放弃未暂存的更改？",
     "confirm_rollback_body": "工作区将从索引恢复，索引保持不变；应用内没有撤销。",
     "confirm_delete_title": "删除此文件？",
@@ -1184,6 +1189,10 @@
     "tip_running": "{app} — {count} 个 agent 运行中"
   },
   "terminal": {
+    "completion_source_history": "历史",
+    "completion_source_command": "命令",
+    "completion_source_dir": "目录",
+    "completion_source_file": "文件",
     "close_busy_title": "关闭运行中的 pane？",
     "close_busy_detail": "该 pane 仍有任务在运行，关闭会终止其中的进程。",
     "close_busy_detail_many": "以下终端仍有任务在运行，关闭会终止其中的进程。",

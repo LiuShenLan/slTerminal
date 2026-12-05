@@ -1654,6 +1654,10 @@ impl Render for TerminalView {
                 .gap(crate::app_shell::ui_scale::px(8.0));
             // 补全弹窗:与 ghost 同源候选;渲染只读状态。
             if !self.suggest.completion_items.is_empty() {
+                let language = cx
+                    .try_global::<Settings>()
+                    .map(|settings| settings.language)
+                    .unwrap_or_else(|| Settings::default().language);
                 let mut list = div()
                     .id("slterm-completion-popup")
                     .debug_selector(|| "slterm-completion-popup".to_owned())
@@ -1678,7 +1682,7 @@ impl Render for TerminalView {
                             .child(format!(
                                 "{}  [{}]",
                                 item.label,
-                                completion_kind_tag(item.kind)
+                                language.text(completion_kind_message(item.kind))
                             )),
                     );
                 }
@@ -1794,13 +1798,21 @@ impl Render for TerminalView {
     }
 }
 
-/// 弹窗候选来源 tag(与呈现条目四态一一对应)。
-fn completion_kind_tag(kind: crate::suggest::SltermCompletionKind) -> &'static str {
+/// 弹窗候选来源标签(与呈现条目四态一一对应)；只经 typed i18n 展示。
+fn completion_kind_message(kind: crate::suggest::SltermCompletionKind) -> crate::i18n::Message {
     match kind {
-        crate::suggest::SltermCompletionKind::History => "history",
-        crate::suggest::SltermCompletionKind::Command => "command",
-        crate::suggest::SltermCompletionKind::Dir => "dir",
-        crate::suggest::SltermCompletionKind::File => "file",
+        crate::suggest::SltermCompletionKind::History => {
+            crate::i18n::Message::TerminalCompletionSourceHistory
+        }
+        crate::suggest::SltermCompletionKind::Command => {
+            crate::i18n::Message::TerminalCompletionSourceCommand
+        }
+        crate::suggest::SltermCompletionKind::Dir => {
+            crate::i18n::Message::TerminalCompletionSourceDir
+        }
+        crate::suggest::SltermCompletionKind::File => {
+            crate::i18n::Message::TerminalCompletionSourceFile
+        }
     }
 }
 

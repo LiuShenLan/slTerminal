@@ -113,7 +113,7 @@ pub(in crate::app_shell::app_root) fn render_commit(
                 .child(div().min_w_0().truncate().child(format!(
                     "{} {} ({})",
                     if is_collapsed { "▸" } else { "▾" },
-                    group.title(),
+                    language.text(group.message()),
                     counts[index]
                 ))),
         );
@@ -210,11 +210,11 @@ pub(in crate::app_shell::app_root) fn render_commit(
                     view.commit_set_show_ignored(next, cx);
                 }),
             )
-            .child(if show_ignored {
-                "ignored: on"
+            .child(language.text(if show_ignored {
+                crate::i18n::Message::CommitIgnoredOn
             } else {
-                "ignored: off"
-            }),
+                crate::i18n::Message::CommitIgnoredOff
+            })),
     );
 
     div()

@@ -222,6 +222,11 @@
     "check_failed": "Update check failed."
   },
   "commit": {
+    "group_changes": "Changes",
+    "group_unversioned": "Unversioned Files",
+    "group_ignored": "Ignored",
+    "ignored_on": "ignored: on",
+    "ignored_off": "ignored: off",
     "confirm_rollback_title": "Discard unstaged changes?",
     "confirm_rollback_body": "The working tree is restored from the index; the index is unchanged. There is no in-app undo.",
     "confirm_delete_title": "Delete this file?",
@@ -1184,6 +1189,10 @@
     "tip_running": "{app} — {count} agent(s) running"
   },
   "terminal": {
+    "completion_source_history": "history",
+    "completion_source_command": "command",
+    "completion_source_dir": "dir",
+    "completion_source_file": "file",
     "close_busy_title": "Close a running pane?",
     "close_busy_detail": "This pane still has a running task; closing it terminates its processes.",
     "close_busy_detail_many": "The following terminals still have running tasks; closing them terminates their processes.",
