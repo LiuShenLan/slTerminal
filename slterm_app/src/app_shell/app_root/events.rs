@@ -1398,9 +1398,23 @@ fn document_save_error_text(
         SaveError::Unrepresentable => language
             .text(crate::i18n::Message::EditorSaveFailedUnrepresentable)
             .to_owned(),
-        SaveError::Io(_) => language
-            .text(crate::i18n::Message::EditorSaveFailedIo)
-            .to_owned(),
+        SaveError::Io(error) => {
+            use crate::i18n::Message;
+            use crate::text_document::{SaveIoFailure, classify_save_io};
+            match classify_save_io(error) {
+                SaveIoFailure::PermissionDenied => language
+                    .text(Message::EditorSaveFailedPermission)
+                    .to_owned(),
+                SaveIoFailure::Locked => language.text(Message::EditorSaveFailedLocked).to_owned(),
+                SaveIoFailure::DiskFull => {
+                    language.text(Message::EditorSaveFailedDiskFull).to_owned()
+                }
+                SaveIoFailure::PathMissing => language
+                    .text(Message::EditorSaveFailedPathMissing)
+                    .to_owned(),
+                SaveIoFailure::Other => language.text(Message::EditorSaveFailedIo).to_owned(),
+            }
+        }
     }
 }
 
@@ -1643,6 +1657,34 @@ mod document_save_notice_tests {
             document_save_error_text(&error, UiLanguage::EnUs),
             UiLanguage::EnUs.text(Message::EditorSaveFailedUnauthorized),
             "未授权保存必须使用 typed 文案，不得拼接底层错误"
+        );
+        let permission = SaveError::Io(std::io::Error::from_raw_os_error(
+            windows_sys::Win32::Foundation::ERROR_ACCESS_DENIED as i32,
+        ));
+        assert_eq!(
+            document_save_error_text(&permission, UiLanguage::EnUs),
+            UiLanguage::EnUs.text(Message::EditorSaveFailedPermission)
+        );
+        let locked = SaveError::Io(std::io::Error::from_raw_os_error(
+            windows_sys::Win32::Foundation::ERROR_SHARING_VIOLATION as i32,
+        ));
+        assert_eq!(
+            document_save_error_text(&locked, UiLanguage::EnUs),
+            UiLanguage::EnUs.text(Message::EditorSaveFailedLocked)
+        );
+        let disk_full = SaveError::Io(std::io::Error::from_raw_os_error(
+            windows_sys::Win32::Foundation::ERROR_DISK_FULL as i32,
+        ));
+        assert_eq!(
+            document_save_error_text(&disk_full, UiLanguage::EnUs),
+            UiLanguage::EnUs.text(Message::EditorSaveFailedDiskFull)
+        );
+        let missing = SaveError::Io(std::io::Error::from_raw_os_error(
+            windows_sys::Win32::Foundation::ERROR_FILE_NOT_FOUND as i32,
+        ));
+        assert_eq!(
+            document_save_error_text(&missing, UiLanguage::EnUs),
+            UiLanguage::EnUs.text(Message::EditorSaveFailedPathMissing)
         );
     }
 }

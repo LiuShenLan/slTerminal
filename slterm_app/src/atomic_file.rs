@@ -325,30 +325,87 @@ fn restrict_to_current_user(path: &Path) -> io::Result<()> {
     result
 }
 
-/// 保留目标文件已有的 owner/group/DACL。
+/// 目标安全描述符的可比较快照：owner/group SID 与 DACL 按自相对字节保存。
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct AclSnapshot {
+    owner: Vec<u8>,
+    group: Vec<u8>,
+    dacl: DaclSnapshot,
+}
+
+/// DACL 的三种形态：无 DACL、NULL DACL（允许所有）、具体 ACL。
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+enum DaclSnapshot {
+    #[default]
+    Absent,
+    Null,
+    Bytes(Vec<u8>),
+}
+
+impl DaclSnapshot {
+    fn from_raw(present: i32, dacl: *const windows_sys::Win32::Security::ACL) -> Self {
+        if present == 0 {
+            return Self::Absent;
+        }
+        if dacl.is_null() {
+            return Self::Null;
+        }
+        // SAFETY: dacl 指向自相对安全描述符内的有效 ACL；AclSize 是头部字段。
+        let bytes = unsafe {
+            std::slice::from_raw_parts(dacl as *const u8, (*dacl).AclSize as usize).to_vec()
+        };
+        Self::Bytes(bytes)
+    }
+}
+
+/// 只返回确有差异的安全信息位；全同返回 0。
 ///
-/// 临时文件只继承父目录的默认 ACL;若目标原本带显式 ACE,直接 rename 会让
-/// 这些 ACE 丢失。目标不存在时允许新文件继承父目录 ACL；其他读取或设置
-/// 失败必须返回错误，调用方不得继续替换目标。
-fn copy_target_acl(target: &Path, temporary: &Path) -> io::Result<()> {
+/// 临时文件已继承父目录 ACL，与目标同目录时通常逐项相同；无条件设置
+/// OWNER｜GROUP｜DACL 在仅被授予 Modify 的目录上会因缺 WRITE_OWNER 失败。
+fn acl_difference(source: &AclSnapshot, temporary: &AclSnapshot) -> u32 {
+    use windows_sys::Win32::Security::{
+        DACL_SECURITY_INFORMATION, GROUP_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION,
+    };
+    let mut information = 0;
+    if source.owner != temporary.owner {
+        information |= OWNER_SECURITY_INFORMATION;
+    }
+    if source.group != temporary.group {
+        information |= GROUP_SECURITY_INFORMATION;
+    }
+    if source.dacl != temporary.dacl {
+        information |= DACL_SECURITY_INFORMATION;
+    }
+    information
+}
+
+fn sid_bytes(sid: *const std::ffi::c_void) -> Vec<u8> {
+    use windows_sys::Win32::Security::GetLengthSid;
+    if sid.is_null() {
+        return Vec::new();
+    }
+    // SAFETY: SID 由系统安全描述符持有；GetLengthSid 只读取其头部。
+    unsafe {
+        let length = GetLengthSid(sid as *mut std::ffi::c_void) as usize;
+        std::slice::from_raw_parts(sid as *const u8, length).to_vec()
+    }
+}
+
+/// 读取路径的安全描述符快照；目标不存在返回 None。
+fn read_acl_snapshot(path: &Path) -> io::Result<Option<AclSnapshot>> {
     use std::os::windows::ffi::OsStrExt;
     use std::ptr;
 
     use windows_sys::Win32::Foundation::{
         ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND, ERROR_SUCCESS, LocalFree,
     };
-    use windows_sys::Win32::Security::Authorization::{
-        GetNamedSecurityInfoW, SE_FILE_OBJECT, SetNamedSecurityInfoW,
-    };
+    use windows_sys::Win32::Security::Authorization::{GetNamedSecurityInfoW, SE_FILE_OBJECT};
     use windows_sys::Win32::Security::{
         DACL_SECURITY_INFORMATION, GROUP_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION,
         PSECURITY_DESCRIPTOR,
     };
 
-    let wide =
-        |path: &Path| -> Vec<u16> { path.as_os_str().encode_wide().chain(Some(0)).collect() };
-    let source: Vec<u16> = wide(target);
-    let destination: Vec<u16> = wide(temporary);
+    let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
     let information =
         OWNER_SECURITY_INFORMATION | GROUP_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION;
     let mut owner = ptr::null_mut();
@@ -358,7 +415,7 @@ fn copy_target_acl(target: &Path, temporary: &Path) -> io::Result<()> {
     // 安全描述符缓冲区由系统分配,成功后必须 LocalFree。
     let read = unsafe {
         GetNamedSecurityInfoW(
-            source.as_ptr(),
+            wide.as_ptr(),
             SE_FILE_OBJECT,
             information,
             &mut owner,
@@ -370,18 +427,119 @@ fn copy_target_acl(target: &Path, temporary: &Path) -> io::Result<()> {
     };
     if read != ERROR_SUCCESS {
         if matches!(read, ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND) {
-            return Ok(());
+            return Ok(None);
         }
+        return Err(io::Error::from_raw_os_error(read as i32));
+    }
+    let mut owner_ptr = ptr::null_mut();
+    let mut group_ptr = ptr::null_mut();
+    let mut dacl_ptr = ptr::null_mut();
+    let mut dacl_present = 0;
+    let mut defaulted = 0;
+    // SAFETY: descriptor 是刚读取的有效安全描述符，输出指针在本栈帧可写。
+    unsafe {
+        windows_sys::Win32::Security::GetSecurityDescriptorOwner(
+            descriptor,
+            &mut owner_ptr,
+            &mut defaulted,
+        );
+        windows_sys::Win32::Security::GetSecurityDescriptorGroup(
+            descriptor,
+            &mut group_ptr,
+            &mut defaulted,
+        );
+        windows_sys::Win32::Security::GetSecurityDescriptorDacl(
+            descriptor,
+            &mut dacl_present,
+            &mut dacl_ptr,
+            &mut defaulted,
+        );
+    }
+    let snapshot = AclSnapshot {
+        owner: sid_bytes(owner_ptr),
+        group: sid_bytes(group_ptr),
+        dacl: DaclSnapshot::from_raw(dacl_present, dacl_ptr),
+    };
+    unsafe { LocalFree(descriptor) };
+    Ok(Some(snapshot))
+}
+
+/// 保留目标文件已有的 owner/group/DACL。
+///
+/// 临时文件只继承父目录的默认 ACL;若目标原本带显式 ACE,直接 rename 会让
+/// 这些 ACE 丢失。先比较两侧安全描述符，只设置确有差异的部分：同目录下
+/// 通常全部相同，可跳过需要 WRITE_OWNER/WRITE_DAC 的调用。目标不存在时
+/// 允许新文件继承父目录 ACL；差异项设置失败必须返回错误，调用方不得继续
+/// 替换目标（不能静默丢失或放宽目标 ACL）。
+fn copy_target_acl(target: &Path, temporary: &Path) -> io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    use std::ptr;
+
+    use windows_sys::Win32::Foundation::{ERROR_SUCCESS, LocalFree};
+    use windows_sys::Win32::Security::Authorization::{
+        GetNamedSecurityInfoW, SE_FILE_OBJECT, SetNamedSecurityInfoW,
+    };
+    use windows_sys::Win32::Security::{
+        DACL_SECURITY_INFORMATION, GROUP_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION,
+        PSECURITY_DESCRIPTOR,
+    };
+
+    let Some(source) = read_acl_snapshot(target)? else {
+        return Ok(());
+    };
+    let temporary_snapshot = read_acl_snapshot(temporary)?.ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::NotFound,
+            "temporary file vanished during ACL copy",
+        )
+    })?;
+    let information = acl_difference(&source, &temporary_snapshot);
+    if information == 0 {
+        return Ok(());
+    }
+
+    let target_wide: Vec<u16> = target.as_os_str().encode_wide().chain(Some(0)).collect();
+    let destination_wide: Vec<u16> = temporary.as_os_str().encode_wide().chain(Some(0)).collect();
+    let mut owner = ptr::null_mut();
+    let mut group = ptr::null_mut();
+    let mut dacl = ptr::null_mut();
+    let mut descriptor: PSECURITY_DESCRIPTOR = ptr::null_mut();
+    // 只请求差异位；未请求的指针保持空，不会写入临时文件。
+    let read = unsafe {
+        GetNamedSecurityInfoW(
+            target_wide.as_ptr(),
+            SE_FILE_OBJECT,
+            information,
+            &mut owner,
+            &mut group,
+            &mut dacl,
+            ptr::null_mut(),
+            &mut descriptor,
+        )
+    };
+    if read != ERROR_SUCCESS {
         return Err(io::Error::from_raw_os_error(read as i32));
     }
     let written = unsafe {
         SetNamedSecurityInfoW(
-            destination.as_ptr(),
+            destination_wide.as_ptr(),
             SE_FILE_OBJECT,
             information,
-            owner,
-            group,
-            dacl,
+            if information & OWNER_SECURITY_INFORMATION != 0 {
+                owner
+            } else {
+                ptr::null_mut()
+            },
+            if information & GROUP_SECURITY_INFORMATION != 0 {
+                group
+            } else {
+                ptr::null_mut()
+            },
+            if information & DACL_SECURITY_INFORMATION != 0 {
+                dacl
+            } else {
+                ptr::null_mut()
+            },
             ptr::null(),
         )
     };
@@ -528,8 +686,8 @@ pub(crate) fn dacl_sddl(path: &Path) -> Option<String> {
 #[cfg(test)]
 mod atomic_file_tests {
     use super::{
-        copy_target_acl, dacl_sddl, file_identity, remove_if_matches, try_lifetime_lock, try_lock,
-        write, write_with_acl,
+        AclSnapshot, DaclSnapshot, acl_difference, copy_target_acl, dacl_sddl, file_identity,
+        remove_if_matches, try_lifetime_lock, try_lock, write, write_with_acl,
     };
 
     #[test]
@@ -668,6 +826,84 @@ mod atomic_file_tests {
         let metadata = std::fs::symlink_metadata(&link).unwrap();
         assert_ne!(metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT, 0);
         assert_eq!(std::fs::read(&target_contents).unwrap(), b"keep-target");
+    }
+
+    /// 同目录文件继承同一父目录 ACL：差量为零，替换无需 WRITE_OWNER/WRITE_DAC。
+    #[test]
+    fn same_directory_files_have_equal_acl_snapshots() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("target.json");
+        let temporary = dir.path().join("temporary.json");
+        write(&target, b"x").unwrap();
+        std::fs::write(&temporary, b"y").unwrap();
+        let target_snapshot = super::read_acl_snapshot(&target).unwrap().unwrap();
+        let temporary_snapshot = super::read_acl_snapshot(&temporary).unwrap().unwrap();
+        assert_eq!(
+            acl_difference(&target_snapshot, &temporary_snapshot),
+            0,
+            "同目录继承 ACL 必须逐项相同"
+        );
+    }
+
+    #[test]
+    fn acl_difference_skips_identical_security() {
+        let source = AclSnapshot {
+            owner: vec![1, 2],
+            group: vec![3],
+            dacl: DaclSnapshot::Bytes(vec![4, 5]),
+        };
+        assert_eq!(acl_difference(&source, &source.clone()), 0);
+    }
+
+    #[test]
+    fn acl_difference_only_reports_changed_parts() {
+        use windows_sys::Win32::Security::{
+            DACL_SECURITY_INFORMATION, GROUP_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION,
+        };
+
+        let source = AclSnapshot {
+            owner: vec![1, 2],
+            group: vec![3],
+            dacl: DaclSnapshot::Bytes(vec![4, 5]),
+        };
+        let group_only = AclSnapshot {
+            owner: vec![1, 2],
+            group: vec![9],
+            dacl: DaclSnapshot::Bytes(vec![4, 5]),
+        };
+        assert_eq!(
+            acl_difference(&source, &group_only),
+            GROUP_SECURITY_INFORMATION
+        );
+        let all = AclSnapshot {
+            owner: vec![8],
+            group: vec![9],
+            dacl: DaclSnapshot::Bytes(vec![6]),
+        };
+        assert_eq!(
+            acl_difference(&source, &all),
+            OWNER_SECURITY_INFORMATION | GROUP_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION
+        );
+    }
+
+    #[test]
+    fn acl_difference_distinguishes_null_and_absent_dacl() {
+        use windows_sys::Win32::Security::DACL_SECURITY_INFORMATION;
+
+        let source = AclSnapshot {
+            owner: Vec::new(),
+            group: Vec::new(),
+            dacl: DaclSnapshot::Null,
+        };
+        let temporary = AclSnapshot {
+            owner: Vec::new(),
+            group: Vec::new(),
+            dacl: DaclSnapshot::Absent,
+        };
+        assert_eq!(
+            acl_difference(&source, &temporary),
+            DACL_SECURITY_INFORMATION
+        );
     }
 
     /// 无显式 ACE 时 ACL 完全由父目录继承,复制与否不可区分;先用系统自带
