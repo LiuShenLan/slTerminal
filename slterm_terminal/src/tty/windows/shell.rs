@@ -127,10 +127,24 @@ fn resolve_default_shell_with(
     Err(Error::other("默认 Shell 均未能通过 500 毫秒存活探测"))
 }
 
+/// 由已通过白名单校验的 Shell 程序路径构造受管启动命令。
+///
+/// 与 [`resolve_shell`] 共用同一集成注入规则；用于生产新建/恢复终端只
+/// 持有持久化路径、需要重建 program+args 的场景。白名单校验由调用方依据
+/// 持久化事实保证，本函数不执行路径探测或 I/O。
+pub fn shell_from_program(program: &str) -> Shell {
+    match shell_kind_of(program) {
+        ShellKind::Pwsh | ShellKind::PowerShell => build_pwsh_command(program),
+        _ => Shell::new(program.to_owned(), Vec::new()),
+    }
+}
+
 /// 解析 shell 程序：`Some` 走白名单校验后原样采用；`None` 按真实存活探测链回退。
 ///
 /// 返回的 `Shell.program` 恒为完整路径（短名经 `which_full_path` 解析），
 /// 保证 `CreateProcessW` 命令行定位可执行文件不依赖调用方 cwd。
+/// 显式 pwsh/powershell 与默认链一致携带受管集成参数：生产终端与恢复
+/// 都经本入口重建 Shell，不能因来源不同丢失 OSC 133/7 集成。
 pub fn resolve_shell(user_shell: Option<&str>) -> Result<Shell, Error> {
     let shell = if let Some(shell) = user_shell {
         let program = if shell.contains('\\') || shell.contains('/') {
@@ -138,7 +152,7 @@ pub fn resolve_shell(user_shell: Option<&str>) -> Result<Shell, Error> {
         } else {
             which_full_path(shell).unwrap_or_else(|| shell.to_owned())
         };
-        Shell::new(program, Vec::new())
+        shell_from_program(&program)
     } else {
         resolve_default_shell_with(which_full_path, |program| {
             match probe_shell_program(program) {
@@ -992,6 +1006,46 @@ mod shell_tests {
         let shell = resolve_shell(Some("cmd.exe")).expect("应成功");
         let expect = dir.path().join("cmd.exe");
         assert_eq!(shell.program(), expect.to_string_lossy().as_ref());
+    }
+
+    #[test]
+    fn resolve_shell_explicit_pwsh_path_carries_integration_arguments() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = fake_exe(dir.path(), "pwsh.exe");
+        let _guard = set_test_path(&[dir.path()]);
+        let shell = resolve_shell(Some(&path.to_string_lossy())).expect("白名单 pwsh 路径应成功");
+        assert!(
+            shell.args().iter().any(|arg| arg == "-EncodedCommand"),
+            "显式 pwsh 路径必须携带集成脚本参数，实际: {:?}",
+            shell.args()
+        );
+    }
+
+    #[test]
+    fn resolve_shell_explicit_powershell_path_carries_integration_arguments() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = fake_exe(dir.path(), "powershell.exe");
+        let _guard = set_test_path(&[dir.path()]);
+        let shell =
+            resolve_shell(Some(&path.to_string_lossy())).expect("白名单 powershell 路径应成功");
+        assert!(
+            shell.args().iter().any(|arg| arg == "-EncodedCommand"),
+            "显式 powershell 路径必须携带集成脚本参数，实际: {:?}",
+            shell.args()
+        );
+    }
+
+    #[test]
+    fn resolve_shell_explicit_cmd_path_has_no_integration_arguments() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = fake_exe(dir.path(), "cmd.exe");
+        let _guard = set_test_path(&[dir.path()]);
+        let shell = resolve_shell(Some(&path.to_string_lossy())).expect("白名单 cmd 路径应成功");
+        assert!(
+            shell.args().is_empty(),
+            "cmd 不得携带 PowerShell 集成参数，实际: {:?}",
+            shell.args()
+        );
     }
 
     // ─── which_full_path 族 ───

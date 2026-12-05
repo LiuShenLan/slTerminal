@@ -504,6 +504,60 @@ fn default_shell_resolve_chain_osc_marks() {
     );
 }
 
+// ─── 用例 2b:显式 shell 路径同样携带集成脚本 ───
+
+/// 设置项给出的显式 Shell 路径经 `resolve_shell(Some)` 后必须携带
+/// PowerShell 集成脚本；生产新建/恢复终端经同一规则重建，不能因来源
+/// 不同丢失 OSC 133/7。本机无 pwsh/powershell 时登记跳过。
+#[test]
+fn explicit_shell_path_emits_integration_osc_marks() {
+    let _guard = integration_lock();
+    let default = tty::resolve_shell(None).expect("默认探测链不可全灭(cmd 兜底)");
+    if tty::shell_kind_of(default.program()) == tty::ShellKind::Cmd {
+        eprintln!("本机无 pwsh/powershell:显式路径集成语义不适用,跳过");
+        return;
+    }
+    let shell = tty::resolve_shell(Some(default.program())).expect("显式白名单路径应成功");
+    assert!(
+        shell.args().iter().any(|arg| arg == "-EncodedCommand"),
+        "显式路径必须携带集成脚本参数，实际: {:?}",
+        shell.args()
+    );
+    let opts = Options {
+        shell: Some(shell),
+        ..Options::default()
+    };
+    let mut driven = DrivenTerm::new(&opts);
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let mut has_cwd = false;
+    let mut has_prompt_mark = false;
+    while Instant::now() < deadline && !(has_cwd && has_prompt_mark) {
+        driven.relay_pty_writes();
+        has_cwd |= driven
+            .recorder
+            .snapshot()
+            .iter()
+            .any(|event| matches!(event, slterm_terminal::event::Event::CwdReport { .. }));
+        has_prompt_mark |= driven.term.lock().slterm_prompt_active();
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let summary: Vec<String> = driven
+        .recorder
+        .snapshot()
+        .iter()
+        .map(|event| format!("{event:?}"))
+        .collect();
+    driven.shutdown();
+    assert!(
+        has_cwd,
+        "显式路径未产生 CwdReport(OSC 7/9;9)事件: {summary:?}"
+    );
+    assert!(
+        has_prompt_mark,
+        "显式路径未置位语义 prompt 标记(OSC 133;A): {summary:?}"
+    );
+}
+
 // ─── 用例 3:pwsh 集成范式——shell-integration.ps1 经 EncodedCommand 真跑 ───
 
 /// 集成脚本在 PowerShell 语义层真跑(对照上游 `run_powershell_integration_case`

@@ -87,7 +87,7 @@ fn local_launch(record: &TerminalRecord) -> io::Result<TerminalLaunch> {
         .to_owned();
     Ok(launch_metadata(
         record,
-        Some(slterm_terminal::tty::Shell::new(shell, Vec::new())),
+        Some(slterm_terminal::tty::shell_from_program(&shell)),
     ))
 }
 
@@ -1946,3 +1946,6 @@ impl AppRoot {
         })
     }
 }
+
+#[cfg(test)]
+mod launch_tests;

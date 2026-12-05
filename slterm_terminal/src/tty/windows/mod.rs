@@ -28,7 +28,9 @@ pub use environment::{Environment, refresh_environment};
 use miow::pipe::{AnonRead, AnonWrite};
 use polling::{Event, Poller};
 pub use process_tree::has_live_descendant_processes;
-pub use shell::{ShellKind, resolve_explicit_command, resolve_shell, shell_kind_of};
+pub use shell::{
+    ShellKind, resolve_explicit_command, resolve_shell, shell_from_program, shell_kind_of,
+};
 pub use spawn::{ConptyInputModes, MAX_PTY_SESSIONS, compute_conpty_flags};
 
 pub const PTY_CHILD_EVENT_TOKEN: usize = 1;
