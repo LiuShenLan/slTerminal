@@ -1549,6 +1549,8 @@ impl SideView {
             .join("\n");
         if !text.is_empty() {
             cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
+            self.copy_feedback
+                .mark_copied(cx, |view| &mut view.copy_feedback);
         }
         if let Some(runtime) = &mut self.explorer {
             runtime.menu = None;

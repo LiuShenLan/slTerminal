@@ -786,3 +786,25 @@ fn agent_files_menu_anchors_to_right_click_position(cx: &mut TestAppContext) {
         "Escape 必须收起菜单"
     );
 }
+
+/// 复制路径成功后 Agent 文件侧栏显示与 Explorer 相同的就地确认。
+#[gpui::test]
+fn agent_files_copy_path_shows_confirmation(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let agent_dir = temp.path().join("copy-root");
+    std::fs::create_dir_all(agent_dir.join("box")).unwrap();
+    let custom = custom_root(1, "Copy", &agent_dir, true, false);
+    let (root, mut window, _) = open_root(cx);
+    root.update(cx, |root, _| {
+        root.replace_agent_global_dirs_for_test(Vec::new());
+        root.replace_custom_agent_roots_for_test(vec![custom]);
+    });
+    let _view = open_agent_files_view(&root, &mut window, cx);
+    wait_for_bounds(&mut window, "agent-files-root-0");
+    right_click(&mut window, "agent-files-row-0-0-box");
+    click(&mut window, "agent-files-menu-copy-path");
+    assert!(
+        window.debug_bounds("agent-files-copy-feedback").is_some(),
+        "复制路径成功后必须显示确认"
+    );
+}

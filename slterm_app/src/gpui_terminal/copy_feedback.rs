@@ -3,10 +3,8 @@
 //! 「复制 → 对勾」的小幅就地过渡态。刻意随宿主 GPUI 实体存放,不进全局
 //! toast 或应用单例:宿主 Drop 则定时器一并 Drop。
 //!
-//! 与上游的形态差:上游 `CopyFeedback` 自成实体(方法收 `Context<'_, Self>`);
-//! 本仓它是 `TerminalView` 的平铺字段(字段集),故方法泛化到宿主
-//! 实体上下文,经 `slot` 访问器回指自身——测试仍以 CopyFeedback 自成实体
-//! 运行(`slot = |s| s`),行为与上游逐字一致。
+//! 剪贴板 API 目前只给 best-effort 的 `()` 回报:调用方只能在已产出有效
+//! 剪贴板载荷后调 `mark_copied`;空选区/失败路径必须保持原状。
 
 use std::time::Duration;
 
@@ -16,13 +14,9 @@ use gpui::{Context, Task};
 pub(crate) const COPY_FEEDBACK_TTL: Duration = Duration::from_millis(1500);
 
 /// 单控件的复制确认状态。
-///
-/// 剪贴板 API 目前只给 best-effort 的 `()` 回报:调用方只能在已产出有效
-/// 剪贴板载荷后调 `mark_copied`;出错/不可用路径必须保持原状。
 #[derive(Default)]
 pub(crate) struct CopyFeedback {
     copied: bool,
-    pending: bool,
     generation: u64,
     expiry: Option<Task<()>>,
 }
@@ -32,29 +26,8 @@ impl CopyFeedback {
         Self::default()
     }
 
-    #[allow(dead_code)] // 复制反馈展示消费点在键位接线后启用。
     pub(crate) fn is_copied(&self) -> bool {
         self.copied
-    }
-
-    #[allow(dead_code)] // 异步剪贴板载荷路径随粘贴确认链点亮。
-    pub(crate) fn is_pending(&self) -> bool {
-        self.pending
-    }
-
-    /// 异步剪贴板载荷制备期间保持动作可见。开始新操作同时取消本控件
-    /// 持有的旧成功过期定时器。
-    #[allow(dead_code)] // 同上:只有同步复制路径(mark_copied)。
-    pub(crate) fn mark_pending<E: 'static>(
-        &mut self,
-        cx: &mut Context<'_, E>,
-        _slot: impl Fn(&mut E) -> &mut Self + Send + 'static,
-    ) {
-        self.expiry = None;
-        self.generation = self.generation.wrapping_add(1);
-        self.pending = true;
-        self.copied = false;
-        cx.notify();
     }
 
     /// 进入对勾态并安排有界自动复位。
@@ -67,7 +40,6 @@ impl CopyFeedback {
         slot: impl Fn(&mut E) -> &mut Self + Send + 'static,
     ) {
         self.expiry = None;
-        self.pending = false;
         self.copied = true;
         self.generation = self.generation.wrapping_add(1);
         let generation = self.generation;
@@ -82,20 +54,6 @@ impl CopyFeedback {
                 }
             });
         }));
-        cx.notify();
-    }
-
-    /// 离开 pending/成功态,不呈现假成功。
-    #[allow(dead_code)] // 失败路径消费点随复制合同用例点亮。
-    pub(crate) fn clear<E: 'static>(
-        &mut self,
-        cx: &mut Context<'_, E>,
-        _slot: impl Fn(&mut E) -> &mut Self + Send + 'static,
-    ) {
-        self.expiry = None;
-        self.generation = self.generation.wrapping_add(1);
-        self.pending = false;
-        self.copied = false;
         cx.notify();
     }
 }
@@ -120,17 +78,6 @@ mod copy_feedback_tests {
 
         cx.executor().advance_clock(Duration::from_millis(1));
         cx.run_until_parked();
-        assert!(!cx.read(|cx| feedback.read(cx).is_copied()));
-    }
-
-    #[gpui::test]
-    fn starting_async_copy_clears_old_success_state(cx: &mut TestAppContext) {
-        let feedback = cx.update(|cx| cx.new(|_| CopyFeedback::new()));
-        cx.update(|cx| {
-            feedback.update(cx, |feedback, cx| feedback.mark_copied(cx, |s| s));
-            feedback.update(cx, |feedback, cx| feedback.mark_pending(cx, |s| s));
-        });
-        assert!(cx.read(|cx| feedback.read(cx).is_pending()));
         assert!(!cx.read(|cx| feedback.read(cx).is_copied()));
     }
 }

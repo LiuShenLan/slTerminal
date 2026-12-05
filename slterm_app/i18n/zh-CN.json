@@ -2,6 +2,7 @@
   "common": {
     "save": "保存",
     "choose": "选择…",
+    "copied": "已复制",
     "copy_suffix": "副本"
   },
   "window": {

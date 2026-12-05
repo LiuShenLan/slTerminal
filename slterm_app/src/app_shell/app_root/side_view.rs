@@ -11,6 +11,7 @@ use gpui::{
     App, AppContext as _, Context, Entity, FocusHandle, InteractiveElement as _, IntoElement,
     MouseButton, ParentElement as _, Render, Styled as _, WeakEntity, Window, div,
 };
+use gpui_component::ActiveTheme as _;
 use slterm_sidebar::{SideViewState, SidebarRecoveryError, SidebarState, side_view_state_schema};
 use slterm_workspace::{
     ProjectId, ProjectSnapshot, SideViewId, ViewState, ViewStateError, ViewStateRecovery,
@@ -784,6 +785,8 @@ pub(crate) struct SideView {
     pub(super) nav: Option<NavRuntime>,
     /// AppRoot 在实例创建后注入；跨域意图只经该弱引用延迟派发。
     pub(super) root_handle: Option<WeakEntity<AppRoot>>,
+    /// 复制路径成功后的就地确认；瞬态，随视图生命周期过期。
+    pub(super) copy_feedback: crate::gpui_terminal::copy_feedback::CopyFeedback,
     /// 同步关闭后禁止旧实体延迟析构再次回写。
     closed: bool,
 }
@@ -817,6 +820,7 @@ impl SideView {
             agent_files: None,
             nav: None,
             root_handle: None,
+            copy_feedback: crate::gpui_terminal::copy_feedback::CopyFeedback::new(),
             closed: false,
         }
     }
@@ -1030,10 +1034,18 @@ impl Render for SideView {
             }
             SideViewId::Nav => Some(super::nav_render::render_nav(self, window, cx)),
         };
+        // 复制路径确认按视图隔离：不同侧栏各自过期，不跨视图泄漏。
+        let copy_feedback_id = match id {
+            SideViewId::Explorer => "explorer-copy-feedback",
+            SideViewId::AgentFiles => "agent-files-copy-feedback",
+            _ => "side-view-copy-feedback",
+        };
+        let copied = self.copy_feedback.is_copied();
         div()
             .size_full()
             .min_w_0()
             .min_h_0()
+            .relative()
             .when_some(focus, |element, focus| {
                 element.track_focus(&focus).on_mouse_down(
                     MouseButton::Left,
@@ -1159,6 +1171,30 @@ impl Render for SideView {
                     ))
             })
             .when_some(content, |element, content| element.child(content))
+            .when(copied, |element| {
+                let language = cx.global::<crate::app_shell::config::Settings>().language;
+                let theme = cx.theme();
+                element.child(
+                    div()
+                        .id("side-view-copy-feedback")
+                        .debug_selector(move || copy_feedback_id.to_owned())
+                        .absolute()
+                        .bottom(crate::app_shell::ui_scale::px(8.0))
+                        .right(crate::app_shell::ui_scale::px(8.0))
+                        .px_2()
+                        .py_1()
+                        .rounded_md()
+                        .border_1()
+                        .border_color(theme.border)
+                        .bg(theme.background.opacity(0.96))
+                        .text_sm()
+                        .text_color(theme.foreground)
+                        .child(format!(
+                            "✓ {}",
+                            language.text(crate::i18n::Message::CommonCopied)
+                        )),
+                )
+            })
             .debug_selector(move || format!("app-root-side-view-{}", id.id_str()))
     }
 }

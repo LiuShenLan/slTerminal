@@ -198,6 +198,11 @@ fn ctrl_shift_c_copies_selection_and_feedback_expires_on_controlled_clock(cx: &m
 
     // §5.2 反馈时限:受控时钟推进,到期自动复位。
     assert!(terminal.read_with(&window, |view, _| view.copy_feedback.is_copied()));
+    window.run_until_parked();
+    assert!(
+        window.debug_bounds("slterm-copy-feedback").is_some(),
+        "复制成功后必须渲染就地确认"
+    );
     window.executor().advance_clock(
         super::super::copy_feedback::COPY_FEEDBACK_TTL - std::time::Duration::from_millis(1),
     );
@@ -208,6 +213,33 @@ fn ctrl_shift_c_copies_selection_and_feedback_expires_on_controlled_clock(cx: &m
         .advance_clock(std::time::Duration::from_millis(1));
     window.run_until_parked();
     assert!(!terminal.read_with(&window, |view, _| view.copy_feedback.is_copied()));
+    assert!(
+        window.debug_bounds("slterm-copy-feedback").is_none(),
+        "确认必须按时消失"
+    );
+}
+
+/// 空选区复制不产生确认，也不残留成功态。
+#[gpui::test]
+fn copy_without_selection_shows_no_confirmation(cx: &mut TestAppContext) {
+    let (terminal, mut window, rx, _registry) = open(cx);
+    terminal.update(&mut window, |view, _| feed(view, b"hello\r\n"));
+    let modifiers = Modifiers {
+        control: true,
+        shift: true,
+        ..Default::default()
+    };
+    press(&mut window, key("c", modifiers));
+    window.run_until_parked();
+    assert!(
+        !terminal.read_with(&window, |view, _| view.copy_feedback.is_copied()),
+        "空选区不得进入成功态"
+    );
+    assert!(
+        window.debug_bounds("slterm-copy-feedback").is_none(),
+        "空选区不得渲染确认"
+    );
+    assert!(pty_bytes(&rx).is_empty(), "复制键永不入 PTY");
 }
 
 /// ctrl+shift+a 全选回滚与屏幕:只发选择命令、零 PTY 字节，复制得到完整文本。

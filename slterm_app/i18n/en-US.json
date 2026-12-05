@@ -2,6 +2,7 @@
   "common": {
     "save": "Save",
     "choose": "Choose...",
+    "copied": "Copied",
     "copy_suffix": "Copy"
   },
   "window": {

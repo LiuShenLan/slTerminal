@@ -1171,6 +1171,40 @@ fn explorer_f2_action_starts_inline_rename(cx: &mut TestAppContext) {
     );
 }
 
+/// 复制路径成功后侧栏显示就地确认，并按固定时限消失。
+#[gpui::test]
+fn explorer_copy_path_shows_and_expires_confirmation(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    std::fs::write(temp.path().join("note.txt"), "body\n").unwrap();
+    let (root, mut window, _) = open_root(cx);
+    add_project(&root, &mut window, PROJECT_A, temp.path().to_str().unwrap());
+    open_explorer(&root, &mut window, cx);
+    wait_explorer(&mut window);
+    let row = window
+        .debug_bounds("explorer-row-note.txt")
+        .expect("文件行必须渲染");
+    window.simulate_mouse_down(row.center(), MouseButton::Right, Modifiers::default());
+    window.simulate_mouse_up(row.center(), MouseButton::Right, Modifiers::default());
+    draw_frame(&mut window);
+    let copy_path = window
+        .debug_bounds("explorer-menu-copy-path")
+        .expect("行菜单必须提供复制路径");
+    window.simulate_click(copy_path.center(), Modifiers::default());
+    draw_frame(&mut window);
+    assert!(
+        window.debug_bounds("explorer-copy-feedback").is_some(),
+        "复制路径成功后必须显示确认"
+    );
+    window
+        .executor()
+        .advance_clock(crate::gpui_terminal::copy_feedback::COPY_FEEDBACK_TTL);
+    draw_frame(&mut window);
+    assert!(
+        window.debug_bounds("explorer-copy-feedback").is_none(),
+        "确认必须按时消失"
+    );
+}
+
 /// 空目录必须渲染 typed 空态，而不是留下一片无说明的空白。
 #[gpui::test]
 fn explorer_empty_directory_renders_typed_empty_state(cx: &mut TestAppContext) {

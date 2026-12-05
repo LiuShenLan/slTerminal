@@ -1258,6 +1258,9 @@ impl SideView {
             .collect::<Vec<_>>()
             .join("\n");
         cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
+        self.copy_feedback
+            .mark_copied(cx, |view| &mut view.copy_feedback);
+        cx.notify();
     }
 
     /// 操作回投：刷新受影响目录；根外或未加载目录不扩读。

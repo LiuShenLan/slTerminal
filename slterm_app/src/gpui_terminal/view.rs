@@ -1765,6 +1765,30 @@ impl Render for TerminalView {
                 );
             }
             root = root.child(bottom_stack);
+            // 复制成功后就地确认，1.5 秒瞬态；不进入通知队列与持久状态。
+            if self.copy_feedback.is_copied() {
+                let language = cx
+                    .try_global::<Settings>()
+                    .map(|settings| settings.language)
+                    .unwrap_or_else(|| Settings::default().language);
+                root = root.child(
+                    div()
+                        .id("slterm-copy-feedback")
+                        .debug_selector(|| "slterm-copy-feedback".to_owned())
+                        .absolute()
+                        .bottom(crate::app_shell::ui_scale::px(8.0))
+                        .right(crate::app_shell::ui_scale::px(8.0))
+                        .px_2()
+                        .py_1()
+                        .rounded_md()
+                        .border_1()
+                        .border_color(self.palette.dim_foreground.opacity(0.6))
+                        .bg(self.palette.background.opacity(0.96))
+                        .text_sm()
+                        .text_color(self.palette.foreground)
+                        .child(format!("✓ {}", language.text(Message::CommonCopied))),
+                );
+            }
         }
         root
     }
