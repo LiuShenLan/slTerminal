@@ -393,6 +393,8 @@ impl AppRoot {
                     target_dir: directory,
                     source_dirs,
                     rejections,
+                    focus_handle: cx.focus_handle(),
+                    action_focus: crate::app_shell::app_root::modal_actions::ActionFocus::new(3, 0),
                 };
                 if pending.prepared.conflicts().is_empty() {
                     root.start_explorer_paste_execute(
@@ -434,6 +436,7 @@ impl AppRoot {
             target_dir,
             source_dirs,
             rejections,
+            ..
         } = pending;
         let mut refresh = source_dirs;
         if !refresh.contains(&target_dir) {

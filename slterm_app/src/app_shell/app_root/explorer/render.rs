@@ -622,16 +622,53 @@ fn render_explorer_menu(
 /// Explorer 粘贴冲突决定面；只有存在冲突预检结果时出现。
 pub(crate) fn render_explorer_paste_dialog(
     root: &AppRoot,
+    window: &mut gpui::Window,
     cx: &mut Context<'_, AppRoot>,
 ) -> Option<AnyElement> {
     let pending = root.explorer_paste.as_ref()?;
     let language = cx.global::<crate::app_shell::config::Settings>().language;
     let conflicts = pending.prepared.conflicts().len().to_string();
+    if !pending.focus_handle.is_focused(window) {
+        window.focus(&pending.focus_handle, cx);
+    }
     Some(
         div()
             .absolute()
             .inset_0()
             .occlude()
+            .track_focus(&pending.focus_handle)
+            .on_key_down(cx.listener(|root, event: &gpui::KeyDownEvent, _window, cx| {
+                if event.keystroke.key == "escape" {
+                    root.explorer_paste_cancel(cx);
+                    return;
+                }
+                let key = root
+                    .explorer_paste
+                    .as_mut()
+                    .map(|pending| pending.action_focus.handle_key(event));
+                match key {
+                    Some(crate::app_shell::app_root::modal_actions::ActionKey::Moved) => {
+                        cx.stop_propagation();
+                        cx.notify();
+                    }
+                    Some(crate::app_shell::app_root::modal_actions::ActionKey::Activate(0)) => {
+                        root.explorer_paste_cancel(cx);
+                    }
+                    Some(crate::app_shell::app_root::modal_actions::ActionKey::Activate(1)) => {
+                        root.explorer_paste_decide(
+                            crate::app_shell::paste_service::PasteConflictDecision::Skip,
+                            cx,
+                        );
+                    }
+                    Some(crate::app_shell::app_root::modal_actions::ActionKey::Activate(2)) => {
+                        root.explorer_paste_decide(
+                            crate::app_shell::paste_service::PasteConflictDecision::Replace,
+                            cx,
+                        );
+                    }
+                    _ => {}
+                }
+            }))
             .bg(cx.theme().background.opacity(0.7))
             .debug_selector(|| "explorer-paste-dialog".to_owned())
             .child(
@@ -679,6 +716,9 @@ pub(crate) fn render_explorer_paste_dialog(
                                         "explorer-paste-cancel",
                                         language.text(Message::ExplorerPasteCancel),
                                         cx.theme().foreground,
+                                        cx.theme().accent,
+                                        cx.theme().accent.opacity(0.15),
+                                        pending.action_focus.index() == 0,
                                         cx.listener(|root, _, _, cx| {
                                             root.explorer_paste_cancel(cx);
                                         }),
@@ -687,6 +727,9 @@ pub(crate) fn render_explorer_paste_dialog(
                                         "explorer-paste-skip",
                                         language.text(Message::ExplorerPasteSkip),
                                         cx.theme().accent,
+                                        cx.theme().accent,
+                                        cx.theme().accent.opacity(0.15),
+                                        pending.action_focus.index() == 1,
                                         cx.listener(|root, _, _, cx| {
                                             root.explorer_paste_decide(
                                                 crate::app_shell::paste_service::PasteConflictDecision::Skip,
@@ -698,6 +741,9 @@ pub(crate) fn render_explorer_paste_dialog(
                                         "explorer-paste-replace",
                                         language.text(Message::ExplorerPasteReplace),
                                         cx.theme().danger,
+                                        cx.theme().accent,
+                                        cx.theme().accent.opacity(0.15),
+                                        pending.action_focus.index() == 2,
                                         cx.listener(|root, _, _, cx| {
                                             root.explorer_paste_decide(
                                                 crate::app_shell::paste_service::PasteConflictDecision::Replace,
@@ -716,6 +762,9 @@ fn dialog_button(
     debug_id: &'static str,
     label: &'static str,
     color: gpui::Hsla,
+    highlight: gpui::Hsla,
+    focus_bg: gpui::Hsla,
+    focused: bool,
     on_click: impl Fn(&gpui::MouseDownEvent, &mut gpui::Window, &mut gpui::App) + 'static,
 ) -> AnyElement {
     div()
@@ -724,7 +773,8 @@ fn dialog_button(
         .px_1()
         .text_xs()
         .cursor_pointer()
-        .text_color(color)
+        .text_color(if focused { highlight } else { color })
+        .when(focused, |element| element.bg(focus_bg))
         .on_mouse_down(MouseButton::Left, on_click)
         .child(label)
         .into_any_element()

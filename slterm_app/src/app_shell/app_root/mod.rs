@@ -39,6 +39,7 @@ mod language_selector;
 mod layout;
 mod markdown_links;
 mod menu_shortcuts;
+mod modal_actions;
 mod nav;
 mod nav_agents;
 mod nav_header;
@@ -311,6 +312,8 @@ struct TerminalCloseConfirm {
     resume: TerminalCloseResume,
     focus_handle: FocusHandle,
     registration: FocusRegistration,
+    /// 动作顺序：取消、确认；默认取消。
+    action_focus: modal_actions::ActionFocus,
 }
 
 /// 固定设置按钮的右键菜单；与活动栏按钮菜单共用同一组织命令。

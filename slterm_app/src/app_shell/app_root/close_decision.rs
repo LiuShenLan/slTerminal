@@ -17,6 +17,7 @@ use slterm_workspace::{CloseDecision, PanelGroupId, PanelId, ProjectId, ViewKey}
 use super::AppRoot;
 use super::commands::AppRootError;
 use super::focus_manager::FocusRegistration;
+use super::modal_actions::{ActionFocus, ActionKey};
 use crate::i18n::Message;
 
 /// 用户对本次关闭的显式处置。
@@ -61,6 +62,8 @@ pub(super) struct PendingCloseDecision {
     hooks_dirty: bool,
     focus_handle: FocusHandle,
     registration: FocusRegistration,
+    /// 动作顺序：取消、丢弃、保存（Hooks 草稿脏时保存不可用）；默认取消。
+    action_focus: ActionFocus,
 }
 
 /// 决定面文件名列表：项目相对路径，最多 10 个，其余计入额外数量。
@@ -152,6 +155,7 @@ impl AppRoot {
             hooks_dirty,
             focus_handle,
             registration,
+            action_focus: ActionFocus::new(if hooks_dirty { 2 } else { 3 }, 0),
         });
         cx.notify();
         Ok(())
@@ -405,6 +409,37 @@ impl AppRoot {
         Ok(())
     }
 
+    /// 决定面键盘激活：0 取消、1 丢弃、2 保存（Hooks 草稿脏时不可用）。
+    fn activate_close_decision_action(
+        &mut self,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        match index {
+            0 => {
+                if let Err(error) = self.cancel_close_decision(window, cx) {
+                    log::warn!("关闭决定面取消失败: {error:?}");
+                }
+            }
+            1 => {
+                if let Err(error) =
+                    self.resolve_close_decision(CloseDecisionChoice::Discard, window, cx)
+                {
+                    log::warn!("丢弃并关闭失败: {error:?}");
+                }
+            }
+            2 => {
+                if let Err(error) =
+                    self.resolve_close_decision(CloseDecisionChoice::Save, window, cx)
+                {
+                    log::warn!("保存并关闭失败: {error:?}");
+                }
+            }
+            _ => {}
+        }
+    }
+
     /// 模态决定面：遮罩拦截背景命中，Escape 等同取消。
     pub(super) fn render_close_decision(&self, cx: &Context<'_, Self>) -> Option<AnyElement> {
         let host = self.close_decision.as_ref()?;
@@ -433,6 +468,7 @@ impl AppRoot {
         buttons = buttons.child(decision_button(
             "close-decision-cancel",
             language.text(Message::EditorCancel),
+            host.action_focus.index() == 0,
             cx,
             cx.listener(|root, _, window, cx| {
                 if let Err(error) = root.cancel_close_decision(window, cx) {
@@ -448,6 +484,7 @@ impl AppRoot {
         buttons = buttons.child(decision_button(
             "close-decision-discard",
             discard_label,
+            host.action_focus.index() == 1,
             cx,
             cx.listener(|root, _, window, cx| {
                 if let Err(error) =
@@ -461,6 +498,7 @@ impl AppRoot {
             buttons = buttons.child(decision_button(
                 "close-decision-save",
                 language.text(Message::EditorSave),
+                host.action_focus.index() == 2,
                 cx,
                 cx.listener(|root, _, window, cx| {
                     if let Err(error) =
@@ -475,10 +513,22 @@ impl AppRoot {
             .debug_selector(|| "close-decision-dialog".to_owned())
             .track_focus(&host.focus_handle)
             .on_key_down(cx.listener(|root, event: &KeyDownEvent, window, cx| {
-                if event.keystroke.key == "escape"
-                    && let Err(error) = root.cancel_close_decision(window, cx)
-                {
-                    log::warn!("关闭决定面取消失败: {error:?}");
+                if event.keystroke.key == "escape" {
+                    if let Err(error) = root.cancel_close_decision(window, cx) {
+                        log::warn!("关闭决定面取消失败: {error:?}");
+                    }
+                    return;
+                }
+                let key = root
+                    .close_decision
+                    .as_mut()
+                    .map(|host| host.action_focus.handle_key(event));
+                match key {
+                    Some(ActionKey::Moved) => cx.notify(),
+                    Some(ActionKey::Activate(index)) => {
+                        root.activate_close_decision_action(index, window, cx);
+                    }
+                    _ => {}
                 }
             }))
             .w(ui::px(420.0))
@@ -540,6 +590,7 @@ impl AppRoot {
 pub(super) fn decision_button(
     debug_id: &'static str,
     label: &'static str,
+    focused: bool,
     cx: &Context<'_, AppRoot>,
     on_click: impl Fn(&gpui::MouseDownEvent, &mut gpui::Window, &mut gpui::App) + 'static,
 ) -> AnyElement {
@@ -549,7 +600,11 @@ pub(super) fn decision_button(
         .px_3()
         .py_1()
         .border_1()
-        .border_color(cx.theme().border)
+        .border_color(if focused {
+            cx.theme().accent
+        } else {
+            cx.theme().border
+        })
         .text_sm()
         .cursor_pointer()
         .on_mouse_down(MouseButton::Left, on_click)

@@ -130,6 +130,9 @@ pub(super) struct ExplorerPastePending {
     target_dir: CanonicalPath,
     source_dirs: Vec<CanonicalPath>,
     rejections: usize,
+    focus_handle: gpui::FocusHandle,
+    /// 动作顺序：取消、跳过、替换；默认取消。
+    action_focus: super::modal_actions::ActionFocus,
 }
 
 /// 未确认的内联编辑只存在于运行态；视图销毁即丢弃，不产生文件副作用。

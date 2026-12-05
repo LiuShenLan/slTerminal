@@ -1775,3 +1775,31 @@ fn application_close_autosave_decisions_are_limited_to_closing_views(cx: &mut Te
     });
     let _ = _state;
 }
+
+/// 关闭决定面默认焦点在取消：Enter 关闭决定面且保持文档脏。
+#[gpui::test]
+fn close_decision_default_focus_cancel_activates_with_enter(cx: &mut TestAppContext) {
+    let mut fixture = application_markdown_fixture(cx, false);
+    let document = fixture.document;
+    assert!(!fixture.window.simulate_close());
+    assert!(
+        fixture
+            .root
+            .read_with(cx, |root, _| root.close_decision.is_some())
+    );
+    draw_frame(&mut fixture.window);
+
+    fixture.window.simulate_keystrokes("enter");
+    fixture.window.run_until_parked();
+
+    assert!(
+        fixture
+            .root
+            .read_with(cx, |root, _| root.close_decision.is_none()),
+        "默认焦点在取消，Enter 必须关闭决定面"
+    );
+    assert!(!fixture.root.read_with(cx, |root, _| root.close_completed));
+    assert!(fixture.root.read_with(cx, |root, _| {
+        root.documents.session(document).unwrap().is_dirty()
+    }));
+}

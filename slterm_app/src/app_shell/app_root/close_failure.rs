@@ -800,6 +800,7 @@ impl AppRoot {
                 .child(decision_button(
                     "close-failure-entry-review",
                     language.text(Message::NotifyCloseFailureReview),
+                    false,
                     cx,
                     cx.listener(move |root, _, window, cx| {
                         if let Err(error) = root.open_close_failure(mode, window, cx) {
@@ -823,6 +824,7 @@ impl AppRoot {
                     .child(decision_button(
                         "close-failure-emergency-cancel",
                         language.text(Message::NotifyCloseFailureEmergencyCancel),
+                        false,
                         cx,
                         cx.listener(|root, _, _, cx| {
                             root.cancel_force_exit();
@@ -832,6 +834,7 @@ impl AppRoot {
                     .child(decision_button(
                         "close-failure-emergency-exit",
                         language.text(Message::NotifyCloseFailureEmergencyExit),
+                        false,
                         cx,
                         cx.listener(|root, _, window, cx| {
                             root.confirm_emergency_exit(window, cx);
@@ -851,6 +854,7 @@ impl AppRoot {
                     .child(decision_button(
                         "close-failure-later",
                         language.text(Message::NotifyCloseFailureLater),
+                        false,
                         cx,
                         cx.listener(|root, _, window, cx| {
                             if let Err(error) = root.postpone_close_failure(window, cx) {
@@ -861,6 +865,7 @@ impl AppRoot {
                     .child(decision_button(
                         "close-failure-retry",
                         language.text(Message::NotifyCloseFailureRetry),
+                        false,
                         cx,
                         cx.listener(|root, _, window, cx| {
                             root.retry_close_failures(window, cx);
@@ -870,6 +875,7 @@ impl AppRoot {
                     buttons = buttons.child(decision_button(
                         "close-failure-force",
                         language.text(Message::NotifyCloseFailureForceExit),
+                        false,
                         cx,
                         cx.listener(|root, _, window, cx| {
                             root.request_force_exit(window, cx);

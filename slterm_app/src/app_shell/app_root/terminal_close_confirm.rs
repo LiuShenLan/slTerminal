@@ -178,6 +178,7 @@ impl AppRoot {
             resume,
             focus_handle,
             registration,
+            action_focus: super::modal_actions::ActionFocus::new(2, 0),
         });
         cx.notify();
         Ok(())
@@ -291,10 +292,29 @@ impl AppRoot {
             .debug_selector(|| "terminal-close-confirm".to_owned())
             .track_focus(&confirm.focus_handle)
             .on_key_down(cx.listener(|root, event: &gpui::KeyDownEvent, window, cx| {
-                if event.keystroke.key == "escape"
-                    && let Err(error) = root.cancel_terminal_close_confirm(window, cx)
-                {
-                    log::warn!("终端关闭确认取消失败: {error:?}");
+                if event.keystroke.key == "escape" {
+                    if let Err(error) = root.cancel_terminal_close_confirm(window, cx) {
+                        log::warn!("终端关闭确认取消失败: {error:?}");
+                    }
+                    return;
+                }
+                let key = root
+                    .terminal_close_confirm
+                    .as_mut()
+                    .map(|confirm| confirm.action_focus.handle_key(event));
+                match key {
+                    Some(super::modal_actions::ActionKey::Moved) => cx.notify(),
+                    Some(super::modal_actions::ActionKey::Activate(0)) => {
+                        if let Err(error) = root.cancel_terminal_close_confirm(window, cx) {
+                            log::warn!("终端关闭确认取消失败: {error:?}");
+                        }
+                    }
+                    Some(super::modal_actions::ActionKey::Activate(1)) => {
+                        if let Err(error) = root.accept_terminal_close_confirm(window, cx) {
+                            log::warn!("终端关闭确认失败: {error:?}");
+                        }
+                    }
+                    _ => {}
                 }
             }))
             .w(ui::px(420.0))
@@ -330,6 +350,11 @@ impl AppRoot {
                             .debug_selector(|| "terminal-close-confirm-cancel".to_owned())
                             .cursor_pointer()
                             .px_2()
+                            .text_color(if confirm.action_focus.index() == 0 {
+                                cx.theme().accent
+                            } else {
+                                cx.theme().foreground
+                            })
                             .child(language.text(Message::EditorCancel))
                             .on_mouse_down(
                                 MouseButton::Left,
@@ -348,6 +373,11 @@ impl AppRoot {
                             .debug_selector(|| "terminal-close-confirm-accept".to_owned())
                             .cursor_pointer()
                             .px_2()
+                            .text_color(if confirm.action_focus.index() == 1 {
+                                cx.theme().accent
+                            } else {
+                                cx.theme().foreground
+                            })
                             .child(language.text(Message::TerminalCloseBusyConfirm))
                             .on_mouse_down(
                                 MouseButton::Left,

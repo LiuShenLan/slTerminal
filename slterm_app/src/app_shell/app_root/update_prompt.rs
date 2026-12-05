@@ -30,6 +30,39 @@ pub(super) struct UpdatePrompt {
     stage: UpdateStage,
     focus_handle: FocusHandle,
     registration: FocusRegistration,
+    /// 动作顺序：主操作、稍后提醒、跳过；默认稍后提醒。
+    action_focus: super::modal_actions::ActionFocus,
+}
+
+/// 更新提示的封闭动作集；主操作随阶段变化。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum UpdatePromptAction {
+    Download,
+    OpenPage,
+    CancelDownload,
+    Install,
+    Retry,
+    Remind,
+    Skip,
+}
+
+fn prompt_actions(prompt: &UpdatePrompt) -> [UpdatePromptAction; 3] {
+    let primary = match &prompt.stage {
+        UpdateStage::Available
+            if prompt.result.asset.is_some() && !prompt.result.manual_reinstall =>
+        {
+            UpdatePromptAction::Download
+        }
+        UpdateStage::Available => UpdatePromptAction::OpenPage,
+        UpdateStage::Downloading { .. } => UpdatePromptAction::CancelDownload,
+        UpdateStage::Ready => UpdatePromptAction::Install,
+        UpdateStage::Failed(_) => UpdatePromptAction::Retry,
+    };
+    [
+        primary,
+        UpdatePromptAction::Remind,
+        UpdatePromptAction::Skip,
+    ]
 }
 
 /// 下载阶段文案：未知总长只显示已下载字节。
@@ -295,6 +328,7 @@ impl AppRoot {
             stage,
             focus_handle,
             registration,
+            action_focus: super::modal_actions::ActionFocus::new(3, 1),
         });
         cx.notify();
         Ok(())
@@ -541,6 +575,37 @@ impl AppRoot {
         });
     }
 
+    /// 更新提示键盘激活；所有动作复用既有按钮命令。
+    fn activate_update_prompt_action(
+        &mut self,
+        action: UpdatePromptAction,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        match action {
+            UpdatePromptAction::Download | UpdatePromptAction::Retry => {
+                self.start_update_download(window, cx);
+            }
+            UpdatePromptAction::OpenPage => self.open_update_page(cx),
+            UpdatePromptAction::CancelDownload => self.cancel_update_download(cx),
+            UpdatePromptAction::Install => {
+                if let Err(error) = self.install_downloaded_update(window, cx) {
+                    log::warn!("更新安装失败: {error:?}");
+                }
+            }
+            UpdatePromptAction::Remind => {
+                if let Err(error) = self.remind_update_later(window, cx) {
+                    log::warn!("更新稍后提醒失败: {error:?}");
+                }
+            }
+            UpdatePromptAction::Skip => {
+                if let Err(error) = self.skip_update_version(window, cx) {
+                    log::warn!("更新跳过失败: {error:?}");
+                }
+            }
+        }
+    }
+
     pub(super) fn render_update_prompt(&self, cx: &Context<'_, Self>) -> Option<AnyElement> {
         let prompt = self.update_prompt.as_ref()?;
         let language = cx.global::<crate::app_shell::config::Settings>().language;
@@ -565,99 +630,127 @@ impl AppRoot {
         };
         let title = language.format(Message::UpdateTitle, &[("app", app), ("version", version)]);
         let mut buttons = div().flex().flex_row().justify_end().gap_2();
-        match &prompt.stage {
-            UpdateStage::Available
-                if prompt.result.asset.is_some() && !prompt.result.manual_reinstall =>
-            {
-                buttons = buttons.child(prompt_button(
-                    "update-download",
-                    language.text(Message::UpdateDownloadAndInstall),
-                    cx,
-                    cx.listener(|root, _, window, cx| {
-                        root.start_update_download(window, cx);
-                    }),
-                ));
-            }
-            UpdateStage::Available => {
-                buttons = buttons.child(prompt_button(
-                    "update-open-page",
-                    language.text(Message::UpdateOpenDownloadPage),
-                    cx,
-                    cx.listener(|root, _, _, cx| root.open_update_page(cx)),
-                ));
-            }
-            UpdateStage::Downloading { downloaded, total } => {
-                buttons = buttons.child(
-                    div()
-                        .debug_selector(|| "update-downloading".to_owned())
-                        .text_xs()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(download_progress_text(language, *downloaded, *total)),
-                );
-                buttons = buttons.child(prompt_button(
-                    "update-cancel-download",
-                    language.text(Message::UpdateDownloadCancel),
-                    cx,
-                    cx.listener(|root, _, _, cx| root.cancel_update_download(cx)),
-                ));
-            }
-            UpdateStage::Ready => {
-                buttons = buttons.child(prompt_button(
-                    "update-install",
-                    language.text(Message::UpdateDownloadAndInstall),
-                    cx,
-                    cx.listener(|root, _, window, cx| {
-                        if let Err(error) = root.install_downloaded_update(window, cx) {
-                            log::warn!("更新安装失败: {error:?}");
-                        }
-                    }),
-                ));
-            }
-            UpdateStage::Failed(error) => {
-                buttons = buttons.child(div().text_xs().text_color(cx.theme().danger).child(
-                    language.format(
-                        Message::UpdateDownloadFailedDetail,
-                        &[("error", error.as_str())],
-                    ),
-                ));
-                buttons = buttons.child(prompt_button(
-                    "update-retry",
-                    language.text(Message::UpdateDownloadAndInstall),
-                    cx,
-                    cx.listener(|root, _, window, cx| {
-                        root.start_update_download(window, cx);
-                    }),
-                ));
+        if let UpdateStage::Downloading { downloaded, total } = &prompt.stage {
+            buttons = buttons.child(
+                div()
+                    .debug_selector(|| "update-downloading".to_owned())
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(download_progress_text(language, *downloaded, *total)),
+            );
+        }
+        if let UpdateStage::Failed(error) = &prompt.stage {
+            buttons = buttons.child(div().text_xs().text_color(cx.theme().danger).child(
+                language.format(
+                    Message::UpdateDownloadFailedDetail,
+                    &[("error", error.as_str())],
+                ),
+            ));
+        }
+        for (index, action) in prompt_actions(prompt).into_iter().enumerate() {
+            let focused = prompt.action_focus.index() == index;
+            match action {
+                UpdatePromptAction::Download | UpdatePromptAction::Retry => {
+                    let selector = if action == UpdatePromptAction::Retry {
+                        "update-retry"
+                    } else {
+                        "update-download"
+                    };
+                    buttons = buttons.child(prompt_button(
+                        selector,
+                        language.text(Message::UpdateDownloadAndInstall),
+                        focused,
+                        cx,
+                        cx.listener(|root, _, window, cx| {
+                            root.start_update_download(window, cx);
+                        }),
+                    ));
+                }
+                UpdatePromptAction::OpenPage => {
+                    buttons = buttons.child(prompt_button(
+                        "update-open-page",
+                        language.text(Message::UpdateOpenDownloadPage),
+                        focused,
+                        cx,
+                        cx.listener(|root, _, _, cx| root.open_update_page(cx)),
+                    ));
+                }
+                UpdatePromptAction::CancelDownload => {
+                    buttons = buttons.child(prompt_button(
+                        "update-cancel-download",
+                        language.text(Message::UpdateDownloadCancel),
+                        focused,
+                        cx,
+                        cx.listener(|root, _, _, cx| root.cancel_update_download(cx)),
+                    ));
+                }
+                UpdatePromptAction::Install => {
+                    buttons = buttons.child(prompt_button(
+                        "update-install",
+                        language.text(Message::UpdateDownloadAndInstall),
+                        focused,
+                        cx,
+                        cx.listener(|root, _, window, cx| {
+                            if let Err(error) = root.install_downloaded_update(window, cx) {
+                                log::warn!("更新安装失败: {error:?}");
+                            }
+                        }),
+                    ));
+                }
+                UpdatePromptAction::Remind => {
+                    buttons = buttons.child(prompt_button(
+                        "update-remind",
+                        language.text(Message::UpdateRemindLater),
+                        focused,
+                        cx,
+                        cx.listener(|root, _, window, cx| {
+                            if let Err(error) = root.remind_update_later(window, cx) {
+                                log::warn!("更新稍后提醒失败: {error:?}");
+                            }
+                        }),
+                    ));
+                }
+                UpdatePromptAction::Skip => {
+                    buttons = buttons.child(prompt_button(
+                        "update-skip",
+                        language.text(Message::UpdateSkipVersion),
+                        focused,
+                        cx,
+                        cx.listener(|root, _, window, cx| {
+                            if let Err(error) = root.skip_update_version(window, cx) {
+                                log::warn!("更新跳过失败: {error:?}");
+                            }
+                        }),
+                    ));
+                }
             }
         }
-        buttons = buttons.child(prompt_button(
-            "update-remind",
-            language.text(Message::UpdateRemindLater),
-            cx,
-            cx.listener(|root, _, window, cx| {
-                if let Err(error) = root.remind_update_later(window, cx) {
-                    log::warn!("更新稍后提醒失败: {error:?}");
-                }
-            }),
-        ));
-        buttons = buttons.child(prompt_button(
-            "update-skip",
-            language.text(Message::UpdateSkipVersion),
-            cx,
-            cx.listener(|root, _, window, cx| {
-                if let Err(error) = root.skip_update_version(window, cx) {
-                    log::warn!("更新跳过失败: {error:?}");
-                }
-            }),
-        ));
         let dialog = div()
             .debug_selector(|| "update-prompt".to_owned())
             .track_focus(&prompt.focus_handle)
             .on_key_down(cx.listener(|root, event: &gpui::KeyDownEvent, window, cx| {
-                if event.keystroke.key == "escape"
-                    && let Err(error) = root.remind_update_later(window, cx)
-                {
-                    log::warn!("更新提示关闭失败: {error:?}");
+                if event.keystroke.key == "escape" {
+                    if let Err(error) = root.remind_update_later(window, cx) {
+                        log::warn!("更新提示关闭失败: {error:?}");
+                    }
+                    return;
+                }
+                let key = root
+                    .update_prompt
+                    .as_mut()
+                    .map(|prompt| prompt.action_focus.handle_key(event));
+                match key {
+                    Some(super::modal_actions::ActionKey::Moved) => cx.notify(),
+                    Some(super::modal_actions::ActionKey::Activate(index)) => {
+                        let action = root
+                            .update_prompt
+                            .as_ref()
+                            .and_then(|prompt| prompt_actions(prompt).get(index).copied());
+                        if let Some(action) = action {
+                            root.activate_update_prompt_action(action, window, cx);
+                        }
+                    }
+                    _ => {}
                 }
             }))
             .w(ui::px(520.0))
@@ -701,6 +794,7 @@ impl AppRoot {
 fn prompt_button(
     selector: &'static str,
     label: &'static str,
+    focused: bool,
     cx: &Context<'_, AppRoot>,
     on_click: impl Fn(&gpui::MouseDownEvent, &mut Window, &mut gpui::App) + 'static,
 ) -> AnyElement {
@@ -711,7 +805,11 @@ fn prompt_button(
         .px_2()
         .py_1()
         .text_xs()
-        .text_color(cx.theme().foreground)
+        .text_color(if focused {
+            cx.theme().accent
+        } else {
+            cx.theme().foreground
+        })
         .on_mouse_down(MouseButton::Left, on_click)
         .child(label.to_owned())
         .into_any_element()

@@ -7,6 +7,7 @@
 use crate::app_shell::ui_scale as ui;
 use std::sync::Arc;
 
+use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, Context, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _,
     StatefulInteractiveElement as _, Styled as _, Window, div,
@@ -31,6 +32,9 @@ pub(super) struct AgentFilesPastePending {
     target_dir: CanonicalPath,
     source_dirs: Vec<CanonicalPath>,
     rejections: usize,
+    focus_handle: gpui::FocusHandle,
+    /// 动作顺序：取消、跳过、替换；默认取消。
+    action_focus: super::modal_actions::ActionFocus,
 }
 
 impl AppRoot {
@@ -410,6 +414,8 @@ impl AppRoot {
                     target_dir: directory,
                     source_dirs,
                     rejections,
+                    focus_handle: cx.focus_handle(),
+                    action_focus: super::modal_actions::ActionFocus::new(3, 0),
                 };
                 if pending.prepared.conflicts().is_empty() {
                     root.start_agent_files_paste_execute(pending, PasteConflictDecision::Skip, cx);
@@ -471,6 +477,7 @@ impl AppRoot {
             target_dir,
             source_dirs,
             rejections,
+            ..
         } = pending;
         let mut refresh = source_dirs;
         if !refresh.contains(&target_dir) {
@@ -766,17 +773,50 @@ pub(super) fn paste_conflict_labels(
 /// 粘贴冲突决定面；只有存在冲突预检结果时出现。
 pub(super) fn render_agent_files_paste_dialog(
     root: &AppRoot,
+    window: &mut gpui::Window,
     cx: &mut Context<'_, AppRoot>,
 ) -> Option<AnyElement> {
     let pending = root.agent_files_paste.as_ref()?;
     let language = cx.global::<crate::app_shell::config::Settings>().language;
     let conflicts = pending.prepared.conflicts().len().to_string();
     let labels = paste_conflict_labels(pending, language);
+    if !pending.focus_handle.is_focused(window) {
+        window.focus(&pending.focus_handle, cx);
+    }
     Some(
         div()
             .absolute()
             .inset_0()
             .occlude()
+            .track_focus(&pending.focus_handle)
+            .on_key_down(
+                cx.listener(|root, event: &gpui::KeyDownEvent, _window, cx| {
+                    if event.keystroke.key == "escape" {
+                        root.agent_files_paste_cancel(cx);
+                        return;
+                    }
+                    let key = root
+                        .agent_files_paste
+                        .as_mut()
+                        .map(|pending| pending.action_focus.handle_key(event));
+                    match key {
+                        Some(super::modal_actions::ActionKey::Moved) => {
+                            cx.stop_propagation();
+                            cx.notify();
+                        }
+                        Some(super::modal_actions::ActionKey::Activate(0)) => {
+                            root.agent_files_paste_cancel(cx);
+                        }
+                        Some(super::modal_actions::ActionKey::Activate(1)) => {
+                            root.agent_files_paste_decide(PasteConflictDecision::Skip, cx);
+                        }
+                        Some(super::modal_actions::ActionKey::Activate(2)) => {
+                            root.agent_files_paste_decide(PasteConflictDecision::Replace, cx);
+                        }
+                        _ => {}
+                    }
+                }),
+            )
             .bg(cx.theme().background.opacity(0.7))
             .debug_selector(|| "agent-files-paste-dialog".to_owned())
             .child(
@@ -859,7 +899,14 @@ pub(super) fn render_agent_files_paste_dialog(
                                             .px_1()
                                             .text_xs()
                                             .cursor_pointer()
-                                            .text_color(cx.theme().foreground)
+                                            .text_color(if pending.action_focus.index() == 0 {
+                                                cx.theme().accent
+                                            } else {
+                                                cx.theme().foreground
+                                            })
+                                            .when(pending.action_focus.index() == 0, |element| {
+                                                element.bg(cx.theme().accent.opacity(0.15))
+                                            })
                                             .child(language.text(Message::SidebarAgentPasteCancel))
                                             .on_mouse_down(
                                                 MouseButton::Left,
@@ -876,6 +923,9 @@ pub(super) fn render_agent_files_paste_dialog(
                                             .text_xs()
                                             .cursor_pointer()
                                             .text_color(cx.theme().accent)
+                                            .when(pending.action_focus.index() == 1, |element| {
+                                                element.bg(cx.theme().accent.opacity(0.15))
+                                            })
                                             .child(language.text(Message::SidebarAgentPasteSkip))
                                             .on_mouse_down(
                                                 MouseButton::Left,
@@ -896,7 +946,14 @@ pub(super) fn render_agent_files_paste_dialog(
                                             .px_1()
                                             .text_xs()
                                             .cursor_pointer()
-                                            .text_color(cx.theme().danger)
+                                            .text_color(if pending.action_focus.index() == 2 {
+                                                cx.theme().accent
+                                            } else {
+                                                cx.theme().danger
+                                            })
+                                            .when(pending.action_focus.index() == 2, |element| {
+                                                element.bg(cx.theme().accent.opacity(0.15))
+                                            })
                                             .child(language.text(Message::SidebarAgentPasteReplace))
                                             .on_mouse_down(
                                                 MouseButton::Left,

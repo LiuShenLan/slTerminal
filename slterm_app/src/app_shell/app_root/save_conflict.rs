@@ -24,6 +24,7 @@ use super::AppRoot;
 use super::commands::AppRootError;
 use super::documents::DocumentSaveMode;
 use super::focus_manager::FocusRegistration;
+use super::modal_actions::{ActionFocus, ActionKey};
 use super::task_service::{CancellationToken, TaskId};
 use crate::app_shell::document_external::DocumentExternalService;
 use crate::app_shell::documents::ExistingTargetPolicy;
@@ -50,6 +51,8 @@ pub(super) struct PendingSaveConflict {
     snapshot: Option<PendingConflictSnapshot>,
     snapshot_loading: bool,
     snapshot_failed: bool,
+    /// 动作顺序：查看差异、覆盖、另存为、重载、保留本地、取消；默认取消。
+    action_focus: ActionFocus,
 }
 
 impl AppRoot {
@@ -95,6 +98,7 @@ impl AppRoot {
             snapshot: None,
             snapshot_loading: false,
             snapshot_failed: false,
+            action_focus: ActionFocus::new(6, 5),
         });
         cx.notify();
         Ok(())
@@ -750,11 +754,34 @@ impl AppRoot {
         }
     }
 
+    /// 决定面键盘激活：索引与渲染顺序一致，默认落在取消。
+    fn activate_conflict_action(
+        &mut self,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        match index {
+            0 => self.toggle_conflict_snapshot(cx),
+            1 => self.overwrite_conflicted_document(window, cx),
+            2 => self.save_as_conflicted_document(window, cx),
+            3 => self.reload_conflicted_document(window, cx),
+            4 => self.keep_local_conflicted_document(window, cx),
+            5 => {
+                if let Err(error) = self.cancel_save_conflict(window, cx) {
+                    log::warn!("保存冲突决定面取消失败: {error:?}");
+                }
+            }
+            _ => {}
+        }
+    }
+
     /// 冲突决定面：遮罩拦截背景命中，Escape 等同取消。
     pub(super) fn render_save_conflict(&self, cx: &Context<'_, Self>) -> Option<AnyElement> {
         let host = self.save_conflict.as_ref()?;
         let language = cx.global::<crate::app_shell::config::Settings>().language;
         let mut buttons = div().flex().flex_row().flex_wrap().justify_end().gap_2();
+        let view_diff_focused = host.action_focus.index() == 0;
         buttons = buttons.child(
             div()
                 .id("save-conflict-view-diff")
@@ -762,7 +789,11 @@ impl AppRoot {
                 .px_3()
                 .py_1()
                 .border_1()
-                .border_color(cx.theme().border)
+                .border_color(if view_diff_focused {
+                    cx.theme().accent
+                } else {
+                    cx.theme().border
+                })
                 .text_sm()
                 .cursor_pointer()
                 .on_mouse_down(
@@ -772,7 +803,7 @@ impl AppRoot {
                 .child(language.text(Message::EditorSaveConflictViewDiff))
                 .into_any_element(),
         );
-        for (selector, message, action) in [
+        for (action_index, (selector, message, action)) in [
             (
                 "save-conflict-overwrite",
                 Message::EditorSaveConflictOverwrite,
@@ -798,8 +829,12 @@ impl AppRoot {
                 Message::EditorCancel,
                 ConflictAction::Cancel,
             ),
-        ] {
+        ]
+        .into_iter()
+        .enumerate()
+        {
             let label = language.text(message);
+            let focused = host.action_focus.index() == action_index + 1;
             buttons = buttons.child(
                 div()
                     .id(selector)
@@ -807,7 +842,11 @@ impl AppRoot {
                     .px_3()
                     .py_1()
                     .border_1()
-                    .border_color(cx.theme().border)
+                    .border_color(if focused {
+                        cx.theme().accent
+                    } else {
+                        cx.theme().border
+                    })
                     .text_sm()
                     .cursor_pointer()
                     .on_mouse_down(
@@ -837,10 +876,22 @@ impl AppRoot {
             .debug_selector(|| "save-conflict-dialog".to_owned())
             .track_focus(&host.focus_handle)
             .on_key_down(cx.listener(|root, event: &KeyDownEvent, window, cx| {
-                if event.keystroke.key == "escape"
-                    && let Err(error) = root.cancel_save_conflict(window, cx)
-                {
-                    log::warn!("保存冲突决定面取消失败: {error:?}");
+                if event.keystroke.key == "escape" {
+                    if let Err(error) = root.cancel_save_conflict(window, cx) {
+                        log::warn!("保存冲突决定面取消失败: {error:?}");
+                    }
+                    return;
+                }
+                let key = root
+                    .save_conflict
+                    .as_mut()
+                    .map(|host| host.action_focus.handle_key(event));
+                match key {
+                    Some(ActionKey::Moved) => cx.notify(),
+                    Some(ActionKey::Activate(index)) => {
+                        root.activate_conflict_action(index, window, cx);
+                    }
+                    _ => {}
                 }
             }))
             .w(ui::px(if snapshot_open { 760.0 } else { 460.0 }))

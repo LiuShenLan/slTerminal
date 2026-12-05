@@ -415,3 +415,41 @@ fn save_conflict_snapshot_has_syntax_and_side_marks(cx: &mut TestAppContext) {
         "磁盘侧必须注入 HEAD 修改行标: {marks:?}"
     );
 }
+
+/// 决定面默认焦点在安全项（取消）：Enter 必须关闭且不写盘。
+#[gpui::test]
+fn save_conflict_default_focus_cancel_activates_with_enter(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let project = temp.path().join("project");
+    std::fs::create_dir(&project).unwrap();
+    let file = project.join("draft.txt");
+    std::fs::write(&file, "old").unwrap();
+    let file = CanonicalPath::new(dunce::canonicalize(&file).unwrap()).unwrap();
+    let (root, mut window, _) = open_root(cx);
+    add_project(&root, &mut window, PROJECT_A, project.to_str().unwrap());
+    open_document(&root, &mut window, PROJECT_A, GROUP_A, file.clone());
+    let document = root.read_with(cx, |root, _| root.snapshot().documents().next().unwrap().0);
+    type_local_draft(&root, &mut window, cx, PROJECT_A, document);
+    std::fs::write(file.as_path(), "outside").unwrap();
+    window.update(|window, cx| {
+        root.update(cx, |root, cx| {
+            root.save_document_explicit(document, window, cx);
+        });
+    });
+    window.run_until_parked();
+    draw_frame(&mut window);
+    assert!(root.read_with(cx, |root, _| root.save_conflict.is_some()));
+
+    window.simulate_keystrokes("enter");
+    window.run_until_parked();
+
+    assert!(
+        root.read_with(cx, |root, _| root.save_conflict.is_none()),
+        "默认焦点在取消，Enter 必须关闭决定面"
+    );
+    assert_eq!(
+        std::fs::read_to_string(file.as_path()).unwrap(),
+        "outside",
+        "取消不得写盘"
+    );
+}
