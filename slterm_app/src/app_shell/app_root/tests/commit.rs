@@ -1013,6 +1013,48 @@ fn commit_selected_row_is_visible_and_enter_opens(cx: &mut TestAppContext) {
     });
 }
 
+/// Up/Down 在可见行间移动选中，视觉选中态与 Enter 共用同一选中事实。
+#[gpui::test]
+fn commit_arrow_keys_move_selection(cx: &mut TestAppContext) {
+    let (_temp, repository, _binding) = super::gitshow::repository();
+    std::fs::write(repository.join("first.txt"), "changed\n").unwrap();
+    std::fs::write(repository.join("second.txt"), "changed\n").unwrap();
+    let (root, mut window, _) = open_root(cx);
+    add_project(&root, &mut window, PROJECT_A, repository.to_str().unwrap());
+    open_commit(&root, &mut window, cx);
+    draw_frame(&mut window);
+
+    let first = window
+        .debug_bounds("commit-row-first.txt")
+        .expect("Commit 行必须渲染");
+    window.simulate_click(first.center(), Modifiers::default());
+    draw_frame(&mut window);
+    assert!(
+        window
+            .debug_bounds("commit-row-selected-first.txt")
+            .is_some(),
+        "单击后 first.txt 选中"
+    );
+
+    window.simulate_keystrokes("down");
+    draw_frame(&mut window);
+    assert!(
+        window
+            .debug_bounds("commit-row-selected-second.txt")
+            .is_some(),
+        "Down 必须移到下一可见行"
+    );
+
+    window.simulate_keystrokes("up");
+    draw_frame(&mut window);
+    assert!(
+        window
+            .debug_bounds("commit-row-selected-first.txt")
+            .is_some(),
+        "Up 必须回到上一可见行"
+    );
+}
+
 /// 非仓库项目没有变更时显示 typed 空态，而不是停在加载态。
 #[gpui::test]
 fn commit_empty_project_renders_typed_empty_state(cx: &mut TestAppContext) {

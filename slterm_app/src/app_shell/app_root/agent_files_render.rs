@@ -784,6 +784,9 @@ pub(super) fn render_agent_files(
                     .when(!is_selected && !in_multi, |element| {
                         element.text_color(cx.theme().muted_foreground)
                     })
+                    .when(is_selected && !in_multi, |element| {
+                        element.bg(cx.theme().sidebar_selected_bg())
+                    })
                     .when(in_multi, |element| {
                         element.bg(cx.theme().multi_select_fill())
                     })

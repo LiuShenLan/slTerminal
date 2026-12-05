@@ -787,6 +787,201 @@ fn agent_files_menu_anchors_to_right_click_position(cx: &mut TestAppContext) {
     );
 }
 
+fn focus_side_view(
+    view: &Entity<super::super::side_view::SideView>,
+    window: &mut VisualTestContext,
+) {
+    window.update(|window, cx| {
+        if let Some(handle) = view.read(cx).focus_handle.clone() {
+            handle.focus(window, cx);
+        }
+    });
+}
+
+fn selected_name(
+    view: &Entity<super::super::side_view::SideView>,
+    cx: &TestAppContext,
+) -> Option<String> {
+    view.read_with(cx, |view, _| view.agent_files_selected_text_for_test())
+        .and_then(|text| {
+            std::path::Path::new(&text)
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+        })
+}
+
+fn keyboard_fixture(
+    cx: &mut TestAppContext,
+) -> (
+    tempfile::TempDir,
+    Entity<AppRoot>,
+    VisualTestContext,
+    Entity<super::super::side_view::SideView>,
+    CanonicalPath,
+) {
+    let temp = tempfile::tempdir().unwrap();
+    let project_root = temp.path().join("keyboard-project");
+    let agent_dir = temp.path().join("keyboard-root");
+    std::fs::create_dir_all(&project_root).unwrap();
+    std::fs::create_dir_all(agent_dir.join("box")).unwrap();
+    std::fs::write(agent_dir.join("box/inner.txt"), "inner\n").unwrap();
+    std::fs::write(agent_dir.join("note.txt"), "body\n").unwrap();
+    let id = root_id(7);
+    let custom = AgentRoot::custom(
+        id,
+        "Keys".to_owned(),
+        agent_dir.to_string_lossy().into_owned(),
+    )
+    .unwrap()
+    .with_capabilities(slterm_settings::AgentRootCapabilities {
+        write: true,
+        terminal: false,
+    });
+    let (root, mut window, _) = open_root(cx);
+    add_project(
+        &root,
+        &mut window,
+        PROJECT_A,
+        project_root.to_str().unwrap(),
+    );
+    root.update(cx, |root, _| {
+        root.replace_agent_global_dirs_for_test(Vec::new());
+        root.replace_custom_agent_roots_for_test(vec![custom]);
+    });
+    let view = open_agent_files_view(&root, &mut window, cx);
+    wait_for_bounds(&mut window, "agent-files-root-0");
+    wait_for_row(&mut window, 0, "note.txt");
+    let note = canonical(agent_dir.join("note.txt"));
+    (temp, root, window, view, note)
+}
+
+/// Up/Down 在可见行间移动，Right/Left 展开折叠，Enter 打开文件。
+#[gpui::test]
+fn agent_files_keyboard_moves_selects_and_opens(cx: &mut TestAppContext) {
+    let (_temp, root, mut window, view, _note) = keyboard_fixture(cx);
+    focus_side_view(&view, &mut window);
+    window.simulate_keystrokes("down");
+    draw(&mut window);
+    assert_eq!(
+        selected_name(&view, cx).as_deref(),
+        Some("box"),
+        "首行必须选中 box（目录在前）"
+    );
+    window.simulate_keystrokes("down");
+    draw(&mut window);
+    assert_eq!(selected_name(&view, cx).as_deref(), Some("note.txt"));
+    window.simulate_keystrokes("up");
+    draw(&mut window);
+    assert_eq!(selected_name(&view, cx).as_deref(), Some("box"));
+
+    window.simulate_keystrokes("right");
+    draw(&mut window);
+    assert!(
+        view.read_with(cx, |view, _| view
+            .agent_files_row_visible_for_test("inner.txt")),
+        "Right 必须展开目录并读到子行"
+    );
+    wait_for_row(&mut window, 0, "inner.txt");
+    assert_eq!(
+        selected_name(&view, cx).as_deref(),
+        Some("box"),
+        "展开后选中仍是目录本身"
+    );
+    window.simulate_keystrokes("right");
+    draw(&mut window);
+    assert_eq!(
+        selected_name(&view, cx).as_deref(),
+        Some("inner.txt"),
+        "已展开目录的 Right 进入首个子行"
+    );
+    window.simulate_keystrokes("left");
+    draw(&mut window);
+    assert_eq!(
+        selected_name(&view, cx).as_deref(),
+        Some("box"),
+        "文件行 Left 回到父级"
+    );
+    window.simulate_keystrokes("left");
+    draw(&mut window);
+    assert!(
+        window
+            .debug_bounds("agent-files-row-0-1-inner.txt")
+            .is_none(),
+        "已展开目录的 Left 必须折叠"
+    );
+
+    window.simulate_keystrokes("down");
+    draw(&mut window);
+    assert_eq!(selected_name(&view, cx).as_deref(), Some("note.txt"));
+    window.simulate_keystrokes("enter");
+    for _ in 0..8 {
+        draw(&mut window);
+        cx.run_until_parked();
+    }
+    assert_eq!(
+        root.read_with(cx, |root, _| root.documents.len()),
+        1,
+        "Enter 必须打开选中文件"
+    );
+}
+
+/// F2 进入重命名、Delete 进入确认、Shift+F10 打开行菜单。
+#[gpui::test]
+fn agent_files_keyboard_rename_delete_and_menu(cx: &mut TestAppContext) {
+    let (_temp, _root, mut window, view, _note) = keyboard_fixture(cx);
+    focus_side_view(&view, &mut window);
+    window.simulate_keystrokes("down");
+    draw(&mut window);
+    assert!(selected_name(&view, cx).is_some(), "Down 必须建立选中");
+
+    let selected_path = view.read_with(cx, |view, _| view.agent_files_selected_path_for_test());
+    assert!(
+        selected_path
+            .as_ref()
+            .is_some_and(|path| { path.as_path().file_name().is_some_and(|name| name == "box") }),
+        "选中必须指向 box: {selected_path:?}"
+    );
+    window.simulate_keystrokes("f2");
+    draw(&mut window);
+    assert!(
+        view.read_with(cx, |view, _| view
+            .agent_files_menu_input_for_test()
+            .is_some()),
+        "F2 必须建立重命名输入态"
+    );
+    assert!(
+        window.debug_bounds("agent-files-menu-input").is_some(),
+        "F2 必须进入行内重命名"
+    );
+    window.simulate_keystrokes("escape");
+    draw(&mut window);
+    assert!(
+        view.read_with(cx, |view, _| view
+            .agent_files_menu_input_for_test()
+            .is_none()),
+        "Escape 必须关闭重命名输入态"
+    );
+    focus_side_view(&view, &mut window);
+    draw(&mut window);
+
+    window.simulate_keystrokes("delete");
+    draw(&mut window);
+    assert!(
+        window.debug_bounds("agent-files-menu-confirm").is_some(),
+        "Delete 必须打开删除确认"
+    );
+    window.simulate_keystrokes("escape");
+    draw(&mut window);
+    focus_side_view(&view, &mut window);
+
+    window.simulate_keystrokes("shift-f10");
+    draw(&mut window);
+    assert!(
+        window.debug_bounds("agent-files-menu").is_some(),
+        "Shift+F10 必须打开行菜单"
+    );
+}
+
 /// 复制路径成功后 Agent 文件侧栏显示与 Explorer 相同的就地确认。
 #[gpui::test]
 fn agent_files_copy_path_shows_confirmation(cx: &mut TestAppContext) {

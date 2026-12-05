@@ -20,6 +20,8 @@ use super::explorer::{join_relative, persistent_path, read_directory};
 use super::side_view::SideView;
 use crate::i18n::Message;
 
+mod keyboard;
+
 /// 单根运行态：内置根与自定义根共用同一形态。
 pub(super) struct AgentFilesRoot {
     pub(super) root_id: AgentRootId,
@@ -1602,6 +1604,23 @@ impl SideView {
                 .map(|relative| relative.as_str().to_owned())
                 .unwrap_or_default(),
         )
+    }
+
+    #[cfg(all(test, feature = "gpui-test-support"))]
+    pub(super) fn agent_files_selected_path_for_test(&self) -> Option<CanonicalPath> {
+        self.agent_files
+            .as_ref()
+            .and_then(|runtime| runtime.selected.clone())
+    }
+
+    #[cfg(all(test, feature = "gpui-test-support"))]
+    pub(super) fn agent_files_row_visible_for_test(&self, name: &str) -> bool {
+        self.agent_files.as_ref().is_some_and(|runtime| {
+            runtime
+                .roots
+                .iter()
+                .any(|root| root.tree.visible_rows().iter().any(|row| row.name == name))
+        })
     }
 
     #[cfg(all(test, feature = "gpui-test-support"))]

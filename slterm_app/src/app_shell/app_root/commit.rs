@@ -659,6 +659,51 @@ impl SideView {
         }
     }
 
+    /// 键盘在当前可见行间移动选中并滚入视野。
+    pub(super) fn commit_move_selection(&mut self, delta: isize, cx: &mut Context<'_, Self>) {
+        let Some(runtime) = &mut self.commit else {
+            return;
+        };
+        let paths = runtime
+            .visible_rows()
+            .into_iter()
+            .map(|row| row.path.clone())
+            .collect::<Vec<_>>();
+        if paths.is_empty() {
+            return;
+        }
+        let current = runtime
+            .selected
+            .as_ref()
+            .and_then(|selected| paths.iter().position(|path| path == selected));
+        let index = match current {
+            Some(current) => (current as isize + delta).clamp(0, paths.len() as isize - 1) as usize,
+            None if delta >= 0 => 0,
+            None => paths.len() - 1,
+        };
+        runtime.selected = Some(paths[index].clone());
+        let row_height = crate::app_shell::ui_scale::px(22.0).as_f32();
+        let viewport = f32::from(runtime.scroll_handle.bounds().size.height);
+        if viewport > 0.0 {
+            let offset = -f32::from(runtime.scroll_handle.offset().y);
+            let top = index as f32 * row_height;
+            let bottom = top + row_height;
+            let target = if top < offset {
+                top
+            } else if bottom > offset + viewport {
+                bottom - viewport
+            } else {
+                offset
+            };
+            if (target - offset).abs() > f32::EPSILON {
+                runtime
+                    .scroll_handle
+                    .set_offset(gpui::point(gpui::px(0.0), gpui::px(-target)));
+            }
+        }
+        cx.notify();
+    }
+
     /// 单击选中不打开；选中行是 Ctrl+R 回滚与后续菜单动作的目标。
     pub(super) fn commit_select_at(&mut self, path: &CanonicalPath, cx: &mut Context<'_, Self>) {
         let Some(runtime) = &mut self.commit else {

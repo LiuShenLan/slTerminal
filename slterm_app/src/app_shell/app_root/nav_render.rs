@@ -149,9 +149,16 @@ pub(super) fn render_nav(
                         .text_color(cx.theme().muted_foreground)
                         .hover(|element| element.bg(cx.theme().sidebar_hover_bg()))
                 })
+                // 键盘焦点与活跃项目是不同事实：焦点用强调色描边，
+                // 非活跃焦点行用 hover 底色，避免与活跃行同色混淆。
                 .when(
                     focused == Some(super::nav::NavFocusRow::Project(id)),
-                    |element| element.bg(cx.theme().sidebar_selected_bg()),
+                    |element| {
+                        element
+                            .border_1()
+                            .border_color(cx.theme().accent)
+                            .when(!active, |element| element.bg(cx.theme().sidebar_hover_bg()))
+                    },
                 )
                 .on_mouse_down(
                     MouseButton::Left,

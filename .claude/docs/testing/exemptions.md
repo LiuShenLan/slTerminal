@@ -74,6 +74,7 @@
 | 超大文件滚动与虚拟化观感 | `slterm_app/src/app_shell/text_view`、`slterm_app/src/app_shell/app_root/diff.rs` | 依赖真实 GPU 合成与连续输入，虚拟窗口无法代表滚动流畅度 | `layout_cache_pruning_keeps_recent_lines_within_capacity`、`repeated_corpus_resize_uses_bounded_lru_and_keeps_geometry_finite` + 构建产物人工验收 | 保留；构建产物人工验收（2026-11-27 复审） |
 | 原生托盘菜单与标题栏系统菜单跟随应用缩放 | `slterm_app/src/platform` | 原生菜单由操作系统按系统 DPI 绘制，应用内 rem 基准无法触达；属平台边界 | 应用内自绘菜单与页签尺寸比用例（`component_metrics_scale_with_the_ui_scale`）；构建产物在 100/150/200 人工核验原生菜单随系统 DPI、应用菜单随界面缩放 | 保留；2026-12-02 登记（平台边界） |
 | gpui-kit 输入框内边距、工具提示圆角与滚动条粗细的像素比例 | `gpui-kit` fork（依赖层） | 组件内部绘制参数不暴露为可查询几何；虚拟窗口只能断言外层盒与尺寸比，不能断言内边距、圆角与粗细像素 | 页签栏与菜单项尺寸比用例（`component_metrics_scale_with_the_ui_scale`）+ fork 修订编译验证 + 构建产物人工目测输入框与工具提示 | 保留；2026-12-02 登记 |
+| 选中态与键盘焦点态的实际配色差异 | `slterm_app/src/app_shell/app_root` | GPUI 测试 API 不暴露元素样式与颜色；虚拟窗口可断言选中结构（`commit-row-selected-*`）与键盘状态，不能断言背景/描边色值 | `commit_arrow_keys_move_selection`、`agent_files_keyboard_moves_selects_and_opens`、`agent_files_keyboard_rename_delete_and_menu` 锁定选中与键盘行为 + 构建产物人工目测 Agent Files 单选底色、Nav 焦点描边与活跃行区分 | 保留；2026-12-05 登记 |
 
 ## 条件跳过用例
 

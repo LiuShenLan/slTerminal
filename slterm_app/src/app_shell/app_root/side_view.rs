@@ -1077,11 +1077,26 @@ impl Render for SideView {
                 element.on_key_down(cx.listener(|view, event: &gpui::KeyDownEvent, window, cx| {
                     if event.keystroke.key == "r" && event.keystroke.modifiers.control {
                         view.commit_rollback_selected(window, cx);
+                    } else if event.keystroke.key == "down"
+                        && !event.keystroke.modifiers.control
+                        && !event.keystroke.modifiers.alt
+                    {
+                        view.commit_move_selection(1, cx);
+                    } else if event.keystroke.key == "up"
+                        && !event.keystroke.modifiers.control
+                        && !event.keystroke.modifiers.alt
+                    {
+                        view.commit_move_selection(-1, cx);
                     } else if event.keystroke.key == "enter" {
                         view.commit_activate_selected(window, cx);
                     } else if event.keystroke.key == "delete" {
                         view.commit_delete_selected(window, cx);
                     }
+                }))
+            })
+            .when(id == SideViewId::AgentFiles, |element| {
+                element.on_key_down(cx.listener(|view, event: &gpui::KeyDownEvent, window, cx| {
+                    view.agent_files_key_down(event, window, cx);
                 }))
             })
             .when(id == SideViewId::Explorer, |element| {
