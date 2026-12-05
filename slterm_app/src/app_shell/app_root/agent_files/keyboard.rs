@@ -2,6 +2,8 @@
 //!
 //! 可见行顺序与渲染一致；与 Explorer 的键盘语义对齐。
 
+use std::collections::BTreeSet;
+
 use gpui::{Context, Focusable as _, Window};
 use slterm_path::CanonicalPath;
 
@@ -313,6 +315,28 @@ impl SideView {
             return;
         }
         let modifiers = event.keystroke.modifiers;
+        if modifiers.control && !modifiers.alt && !modifiers.shift {
+            match event.keystroke.key.as_str() {
+                "c" => {
+                    self.agent_files_clipboard_selected(false, cx);
+                    cx.stop_propagation();
+                }
+                "x" => {
+                    self.agent_files_clipboard_selected(true, cx);
+                    cx.stop_propagation();
+                }
+                "v" => {
+                    self.agent_files_paste_selected(window, cx);
+                    cx.stop_propagation();
+                }
+                "a" => {
+                    self.agent_files_select_all_visible(cx);
+                    cx.stop_propagation();
+                }
+                _ => {}
+            }
+            return;
+        }
         if modifiers.control || modifiers.alt {
             return;
         }
@@ -367,5 +391,77 @@ impl SideView {
         if handled {
             cx.stop_propagation();
         }
+    }
+}
+
+impl SideView {
+    /// 当前选中集的剪贴板目标；与右键动作共用多选语义。
+    fn agent_files_selected_targets(&self) -> Vec<CanonicalPath> {
+        let Some(runtime) = &self.agent_files else {
+            return Vec::new();
+        };
+        let Some(selected) = runtime.selected.clone() else {
+            return Vec::new();
+        };
+        runtime.action_targets(&selected)
+    }
+
+    pub(super) fn agent_files_clipboard_selected(&mut self, cut: bool, cx: &mut Context<'_, Self>) {
+        let targets = self.agent_files_selected_targets();
+        if targets.is_empty() {
+            return;
+        }
+        self.agent_files_copy_targets(targets, cut, cx);
+    }
+
+    /// Ctrl+V：粘贴到选中项目录或选中文件的父目录。
+    pub(super) fn agent_files_paste_selected(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let Some(runtime) = &self.agent_files else {
+            return;
+        };
+        let Some(selected) = runtime.selected.clone() else {
+            return;
+        };
+        let Some(root) = runtime.root_for_path(&selected) else {
+            return;
+        };
+        let root_id = root.root_id;
+        let kind = root.tree.kind_of(&selected);
+        let directory = if kind.is_some_and(|kind| kind.is_directory()) {
+            selected
+        } else {
+            let Some(parent) = selected.as_path().parent() else {
+                return;
+            };
+            let Ok(parent) = CanonicalPath::new(parent.to_path_buf()) else {
+                return;
+            };
+            parent
+        };
+        self.agent_files_paste(root_id, directory, window, cx);
+    }
+
+    /// Ctrl+A：选中全部可见树行；与渲染顺序一致。
+    pub(super) fn agent_files_select_all_visible(&mut self, cx: &mut Context<'_, Self>) {
+        let Some(runtime) = &mut self.agent_files else {
+            return;
+        };
+        let mut selection = BTreeSet::new();
+        for root in &runtime.roots {
+            if !runtime.matches_root(root) || !root.expanded {
+                continue;
+            }
+            for row in root.tree.visible_rows() {
+                if root.visibility.allows_entry(&row.name) {
+                    selection.insert(row.path);
+                }
+            }
+        }
+        runtime.multi_selection = selection;
+        cx.notify();
     }
 }

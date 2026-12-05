@@ -38,6 +38,7 @@ pub(crate) fn render_explorer(
     let status = runtime.status.clone();
     let filter_active = runtime.filter_active();
     let index_building = runtime.filter_index_building();
+    let index_failed = runtime.filter_index_failed();
     let index_truncated = runtime.filter_index_truncated();
     let filter_input = runtime.filter_input.clone();
     let rows = runtime
@@ -146,7 +147,14 @@ pub(crate) fn render_explorer(
                 .child(language.text(Message::SidebarLoading)),
         );
     }
-    if filter_active && rows.is_empty() && error.is_none() && !runtime.reading && !index_building {
+    if index_failed {
+        list = list.child(super::index::explorer_index_failed(cx));
+    } else if filter_active
+        && rows.is_empty()
+        && error.is_none()
+        && !runtime.reading
+        && !index_building
+    {
         list = list.child(super::index::explorer_filter_empty(cx));
     } else if rows.is_empty() && error.is_none() && !runtime.reading && !index_building {
         list = list.child(
@@ -172,6 +180,7 @@ pub(crate) fn render_explorer(
                         .cursor_pointer()
                         .text_xs()
                         .text_color(cx.theme().accent)
+                        .aria_label(language.text(Message::ExplorerMenuNewFile))
                         .hover(|element| element.bg(cx.theme().sidebar_hover_bg()))
                         .on_mouse_down(
                             MouseButton::Left,
@@ -245,10 +254,9 @@ pub(crate) fn render_explorer(
             .items_center()
             .when(selected || multi, |element| element.bg(selection))
             .when(!(selected || multi), |element| {
-                element
-                    .hover(|element| element.bg(cx.theme().sidebar_hover_bg()))
-                    .cursor_pointer()
+                element.hover(|element| element.bg(cx.theme().sidebar_hover_bg()))
             })
+            .cursor_pointer()
             .text_color(text_color)
             .debug_selector(move || selector.clone())
             .on_mouse_down(

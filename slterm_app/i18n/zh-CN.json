@@ -296,7 +296,8 @@
     "status_retry": "重试",
     "filter_placeholder": "过滤文件…",
     "filter_empty": "没有匹配的文件或路径",
-    "filter_clear": "清除过滤"
+    "filter_clear": "清除过滤",
+    "filter_index_failed": "无法建立过滤索引。请重试。"
   },
   "sidebar": {
     "loading": "加载中…",

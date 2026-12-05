@@ -311,44 +311,6 @@ impl SideView {
         });
     }
 
-    pub(super) fn nav_activate(
-        &mut self,
-        id: ProjectId,
-        window: &mut Window,
-        cx: &mut Context<'_, Self>,
-    ) {
-        let Some(root_handle) = self.root_handle.clone() else {
-            return;
-        };
-        let window_handle = window.window_handle();
-        cx.defer(move |cx| {
-            let _ = window_handle.update(cx, |_, window, cx| {
-                let _ = root_handle.update(cx, |root, cx| {
-                    let _ = root.handle_nav_activate(id, window, cx);
-                });
-            });
-        });
-    }
-
-    pub(super) fn nav_activate_agent(
-        &mut self,
-        terminal_id: TerminalId,
-        window: &mut Window,
-        cx: &mut Context<'_, Self>,
-    ) {
-        let Some(root_handle) = self.root_handle.clone() else {
-            return;
-        };
-        let window_handle = window.window_handle();
-        cx.defer(move |cx| {
-            let _ = window_handle.update(cx, |_, window, cx| {
-                let _ = root_handle.update(cx, |root, cx| {
-                    let _ = root.handle_nav_activate_terminal(terminal_id, window, cx);
-                });
-            });
-        });
-    }
-
     /// 过滤后扁平可见行：项目行后紧跟其可见 agent 子行。
     fn nav_focus_rows(runtime: &NavRuntime, language: crate::i18n::UiLanguage) -> Vec<NavFocusRow> {
         let query = runtime.filter_query.trim().to_lowercase();
@@ -426,6 +388,16 @@ impl SideView {
     ) {
         if event.keystroke.key == "f5" {
             self.nav_refresh(window, cx);
+            return;
+        }
+        if (event.keystroke.key == "f10" && event.keystroke.modifiers.shift)
+            || event.keystroke.key == "contextmenu"
+            || event.keystroke.key == "menu"
+        {
+            let focused = self.nav.as_ref().and_then(|runtime| runtime.focus);
+            if let Some(NavFocusRow::Project(project)) = focused {
+                self.nav_open_project_menu(project, None, window, cx);
+            }
             return;
         }
         let Some(runtime) = &mut self.nav else {

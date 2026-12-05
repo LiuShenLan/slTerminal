@@ -258,6 +258,7 @@ pub(super) fn render_agent_files(
                         .border_1()
                         .border_color(cx.theme().border)
                         .text_color(cx.theme().foreground)
+                        .aria_label(language.text(Message::SidebarAgentFilterClear))
                         .hover(|element| element.bg(cx.theme().sidebar_hover_bg()))
                         .on_mouse_down(
                             MouseButton::Left,
@@ -454,10 +455,9 @@ pub(super) fn render_agent_files(
                         element.bg(cx.theme().multi_select_fill())
                     })
                     .when(!is_selected && !in_multi, |element| {
-                        element
-                            .hover(|element| element.bg(cx.theme().sidebar_hover_bg()))
-                            .cursor_pointer()
+                        element.hover(|element| element.bg(cx.theme().sidebar_hover_bg()))
                     })
+                    .cursor_pointer()
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |view, event: &gpui::MouseDownEvent, window, cx| {

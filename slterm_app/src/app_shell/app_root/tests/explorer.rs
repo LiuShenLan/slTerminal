@@ -1849,3 +1849,64 @@ fn explorer_filter_no_match_uses_typed_empty_state(cx: &mut TestAppContext) {
         "无匹配必须提供清除过滤动作"
     );
 }
+
+/// 过滤索引构建失败显示错误与重试；重试成功后回到同一查询的无匹配态。
+#[gpui::test]
+fn explorer_filter_index_failure_offers_retry(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let project = temp.path().join("index-failure");
+    std::fs::create_dir_all(&project).unwrap();
+    std::fs::write(project.join("only.txt"), "body").unwrap();
+    let (root, mut window, _) = open_root(cx);
+    add_project(&root, &mut window, PROJECT_A, project.to_str().unwrap());
+    let explorer = open_explorer(&root, &mut window, cx);
+    wait_explorer(&mut window);
+    window.update(|_, cx| {
+        explorer.update(cx, |view, cx| view.explorer_set_filter("zzz", cx));
+    });
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
+    loop {
+        window.run_until_parked();
+        draw_frame(&mut window);
+        if window.debug_bounds("explorer-filter-empty").is_some() {
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "无匹配索引必须先建立");
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+
+    window.update(|_, cx| {
+        explorer.update(cx, |view, cx| {
+            view.explorer_inject_filter_index_failure_for_test(cx);
+        });
+    });
+    draw_frame(&mut window);
+    assert!(
+        window.debug_bounds("explorer-index-error").is_some(),
+        "索引失败必须显示错误态"
+    );
+    assert!(
+        window.debug_bounds("explorer-index-retry").is_some(),
+        "索引失败必须提供重试"
+    );
+    assert!(
+        window.debug_bounds("explorer-filter-empty").is_none(),
+        "索引失败不得伪装成无匹配"
+    );
+
+    let retry = window.debug_bounds("explorer-index-retry").unwrap();
+    window.simulate_click(retry.center(), Modifiers::default());
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
+    loop {
+        window.run_until_parked();
+        draw_frame(&mut window);
+        if window.debug_bounds("explorer-filter-empty").is_some() {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "重试必须重建索引并回到无匹配空态"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+}

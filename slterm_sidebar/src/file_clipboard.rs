@@ -33,6 +33,11 @@ impl FileClipboard {
         }
     }
 
+    /// 剪贴板意图：复制或剪切；粘贴执行前仍会逐项重检授权。
+    pub fn mode(&self) -> FileClipboardMode {
+        self.mode
+    }
+
     pub fn plan_paste(&self, target: PasteTarget) -> PastePlan {
         let mut plan = PastePlan {
             mode: self.mode,

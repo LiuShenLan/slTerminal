@@ -7,7 +7,7 @@ use std::collections::BTreeSet;
 
 use gpui::{
     AppContext as _, Context, InteractiveElement as _, IntoElement as _, MouseButton,
-    ParentElement as _, Styled as _, Window, div,
+    ParentElement as _, StatefulInteractiveElement as _, Styled as _, Window, div,
 };
 use gpui_component::ActiveTheme as _;
 use slterm_path::CanonicalPath;
@@ -25,6 +25,8 @@ pub(super) const EXPLORER_FILTER_ENTRY_LIMIT: usize = 4_000;
 pub(super) enum FilterIndexState {
     Building,
     Ready(BTreeSet<CanonicalPath>),
+    /// 根读取失败：索引无法建立，显示错误与重试，不伪装成无匹配。
+    Failed,
 }
 
 pub(super) struct ExplorerFilterIndex {
@@ -42,6 +44,12 @@ impl ExplorerRuntime {
         self.index
             .as_ref()
             .is_some_and(|index| index.state == FilterIndexState::Building)
+    }
+
+    pub(super) fn filter_index_failed(&self) -> bool {
+        self.index
+            .as_ref()
+            .is_some_and(|index| index.state == FilterIndexState::Failed)
     }
 
     pub(super) fn filter_index_matches(&self) -> Option<&BTreeSet<CanonicalPath>> {
@@ -198,6 +206,13 @@ impl super::super::side_view::SideView {
         if index.state != FilterIndexState::Building {
             return;
         }
+        if runtime.error.is_some() && runtime.tree.all_rows().is_empty() {
+            if let Some(index) = &mut runtime.index {
+                index.state = FilterIndexState::Failed;
+            }
+            cx.notify();
+            return;
+        }
         let query = index.query.clone();
         let rows = runtime.tree.all_rows();
         let mut truncated = rows.len() >= EXPLORER_FILTER_ENTRY_LIMIT;
@@ -245,6 +260,44 @@ impl super::super::side_view::SideView {
         cx.notify();
     }
 
+    #[cfg(all(test, feature = "gpui-test-support"))]
+    pub(in crate::app_shell::app_root) fn explorer_inject_filter_index_failure_for_test(
+        &mut self,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let Some(runtime) = &mut self.explorer else {
+            return;
+        };
+        if !runtime.filter_active() {
+            return;
+        }
+        if let Some(index) = &mut runtime.index {
+            index.state = FilterIndexState::Failed;
+        }
+        cx.notify();
+    }
+
+    /// 索引构建失败后的显式重试：重读根并重建同一查询。
+    pub(in crate::app_shell::app_root) fn explorer_retry_filter_index(
+        &mut self,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let Some(runtime) = &mut self.explorer else {
+            return;
+        };
+        if !runtime.filter_active() {
+            return;
+        }
+        runtime.error = None;
+        if let Some(index) = &mut runtime.index {
+            index.state = FilterIndexState::Building;
+            index.truncated = false;
+        }
+        self.request_explorer_root(cx);
+        self.explorer_build_filter_index(cx);
+        cx.notify();
+    }
+
     /// watcher/文件操作后使索引失效；按同一读取节拍重建。
     pub(super) fn explorer_invalidate_filter_index(&mut self, cx: &mut Context<'_, Self>) {
         let Some(runtime) = &mut self.explorer else {
@@ -285,6 +338,7 @@ pub(super) fn explorer_filter_empty(
                 .border_1()
                 .border_color(cx.theme().border)
                 .text_color(cx.theme().foreground)
+                .aria_label(language.text(Message::ExplorerFilterClear))
                 .hover(|element| element.bg(cx.theme().sidebar_hover_bg()))
                 .on_mouse_down(
                     MouseButton::Left,
@@ -293,6 +347,43 @@ pub(super) fn explorer_filter_empty(
                     }),
                 )
                 .child(language.text(Message::ExplorerFilterClear)),
+        )
+        .into_any_element()
+}
+
+/// 过滤索引失败：错误说明与重试动作。
+pub(super) fn explorer_index_failed(
+    cx: &mut Context<'_, super::super::side_view::SideView>,
+) -> gpui::AnyElement {
+    let language = cx.global::<crate::app_shell::config::Settings>().language;
+    super::super::sidebar_ui::empty_state_container(cx)
+        .id("explorer-index-error")
+        .debug_selector(|| "explorer-index-error".to_owned())
+        .child(super::super::sidebar_ui::empty_state_icon_element(
+            slterm_workspace::SideViewId::Explorer,
+            cx,
+        ))
+        .child(language.text(Message::ExplorerFilterIndexFailed))
+        .child(
+            div()
+                .id("explorer-index-retry")
+                .debug_selector(|| "explorer-index-retry".to_owned())
+                .px_2()
+                .py_1()
+                .rounded_md()
+                .cursor_pointer()
+                .border_1()
+                .border_color(cx.theme().border)
+                .text_color(cx.theme().foreground)
+                .aria_label(language.text(Message::ExplorerStatusRetry))
+                .hover(|element| element.bg(cx.theme().sidebar_hover_bg()))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|view, _, _, cx| {
+                        view.explorer_retry_filter_index(cx);
+                    }),
+                )
+                .child(language.text(Message::ExplorerStatusRetry)),
         )
         .into_any_element()
 }

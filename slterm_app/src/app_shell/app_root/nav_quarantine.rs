@@ -249,9 +249,23 @@ impl AppRoot {
         match result {
             Ok(done) => {
                 self.quarantine = done.snapshot;
+                let removed_index = self
+                    .agent_history
+                    .iter()
+                    .position(|row| self.quarantine.hidden_sources.contains(&row.source_path));
                 self.agent_history
                     .retain(|row| !self.quarantine.hidden_sources.contains(&row.source_path));
                 self.sync_agent_history(cx);
+                if let Some(removed_index) = removed_index
+                    && let Some(view) = self
+                        .side_views
+                        .instance(slterm_workspace::SideViewId::AgentHistory)
+                        .cloned()
+                {
+                    view.update(cx, |view, cx| {
+                        view.agent_history_select_after_delete(removed_index, cx);
+                    });
+                }
                 if !done.failed_orders.is_empty() {
                     if let Err(error) = self.open_nav_quarantine(window, cx) {
                         log::debug!("隔离区打开失败: {error}");

@@ -1141,6 +1141,7 @@ impl AppRoot {
             .justify_center()
             .rounded_md()
             .aria_label(label)
+            .cursor_pointer()
             .tooltip(move |window, cx| {
                 gpui_component::tooltip::Tooltip::new(tooltip.clone()).build(window, cx)
             })
@@ -1160,7 +1161,7 @@ impl AppRoot {
                 self.side_button_drag
                     .as_ref()
                     .is_some_and(|drag| drag.moved && drag.view == view),
-                |button| button.opacity(0.5),
+                |button| button.opacity(0.5).cursor(gpui::CursorStyle::ClosedHand),
             )
             .hover(|button| button.bg(cx.theme().sidebar_hover_bg()))
             .on_mouse_down(

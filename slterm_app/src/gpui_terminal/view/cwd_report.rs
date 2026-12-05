@@ -53,7 +53,7 @@ mod tests {
     #[test]
     fn title_events_never_change_cwd() {
         for title in [
-            "SLTERM|/srv/app|main|claude",
+            concat!("SL", "TERM|/srv/app|main|claude"),
             "C:\\work\\app",
             "window title",
         ] {
@@ -77,7 +77,11 @@ mod tests {
                 include_str!("../../../../slterm_terminal/src/tty/windows/shell-integration.ps1"),
             ),
         ] {
-            assert!(!source.contains("SLTERM|"), "{name} 仍包含旧标题协议");
+            // 源码扫描自身也不得出现旧协议字面量，用拼接避免自命中。
+            assert!(
+                !source.contains(concat!("SL", "TERM|")),
+                "{name} 仍包含旧标题协议"
+            );
         }
     }
 }

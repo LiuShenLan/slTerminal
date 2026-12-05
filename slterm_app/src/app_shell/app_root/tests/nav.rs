@@ -558,7 +558,7 @@ fn nav_quarantine_export_writes_zip_without_clearing_material(cx: &mut TestAppCo
     );
 }
 
-fn quarantine_fixture(
+pub(super) fn quarantine_fixture(
     cx: &mut TestAppContext,
 ) -> (
     Entity<AppRoot>,

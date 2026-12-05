@@ -1142,3 +1142,47 @@ fn agent_files_inline_rename_focuses_input_and_commits_on_enter(cx: &mut TestApp
         "提交后必须退出输入态"
     );
 }
+
+/// AgentFiles 剪贴板快捷键与 Explorer 语义一致：Ctrl+C/X/A 共用应用剪贴板。
+#[gpui::test]
+fn agent_files_ctrl_clipboard_shortcuts_match_explorer(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let agent_dir = temp.path().join("clipboard-root");
+    std::fs::create_dir_all(&agent_dir).unwrap();
+    std::fs::write(agent_dir.join("note.txt"), "body").unwrap();
+    let custom = custom_root(17, "Clipboard", &agent_dir, true, false);
+    let (root, mut window, _) = open_root(cx);
+    root.update(cx, |root, _| {
+        root.replace_agent_global_dirs_for_test(Vec::new());
+        root.replace_custom_agent_roots_for_test(vec![custom]);
+    });
+    let view = open_agent_files_view(&root, &mut window, cx);
+    wait_for_bounds(&mut window, "agent-files-root-0");
+    let row_index = wait_for_row(&mut window, 0, "note.txt");
+    let selector = selector(format!("agent-files-row-0-{row_index}-note.txt"));
+    click(&mut window, selector);
+    focus_side_view(&view, &mut window);
+    draw(&mut window);
+
+    window.simulate_keystrokes("ctrl-c");
+    draw(&mut window);
+    root.read_with(cx, |root, _| {
+        let clipboard = root.file_clipboard.as_ref().expect("Ctrl+C 必须写入剪贴板");
+        assert_eq!(clipboard.mode(), slterm_sidebar::FileClipboardMode::Copy);
+    });
+
+    window.simulate_keystrokes("ctrl-a");
+    draw(&mut window);
+    assert!(
+        !view.read_with(cx, |view, _| view
+            .agent_files_multi_selection_is_empty_for_test()),
+        "Ctrl+A 必须选中可见行"
+    );
+
+    window.simulate_keystrokes("ctrl-x");
+    draw(&mut window);
+    root.read_with(cx, |root, _| {
+        let clipboard = root.file_clipboard.as_ref().expect("Ctrl+X 必须写入剪贴板");
+        assert_eq!(clipboard.mode(), slterm_sidebar::FileClipboardMode::Cut);
+    });
+}

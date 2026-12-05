@@ -296,7 +296,8 @@
     "status_retry": "Retry",
     "filter_placeholder": "Filter files…",
     "filter_empty": "No matching files or paths",
-    "filter_clear": "Clear filter"
+    "filter_clear": "Clear filter",
+    "filter_index_failed": "Could not build the filter index. Retry to continue."
   },
   "sidebar": {
     "loading": "Loading…",

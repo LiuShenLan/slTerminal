@@ -2,8 +2,8 @@
 
 use gpui::{
     AnyElement, ClickEvent, DismissEvent, Entity, Focusable as _, InteractiveElement as _,
-    IntoElement as _, ParentElement as _, SharedString, Styled as _, Subscription, Window,
-    anchored, deferred, div,
+    IntoElement as _, ParentElement as _, SharedString, StatefulInteractiveElement as _,
+    Styled as _, Subscription, Window, anchored, deferred, div,
 };
 use gpui_component::ActiveTheme as _;
 use gpui_component::menu::{PopupMenu, PopupMenuItem};
@@ -207,7 +207,10 @@ impl SidebarMenuEntry {
             } else {
                 theme.popover_foreground
             };
+            let aria = text.to_string();
             let mut item = div()
+                .id(debug)
+                .aria_label(aria.clone())
                 .debug_selector(move || debug.to_owned())
                 .flex()
                 .flex_col()

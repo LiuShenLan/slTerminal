@@ -33,6 +33,7 @@ mod nav;
 mod nav_agents;
 mod nav_filter;
 mod nav_groups;
+mod nav_keyboard;
 mod nav_refresh;
 mod nav_rows;
 mod navigation;

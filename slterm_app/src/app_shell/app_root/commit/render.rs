@@ -105,6 +105,7 @@ pub(in crate::app_shell::app_root) fn render_commit(
                         .cursor_pointer()
                         .text_xs()
                         .text_color(cx.theme().accent)
+                        .aria_label(language.text(crate::i18n::Message::CommitStatusRetry))
                         .debug_selector(|| "commit-status-retry".to_owned())
                         .on_mouse_down(
                             MouseButton::Left,
@@ -138,6 +139,7 @@ pub(in crate::app_shell::app_root) fn render_commit(
                         .cursor_pointer()
                         .text_xs()
                         .text_color(cx.theme().accent)
+                        .aria_label(language.text(crate::i18n::Message::CommitStatusRetry))
                         .debug_selector(|| "commit-stale-retry".to_owned())
                         .on_mouse_down(
                             MouseButton::Left,
@@ -172,6 +174,7 @@ pub(in crate::app_shell::app_root) fn render_commit(
                             .border_1()
                             .border_color(cx.theme().border)
                             .text_color(cx.theme().foreground)
+                            .aria_label(language.text(crate::i18n::Message::CommitFilterClear))
                             .hover(|element| element.bg(cx.theme().sidebar_hover_bg()))
                             .on_mouse_down(
                                 MouseButton::Left,
@@ -221,6 +224,7 @@ pub(in crate::app_shell::app_root) fn render_commit(
                 .items_center()
                 .min_w_0()
                 .text_color(cx.theme().foreground)
+                .cursor_pointer()
                 .debug_selector(move || selector.clone())
                 .on_mouse_down(
                     MouseButton::Left,
@@ -271,6 +275,7 @@ pub(in crate::app_shell::app_root) fn render_commit(
                     .when(!selected, |element| {
                         element.text_color(cx.theme().muted_foreground)
                     })
+                    .cursor_pointer()
                     .debug_selector(move || selector.clone())
                     .tooltip(move |window, cx| {
                         gpui_component::tooltip::Tooltip::new(tooltip.clone()).build(window, cx)

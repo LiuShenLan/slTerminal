@@ -384,6 +384,28 @@ impl SideView {
         cx.notify();
     }
 
+    /// 删除后按当前查询的可见行收敛选中；越界取末行，空集清空。
+    pub(in crate::app_shell::app_root) fn agent_history_select_after_delete(
+        &mut self,
+        removed_index: usize,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let Some(runtime) = &mut self.agent_history else {
+            return;
+        };
+        let query = runtime.query();
+        let visible = runtime
+            .rows
+            .iter()
+            .filter(|entry| runtime.row_matches(entry, &query))
+            .map(|entry| entry.row.source_path.clone())
+            .collect::<Vec<_>>();
+        runtime.selected = visible
+            .get(removed_index.min(visible.len().saturating_sub(1)))
+            .cloned();
+        cx.notify();
+    }
+
     fn agent_history_select(&mut self, source: PathBuf, cx: &mut Context<'_, Self>) {
         if let Some(runtime) = &mut self.agent_history
             && runtime.selected.as_ref() != Some(&source)
@@ -988,6 +1010,7 @@ pub(super) fn render_agent_history(
                             .border_1()
                             .border_color(cx.theme().border)
                             .text_color(cx.theme().foreground)
+                            .aria_label(language.text(Message::AgentHistoryFilterClear))
                             .hover(|element| element.bg(cx.theme().sidebar_hover_bg()))
                             .on_mouse_down(
                                 MouseButton::Left,
@@ -1090,6 +1113,7 @@ fn render_history_row(
         .when(!is_selected, |element| {
             element.text_color(cx.theme().muted_foreground)
         })
+        .cursor_pointer()
         .debug_selector(move || row_selector.clone())
         .tooltip(move |window, cx| {
             gpui_component::tooltip::Tooltip::new(tooltip.clone()).build(window, cx)
@@ -1257,6 +1281,12 @@ pub(super) fn agent_history_key_down(
     }
     if event.keystroke.key == "enter" {
         view.agent_history_restore_selected(window, cx);
+        return;
+    }
+    if event.keystroke.key == "f10" && event.keystroke.modifiers.shift {
+        if let Some(index) = view.agent_history_selected_index() {
+            view.agent_history_open_menu(index, None, window, cx);
+        }
         return;
     }
     if event.keystroke.modifiers.control

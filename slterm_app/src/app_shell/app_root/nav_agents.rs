@@ -4,7 +4,7 @@ use crate::app_shell::ui_scale as ui;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, Context, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _,
-    Styled as _, div,
+    Styled as _, Window, div,
 };
 use gpui_component::ActiveTheme as _;
 use slterm_workspace::{ProjectId, ProjectRootStatus, TerminalId};
@@ -212,6 +212,46 @@ pub(super) fn render_agent_row(
         Some(tooltip),
     ))
     .into_any_element()
+}
+
+impl SideView {
+    pub(super) fn nav_activate(
+        &mut self,
+        id: ProjectId,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let Some(root_handle) = self.root_handle.clone() else {
+            return;
+        };
+        let window_handle = window.window_handle();
+        cx.defer(move |cx| {
+            let _ = window_handle.update(cx, |_, window, cx| {
+                let _ = root_handle.update(cx, |root, cx| {
+                    let _ = root.handle_nav_activate(id, window, cx);
+                });
+            });
+        });
+    }
+
+    pub(super) fn nav_activate_agent(
+        &mut self,
+        terminal_id: TerminalId,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let Some(root_handle) = self.root_handle.clone() else {
+            return;
+        };
+        let window_handle = window.window_handle();
+        cx.defer(move |cx| {
+            let _ = window_handle.update(cx, |_, window, cx| {
+                let _ = root_handle.update(cx, |root, cx| {
+                    let _ = root.handle_nav_activate_terminal(terminal_id, window, cx);
+                });
+            });
+        });
+    }
 }
 
 #[cfg(test)]
