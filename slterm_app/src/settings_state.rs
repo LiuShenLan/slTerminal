@@ -21,6 +21,47 @@ use slterm_workspace::{
 
 use crate::persistence::workspace_writer::WorkspaceWriterClient;
 
+/// 设置页状态条保存行的严重度；渲染据此选择语义色。
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum SaveStatusLevel {
+    Saving,
+    Saved,
+    Failed,
+}
+
+/// 保存行级别：失败优先，其次进行中（含未写待写项），最后已保存。
+pub(crate) fn save_status_level(
+    persist_failed: bool,
+    saving: bool,
+    pending: usize,
+    has_saved: bool,
+) -> Option<SaveStatusLevel> {
+    if persist_failed {
+        Some(SaveStatusLevel::Failed)
+    } else if saving || pending > 0 {
+        Some(SaveStatusLevel::Saving)
+    } else if has_saved {
+        Some(SaveStatusLevel::Saved)
+    } else {
+        None
+    }
+}
+
+/// 状态条条目语气色：危险事实、中性进行中与成功确认分级。
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum StatusTone {
+    Info,
+    Success,
+    Danger,
+}
+
+/// 设置页状态条一行：文案与语义色级别的唯一配对。
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct SettingsStatusLine {
+    pub(crate) text: String,
+    pub(crate) tone: StatusTone,
+}
+
 /// 启动读取设置时需要用户可见的降级事实。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SettingsLoadWarning {
@@ -621,6 +662,32 @@ mod tests {
             Ok(())
         };
         (writes, Box::new(write))
+    }
+
+    /// 状态条保存行：失败优先，其次进行中，最后已保存；三者互斥。
+    #[test]
+    fn save_status_level_maps_failure_progress_and_success() {
+        assert_eq!(
+            save_status_level(true, false, 0, true),
+            Some(SaveStatusLevel::Failed),
+            "失败必须压过已保存事实"
+        );
+        assert_eq!(
+            save_status_level(false, true, 0, false),
+            Some(SaveStatusLevel::Saving),
+            "在途批次显示保存中"
+        );
+        assert_eq!(
+            save_status_level(false, false, 2, true),
+            Some(SaveStatusLevel::Saving),
+            "未写待写项仍属保存中"
+        );
+        assert_eq!(
+            save_status_level(false, false, 0, true),
+            Some(SaveStatusLevel::Saved),
+            "全部落盘且无失败才显示已保存"
+        );
+        assert_eq!(save_status_level(false, false, 0, false), None);
     }
 
     /// 字段提交的联动清除规则：选择内置主题时清除自定义主题覆盖。

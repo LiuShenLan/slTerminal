@@ -1382,6 +1382,7 @@
     "full_paths": "Include full paths",
     "exported": "Diagnostics exported.",
     "failed": "Diagnostics export failed.",
+    "running": "Collecting diagnostics…",
     "copy": "Copy",
     "copied": "Diagnostics copied."
   },
@@ -1394,6 +1395,8 @@
     "execute": "Clean up",
     "executed": "Cleanup finished: {removed} removed, {skipped} skipped, {failed} failed.",
     "failed": "Cleanup failed.",
+    "loading": "Collecting cleanable items…",
+    "running": "Cleaning up…",
     "empty": "Nothing to clean."
   },
   "runtime": {

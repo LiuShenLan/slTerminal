@@ -185,3 +185,24 @@ fn integration_language(cx: &mut TestAppContext) {
     );
     crate::notify::set_language(start);
 }
+
+/// 清理对话框使用专用进度文案，不复用备份准备文案。
+#[test]
+fn cleanup_dialog_uses_dedicated_progress_copy() {
+    let language = UiLanguage::ZhCn;
+    assert_ne!(
+        language.text(crate::i18n::Message::CleanupLoading),
+        language.text(crate::i18n::Message::BackupExporting),
+        "收集候选不得显示备份准备文案"
+    );
+    assert_ne!(
+        language.text(crate::i18n::Message::CleanupRunning),
+        language.text(crate::i18n::Message::BackupExporting),
+        "执行清理不得显示备份准备文案"
+    );
+    assert_ne!(
+        language.text(crate::i18n::Message::DiagnosticsRunning),
+        language.text(crate::i18n::Message::BackupExporting),
+        "收集诊断不得显示备份准备文案"
+    );
+}

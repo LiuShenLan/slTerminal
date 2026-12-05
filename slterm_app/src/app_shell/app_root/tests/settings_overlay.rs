@@ -1613,13 +1613,20 @@ fn settings_status_reports_saving_then_saved(cx: &mut TestAppContext) {
     let failed = language
         .text(crate::i18n::Message::SettingsStatusSaveFailed)
         .to_owned();
+    let line = |text: String, tone: crate::settings_state::StatusTone| {
+        crate::settings_state::SettingsStatusLine { text, tone }
+    };
 
     root.update(cx, |root, cx| {
         root.apply_settings_field("font_family", Value::String("StatusFont".to_owned()), cx);
     });
     draw_frame(&mut window);
     let messages = view.read_with(cx, |view, cx| view.status_messages_for_test(cx));
-    assert_eq!(messages, vec![saving], "待写批次必须显示保存中");
+    assert_eq!(
+        messages,
+        vec![line(saving, crate::settings_state::StatusTone::Info)],
+        "待写批次必须显示保存中并使用中性色"
+    );
 
     root.update(cx, |root, cx| {
         let now = Instant::now();
@@ -1630,7 +1637,11 @@ fn settings_status_reports_saving_then_saved(cx: &mut TestAppContext) {
     });
     draw_frame(&mut window);
     let messages = view.read_with(cx, |view, cx| view.status_messages_for_test(cx));
-    assert_eq!(messages, vec![saved], "成功回执必须显示已保存");
+    assert_eq!(
+        messages,
+        vec![line(saved, crate::settings_state::StatusTone::Success)],
+        "成功回执必须显示已保存并使用成功色"
+    );
 
     root.update(cx, |root, cx| {
         root.apply_settings_field("font_family", Value::String("FailFont".to_owned()), cx);
@@ -1645,8 +1656,8 @@ fn settings_status_reports_saving_then_saved(cx: &mut TestAppContext) {
     let messages = view.read_with(cx, |view, cx| view.status_messages_for_test(cx));
     assert_eq!(
         messages,
-        vec![failed],
-        "失败回执必须显示保存失败，不得伪造已保存"
+        vec![line(failed, crate::settings_state::StatusTone::Danger)],
+        "失败回执必须显示保存失败并使用危险色，不得伪造已保存"
     );
 }
 

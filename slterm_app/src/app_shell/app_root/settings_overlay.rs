@@ -626,7 +626,10 @@ impl SettingsView {
     }
 
     #[cfg(all(test, feature = "gpui-test-support"))]
-    pub(super) fn status_messages_for_test(&self, cx: &App) -> Vec<String> {
+    pub(super) fn status_messages_for_test(
+        &self,
+        cx: &App,
+    ) -> Vec<crate::settings_state::SettingsStatusLine> {
         self.status_messages(cx)
     }
 
@@ -1301,16 +1304,24 @@ impl EventEmitter<SettingsViewEvent> for SettingsView {}
 
 impl SettingsView {
     /// 设置页可见状态：加载降级、单字段回退与写盘失败都必须显式提示。
-    fn status_messages(&self, cx: &App) -> Vec<String> {
+    fn status_messages(&self, cx: &App) -> Vec<crate::settings_state::SettingsStatusLine> {
+        use crate::settings_state::{SettingsStatusLine, StatusTone};
+
         let language = cx.global::<crate::app_shell::config::Settings>().language;
         let mut messages = Vec::new();
         let Some(root) = self.root.upgrade() else {
             return messages;
         };
         let root = root.read(cx);
+        let mut danger = |text: String| {
+            messages.push(SettingsStatusLine {
+                text,
+                tone: StatusTone::Danger,
+            })
+        };
         match root.settings_load_warning {
             Some(crate::settings_state::SettingsLoadWarning::Corrupted) => {
-                messages.push(
+                danger(
                     language
                         .text(crate::i18n::Message::SettingsStatusCorrupted)
                         .to_owned(),
@@ -1318,13 +1329,13 @@ impl SettingsView {
             }
             Some(crate::settings_state::SettingsLoadWarning::UnsupportedVersion(version)) => {
                 let version = version.to_string();
-                messages.push(language.format(
+                danger(language.format(
                     crate::i18n::Message::SettingsStatusUnsupportedVersion,
                     &[("version", &version)],
                 ));
             }
             Some(crate::settings_state::SettingsLoadWarning::ReadFailed) => {
-                messages.push(
+                danger(
                     language
                         .text(crate::i18n::Message::SettingsStatusReadFailed)
                         .to_owned(),
@@ -1347,29 +1358,35 @@ impl SettingsView {
             .count();
         if invalid > 0 {
             let count = invalid.to_string();
-            messages.push(language.format(
+            danger(language.format(
                 crate::i18n::Message::SettingsStatusInvalidFields,
                 &[("count", &count)],
             ));
         }
-        if root.settings.persist_failed() {
-            messages.push(
-                language
-                    .text(crate::i18n::Message::SettingsStatusSaveFailed)
-                    .to_owned(),
-            );
-        } else if root.settings.is_saving() || root.settings.pending_len() > 0 {
-            messages.push(
-                language
-                    .text(crate::i18n::Message::SettingsStatusSaving)
-                    .to_owned(),
-            );
-        } else if root.settings.has_saved() {
-            messages.push(
-                language
-                    .text(crate::i18n::Message::SettingsStatusSaved)
-                    .to_owned(),
-            );
+        if let Some(level) = crate::settings_state::save_status_level(
+            root.settings.persist_failed(),
+            root.settings.is_saving(),
+            root.settings.pending_len(),
+            root.settings.has_saved(),
+        ) {
+            use crate::settings_state::SaveStatusLevel;
+            let (message, tone) = match level {
+                SaveStatusLevel::Failed => (
+                    crate::i18n::Message::SettingsStatusSaveFailed,
+                    StatusTone::Danger,
+                ),
+                SaveStatusLevel::Saving => {
+                    (crate::i18n::Message::SettingsStatusSaving, StatusTone::Info)
+                }
+                SaveStatusLevel::Saved => (
+                    crate::i18n::Message::SettingsStatusSaved,
+                    StatusTone::Success,
+                ),
+            };
+            messages.push(SettingsStatusLine {
+                text: language.text(message).to_owned(),
+                tone,
+            });
         }
         messages
     }
@@ -1387,6 +1404,9 @@ impl Render for SettingsView {
         }
         let language = cx.global::<crate::app_shell::config::Settings>().language;
         let status_messages = self.status_messages(cx);
+        let status_has_danger = status_messages
+            .iter()
+            .any(|line| line.tone == crate::settings_state::StatusTone::Danger);
         let retry_read = self.root.upgrade().is_some_and(|root| {
             root.read(cx).settings_load_warning
                 == Some(crate::settings_state::SettingsLoadWarning::ReadFailed)
@@ -1612,9 +1632,20 @@ impl Render for SettingsView {
                         .px_4()
                         .py_2()
                         .border_b_1()
-                        .border_color(cx.theme().danger.opacity(0.4))
-                        .children(status_messages.into_iter().map(|message| {
-                            div().text_xs().text_color(cx.theme().danger).child(message)
+                        .border_color(if status_has_danger {
+                            cx.theme().danger.opacity(0.4)
+                        } else {
+                            cx.theme().border
+                        })
+                        .children(status_messages.into_iter().map(|line| {
+                            let color = match line.tone {
+                                crate::settings_state::StatusTone::Danger => cx.theme().danger,
+                                crate::settings_state::StatusTone::Success => cx.theme().success,
+                                crate::settings_state::StatusTone::Info => {
+                                    cx.theme().muted_foreground
+                                }
+                            };
+                            div().text_xs().text_color(color).child(line.text)
                         }))
                         .when(retry_read, |element| {
                             element.child(

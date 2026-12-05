@@ -404,7 +404,7 @@ impl AppRoot {
                 div()
                     .text_xs()
                     .text_color(cx.theme().muted_foreground)
-                    .child(language.text(Message::BackupExporting)),
+                    .child(language.text(Message::DiagnosticsRunning)),
             );
         } else {
             actions = actions.child(

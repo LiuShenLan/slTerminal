@@ -346,7 +346,7 @@ impl AppRoot {
                 div()
                     .text_xs()
                     .text_color(cx.theme().muted_foreground)
-                    .child(language.text(Message::BackupExporting)),
+                    .child(language.text(Message::CleanupLoading)),
             );
         } else if dialog.candidates.is_empty() {
             body = body.child(
@@ -424,7 +424,7 @@ impl AppRoot {
                 div()
                     .text_xs()
                     .text_color(cx.theme().muted_foreground)
-                    .child(language.text(Message::BackupExporting)),
+                    .child(language.text(Message::CleanupRunning)),
             );
         } else {
             actions = actions.child(
