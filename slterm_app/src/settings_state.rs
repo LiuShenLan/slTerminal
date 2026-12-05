@@ -147,6 +147,11 @@ pub(crate) struct SettingsViewState {
     selected_page: SettingsPageId,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     declared_page_params: BTreeMap<String, String>,
+    /// 导航分组折叠状态；旧记录缺字段时默认展开。
+    #[serde(default)]
+    global_group_collapsed: bool,
+    #[serde(default)]
+    agent_group_collapsed: bool,
 }
 
 impl SettingsViewState {
@@ -154,6 +159,8 @@ impl SettingsViewState {
         Self {
             selected_page,
             declared_page_params: BTreeMap::new(),
+            global_group_collapsed: false,
+            agent_group_collapsed: false,
         }
     }
 
@@ -163,6 +170,20 @@ impl SettingsViewState {
 
     pub(crate) fn declared_page_params(&self) -> &BTreeMap<String, String> {
         &self.declared_page_params
+    }
+
+    pub(crate) const fn global_group_collapsed(&self) -> bool {
+        self.global_group_collapsed
+    }
+
+    pub(crate) const fn agent_group_collapsed(&self) -> bool {
+        self.agent_group_collapsed
+    }
+
+    pub(crate) fn with_collapsed_groups(mut self, global: bool, agent: bool) -> Self {
+        self.global_group_collapsed = global;
+        self.agent_group_collapsed = agent;
+        self
     }
 
     pub(crate) fn with_page_param(mut self, key: &str, value: &str) -> Self {
@@ -182,6 +203,8 @@ impl SettingsViewState {
                 Self {
                     selected_page,
                     declared_page_params,
+                    global_group_collapsed: false,
+                    agent_group_collapsed: false,
                 },
                 false,
             );
@@ -194,6 +217,8 @@ impl SettingsViewState {
             Self {
                 selected_page: fallback,
                 declared_page_params,
+                global_group_collapsed: false,
+                agent_group_collapsed: false,
             },
             true,
         )
@@ -874,10 +899,12 @@ mod tests {
         assert_eq!(
             persisted,
             BTreeSet::from([
+                "agent_group_collapsed".to_owned(),
                 "declared_page_params".to_owned(),
+                "global_group_collapsed".to_owned(),
                 "selected_page".to_owned()
             ]),
-            "搜索、录制与普通输入等瞬态不得进入持久状态"
+            "搜索、录制与普通输入等瞬态不得进入持久状态；折叠分组属于持久视图状态"
         );
 
         let text = project_state.to_canonical_json().unwrap();
@@ -975,5 +1002,26 @@ mod tests {
         let restored: SettingsViewState =
             serde_json::from_value(encoded).expect("设置页状态必须可恢复");
         assert_eq!(restored.selected_page(), SettingsPageId::PlanBalance);
+    }
+
+    /// 折叠分组随 ViewState 持久化；旧记录缺字段默认展开。
+    #[test]
+    fn collapsed_groups_round_trip_and_default_to_expanded() {
+        let state =
+            SettingsViewState::new(SettingsPageId::Appearance).with_collapsed_groups(true, false);
+        let encoded = serde_json::to_value(&state).expect("设置页状态必须可序列化");
+        let decoded: SettingsViewState =
+            serde_json::from_value(encoded).expect("设置页状态必须可恢复");
+        assert!(decoded.global_group_collapsed());
+        assert!(!decoded.agent_group_collapsed());
+
+        let mut legacy =
+            serde_json::to_value(SettingsViewState::new(SettingsPageId::Appearance)).unwrap();
+        let object = legacy.as_object_mut().unwrap();
+        object.remove("global_group_collapsed");
+        object.remove("agent_group_collapsed");
+        let decoded: SettingsViewState = serde_json::from_value(legacy).expect("旧记录必须可恢复");
+        assert!(!decoded.global_group_collapsed());
+        assert!(!decoded.agent_group_collapsed());
     }
 }

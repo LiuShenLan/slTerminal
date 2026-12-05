@@ -182,7 +182,16 @@ impl SettingsView {
         let restored = view_states
             .as_ref()
             .and_then(|store| store.state(&view_key));
-        let (selected_page, fell_back) = match restored {
+        let (global_group_collapsed, agent_group_collapsed) = restored
+            .as_ref()
+            .map(|state| {
+                (
+                    state.global_group_collapsed(),
+                    state.agent_group_collapsed(),
+                )
+            })
+            .unwrap_or((false, false));
+        let (selected_page, fell_back) = match &restored {
             Some(state) => {
                 let (state, fell_back) = SettingsViewState::restore(
                     state.selected_page(),
@@ -196,7 +205,11 @@ impl SettingsView {
         if fell_back {
             super::events::notify_settings_page_fallback(cx);
             if let Some(store) = &view_states {
-                store.checkpoint(&view_key, SettingsViewState::new(selected_page));
+                store.checkpoint(
+                    &view_key,
+                    SettingsViewState::new(selected_page)
+                        .with_collapsed_groups(global_group_collapsed, agent_group_collapsed),
+                );
             }
         }
         // 重建视图（关闭重开、重启）恒回 User 层；项目／Local 层由用户显式切换。
@@ -283,8 +296,8 @@ impl SettingsView {
             nav_filter,
             nav_filter_subscription,
             nav_query: String::new(),
-            global_group_collapsed: false,
-            agent_group_collapsed: false,
+            global_group_collapsed,
+            agent_group_collapsed,
             hooks_mode: super::hooks_page::HooksEditMode::Json,
             hooks_form: super::hooks_page::HooksFormState::default(),
             hooks_diagnostics_expanded: false,
@@ -340,6 +353,23 @@ impl SettingsView {
         self.nav_query.clone()
     }
 
+    /// 折叠分组变化即写回同一 ViewState；过滤与临时态仍不持久化。
+    fn persist_nav_state(&self) {
+        let Some(store) = &self.view_states else {
+            return;
+        };
+        let params = store
+            .state(&self.view_key)
+            .map(|state| state.declared_page_params().clone())
+            .unwrap_or_default();
+        let mut state = SettingsViewState::new(self.selected_page)
+            .with_collapsed_groups(self.global_group_collapsed, self.agent_group_collapsed);
+        for (key, value) in params {
+            state = state.with_page_param(&key, &value);
+        }
+        store.checkpoint(&self.view_key, state);
+    }
+
     pub(super) fn select_page(&mut self, page: SettingsPageId, cx: &mut Context<'_, Self>) {
         if self.selected_page == page {
             return;
@@ -381,7 +411,8 @@ impl SettingsView {
                 .state(&self.view_key)
                 .map(|state| state.declared_page_params().clone())
                 .unwrap_or_default();
-            let mut state = SettingsViewState::new(page);
+            let mut state = SettingsViewState::new(page)
+                .with_collapsed_groups(self.global_group_collapsed, self.agent_group_collapsed);
             for (key, value) in params {
                 state = state.with_page_param(&key, &value);
             }
@@ -1328,7 +1359,8 @@ impl Render for SettingsView {
                 .tab_stop(true)
                 .focus_visible(|_| super::sidebar::side_button_focus_style(cx.theme().accent))
                 .h(ui::px(24.0))
-                .px_2()
+                .pl(ui::px(20.0))
+                .pr_2()
                 .flex()
                 .items_center()
                 .min_w_0()
@@ -1400,7 +1432,10 @@ impl Render for SettingsView {
                     .debug_selector(move || selector.to_owned())
                     .pt_1()
                     .px_2()
-                    .text_xs()
+                    .text_sm()
+                    .font_weight(gpui::FontWeight::MEDIUM)
+                    .border_t_1()
+                    .border_color(cx.theme().border)
                     .cursor_pointer()
                     .text_color(cx.theme().muted_foreground)
                     .on_mouse_down(
@@ -1414,6 +1449,7 @@ impl Render for SettingsView {
                                     view.agent_group_collapsed = !view.agent_group_collapsed;
                                 }
                             }
+                            view.persist_nav_state();
                             cx.notify();
                         }),
                     )
