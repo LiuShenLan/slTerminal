@@ -46,6 +46,20 @@ enum UpdatePromptAction {
     Skip,
 }
 
+/// 下载会话状态 → 提示阶段；四处前台投影共用同一映射。
+fn stage_from_status(status: DownloadStatus) -> UpdateStage {
+    match status {
+        DownloadStatus::Ready { .. } => UpdateStage::Ready,
+        DownloadStatus::Downloading { downloaded, total } => {
+            UpdateStage::Downloading { downloaded, total }
+        }
+        DownloadStatus::Failed(error) | DownloadStatus::InstallFailed(error) => {
+            UpdateStage::Failed(error)
+        }
+        DownloadStatus::Absent => UpdateStage::Available,
+    }
+}
+
 fn prompt_actions(prompt: &UpdatePrompt) -> [UpdatePromptAction; 3] {
     let primary = match &prompt.stage {
         UpdateStage::Available
@@ -193,16 +207,7 @@ impl AppRoot {
         let stage = result
             .asset
             .as_ref()
-            .map(|asset| match crate::update_download::status(asset) {
-                DownloadStatus::Ready { .. } => UpdateStage::Ready,
-                DownloadStatus::Downloading { downloaded, total } => {
-                    UpdateStage::Downloading { downloaded, total }
-                }
-                DownloadStatus::Failed(error) | DownloadStatus::InstallFailed(error) => {
-                    UpdateStage::Failed(error)
-                }
-                DownloadStatus::Absent => UpdateStage::Available,
-            })
+            .map(|asset| stage_from_status(crate::update_download::status(asset)))
             .unwrap_or(UpdateStage::Available);
         if let Err(error) = self.open_update_prompt(result.clone(), stage, window, cx) {
             if matches!(
@@ -269,17 +274,11 @@ impl AppRoot {
         let Some(result) = self.pending_update_prompt.clone() else {
             return;
         };
-        let stage = match result.asset.as_ref().map(crate::update_download::status) {
-            Some(crate::update_download::DownloadStatus::Ready { .. }) => UpdateStage::Ready,
-            Some(crate::update_download::DownloadStatus::Downloading { downloaded, total }) => {
-                UpdateStage::Downloading { downloaded, total }
-            }
-            Some(crate::update_download::DownloadStatus::Failed(error))
-            | Some(crate::update_download::DownloadStatus::InstallFailed(error)) => {
-                UpdateStage::Failed(error)
-            }
-            _ => UpdateStage::Available,
-        };
+        let stage = result
+            .asset
+            .as_ref()
+            .map(|asset| stage_from_status(crate::update_download::status(asset)))
+            .unwrap_or(UpdateStage::Available);
         match self.open_update_prompt(result.clone(), stage, window, cx) {
             Ok(()) => {
                 self.pending_update_prompt = None;
@@ -323,6 +322,7 @@ impl AppRoot {
             let _ = self.focus_manager.unregister(registration.token());
             return Err(error.into());
         }
+        self.last_update_result = Some(result.clone());
         self.update_prompt = Some(UpdatePrompt {
             result,
             stage,
@@ -418,22 +418,26 @@ impl AppRoot {
         }
     }
 
-    fn finish_update_download(&mut self, asset: UpdateAsset, cx: &mut Context<'_, Self>) {
+    /// 下载回执：提示面存在只更新阶段；已关闭则投递可重开的应用内通知。
+    pub(super) fn finish_update_download(
+        &mut self,
+        asset: UpdateAsset,
+        cx: &mut Context<'_, Self>,
+    ) {
         let status = crate::update_download::status(&asset);
-        let Some(prompt) = self.update_prompt.as_mut() else {
+        if let Some(prompt) = self.update_prompt.as_mut() {
+            prompt.stage = stage_from_status(status);
+            cx.notify();
             return;
-        };
-        prompt.stage = match status {
-            DownloadStatus::Ready { .. } => UpdateStage::Ready,
-            DownloadStatus::Failed(error) | DownloadStatus::InstallFailed(error) => {
-                UpdateStage::Failed(error)
+        }
+        match status {
+            DownloadStatus::Ready { .. } => super::events::notify_update_download_settled(true, cx),
+            DownloadStatus::Failed(_) | DownloadStatus::InstallFailed(_) => {
+                super::events::notify_update_download_settled(false, cx)
             }
-            DownloadStatus::Downloading { downloaded, total } => {
-                UpdateStage::Downloading { downloaded, total }
-            }
-            DownloadStatus::Absent => UpdateStage::Available,
-        };
-        cx.notify();
+            // 用户主动取消回到可再次下载，不产生完成回执。
+            DownloadStatus::Downloading { .. } | DownloadStatus::Absent => {}
+        }
     }
 
     /// 事件泵节拍：把后台下载进度投影到提示面。

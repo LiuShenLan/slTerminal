@@ -1033,6 +1033,30 @@ pub(crate) fn notify_update_check_failed(cx: &mut App) {
     );
 }
 
+/// 下载结算（提示面已关闭）：完成给出安装入口，失败给出重试入口。
+pub(crate) fn notify_update_download_settled(ready: bool, cx: &mut App) {
+    let language = cx.global::<crate::app_shell::config::Settings>().language;
+    let (message, severity) = if ready {
+        (
+            crate::i18n::Message::NotifyUpdateDownloaded,
+            crate::notify::AlertSeverity::Info,
+        )
+    } else {
+        (
+            crate::i18n::Message::NotifyUpdateDownloadFailed,
+            crate::notify::AlertSeverity::Warning,
+        )
+    };
+    crate::notify::deliver_process_alert(
+        &crate::notify::Notification::ActionableAlert {
+            text: language.text(message).to_owned(),
+            severity,
+            action: crate::notify::NoticeAction::ReopenUpdatePrompt,
+        },
+        cx,
+    );
+}
+
 pub(crate) fn notify_diagnostics_copied(cx: &mut App) {
     let language = cx.global::<crate::app_shell::config::Settings>().language;
     crate::notify::deliver_process_alert(

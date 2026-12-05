@@ -44,6 +44,8 @@ pub(crate) enum NoticeAction {
     OpenSettings,
     /// 打开设置并把当前启动修复报告记为已处理，避免重启重复打扰。
     OpenSettingsAcknowledgeRepairs,
+    /// 重新打开更新提示：下载完成或失败后恢复安装／重试入口。
+    ReopenUpdatePrompt,
 }
 
 /// 一条值得注意的事件。漏斗不认事件文本里的关键字:来源标注一律问

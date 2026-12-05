@@ -446,6 +446,8 @@ pub(crate) struct AppRoot {
     update_install_resume: Option<crate::update_check::UpdateCheckResult>,
     /// 模态占用期间排队的更新结果：提示真正打开前不得写入 prompted。
     pending_update_prompt: Option<crate::update_check::UpdateCheckResult>,
+    /// 最近一次打开过的更新提示结果：下载完成通知据此重开安装入口。
+    last_update_result: Option<crate::update_check::UpdateCheckResult>,
     /// 测试注入的预约端口：只写待定文件，绕过分发形态检查。
     #[cfg(all(test, feature = "gpui-test-support"))]
     update_install_arm_for_test: Option<update_install::UpdateInstallArmHook>,
@@ -1125,6 +1127,7 @@ impl AppRoot {
             update_install: None,
             update_install_resume: None,
             pending_update_prompt: None,
+            last_update_result: None,
             #[cfg(all(test, feature = "gpui-test-support"))]
             update_install_arm_for_test: None,
             #[cfg(all(test, feature = "gpui-test-support"))]

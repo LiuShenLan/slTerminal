@@ -372,6 +372,7 @@ fn update_prompt_queues_while_modal_is_active_and_marks_only_after_opening(
 #[gpui::test]
 fn update_prompt_shows_download_progress_and_cancel_returns_to_available(cx: &mut TestAppContext) {
     crate::update_download::reset_session();
+    crate::notify::reset_in_app_notices_for_test();
     let (root, mut window, _state) = open_root(cx);
     let result = update_result();
     let asset = result.asset.clone().unwrap();
@@ -426,6 +427,140 @@ fn update_prompt_shows_download_progress_and_cancel_returns_to_available(cx: &mu
             crate::update_download::DownloadStatus::Absent
         ),
         "取消必须作废下载会话"
+    );
+    root.update(cx, |root, cx| root.poll_in_app_notices(cx));
+    let settled = root.read_with(cx, |root, _| {
+        root.in_app_notices
+            .iter()
+            .any(|notice| notice.action == Some(crate::notify::NoticeAction::ReopenUpdatePrompt))
+    });
+    assert!(!settled, "用户取消不得产生完成回执通知");
+    crate::update_download::reset_session();
+}
+
+/// 提示关闭后下载完成：应用内通知保留可安装事实并可重开安装提示。
+#[gpui::test]
+fn download_completion_after_prompt_closed_notifies_and_reopens_install_prompt(
+    cx: &mut TestAppContext,
+) {
+    crate::update_download::reset_session();
+    crate::notify::reset_in_app_notices_for_test();
+    let (root, mut window, _state) = open_root(cx);
+    let result = update_result();
+    let asset = result.asset.clone().unwrap();
+    crate::update_download::set_status_for_test(
+        &asset,
+        crate::update_download::DownloadStatus::Downloading {
+            downloaded: 10,
+            total: Some(100),
+        },
+    );
+    window.update(|window, cx| {
+        root.update(cx, |root, cx| root.on_update_available(result, window, cx));
+    });
+    draw_frame(&mut window);
+    let remind = window.debug_bounds("update-remind").unwrap();
+    window.simulate_click(remind.center(), Modifiers::default());
+    draw_frame(&mut window);
+    assert!(
+        window.debug_bounds("update-prompt").is_none(),
+        "稍后提醒必须关闭提示面"
+    );
+
+    crate::update_download::set_status_for_test(
+        &asset,
+        crate::update_download::DownloadStatus::Ready {
+            path: std::path::PathBuf::from("D:/updates/installer.exe"),
+            bytes: 1024,
+        },
+    );
+    window.update(|_, cx| {
+        root.update(cx, |root, cx| root.finish_update_download(asset, cx));
+    });
+    root.update(cx, |root, cx| root.poll_in_app_notices(cx));
+    draw_frame(&mut window);
+    let notices = root.read_with(cx, |root, _| {
+        root.in_app_notices
+            .iter()
+            .map(|notice| (notice.action, notice.severity))
+            .collect::<Vec<_>>()
+    });
+    assert!(
+        notices.contains(&(
+            Some(crate::notify::NoticeAction::ReopenUpdatePrompt),
+            AlertSeverity::Info
+        )),
+        "完成回执必须进入应用内通知并带重开入口: {notices:?}"
+    );
+    let action = window
+        .debug_bounds("in-app-notice-action")
+        .expect("通知必须渲染动作入口");
+    window.simulate_click(action.center(), Modifiers::default());
+    draw_frame(&mut window);
+    assert!(
+        window.debug_bounds("update-prompt").is_some(),
+        "通知动作必须重开更新提示"
+    );
+    assert!(
+        window.debug_bounds("update-install").is_some(),
+        "重开必须直接到达可安装阶段"
+    );
+    crate::update_download::reset_session();
+}
+
+/// 提示关闭后下载失败：警告通知带重试入口，重开落在失败阶段。
+#[gpui::test]
+fn download_failure_after_prompt_closed_notifies_and_reopens_retry(cx: &mut TestAppContext) {
+    crate::update_download::reset_session();
+    crate::notify::reset_in_app_notices_for_test();
+    let (root, mut window, _state) = open_root(cx);
+    let result = update_result();
+    let asset = result.asset.clone().unwrap();
+    crate::update_download::set_status_for_test(
+        &asset,
+        crate::update_download::DownloadStatus::Downloading {
+            downloaded: 10,
+            total: Some(100),
+        },
+    );
+    window.update(|window, cx| {
+        root.update(cx, |root, cx| root.on_update_available(result, window, cx));
+    });
+    draw_frame(&mut window);
+    let remind = window.debug_bounds("update-remind").unwrap();
+    window.simulate_click(remind.center(), Modifiers::default());
+    draw_frame(&mut window);
+
+    crate::update_download::set_status_for_test(
+        &asset,
+        crate::update_download::DownloadStatus::Failed("network down".to_owned()),
+    );
+    window.update(|_, cx| {
+        root.update(cx, |root, cx| root.finish_update_download(asset, cx));
+    });
+    root.update(cx, |root, cx| root.poll_in_app_notices(cx));
+    draw_frame(&mut window);
+    let notices = root.read_with(cx, |root, _| {
+        root.in_app_notices
+            .iter()
+            .map(|notice| (notice.action, notice.severity))
+            .collect::<Vec<_>>()
+    });
+    assert!(
+        notices.contains(&(
+            Some(crate::notify::NoticeAction::ReopenUpdatePrompt),
+            AlertSeverity::Warning
+        )),
+        "失败回执必须进入应用内通知并提供重试入口: {notices:?}"
+    );
+    let action = window
+        .debug_bounds("in-app-notice-action")
+        .expect("通知必须渲染动作入口");
+    window.simulate_click(action.center(), Modifiers::default());
+    draw_frame(&mut window);
+    assert!(
+        window.debug_bounds("update-retry").is_some(),
+        "重开失败下载必须提供重试"
     );
     crate::update_download::reset_session();
 }

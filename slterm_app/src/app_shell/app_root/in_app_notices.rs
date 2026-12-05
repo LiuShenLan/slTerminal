@@ -187,6 +187,9 @@ impl AppRoot {
                                 | NoticeAction::OpenSettingsAcknowledgeRepairs => {
                                     language.text(crate::i18n::Message::NotifyOpenSettings)
                                 }
+                                NoticeAction::ReopenUpdatePrompt => {
+                                    language.text(crate::i18n::Message::NotifyShowUpdate)
+                                }
                             };
                             element.child(
                                 div()
@@ -219,6 +222,15 @@ impl AppRoot {
                                                         );
                                                     }
                                                 }
+                                                NoticeAction::ReopenUpdatePrompt => {
+                                                    if let Some(result) =
+                                                        root.last_update_result.clone()
+                                                    {
+                                                        root.on_update_available(
+                                                            result, window, cx,
+                                                        );
+                                                    }
+                                                }
                                             }
                                             root.dismiss_in_app_notice(id, cx);
                                         },
@@ -234,6 +246,15 @@ impl AppRoot {
                                                     {
                                                         log::warn!(
                                                             "通知动作打开设置失败: {error:?}"
+                                                        );
+                                                    }
+                                                }
+                                                NoticeAction::ReopenUpdatePrompt => {
+                                                    if let Some(result) =
+                                                        root.last_update_result.clone()
+                                                    {
+                                                        root.on_update_available(
+                                                            result, window, cx,
                                                         );
                                                     }
                                                 }
