@@ -8,43 +8,9 @@ use gpui::{
 use gpui_component::ActiveTheme as _;
 
 use super::command_registry::{CommandId, CommandRegistry, ShortcutGroup};
-use super::keybind_config::{KeybindRecording, KeybindRuntime, RecordingError};
+use super::keybind_config::{KeybindRecording, KeybindRuntime, RecordingError, display_keystroke};
 use super::settings_overlay::SettingsView;
 use crate::i18n::Message;
-
-/// 默认键位字符串转显示格式：修饰键与命名键固定写法，其余首字母大写。
-pub(super) fn display_keystroke(raw: &str) -> String {
-    raw.split('-')
-        .map(|part| match part {
-            "ctrl" => "Ctrl".to_owned(),
-            "shift" => "Shift".to_owned(),
-            "alt" => "Alt".to_owned(),
-            "meta" => "Meta".to_owned(),
-            "up" => "Up".to_owned(),
-            "down" => "Down".to_owned(),
-            "left" => "Left".to_owned(),
-            "right" => "Right".to_owned(),
-            "home" => "Home".to_owned(),
-            "end" => "End".to_owned(),
-            "enter" => "Enter".to_owned(),
-            "escape" => "Esc".to_owned(),
-            "tab" => "Tab".to_owned(),
-            "space" => "Space".to_owned(),
-            "pageup" => "PageUp".to_owned(),
-            "pagedown" => "PageDown".to_owned(),
-            "backspace" => "Backspace".to_owned(),
-            "delete" => "Delete".to_owned(),
-            other => {
-                let mut chars = other.chars();
-                match chars.next() {
-                    Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
-                    None => String::new(),
-                }
-            }
-        })
-        .collect::<Vec<_>>()
-        .join("+")
-}
 
 const fn group_slug(group: ShortcutGroup) -> &'static str {
     match group {
@@ -358,12 +324,17 @@ impl SettingsView {
 
 #[cfg(test)]
 mod shortcut_display_tests {
-    use super::display_keystroke;
+    use super::super::keybind_config::display_keystroke;
 
     #[test]
     fn keystrokes_display_with_stable_modifier_order_and_names() {
         assert_eq!(display_keystroke("ctrl-shift-t"), "Ctrl+Shift+T");
         assert_eq!(display_keystroke("ctrl-,"), "Ctrl+,");
+        assert_eq!(
+            display_keystroke("ctrl--"),
+            "Ctrl+-",
+            "减号键不得显示成空段"
+        );
         assert_eq!(display_keystroke("shift-f10"), "Shift+F10");
         assert_eq!(display_keystroke("pageup"), "PageUp");
         assert_eq!(display_keystroke("escape"), "Esc");

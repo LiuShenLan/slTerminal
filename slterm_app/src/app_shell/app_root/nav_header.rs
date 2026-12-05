@@ -11,6 +11,8 @@ use gpui_component::ActiveTheme as _;
 use gpui_component::input::{InputEvent, InputState};
 use slterm_workspace::SideViewId;
 
+use super::command_registry::CommandId;
+use super::keybind_config::current_keybinds;
 use super::side_view::SideView;
 use crate::i18n::Message;
 
@@ -156,6 +158,9 @@ pub(super) fn nav_empty_state(
     cx: &mut Context<'_, SideView>,
 ) -> AnyElement {
     let _ = window;
+    let hint = current_keybinds(cx)
+        .first_display_combo(CommandId::AddProject)
+        .map(|combo| language.format(Message::SidebarNavAddProjectHint, &[("shortcut", &combo)]));
     super::sidebar_ui::empty_state_container(cx)
         .id("nav-empty")
         .debug_selector(|| "nav-empty".to_owned())
@@ -190,11 +195,13 @@ pub(super) fn nav_empty_state(
                 )
                 .child(language.text(Message::SidebarNavAddProject)),
         )
-        .child(
-            div()
-                .debug_selector(|| "nav-empty-hint".to_owned())
-                .text_xs()
-                .child(language.text(Message::SidebarNavAddProjectHint)),
-        )
+        .when_some(hint, |container, hint| {
+            container.child(
+                div()
+                    .debug_selector(|| "nav-empty-hint".to_owned())
+                    .text_xs()
+                    .child(hint),
+            )
+        })
         .into_any_element()
 }

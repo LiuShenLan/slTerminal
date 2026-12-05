@@ -1108,6 +1108,37 @@ fn nav_empty_state_offers_add_entry_and_shortcut_hint(cx: &mut TestAppContext) {
     }));
 }
 
+/// 空态快捷键提示只显示当前生效绑定；解绑后不再展示任何键位。
+#[gpui::test]
+fn nav_empty_state_hides_shortcut_hint_after_unbind(cx: &mut TestAppContext) {
+    use super::super::keybind_config::{KeybindConfig, KeybindRuntime};
+
+    let (root, mut window, _) = open_root(cx);
+    cx.set_global(KeybindRuntime {
+        config: KeybindConfig::from_pairs(&[(
+            "unbound".to_owned(),
+            "unbind:command.add-project".to_owned(),
+        )]),
+        ..Default::default()
+    });
+    draw_frame(&mut window);
+    assert!(
+        window.debug_bounds("nav-empty").is_some(),
+        "无项目时导航必须显示空态"
+    );
+    assert!(
+        window.debug_bounds("nav-empty-add").is_some(),
+        "解绑快捷键不隐藏添加项目入口"
+    );
+    assert!(
+        window.debug_bounds("nav-empty-hint").is_none(),
+        "解绑后不得继续提示默认键位"
+    );
+    assert!(root.read_with(cx, |root, _| {
+        root.snapshot().registry().projects().is_empty()
+    }));
+}
+
 /// 添加项目走原生目录选择与真实解析，只建空项目并激活。
 #[gpui::test]
 fn add_project_command_picks_directory_and_activates_empty_project(cx: &mut TestAppContext) {

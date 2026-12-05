@@ -42,6 +42,48 @@ fn target_generation(root: &Entity<AppRoot>, cx: &TestAppContext, terminal: &str
     })
 }
 
+/// 退出横幅的重连提示随绑定变化：默认可见，解绑后隐藏。
+#[gpui::test]
+fn exited_banner_hides_reconnect_shortcut_after_unbind(cx: &mut TestAppContext) {
+    use super::super::keybind_config::{KeybindConfig, KeybindRuntime};
+
+    let (root, mut window, _state) = open_root(cx);
+    add_project(&root, &mut window, PROJECT_A, "D:/work/a");
+    new_terminal(&root, &mut window, PROJECT_A, GROUP_A, TERMINAL_A);
+    let entity = terminal_entity(&root, cx, PROJECT_A, TERMINAL_A);
+    mark_exited(&mut window, &entity);
+    draw_frame(&mut window);
+    assert!(
+        window
+            .debug_bounds("slterm-terminal-reconnect-shortcut")
+            .is_some(),
+        "默认绑定存在时必须显示重连提示"
+    );
+
+    cx.set_global(KeybindRuntime {
+        config: KeybindConfig::from_pairs(&[(
+            "unbound".to_owned(),
+            "unbind:command.reconnect-terminal".to_owned(),
+        )]),
+        ..Default::default()
+    });
+    window.update(|_, cx| {
+        entity.update(cx, |_, cx| cx.notify());
+    });
+    window.run_until_parked();
+    draw_frame(&mut window);
+    assert!(
+        window.debug_bounds("slterm-terminal-reconnect").is_some(),
+        "解绑快捷键不隐藏重连按钮"
+    );
+    assert!(
+        window
+            .debug_bounds("slterm-terminal-reconnect-shortcut")
+            .is_none(),
+        "解绑后不得继续提示默认键位"
+    );
+}
+
 #[gpui::test]
 fn exited_terminal_banner_reconnects_through_the_shared_chain(cx: &mut TestAppContext) {
     let (root, mut window, _state) = open_root(cx);

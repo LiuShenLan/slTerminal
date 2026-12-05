@@ -81,6 +81,13 @@ impl KeybindConfig {
         }
     }
 
+    /// 首个生效组合的显示文本；解绑或无绑定返回 None。
+    pub(crate) fn first_display_combo(&self, id: CommandId) -> Option<String> {
+        self.effective_combos(id)
+            .first()
+            .map(|combo| display_keystroke(combo))
+    }
+
     /// 是否存在生效的用户覆盖（含解绑）；坏行不算定制。
     pub(crate) fn is_customized(&self, id: CommandId) -> bool {
         self.rows.iter().any(|(combo, action)| {
@@ -229,6 +236,63 @@ impl KeybindConfig {
         self.rows
             .retain(|(row_combo, row_action)| row_combo != combo || row_action != action);
     }
+}
+
+/// 默认键位字符串转显示格式：修饰键与命名键固定写法，其余首字母大写。
+///
+/// `-` 是组合分隔符，减号键写作 `ctrl--`；连续空段折叠为一个 `-` 键。
+pub(crate) fn display_keystroke(raw: &str) -> String {
+    let mut parts = Vec::new();
+    let mut skip_empty = false;
+    for part in raw.split('-') {
+        if part.is_empty() {
+            if !skip_empty {
+                parts.push("-".to_owned());
+                skip_empty = true;
+            }
+            continue;
+        }
+        skip_empty = false;
+        parts.push(display_part(part));
+    }
+    parts.join("+")
+}
+
+fn display_part(part: &str) -> String {
+    match part {
+        "ctrl" => "Ctrl".to_owned(),
+        "shift" => "Shift".to_owned(),
+        "alt" => "Alt".to_owned(),
+        "meta" => "Meta".to_owned(),
+        "up" => "Up".to_owned(),
+        "down" => "Down".to_owned(),
+        "left" => "Left".to_owned(),
+        "right" => "Right".to_owned(),
+        "home" => "Home".to_owned(),
+        "end" => "End".to_owned(),
+        "enter" => "Enter".to_owned(),
+        "escape" => "Esc".to_owned(),
+        "tab" => "Tab".to_owned(),
+        "space" => "Space".to_owned(),
+        "pageup" => "PageUp".to_owned(),
+        "pagedown" => "PageDown".to_owned(),
+        "backspace" => "Backspace".to_owned(),
+        "delete" => "Delete".to_owned(),
+        other => {
+            let mut chars = other.chars();
+            match chars.next() {
+                Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
+                None => String::new(),
+            }
+        }
+    }
+}
+
+/// 当前生效键位配置；运行期尚未初始化时回退空覆盖（即目录默认）。
+pub(crate) fn current_keybinds(cx: &App) -> KeybindConfig {
+    cx.try_global::<KeybindRuntime>()
+        .map(|runtime| runtime.config.clone())
+        .unwrap_or_default()
 }
 
 /// 组合必须是非空键名结尾的完整键位；修饰键单独结尾不算。

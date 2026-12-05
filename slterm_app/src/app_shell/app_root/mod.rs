@@ -13,7 +13,7 @@ mod build_directory_notice;
 pub(crate) mod close_coordinator;
 mod close_decision;
 mod close_failure;
-mod command_registry;
+pub(crate) mod command_registry;
 mod commands;
 mod commit;
 mod encoding_prompt;

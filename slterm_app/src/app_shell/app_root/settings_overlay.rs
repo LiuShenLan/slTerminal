@@ -25,10 +25,11 @@ use crate::ai_hook::draft_host::HooksDraftOwner;
 use super::AppRoot;
 use super::commands::AppRootError;
 use super::focus_manager::{FocusRegistration, FocusToken};
+use super::keybind_config::current_keybinds;
 use super::panel_host::PanelContent;
 use super::settings_controls::{
     FIELDS, PathRule, SettingsControl, SettingsFieldUi, fields_for_page, path_rule, path_shape_ok,
-    path_target_allowed, typed_value,
+    path_target_allowed, typed_value, ui_scale_description,
 };
 use crate::settings_state::{
     SettingsPageId, SettingsViewState, SettingsViewStateStore, theme_field_followups,
@@ -1176,11 +1177,16 @@ impl SettingsView {
                             .child(language.text(field.label)),
                     )
                     .when_some(field.description, |element, description| {
+                        let text = if key == "ui_scale" {
+                            ui_scale_description(language, &current_keybinds(cx))
+                        } else {
+                            language.text(description).to_owned()
+                        };
                         element.child(
                             div()
                                 .text_xs()
                                 .text_color(cx.theme().muted_foreground)
-                                .child(language.text(description)),
+                                .child(text),
                         )
                     })
                     .when(matches!(key, "font_size" | "editor_font_size"), |element| {

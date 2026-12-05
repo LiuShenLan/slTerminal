@@ -8,8 +8,11 @@ use slterm_settings::SettingsKeyDef;
 use slterm_settings::json::Value;
 use slterm_settings::keys::SettingsValueType;
 
-use crate::i18n::Message;
+use crate::i18n::{Message, UiLanguage};
 use crate::settings_state::SettingsPageId;
+
+use super::command_registry::CommandId;
+use super::keybind_config::KeybindConfig;
 
 /// 一个选项的展示文案；`None` = 直接显示存储值（主题名、语言专名）。
 pub(super) struct ChoiceOption {
@@ -45,6 +48,29 @@ pub(super) struct SettingsFieldUi {
     pub label: Message,
     pub description: Option<Message>,
     pub control: SettingsControl,
+}
+
+/// 界面缩放字段描述：列出缩放命令当前生效键位；全部解绑时使用无键位文案。
+pub(super) fn ui_scale_description(language: UiLanguage, keybinds: &KeybindConfig) -> String {
+    let shortcuts = [
+        CommandId::ZoomUiIn,
+        CommandId::ZoomUiOut,
+        CommandId::ZoomUiReset,
+    ]
+    .into_iter()
+    .filter_map(|id| keybinds.first_display_combo(id))
+    .collect::<Vec<_>>()
+    .join(" / ");
+    if shortcuts.is_empty() {
+        language
+            .text(Message::SettingsAppearanceUiScaleDescriptionNoShortcut)
+            .to_owned()
+    } else {
+        language.format(
+            Message::SettingsAppearanceUiScaleDescription,
+            &[("shortcuts", &shortcuts)],
+        )
+    }
 }
 
 /// 路径类文本字段的真实目标约束；注册表只校验类型与非空，语义在这里。

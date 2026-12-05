@@ -58,6 +58,74 @@ fn keybind_config_applies_override_extra_and_unbind_rows() {
     assert_eq!(round_trip.pairs(), config.pairs());
 }
 
+/// 提示键位取首个生效组合：默认、覆盖与解绑依次跟随用户键位。
+#[test]
+fn first_display_combo_follows_default_override_and_unbind() {
+    let defaults = KeybindConfig::default();
+    assert_eq!(
+        defaults
+            .first_display_combo(CommandId::AddProject)
+            .as_deref(),
+        Some("Ctrl+Alt+O"),
+        "无覆盖时使用目录默认键位"
+    );
+    assert_eq!(
+        defaults
+            .first_display_combo(CommandId::ReconnectTerminal)
+            .as_deref(),
+        Some("Ctrl+Shift+R"),
+        "无覆盖时使用目录默认键位"
+    );
+
+    let overridden = KeybindConfig::from_pairs(&pairs(&[("ctrl-alt-p", "command.add-project")]));
+    assert_eq!(
+        overridden
+            .first_display_combo(CommandId::AddProject)
+            .as_deref(),
+        Some("Ctrl+Alt+P"),
+        "用户覆盖必须立即反映到提示键位"
+    );
+
+    let unbound =
+        KeybindConfig::from_pairs(&pairs(&[("unbound", "unbind:command.reconnect-terminal")]));
+    assert_eq!(
+        unbound.first_display_combo(CommandId::ReconnectTerminal),
+        None,
+        "解绑后不得继续提示默认键位"
+    );
+}
+
+/// 界面缩放字段描述随缩放命令绑定变化；全部解绑后不提示任何键位。
+#[test]
+fn ui_scale_description_follows_zoom_keybindings() {
+    use crate::i18n::UiLanguage;
+
+    let defaults = KeybindConfig::default();
+    let text = super::super::settings_controls::ui_scale_description(UiLanguage::EnUs, &defaults);
+    assert!(
+        text.ends_with("shortcuts: Ctrl+= / Ctrl+- / Ctrl+0."),
+        "默认描述必须列出三个命令的默认键位: {text}"
+    );
+
+    let overridden = KeybindConfig::from_pairs(&pairs(&[("ctrl-shift-=", "command.zoom-ui-in")]));
+    let text = super::super::settings_controls::ui_scale_description(UiLanguage::EnUs, &overridden);
+    assert!(
+        text.ends_with("shortcuts: Ctrl+Shift+= / Ctrl+- / Ctrl+0."),
+        "覆盖后必须使用新键位: {text}"
+    );
+
+    let unbound = KeybindConfig::from_pairs(&pairs(&[
+        ("unbound", "unbind:command.zoom-ui-in"),
+        ("unbound", "unbind:command.zoom-ui-out"),
+        ("unbound", "unbind:command.zoom-ui-reset"),
+    ]));
+    let text = super::super::settings_controls::ui_scale_description(UiLanguage::EnUs, &unbound);
+    assert!(
+        !text.contains("Ctrl") && !text.contains("shortcuts:"),
+        "全部解绑后不得提示任何键位: {text}"
+    );
+}
+
 /// 未知命令与非法组合不生效，但必须留在坏值清单与持久对表中。
 #[test]
 fn keybind_config_keeps_invalid_rows_for_explicit_repair() {
@@ -436,9 +504,7 @@ fn menu_labels_show_effective_shortcuts() {
     let language = UiLanguage::EnUs;
     let keybinds = KeybindConfig::from_pairs(&pairs(&[]));
     let shortcut = keybinds
-        .effective_combos(CommandId::ReconnectTerminal)
-        .first()
-        .map(|combo| super::super::settings_shortcuts_page::display_keystroke(combo))
+        .first_display_combo(CommandId::ReconnectTerminal)
         .expect("重连命令必须有默认绑定");
     assert_eq!(
         super::super::menu_shortcuts::shortcut_label(

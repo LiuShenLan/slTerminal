@@ -46,6 +46,8 @@ use super::mouse_protocol;
 use super::registry::TerminalBinding;
 use super::session;
 use super::{KEY_CONTEXT, TerminalBackTab, TerminalTab};
+use crate::app_shell::app_root::command_registry::CommandId;
+use crate::app_shell::app_root::keybind_config::current_keybinds;
 use crate::app_shell::config::Settings;
 use crate::i18n::Message;
 use typography::{CELL_WIDTH_MODE, FONT_OFFSET, mono_font};
@@ -1727,6 +1729,14 @@ impl Render for TerminalView {
                     .try_global::<Settings>()
                     .map(|settings| settings.language)
                     .unwrap_or_else(|| Settings::default().language);
+                let reconnect_shortcut = current_keybinds(cx)
+                    .first_display_combo(CommandId::ReconnectTerminal)
+                    .map(|shortcut| {
+                        language.format(
+                            Message::TerminalReconnectShortcut,
+                            &[("shortcut", &shortcut)],
+                        )
+                    });
                 let view = cx.entity();
                 bottom_stack = bottom_stack.child(
                     div()
@@ -1760,12 +1770,16 @@ impl Render for TerminalView {
                                     });
                                 }),
                         )
-                        .child(
-                            div()
-                                .debug_selector(|| "slterm-terminal-reconnect-shortcut".to_owned())
-                                .text_color(self.palette.dim_foreground)
-                                .child(language.text(Message::TerminalReconnectShortcut)),
-                        ),
+                        .when_some(reconnect_shortcut, |row, shortcut| {
+                            row.child(
+                                div()
+                                    .debug_selector(|| {
+                                        "slterm-terminal-reconnect-shortcut".to_owned()
+                                    })
+                                    .text_color(self.palette.dim_foreground)
+                                    .child(shortcut),
+                            )
+                        }),
                 );
             }
             root = root.child(bottom_stack);
