@@ -15,23 +15,19 @@ use crate::app_shell::theme::SidebarColors as _;
 /// 分组标题与行列表；折叠标题可点击切换。
 pub(in crate::app_shell::app_root) fn render_commit(
     view: &mut SideView,
-    window: &mut gpui::Window,
+    _window: &mut gpui::Window,
     cx: &mut Context<'_, SideView>,
 ) -> AnyElement {
     let scroll_handle = view.commit_scroll_handle().cloned();
     let Some(runtime) = &view.commit else {
-        return super::super::explorer::render_no_ready_root(
-            view,
+        return super::super::explorer::no_ready_root_element(
             slterm_workspace::SideViewId::Commit,
-            window,
             cx,
         );
     };
     let Some(scroll_handle) = scroll_handle else {
-        return super::super::explorer::render_no_ready_root(
-            view,
+        return super::super::explorer::no_ready_root_element(
             slterm_workspace::SideViewId::Commit,
-            window,
             cx,
         );
     };

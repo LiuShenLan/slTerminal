@@ -146,6 +146,17 @@ fn nav_filter_hides_non_matching_rows_and_shows_a_typed_empty_state(cx: &mut Tes
         "无结果必须显示 typed 空态"
     );
     assert!(window.debug_bounds("nav-project-0").is_none());
+    assert!(
+        window.debug_bounds("nav-filter-clear").is_some(),
+        "无匹配必须提供清除动作"
+    );
+    let clear = window.debug_bounds("nav-filter-clear").unwrap();
+    window.simulate_click(clear.center(), Modifiers::default());
+    draw_frame(&mut window);
+    assert!(
+        window.debug_bounds("nav-filter-empty").is_none(),
+        "清除过滤后行必须恢复"
+    );
 
     set_nav_filter(&root, &mut window, cx, "");
     for index in 0..3 {

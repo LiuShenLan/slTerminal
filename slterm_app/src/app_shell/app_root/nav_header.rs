@@ -39,7 +39,43 @@ pub(super) fn nav_filter_empty_state(
             cx,
         ))
         .child(language.text(Message::SidebarNavFilterEmpty))
+        .child(
+            div()
+                .id("nav-filter-clear")
+                .debug_selector(|| "nav-filter-clear".to_owned())
+                .px_2()
+                .py_1()
+                .rounded_md()
+                .cursor_pointer()
+                .border_1()
+                .border_color(cx.theme().border)
+                .text_color(cx.theme().foreground)
+                .aria_label(language.text(Message::NavFilterClear))
+                .hover(|element| element.bg(cx.theme().sidebar_hover_bg()))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|view, _, window, cx| view.nav_clear_filter(window, cx)),
+                )
+                .child(language.text(Message::NavFilterClear)),
+        )
         .into_any_element()
+}
+
+impl SideView {
+    /// 清除导航过滤：输入框与查询同步复位，不关闭视图。
+    pub(super) fn nav_clear_filter(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        let input = self
+            .nav
+            .as_ref()
+            .and_then(|runtime| runtime.filter.as_ref())
+            .map(|filter| filter.input.clone());
+        if let Some(input) = input {
+            input.update(cx, |state, cx| {
+                state.set_value(String::new(), window, cx);
+            });
+        }
+        self.nav_set_filter(String::new(), cx);
+    }
 }
 
 impl SideView {

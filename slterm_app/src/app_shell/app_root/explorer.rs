@@ -28,8 +28,8 @@ mod ops;
 mod render;
 
 pub(crate) use render::{
-    render_explorer, render_explorer_delete_confirm, render_explorer_paste_dialog,
-    render_no_ready_root,
+    no_ready_root_element, render_explorer, render_explorer_delete_confirm,
+    render_explorer_paste_dialog,
 };
 
 gpui::actions!(

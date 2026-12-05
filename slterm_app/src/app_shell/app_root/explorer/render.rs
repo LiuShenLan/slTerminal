@@ -28,10 +28,10 @@ pub(crate) fn render_explorer(
         }
     }
     let Some(runtime) = &view.explorer else {
-        return render_no_ready_root(view, slterm_workspace::SideViewId::Explorer, window, cx);
+        return no_ready_root_element(slterm_workspace::SideViewId::Explorer, cx);
     };
     let Some(scroll_handle) = scroll_handle else {
-        return render_no_ready_root(view, slterm_workspace::SideViewId::Explorer, window, cx);
+        return no_ready_root_element(slterm_workspace::SideViewId::Explorer, cx);
     };
     let root = runtime.tree.root_path().clone();
     let show_ignored_now = runtime.show_ignored;
@@ -99,18 +99,25 @@ pub(crate) fn render_explorer(
         .track_scroll(&scroll_handle)
         .text_sm();
     if let Some(error) = error {
-        let message = match error {
-            ExplorerError::RootUnavailable => Message::ExplorerErrorRootUnavailable,
-            ExplorerError::DirectoryRead => Message::ExplorerErrorDirectoryRead,
-        };
-        list = list.child(
-            div()
-                .px_2()
-                .py_1()
-                .text_color(cx.theme().muted_foreground)
-                .debug_selector(|| "explorer-error".to_owned())
-                .child(language.text(message)),
-        );
+        match error {
+            ExplorerError::RootUnavailable => {
+                // 根不可用必须给出 typed 说明与真实动作，不只一行文本。
+                list = list.child(no_ready_root_element(
+                    slterm_workspace::SideViewId::Explorer,
+                    cx,
+                ));
+            }
+            ExplorerError::DirectoryRead => {
+                list = list.child(
+                    div()
+                        .px_2()
+                        .py_1()
+                        .text_color(cx.theme().muted_foreground)
+                        .debug_selector(|| "explorer-error".to_owned())
+                        .child(language.text(Message::ExplorerErrorDirectoryRead)),
+                );
+            }
+        }
     }
     if index_building {
         list = list.child(
@@ -517,10 +524,8 @@ pub(crate) fn render_explorer(
 }
 
 /// 无就绪根：typed 说明与去导航／刷新两个真实入口。
-pub(crate) fn render_no_ready_root(
-    _view: &mut SideView,
+pub(crate) fn no_ready_root_element(
     id: slterm_workspace::SideViewId,
-    _window: &mut Window,
     cx: &mut Context<'_, SideView>,
 ) -> AnyElement {
     let language = cx.global::<crate::app_shell::config::Settings>().language;

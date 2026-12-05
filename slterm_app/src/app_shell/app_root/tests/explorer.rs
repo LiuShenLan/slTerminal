@@ -1787,13 +1787,16 @@ fn explorer_filter_index_finds_nested_files_and_keeps_ancestors(cx: &mut TestApp
         "有命中时不得显示无匹配空态"
     );
 
-    let clear = window
-        .debug_bounds("explorer-filter-clear")
-        .or_else(|| window.debug_bounds("explorer-filter-input"));
-    assert!(clear.is_some(), "过滤入口必须可见");
+    assert!(
+        window.debug_bounds("explorer-filter-input").is_some(),
+        "过滤入口必须可见"
+    );
     window.update(|window, cx| {
-        explorer.update(cx, |view, cx| view.explorer_clear_filter(window, cx));
+        if let Some(handle) = explorer.read(cx).focus_handle.clone() {
+            window.focus(&handle, cx);
+        }
     });
+    window.simulate_keystrokes("escape");
     window.run_until_parked();
     draw_frame(&mut window);
     assert!(
@@ -1909,4 +1912,45 @@ fn explorer_filter_index_failure_offers_retry(cx: &mut TestAppContext) {
         );
         std::thread::sleep(std::time::Duration::from_millis(25));
     }
+}
+
+/// 根读取失败时同样显示带动作的统一空态，而不是一行错误文本。
+#[gpui::test]
+fn explorer_root_read_failure_renders_actionable_empty_state(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let project = temp.path().join("root-error");
+    std::fs::create_dir_all(&project).unwrap();
+    std::fs::write(project.join("note.txt"), "body").unwrap();
+    let (root, mut window, _) = open_root(cx);
+    add_project(&root, &mut window, PROJECT_A, project.to_str().unwrap());
+    let explorer = open_explorer(&root, &mut window, cx);
+    wait_explorer(&mut window);
+
+    std::fs::remove_dir_all(&project).unwrap();
+    window.update(|window, cx| {
+        explorer.update(cx, |view, cx| view.explorer_refresh_selected(window, cx));
+    });
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
+    loop {
+        window.run_until_parked();
+        draw_frame(&mut window);
+        if window.debug_bounds("explorer-no-ready-root").is_some() {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "根读取失败必须显示可行动空态"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+    assert!(
+        window.debug_bounds("explorer-no-ready-root-nav").is_some(),
+        "根读取失败必须提供去导航动作"
+    );
+    assert!(
+        window
+            .debug_bounds("explorer-no-ready-root-refresh")
+            .is_some(),
+        "根读取失败必须提供刷新动作"
+    );
 }
