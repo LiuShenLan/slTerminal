@@ -944,7 +944,11 @@ impl AppRoot {
                 match self.raw_terminal_title(*project_id, *terminal_id, cx) {
                     Some(raw) => {
                         let title = sanitize_title(&raw, TITLE_DISPLAY_LIMIT);
-                        if title.is_empty() { fallback() } else { title }
+                        if title.is_empty() {
+                            fallback()
+                        } else {
+                            shell_path_title(&title, language).unwrap_or(title)
+                        }
                     }
                     None => fallback(),
                 }
@@ -988,6 +992,31 @@ impl AppRoot {
 
 const TITLE_DISPLAY_LIMIT: usize = 128;
 const TITLE_TOOLTIP_LIMIT: usize = 1024;
+
+/// 把 Shell 默认发送的 exe 完全路径标题归一为本地化显示名。
+///
+/// 只接受 Windows 绝对路径且 basename 命中受支持 Shell；其它 OSC 标题
+/// 原样保留。用户自定义标题在更上游已优先，不经过本函数。
+fn shell_path_title(raw: &str, language: crate::i18n::UiLanguage) -> Option<String> {
+    let text = raw.trim();
+    let bytes = text.as_bytes();
+    let absolute = (bytes.len() >= 3
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && (bytes[2] == b'\\' || bytes[2] == b'/'))
+        || text.starts_with(r"\\");
+    if !absolute {
+        return None;
+    }
+    let basename = text.rsplit(['\\', '/']).next()?.to_ascii_lowercase();
+    let message = match basename.as_str() {
+        "pwsh.exe" => Message::PanelShellPwsh,
+        "powershell.exe" => Message::PanelShellWindowsPowershell,
+        "cmd.exe" => Message::PanelShellCmd,
+        _ => return None,
+    };
+    Some(language.text(message).to_owned())
+}
 
 /// OSC/自定义标题是不可信输入：压成单行、去控制与双向控制符，并按标量值限长。
 fn sanitize_title(raw: &str, limit: usize) -> String {
@@ -1033,7 +1062,41 @@ fn sanitize_title(raw: &str, limit: usize) -> String {
 
 #[cfg(test)]
 mod title_sanitize_tests {
-    use super::sanitize_title;
+    use super::{sanitize_title, shell_path_title};
+
+    #[test]
+    fn shell_path_titles_normalize_to_localized_names() {
+        use crate::i18n::UiLanguage;
+
+        let zh = UiLanguage::ZhCn;
+        assert_eq!(
+            shell_path_title(
+                r"C:\Program Files\WindowsApps\Microsoft.PowerShell_7.7.0.0_x64__8wekyb3d8bbwe\pwsh.exe",
+                zh
+            )
+            .as_deref(),
+            Some("PowerShell")
+        );
+        assert_eq!(
+            shell_path_title(
+                r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe",
+                zh
+            )
+            .as_deref(),
+            Some("Windows PowerShell")
+        );
+        assert_eq!(
+            shell_path_title(r"C:\Windows\System32\cmd.exe", zh).as_deref(),
+            Some("命令提示符")
+        );
+        assert_eq!(shell_path_title("Claude Code", zh), None);
+        assert_eq!(shell_path_title("pwsh.exe", zh), None, "非绝对路径不归一");
+        assert_eq!(shell_path_title(r"\\server\share\notepad.exe", zh), None);
+        assert_eq!(
+            shell_path_title(r"D:\tools\pwsh.EXE", zh).as_deref(),
+            Some("PowerShell")
+        );
+    }
 
     #[test]
     fn title_is_single_line_without_controls_or_bidi_overrides() {

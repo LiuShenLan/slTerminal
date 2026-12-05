@@ -1264,6 +1264,9 @@
   },
   "panel": {
     "terminal": "Terminal {number}",
+    "shell_pwsh": "PowerShell",
+    "shell_windows_powershell": "Windows PowerShell",
+    "shell_cmd": "Command Prompt",
     "diff": "Diff: {name}",
     "git_show": "Version: {name}",
     "settings": "Settings"

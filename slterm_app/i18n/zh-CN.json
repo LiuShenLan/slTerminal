@@ -1264,6 +1264,9 @@
   },
   "panel": {
     "terminal": "终端 {number}",
+    "shell_pwsh": "PowerShell",
+    "shell_windows_powershell": "Windows PowerShell",
+    "shell_cmd": "命令提示符",
     "diff": "差异：{name}",
     "git_show": "历史版本：{name}",
     "settings": "设置"
