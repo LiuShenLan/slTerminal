@@ -25,6 +25,50 @@ FN_RE = re.compile(r"\bfn\s+([A-Za-z_][A-Za-z0-9_]*)")
 TEST_ATTR_RE = re.compile(r"#\[(?:tokio::)?test\b")
 INLINE_CODE_RE = re.compile(r"`([^`\n]+)`")
 
+# 源码内联测试模块：`#[cfg(test)]` 或 `#[cfg(all(test, ...))]` 后的 `mod ... {`。
+CFG_TEST_RE = re.compile(r"#\[cfg\((?:all\()?test\b")
+MOD_DECL_RE = re.compile(
+    r"^\s*(?:pub(?:\([^)]*\))?\s+)?mod\s+[A-Za-z_][A-Za-z0-9_]*\s*\{"
+)
+NON_CODE_LINE_RE = re.compile(r"^\s*(?:#\[|///|//!|//|/\*|\*|$)")
+LINE_COMMENT_RE = re.compile(r"//.*$")
+STRING_RE = re.compile(r'"(?:\\.|[^"\\])*"')
+CHAR_RE = re.compile(r"'(?:\\.|[^'\\])'")
+CONST_DECL_RE = re.compile(r"^\s*(?:pub(?:\([^)]*\))?\s+)?const\b")
+
+
+def code_brace_delta(line: str) -> int:
+    """去掉行注释、字符串与字符字面量后的花括号净增量。"""
+    text = LINE_COMMENT_RE.sub("", line)
+    text = STRING_RE.sub('""', text)
+    text = CHAR_RE.sub("''", text)
+    return text.count("{") - text.count("}")
+
+
+def inline_test_module_lines(lines: list[str]) -> set[int]:
+    """返回源码内联测试模块内的行号（1-based）；模块外按生产代码处理。"""
+    inside: set[int] = set()
+    pending = False
+    depth = 0
+    for line_no, line in enumerate(lines, 1):
+        if depth > 0:
+            inside.add(line_no)
+            depth = max(depth + code_brace_delta(line), 0)
+            continue
+        if pending:
+            if NON_CODE_LINE_RE.match(line):
+                continue
+            if MOD_DECL_RE.match(line):
+                pending = False
+                inside.add(line_no)
+                depth = max(code_brace_delta(line), 0)
+                continue
+            # cfg(test) 只修饰单个项而非模块：该行仍属生产区域。
+            pending = False
+        if CFG_TEST_RE.search(line):
+            pending = True
+    return inside
+
 # 合法跳过点但豁免表无法按函数名登记的例外；每条必须带理由。
 SKIP_ALLOWLIST = {}
 
@@ -72,6 +116,8 @@ def skip_sites(files: list[str]) -> list[tuple[str, int, str, str]]:
             lines = read(relative).splitlines()
         except (OSError, UnicodeDecodeError):
             continue
+        test_file = is_test_file(relative)
+        inline_lines = set() if test_file else inline_test_module_lines(lines)
         current_fn = ""
         pending_ignore: int | None = None
         for line_no, line in enumerate(lines, 1):
@@ -83,9 +129,13 @@ def skip_sites(files: list[str]) -> list[tuple[str, int, str, str]]:
                     pending_ignore = None
             if IGNORE_RE.search(line):
                 pending_ignore = line_no
+            # 注释与 const 里的环境变量名只是声明，不是运行时门控。
+            stripped = line.lstrip()
+            if stripped.startswith(("//", "/*", "*")) or CONST_DECL_RE.match(line):
+                continue
             if SKIP_MARKER_RE.search(line) or ENV_GATE_RE.search(line):
                 marker = "env" if ENV_GATE_RE.search(line) else "skip"
-                if not is_test_file(relative):
+                if not test_file and line_no not in inline_lines:
                     continue
                 sites.append((relative, line_no, current_fn, marker))
     return sites

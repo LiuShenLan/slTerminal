@@ -801,10 +801,10 @@ mod tests {
             .arg(&outside)
             .status()
             .unwrap();
-        if !status.success() {
-            eprintln!("SKIP: 当前环境无法创建 junction");
-            return;
-        }
+        assert!(
+            status.success(),
+            "目录 junction 不需要特权，测试环境必须真实创建"
+        );
 
         let result =
             super::cleanup_orphan_staged_material(&local, &std::collections::BTreeSet::new());

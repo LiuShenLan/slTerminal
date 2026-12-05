@@ -104,6 +104,75 @@ class SkipSiteTests(unittest.TestCase):
         )
         self.assertEqual(findings, [])
 
+    def test_inline_test_module_skip_is_reported(self):
+        source = (
+            "fn production() {}\n"
+            "\n"
+            "#[cfg(test)]\n"
+            "mod tests {\n"
+            "    #[test]\n"
+            "    fn inline_test() {\n"
+            "        eprintln!(\"环境缺失，跳过\");\n"
+            "    }\n"
+            "}\n"
+        )
+        findings = self.collect(
+            {"crate/src/lib.rs": source},
+            "## 条件跳过用例\n",
+        )
+        self.assertEqual(
+            findings,
+            [("crate/src/lib.rs", 7, "skip-unregistered", "inline_test (skip)")],
+        )
+
+    def test_env_name_in_comment_and_const_is_not_a_gate(self):
+        source = (
+            "#[cfg(test)]\n"
+            "mod tests {\n"
+            "    /// 显式设 `SLTERM_TEST_STORE=1` 才运行。\n"
+            "    const STORE_ENV: &str = \"SLTERM_TEST_STORE\";\n"
+            "    #[test]\n"
+            "    fn regular_test() {}\n"
+            "}\n"
+        )
+        findings = self.collect(
+            {"crate/src/lib.rs": source},
+            "## 条件跳过用例\n",
+        )
+        self.assertEqual(findings, [])
+
+    def test_registered_inline_test_module_skip_is_clean(self):
+        source = (
+            "#[cfg(all(test, feature = \"gpui-test-support\"))]\n"
+            "mod tests {\n"
+            "    #[test]\n"
+            "    fn inline_registered() {\n"
+            "        let _ = std::env::var(\"SLTERM_TEST_STORE\");\n"
+            "    }\n"
+            "}\n"
+        )
+        findings = self.collect(
+            {"crate/src/lib.rs": source},
+            "## 条件跳过用例\n- `inline_registered`\n",
+        )
+        self.assertEqual(findings, [])
+
+    def test_production_code_after_inline_tests_is_ignored(self):
+        source = (
+            "#[cfg(test)]\n"
+            "mod tests {\n"
+            "    #[test]\n"
+            "    fn checked() {}\n"
+            "}\n"
+            "\n"
+            "fn after_tests() { eprintln!(\"跳过\"); }\n"
+        )
+        findings = self.collect(
+            {"crate/src/lib.rs": source},
+            "## 条件跳过用例\n",
+        )
+        self.assertEqual(findings, [])
+
     def test_stale_allowlist_entry_is_reported(self):
         with patch.dict(registry.SKIP_ALLOWLIST, {"ghost_test": "test"}, clear=True):
             findings = self.collect({"crate/tests/a.rs": ""}, "## 条件跳过用例\n")
