@@ -459,6 +459,7 @@ fn default_shell_resolve_chain_osc_marks() {
             let done = events[event_base..]
                 .iter()
                 .any(|event| matches!(event, slterm_terminal::event::Event::CommandDone { .. }));
+            has_command_done |= done;
             let next_prompt = driven
                 .term
                 .lock()
@@ -583,6 +584,7 @@ fn pwsh_integration_script_osc_semantics() {
     // checks:调包装后的 prompt——自定义文本与 133;B 在同一返回值中保序；
     // 把返回值物理写到 stdout，分码退出便于定位断言行。
     let checks = r#"
+$global:sltermCommandStarted = $true
 $rendered = [string](prompt)
 if ($rendered -notlike '*SLTERM-USER-PROMPT*') { exit 31 }
 [Console]::Write($rendered)
