@@ -101,6 +101,7 @@ impl AppRoot {
             }
         };
         if updates.is_empty() {
+            super::events::notify_settings_no_changes(cx);
             return;
         }
         if let Err(error) = self.open_settings_import_preview(updates, window, cx) {

@@ -97,6 +97,18 @@ pub(crate) fn render_explorer(view: &mut SideView, cx: &mut Context<'_, SideView
                 .child(language.text(message)),
         );
     }
+    if rows.is_empty() && error.is_none() && runtime.reading {
+        // 读取中显示行内占位，不留无说明空白，也不冒充空目录。
+        list = list.child(
+            div()
+                .px_2()
+                .py_1()
+                .text_xs()
+                .text_color(cx.theme().muted_foreground)
+                .debug_selector(|| "explorer-loading".to_owned())
+                .child(language.text(Message::SidebarLoading)),
+        );
+    }
     if rows.is_empty() && error.is_none() && !runtime.reading {
         list = list.child(div().debug_selector(|| "explorer-empty".to_owned()).child(
             super::super::sidebar_ui::empty_state(
@@ -213,13 +225,28 @@ pub(crate) fn render_explorer(view: &mut SideView, cx: &mut Context<'_, SideView
                 Message::SidebarExplorerUnreadable,
                 &[("count", &row.unreadable.to_string())],
             );
+            let unreadable_relative = relative.clone();
             row_element = row_element.child(
                 div()
                     .px_1()
                     .text_xs()
                     .text_color(cx.theme().warning)
-                    .debug_selector(move || format!("explorer-unreadable-{relative}"))
+                    .debug_selector(move || format!("explorer-unreadable-{unreadable_relative}"))
                     .child(text),
+            );
+        }
+        if row.kind.is_directory()
+            && row.directory_status.is_none()
+            && runtime.tree.directory_status(&row.path) == DirectoryStatus::Loading
+        {
+            let loading_relative = relative.clone();
+            row_element = row_element.child(
+                div()
+                    .px_1()
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .debug_selector(move || format!("explorer-loading-{loading_relative}"))
+                    .child(language.text(Message::SidebarLoading)),
             );
         }
         if let Some(label) = status_char {
@@ -371,6 +398,12 @@ fn render_explorer_menu(
 ) -> Option<AnyElement> {
     let menu_state = view.explorer.as_ref()?.menu.as_ref()?;
     let language = cx.global::<crate::app_shell::config::Settings>().language;
+    // 任一侧栏文件操作在途：相关菜单项禁用并就近显示原因。
+    let busy = view
+        .root_handle
+        .as_ref()
+        .and_then(|root| root.upgrade())
+        .is_some_and(|root| root.read(cx).file_operations_busy());
     let mut menu = div()
         .id("explorer-menu")
         .absolute()
@@ -391,6 +424,17 @@ fn render_explorer_menu(
             let (kind, multi) = (*kind, *multi);
             let can_open =
                 matches!(kind, FileTreeEntryKind::File | FileTreeEntryKind::LinkFile) && !multi;
+            if busy {
+                menu = menu.child(
+                    div()
+                        .px_2()
+                        .py_1()
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .debug_selector(|| "explorer-menu-busy".to_owned())
+                        .child(language.text(Message::SidebarFileOperationBusy)),
+                );
+            }
             let button = |id: &'static str,
                           label: &'static str,
                           enabled: bool,
@@ -435,31 +479,31 @@ fn render_explorer_menu(
                 .child(button(
                     "explorer-menu-new-file",
                     language.text(Message::ExplorerMenuNewFile),
-                    true,
+                    !busy,
                     Box::new(|view, window, cx| view.explorer_menu_new(false, window, cx)),
                 ))
                 .child(button(
                     "explorer-menu-new-folder",
                     language.text(Message::ExplorerMenuNewFolder),
-                    true,
+                    !busy,
                     Box::new(|view, window, cx| view.explorer_menu_new(true, window, cx)),
                 ))
                 .child(button(
                     "explorer-menu-rename",
                     language.text(Message::ExplorerMenuRename),
-                    !multi,
+                    !multi && !busy,
                     Box::new(|view, window, cx| view.explorer_menu_rename(window, cx)),
                 ))
                 .child(button(
                     "explorer-menu-delete",
                     language.text(Message::ExplorerMenuDelete),
-                    true,
+                    !busy,
                     Box::new(|view, _, cx| view.explorer_menu_delete(cx)),
                 ))
                 .child(button(
                     "explorer-menu-copy",
                     language.text(Message::ExplorerMenuCopy),
-                    true,
+                    !busy,
                     Box::new(|view, _, cx| {
                         view.explorer_menu_clipboard(slterm_sidebar::FileClipboardMode::Copy, cx)
                     }),
@@ -467,7 +511,7 @@ fn render_explorer_menu(
                 .child(button(
                     "explorer-menu-cut",
                     language.text(Message::ExplorerMenuCut),
-                    true,
+                    !busy,
                     Box::new(|view, _, cx| {
                         view.explorer_menu_clipboard(slterm_sidebar::FileClipboardMode::Cut, cx)
                     }),
@@ -475,7 +519,7 @@ fn render_explorer_menu(
                 .child(button(
                     "explorer-menu-paste",
                     language.text(Message::ExplorerMenuPaste),
-                    true,
+                    !busy,
                     Box::new(|view, window, cx| view.explorer_menu_paste(window, cx)),
                 ))
                 .child(button(

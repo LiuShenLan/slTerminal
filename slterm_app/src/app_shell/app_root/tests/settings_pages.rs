@@ -437,6 +437,84 @@ fn settings_export_writes_versioned_envelope(cx: &mut TestAppContext) {
     );
 }
 
+/// 导入文件没有任何可应用字段时必须明确提示，不静默返回。
+#[gpui::test]
+fn settings_import_without_changes_notifies(cx: &mut TestAppContext) {
+    use crate::platform::windows_integration::FakeWindowsIntegration;
+    use std::sync::Arc;
+
+    crate::notify::reset_in_app_notices_for_test();
+    let temp = tempfile::tempdir().unwrap();
+    let source = temp.path().join("empty-import.json");
+    let export = crate::settings_transfer::SettingsExport {
+        version: crate::settings_transfer::SETTINGS_EXPORT_VERSION,
+        settings: std::collections::BTreeMap::new(),
+    };
+    std::fs::write(&source, crate::settings_transfer::export_json(&export)).unwrap();
+    let windows = Arc::new(FakeWindowsIntegration::default());
+    windows.set_open_file_target(Some(source));
+    let (root, mut window) = open_root_with_windows(cx, AppRootPersistence::empty(None), windows);
+    focus_workspace(&root, &mut window);
+    open_settings(&mut window);
+    draw_frame(&mut window);
+
+    let import = window.debug_bounds("settings-import").unwrap();
+    window.simulate_click(import.center(), Modifiers::default());
+    for _ in 0..6 {
+        window.run_until_parked();
+        cx.run_until_parked();
+    }
+    draw_frame(&mut window);
+
+    let expected = root.read_with(cx, |_root, cx| {
+        cx.global::<crate::app_shell::config::Settings>()
+            .language
+            .text(crate::i18n::Message::NotifySettingsNoChanges)
+            .to_owned()
+    });
+    let notices = crate::notify::drain_in_app_notices();
+    assert!(
+        notices.iter().any(|notice| notice.text == expected),
+        "空导入必须给出明确提示: {notices:?}"
+    );
+    assert!(
+        window.debug_bounds("settings-import-preview").is_none(),
+        "空导入不得打开预览"
+    );
+}
+
+/// 恢复点列表加载失败必须显示错误与重试入口，不能伪装成「无」。
+#[gpui::test]
+fn backup_recovery_points_failure_shows_error_and_retry(cx: &mut TestAppContext) {
+    let (root, mut window, _state) = open_root(cx);
+    focus_workspace(&root, &mut window);
+    open_settings(&mut window);
+    draw_frame(&mut window);
+    let page = window
+        .debug_bounds("settings-page-application")
+        .expect("应用页导航必须渲染");
+    window.simulate_click(page.center(), Modifiers::default());
+    draw_frame(&mut window);
+    let open = window
+        .debug_bounds("settings-open-backup")
+        .expect("备份入口必须渲染");
+    window.simulate_click(open.center(), Modifiers::default());
+    draw_frame(&mut window);
+
+    assert!(
+        window.debug_bounds("backup-recovery-failed").is_some(),
+        "加载失败必须显示错误"
+    );
+    assert!(
+        window.debug_bounds("backup-recovery-retry").is_some(),
+        "加载失败必须提供重试入口"
+    );
+    assert!(
+        window.debug_bounds("backup-no-recovery-points").is_none(),
+        "失败不得显示为「无恢复点」"
+    );
+}
+
 /// 导入设置：预检后先预览，确认写盘成功才应用运行值。
 #[gpui::test]
 fn settings_import_previews_and_applies_after_write(cx: &mut TestAppContext) {

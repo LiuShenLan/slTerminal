@@ -28,6 +28,8 @@ use crate::app_shell::text_view::{
     DocumentTextSnapshot, DocumentTextView, PagedTextView,
 };
 
+mod opening_placeholder;
+
 pub(super) type DocumentOpenCompletion =
     Box<dyn FnOnce(Result<(), AppRootError>, &mut Window, &mut Context<'_, AppRoot>) + Send>;
 
@@ -378,6 +380,10 @@ impl AppRoot {
             cx.notify();
             return;
         }
+        // 交互式打开先建页签/面板占位，读取完成后原位替换；失败时清理。
+        if let Err(error) = self.install_opening_placeholder(&mut request, &resolved, window, cx) {
+            log::debug!("打开占位创建失败，继续无占位读取: {error:?}");
+        }
         #[cfg(all(test, feature = "gpui-test-support"))]
         if self.test_document_read_hold.as_ref() == Some(resolved.location().canonical_path()) {
             self.held_document_read = Some((request, resolved));
@@ -454,17 +460,41 @@ impl AppRoot {
     ) {
         self.tasks.complete(TaskId::DocumentOpen);
         self.document_open_active = false;
+        let opening = request.preferred_document_id.and_then(|id| {
+            self.opening_placeholders
+                .remove(&id)
+                .map(|entry| (id, entry))
+        });
         if self.close_in_progress || self.application_close.is_some() || self.close_completed {
             if let Ok(opened) = &result
                 && opened.outcome == DocumentOpenOutcome::Opened
             {
                 self.documents.remove(opened.id);
             }
+            if let Some((_, (project_id, panel_id, view))) = opening {
+                self.discard_opening_placeholder(project_id, panel_id, view, cx);
+            }
             self.pending_document_opens.clear();
             self.reconcile_document_registry(cx);
             if let Some(completion) = request.completion.take() {
                 completion(Err(AppRootError::Closing), window, cx);
             }
+            cx.notify();
+            return;
+        }
+        // 用户在读取期间关闭了占位页签：放弃本次打开，不让面板弹回。
+        if let Some((document_id, (project_id, panel_id, view))) = &opening
+            && !self
+                .projects
+                .get(project_id)
+                .is_some_and(|project| project.read(cx).panels.contains_key(panel_id))
+        {
+            self.documents.remove(*document_id);
+            if let Ok((candidate, _)) = self.snapshot.without_views(std::slice::from_ref(view)) {
+                self.commit_project_snapshot(candidate, cx);
+            }
+            self.reconcile_document_registry(cx);
+            self.start_next_document_open(window, cx);
             cx.notify();
             return;
         }
@@ -504,6 +534,19 @@ impl AppRoot {
                 Err(AppRootError::DocumentOpen(error))
             }
         };
+        // 读取失败或安装失败：占位面板与记录一并清理，不留死端。
+        if let Some((_, (project_id, panel_id, view))) = opening {
+            let replaced =
+                outcome.is_ok()
+                    && self.projects.get(&project_id).is_some_and(|project| {
+                        project.read(cx).panels.get(&panel_id).is_some_and(|panel| {
+                            !matches!(panel.content, PanelContent::Recovery(_))
+                        })
+                    });
+            if !replaced {
+                self.discard_opening_placeholder(project_id, panel_id, view, cx);
+            }
+        }
         // 在途期间的项目关闭提交也必须与返回后的聚合表对账。
         self.reconcile_document_registry(cx);
         if let Err(error) = &outcome {

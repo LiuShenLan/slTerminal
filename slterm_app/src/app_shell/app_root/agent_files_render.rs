@@ -77,7 +77,11 @@ pub(super) fn render_agent_files(
                     .filter(|row| root.path_visible(&row.path))
                     .map(|row| {
                         let expanded = root.tree.is_expanded(&row.path);
-                        (row, expanded)
+                        // 展开目录的在途读取：行内占位，不留无说明空白。
+                        let loading = expanded
+                            && row.kind.is_directory()
+                            && root.tree.directory_status(&row.path) == DirectoryStatus::Loading;
+                        (row, expanded, loading)
                     })
                     .collect::<Vec<_>>(),
                 root.tree.directory_status(&root.path),
@@ -93,6 +97,11 @@ pub(super) fn render_agent_files(
         .as_ref()
         .and_then(|root| root.upgrade())
         .is_some_and(|root| root.read(cx).file_clipboard.is_some());
+    let busy = view
+        .root_handle
+        .as_ref()
+        .and_then(|root| root.upgrade())
+        .is_some_and(|root| root.read(cx).file_operations_busy());
 
     let mut panel = div()
         .id("agent-files-panel")
@@ -226,6 +235,15 @@ pub(super) fn render_agent_files(
                         .text_color(cx.theme().foreground)
                         .child(name),
                 );
+                if busy {
+                    menu_panel = menu_panel.child(
+                        div()
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
+                            .debug_selector(|| "agent-files-menu-busy".to_owned())
+                            .child(language.text(Message::SidebarFileOperationBusy)),
+                    );
+                }
                 let mut actions = div().flex().flex_wrap().gap_2();
                 let button = |id: &'static str, label: Message| {
                     div()
@@ -292,7 +310,7 @@ pub(super) fn render_agent_files(
                         ),
                     ] {
                         let mut item = button(id, label);
-                        if write_allowed {
+                        if write_allowed && !busy {
                             let directory = path.clone();
                             item = item.on_mouse_down(
                                 MouseButton::Left,
@@ -314,7 +332,7 @@ pub(super) fn render_agent_files(
                     }
                 }
                 let mut rename = button("agent-files-menu-rename", Message::SidebarAgentMenuRename);
-                if write_allowed {
+                if write_allowed && !busy {
                     let target = path.clone();
                     rename = rename.on_mouse_down(
                         MouseButton::Left,
@@ -343,7 +361,7 @@ pub(super) fn render_agent_files(
                 let delete_targets = create_targets.clone();
                 let mut delete_item =
                     button("agent-files-menu-delete", Message::SidebarAgentMenuDelete);
-                if write_allowed {
+                if write_allowed && !busy {
                     delete_item = delete_item.on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |view, _, _, cx| {
@@ -364,12 +382,18 @@ pub(super) fn render_agent_files(
                     ("agent-files-menu-cut", Message::SidebarAgentMenuCut, true),
                 ] {
                     let targets = create_targets.clone();
-                    actions = actions.child(button(id, label).on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |view, _, _, cx| {
-                            view.agent_files_copy_targets(targets.clone(), cut, cx);
-                        }),
-                    ));
+                    let mut item = button(id, label);
+                    if busy {
+                        item = item.text_color(cx.theme().muted_foreground);
+                    } else {
+                        item = item.on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |view, _, _, cx| {
+                                view.agent_files_copy_targets(targets.clone(), cut, cx);
+                            }),
+                        );
+                    }
+                    actions = actions.child(item);
                 }
                 if clipboard_available {
                     let paste_dir = if kind.is_directory() {
@@ -382,7 +406,7 @@ pub(super) fn render_agent_files(
                     if let Some(directory) = paste_dir {
                         let mut paste =
                             button("agent-files-menu-paste", Message::SidebarAgentMenuPaste);
-                        if write_allowed {
+                        if write_allowed && !busy {
                             paste = paste.on_mouse_down(
                                 MouseButton::Left,
                                 cx.listener(move |view, _, window, cx| {
@@ -706,6 +730,19 @@ pub(super) fn render_agent_files(
         if !expanded {
             continue;
         }
+        if rows.is_empty() && scanning {
+            // 根扫描中显示行内占位，不留无说明空白，也不冒充空目录。
+            list = list.child(
+                div()
+                    .px_2()
+                    .py_1()
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .debug_selector(move || format!("agent-files-loading-{root_index}"))
+                    .child(language.text(Message::SidebarLoading)),
+            );
+            continue;
+        }
         let visible_empty = rows.is_empty() && matches!(status, DirectoryStatus::Loaded);
         if visible_empty {
             // 真实空目录不显示过滤文案；只有被过滤掉全部条目时才披露。
@@ -722,7 +759,7 @@ pub(super) fn render_agent_files(
             }
             continue;
         }
-        for (row_index, (row, is_expanded)) in rows.into_iter().enumerate() {
+        for (row_index, (row, is_expanded, row_loading)) in rows.into_iter().enumerate() {
             let path = row.path.clone();
             let left_path = path.clone();
             let right_path = path.clone();
@@ -839,6 +876,18 @@ pub(super) fn render_agent_files(
                                 .text_xs()
                                 .text_color(cx.theme().warning)
                                 .child(text),
+                        )
+                    })
+                    .when(row_loading, |element| {
+                        element.child(
+                            div()
+                                .px_1()
+                                .text_xs()
+                                .text_color(cx.theme().muted_foreground)
+                                .debug_selector(move || {
+                                    format!("agent-files-loading-{root_index}-{row_index}")
+                                })
+                                .child(language.text(Message::SidebarLoading)),
                         )
                     }),
             );

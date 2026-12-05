@@ -593,3 +593,134 @@ fn disabling_managed_integration_hot_clears_document_read_only(cx: &mut TestAppC
     );
     crate::ai_hook::set_managed_cli_configs_for_test(&[]);
 }
+
+/// 后台读取期间显示页签/面板加载占位，读取完成后原位替换为真实正文。
+#[gpui::test]
+fn document_open_shows_loading_placeholder(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let project_root = temp.path().join("placeholder-project");
+    std::fs::create_dir_all(&project_root).unwrap();
+    let file = project_root.join("note.txt");
+    std::fs::write(&file, "hello\n").unwrap();
+    let file = CanonicalPath::new(dunce::canonicalize(&file).unwrap()).unwrap();
+    let (root, mut window, _) = open_root(cx);
+    add_project(
+        &root,
+        &mut window,
+        PROJECT_A,
+        project_root.to_str().unwrap(),
+    );
+    activate_project(&root, &mut window, PROJECT_A);
+
+    let gate = DocumentReadGate::install(&root, cx, file.as_path());
+    window.update(|window, cx| {
+        root.update(cx, |root, cx| {
+            root.open_document(
+                project_id(PROJECT_A),
+                group_id(GROUP_A),
+                file.clone(),
+                window,
+                cx,
+            )
+            .unwrap();
+        });
+    });
+    window.run_until_parked();
+    gate.wait_entered(&root, cx);
+    draw_frame(&mut window);
+    assert!(
+        window.debug_bounds("document-recovery-loading").is_some(),
+        "读取期间必须显示加载占位"
+    );
+
+    gate.release(&root, &mut window);
+    for _ in 0..8 {
+        window.run_until_parked();
+        draw_frame(&mut window);
+    }
+    assert!(
+        window.debug_bounds("document-recovery-loading").is_none(),
+        "读取完成后占位必须被真实视图替换"
+    );
+    assert_eq!(
+        root.read_with(cx, |root, _| root.documents.len()),
+        1,
+        "读取完成后文档必须注册"
+    );
+    root.read_with(cx, |root, cx| {
+        assert!(
+            root.projects[&project_id(PROJECT_A)]
+                .read(cx)
+                .panels
+                .values()
+                .any(|panel| panel.editor().is_some()),
+            "占位必须替换为编辑器"
+        );
+    });
+}
+
+/// 读取失败必须移除加载占位，不留下永远「打开中」的页签。
+#[gpui::test]
+fn document_open_failure_removes_loading_placeholder(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let project_root = temp.path().join("placeholder-failure");
+    std::fs::create_dir_all(&project_root).unwrap();
+    let file = project_root.join("gone.txt");
+    std::fs::write(&file, "hello\n").unwrap();
+    let file = CanonicalPath::new(dunce::canonicalize(&file).unwrap()).unwrap();
+    let (root, mut window, _) = open_root(cx);
+    add_project(
+        &root,
+        &mut window,
+        PROJECT_A,
+        project_root.to_str().unwrap(),
+    );
+    activate_project(&root, &mut window, PROJECT_A);
+
+    let gate = DocumentReadGate::install(&root, cx, file.as_path());
+    window.update(|window, cx| {
+        root.update(cx, |root, cx| {
+            root.open_document(
+                project_id(PROJECT_A),
+                group_id(GROUP_A),
+                file.clone(),
+                window,
+                cx,
+            )
+            .unwrap();
+        });
+    });
+    window.run_until_parked();
+    gate.wait_entered(&root, cx);
+    draw_frame(&mut window);
+    assert!(
+        window.debug_bounds("document-recovery-loading").is_some(),
+        "读取期间必须显示加载占位"
+    );
+
+    std::fs::remove_file(file.as_path()).unwrap();
+    gate.release(&root, &mut window);
+    for _ in 0..8 {
+        window.run_until_parked();
+        draw_frame(&mut window);
+    }
+    assert!(
+        window.debug_bounds("document-recovery-loading").is_none(),
+        "读取失败后占位必须移除"
+    );
+    assert_eq!(
+        root.read_with(cx, |root, _| root.documents.len()),
+        0,
+        "失败不得留下文档会话"
+    );
+    assert!(
+        root.read_with(cx, |root, cx| {
+            root.projects[&project_id(PROJECT_A)]
+                .read(cx)
+                .panels
+                .values()
+                .all(|panel| panel.editor().is_none())
+        }),
+        "失败不得留下占位面板"
+    );
+}

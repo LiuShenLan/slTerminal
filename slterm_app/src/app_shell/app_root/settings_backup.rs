@@ -73,7 +73,17 @@ pub(super) struct BackupDialog {
     error: Option<Message>,
     /// 可撤回恢复点身份；只显示已应用且未撤回的材料。
     recovery_points: Vec<String>,
+    /// 恢复点列表加载状态；失败必须显形，不能伪装成「无」。
+    recovery_points_state: RecoveryPointsState,
     undo_message: Option<Message>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum RecoveryPointsState {
+    #[default]
+    Loading,
+    Loaded,
+    Failed,
 }
 
 impl AppRoot {
@@ -117,6 +127,7 @@ impl AppRoot {
             busy: false,
             error: None,
             recovery_points: Vec::new(),
+            recovery_points_state: RecoveryPointsState::Loading,
             undo_message: None,
         });
         cx.notify();
@@ -124,11 +135,22 @@ impl AppRoot {
         Ok(())
     }
 
-    /// 打开对话框即后台列出可撤回恢复点；无 writer 时保持空列表。
+    /// 打开对话框即后台列出可撤回恢复点；无 writer 时明确失败。
     fn start_load_recovery_points(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         let Some(writer) = self.project_writer.clone() else {
+            if let Some(dialog) = self.backup_dialog.as_mut() {
+                dialog.recovery_points_state = RecoveryPointsState::Failed;
+            }
+            cx.notify();
             return;
         };
+        if self.tasks.is_registered(TaskId::BackupUndo) {
+            return;
+        }
+        if let Some(dialog) = self.backup_dialog.as_mut() {
+            dialog.recovery_points_state = RecoveryPointsState::Loading;
+        }
+        cx.notify();
         let executor = cx.background_executor().clone();
         let window_handle = window.window_handle();
         let task = TaskId::BackupUndo;
@@ -147,10 +169,17 @@ impl AppRoot {
                     let _ = window_handle.update(cx, |_, _, cx| {
                         let _ = this.update(cx, |root, cx| {
                             root.tasks.complete(task);
-                            if let Some(dialog) = root.backup_dialog.as_mut()
-                                && let Ok(points) = listed
-                            {
-                                dialog.recovery_points = points;
+                            if let Some(dialog) = root.backup_dialog.as_mut() {
+                                match listed {
+                                    Ok(points) => {
+                                        dialog.recovery_points = points;
+                                        dialog.recovery_points_state = RecoveryPointsState::Loaded;
+                                    }
+                                    Err(error) => {
+                                        log::warn!("恢复点列表加载失败: {error}");
+                                        dialog.recovery_points_state = RecoveryPointsState::Failed;
+                                    }
+                                }
                             }
                             cx.notify();
                         });
@@ -899,17 +928,46 @@ impl AppRoot {
                             .text_color(cx.theme().muted_foreground)
                             .child(language.text(Message::BackupRecoveryPoints)),
                     )
-                    .children(if dialog.recovery_points.is_empty() {
-                        vec![
+                    .children(match dialog.recovery_points_state {
+                        RecoveryPointsState::Loading => vec![
+                            div()
+                                .debug_selector(|| "backup-recovery-loading".to_owned())
+                                .text_xs()
+                                .text_color(cx.theme().muted_foreground)
+                                .child(language.text(Message::BackupRecoveryPointsLoading))
+                                .into_any_element(),
+                        ],
+                        RecoveryPointsState::Failed => vec![
+                            div()
+                                .debug_selector(|| "backup-recovery-failed".to_owned())
+                                .text_xs()
+                                .text_color(cx.theme().danger)
+                                .child(language.text(Message::BackupRecoveryPointsFailed))
+                                .into_any_element(),
+                            div()
+                                .id("backup-recovery-retry")
+                                .debug_selector(|| "backup-recovery-retry".to_owned())
+                                .cursor_pointer()
+                                .text_xs()
+                                .text_color(cx.theme().accent)
+                                .child(language.text(Message::BackupRecoveryPointsRetry))
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(|root, _, window, cx| {
+                                        root.start_load_recovery_points(window, cx);
+                                    }),
+                                )
+                                .into_any_element(),
+                        ],
+                        RecoveryPointsState::Loaded if dialog.recovery_points.is_empty() => vec![
                             div()
                                 .debug_selector(|| "backup-no-recovery-points".to_owned())
                                 .text_xs()
                                 .text_color(cx.theme().muted_foreground)
                                 .child(language.text(Message::BackupNoRecoveryPoints))
                                 .into_any_element(),
-                        ]
-                    } else {
-                        dialog
+                        ],
+                        RecoveryPointsState::Loaded => dialog
                             .recovery_points
                             .iter()
                             .enumerate()
@@ -957,7 +1015,7 @@ impl AppRoot {
                                     )
                                     .into_any_element()
                             })
-                            .collect()
+                            .collect(),
                     }),
             )
             .child(

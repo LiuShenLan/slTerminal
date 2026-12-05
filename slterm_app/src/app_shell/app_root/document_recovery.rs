@@ -16,6 +16,8 @@ pub(crate) enum DocumentRecoveryKind {
     Replaced,
     /// 文件缺失或无法解码的干净 Document：保留可关闭占位，不静默丢面板。
     Unavailable,
+    /// 实时打开的后台读取在途：读取完成后由真实正文视图替换。
+    Loading,
 }
 
 /// 占位只发意图；重新授权由 AppRoot 持有真实恢复器与后台读取。
@@ -76,6 +78,7 @@ impl Render for DocumentRecoveryView {
                 "document-recovery-unavailable",
                 Message::EditorRecoveryUnavailable,
             ),
+            DocumentRecoveryKind::Loading => ("document-recovery-loading", Message::EditorOpening),
         };
         let mut view = div()
             .size_full()

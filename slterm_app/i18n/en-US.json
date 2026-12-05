@@ -28,6 +28,7 @@
   },
   "editor": {
     "read_failed": "Could not read the file: {error}",
+    "opening": "Opening…",
     "image_loading": "Loading image…",
     "image_decode_failed": "Could not decode the image: {error}",
     "truncated": "File exceeds 8 MB; showing a truncated read-only prefix.",
@@ -273,6 +274,8 @@
     "truncated": "Showing the first {count} items"
   },
   "sidebar": {
+    "loading": "Loading…",
+    "file_operation_busy": "A file operation is already in progress.",
     "commit_loading": "Loading changes…",
     "commit_stale": "The list may be stale",
     "commit_no_changes": "No uncommitted changes",
@@ -1071,6 +1074,7 @@
   },
   "notify": {
     "bell": "Terminal bell",
+    "settings_no_changes": "No settings changes to apply.",
     "command_finished": "Command finished in {seconds}s",
     "command_failed": "Command failed after {seconds}s (exit {code})",
     "turn_done": "Turn finished; waiting for your next instruction",
@@ -1355,6 +1359,9 @@
     "restore_read_failed": "The backup file could not be read.",
     "undo": "Undo",
     "recovery_points": "Recovery points",
+    "recovery_points_loading": "Loading recovery points…",
+    "recovery_points_failed": "Could not load recovery points.",
+    "recovery_points_retry": "Retry",
     "no_recovery_points": "None",
     "undo_staged": "Undo prepared; it applies on next launch."
   },

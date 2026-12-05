@@ -110,6 +110,7 @@ impl AppRoot {
         cx: &mut Context<'_, Self>,
     ) {
         if self.tasks.is_registered(TaskId::AgentFilesOperation) {
+            super::events::notify_file_operation_busy(cx);
             return;
         }
         let target = match CanonicalPath::new(directory.as_path().join(&name)) {
@@ -192,6 +193,7 @@ impl AppRoot {
         cx: &mut Context<'_, Self>,
     ) {
         if self.tasks.is_registered(TaskId::AgentFilesOperation) {
+            super::events::notify_file_operation_busy(cx);
             return;
         }
         let grants = self.agent_operation_grants(&[&from, &to]);
@@ -266,6 +268,7 @@ impl AppRoot {
         cx: &mut Context<'_, Self>,
     ) {
         if self.tasks.is_registered(TaskId::AgentFilesOperation) {
+            super::events::notify_file_operation_busy(cx);
             return;
         }
         let service = Arc::clone(&self.file_operations);
@@ -376,6 +379,7 @@ impl AppRoot {
             || self.tasks.is_registered(TaskId::AgentFilesPasteExecute)
             || self.agent_files_paste.is_some()
         {
+            super::events::notify_file_operation_busy(cx);
             return;
         }
         let Some(clipboard) = self.file_clipboard.clone() else {
@@ -491,6 +495,7 @@ impl AppRoot {
         cx: &mut Context<'_, Self>,
     ) {
         if self.tasks.is_registered(TaskId::AgentFilesPasteExecute) {
+            super::events::notify_file_operation_busy(cx);
             return;
         }
         let Some(service) = self.file_paste_service() else {

@@ -913,6 +913,14 @@ impl SideView {
         cx.notify();
     }
 
+    /// 测试注入目录读取在途；渲染据此显示加载占位。
+    #[cfg(all(test, feature = "gpui-test-support"))]
+    pub(super) fn explorer_set_reading_for_test(&mut self, reading: bool) {
+        if let Some(runtime) = &mut self.explorer {
+            runtime.reading = reading;
+        }
+    }
+
     #[cfg(all(test, feature = "gpui-test-support"))]
     pub(super) fn explorer_repo_root(&self) -> Option<&CanonicalPath> {
         self.explorer

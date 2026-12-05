@@ -982,6 +982,74 @@ fn agent_files_keyboard_rename_delete_and_menu(cx: &mut TestAppContext) {
     );
 }
 
+/// 文件操作在途时菜单项禁用并显示忙碌原因；点击不再触发动作。
+#[gpui::test]
+fn agent_files_menu_disables_actions_while_a_file_operation_runs(cx: &mut TestAppContext) {
+    use crate::app_shell::app_root::task_service::{CancellationToken, TaskId};
+
+    let temp = tempfile::tempdir().unwrap();
+    let agent_dir = temp.path().join("busy-root");
+    std::fs::create_dir_all(agent_dir.join("box")).unwrap();
+    let custom = custom_root(5, "Busy", &agent_dir, true, false);
+    let (root, mut window, _) = open_root(cx);
+    root.update(cx, |root, _| {
+        root.replace_agent_global_dirs_for_test(Vec::new());
+        root.replace_custom_agent_roots_for_test(vec![custom]);
+    });
+    let _view = open_agent_files_view(&root, &mut window, cx);
+    wait_for_bounds(&mut window, "agent-files-root-0");
+    root.update(cx, |root, cx| {
+        root.tasks
+            .register(
+                TaskId::AgentFilesOperation,
+                CancellationToken::new(),
+                cx.spawn(async move |_, _| {}),
+            )
+            .unwrap();
+    });
+
+    right_click(&mut window, "agent-files-row-0-0-box");
+    assert!(
+        window.debug_bounds("agent-files-menu-busy").is_some(),
+        "在途文件操作必须显示忙碌原因"
+    );
+    click(&mut window, "agent-files-menu-delete");
+    assert!(
+        window.debug_bounds("agent-files-menu-confirm").is_none(),
+        "忙碌时删除项必须禁用"
+    );
+}
+
+/// 根扫描进行中显示行内加载占位，不显示无说明空白。
+#[gpui::test]
+fn agent_files_scanning_shows_loading_placeholder(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let agent_dir = temp.path().join("scan-root");
+    std::fs::create_dir_all(&agent_dir).unwrap();
+    let custom = custom_root(3, "Scan", &agent_dir, false, false);
+    let (root, mut window, _) = open_root(cx);
+    root.update(cx, |root, _| {
+        root.replace_agent_global_dirs_for_test(Vec::new());
+        root.replace_custom_agent_roots_for_test(vec![custom]);
+    });
+    let view = open_agent_files_view(&root, &mut window, cx);
+    wait_for_bounds(&mut window, "agent-files-root-0");
+
+    view.update(cx, |view, cx| view.agent_files_set_scanning(true, cx));
+    draw(&mut window);
+    assert!(
+        window.debug_bounds("agent-files-loading-0").is_some(),
+        "扫描中必须显示加载占位"
+    );
+
+    view.update(cx, |view, cx| view.agent_files_set_scanning(false, cx));
+    draw(&mut window);
+    assert!(
+        window.debug_bounds("agent-files-loading-0").is_none(),
+        "扫描结束必须撤掉占位"
+    );
+}
+
 /// 复制路径成功后 Agent 文件侧栏显示与 Explorer 相同的就地确认。
 #[gpui::test]
 fn agent_files_copy_path_shows_confirmation(cx: &mut TestAppContext) {

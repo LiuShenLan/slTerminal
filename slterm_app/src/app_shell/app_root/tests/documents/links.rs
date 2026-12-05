@@ -186,6 +186,13 @@ fn resolved_markdown_link_waits_behind_inflight_document_open(cx: &mut TestAppCo
         root.tasks
             .is_registered(super::super::task_service::TaskId::DocumentOpen)
     });
+    // 读取期间普通打开只有占位记录（无会话），链接仍必须排队。
+    let ordinary_path = CanonicalPath::new(&ordinary).unwrap();
+    let ordinary_placeholder_only = root.read_with(cx, |root, _| {
+        root.snapshot.documents().any(|(id, location)| {
+            location.canonical_path() == &ordinary_path && root.documents.session(id).is_none()
+        })
+    });
     gate.release(&root, &mut window);
     window.run_until_parked();
     let after_release = open_paths(&root, cx);
@@ -194,7 +201,10 @@ fn resolved_markdown_link_waits_behind_inflight_document_open(cx: &mut TestAppCo
         document_open_owned,
         "链接不得完成或取消另一个 DocumentOpen 任务"
     );
-    assert!(!before_release.contains(&ordinary));
+    assert!(
+        ordinary_placeholder_only,
+        "读取期间普通打开只能是占位记录"
+    );
     assert!(
         !before_release.contains(&linked),
         "已解析链接不得越过仍在读取的普通打开"

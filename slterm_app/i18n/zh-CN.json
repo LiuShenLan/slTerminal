@@ -28,6 +28,7 @@
   },
   "editor": {
     "read_failed": "无法读取文件：{error}",
+    "opening": "正在打开…",
     "image_loading": "正在加载图片…",
     "image_decode_failed": "图片解码失败：{error}",
     "truncated": "文件超过 8 MB，已截断为只读前缀。",
@@ -273,6 +274,8 @@
     "truncated": "仅显示前 {count} 项"
   },
   "sidebar": {
+    "loading": "加载中…",
+    "file_operation_busy": "已有文件操作正在进行。",
     "commit_loading": "正在加载变更…",
     "commit_stale": "列表可能已过期",
     "commit_no_changes": "没有未提交的变更",
@@ -1071,6 +1074,7 @@
   },
   "notify": {
     "bell": "终端响铃",
+    "settings_no_changes": "没有可应用的设置更改。",
     "command_finished": "命令完成（{seconds} 秒）",
     "command_failed": "命令失败（{seconds} 秒，退出码 {code}）",
     "turn_done": "回合完成，等待下一条指令",
@@ -1355,6 +1359,9 @@
     "restore_read_failed": "无法读取备份文件。",
     "undo": "撤回",
     "recovery_points": "恢复点",
+    "recovery_points_loading": "恢复点加载中…",
+    "recovery_points_failed": "无法加载恢复点。",
+    "recovery_points_retry": "重试",
     "no_recovery_points": "无",
     "undo_staged": "撤回已准备，下次启动生效。"
   },

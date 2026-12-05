@@ -643,6 +643,9 @@ pub(crate) struct AppRoot {
         documents::DocumentOpenRequest,
         crate::app_shell::documents::ResolvedDocument,
     )>,
+    /// 实时打开的后台读取占位：读取完成或失败后清理。
+    opening_placeholders:
+        BTreeMap<slterm_document::DocumentId, (ProjectId, PanelId, slterm_workspace::ViewKey)>,
     document_external_service: Arc<crate::app_shell::document_external::DocumentExternalService>,
     pending_document_relocations: BTreeMap<slterm_document::DocumentId, CanonicalPath>,
     pending_document_refreshes: std::collections::BTreeSet<slterm_document::DocumentId>,
@@ -1260,6 +1263,7 @@ impl AppRoot {
             test_document_read_hold: None,
             #[cfg(all(test, feature = "gpui-test-support"))]
             held_document_read: None,
+            opening_placeholders: BTreeMap::new(),
             document_external_service: Arc::new(
                 crate::app_shell::document_external::DocumentExternalService::default(),
             ),

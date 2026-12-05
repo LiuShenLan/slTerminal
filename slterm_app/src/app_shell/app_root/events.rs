@@ -939,6 +939,34 @@ fn settings_transfer_failure_message(
     }
 }
 
+/// 文件操作重入被拒绝：明确告知，不静默丢弃请求。
+pub(crate) fn notify_file_operation_busy(cx: &mut App) {
+    let language = cx.global::<crate::app_shell::config::Settings>().language;
+    crate::notify::deliver_process_alert(
+        &crate::notify::Notification::ProcessAlert {
+            text: language
+                .text(crate::i18n::Message::SidebarFileOperationBusy)
+                .to_owned(),
+            severity: crate::notify::AlertSeverity::Info,
+        },
+        cx,
+    );
+}
+
+/// 导入文件没有任何可应用字段：明确告知，不静默返回。
+pub(crate) fn notify_settings_no_changes(cx: &mut App) {
+    let language = cx.global::<crate::app_shell::config::Settings>().language;
+    crate::notify::deliver_process_alert(
+        &crate::notify::Notification::ProcessAlert {
+            text: language
+                .text(crate::i18n::Message::NotifySettingsNoChanges)
+                .to_owned(),
+            severity: crate::notify::AlertSeverity::Info,
+        },
+        cx,
+    );
+}
+
 /// 壁纸原生选择器打开失败；不是读图失败，文案独立。
 pub(crate) fn notify_wallpaper_pick_failed(cx: &mut App) {
     let language = cx.global::<crate::app_shell::config::Settings>().language;

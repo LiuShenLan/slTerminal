@@ -29,6 +29,20 @@ fn operation_failure_message(
 }
 
 impl AppRoot {
+    /// 任一侧栏文件操作在途：菜单项禁用与重复请求提示共用同一事实。
+    pub(in crate::app_shell::app_root) fn file_operations_busy(&self) -> bool {
+        [
+            TaskId::ExplorerFileOperation,
+            TaskId::ExplorerPastePrepare,
+            TaskId::ExplorerPasteExecute,
+            TaskId::AgentFilesOperation,
+            TaskId::AgentFilesPastePrepare,
+            TaskId::AgentFilesPasteExecute,
+        ]
+        .into_iter()
+        .any(|task| self.tasks.is_registered(task))
+    }
+
     /// 实例生命周期或活跃项目根变化后同步 Explorer 根；根未变时零副作用。
     pub(crate) fn sync_side_view_roots(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         let active = self.snapshot.registry().active();
@@ -189,6 +203,7 @@ impl AppRoot {
         cx: &mut Context<'_, Self>,
     ) {
         if self.tasks.is_registered(TaskId::ExplorerFileOperation) {
+            super::super::events::notify_file_operation_busy(cx);
             return;
         }
         let Ok(target) = CanonicalPath::new(directory.as_path().join(&name)) else {
@@ -259,6 +274,7 @@ impl AppRoot {
         cx: &mut Context<'_, Self>,
     ) {
         if self.tasks.is_registered(TaskId::ExplorerFileOperation) {
+            super::super::events::notify_file_operation_busy(cx);
             return;
         }
         let grants = self.explorer_write_grants(project_id);
@@ -363,6 +379,7 @@ impl AppRoot {
             || self.tasks.is_registered(TaskId::ExplorerPasteExecute)
             || self.explorer_paste.is_some()
         {
+            super::super::events::notify_file_operation_busy(cx);
             return;
         }
         let Some(clipboard) = self.file_clipboard.clone() else {
@@ -446,6 +463,7 @@ impl AppRoot {
         cx: &mut Context<'_, Self>,
     ) {
         if self.tasks.is_registered(TaskId::ExplorerPasteExecute) {
+            super::super::events::notify_file_operation_busy(cx);
             return;
         }
         let Some(service) = self.file_paste_service() else {
@@ -669,6 +687,7 @@ impl AppRoot {
         cx: &mut Context<'_, Self>,
     ) {
         if self.tasks.is_registered(TaskId::ExplorerFileOperation) {
+            super::super::events::notify_file_operation_busy(cx);
             return;
         }
         let service = std::sync::Arc::clone(&self.file_operations);

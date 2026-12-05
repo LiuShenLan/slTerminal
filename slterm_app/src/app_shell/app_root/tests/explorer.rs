@@ -1171,6 +1171,36 @@ fn explorer_f2_action_starts_inline_rename(cx: &mut TestAppContext) {
     );
 }
 
+/// 目录读取在途显示行内加载占位；就绪后回到空态。
+#[gpui::test]
+fn explorer_reading_shows_loading_placeholder(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let (root, mut window, _) = open_root(cx);
+    add_project(&root, &mut window, PROJECT_A, temp.path().to_str().unwrap());
+    let explorer = open_explorer(&root, &mut window, cx);
+    wait_explorer(&mut window);
+    assert!(
+        window.debug_bounds("explorer-empty").is_some(),
+        "空目录就绪后显示空态"
+    );
+
+    explorer.update(cx, |view, _| view.explorer_set_reading_for_test(true));
+    draw_frame(&mut window);
+    assert!(
+        window.debug_bounds("explorer-loading").is_some(),
+        "读取中必须显示加载占位"
+    );
+    assert!(
+        window.debug_bounds("explorer-empty").is_none(),
+        "读取中不得冒充空目录"
+    );
+
+    explorer.update(cx, |view, _| view.explorer_set_reading_for_test(false));
+    draw_frame(&mut window);
+    assert!(window.debug_bounds("explorer-empty").is_some());
+    assert!(window.debug_bounds("explorer-loading").is_none());
+}
+
 /// 复制路径成功后侧栏显示就地确认，并按固定时限消失。
 #[gpui::test]
 fn explorer_copy_path_shows_and_expires_confirmation(cx: &mut TestAppContext) {
