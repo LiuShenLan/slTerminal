@@ -14,6 +14,7 @@ pub(crate) trait SidebarColors {
     fn sidebar_selected_bg(&self) -> Hsla;
     fn sidebar_hover_bg(&self) -> Hsla;
     fn sidebar_focus_border(&self) -> Hsla;
+    fn sidebar_focus_fill(&self) -> Hsla;
     fn drop_target_fill(&self) -> Hsla;
     fn drop_target_border(&self) -> Hsla;
     fn drop_insert_line(&self) -> Hsla;
@@ -32,6 +33,10 @@ impl SidebarColors for Theme {
 
     fn sidebar_focus_border(&self) -> Hsla {
         self.accent
+    }
+
+    fn sidebar_focus_fill(&self) -> Hsla {
+        self.accent.opacity(0.15)
     }
 
     fn drop_target_fill(&self) -> Hsla {

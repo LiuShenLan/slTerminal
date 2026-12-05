@@ -761,7 +761,7 @@ pub(crate) fn render_explorer_paste_dialog(
                                         language.text(Message::ExplorerPasteCancel),
                                         cx.theme().foreground,
                                         cx.theme().accent,
-                                        cx.theme().accent.opacity(0.15),
+                                        cx.theme().sidebar_focus_fill(),
                                         pending.action_focus.index() == 0,
                                         cx.listener(|root, _, _, cx| {
                                             root.explorer_paste_cancel(cx);
@@ -772,7 +772,7 @@ pub(crate) fn render_explorer_paste_dialog(
                                         language.text(Message::ExplorerPasteSkip),
                                         cx.theme().accent,
                                         cx.theme().accent,
-                                        cx.theme().accent.opacity(0.15),
+                                        cx.theme().sidebar_focus_fill(),
                                         pending.action_focus.index() == 1,
                                         cx.listener(|root, _, _, cx| {
                                             root.explorer_paste_decide(
@@ -786,7 +786,7 @@ pub(crate) fn render_explorer_paste_dialog(
                                         language.text(Message::ExplorerPasteReplace),
                                         cx.theme().danger,
                                         cx.theme().accent,
-                                        cx.theme().accent.opacity(0.15),
+                                        cx.theme().sidebar_focus_fill(),
                                         pending.action_focus.index() == 2,
                                         cx.listener(|root, _, _, cx| {
                                             root.explorer_paste_decide(
