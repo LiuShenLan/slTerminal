@@ -16,7 +16,7 @@
 
 - 命令见 `.claude/docs/operations/commands.md`。
 - 必测面：文档信封往返与未知字段拒绝、`extensions` 开放命名空间、文件尺寸上限、非法 JSON 与缺项零写入、revision 前置条件、单文件导入完整 token 映射。
-- GPUI 用例覆盖文件选择、合法/非法导入与对话框关闭。
+- GPUI 用例覆盖文件选择取消（`theme_library_import_cancel_resets_busy_without_error`）、合法/非法导入（`theme_library_imports_picked_file_and_rejects_invalid_json`，含失败后忙态复位）与对话框关闭。
 
 ## 操作
 

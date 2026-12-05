@@ -475,4 +475,40 @@ fn theme_library_imports_picked_file_and_rejects_invalid_json(cx: &mut TestAppCo
         std::thread::sleep(Duration::from_millis(25));
     }
     assert_eq!(store.list().unwrap().custom.len(), 1, "非法导入零写入");
+    assert_eq!(
+        root.read_with(cx, |root, _| root.theme_library_busy_for_test()),
+        Some(false),
+        "失败后忙态必须复位"
+    );
+}
+
+/// 文件选择取消：对话框保留、无错误、忙态复位且零写入。
+#[gpui::test]
+fn theme_library_import_cancel_resets_busy_without_error(cx: &mut TestAppContext) {
+    let (_directory, themes, store) = theme_fixture();
+    let windows = Arc::new(FakeWindowsIntegration::default());
+    windows.set_open_file_target(None);
+    let (root, mut window) =
+        super::open_root_with_windows(cx, AppRootPersistence::empty(None), windows.clone());
+    root.update(cx, |root, _| {
+        root.theme_root_for_test = Some(themes.clone())
+    });
+    open_theme_library(&root, &mut window);
+    pump_until(&root, &mut window, cx, |root, _| {
+        root.theme_library_loading_for_test() == Some(false)
+    });
+    let import = window.debug_bounds("theme-library-import").unwrap();
+    window.simulate_click(import.center(), Modifiers::default());
+    pump_until(&root, &mut window, cx, |root, _| {
+        root.theme_library_busy_for_test() == Some(false)
+    });
+    assert!(
+        window.debug_bounds("theme-library-error").is_none(),
+        "取消文件选择不是错误"
+    );
+    assert_eq!(store.list().unwrap().custom.len(), 0, "取消必须零写入");
+    assert!(
+        window.debug_bounds("theme-library-dialog").is_some(),
+        "取消后对话框必须保留"
+    );
 }

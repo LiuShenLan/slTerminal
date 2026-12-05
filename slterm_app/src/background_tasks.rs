@@ -243,13 +243,11 @@ impl Drop for TaskRunGuard {
     }
 }
 
-fn try_begin(task_id: &str) -> Result<TaskRunGuard, TaskRunOutcome> {
-    let Some(def) = find(task_id) else {
-        return Err(TaskRunOutcome::Inactive);
-    };
-    let Some(runtime) = runtime(task_id) else {
-        return Err(TaskRunOutcome::Inactive);
-    };
+/// 单轮闸门核心：元数据与运行时显式传入，测试可构造 Once／OnDemand 形态。
+fn try_begin_with(
+    def: &TaskDef,
+    runtime: &'static TaskRuntime,
+) -> Result<TaskRunGuard, TaskRunOutcome> {
     if !runtime.enabled.load(Ordering::Relaxed) || runtime.subscribers.load(Ordering::Relaxed) == 0
     {
         return Err(TaskRunOutcome::Inactive);
@@ -268,6 +266,16 @@ fn try_begin(task_id: &str) -> Result<TaskRunGuard, TaskRunOutcome> {
     }
 }
 
+fn try_begin(task_id: &str) -> Result<TaskRunGuard, TaskRunOutcome> {
+    let Some(def) = find(task_id) else {
+        return Err(TaskRunOutcome::Inactive);
+    };
+    let Some(runtime) = runtime(task_id) else {
+        return Err(TaskRunOutcome::Inactive);
+    };
+    try_begin_with(def, runtime)
+}
+
 /// 开始一轮(不执行执行体):调用方自行跨异步/线程持有守卫。
 pub(crate) fn begin(task_id: &str) -> Option<TaskRunGuard> {
     try_begin(task_id).ok()
@@ -278,18 +286,36 @@ pub(crate) fn begin(task_id: &str) -> Option<TaskRunGuard> {
 /// 失败只记日志并释放闸门,不改 `enabled`/`interval_sec`,下一轮照常排程;
 /// 一次性任务即使失败也不会重跑(One-shot 语义)。
 pub(crate) fn run_once(task_id: &str, work: impl FnOnce() -> Result<(), String>) -> TaskRunOutcome {
-    let _guard = match try_begin(task_id) {
+    let Some(def) = find(task_id) else {
+        return TaskRunOutcome::Inactive;
+    };
+    let Some(runtime) = runtime(task_id) else {
+        return TaskRunOutcome::Inactive;
+    };
+    run_once_with(def, runtime, work)
+}
+
+/// 同步执行一轮的显式元数据版本；`Once`／`OnDemand` 语义由调用方构造验证。
+fn run_once_with(
+    def: &TaskDef,
+    runtime: &'static TaskRuntime,
+    work: impl FnOnce() -> Result<(), String>,
+) -> TaskRunOutcome {
+    let _guard = match try_begin_with(def, runtime) {
         Ok(guard) => guard,
         Err(outcome) => return outcome,
     };
     match catch_unwind(AssertUnwindSafe(work)) {
         Ok(Ok(())) => TaskRunOutcome::Ran,
         Ok(Err(error)) => {
-            log::warn!("background task {task_id} failed: {error}");
+            log::warn!("background task {} failed: {error}", def.task_id);
             TaskRunOutcome::Failed
         }
         Err(_) => {
-            log::warn!("background task {task_id} panicked; next round scheduled");
+            log::warn!(
+                "background task {} panicked; next round scheduled",
+                def.task_id
+            );
             TaskRunOutcome::Failed
         }
     }
@@ -758,6 +784,87 @@ mod background_task_tests {
                 Ok(())
             }),
             TaskRunOutcome::Inactive
+        );
+    }
+
+    fn test_def(schedule: TaskSchedule) -> super::TaskDef {
+        super::TaskDef {
+            task_id: "testTask",
+            title: "测试任务",
+            interval_min: 0,
+            interval_max: 60,
+            interval_default: 1,
+            enabled_default: true,
+            executor: None,
+            schedule,
+        }
+    }
+
+    /// Once：订阅后只触发一轮，成功或失败都不再重跑。
+    #[test]
+    fn once_task_runs_exactly_one_round_even_after_failure() {
+        let def = test_def(TaskSchedule::Once);
+        let runtime: &'static super::TaskRuntime =
+            Box::leak(Box::new(super::TaskRuntime::new(true, 0)));
+        runtime.subscribers.store(1, Ordering::Release);
+        assert_eq!(
+            super::run_once_with(&def, runtime, || Err("模拟失败".to_owned())),
+            TaskRunOutcome::Failed
+        );
+        assert_eq!(
+            super::run_once_with(&def, runtime, || Ok(())),
+            TaskRunOutcome::Inactive,
+            "一次性任务失败后不得重跑"
+        );
+
+        let runtime: &'static super::TaskRuntime =
+            Box::leak(Box::new(super::TaskRuntime::new(true, 0)));
+        runtime.subscribers.store(1, Ordering::Release);
+        let calls = counter();
+        assert_eq!(
+            super::run_once_with(&def, runtime, || {
+                calls.fetch_add(1, Ordering::SeqCst);
+                Ok(())
+            }),
+            TaskRunOutcome::Ran
+        );
+        assert_eq!(
+            super::run_once_with(&def, runtime, || Ok(())),
+            TaskRunOutcome::Inactive,
+            "一次性任务成功后不得重跑"
+        );
+        assert_eq!(count(&calls), 1);
+    }
+
+    /// OnDemand：只在调用方显式触发时运行，且仍受订阅与开关约束。
+    #[test]
+    fn on_demand_task_runs_only_when_explicitly_triggered() {
+        let def = test_def(TaskSchedule::OnDemand);
+        let runtime: &'static super::TaskRuntime =
+            Box::leak(Box::new(super::TaskRuntime::new(true, 0)));
+        let calls = counter();
+        assert_eq!(
+            super::run_once_with(&def, runtime, || {
+                calls.fetch_add(1, Ordering::SeqCst);
+                Ok(())
+            }),
+            TaskRunOutcome::Inactive,
+            "无订阅者不得触发事件驱动任务"
+        );
+        runtime.subscribers.store(1, Ordering::Release);
+        assert_eq!(
+            super::run_once_with(&def, runtime, || {
+                calls.fetch_add(1, Ordering::SeqCst);
+                Ok(())
+            }),
+            TaskRunOutcome::Ran
+        );
+        assert_eq!(count(&calls), 1, "显式触发一次只运行一轮");
+        runtime.enabled.store(false, Ordering::Relaxed);
+        assert_eq!(
+            super::run_once_with(&def, runtime, || Ok(())),
+            TaskRunOutcome::Inactive,
+            "禁用后显式触发也不得运行"
         );
     }
 

@@ -553,6 +553,12 @@ impl AppRoot {
             .map(|dialog| dialog.loading || dialog.busy)
     }
 
+    /// 仅表示导入／改名／删除等操作在途；列表加载不计入。
+    #[cfg(all(test, feature = "gpui-test-support"))]
+    pub(crate) fn theme_library_busy_for_test(&self) -> Option<bool> {
+        self.theme_library_dialog.as_ref().map(|dialog| dialog.busy)
+    }
+
     #[cfg(all(test, feature = "gpui-test-support"))]
     pub(crate) fn theme_library_delete_confirm_for_test(&self) -> Option<String> {
         self.theme_library_dialog
