@@ -158,6 +158,7 @@ impl AppRoot {
                                     root.retry_pending_update_prompt(window, cx);
                                     root.refresh_update_download_progress(cx);
                                     if tray_tick.is_multiple_of(8) {
+                                        root.poll_agent_screen(cx);
                                         root.poll_tray(cx);
                                     }
                                 }

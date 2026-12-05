@@ -124,11 +124,11 @@ impl AgentPaneHost {
 
     /// 一次屏幕样本(最近至多 24 行)进仲裁器。身份只在没有 hook 权威时
     /// 由屏幕 chrome 建立——hook 永远是更高置信度的来源。
-    #[allow(dead_code)] // 生产消费归 Agent 屏幕看门狗阶段。
     pub(crate) fn observe_screen(&mut self, screen: &str) -> bool {
         if !self.activity.allows_screen() {
             return false;
         }
+        let mut identified = false;
         if self
             .program
             .as_deref()
@@ -142,12 +142,14 @@ impl AgentPaneHost {
             };
             self.program = Some(agent.slug().to_owned());
             self.activity.identify(AgentStatusSource::Screen);
+            // 身份是导航/徽标可见性的事实，即使状态尚未推进也必须上报变化。
+            identified = true;
         }
         let Some(program) = self.program.as_deref() else {
-            return false;
+            return identified;
         };
         let detection = ai_agents::detect(program, screen);
-        self.activity.observe_screen(detection)
+        self.activity.observe_screen(detection) || identified
     }
 
     /// 当前仲裁状态（页签徽标、关闭守卫与通知消费归工作区）。
@@ -316,11 +318,43 @@ impl AgentHub {
     }
 }
 
+/// 屏幕识别的采样窗口：只保留文本快照末尾的可见行。
+///
+/// 快照含回滚与当前画面；agent 表单与提示只可能出现在当前屏幕，
+/// 尾部窗口同时限制识别开销。
+pub(crate) fn screen_tail(text: &str, lines: usize) -> String {
+    if lines == 0 {
+        return String::new();
+    }
+    let all: Vec<&str> = text.lines().collect();
+    let start = all.len().saturating_sub(lines);
+    all[start..].join("\n")
+}
+
 #[cfg(test)]
 mod host_tests {
     use super::*;
     use crate::ai_agents::AgentKind;
     use crate::ai_hook::parse_envelope;
+
+    #[test]
+    fn screen_tail_keeps_the_last_lines_in_order() {
+        let text = (1..=30)
+            .map(|number| format!("line{number}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let tail = screen_tail(&text, 24);
+        let lines: Vec<&str> = tail.lines().collect();
+        assert_eq!(lines.len(), 24);
+        assert_eq!(lines[0], "line7");
+        assert_eq!(lines[23], "line30");
+    }
+
+    #[test]
+    fn screen_tail_returns_short_text_unchanged() {
+        assert_eq!(screen_tail("a\nb\nc", 24), "a\nb\nc");
+        assert_eq!(screen_tail("", 24), "");
+    }
 
     fn event(source: &str, pane: Option<u64>, payload: &str) -> AiHookEvent {
         let header = match pane {
@@ -444,6 +478,18 @@ mod host_tests {
         // 未登记会话的 pane:无身份。
         hub.register(PaneId(4));
         assert!(hub.session_agent(PaneId(4)).is_none());
+    }
+
+    #[test]
+    fn screen_identity_change_is_reported_even_without_status_change() {
+        let mut host = AgentPaneHost::new(PaneId(8));
+        let screen = "╭─── Claude Code v2.0.10 ─╮\nWelcome to Claude Code!\n────────────\n❯ \n────────────\n? for shortcuts";
+        assert!(
+            host.observe_screen(screen),
+            "身份建立必须报告变化以刷新导航"
+        );
+        assert_eq!(host.program(), Some("claude"));
+        assert_eq!(host.status(), AgentStatus::Unknown);
     }
 
     #[test]

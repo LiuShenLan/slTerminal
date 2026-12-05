@@ -314,3 +314,31 @@ fn nav_keyboard_navigation_spans_projects_and_agents(cx: &mut TestAppContext) {
         "Enter 必须激活焦点 agent 子行"
     );
 }
+
+/// 未装 hook、无命令边界时，屏幕看门狗采样必须建立 Agent 身份并点亮导航行。
+#[gpui::test]
+fn nav_lists_screen_identified_agents_after_watchdog_samples(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let (root, mut window, _) = open_root(cx);
+    add_project(&root, &mut window, PROJECT_A, temp.path().to_str().unwrap());
+    let panel = new_terminal(&root, &mut window, PROJECT_A, GROUP_A, TERMINAL_A);
+    let pane = PaneId(panel.sequence());
+    let _view = super::nav::open_nav(&root, &mut window, cx);
+
+    let screen = "╭─── Claude Code v2.0.10 ───╮\nWelcome to Claude Code!\n────────────\n❯ \n────────────\n? for shortcuts";
+    root.update(cx, |root, cx| {
+        root.poll_agent_screen_with_samples(vec![(pane, screen.to_owned())], cx);
+    });
+    let rows = nav_agent_rows(&root, cx);
+    assert_eq!(rows[0].len(), 1, "屏幕识别建立身份后必须出现 agent 行");
+    assert_eq!(rows[0][0].1, AgentStatus::Unknown, "首次采样只建立身份");
+
+    root.update(cx, |root, cx| {
+        root.poll_agent_screen_with_samples(vec![(pane, screen.to_owned())], cx);
+    });
+    assert_eq!(
+        nav_agent_rows(&root, cx)[0][0].1,
+        AgentStatus::Idle,
+        "连续空闲证据必须把状态推进到 Idle"
+    );
+}

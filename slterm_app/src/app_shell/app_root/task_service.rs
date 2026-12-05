@@ -86,6 +86,8 @@ pub(crate) enum TaskId {
     ExplorerPasteExecute,
     /// 冲突快照：后台读取磁盘版本并计算只读差分。
     ConflictSnapshot(slterm_document::DocumentId),
+    /// 屏幕看门狗采样：后台等待终端文本快照回执后回前台识别。
+    AgentScreenWatchdog,
     /// 套餐余量调度拍：前台按注册表周期驱动。
     PlanBalance,
     /// 单来源套餐查询：后台网络请求与回执。

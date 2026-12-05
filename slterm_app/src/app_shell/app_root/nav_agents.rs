@@ -31,9 +31,12 @@ pub(super) struct NavProjectSync {
 }
 
 /// 过滤后的项目与可见 agent 序号：项目名命中显示全部子行，否则只保留命中子行。
+///
+/// agent 子行同时匹配标题、英文状态词与当前语言的状态标签。
 pub(super) fn visible_projects(
     projects: &[NavProjectRow],
     query: &str,
+    language: crate::i18n::UiLanguage,
 ) -> Vec<(usize, Vec<usize>)> {
     let mut rows = Vec::new();
     for (project_index, project) in projects.iter().enumerate() {
@@ -43,7 +46,9 @@ pub(super) fn visible_projects(
             .iter()
             .enumerate()
             .filter(|(_, agent)| {
-                query.is_empty() || super::nav_header::nav_row_matches(&agent.title, query)
+                query.is_empty()
+                    || super::nav_header::nav_row_matches(&agent.title, query)
+                    || status_matches(agent.status, query, language)
             })
             .map(|(index, _)| index)
             .collect();
@@ -58,6 +63,26 @@ pub(super) fn visible_projects(
         rows.push((project_index, agents));
     }
     rows
+}
+
+/// 状态词过滤：英文 slug 与当前语言的状态标签等价。
+fn status_matches(
+    status: crate::ai_agents::AgentStatus,
+    query: &str,
+    language: crate::i18n::UiLanguage,
+) -> bool {
+    use crate::ai_agents::AgentStatus;
+    let slug = match status {
+        AgentStatus::Working => "working",
+        AgentStatus::Blocked => "blocked",
+        AgentStatus::Done => "done",
+        AgentStatus::Idle => "idle",
+        AgentStatus::Unknown => "unknown",
+    };
+    super::nav_header::nav_row_matches(slug, query)
+        || status_message(status).is_some_and(|message| {
+            super::nav_header::nav_row_matches(language.text(message), query)
+        })
 }
 
 fn status_badge(
@@ -192,9 +217,40 @@ mod tests {
             project("alpha", vec![agent("Claude Code"), agent("Codex")]),
             project("beta", vec![agent("Gemini")]),
         ];
-        assert_eq!(visible_projects(&projects, "alpha"), vec![(0, vec![0, 1])]);
-        assert_eq!(visible_projects(&projects, "codex"), vec![(0, vec![1])]);
-        assert_eq!(visible_projects(&projects, "gemini"), vec![(1, vec![0])]);
-        assert!(visible_projects(&projects, "missing").is_empty());
+        let language = crate::i18n::UiLanguage::EnUs;
+        assert_eq!(
+            visible_projects(&projects, "alpha", language),
+            vec![(0, vec![0, 1])]
+        );
+        assert_eq!(
+            visible_projects(&projects, "codex", language),
+            vec![(0, vec![1])]
+        );
+        assert_eq!(
+            visible_projects(&projects, "gemini", language),
+            vec![(1, vec![0])]
+        );
+        assert!(visible_projects(&projects, "missing", language).is_empty());
+    }
+
+    #[test]
+    fn status_words_filter_agents_in_both_languages() {
+        let projects = vec![project("alpha", vec![agent("Claude Code")])];
+        let en = crate::i18n::UiLanguage::EnUs;
+        let zh = crate::i18n::UiLanguage::ZhCn;
+        assert_eq!(
+            visible_projects(&projects, "working", en),
+            vec![(0, vec![0])],
+            "英文状态词必须命中"
+        );
+        assert_eq!(
+            visible_projects(&projects, "工作中", zh),
+            vec![(0, vec![0])],
+            "当前语言的状态标签必须命中"
+        );
+        assert!(
+            visible_projects(&projects, "已完成", zh).is_empty(),
+            "不匹配的状态词不得命中"
+        );
     }
 }

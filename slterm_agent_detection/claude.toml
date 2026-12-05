@@ -2,6 +2,15 @@
 id = "claude"
 aliases = ["claude-code"]
 
+# 品牌专属启动 chrome：欢迎框与版本横幅。恢复的会话若不含品牌字样，
+# 屏幕规则不建立身份（由 OSC 133 边界与进程树/hook 兜底），不从通用
+# ❯ 输入框或 footer 猜测。
+[[identity]]
+contains = ["welcome to claude code"]
+
+[[identity]]
+regex = ['(?i)\bclaude code v[0-9]+\.[0-9]+\.[0-9]+\b']
+
 [[rules]]
 id = "live_form_blocked"
 state = "blocked"

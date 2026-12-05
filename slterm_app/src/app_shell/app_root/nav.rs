@@ -319,10 +319,12 @@ impl SideView {
     }
 
     /// 过滤后扁平可见行：项目行后紧跟其可见 agent 子行。
-    fn nav_focus_rows(runtime: &NavRuntime) -> Vec<NavFocusRow> {
+    fn nav_focus_rows(runtime: &NavRuntime, language: crate::i18n::UiLanguage) -> Vec<NavFocusRow> {
         let query = runtime.filter_query.trim().to_lowercase();
         let mut rows = Vec::new();
-        for (project_index, agents) in nav_agents::visible_projects(&runtime.projects, &query) {
+        for (project_index, agents) in
+            nav_agents::visible_projects(&runtime.projects, &query, language)
+        {
             let project = &runtime.projects[project_index];
             rows.push(NavFocusRow::Project(project.id));
             for agent_index in agents {
@@ -386,7 +388,8 @@ impl SideView {
         if input_focused {
             return;
         }
-        let rows = Self::nav_focus_rows(runtime);
+        let language = cx.global::<crate::app_shell::config::Settings>().language;
+        let rows = Self::nav_focus_rows(runtime, language);
         if rows.is_empty() {
             return;
         }

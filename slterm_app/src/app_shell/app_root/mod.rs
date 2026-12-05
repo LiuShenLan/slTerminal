@@ -5,6 +5,7 @@ mod agent_files_ops;
 mod agent_files_render;
 mod agent_files_roots;
 mod agent_history;
+mod agent_screen;
 mod application_close;
 mod batch_close;
 pub(crate) use application_close::{CloseRejectReason, CloseRequestResult};

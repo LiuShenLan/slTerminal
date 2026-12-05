@@ -736,6 +736,20 @@ mod screen_rules_tests {
     }
 
     #[test]
+    fn claude_banner_and_version_establish_identity() {
+        assert_eq!(
+            identify("╭─── Claude Code v2.0.10 ─────╮\n│  Welcome to Claude Code!  │"),
+            Some(AgentKind::Claude)
+        );
+        assert_eq!(identify("Welcome to Claude Code!"), Some(AgentKind::Claude));
+        assert_eq!(
+            identify("❯ generic prompt\n? for shortcuts"),
+            None,
+            "通用提示不得发明身份"
+        );
+    }
+
+    #[test]
     fn screen_rules_distinguish_working_blocked_and_idle() {
         let blocked = detect(
             "claude",

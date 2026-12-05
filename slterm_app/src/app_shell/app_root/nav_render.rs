@@ -39,7 +39,7 @@ pub(super) fn render_nav(
     let language = cx.global::<crate::app_shell::config::Settings>().language;
     let query = runtime.filter_query.trim().to_lowercase();
     let focused = runtime.focus;
-    let rows = super::nav_agents::visible_projects(&runtime.projects, &query)
+    let rows = super::nav_agents::visible_projects(&runtime.projects, &query, language)
         .into_iter()
         .map(|(project_index, agent_indices)| {
             let project = &runtime.projects[project_index];
