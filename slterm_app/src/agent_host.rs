@@ -165,7 +165,6 @@ impl AgentPaneHost {
     }
 
     /// 是否已有 hook 权威(通知漏斗的 fallback 判据归 `notify`)。
-    #[allow(dead_code)]
     pub(crate) fn hook_seen(&self) -> bool {
         self.activity.hook_seen()
     }

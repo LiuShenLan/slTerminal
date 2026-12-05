@@ -239,7 +239,23 @@ impl AppRoot {
                 }
             }
             TerminalViewEvent::CommandStarted => self.sync_agent_command(panel_id, true, cx),
-            TerminalViewEvent::CommandFinished => self.sync_agent_command(panel_id, false, cx),
+            TerminalViewEvent::CommandFinished(completion) => {
+                let pane = crate::gpui_terminal::PaneId(panel_id.sequence());
+                // hook 权威必须在 command_finished 清零前读取：同一命令不进两次通知。
+                let hook_seen = self
+                    .agents
+                    .host(pane)
+                    .is_some_and(crate::agent_host::AgentPaneHost::hook_seen);
+                self.sync_agent_command(panel_id, false, cx);
+                if let Some(notification) = crate::notify::Notification::command_finished(
+                    completion.program.clone(),
+                    completion.duration,
+                    completion.exit_code,
+                    hook_seen,
+                ) {
+                    crate::notify::deliver_gpui(&notification, pane, cx);
+                }
+            }
             // 只反映活跃项目的聚焦 pane；后台 pane 的进度不抢同一条任务栏。
             TerminalViewEvent::ProgressChanged(progress) => {
                 let active = self.snapshot.registry().active();

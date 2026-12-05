@@ -130,6 +130,15 @@ fn notification_for_event(
 /// 终端视图对宿主(Workspace)暴露的状态变化。白集;
 /// FocusRequested/RequestClose/Bell/Notification/Progress/菜单等臂归各自
 /// 分模块回填。
+/// OSC 133;C→D 的命令完成元数据；退出码缺失表示 shell 未报告。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CommandCompletion {
+    pub exit_code: Option<i32>,
+    pub duration: std::time::Duration,
+    /// 命令开始边识别的前台程序名；只作来源分类，不含命令正文。
+    pub program: Option<String>,
+}
+
 pub enum TerminalViewEvent {
     /// OSC 标题/cwd 变化,宿主应刷新 Tab 标题。
     TitleChanged,
@@ -148,8 +157,8 @@ pub enum TerminalViewEvent {
     CommandSubmitted(String),
     /// OSC 133;C:命令开始。宿主要求 AgentActivity 进入 submitted。
     CommandStarted,
-    /// OSC 133;D:命令结束。宿主收尾 AgentActivity 并发布快照。
-    CommandFinished,
+    /// OSC 133;D:命令结束。宿主收尾 AgentActivity、发布快照并进入通知漏斗。
+    CommandFinished(CommandCompletion),
     /// OSC 9;4 任务进度(五态已映射,规范外码已归清除)。宿主按「活跃 tab
     /// 的聚焦 pane」路由到任务栏。
     #[allow(dead_code)] // 任务栏路由归 Windows 协调器。
@@ -231,6 +240,8 @@ pub struct TerminalView {
     pub branch: String,
     /// 标题协议里的前台程序名;Agent 身份与命令生命周期共用。
     pub running_program: Option<String>,
+    /// 最近一次 OSC 133;C 的本地时刻；完成边据此计算命令时长。
+    pub(super) command_started_at: Option<std::time::Instant>,
     pub(super) error: Option<String>,
     /// 单次操作被拒绝的瞬态提示；不替换终端画面，可点击关闭。
     pub(super) notice: Option<String>,
@@ -592,6 +603,8 @@ impl TerminalView {
             // workspace 的 1 Hz 看门狗。
             TermEvent::CommandStart => {
                 self.begin_command_title();
+                self.command_started_at
+                    .get_or_insert_with(std::time::Instant::now);
                 if let Some(line) = self.shell_line.command_start() {
                     if self.running_program.is_none() {
                         self.running_program = crate::suggest::extract_program(&line);
@@ -599,7 +612,12 @@ impl TerminalView {
                     cx.emit(TerminalViewEvent::CommandStarted);
                 }
             }
-            TermEvent::CommandDone { .. } => {
+            TermEvent::CommandDone { exit_code } => {
+                let duration = self
+                    .command_started_at
+                    .take()
+                    .map_or(std::time::Duration::ZERO, |started| started.elapsed());
+                let program = self.running_program.clone();
                 if let Some(line) = self.shell_line.command_done() {
                     if Self::command_learning_enabled(cx)
                         && let Some(session) = &self.completion_session
@@ -614,7 +632,11 @@ impl TerminalView {
                 }
                 self.running_program = None;
                 self.finish_command_title(cx);
-                cx.emit(TerminalViewEvent::CommandFinished);
+                cx.emit(TerminalViewEvent::CommandFinished(CommandCompletion {
+                    exit_code,
+                    duration,
+                    program,
+                }));
             }
             // BEL 与 OSC 9 都进入唯一通知漏斗；程序名只作来源分类。
             // BEL 的响声与视觉通道由设置 `bell` 独立门控。

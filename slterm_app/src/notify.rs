@@ -105,7 +105,6 @@ pub(crate) enum Notification {
 impl Notification {
     /// 命令收尾归一:非零退出无条件成失败(含短命令);被 hook 确认过的
     /// 短成功命令不再通知(hook 覆盖是权威)。
-    #[allow(dead_code)] // 消费点 = OSC 133;D 完成边接线；先落纯函数。
     pub(crate) fn command_finished(
         program: Option<String>,
         duration: Duration,

@@ -460,6 +460,7 @@ impl TerminalView {
             cwd: initial_cwd,
             branch: String::new(),
             running_program: None,
+            command_started_at: None,
             error,
             notice: None,
             exited,

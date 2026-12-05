@@ -12,6 +12,7 @@ mod build_directory_notice;
 mod close;
 mod close_decision_revision;
 mod close_failure;
+mod command_completion;
 mod command_failure_feedback;
 mod commit;
 mod diff;

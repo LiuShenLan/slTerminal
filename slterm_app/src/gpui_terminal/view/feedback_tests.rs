@@ -1278,6 +1278,46 @@ fn formula_source_paint_keeps_plain_grid_text_and_pointer_mapping(cx: &mut TestA
     });
 }
 
+/// OSC 133;C/D 完成边携带退出码、程序名与真实时长（来自命令开始边）。
+#[gpui::test]
+fn command_done_carries_exit_code_duration_and_program(cx: &mut TestAppContext) {
+    let (terminal, mut window, rx, _registry) = open(cx, CompletionStyle::Inline, false);
+    let seen: Rc<RefCell<Vec<CommandCompletion>>> = Rc::default();
+    let observed = seen.clone();
+    let _subscription = window.update(|_, cx| {
+        cx.subscribe(&terminal, move |_, event, _| {
+            if let TerminalViewEvent::CommandFinished(completion) = event {
+                observed.borrow_mut().push(completion.clone());
+            }
+        })
+    });
+    terminal.update(&mut window, |view, _| view.establish_test_prompt());
+    type_text(&terminal, &mut window, "cargo test");
+    let _ = pty_bytes(&rx);
+    dispatch(&mut window, key("enter"));
+    let _ = pty_bytes(&rx);
+    terminal.update_in(&mut window, |view, _, cx| {
+        view.feed_event_for_test(TermEvent::CommandStart, cx);
+    });
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    terminal.update_in(&mut window, |view, _, cx| {
+        view.feed_event_for_test(TermEvent::CommandDone { exit_code: Some(7) }, cx);
+    });
+    let completions = seen.borrow();
+    let completion = completions.last().expect("命令完成边必须发出事件");
+    assert_eq!(completion.exit_code, Some(7), "退出码必须保留");
+    assert_eq!(
+        completion.program.as_deref(),
+        Some("cargo"),
+        "程序名必须保留"
+    );
+    assert!(
+        completion.duration >= std::time::Duration::from_millis(5),
+        "时长必须来自命令开始边: {:?}",
+        completion.duration
+    );
+}
+
 /// 提交命令必须取消在途补全，迟到回执不得再产生 ghost 或弹窗候选。
 #[gpui::test]
 fn commit_line_cancels_inflight_completion(cx: &mut TestAppContext) {

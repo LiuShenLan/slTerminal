@@ -528,7 +528,13 @@ fn integration_terminal_restore(cx: &mut TestAppContext) {
         root.update(cx, |root, cx| {
             root.on_terminal_event(
                 hidden_panel,
-                &TerminalViewEvent::CommandFinished,
+                &TerminalViewEvent::CommandFinished(
+                    crate::gpui_terminal::view::CommandCompletion {
+                        exit_code: None,
+                        duration: std::time::Duration::ZERO,
+                        program: None,
+                    },
+                ),
                 window,
                 cx,
             );
