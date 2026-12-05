@@ -55,6 +55,7 @@ mod root_status;
 mod runtime_snapshot;
 mod runtime_snapshot_persist;
 mod save_conflict;
+mod settings_about;
 mod settings_agent_roots;
 mod settings_agents;
 mod settings_agents_hook_status;

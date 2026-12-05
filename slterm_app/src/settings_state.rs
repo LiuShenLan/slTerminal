@@ -50,6 +50,7 @@ pub(crate) enum SettingsPageId {
     Terminal,
     Application,
     PlanBalance,
+    About,
     AgentBasic,
     Hooks,
 }
@@ -62,13 +63,14 @@ pub(crate) enum SettingsPageGroup {
 }
 
 impl SettingsPageId {
-    pub(crate) const ALL: [Self; 8] = [
+    pub(crate) const ALL: [Self; 9] = [
         Self::Shortcuts,
         Self::BackgroundTasks,
         Self::Appearance,
         Self::Terminal,
         Self::Application,
         Self::PlanBalance,
+        Self::About,
         Self::AgentBasic,
         Self::Hooks,
     ];
@@ -80,7 +82,8 @@ impl SettingsPageId {
             | Self::Appearance
             | Self::Terminal
             | Self::Application
-            | Self::PlanBalance => SettingsPageGroup::Global,
+            | Self::PlanBalance
+            | Self::About => SettingsPageGroup::Global,
             Self::AgentBasic | Self::Hooks => SettingsPageGroup::Agent,
         }
     }
@@ -94,6 +97,7 @@ impl SettingsPageId {
             Self::Terminal => "terminal",
             Self::Application => "application",
             Self::PlanBalance => "plan-balance",
+            Self::About => "about",
             Self::AgentBasic => "agent-basic",
             Self::Hooks => "hooks",
         }
@@ -109,6 +113,7 @@ impl SettingsPageId {
             Self::Terminal => Message::SettingsSidebarTerminal,
             Self::Application => Message::SettingsSidebarApplication,
             Self::PlanBalance => Message::SettingsSidebarPlanBalance,
+            Self::About => Message::SettingsSidebarAbout,
             Self::AgentBasic => Message::SettingsSidebarAgentBasic,
             Self::Hooks => Message::SettingsSidebarHooks,
         }
@@ -1002,6 +1007,31 @@ mod tests {
         let restored: SettingsViewState =
             serde_json::from_value(encoded).expect("设置页状态必须可恢复");
         assert_eq!(restored.selected_page(), SettingsPageId::PlanBalance);
+    }
+
+    /// 「关于」页归属全局组，紧随套餐余量，并可经本地化标题过滤。
+    #[test]
+    fn about_page_is_global_and_follows_plan_balance() {
+        assert_eq!(SettingsPageId::About.group(), SettingsPageGroup::Global);
+        let plan = SettingsPageId::ALL
+            .iter()
+            .position(|page| *page == SettingsPageId::PlanBalance)
+            .expect("套餐余量页必须存在");
+        let about = SettingsPageId::ALL
+            .iter()
+            .position(|page| *page == SettingsPageId::About)
+            .expect("关于页必须存在");
+        assert_eq!(about, plan + 1, "关于页必须紧随套餐余量");
+        let zh = crate::i18n::UiLanguage::ZhCn;
+        let en = crate::i18n::UiLanguage::EnUs;
+        assert!(
+            filter_settings_pages("关于", zh).contains(&SettingsPageId::About),
+            "中文标题必须可被「关于」命中"
+        );
+        assert!(
+            filter_settings_pages("about", en).contains(&SettingsPageId::About),
+            "英文标题必须可被「about」命中"
+        );
     }
 
     /// 折叠分组随 ViewState 持久化；旧记录缺字段默认展开。

@@ -10,6 +10,49 @@ pub(super) fn open_settings(window: &mut VisualTestContext) {
     draw_frame(window);
 }
 
+/// 关于页展示版本、GPL 标识与许可全文，第三方声明默认折叠。
+#[gpui::test]
+fn settings_about_page_shows_version_and_licenses(cx: &mut TestAppContext) {
+    let (root, mut window, _state) = open_root(cx);
+    focus_workspace(&root, &mut window);
+    open_settings(&mut window);
+    draw_frame(&mut window);
+
+    let page = window.debug_bounds("settings-page-about").unwrap();
+    window.simulate_click(page.center(), Modifiers::default());
+    draw_frame(&mut window);
+
+    assert!(
+        window.debug_bounds("settings-about").is_some(),
+        "关于页必须渲染"
+    );
+    assert!(
+        window.debug_bounds("settings-about-version").is_some(),
+        "版本行必须渲染"
+    );
+    assert!(
+        window.debug_bounds("settings-about-license").is_some(),
+        "许可全文必须直接展开"
+    );
+    assert!(
+        window
+            .debug_bounds("settings-about-third-party-text")
+            .is_none(),
+        "第三方声明默认折叠"
+    );
+    let toggle = window
+        .debug_bounds("settings-about-third-party-toggle")
+        .unwrap();
+    window.simulate_click(toggle.center(), Modifiers::default());
+    draw_frame(&mut window);
+    assert!(
+        window
+            .debug_bounds("settings-about-third-party-text")
+            .is_some(),
+        "展开后必须显示第三方声明"
+    );
+}
+
 pub(super) fn focus_workspace(root: &Entity<AppRoot>, window: &mut VisualTestContext) {
     window.update(|window, cx| {
         let focus = root.read(cx).workspace_focus.clone();

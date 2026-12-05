@@ -14,6 +14,9 @@ fn main() {
     // 翻译目录是生成器的直接输入:漏掉本行会让新增键在增量构建里留下
     // 不存在的 Message 变体(必须 clean 才可见)。
     println!("cargo:rerun-if-changed=i18n");
+    // 「关于」页经 include_str! 嵌入仓库根许可与第三方声明；文件变化必须重编。
+    println!("cargo:rerun-if-changed=../LICENSE");
+    println!("cargo:rerun-if-changed=../THIRD-PARTY-NOTICES");
     i18n::generate(
         &Path::new(&env::var("CARGO_MANIFEST_DIR").unwrap()).join("i18n"),
         &Path::new(&env::var("OUT_DIR").unwrap()).join("translations.rs"),

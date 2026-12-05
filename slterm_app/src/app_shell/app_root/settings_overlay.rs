@@ -95,6 +95,8 @@ pub(super) struct SettingsView {
     hooks_form: super::hooks_page::HooksFormState,
     /// 完整诊断列表是否展开；瞬态。
     hooks_diagnostics_expanded: bool,
+    /// 「关于」页第三方声明是否展开；瞬态，不进入 ViewState。
+    pub(super) about_notices_open: bool,
     /// Hooks 草稿的危险动作确认：重载/丢弃同一键。
     pub(super) hooks_confirm: Option<(
         crate::ai_hook::draft_host::HooksDraftKey,
@@ -301,6 +303,7 @@ impl SettingsView {
             hooks_mode: super::hooks_page::HooksEditMode::Json,
             hooks_form: super::hooks_page::HooksFormState::default(),
             hooks_diagnostics_expanded: false,
+            about_notices_open: false,
             hooks_confirm: None,
             learning_clear_state: LearningClearState::Idle,
             learning_clear_task: None,
@@ -704,6 +707,9 @@ impl SettingsView {
         }
         if self.selected_page == SettingsPageId::Shortcuts {
             return self.render_shortcuts_page(cx);
+        }
+        if self.selected_page == SettingsPageId::About {
+            return super::settings_about::render_about_page(self, cx);
         }
         let values = self.field_values(cx);
         let mut children: Vec<AnyElement> = Vec::new();

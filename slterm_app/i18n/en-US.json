@@ -505,8 +505,15 @@
       "background_tasks": "Scheduled Tasks",
       "terminal": "Terminal",
       "agent_basic": "Basic Configuration",
+      "about": "About",
       "group_global": "Global",
       "nav_search": "Filter"
+    },
+    "about": {
+      "version": "Version {version}",
+      "license_type": "GNU General Public License v3.0",
+      "license_text": "License",
+      "third_party": "Third-party notices"
     },
     "status": {
       "corrupted": "The settings file was corrupted; backup or defaults were loaded and the original kept.",

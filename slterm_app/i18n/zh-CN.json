@@ -505,8 +505,15 @@
       "background_tasks": "后台任务",
       "terminal": "终端",
       "agent_basic": "基础配置",
+      "about": "关于",
       "group_global": "全局",
       "nav_search": "过滤"
+    },
+    "about": {
+      "version": "版本 {version}",
+      "license_type": "GNU 通用公共许可证 v3.0",
+      "license_text": "许可证全文",
+      "third_party": "第三方声明"
     },
     "status": {
       "corrupted": "配置文件损坏，已回退到备份或默认值；损坏原件已保留。",
