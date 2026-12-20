@@ -305,6 +305,7 @@ mod tests {
 
     fn close_intent(id: &str) -> PersistedCloseIntent {
         PersistedCloseIntent {
+            save_completed: false,
             close_id: id.into(),
             scope: CloseScope::ApplicationExit,
             store_epoch: EPOCH.into(),

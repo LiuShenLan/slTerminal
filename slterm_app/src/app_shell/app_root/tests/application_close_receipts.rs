@@ -416,6 +416,7 @@ fn application_global_receipt_validates_identity_attempt_and_disconnect(cx: &mut
             root.application_close = Some(super::super::application_close::ApplicationClose {
                 coordinator,
                 persisted: crate::persistence::close::PersistedCloseIntent {
+                    save_completed: false,
                     close_id: "application-global-receipt".to_owned(),
                     scope: slterm_workspace::CloseScope::ApplicationExit,
                     store_epoch: "test-epoch".to_owned(),

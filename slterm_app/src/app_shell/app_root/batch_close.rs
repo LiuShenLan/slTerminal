@@ -406,21 +406,10 @@ impl AppRoot {
             super::events::notify_hooks_draft_close_pending(cx);
             return Err(AppRootError::HooksDraftPending);
         }
-        // 授权或身份替换占位没有可编辑 Session；只随布局关闭，不伪造保存对象。
-        let documents_to_close = closing
-            .iter()
-            .filter(|view| match view {
-                ViewKey::Editor { document_id, .. }
-                | ViewKey::Markdown { document_id, .. }
-                | ViewKey::Diff { document_id, .. } => {
-                    self.documents.session(*document_id).is_some()
-                }
-                _ => false,
-            })
-            .cloned()
-            .collect::<Vec<_>>();
+        // 收集与实际移除必须使用同一完整 closing 集合；无 Session 占位由
+        // 收集器自身跳过，不能先过滤出子集导致外部引用判断失真。
         objects.extend(self.collect_document_close_with_autosave(
-            &documents_to_close,
+            &closing,
             &document_decisions,
             cx,
         )?);
@@ -432,7 +421,12 @@ impl AppRoot {
         });
         let intent =
             CloseIntent::new(objects, fingerprint).map_err(|_| AppRootError::TerminalCloseState)?;
+        slterm_workspace::validate_close_intent_scope(&self.snapshot, &scope, &intent)
+            .map_err(|_| AppRootError::TerminalCloseState)?;
+        slterm_workspace::validate_close_intent_scope(&self.snapshot, &scope, &intent)
+            .map_err(|_| AppRootError::TerminalCloseState)?;
         let persisted = store_epoch.map(|store_epoch| PersistedCloseIntent {
+            save_completed: false,
             close_id: batch_id.to_string(),
             scope: scope.clone(),
             store_epoch,
@@ -1225,6 +1219,9 @@ impl AppRoot {
         if close.coordinator.save_succeeded(attempt).is_err() {
             self.fail_batch_close_outcome_unknown(batch_id, attempt);
             return;
+        }
+        if let Some(persisted) = close.persisted.as_mut() {
+            persisted.save_completed = true;
         }
         let (persisted, closing, window) = {
             let close = &self.terminal_close_batches[&batch_id];

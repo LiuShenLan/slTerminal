@@ -95,11 +95,16 @@ fn registration(
     scope: CloseScope,
     objects: Vec<CloseObject<CloseTarget>>,
 ) -> PersistedCloseIntent {
+    let intent = CloseIntent::new(objects, [7; 32]).unwrap();
+    let save_completed = intent
+        .objects()
+        .any(|object| object.decision == CloseDecision::Save);
     PersistedCloseIntent {
+        save_completed,
         close_id: close_id.to_owned(),
         scope,
         store_epoch: EPOCH.to_owned(),
-        intent: CloseIntent::new(objects, [7; 32]).unwrap(),
+        intent,
         commit_status: CloseCommitStatus::Collected,
     }
 }
@@ -1909,4 +1914,58 @@ fn close_scope_round_trips_update_handoff_without_project() {
             .unwrap(),
         None
     );
+}
+
+#[test]
+fn save_decision_requires_completion_evidence() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut store = store(&temp);
+    let mut unproven = object_registration("close-save-unproven");
+    unproven.save_completed = false;
+    assert!(matches!(
+        store.register_close_intent(&unproven),
+        Err(CloseStoreError::InvalidRegistration)
+    ));
+    assert_eq!(count(&store, "close_intents"), 0);
+    let archive = tempfile::tempdir().unwrap();
+    let current = PersistedCloseIntent {
+        save_completed: false,
+        close_id: "close-save-pending".to_owned(),
+        scope: CloseScope::Project {
+            project_id: project_id(PROJECT_A),
+        },
+        store_epoch: EPOCH.to_owned(),
+        intent: CloseIntent::new(
+            vec![object("document:replacement", 1, CloseDecision::Save)],
+            [3; 32],
+        )
+        .unwrap(),
+        commit_status: CloseCommitStatus::StateCommitted,
+    };
+    assert_eq!(
+        store
+            .advance_startup_close_fact(&current, archive.path(), &cleanup_view_registry())
+            .unwrap(),
+        StartupCloseStep::Pending
+    );
+}
+
+#[test]
+fn persisted_scope_mismatch_is_corrupt_on_load() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut store = store(&temp);
+    let snapshot = multi_project_snapshot(project_id(PROJECT_A));
+    store.save_project_snapshot(&snapshot).unwrap();
+    let mismatched = registration(
+        CLOSE_ID,
+        CloseScope::Panels {
+            project_id: project_id(PROJECT_A),
+        },
+        vec![object("terminal:z", 0, CloseDecision::NotRequired)],
+    );
+    store.register_close_intent(&mismatched).unwrap();
+    assert!(matches!(
+        store.load_close_intent(CLOSE_ID),
+        Err(CloseStoreError::CorruptRecord)
+    ));
 }

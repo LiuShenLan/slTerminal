@@ -829,6 +829,7 @@ mod tests {
                 .unwrap();
             store
                 .register_close_intent(&PersistedCloseIntent {
+                    save_completed: false,
                     close_id: "close-diagnostic".into(),
                     scope: CloseScope::ApplicationExit,
                     store_epoch: EPOCH.into(),

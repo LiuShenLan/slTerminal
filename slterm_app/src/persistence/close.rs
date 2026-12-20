@@ -54,10 +54,20 @@ impl CloseCommitStatus {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct PersistedCloseIntent {
     pub(crate) close_id: String,
+    /// 含 Save 决定的关闭事实必须携带真实保存成功证据后才允许登记/推进。
+    pub(crate) save_completed: bool,
     pub(crate) scope: CloseScope,
     pub(crate) store_epoch: String,
     pub(crate) intent: CloseIntent<CloseTarget>,
     pub(crate) commit_status: CloseCommitStatus,
+}
+
+impl PersistedCloseIntent {
+    fn requires_save(&self) -> bool {
+        self.intent
+            .objects()
+            .any(|object| object.decision == CloseDecision::Save)
+    }
 }
 
 /// 关闭意图读写失败；错误展示不携带对象、路径、SQL 或指纹正文。
@@ -509,6 +519,9 @@ impl WorkspaceDatabase {
         archive_dir: &Path,
         registry: &ViewStateRegistry,
     ) -> Result<StartupCloseStep, StartupCloseAdvanceError> {
+        if current.requires_save() && !current.save_completed {
+            return Ok(StartupCloseStep::Pending);
+        }
         let epoch = current.store_epoch.clone();
         let fingerprint = *current.intent.fingerprint();
         match (current.scope.clone(), current.commit_status) {
@@ -711,6 +724,9 @@ impl<'a> EncodedRegistration<'a> {
         {
             return Err(CloseStoreError::InvalidRegistration);
         }
+        if registration.requires_save() && !registration.save_completed {
+            return Err(CloseStoreError::InvalidRegistration);
+        }
         let (scope, project_id) = encode_scope(&registration.scope);
         let objects = registration
             .intent
@@ -799,13 +815,48 @@ fn load_close_intent_from(
         .collect::<Result<Vec<_>, CloseStoreError>>()?;
     let intent =
         CloseIntent::new(objects, fingerprint).map_err(|_| CloseStoreError::CorruptRecord)?;
+    validate_decoded_scope(connection, &scope, &intent)?;
+    let save_completed = intent
+        .objects()
+        .any(|object| object.decision == CloseDecision::Save);
     Ok(Some(PersistedCloseIntent {
+        save_completed,
         close_id: head.close_id,
         scope,
         store_epoch: head.store_epoch,
         intent,
         commit_status,
     }))
+}
+
+/// 持久记录中的终端对象若仍在 terminals 表，必须属于声明的作用域项目；
+/// 已随项目清理删除的历史对象不反推归属，避免 Completed 记录被误判损坏。
+fn validate_decoded_scope(
+    connection: &Connection,
+    scope: &CloseScope,
+    intent: &CloseIntent<CloseTarget>,
+) -> Result<(), CloseStoreError> {
+    let (CloseScope::Panels { project_id } | CloseScope::Project { project_id }) = scope else {
+        return Ok(());
+    };
+    let expected = project_id.to_string();
+    for object in intent.objects() {
+        let CloseTarget::Terminal(id) = object.id else {
+            continue;
+        };
+        let actual: Option<String> = connection
+            .query_row(
+                "SELECT project_id FROM terminals WHERE terminal_id = ?1",
+                [id.to_string()],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|_| CloseStoreError::CorruptRecord)?;
+        if actual.is_some_and(|actual| actual != expected) {
+            return Err(CloseStoreError::CorruptRecord);
+        }
+    }
+    Ok(())
 }
 
 fn decode_head(row: &Row<'_>) -> Result<CloseHeadRow, CloseStoreError> {
@@ -900,7 +951,7 @@ fn decode_close_target(encoded: &str) -> Result<CloseTarget, CloseStoreError> {
 
 const fn decision_name(decision: CloseDecision) -> &'static str {
     match decision {
-        CloseDecision::Save => "save",
+        CloseDecision::Save => "save_completed",
         CloseDecision::Discard => "discard",
         CloseDecision::NotRequired => "not_required",
     }
@@ -908,7 +959,7 @@ const fn decision_name(decision: CloseDecision) -> &'static str {
 
 fn decode_decision(decision: &str) -> Result<CloseDecision, CloseStoreError> {
     match decision {
-        "save" => Ok(CloseDecision::Save),
+        "save_completed" => Ok(CloseDecision::Save),
         "discard" => Ok(CloseDecision::Discard),
         "not_required" => Ok(CloseDecision::NotRequired),
         _ => Err(CloseStoreError::CorruptRecord),

@@ -5,7 +5,10 @@ use std::fmt;
 
 use slterm_document::{DocumentId, DocumentRegistry};
 
-use crate::{CloseDecision, CloseObject, CloseTarget, ProjectSnapshot, ViewKey};
+use crate::{
+    CloseDecision, CloseObject, CloseTarget, ClosedViews, ProjectCommandError, ProjectSnapshot,
+    ViewKey,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DocumentCloseError {
@@ -166,6 +169,48 @@ pub fn collect_document_close(
         });
     }
     Ok(objects)
+}
+
+/// 同一关闭提交的收集与移除绑定：既返回实际移除的 [`ClosedViews`]，也返回
+/// 以同一 `closing` 集合收集的关闭对象，二者不可能因调用方传参分叉。
+pub fn close_views_and_collect(
+    snapshot: &ProjectSnapshot,
+    registry: &DocumentRegistry,
+    closing: &[ViewKey],
+    decisions: &BTreeMap<DocumentId, CloseDecision>,
+) -> Result<(ProjectSnapshot, ClosedViews, Vec<CloseObject<CloseTarget>>), CloseViewsError> {
+    let objects = collect_document_close(snapshot, registry, closing, decisions)?;
+    let (candidate, closed) = snapshot.without_views(closing)?;
+    Ok((candidate, closed, objects))
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CloseViewsError {
+    Document(DocumentCloseError),
+    Snapshot(ProjectCommandError),
+}
+
+impl fmt::Display for CloseViewsError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Document(error) => error.fmt(formatter),
+            Self::Snapshot(error) => error.fmt(formatter),
+        }
+    }
+}
+
+impl std::error::Error for CloseViewsError {}
+
+impl From<DocumentCloseError> for CloseViewsError {
+    fn from(error: DocumentCloseError) -> Self {
+        Self::Document(error)
+    }
+}
+
+impl From<ProjectCommandError> for CloseViewsError {
+    fn from(error: ProjectCommandError) -> Self {
+        Self::Snapshot(error)
+    }
 }
 
 /// 关闭集合内视图引用的全部 Document；与收集器共用同一视图映射。
@@ -490,6 +535,110 @@ mod tests {
                 &BTreeMap::from([(id, CloseDecision::Save)])
             ),
             Err(super::DocumentCloseError::UnexpectedDecision(id))
+        );
+    }
+    /// 统一入口以同一集合收集与移除：只关 editor 时 markdown 仍引用同一
+    /// Document，返回的关闭对象不得要求决定，也不能移除 Document 记录。
+    #[test]
+    fn close_views_and_collect_binds_removed_views_to_decisions() {
+        use super::close_views_and_collect;
+
+        let snapshot = snapshot();
+        let registry = documents(true);
+        let (id, _, _) = ids();
+        let (editor, markdown) = views();
+        let (candidate, closed, objects) = close_views_and_collect(
+            &snapshot,
+            &registry,
+            std::slice::from_ref(&editor),
+            &BTreeMap::new(),
+        )
+        .unwrap();
+        assert_eq!(closed.documents().len(), 0);
+        assert!(candidate.documents().any(|(document, _)| document == id));
+        assert!(
+            candidate
+                .registry()
+                .projects()
+                .iter()
+                .any(|project| project.layout().view_keys().contains(&markdown))
+        );
+        assert_eq!(objects.len(), 1);
+        assert_eq!(objects[0].decision, CloseDecision::NotRequired);
+
+        // 两个视图同一批关闭时 Document 才失去全部引用并移除。
+        let (_candidate, closed, objects) = close_views_and_collect(
+            &snapshot,
+            &registry,
+            &[editor, markdown],
+            &BTreeMap::from([(id, CloseDecision::Save)]),
+        )
+        .unwrap();
+        assert_eq!(closed.documents().len(), 1);
+        assert_eq!(objects[0].decision, CloseDecision::Save);
+    }
+
+    #[test]
+    fn close_intent_scope_rejects_foreign_terminal_and_document() {
+        use crate::validate_close_intent_scope;
+        use crate::{CloseError, CloseObject, CloseTarget};
+
+        let snapshot = snapshot();
+        let (document, project_a, project_b) = ids();
+        let owned_doc = CloseIntent::new(
+            vec![CloseObject {
+                id: CloseTarget::Document(document),
+                generation: 0,
+                decision: CloseDecision::NotRequired,
+            }],
+            [1; 32],
+        )
+        .unwrap();
+        assert_eq!(
+            validate_close_intent_scope(
+                &snapshot,
+                &CloseScope::Panels {
+                    project_id: project_a
+                },
+                &owned_doc,
+            ),
+            Ok(())
+        );
+        let foreign_doc = CloseIntent::new(
+            vec![CloseObject {
+                id: CloseTarget::Document(
+                    DocumentId::from_str("018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0fa1").unwrap(),
+                ),
+                generation: 0,
+                decision: CloseDecision::NotRequired,
+            }],
+            [1; 32],
+        )
+        .unwrap();
+        assert_eq!(
+            validate_close_intent_scope(
+                &snapshot,
+                &CloseScope::Panels {
+                    project_id: project_b
+                },
+                &foreign_doc,
+            ),
+            Err(CloseError::ScopeMismatch)
+        );
+        let missing = CloseIntent::new(
+            vec![CloseObject {
+                id: CloseTarget::Terminal(
+                    crate::TerminalId::from_str("018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0fa0").unwrap(),
+                ),
+                generation: 0,
+                decision: CloseDecision::NotRequired,
+            }],
+            [2; 32],
+        )
+        .unwrap();
+        assert_eq!(
+            validate_close_intent_scope(&snapshot, &CloseScope::ApplicationExit, &missing),
+            Err(CloseError::ScopeMismatch)
         );
     }
 }

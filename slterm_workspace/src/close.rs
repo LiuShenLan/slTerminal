@@ -5,7 +5,7 @@ use std::fmt;
 
 use slterm_document::DocumentId;
 
-use crate::{ProjectId, TerminalId};
+use crate::{ProjectId, ProjectSnapshot, TerminalId, ViewKey};
 
 /// 关闭请求冻结、提交和销毁的对象边界。
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -78,6 +78,55 @@ impl<O: Ord + Clone> CloseIntent<O> {
         self.objects()
             .any(|object| object.decision == CloseDecision::Save)
     }
+}
+
+/// 校验关闭意图内的对象全部属于该作用域：
+/// `Panels`/`Project` 的终端必须属于目标项目，Document 必须被目标项目的某个
+/// 视图引用；全局作用域的对象必须仍在应用快照中。持久层与生产构造点在
+/// 登记/收集前调用，越界意图不得进入协调器或持久事实。
+pub fn validate_close_intent_scope(
+    snapshot: &ProjectSnapshot,
+    scope: &CloseScope,
+    intent: &CloseIntent<CloseTarget>,
+) -> Result<(), CloseError> {
+    let project_views = |project_id: ProjectId| {
+        snapshot
+            .registry()
+            .project(project_id)
+            .map(|project| project.layout().view_keys())
+            .unwrap_or_default()
+    };
+    for object in intent.objects() {
+        let valid = match (scope, object.id) {
+            (
+                CloseScope::Panels { project_id } | CloseScope::Project { project_id },
+                CloseTarget::Terminal(id),
+            ) => snapshot
+                .terminal(id)
+                .is_some_and(|record| record.project_id() == *project_id),
+            (
+                CloseScope::Panels { project_id } | CloseScope::Project { project_id },
+                CloseTarget::Document(id),
+            ) => project_views(*project_id).iter().any(|view| match view {
+                ViewKey::Editor { document_id, .. }
+                | ViewKey::Markdown { document_id, .. }
+                | ViewKey::Diff { document_id, .. } => *document_id == id,
+                _ => false,
+            }),
+            (
+                CloseScope::ApplicationExit | CloseScope::UpdateHandoff,
+                CloseTarget::Terminal(id),
+            ) => snapshot.terminal(id).is_some(),
+            (
+                CloseScope::ApplicationExit | CloseScope::UpdateHandoff,
+                CloseTarget::Document(id),
+            ) => snapshot.document(id).is_some(),
+        };
+        if !valid {
+            return Err(CloseError::ScopeMismatch);
+        }
+    }
+    Ok(())
 }
 
 /// 运行或失败所在的关闭阶段。
@@ -188,6 +237,7 @@ pub enum CloseOutcome {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CloseError {
     DuplicateObject,
+    ScopeMismatch,
     InvalidTransition,
     StaleAttempt,
     AttemptExhausted,
@@ -197,6 +247,7 @@ impl fmt::Display for CloseError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::DuplicateObject => formatter.write_str("关闭对象身份重复"),
+            Self::ScopeMismatch => formatter.write_str("关闭对象不属于当前关闭作用域"),
             Self::InvalidTransition => formatter.write_str("关闭状态转换无效"),
             Self::StaleAttempt => formatter.write_str("关闭结果代次已过期"),
             Self::AttemptExhausted => formatter.write_str("关闭结果代次耗尽"),

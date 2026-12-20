@@ -75,6 +75,7 @@ pub(super) fn project_snapshot(name: &str) -> ProjectSnapshot {
 
 pub(super) fn close_registration(close_id: &str) -> PersistedCloseIntent {
     PersistedCloseIntent {
+        save_completed: false,
         close_id: close_id.to_owned(),
         scope: CloseScope::ApplicationExit,
         store_epoch: "epoch-writer-close".to_owned(),

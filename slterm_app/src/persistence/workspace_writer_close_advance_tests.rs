@@ -108,6 +108,7 @@ fn project_close_snapshot() -> ProjectSnapshot {
 
 fn project_close_registration(close_id: &str) -> PersistedCloseIntent {
     PersistedCloseIntent {
+        save_completed: false,
         close_id: close_id.to_owned(),
         scope: CloseScope::Project {
             project_id: project_id(PROJECT_A),

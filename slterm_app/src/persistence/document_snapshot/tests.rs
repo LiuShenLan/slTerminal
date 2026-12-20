@@ -94,6 +94,7 @@ fn protected(documents: &[DocumentId]) -> BTreeSet<DocumentId> {
 
 fn close(id: DocumentId, status: CloseCommitStatus) -> PersistedCloseIntent {
     PersistedCloseIntent {
+        save_completed: false,
         close_id: "close-snapshot".to_owned(),
         scope: CloseScope::ApplicationExit,
         store_epoch: "epoch-test".to_owned(),

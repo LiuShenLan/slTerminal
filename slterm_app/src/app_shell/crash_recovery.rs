@@ -47,6 +47,7 @@ mod tests {
         let runtime = WorkspaceWriterRuntime::start_at(&paths, events).unwrap();
         let client = runtime.client();
         let registration = PersistedCloseIntent {
+            save_completed: false,
             close_id: "crash-close".to_owned(),
             scope: CloseScope::ApplicationExit,
             store_epoch: runtime.metadata().store_epoch.clone(),

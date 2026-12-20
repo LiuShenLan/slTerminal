@@ -60,6 +60,7 @@ fn document_edits_write_and_clear_crash_snapshots(cx: &mut TestAppContext) {
             decision: slterm_workspace::CloseDecision::Discard,
         }];
         crate::persistence::close::PersistedCloseIntent {
+            save_completed: false,
             close_id: "snapshot-close".to_owned(),
             scope: slterm_workspace::CloseScope::ApplicationExit,
             store_epoch: "epoch".to_owned(),

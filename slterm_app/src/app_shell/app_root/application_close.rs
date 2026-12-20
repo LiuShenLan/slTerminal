@@ -234,7 +234,11 @@ impl AppRoot {
                 return Ok(ApplicationCloseStart::Rejected(CloseRejectReason::Internal));
             }
         };
+        if slterm_workspace::validate_close_intent_scope(&self.snapshot, &scope, &intent).is_err() {
+            return Ok(ApplicationCloseStart::Rejected(CloseRejectReason::Internal));
+        }
         let registration = PersistedCloseIntent {
+            save_completed: false,
             close_id,
             scope: scope.clone(),
             store_epoch,
@@ -463,6 +467,18 @@ impl AppRoot {
                 return false;
             }
         };
+        if slterm_workspace::validate_close_intent_scope(
+            &self.snapshot,
+            &CloseScope::ApplicationExit,
+            &intent,
+        )
+        .is_err()
+        {
+            if let Some(close) = self.application_close.as_mut() {
+                let _ = close.coordinator.fail(attempt);
+            }
+            return false;
+        }
         let Some(close) = self.application_close.as_mut() else {
             return false;
         };
@@ -821,6 +837,9 @@ impl AppRoot {
         if close.coordinator.save_succeeded(attempt).is_err() {
             self.fail_application_close_unknown(attempt);
             return;
+        }
+        if let Some(close) = self.application_close.as_mut() {
+            close.persisted.save_completed = true;
         }
         if !persist_intent {
             self.advance_ephemeral_commit(cx);

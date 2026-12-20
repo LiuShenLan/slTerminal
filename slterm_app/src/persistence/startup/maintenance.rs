@@ -512,6 +512,7 @@ mod tests {
 
     fn close_registration() -> PersistedCloseIntent {
         PersistedCloseIntent {
+            save_completed: false,
             close_id: "close-startup".into(),
             scope: CloseScope::ApplicationExit,
             store_epoch: EPOCH.into(),
@@ -976,6 +977,7 @@ mod tests {
                 ))
                 .unwrap();
             let close = PersistedCloseIntent {
+                save_completed: false,
                 close_id: "project-close".into(),
                 scope: slterm_workspace::CloseScope::Project {
                     project_id: project,

@@ -55,6 +55,7 @@ fn wait_for_close_status_polls_until_writer_registers_intent() {
     let runtime = WorkspaceWriterRuntime::start_at(&paths, events).unwrap();
     let client = runtime.client();
     let registration = crate::persistence::close::PersistedCloseIntent {
+        save_completed: false,
         close_id: "close-delayed-registration".to_owned(),
         scope: slterm_workspace::CloseScope::ApplicationExit,
         store_epoch: runtime.metadata().store_epoch.clone(),

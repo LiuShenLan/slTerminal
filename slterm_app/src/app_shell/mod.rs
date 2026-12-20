@@ -1019,6 +1019,7 @@ mod shell_event_tests {
         let mut store = WorkspaceDatabase::open(&paths).unwrap();
         seed_maintenance_run(&mut store);
         let close = PersistedCloseIntent {
+            save_completed: false,
             close_id: "close-maintenance".into(),
             scope: CloseScope::ApplicationExit,
             store_epoch: "epoch-maintenance".into(),
@@ -1058,6 +1059,7 @@ mod shell_event_tests {
         let mut store = WorkspaceDatabase::open(&paths).unwrap();
         seed_maintenance_run(&mut store);
         let close = PersistedCloseIntent {
+            save_completed: false,
             close_id: "close-maintenance-error".into(),
             scope: CloseScope::ApplicationExit,
             store_epoch: "epoch-maintenance".into(),

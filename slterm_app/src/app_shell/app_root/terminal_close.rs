@@ -85,6 +85,8 @@ impl AppRoot {
             [0; 32],
         )
         .map_err(|_| AppRootError::TerminalCloseState)?;
+        slterm_workspace::validate_close_intent_scope(&self.snapshot, &scope, &intent)
+            .map_err(|_| AppRootError::TerminalCloseState)?;
         let mut coordinator = CloseCoordinator::new();
         let collect = coordinator
             .begin(scope)
@@ -173,7 +175,10 @@ impl AppRoot {
         let fingerprint = close_fingerprint(&close_id, &scope, &store_epoch, &objects);
         let intent =
             CloseIntent::new(objects, fingerprint).map_err(|_| AppRootError::TerminalCloseState)?;
+        slterm_workspace::validate_close_intent_scope(&self.snapshot, &scope, &intent)
+            .map_err(|_| AppRootError::TerminalCloseState)?;
         let registration = PersistedCloseIntent {
+            save_completed: false,
             close_id,
             scope: scope.clone(),
             store_epoch,
