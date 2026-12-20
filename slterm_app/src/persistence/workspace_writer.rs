@@ -758,6 +758,18 @@ impl WorkspaceWriter {
         self.join_completion_probe = Some(probe);
     }
 
+    /// 测试注入：真实停止并回收 worker，留下必然返回 `Stopped` 的 writer。
+    #[cfg(test)]
+    pub(crate) fn stop_worker_for_test(&mut self) {
+        let Some(worker) = self.worker.take() else {
+            return;
+        };
+        let (response, result) = mpsc::sync_channel(1);
+        let _ = self.commands.send(Command::ShutdownDiscard { response });
+        let _ = result.recv();
+        let _ = worker.join();
+    }
+
     pub(crate) fn client(&self) -> WorkspaceWriterClient {
         WorkspaceWriterClient {
             commands: self.commands.clone(),

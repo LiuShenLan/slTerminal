@@ -38,6 +38,20 @@ pub(crate) enum DiagnosticDegradation {
     ApplicationClose(slterm_workspace::CloseStage),
     ApplicationCloseOutcomeUnknown,
     StartupMaintenance(crate::persistence::startup::maintenance::MaintenanceStage),
+    StartupWriterOpen,
+    StartupWriterRecovery,
+    StartupWriterSpawn,
+    StartupWriterMetadata,
+    StartupWriterProcessCreated,
+    StartupWriterMaintenance,
+    StartupWriterDisasterCopy,
+    StartupWriterViewKey,
+    StartupWriterViewState,
+    StartupWriterQueueFull,
+    StartupWriterFlushFailed,
+    StartupWriterStopped,
+    StartupSingleInstanceCleanupFailed,
+    StartupFinalCommitDecisionFailed,
     StartupRecoveryDatabase,
     StartupRecoveryProject,
     StartupRecoverySnapshot,
@@ -73,6 +87,20 @@ impl DiagnosticDegradation {
                     "startup_maintenance_close_intents"
                 }
             },
+            Self::StartupWriterOpen => "startup_writer_open",
+            Self::StartupWriterRecovery => "startup_writer_recovery",
+            Self::StartupWriterSpawn => "startup_writer_spawn",
+            Self::StartupWriterMetadata => "startup_writer_metadata",
+            Self::StartupWriterProcessCreated => "startup_writer_process_created",
+            Self::StartupWriterMaintenance => "startup_writer_maintenance",
+            Self::StartupWriterDisasterCopy => "startup_writer_disaster_copy",
+            Self::StartupWriterViewKey => "startup_writer_view_key",
+            Self::StartupWriterViewState => "startup_writer_view_state",
+            Self::StartupWriterQueueFull => "startup_writer_queue_full",
+            Self::StartupWriterFlushFailed => "startup_writer_flush_failed",
+            Self::StartupWriterStopped => "startup_writer_stopped",
+            Self::StartupSingleInstanceCleanupFailed => "startup_single_instance_cleanup_failed",
+            Self::StartupFinalCommitDecisionFailed => "startup_final_commit_decision_failed",
             Self::StartupRecoveryDatabase => "startup_recovery_database",
             Self::StartupRecoveryProject => "startup_recovery_project",
             Self::StartupRecoverySnapshot => "startup_recovery_snapshot",
@@ -87,7 +115,21 @@ impl DiagnosticDegradation {
         match self {
             Self::ApplicationClose(_) => 0,
             Self::ApplicationCloseOutcomeUnknown => 1,
-            Self::StartupMaintenance(_) => 2,
+            Self::StartupMaintenance(_)
+            | Self::StartupWriterOpen
+            | Self::StartupWriterRecovery
+            | Self::StartupWriterSpawn
+            | Self::StartupWriterMetadata
+            | Self::StartupWriterProcessCreated
+            | Self::StartupWriterMaintenance
+            | Self::StartupWriterDisasterCopy
+            | Self::StartupWriterViewKey
+            | Self::StartupWriterViewState
+            | Self::StartupWriterQueueFull
+            | Self::StartupWriterFlushFailed
+            | Self::StartupWriterStopped
+            | Self::StartupSingleInstanceCleanupFailed
+            | Self::StartupFinalCommitDecisionFailed => 2,
             Self::StartupRecoveryDatabase
             | Self::StartupRecoveryProject
             | Self::StartupRecoverySnapshot => 3,

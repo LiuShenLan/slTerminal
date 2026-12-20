@@ -110,39 +110,26 @@ impl PasteService {
     }
 
     /// 只读预检并聚合全部冲突；冲突删除计划只保存预期事实，不保存授权。
-    pub(crate) fn prepare(
-        &self,
-        plan: &PastePlan,
-        grants: &[PathGrant],
-        authorization_generation: u64,
-    ) -> PreparedPaste {
-        let items = plan
-            .items
-            .iter()
-            .cloned()
-            .map(|item| {
-                let state = match self.plan_item(
-                    plan.mode,
-                    &plan.target.root,
-                    &item,
-                    grants,
-                    authorization_generation,
-                ) {
-                    Ok(_) => PreparedItemState::Ready,
-                    Err(error) if is_already_exists(&error) => match self.operations.plan_delete(
-                        plan.target.root.clone(),
-                        &item.target,
-                        grants,
-                        authorization_generation,
-                    ) {
-                        Ok(delete) => PreparedItemState::Conflict(Box::new(delete)),
+    pub(crate) fn prepare(&self, plan: &PastePlan, grants: &[PathGrant]) -> PreparedPaste {
+        let items =
+            plan.items
+                .iter()
+                .cloned()
+                .map(|item| {
+                    let state = match self.plan_item(plan.mode, &plan.target.root, &item, grants) {
+                        Ok(_) => PreparedItemState::Ready,
+                        Err(error) if is_already_exists(&error) => match self
+                            .operations
+                            .plan_delete(plan.target.root.clone(), &item.target, grants)
+                        {
+                            Ok(delete) => PreparedItemState::Conflict(Box::new(delete)),
+                            Err(error) => PreparedItemState::Failed(error),
+                        },
                         Err(error) => PreparedItemState::Failed(error),
-                    },
-                    Err(error) => PreparedItemState::Failed(error),
-                };
-                PreparedPasteItem { item, state }
-            })
-            .collect();
+                    };
+                    PreparedPasteItem { item, state }
+                })
+                .collect();
         PreparedPaste {
             mode: plan.mode,
             target: plan.target.clone(),
@@ -156,7 +143,6 @@ impl PasteService {
         prepared: PreparedPaste,
         decision: PasteConflictDecision,
         grants: &[PathGrant],
-        current_authorization_generation: u64,
     ) -> PasteReport {
         if decision == PasteConflictDecision::Cancel {
             return PasteReport {
@@ -183,15 +169,10 @@ impl PasteService {
                     &item,
                     *delete,
                     grants,
-                    current_authorization_generation,
                 ),
-                PreparedItemState::Ready => self.plan_and_execute(
-                    prepared.mode,
-                    &prepared.target.root,
-                    &item,
-                    grants,
-                    current_authorization_generation,
-                ),
+                PreparedItemState::Ready => {
+                    self.plan_and_execute(prepared.mode, &prepared.target.root, &item, grants)
+                }
             };
             results.push(PasteItemResult { item, outcome });
         }
@@ -209,18 +190,15 @@ impl PasteService {
         item: &PasteItem,
         delete: OperationPlan,
         grants: &[PathGrant],
-        current_authorization_generation: u64,
     ) -> PasteItemOutcome {
         let source_operation = match mode {
             FileClipboardMode::Copy => PathOperation::Read,
             FileClipboardMode::Cut => PathOperation::Write,
         };
-        let source = match self.operations.check_source(
-            &item.source.path,
-            source_operation,
-            grants,
-            current_authorization_generation,
-        ) {
+        let source = match self
+            .operations
+            .check_source(&item.source.path, source_operation, grants)
+        {
             Ok(source) => source,
             Err(error) => return PasteItemOutcome::Failed(error),
         };
@@ -234,18 +212,10 @@ impl PasteService {
             FileClipboardMode::Cut => PasteOperationKind::ReplaceCut,
         };
         self.execute_recorded(kind, mode, source, destination, Some(replacement), || {
-            self.operations
-                .execute(&delete, grants, current_authorization_generation)?;
+            self.operations.execute(&delete, grants)?;
             // 回收完成后基于真实状态重建复制／移动计划。
-            let plan = self.plan_item(
-                mode,
-                target_root,
-                item,
-                grants,
-                current_authorization_generation,
-            )?;
-            self.operations
-                .execute(&plan, grants, current_authorization_generation)?;
+            let plan = self.plan_item(mode, target_root, item, grants)?;
+            self.operations.execute(&plan, grants)?;
             Ok(())
         })
     }
@@ -256,15 +226,8 @@ impl PasteService {
         target_root: &FileTreeRoot,
         item: &PasteItem,
         grants: &[PathGrant],
-        current_authorization_generation: u64,
     ) -> PasteItemOutcome {
-        let plan = match self.plan_item(
-            mode,
-            target_root,
-            item,
-            grants,
-            current_authorization_generation,
-        ) {
+        let plan = match self.plan_item(mode, target_root, item, grants) {
             Ok(plan) => plan,
             Err(error) => return PasteItemOutcome::Failed(error),
         };
@@ -275,8 +238,7 @@ impl PasteService {
         let source = plan.paste_snapshot();
         let destination = plan.paste_destination();
         self.execute_recorded(kind, mode, source, destination, None, || {
-            self.operations
-                .execute(&plan, grants, current_authorization_generation)?;
+            self.operations.execute(&plan, grants)?;
             Ok(())
         })
     }
@@ -329,7 +291,6 @@ impl PasteService {
         target_root: &FileTreeRoot,
         item: &PasteItem,
         grants: &[PathGrant],
-        authorization_generation: u64,
     ) -> Result<OperationPlan, FileOperationError> {
         match mode {
             FileClipboardMode::Copy => self.operations.plan_copy(
@@ -338,14 +299,12 @@ impl PasteService {
                 &item.source.path,
                 &item.target,
                 grants,
-                authorization_generation,
             ),
             FileClipboardMode::Cut => self.operations.plan_rename(
                 target_root.clone(),
                 &item.source.path,
                 &item.target,
                 grants,
-                authorization_generation,
             ),
         }
     }

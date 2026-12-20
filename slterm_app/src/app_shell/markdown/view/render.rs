@@ -1332,7 +1332,7 @@ fn rich_text(
         }
         if style.strikethrough {
             run.strikethrough = Some(gpui::StrikethroughStyle {
-                thickness: px(1.0),
+                thickness: crate::app_shell::ui_scale::px(1.0),
                 color: None,
             });
         }
@@ -1343,7 +1343,7 @@ fn rich_text(
         if let Some(url) = inline.url() {
             run.color = cx.theme().link;
             run.underline = Some(gpui::UnderlineStyle {
-                thickness: px(1.0),
+                thickness: crate::app_shell::ui_scale::px(1.0),
                 color: Some(cx.theme().link),
                 wavy: false,
             });

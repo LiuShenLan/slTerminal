@@ -36,6 +36,7 @@ fn agent_operation_failure_message(
         }
         FileOperationFailure::Changed => Message::SidebarAgentOpFailedChanged,
         FileOperationFailure::Journal => Message::SidebarAgentOpFailedJournal,
+        FileOperationFailure::Unsupported => Message::SidebarAgentOpFailedUnsupported,
         FileOperationFailure::RecycleBin => Message::SidebarAgentOpFailedRecycleBin,
         FileOperationFailure::Locked => Message::SidebarAgentOpFailedLocked,
         FileOperationFailure::DiskFull => Message::SidebarAgentOpFailedDiskFull,
@@ -169,7 +170,6 @@ impl AppRoot {
                 return;
             }
         };
-        let generation = crate::app_shell::authorization::current_generation();
         let grants = self.agent_operation_grants(&[&directory, &target]);
         if grants.is_empty() {
             self.notify_agent_files(Some(Message::SidebarAgentMenuWriteDenied), Vec::new(), cx);
@@ -187,21 +187,11 @@ impl AppRoot {
                             FileTreeRoot::Agent(root_id),
                             &target,
                             &grants,
-                            generation,
                         )?
                     } else {
-                        service.plan_create_file(
-                            FileTreeRoot::Agent(root_id),
-                            &target,
-                            &grants,
-                            generation,
-                        )?
+                        service.plan_create_file(FileTreeRoot::Agent(root_id), &target, &grants)?
                     };
-                    service.execute(
-                        &plan,
-                        &grants,
-                        crate::app_shell::authorization::current_generation(),
-                    )
+                    service.execute(&plan, &grants)
                 })
                 .await;
             let _ = this.update(cx, |root, cx| {
@@ -245,7 +235,6 @@ impl AppRoot {
             super::events::notify_file_operation_busy(cx);
             return;
         }
-        let generation = crate::app_shell::authorization::current_generation();
         let grants = self.agent_operation_grants(&[&from, &to]);
         if grants.is_empty() {
             self.notify_agent_files(Some(Message::SidebarAgentMenuWriteDenied), Vec::new(), cx);
@@ -266,18 +255,9 @@ impl AppRoot {
             let result = cx
                 .background_executor()
                 .spawn(async move {
-                    let plan = service.plan_rename(
-                        FileTreeRoot::Agent(root_id),
-                        &from,
-                        &to,
-                        &grants,
-                        generation,
-                    )?;
-                    service.execute(
-                        &plan,
-                        &grants,
-                        crate::app_shell::authorization::current_generation(),
-                    )
+                    let plan =
+                        service.plan_rename(FileTreeRoot::Agent(root_id), &from, &to, &grants)?;
+                    service.execute(&plan, &grants)
                 })
                 .await;
             let _ = this.update(cx, |root, cx| {
@@ -367,25 +347,16 @@ impl AppRoot {
                             outcomes.push((path, false));
                             continue;
                         }
-                        let plan = match service.plan_delete(
-                            FileTreeRoot::Agent(root_id),
-                            &path,
-                            &grants,
-                            generation,
-                        ) {
-                            Ok(plan) => plan,
-                            Err(_) => {
-                                outcomes.push((path, false));
-                                continue;
-                            }
-                        };
-                        let succeeded = service
-                            .execute(
-                                &plan,
-                                &grants,
-                                crate::app_shell::authorization::current_generation(),
-                            )
-                            .is_ok();
+                        let plan =
+                            match service.plan_delete(FileTreeRoot::Agent(root_id), &path, &grants)
+                            {
+                                Ok(plan) => plan,
+                                Err(_) => {
+                                    outcomes.push((path, false));
+                                    continue;
+                                }
+                            };
+                        let succeeded = service.execute(&plan, &grants).is_ok();
                         outcomes.push((path, succeeded));
                     }
                     outcomes
@@ -479,7 +450,7 @@ impl AppRoot {
         let task = cx.spawn(async move |this, cx| {
             let prepared = cx
                 .background_executor()
-                .spawn(async move { service.prepare(&plan, &prepare_grants, generation) })
+                .spawn(async move { service.prepare(&plan, &prepare_grants) })
                 .await;
             let _ = this.update(cx, |root, cx| {
                 root.tasks.complete(TaskId::AgentFilesPastePrepare);
@@ -573,9 +544,7 @@ impl AppRoot {
         let task = cx.spawn(async move |this, cx| {
             let report = cx
                 .background_executor()
-                .spawn(
-                    async move { service.execute(prepared, decision, &grants, current_generation) },
-                )
+                .spawn(async move { service.execute(prepared, decision, &grants) })
                 .await;
             let _ = this.update(cx, |root, cx| {
                 root.tasks.complete(TaskId::AgentFilesPasteExecute);

@@ -141,6 +141,47 @@ class ColorAndWriteTests(unittest.TestCase):
         self.assertEqual(findings, [])
 
 
+class UiScaleTests(unittest.TestCase):
+    def test_bare_px_literal_is_rejected_but_scaled_forms_allowed(self):
+        sources = {
+            "slterm_app/src/app_shell/dialog.rs": (
+                "fn f() { let a = px(560.0); let b = px(12.0 * zoom * ui_scale()); }\n"
+            ),
+            "slterm_app/src/gpui_terminal/view.rs": (
+                "fn g() { let a = crate::app_shell::ui_scale::px(16.0); let z = px(0.0); }\n"
+            ),
+            "slterm_app/src/platform/dialog.rs": "fn p() { let a = px(560.0); }\n",
+        }
+        with TempRepository(sources):
+            findings = policy.check_ui_scale_px(list(sources))
+        self.assertEqual(
+            findings,
+            [
+                (
+                    "slterm_app/src/app_shell/dialog.rs",
+                    1,
+                    "unscaled-ui-px",
+                    "fn f() { let a = px(560.0); let b = px(12.0 * zoom * ui_scale()); }",
+                )
+            ],
+        )
+
+    def test_cfg_test_items_do_not_hide_following_production_code(self):
+        source = (
+            "#[cfg(all(test, feature = \"gpui-test-support\"))]\n"
+            "mod tests {\n"
+            "    fn helper() { let _ = px(12.0); }\n"
+            "}\n"
+            "fn production() { let _ = px(24.0); }\n"
+        )
+        with TempRepository({"slterm_app/src/app_shell/foo.rs": source}):
+            findings = policy.check_ui_scale_px(["slterm_app/src/app_shell/foo.rs"])
+        self.assertEqual(
+            findings,
+            [("slterm_app/src/app_shell/foo.rs", 5, "unscaled-ui-px", "fn production() { let _ = px(24.0); }")],
+        )
+
+
 class SecretTests(unittest.TestCase):
     def test_realistic_secret_shape_is_rejected_and_placeholder_allowed(self):
         with TempRepository(

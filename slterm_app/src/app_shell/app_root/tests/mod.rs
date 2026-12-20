@@ -425,6 +425,7 @@ fn open_root_with_persistence_and_size_configured(
                     ),
                     hooks_exit: None,
                 },
+                slterm_settings::RawSettings::default(),
                 cx,
             );
             // 测试根默认禁用真实 Agent 目录与设置加载；专用用例显式注入临时根。

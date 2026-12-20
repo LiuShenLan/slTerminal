@@ -3,7 +3,10 @@
 //! 事件只携带稳定身份与一次性回执；领域消费者在 AppRoot 事件泵中实现。
 //! 所有投递都是非阻塞 `try_send`，队列满或断连映射结构化错误。
 
-use std::sync::mpsc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::time::Duration;
 
 use crate::gpui_terminal::PaneId;
 use crate::single_instance::{HandoverFailure, HandoverIntent};
@@ -78,5 +81,95 @@ pub(crate) fn try_send_handover(
             log::debug!("handover event channel closed");
             Err(HandoverFailure::Closing)
         }
+    }
+}
+
+/// hook 事件泵线程：命名管道接收端 → 有界壳事件批次。
+///
+/// 退出由独立停止位驱动，不依赖管道线程释放发送端；`stop_and_join` 在
+/// 最坏 `HOOK_PUMP_POLL_INTERVAL` 内收束，不会因管道线程超时 detach 挂死。
+pub(crate) struct HookEventPump {
+    stop: Arc<AtomicBool>,
+    join: Option<std::thread::JoinHandle<()>>,
+}
+
+const HOOK_PUMP_POLL_INTERVAL: Duration = Duration::from_millis(50);
+const HOOK_PUMP_BATCH_CAPACITY: usize = 64;
+
+impl HookEventPump {
+    pub(crate) fn spawn(
+        hook_rx: mpsc::Receiver<crate::ai_hook::AiHookEvent>,
+        shell_events: mpsc::SyncSender<SltermShellEvent>,
+    ) -> Option<Self> {
+        let stop = Arc::new(AtomicBool::new(false));
+        let thread_stop = Arc::clone(&stop);
+        let join = std::thread::Builder::new()
+            .name("slterm-ai-hook-pump".into())
+            .spawn(move || {
+                while !thread_stop.load(Ordering::SeqCst) {
+                    let first = match hook_rx.recv_timeout(HOOK_PUMP_POLL_INTERVAL) {
+                        Ok(event) => event,
+                        Err(RecvTimeoutError::Timeout) => continue,
+                        Err(RecvTimeoutError::Disconnected) => break,
+                    };
+                    let mut batch = vec![first];
+                    while batch.len() < HOOK_PUMP_BATCH_CAPACITY {
+                        match hook_rx.try_recv() {
+                            Ok(event) => batch.push(event),
+                            Err(_) => break,
+                        }
+                    }
+                    match shell_events.try_send(SltermShellEvent::AiHookEvents(batch)) {
+                        Ok(()) => {}
+                        Err(mpsc::TrySendError::Full(_)) => {
+                            log::warn!("ai-hook event queue full; dropping a hook batch")
+                        }
+                        Err(mpsc::TrySendError::Disconnected(_)) => break,
+                    }
+                }
+            })
+            .map_err(|error| log::warn!("ai_hook: failed to spawn event pump: {error}"))
+            .ok()?;
+        Some(Self {
+            stop,
+            join: Some(join),
+        })
+    }
+
+    pub(crate) fn stop_and_join(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        if let Some(join) = self.join.take() {
+            let _ = join.join();
+        }
+    }
+}
+
+impl Drop for HookEventPump {
+    fn drop(&mut self) {
+        self.stop_and_join();
+    }
+}
+
+#[cfg(test)]
+mod hook_event_pump_tests {
+    use std::time::Instant;
+
+    use super::*;
+
+    /// 管道线程超时 detach 且继续持有 sender 时，hook 泵仍必须可停止并 join。
+    #[test]
+    fn hook_event_pump_stops_and_joins_while_producers_remain_alive() {
+        let (producer, hook_rx) = mpsc::sync_channel::<crate::ai_hook::AiHookEvent>(4);
+        let (shell_tx, _shell_rx) = shell_event_channel();
+        let mut pump = HookEventPump::spawn(hook_rx, shell_tx).expect("pump 线程应启动");
+
+        let started = Instant::now();
+        pump.stop_and_join();
+
+        assert!(
+            started.elapsed() < Duration::from_secs(1),
+            "停止位必须在有界时间内结束泵线程，不得等待 sender 释放"
+        );
+        drop(producer);
     }
 }

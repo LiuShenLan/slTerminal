@@ -13,7 +13,7 @@
 //! - 工作线程创建失败返回 `None`；notify 创建失败记录降级，不 panic。
 
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Mutex};
 
@@ -220,6 +220,9 @@ pub(crate) struct FsWatch {
     /// 有界唤醒信号:只用于提示前台"有事件了";容量 1,满即丢。
     #[cfg(test)]
     wake_rx: Receiver<()>,
+    /// 测试注入的一次性 watch 失败路径；触发后自动移除，可用于验证重试。
+    #[cfg(test)]
+    injected_watch_failures: HashSet<PathBuf>,
 }
 
 impl FsWatch {
@@ -269,7 +272,21 @@ impl FsWatch {
             watched_trees: HashSet::new(),
             #[cfg(test)]
             wake_rx,
+            #[cfg(test)]
+            injected_watch_failures: HashSet::new(),
         }
+    }
+
+    /// 执行一次真实 watch；测试可注入一次性失败验证同集重试路径。
+    fn try_watch(&mut self, path: &Path, mode: RecursiveMode) -> Result<(), notify::Error> {
+        #[cfg(test)]
+        if self.injected_watch_failures.remove(path) {
+            return Err(notify::Error::generic("injected watch failure"));
+        }
+        let Some(watcher) = self.watcher.as_mut() else {
+            return Err(notify::Error::generic("watcher unavailable"));
+        };
+        watcher.watch(path, mode)
     }
 
     /// 用全部项目根替换递归监听集合；嵌套根复用祖先 watch。
@@ -277,13 +294,11 @@ impl FsWatch {
         let next: HashSet<PathBuf> = roots.into_iter().collect();
         {
             let mut state = lock_state(&self.state);
-            if state.tree_roots == next {
-                return;
-            }
-            // 先切换分类范围，迟到旧根事件不得污染新项目。
+            // 先切换分类范围，迟到旧根事件不得污染新项目。等集调用也要
+            // 继续对账，让上次失败的递归 watch 与本次集合保持一致。
             state.tree_roots = next.clone();
+            state.failed_tree_roots.clear();
         }
-        lock_state(&self.state).failed_tree_roots.clear();
 
         let stale: Vec<PathBuf> = self
             .watched_trees
@@ -324,10 +339,10 @@ impl FsWatch {
             .collect();
         missing.sort_by_key(|root| root.components().count());
         for root in missing {
-            let Some(watcher) = self.watcher.as_mut() else {
+            if self.watcher.is_none() {
                 break;
-            };
-            match watcher.watch(&root, RecursiveMode::Recursive) {
+            }
+            match self.try_watch(&root, RecursiveMode::Recursive) {
                 Ok(()) => {
                     self.watched_trees.insert(root);
                 }
@@ -368,10 +383,14 @@ impl FsWatch {
         let next: HashSet<PathBuf> = paths.into_iter().collect();
         {
             let mut state = lock_state(&self.state);
-            if state.files == next {
-                return;
-            }
+            // 每次调用都执行裁剪与父目录对账：等集调用也必须重试上次失败
+            // 的父目录 watch，并清掉已移出兴趣的 pending 事件。
             state.files = next.clone();
+            state.dirty_files.retain(|path| next.contains(path));
+            state.pending_rename_from = state
+                .pending_rename_from
+                .take()
+                .filter(|path| next.contains(path));
             let pending_aliases = state
                 .dirty_renames
                 .iter()
@@ -383,6 +402,14 @@ impl FsWatch {
         }
         self.parent_refs = parent_counts(&next);
         self.reconcile_file_watches();
+    }
+
+    /// 测试读取并清空失败树根记录。
+    #[cfg(test)]
+    pub(crate) fn take_failed_tree_roots(&self) -> Vec<PathBuf> {
+        std::mem::take(&mut lock_state(&self.state).failed_tree_roots)
+            .into_iter()
+            .collect()
     }
 
     /// 收割脏集并清空;顺带排空唤醒信号(信号只是加速提示,不承载数据)。
@@ -433,10 +460,10 @@ impl FsWatch {
 
         let missing: Vec<PathBuf> = desired.difference(&self.watched_parents).cloned().collect();
         for parent in missing {
-            let Some(watcher) = self.watcher.as_mut() else {
+            if self.watcher.is_none() {
                 break;
-            };
-            match watcher.watch(&parent, RecursiveMode::NonRecursive) {
+            }
+            match self.try_watch(&parent, RecursiveMode::NonRecursive) {
                 Ok(()) => {
                     self.watched_parents.insert(parent);
                 }
@@ -757,6 +784,90 @@ mod fs_watch_tests {
         });
         assert!(pending.dirs.iter().any(|path| path.ends_with("first.txt")));
         assert!(pending.dirs.iter().any(|path| path.ends_with("second.txt")));
+    }
+
+    /// 等集重试：tree root 首次 watch 失败后，同集合再次 retain 必须补上。
+    #[test]
+    fn failed_tree_root_watch_is_retried_on_an_equal_retain() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().to_path_buf();
+        let mut watch = FsWatch::new().expect("watcher 应可用");
+        watch.injected_watch_failures.insert(root.clone());
+
+        watch.retain_tree_roots([root.clone()]);
+        assert!(!watch.watched_trees.contains(&root));
+        assert_eq!(watch.take_failed_tree_roots(), vec![root.clone()]);
+
+        watch.retain_tree_roots([root.clone()]);
+        assert!(watch.watched_trees.contains(&root));
+        assert!(watch.take_failed_tree_roots().is_empty());
+    }
+
+    /// 等集重试：文件父目录 watch 首次失败后，同集合再次 retain 必须补上。
+    #[test]
+    fn failed_parent_watch_is_retried_on_an_equal_retain() {
+        let directory = tempfile::tempdir().unwrap();
+        let file = directory.path().join("tracked.txt");
+        std::fs::write(&file, b"one\n").unwrap();
+        let mut watch = FsWatch::new().expect("watcher 应可用");
+        watch
+            .injected_watch_failures
+            .insert(directory.path().to_path_buf());
+
+        watch.retain_files([file.clone()]);
+        assert!(watch.watched_parents.is_empty());
+
+        watch.retain_files([file]);
+        assert!(watch.watched_parents.contains(directory.path()));
+    }
+
+    /// 移出兴趣后，已排队但未收割的文件脏事件不得再上报。
+    #[test]
+    fn closing_interest_prunes_already_pending_file_events() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("pending.txt");
+        std::fs::write(&path, b"one\n").unwrap();
+        let mut watch = FsWatch::new().expect("watcher 应可用");
+        watch.retain_files([path.clone()]);
+        std::fs::write(&path, b"changed\n").unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            if lock_state(&watch.state).dirty_files.contains(&path) {
+                break;
+            }
+            assert!(Instant::now() < deadline, "文件脏事件未到达");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+
+        watch.retain_files(Vec::new());
+        assert!(
+            watch.take_pending().files.is_empty(),
+            "关闭兴趣后旧的 pending 文件事件必须被裁剪"
+        );
+    }
+
+    /// 等集 retain_files 必须清理已过期的改名目标别名。
+    #[test]
+    fn equal_retain_files_prunes_stale_rename_targets() {
+        let directory = tempfile::tempdir().unwrap();
+        let source = directory.path().join("source.txt");
+        let target = directory.path().join("target.txt");
+        std::fs::write(&source, b"one\n").unwrap();
+        let mut watch = FsWatch::new().expect("watcher 应可用");
+        watch.retain_files([source.clone()]);
+        {
+            let mut state = lock_state(&watch.state);
+            state.dirty_renames.push((source.clone(), target.clone()));
+            state.rename_targets.insert(target.clone());
+        }
+        let pending = watch.take_pending();
+        assert_eq!(pending.renames, vec![(source.clone(), target.clone())]);
+
+        watch.retain_files([source.clone()]);
+        assert!(
+            !lock_state(&watch.state).rename_targets.contains(&target),
+            "别名已无 pending 事件且不在兴趣集合时必须清理"
+        );
     }
 
     #[test]

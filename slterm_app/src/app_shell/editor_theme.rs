@@ -45,11 +45,12 @@ pub struct EditorThemeTokens {
 /// 语义槽装配:绿色 = success、黄色 = warning、红色 = error、
 /// 蓝色 = info、紫色 = 冲突、灰色 = 未跟踪。
 pub fn editor_theme_tokens(palette: ReviewedPalette, ui: &ThemeUiColors) -> EditorThemeTokens {
+    // 选中 alpha 合成照抄 `ReviewedPalette::code_background`,但取 UI 槽
+    // 的 background/selection(custom theme 的 UI 值才正确;内置主题两
+    // 者逐字一致)。
+    let background = composite_selection(ui.background, ui.selection);
     EditorThemeTokens {
-        // 选中 alpha 合成照抄 `ReviewedPalette::code_background`,但取 UI 槽
-        // 的 background/selection(custom theme 的 UI 值才正确;内置主题两
-        // 者逐字一致)。
-        background: composite_selection(ui.background, ui.selection),
+        background,
         foreground: ui.foreground,
         muted: ui.muted,
         accent: ui.accent,
@@ -60,15 +61,17 @@ pub fn editor_theme_tokens(palette: ReviewedPalette, ui: &ThemeUiColors) -> Edit
         // 修改标记占用 info 蓝后，重命名改用独立 cyan 槽保持六值可区分。
         gutter_renamed: palette.cyan,
         gutter_conflicted: palette.purple,
-        diff_added_bg: mix_rgb(ui.background, ui.success, ROW_BG_WEIGHT),
-        diff_removed_bg: mix_rgb(ui.background, ui.error, ROW_BG_WEIGHT),
-        diff_modified_bg: mix_rgb(ui.background, ui.info, ROW_BG_WEIGHT),
-        gutter_added_bg: mix_rgb(ui.background, ui.success, GUTTER_BG_WEIGHT),
-        gutter_removed_bg: mix_rgb(ui.background, ui.error, GUTTER_BG_WEIGHT),
-        gutter_modified_bg: mix_rgb(ui.background, ui.info, GUTTER_BG_WEIGHT),
-        diff_inline_added_bg: mix_rgb(ui.background, ui.success, INLINE_BG_WEIGHT),
-        diff_inline_removed_bg: mix_rgb(ui.background, ui.error, INLINE_BG_WEIGHT),
-        diff_inline_modified_bg: mix_rgb(ui.background, ui.info, INLINE_BG_WEIGHT),
+        // diff 底色必须以最终正文底(含选区合成)为基色，否则当选区合成色
+        // 偏移后混色可能退化回同一背景而不可见。
+        diff_added_bg: mix_rgb(background, ui.success, ROW_BG_WEIGHT),
+        diff_removed_bg: mix_rgb(background, ui.error, ROW_BG_WEIGHT),
+        diff_modified_bg: mix_rgb(background, ui.info, ROW_BG_WEIGHT),
+        gutter_added_bg: mix_rgb(background, ui.success, GUTTER_BG_WEIGHT),
+        gutter_removed_bg: mix_rgb(background, ui.error, GUTTER_BG_WEIGHT),
+        gutter_modified_bg: mix_rgb(background, ui.info, GUTTER_BG_WEIGHT),
+        diff_inline_added_bg: mix_rgb(background, ui.success, INLINE_BG_WEIGHT),
+        diff_inline_removed_bg: mix_rgb(background, ui.error, INLINE_BG_WEIGHT),
+        diff_inline_modified_bg: mix_rgb(background, ui.info, INLINE_BG_WEIGHT),
         link: ui.info,
     }
 }
@@ -200,6 +203,68 @@ mod editor_theme_tests {
         let nord = derive(ThemeName::Nord);
         assert_ne!(linear.diff_added_bg, nord.diff_added_bg);
         assert_ne!(linear.diff_inline_modified_bg, nord.diff_inline_modified_bg);
+    }
+
+    /// 全部内置主题:三档 diff 底色与正文底可区分，强度顺序成立且六 gutter 互异。
+    #[test]
+    fn all_builtin_themes_keep_diff_backgrounds_distinguishable() {
+        let distance = |background: Rgb8, color: Rgb8| -> i32 {
+            (0..3)
+                .map(|channel| (color[channel] as i32 - background[channel] as i32).abs())
+                .sum()
+        };
+        for name in ThemeName::BUILTIN {
+            let palette = name.reviewed_palette();
+            let tokens = editor_theme_tokens(palette, &ThemeUiColors::from_palette(palette));
+            let background = tokens.background;
+            for (label, line, gutter, inline) in [
+                (
+                    "added",
+                    tokens.diff_added_bg,
+                    tokens.gutter_added_bg,
+                    tokens.diff_inline_added_bg,
+                ),
+                (
+                    "removed",
+                    tokens.diff_removed_bg,
+                    tokens.gutter_removed_bg,
+                    tokens.diff_inline_removed_bg,
+                ),
+                (
+                    "modified",
+                    tokens.diff_modified_bg,
+                    tokens.gutter_modified_bg,
+                    tokens.diff_inline_modified_bg,
+                ),
+            ] {
+                assert_ne!(
+                    line, background,
+                    "{name:?} 的 {label} 行背景不得等于正文底色"
+                );
+                assert!(
+                    distance(background, line) > 0
+                        && distance(background, line) < distance(background, gutter)
+                        && distance(background, gutter) < distance(background, inline),
+                    "{name:?} 的 {label} 三档强度必须严格递增"
+                );
+            }
+            let gutters = [
+                tokens.gutter_untracked,
+                tokens.gutter_added,
+                tokens.gutter_modified,
+                tokens.gutter_deleted,
+                tokens.gutter_renamed,
+                tokens.gutter_conflicted,
+            ];
+            for left in 0..gutters.len() {
+                for right in left + 1..gutters.len() {
+                    assert_ne!(
+                        gutters[left], gutters[right],
+                        "{name:?} 的 gutter 槽 {left} 与 {right} 撞色"
+                    );
+                }
+            }
+        }
     }
 
     /// 六值 gutter 色两两不同(渲染语义可区分)。

@@ -369,12 +369,12 @@ impl Element for TerminalElement {
                     theme.resolve(cell.fg, &overrides, cell.bold).into()
                 };
                 let underline = cell.underline.then(|| UnderlineStyle {
-                    thickness: px(1.0),
+                    thickness: crate::app_shell::ui_scale::px(1.0),
                     color: Some(fg),
                     wavy: false,
                 });
                 let strikethrough = cell.strikethrough.then(|| gpui::StrikethroughStyle {
-                    thickness: px(1.0),
+                    thickness: crate::app_shell::ui_scale::px(1.0),
                     color: Some(fg),
                 });
                 let run = TextRun {
@@ -434,7 +434,7 @@ impl Element for TerminalElement {
                     color: theme.foreground.into(),
                     background_color: None,
                     underline: Some(UnderlineStyle {
-                        thickness: px(1.0),
+                        thickness: crate::app_shell::ui_scale::px(1.0),
                         color: Some(theme.foreground.into()),
                         wavy: false,
                     }),

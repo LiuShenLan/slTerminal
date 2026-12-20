@@ -20,6 +20,7 @@ fn operation_failure_message(
         }
         FileOperationFailure::Changed => Message::ExplorerOpFailedChanged,
         FileOperationFailure::Journal => Message::ExplorerOpFailedJournal,
+        FileOperationFailure::Unsupported => Message::ExplorerOpFailedUnsupported,
         FileOperationFailure::RecycleBin => Message::ExplorerOpFailedRecycleBin,
         FileOperationFailure::Locked => Message::ExplorerOpFailedLocked,
         FileOperationFailure::DiskFull => Message::ExplorerOpFailedDiskFull,
@@ -295,27 +296,20 @@ impl AppRoot {
             let result = cx
                 .background_executor()
                 .spawn(async move {
-                    let generation = crate::app_shell::authorization::current_generation();
                     let plan = if directory_entry {
                         service.plan_create_directory(
                             slterm_sidebar::FileTreeRoot::Project(project_id),
                             &target,
                             &grants,
-                            generation,
                         )?
                     } else {
                         service.plan_create_file(
                             slterm_sidebar::FileTreeRoot::Project(project_id),
                             &target,
                             &grants,
-                            generation,
                         )?
                     };
-                    service.execute(
-                        &plan,
-                        &grants,
-                        crate::app_shell::authorization::current_generation(),
-                    )?;
+                    service.execute(&plan, &grants)?;
                     Ok::<(), crate::app_shell::file_operation_service::FileOperationError>(())
                 })
                 .await;
@@ -374,28 +368,21 @@ impl AppRoot {
                     let mut recycle_unavailable = false;
                     let mut failures = 0;
                     for path in &items {
-                        let generation = crate::app_shell::authorization::current_generation();
                         let plan = if permanent {
                             service.plan_delete_permanent(
                                 slterm_sidebar::FileTreeRoot::Project(project_id),
                                 path,
                                 &grants,
-                                generation,
                             )
                         } else {
                             service.plan_delete(
                                 slterm_sidebar::FileTreeRoot::Project(project_id),
                                 path,
                                 &grants,
-                                generation,
                             )
                         };
                         match plan {
-                            Ok(plan) => match service.execute(
-                                &plan,
-                                &grants,
-                                crate::app_shell::authorization::current_generation(),
-                            ) {
+                            Ok(plan) => match service.execute(&plan, &grants) {
                                 Ok(_) => {}
                                 Err(crate::app_shell::file_operation_service::FileOperationError::RecycleBin(_)) => {
                                     recycle_unavailable = true;
@@ -472,12 +459,11 @@ impl AppRoot {
             return;
         };
         let generation = crate::app_shell::authorization::current_generation();
-        let prepare_generation = generation;
         let prepare_grants = grants.clone();
         let task = cx.spawn(async move |this, cx| {
             let prepared = cx
                 .background_executor()
-                .spawn(async move { service.prepare(&plan, &prepare_grants, prepare_generation) })
+                .spawn(async move { service.prepare(&plan, &prepare_grants) })
                 .await;
             let _ = this.update(cx, |root, cx| {
                 root.tasks.complete(TaskId::ExplorerPastePrepare);
@@ -547,9 +533,7 @@ impl AppRoot {
         let task = cx.spawn(async move |this, cx| {
             let report = cx
                 .background_executor()
-                .spawn(
-                    async move { service.execute(prepared, decision, &grants, current_generation) },
-                )
+                .spawn(async move { service.execute(prepared, decision, &grants) })
                 .await;
             let _ = this.update(cx, |root, cx| {
                 root.tasks.complete(TaskId::ExplorerPasteExecute);
@@ -871,19 +855,13 @@ impl AppRoot {
                 move || {
                     let executing = executor.spawn(async move {
                         let grants = [PathGrant::project_root(root.clone())];
-                        let generation = crate::app_shell::authorization::current_generation();
                         let plan = service.plan_rename(
                             FileTreeRoot::Project(project_id),
                             &task_from,
                             &task_to,
                             &grants,
-                            generation,
                         )?;
-                        service.execute(
-                            &plan,
-                            &grants,
-                            crate::app_shell::authorization::current_generation(),
-                        )
+                        service.execute(&plan, &grants)
                     });
                     cx.spawn(async move |this, cx| {
                         let result = executing.await;

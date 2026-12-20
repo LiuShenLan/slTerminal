@@ -71,6 +71,19 @@ pub(super) fn preferred_size(cx: &App) -> Option<Size<Pixels>> {
     ))
 }
 
+/// 无显示器 DPI 时的回退：仍按同一终端网格与缩放后 chrome 计算，
+/// 不退回固定的 100% 逻辑像素常量。
+pub(super) fn fallback_size(cx: &App) -> Size<Pixels> {
+    fit_preflight_size(
+        default_size(
+            TerminalView::startup_cell_metrics_at_scale(1.0, cx),
+            startup_grid(),
+            display_limit(cx),
+        ),
+        cx,
+    )
+}
+
 #[cfg(test)]
 mod startup_geometry_tests {
     use gpui::px;

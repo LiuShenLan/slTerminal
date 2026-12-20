@@ -25,10 +25,13 @@ impl WorkspaceWriterRuntime {
             previous_run: _,
             startup_close_report: _,
         } = self;
-        writer.shutdown_discard()?;
-        failure_forwarder
+        let writer_result = writer.shutdown_discard();
+        // 写线程失败也必须先确认转发器终止，不能因 `?` 提前返回而 detach。
+        let forwarder_result = failure_forwarder
             .join()
-            .map_err(|_| WorkspaceWriterError::Stopped)?;
+            .map_err(|_| WorkspaceWriterError::Stopped);
+        writer_result?;
+        forwarder_result?;
         Ok(())
     }
 
@@ -139,5 +142,53 @@ impl WorkspaceWriterRuntime {
                 },
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod force_shutdown_tests {
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    use super::*;
+    use crate::app_shell::{SHELL_EVENT_CAPACITY, WorkspaceWriterRuntime};
+    use crate::persistence::workspace_writer::WorkspaceWriter;
+    use slterm_path::AppPaths;
+
+    /// writer 已停止时强制关闭仍必须 join 转发线程后再传播错误。
+    #[test]
+    fn force_shutdown_joins_the_forwarder_even_when_writer_is_stopped() {
+        let temp = tempfile::tempdir().unwrap();
+        let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
+        let (events, _event_rx) = mpsc::sync_channel(SHELL_EVENT_CAPACITY);
+        let (exited_tx, exited_rx) = mpsc::channel();
+        let mut runtime = WorkspaceWriterRuntime::start_with(
+            &paths,
+            events,
+            WorkspaceWriter::start,
+            move |failures, mut notify| {
+                std::thread::Builder::new()
+                    .name("test-workspace-forwarder".into())
+                    .spawn(move || {
+                        while failures.recv().is_ok() {
+                            notify();
+                        }
+                        // 给提前返回的旧实现留出可观测窗口。
+                        std::thread::sleep(Duration::from_millis(150));
+                        let _ = exited_tx.send(());
+                    })
+            },
+            || Ok(()),
+        )
+        .unwrap();
+        runtime.writer.stop_worker_for_test();
+
+        let error = runtime.force_shutdown();
+
+        assert!(matches!(error, Err(WorkspaceWriterError::Stopped)));
+        assert!(
+            exited_rx.try_recv().is_ok(),
+            "force_shutdown 返回前必须已经 join failure_forwarder"
+        );
     }
 }

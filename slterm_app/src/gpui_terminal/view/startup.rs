@@ -238,7 +238,7 @@ impl TerminalView {
             ),
             None => (
                 std::array::from_fn(|_| crate::app_shell::assets::REQUIRED_FONT_FAMILY.to_owned()),
-                px(15.0),
+                crate::app_shell::ui_scale::px(15.0),
                 Arc::new(Palette::default()),
                 slterm_terminal::term::Config::default(),
                 false,

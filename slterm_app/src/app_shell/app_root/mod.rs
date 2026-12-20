@@ -381,6 +381,8 @@ pub(crate) struct AppRootServices {
     pub(crate) hooks_exit: Option<std::sync::Arc<dyn crate::ai_hook::HookExitPort>>,
     /// 启动维护对未完成关闭事实的分类计数。
     pub(crate) startup_close_report: crate::persistence::startup::CloseIntentReport,
+    /// 启动期唯一一次解析得到的原始设置，设置状态不得再触盘分叉。
+    pub(crate) raw_settings: slterm_settings::RawSettings,
 }
 
 /// 启动期运行端口：Windows 集成与退出卸载，不含持久化依赖。
@@ -981,6 +983,7 @@ impl AppRoot {
                 windows: services.windows,
                 hooks_exit: services.hooks_exit,
             },
+            services.raw_settings,
             cx,
         );
         root._window_hwnd_ticket = Some(window_hwnd_ticket);
@@ -1009,6 +1012,7 @@ impl AppRoot {
         root
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn with_launcher(
         panel_ids: PanelIdAllocator,
         shell: CanonicalPath,
@@ -1016,6 +1020,7 @@ impl AppRoot {
         mut persistence: AppRootPersistence,
         global_close: Option<GlobalCloseClient>,
         ports: AppRootPorts,
+        startup_raw_settings: slterm_settings::RawSettings,
         cx: &mut Context<'_, Self>,
     ) -> Self {
         let AppRootPorts {
@@ -1395,9 +1400,7 @@ impl AppRoot {
             side_view_persistence: persistence,
             hook_drafts: crate::ai_hook::draft_host::HooksDraftHost::default(),
             keybind_config: keybind_config::KeybindConfig::default(),
-            settings: crate::settings_state::SettingsStore::new(
-                crate::settings_store::load_raw_settings_lenient(),
-            ),
+            settings: crate::settings_state::SettingsStore::new(startup_raw_settings),
             visible_document_derived_views,
             settings_revision: 0,
             settings_unread: settings_load_warning.is_some(),

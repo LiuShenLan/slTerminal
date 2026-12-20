@@ -56,13 +56,13 @@ fn pipe_server_shutdown_joins_the_accept_thread() {
     let (receiver, mut server) = spawn_test_server();
     drop(receiver);
     let started = std::time::Instant::now();
-    server.shutdown();
+    assert!(server.shutdown(), "正常停止必须确认管道线程已退出");
     assert!(
         started.elapsed() < Duration::from_secs(2),
         "无客户端时 shutdown 应立即返回"
     );
-    // 幂等:join 已取走,再次调用只置停止位。
-    server.shutdown();
+    // 幂等:join 已取走,再次调用仍报告线程已终止。
+    assert!(server.shutdown());
 }
 
 /// 防复发:客户端连上后保持句柄、不写不关,serve 线程阻塞在 `ReadFile`;
@@ -110,8 +110,8 @@ fn pipe_server_shutdown_cancels_a_client_blocking_readfile() {
 
     let (done_tx, done_rx) = std::sync::mpsc::channel();
     let shutdown = std::thread::spawn(move || {
-        server.shutdown();
-        let _ = done_tx.send(());
+        let exited = server.shutdown();
+        let _ = done_tx.send(exited);
     });
     let returned = done_rx.recv_timeout(Duration::from_secs(2));
     // 先关客户端句柄再断言:即使取消路径回归、shutdown 超时,ReadFile 也能

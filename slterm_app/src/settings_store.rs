@@ -135,7 +135,18 @@ pub(crate) fn load_settings_at(path: &Path) -> io::Result<LoadResult> {
     load_settings_locked_at(path)
 }
 
+#[cfg(test)]
+static LOAD_SETTINGS_ATTEMPTS: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
+
+#[cfg(test)]
+pub(crate) fn load_settings_attempts_for_test() -> usize {
+    LOAD_SETTINGS_ATTEMPTS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 fn load_settings_locked_at(path: &Path) -> io::Result<LoadResult> {
+    #[cfg(test)]
+    LOAD_SETTINGS_ATTEMPTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let bytes = match std::fs::read(path) {
         Ok(bytes) => bytes,
         Err(error) if error.kind() == io::ErrorKind::NotFound => {

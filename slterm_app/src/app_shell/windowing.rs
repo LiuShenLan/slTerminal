@@ -6,7 +6,7 @@ pub(super) mod startup_geometry;
 
 use std::sync::mpsc;
 
-use gpui::{App, AppContext as _, Bounds, Size, WindowBounds, WindowOptions, px, size};
+use gpui::{App, AppContext as _, Bounds, Size, WindowBounds, WindowOptions};
 
 use super::ui_scale;
 use gpui_component::{Root, TitleBar};
@@ -55,7 +55,7 @@ fn startup_window_bounds(
         }
     }
     let fallback =
-        startup_geometry::preferred_size(cx).unwrap_or_else(|| size(px(1080.0), px(720.0)));
+        startup_geometry::preferred_size(cx).unwrap_or_else(|| startup_geometry::fallback_size(cx));
     let preferred = fallback.max(&ui_scale::min_window_size());
     let bounds = fit_to_display(
         preferred,
@@ -249,6 +249,7 @@ mod windowing_tests {
     use super::*;
     #[cfg(feature = "gpui-test-support")]
     use gpui::TestAppContext;
+    use gpui::{px, size};
 
     /// 首选尺寸大于显示器时收进可见区。
     #[test]
@@ -256,6 +257,33 @@ mod windowing_tests {
         let display = Bounds::new(gpui::point(px(0.0), px(0.0)), size(px(1000.0), px(600.0)));
         let bounds = fit_to_display(size(px(4000.0), px(3000.0)), Some(display)).unwrap();
         assert_eq!(bounds.size, display.size, "超屏尺寸收到显示器内");
+    }
+
+    /// 无显示器 DPI 回退也必须按终端网格与界面缩放定形，不退回 100% 常量。
+    #[cfg(feature = "gpui-test-support")]
+    #[gpui::test]
+    fn fallback_size_scales_with_ui_scale_and_terminal_grid(cx: &mut TestAppContext) {
+        crate::app_shell::ui_scale::apply_percent(100.0);
+        let mut settings = crate::app_shell::config::Settings::default();
+        cx.update(|cx| cx.set_global(settings.clone()));
+        let base = cx.update(|cx| startup_geometry::fallback_size(cx));
+
+        crate::app_shell::ui_scale::apply_percent(150.0);
+        settings.ui_scale = 150.0;
+        cx.update(|cx| cx.set_global(settings));
+        let scaled = cx.update(|cx| startup_geometry::fallback_size(cx));
+
+        assert!(
+            scaled.width.as_f32() > base.width.as_f32() * 1.25
+                && scaled.height.as_f32() > base.height.as_f32() * 1.25,
+            "回退尺寸必须随界面缩放与有效字号同比放大: base={base:?}, scaled={scaled:?}"
+        );
+        assert!(scaled.width >= crate::app_shell::ui_scale::min_window_size().width);
+        assert_ne!(scaled.width, gpui::px(1080.0));
+        cx.update(|cx| {
+            crate::app_shell::ui_scale::apply_percent(100.0);
+            cx.set_global(crate::app_shell::config::Settings::default());
+        });
     }
 
     /// 恢复几何必须夹到缩放后的下限，平台最小尺寸不得被旧恢复尺寸压低。

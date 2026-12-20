@@ -37,15 +37,21 @@ impl CursorPaint {
             }
             (_, CursorShape::Beam) => {
                 window.paint_quad(fill(
-                    Bounds::new(self.rect.origin, size(px(2.0), self.rect.size.height)),
+                    Bounds::new(
+                        self.rect.origin,
+                        size(crate::app_shell::ui_scale::px(2.0), self.rect.size.height),
+                    ),
                     self.stroke,
                 ));
             }
             (_, CursorShape::Underline) => {
                 window.paint_quad(fill(
                     Bounds::new(
-                        point(self.rect.origin.x, self.rect.bottom() - px(2.0)),
-                        size(self.rect.size.width, px(2.0)),
+                        point(
+                            self.rect.origin.x,
+                            self.rect.bottom() - crate::app_shell::ui_scale::px(2.0),
+                        ),
+                        size(self.rect.size.width, crate::app_shell::ui_scale::px(2.0)),
                     ),
                     self.stroke,
                 ));
@@ -73,7 +79,13 @@ impl CursorPaint {
         window: &mut Window,
         cx: &mut App,
     ) {
-        let bounds = Bounds::new(origin, size(shaped.width.max(px(1.0)), line_height));
+        let bounds = Bounds::new(
+            origin,
+            size(
+                shaped.width.max(crate::app_shell::ui_scale::px(1.0)),
+                line_height,
+            ),
+        );
         let Some(color) = self.inverted_color(bounds) else {
             return;
         };

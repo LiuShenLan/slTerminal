@@ -29,6 +29,14 @@ fn cursor_blink_enabled(explicit: Option<bool>, reduced_motion: bool) -> bool {
     explicit.unwrap_or(!reduced_motion)
 }
 
+/// 启动设置加载结果：同一份解析树喂给全部启动消费者。
+pub(crate) struct StartupSettingsLoad {
+    pub(crate) raw: RawSettings,
+    pub(crate) settings: Settings,
+    pub(crate) warning: Option<crate::settings_state::SettingsLoadWarning>,
+    pub(crate) read_failed: bool,
+}
+
 /// 应用运行期全局设置;设置页提交后整体替换并扇出到各终端视图。
 #[derive(Clone)]
 pub struct Settings {
@@ -115,12 +123,16 @@ impl Settings {
         self.font_size_px * self.ui_scale_factor()
     }
 
-    /// 生产入口:读 settings.json 并折算为消费视图。读取失败(权限/IO)
-    /// 不把故障升级成启动失败——记录告警后回默认值,损坏三态的主文件
-    /// quarantine 已在读通道内完成。
-    /// 启动加载同时返回用户可见降级事实；只读取一次，避免二次读盘丢失损坏分类。
-    pub fn load_with_warning() -> (Self, Option<crate::settings_state::SettingsLoadWarning>) {
-        match crate::settings_store::load_settings() {
+    /// 生产启动入口：只读一次 settings.json，并保留同一份 `RawSettings`
+    /// 供设置快照、Agent 根注册表与 AppRoot 设置状态共享，禁止后续重读分叉。
+    pub fn load_startup() -> StartupSettingsLoad {
+        Self::load_startup_from(crate::settings_store::load_settings())
+    }
+
+    fn load_startup_from(
+        result: std::io::Result<crate::settings_store::LoadResult>,
+    ) -> StartupSettingsLoad {
+        match result {
             Ok(result) => {
                 let warning = if let Some(version) = result.unsupported_version {
                     log::warn!(
@@ -134,16 +146,28 @@ impl Settings {
                     None
                 };
                 let settings = Self::from_runtime(&RuntimeSettings::from_raw(&result.data));
-                (settings, warning)
+                StartupSettingsLoad {
+                    raw: result.data,
+                    settings,
+                    warning,
+                    read_failed: false,
+                }
             }
             Err(error) => {
                 log::warn!("读取设置失败,使用默认值: {error}");
-                (
-                    Self::default(),
-                    Some(crate::settings_state::SettingsLoadWarning::ReadFailed),
-                )
+                StartupSettingsLoad {
+                    raw: RawSettings::default(),
+                    settings: Self::default(),
+                    warning: Some(crate::settings_state::SettingsLoadWarning::ReadFailed),
+                    read_failed: true,
+                }
             }
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn load_startup_at(path: &std::path::Path) -> StartupSettingsLoad {
+        Self::load_startup_from(crate::settings_store::load_settings_at(path))
     }
 
     /// 热应用入口:宽容解析后的运行时设置 → 壳消费视图。字体四族共用
@@ -249,6 +273,53 @@ mod config_tests {
 
     fn runtime(json: &str) -> RuntimeSettings {
         RuntimeSettings::from_raw(&RawSettings::from_json_bytes(json.as_bytes()))
+    }
+
+    /// 启动加载只读一次；损坏主文件恢复后，Settings 与 AppRoot 设置状态共用同一备份树。
+    #[test]
+    fn startup_load_reads_once_and_shares_corrupted_backup_snapshot() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("settings.json");
+        let backup = temp.path().join("settings.json.bak");
+        let backup_doc = r#"{
+            "settings_version": 1,
+            "appearance": {"ui_scale": 150, "theme": "Nord"},
+            "agent_roots": {"roots": [{"id": "018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0e2b", "name": "A", "path": "D:/agent", "capabilities": {"write": true, "terminal": false}}]}
+        }"#;
+        std::fs::write(&path, b"{ not valid json").unwrap();
+        std::fs::write(&backup, backup_doc).unwrap();
+        let before = crate::settings_store::load_settings_attempts_for_test();
+
+        let loaded = Settings::load_startup_at(&path);
+
+        assert_eq!(
+            crate::settings_store::load_settings_attempts_for_test(),
+            before + 1,
+            "启动设置加载只允许一次读取"
+        );
+        assert_eq!(
+            loaded.warning,
+            Some(crate::settings_state::SettingsLoadWarning::Corrupted)
+        );
+        assert!(!loaded.read_failed);
+        assert_eq!(loaded.settings.ui_scale, 150.0);
+        let segment_present = loaded
+            .raw
+            .external_segment(slterm_settings::AGENT_ROOTS_SEGMENT)
+            .is_some();
+        assert!(segment_present, "恢复后的 RawSettings 必须包含 Agent 根段");
+        let store = crate::settings_state::SettingsStore::new(loaded.raw);
+        let runtime = store.runtime();
+        assert_eq!(runtime.ui_scale, 150.0);
+        assert_eq!(runtime.theme, slterm_settings::ThemeName::Nord);
+        assert_eq!(
+            store
+                .values()
+                .external_segment(slterm_settings::AGENT_ROOTS_SEGMENT)
+                .is_some(),
+            segment_present,
+            "AppRoot 设置状态必须消费同一份 RawSettings"
+        );
     }
 
     #[test]

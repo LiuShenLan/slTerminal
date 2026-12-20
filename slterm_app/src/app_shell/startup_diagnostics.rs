@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use gpui::{
     App, AppContext as _, Context, InteractiveElement as _, IntoElement, ParentElement as _,
-    Render, Styled as _, Window, div, px,
+    Render, Styled as _, Window, div,
 };
 use gpui_component::{
     ActiveTheme as _, Root, TitleBar,
@@ -16,6 +16,7 @@ use gpui_component::{
 use slterm_path::AppPaths;
 
 use super::config::Settings;
+use super::ui_scale;
 use crate::app_shell::app_root::DomainRecoveryFailure;
 use crate::i18n::{Message, UiLanguage};
 use crate::persistence::startup::MaintenanceStage;
@@ -33,6 +34,60 @@ pub(crate) enum ShellRunOutcome {
 pub(crate) enum StartupFailure {
     Writer(WorkspaceWriterError),
     Domain(DomainRecoveryFailure),
+}
+
+fn diagnostic_facts_for(
+    failure: &StartupFailure,
+    settings_warning: Option<crate::settings_state::SettingsLoadWarning>,
+) -> crate::diagnostics::DiagnosticFacts {
+    use crate::diagnostics::DiagnosticDegradation;
+    use crate::settings_state::SettingsLoadWarning as Warning;
+    let degradation = match failure {
+        StartupFailure::Writer(error) => {
+            use WorkspaceWriterError as Error;
+            match error {
+                Error::Open(_) => DiagnosticDegradation::StartupWriterOpen,
+                Error::Recovery(_) => DiagnosticDegradation::StartupWriterRecovery,
+                Error::Spawn(_) => DiagnosticDegradation::StartupWriterSpawn,
+                Error::Metadata(_) => DiagnosticDegradation::StartupWriterMetadata,
+                Error::ProcessCreated(_) => DiagnosticDegradation::StartupWriterProcessCreated,
+                Error::MaintenanceNeedsAttention(stage) => {
+                    DiagnosticDegradation::StartupMaintenance(*stage)
+                }
+                Error::Maintenance(_) => DiagnosticDegradation::StartupWriterMaintenance,
+                Error::DisasterCopy(_) => DiagnosticDegradation::StartupWriterDisasterCopy,
+                Error::ViewKey(_) => DiagnosticDegradation::StartupWriterViewKey,
+                Error::ViewState(_) => DiagnosticDegradation::StartupWriterViewState,
+                Error::QueueFull => DiagnosticDegradation::StartupWriterQueueFull,
+                Error::FlushFailed => DiagnosticDegradation::StartupWriterFlushFailed,
+                Error::Stopped => DiagnosticDegradation::StartupWriterStopped,
+                Error::SingleInstanceCleanupFailed => {
+                    DiagnosticDegradation::StartupSingleInstanceCleanupFailed
+                }
+                Error::FinalCommitDecisionFailed => {
+                    DiagnosticDegradation::StartupFinalCommitDecisionFailed
+                }
+            }
+        }
+        StartupFailure::Domain(DomainRecoveryFailure::Database) => {
+            DiagnosticDegradation::StartupRecoveryDatabase
+        }
+        StartupFailure::Domain(DomainRecoveryFailure::Project) => {
+            DiagnosticDegradation::StartupRecoveryProject
+        }
+        StartupFailure::Domain(DomainRecoveryFailure::Snapshot) => {
+            DiagnosticDegradation::StartupRecoverySnapshot
+        }
+    };
+    let mut degradations = vec![degradation];
+    if let Some(warning) = settings_warning {
+        degradations.push(match warning {
+            Warning::Corrupted => DiagnosticDegradation::SettingsCorrupted,
+            Warning::UnsupportedVersion(_) => DiagnosticDegradation::SettingsUnsupportedVersion,
+            Warning::ReadFailed => DiagnosticDegradation::SettingsReadFailed,
+        });
+    }
+    crate::diagnostics::DiagnosticFacts { degradations }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -91,10 +146,14 @@ enum CopyState {
 
 pub(crate) struct StartupDiagnosticView {
     failure: StartupFailure,
+    settings_warning: Option<crate::settings_state::SettingsLoadWarning>,
     paths: Option<AppPaths>,
     outcome: Rc<Cell<ShellRunOutcome>>,
+    close_blocked: Rc<Cell<bool>>,
     abandon: AbandonState,
     abandon_task: Option<gpui::Task<()>>,
+    #[cfg(test)]
+    abandon_delay: Option<std::time::Duration>,
     windows: Arc<dyn crate::platform::windows_integration::WindowsIntegration>,
     open_dir_failed: bool,
     open_dir_task: Option<gpui::Task<()>>,
@@ -105,17 +164,23 @@ pub(crate) struct StartupDiagnosticView {
 impl StartupDiagnosticView {
     fn new(
         failure: StartupFailure,
+        settings_warning: Option<crate::settings_state::SettingsLoadWarning>,
         paths: Option<AppPaths>,
         outcome: Rc<Cell<ShellRunOutcome>>,
+        close_blocked: Rc<Cell<bool>>,
         windows: Arc<dyn crate::platform::windows_integration::WindowsIntegration>,
         _cx: &mut Context<'_, Self>,
     ) -> Self {
         Self {
             failure,
+            settings_warning,
             paths,
             outcome,
+            close_blocked,
             abandon: AbandonState::Idle,
             abandon_task: None,
+            #[cfg(test)]
+            abandon_delay: None,
             windows,
             open_dir_failed: false,
             open_dir_task: None,
@@ -135,27 +200,7 @@ impl StartupDiagnosticView {
 
     /// 启动失败进入诊断报告：只映射封闭错误码，不携带底层文本。
     fn diagnostic_facts(&self) -> crate::diagnostics::DiagnosticFacts {
-        use crate::diagnostics::DiagnosticDegradation;
-        let degradation = match &self.failure {
-            StartupFailure::Writer(WorkspaceWriterError::MaintenanceNeedsAttention(stage)) => {
-                Some(DiagnosticDegradation::StartupMaintenance(*stage))
-            }
-            StartupFailure::Domain(DomainRecoveryFailure::Database) => {
-                Some(DiagnosticDegradation::StartupRecoveryDatabase)
-            }
-            StartupFailure::Domain(DomainRecoveryFailure::Project) => {
-                Some(DiagnosticDegradation::StartupRecoveryProject)
-            }
-            StartupFailure::Domain(DomainRecoveryFailure::Snapshot) => {
-                Some(DiagnosticDegradation::StartupRecoverySnapshot)
-            }
-            StartupFailure::Writer(_) => None,
-        };
-        let mut degradations = Vec::new();
-        if let Some(degradation) = degradation {
-            degradations.push(degradation);
-        }
-        crate::diagnostics::DiagnosticFacts { degradations }
+        diagnostic_facts_for(&self.failure, self.settings_warning)
     }
 
     fn abandon_clicked(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
@@ -175,10 +220,17 @@ impl StartupDiagnosticView {
             return;
         };
         self.abandon = AbandonState::Running;
+        self.close_blocked.set(true);
         cx.notify();
         let executor = cx.background_executor().clone();
+        #[cfg(test)]
+        let abandon_delay = self.abandon_delay;
         let window_handle = window.window_handle();
         self.abandon_task = Some(cx.spawn(async move |this, cx| {
+            #[cfg(test)]
+            if let Some(delay) = abandon_delay {
+                cx.background_executor().timer(delay).await;
+            }
             let result = executor
                 .spawn(async move {
                     match target {
@@ -202,10 +254,12 @@ impl StartupDiagnosticView {
             let _ = window_handle.update(cx, |_, window, cx| {
                 let _ = this.update(cx, |view, cx| match result {
                     Ok(()) => {
+                        view.close_blocked.set(false);
                         view.outcome.set(ShellRunOutcome::RetryStartup);
                         window.remove_window();
                     }
                     Err(_) => {
+                        view.close_blocked.set(false);
                         view.abandon = AbandonState::Failed;
                         cx.notify();
                     }
@@ -285,7 +339,7 @@ impl StartupDiagnosticView {
                 .gap_2()
                 .child(
                     div()
-                        .max_w(px(560.0))
+                        .max_w(ui_scale::px(560.0))
                         .text_center()
                         .text_color(cx.theme().danger)
                         .debug_selector(|| "startup-diagnostics-abandon-warning".to_owned())
@@ -301,7 +355,7 @@ impl StartupDiagnosticView {
                 .child(
                     div()
                         .flex()
-                        .gap(px(12.0))
+                        .gap(ui_scale::px(12.0))
                         .child(
                             Button::new("startup-diagnostics-abandon-confirm")
                                 .debug_selector(|| "startup-diagnostics-abandon-confirm".to_owned())
@@ -335,7 +389,7 @@ impl StartupDiagnosticView {
                 .gap_2()
                 .child(
                     div()
-                        .max_w(px(560.0))
+                        .max_w(ui_scale::px(560.0))
                         .text_center()
                         .text_color(cx.theme().danger)
                         .debug_selector(|| "startup-diagnostics-abandon-failed".to_owned())
@@ -365,7 +419,7 @@ impl Render for StartupDiagnosticView {
             .flex_col()
             .items_center()
             .justify_center()
-            .gap(px(18.0))
+            .gap(ui_scale::px(18.0))
             .child(
                 div()
                     .debug_selector(|| "startup-diagnostics-title".to_owned())
@@ -375,7 +429,7 @@ impl Render for StartupDiagnosticView {
             .child(
                 div()
                     .debug_selector(|| "startup-diagnostics-message".to_owned())
-                    .max_w(px(560.0))
+                    .max_w(ui_scale::px(560.0))
                     .text_center()
                     .text_color(cx.theme().muted_foreground)
                     .child(diagnostic_message(&self.failure, language)),
@@ -386,7 +440,7 @@ impl Render for StartupDiagnosticView {
         if !running {
             let mut actions = div()
                 .flex()
-                .gap(px(12.0))
+                .gap(ui_scale::px(12.0))
                 .child(
                     Button::new("startup-diagnostics-retry")
                         .debug_selector(|| "startup-diagnostics-retry".to_owned())
@@ -464,8 +518,9 @@ impl Render for StartupDiagnosticView {
     }
 }
 
-fn install_window_close(window: &mut Window, cx: &mut App) {
-    window.on_window_should_close(cx, |_, _| true);
+fn install_window_close(window: &mut Window, cx: &mut App, close_blocked: Rc<Cell<bool>>) {
+    // 放弃任务运行期间必须完成归档/删除并回投终态，禁止原生关窗提前销毁窗口。
+    window.on_window_should_close(cx, move |_, _| !close_blocked.get());
 }
 
 fn diagnostic_message(failure: &StartupFailure, language: UiLanguage) -> String {
@@ -510,7 +565,12 @@ fn diagnostic_message(failure: &StartupFailure, language: UiLanguage) -> String 
 fn init_diagnostic(cx: &mut App) {
     super::register_bundled_fonts(cx);
     gpui_component::init(cx);
-    let settings = Settings::default();
+    // 诊断链复用已在进入 GPUI 前应用的进程级缩放，避免 Settings 快照与
+    // ui_scale::px/启动几何分叉。
+    let settings = Settings {
+        ui_scale: (ui_scale::ui_scale() * 100.0).round(),
+        ..Settings::default()
+    };
     gpui_component::set_locale(settings.language.gpui_component_locale());
     cx.set_global(settings);
     gpui_component::Theme::change(gpui_component::ThemeMode::Dark, None, cx);
@@ -537,13 +597,21 @@ fn handle_open_result<E: std::fmt::Display>(
 }
 
 /// 诊断窗不创建 writer、单实例服务或 PTY；重试只关闭本窗，由外层重新进入启动链。
-pub(crate) fn run(error: WorkspaceWriterError, paths: AppPaths) -> ShellRunOutcome {
-    run_failure(StartupFailure::Writer(error), paths)
+pub(crate) fn run(
+    error: WorkspaceWriterError,
+    paths: AppPaths,
+    settings_warning: Option<crate::settings_state::SettingsLoadWarning>,
+) -> ShellRunOutcome {
+    run_failure(StartupFailure::Writer(error), paths, settings_warning)
 }
 
 /// 领域恢复失败与维护失败共用同一只读诊断与重试链。
-pub(crate) fn run_domain(failure: DomainRecoveryFailure, paths: AppPaths) -> ShellRunOutcome {
-    run_failure(StartupFailure::Domain(failure), paths)
+pub(crate) fn run_domain(
+    failure: DomainRecoveryFailure,
+    paths: AppPaths,
+    settings_warning: Option<crate::settings_state::SettingsLoadWarning>,
+) -> ShellRunOutcome {
+    run_failure(StartupFailure::Domain(failure), paths, settings_warning)
 }
 
 /// 诊断窗平台端口集合：新增能力在此扩展，避免逐项参数化。
@@ -556,17 +624,33 @@ fn prepare_diagnostic_window(
     window: &mut Window,
     cx: &mut App,
     failure: StartupFailure,
+    settings_warning: Option<crate::settings_state::SettingsLoadWarning>,
     paths: Option<AppPaths>,
     outcome: Rc<Cell<ShellRunOutcome>>,
     ports: DiagnosticWindowPorts,
 ) -> gpui::Entity<StartupDiagnosticView> {
     window.set_window_title(crate::brand::NAME);
     super::windowing::apply_window_icon(window, ports.windows.as_ref());
-    install_window_close(window, cx);
-    cx.new(|cx| StartupDiagnosticView::new(failure, paths, outcome, ports.windows, cx))
+    let close_blocked = Rc::new(Cell::new(false));
+    install_window_close(window, cx, close_blocked.clone());
+    cx.new(|cx| {
+        StartupDiagnosticView::new(
+            failure,
+            settings_warning,
+            paths,
+            outcome,
+            close_blocked,
+            ports.windows,
+            cx,
+        )
+    })
 }
 
-fn run_failure(failure: StartupFailure, paths: AppPaths) -> ShellRunOutcome {
+fn run_failure(
+    failure: StartupFailure,
+    paths: AppPaths,
+    settings_warning: Option<crate::settings_state::SettingsLoadWarning>,
+) -> ShellRunOutcome {
     let outcome = Rc::new(Cell::new(ShellRunOutcome::Exit));
     let view_outcome = outcome.clone();
     let application = gpui_platform::application()
@@ -581,6 +665,7 @@ fn run_failure(failure: StartupFailure, paths: AppPaths) -> ShellRunOutcome {
                 window,
                 cx,
                 failure,
+                settings_warning,
                 Some(paths),
                 view_outcome.clone(),
                 DiagnosticWindowPorts {
@@ -665,6 +750,7 @@ mod tests {
                 window,
                 cx,
                 failure,
+                None,
                 paths,
                 outcome.clone(),
                 super::DiagnosticWindowPorts {
@@ -722,16 +808,28 @@ mod tests {
     /// 诊断窗初始化必须采用进程级界面缩放，不读取设置文件。
     #[gpui::test]
     fn diagnostic_init_uses_the_process_ui_scale(cx: &mut TestAppContext) {
-        crate::app_shell::ui_scale::apply_percent(150.0);
-        cx.update(super::init_diagnostic);
-        cx.update(|cx| {
-            use gpui_component::ActiveTheme as _;
-            assert_eq!(
-                cx.theme().font_size,
-                gpui::px(24.0),
-                "诊断窗主题字号必须跟随进程级缩放"
-            );
-        });
+        for (percent, factor) in [(150.0_f32, 1.5_f32), (200.0, 2.0)] {
+            crate::app_shell::ui_scale::apply_percent(percent);
+            cx.update(super::init_diagnostic);
+            cx.update(|cx| {
+                use gpui_component::ActiveTheme as _;
+                assert_eq!(
+                    cx.theme().font_size,
+                    gpui::px(16.0 * factor),
+                    "诊断窗主题字号必须跟随进程级缩放"
+                );
+                let settings = cx.global::<crate::app_shell::config::Settings>();
+                assert_eq!(
+                    settings.ui_scale, percent,
+                    "诊断 Settings 快照的 ui_scale 必须与进程级缩放一致"
+                );
+                assert_eq!(
+                    settings.effective_terminal_font_size_px(),
+                    14.0 * factor,
+                    "诊断启动几何读取的有效字号必须同倍率"
+                );
+            });
+        }
         crate::app_shell::ui_scale::apply_percent(100.0);
     }
 
@@ -866,6 +964,11 @@ mod tests {
             )),
             Some(paths.clone()),
         );
+        cx.update(|cx| {
+            view.update(cx, |view, _| {
+                view.abandon_delay = Some(std::time::Duration::from_millis(100));
+            });
+        });
 
         let abandon = window
             .debug_bounds("startup-diagnostics-abandon")
@@ -885,6 +988,18 @@ mod tests {
             .debug_bounds("startup-diagnostics-abandon-confirm")
             .unwrap();
         window.simulate_click(confirm.center(), Modifiers::default());
+        assert!(
+            !window.simulate_close(),
+            "放弃任务 Running 期间原生关窗必须被拒绝"
+        );
+        assert_eq!(
+            outcome.get(),
+            ShellRunOutcome::Exit,
+            "后台归档/删除完成前不得提前退出"
+        );
+        window
+            .executor()
+            .advance_clock(std::time::Duration::from_millis(100));
         window.run_until_parked();
 
         assert_eq!(outcome.get(), ShellRunOutcome::RetryStartup);
@@ -1044,6 +1159,69 @@ mod tests {
             "诊断窗必须渲染标题栏"
         );
         assert!(window.debug_bounds("startup-diagnostics-title").is_some());
+    }
+
+    /// 所有启动失败变体与设置降级都必须映射到封闭错误码，不得伪造健康。
+    #[test]
+    fn every_startup_failure_maps_to_a_closed_unhealthy_code() {
+        use crate::app_shell::app_root::DomainRecoveryFailure;
+        use crate::diagnostics::DiagnosticSnapshot;
+        use crate::persistence::database::DatabaseError;
+        use crate::persistence::metadata::MetadataError;
+        use crate::persistence::startup::MaintenanceStage;
+        use crate::persistence::startup::maintenance::MaintenanceError;
+        use crate::persistence::startup::recovery::WorkspaceOpenError;
+        use crate::persistence::workspace_writer::WorkspaceWriterError as E;
+        use slterm_workspace::{ViewKeyError, ViewStateError};
+
+        let failures: Vec<super::StartupFailure> = vec![
+            super::StartupFailure::Writer(E::Open(DatabaseError::IncompatibleSchema)),
+            super::StartupFailure::Writer(E::Recovery(WorkspaceOpenError::Isolation(
+                std::io::Error::other("injected"),
+            ))),
+            super::StartupFailure::Writer(E::Spawn(std::io::Error::other("injected"))),
+            super::StartupFailure::Writer(E::Metadata(MetadataError::InvalidMetadata)),
+            super::StartupFailure::Writer(E::ProcessCreated(std::io::Error::other("injected"))),
+            super::StartupFailure::Writer(E::MaintenanceNeedsAttention(
+                MaintenanceStage::CloseIntents,
+            )),
+            super::StartupFailure::Writer(E::Maintenance(MaintenanceError::Database(
+                DatabaseError::Corrupt,
+            ))),
+            super::StartupFailure::Writer(E::DisasterCopy(DatabaseError::Corrupt)),
+            super::StartupFailure::Writer(E::ViewKey(ViewKeyError::UnknownKind)),
+            super::StartupFailure::Writer(E::ViewState(ViewStateError::InvalidState)),
+            super::StartupFailure::Writer(E::QueueFull),
+            super::StartupFailure::Writer(E::FlushFailed),
+            super::StartupFailure::Writer(E::Stopped),
+            super::StartupFailure::Writer(E::SingleInstanceCleanupFailed),
+            super::StartupFailure::Writer(E::FinalCommitDecisionFailed),
+            super::StartupFailure::Domain(DomainRecoveryFailure::Database),
+            super::StartupFailure::Domain(DomainRecoveryFailure::Project),
+            super::StartupFailure::Domain(DomainRecoveryFailure::Snapshot),
+        ];
+        for failure in failures {
+            let snapshot = DiagnosticSnapshot::current(super::diagnostic_facts_for(&failure, None));
+            assert!(!snapshot.healthy, "启动失败必须标记不健康: {failure:?}");
+            assert!(
+                snapshot.last_error_code.is_some(),
+                "启动失败必须给出封闭错误码: {failure:?}"
+            );
+        }
+        for warning in [
+            crate::settings_state::SettingsLoadWarning::Corrupted,
+            crate::settings_state::SettingsLoadWarning::UnsupportedVersion(99),
+            crate::settings_state::SettingsLoadWarning::ReadFailed,
+        ] {
+            let facts = super::diagnostic_facts_for(
+                &super::StartupFailure::Writer(E::Stopped),
+                Some(warning),
+            );
+            assert!(facts.degradations.len() >= 2, "设置降级必须汇入诊断事实");
+            let snapshot = DiagnosticSnapshot::current(facts);
+            assert!(!snapshot.healthy);
+            assert!(snapshot.last_error_code.is_some());
+        }
     }
 
     /// 诊断窗与主窗共用图标端口；虚拟窗口无原生句柄也必须留下调用记录。

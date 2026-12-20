@@ -107,6 +107,8 @@ pub(crate) fn bridge_theme_colors(cx: &mut App) {
     let shell = color(ui.shell);
     let mut selection = color([ui.selection[0], ui.selection[1], ui.selection[2]]);
     selection.a = f32::from(ui.selection[3]) / 255.0;
+    let list_active = accent.opacity(0.22);
+    let list_hover = accent.opacity(0.12);
     let theme = Theme::global_mut(cx);
     theme.background = background;
     theme.foreground = foreground;
@@ -149,6 +151,11 @@ pub(crate) fn bridge_theme_colors(cx: &mut App) {
     theme.tokens.popover_foreground = foreground.into();
     // 只换颜色，保留组件库为 accent token 准备的弱化背景，避免 hover 变成实心块。
     theme.tokens.accent.color = accent;
+    // 选中/hover 由当前主题 accent 重新派生，不得停留在组件库默认暗色值。
+    theme.list_active = list_active;
+    theme.list_hover = list_hover;
+    theme.tokens.list_active = list_active.into();
+    theme.tokens.list_hover = list_hover.into();
 }
 
 #[cfg(all(test, feature = "gpui-test-support"))]
@@ -220,6 +227,55 @@ mod accent_bridge_tests {
                 "缩进辅助线由主题边框派生"
             );
         });
+    }
+
+    /// 全部内置主题切换后选中/hover 底色随 accent 更新且档位不等。
+    #[gpui::test]
+    fn sidebar_selection_colors_follow_every_builtin_theme_accent(cx: &mut TestAppContext) {
+        use slterm_settings::ThemeName;
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            Theme::change(ThemeMode::Dark, None, cx);
+        });
+        for name in ThemeName::BUILTIN {
+            let palette = name.reviewed_palette();
+            let ui = slterm_settings::ThemeUiColors::from_palette(palette);
+            let expected_accent: Hsla = crate::gpui_terminal::colors::from_rgb8(ui.accent).into();
+            let settings = crate::app_shell::config::Settings {
+                ui_colors: ui,
+                ..crate::app_shell::config::Settings::default()
+            };
+            cx.update(|cx| {
+                cx.set_global(settings);
+                bridge_theme_colors(cx);
+                let theme = cx.theme();
+                assert_eq!(
+                    theme.sidebar_selected_bg(),
+                    expected_accent.opacity(0.22),
+                    "{name:?} 选中底色必须由当前 accent 派生"
+                );
+                assert_eq!(
+                    theme.sidebar_hover_bg(),
+                    expected_accent.opacity(0.12),
+                    "{name:?} hover 底色必须由当前 accent 派生"
+                );
+                assert_ne!(
+                    theme.sidebar_selected_bg(),
+                    theme.sidebar_hover_bg(),
+                    "{name:?} 选中与 hover 必须保持档位差异"
+                );
+                assert_eq!(theme.list_active, theme.sidebar_selected_bg());
+                assert_eq!(theme.list_hover, theme.sidebar_hover_bg());
+                assert_eq!(
+                    theme.tokens.list_active.background,
+                    theme.sidebar_selected_bg().into()
+                );
+                assert_eq!(
+                    theme.tokens.list_hover.background,
+                    theme.sidebar_hover_bg().into()
+                );
+            });
+        }
     }
 }
 

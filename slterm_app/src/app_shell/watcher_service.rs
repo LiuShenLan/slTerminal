@@ -87,29 +87,25 @@ impl<K: Ord + Clone> WatcherService<K> {
     }
 
     pub(crate) fn on_path_event(&mut self, path: &CanonicalPath, now: Instant) {
-        let Some((state, root_path)) = self
-            .roots
-            .iter_mut()
-            .filter(|(_, root)| root.visible && path.as_path().starts_with(root.path.as_path()))
-            .max_by_key(|(_, root)| root.path.as_path().components().count())
-            .map(|(_, state)| {
-                let path = state.path.clone();
-                (state, path)
-            })
-        else {
-            return;
-        };
-        if state.dirty.len() < MAX_PENDING_PATHS {
-            state.dirty.insert(path.clone());
-        } else {
-            state.dirty.clear();
-            state.dirty.insert(root_path);
+        // 根集合允许重叠（项目根与 Agent 根同路径或互为祖先）：每个被该
+        // 路径覆盖的可见根都要记账，不能让最深根独占事件导致其他视图漏刷新。
+        for state in self.roots.values_mut() {
+            if !state.visible || !path.as_path().starts_with(state.path.as_path()) {
+                continue;
+            }
+            if state.dirty.len() < MAX_PENDING_PATHS {
+                state.dirty.insert(path.clone());
+            } else {
+                let root_path = state.path.clone();
+                state.dirty.clear();
+                state.dirty.insert(root_path);
+            }
+            let pending = state.pending.get_or_insert(PendingReview {
+                first_event: now,
+                due: now + REVIEW_DEBOUNCE,
+            });
+            pending.due = (now + REVIEW_DEBOUNCE).min(pending.first_event + MAX_REVIEW_DELAY);
         }
-        let pending = state.pending.get_or_insert(PendingReview {
-            first_event: now,
-            due: now + REVIEW_DEBOUNCE,
-        });
-        pending.due = (now + REVIEW_DEBOUNCE).min(pending.first_event + MAX_REVIEW_DELAY);
     }
 
     /// 已登记根的当前路径；根替换必须重建待复核状态。

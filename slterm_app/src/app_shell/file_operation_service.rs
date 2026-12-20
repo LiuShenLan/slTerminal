@@ -66,6 +66,11 @@ pub(crate) struct OperationPlan {
 }
 
 impl OperationPlan {
+    #[cfg(test)]
+    pub(super) fn authorization_generation_for_test(&self) -> u64 {
+        self.authorization_generation
+    }
+
     pub(super) fn paste_snapshot(&self) -> PasteSnapshot {
         PasteSnapshot {
             lexical_path: self.lexical_path.clone(),
@@ -100,6 +105,8 @@ pub(crate) enum FileOperationError {
     Unauthorized,
     Changed,
     Journal,
+    /// 计划层明确拒绝该操作语义（如永久删除普通目录）。
+    Unsupported,
     /// 回收站不可用：唯一的「允许改为永久删除」失败类别。
     RecycleBin(io::Error),
     Io(io::Error),
@@ -117,6 +124,7 @@ pub(crate) enum FileOperationFailure {
     Unauthorized,
     Changed,
     Journal,
+    Unsupported,
     RecycleBin,
     PermissionDenied,
     Locked,
@@ -131,6 +139,7 @@ pub(crate) fn classify_operation_error(error: &FileOperationError) -> FileOperat
         FileOperationError::Unauthorized => FileOperationFailure::Unauthorized,
         FileOperationError::Changed => FileOperationFailure::Changed,
         FileOperationError::Journal => FileOperationFailure::Journal,
+        FileOperationError::Unsupported => FileOperationFailure::Unsupported,
         FileOperationError::RecycleBin(_) => FileOperationFailure::RecycleBin,
         FileOperationError::Io(error) => match classify_save_io(error) {
             SaveIoFailure::PermissionDenied => FileOperationFailure::PermissionDenied,
@@ -188,15 +197,8 @@ impl FileOperationService {
         root_id: FileTreeRoot,
         target: &CanonicalPath,
         grants: &[PathGrant],
-        authorization_generation: u64,
     ) -> Result<OperationPlan, FileOperationError> {
-        self.plan_create(
-            FileOperationKind::CreateFile,
-            root_id,
-            target,
-            grants,
-            authorization_generation,
-        )
+        self.plan_create(FileOperationKind::CreateFile, root_id, target, grants)
     }
 
     pub(crate) fn plan_create_directory(
@@ -204,15 +206,8 @@ impl FileOperationService {
         root_id: FileTreeRoot,
         target: &CanonicalPath,
         grants: &[PathGrant],
-        authorization_generation: u64,
     ) -> Result<OperationPlan, FileOperationError> {
-        self.plan_create(
-            FileOperationKind::CreateDirectory,
-            root_id,
-            target,
-            grants,
-            authorization_generation,
-        )
+        self.plan_create(FileOperationKind::CreateDirectory, root_id, target, grants)
     }
 
     fn plan_create(
@@ -221,26 +216,20 @@ impl FileOperationService {
         root_id: FileTreeRoot,
         target: &CanonicalPath,
         grants: &[PathGrant],
-        authorization_generation: u64,
     ) -> Result<OperationPlan, FileOperationError> {
         validate_entry_path(target)?;
+        let generation = crate::app_shell::authorization::current_generation();
         let resolved = self.resolver.resolve_write_target(target)?;
         if resolved.file_identity().is_some() {
             return Err(io::Error::new(io::ErrorKind::AlreadyExists, "目标已存在").into());
         }
-        let resolved = self.authorize(
-            target,
-            &resolved,
-            grants,
-            authorization_generation,
-            authorization_generation,
-        )?;
+        let resolved = self.authorize(target, &resolved, grants, generation, generation)?;
         let parent = self.resolve_parent(&resolved)?;
         Ok(OperationPlan {
             kind,
             root_id,
             source_root_id: None,
-            authorization_generation,
+            authorization_generation: generation,
             lexical_path: target.clone(),
             canonical_path: resolved.canonical_path().clone(),
             file_identity: None,
@@ -259,23 +248,27 @@ impl FileOperationService {
         source: &CanonicalPath,
         operation: PathOperation,
         grants: &[PathGrant],
-        authorization_generation: u64,
+    ) -> Result<PasteSnapshot, FileOperationError> {
+        let generation = crate::app_shell::authorization::current_generation();
+        self.check_source_at_generation(source, operation, grants, generation)
+    }
+
+    fn check_source_at_generation(
+        &self,
+        source: &CanonicalPath,
+        operation: PathOperation,
+        grants: &[PathGrant],
+        generation: u64,
     ) -> Result<PasteSnapshot, FileOperationError> {
         let resolved = self.resolver.resolve_entry(source)?;
-        let resolved = self.authorize_with(
-            operation,
-            source,
-            &resolved,
-            grants,
-            authorization_generation,
-            authorization_generation,
-        )?;
+        let resolved =
+            self.authorize_with(operation, source, &resolved, grants, generation, generation)?;
         let fingerprint = entry_fingerprint(&resolved)?;
         Ok(PasteSnapshot {
             lexical_path: source.clone(),
             resolved,
             fingerprint,
-            authorization_generation,
+            authorization_generation: generation,
         })
     }
 
@@ -286,15 +279,11 @@ impl FileOperationService {
         source: &CanonicalPath,
         destination: &CanonicalPath,
         grants: &[PathGrant],
-        authorization_generation: u64,
     ) -> Result<OperationPlan, FileOperationError> {
         validate_entry_path(destination)?;
-        let snapshot = self.check_source(
-            source,
-            PathOperation::Read,
-            grants,
-            authorization_generation,
-        )?;
+        let generation = crate::app_shell::authorization::current_generation();
+        let snapshot =
+            self.check_source_at_generation(source, PathOperation::Read, grants, generation)?;
         let resolved = snapshot.resolved.clone();
         let expected_fingerprint = snapshot.fingerprint;
         let destination_resolved = self.resolver.resolve_write_target(destination)?;
@@ -305,15 +294,15 @@ impl FileOperationService {
             destination,
             &destination_resolved,
             grants,
-            authorization_generation,
-            authorization_generation,
+            generation,
+            generation,
         )?;
         let destination_parent = self.resolve_parent(&destination_resolved)?;
         Ok(OperationPlan {
             kind: FileOperationKind::Copy,
             root_id: destination_root,
             source_root_id: Some(source_root),
-            authorization_generation,
+            authorization_generation: generation,
             lexical_path: source.clone(),
             canonical_path: resolved.canonical_path().clone(),
             file_identity: resolved.file_identity(),
@@ -341,17 +330,11 @@ impl FileOperationService {
         source: &CanonicalPath,
         destination: &CanonicalPath,
         grants: &[PathGrant],
-        authorization_generation: u64,
     ) -> Result<OperationPlan, FileOperationError> {
         validate_entry_path(destination)?;
+        let generation = crate::app_shell::authorization::current_generation();
         let resolved = self.resolver.resolve_entry(source)?;
-        let resolved = self.authorize(
-            source,
-            &resolved,
-            grants,
-            authorization_generation,
-            authorization_generation,
-        )?;
+        let resolved = self.authorize(source, &resolved, grants, generation, generation)?;
         let expected_fingerprint = entry_fingerprint(&resolved)?;
         let destination_resolved = self.resolve_existing_entry(destination)?;
         if destination_resolved.file_identity().is_some()
@@ -363,15 +346,15 @@ impl FileOperationService {
             destination,
             &destination_resolved,
             grants,
-            authorization_generation,
-            authorization_generation,
+            generation,
+            generation,
         )?;
         let destination_parent = self.resolve_parent(&destination_resolved)?;
         Ok(OperationPlan {
             kind: FileOperationKind::Rename,
             root_id,
             source_root_id: None,
-            authorization_generation,
+            authorization_generation: generation,
             lexical_path: source.clone(),
             canonical_path: resolved.canonical_path().clone(),
             file_identity: resolved.file_identity(),
@@ -398,15 +381,8 @@ impl FileOperationService {
         root_id: FileTreeRoot,
         target: &CanonicalPath,
         grants: &[PathGrant],
-        authorization_generation: u64,
     ) -> Result<OperationPlan, FileOperationError> {
-        self.plan_delete_with_policy(
-            root_id,
-            target,
-            grants,
-            authorization_generation,
-            RecyclePolicy::RecycleBin,
-        )
+        self.plan_delete_with_policy(root_id, target, grants, RecyclePolicy::RecycleBin)
     }
 
     /// 用户显式确认后的永久删除计划：与非永久删除共享全部身份与授权复核。
@@ -415,15 +391,8 @@ impl FileOperationService {
         root_id: FileTreeRoot,
         target: &CanonicalPath,
         grants: &[PathGrant],
-        authorization_generation: u64,
     ) -> Result<OperationPlan, FileOperationError> {
-        self.plan_delete_with_policy(
-            root_id,
-            target,
-            grants,
-            authorization_generation,
-            RecyclePolicy::Permanent,
-        )
+        self.plan_delete_with_policy(root_id, target, grants, RecyclePolicy::Permanent)
     }
 
     fn plan_delete_with_policy(
@@ -431,23 +400,23 @@ impl FileOperationService {
         root_id: FileTreeRoot,
         target: &CanonicalPath,
         grants: &[PathGrant],
-        authorization_generation: u64,
         recycle_policy: RecyclePolicy,
     ) -> Result<OperationPlan, FileOperationError> {
+        let generation = crate::app_shell::authorization::current_generation();
         let resolved = self.resolver.resolve_entry(target)?;
-        let resolved = self.authorize(
-            target,
-            &resolved,
-            grants,
-            authorization_generation,
-            authorization_generation,
-        )?;
+        let resolved = self.authorize(target, &resolved, grants, generation, generation)?;
+        if matches!(recycle_policy, RecyclePolicy::Permanent) {
+            let metadata = std::fs::symlink_metadata(resolved.canonical_path().as_path())?;
+            if metadata.is_dir() && !file_operations::is_reparse_point(&metadata) {
+                return Err(FileOperationError::Unsupported);
+            }
+        }
         let expected_fingerprint = entry_fingerprint(&resolved)?;
         Ok(OperationPlan {
             kind: FileOperationKind::Delete,
             root_id,
             source_root_id: None,
-            authorization_generation,
+            authorization_generation: generation,
             lexical_path: target.clone(),
             canonical_path: resolved.canonical_path().clone(),
             file_identity: resolved.file_identity(),
@@ -465,8 +434,9 @@ impl FileOperationService {
         &self,
         plan: &OperationPlan,
         grants: &[PathGrant],
-        current_authorization_generation: u64,
     ) -> Result<FileOperationOutcome, FileOperationError> {
+        let current_authorization_generation =
+            crate::app_shell::authorization::current_generation();
         let result = if plan.authorization_generation == current_authorization_generation {
             match plan.kind {
                 FileOperationKind::CreateFile | FileOperationKind::CreateDirectory => {
@@ -839,6 +809,10 @@ mod operation_failure_tests {
         assert_eq!(
             classify_operation_error(&FileOperationError::Journal),
             FileOperationFailure::Journal
+        );
+        assert_eq!(
+            classify_operation_error(&FileOperationError::Unsupported),
+            FileOperationFailure::Unsupported
         );
         assert_eq!(
             classify_operation_error(&FileOperationError::RecycleBin(io::Error::other("x"))),

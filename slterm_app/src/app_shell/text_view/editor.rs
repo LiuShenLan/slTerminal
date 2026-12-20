@@ -1867,7 +1867,7 @@ impl DocumentTextView {
                                                 * (column as f32 - horizontal_start as f32),
                                         text_origin.y + line_height * row as f32,
                                     ),
-                                    size: size(px(1.0), line_height),
+                                    size: size(crate::app_shell::ui_scale::px(1.0), line_height),
                                 },
                                 accent,
                             );

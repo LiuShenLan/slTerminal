@@ -234,7 +234,7 @@ fn html_flow_text(
     if let Some(url) = style.link.as_deref() {
         run.color = cx.theme().link;
         run.underline = Some(gpui::UnderlineStyle {
-            thickness: px(1.0),
+            thickness: crate::app_shell::ui_scale::px(1.0),
             color: Some(cx.theme().link),
             wavy: false,
         });

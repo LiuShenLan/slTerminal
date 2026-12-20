@@ -161,3 +161,45 @@ fn agent_files_visibility_controls_watchers() {
         "复核后不得再产生迟到回填"
     );
 }
+
+#[test]
+fn overlapping_visible_roots_all_receive_the_same_path_event() {
+    use slterm_settings::AgentRootId;
+
+    let project_root = root();
+    let agent_root =
+        FileTreeRoot::Agent(AgentRootId::from_str("018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0e2d").unwrap());
+    let now = Instant::now();
+    let mut service = WatcherService::new();
+    // 同路径重叠根。
+    service.register(project_root.clone(), path("D:/work/project"), true);
+    service.register(agent_root.clone(), path("D:/work/project"), true);
+    let event = path("D:/work/project/nested/a.txt");
+    service.on_path_event(&event, now);
+
+    let ready = service.poll(now + Duration::from_millis(200));
+    assert!(
+        ready.contains(&project_root),
+        "项目根不得因 Agent 根同深漏报"
+    );
+    assert!(ready.contains(&agent_root), "Agent 根必须收到同一事件");
+    assert_eq!(service.take_dirty(&project_root), vec![event.clone()]);
+    assert_eq!(service.take_dirty(&agent_root), vec![event.clone()]);
+
+    // 祖先根与后代根嵌套重叠。
+    let nested_agent =
+        FileTreeRoot::Agent(AgentRootId::from_str("018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0e2e").unwrap());
+    service.unregister(&agent_root);
+    service.register(nested_agent.clone(), path("D:/work/project/nested"), true);
+    let nested_event = path("D:/work/project/nested/b.txt");
+    let later = now + Duration::from_secs(1);
+    service.on_path_event(&nested_event, later);
+    let ready = service.poll(later + Duration::from_millis(200));
+    assert!(ready.contains(&project_root), "祖先根必须复核后代变化");
+    assert!(ready.contains(&nested_agent), "后代根必须复核自身变化");
+    assert_eq!(
+        service.take_dirty(&project_root),
+        vec![nested_event.clone()]
+    );
+    assert_eq!(service.take_dirty(&nested_agent), vec![nested_event]);
+}

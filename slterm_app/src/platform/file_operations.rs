@@ -458,11 +458,19 @@ fn copy_directory(from: &Path, to: &Path) -> io::Result<()> {
             "目录不得复制到自身或后代",
         ));
     }
-    create_directory(to)?;
-    let result = copy_directory_contents(from, to);
+    if to.try_exists()? {
+        return Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            "Target path already exists",
+        ));
+    }
+    // 同父临时目录完整构建后不替换提交；失败只清理临时树，不暴露半成品目标。
+    let temporary = parent.join(format!(".slterm-copy-{}", uuid::Uuid::now_v7()));
+    std::fs::create_dir(&temporary)?;
+    let result = copy_directory_contents(from, &temporary)
+        .and_then(|()| move_file_without_replacing(&temporary, to));
     if result.is_err() {
-        // 目录复制失败不得留下半成品根目标；只回滚本次新建的目标树。
-        let _ = std::fs::remove_dir_all(to);
+        let _ = std::fs::remove_dir_all(&temporary);
     }
     result
 }
@@ -793,9 +801,29 @@ mod file_operations_tests {
                 .map(|entry| entry.unwrap().file_name())
                 .collect::<Vec<_>>())
         );
+        let leftovers: Vec<_> = std::fs::read_dir(directory.path())
+            .unwrap()
+            .filter_map(Result::ok)
+            .map(|entry| entry.file_name())
+            .filter(|name| name.to_string_lossy().starts_with(".slterm-copy-"))
+            .collect();
+        assert!(
+            leftovers.is_empty(),
+            "失败后不得残留临时目录: {leftovers:?}"
+        );
         drop(locked);
         copy_path(&source, &target).expect("释放冲突后复制必须成功");
         assert_eq!(std::fs::read(target.join("b.txt")).unwrap(), b"second");
+        let leftovers: Vec<_> = std::fs::read_dir(directory.path())
+            .unwrap()
+            .filter_map(Result::ok)
+            .map(|entry| entry.file_name())
+            .filter(|name| name.to_string_lossy().starts_with(".slterm-copy-"))
+            .collect();
+        assert!(
+            leftovers.is_empty(),
+            "成功后不得残留临时目录: {leftovers:?}"
+        );
     }
 
     #[test]

@@ -545,8 +545,13 @@ fn run_shell_once(
     }
     let regular_start = initial_cwd.is_none();
     // 设置在进入 GPUI 事件循环前只读一次：启动回调内不得做文件 I/O，
-    // 首帧只消费已构建的快照。
-    let (startup_settings, settings_warning) = config::Settings::load_with_warning();
+    // 首帧只消费已构建的快照；同一 RawSettings 继续喂给 Agent 根与 AppRoot。
+    let config::StartupSettingsLoad {
+        raw: startup_raw,
+        settings: startup_settings,
+        warning: settings_warning,
+        read_failed: startup_read_failed,
+    } = config::Settings::load_startup();
     // 首帧前应用持久化缩放与编辑器字号，避免先闪现默认值再跳变。
     ui_scale::apply_percent(startup_settings.ui_scale);
     text_view::set_editor_font_size_px(startup_settings.editor_font_size_px);
@@ -570,12 +575,14 @@ fn run_shell_once(
             Err(error) => {
                 // 维护失败只开放只读诊断；不得加载领域状态或启动单实例服务。
                 log::warn!("workspace writer startup failed: {error}");
-                return startup_diagnostics::run(error, app_paths.clone());
+                return startup_diagnostics::run(error, app_paths.clone(), settings_warning);
             }
         };
     // 首帧前恢复视图私有状态与上一运行退出事实；读取或解码失败只设置对应写屏障。
     // 恢复前预载 Agent 根能力：Document 恢复与首帧授权共用同一注册表。
-    let startup_agent_roots = crate::agent_root_service::scan_agent_roots().registry;
+    let startup_agent_roots =
+        crate::agent_root_service::scan_agent_roots_from_raw(&startup_raw, startup_read_failed)
+            .registry;
     let mut side_view_persistence = app_root::AppRootPersistence::load_for_production(
         app_paths,
         Some(workspace_writer_client),
@@ -586,7 +593,7 @@ fn run_shell_once(
     if let Some(failure) = side_view_persistence.domain_recovery_failure() {
         log::warn!("workspace domain recovery failed: {failure:?}");
         workspace_writer.abort_startup();
-        return startup_diagnostics::run_domain(failure, app_paths.clone());
+        return startup_diagnostics::run_domain(failure, app_paths.clone(), settings_warning);
     }
     // 本机窗口几何在开窗前只交付一次；损坏或无记录回退默认尺寸。
     let window_geometry = side_view_persistence.take_window_geometry();
@@ -651,31 +658,8 @@ fn run_shell_once(
     // 命名管道是 hook 事件唯一权威通道：服务线程只做阻塞 I/O，泵线程把有界
     // 批次投进壳事件队列，pane 所有权校验与仲裁都在 GPUI 前台完成。
     let (hook_rx, pipe_server) = crate::ai_hook::spawn_gpui_server();
-    let hook_events_tx = shell_tx.clone();
-    let hook_pump = std::thread::Builder::new()
-        .name("slterm-ai-hook-pump".into())
-        .spawn(move || {
-            while let Ok(first) = hook_rx.recv() {
-                let mut batch = vec![first];
-                while batch.len() < 64 {
-                    match hook_rx.try_recv() {
-                        Ok(event) => batch.push(event),
-                        Err(_) => break,
-                    }
-                }
-                match hook_events_tx.try_send(SltermShellEvent::AiHookEvents(batch)) {
-                    Ok(()) => {}
-                    Err(mpsc::TrySendError::Full(_)) => {
-                        log::warn!("ai-hook event queue full; dropping a hook batch")
-                    }
-                    Err(mpsc::TrySendError::Disconnected(_)) => break,
-                }
-            }
-        })
-        .map_err(|error| log::warn!("ai_hook: failed to spawn event pump: {error}"))
-        .ok();
     let mut pipe_server = Some(pipe_server);
-    let mut hook_pump = hook_pump;
+    let mut hook_pump = HookEventPump::spawn(hook_rx, shell_tx.clone());
     // 托盘命令回调:托盘线程只经此把用户动作送回壳事件队列。
     crate::tray::init_gpui({
         let shell_events = shell_tx.clone();
@@ -717,6 +701,7 @@ fn run_shell_once(
                     shell_events: app_root_shell_events,
                     startup_close_report,
                     hooks_exit: Some(hooks_exit),
+                    raw_settings: startup_raw,
                 },
                 window_geometry,
                 start_hidden,
@@ -724,11 +709,15 @@ fn run_shell_once(
             },
         );
     });
-    // 窗口结束后先停管道服务（阻塞 accept/read 线程），接收端随之关闭，
-    // 再 join 泵线程；不留孤儿线程。
-    drop(pipe_server.take());
-    if let Some(handle) = hook_pump.take() {
-        let _ = handle.join();
+    // 窗口结束后先停管道服务（阻塞 accept/read 线程），再经独立停止位
+    // 收束泵线程；即使管道线程超时 detach，join 也不会无限等待。
+    if let Some(mut server) = pipe_server.take()
+        && !server.shutdown()
+    {
+        log::warn!("ai_hook: pipe server thread did not exit; stopping pump independently");
+    }
+    if let Some(mut pump) = hook_pump.take() {
+        pump.stop_and_join();
     }
     // 正常路径已在窗口销毁前完成全局段；异常返回由断连兜底回收。
     match global_close.join() {
@@ -1933,6 +1922,38 @@ mod startup_shell_tests {
         assert_eq!(chosen, cli, "CLI 指定根优先于设置");
     }
 
+    /// 启动链只读取一次设置并把同一原始快照传给全部启动消费者。
+    #[test]
+    fn startup_reads_settings_once_and_shares_the_raw_snapshot() {
+        let source = include_str!("mod.rs");
+        let start = source.find("fn run_shell_once(").unwrap();
+        let end = source[start..].find("\nfn init(").unwrap() + start;
+        let body = &source[start..end];
+        assert_eq!(
+            body.matches("Settings::load_startup()").count(),
+            1,
+            "启动链必须只调用一次统一设置加载入口"
+        );
+        for banned in [
+            "load_with_warning",
+            "load_settings",
+            "load_raw_settings_lenient",
+            "scan_agent_roots()",
+        ] {
+            assert!(
+                !body.contains(banned),
+                "启动链不得存在第二设置读取入口: {banned}"
+            );
+        }
+        assert!(body.contains("scan_agent_roots_from_raw(&startup_raw, startup_read_failed)"));
+        assert!(body.contains("raw_settings: startup_raw"));
+        let app_root_source = include_str!("app_root/mod.rs");
+        assert!(
+            !app_root_source.contains("load_raw_settings_lenient"),
+            "AppRoot 不得再次读取设置文件"
+        );
+    }
+
     /// 启动 Shell 跟随设置；无效设置回退默认探测链（由 resolve 自身失败路径覆盖）。
     #[test]
     fn startup_shell_follows_settings_and_restores_original_file() {
@@ -1950,7 +1971,8 @@ mod startup_shell_tests {
         )])
         .unwrap();
 
-        let (settings, _warning) = super::config::Settings::load_with_warning();
+        let super::config::StartupSettingsLoad { settings, .. } =
+            super::config::Settings::load_startup();
         let (shell, _root) = frozen_startup_paths(None, &settings).unwrap();
         assert_eq!(
             shell.as_path().file_name().and_then(|name| name.to_str()),

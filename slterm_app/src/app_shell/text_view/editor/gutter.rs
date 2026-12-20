@@ -77,7 +77,9 @@ impl DocumentTextView {
         let last_line = self.text.len_lines(LineType::LF).saturating_sub(1);
         let line_height = self
             .metrics()
-            .map_or(px(20.0), |metrics| metrics.line_height);
+            .map_or(crate::app_shell::ui_scale::px(20.0), |metrics| {
+                metrics.line_height
+            });
         let tokens = cx
             .global::<crate::app_shell::config::Settings>()
             .editor_theme;

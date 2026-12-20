@@ -86,33 +86,33 @@ fn operation_plan_executes_single_create_rename_and_recycle_delete() {
 
     let file = canonical(temp.path().join("new.txt"));
     let plan = service
-        .plan_create_file(root.clone(), &file, &grants, 0)
+        .plan_create_file(root.clone(), &file, &grants)
         .unwrap();
     assert_eq!(
-        service.execute(&plan, &grants, 0).unwrap(),
+        service.execute(&plan, &grants).unwrap(),
         FileOperationOutcome::Completed
     );
     assert_eq!(std::fs::read(file.as_path()).unwrap(), b"");
 
     let directory = canonical(temp.path().join("empty"));
     let plan = service
-        .plan_create_directory(root.clone(), &directory, &grants, 0)
+        .plan_create_directory(root.clone(), &directory, &grants)
         .unwrap();
-    service.execute(&plan, &grants, 0).unwrap();
+    service.execute(&plan, &grants).unwrap();
     assert!(directory.as_path().is_dir());
     assert_eq!(std::fs::read_dir(directory.as_path()).unwrap().count(), 0);
 
     let renamed = canonical(temp.path().join("renamed.txt"));
     let plan = service
-        .plan_rename(root.clone(), &file, &renamed, &grants, 0)
+        .plan_rename(root.clone(), &file, &renamed, &grants)
         .unwrap();
-    service.execute(&plan, &grants, 0).unwrap();
+    service.execute(&plan, &grants).unwrap();
     assert!(!file.as_path().exists());
     assert!(renamed.as_path().is_file());
 
     std::fs::write(renamed.as_path(), b"delete me").unwrap();
-    let plan = service.plan_delete(root, &renamed, &grants, 0).unwrap();
-    service.execute(&plan, &grants, 0).unwrap();
+    let plan = service.plan_delete(root, &renamed, &grants).unwrap();
+    service.execute(&plan, &grants).unwrap();
     assert!(!renamed.as_path().exists());
     assert_eq!(recycle_bin.paths(), vec![renamed.as_path().to_path_buf()]);
 }
@@ -126,15 +126,13 @@ fn operation_plan_rejects_replaced_create_parent() {
     std::fs::create_dir(&parent_path).unwrap();
     let target = canonical(parent_path.join("new.txt"));
     let (service, _) = service();
-    let plan = service
-        .plan_create_file(root(), &target, &grants, 0)
-        .unwrap();
+    let plan = service.plan_create_file(root(), &target, &grants).unwrap();
 
     std::fs::remove_dir(&parent_path).unwrap();
     std::fs::create_dir(&parent_path).unwrap();
 
     assert!(matches!(
-        service.execute(&plan, &grants, 0),
+        service.execute(&plan, &grants),
         Err(FileOperationError::Changed)
     ));
     assert!(!target.as_path().exists());
@@ -152,14 +150,14 @@ fn operation_plan_rejects_replaced_rename_destination_parent() {
     let destination = canonical(parent_path.join("renamed.txt"));
     let (service, _) = service();
     let plan = service
-        .plan_rename(root(), &source, &destination, &grants, 0)
+        .plan_rename(root(), &source, &destination, &grants)
         .unwrap();
 
     std::fs::remove_dir(&parent_path).unwrap();
     std::fs::create_dir(&parent_path).unwrap();
 
     assert!(matches!(
-        service.execute(&plan, &grants, 0),
+        service.execute(&plan, &grants),
         Err(FileOperationError::Changed)
     ));
     assert_eq!(std::fs::read(source.as_path()).unwrap(), b"source");
@@ -178,7 +176,7 @@ fn operation_plan_rejects_replaced_file_identity_without_mutating_it() {
         .modified()
         .unwrap();
     let (service, recycle_bin) = service();
-    let plan = service.plan_delete(root(), &file, &grants, 0).unwrap();
+    let plan = service.plan_delete(root(), &file, &grants).unwrap();
 
     std::fs::remove_file(file.as_path()).unwrap();
     std::fs::write(file.as_path(), b"original").unwrap();
@@ -190,7 +188,7 @@ fn operation_plan_rejects_replaced_file_identity_without_mutating_it() {
         .unwrap();
 
     assert!(matches!(
-        service.execute(&plan, &grants, 0),
+        service.execute(&plan, &grants),
         Err(FileOperationError::Changed)
     ));
     assert_eq!(std::fs::read(file.as_path()).unwrap(), b"original");
@@ -205,12 +203,12 @@ fn operation_plan_rejects_content_change_without_identity_change() {
     let file = canonical(temp.path().join("victim.txt"));
     std::fs::write(file.as_path(), b"original").unwrap();
     let (service, recycle_bin) = service();
-    let plan = service.plan_delete(root(), &file, &grants, 0).unwrap();
+    let plan = service.plan_delete(root(), &file, &grants).unwrap();
 
     std::fs::write(file.as_path(), b"changed").unwrap();
 
     assert!(matches!(
-        service.execute(&plan, &grants, 0),
+        service.execute(&plan, &grants),
         Err(FileOperationError::Changed)
     ));
     assert_eq!(std::fs::read(file.as_path()).unwrap(), b"changed");
@@ -225,12 +223,12 @@ fn operation_plan_treats_externally_deleted_target_as_completed() {
     let file = canonical(temp.path().join("victim.txt"));
     std::fs::write(file.as_path(), b"original").unwrap();
     let (service, recycle_bin) = service();
-    let plan = service.plan_delete(root(), &file, &grants, 0).unwrap();
+    let plan = service.plan_delete(root(), &file, &grants).unwrap();
 
     std::fs::remove_file(file.as_path()).unwrap();
 
     assert_eq!(
-        service.execute(&plan, &grants, 0).unwrap(),
+        service.execute(&plan, &grants).unwrap(),
         FileOperationOutcome::AlreadyAbsent
     );
     assert!(recycle_bin.paths().is_empty());
@@ -250,13 +248,13 @@ fn operation_plan_rejects_dangling_reparse_point_as_still_present() {
     let grants = vec![PathGrant::project_root(project)];
     let link = canonical(&link_path);
     let (service, recycle_bin) = service();
-    let plan = service.plan_delete(root(), &link, &grants, 0).unwrap();
+    let plan = service.plan_delete(root(), &link, &grants).unwrap();
 
     std::fs::remove_dir(&link_path).unwrap();
     create_junction(&link_path, &temp.path().join("missing"));
 
     assert!(matches!(
-        service.execute(&plan, &grants, 0),
+        service.execute(&plan, &grants),
         Err(FileOperationError::Changed)
     ));
     assert!(std::fs::symlink_metadata(&link_path).is_ok());
@@ -271,14 +269,33 @@ fn operation_plan_rejects_stale_authorization_generation() {
     let file = canonical(temp.path().join("victim.txt"));
     std::fs::write(file.as_path(), b"keep").unwrap();
     let (service, recycle_bin) = service();
-    let plan = service.plan_delete(root(), &file, &grants, 0).unwrap();
+    let plan = service.plan_delete(root(), &file, &grants).unwrap();
+    assert_eq!(
+        plan.authorization_generation_for_test(),
+        crate::app_shell::authorization::current_generation(),
+        "计划代次必须来自进程级授权单源"
+    );
+    crate::app_shell::authorization::advance_generation();
 
     assert!(matches!(
-        service.execute(&plan, &grants, 1),
+        service.execute(&plan, &grants),
         Err(FileOperationError::Unauthorized)
     ));
     assert_eq!(std::fs::read(file.as_path()).unwrap(), b"keep");
     assert!(recycle_bin.paths().is_empty());
+
+    let created = canonical(temp.path().join("not-created.txt"));
+    let create_plan = service.plan_create_file(root(), &created, &grants).unwrap();
+    assert_eq!(
+        create_plan.authorization_generation_for_test(),
+        crate::app_shell::authorization::current_generation()
+    );
+    crate::app_shell::authorization::advance_generation();
+    assert!(matches!(
+        service.execute(&create_plan, &grants),
+        Err(FileOperationError::Unauthorized)
+    ));
+    assert!(!created.as_path().exists());
 }
 
 #[test]
@@ -309,23 +326,15 @@ fn explorer_copy_capability_union() {
             &source,
             &target,
             &grants,
-            0,
         )
         .unwrap();
-    service.execute(&plan, &grants, 0).unwrap();
+    service.execute(&plan, &grants).unwrap();
     assert_eq!(std::fs::read(target.as_path()).unwrap(), b"cross root copy");
     assert_eq!(std::fs::read(source.as_path()).unwrap(), b"cross root copy");
 
     let reverse_target = canonical(agent_path.join("rejected.txt"));
     assert!(matches!(
-        service.plan_copy(
-            project_root,
-            agent_root,
-            &target,
-            &reverse_target,
-            &grants,
-            0,
-        ),
+        service.plan_copy(project_root, agent_root, &target, &reverse_target, &grants,),
         Err(FileOperationError::Unauthorized)
     ));
     assert!(!reverse_target.as_path().exists());
@@ -349,13 +358,13 @@ fn explorer_rechecks_links_before_mutation() {
     let grants = vec![PathGrant::project_root(project)];
     let link = canonical(&link_path);
     let (service, recycle_bin) = service();
-    let plan = service.plan_delete(root(), &link, &grants, 0).unwrap();
+    let plan = service.plan_delete(root(), &link, &grants).unwrap();
 
     std::fs::remove_dir(&link_path).unwrap();
     create_junction(&link_path, &outside_path);
 
     assert!(matches!(
-        service.execute(&plan, &grants, 0),
+        service.execute(&plan, &grants),
         Err(FileOperationError::Changed)
     ));
     assert!(outside_path.join("outside.txt").is_file());
@@ -379,9 +388,9 @@ fn deleting_a_link_entry_keeps_the_link_target() {
     let grants = vec![PathGrant::project_root(project)];
     let link = canonical(&link_path);
     let (service, recycle_bin) = service();
-    let plan = service.plan_delete(root(), &link, &grants, 0).unwrap();
+    let plan = service.plan_delete(root(), &link, &grants).unwrap();
     assert_eq!(
-        service.execute(&plan, &grants, 0).unwrap(),
+        service.execute(&plan, &grants).unwrap(),
         FileOperationOutcome::Completed
     );
 
@@ -410,9 +419,9 @@ fn renaming_a_link_entry_keeps_the_link_target_in_place() {
     let source = canonical(&link_path);
     let destination = canonical(project_path.join("renamed"));
     let plan = service
-        .plan_rename(root(), &source, &destination, &grants, 0)
+        .plan_rename(root(), &source, &destination, &grants)
         .unwrap();
-    service.execute(&plan, &grants, 0).unwrap();
+    service.execute(&plan, &grants).unwrap();
 
     assert_eq!(
         std::fs::read(outside_path.join("keep.txt")).unwrap(),
@@ -451,10 +460,8 @@ fn creating_inside_a_link_directory_writes_to_the_target_outside_the_root() {
     let (service, _) = service();
     let target = canonical(link_path.join("created.txt"));
     let audit = crate::audit::test_support::capture_events();
-    let plan = service
-        .plan_create_file(root(), &target, &grants, 0)
-        .unwrap();
-    service.execute(&plan, &grants, 0).unwrap();
+    let plan = service.plan_create_file(root(), &target, &grants).unwrap();
+    service.execute(&plan, &grants).unwrap();
 
     assert!(outside_path.join("created.txt").is_file());
     let events = audit.text();
@@ -480,15 +487,13 @@ fn agent_root_link_grants_target_writes_but_not_entry_operations() {
     let grants = vec![PathGrant::agent_root(agent, false, false)];
     let (service, _) = service();
     let target = canonical(link_path.join("created.txt"));
-    let plan = service
-        .plan_create_file(root(), &target, &grants, 0)
-        .unwrap();
-    service.execute(&plan, &grants, 0).unwrap();
+    let plan = service.plan_create_file(root(), &target, &grants).unwrap();
+    service.execute(&plan, &grants).unwrap();
     assert!(outside_path.join("created.txt").is_file());
 
     let link = canonical(&link_path);
     assert!(matches!(
-        service.plan_delete(root(), &link, &grants, 0),
+        service.plan_delete(root(), &link, &grants),
         Err(FileOperationError::Unauthorized)
     ));
 }
@@ -510,15 +515,13 @@ fn retargeted_link_aborts_plan_with_zero_writes() {
     let grants = vec![PathGrant::project_root(project)];
     let (service, _) = service();
     let target = canonical(link_path.join("created.txt"));
-    let plan = service
-        .plan_create_file(root(), &target, &grants, 0)
-        .unwrap();
+    let plan = service.plan_create_file(root(), &target, &grants).unwrap();
 
     std::fs::remove_dir(&link_path).unwrap();
     create_junction(&link_path, &other_path);
 
     assert!(matches!(
-        service.execute(&plan, &grants, 0),
+        service.execute(&plan, &grants),
         Err(FileOperationError::Changed)
     ));
     assert!(!outside_path.join("created.txt").exists());
@@ -543,9 +546,9 @@ fn copying_a_link_entry_copies_the_link_object() {
     let source = canonical(&link_path);
     let destination = canonical(project_path.join("copied"));
     let plan = service
-        .plan_copy(root(), root(), &source, &destination, &grants, 0)
+        .plan_copy(root(), root(), &source, &destination, &grants)
         .unwrap();
-    service.execute(&plan, &grants, 0).unwrap();
+    service.execute(&plan, &grants).unwrap();
 
     let copied = project_path.join("copied");
     assert!(
@@ -572,7 +575,7 @@ fn managed_paths_are_rejected_for_create_and_delete() {
 
     let statusline = canonical(temp.path().join("slterm-statusline.ps1"));
     assert!(matches!(
-        service.plan_create_file(root(), &statusline, &grants, 0),
+        service.plan_create_file(root(), &statusline, &grants),
         Err(FileOperationError::Unauthorized)
     ));
 
@@ -581,7 +584,7 @@ fn managed_paths_are_rejected_for_create_and_delete() {
     std::fs::write(temp.path().join("plugin.js.slterm-managed"), "hash").unwrap();
     let plugin = canonical(plugin);
     assert!(matches!(
-        service.plan_delete(root(), &plugin, &grants, 0),
+        service.plan_delete(root(), &plugin, &grants),
         Err(FileOperationError::Unauthorized)
     ));
     assert!(recycle_bin.paths().is_empty());
@@ -599,8 +602,55 @@ fn managed_cli_config_is_rejected_for_crud() {
     let config = canonical(config);
     crate::ai_hook::set_managed_cli_configs_for_test(&[config.as_path().to_path_buf()]);
     assert!(matches!(
-        service.plan_delete(root(), &config, &grants, 0),
+        service.plan_delete(root(), &config, &grants),
         Err(FileOperationError::Unauthorized)
     ));
     crate::ai_hook::set_managed_cli_configs_for_test(&[]);
+}
+
+/// 永久删除计划明确区分文件/链接与普通目录：普通目录在计划层以封闭类别拒绝。
+#[test]
+fn permanent_delete_accepts_files_and_links_but_rejects_plain_directories() {
+    let temp = tempfile::tempdir().unwrap();
+    let project_path = temp.path().join("project");
+    let outside_path = temp.path().join("outside");
+    let directory_path = project_path.join("plain-dir");
+    std::fs::create_dir_all(&directory_path).unwrap();
+    std::fs::create_dir_all(&outside_path).unwrap();
+    std::fs::write(outside_path.join("keep.txt"), b"keep").unwrap();
+    let file_path = project_path.join("victim.txt");
+    std::fs::write(&file_path, b"remove").unwrap();
+    let link_path = project_path.join("linked");
+    create_junction(&link_path, &outside_path);
+
+    let grants = vec![PathGrant::project_root(canonical(&project_path))];
+    let (service, _) = service();
+
+    let file = canonical(&file_path);
+    let file_plan = service
+        .plan_delete_permanent(root(), &file, &grants)
+        .expect("普通文件允许永久删除");
+    assert_eq!(
+        service.execute(&file_plan, &grants).unwrap(),
+        FileOperationOutcome::Completed
+    );
+    assert!(!file_path.exists());
+
+    let link = canonical(&link_path);
+    let link_plan = service
+        .plan_delete_permanent(root(), &link, &grants)
+        .expect("reparse 链接允许永久删除");
+    assert_eq!(
+        service.execute(&link_plan, &grants).unwrap(),
+        FileOperationOutcome::Completed
+    );
+    assert!(std::fs::symlink_metadata(&link_path).is_err());
+    assert!(outside_path.join("keep.txt").is_file());
+
+    let directory = canonical(&directory_path);
+    assert!(matches!(
+        service.plan_delete_permanent(root(), &directory, &grants),
+        Err(FileOperationError::Unsupported)
+    ));
+    assert!(directory_path.is_dir());
 }

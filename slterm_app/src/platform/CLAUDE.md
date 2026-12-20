@@ -16,6 +16,8 @@
 - **平台封装例外边界**：Win32、注册表与凭据 API 调用只允许出现在 `slterm_app/src/platform/**`、`slterm_terminal/src/tty/windows/**` 与本层登记的封闭平台实现文件（`tray.rs` 托盘通知区、`taskbar.rs` ITaskbarList3、`windowing/focus.rs` 窗口聚焦、`atomic_file.rs` 原子替换与锁、`ai_hook/windows.rs` hook 命名管道、`gpui_terminal/keymap/win32.rs` 输入记录、`panic.rs` 启动期弹窗）；业务模块不得直接调用 Win32/COM/注册表/凭据 API，`#[cfg(windows)]` 只承载无 Win32 调用的元数据分支。原因：这些封闭文件各自独占单一 OS 资源布局或 `#[link]` 编译期边界，迁移会拆分既有不变量；集中 allowlist 让任何新增位置可见且可审计。边界：机械门禁 `scripts/check_code_policy.py` 扫描全部生产源码并校验 allowlist 条目仍真实命中，同时拒绝 UI 前缀直接调用注册表/托盘阻塞符号；新增 Win32 能力优先落 `platform/` 并加端口，确需例外必须在 allowlist 写明文件与理由并同步本节。
 - **首帧呈现任务**：`startup::first_frame::present_then_show` 只在 GPUI 前台同步投递一帧后激活，任务不等待 I/O 且只持窗口句柄；这是不登记 `TaskService` 的 detach 接缝，句柄失效或窗口销毁时不发就绪。原因：首帧黑窗必须由同步绘制消除，回调链不拥有阻塞工作。边界：不得在该任务内新增 I/O、轮询或子进程等待。
 
+- **目录复制原子提交**：目录复制在同父临时目录完整构建（含链接对象），最终以不替换目标的原语提交；构建或提交失败只清理临时树，不留下半成品根目标、不污染既有路径。原因：逐项写入目录无法在失败时回滚为不可观察状态。边界：源目录为 reparse 点时按链接对象复制，不递归目标内容。
+
 ## 验收与测试
 
 - 端口与对账：`cargo test -p slterm --test lib_tests --features gpui-test-support platform::windows_integration -- --test-threads=1`。

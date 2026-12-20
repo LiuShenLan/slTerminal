@@ -192,7 +192,7 @@ impl MarkdownView {
                 cx.emit(MarkdownViewEvent::Save);
             }
         });
-        let scroll = ListState::new(0, ListAlignment::Top, px(500.0));
+        let scroll = ListState::new(0, ListAlignment::Top, crate::app_shell::ui_scale::px(500.0));
         let owner = cx.entity().downgrade();
         scroll.set_scroll_handler(move |event, _, cx| {
             let _ = owner.update(cx, |view, cx| {
@@ -598,7 +598,11 @@ impl MarkdownView {
             cx.propagate();
             return;
         }
-        let delta = event.delta.pixel_delta(px(16.0)).y.as_f32();
+        let delta = event
+            .delta
+            .pixel_delta(crate::app_shell::ui_scale::px(16.0))
+            .y
+            .as_f32();
         if !delta.is_finite() || delta == 0.0 {
             return;
         }

@@ -17,6 +17,7 @@ pub struct PipeServer {
     name: String,
     stop: Arc<AtomicBool>,
     join: Option<std::thread::JoinHandle<()>>,
+    detached: bool,
 }
 
 impl PipeServer {
@@ -32,14 +33,17 @@ impl PipeServer {
     ///
     /// 串行测试纪律要求 shutdown 可确定性返回:循环后再用有界等待确认线程
     /// 退出才 join,极端情况下也不挂死调用方(关窗路径)。
-    pub fn shutdown(&mut self) {
+    ///
+    /// 返回 `true` 表示管道线程已确认终止（包括从未启动的降级态）；
+    /// `false` 表示超时后 detach，调用方应记录并依靠独立取消通道收尾。
+    pub fn shutdown(&mut self) -> bool {
         use windows_sys::Win32::Foundation::WAIT_OBJECT_0;
         use windows_sys::Win32::System::IO::CancelSynchronousIo;
         use windows_sys::Win32::System::Threading::WaitForSingleObject;
 
         self.stop.store(true, Ordering::SeqCst);
         let Some(join) = self.join.take() else {
-            return;
+            return !self.detached;
         };
         // 裸线程句柄只用于定点取消/等待,不接管所有权:join 仍在下面持有,
         // 句柄在 join 存活期间有效。
@@ -67,16 +71,22 @@ impl PipeServer {
         // 不再持有 UI 状态,且进程即将退出由系统回收,故该分支的 detach 可接受;
         // 常规路径不得走到这里,不构成对线程泄漏的放行。
         if unsafe { WaitForSingleObject(thread as _, 2000) } != WAIT_OBJECT_0 {
-            log::warn!("ai_hook: pipe server thread did not exit after cancellation; detaching");
-            return;
+            if !self.detached {
+                self.detached = true;
+                log::warn!(
+                    "ai_hook: pipe server thread did not exit after cancellation; detaching"
+                );
+            }
+            return false;
         }
         let _ = join.join();
+        true
     }
 }
 
 impl Drop for PipeServer {
     fn drop(&mut self) {
-        self.shutdown();
+        let _ = self.shutdown();
     }
 }
 
@@ -149,7 +159,12 @@ fn spawn_pipe_server(sink: impl Fn(AiHookEvent) -> bool + Send + 'static) -> Pip
             }
         }
     };
-    PipeServer { name, stop, join }
+    PipeServer {
+        name,
+        stop,
+        join,
+        detached: false,
+    }
 }
 
 /// Accept 循环。每次连接一个全新管道实例:竞态换实例的客户端会看到几个

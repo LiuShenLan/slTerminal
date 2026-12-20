@@ -95,17 +95,17 @@ fn explorer_paste_conflict_and_partial_success() {
             directory: canonical(&output_path),
         });
 
-    let prepared = service.prepare(&plan, &grants, 0);
+    let prepared = service.prepare(&plan, &grants);
     assert_eq!(prepared.conflicts().len(), 1);
-    let report = service.execute(prepared, PasteConflictDecision::Cancel, &grants, 0);
+    let report = service.execute(prepared, PasteConflictDecision::Cancel, &grants);
     assert!(report.cancelled);
     assert_eq!(std::fs::read(output_path.join("a.txt")).unwrap(), b"old a");
     assert!(!output_path.join("b.txt").exists());
     assert!(recycle_bin.paths.lock().unwrap().is_empty());
 
-    let prepared = service.prepare(&plan, &grants, 0);
+    let prepared = service.prepare(&plan, &grants);
     std::fs::remove_file(project_path.join("b.txt")).unwrap();
-    let report = service.execute(prepared, PasteConflictDecision::Replace, &grants, 0);
+    let report = service.execute(prepared, PasteConflictDecision::Replace, &grants);
     assert!(!report.cancelled);
     assert!(matches!(report.items[0].outcome, PasteItemOutcome::Copied));
     assert!(matches!(
@@ -137,10 +137,10 @@ fn paste_replace_does_not_recycle_target_when_source_disappears() {
         root,
         directory: canonical(&output_path),
     });
-    let prepared = service.prepare(&plan, &grants, 0);
+    let prepared = service.prepare(&plan, &grants);
 
     std::fs::remove_file(&source_path).unwrap();
-    let report = service.execute(prepared, PasteConflictDecision::Replace, &grants, 0);
+    let report = service.execute(prepared, PasteConflictDecision::Replace, &grants);
 
     assert!(matches!(
         report.items[0].outcome,
@@ -166,11 +166,11 @@ fn paste_replace_rejects_target_replaced_after_conflict_disclosure() {
         root,
         directory: canonical(&output_path),
     });
-    let prepared = service.prepare(&plan, &grants, 0);
+    let prepared = service.prepare(&plan, &grants);
 
     std::fs::remove_file(&target_path).unwrap();
     std::fs::write(&target_path, b"concurrent").unwrap();
-    let report = service.execute(prepared, PasteConflictDecision::Replace, &grants, 0);
+    let report = service.execute(prepared, PasteConflictDecision::Replace, &grants);
 
     assert!(matches!(
         report.items[0].outcome,
@@ -195,11 +195,11 @@ fn paste_replace_does_not_cover_a_new_conflict() {
         root,
         directory: canonical(&output_path),
     });
-    let prepared = service.prepare(&plan, &grants, 0);
+    let prepared = service.prepare(&plan, &grants);
     assert!(prepared.conflicts().is_empty());
 
     std::fs::write(&target_path, b"new conflict").unwrap();
-    let report = service.execute(prepared, PasteConflictDecision::Replace, &grants, 0);
+    let report = service.execute(prepared, PasteConflictDecision::Replace, &grants);
 
     assert!(matches!(
         report.items[0].outcome,
@@ -227,8 +227,8 @@ fn paste_skip_preserves_conflicts_and_copies_remaining_items() {
             directory: canonical(&output_path),
         });
 
-    let prepared = service.prepare(&plan, &grants, 0);
-    let report = service.execute(prepared, PasteConflictDecision::Skip, &grants, 0);
+    let prepared = service.prepare(&plan, &grants);
+    let report = service.execute(prepared, PasteConflictDecision::Skip, &grants);
 
     assert!(matches!(report.items[0].outcome, PasteItemOutcome::Skipped));
     assert!(matches!(report.items[1].outcome, PasteItemOutcome::Copied));
@@ -344,9 +344,9 @@ fn paste_service_commits_real_journal_after_copy() {
         root,
         directory: canonical(&output_path),
     });
-    let prepared = service.prepare(&plan, &grants, 7);
+    let prepared = service.prepare(&plan, &grants);
 
-    let report = service.execute(prepared, PasteConflictDecision::Skip, &grants, 7);
+    let report = service.execute(prepared, PasteConflictDecision::Skip, &grants);
 
     assert!(matches!(report.items[0].outcome, PasteItemOutcome::Copied));
     assert_eq!(
@@ -362,7 +362,11 @@ fn paste_service_commits_real_journal_after_copy() {
         .unwrap()
         .unwrap();
     assert_eq!(stored.status, JournalStatus::Committed);
-    assert_eq!(stored.steps[0].authorization_generation, 7);
+    assert!(
+        stored.steps[0].authorization_generation
+            == crate::app_shell::authorization::current_generation(),
+        "日志步骤代次必须来自进程级授权单源"
+    );
 }
 
 #[test]
@@ -384,9 +388,9 @@ fn paste_journal_begin_failure_prevents_disk_mutation() {
         root,
         directory: canonical(&output_path),
     });
-    let prepared = service.prepare(&plan, &grants, 0);
+    let prepared = service.prepare(&plan, &grants);
 
-    let report = service.execute(prepared, PasteConflictDecision::Skip, &grants, 0);
+    let report = service.execute(prepared, PasteConflictDecision::Skip, &grants);
 
     assert!(matches!(
         report.items[0].outcome,
@@ -414,9 +418,9 @@ fn paste_journal_commit_failure_reports_needs_attention() {
         root,
         directory: canonical(&output_path),
     });
-    let prepared = service.prepare(&plan, &grants, 0);
+    let prepared = service.prepare(&plan, &grants);
 
-    let report = service.execute(prepared, PasteConflictDecision::Skip, &grants, 0);
+    let report = service.execute(prepared, PasteConflictDecision::Skip, &grants);
 
     assert!(matches!(
         report.items[0].outcome,
@@ -464,9 +468,9 @@ fn paste_service_commits_real_journal_after_replacement() {
         root,
         directory: canonical(&output_path),
     });
-    let prepared = service.prepare(&plan, &grants, 0);
+    let prepared = service.prepare(&plan, &grants);
 
-    let report = service.execute(prepared, PasteConflictDecision::Replace, &grants, 0);
+    let report = service.execute(prepared, PasteConflictDecision::Replace, &grants);
 
     assert!(matches!(report.items[0].outcome, PasteItemOutcome::Copied));
     assert_eq!(std::fs::read(output_path.join("a.txt")).unwrap(), b"new");
@@ -515,9 +519,9 @@ fn paste_service_commits_real_journal_for_cut_and_replace_cut() {
         root,
         directory: canonical(&output_path),
     });
-    let prepared = service.prepare(&plan, &grants, 0);
+    let prepared = service.prepare(&plan, &grants);
 
-    let report = service.execute(prepared, PasteConflictDecision::Replace, &grants, 0);
+    let report = service.execute(prepared, PasteConflictDecision::Replace, &grants);
 
     assert!(
         report

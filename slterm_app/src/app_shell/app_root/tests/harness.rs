@@ -33,6 +33,7 @@ pub(super) fn open_root_with_windows(
                         windows,
                         hooks_exit: None,
                     },
+                    slterm_settings::RawSettings::default(),
                     cx,
                 );
                 root.replace_agent_global_dirs_for_test(Vec::new());

@@ -40,6 +40,7 @@ fn open_real_root_with_persistence(
                         ),
                         hooks_exit: None,
                     },
+                    slterm_settings::RawSettings::default(),
                     cx,
                 )
             });

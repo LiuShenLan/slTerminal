@@ -4,7 +4,7 @@ use std::ops::Range;
 
 use gpui::{
     App, Bounds, Context, EntityInputHandler, FocusHandle, Focusable, Pixels, Point,
-    UTF16Selection, Window, point, px, size,
+    UTF16Selection, Window, point, size,
 };
 use ropey::LineType;
 
@@ -158,8 +158,8 @@ impl EntityInputHandler for DocumentTextView {
         let row = self.text.byte_to_line_idx(byte, LineType::LF);
         let metrics = self.metrics().unwrap_or(super::LayoutMetrics {
             bounds: element_bounds,
-            cell_width: px(8.0),
-            line_height: px(20.0),
+            cell_width: crate::app_shell::ui_scale::px(8.0),
+            line_height: crate::app_shell::ui_scale::px(20.0),
         });
         if self.wrap {
             let position = self.wrap_position(byte)?;
@@ -174,7 +174,7 @@ impl EntityInputHandler for DocumentTextView {
                     x,
                     metrics.bounds.origin.y + metrics.line_height * visible_row as f32,
                 ),
-                size: size(px(1.0), metrics.line_height),
+                size: size(crate::app_shell::ui_scale::px(1.0), metrics.line_height),
             });
         }
         let visible = self.visual_row_of_raw(row)?;
@@ -205,7 +205,7 @@ impl EntityInputHandler for DocumentTextView {
                 x,
                 metrics.bounds.origin.y + metrics.line_height * visible_row as f32,
             ),
-            size: size(px(1.0), metrics.line_height),
+            size: size(crate::app_shell::ui_scale::px(1.0), metrics.line_height),
         })
     }
 

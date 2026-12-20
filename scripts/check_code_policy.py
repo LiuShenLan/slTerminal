@@ -72,6 +72,9 @@ SECRET_PATTERNS = (
 )
 
 UI_PREFIXES = ("slterm_app/src/app_shell/", "slterm_app/src/gpui_terminal/")
+TEST_CFG_ATTR_RE = re.compile(r"^\s*#\[cfg\(\s*(?:(?:all|any)\(\s*)?test\b")
+# 应用界面逻辑尺寸必须经 ui_scale::px；裸 px(非零数字字面量)绕过缩放。
+UI_RAW_PX_RE = re.compile(r"(?<![\w:])px\(\s*-?(\d+(?:\.\d+)?)\s*\)")
 BLOCK_PATTERNS = {
     "block-on": re.compile(r"\bblock_on\("),
     "thread-sleep": re.compile(r"\bthread::sleep\("),
@@ -136,6 +139,10 @@ BLOCK_ALLOWLIST: dict[tuple[str, str], tuple[int, str]] = {
     ("slterm_app/src/app_shell/workspace_writer_shutdown.rs", "thread-join"): (
         5,
         "关闭路径等待写线程与转发器收敛",
+    ),
+    ("slterm_app/src/app_shell/shell_events.rs", "thread-join"): (
+        1,
+        "hook 事件泵停止位收束，等待线程在固定轮询间隔内退出",
     ),
     ("slterm_app/src/gpui_terminal/session.rs", "thread-join"): (
         1,
@@ -248,6 +255,51 @@ def check_colors(files: list[str]) -> list[tuple[str, int, str, str]]:
     return findings
 
 
+def production_lines_without_tests(text: str) -> list[tuple[int, str]]:
+    """返回剔除 cfg(test) 项后的原始行号行；不截断测试项之后的业务代码。"""
+    lines = text.splitlines()
+    result: list[tuple[int, str]] = []
+    index = 0
+    while index < len(lines):
+        line = lines[index]
+        if not TEST_CFG_ATTR_RE.match(line):
+            result.append((index + 1, line))
+            index += 1
+            continue
+        index += 1
+        while index < len(lines) and lines[index].lstrip().startswith("#["):
+            index += 1
+        depth = 0
+        seen_brace = False
+        while index < len(lines):
+            current = lines[index]
+            depth += current.count("{") - current.count("}")
+            if "{" in current:
+                seen_brace = True
+            index += 1
+            if seen_brace:
+                if depth <= 0:
+                    break
+            elif ";" in current:
+                break
+    return result
+
+
+def check_ui_scale_px(files: list[str]) -> list[tuple[str, int, str, str]]:
+    findings: list[tuple[str, int, str, str]] = []
+    for relative in files:
+        if not relative.startswith(UI_PREFIXES) or is_test_path(relative):
+            continue
+        text = (ROOT / relative).read_text(encoding="utf-8", errors="ignore")
+        for line_no, line in production_lines_without_tests(text):
+            for match in UI_RAW_PX_RE.finditer(line):
+                if float(match.group(1)) == 0.0:
+                    continue
+                findings.append((relative, line_no, "unscaled-ui-px", line.strip()))
+                break
+    return findings
+
+
 def check_writes(files: list[str]) -> list[tuple[str, int, str, str]]:
     findings: list[tuple[str, int, str, str]] = []
     for relative in files:
@@ -355,6 +407,7 @@ def collect(files: list[str] | None = None) -> list[tuple[str, int, str, str]]:
     findings.extend(check_cfg_branches(rust_files))
     findings.extend(check_win32_boundary(rust_files))
     findings.extend(check_colors(rust_files))
+    findings.extend(check_ui_scale_px(rust_files))
     findings.extend(check_writes(rust_files))
     findings.extend(check_secrets(entries))
     findings.extend(check_blocking(rust_files))

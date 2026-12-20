@@ -9,7 +9,9 @@ use std::path::Path;
 use std::sync::Arc;
 
 use slterm_path::CanonicalPath;
-use slterm_settings::{AgentRoot, AgentRootId, AgentRootsDecoded, UnresolvedAgentRoot};
+use slterm_settings::{
+    AgentRoot, AgentRootId, AgentRootsDecoded, RawSettings, UnresolvedAgentRoot,
+};
 
 use crate::platform::project_paths::ProjectPathResolver;
 
@@ -112,9 +114,32 @@ pub(crate) struct AgentRootsScan {
 
 /// 后台扫描入口：读取设置失败时保留内置根，单条非法不影响其余自定义根。
 pub(crate) fn scan_agent_roots() -> AgentRootsScan {
+    match crate::settings_store::load_settings() {
+        Ok(loaded) => scan_agent_roots_from_raw(&loaded.data, false),
+        Err(_) => scan_agent_roots_from_raw(&RawSettings::default(), true),
+    }
+}
+
+/// 启动快照入口：消费调用方已读取的同一份原始设置，不再触盘。
+pub(crate) fn scan_agent_roots_from_raw(raw: &RawSettings, read_failed: bool) -> AgentRootsScan {
     let dirs = crate::agent_dirs::agent_global_dirs();
-    let builtin_writes = load_builtin_agent_root_writes();
-    match load_agent_roots_lenient() {
+    scan_agent_roots_with_dirs(dirs, raw, read_failed)
+}
+
+fn scan_agent_roots_with_dirs(
+    dirs: Vec<crate::agent_dirs::AgentGlobalDir>,
+    raw: &RawSettings,
+    read_failed: bool,
+) -> AgentRootsScan {
+    let builtin_writes = slterm_settings::builtin_agent_root_writes_from_segment(
+        raw.external_segment(slterm_settings::BUILTIN_AGENT_ROOT_CAPABILITIES_SEGMENT),
+    );
+    let decoded = if read_failed {
+        Err(AgentRootLoadError::Io)
+    } else {
+        decode_agent_roots_lenient(raw.external_segment(slterm_settings::AGENT_ROOTS_SEGMENT))
+    };
+    match decoded {
         Ok(decoded) => {
             let (registry, mut unresolved, missing_roots) =
                 build_agent_root_registry_with_capabilities(&dirs, &decoded.roots, &builtin_writes);
@@ -804,6 +829,37 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
+    }
+
+    /// 同一份 RawSettings 同时决定自定义根与内置写能力，不再二次读盘。
+    #[test]
+    fn scan_from_raw_uses_the_supplied_settings_snapshot() {
+        let temp = tempfile::tempdir().unwrap();
+        let custom_dir = temp.path().join("custom");
+        std::fs::create_dir(&custom_dir).unwrap();
+        let custom = root(7, &custom_dir);
+        let mut writes = std::collections::BTreeMap::new();
+        writes.insert(id(9), true);
+        let roots_segment = slterm_settings::agent_roots_to_segment(std::slice::from_ref(&custom));
+        let writes_segment = slterm_settings::builtin_agent_root_writes_to_segment(&writes);
+        let document = format!(
+            r#"{{"agent_roots":{},"builtin_agent_root_capabilities":{}}}"#,
+            slterm_settings::json::to_string_pretty(&roots_segment),
+            slterm_settings::json::to_string_pretty(&writes_segment),
+        );
+        let raw = RawSettings::from_json_bytes(document.as_bytes());
+        let scan = scan_agent_roots_with_dirs(Vec::new(), &raw, false);
+        assert_eq!(scan.roots, vec![custom.clone()]);
+        assert!(scan.missing_roots.is_empty());
+        assert!(scan.unresolved.is_empty());
+        assert!(scan.error.is_none());
+        assert_eq!(scan.builtin_writes, writes);
+        assert!(scan.registry.contains_identity(custom.id()));
+
+        let failed = scan_agent_roots_with_dirs(Vec::new(), &raw, true);
+        assert_eq!(failed.error, Some(AgentRootLoadError::Io));
+        assert!(failed.roots.is_empty());
+        assert_eq!(failed.builtin_writes, writes, "内置写能力仍来自同一快照");
     }
 
     /// 内置根写能力进入覆盖并集；默认关闭，显式开启后整根可写。
