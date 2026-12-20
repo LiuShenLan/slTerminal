@@ -178,7 +178,16 @@ struct RecoveryViewRecord {
 struct RecoveryHiddenRecord {
     slot: String,
     view: String,
+    #[serde(deserialize_with = "deserialize_required_option")]
     after: Option<String>,
+}
+
+fn deserialize_required_option<'de, T, D>(deserializer: D) -> Result<Option<T>, D::Error>
+where
+    T: Deserialize<'de>,
+    D: Deserializer<'de>,
+{
+    Option::<T>::deserialize(deserializer)
 }
 
 fn recover_field<T>(

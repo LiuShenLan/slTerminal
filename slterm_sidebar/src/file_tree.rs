@@ -313,6 +313,13 @@ impl FileTreeModel {
     }
 
     fn remove_subtree(&mut self, path: &CanonicalPath) {
+        if self
+            .selected
+            .as_ref()
+            .is_some_and(|selected| selected.as_path().starts_with(path.as_path()))
+        {
+            self.selected = None;
+        }
         if let Some(node) = self.nodes.remove(path) {
             for child in node.children {
                 self.remove_subtree(&child);

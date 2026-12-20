@@ -975,8 +975,8 @@ fn agent_history_state_persists_path_groups_sorted_and_defaults_expanded() {
         "路径未知分组首次出现默认展开"
     );
     assert!(state.path("d:/work/alpha").is_none());
-    state.path_mut("d:/work/beta").set_expanded(false);
-    state.path_mut("d:/work/alpha");
+    state.path_mut("d:/work/beta").unwrap().set_expanded(false);
+    state.path_mut("d:/work/alpha").unwrap();
     assert!(state.path("d:/work/alpha").unwrap().expanded());
     assert!(!state.path("d:/work/beta").unwrap().expanded());
 
@@ -1036,7 +1036,7 @@ fn agent_history_state_requires_version_and_path_fields() {
     );
 }
 
-/// 未知信封字段可修复，但类型不匹配、未来版本与不可修复状态不得被改写。
+/// 严格信封损坏（含未知字段）、类型不匹配、未来版本与不可修复状态均不得修复。
 #[test]
 fn view_state_repair_rejects_unrepairable_and_versioned_records() {
     let state = nav_state();
@@ -1044,7 +1044,12 @@ fn view_state_repair_rejects_unrepairable_and_versioned_records() {
         format!(r#"{{"kind":"side_view","state":{state},"version":1,"envelope_future":true}}"#);
     assert!(matches!(
         ViewState::recover_canonical_json(&envelope, &key(SideViewId::Nav), &registry()),
-        ViewStateRecovery::Repaired(_)
+        ViewStateRecovery::Unrepairable
+    ));
+    let repairable = format!(r#"{{"kind":"side_view","state":{state},"version":1}}"#);
+    assert!(matches!(
+        ViewState::recover_canonical_json(&repairable, &key(SideViewId::Nav), &registry()),
+        ViewStateRecovery::Valid(_)
     ));
 
     let mismatch = format!(r#"{{"kind":"settings","state":{state},"version":1}}"#);
@@ -1064,4 +1069,94 @@ fn view_state_repair_rejects_unrepairable_and_versioned_records() {
         ViewState::recover_canonical_json(scalar, &key(SideViewId::Nav), &registry()),
         ViewStateRecovery::Unrepairable
     ));
+}
+
+#[test]
+fn runtime_setters_keep_scroll_path_root_and_row_invariants() {
+    use super::side_view_state::{
+        AgentFilesState, AgentHistoryState, AgentRootIdentity, AgentRootPath, NavigationState,
+    };
+    use slterm_settings::AgentRootId;
+    use slterm_workspace::{ViewKeyKind, ViewStateDecodeError, ViewStateRegistry, ViewStateSchema};
+
+    let mut nav = NavigationState::default();
+    nav.set_scroll(-5.0);
+    assert_eq!(nav.scroll(), 0.0);
+    nav.set_scroll(f64::NAN);
+    assert_eq!(nav.scroll(), 0.0);
+
+    let mut history = AgentHistoryState::default();
+    assert!(history.path_mut("   ").is_err());
+    history.path_mut(r"D:\Work\X").unwrap().set_expanded(false);
+    assert!(history.path("d:/work/x").is_some());
+
+    let first = AgentRootIdentity::new(
+        AgentRootId::from_bytes([
+            0x01, 0x8f, 0x2f, 0x7c, 0x8f, 0x5a, 0x7c, 0x3d, 0x9e, 0x2b, 0x4a, 0x6f, 0x8c, 0x1d,
+            0x0e, 0x2c,
+        ])
+        .unwrap(),
+        AgentRootPath::new(r"C:\b".to_owned()).unwrap(),
+    );
+    let second = AgentRootIdentity::new(
+        AgentRootId::from_bytes([
+            0x01, 0x8f, 0x2f, 0x7c, 0x8f, 0x5a, 0x7c, 0x3d, 0x9e, 0x2b, 0x4a, 0x6f, 0x8c, 0x1d,
+            0x0e, 0x2d,
+        ])
+        .unwrap(),
+        AgentRootPath::new(r"C:\a".to_owned()).unwrap(),
+    );
+    let mut files = AgentFilesState::default();
+    files.set_root(&first, true, Vec::new());
+    files.set_root(&second, false, Vec::new());
+    let identities: Vec<_> = files
+        .partitions()
+        .map(|(identity, _, _)| identity)
+        .collect();
+    assert!(identities.windows(2).all(|pair| pair[0] <= pair[1]));
+    let unknown = AgentRootIdentity::new(
+        AgentRootId::from_bytes([
+            0x01, 0x8f, 0x2f, 0x7c, 0x8f, 0x5a, 0x7c, 0x3d, 0x9e, 0x2b, 0x4a, 0x6f, 0x8c, 0x1d,
+            0x0e, 0x2e,
+        ])
+        .unwrap(),
+        AgentRootPath::new(r"C:\z".to_owned()).unwrap(),
+    );
+    files.set_current_row(&first, None);
+    assert!(files.current_row().is_some());
+    files.set_current_row(&unknown, None);
+    assert!(files.current_row().is_none());
+
+    fn passthrough(_: &ViewKey, _: &str) -> Result<Value, ViewStateDecodeError> {
+        Ok(json!({"projects": [], "scroll": -3.0}))
+    }
+    let forged_registry =
+        ViewStateRegistry::new(&[ViewStateSchema::new(ViewKeyKind::SideView, passthrough)])
+            .unwrap();
+    let forged = ViewState::new(&key(SideViewId::Nav), json!({}), &forged_registry).unwrap();
+    assert!(SideViewState::from_view_state(SideViewId::Nav, forged).is_err());
+
+    for (version, expected) in [
+        ("2.0", ViewStateRecovery::UnsupportedVersion),
+        (
+            "18446744073709551616",
+            ViewStateRecovery::UnsupportedVersion,
+        ),
+        ("-1", ViewStateRecovery::Unrepairable),
+        ("\"2\"", ViewStateRecovery::Unrepairable),
+    ] {
+        let state = format!(
+            r#"{{"version":{version},"projects":[],"paths":[],"path_unknown_expanded":true,"scroll":0.0}}"#
+        );
+        let envelope = format!(r#"{{"kind":"side_view","state":{state},"version":1}}"#);
+        assert_eq!(
+            ViewState::recover_canonical_json(
+                &envelope,
+                &key(SideViewId::AgentHistory),
+                &registry()
+            ),
+            expected,
+            "{version}"
+        );
+    }
 }

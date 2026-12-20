@@ -245,3 +245,15 @@ fn sidebar_dto_errors_expose_stable_standard_error_messages() {
         assert_eq!(error.to_string(), message);
     }
 }
+
+#[test]
+fn sidebar_dto_requires_explicit_hidden_after_field() {
+    let missing_after = custom_canonical_json().replace(
+        r#"{"after":null,"slot":"lower","view":"explorer"}"#,
+        r#"{"slot":"lower","view":"explorer"}"#,
+    );
+    assert_eq!(
+        SidebarState::from_canonical_json(&missing_after),
+        Err(SidebarDtoError::InvalidStructure)
+    );
+}

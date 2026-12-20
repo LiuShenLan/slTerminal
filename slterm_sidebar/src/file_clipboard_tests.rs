@@ -133,3 +133,37 @@ fn file_clipboard_rejects_same_directory_and_duplicate_destinations() {
         PasteRejectionReason::InvalidSource
     );
 }
+
+#[test]
+fn link_directories_share_directory_semantics_for_clipboard() {
+    let clip = FileClipboard::new(
+        FileClipboardMode::Copy,
+        vec![
+            item(root_a(), "D:/a/link", FileTreeEntryKind::LinkDirectory),
+            item(root_a(), "D:/a/link/child.txt", FileTreeEntryKind::File),
+        ],
+    );
+    let plan = clip.plan_paste(PasteTarget {
+        root: root_a(),
+        directory: path("D:/a/link/sub"),
+    });
+    assert_eq!(plan.items.len(), 0);
+    assert_eq!(
+        plan.rejections[0].reason,
+        PasteRejectionReason::DescendantPaste
+    );
+
+    let reverse = FileClipboard::new(
+        FileClipboardMode::Copy,
+        vec![
+            item(root_a(), "D:/a/link/child.txt", FileTreeEntryKind::File),
+            item(root_a(), "D:/a/link", FileTreeEntryKind::LinkDirectory),
+        ],
+    );
+    let plan = reverse.plan_paste(PasteTarget {
+        root: root_a(),
+        directory: path("D:/a/out"),
+    });
+    assert_eq!(plan.items.len(), 1);
+    assert_eq!(plan.items[0].source.path, path("D:/a/link"));
+}

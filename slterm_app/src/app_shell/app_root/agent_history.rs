@@ -370,7 +370,9 @@ impl SideView {
                 .path(&key)
                 .map(|group| group.expanded())
                 .unwrap_or(true);
-            state.path_mut(&key).set_expanded(!expanded);
+            if let Ok(group) = state.path_mut(&key) {
+                group.set_expanded(!expanded);
+            }
         });
         cx.notify();
     }

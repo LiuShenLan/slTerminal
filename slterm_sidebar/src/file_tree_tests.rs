@@ -502,3 +502,43 @@ fn file_tree_select_known_accepts_collapsed_descendants() {
     );
     assert!(tree.select_known(&path("D:/work/project/missing")).is_err());
 }
+
+#[test]
+fn partial_refresh_reclassification_clears_selected_removed_descendant() {
+    let mut tree = model();
+    let root = path("D:/work/project");
+    let docs = path("D:/work/project/docs");
+    let guide = path("D:/work/project/docs/guide.md");
+    let request = tree.request_directory(&root).unwrap();
+    apply(
+        &mut tree,
+        &request,
+        vec![directory("D:/work/project/docs")],
+        true,
+    );
+    let request = tree.expand(&docs).unwrap().unwrap();
+    apply(
+        &mut tree,
+        &request,
+        vec![file("D:/work/project/docs/guide.md")],
+        true,
+    );
+    tree.select(&guide).unwrap();
+    assert_eq!(tree.selected(), Some(&guide));
+    let request = tree.refresh(&root).unwrap().unwrap();
+    let _ = tree
+        .apply_batch(
+            &request,
+            vec![
+                FileTreeEntry::new(
+                    path("D:/work/project/docs"),
+                    FileTreeEntryKind::LinkDirectory,
+                )
+                .with_link_target(Some("D:/outside".to_owned())),
+            ],
+            false,
+            0,
+        )
+        .unwrap();
+    assert_eq!(tree.selected(), None);
+}

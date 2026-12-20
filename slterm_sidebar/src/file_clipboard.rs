@@ -49,7 +49,7 @@ impl FileClipboard {
         for source in &self.items {
             let reason = if self.mode == FileClipboardMode::Cut && source.root != plan.target.root {
                 Some(PasteRejectionReason::CrossRootCut)
-            } else if source.kind == FileTreeEntryKind::Directory
+            } else if source.kind.is_directory()
                 && plan
                     .target
                     .directory
@@ -136,13 +136,13 @@ fn topmost_items(items: Vec<FileClipboardItem>) -> Vec<FileClipboardItem> {
         let covered = topmost.iter().any(|existing: &FileClipboardItem| {
             existing.root == item.root
                 && (existing.path == item.path
-                    || existing.kind == FileTreeEntryKind::Directory
+                    || existing.kind.is_directory()
                         && item.path.as_path().starts_with(existing.path.as_path()))
         });
         if covered {
             continue;
         }
-        if item.kind == FileTreeEntryKind::Directory {
+        if item.kind.is_directory() {
             topmost.retain(|existing| {
                 existing.root != item.root
                     || !existing.path.as_path().starts_with(item.path.as_path())

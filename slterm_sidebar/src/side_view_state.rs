@@ -71,10 +71,11 @@ impl SideViewState {
 
     /// 已恢复的 ViewState 转回强类型运行态，并校验视图身份。
     pub fn from_view_state(id: SideViewId, state: ViewState) -> Result<Self, InvalidViewState> {
-        state
-            .scope(&ViewKey::SideView { side_view_id: id })
-            .map_err(|_| InvalidViewState)?;
+        let key = ViewKey::SideView { side_view_id: id };
+        state.scope(&key).map_err(|_| InvalidViewState)?;
         let value = state.into_state();
+        let raw = serde_json::to_string(&value).map_err(|_| InvalidViewState)?;
+        let value = decode_side_view_state(&key, &raw).map_err(|_| InvalidViewState)?;
         match id {
             SideViewId::Nav => serde_json::from_value(value).map(Self::Nav),
             SideViewId::AgentHistory => serde_json::from_value(value).map(Self::AgentHistory),
@@ -182,8 +183,24 @@ fn repair_nav(object: &Map<String, Value>) -> Value {
     })
 }
 
+fn parse_agent_history_version(object: &Map<String, Value>) -> Result<u64, ViewStateDecodeError> {
+    let Some(raw) = object.get("version") else {
+        return Ok(0);
+    };
+    let Value::Number(number) = raw else {
+        return Err(ViewStateDecodeError::Invalid);
+    };
+    if let Some(version) = number.as_u64() {
+        return Ok(version);
+    }
+    if number.as_f64().is_some_and(|value| value >= 1.0) {
+        return Err(ViewStateDecodeError::UnsupportedVersion);
+    }
+    Err(ViewStateDecodeError::Invalid)
+}
+
 fn repair_agent_history(object: &Map<String, Value>) -> Result<Value, ViewStateDecodeError> {
-    let version = object.get("version").and_then(Value::as_u64).unwrap_or(0);
+    let version = parse_agent_history_version(object)?;
     if version > u64::from(AGENT_HISTORY_STATE_VERSION) {
         return Err(ViewStateDecodeError::UnsupportedVersion);
     }
@@ -213,7 +230,10 @@ fn repair_history_paths(object: &Map<String, Value>) -> Vec<Value> {
             let Some(path) = entry.get("path").and_then(Value::as_str) else {
                 continue;
             };
-            if path.trim().is_empty() || !seen.insert(path.to_owned()) {
+            let Ok(path) = normalize_history_path_key(path) else {
+                continue;
+            };
+            if !seen.insert(path.clone()) {
                 continue;
             }
             let expanded = entry
@@ -328,21 +348,16 @@ fn repair_scroll(object: &Map<String, Value>) -> f64 {
 
 /// AgentHistory 版本先分类：旧版字段集由修复器迁移，未来版本保持不可覆盖。
 fn decode_agent_history_state(text: &str) -> Result<Value, ViewStateDecodeError> {
-    let probe: AgentHistoryVersionProbe =
-        serde_json::from_str(text).map_err(|_| ViewStateDecodeError::Invalid)?;
-    if probe.version > AGENT_HISTORY_STATE_VERSION {
+    let value: Value = serde_json::from_str(text).map_err(|_| ViewStateDecodeError::Invalid)?;
+    let object = value.as_object().ok_or(ViewStateDecodeError::Invalid)?;
+    let version = parse_agent_history_version(object)?;
+    if version > u64::from(AGENT_HISTORY_STATE_VERSION) {
         return Err(ViewStateDecodeError::UnsupportedVersion);
     }
-    if probe.version < AGENT_HISTORY_STATE_VERSION {
+    if version < u64::from(AGENT_HISTORY_STATE_VERSION) {
         return Err(ViewStateDecodeError::Invalid);
     }
     decode::<AgentHistoryState>(text)
-}
-
-#[derive(Deserialize)]
-struct AgentHistoryVersionProbe {
-    #[serde(default)]
-    version: u32,
 }
 
 /// 根身份版本先分类：旧版本按无记录处理，未来版本保持不可覆盖。
@@ -384,7 +399,7 @@ impl NavigationState {
     }
 
     pub fn set_scroll(&mut self, scroll: f64) {
-        self.scroll = scroll;
+        self.scroll = sanitize_scroll(scroll);
     }
 }
 
@@ -468,22 +483,24 @@ impl AgentHistoryState {
 
     /// 按归一化词法路径读取路径分组；缺失表示首次出现、默认展开。
     pub fn path(&self, path: &str) -> Option<&AgentHistoryPathState> {
-        self.paths.iter().find(|group| group.path == path)
+        let key = normalize_history_path_key(path).ok()?;
+        self.paths.iter().find(|group| group.path == key)
     }
 
-    /// 按需创建路径分组；插入后保持路径键确定排序。
-    pub fn path_mut(&mut self, path: &str) -> &mut AgentHistoryPathState {
+    /// 按需创建路径分组；空白键拒绝，键先归一化为词法路径，插入后保持排序。
+    pub fn path_mut(&mut self, path: &str) -> Result<&mut AgentHistoryPathState, InvalidViewState> {
+        let key = normalize_history_path_key(path)?;
         let index = match self
             .paths
-            .binary_search_by(|group| group.path.as_str().cmp(path))
+            .binary_search_by(|group| group.path.as_str().cmp(key.as_str()))
         {
             Ok(index) => index,
             Err(index) => {
-                self.paths.insert(index, AgentHistoryPathState::new(path));
+                self.paths.insert(index, AgentHistoryPathState::new(&key));
                 index
             }
         };
-        &mut self.paths[index]
+        Ok(&mut self.paths[index])
     }
 
     pub fn paths(&self) -> &[AgentHistoryPathState] {
@@ -503,7 +520,7 @@ impl AgentHistoryState {
     }
 
     pub fn set_scroll(&mut self, scroll: f64) {
-        self.scroll = scroll;
+        self.scroll = sanitize_scroll(scroll);
     }
 }
 
@@ -513,7 +530,9 @@ impl Normalize for AgentHistoryState {
             return Err(InvalidViewState);
         }
         canonical_unique_by(&mut self.projects, |project| project.project_id)?;
-        if self.paths.iter().any(|group| group.path.trim().is_empty()) {
+        if self.paths.iter().any(|group| {
+            normalize_history_path_key(&group.path).ok().as_deref() != Some(group.path.as_str())
+        }) {
             return Err(InvalidViewState);
         }
         canonical_unique_by(&mut self.paths, |group| group.path.clone())?;
@@ -674,7 +693,7 @@ impl ExplorerProjectState {
     }
 
     pub fn set_scroll(&mut self, scroll: f64) {
-        self.scroll = scroll;
+        self.scroll = sanitize_scroll(scroll);
     }
 }
 
@@ -726,7 +745,7 @@ impl CommitState {
     }
 
     pub fn set_scroll(&mut self, value: f64) {
-        self.scroll = value;
+        self.scroll = sanitize_scroll(value);
     }
 }
 
@@ -831,6 +850,11 @@ impl AgentFilesState {
                 directories,
             });
         }
+        self.roots.sort_by(|left, right| {
+            left.agent_root_id
+                .cmp(&right.agent_root_id)
+                .then_with(|| left.root_path.cmp(&right.root_path))
+        });
     }
 
     /// `None` 表示该身份没有持久记录（新根保持运行态默认展开）。
@@ -866,11 +890,15 @@ impl AgentFilesState {
     }
 
     pub fn set_current_row(&mut self, identity: &AgentRootIdentity, path: Option<SideViewPath>) {
-        self.current_row = Some(AgentCurrentRow {
-            agent_root_id: identity.root_id,
-            root_path: identity.path.clone(),
-            path,
-        });
+        self.current_row = self
+            .roots
+            .iter()
+            .any(|root| root.identity() == *identity)
+            .then(|| AgentCurrentRow {
+                agent_root_id: identity.root_id,
+                root_path: identity.path.clone(),
+                path,
+            });
     }
 
     pub fn scroll(&self) -> f64 {
@@ -878,7 +906,7 @@ impl AgentFilesState {
     }
 
     pub fn set_scroll(&mut self, scroll: f64) {
-        self.scroll = scroll;
+        self.scroll = sanitize_scroll(scroll);
     }
 }
 
@@ -1064,6 +1092,25 @@ fn canonical_unique<T: Ord>(items: &mut [T]) -> Result<(), InvalidViewState> {
         return Err(InvalidViewState);
     }
     Ok(())
+}
+
+fn normalize_history_path_key(path: &str) -> Result<String, InvalidViewState> {
+    if path.trim().is_empty() {
+        return Err(InvalidViewState);
+    }
+    let normalized = slterm_path::lexical_key(std::path::Path::new(path));
+    if normalized.trim().is_empty() {
+        return Err(InvalidViewState);
+    }
+    Ok(normalized)
+}
+
+fn sanitize_scroll(scroll: f64) -> f64 {
+    if scroll.is_finite() {
+        scroll.max(0.0)
+    } else {
+        0.0
+    }
 }
 
 fn normalize_scroll(scroll: &mut f64) -> Result<(), InvalidViewState> {

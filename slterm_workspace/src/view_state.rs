@@ -232,8 +232,18 @@ impl ViewState {
             Ok(state) => ViewStateRecovery::Valid(state),
             Err(ViewStateError::OutdatedVersion) => ViewStateRecovery::OutdatedVersion,
             Err(ViewStateError::UnsupportedVersion) => ViewStateRecovery::UnsupportedVersion,
-            Err(ViewStateError::InvalidState) => Self::repair_canonical_json(text, key, registry)
-                .map_or(ViewStateRecovery::Unrepairable, ViewStateRecovery::Repaired),
+            Err(ViewStateError::InvalidState) => {
+                match Self::repair_canonical_json(text, key, registry) {
+                    Ok(state) => ViewStateRecovery::Repaired(state),
+                    Err(ViewStateDecodeError::UnsupportedVersion) => {
+                        ViewStateRecovery::UnsupportedVersion
+                    }
+                    Err(ViewStateDecodeError::OutdatedVersion) => {
+                        ViewStateRecovery::OutdatedVersion
+                    }
+                    Err(ViewStateDecodeError::Invalid) => ViewStateRecovery::Unrepairable,
+                }
+            }
             Err(_) => ViewStateRecovery::Unrepairable,
         }
     }
@@ -242,19 +252,22 @@ impl ViewState {
         text: &str,
         key: &ViewKey,
         registry: &ViewStateRegistry,
-    ) -> Option<Self> {
-        let (kind, dto) = Self::parse_strict_envelope(text).ok()?;
+    ) -> Result<Self, ViewStateDecodeError> {
+        let (kind, dto) =
+            Self::parse_strict_envelope(text).map_err(|_| ViewStateDecodeError::Invalid)?;
         if kind != key.kind() {
-            return None;
+            return Err(ViewStateDecodeError::Invalid);
         }
-        let schema = registry.schema(kind).ok()?;
-        let repair = schema.repair?;
+        let schema = registry
+            .schema(kind)
+            .map_err(|_| ViewStateDecodeError::Invalid)?;
+        let repair = schema.repair.ok_or(ViewStateDecodeError::Invalid)?;
         let raw_state = dto.state.get();
         if has_duplicate_json_keys(raw_state) {
-            return None;
+            return Err(ViewStateDecodeError::Invalid);
         }
-        let state = repair(key, raw_state).ok()?;
-        Self::new(key, state, registry).ok()
+        let state = repair(key, raw_state)?;
+        Self::new(key, state, registry).map_err(|_| ViewStateDecodeError::Invalid)
     }
 
     /// 序列化为确定键序且可逐字节重放的 JSON。
