@@ -1,6 +1,6 @@
 //! 项目聚合、活跃项与规范布局的唯一 SQLite 存取通道。
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::str::FromStr;
 
@@ -125,7 +125,24 @@ impl WorkspaceDatabase {
             stored_terminals,
             stored_documents,
         )?;
+        let mut raw_terminal_projects = BTreeMap::new();
+        {
+            let mut statement =
+                transaction.prepare("SELECT terminal_id, project_id FROM terminals")?;
+            let rows = statement.query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })?;
+            for row in rows {
+                let (terminal_id, project_id) = row?;
+                raw_terminal_projects.insert(terminal_id, project_id);
+            }
+        }
         for terminal in snapshot.terminals() {
+            if let Some(stored_project) = raw_terminal_projects.get(&terminal.id().to_string())
+                && stored_project != &terminal.project_id().to_string()
+            {
+                return Err(ProjectStoreError::CorruptRecord);
+            }
             if let Some(stored) = stored_snapshot.terminal(terminal.id())
                 && stored.project_id() != terminal.project_id()
             {
@@ -317,14 +334,25 @@ impl WorkspaceDatabase {
                 _ => None,
             })
             .collect::<BTreeSet<_>>();
-        for (stored_id, _) in stored_snapshot.documents() {
+        let retained_document_ids: BTreeSet<String> = retained_document_ids
+            .iter()
+            .map(|id| id.to_string())
+            .collect();
+        let mut statement = transaction.prepare("SELECT document_id FROM documents")?;
+        let raw_document_ids = statement
+            .query_map([], |row| row.get::<_, String>(0))?
+            .collect::<Result<BTreeSet<_>, _>>()?;
+        drop(statement);
+        let desired_document_ids: BTreeSet<String> = desired_document_ids
+            .iter()
+            .map(|id| id.to_string())
+            .collect();
+        for stored_id in raw_document_ids {
             if !desired_document_ids.contains(&stored_id)
                 && !retained_document_ids.contains(&stored_id)
             {
-                transaction.execute(
-                    "DELETE FROM documents WHERE document_id = ?1",
-                    [stored_id.to_string()],
-                )?;
+                transaction
+                    .execute("DELETE FROM documents WHERE document_id = ?1", [&stored_id])?;
             }
         }
         for document in documents {

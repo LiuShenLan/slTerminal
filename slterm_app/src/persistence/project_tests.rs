@@ -1109,3 +1109,66 @@ fn project_registry_store_late_failure_rolls_back_prior_project_writes() {
         Ok(2)
     );
 }
+
+#[test]
+fn project_snapshot_save_cleans_orphan_document_rows() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut store = populated_store(&temp);
+    let orphan = "018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0f99";
+    store
+    .database
+    .connection
+    .execute(
+        "INSERT INTO documents (document_id, location_json, file_identity_json)              VALUES (?1, '{\"path\":\"D:/work/orphan.txt\",\"version\":1}', NULL)",
+        [orphan],
+    )
+    .unwrap();
+    let recovered = store.recover_project_snapshot().unwrap();
+    store.save_project_snapshot(&recovered).unwrap();
+    let count: i64 = store
+        .database
+        .connection
+        .query_row("SELECT COUNT(*) FROM documents", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(count, 0, "孤儿 Document 行必须随保存清理");
+    assert_eq!(store.load_project_snapshot().unwrap(), recovered);
+}
+
+#[test]
+fn project_snapshot_save_rejects_orphan_terminal_reassignment() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut store = populated_store(&temp);
+    store
+    .database
+    .connection
+    .execute(
+        "INSERT INTO terminals              (terminal_id, project_id, cwd, shell, run_intent)              VALUES (?1, ?2, 'D:/work/terminal', 'C:/shell/pwsh.exe', 'launch')",
+        [TERMINAL_A_SECOND, PROJECT_A],
+    )
+    .unwrap();
+    let mut registry = sample_registry();
+    let moved_view = terminal(id(PROJECT_B), TERMINAL_A_SECOND);
+    registry
+        .edit_layout(id(PROJECT_B), |layout| {
+            layout.open_first_group(
+                PanelGroupId::from_str(GROUP_B).unwrap(),
+                PanelGroup::new(vec![moved_view.clone()], moved_view).unwrap(),
+            )
+        })
+        .unwrap();
+    let moved = snapshot(registry);
+    assert!(matches!(
+        store.save_project_snapshot(&moved),
+        Err(ProjectStoreError::CorruptRecord)
+    ));
+    let owner: String = store
+        .database
+        .connection
+        .query_row(
+            "SELECT project_id FROM terminals WHERE terminal_id = ?1",
+            [TERMINAL_A_SECOND],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(owner, PROJECT_A);
+}

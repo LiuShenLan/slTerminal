@@ -300,6 +300,9 @@ impl WorkspaceDatabase {
         if current.status != MaintenanceRequestStatus::Applying {
             return Err(MaintenanceStoreError::Conflict);
         }
+        if current.store_epoch != expected_store_epoch {
+            return Err(MaintenanceStoreError::EpochConflict);
+        }
         let (current_run, current_epoch): (String, String) = transaction
             .query_row(
                 "SELECT run_id, store_epoch FROM workspace_meta WHERE singleton = 1",
@@ -820,5 +823,74 @@ mod maintenance_request_tests {
             store.unfinished_maintenance_requests(),
             Err(MaintenanceStoreError::InvalidRow)
         ));
+    }
+}
+
+#[cfg(test)]
+mod maintenance_epoch_binding_tests {
+    use super::*;
+    use crate::persistence::metadata::RunMarker;
+    use slterm_path::AppPaths;
+
+    #[test]
+    fn complete_apply_rejects_request_epoch_mismatch() {
+        let temp = tempfile::tempdir().unwrap();
+        let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
+        let mut store = WorkspaceDatabase::open(&paths).unwrap();
+        store
+            .begin_run(
+                "epoch-current",
+                RunMarker {
+                    run_id: "run-current".into(),
+                    process_id: 1,
+                    process_created_at_ms: 1,
+                },
+            )
+            .unwrap();
+        let request = MaintenanceRequest {
+            request_id: "request-old".into(),
+            kind: "backup.restore".into(),
+            status: MaintenanceRequestStatus::Prepared,
+            staged_fingerprint: [1; 32],
+            store_epoch: "epoch-current".into(),
+            staged_path: "maintenance/staged.restore".into(),
+        };
+        store.register_maintenance_request(&request).unwrap();
+        store
+            .transition_maintenance_request(
+                "request-old",
+                MaintenanceRequestStatus::Prepared,
+                MaintenanceRequestStatus::Applying,
+            )
+            .unwrap();
+        store
+            .database
+            .connection
+            .execute(
+                "UPDATE maintenance_requests SET store_epoch = 'epoch-old' WHERE request_id = 'request-old'",
+                [],
+            )
+            .unwrap();
+        assert!(matches!(
+            store.complete_maintenance_apply(
+                "request-old",
+                "run-current",
+                "epoch-current",
+                "epoch-new"
+            ),
+            Err(MaintenanceStoreError::EpochConflict)
+        ));
+        assert_eq!(
+            store.metadata().unwrap().unwrap().store_epoch,
+            "epoch-current"
+        );
+        assert_eq!(
+            store
+                .maintenance_request("request-old")
+                .unwrap()
+                .unwrap()
+                .status,
+            MaintenanceRequestStatus::Applying
+        );
     }
 }

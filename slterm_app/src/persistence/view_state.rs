@@ -308,19 +308,22 @@ fn save_view_state_in(
         .map_err(|_| ViewStateStoreError::ViewState(ViewStateError::UnsupportedVersion))?;
     let existing = connection
         .query_row(
-            "SELECT dto_version, state_json, revision FROM view_states WHERE view_key = ?1",
+            "SELECT dto_version, state_json, revision, scope FROM view_states WHERE view_key = ?1",
             [&key_json],
             |row| Ok(decode_existing_record(row)),
         )
         .optional()?
         .transpose()?;
-    if let Some((existing_version, existing_json, existing_revision)) = existing {
+    if let Some((existing_version, existing_json, existing_revision, existing_scope)) = existing {
         let existing_version =
             u64::try_from(existing_version).map_err(|_| ViewStateStoreError::CorruptRecord)?;
         if existing_version > dto_version
             || envelope_version(&existing_json).is_some_and(|version| version > dto_version)
         {
             return Err(ViewStateError::UnsupportedVersion.into());
+        }
+        if envelope_version(&existing_json) != Some(existing_version) || existing_scope != scope {
+            return Err(ViewStateStoreError::CorruptRecord);
         }
         let current =
             u64::try_from(existing_revision).map_err(|_| ViewStateStoreError::CorruptRecord)?;
@@ -362,16 +365,49 @@ fn raw_view_state_in(
     let key_json = key.to_canonical_json()?;
     let raw = connection
         .query_row(
-            "SELECT state_json, revision FROM view_states WHERE view_key = ?1",
+            "SELECT dto_version, state_json, revision, scope FROM view_states WHERE view_key = ?1",
             [&key_json],
-            |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?)),
+            |row| Ok(decode_record(row)),
         )
-        .optional()?;
-    raw.map(|(state_json, revision)| {
-        let revision = u64::try_from(revision).map_err(|_| ViewStateStoreError::CorruptRecord)?;
-        Ok((state_json, revision))
-    })
+        .optional()?
+        .transpose()?;
+    raw.map(
+        |(stored_version, state_json, stored_revision, stored_scope)| {
+            if envelope_version(&state_json).is_some() {
+                validate_view_state_columns(
+                    key,
+                    stored_version,
+                    &state_json,
+                    stored_revision,
+                    &stored_scope,
+                )?;
+            }
+            let revision =
+                u64::try_from(stored_revision).map_err(|_| ViewStateStoreError::CorruptRecord)?;
+            Ok((state_json, revision))
+        },
+    )
     .transpose()
+}
+
+fn validate_view_state_columns(
+    key: &ViewKey,
+    stored_version: i64,
+    state_json: &str,
+    stored_revision: i64,
+    stored_scope: &str,
+) -> Result<(), ViewStateStoreError> {
+    let stored_version =
+        u64::try_from(stored_version).map_err(|_| ViewStateStoreError::CorruptRecord)?;
+    let _ = u64::try_from(stored_revision).map_err(|_| ViewStateStoreError::CorruptRecord)?;
+    let scope = match key.project_id() {
+        Some(project_id) => scope_text(ViewStateScope::Project(project_id)),
+        None => scope_text(ViewStateScope::Application),
+    };
+    if envelope_version(state_json) != Some(stored_version) || stored_scope != scope {
+        return Err(ViewStateStoreError::CorruptRecord);
+    }
+    Ok(())
 }
 
 /// 在调用方连接或事务内读取，保持缺失、损坏与版本错误边界一致。
@@ -393,14 +429,20 @@ fn view_state_in(
     let Some((stored_version, state_json, stored_revision, stored_scope)) = raw else {
         return Ok(None);
     };
-    let stored_version =
-        u64::try_from(stored_version).map_err(|_| ViewStateStoreError::CorruptRecord)?;
+    if envelope_version(&state_json).is_none() {
+        return Err(ViewStateError::InvalidStructure.into());
+    }
+    validate_view_state_columns(
+        key,
+        stored_version,
+        &state_json,
+        stored_revision,
+        &stored_scope,
+    )?;
     let revision =
         u64::try_from(stored_revision).map_err(|_| ViewStateStoreError::CorruptRecord)?;
     let state = ViewState::from_canonical_json(&state_json, key, registry)?;
-    if envelope_version(&state_json).ok_or(ViewStateStoreError::CorruptRecord)? != stored_version
-        || scope_text(state.scope(key)?) != stored_scope
-    {
+    if scope_text(state.scope(key)?) != stored_scope {
         return Err(ViewStateStoreError::CorruptRecord);
     }
     Ok(Some(StoredViewState { state, revision }))
@@ -411,8 +453,15 @@ struct ViewStateEnvelope {
     version: u64,
 }
 
-fn decode_existing_record(row: &Row<'_>) -> Result<(i64, String, i64), ViewStateStoreError> {
-    Ok((required(row, 0)?, required(row, 1)?, required(row, 2)?))
+fn decode_existing_record(
+    row: &Row<'_>,
+) -> Result<(i64, String, i64, String), ViewStateStoreError> {
+    Ok((
+        required(row, 0)?,
+        required(row, 1)?,
+        required(row, 2)?,
+        required(row, 3)?,
+    ))
 }
 
 fn decode_record(row: &Row<'_>) -> Result<(i64, String, i64, String), ViewStateStoreError> {
@@ -1220,5 +1269,85 @@ mod view_state_store_tests {
             store.view_state(&key, &registry()).unwrap(),
             stored(pending, 1)
         );
+    }
+}
+
+#[cfg(test)]
+mod view_state_repair_guard_tests {
+    use std::str::FromStr;
+
+    use rusqlite::params;
+    use slterm_path::AppPaths;
+    use slterm_sidebar::side_view_state_schema;
+    use slterm_workspace::{
+        ProjectId, SideViewId, ViewKey, ViewKeyKind, ViewStateRegistry, ViewStateSchema,
+    };
+
+    use super::*;
+
+    fn registry() -> ViewStateRegistry {
+        fn decode(
+            _: &ViewKey,
+            text: &str,
+        ) -> Result<serde_json::Value, slterm_workspace::ViewStateDecodeError> {
+            serde_json::from_str(text).map_err(|_| slterm_workspace::ViewStateDecodeError::Invalid)
+        }
+        ViewStateRegistry::new(&[
+            side_view_state_schema(),
+            ViewStateSchema::new(ViewKeyKind::Settings, decode),
+        ])
+        .unwrap()
+    }
+
+    #[test]
+    fn repair_rejects_inconsistent_envelope_columns_without_writing() {
+        let project = ProjectId::from_str("018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0e2a").unwrap();
+        let key = ViewKey::SideView {
+            side_view_id: SideViewId::Nav,
+        };
+        let raw_state = format!(
+            r#"{{"key":{},"kind":"side_view","state":{{"projects":[],"scroll":1.0,"future":true}},"version":1}}"#,
+            key.to_canonical_json().unwrap()
+        );
+        for (dto_version, scope) in [
+            (
+                1_i64,
+                "project:018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0e2b".to_owned(),
+            ),
+            (0_i64, "application".to_owned()),
+        ] {
+            let temp = tempfile::tempdir().unwrap();
+            let paths =
+                AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
+            let mut store = WorkspaceDatabase::open(&paths).unwrap();
+            store
+                .database
+                .connection
+                .execute(
+                    "INSERT INTO view_states (view_key, dto_version, state_json, revision, scope) \
+                     VALUES (?1, ?2, ?3, 0, ?4)",
+                    params![
+                        key.to_canonical_json().unwrap(),
+                        dto_version,
+                        raw_state,
+                        scope
+                    ],
+                )
+                .unwrap();
+            assert!(matches!(
+                store.delete_project_view_states(project, &registry()),
+                Err(ViewStateStoreError::CorruptRecord)
+            ));
+            let stored: (i64, String, String) = store
+                .database
+                .connection
+                .query_row(
+                    "SELECT dto_version, state_json, scope FROM view_states WHERE view_key = ?1",
+                    [key.to_canonical_json().unwrap()],
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                )
+                .unwrap();
+            assert_eq!(stored, (dto_version, raw_state.clone(), scope));
+        }
     }
 }

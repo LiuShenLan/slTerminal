@@ -1439,3 +1439,205 @@ fn workspace_backup_collection_reads_persisted_facts_on_the_writer() {
     assert!(other.window_geometry.is_none(), "跨机几何不得收集");
     writer.shutdown().unwrap();
 }
+
+#[test]
+fn commit_project_snapshot_failure_preserves_debounced_copy() {
+    let temp = tempfile::tempdir().unwrap();
+    let paths = fixture(&temp);
+    let mut observer = WorkspaceDatabase::open(&paths).unwrap();
+    observer
+        .save_project_snapshot(&project_snapshot("seed"))
+        .unwrap();
+    let writer = WorkspaceWriter::start(paths).unwrap();
+    let client = writer.client();
+    observer
+        .database
+        .connection
+        .execute_batch(
+            "CREATE TRIGGER reject_project_write BEFORE UPDATE ON projects \
+             BEGIN SELECT RAISE(ABORT, 'injected write failure'); END;",
+        )
+        .unwrap();
+    client
+        .save_project_snapshot(&project_snapshot("old"))
+        .unwrap();
+    let error = client
+        .commit_project_snapshot(&project_snapshot("new"))
+        .unwrap()
+        .recv_timeout(Duration::from_secs(3))
+        .unwrap();
+    assert!(error.is_err());
+    observer
+        .database
+        .connection
+        .execute_batch("DROP TRIGGER reject_project_write")
+        .unwrap();
+    writer.flush().unwrap();
+    assert_eq!(
+        observer.load_project_snapshot().unwrap(),
+        project_snapshot("old"),
+        "立即提交失败必须保留旧去抖副本"
+    );
+    writer.shutdown().unwrap();
+}
+
+#[test]
+fn flush_dependent_commands_propagate_failure() {
+    let temp = tempfile::tempdir().unwrap();
+    let paths = fixture(&temp);
+    let observer = WorkspaceDatabase::open(&paths).unwrap();
+    let writer = WorkspaceWriter::start(paths).unwrap();
+    let client = writer.client();
+    observer
+        .database
+        .connection
+        .execute_batch(
+            "CREATE TRIGGER reject_view_insert BEFORE INSERT ON view_states \
+             BEGIN SELECT RAISE(ABORT, 'injected write failure'); END;",
+        )
+        .unwrap();
+    client.save_view_state(&key(), &state(8)).unwrap();
+    let collected = client
+        .collect_workspace_parts("machine-a")
+        .unwrap()
+        .recv_timeout(Duration::from_secs(3))
+        .unwrap();
+    assert!(collected.is_err(), "冲刷失败不得返回旧持久事实");
+    let listed = client
+        .list_recovery_points()
+        .unwrap()
+        .recv_timeout(Duration::from_secs(3))
+        .unwrap();
+    assert!(listed.is_err(), "冲刷失败不得列出恢复点");
+    observer
+        .database
+        .connection
+        .execute_batch("DROP TRIGGER reject_view_insert")
+        .unwrap();
+    writer.shutdown().unwrap();
+}
+
+#[test]
+fn discard_prepared_request_keeps_request_when_staged_material_remains() {
+    let temp = tempfile::tempdir().unwrap();
+    let paths = fixture(&temp);
+    let mut store = WorkspaceDatabase::open(&paths).unwrap();
+    begin_close_run(&mut store);
+    let request = crate::persistence::maintenance_request::MaintenanceRequest {
+        request_id: "request-discard".into(),
+        kind: "backup.restore".into(),
+        status: crate::persistence::maintenance_request::MaintenanceRequestStatus::Prepared,
+        staged_fingerprint: [3; 32],
+        store_epoch: "epoch-writer-close".into(),
+        staged_path: "maintenance/staged.restore".into(),
+    };
+    store.register_maintenance_request(&request).unwrap();
+    let staged = paths.local_root().join(&request.staged_path);
+    std::fs::create_dir_all(&staged).unwrap();
+    std::fs::write(staged.join("keep"), b"x").unwrap();
+    assert!(discard_prepared_request(&mut store, &paths, "request-discard").is_err());
+    assert!(
+        store
+            .maintenance_request("request-discard")
+            .unwrap()
+            .is_some(),
+        "材料未删除时请求必须保留"
+    );
+    std::fs::remove_dir_all(&staged).unwrap();
+    discard_prepared_request(&mut store, &paths, "request-discard").unwrap();
+    assert!(
+        store
+            .maintenance_request("request-discard")
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[test]
+fn workspace_writer_keys_window_geometry_by_machine() {
+    let temp = tempfile::tempdir().unwrap();
+    let paths = fixture(&temp);
+    let observer = WorkspaceDatabase::open(&paths).unwrap();
+    let writer = WorkspaceWriter::start(paths).unwrap();
+    let client = writer.client();
+    client
+        .save_window_geometry("machine-a", &geometry_at(111.0))
+        .unwrap();
+    client
+        .save_window_geometry("machine-b", &geometry_at(222.0))
+        .unwrap();
+    assert_eq!(
+        writer.flush().unwrap(),
+        WorkspaceFlushReport {
+            written: 2,
+            failed: 0
+        }
+    );
+    assert_eq!(
+        observer.window_geometry("machine-a").unwrap().unwrap().x,
+        111.0
+    );
+    assert_eq!(
+        observer.window_geometry("machine-b").unwrap().unwrap().x,
+        222.0
+    );
+    writer.shutdown().unwrap();
+}
+
+#[test]
+fn delete_side_view_state_failure_keeps_pending_and_drains_final_states() {
+    let temp = tempfile::tempdir().unwrap();
+    let paths = fixture(&temp);
+    let mut observer = WorkspaceDatabase::open(&paths).unwrap();
+    observer.save_view_state(&key(), &state(7)).unwrap();
+    let writer = WorkspaceWriter::start(paths).unwrap();
+    let client = writer.client();
+    observer
+        .database
+        .connection
+        .execute_batch(
+            "CREATE TRIGGER reject_view_delete BEFORE DELETE ON view_states \
+             BEGIN SELECT RAISE(ABORT, 'injected delete failure'); END;",
+        )
+        .unwrap();
+    client.save_view_state(&key(), &state(8)).unwrap();
+    let result = client
+        .delete_side_view_state(SideViewId::Nav)
+        .unwrap()
+        .recv_timeout(Duration::from_secs(3))
+        .unwrap();
+    assert!(result.is_err());
+    observer
+        .database
+        .connection
+        .execute_batch("DROP TRIGGER reject_view_delete")
+        .unwrap();
+    writer.flush().unwrap();
+    assert_eq!(
+        read_position(&observer),
+        Some((8, 1)),
+        "删除失败不得丢失待写副本"
+    );
+    writer.shutdown().unwrap();
+
+    let temp = tempfile::tempdir().unwrap();
+    let paths = fixture(&temp);
+    let mut observer = WorkspaceDatabase::open(&paths).unwrap();
+    observer.save_view_state(&key(), &state(7)).unwrap();
+    let writer = WorkspaceWriter::start(paths).unwrap();
+    let client = writer.client();
+    client.save_final_view_state(&key(), &state(9)).unwrap();
+    let deleted = client
+        .delete_side_view_state(SideViewId::Nav)
+        .unwrap()
+        .recv_timeout(Duration::from_secs(3))
+        .unwrap()
+        .unwrap();
+    assert!(deleted);
+    writer.flush().unwrap();
+    assert!(
+        observer.view_state(&key(), &registry()).unwrap().is_none(),
+        "已排队同键终态不得在删除后复活记录"
+    );
+    writer.shutdown().unwrap();
+}

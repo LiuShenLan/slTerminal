@@ -4,7 +4,7 @@
 
 use std::fmt;
 
-use rusqlite::OptionalExtension as _;
+use rusqlite::{OptionalExtension as _, TransactionBehavior};
 
 use super::database::DatabaseError;
 use super::workspace::WorkspaceDatabase;
@@ -18,6 +18,7 @@ const WINDOW_GEOMETRY_DTO_VERSION: i64 = 1;
 pub(crate) enum WindowGeometryStoreError {
     Database(DatabaseError),
     Encode,
+    ProtectedRow,
 }
 
 impl fmt::Display for WindowGeometryStoreError {
@@ -25,6 +26,7 @@ impl fmt::Display for WindowGeometryStoreError {
         match self {
             Self::Database(_) => formatter.write_str("窗口几何数据库访问失败"),
             Self::Encode => formatter.write_str("窗口几何编码失败"),
+            Self::ProtectedRow => formatter.write_str("窗口几何记录为损坏或更高版本，拒绝覆盖"),
         }
     }
 }
@@ -51,13 +53,31 @@ impl WorkspaceDatabase {
         geometry: &WindowGeometry,
     ) -> Result<(), WindowGeometryStoreError> {
         let json = serde_json::to_string(geometry).map_err(|_| WindowGeometryStoreError::Encode)?;
-        self.database.connection.execute(
+        let transaction = self
+            .database
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let existing = transaction
+            .query_row(
+                "SELECT dto_version, geometry_json FROM window_geometry WHERE machine_key = ?1",
+                [machine_key],
+                |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?)),
+            )
+            .optional()?;
+        if let Some((version, existing_json)) = existing
+            && (version != WINDOW_GEOMETRY_DTO_VERSION
+                || serde_json::from_str::<WindowGeometry>(&existing_json).is_err())
+        {
+            return Err(WindowGeometryStoreError::ProtectedRow);
+        }
+        transaction.execute(
             "INSERT INTO window_geometry (machine_key, dto_version, geometry_json) \
              VALUES (?1, ?2, ?3) \
              ON CONFLICT(machine_key) DO UPDATE SET \
              dto_version = excluded.dto_version, geometry_json = excluded.geometry_json",
             rusqlite::params![machine_key, WINDOW_GEOMETRY_DTO_VERSION, json],
         )?;
+        transaction.commit()?;
         Ok(())
     }
 
@@ -165,5 +185,63 @@ mod window_geometry_tests {
             )
             .unwrap();
         assert_eq!(stored, "not-json", "损坏材料不得被静默覆盖");
+    }
+}
+
+#[cfg(test)]
+mod window_geometry_protection_tests {
+    use slterm_path::AppPaths;
+
+    use super::*;
+
+    fn geometry(x: f32) -> WindowGeometry {
+        WindowGeometry {
+            x,
+            y: 0.0,
+            width: 800.0,
+            height: 600.0,
+            maximized: false,
+            display: None,
+        }
+    }
+
+    #[test]
+    fn future_or_corrupt_rows_are_not_overwritten() {
+        for (version, json) in [
+            (
+                2_i64,
+                r#"{"x":1.0,"y":2.0,"width":3.0,"height":4.0,"maximized":false,"display":null}"#,
+            ),
+            (1_i64, "not-json"),
+        ] {
+            let temp = tempfile::tempdir().unwrap();
+            let paths =
+                AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
+            let mut store = WorkspaceDatabase::open(&paths).unwrap();
+            store
+                .database
+                .connection
+                .execute(
+                    "INSERT INTO window_geometry (machine_key, dto_version, geometry_json) \
+                     VALUES ('machine-a', ?1, ?2)",
+                    rusqlite::params![version, json],
+                )
+                .unwrap();
+            assert!(matches!(
+                store.save_window_geometry("machine-a", &geometry(55.0)),
+                Err(WindowGeometryStoreError::ProtectedRow)
+            ));
+            let stored: (i64, String) = store
+                .database
+                .connection
+                .query_row(
+                    "SELECT dto_version, geometry_json FROM window_geometry \
+                     WHERE machine_key = 'machine-a'",
+                    [],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .unwrap();
+            assert_eq!(stored, (version, json.to_owned()));
+        }
     }
 }

@@ -891,7 +891,7 @@ struct FinalStateReceivers {
 struct PendingWrites {
     view_states: BTreeMap<String, PendingViewState>,
     sidebar_state: Option<PendingSidebarState>,
-    window_geometry: Option<PendingWindowGeometry>,
+    window_geometry: BTreeMap<String, PendingWindowGeometry>,
     project_snapshot: Option<PendingProjectSnapshot>,
 }
 
@@ -1012,10 +1012,14 @@ fn run(
                 );
             }
             Command::DeleteSideViewState { key, response } => {
+                // 先排空已排队终态，避免同键旧终态在删除后复活记录。
+                drain_final_states(&final_states, &mut pending);
                 let key_json = key.to_canonical_json().ok();
                 let result = store.delete_view_state(&key);
-                if let Some(key_json) = key_json {
-                    // 删除后不得让同一键的旧去抖副本复活记录。
+                if result.is_ok()
+                    && let Some(key_json) = key_json
+                {
+                    // 仅删除成功后清除同键普通待写副本；失败保留供后续冲刷重试。
                     pending.view_states.remove(&key_json);
                 }
                 crate::audit::record(crate::audit::AuditEvent::new(
@@ -1044,40 +1048,57 @@ fn run(
                 response,
             } => {
                 // 先冲刷去抖与终态，收集结果与最新持久事实一致。
-                write_pending(&mut store, &mut pending, &failures, true, &final_states);
-                let _ = response.send(collect_workspace_parts(&mut store, &machine_key));
+                let report =
+                    write_pending(&mut store, &mut pending, &failures, true, &final_states);
+                let _ = response.send(match flush_failure(&report) {
+                    Some(error) => Err(error),
+                    None => collect_workspace_parts(&mut store, &machine_key),
+                });
             }
             Command::ListRecoveryPoints { response } => {
-                write_pending(&mut store, &mut pending, &failures, true, &final_states);
-                let _ = response.send(
-                    store
+                let report =
+                    write_pending(&mut store, &mut pending, &failures, true, &final_states);
+                let _ = response.send(match flush_failure(&report) {
+                    Some(error) => Err(error),
+                    None => store
                         .applied_recovery_points()
                         .map_err(|error| format!("列出恢复点失败: {error}")),
-                );
+                });
             }
             Command::StageBackupUndo { point_id, response } => {
-                write_pending(&mut store, &mut pending, &failures, true, &final_states);
-                let _ = response.send(crate::encrypted_backup::maintenance::stage_undo(
-                    &mut store, &paths, &point_id,
-                ));
+                let report =
+                    write_pending(&mut store, &mut pending, &failures, true, &final_states);
+                let _ = response.send(match flush_failure(&report) {
+                    Some(error) => Err(error),
+                    None => crate::encrypted_backup::maintenance::stage_undo(
+                        &mut store, &paths, &point_id,
+                    ),
+                });
             }
             Command::DiscardPreparedMaintenanceRequest {
                 request_id,
                 response,
             } => {
-                write_pending(&mut store, &mut pending, &failures, true, &final_states);
-                let result = discard_prepared_request(&mut store, &paths, &request_id);
-                let _ = response.send(result);
+                let report =
+                    write_pending(&mut store, &mut pending, &failures, true, &final_states);
+                let _ = response.send(match flush_failure(&report) {
+                    Some(error) => Err(error),
+                    None => discard_prepared_request(&mut store, &paths, &request_id),
+                });
             }
             Command::StageBackupRestore {
                 archive,
                 selection,
                 response,
             } => {
-                write_pending(&mut store, &mut pending, &failures, true, &final_states);
-                let _ = response.send(crate::encrypted_backup::maintenance::stage_restore(
-                    &mut store, &paths, &archive, selection,
-                ));
+                let report =
+                    write_pending(&mut store, &mut pending, &failures, true, &final_states);
+                let _ = response.send(match flush_failure(&report) {
+                    Some(error) => Err(error),
+                    None => crate::encrypted_backup::maintenance::stage_restore(
+                        &mut store, &paths, &archive, selection,
+                    ),
+                });
             }
             Command::SaveProjectSnapshot { snapshot } => {
                 pending.project_snapshot = Some(PendingProjectSnapshot {
@@ -1086,9 +1107,11 @@ fn run(
                 });
             }
             Command::CommitProjectSnapshot { snapshot, response } => {
-                // 立即事务覆盖同代去抖副本；回执只在事务提交或失败后发送。
-                pending.project_snapshot = None;
+                // 立即事务仅在成功后清除同代去抖副本；失败保留旧副本供重试。
                 let result = store.save_project_snapshot(&snapshot);
+                if result.is_ok() {
+                    pending.project_snapshot = None;
+                }
                 let _ = response.send(result);
             }
             Command::CommitCloseIntent {
@@ -1196,11 +1219,14 @@ fn run(
                 machine_key,
                 geometry,
             } => {
-                pending.window_geometry = Some(PendingWindowGeometry {
-                    machine_key,
-                    geometry: *geometry,
-                    due: Some(Instant::now() + WINDOW_GEOMETRY_DEBOUNCE),
-                });
+                pending.window_geometry.insert(
+                    machine_key.clone(),
+                    PendingWindowGeometry {
+                        machine_key,
+                        geometry: *geometry,
+                        due: Some(Instant::now() + WINDOW_GEOMETRY_DEBOUNCE),
+                    },
+                );
             }
             Command::Flush { response } => {
                 let report =
@@ -1240,8 +1266,8 @@ fn next_wait(pending: &PendingWrites) -> Option<Duration> {
         .chain(
             pending
                 .window_geometry
-                .as_ref()
-                .and_then(|pending| pending.due),
+                .values()
+                .filter_map(|pending| pending.due),
         )
         .chain(
             pending
@@ -1342,9 +1368,6 @@ fn discard_prepared_request(
     if request.store_epoch != current_epoch {
         return Err("暂存请求不属于当前运行世代".to_owned());
     }
-    store
-        .discard_prepared_maintenance_request(request_id)
-        .map_err(|error| format!("删除暂存请求失败: {error}"))?;
     let staged = paths.local_root().join(&request.staged_path);
     match std::fs::remove_file(&staged) {
         Ok(()) => {
@@ -1353,7 +1376,23 @@ fn discard_prepared_request(
             }
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(error) => log::warn!("删除暂存材料失败: {error}"),
+        Err(error) => {
+            log::warn!("删除暂存材料失败: {error}");
+            crate::audit::record(crate::audit::AuditEvent::new(
+                "backup_restore_discard",
+                "staged",
+                crate::audit::AuditResult::Error,
+            ));
+            return Err(format!("删除暂存材料失败: {error}"));
+        }
+    }
+    if let Err(error) = store.discard_prepared_maintenance_request(request_id) {
+        crate::audit::record(crate::audit::AuditEvent::new(
+            "backup_restore_discard",
+            "staged",
+            crate::audit::AuditResult::Error,
+        ));
+        return Err(format!("删除暂存请求失败: {error}"));
     }
     crate::audit::record(crate::audit::AuditEvent::new(
         "backup_restore_discard",
@@ -1361,6 +1400,10 @@ fn discard_prepared_request(
         crate::audit::AuditResult::Ok,
     ));
     Ok(())
+}
+
+fn flush_failure(report: &WorkspaceFlushReport) -> Option<String> {
+    (report.failed > 0).then(|| format!("冲刷待写工作区状态失败: {} 项", report.failed))
 }
 
 fn write_pending(
@@ -1441,27 +1484,29 @@ fn write_pending(
         }
     }
 
-    let geometry_ready = pending
+    let geometry_keys: Vec<String> = pending
         .window_geometry
-        .as_ref()
-        .is_some_and(|pending| all || pending.due.is_some_and(|due| due <= now));
-    if geometry_ready {
+        .iter()
+        .filter(|(_, geometry)| all || geometry.due.is_some_and(|due| due <= now))
+        .map(|(key, _)| key.clone())
+        .collect();
+    for key in geometry_keys {
         let result = {
             let geometry = pending
                 .window_geometry
-                .as_ref()
+                .get(&key)
                 .expect("就绪窗口几何必须存在");
             store.save_window_geometry(&geometry.machine_key, &geometry.geometry)
         };
         match result {
             Ok(()) => {
-                pending.window_geometry = None;
+                pending.window_geometry.remove(&key);
                 report.written += 1;
             }
             Err(error) => {
                 let geometry = pending
                     .window_geometry
-                    .as_mut()
+                    .get_mut(&key)
                     .expect("失败窗口几何必须保留");
                 geometry.due = None;
                 report.failed += 1;
