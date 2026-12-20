@@ -7,11 +7,9 @@ use super::*;
 /// 1 Hz 节拍把真实会话与 cwd 尾段发布到托盘共享清单。
 #[gpui::test]
 fn tray_snapshot_publishes_accepted_agent_sessions(cx: &mut TestAppContext) {
+    crate::background_tasks::reset_for_test();
     crate::tray::reset_for_test();
-    // 测试没有常驻调度循环：订阅一次使一次性执行体通过订阅闸门。
-    let _watchdog =
-        crate::background_tasks::subscribe(crate::background_tasks::AGENT_SCREEN_WATCHDOG)
-            .expect("看门狗任务必须已登记");
+    // 生产路径不手工订阅：订阅必须由 AppRoot 构造期持有。
     let (root, mut window, _state) = open_root(cx);
     add_project(&root, &mut window, PROJECT_A, "D:/work/a");
     let panel = new_terminal(&root, &mut window, PROJECT_A, GROUP_A, TERMINAL_A);

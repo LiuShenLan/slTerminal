@@ -266,6 +266,7 @@ pub(crate) fn redact(line: &str) -> String {
         }
         if let Some((start, separator_end)) = key
             && start == non_hex_index
+            && sk != Some(non_hex_index)
         {
             out.push_str(&rest[..separator_end]);
             let extra_tokens = usize::from(lower[start..separator_end].contains("authorization"));
@@ -300,6 +301,47 @@ pub(crate) fn redact(line: &str) -> String {
         out.push_str(MARK);
         rest = &rest[end..];
     }
+    redact_url_userinfo(&out)
+}
+
+/// 脱敏 URL authority 中的 userinfo（`scheme://user:pass@host`）。
+fn redact_url_userinfo(line: &str) -> String {
+    let mut out = String::with_capacity(line.len());
+    let mut rest = line;
+    while let Some(scheme_end) = rest.find("://") {
+        let after = scheme_end + 3;
+        out.push_str(&rest[..after]);
+        let tail = &rest[after..];
+        let authority_end = tail
+            .find(|ch: char| {
+                matches!(
+                    ch,
+                    '/' | '?'
+                        | '#'
+                        | ' '
+                        | '\t'
+                        | '\r'
+                        | '\n'
+                        | '"'
+                        | '\''
+                        | ')'
+                        | ']'
+                        | '}'
+                        | ','
+                        | ';'
+                )
+            })
+            .unwrap_or(tail.len());
+        let authority = &tail[..authority_end];
+        if let Some(at) = authority.rfind('@') {
+            out.push_str("[redacted]@");
+            out.push_str(&authority[at + 1..]);
+        } else {
+            out.push_str(authority);
+        }
+        rest = &tail[authority_end..];
+    }
+    out.push_str(rest);
     out
 }
 
@@ -553,6 +595,10 @@ mod diagnostics_tests {
     /// 脱敏覆盖常见凭据形态，不破坏普通文本。
     #[test]
     fn redaction_covers_credential_shapes() {
+        assert_eq!(
+            redact("proxy http://user:secret@proxy.local:7890 failed"),
+            "proxy http://[redacted]@proxy.local:7890 failed"
+        );
         assert_eq!(redact("plain message"), "plain message");
         assert_eq!(
             redact("login token=sk-test-abc done"),

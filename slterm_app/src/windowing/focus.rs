@@ -14,8 +14,9 @@
 //! 再 `SetForegroundWindow`;正常窗口直接前置。判定纯函数化为
 //! [`focus_steps`] 供单元层断言;真实 Win32 面按豁免走构建产物 smoke。
 //!
-//! **HWND 单源。** 开窗时 [`publish_window`] 发布原生句柄;任务栏进度/闪烁
-//! 统一经 [`window_hwnd`] 查询。虚拟窗口(测试)无原生句柄 → None,调用方
+//! **HWND 单源。** 开窗时 [`publish_window`] 发布原生句柄并返回 RAII 票据,
+//! 由窗口/根所有者持有到销毁,丢弃即失效;任务栏进度/闪烁统一经
+//! [`window_hwnd`] 查询。虚拟窗口(测试)无原生句柄 → None,调用方
 //! 按既有契约以 0 兜底。
 
 use std::sync::atomic::{AtomicIsize, Ordering};
@@ -54,10 +55,37 @@ pub(crate) fn focus_window(window: &mut Window) {
     window.activate_window();
 }
 
+/// 主窗原生句柄的发布票据：持有者与窗口/根同寿命，Drop 撤销本人发布。
+///
+/// 只清除仍等于本票据句柄的静态值，旧票据不得抹掉后续发布；虚拟窗口
+/// 票据为空，发布与释放都不触碰既有值。
+#[derive(Debug)]
+pub(crate) struct WindowHwndTicket {
+    published: Option<isize>,
+}
+
+impl Drop for WindowHwndTicket {
+    fn drop(&mut self) {
+        if let Some(hwnd) = self.published.take() {
+            let _ = MAIN_WINDOW_HWND.compare_exchange(hwnd, 0, Ordering::AcqRel, Ordering::Relaxed);
+        }
+    }
+}
+
 /// 开窗时发布唯一主窗原生句柄(启动链调一次;虚拟窗口静默跳过)。
-pub(crate) fn publish_window(window: &Window) {
-    if let Some(hwnd) = native_window_hwnd(window) {
-        MAIN_WINDOW_HWND.store(hwnd, Ordering::Relaxed);
+///
+/// 返回的票据必须由窗口/根所有者持有到销毁；丢弃即失效。
+pub(crate) fn publish_window(window: &Window) -> WindowHwndTicket {
+    publish_native(native_window_hwnd(window))
+}
+
+fn publish_native(hwnd: Option<isize>) -> WindowHwndTicket {
+    let Some(hwnd) = hwnd.filter(|hwnd| *hwnd != 0) else {
+        return WindowHwndTicket { published: None };
+    };
+    MAIN_WINDOW_HWND.store(hwnd, Ordering::Release);
+    WindowHwndTicket {
+        published: Some(hwnd),
     }
 }
 
@@ -202,6 +230,30 @@ mod focus_tests {
             "回窗必须汇到 windowing::focus;以下位置绕过了 facade:\n{}",
             violations.join("\n")
         );
+    }
+
+    /// 发布票据是唯一所有权：丢弃即失效，旧票据不得抹掉新句柄，虚拟窗口不清旧值。
+    #[test]
+    fn published_hwnd_ticket_clears_only_its_own_handle() {
+        let guard = publish_native(Some(0x1111));
+        assert_eq!(published_hwnd(), Some(0x1111));
+        drop(guard);
+        assert_eq!(published_hwnd(), None, "票据丢弃后不得保留陈旧 HWND");
+
+        let old = publish_native(Some(0x2222));
+        let replacement = publish_native(Some(0x3333));
+        drop(old);
+        assert_eq!(published_hwnd(), Some(0x3333), "旧票据不得清除替代句柄");
+        let virtual_ticket = publish_native(None);
+        assert_eq!(
+            published_hwnd(),
+            Some(0x3333),
+            "虚拟窗口发布不得覆盖真实句柄"
+        );
+        drop(virtual_ticket);
+        assert_eq!(published_hwnd(), Some(0x3333));
+        drop(replacement);
+        assert_eq!(published_hwnd(), None);
     }
 
     /// 前序临时路径已收编:notify 不再持有 HWND 发布/查询,壳事件泵不再

@@ -40,6 +40,38 @@ impl SecretBytes {
         self.0.is_empty()
     }
 
+    /// 以本凭据为密钥计算 HMAC-SHA256；明文不离开句柄。
+    pub(crate) fn hmac_sha256(&self, data: &[u8]) -> [u8; 32] {
+        use sha2::{Digest as _, Sha256};
+
+        let key = self.0.as_slice();
+        let mut normalized = [0_u8; 64];
+        if key.len() > 64 {
+            normalized[..32].copy_from_slice(&Sha256::digest(key));
+        } else {
+            normalized[..key.len()].copy_from_slice(key);
+        }
+        let mut inner_pad = [0x36_u8; 64];
+        let mut outer_pad = [0x5c_u8; 64];
+        for index in 0..64 {
+            inner_pad[index] ^= normalized[index];
+            outer_pad[index] ^= normalized[index];
+        }
+        let mut inner = Sha256::new();
+        inner.update(inner_pad);
+        inner.update(data);
+        let inner_digest = inner.finalize();
+        let mut outer = Sha256::new();
+        outer.update(outer_pad);
+        outer.update(inner_digest);
+        outer.finalize().into()
+    }
+
+    /// 凭据是否合法 UTF-8；不构造明文载体。
+    pub(crate) fn is_valid_utf8(&self) -> bool {
+        std::str::from_utf8(&self.0).is_ok()
+    }
+
     /// UTF-8 校验并入出域句柄;非法字节返回 `None`,不构造字符串。
     pub(crate) fn into_string(self) -> Option<Zeroizing<String>> {
         std::str::from_utf8(self.as_bytes()).ok()?;

@@ -529,7 +529,7 @@ fn run_shell_once(
     // 再对齐一次,保证同进程重启测试/后续配置载入从确定态出发。
     // 环境变量必须在任何线程（writer/config guard/pipe server）创建前发布。
     crate::ai_hook::prepare_process_environment();
-    crate::background_tasks::reset_defaults();
+    crate::background_tasks::reset_process_state();
     // 光标闪烁默认值跟随系统减少动效；必须在设置快照构建前写入。
     config::set_reduced_motion(crate::platform::animation::reduced_motion());
     // 安装守卫只阻止与安装事务并发的常驻启动；旧 session 移交恢复已删除。
@@ -756,7 +756,9 @@ fn run_shell_once(
     }
     // 托盘收尾:先删图标再退进程,否则任务栏残影要等
     // 用户悬停才消失;join 保证删图标先于进程退出。
-    crate::tray::shutdown();
+    // 通知/托盘进程级绑定与节流状态一并复位，供同进程重启从干净态重建。
+    crate::tray::reset_process_state_for_restart();
+    crate::notify::reset_process_state_for_restart();
     if restart::take() {
         startup_diagnostics::ShellRunOutcome::RetryStartup
     } else {

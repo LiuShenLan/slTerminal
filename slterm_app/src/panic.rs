@@ -19,7 +19,7 @@ pub fn report_startup_error(error: &dyn std::fmt::Display, gui_launch: bool) {
     if !startup_error_needs_dialog(gui_launch, has_console) || cfg!(test) {
         return;
     }
-    let message = win32_string(&error.to_string());
+    let message = win32_string(&crate::diagnostics::redact(&error.to_string()));
     let title = win32_string(crate::brand::NAME);
     // SAFETY: 启动仍是单线程,未进 GUI 事件循环。
     unsafe {
@@ -43,7 +43,7 @@ fn startup_error_needs_dialog(gui_launch: bool, has_console: bool) -> bool {
 pub fn attach_handler() {
     let panic_log = crate::platform::dirs::local_dir().join("slterm-panic.log");
     panic::set_hook(Box::new(move |panic_info| {
-        let message = panic_info.to_string();
+        let message = crate::diagnostics::redact(&panic_info.to_string());
         let _ = writeln!(io::stderr(), "{message}");
         if let Ok(mut file) = OpenOptions::new()
             .create(true)

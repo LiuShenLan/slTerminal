@@ -110,7 +110,7 @@ where
         .chain(args.into_iter().map(Into::into))
         .collect::<Vec<_>>();
     Cli::try_parse_from(args).map_err(|error| {
-        AppError::Io(std::io::Error::new(
+        AppError::io(std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
             error.to_string(),
         ))

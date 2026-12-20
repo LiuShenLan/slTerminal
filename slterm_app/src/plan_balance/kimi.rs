@@ -46,7 +46,7 @@ fn parse_window(detail: &serde_json::Value) -> Result<WindowInfo, AppError> {
         detail.get("remaining").and_then(|value| value.as_str()),
         detail.get("limit").and_then(|value| value.as_str()),
     )
-    .ok_or_else(|| AppError::Unknown("kimi 窗口 used/remaining/limit 解析失败".into()))?;
+    .ok_or(AppError::Unknown("kimi 窗口 used/remaining/limit 解析失败"))?;
     let resets_at = detail
         .get("resetTime")
         .and_then(|value| value.as_str())
@@ -82,7 +82,7 @@ pub(crate) fn parse_kimi_usages(body: &serde_json::Value) -> Result<PlanBalanceI
     let limits = body
         .get("limits")
         .and_then(|value| value.as_array())
-        .ok_or_else(|| AppError::Unknown("kimi 响应缺 limits".into()))?;
+        .ok_or(AppError::Unknown("kimi 响应缺 limits"))?;
     let five_hour_entry = limits
         .iter()
         .find(|limit| {
@@ -98,15 +98,15 @@ pub(crate) fn parse_kimi_usages(body: &serde_json::Value) -> Result<PlanBalanceI
                     == Some("TIME_UNIT_MINUTE")
         })
         .or_else(|| limits.first())
-        .ok_or_else(|| AppError::Unknown("kimi 响应 limits 为空".into()))?;
+        .ok_or(AppError::Unknown("kimi 响应 limits 为空"))?;
     // 数值承载于 detail 内层(实证:limits[i].detail 含 limit/used/remaining/resetTime)
     let detail = five_hour_entry
         .get("detail")
-        .ok_or_else(|| AppError::Unknown("kimi 响应窗口缺 detail".into()))?;
+        .ok_or(AppError::Unknown("kimi 响应窗口缺 detail"))?;
     let five_hour = parse_window(detail)?;
     let usage = body
         .get("usage")
-        .ok_or_else(|| AppError::Unknown("kimi 响应缺 usage".into()))?;
+        .ok_or(AppError::Unknown("kimi 响应缺 usage"))?;
     let seven_day = parse_window(usage)?;
     Ok(PlanBalanceInfo {
         frozen: false,

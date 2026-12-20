@@ -50,7 +50,10 @@ fn start_with(
     store: &dyn CredentialStore,
 ) -> io::Result<InstanceStartup> {
     match acquire() {
-        Ok(Some(guard)) => Ok(InstanceStartup::Primary(guard)),
+        Ok(Some(guard)) => {
+            discovery::clear_stale_at(discovery_path)?;
+            Ok(InstanceStartup::Primary(guard))
+        }
         Ok(None) => handover_existing(discovery_path, local_root, working_directory, store),
         Err(error) => Err(error),
     }
@@ -338,6 +341,38 @@ mod tests {
         assert_eq!(error.kind(), io::ErrorKind::Other);
         reply.join().unwrap();
         service.shutdown().unwrap();
+    }
+
+    #[test]
+    fn primary_clears_stale_discovery_without_contacting_listener() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = MemoryCredentialStore::default();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let endpoint = listener.local_addr().unwrap();
+        let guard = publish_at(
+            &temp.path().join("endpoint.json"),
+            super::super::discovery::EndpointRecord {
+                endpoint,
+                process_id: 1,
+            },
+        )
+        .unwrap();
+        std::mem::forget(guard);
+        assert!(temp.path().join("endpoint.json").exists());
+
+        let startup = start_at(temp.path(), &store, None).expect("首实例取得锁后必须清理陈旧记录");
+
+        assert!(matches!(startup, InstanceStartup::Primary(_)));
+        assert!(
+            !temp.path().join("endpoint.json").exists(),
+            "陈旧端点记录必须在返回 Primary 前失效"
+        );
+        assert!(store.entries.lock().unwrap().is_empty());
+        match listener.accept() {
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
+            other => panic!("不得向陈旧端点发起连接: {other:?}"),
+        }
     }
 
     #[test]

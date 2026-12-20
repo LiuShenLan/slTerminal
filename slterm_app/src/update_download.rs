@@ -17,7 +17,7 @@ use std::io::{Read as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use sha2::{Digest as _, Sha256};
 
@@ -301,12 +301,26 @@ fn download_and_verify(
     context: &DownloadContext,
     job: Option<&DownloadJob>,
 ) -> Result<(PathBuf, u64), String> {
+    download_and_verify_with_hook(asset, context, job, || {})
+}
+
+fn download_and_verify_with_hook(
+    asset: &UpdateAsset,
+    context: &DownloadContext,
+    job: Option<&DownloadJob>,
+    before_publish: impl FnOnce(),
+) -> Result<(PathBuf, u64), String> {
     crate::platform::distribution::require_direct_update()?;
     validate_asset(asset)?;
-    let (partial_path, final_path) = download_paths_at(&context.root, asset)?;
-    let _download_lock = crate::atomic_file::try_lifetime_lock(&final_path)
-        .map_err(|error| format!("无法锁定更新下载目录:{error}"))?
-        .ok_or_else(|| "另一个 slTerminal 进程正在下载这项更新".to_owned())?;
+    let (base_partial_path, final_path) = download_paths_at(&context.root, asset)?;
+    // 每次任务使用独立的临时文件，旧任务取消后新任务立即可并行下载；
+    // 最终文件的跨进程互斥锁只在短暂发布阶段持有。
+    let partial_path = match job {
+        Some(job) => {
+            base_partial_path.with_file_name(format!("{}.{}.part", asset.name, job.generation))
+        }
+        None => base_partial_path,
+    };
 
     if final_path.is_file()
         && let Ok(bytes) = verify_file(&final_path, asset)
@@ -315,17 +329,59 @@ fn download_and_verify(
     }
 
     let result = download_to_partial(asset, &partial_path, context, job).and_then(|bytes| {
-        if job.is_some_and(|job| !job.is_current()) {
-            return Err("Download cancelled".into());
-        }
-        crate::atomic_file::replace(&partial_path, &final_path)
-            .map_err(|error| format!("无法保存已校验的更新安装包:{error}"))?;
-        Ok((final_path.clone(), bytes))
+        before_publish();
+        publish_download(asset, job, &partial_path, &final_path, bytes)
     });
     if result.is_err() {
         let _ = std::fs::remove_file(&partial_path);
     }
     result
+}
+
+/// 验证完成后的唯一发布点：持跨进程最终文件锁，并在会话锁内复核代次后替换。
+fn publish_download(
+    asset: &UpdateAsset,
+    job: Option<&DownloadJob>,
+    partial_path: &Path,
+    final_path: &Path,
+    bytes: u64,
+) -> Result<(PathBuf, u64), String> {
+    let _publish_lock = lock_publish_target(final_path)?;
+    if final_path.is_file()
+        && let Ok(existing_bytes) = verify_file(final_path, asset)
+    {
+        let _ = std::fs::remove_file(partial_path);
+        return Ok((final_path.to_path_buf(), existing_bytes));
+    }
+    let current = session();
+    if let Some(job) = job {
+        let still_current = current.as_ref().is_some_and(|current| {
+            current.generation == job.generation && current.asset == job.asset
+        });
+        if !still_current {
+            return Err("Download cancelled".into());
+        }
+    }
+    crate::atomic_file::replace(partial_path, final_path)
+        .map_err(|error| format!("无法保存已校验的更新安装包:{error}"))?;
+    drop(current);
+    Ok((final_path.to_path_buf(), bytes))
+}
+
+/// 发布目标文件锁：另一进程正在短时发布时短暂等待，超时明确失败。
+fn lock_publish_target(final_path: &Path) -> Result<crate::atomic_file::LifetimeFileLock, String> {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        if let Some(lock) = crate::atomic_file::try_lifetime_lock(final_path)
+            .map_err(|error| format!("无法锁定更新下载目录:{error}"))?
+        {
+            return Ok(lock);
+        }
+        if Instant::now() >= deadline {
+            return Err("另一个 slTerminal 进程正在保存这项更新".to_owned());
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
 }
 
 fn download_to_partial(
@@ -585,7 +641,16 @@ fn cleanup_candidates_with_current(root: &Path, current: Option<&str>) -> Vec<(P
         if !managed {
             continue;
         }
-        if current.is_some_and(|asset| name == asset || name == format!("{asset}.part")) {
+        if current.is_some_and(|asset| {
+            name == asset
+                || (name.starts_with(asset)
+                    && name.ends_with(".part")
+                    && name[asset.len()..]
+                        .trim_end_matches(".part")
+                        .trim_start_matches('.')
+                        .bytes()
+                        .all(|byte| byte.is_ascii_digit()))
+        }) {
             continue;
         }
         if protected.contains(name) {
@@ -1023,5 +1088,176 @@ mod update_download_tests {
             .unwrap();
         assert!(status.success());
         assert!(super::cleanup_candidates_with_current(temp.path(), None).is_empty());
+    }
+    fn asset_with_body(body: &[u8]) -> UpdateAsset {
+        let name = "slTerminal-v1.6.0-windows-x64-setup.exe";
+        UpdateAsset {
+            version: "1.6.0".to_owned(),
+            name: name.to_owned(),
+            url: format!(
+                "https://github.com/LiuShenLan/slTerminal/releases/download/v1.6.0/{name}"
+            ),
+            size: Some(body.len() as u64),
+            digest: Some(sha256(body)),
+        }
+    }
+
+    /// 校验通过到最后替换之间被取消：发布前复核代次，零 final 落盘。
+    #[test]
+    fn cancellation_between_verification_and_publish_leaves_no_final_file() {
+        super::reset_session();
+        let body = b"MZcancel before publish fixture";
+        let asset = asset_with_body(body);
+        let server = Server::start(vec![response(
+            "200 OK",
+            "",
+            std::str::from_utf8(body).unwrap(),
+        )]);
+        let root = tempfile::tempdir().unwrap();
+        let context = DownloadContext {
+            root: root.path().to_owned(),
+            origin: Some(format!("http://{}", server.address)),
+        };
+        let job = super::begin_download_session(&asset).unwrap();
+        let cancel_asset = asset.clone();
+        let result = super::download_and_verify_with_hook(&asset, &context, Some(&job), || {
+            super::cancel(&cancel_asset);
+        });
+        assert!(result.is_err(), "取消后的发布必须失败");
+        server.finish();
+        let updates = root.path().join("updates");
+        assert!(
+            !updates.join(&asset.name).exists(),
+            "取消后不得原子替换出 final 安装包"
+        );
+        let leftovers: Vec<String> = std::fs::read_dir(&updates)
+            .unwrap()
+            .filter_map(|entry| entry.ok())
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .filter(|name| name.ends_with(".part"))
+            .collect();
+        assert!(
+            leftovers.is_empty(),
+            "取消任务必须清理临时文件: {leftovers:?}"
+        );
+    }
+
+    struct BlockingServer {
+        address: std::net::SocketAddr,
+        started: std::sync::mpsc::Receiver<()>,
+        release: std::sync::mpsc::Sender<()>,
+        handle: Option<std::thread::JoinHandle<()>>,
+    }
+
+    impl BlockingServer {
+        fn start(body: &[u8]) -> Self {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let address = listener.local_addr().unwrap();
+            let body = body.to_vec();
+            let (started_tx, started) = std::sync::mpsc::channel();
+            let (release, release_rx) = std::sync::mpsc::channel();
+            let handle = std::thread::spawn(move || {
+                let (mut stream, _) = listener.accept().unwrap();
+                stream
+                    .set_read_timeout(Some(std::time::Duration::from_secs(5)))
+                    .unwrap();
+                let mut headers = Vec::new();
+                let mut byte = [0_u8; 1];
+                while !headers.ends_with(b"\r\n\r\n") {
+                    let read = std::io::Read::read(&mut stream, &mut byte).unwrap();
+                    assert_eq!(read, 1, "fixture request EOF");
+                    headers.push(byte[0]);
+                }
+                // 暂不发送响应：旧任务阻塞在等待响应头，无法观测取消，
+                // 用于验证新任务不被旧网络任务挡住。
+                started_tx.send(()).unwrap();
+                if release_rx
+                    .recv_timeout(std::time::Duration::from_secs(10))
+                    .is_ok()
+                {
+                    let header = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        body.len()
+                    );
+                    let _ = std::io::Write::write_all(&mut stream, header.as_bytes());
+                    let _ = std::io::Write::write_all(&mut stream, &body);
+                }
+            });
+            Self {
+                address,
+                started,
+                release,
+                handle: Some(handle),
+            }
+        }
+
+        fn finish(mut self) {
+            if let Some(handle) = self.handle.take() {
+                handle.join().unwrap();
+            }
+        }
+    }
+
+    /// 取消后在旧任务仍阻塞读取时立即重试：新任务完成且旧任务不覆盖状态。
+    #[test]
+    fn cancelled_download_can_be_retried_while_old_task_is_still_streaming() {
+        super::reset_session();
+        let body = b"MZstreaming retry fixture body";
+        let asset = asset_with_body(body);
+        let root = tempfile::tempdir().unwrap();
+        let blocking = BlockingServer::start(body);
+        let old_job = super::begin_download_session(&asset).unwrap();
+        let old_context = DownloadContext {
+            root: root.path().to_owned(),
+            origin: Some(format!("http://{}", blocking.address)),
+        };
+        let old_handle = std::thread::spawn(move || super::run_in(old_job, &old_context));
+        blocking
+            .started
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("旧任务必须已开始读取正文");
+
+        super::cancel(&asset);
+        let new_job = super::begin_download_session(&asset).expect("取消后同一资产必须可立即重试");
+        let server = Server::start(vec![response(
+            "200 OK",
+            "",
+            std::str::from_utf8(body).unwrap(),
+        )]);
+        let new_context = DownloadContext {
+            root: root.path().to_owned(),
+            origin: Some(format!("http://{}", server.address)),
+        };
+        super::run_in(new_job, &new_context);
+        assert!(
+            !old_handle.is_finished(),
+            "旧任务仍阻塞时新任务必须能独立完成"
+        );
+        server.finish();
+        match super::status(&asset) {
+            super::DownloadStatus::Ready { path, bytes } => {
+                assert_eq!(bytes, body.len() as u64);
+                assert_eq!(std::fs::read(path).unwrap(), body);
+            }
+            other => panic!("重试任务必须就绪, got {other:?}"),
+        }
+
+        blocking.release.send(()).unwrap();
+        blocking.finish();
+        old_handle.join().unwrap();
+        assert!(
+            matches!(super::status(&asset), super::DownloadStatus::Ready { bytes, .. } if bytes == body.len() as u64),
+            "旧任务不得改写新会话状态"
+        );
+        let leftovers: Vec<String> = std::fs::read_dir(root.path().join("updates"))
+            .unwrap()
+            .filter_map(|entry| entry.ok())
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .filter(|name| name.ends_with(".part"))
+            .collect();
+        assert!(
+            leftovers.is_empty(),
+            "旧任务收尾必须清理临时文件: {leftovers:?}"
+        );
     }
 }

@@ -205,5 +205,44 @@ class AllowlistTests(unittest.TestCase):
         )
 
 
+
+    def test_platform_allowlist_must_still_match_win32_calls(self):
+        with TempRepository(
+            {
+                "slterm_app/src/tray.rs": "fn f() { windows_sys::x(); }\n",
+                "slterm_app/src/taskbar.rs": "fn f() {}\n",
+            }
+        ):
+            with patch.dict(
+                policy.PLATFORM_FILES,
+                {
+                    "slterm_app/src/tray.rs": "tray",
+                    "slterm_app/src/taskbar.rs": "taskbar",
+                    "slterm_app/src/missing.rs": "missing",
+                },
+                clear=True,
+            ):
+                findings = policy.check_platform_allowlist(
+                    ["slterm_app/src/tray.rs", "slterm_app/src/taskbar.rs"]
+                )
+        self.assertEqual(
+            findings,
+            [
+                (
+                    "scripts/check_code_policy.py",
+                    1,
+                    "allowlist-stale",
+                    "slterm_app/src/taskbar.rs:no-win32",
+                ),
+                (
+                    "scripts/check_code_policy.py",
+                    1,
+                    "allowlist-stale",
+                    "slterm_app/src/missing.rs",
+                ),
+            ],
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

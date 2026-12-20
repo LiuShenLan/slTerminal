@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
 use super::HandoverIntent;
+use super::auth;
 use super::discovery::EndpointRecord;
 use crate::secrets::SecretBytes;
 
@@ -17,23 +18,32 @@ const RESPONSE_BUDGET: usize = 4 * 1024;
 
 #[derive(Serialize)]
 struct ClientFrame<'a> {
-    credential: &'a str,
+    nonce: &'a str,
+    proof: &'a str,
     intent: HandoverIntent,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ServerHello {
+    nonce: String,
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ServerFrame {
     accepted: bool,
+    proof: String,
 }
 
 /// 客户端错误不持有请求行、原始响应、凭据或服务端错误文本。
 #[derive(Debug)]
 pub(crate) enum HandoverError {
-    Io(io::Error),
+    Io(crate::error::RedactedError),
     InvalidCredential,
     InvalidResponse,
     ResponseTooLarge,
+    UntrustedEndpoint,
     Rejected,
 }
 
@@ -44,6 +54,7 @@ impl fmt::Display for HandoverError {
             Self::InvalidCredential => formatter.write_str("单实例移交凭据不是有效 UTF-8"),
             Self::InvalidResponse => formatter.write_str("单实例移交响应无效"),
             Self::ResponseTooLarge => formatter.write_str("单实例移交响应超过大小上限"),
+            Self::UntrustedEndpoint => formatter.write_str("单实例端点未通过挑战认证"),
             Self::Rejected => formatter.write_str("已有实例拒绝了移交"),
         }
     }
@@ -60,11 +71,14 @@ impl std::error::Error for HandoverError {
 
 impl From<io::Error> for HandoverError {
     fn from(error: io::Error) -> Self {
-        Self::Io(error)
+        Self::Io(error.into())
     }
 }
 
-/// 只连接端点记录指定的 loopback 地址，提交一次凭据认证的移交意图。
+/// 只连接端点记录指定的 loopback 地址，经双向挑战应答提交一次移交意图。
+///
+/// 长期凭据只用于计算 HMAC 证明，绝不写入套接字；服务端必须回证持有同一
+/// 凭据，否则视为陈旧或第三方端点。
 pub(crate) fn handover(
     record: &EndpointRecord,
     credential: SecretBytes,
@@ -73,20 +87,32 @@ pub(crate) fn handover(
     record
         .validate()
         .map_err(|_| HandoverError::InvalidResponse)?;
-    let credential = credential
-        .into_string()
-        .ok_or(HandoverError::InvalidCredential)?;
-    let frame = ClientFrame {
-        credential: credential.as_str(),
-        intent,
-    };
+    if !credential.is_valid_utf8() {
+        return Err(HandoverError::InvalidCredential);
+    }
     let deadline = Instant::now() + TOTAL_TIMEOUT;
     let mut stream = TcpStream::connect_timeout(&record.endpoint, remaining(deadline)?)?;
     let mut buffer = Zeroizing::new(Vec::new());
+    let hello: ServerHello = read_json(&mut stream, &mut buffer, deadline)?;
+    if !auth::is_valid_challenge(&hello.nonce) {
+        return Err(HandoverError::InvalidResponse);
+    }
+    let client_nonce = auth::random_challenge()?;
+    let proof = Zeroizing::new(auth::client_proof(&credential, &hello.nonce, &client_nonce));
+    let frame = ClientFrame {
+        nonce: &client_nonce,
+        proof: proof.as_str(),
+        intent,
+    };
     write_json(&mut stream, &frame, deadline)?;
     drop(frame);
-    drop(credential);
+    drop(proof);
     let response: ServerFrame = read_json(&mut stream, &mut buffer, deadline)?;
+    let expected = auth::server_proof(&credential, &hello.nonce, &client_nonce);
+    if !auth::proofs_match(&expected, &response.proof) {
+        return Err(HandoverError::UntrustedEndpoint);
+    }
+    drop(credential);
     if response.accepted {
         Ok(())
     } else {
@@ -175,6 +201,7 @@ mod tests {
     use std::thread::{self, JoinHandle};
     use std::time::{Duration, Instant};
 
+    use super::super::auth;
     use super::{HandoverError, handover};
     use crate::secrets::SecretBytes;
     use crate::single_instance::HandoverIntent;
@@ -237,6 +264,56 @@ mod tests {
         }
     }
 
+    fn write_line(stream: &mut TcpStream, value: &serde_json::Value) {
+        let mut encoded = serde_json::to_vec(value).unwrap();
+        encoded.push(b'\n');
+        stream.write_all(&encoded).unwrap();
+    }
+
+    fn send_hello(stream: &mut TcpStream) -> String {
+        let nonce = auth::random_challenge().unwrap();
+        write_line(stream, &serde_json::json!({ "nonce": nonce }));
+        nonce
+    }
+
+    fn read_client_frame(stream: &mut TcpStream) -> (Vec<u8>, serde_json::Value) {
+        let raw = read_frame(stream);
+        let value = serde_json::from_slice(&raw).unwrap();
+        (raw, value)
+    }
+
+    fn reply_valid(
+        stream: &mut TcpStream,
+        server_nonce: &str,
+        value: &serde_json::Value,
+        accepted: bool,
+    ) {
+        let client_nonce = value["nonce"].as_str().unwrap();
+        let proof = auth::server_proof(&credential(TEST_CREDENTIAL), server_nonce, client_nonce);
+        write_line(
+            stream,
+            &serde_json::json!({ "accepted": accepted, "proof": proof }),
+        );
+    }
+
+    fn assert_valid_client_proof(
+        raw: &[u8],
+        value: &serde_json::Value,
+        server_nonce: &str,
+    ) -> String {
+        let text = String::from_utf8_lossy(raw);
+        assert!(
+            !text.contains(TEST_CREDENTIAL),
+            "客户端帧不得携带长期凭据: {text}"
+        );
+        assert!(value.get("credential").is_none());
+        let client_nonce = value["nonce"].as_str().unwrap().to_owned();
+        let expected =
+            auth::client_proof(&credential(TEST_CREDENTIAL), server_nonce, &client_nonce);
+        assert_eq!(value["proof"].as_str(), Some(expected.as_str()));
+        client_nonce
+    }
+
     fn call_fake<F>(handler: F) -> Result<(), HandoverError>
     where
         F: FnOnce(TcpStream) + Send + 'static,
@@ -250,12 +327,11 @@ mod tests {
     #[test]
     fn client_sends_authenticated_focus_request_and_accepts_reply() {
         let error = call_fake(|mut stream| {
-            let frame = read_frame(&mut stream);
-            let value: serde_json::Value = serde_json::from_slice(&frame).unwrap();
-            assert_eq!(value["credential"], TEST_CREDENTIAL);
+            let server_nonce = send_hello(&mut stream);
+            let (raw, value) = read_client_frame(&mut stream);
+            assert_valid_client_proof(&raw, &value, &server_nonce);
             assert_eq!(value["intent"]["kind"], "focus");
-            stream.write_all(br#"{"accepted":true}"#).unwrap();
-            stream.write_all(b"\n").unwrap();
+            reply_valid(&mut stream, &server_nonce, &value, true);
         });
         error.unwrap();
     }
@@ -263,12 +339,12 @@ mod tests {
     #[test]
     fn client_serializes_open_project_intent() {
         let (record, handle) = spawn_fake(|mut stream| {
-            let frame = read_frame(&mut stream);
-            let value: serde_json::Value = serde_json::from_slice(&frame).unwrap();
+            let server_nonce = send_hello(&mut stream);
+            let (raw, value) = read_client_frame(&mut stream);
+            assert_valid_client_proof(&raw, &value, &server_nonce);
             assert_eq!(value["intent"]["kind"], "open_project");
             assert_eq!(value["intent"]["project_root"], "D:/work");
-            stream.write_all(br#"{"accepted":true}"#).unwrap();
-            stream.write_all(b"\n").unwrap();
+            reply_valid(&mut stream, &server_nonce, &value, true);
         });
         handover(
             &record,
@@ -284,9 +360,9 @@ mod tests {
     #[test]
     fn rejected_reply_maps_to_rejected_error() {
         let error = call_fake(|mut stream| {
-            let _ = read_frame(&mut stream);
-            stream.write_all(br#"{"accepted":false}"#).unwrap();
-            stream.write_all(b"\n").unwrap();
+            let server_nonce = send_hello(&mut stream);
+            let (_raw, value) = read_client_frame(&mut stream);
+            reply_valid(&mut stream, &server_nonce, &value, false);
         })
         .unwrap_err();
         assert!(matches!(error, HandoverError::Rejected));
@@ -302,7 +378,8 @@ mod tests {
             let oversized = body.len() > 5000;
             let expected_oversized = oversized;
             let error = call_fake(move |mut stream| {
-                let _ = read_frame(&mut stream);
+                let _ = send_hello(&mut stream);
+                let _ = read_client_frame(&mut stream);
                 if expected_oversized {
                     stream.write_all(&vec![b' '; 5000]).unwrap();
                     stream.write_all(b"\n").unwrap();
@@ -317,6 +394,27 @@ mod tests {
                 assert!(matches!(error, HandoverError::InvalidResponse));
             }
         }
+    }
+
+    #[test]
+    fn spoofed_endpoint_receives_no_reusable_credential_and_is_rejected() {
+        let error = call_fake(|mut stream| {
+            let server_nonce = send_hello(&mut stream);
+            let (raw, value) = read_client_frame(&mut stream);
+            assert_valid_client_proof(&raw, &value, &server_nonce);
+            let text = String::from_utf8_lossy(&raw);
+            assert!(!text.contains(TEST_CREDENTIAL));
+            let client_nonce = value["nonce"].as_str().unwrap();
+            // 攻击者不持有长期凭据，无法给出正确的服务端回证。
+            let wrong =
+                auth::server_proof(&credential("sk-test-attacker"), &server_nonce, client_nonce);
+            write_line(
+                &mut stream,
+                &serde_json::json!({ "accepted": true, "proof": wrong }),
+            );
+        })
+        .unwrap_err();
+        assert!(matches!(error, HandoverError::UntrustedEndpoint));
     }
 
     #[test]
@@ -347,12 +445,25 @@ mod tests {
     #[test]
     fn error_display_never_contains_credential() {
         let error = call_fake(|mut stream| {
-            let _ = read_frame(&mut stream);
-            stream.write_all(br#"{"accepted":false}"#).unwrap();
-            stream.write_all(b"\n").unwrap();
+            let server_nonce = send_hello(&mut stream);
+            let (_raw, value) = read_client_frame(&mut stream);
+            reply_valid(&mut stream, &server_nonce, &value, false);
         })
         .unwrap_err();
         assert!(!error.to_string().contains(TEST_CREDENTIAL));
         assert!(!format!("{error:?}").contains(TEST_CREDENTIAL));
+    }
+    /// 传输错误信封的 Display/Debug/source 链同样不得携带凭据。
+    #[test]
+    fn io_error_envelope_redacts_credentials() {
+        let secret = "sk-test-handover-secret-1234567890";
+        let error = HandoverError::from(std::io::Error::other(format!("socket failed {secret}")));
+        assert!(!error.to_string().contains(secret));
+        assert!(!format!("{error:?}").contains(secret));
+        if let Some(source) = std::error::Error::source(&error) {
+            assert!(!source.to_string().contains(secret));
+            assert!(!format!("{source:?}").contains(secret));
+            assert!(std::error::Error::source(source).is_none());
+        }
     }
 }

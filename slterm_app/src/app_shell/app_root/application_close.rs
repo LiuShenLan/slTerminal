@@ -1408,7 +1408,9 @@ impl AppRoot {
                 self.close_in_progress = false;
                 self.close_completed = true;
                 if outcome == crate::app_shell::FinalShutdownOutcome::Completed {
-                    self.finish_update_install();
+                    if let Err(error) = self.finish_update_install() {
+                        log::warn!("确认更新安装预约失败: {error}");
+                    }
                     self.complete_restart_after_close();
                 } else {
                     self.cancel_update_install();

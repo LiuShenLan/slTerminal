@@ -166,10 +166,7 @@ pub(crate) fn prepare_with(
     paths: PreparePaths,
     spawn: impl FnOnce(&Path, &Path) -> Result<Box<dyn HelperProcess>, String>,
 ) -> Result<PreparedUpdate, String> {
-    crate::platform::distribution::require_direct_update()?;
-    if crate::platform::elevation::requires_isolation() {
-        return Err("请在普通权限的 slTerminal 窗口中安装更新,避免提权会话混用".into());
-    }
+    validate_installable_asset(asset)?;
     let installer = super::ready_path_at(&paths.root, asset)?;
     let executable = canonical(&paths.executable).map_err(|error| error.to_string())?;
     let installation = canonical(&paths.installation).map_err(|error| error.to_string())?;
@@ -399,6 +396,7 @@ const INSTALL_PENDING_FILE: &str = "updates/install-pending.json";
 /// 进程中断时确认文件不存在，下次启动不安装。
 pub(crate) struct UpdateInstallGuard {
     root: PathBuf,
+    asset: UpdateAsset,
     armed: bool,
 }
 
@@ -406,16 +404,21 @@ impl UpdateInstallGuard {
     /// 排定下次启动安装并持有守卫；预约失败不产生守卫。
     pub(crate) fn arm(root: &Path, asset: &UpdateAsset) -> Result<Self, String> {
         let data = armed_asset_bytes(asset)?;
+        let pending = root.join(INSTALL_PENDING_FILE);
         let confirmed = root.join(INSTALL_CONFIRMED_FILE);
+        // 先落新待定预约，再撤销旧确认：写失败不破坏既有终态，失败清理不残留新预约。
+        crate::atomic_file::write(&pending, &data).map_err(|error| error.to_string())?;
         match std::fs::remove_file(&confirmed) {
             Ok(()) => {}
             Err(error) if error.kind() == ErrorKind::NotFound => {}
-            Err(error) => return Err(format!("撤销旧更新预约失败: {error}")),
+            Err(error) => {
+                let _ = std::fs::remove_file(&pending);
+                return Err(format!("撤销旧更新预约失败: {error}"));
+            }
         }
-        crate::atomic_file::write(&root.join(INSTALL_PENDING_FILE), &data)
-            .map_err(|error| error.to_string())?;
         Ok(Self {
             root: root.to_owned(),
+            asset: asset.clone(),
             armed: true,
         })
     }
@@ -429,18 +432,34 @@ impl UpdateInstallGuard {
             .map_err(|error| error.to_string())?;
         Ok(Self {
             root: root.to_owned(),
+            asset: asset.clone(),
             armed: true,
         })
     }
 
     /// 统一关闭完成（最终状态提交成功）：待定预约原子提升为确认预约。
-    pub(crate) fn install_scheduled(mut self) {
+    ///
+    /// 提升失败必须可见：撤销待定文件、清除任何残留确认文件并写入安装
+    /// 失败证据，供下次启动展示；绝不留下降级或半态授权。
+    pub(crate) fn install_scheduled(mut self) -> Result<(), String> {
         let pending = self.root.join(INSTALL_PENDING_FILE);
         let confirmed = self.root.join(INSTALL_CONFIRMED_FILE);
-        if let Err(error) = crate::atomic_file::replace(&pending, &confirmed) {
-            log::warn!("确认更新安装预约失败: {error}");
+        match crate::atomic_file::replace(&pending, &confirmed) {
+            Ok(()) => {
+                self.armed = false;
+                Ok(())
+            }
+            Err(error) => {
+                let _ = std::fs::remove_file(&confirmed);
+                let message = format!("确认更新安装预约失败:{error}");
+                let _ = super::cache::record_installation_failure(
+                    &self.root,
+                    &self.asset,
+                    message.clone(),
+                );
+                Err(message)
+            }
         }
-        self.armed = false;
     }
 }
 
@@ -457,12 +476,19 @@ impl Drop for UpdateInstallGuard {
     }
 }
 
-fn armed_asset_bytes(asset: &UpdateAsset) -> Result<Vec<u8>, String> {
+/// 下载发现与计划安装共用的可安装资产闸门：分发形态、提权隔离、
+/// 资产四重合同与版本策略（不降级、不早于首个 Inno 安装基）单点校验。
+fn validate_installable_asset(asset: &UpdateAsset) -> Result<(), String> {
     crate::platform::distribution::require_direct_update()?;
     if crate::platform::elevation::requires_isolation() {
-        return Err("请在普通权限的 slTerminal 窗口中预约更新".into());
+        return Err("请在普通权限的 slTerminal 窗口中安装更新,避免提权会话混用".into());
     }
     super::validate_asset(asset)?;
+    crate::update_check::ensure_installable_version(&asset.version)
+}
+
+fn armed_asset_bytes(asset: &UpdateAsset) -> Result<Vec<u8>, String> {
+    validate_installable_asset(asset)?;
     if !matches!(super::status(asset), super::DownloadStatus::Ready { .. }) {
         return Err("安装包尚未就绪,无法预约安装".to_owned());
     }
@@ -479,36 +505,49 @@ fn schedule_at(root: &Path, asset: &UpdateAsset) -> Result<(), String> {
 
 /// 启动早期执行预约安装。成功 = 调用方必须真退出(helper 等待本进程
 /// 退出后覆盖安装);失败解除预约并恢复普通启动。
+///
+/// 待定预约清理先于路径解析：即使 PreparePaths 失败也绝不留下待定文件。
 pub(crate) fn apply_scheduled() -> bool {
-    let Ok(paths) = PreparePaths::current() else {
+    apply_scheduled_with(crate::platform::dirs::local_dir(), PreparePaths::current)
+}
+
+fn apply_scheduled_with(
+    local_root: &Path,
+    paths: impl FnOnce() -> Result<PreparePaths, String>,
+) -> bool {
+    clear_pending_at(local_root);
+    let Ok(paths) = paths() else {
         return false;
     };
     apply_scheduled_at(&paths)
 }
 
 pub(crate) fn apply_scheduled_at(paths: &PreparePaths) -> bool {
-    if crate::platform::distribution::current().externally_managed() {
-        return false;
-    }
-    // 未确认的待定预约不是安装授权；启动时清除，只有确认文件可被消费。
-    if let Err(error) = std::fs::remove_file(paths.root.join(INSTALL_PENDING_FILE))
-        && error.kind() != ErrorKind::NotFound
-    {
-        log::warn!("清理待定更新安装预约失败: {error}");
-    }
-    // 早于首个 Inno 安装基的当前版本不允许自动安装。
-    if crate::update_check::requires_manual_reinstall(env!("CARGO_PKG_VERSION")) {
-        return false;
-    }
+    apply_scheduled_at_with_distribution(paths, crate::platform::distribution::current())
+}
+
+fn apply_scheduled_at_with_distribution(
+    paths: &PreparePaths,
+    distribution: crate::platform::distribution::Distribution,
+) -> bool {
+    clear_pending_at(&paths.root);
     let path = paths.root.join(INSTALL_CONFIRMED_FILE);
-    let Some(asset) = read_json::<UpdateAsset>(&path) else {
+    let asset = read_json::<UpdateAsset>(&path);
+    // 确认文件无论可安装与否都在读取后立即原子失效，杜绝重复安装授权。
+    if path.exists()
+        && let Err(error) = crate::atomic_file::write(&path, b"null")
+    {
+        log::warn!("解除更新安装预约失败: {error}");
+        return false;
+    }
+    let Some(asset) = asset else {
         return false;
     };
-    // 先解除预约:一次失败不得永久卡住后续启动。
-    if crate::atomic_file::write(&path, b"null").is_err() {
+    if distribution.externally_managed() {
         return false;
     }
-    if !crate::update_check::can_install_version(&asset.version).unwrap_or(false) {
+    if let Err(error) = validate_installable_asset(&asset) {
+        log::warn!("Scheduled update rejected: {error}");
         return false;
     }
     super::hydrate_at(&paths.root, Some(&paths.executable));
@@ -520,6 +559,14 @@ pub(crate) fn apply_scheduled_at(paths: &PreparePaths) -> bool {
             let _ = super::cache::record_installation_failure(&paths.root, &asset, error);
             false
         }
+    }
+}
+
+fn clear_pending_at(root: &Path) {
+    if let Err(error) = std::fs::remove_file(root.join(INSTALL_PENDING_FILE))
+        && error.kind() != ErrorKind::NotFound
+    {
+        log::warn!("清理待定更新安装预约失败: {error}");
     }
 }
 

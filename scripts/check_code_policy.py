@@ -321,6 +321,26 @@ def check_write_allowlist(files: list[str]) -> list[tuple[str, int, str, str]]:
     return findings
 
 
+def check_platform_allowlist(files: list[str]) -> list[tuple[str, int, str, str]]:
+    findings: list[tuple[str, int, str, str]] = []
+    for relative in PLATFORM_FILES:
+        if relative not in files:
+            findings.append(
+                ("scripts/check_code_policy.py", 1, "allowlist-stale", relative)
+            )
+            continue
+        if not WIN32_RE.search(production_text(relative)):
+            findings.append(
+                (
+                    "scripts/check_code_policy.py",
+                    1,
+                    "allowlist-stale",
+                    f"{relative}:no-win32",
+                )
+            )
+    return findings
+
+
 def collect(files: list[str] | None = None) -> list[tuple[str, int, str, str]]:
     entries = files if files is not None else tracked_files()
     rust_files = [relative for relative in entries if relative.endswith(".rs")]
@@ -332,6 +352,7 @@ def collect(files: list[str] | None = None) -> list[tuple[str, int, str, str]]:
     findings.extend(check_secrets(entries))
     findings.extend(check_blocking(rust_files))
     findings.extend(check_write_allowlist(rust_files))
+    findings.extend(check_platform_allowlist(rust_files))
     return findings
 
 

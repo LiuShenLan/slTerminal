@@ -540,6 +540,10 @@ pub(crate) struct AppRoot {
     cleanup_dialog: Option<settings_cleanup::CleanupDialog>,
     /// AgentRoot 管理对话框：自定义根增删、改名、换目录与能力开关。
     agent_roots_dialog: Option<settings_agent_roots::AgentRootsDialog>,
+    /// 屏幕看门狗与托盘快照的存活订阅：1 Hz `run_once` 通过订阅闸门。
+    _watchdog_subscription: Option<crate::background_tasks::TaskSubscription>,
+    /// 主窗原生 HWND 发布票据：随 AppRoot 销毁撤销，避免陈旧句柄残留。
+    _window_hwnd_ticket: Option<crate::windowing::focus::WindowHwndTicket>,
     /// 套餐余量运行期协调器：状态机、凭据端口与注册表订阅。
     plan_balance: Option<settings_plan_balance::PlanBalanceRuntime>,
     /// 套餐凭据与结果对话框。
@@ -959,6 +963,7 @@ impl AppRoot {
         panel_ids: PanelIdAllocator,
         shell: CanonicalPath,
         services: AppRootServices,
+        window_hwnd_ticket: crate::windowing::focus::WindowHwndTicket,
         cx: &mut Context<'_, Self>,
     ) -> Self {
         let snapshot_client = services.snapshot_client.clone();
@@ -977,6 +982,7 @@ impl AppRoot {
             },
             cx,
         );
+        root._window_hwnd_ticket = Some(window_hwnd_ticket);
         root.install_snapshot_client(snapshot_client, snapshot_run_id);
         // 启动自动更新检查登记进同一任务所有者：Once 订阅与延迟联网都由
         // AppRoot 生命周期持有，任务句柄不 detach。
@@ -1232,6 +1238,10 @@ impl AppRoot {
             diagnostics_dialog: None,
             cleanup_dialog: None,
             agent_roots_dialog: None,
+            _watchdog_subscription: crate::background_tasks::subscribe(
+                crate::background_tasks::AGENT_SCREEN_WATCHDOG,
+            ),
+            _window_hwnd_ticket: None,
             plan_balance: None,
             plan_balance_dialog: None,
             agent_hook_confirmations: Vec::new(),

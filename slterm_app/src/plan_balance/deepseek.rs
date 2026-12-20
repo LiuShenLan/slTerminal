@@ -19,15 +19,15 @@ pub(crate) fn parse_deepseek_balance(
         .get("balance_infos")
         .and_then(|value| value.as_array())
         .and_then(|infos| infos.first())
-        .ok_or_else(|| AppError::Unknown("deepseek 响应缺 balance_infos[0]".into()))?;
+        .ok_or(AppError::Unknown("deepseek 响应缺 balance_infos[0]"))?;
     let value = first
         .get("total_balance")
         .and_then(|value| value.as_str())
-        .ok_or_else(|| AppError::Unknown("deepseek 响应缺 total_balance".into()))?;
+        .ok_or(AppError::Unknown("deepseek 响应缺 total_balance"))?;
     let currency = first
         .get("currency")
         .and_then(|value| value.as_str())
-        .ok_or_else(|| AppError::Unknown("deepseek 响应缺 currency".into()))?;
+        .ok_or(AppError::Unknown("deepseek 响应缺 currency"))?;
     Ok(PlanBalanceInfo {
         frozen: false,
         amount: Some(AmountInfo {

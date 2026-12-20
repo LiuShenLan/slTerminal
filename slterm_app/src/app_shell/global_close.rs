@@ -896,4 +896,41 @@ mod tests {
                 .clean_shutdown
         );
     }
+    #[test]
+    fn repeated_endpoint_cleanup_failure_never_forges_clean_shutdown() {
+        let temp = tempfile::tempdir().unwrap();
+        let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
+        let (events, _event_rx) = std::sync::mpsc::sync_channel(64);
+        let runtime = WorkspaceWriterRuntime::start_at(&paths, events).unwrap();
+        let global = GlobalCloseRuntime::start_with_endpoint(
+            runtime,
+            || SingleInstanceCleanup::Failed,
+            || FinalCommitDecision::Retry,
+        )
+        .unwrap();
+        let client = global.client();
+
+        for attempt in 0..2 {
+            let response = client.request(None).unwrap();
+            assert!(
+                matches!(
+                    response.recv_timeout(std::time::Duration::from_secs(5)),
+                    Ok(Err(GlobalCloseError::SingleInstanceCleanupFailed))
+                ),
+                "第 {} 次重试仍须返回单实例清理失败",
+                attempt + 1
+            );
+        }
+        drop(client);
+        assert_eq!(global.join().unwrap(), GlobalCloseSummary::Failed);
+        assert!(
+            !WorkspaceDatabase::open(&paths)
+                .unwrap()
+                .metadata()
+                .unwrap()
+                .unwrap()
+                .clean_shutdown,
+            "单实例清理失败不得提交正常退出"
+        );
+    }
 }

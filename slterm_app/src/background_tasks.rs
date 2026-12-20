@@ -348,6 +348,14 @@ pub(crate) fn apply_config(
     Ok(())
 }
 
+/// 设置段中的周期只接受有限非负整数；小数、NaN、无穷与越界丢弃。
+fn parse_interval_sec(value: f64) -> Option<u64> {
+    if !value.is_finite() || value < 0.0 || value.fract() != 0.0 || value >= u64::MAX as f64 {
+        return None;
+    }
+    Some(value as u64)
+}
+
 /// 从设置段应用运行期配置：只接受已注册任务与合法边界，非法项跳过。
 pub(crate) fn apply_settings(raw: &slterm_settings::RawSettings) {
     let Some(entries) = raw.external_value(SETTINGS_KEY) else {
@@ -361,8 +369,7 @@ pub(crate) fn apply_settings(raw: &slterm_settings::RawSettings) {
         let interval = config
             .get("interval")
             .and_then(|value| value.as_f64())
-            .filter(|value| *value >= 0.0)
-            .map(|value| value as u64);
+            .and_then(parse_interval_sec);
         if enabled.is_none() && interval.is_none() {
             continue;
         }
@@ -370,8 +377,12 @@ pub(crate) fn apply_settings(raw: &slterm_settings::RawSettings) {
     }
 }
 
-/// 启动时按注册表默认值复位运行时原子量(壳启动调用一次)。
-pub(crate) fn reset_defaults() {
+/// 配置复位：只把 `enabled`／`interval_sec` 写回注册表默认值。
+///
+/// 设置「恢复所有默认」调用本函数；不得触碰活跃订阅的 `running`、
+/// `in_flight`、`completed` 与 `subscribers`，否则会打开重入闸门或让 Once
+/// 任务重跑。
+pub(crate) fn reset_config_defaults() {
     for (def, runtime) in TASKS.iter().zip(RUNTIMES.iter()) {
         runtime
             .enabled
@@ -379,6 +390,21 @@ pub(crate) fn reset_defaults() {
         runtime
             .interval_sec
             .store(def.interval_default, Ordering::Relaxed);
+    }
+}
+
+/// 进程启动复位：配置回到默认，并清除上一壳留下的运行态闸门。
+///
+/// 只在新壳启动、旧所有权已销毁时调用；订阅计数不在此清零，避免已在途
+/// 守卫的 Drop 递减下溢。
+pub(crate) fn reset_process_state() {
+    reset_config_defaults();
+    for runtime in RUNTIMES.iter() {
+        debug_assert_eq!(
+            runtime.subscribers.load(Ordering::Relaxed),
+            0,
+            "启动复位时不得残留订阅者"
+        );
         runtime.running.store(false, Ordering::Relaxed);
         runtime.in_flight.store(false, Ordering::Relaxed);
         runtime.completed.store(false, Ordering::Relaxed);
@@ -387,7 +413,7 @@ pub(crate) fn reset_defaults() {
 
 #[cfg(test)]
 pub(crate) fn reset_for_test() {
-    reset_defaults();
+    reset_process_state();
     for runtime in RUNTIMES.iter() {
         runtime.subscribers.store(0, Ordering::Relaxed);
     }
@@ -891,5 +917,71 @@ mod background_task_tests {
             "退出（订阅释放）后必须停止调度"
         );
         assert_eq!(ran, 1);
+    }
+    /// 设置段周期只接受整数：小数/负数/巨大值/非有限值不得截断生效。
+    #[test]
+    fn configured_interval_requires_integer_within_boundaries() {
+        use super::{apply_settings, parse_interval_sec};
+
+        reset_for_test();
+        apply_settings(&slterm_settings::RawSettings::from_json_bytes(
+            br#"{"backgroundTasks":{"planBalance":{"interval":120}}}"#,
+        ));
+        assert_eq!(interval_sec(PLAN_BALANCE), 120);
+
+        for (raw, label) in [
+            ("120.9", "小数不得截断"),
+            ("-0.5", "负数不得回绕"),
+            ("1e300", "巨大值不得饱和"),
+            ("18446744073709551616", "越界整数不得饱和"),
+        ] {
+            let body = format!(r#"{{"backgroundTasks":{{"planBalance":{{"interval":{raw}}}}}}}"#);
+            apply_settings(&slterm_settings::RawSettings::from_json_bytes(
+                body.as_bytes(),
+            ));
+            assert_eq!(interval_sec(PLAN_BALANCE), 120, "{label}: {raw} 必须被拒绝");
+        }
+        assert_eq!(parse_interval_sec(f64::NAN), None);
+        assert_eq!(parse_interval_sec(f64::INFINITY), None);
+        assert_eq!(parse_interval_sec(f64::NEG_INFINITY), None);
+        assert_eq!(parse_interval_sec(120.0), Some(120));
+        assert_eq!(parse_interval_sec(0.0), Some(0));
+    }
+
+    /// 配置复位不得破坏活跃订阅、在途重入闸门与 Once 完成事实。
+    #[test]
+    fn config_reset_preserves_runtime_subscription_and_gates() {
+        reset_for_test();
+        let subscription = subscribe(AGENT_SCREEN_WATCHDOG).expect("已注册");
+        let runtime = watchdog_runtime();
+        let guard = super::begin(AGENT_SCREEN_WATCHDOG).expect("订阅激活后可以开始一轮");
+        runtime.completed.store(true, Ordering::Relaxed);
+        super::apply_config(AGENT_SCREEN_WATCHDOG, Some(false), Some(7)).expect("合法配置");
+
+        super::reset_config_defaults();
+
+        assert!(
+            runtime.running.load(Ordering::Relaxed),
+            "订阅存活标志不得清除"
+        );
+        assert!(
+            runtime.subscribers.load(Ordering::Relaxed) > 0,
+            "订阅计数不得清除"
+        );
+        assert!(
+            runtime.completed.load(Ordering::Relaxed),
+            "Once 完成事实不得清除"
+        );
+        assert_eq!(
+            run_once(AGENT_SCREEN_WATCHDOG, || Ok(())),
+            TaskRunOutcome::Reentered,
+            "在途轮次的重入闸门不得被配置复位打开"
+        );
+        assert!(runtime.enabled.load(Ordering::Relaxed));
+        assert_eq!(runtime.interval_sec.load(Ordering::Relaxed), 1);
+        drop(guard);
+        runtime.completed.store(false, Ordering::Relaxed);
+        drop(subscription);
+        assert!(!runtime.running.load(Ordering::Relaxed));
     }
 }

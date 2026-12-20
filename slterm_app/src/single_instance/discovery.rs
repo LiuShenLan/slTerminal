@@ -58,6 +58,15 @@ pub(super) fn publish_at(path: &Path, record: EndpointRecord) -> io::Result<Disc
     })
 }
 
+/// 取得 OS 锁后立即清除上一实例残留的端点记录；不存在视为已清理。
+pub(super) fn clear_stale_at(path: &Path) -> io::Result<()> {
+    match std::fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error),
+    }
+}
+
 pub(super) fn read_at(path: &Path) -> io::Result<EndpointRecord> {
     let file = File::open(path)?;
     let mut contents = Vec::new();
@@ -370,6 +379,18 @@ mod tests {
         assert!(publish_at(&path, record(2)).is_err());
         drop(blocker);
         assert_eq!(read_at(&path).unwrap(), previous);
+    }
+
+    #[test]
+    fn clear_stale_removes_record_and_ignores_missing() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("endpoint.json");
+        super::clear_stale_at(&path).unwrap();
+        let _guard = publish_at(&path, record(123)).unwrap();
+        std::mem::forget(_guard);
+        assert!(path.exists());
+        super::clear_stale_at(&path).unwrap();
+        assert!(!path.exists());
     }
 
     #[test]

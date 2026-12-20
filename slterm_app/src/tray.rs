@@ -25,7 +25,7 @@
 //! - 托盘图标资产：当前无内嵌品牌图，退到中性灰占位圆盘；
 //!   资产落地后只在 [`brand_icon_pixels`] 一处接入,橙点像素管线不变。
 
-use std::sync::{Mutex, MutexGuard, OnceLock};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use crate::gpui_terminal::PaneId;
 
@@ -130,9 +130,16 @@ impl Shared {
 /// 或项目分持；写入与读取都走此锁，`shutdown` 触发线程退出并 join。
 static STATE: Mutex<Shared> = Mutex::new(Shared::new());
 
-/// 托盘点击回调。GPUI 主窗没有事件循环代理，回调必须在进程内安装一次；
-/// 附着于唯一托盘线程的生命周期，`shutdown` join 后不再投递。
-static GPUI_COMMAND: OnceLock<Box<dyn Fn(GpuiTrayCommand) + Send + Sync>> = OnceLock::new();
+type GpuiCommandCallback = Arc<dyn Fn(GpuiTrayCommand) + Send + Sync>;
+
+/// 托盘点击回调。GPUI 主窗没有事件循环代理；壳重启时覆盖旧壳回调。
+static GPUI_COMMAND: Mutex<Option<GpuiCommandCallback>> = Mutex::new(None);
+
+fn command_slot() -> MutexGuard<'static, Option<GpuiCommandCallback>> {
+    GPUI_COMMAND
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+}
 
 #[cfg(test)]
 type TestPush = (Vec<TrayAgent>, UiLanguage);
@@ -178,8 +185,10 @@ pub(crate) fn take_posts_for_test() -> Vec<u32> {
 }
 
 /// 装好命令回调。真正的托盘线程按需(首次启用)才起。
+///
+/// 同进程重启时覆盖旧壳回调，避免命令继续投往已销毁壳队列。
 pub(crate) fn init_gpui(on_command: impl Fn(GpuiTrayCommand) + Send + Sync + 'static) {
-    let _ = GPUI_COMMAND.set(Box::new(on_command));
+    *command_slot() = Some(Arc::new(on_command));
 }
 
 /// 开/关托盘图标(设置·高级)。开 = 保证线程在跑并 NIM_ADD;
@@ -258,6 +267,13 @@ pub(crate) fn shutdown() {
     win::shutdown();
 }
 
+/// 壳结束/进程内重启前复位进程级托盘状态：停线程、清回调与共享快照。
+pub(crate) fn reset_process_state_for_restart() {
+    shutdown();
+    *command_slot() = None;
+    *lock_state() = Shared::new();
+}
+
 fn post(message: u32) {
     #[cfg(test)]
     {
@@ -284,7 +300,8 @@ fn ensure_thread() {
 fn ensure_thread() {}
 
 fn send_command(command: GpuiTrayCommand) {
-    if let Some(callback) = GPUI_COMMAND.get() {
+    let callback = command_slot().clone();
+    if let Some(callback) = callback {
         callback(command);
     }
 }
@@ -466,24 +483,30 @@ mod win {
     use crate::i18n::Message;
 
     /// 托盘窗口句柄(isize 形态跨线程存取;0 = 线程未起或窗口未建)。
-    static HWND: AtomicIsize = AtomicIsize::new(0);
-    /// 托盘线程闸：通知区图标是进程单例，线程只能起一次；失败路径复位。
-    static THREAD_STARTED: AtomicBool = AtomicBool::new(false);
+    pub(super) static HWND: AtomicIsize = AtomicIsize::new(0);
+    /// 托盘线程闸：一次只允许一个托盘线程；退出清理时复位，允许重启。
+    pub(super) static THREAD_STARTED: AtomicBool = AtomicBool::new(false);
     /// 托盘窗口创建成功；失败或收尾时复位。
-    static WINDOW_READY: AtomicBool = AtomicBool::new(false);
+    pub(super) static WINDOW_READY: AtomicBool = AtomicBool::new(false);
     /// 图标已成功挂载到通知区；NIM_ADD 失败或删除后复位。
-    static ICON_MOUNTED: AtomicBool = AtomicBool::new(false);
+    pub(super) static ICON_MOUNTED: AtomicBool = AtomicBool::new(false);
     /// 收尾标志:窗口尚未建好就收到 shutdown 时,线程建完窗立刻退出。
-    static SHUTDOWN: AtomicBool = AtomicBool::new(false);
+    pub(super) static SHUTDOWN: AtomicBool = AtomicBool::new(false);
     /// 托盘线程句柄:收尾时 join,保证图标删干净后才回到进程退出路径。
     static THREAD: Mutex<Option<std::thread::JoinHandle<()>>> = Mutex::new(None);
+    /// 线程启停串行闸：ensure_thread 与 shutdown 互斥，避免建窗/收尾竞态。
+    static LIFECYCLE: Mutex<()> = Mutex::new(());
 
     fn thread_slot() -> MutexGuard<'static, Option<std::thread::JoinHandle<()>>> {
         THREAD.lock().unwrap_or_else(|error| error.into_inner())
     }
 
+    fn lifecycle_slot() -> MutexGuard<'static, ()> {
+        LIFECYCLE.lock().unwrap_or_else(|error| error.into_inner())
+    }
+
     pub(super) fn post(message: u32) {
-        let hwnd = HWND.load(Ordering::Acquire);
+        let hwnd = HWND.load(Ordering::SeqCst);
         if hwnd != 0 {
             // SAFETY: hwnd 由托盘线程发布且只在 WM_APP_SHUTDOWN 后失效;
             // PostMessageW 对已销毁窗口安全失败。
@@ -502,9 +525,16 @@ mod win {
     }
 
     pub(super) fn ensure_thread() {
-        if THREAD_STARTED.swap(true, Ordering::SeqCst) {
+        let _lifecycle = lifecycle_slot();
+        if THREAD_STARTED.load(Ordering::SeqCst) {
             return;
         }
+        if let Some(previous) = thread_slot().take() {
+            // 上一线程若建窗失败已自行清理；回收其已结束句柄后再重试。
+            let _ = previous.join();
+        }
+        THREAD_STARTED.store(true, Ordering::SeqCst);
+        SHUTDOWN.store(false, Ordering::SeqCst);
         match std::thread::Builder::new()
             .name("slterm-tray".into())
             .spawn(tray_thread)
@@ -518,6 +548,7 @@ mod win {
     }
 
     pub(super) fn shutdown() {
+        let _lifecycle = lifecycle_slot();
         SHUTDOWN.store(true, Ordering::SeqCst);
         post(WM_APP_SHUTDOWN);
         if let Some(handle) = thread_slot().take() {
@@ -525,6 +556,48 @@ mod win {
             // 进程退出(否则任务栏残影要等用户悬停才消失)。
             let _ = handle.join();
         }
+        // 无论线程是否起过/是否在竞态窗口退出，关闭返回后状态必须全清可重启。
+        reset_lifecycle_flags();
+    }
+
+    pub(super) fn reset_lifecycle_flags() {
+        HWND.store(0, Ordering::SeqCst);
+        WINDOW_READY.store(false, Ordering::SeqCst);
+        ICON_MOUNTED.store(false, Ordering::SeqCst);
+        SHUTDOWN.store(false, Ordering::SeqCst);
+        THREAD_STARTED.store(false, Ordering::SeqCst);
+    }
+
+    /// 托盘线程收尾守卫：任何返回路径都删图标、销毁窗口并复位共享状态。
+    pub(super) struct ThreadCleanup {
+        pub(super) hwnd: isize,
+    }
+
+    impl Drop for ThreadCleanup {
+        fn drop(&mut self) {
+            if self.hwnd != 0 {
+                remove_icon(self.hwnd as windows_sys::Win32::Foundation::HWND);
+                // SAFETY: hwnd 属于本线程且在 Drop 前未销毁。
+                unsafe {
+                    windows_sys::Win32::UI::WindowsAndMessaging::DestroyWindow(
+                        self.hwnd as windows_sys::Win32::Foundation::HWND,
+                    );
+                }
+            }
+            reset_lifecycle_flags();
+        }
+    }
+
+    /// 测试观测：返回 (hwnd, window_ready, icon_mounted, thread_started, shutdown)。
+    #[cfg(test)]
+    pub(super) fn lifecycle_snapshot_for_test() -> (isize, bool, bool, bool, bool) {
+        (
+            HWND.load(Ordering::SeqCst),
+            WINDOW_READY.load(Ordering::SeqCst),
+            ICON_MOUNTED.load(Ordering::SeqCst),
+            THREAD_STARTED.load(Ordering::SeqCst),
+            SHUTDOWN.load(Ordering::SeqCst),
+        )
     }
 
     // ─── 托盘线程 ────────────────────────────────────────────────────────
@@ -559,7 +632,7 @@ mod win {
         let class_name = wide("SltermTrayWindow");
         let window_title = wide(crate::brand::NAME);
         // SAFETY: 类名/实例句柄在调用期间有效;重复注册返回 0 也无妨——
-        // 单进程只会走到这里一次(THREAD_STARTED 闸)。
+        // 同一时刻只允许一个托盘线程(THREAD_STARTED 闸)。
         let hwnd = unsafe {
             let hinstance = GetModuleHandleW(std::ptr::null());
             let class = WNDCLASSW {
@@ -592,18 +665,19 @@ mod win {
                 std::ptr::null(),
             )
         };
+        let _cleanup = ThreadCleanup {
+            hwnd: hwnd as isize,
+        };
         if hwnd.is_null() {
             // 窗口创建失败必须复位闸门,让后续 set_enabled/init 重试;
             // 否则本进程内托盘入口永久缺失(静默启动下窗口已隐藏)。
-            THREAD_STARTED.store(false, Ordering::SeqCst);
-            WINDOW_READY.store(false, Ordering::Release);
             log::warn!("tray: CreateWindowExW failed; tray icon disabled (will retry)");
             return;
         }
-        HWND.store(hwnd as isize, Ordering::Release);
-        WINDOW_READY.store(true, Ordering::Release);
+        HWND.store(hwnd as isize, Ordering::SeqCst);
+        WINDOW_READY.store(true, Ordering::SeqCst);
 
-        // 建窗与 shutdown 竞态:shutdown 先到则不留图标直接退出。
+        // 建窗与 shutdown 竞态:shutdown 先到则经守卫清理窗口与状态后退出。
         if SHUTDOWN.load(Ordering::SeqCst) {
             return;
         }
@@ -627,11 +701,7 @@ mod win {
                 DispatchMessageW(&message);
             }
         }
-        // 线程退出后不得再声称可用；1 Hz 节拍可重新拉起。
-        HWND.store(0, Ordering::Release);
-        WINDOW_READY.store(false, Ordering::Release);
-        ICON_MOUNTED.store(false, Ordering::Release);
-        THREAD_STARTED.store(false, Ordering::SeqCst);
+        // 线程退出后由 ThreadCleanup 统一清理；1 Hz 节拍可重新拉起。
     }
 
     unsafe extern "system" fn tray_wnd_proc(
@@ -1069,6 +1139,62 @@ mod win {
     }
 }
 
+#[cfg(windows)]
+#[cfg(test)]
+mod lifecycle_tests {
+    use std::sync::atomic::Ordering;
+
+    use super::win::{
+        ICON_MOUNTED, SHUTDOWN, THREAD_STARTED, ThreadCleanup, WINDOW_READY,
+        lifecycle_snapshot_for_test, reset_lifecycle_flags, shutdown,
+    };
+
+    /// 任一返回路径的清理守卫必须复位全部标志（含 SHUTDOWN），允许重新起线程。
+    #[test]
+    fn thread_cleanup_resets_every_flag_and_allows_restart() {
+        reset_lifecycle_flags();
+        THREAD_STARTED.store(true, Ordering::SeqCst);
+        WINDOW_READY.store(true, Ordering::SeqCst);
+        ICON_MOUNTED.store(true, Ordering::SeqCst);
+        SHUTDOWN.store(true, Ordering::SeqCst);
+
+        // hwnd=0 覆盖「建窗失败 / 建窗后立即发现 SHUTDOWN」两类早退路径。
+        drop(ThreadCleanup { hwnd: 0 });
+        assert_eq!(
+            lifecycle_snapshot_for_test(),
+            (0, false, false, false, false),
+            "早退清理后 HWND/READY/ICON/STARTED/SHUTDOWN 必须全清"
+        );
+
+        // 清理后可以重新启动：STARTED 闸不再卡死。
+        assert!(
+            THREAD_STARTED
+                .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+                .is_ok(),
+            "清理后启动闸必须可重新取得"
+        );
+        reset_lifecycle_flags();
+    }
+
+    /// 即使没有真实线程，shutdown 返回后全部生命周期状态也必须归零。
+    #[test]
+    fn shutdown_clears_flags_without_a_running_thread() {
+        reset_lifecycle_flags();
+        // HWND 保持 0，post 不会触碰任何真实窗口。
+        THREAD_STARTED.store(true, Ordering::SeqCst);
+        WINDOW_READY.store(true, Ordering::SeqCst);
+        ICON_MOUNTED.store(true, Ordering::SeqCst);
+
+        shutdown();
+
+        assert_eq!(
+            lifecycle_snapshot_for_test(),
+            (0, false, false, false, false),
+            "shutdown 返回后不得残留窗口句柄或线程标志"
+        );
+    }
+}
+
 #[cfg(test)]
 mod tray_tests {
     use super::*;
@@ -1324,5 +1450,45 @@ mod tray_tests {
             "橙点中心必须是警示橙"
         );
         assert_eq!(&pixels[0..4], &before[0..4], "橙点不得波及左上角");
+    }
+    /// 进程内重启：覆盖命令回调、清空共享快照，命令只投往新壳。
+    #[test]
+    fn restart_rebinds_command_callback_and_resets_shared_state() {
+        use std::sync::{Arc, Mutex};
+
+        reset_process_state_for_restart();
+        let first = Arc::new(Mutex::new(Vec::<GpuiTrayCommand>::new()));
+        let first_seen = Arc::clone(&first);
+        init_gpui(move |command| first_seen.lock().unwrap().push(command));
+        send_command(GpuiTrayCommand::Focus(None));
+        assert_eq!(*first.lock().unwrap(), vec![GpuiTrayCommand::Focus(None)]);
+
+        let second = Arc::new(Mutex::new(Vec::<GpuiTrayCommand>::new()));
+        let second_seen = Arc::clone(&second);
+        init_gpui(move |command| second_seen.lock().unwrap().push(command));
+        set_enabled(true);
+        send_command(GpuiTrayCommand::Focus(Some(PaneId(3))));
+        assert_eq!(
+            *first.lock().unwrap(),
+            vec![GpuiTrayCommand::Focus(None)],
+            "旧壳回调不得再收到新壳命令"
+        );
+        assert_eq!(
+            *second.lock().unwrap(),
+            vec![GpuiTrayCommand::Focus(Some(PaneId(3)))]
+        );
+
+        reset_process_state_for_restart();
+        send_command(GpuiTrayCommand::Quit);
+        assert_eq!(first.lock().unwrap().len(), 1);
+        assert_eq!(second.lock().unwrap().len(), 1, "复位后回调必须清空");
+        assert!(!lock_state().enabled, "复位后共享状态回到缺省");
+        #[cfg(windows)]
+        assert_eq!(
+            win::lifecycle_snapshot_for_test(),
+            (0, false, false, false, false),
+            "复位后托盘线程生命周期状态全清"
+        );
+        reset_for_test();
     }
 }

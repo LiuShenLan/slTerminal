@@ -159,8 +159,8 @@ pub(crate) fn open_initial_window(cx: &mut App, initial: InitialWindowSpec) {
     let windows_for_icon = services.windows.clone();
     let result = cx.open_window(options, move |window, cx| {
         window.set_window_title(brand::NAME);
-        // HWND 发布单点:任务栏闪烁/进度经 facade 查询。
-        crate::windowing::focus::publish_window(window);
+        // HWND 发布单点:任务栏闪烁/进度经 facade 查询；票据随 AppRoot 销毁撤销。
+        let window_hwnd_ticket = crate::windowing::focus::publish_window(window);
         apply_window_icon(window, windows_for_icon.as_ref());
         // 系统关机/注销取消本次会话结束并投递统一关闭链；保存完成后进程退出。
         if let Some(hwnd) = crate::windowing::focus::published_hwnd() {
@@ -184,7 +184,15 @@ pub(crate) fn open_initial_window(cx: &mut App, initial: InitialWindowSpec) {
                 log::warn!("窗口最小尺寸守卫安装失败: {error}");
             }
         }
-        let root = cx.new(|cx| AppRoot::new(PanelIdAllocator::new(1), shell, services, cx));
+        let root = cx.new(|cx| {
+            AppRoot::new(
+                PanelIdAllocator::new(1),
+                shell,
+                services,
+                window_hwnd_ticket,
+                cx,
+            )
+        });
         let close_root = root.downgrade();
         window.on_window_should_close(cx, move |window, cx| {
             close_root

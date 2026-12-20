@@ -115,9 +115,12 @@ impl AppRoot {
     }
 
     /// 统一关闭 Completed：保留预约，下次启动执行安装。
-    pub(super) fn finish_update_install(&mut self) {
+    ///
+    /// 提升失败返回错误并已撤销预约与记录失败证据，绝静默吞掉。
+    pub(super) fn finish_update_install(&mut self) -> Result<(), String> {
         if let Some(guard) = self.update_install.take() {
-            guard.install_scheduled();
+            guard.install_scheduled()?;
         }
+        Ok(())
     }
 }

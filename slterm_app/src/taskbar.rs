@@ -202,6 +202,7 @@ impl TaskbarState {
         self.busy.clear();
         self.attention.clear();
         self.error.clear();
+        self.process_error.clear();
         if self.applied == TaskProgress::None {
             return None;
         }
@@ -620,5 +621,62 @@ mod taskbar_tests {
             state.observe(PaneId(1), TaskProgress::from_osc(5, Some(0))),
             Some(TaskProgress::None)
         );
+    }
+    /// clear 必须清空全部来源（含进程级错误）并返回清除边。
+    #[test]
+    fn clear_resets_every_source_including_process_errors() {
+        fn populate(state: &mut TaskbarState, kind: u8, pane: PaneId) {
+            match kind {
+                0 => {
+                    let _ = state.observe(pane, TaskProgress::Value(40));
+                }
+                1 => {
+                    let _ = state.apply_signal(TaskbarSignal::WorkStarted(pane));
+                }
+                2 => {
+                    let _ = state.apply_signal(TaskbarSignal::AttentionRaised(pane));
+                }
+                3 => {
+                    let _ = state.apply_signal(TaskbarSignal::ErrorRaised(pane));
+                }
+                _ => {
+                    let _ = state.apply_signal(TaskbarSignal::ProcessErrorRaised(
+                        ProcessErrorSource::CloseFailure,
+                    ));
+                    let _ = state.apply_signal(TaskbarSignal::ProcessErrorRaised(
+                        ProcessErrorSource::HookUninstall,
+                    ));
+                }
+            }
+        }
+        let pane = PaneId(7);
+        for kind in 0..5 {
+            let mut state = TaskbarState::new();
+            populate(&mut state, kind, pane);
+            assert_ne!(state.progress(), TaskProgress::None);
+            assert_eq!(state.clear(), Some(TaskProgress::None));
+            assert_eq!(state.progress(), TaskProgress::None, "清空后必须回到 None");
+            assert_eq!(state.clear(), None, "已清空后不再重复投递");
+        }
+        // 结构体字段穷举检查：新增集合字段必须同步纳入 clear。
+        let mut state = TaskbarState::new();
+        let _ = state.apply_signal(TaskbarSignal::ProcessErrorRaised(
+            ProcessErrorSource::CloseFailure,
+        ));
+        let TaskbarState {
+            current,
+            busy,
+            attention,
+            error,
+            process_error,
+            applied,
+        } = &mut state;
+        assert!(process_error.contains(&ProcessErrorSource::CloseFailure));
+        current.take();
+        busy.clear();
+        attention.clear();
+        error.clear();
+        process_error.clear();
+        *applied = TaskProgress::None;
     }
 }

@@ -272,7 +272,7 @@ fn update_install_uses_close_guard() {
 
     // 关闭完成：待定预约原子提升为确认预约，删除待定文件。
     let guard = UpdateInstallGuard::arm(root.path(), &asset).unwrap();
-    guard.install_scheduled();
+    guard.install_scheduled().unwrap();
     let armed: UpdateAsset =
         serde_json::from_slice(&std::fs::read(&confirmed_path).unwrap()).unwrap();
     assert_eq!(armed, asset);
@@ -505,4 +505,143 @@ fn fake_release_server_full_chain_rehearsal_is_green() {
     // 经代理的检查请求记录内层路径;直连的下载请求记录完整来源路径。
     assert!(requests[0].contains("/latest"), "{requests:?}");
     assert!(requests[1].contains(&asset.name), "{requests:?}");
+}
+
+fn versioned_asset(version: &str, body: &[u8]) -> UpdateAsset {
+    let name = format!("slTerminal-v{version}-windows-x64-setup.exe");
+    UpdateAsset {
+        version: version.to_owned(),
+        url: format!(
+            "{}v{version}/{name}",
+            crate::update_check::RELEASE_DOWNLOAD_PREFIX
+        ),
+        name,
+        size: Some(body.len() as u64),
+        digest: Some(
+            Sha256::digest(body)
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect(),
+        ),
+    }
+}
+
+/// 发现与计划安装共享版本策略：降级资产在 arm/prepare/启动预约均被拒绝且零持久残留。
+#[test]
+fn install_planning_paths_reject_downgrade_versions_without_persistent_residue() {
+    let root = tempfile::tempdir().unwrap();
+    let body = b"MZolder version policy fixture";
+    let older = versioned_asset("0.2.0", body);
+    stage_ready_package(root.path(), &older, body);
+    assert!(matches!(
+        status(&older),
+        crate::update_download::DownloadStatus::Ready { .. }
+    ));
+    let (paths, _) = fixture_paths(root.path());
+    let pending = root.path().join("updates/install-pending.json");
+    let confirmed = root.path().join("updates/install-next.json");
+
+    assert!(
+        UpdateInstallGuard::arm(root.path(), &older).is_err(),
+        "降级版本不得写出待定预约"
+    );
+    assert!(!pending.exists());
+    assert!(!confirmed.exists());
+
+    assert!(
+        prepare_with(&older, paths.clone(), spawn_fake_helper).is_err(),
+        "降级版本不得进入 handoff 准备"
+    );
+    assert!(
+        !root.path().join("updates/last-handoff.json").exists(),
+        "版本策略拒绝不得留下 handoff 指针"
+    );
+    assert!(
+        !root.path().join("updates/handoffs").exists(),
+        "版本策略拒绝不得创建事务目录"
+    );
+
+    // 已落盘的旧确认预约在启动时被策略拒绝并立即失效。
+    crate::atomic_file::write(&confirmed, &serde_json::to_vec(&older).unwrap()).unwrap();
+    assert!(!apply_scheduled_at(&paths));
+    assert_eq!(std::fs::read_to_string(&confirmed).unwrap(), "null");
+    assert!(
+        !root.path().join("updates/handoffs").exists(),
+        "策略拒绝不得启动 helper"
+    );
+}
+
+/// 未确认待定文件清理先于 PreparePaths 解析：路径失败也不残留待定预约。
+#[test]
+fn pending_reservation_clears_before_prepare_paths_failure() {
+    let root = tempfile::tempdir().unwrap();
+    let updates = root.path().join("updates");
+    std::fs::create_dir_all(&updates).unwrap();
+    let pending = updates.join("install-pending.json");
+    std::fs::write(&pending, b"{}").unwrap();
+
+    let applied = apply_scheduled_with(root.path(), || Err("injected path failure".into()));
+
+    assert!(!applied);
+    assert!(
+        !pending.exists(),
+        "PreparePaths 失败路径同样必须清理待定预约"
+    );
+}
+
+/// 外部托管渠道早退同样清理待定与确认文件，不让确认授权跨启动滞留。
+#[test]
+fn externally_managed_startup_clears_pending_and_consumes_confirmed() {
+    let root = tempfile::tempdir().unwrap();
+    let body = b"MZexternally managed fixture";
+    let asset = versioned_asset("1.6.0", body);
+    let (paths, _) = fixture_paths(root.path());
+    let updates = root.path().join("updates");
+    std::fs::create_dir_all(&updates).unwrap();
+    let pending = updates.join("install-pending.json");
+    let confirmed = updates.join("install-next.json");
+    std::fs::write(&pending, b"{}").unwrap();
+    crate::atomic_file::write(&confirmed, &serde_json::to_vec(&asset).unwrap()).unwrap();
+
+    let applied = apply_scheduled_at_with_distribution(
+        &paths,
+        crate::platform::distribution::Distribution::Scoop,
+    );
+
+    assert!(!applied);
+    assert!(!pending.exists(), "外部托管启动仍必须清理待定预约");
+    assert_eq!(
+        std::fs::read_to_string(&confirmed).unwrap(),
+        "null",
+        "外部托管启动必须消费确认文件"
+    );
+    assert!(!updates.join("handoffs").exists());
+}
+
+/// 提升确认预约失败必须报错、撤销预约并持久记录安装失败证据。
+#[test]
+fn install_scheduled_failure_releases_reservation_and_records_failure() {
+    let root = tempfile::tempdir().unwrap();
+    let body = b"MZpromotion failure fixture";
+    let asset = installer_asset(body);
+    stage_ready_package(root.path(), &asset, body);
+    let guard = UpdateInstallGuard::arm(root.path(), &asset).unwrap();
+    let pending = root.path().join("updates/install-pending.json");
+    let confirmed = root.path().join("updates/install-next.json");
+    // 用同名目录阻塞原子替换，注入提升失败。
+    std::fs::create_dir_all(&confirmed).unwrap();
+    assert!(pending.is_file());
+
+    let error = guard.install_scheduled().unwrap_err();
+
+    assert!(!error.is_empty());
+    assert!(!pending.exists(), "提升失败必须解除待定预约");
+    assert!(!confirmed.is_file(), "提升失败不得留下确认文件");
+    let (loaded_asset, loaded_status) =
+        crate::update_download::cache::load_at(root.path()).expect("失败证据必须持久化");
+    assert_eq!(loaded_asset, asset);
+    assert!(matches!(
+        loaded_status,
+        crate::update_download::DownloadStatus::InstallFailed(_)
+    ));
 }

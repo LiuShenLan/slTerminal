@@ -19,7 +19,7 @@
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, OnceLock, mpsc};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, mpsc};
 use std::time::{Duration, Instant};
 
 use crate::gpui_terminal::PaneId;
@@ -745,11 +745,10 @@ pub(crate) fn reset_windows_integration_for_test() {
     *WINDOWS_INTEGRATION
         .lock()
         .unwrap_or_else(|error| error.into_inner()) = None;
-    reset_taskbar_for_test();
+    reset_taskbar_state();
 }
 
-#[cfg(test)]
-fn reset_taskbar_for_test() {
+fn reset_taskbar_state() {
     *TASKBAR_STATE
         .lock()
         .unwrap_or_else(|error| error.into_inner()) = None;
@@ -892,16 +891,46 @@ pub(crate) fn foreground_for_test() -> bool {
 
 // ─── toast 激活回窗 ──────────────────────────────────────────────────────
 
-static GPUI_ACTIVATION: OnceLock<mpsc::SyncSender<SltermShellEvent>> = OnceLock::new();
+static GPUI_ACTIVATION: Mutex<Option<mpsc::SyncSender<SltermShellEvent>>> = Mutex::new(None);
+
+fn activation_slot() -> MutexGuard<'static, Option<mpsc::SyncSender<SltermShellEvent>>> {
+    GPUI_ACTIVATION
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner())
+}
+
+fn activation_sender() -> Option<mpsc::SyncSender<SltermShellEvent>> {
+    activation_slot().clone()
+}
 
 /// 壳启动早期一次:toast 点击/动作按钮经此回投进程内事件队列。
+///
+/// 同进程重启时覆盖旧壳发送端，旧通道随之失效。
 pub(crate) fn init_gpui_activation(sender: mpsc::SyncSender<SltermShellEvent>) {
-    let _ = GPUI_ACTIVATION.set(sender);
+    *activation_slot() = Some(sender);
+}
+
+/// 壳结束/进程内重启前复位进程级通知状态，使下一次启动从干净态重建。
+pub(crate) fn reset_process_state_for_restart() {
+    *activation_slot() = None;
+    FOREGROUND.store(false, Ordering::Relaxed);
+    if let Some(funnel) = FUNNEL.get() {
+        *funnel.lock().unwrap_or_else(|poison| poison.into_inner()) = Funnel::new();
+    }
+    *IN_APP_NOTICES
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner()) = InAppStore {
+        next_id: 1,
+        notices: Vec::new(),
+    };
+    reset_taskbar_state();
+    *WINDOWS_INTEGRATION
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner()) = None;
 }
 
 fn application_activation(pane_id: Option<PaneId>) -> Option<ToastActivation> {
-    GPUI_ACTIVATION.get().map(|sender| {
-        let sender = sender.clone();
+    activation_sender().map(|sender| {
         Arc::new(move || {
             crate::app_shell::try_send_shell_event(
                 &sender,
@@ -948,7 +977,7 @@ pub(crate) fn deliver_startup_summary(notification: &Notification, cx: &App) {
     deliver_with(notification, PaneId(0), None, true, cx);
 }
 
-/// 运行期进程级提示：前台聚焦时保持安静，但应用内保留与任务栏错误态照常。
+/// 运行期进程级提示：前台聚焦时只记应用内保留面，不投递任务栏信号或系统通知。
 pub(crate) fn deliver_process_alert(notification: &Notification, cx: &App) {
     deliver_with(notification, PaneId(0), None, false, cx);
 }
@@ -966,6 +995,9 @@ pub(crate) fn deliver_gpui_with_choices(
     deliver_with(notification, pane_id, confirmation, false, cx);
 }
 
+/// 漏斗节流状态；进程级单例，壳重启时整体重置。
+static FUNNEL: OnceLock<Mutex<Funnel>> = OnceLock::new();
+
 fn deliver_with(
     notification: &Notification,
     pane_id: PaneId,
@@ -973,7 +1005,6 @@ fn deliver_with(
     startup_summary: bool,
     cx: &App,
 ) {
-    static FUNNEL: OnceLock<Mutex<Funnel>> = OnceLock::new();
     let mut funnel = FUNNEL
         .get_or_init(|| Mutex::new(Funnel::new()))
         .lock()
@@ -982,11 +1013,12 @@ fn deliver_with(
     record_in_app(notification);
     let request = confirmation.as_ref().map(|confirmation| confirmation.0);
     let switches = delivery_switches(cx);
+    let focused = foreground();
     let plan = if startup_summary {
         funnel.plan_startup_with_switches(
             notification,
             pane_id,
-            foreground(),
+            focused,
             request,
             switches,
             Instant::now(),
@@ -995,7 +1027,7 @@ fn deliver_with(
         funnel.plan_with_switches(
             notification,
             pane_id,
-            foreground(),
+            focused,
             request,
             switches,
             Instant::now(),
@@ -1003,9 +1035,11 @@ fn deliver_with(
     };
     drop(funnel);
     let hwnd = crate::windowing::focus::window_hwnd(cx);
-    // 任务栏状态与桌面/任务栏闪烁开关独立:类别决定优先级,开关只管投递通道。
-    for signal in taskbar_signals(notification, pane_id) {
-        apply_taskbar_signal(signal, hwnd);
+    // 聚焦门控覆盖任务栏信号与状态变化；启动汇总豁免。应用内保留面已先记录。
+    if startup_summary || !focused {
+        for signal in taskbar_signals(notification, pane_id) {
+            apply_taskbar_signal(signal, hwnd);
+        }
     }
     if plan.flash {
         // 闪烁先行:节流只挡系统 toast,不挡任务栏提示。
@@ -1024,7 +1058,7 @@ fn deliver_with(
     );
     let actions = confirmation
         .and_then(|(_, labels)| {
-            let sender = GPUI_ACTIVATION.get()?.clone();
+            let sender = activation_sender()?;
             Some(
                 labels
                     .into_iter()
@@ -1633,5 +1667,95 @@ mod notification_tests {
             turn_issue_text(AiTurnOutcome::Unknown, None, UiLanguage::ZhCn),
             "回合结束。"
         );
+    }
+    /// 聚焦门控覆盖任务栏：聚焦投递零任务栏调用且不改任务栏状态，启动汇总豁免。
+    #[cfg(feature = "gpui-test-support")]
+    #[gpui::test]
+    fn focused_delivery_suppresses_taskbar_signals_but_keeps_in_app_notice(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::platform::windows_integration::FakeWindowsIntegration;
+        use crate::taskbar::TaskProgress;
+
+        reset_in_app_notices_for_test();
+        reset_windows_integration_for_test();
+        let windows = Arc::new(FakeWindowsIntegration::default());
+        install_windows_integration(windows.clone());
+        let error = Notification::TypedProcessAlert {
+            text: "focused-alert".to_owned(),
+            severity: AlertSeverity::Error,
+            source: crate::taskbar::ProcessErrorSource::CloseFailure,
+        };
+
+        set_foreground(true);
+        cx.update(|cx| deliver_process_alert(&error, cx));
+        assert!(
+            windows.take_taskbar_progress().is_empty(),
+            "聚焦时任务栏进度零投递"
+        );
+        assert_eq!(
+            crate::notify::taskbar_progress_for_test(),
+            TaskProgress::None,
+            "聚焦时任务栏状态也不得改变"
+        );
+        assert_eq!(
+            drain_in_app_notices().len(),
+            1,
+            "应用内保留面仍记录进程级提示"
+        );
+
+        cx.update(|cx| deliver_gpui(&ai_issue(None, AiTurnOutcome::Failed), PaneId(9), cx));
+        assert!(
+            windows.take_taskbar_progress().is_empty(),
+            "聚焦时普通通知同样零任务栏投递"
+        );
+
+        // 启动汇总豁免前台门控，任务栏信号照常仲裁。
+        cx.update(|cx| deliver_with(&error, PaneId(0), None, true, cx));
+        assert_eq!(
+            windows.take_taskbar_progress(),
+            vec![TaskProgress::Error(None)],
+            "启动汇总不受前台门控限制"
+        );
+
+        reset_windows_integration_for_test();
+        let windows = Arc::new(FakeWindowsIntegration::default());
+        install_windows_integration(windows.clone());
+        set_foreground(false);
+        cx.update(|cx| deliver_gpui(&ai_issue(None, AiTurnOutcome::Failed), PaneId(10), cx));
+        assert_eq!(
+            windows.take_taskbar_progress(),
+            vec![TaskProgress::Error(None)],
+            "失焦后通知照常驱动任务栏"
+        );
+        reset_in_app_notices_for_test();
+        reset_windows_integration_for_test();
+    }
+    /// 进程内重启：再次初始化覆盖旧壳发送端，复位后静态状态清空可重建。
+    #[test]
+    fn restart_rebinds_activation_and_resets_process_state() {
+        reset_process_state_for_restart();
+        let (old_tx, old_rx) = mpsc::sync_channel(4);
+        init_gpui_activation(old_tx);
+        let (new_tx, new_rx) = mpsc::sync_channel(4);
+        init_gpui_activation(new_tx);
+
+        let activation = application_activation(None).expect("新壳激活回调必须存在");
+        activation();
+        assert!(old_rx.try_recv().is_err(), "旧壳通道不得继续接收新壳回调");
+        assert!(matches!(
+            new_rx.try_recv(),
+            Ok(SltermShellEvent::NotificationFocus(None))
+        ));
+
+        set_foreground(true);
+        reset_process_state_for_restart();
+        assert!(!foreground());
+        assert!(
+            application_activation(None).is_none(),
+            "复位后旧发送端必须清空"
+        );
+        let _ = new_rx.try_recv();
+        reset_process_state_for_restart();
     }
 }

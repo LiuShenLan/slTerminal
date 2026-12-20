@@ -2,6 +2,7 @@
 //!
 //! 本模块不提供快照、事件流或远程控制能力。
 
+mod auth;
 mod client;
 mod credentials;
 mod discovery;

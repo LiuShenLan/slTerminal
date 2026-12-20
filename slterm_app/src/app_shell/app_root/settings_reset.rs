@@ -79,7 +79,7 @@ impl AppRoot {
             &[(slterm_settings::keys::BACKGROUND_TASKS_SEGMENT, Value::Null)],
             now,
         );
-        crate::background_tasks::reset_defaults();
+        crate::background_tasks::reset_config_defaults();
         if !changed {
             return;
         }

@@ -454,17 +454,41 @@ fn checksum_from_release_body(body: &str, asset_name: &str) -> Option<String> {
 
 /// 发现与计划安装共用同一版本策略。演练通道允许同版本重装,但永不降级。
 pub(crate) fn can_install_version(latest: &str) -> Result<bool, String> {
-    #[allow(unused_mut)]
-    let mut rehearsal = false;
-    #[cfg(any(test, feature = "update-test-source"))]
-    {
-        rehearsal = rehearsal || test_source::origin()?.is_some();
-    }
     Ok(version_is_installable(
         latest,
         env!("CARGO_PKG_VERSION"),
-        rehearsal,
+        rehearsal_mode()?,
     ))
+}
+
+fn rehearsal_mode() -> Result<bool, String> {
+    #[cfg(any(test, feature = "update-test-source"))]
+    {
+        Ok(test_source::origin()?.is_some())
+    }
+    #[cfg(not(any(test, feature = "update-test-source")))]
+    {
+        Ok(false)
+    }
+}
+
+/// 计划安装侧的版本策略闸门：与发现侧共享同一策略，拒绝降级与早于安装基。
+pub(crate) fn ensure_installable_version(latest: &str) -> Result<(), String> {
+    ensure_installable_version_against(latest, env!("CARGO_PKG_VERSION"), rehearsal_mode()?)
+}
+
+fn ensure_installable_version_against(
+    latest: &str,
+    current: &str,
+    rehearsal: bool,
+) -> Result<(), String> {
+    if requires_manual_reinstall(current) {
+        return Err("当前安装早于首个安装器版本，需手动重新安装更新".to_owned());
+    }
+    if !version_is_installable(latest, current, rehearsal) {
+        return Err(format!("版本 {latest} 不高于当前版本，拒绝安装"));
+    }
+    Ok(())
 }
 
 fn version_is_installable(latest: &str, current: &str, rehearsal: bool) -> bool {
@@ -734,5 +758,25 @@ mod update_check_tests {
                 .is_none()
         );
         assert!(assets::from_checksums("1.9.1", &entry).is_none());
+    }
+    #[test]
+    fn install_version_policy_blocks_downgrade_and_pre_inno_base() {
+        assert!(super::ensure_installable_version_against("1.6.0", "0.3.0", false).is_ok());
+        assert!(
+            super::ensure_installable_version_against("0.2.0", "0.3.0", false).is_err(),
+            "降级必须拒绝"
+        );
+        assert!(
+            super::ensure_installable_version_against("0.3.0", "0.3.0", false).is_err(),
+            "非演练禁止同版本重装"
+        );
+        assert!(
+            super::ensure_installable_version_against("0.3.0", "0.3.0", true).is_ok(),
+            "演练允许同版本重装"
+        );
+        assert!(
+            super::ensure_installable_version_against("9.9.9", "0.2.9", false).is_err(),
+            "早于首个 Inno 安装基必须要求手动重装"
+        );
     }
 }
