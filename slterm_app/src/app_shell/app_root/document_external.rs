@@ -646,13 +646,10 @@ impl AppRoot {
     ) -> bool {
         // 当前代次必须读进程级单源；恒零会让真实授权代次下的回投全部误判失权。
         let current = crate::app_shell::authorization::current_generation();
-        DocumentExternalService::authorize(
-            request,
-            location.canonical_path(),
-            location,
-            grants,
-            current,
-        )
+        let lexical = location
+            .lexical_path()
+            .unwrap_or_else(|| location.canonical_path());
+        DocumentExternalService::authorize(request, lexical, location, grants, current)
     }
 
     /// 保留当前位置与在途目标；只有没有更新 pending 时才保留最近目标。

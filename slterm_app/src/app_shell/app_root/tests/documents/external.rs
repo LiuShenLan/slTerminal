@@ -1457,3 +1457,106 @@ fn markdown_shared_save_defers_external_relocation_without_losing_text(
     );
     assert!(root.read_with(cx, |root, _| root.documents.session(document).unwrap().is_dirty()));
 }
+
+#[gpui::test]
+fn junction_document_external_refresh_and_rename_keep_link_origin(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let project_path = temp.path().join("project");
+    let outside_path = temp.path().join("outside");
+    std::fs::create_dir(&project_path).unwrap();
+    std::fs::create_dir(&outside_path).unwrap();
+    let outside_file = outside_path.join("note.txt");
+    std::fs::write(&outside_file, "old").unwrap();
+    let linked = project_path.join("linked");
+    let status = std::process::Command::new("cmd.exe")
+        .args(["/C", "mklink", "/J"])
+        .arg(&linked)
+        .arg(&outside_path)
+        .status()
+        .unwrap();
+    assert!(status.success(), "Windows 必须能创建临时目录 junction");
+    let (root, mut window, _) = open_root(cx);
+    add_project(&root, &mut window, PROJECT_A, project_path.to_str().unwrap());
+    let lexical = CanonicalPath::new(project_path.join("linked/note.txt")).unwrap();
+    open_document(&root, &mut window, PROJECT_A, GROUP_A, lexical);
+    let (document, editor) = root.read_with(cx, |root, cx| {
+        let project = root.projects[&project_id(PROJECT_A)].read(cx);
+        let panel = project
+            .panels
+            .values()
+            .find_map(|panel| panel.editor().map(|editor| (panel.id, editor.clone())))
+            .unwrap();
+        let document = match project.panels[&panel.0].view_key {
+            ViewKey::Editor { document_id, .. } => document_id,
+            _ => panic!("链接文件必须安装 Editor"),
+        };
+        (document, panel.1)
+    });
+    root.read_with(cx, |root, _| {
+        let location = root.documents.session(document).unwrap().location();
+        assert!(location.link_origin().is_some());
+        assert!(location.lexical_path().is_some());
+    });
+    let canonical_source = dunce::canonicalize(&outside_file).unwrap();
+    let (_sender, receiver) = std::sync::mpsc::sync_channel(64);
+    window.update(|window, cx| {
+        root.update(cx, |root, cx| {
+            root.start_shell_event_pump(receiver, window.window_handle(), cx);
+        });
+    });
+    wait_for_document_watch(&root, cx, &canonical_source);
+
+    std::fs::write(&canonical_source, "new").unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while editor.read_with(cx, |view, _| view.input_text_for_test()) != "new" {
+        if root.read_with(cx, |root, _| {
+            root.documents
+                .session(document)
+                .is_some_and(|session| session.is_read_revoked())
+        }) {
+            break;
+        }
+        window
+            .executor()
+            .advance_clock(std::time::Duration::from_millis(121));
+        window.run_until_parked();
+        assert!(std::time::Instant::now() < deadline, "链接文档外部修改未重载");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert!(!root.read_with(cx, |root, _| {
+        root.documents
+            .session(document)
+            .unwrap()
+            .is_read_revoked()
+    }));
+    assert_eq!(
+        editor.read_with(cx, |view, _| view.input_text_for_test()),
+        "new"
+    );
+    root.read_with(cx, |root, _| {
+        let location = root.documents.session(document).unwrap().location();
+        assert!(location.link_origin().is_some(), "重载必须保留链接来源");
+        assert!(location.lexical_path().is_some(), "重载必须保留词法入口");
+    });
+
+    let canonical_target = outside_path.join("renamed.txt");
+    std::fs::rename(&canonical_source, &canonical_target).unwrap();
+    wait_for_document_relocation(&root, &mut window, cx, document, &canonical_target);
+    root.read_with(cx, |root, _| {
+        let session = root.documents.session(document).unwrap();
+        assert!(!session.is_read_revoked(), "链接内改名不得误判失权");
+        let location = session.location();
+        assert_eq!(
+            location.canonical_path().as_path(),
+            dunce::canonicalize(&canonical_target).unwrap()
+        );
+        assert!(location.link_origin().is_some());
+        assert_eq!(
+            location
+                .lexical_path()
+                .and_then(|lexical| lexical.as_path().file_name())
+                .and_then(|name| name.to_str()),
+            Some("renamed.txt")
+        );
+    });
+}

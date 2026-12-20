@@ -87,8 +87,7 @@ impl DocumentExternalService {
                 ));
             }
             Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
-                let location =
-                    ResolvedPath::new(lexical.clone(), request.location().file_identity());
+                let location = attempted_location(&request);
                 return Ok(DocumentExternalResult::from(
                     DocumentExternalChange::ReadRevoked { request, location },
                 ));
@@ -103,7 +102,11 @@ impl DocumentExternalService {
                 },
             ));
         }
-        let document = match Document::load(resolved.canonical_path().as_path()) {
+        let requested_encoding = request.metadata().encoding.encoding;
+        let document = match Document::load_with_encoding(
+            resolved.canonical_path().as_path(),
+            Some(requested_encoding),
+        ) {
             Ok(document) => document,
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
                 return Ok(DocumentExternalResult::from(
@@ -129,7 +132,7 @@ impl DocumentExternalService {
         if document.total_bytes > slterm_document::EDITABLE_LIMIT_BYTES {
             let paged = match super::paged_document::PagedDocument::open(
                 &resolved,
-                Some(document.encoding.encoding),
+                Some(requested_encoding),
             ) {
                 Ok(paged) => Arc::new(paged),
                 Err(error) if error.kind() == io::ErrorKind::NotFound => {
@@ -173,7 +176,7 @@ impl DocumentExternalService {
                     encoding: document.encoding.clone(),
                     read_only: document.read_only,
                 },
-                location: document.location().clone(),
+                location: resolved.clone(),
                 new_state: slterm_document::TextStateId::from_uuid(Uuid::now_v7())
                     .expect("系统生成的 TextStateId 必须为 v7"),
             },
@@ -187,7 +190,11 @@ impl DocumentExternalService {
         grants: &[PathGrant],
         current_authorization_generation: u64,
     ) -> io::Result<Option<DocumentExternalResult>> {
-        let lexical = request.location().canonical_path().clone();
+        let lexical = request
+            .location()
+            .lexical_path()
+            .unwrap_or_else(|| request.location().canonical_path())
+            .clone();
         let result = self.read(request, &lexical, grants, current_authorization_generation)?;
         let unchanged = match &result.change {
             DocumentExternalChange::Reload {
@@ -229,6 +236,39 @@ impl DocumentExternalService {
             .map(|result| result.change))
     }
 
+    /// 外部改名沿用原词法父链；只有新目标仍经同一链接入口可达时才保留该入口。
+    fn relocate_lexical(
+        &self,
+        request: &DocumentExternalRequest,
+        target: &CanonicalPath,
+    ) -> CanonicalPath {
+        let Some(lexical) = request.location().lexical_path() else {
+            return target.clone();
+        };
+        let canonical = request.location().canonical_path();
+        if lexical == canonical {
+            return target.clone();
+        }
+        let (Some(lexical_parent), Some(canonical_parent)) =
+            (lexical.as_path().parent(), canonical.as_path().parent())
+        else {
+            return target.clone();
+        };
+        let Ok(relative) = target.as_path().strip_prefix(canonical_parent) else {
+            return target.clone();
+        };
+        let Ok(candidate) = CanonicalPath::new(lexical_parent.join(relative)) else {
+            return target.clone();
+        };
+        if &candidate == target {
+            return candidate;
+        }
+        match self.resolver.resolve(&candidate) {
+            Ok(resolved) if resolved.canonical_path() == target => candidate,
+            _ => target.clone(),
+        }
+    }
+
     /// 外部改名按请求捕获的身份与磁盘基线重绑；正文比较不读取前台 Registry。
     pub(crate) fn relocate(
         &self,
@@ -237,8 +277,9 @@ impl DocumentExternalService {
         grants: &[PathGrant],
         current_authorization_generation: u64,
     ) -> io::Result<DocumentExternalResult> {
+        let lexical = self.relocate_lexical(&request, target);
         let DocumentExternalResult { change, paged } =
-            self.read(request, target, grants, current_authorization_generation)?;
+            self.read(request, &lexical, grants, current_authorization_generation)?;
         let change = match change {
             DocumentExternalChange::Reload {
                 request,
@@ -273,6 +314,20 @@ impl DocumentExternalService {
         };
         Ok(DocumentExternalResult { change, paged })
     }
+}
+
+fn attempted_location(request: &DocumentExternalRequest) -> ResolvedPath {
+    let mut location = ResolvedPath::new(
+        request.location().canonical_path().clone(),
+        request.location().file_identity(),
+    );
+    if let Some(lexical) = request.location().lexical_path() {
+        location = location.with_lexical(lexical.clone());
+    }
+    if let Some(origin) = request.location().link_origin() {
+        location = location.with_link_origin(origin.clone());
+    }
+    location
 }
 
 fn content_matches_request(request: &DocumentExternalRequest, content: &DocumentBody) -> bool {
@@ -736,5 +791,265 @@ mod tests {
         assert_eq!(session.text().unwrap().to_string(), "draft");
         assert!(session.external_conflict().is_some());
         assert!(dirty.begin_save(opened.id, 0).is_ok());
+    }
+
+    fn create_junction(link: &std::path::Path, target: &std::path::Path) {
+        let status = std::process::Command::new("cmd.exe")
+            .args(["/C", "mklink", "/J"])
+            .arg(link)
+            .arg(target)
+            .status()
+            .unwrap();
+        assert!(status.success(), "Windows 必须能创建临时目录 junction");
+    }
+
+    fn open_with_encoding(
+        registry: &mut DocumentRegistry,
+        root: &CanonicalPath,
+        path: &CanonicalPath,
+        encoding: slterm_document::DocumentEncoding,
+    ) -> slterm_document::DocumentId {
+        let service = DocumentOpenService::default();
+        let resolved = service.resolve_with_grants(root, path, &[]).unwrap();
+        let loaded = service.load(resolved, Some(encoding)).unwrap();
+        DocumentOpenService::register_with_preferred(registry, loaded, None)
+            .unwrap()
+            .id
+    }
+
+    fn gbk_bytes(text: &str) -> Vec<u8> {
+        slterm_document::TextEncoding {
+            encoding: slterm_document::DocumentEncoding::Gbk,
+            bom: false,
+            line_ending: slterm_document::LineEnding::Lf,
+            trailing_newline: true,
+        }
+        .encode(text)
+        .unwrap()
+    }
+
+    #[test]
+    fn link_refresh_and_rename_preserve_lexical_origin_and_authorization() {
+        let temp = tempfile::tempdir().unwrap();
+        let project_path = temp.path().join("project");
+        let outside_path = temp.path().join("outside");
+        std::fs::create_dir(&project_path).unwrap();
+        std::fs::create_dir(&outside_path).unwrap();
+        let outside_file = outside_path.join("note.txt");
+        std::fs::write(&outside_file, "old").unwrap();
+        let linked = project_path.join("linked");
+        create_junction(&linked, &outside_path);
+
+        let root = CanonicalPath::new(dunce::canonicalize(&project_path).unwrap()).unwrap();
+        let lexical = CanonicalPath::new(project_path.join("linked/note.txt")).unwrap();
+        let mut registry = DocumentRegistry::new();
+        let opened = DocumentOpenService::default()
+            .open(&mut registry, &root, &lexical)
+            .unwrap();
+        let grants = [PathGrant::project_root(root.clone())];
+        {
+            let location = registry.session(opened.id).unwrap().location();
+            assert_eq!(
+                location.canonical_path().as_path(),
+                dunce::canonicalize(&outside_file).unwrap()
+            );
+            assert_eq!(location.lexical_path(), Some(&lexical));
+            assert!(location.link_origin().is_some());
+        }
+
+        std::fs::write(&outside_file, "new").unwrap();
+        let change = DocumentExternalService::default()
+            .refresh(&registry, opened.id, &grants, 0)
+            .unwrap()
+            .unwrap();
+        assert!(matches!(change, DocumentExternalChange::Reload { .. }));
+        registry.apply_external(change, Instant::now()).unwrap();
+        let session = registry.session(opened.id).unwrap();
+        assert!(!session.is_read_revoked());
+        assert_eq!(session.text().unwrap().to_string(), "new");
+        assert_eq!(session.location().lexical_path(), Some(&lexical));
+        assert!(session.location().link_origin().is_some());
+        assert!(
+            DocumentExternalService::default()
+                .refresh(&registry, opened.id, &grants, 0)
+                .unwrap()
+                .is_none()
+        );
+
+        let target_path = outside_path.join("renamed.txt");
+        std::fs::rename(&outside_file, &target_path).unwrap();
+        let request = registry.external_request(opened.id, 0).unwrap();
+        let change = DocumentExternalService::default()
+            .relocate(
+                request,
+                &CanonicalPath::new(&target_path).unwrap(),
+                &grants,
+                0,
+            )
+            .unwrap()
+            .change;
+        assert!(matches!(change, DocumentExternalChange::Relocated { .. }));
+        registry.apply_external(change, Instant::now()).unwrap();
+        let expected_lexical = CanonicalPath::new(project_path.join("linked/renamed.txt")).unwrap();
+        let session = registry.session(opened.id).unwrap();
+        assert_eq!(session.location().lexical_path(), Some(&expected_lexical));
+        assert!(session.location().link_origin().is_some());
+        assert_eq!(
+            session.location().canonical_path().as_path(),
+            dunce::canonicalize(&target_path).unwrap()
+        );
+
+        // 链接仍在但授权撤销：失效为 ReadRevoked；链接条目被改名后按 Deleted 处理。
+        let request = registry.external_request(opened.id, 0).unwrap();
+        let change = DocumentExternalService::default()
+            .refresh_request(request, &[], 0)
+            .unwrap()
+            .unwrap()
+            .change;
+        assert!(matches!(change, DocumentExternalChange::ReadRevoked { .. }));
+        let moved_link = project_path.join("moved-linked");
+        std::fs::rename(&linked, &moved_link).unwrap();
+        let change = DocumentExternalService::default()
+            .refresh(&registry, opened.id, &grants, 0)
+            .unwrap()
+            .unwrap();
+        assert!(matches!(change, DocumentExternalChange::Deleted(_)));
+    }
+
+    #[test]
+    fn explicit_gbk_encoding_is_used_for_external_reload_conflict_and_rename() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = CanonicalPath::new(dunce::canonicalize(temp.path()).unwrap()).unwrap();
+        let path = temp.path().join("note.txt");
+        std::fs::write(&path, gbk_bytes("旧\n")).unwrap();
+        let mut registry = DocumentRegistry::new();
+        let id = open_with_encoding(
+            &mut registry,
+            &root,
+            &CanonicalPath::new(&path).unwrap(),
+            slterm_document::DocumentEncoding::Gbk,
+        );
+        let grants = [PathGrant::project_root(root.clone())];
+        assert_eq!(
+            registry.session(id).unwrap().encoding().encoding,
+            slterm_document::DocumentEncoding::Gbk
+        );
+
+        std::fs::write(&path, gbk_bytes("新\n")).unwrap();
+        let change = DocumentExternalService::default()
+            .refresh(&registry, id, &grants, 0)
+            .unwrap()
+            .unwrap();
+        registry.apply_external(change, Instant::now()).unwrap();
+        assert_eq!(
+            registry.session(id).unwrap().text().unwrap().to_string(),
+            "新\n"
+        );
+
+        let renamed = temp.path().join("renamed.txt");
+        std::fs::rename(&path, &renamed).unwrap();
+        let request = registry.external_request(id, 0).unwrap();
+        let change = DocumentExternalService::default()
+            .relocate(request, &CanonicalPath::new(&renamed).unwrap(), &grants, 0)
+            .unwrap()
+            .change;
+        assert!(matches!(change, DocumentExternalChange::Relocated { .. }));
+        let outcome = registry.apply_external(change, Instant::now()).unwrap();
+        assert_eq!(outcome, ExternalApplyOutcome::Relocated);
+        {
+            let session = registry.session(id).unwrap();
+            assert_eq!(session.text().unwrap().to_string(), "新\n");
+            assert_eq!(
+                session.encoding().encoding,
+                slterm_document::DocumentEncoding::Gbk
+            );
+            assert_eq!(
+                session.location().canonical_path().as_path(),
+                dunce::canonicalize(&renamed).unwrap()
+            );
+        }
+
+        replace_local(&mut registry, id, "draft");
+        std::fs::write(&renamed, gbk_bytes("再\n")).unwrap();
+        let change = DocumentExternalService::default()
+            .refresh(&registry, id, &grants, 0)
+            .unwrap()
+            .unwrap();
+        let outcome = registry.apply_external(change, Instant::now()).unwrap();
+        assert_eq!(outcome, ExternalApplyOutcome::Conflict);
+        {
+            let session = registry.session(id).unwrap();
+            assert_eq!(session.text().unwrap().to_string(), "draft");
+            assert_eq!(
+                session.encoding().encoding,
+                slterm_document::DocumentEncoding::Gbk
+            );
+        }
+    }
+
+    #[test]
+    fn explicit_gbk_encoding_is_used_for_external_paged_reload_and_rename() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = CanonicalPath::new(dunce::canonicalize(temp.path()).unwrap()).unwrap();
+        let path = temp.path().join("large.txt");
+        let unit = gbk_bytes("中文\n");
+        let mut bytes = Vec::with_capacity(slterm_document::EDITABLE_LIMIT_BYTES as usize + 16);
+        while bytes.len() as u64 <= slterm_document::EDITABLE_LIMIT_BYTES {
+            bytes.extend_from_slice(&unit);
+        }
+        std::fs::write(&path, &bytes).unwrap();
+        let mut registry = DocumentRegistry::new();
+        let id = open_with_encoding(
+            &mut registry,
+            &root,
+            &CanonicalPath::new(&path).unwrap(),
+            slterm_document::DocumentEncoding::Gbk,
+        );
+        assert!(registry.session(id).unwrap().paged().is_some());
+        let grants = [PathGrant::project_root(root.clone())];
+
+        let mut changed = bytes.clone();
+        let replacement = gbk_bytes("文中\n");
+        changed[..replacement.len()].copy_from_slice(&replacement);
+        std::fs::write(&path, &changed).unwrap();
+        let request = registry.external_request(id, 0).unwrap();
+        let result = DocumentExternalService::default()
+            .refresh_request(request, &grants, 0)
+            .unwrap()
+            .unwrap();
+        assert!(matches!(
+            result.change,
+            DocumentExternalChange::Reload {
+                content: slterm_document::DocumentBody::Paged(_),
+                ..
+            }
+        ));
+        assert!(result.paged.is_some());
+        registry
+            .apply_external(result.change, Instant::now())
+            .unwrap();
+        assert_eq!(
+            registry.session(id).unwrap().encoding().encoding,
+            slterm_document::DocumentEncoding::Gbk
+        );
+
+        let renamed = temp.path().join("renamed.txt");
+        std::fs::rename(&path, &renamed).unwrap();
+        let request = registry.external_request(id, 0).unwrap();
+        let change = DocumentExternalService::default()
+            .relocate(request, &CanonicalPath::new(&renamed).unwrap(), &grants, 0)
+            .unwrap()
+            .change;
+        assert!(matches!(change, DocumentExternalChange::Relocated { .. }));
+        registry.apply_external(change, Instant::now()).unwrap();
+        assert_eq!(
+            registry
+                .session(id)
+                .unwrap()
+                .location()
+                .canonical_path()
+                .as_path(),
+            dunce::canonicalize(&renamed).unwrap()
+        );
     }
 }
