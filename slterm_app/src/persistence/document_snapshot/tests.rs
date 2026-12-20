@@ -1360,6 +1360,35 @@ fn stale_snapshot_candidates_use_header_identity_not_file_name() {
 }
 
 #[test]
+fn stale_snapshot_candidates_reject_junction_root() {
+    let temp = tempfile::tempdir().unwrap();
+    let outside = temp.path().join("outside");
+    std::fs::create_dir_all(&outside).unwrap();
+    let file = temp.path().join("a.txt");
+    let snapshot = snapshot_at('a', &file, "disk", "draft");
+    std::fs::write(outside.join("old.snap"), snapshot.encode().unwrap()).unwrap();
+    let root = temp.path().join("snapshots");
+    let status = std::process::Command::new("cmd")
+        .args([
+            "/C",
+            "mklink",
+            "/J",
+            root.to_str().unwrap(),
+            outside.to_str().unwrap(),
+        ])
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let paths = AppPaths::new(temp.path().join("config"), temp.path()).unwrap();
+    let store = DocumentSnapshotStore::new(&paths);
+    let candidates = store.stale_candidates(
+        &BTreeSet::new(),
+        std::time::SystemTime::now() + std::time::Duration::from_secs(8 * 24 * 60 * 60),
+    );
+    assert!(candidates.is_empty());
+}
+
+#[test]
 fn close_delete_rejects_shared_document_not_required_decision() {
     let temp = tempfile::tempdir().unwrap();
     let mut store = store(&temp, 1024 * 1024);

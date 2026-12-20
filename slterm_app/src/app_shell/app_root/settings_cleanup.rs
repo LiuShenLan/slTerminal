@@ -143,50 +143,59 @@ impl AppRoot {
             .tasks
             .register_with(task, CancellationToken::new(), move || {
                 let collected = executor.spawn(async move {
+                    let app_paths = crate::platform::dirs::app_paths();
+                    let local_root = app_paths.local_root().to_path_buf();
                     let mut candidates = Vec::new();
-                    for (path, bytes) in crate::logging::cleanup_candidates() {
-                        candidates.push(CleanupCandidate {
-                            category: CleanupCategory::AuditLogs,
-                            owner: "logging",
+                    for (path, _) in crate::logging::cleanup_candidates() {
+                        if let Some(candidate) = CleanupCandidate::from_owned_file(
+                            CleanupCategory::AuditLogs,
+                            "logging",
+                            local_root.clone(),
                             path,
-                            active_generation: None,
-                            bytes,
-                        });
+                            None,
+                        ) {
+                            candidates.push(candidate);
+                        }
                     }
-                    for (path, bytes) in crate::update_download::cleanup_candidates() {
-                        candidates.push(CleanupCandidate {
-                            category: CleanupCategory::FinishedUpdateDownloads,
-                            owner: "update_download",
+                    for (path, _) in crate::update_download::cleanup_candidates() {
+                        if let Some(candidate) = CleanupCandidate::from_owned_file(
+                            CleanupCategory::FinishedUpdateDownloads,
+                            "update_download",
+                            local_root.join("updates"),
                             path,
-                            active_generation: None,
-                            bytes,
-                        });
+                            None,
+                        ) {
+                            candidates.push(candidate);
+                        }
                     }
-                    for (path, bytes) in crate::cleanup::recovery_archive_candidates(
-                        crate::platform::dirs::app_paths(),
-                    ) {
-                        candidates.push(CleanupCandidate {
-                            category: CleanupCategory::RecoveryArchives,
-                            owner: "recovery_archive",
+                    for (path, _) in crate::cleanup::recovery_archive_candidates(app_paths) {
+                        if let Some(candidate) = CleanupCandidate::from_owned_file(
+                            CleanupCategory::RecoveryArchives,
+                            "recovery_archive",
+                            local_root.join("recovery-abandon"),
                             path,
-                            active_generation: None,
-                            bytes,
-                        });
+                            None,
+                        ) {
+                            candidates.push(candidate);
+                        }
                     }
                     let store =
                         crate::persistence::document_snapshot::store::DocumentSnapshotStore::new(
-                            crate::platform::dirs::app_paths(),
+                            app_paths,
                         );
-                    for (path, bytes) in
+                    let snapshot_root = store.root().to_path_buf();
+                    for (path, _) in
                         store.stale_candidates(&referenced, std::time::SystemTime::now())
                     {
-                        candidates.push(CleanupCandidate {
-                            category: CleanupCategory::StaleCrashSites,
-                            owner: "document_snapshot",
+                        if let Some(candidate) = CleanupCandidate::from_owned_file(
+                            CleanupCategory::StaleCrashSites,
+                            "document_snapshot",
+                            snapshot_root.clone(),
                             path,
-                            active_generation: None,
-                            bytes,
-                        });
+                            None,
+                        ) {
+                            candidates.push(candidate);
+                        }
                     }
                     Ok::<_, String>(candidates)
                 });
@@ -246,7 +255,11 @@ impl AppRoot {
             .register_with(task, CancellationToken::new(), move || {
                 let executed = executor.spawn(async move {
                     let planned = CleanupService::plan(candidates, request);
-                    let report = CleanupService::execute(&planned, &|_| 0);
+                    let report = CleanupService::execute(
+                        &planned,
+                        &|_| crate::app_shell::authorization::current_generation(),
+                        crate::platform::dirs::app_paths(),
+                    );
                     let mut removed = 0usize;
                     let mut skipped = 0usize;
                     let mut failed = 0usize;

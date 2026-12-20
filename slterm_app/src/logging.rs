@@ -160,12 +160,23 @@ pub(crate) fn cleanup_candidates() -> Vec<(PathBuf, u64)> {
 }
 
 fn cleanup_candidates_in(root: &std::path::Path, current: &std::path::Path) -> Vec<(PathBuf, u64)> {
+    let ordinary_root = std::fs::symlink_metadata(root).is_ok_and(|metadata| {
+        metadata.is_dir()
+            && !metadata.file_type().is_symlink()
+            && !crate::platform::file_operations::is_reparse_point(&metadata)
+    });
+    if !ordinary_root {
+        return Vec::new();
+    }
     let Ok(entries) = std::fs::read_dir(root) else {
         return Vec::new();
     };
     let mut candidates = Vec::new();
     for entry in entries.flatten() {
         let path = entry.path();
+        if path.parent() != Some(root) {
+            continue;
+        }
         let Some(name) = path.file_name().and_then(|value| value.to_str()) else {
             continue;
         };
@@ -175,7 +186,10 @@ fn cleanup_candidates_in(root: &std::path::Path, current: &std::path::Path) -> V
         let Ok(metadata) = std::fs::symlink_metadata(&path) else {
             continue;
         };
-        if metadata.file_type().is_symlink() || !metadata.is_file() {
+        if metadata.file_type().is_symlink()
+            || crate::platform::file_operations::is_reparse_point(&metadata)
+            || !metadata.is_file()
+        {
             continue;
         }
         candidates.push((path, metadata.len()));
@@ -422,5 +436,26 @@ mod logging_tests {
         std::fs::write(temp.path().join("other.txt"), b"x").unwrap();
         let candidates = cleanup_candidates_in(temp.path(), &current);
         assert_eq!(candidates, vec![(stale, 3)]);
+    }
+
+    #[test]
+    fn cleanup_candidates_reject_junction_root() {
+        let temp = tempfile::tempdir().unwrap();
+        let outside = temp.path().join("outside");
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join("slterm-2.log"), b"old").unwrap();
+        let link = temp.path().join("logs");
+        let status = std::process::Command::new("cmd")
+            .args([
+                "/C",
+                "mklink",
+                "/J",
+                link.to_str().unwrap(),
+                outside.to_str().unwrap(),
+            ])
+            .status()
+            .unwrap();
+        assert!(status.success());
+        assert!(cleanup_candidates_in(&link, &link.join("slterm-1.log")).is_empty());
     }
 }

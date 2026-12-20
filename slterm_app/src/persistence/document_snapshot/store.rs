@@ -50,6 +50,10 @@ impl DocumentSnapshotStore {
         self.root.join(format!("{id}.snap"))
     }
 
+    pub(crate) fn root(&self) -> &Path {
+        &self.root
+    }
+
     /// 陈旧快照候选：超过保留期且信封头身份不被布局引用的普通快照文件。
     /// 损坏或无法确认身份的文件跳过，留给启动隔离。
     pub(crate) fn stale_candidates(
@@ -317,12 +321,23 @@ fn stale_candidates_in(
     referenced: &BTreeSet<DocumentId>,
     now: SystemTime,
 ) -> Vec<(PathBuf, u64)> {
+    let ordinary_root = std::fs::symlink_metadata(root).is_ok_and(|metadata| {
+        metadata.is_dir()
+            && !metadata.file_type().is_symlink()
+            && !crate::platform::file_operations::is_reparse_point(&metadata)
+    });
+    if !ordinary_root {
+        return Vec::new();
+    }
     let Ok(entries) = std::fs::read_dir(root) else {
         return Vec::new();
     };
     let mut candidates = Vec::new();
     for entry in entries.flatten() {
         let path = entry.path();
+        if path.parent() != Some(root) {
+            continue;
+        }
         let Some(name) = path.file_name().and_then(|value| value.to_str()) else {
             continue;
         };
@@ -332,7 +347,10 @@ fn stale_candidates_in(
         let Ok(metadata) = std::fs::symlink_metadata(&path) else {
             continue;
         };
-        if metadata.file_type().is_symlink() || !metadata.is_file() {
+        if metadata.file_type().is_symlink()
+            || crate::platform::file_operations::is_reparse_point(&metadata)
+            || !metadata.is_file()
+        {
             continue;
         }
         let stale = metadata

@@ -542,7 +542,23 @@ fn cleanup_candidates_at(root: &Path) -> Vec<(PathBuf, u64)> {
 }
 
 fn cleanup_candidates_with_current(root: &Path, current: Option<&str>) -> Vec<(PathBuf, u64)> {
+    let ordinary_root = std::fs::symlink_metadata(root).is_ok_and(|metadata| {
+        metadata.is_dir()
+            && !metadata.file_type().is_symlink()
+            && !crate::platform::file_operations::is_reparse_point(&metadata)
+    });
+    if !ordinary_root {
+        return Vec::new();
+    }
     let directory = root.join("updates");
+    let ordinary_directory = std::fs::symlink_metadata(&directory).is_ok_and(|metadata| {
+        metadata.is_dir()
+            && !metadata.file_type().is_symlink()
+            && !crate::platform::file_operations::is_reparse_point(&metadata)
+    });
+    if !ordinary_directory {
+        return Vec::new();
+    }
     let mut protected = String::new();
     for name in [
         "download.json",
@@ -575,10 +591,16 @@ fn cleanup_candidates_with_current(root: &Path, current: Option<&str>) -> Vec<(P
         if protected.contains(name) {
             continue;
         }
+        if path.parent() != Some(directory.as_path()) {
+            continue;
+        }
         let Ok(metadata) = std::fs::symlink_metadata(&path) else {
             continue;
         };
-        if metadata.file_type().is_symlink() || !metadata.is_file() {
+        if metadata.file_type().is_symlink()
+            || crate::platform::file_operations::is_reparse_point(&metadata)
+            || !metadata.is_file()
+        {
             continue;
         }
         candidates.push((path, metadata.len()));
@@ -981,5 +1003,25 @@ mod update_download_tests {
             names,
             vec!["slTerminal-0.9.0-x64.exe", "slTerminal-0.9.0-x64.exe.part"]
         );
+    }
+
+    #[test]
+    fn cleanup_candidates_reject_junction_updates_directory() {
+        let temp = tempfile::tempdir().unwrap();
+        let outside = temp.path().join("outside");
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join("slTerminal-0.9.0-x64.exe"), b"bytes").unwrap();
+        let status = std::process::Command::new("cmd")
+            .args([
+                "/C",
+                "mklink",
+                "/J",
+                temp.path().join("updates").to_str().unwrap(),
+                outside.to_str().unwrap(),
+            ])
+            .status()
+            .unwrap();
+        assert!(status.success());
+        assert!(super::cleanup_candidates_with_current(temp.path(), None).is_empty());
     }
 }
