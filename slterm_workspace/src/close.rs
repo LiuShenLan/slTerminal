@@ -100,6 +100,7 @@ pub struct CloseAttempt {
 }
 
 impl CloseAttempt {
+    #[cfg(test)]
     pub(crate) const fn new(stage: CloseStage, sequence: u64) -> Self {
         Self { stage, sequence }
     }
