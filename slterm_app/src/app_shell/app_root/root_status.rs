@@ -326,8 +326,10 @@ impl super::AppRoot {
         };
         self.root_status_runtime
             .get(&id)
-            .filter(|(root, _)| root == project.root())
-            .map(|(_, status)| *status)
+            .filter(|(root, generation, _)| {
+                root == project.root() && *generation == self.snapshot_generation
+            })
+            .map(|(_, _, status)| *status)
             .unwrap_or_else(|| project.root_status())
     }
 
@@ -401,7 +403,7 @@ impl super::AppRoot {
             .into_iter()
             .filter_map(|(id, status)| {
                 let root = roots.get(&id)?.clone();
-                Some((id, (root, status)))
+                Some((id, (root, generation, status)))
             })
             .collect();
         // 根可用性变化必须同步 Explorer/Commit 的根接线与导航徽标。

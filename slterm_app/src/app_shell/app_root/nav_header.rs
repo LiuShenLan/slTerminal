@@ -126,24 +126,29 @@ impl SideView {
 
     /// 过滤只更新展示查询；隐藏选中的重命名草稿并请求活动行 reveal。
     pub(super) fn nav_set_filter(&mut self, query: String, cx: &mut Context<'_, Self>) {
-        let Some(runtime) = self.nav.as_mut() else {
-            return;
+        let hide_rename = {
+            let Some(runtime) = self.nav.as_mut() else {
+                return;
+            };
+            if runtime.filter_query == query {
+                return;
+            }
+            runtime.filter_query = query;
+            runtime.scroll_active = true;
+            let normalized = runtime.filter_query.trim().to_lowercase();
+            let rename_visible = runtime.rename.as_ref().is_some_and(|rename| {
+                runtime.projects.iter().any(|row| {
+                    row.id == rename.project_id && nav_row_matches(&row.display_name, &normalized)
+                })
+            });
+            !rename_visible
         };
-        if runtime.filter_query == query {
-            return;
+        if hide_rename {
+            self.nav_cancel_rename(cx);
+        } else {
+            cx.notify();
         }
-        runtime.filter_query = query;
-        runtime.scroll_active = true;
-        let normalized = runtime.filter_query.trim().to_lowercase();
-        let rename_visible = runtime.rename.as_ref().is_some_and(|rename| {
-            runtime.projects.iter().any(|row| {
-                row.id == rename.project_id && nav_row_matches(&row.display_name, &normalized)
-            })
-        });
-        if !rename_visible {
-            runtime.rename = None;
-        }
-        cx.notify();
+        self.nav_prune_focus(cx);
     }
 
     #[cfg(all(test, feature = "gpui-test-support"))]

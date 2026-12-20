@@ -551,6 +551,11 @@ impl FileTreeModel {
         self.selected.as_ref()
     }
 
+    /// 清除当前选择；用于过滤投影隐藏选中行时不让隐藏目标继续承载动作。
+    pub fn clear_selection(&mut self) {
+        self.selected = None;
+    }
+
     /// 已加载节点的真实类型；未加载路径返回 None，不按命名猜测。
     pub fn kind_of(&self, path: &CanonicalPath) -> Option<FileTreeEntryKind> {
         self.nodes.get(path).map(|node| node.kind)

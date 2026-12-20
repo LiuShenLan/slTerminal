@@ -169,3 +169,133 @@ fn history_group_headers_render_chevron_icons(cx: &mut TestAppContext) {
         Box::leak(format!("agent-history-group-{}-label", project_id(PROJECT_A)).into_boxed_str());
     assert!(window.debug_bounds(label).is_some());
 }
+
+/// 折叠分组隐藏选中行后立即清空选中，键盘动作不得作用于隐藏行。
+#[gpui::test]
+fn collapsing_selected_group_clears_selection_and_actions_are_inert(cx: &mut TestAppContext) {
+    let (root, mut window, _state) = open_root(cx);
+    add_project(&root, &mut window, PROJECT_A, "D:/work/a");
+    let view = open_agent_history(&root, &mut window, cx);
+    set_history_rows(
+        &view,
+        vec![
+            history_entry(0, "Alpha", "D:/work/a"),
+            history_entry(1, "Beta", "D:/work/a"),
+        ],
+        &mut window,
+    );
+    let first = window
+        .debug_bounds("agent-history-row-0")
+        .expect("历史行必须渲染");
+    window.simulate_click(first.center(), Modifiers::default());
+    draw_frame(&mut window);
+    assert!(selected(&view, cx).is_some(), "单击必须选中行");
+
+    let header_selector: &'static str =
+        Box::leak(format!("agent-history-group-{}", project_id(PROJECT_A)).into_boxed_str());
+    let header = window
+        .debug_bounds(header_selector)
+        .expect("项目分组标题必须渲染");
+    window.simulate_click(header.center(), Modifiers::default());
+    draw_frame(&mut window);
+    assert_eq!(
+        selected(&view, cx),
+        None,
+        "折叠分组隐藏选中行后必须清空选中"
+    );
+    assert!(
+        window.debug_bounds("agent-history-row-0").is_none(),
+        "折叠分组后行不得渲染"
+    );
+    window.update(|window, cx| {
+        if let Some(handle) = view.read(cx).focus_handle.clone() {
+            window.focus(&handle, cx);
+        }
+    });
+    let terminals_before = root.read_with(cx, |root, _| root.snapshot().terminals().count());
+    window.simulate_keystrokes("enter");
+    window.simulate_keystrokes("delete");
+    window.simulate_keystrokes("shift-f10");
+    draw_frame(&mut window);
+    window.run_until_parked();
+    assert_eq!(
+        root.read_with(cx, |root, _| root.snapshot().terminals().count()),
+        terminals_before,
+        "Enter 不得恢复折叠分组内的旧选中项"
+    );
+    assert!(
+        window.debug_bounds("nav-history-delete-confirm").is_none(),
+        "Delete 不得作用于隐藏选中项"
+    );
+    assert!(
+        window.debug_bounds("nav-history-menu").is_none(),
+        "Shift+F10 不得作用于隐藏选中项"
+    );
+}
+
+/// 删除后的相邻重选按当前过滤可见行计数，陈旧行只按来源路径移除。
+#[gpui::test]
+fn delete_reselect_uses_visible_rows_under_filter(cx: &mut TestAppContext) {
+    let (root, mut window, _state) = open_root(cx);
+    add_project(&root, &mut window, PROJECT_A, "D:/work/a");
+    let view = open_agent_history(&root, &mut window, cx);
+    set_history_rows(
+        &view,
+        vec![
+            history_entry(0, "Hidden", "D:/work/a"),
+            history_entry(1, "Keep A", "D:/work/a"),
+            history_entry(2, "Keep B", "D:/work/a"),
+        ],
+        &mut window,
+    );
+    window.update(|_, cx| {
+        view.update(cx, |view, cx| view.agent_history_set_filter("keep", cx));
+    });
+    draw_frame(&mut window);
+    // 删除 Keep A（可见位置 0）后剩余可见行为 [Keep B]。
+    set_history_rows(
+        &view,
+        vec![
+            history_entry(0, "Hidden", "D:/work/a"),
+            history_entry(2, "Keep B", "D:/work/a"),
+        ],
+        &mut window,
+    );
+    window.update(|_, cx| {
+        view.update(cx, |view, cx| view.agent_history_select_after_delete(0, cx));
+    });
+    draw_frame(&mut window);
+    assert_eq!(
+        selected(&view, cx).as_deref(),
+        Some("C:/sessions/2.jsonl"),
+        "重选必须取过滤后可见的相邻行而非原始行号"
+    );
+    // 剩余可见行不足时取末行。
+    set_history_rows(
+        &view,
+        vec![
+            history_entry(0, "Hidden", "D:/work/a"),
+            history_entry(1, "Keep A", "D:/work/a"),
+        ],
+        &mut window,
+    );
+    window.update(|_, cx| {
+        view.update(cx, |view, cx| view.agent_history_select_after_delete(1, cx));
+    });
+    draw_frame(&mut window);
+    assert_eq!(
+        selected(&view, cx).as_deref(),
+        Some("C:/sessions/1.jsonl"),
+        "越界可见位置必须收敛到最后一可见行"
+    );
+    // 无可选可见行清空。
+    window.update(|_, cx| {
+        view.update(cx, |view, cx| view.agent_history_set_filter("zzz", cx));
+    });
+    draw_frame(&mut window);
+    window.update(|_, cx| {
+        view.update(cx, |view, cx| view.agent_history_select_after_delete(0, cx));
+    });
+    draw_frame(&mut window);
+    assert_eq!(selected(&view, cx), None, "空可见行必须清空选中");
+}

@@ -32,6 +32,7 @@ pub(super) enum RestoreCwdError {
 }
 
 /// 纯判定：cwd 有效用 cwd；cwd 失效且项目根有效回退项目根；否则失败。
+#[cfg(test)]
 pub(super) fn resolve_restore_cwd(
     saved: &CanonicalPath,
     saved_available: bool,

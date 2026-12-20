@@ -572,3 +572,73 @@ fn file_tree_renderers_use_single_multi_selection_predicate() {
         );
     }
 }
+
+/// 非根目录新建前清空多选并选中目标目录，保证当前行属于多选集合。
+#[gpui::test]
+fn explorer_inline_create_in_subdirectory_clears_multi_selection_and_selects_directory(
+    cx: &mut TestAppContext,
+) {
+    let temp = tempfile::tempdir().unwrap();
+    let project_root = temp.path().join("project");
+    let sub = project_root.join("docs");
+    std::fs::create_dir_all(&sub).unwrap();
+    std::fs::write(project_root.join("a.txt"), "a\n").unwrap();
+    std::fs::write(project_root.join("b.txt"), "b\n").unwrap();
+    let (root, mut window, _) = open_root(cx);
+    add_project(
+        &root,
+        &mut window,
+        PROJECT_A,
+        project_root.to_str().unwrap(),
+    );
+    let explorer = open_explorer(&root, &mut window, cx);
+    wait_explorer(&mut window);
+
+    click_visible(&mut window, "explorer-row-a.txt");
+    draw_frame(&mut window);
+    let a_bounds = window.debug_bounds("explorer-row-a.txt").unwrap().center();
+    window.simulate_click(
+        a_bounds,
+        Modifiers {
+            control: true,
+            ..Default::default()
+        },
+    );
+    draw_frame(&mut window);
+    let b_bounds = window.debug_bounds("explorer-row-b.txt").unwrap().center();
+    window.simulate_click(
+        b_bounds,
+        Modifiers {
+            control: true,
+            ..Default::default()
+        },
+    );
+    draw_frame(&mut window);
+    explorer.read_with(cx, |view, _| {
+        assert_eq!(view.explorer_multi_selection().unwrap().len(), 2);
+    });
+
+    let sub_canonical = CanonicalPath::new(dunce::canonicalize(&sub).unwrap()).unwrap();
+    window.update(|window, cx| {
+        explorer.update(cx, |view, cx| {
+            view.explorer_begin_inline_create(sub_canonical.clone(), false, window, cx);
+        });
+    });
+    draw_frame(&mut window);
+    explorer.read_with(cx, |view, _| {
+        assert!(
+            view.explorer_multi_selection()
+                .is_some_and(|selection| selection.is_empty()),
+            "新建目标为子目录时必须清空多选集合"
+        );
+        assert_eq!(
+            view.explorer_selected(),
+            Some(&sub_canonical),
+            "新建目标子目录必须成为当前行"
+        );
+        assert!(
+            view.explorer_inline_edit_input().is_some(),
+            "内联新建输入必须出现"
+        );
+    });
+}

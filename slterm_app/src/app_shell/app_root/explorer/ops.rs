@@ -629,11 +629,31 @@ impl AppRoot {
             .instance(slterm_workspace::SideViewId::Explorer)
             .cloned()
             .and_then(|view| view.read(cx).explorer_status_target());
-        let Some((project, _root, generation)) = target else {
+        let Some((project, root, generation)) = target else {
             return;
         };
         self.finish_explorer_status(
             project,
+            root,
+            generation,
+            Err(crate::git::GitError::Command("injected".to_owned())),
+            window,
+            cx,
+        );
+    }
+
+    #[cfg(all(test, feature = "gpui-test-support"))]
+    pub(in crate::app_shell::app_root) fn inject_explorer_status_failure_for_target_test(
+        &mut self,
+        project: ProjectId,
+        root: CanonicalPath,
+        generation: u64,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        self.finish_explorer_status(
+            project,
+            root,
             generation,
             Err(crate::git::GitError::Command("injected".to_owned())),
             window,
@@ -717,6 +737,7 @@ impl AppRoot {
         let executor = cx.background_executor().clone();
         let window_handle = window.window_handle();
         let project_root = root.clone();
+        let callback_root = root;
         let authorization_generation = crate::app_shell::authorization::current_generation();
         self.tasks
             .register_with(
@@ -734,7 +755,12 @@ impl AppRoot {
                         let _ = window_handle.update(cx, |_, window, cx| {
                             let _ = this.update(cx, |root, cx| {
                                 root.finish_explorer_status(
-                                    project_id, generation, result, window, cx,
+                                    project_id,
+                                    callback_root,
+                                    generation,
+                                    result,
+                                    window,
+                                    cx,
                                 );
                             });
                         });
@@ -747,6 +773,7 @@ impl AppRoot {
     fn finish_explorer_status(
         &mut self,
         project_id: ProjectId,
+        root: CanonicalPath,
         generation: u64,
         result: Result<std::sync::Arc<crate::git::StatusSnapshot>, crate::git::GitError>,
         window: &mut Window,
@@ -764,11 +791,14 @@ impl AppRoot {
             .as_ref()
             .and_then(|view| view.read(cx).explorer_status_target());
         // 回执必须同时匹配当前项目、根与代次；旧根结果不得写入新视图。
-        let matches = current
-            .as_ref()
-            .is_some_and(|(project, _, current_generation)| {
-                *project == project_id && *current_generation == generation
-            });
+        let matches =
+            current
+                .as_ref()
+                .is_some_and(|(project, current_root, current_generation)| {
+                    *project == project_id
+                        && *current_root == root
+                        && *current_generation == generation
+                });
         if matches && let Some(view) = explorer_view.as_ref() {
             view.update(cx, |view, cx| {
                 view.explorer_set_status_error(result.is_err(), cx);
@@ -884,9 +914,6 @@ impl AppRoot {
     ) {
         self.tasks.complete(TaskId::ExplorerFileOperation);
         let _ = window;
-        if result.is_err() {
-            return;
-        }
         if self.snapshot.registry().project(project_id).is_none() {
             return;
         }
@@ -896,13 +923,12 @@ impl AppRoot {
         let Ok(parent) = CanonicalPath::new(parent) else {
             return;
         };
-        if let Some(explorer) = self
-            .side_views
-            .instance(slterm_workspace::SideViewId::Explorer)
-            .cloned()
-        {
-            explorer.update(cx, |view, cx| view.explorer_refresh_directory(&parent, cx));
-        }
+        let notice = result.err().map(|error| {
+            operation_failure_message(
+                crate::app_shell::file_operation_service::classify_operation_error(&error),
+            )
+        });
+        self.notify_explorer(notice, vec![parent], cx);
         let _ = to;
     }
 

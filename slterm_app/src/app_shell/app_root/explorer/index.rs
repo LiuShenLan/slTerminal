@@ -215,7 +215,7 @@ impl super::super::side_view::SideView {
         }
         let query = index.query.clone();
         let rows = runtime.tree.all_rows();
-        let mut truncated = rows.len() >= EXPLORER_FILTER_ENTRY_LIMIT;
+        let mut truncated = rows.len() > EXPLORER_FILTER_ENTRY_LIMIT;
         if !truncated {
             for row in rows {
                 if !row.kind.is_directory() || row.kind == FileTreeEntryKind::LinkDirectory {
@@ -224,16 +224,17 @@ impl super::super::side_view::SideView {
                 if runtime.tree.directory_status(&row.path) != DirectoryStatus::NotRequested {
                     continue;
                 }
+                if runtime.tree.all_rows().len() >= EXPLORER_FILTER_ENTRY_LIMIT {
+                    // 仍有未请求目录可产生条目却因上限未纳入：此时才算截断。
+                    truncated = true;
+                    break;
+                }
                 let Ok(Some(request)) = runtime.tree.expand(&row.path) else {
                     continue;
                 };
                 // 索引读取不得改变用户展开投影。
                 let _ = runtime.tree.collapse(&row.path);
                 runtime.pending_reads.push_back(request);
-                if runtime.tree.all_rows().len() >= EXPLORER_FILTER_ENTRY_LIMIT {
-                    truncated = true;
-                    break;
-                }
             }
         }
         let busy = runtime.reading || !runtime.pending_reads.is_empty();
@@ -249,7 +250,32 @@ impl super::super::side_view::SideView {
         if let Some(index) = &mut runtime.index {
             index.state = FilterIndexState::Ready(matches);
         }
+        Self::reconcile_explorer_filter_selection(runtime);
         cx.notify();
+    }
+
+    /// 过滤就绪后隐藏的当前行立即清除，键盘与菜单不得继续作用于不可见行。
+    pub(super) fn reconcile_explorer_filter_selection(runtime: &mut ExplorerRuntime) {
+        let Some(selected) = runtime.tree.selected().cloned() else {
+            return;
+        };
+        if !runtime.ui_rows().iter().any(|row| row.path == selected) {
+            runtime.tree.clear_selection();
+        }
+    }
+
+    #[cfg(all(test, feature = "gpui-test-support"))]
+    pub(in crate::app_shell::app_root) fn explorer_filter_ready_for_test(&self) -> bool {
+        self.explorer
+            .as_ref()
+            .is_some_and(|runtime| runtime.filter_index_matches().is_some())
+    }
+
+    #[cfg(all(test, feature = "gpui-test-support"))]
+    pub(in crate::app_shell::app_root) fn explorer_filter_truncated_for_test(&self) -> bool {
+        self.explorer
+            .as_ref()
+            .is_some_and(ExplorerRuntime::filter_index_truncated)
     }
 
     #[cfg(all(test, feature = "gpui-test-support"))]

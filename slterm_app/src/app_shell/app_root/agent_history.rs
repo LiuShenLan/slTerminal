@@ -215,21 +215,43 @@ impl SideView {
         project_order: Vec<ProjectId>,
         cx: &mut Context<'_, Self>,
     ) {
+        {
+            let Some(runtime) = &mut self.agent_history else {
+                return;
+            };
+            runtime.rows = rows;
+            runtime.project_order = project_order;
+        }
+        self.agent_history_prune_selection();
+        cx.notify();
+    }
+
+    /// 选中项必须位于当前渲染可见行（查询命中且分组展开），否则清除。
+    fn agent_history_prune_selection(&mut self) {
+        let state = self.agent_history_state().cloned().unwrap_or_default();
         let Some(runtime) = &mut self.agent_history else {
             return;
         };
-        runtime.rows = rows;
-        runtime.project_order = project_order;
-        let query = runtime.query();
-        let selection_visible = runtime.selected.as_ref().is_some_and(|selected| {
-            runtime.rows.iter().any(|entry| {
-                &entry.row.source_path == selected && runtime.row_matches(entry, &query)
-            })
-        });
-        if !selection_visible {
+        let visible = HistoryGroups::build(runtime, &state).rendered_sources();
+        if runtime
+            .selected
+            .as_ref()
+            .is_some_and(|selected| !visible.contains(selected))
+        {
             runtime.selected = None;
         }
-        cx.notify();
+    }
+
+    pub(in crate::app_shell::app_root) fn agent_history_visible_position(
+        &self,
+        source: &std::path::Path,
+    ) -> Option<usize> {
+        let runtime = self.agent_history.as_ref()?;
+        let state = self.agent_history_state().cloned().unwrap_or_default();
+        HistoryGroups::build(runtime, &state)
+            .rendered_sources()
+            .iter()
+            .position(|candidate| candidate.as_path() == source)
     }
 
     pub(super) fn agent_history_begin_scan(&mut self, cx: &mut Context<'_, Self>) {
@@ -297,15 +319,7 @@ impl SideView {
             return;
         }
         runtime.filter = text.to_owned();
-        let query = runtime.query();
-        let selection_visible = runtime.selected.as_ref().is_some_and(|selected| {
-            runtime.rows.iter().any(|entry| {
-                &entry.row.source_path == selected && runtime.row_matches(entry, &query)
-            })
-        });
-        if !selection_visible {
-            runtime.selected = None;
-        }
+        self.agent_history_prune_selection();
         cx.notify();
     }
 
@@ -358,6 +372,7 @@ impl SideView {
                 .unwrap_or(true);
             state.project_mut(project_id).set_expanded(!expanded);
         });
+        self.agent_history_prune_selection();
         cx.notify();
     }
 
@@ -374,6 +389,7 @@ impl SideView {
                 group.set_expanded(!expanded);
             }
         });
+        self.agent_history_prune_selection();
         cx.notify();
     }
 
@@ -384,28 +400,28 @@ impl SideView {
             };
             state.set_path_unknown_expanded(!state.path_unknown_expanded());
         });
+        self.agent_history_prune_selection();
         cx.notify();
     }
 
     /// 删除后按当前查询的可见行收敛选中；越界取末行，空集清空。
     pub(in crate::app_shell::app_root) fn agent_history_select_after_delete(
         &mut self,
-        removed_index: usize,
+        removed_visible_index: usize,
         cx: &mut Context<'_, Self>,
     ) {
+        let state = self.agent_history_state().cloned().unwrap_or_default();
         let Some(runtime) = &mut self.agent_history else {
             return;
         };
-        let query = runtime.query();
-        let visible = runtime
-            .rows
-            .iter()
-            .filter(|entry| runtime.row_matches(entry, &query))
-            .map(|entry| entry.row.source_path.clone())
-            .collect::<Vec<_>>();
-        runtime.selected = visible
-            .get(removed_index.min(visible.len().saturating_sub(1)))
-            .cloned();
+        let visible = HistoryGroups::build(runtime, &state).rendered_sources();
+        runtime.selected = if visible.is_empty() {
+            None
+        } else {
+            visible
+                .get(removed_visible_index.min(visible.len() - 1))
+                .cloned()
+        };
         cx.notify();
     }
 
@@ -418,14 +434,19 @@ impl SideView {
         }
     }
 
-    /// Enter 只认可当前查询下的可见行；隐藏选中不得复活。
+    /// Enter/F2/Delete/菜单只认可当前渲染可见选中行；过滤或分组折叠隐藏的选中不得复活。
     fn agent_history_selected_index(&self) -> Option<usize> {
+        let state = self.agent_history_state().cloned().unwrap_or_default();
         let runtime = self.agent_history.as_ref()?;
         let selected = runtime.selected.as_ref()?;
-        let query = runtime.query();
-        runtime.rows.iter().position(|entry| {
-            &entry.row.source_path == selected && runtime.row_matches(entry, &query)
-        })
+        let visible = HistoryGroups::build(runtime, &state).rendered_sources();
+        if !visible.contains(selected) {
+            return None;
+        }
+        runtime
+            .rows
+            .iter()
+            .position(|entry| &entry.row.source_path == selected)
     }
 
     /// 键盘选择：只在当前渲染顺序的可见行间移动，并请求滚动 reveal。
@@ -652,6 +673,7 @@ thread_local! {
 struct RenderedGroup {
     label: String,
     rows: Vec<(usize, AgentHistoryEntry)>,
+    expanded: bool,
 }
 
 /// 渲染期的路径分组：归一化键、显示名与组内最近会话时间。
@@ -660,6 +682,118 @@ struct RenderedPathGroup {
     label: String,
     newest: std::time::SystemTime,
     rows: Vec<(usize, AgentHistoryEntry)>,
+    expanded: bool,
+}
+
+/// 历史投影分组：渲染与选中可见性共用同一顺序与展开语义。
+struct HistoryGroups {
+    projects: Vec<(ProjectId, RenderedGroup)>,
+    paths: Vec<RenderedPathGroup>,
+    unknown: Vec<(usize, AgentHistoryEntry)>,
+    unknown_expanded: bool,
+}
+
+impl HistoryGroups {
+    fn build(runtime: &AgentHistoryRuntime, state: &AgentHistoryState) -> Self {
+        let query = runtime.query();
+        let rows = runtime.visible_rows();
+        let mut project_groups: std::collections::BTreeMap<ProjectId, RenderedGroup> =
+            std::collections::BTreeMap::new();
+        let mut path_groups: std::collections::BTreeMap<String, RenderedPathGroup> =
+            std::collections::BTreeMap::new();
+        let mut unknown: Vec<(usize, AgentHistoryEntry)> = Vec::new();
+        for (index, entry) in rows {
+            match &entry.group {
+                HistoryEntryGroup::Project { id, name, .. } => {
+                    let expanded = state
+                        .project(*id)
+                        .map(|project| project.expanded())
+                        .unwrap_or(true)
+                        || !query.is_empty();
+                    let group = project_groups.entry(*id).or_insert_with(|| RenderedGroup {
+                        label: name.clone(),
+                        rows: Vec::new(),
+                        expanded,
+                    });
+                    group.rows.push((index, entry));
+                }
+                HistoryEntryGroup::Path { key, label, .. } => {
+                    let entry_modified = entry.row.modified;
+                    let expanded = state
+                        .path(key)
+                        .map(|group| group.expanded())
+                        .unwrap_or(true)
+                        || !query.is_empty();
+                    let group =
+                        path_groups
+                            .entry(key.clone())
+                            .or_insert_with(|| RenderedPathGroup {
+                                key: key.clone(),
+                                label: label.clone(),
+                                newest: std::time::SystemTime::UNIX_EPOCH,
+                                rows: Vec::new(),
+                                expanded,
+                            });
+                    group.rows.push((index, entry));
+                    group.newest = group.newest.max(entry_modified);
+                }
+                HistoryEntryGroup::Unknown => unknown.push((index, entry)),
+            }
+        }
+        let mut projects = runtime
+            .project_order
+            .iter()
+            .filter_map(|id| project_groups.remove(id).map(|group| (*id, group)))
+            .collect::<Vec<_>>();
+        projects.extend(project_groups);
+        let mut paths = path_groups.into_values().collect::<Vec<_>>();
+        paths.sort_by(|left, right| {
+            right
+                .newest
+                .cmp(&left.newest)
+                .then_with(|| left.key.cmp(&right.key))
+        });
+        let unknown_expanded =
+            (state.path_unknown_expanded() || !query.is_empty()) && !unknown.is_empty();
+        Self {
+            projects,
+            paths,
+            unknown,
+            unknown_expanded,
+        }
+    }
+
+    fn rendered_sources(&self) -> Vec<PathBuf> {
+        let mut sources = Vec::new();
+        for (_, group) in &self.projects {
+            if group.expanded {
+                sources.extend(
+                    group
+                        .rows
+                        .iter()
+                        .map(|(_, entry)| entry.row.source_path.clone()),
+                );
+            }
+        }
+        for group in &self.paths {
+            if group.expanded {
+                sources.extend(
+                    group
+                        .rows
+                        .iter()
+                        .map(|(_, entry)| entry.row.source_path.clone()),
+                );
+            }
+        }
+        if self.unknown_expanded {
+            sources.extend(
+                self.unknown
+                    .iter()
+                    .map(|(_, entry)| entry.row.source_path.clone()),
+            );
+        }
+        sources
+    }
 }
 
 /// 历史行视图：搜索、项目分组、路径分组与路径未知节点。
@@ -672,6 +806,7 @@ pub(super) fn render_agent_history(
     view.ensure_agent_history_filter_input(window, cx);
     #[cfg(all(test, feature = "gpui-test-support"))]
     RENDERED_HISTORY_LOGOS.with(|logos| logos.borrow_mut().clear());
+    let state = view.agent_history_state().cloned().unwrap_or_default();
     let Some(runtime) = &mut view.agent_history else {
         return div().size_full().into_any_element();
     };
@@ -687,9 +822,7 @@ pub(super) fn render_agent_history(
     let scan_state = runtime.scan_state;
     let truncated = runtime.truncated;
     let has_rows = !runtime.rows.is_empty();
-    let rows = runtime.visible_rows();
-    let project_order = runtime.project_order.clone();
-    let state = view.agent_history_state().cloned().unwrap_or_default();
+    let groups = HistoryGroups::build(runtime, &state);
 
     let mut panel = div()
         .id("agent-history-panel")
@@ -805,56 +938,17 @@ pub(super) fn render_agent_history(
     }
 
     // 项目分组按导航顺序；其余会话按归一化仓库根形成路径分组；路径未知固定末尾。
-    let mut project_groups: std::collections::BTreeMap<ProjectId, RenderedGroup> =
-        std::collections::BTreeMap::new();
-    let mut path_groups: std::collections::BTreeMap<String, RenderedPathGroup> =
-        std::collections::BTreeMap::new();
-    let mut unknown: Vec<(usize, AgentHistoryEntry)> = Vec::new();
-    for (index, entry) in rows {
-        match &entry.group {
-            HistoryEntryGroup::Project { id, name, .. } => {
-                let group = project_groups.entry(*id).or_insert_with(|| RenderedGroup {
-                    label: name.clone(),
-                    rows: Vec::new(),
-                });
-                group.rows.push((index, entry));
-            }
-            HistoryEntryGroup::Path { key, label, .. } => {
-                let entry_modified = entry.row.modified;
-                let group = path_groups
-                    .entry(key.clone())
-                    .or_insert_with(|| RenderedPathGroup {
-                        key: key.clone(),
-                        label: label.clone(),
-                        newest: std::time::SystemTime::UNIX_EPOCH,
-                        rows: Vec::new(),
-                    });
-                group.rows.push((index, entry));
-                group.newest = group.newest.max(entry_modified);
-            }
-            HistoryEntryGroup::Unknown => unknown.push((index, entry)),
-        }
-    }
-    let mut ordered_projects = project_order
-        .iter()
-        .filter_map(|id| project_groups.remove(id).map(|group| (*id, group)))
-        .collect::<Vec<_>>();
-    ordered_projects.extend(project_groups);
     let has_visible_rows =
-        !ordered_projects.is_empty() || !path_groups.is_empty() || !unknown.is_empty();
+        !groups.projects.is_empty() || !groups.paths.is_empty() || !groups.unknown.is_empty();
     for (
         project_id,
         RenderedGroup {
             label: project_name,
             rows: group_rows,
+            expanded,
         },
-    ) in ordered_projects
+    ) in groups.projects
     {
-        let manually_expanded = state
-            .project(project_id)
-            .map(|project| project.expanded())
-            .unwrap_or(true);
-        let expanded = manually_expanded || !query.is_empty();
         list = list.child(render_group_header(
             format!("agent-history-group-{project_id}"),
             GroupTarget::Project(project_id),
@@ -875,25 +969,14 @@ pub(super) fn render_agent_history(
         }
     }
 
-    let mut path_groups = path_groups.into_values().collect::<Vec<_>>();
-    path_groups.sort_by(|left, right| {
-        right
-            .newest
-            .cmp(&left.newest)
-            .then_with(|| left.key.cmp(&right.key))
-    });
     for RenderedPathGroup {
         key,
         label,
         rows: group_rows,
+        expanded,
         ..
-    } in path_groups
+    } in groups.paths
     {
-        let manually_expanded = state
-            .path(&key)
-            .map(|group| group.expanded())
-            .unwrap_or(true);
-        let expanded = manually_expanded || !query.is_empty();
         list = list.child(render_group_header(
             format!("agent-history-path-{key}"),
             GroupTarget::Path(key),
@@ -914,20 +997,19 @@ pub(super) fn render_agent_history(
         }
     }
 
-    let path_unknown_expanded =
-        (state.path_unknown_expanded() || !query.is_empty()) && !unknown.is_empty();
-    if !unknown.is_empty() {
+    let path_unknown_expanded = groups.unknown_expanded;
+    if !groups.unknown.is_empty() {
         list = list.child(render_group_header(
             "agent-history-path-unknown".to_owned(),
             GroupTarget::PathUnknown,
             language.text(Message::AgentHistoryPathUnknown).to_owned(),
-            unknown.len(),
+            groups.unknown.len(),
             path_unknown_expanded,
             cx,
         ));
         child_index += 1;
         if path_unknown_expanded {
-            for (index, row) in unknown {
+            for (index, row) in groups.unknown {
                 rendered_positions.push((row.row.source_path.clone(), child_index));
                 child_index += 1;
                 list = list.child(render_history_row(index, row, selected.as_deref(), cx));
@@ -937,6 +1019,13 @@ pub(super) fn render_agent_history(
 
     if let Some(runtime) = view.agent_history.as_mut() {
         runtime.rendered = rendered_positions;
+        let selection_visible = runtime
+            .selected
+            .as_ref()
+            .is_some_and(|selected| runtime.rendered.iter().any(|(path, _)| path == selected));
+        if !selection_visible {
+            runtime.selected = None;
+        }
     }
     if scan_state == HistoryScanState::Ready && !has_visible_rows {
         if query.is_empty() {

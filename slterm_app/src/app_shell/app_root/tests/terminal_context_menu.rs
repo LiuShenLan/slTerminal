@@ -193,3 +193,50 @@ fn menu_search_opens_the_same_terminal_search(cx: &mut TestAppContext) {
         assert!(root.terminal_context_menu.is_none(), "菜单动作后必须收合");
     });
 }
+
+/// 菜单目标终端关闭后，渲染帧自动收合菜单且陈旧动作拒绝残留副作用。
+#[gpui::test]
+fn stale_terminal_menu_closes_when_target_is_closed(cx: &mut TestAppContext) {
+    let (root, mut window, state) = open_root(cx);
+    add_project(&root, &mut window, PROJECT_A, "D:/work/a");
+    let panel = new_terminal(&root, &mut window, PROJECT_A, GROUP_A, TERMINAL_A);
+    window.update(|_, cx| {
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string("keep".to_owned()));
+    });
+    open_terminal_menu(&mut window);
+    assert!(window.debug_bounds("terminal-context-menu").is_some());
+    let closed = window.update(|window, cx| {
+        root.update(cx, |root, cx| {
+            root.close_terminal(terminal_id(TERMINAL_A), window, cx)
+        })
+    });
+    assert!(closed.is_ok(), "关闭终端必须被接受: {closed:?}");
+    window.run_until_parked();
+    // 目标已不在快照后，陈旧菜单动作必须收合且不写 PTY。
+    window.update(|window, cx| {
+        root.update(cx, |root, cx| {
+            root.terminal_context_menu_paste(window, cx).unwrap();
+        });
+    });
+    assert!(
+        root.read_with(cx, |root, _| root.terminal_context_menu.is_none()),
+        "陈旧菜单动作后菜单必须收合"
+    );
+    assert_eq!(
+        window.update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text())),
+        Some("keep".to_owned()),
+        "陈旧动作不得改写剪贴板"
+    );
+    let session = state
+        .borrow_mut()
+        .sessions
+        .remove(&panel.sequence())
+        .unwrap();
+    loop {
+        match session.try_recv() {
+            Ok(Msg::Input(_)) => panic!("陈旧菜单动作不得写入 PTY"),
+            Ok(_) => continue,
+            Err(_) => break,
+        }
+    }
+}

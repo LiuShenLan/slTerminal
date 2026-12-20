@@ -780,3 +780,144 @@ fn side_view_recovery_barrier_prevents_default_state_overwrite() {
     assert_eq!(stored.state, persisted);
     writer.shutdown().unwrap();
 }
+
+/// 修复提交进入写通道失败：不伪装为已修复，必须计入不可修复并设置屏障。
+#[test]
+fn side_view_repair_submit_failure_counts_as_damaged_with_barrier() {
+    let temp = tempfile::tempdir().unwrap();
+    let paths = paths(&temp);
+    let registry = workspace_view_state_registry();
+    let key = ViewKey::SideView {
+        side_view_id: SideViewId::Nav,
+    };
+    let persisted = persisted_nav(&registry);
+    let mut store = WorkspaceDatabase::open(&paths).unwrap();
+    store.save_view_state(&key, &persisted).unwrap();
+    drop(store);
+    let raw = raw_envelope(&key, r#"{"projects":[],"scroll":42.0,"future":true}"#);
+    rusqlite::Connection::open(paths.workspace_db_path())
+        .unwrap()
+        .execute(
+            "UPDATE view_states SET state_json = ?1 WHERE scope = 'application'",
+            [&raw],
+        )
+        .unwrap();
+    let writer = WorkspaceWriter::start(paths.clone()).unwrap();
+    let client = writer.client();
+    writer.shutdown_discard().unwrap();
+    let persistence = AppRootPersistence::load(&paths, Some(client));
+    assert_eq!(
+        persistence.repaired_side_view_count(),
+        0,
+        "提交失败不得计为修复成功"
+    );
+    assert_eq!(persistence.damaged_side_view_count(), 1);
+    assert_eq!(persistence.damaged_side_view_ids(), vec![SideViewId::Nav]);
+    assert!(
+        persistence
+            .write_barriers
+            .borrow()
+            .contains(&SideViewId::Nav),
+        "提交失败必须保留写屏障"
+    );
+}
+
+/// 损坏记录重置成功删除数据库后，旧内存副本与待终态不得在关闭时复活。
+#[test]
+fn reset_damaged_view_state_suppresses_stale_resurrection_until_explicit_edit() {
+    let temp = tempfile::tempdir().unwrap();
+    let paths = paths(&temp);
+    let registry = workspace_view_state_registry();
+    let key = ViewKey::SideView {
+        side_view_id: SideViewId::Nav,
+    };
+    let persisted = persisted_nav(&registry);
+    let mut store = WorkspaceDatabase::open(&paths).unwrap();
+    store.save_view_state(&key, &persisted).unwrap();
+    drop(store);
+    let raw = raw_envelope(&key, r#"{"projects":[],"scroll":42.0,"future":true}"#);
+    rusqlite::Connection::open(paths.workspace_db_path())
+        .unwrap()
+        .execute(
+            "UPDATE view_states SET state_json = ?1 WHERE scope = 'application'",
+            [&raw],
+        )
+        .unwrap();
+    let writer = WorkspaceWriter::start(paths.clone()).unwrap();
+    let client = writer.client();
+    let persistence = AppRootPersistence::load(&paths, Some(client.clone()));
+    assert_eq!(persistence.repaired_side_view_count(), 1);
+    assert!(persistence.cache.borrow().contains_key(&SideViewId::Nav));
+    let mut stale = SideView::with_persistence_and_resets(
+        SideViewId::Nav,
+        Rc::clone(&persistence.cache),
+        Arc::clone(&persistence.registry),
+        Some(client.clone()),
+        Rc::clone(&persistence.write_barriers),
+        Rc::clone(&persistence.pending_final_states),
+        Rc::clone(&persistence.reset_side_views),
+    );
+    persistence
+        .pending_final_states
+        .borrow_mut()
+        .insert(SideViewId::Nav, persisted.clone());
+
+    // 模拟写屏障存在后重置成功删除唯一 DB 记录。
+    persistence
+        .write_barriers
+        .borrow_mut()
+        .insert(SideViewId::Nav);
+    let deleted = client.delete_side_view_state(SideViewId::Nav).unwrap();
+    deleted.recv().unwrap().unwrap();
+    writer.flush().unwrap();
+    persistence.clear_side_view_write_barrier(SideViewId::Nav);
+    assert!(
+        !persistence.cache.borrow().contains_key(&SideViewId::Nav),
+        "重置成功必须清除内存缓存副本"
+    );
+    assert!(
+        !persistence
+            .pending_final_states
+            .borrow()
+            .contains_key(&SideViewId::Nav),
+        "重置成功必须清除待终态副本"
+    );
+    assert!(stale.checkpoint().is_none(), "旧实例关闭不得复活已删记录");
+    assert!(!persistence.cache.borrow().contains_key(&SideViewId::Nav));
+    writer.flush().unwrap();
+    assert!(
+        WorkspaceDatabase::open(&paths)
+            .unwrap()
+            .view_state(&key, &persistence.registry)
+            .unwrap()
+            .is_none(),
+        "重置后关闭不得在数据库重建记录"
+    );
+
+    // 新的显式编辑才允许重新创建记录。
+    let mut fresh = SideView::with_persistence_and_resets(
+        SideViewId::Nav,
+        Rc::clone(&persistence.cache),
+        Arc::clone(&persistence.registry),
+        Some(client),
+        Rc::clone(&persistence.write_barriers),
+        Rc::clone(&persistence.pending_final_states),
+        Rc::clone(&persistence.reset_side_views),
+    );
+    fresh
+        .edit_state(|state| {
+            if let SideViewState::Nav(nav) = state {
+                nav.set_scroll(9.0);
+            }
+        })
+        .unwrap();
+    writer.flush().unwrap();
+    let stored = WorkspaceDatabase::open(&paths)
+        .unwrap()
+        .view_state(&key, &persistence.registry)
+        .unwrap()
+        .expect("显式编辑必须重新创建记录");
+    assert_eq!(stored.state.state()["scroll"], json!(9.0));
+    drop(persistence);
+    writer.shutdown().unwrap();
+}

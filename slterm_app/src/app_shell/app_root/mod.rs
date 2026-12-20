@@ -44,6 +44,7 @@ mod menu;
 mod menu_shortcuts;
 mod modal_actions;
 mod nav;
+mod nav_actions;
 mod nav_agents;
 mod nav_header;
 mod nav_history_delete;
@@ -431,6 +432,7 @@ pub(crate) struct AppRoot {
         ProjectId,
         (
             slterm_path::CanonicalPath,
+            u64,
             slterm_workspace::ProjectRootStatus,
         ),
     >,

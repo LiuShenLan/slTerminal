@@ -352,7 +352,7 @@ impl SideView {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        let Some(path) = self.explorer_selected().cloned() else {
+        let Some(path) = self.explorer_action_context(cx).map(|context| context.path) else {
             return;
         };
         self.explorer_open_menu_at(&path, None, window, cx);
@@ -402,6 +402,10 @@ impl SideView {
     pub(super) fn explorer_action_context(&self, cx: &gpui::App) -> Option<ExplorerActionContext> {
         let runtime = self.explorer.as_ref()?;
         let path = runtime.tree.selected()?.clone();
+        // 过滤投影下隐藏的旧选中行不得承载打开/删除/重命名/复制目标。
+        if !runtime.ui_rows().iter().any(|row| row.path == path) {
+            return None;
+        }
         let kind = runtime.tree.kind_of(&path)?;
         let root = runtime.tree.root_path().clone();
         let is_root = path == root;

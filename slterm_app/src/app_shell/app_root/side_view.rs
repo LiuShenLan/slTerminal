@@ -35,6 +35,8 @@ pub(crate) type SideViewStateCache = Rc<RefCell<BTreeMap<SideViewId, SideViewSta
 pub(crate) type SideViewWriteBarriers = Rc<RefCell<BTreeSet<SideViewId>>>;
 /// 普通队列拒收的关闭状态；只由持久化 owner 在退出时经终态队列补交。
 type SideViewPendingFinalStates = Rc<RefCell<BTreeMap<SideViewId, ViewState>>>;
+/// 已显式重置的侧栏身份：内存旧副本不得回写，只有新的显式编辑可重新落盘。
+type SideViewResetSuppressions = Rc<RefCell<BTreeSet<SideViewId>>>;
 
 /// 领域恢复失败分类；生产组合据此进入只读诊断，不得以空工作区静默开窗。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -53,6 +55,7 @@ pub(crate) struct AppRootPersistence {
     writer: Option<WorkspaceWriterClient>,
     write_barriers: SideViewWriteBarriers,
     pending_final_states: SideViewPendingFinalStates,
+    reset_side_views: SideViewResetSuppressions,
     recovered_sidebar: Option<SidebarState>,
     /// 启动默认态与恢复结果只读；只有显式组织编辑才允许终态回写。
     sidebar_has_explicit_edit: bool,
@@ -351,11 +354,14 @@ impl AppRootPersistence {
                         Some(ViewStateRecovery::Repaired(state)) => {
                             match SideViewState::from_view_state(id, state.clone()) {
                                 Ok(side_state) => {
-                                    persistence.cache.borrow_mut().insert(id, side_state);
-                                    persistence.repaired_side_view_count += 1;
                                     if let Some(writer) = &persistence.writer {
                                         match writer.save_view_state(&key, &state) {
                                             Ok(()) => {
+                                                persistence
+                                                    .cache
+                                                    .borrow_mut()
+                                                    .insert(id, side_state);
+                                                persistence.repaired_side_view_count += 1;
                                                 crate::audit::record(crate::audit::AuditEvent::new(
                                                     "view_state_repair",
                                                     "startup",
@@ -363,6 +369,7 @@ impl AppRootPersistence {
                                                 ))
                                             }
                                             Err(repair_error) => {
+                                                persistence.damaged_side_view_count += 1;
                                                 persistence.write_barriers.borrow_mut().insert(id);
                                                 crate::audit::record(
                                                     crate::audit::AuditEvent::new(
@@ -376,6 +383,9 @@ impl AppRootPersistence {
                                                 );
                                             }
                                         }
+                                    } else {
+                                        persistence.cache.borrow_mut().insert(id, side_state);
+                                        persistence.repaired_side_view_count += 1;
                                     }
                                 }
                                 Err(decode_error) => {
@@ -448,9 +458,13 @@ impl AppRootPersistence {
         self.write_barriers.borrow().iter().copied().collect()
     }
 
-    /// 损坏记录经唯一写通道删除成功后解除写屏障，允许后续显式编辑。
+    /// 损坏记录经唯一写通道删除成功后：解除屏障、清除内存副本与待终态，
+    /// 并抑制旧实例回写；仅后续显式编辑才能重新创建记录。
     pub(super) fn clear_side_view_write_barrier(&self, id: SideViewId) {
         self.write_barriers.borrow_mut().remove(&id);
+        self.cache.borrow_mut().remove(&id);
+        self.pending_final_states.borrow_mut().remove(&id);
+        self.reset_side_views.borrow_mut().insert(id);
     }
 
     /// 视图关闭时的显式状态编辑：复用同一 cache、屏障与写队列。
@@ -498,6 +512,7 @@ impl AppRootPersistence {
             writer,
             write_barriers: Rc::default(),
             pending_final_states: Rc::default(),
+            reset_side_views: Rc::default(),
             recovered_sidebar: None,
             sidebar_has_explicit_edit: false,
             recovered_project_snapshot: None,
@@ -636,6 +651,7 @@ impl AppRootPersistence {
             Rc::clone(&self.write_barriers),
             Rc::clone(&self.pending_final_states),
         )
+        .with_reset_suppressions(Rc::clone(&self.reset_side_views))
     }
     /// 关闭失败或旧终态排空后，为下一次关闭重试恢复检查点资格；最终关窗保持一次性销毁语义。
     pub(super) fn resume_checkpoint_for_close_retry(
@@ -741,6 +757,7 @@ pub(crate) struct SideView {
     writer: Option<WorkspaceWriterClient>,
     write_barriers: SideViewWriteBarriers,
     pending_final_states: SideViewPendingFinalStates,
+    reset_side_views: SideViewResetSuppressions,
     /// Explorer 运行态；其它视图恒为 None。
     pub(super) explorer: Option<ExplorerRuntime>,
     /// Agent 历史运行态；其它视图恒为 None。
@@ -762,6 +779,7 @@ pub(crate) struct SideView {
 }
 
 impl SideView {
+    #[cfg(test)]
     pub(crate) fn with_persistence(
         id: SideViewId,
         cache: SideViewStateCache,
@@ -770,11 +788,36 @@ impl SideView {
         write_barriers: SideViewWriteBarriers,
         pending_final_states: SideViewPendingFinalStates,
     ) -> Self {
-        let state = cache
-            .borrow()
-            .get(&id)
-            .cloned()
-            .unwrap_or_else(|| SideViewState::new(id));
+        Self::with_persistence_and_resets(
+            id,
+            cache,
+            registry,
+            writer,
+            write_barriers,
+            pending_final_states,
+            Rc::default(),
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn with_persistence_and_resets(
+        id: SideViewId,
+        cache: SideViewStateCache,
+        registry: Arc<ViewStateRegistry>,
+        writer: Option<WorkspaceWriterClient>,
+        write_barriers: SideViewWriteBarriers,
+        pending_final_states: SideViewPendingFinalStates,
+        reset_side_views: SideViewResetSuppressions,
+    ) -> Self {
+        let state = if reset_side_views.borrow().contains(&id) {
+            SideViewState::new(id)
+        } else {
+            cache
+                .borrow()
+                .get(&id)
+                .cloned()
+                .unwrap_or_else(|| SideViewState::new(id))
+        };
         Self {
             focus_handle: None,
             state,
@@ -783,6 +826,7 @@ impl SideView {
             writer,
             write_barriers,
             pending_final_states,
+            reset_side_views,
             explorer: None,
             agent_history: None,
             commit: None,
@@ -817,6 +861,9 @@ impl SideView {
             return;
         }
         let id = self.state.id();
+        if self.reset_side_views.borrow().contains(&id) {
+            return;
+        }
         self.cache.borrow_mut().insert(id, self.state.clone());
         if self.write_barriers.borrow().contains(&id) {
             // 写屏障禁止保存新状态，但旧待终态同样不得复活已删除项目。
@@ -879,9 +926,10 @@ impl SideView {
         }
         edit(&mut self.state);
         let id = self.state.id();
+        let view_state = self.view_state()?;
+        self.reset_side_views.borrow_mut().remove(&id);
         self.cache.borrow_mut().insert(id, self.state.clone());
         self.write_barriers.borrow_mut().remove(&id);
-        let view_state = self.view_state()?;
         if let Some(writer) = &self.writer {
             let key = slterm_workspace::ViewKey::SideView { side_view_id: id };
             match writer.save_view_state(&key, &view_state) {
@@ -912,6 +960,9 @@ impl SideView {
         self.checkpoint_nav_scroll();
         self.closed = true;
         let id = self.state.id();
+        if self.reset_side_views.borrow().contains(&id) {
+            return None;
+        }
         self.cache.borrow_mut().insert(id, self.state.clone());
         if self.write_barriers.borrow().contains(&id) {
             return None;
@@ -950,6 +1001,7 @@ pub(crate) struct SideViewController<'a> {
     writer: Option<WorkspaceWriterClient>,
     write_barriers: SideViewWriteBarriers,
     pending_final_states: SideViewPendingFinalStates,
+    reset_side_views: SideViewResetSuppressions,
 }
 
 impl<'a> SideViewController<'a> {
@@ -968,7 +1020,16 @@ impl<'a> SideViewController<'a> {
             writer,
             write_barriers,
             pending_final_states,
+            reset_side_views: Rc::default(),
         }
+    }
+
+    pub(crate) fn with_reset_suppressions(
+        mut self,
+        reset_side_views: SideViewResetSuppressions,
+    ) -> Self {
+        self.reset_side_views = reset_side_views;
+        self
     }
 }
 
@@ -979,14 +1040,16 @@ impl SideViewControl<Entity<SideView>> for SideViewController<'_> {
         let writer = self.writer.clone();
         let write_barriers = Rc::clone(&self.write_barriers);
         let pending_final_states = Rc::clone(&self.pending_final_states);
+        let reset_side_views = Rc::clone(&self.reset_side_views);
         let instance = self.cx.new(|_| {
-            SideView::with_persistence(
+            SideView::with_persistence_and_resets(
                 id,
                 cache,
                 registry,
                 writer,
                 write_barriers,
                 pending_final_states,
+                reset_side_views,
             )
         });
         instance.update(self.cx, |view, cx| {

@@ -770,6 +770,12 @@ impl AppRoot {
                 first_error = Some(error.into());
             }
         }
+        if transition
+            .closed
+            .contains(&slterm_workspace::SideViewId::Nav)
+        {
+            self.cleanup_nav_rename_focus(cx);
+        }
         for view in transition.opened.iter().copied() {
             let handle = self
                 .side_views

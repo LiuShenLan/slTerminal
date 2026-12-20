@@ -171,10 +171,11 @@ impl AppRoot {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> Result<(), AppRootError> {
-        let Some(view) = self.take_terminal_menu_view(cx) else {
+        let view = self.take_terminal_menu_view(cx);
+        self.close_terminal_context_menu(window, cx)?;
+        let Some(view) = view else {
             return Ok(());
         };
-        self.close_terminal_context_menu(window, cx)?;
         view.update(cx, |view, cx| {
             view.copy_selection(true, window, cx);
         });
@@ -187,10 +188,11 @@ impl AppRoot {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> Result<(), AppRootError> {
-        let Some(view) = self.take_terminal_menu_view(cx) else {
+        let view = self.take_terminal_menu_view(cx);
+        self.close_terminal_context_menu(window, cx)?;
+        let Some(view) = view else {
             return Ok(());
         };
-        self.close_terminal_context_menu(window, cx)?;
         view.update(cx, |view, cx| view.paste(window, cx));
         Ok(())
     }
@@ -201,10 +203,11 @@ impl AppRoot {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> Result<(), AppRootError> {
-        let Some(view) = self.take_terminal_menu_view(cx) else {
+        let view = self.take_terminal_menu_view(cx);
+        self.close_terminal_context_menu(window, cx)?;
+        let Some(view) = view else {
             return Ok(());
         };
-        self.close_terminal_context_menu(window, cx)?;
         view.update(cx, |view, cx| view.open_terminal_search(cx));
         Ok(())
     }
@@ -220,5 +223,21 @@ impl AppRoot {
             .map(|record| record.project_id())?;
         let (_, view) = self.terminal_panel(project_id, state.terminal_id, cx)?;
         Some(view)
+    }
+
+    /// 菜单目标仍需对应当前项目中的真实终端面板；失效时渲染帧主动收合。
+    pub(super) fn terminal_context_menu_target_valid(
+        &self,
+        terminal_id: TerminalId,
+        cx: &Context<'_, Self>,
+    ) -> bool {
+        let Some(project_id) = self
+            .snapshot
+            .terminal(terminal_id)
+            .map(|record| record.project_id())
+        else {
+            return false;
+        };
+        self.terminal_panel(project_id, terminal_id, cx).is_some()
     }
 }

@@ -1083,6 +1083,7 @@
     "update_download_failed": "Update download failed. Open the update prompt to retry.",
     "sidebar_layout_reset": "The sidebar layout format was updated and reset to defaults.",
     "agent_files_state_reset": "The agent files sidebar format was updated and reset to defaults.",
+    "agent_history_restore_busy": "A session restore is already in progress.",
     "agent_history_restore_succeeded": "Session restored in a terminal.",
     "agent_history_restore_path_unavailable": "The session directory is unavailable; the session cannot be restored.",
     "agent_history_restore_project_busy": "The directory is occupied by an unfinished close; retry the close first.",

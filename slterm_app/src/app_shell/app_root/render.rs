@@ -403,6 +403,16 @@ impl AppRoot {
 
 impl Render for AppRoot {
     fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+        // 菜单目标已关闭/移除：在渲染下一帧前收合，避免悬空动作或焦点模态残留。
+        if let Some(terminal_id) = self
+            .terminal_context_menu
+            .as_ref()
+            .map(|state| state.terminal_id)
+            && !self.terminal_context_menu_target_valid(terminal_id, cx)
+            && let Err(error) = self.close_terminal_context_menu(window, cx)
+        {
+            log::warn!("终端右键菜单自动收合失败: {error:?}");
+        }
         // 视图手势只登记意图；设置校验、持久化与热应用统一在本帧后执行。
         let intents = crate::app_shell::settings_intents::take_all();
         if !intents.is_empty() {

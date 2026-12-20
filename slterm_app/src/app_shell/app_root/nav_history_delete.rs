@@ -146,17 +146,18 @@ impl AppRoot {
         self.tasks.complete(TaskId::NavHistoryDelete);
         match result {
             Ok(()) => {
-                let removed_index = self
-                    .agent_history
-                    .iter()
-                    .position(|row| row.source_path == source);
+                let view = self.side_views.instance(SideViewId::AgentHistory).cloned();
+                // 在移除前按当前过滤/分组可见顺序捕获位置；陈旧行身份只删自身。
+                let removed_position = view.as_ref().and_then(|view| {
+                    view.read_with(cx, |view, _| view.agent_history_visible_position(&source))
+                });
                 self.agent_history.retain(|row| row.source_path != source);
                 self.sync_agent_history(cx);
-                if let Some(removed_index) = removed_index
-                    && let Some(view) = self.side_views.instance(SideViewId::AgentHistory).cloned()
+                if let Some(removed_position) = removed_position
+                    && let Some(view) = view
                 {
                     view.update(cx, |view, cx| {
-                        view.agent_history_select_after_delete(removed_index, cx);
+                        view.agent_history_select_after_delete(removed_position, cx);
                     });
                 }
             }
@@ -166,6 +167,16 @@ impl AppRoot {
             }
         }
         cx.notify();
+    }
+
+    #[cfg(all(test, feature = "gpui-test-support"))]
+    pub(in crate::app_shell::app_root) fn finish_nav_history_delete_for_test(
+        &mut self,
+        source: PathBuf,
+        result: std::io::Result<()>,
+        cx: &mut Context<'_, Self>,
+    ) {
+        self.finish_nav_history_delete(source, result, cx);
     }
 
     /// 删除确认面：遮罩拦截背景命中，Escape 等同取消。

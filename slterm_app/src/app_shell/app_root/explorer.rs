@@ -305,6 +305,13 @@ pub(super) struct ExplorerRuntime {
     error: Option<ExplorerError>,
 }
 
+/// 全局单调 Explorer 状态代次：关闭重开的新实例也不得沿用旧实例代次。
+fn next_explorer_generation() -> u64 {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
 impl ExplorerRuntime {
     fn new(
         project: ProjectId,
@@ -324,7 +331,7 @@ impl ExplorerRuntime {
             repo_root: None,
             status_entries: 0,
             status: std::collections::BTreeMap::new(),
-            generation: 1,
+            generation: next_explorer_generation(),
             pending_status: false,
             notice: None,
             status_error: false,
@@ -376,7 +383,7 @@ impl ExplorerRuntime {
         self.status_error = false;
         self.status_stale = false;
         self.inline_edit = None;
-        self.generation = self.generation.wrapping_add(1);
+        self.generation = next_explorer_generation();
         self.pending_status = false;
         self.reading = false;
         self.truncated = false;
@@ -1140,10 +1147,18 @@ impl SideView {
             .is_some_and(|runtime| runtime.tree.is_expanded(path))
     }
 
+    #[cfg(all(test, feature = "gpui-test-support"))]
     pub(super) fn explorer_selected(&self) -> Option<&CanonicalPath> {
         self.explorer
             .as_ref()
             .and_then(|runtime| runtime.tree.selected())
+    }
+
+    #[cfg(all(test, feature = "gpui-test-support"))]
+    pub(super) fn explorer_status_error_for_test(&self) -> bool {
+        self.explorer
+            .as_ref()
+            .is_some_and(|runtime| runtime.status_error)
     }
 
     #[cfg(all(test, feature = "gpui-test-support"))]
@@ -1267,7 +1282,10 @@ impl SideView {
             {
                 runtime.pending_reads.push_back(request);
             }
-            let _ = runtime.tree.select(&directory);
+            runtime.multi_selection.clear();
+            if runtime.tree.select(&directory).is_ok() {
+                runtime.dirty = true;
+            }
         }
         self.start_explorer_reads(cx);
         self.explorer_begin_inline_input(

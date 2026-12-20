@@ -585,3 +585,63 @@ fn relocation_and_recovery_barriers_reject_diff_and_gitshow_open(cx: &mut TestAp
         );
     });
 }
+
+/// 根重定位后旧运行期状态投影立即失效；迁回旧根也不得复活旧状态。
+#[gpui::test]
+fn root_status_runtime_projection_tracks_root_and_snapshot_generation(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let root_a = temp.path().join("root-a");
+    let root_b = temp.path().join("root-b");
+    std::fs::create_dir(&root_a).unwrap();
+    std::fs::create_dir(&root_b).unwrap();
+    let (root, mut window, _) = open_root(cx);
+    add_project(&root, &mut window, PROJECT_A, root_a.to_str().unwrap());
+    let root_a_canonical = CanonicalPath::new(dunce::canonicalize(&root_a).unwrap()).unwrap();
+    let root_b_canonical = CanonicalPath::new(dunce::canonicalize(&root_b).unwrap()).unwrap();
+
+    root.update(cx, |root, _| {
+        let generation = root.snapshot_generation;
+        root.root_status_runtime.insert(
+            project_id(PROJECT_A),
+            (
+                root_a_canonical.clone(),
+                generation,
+                slterm_workspace::ProjectRootStatus::RelocationRequired,
+            ),
+        );
+    });
+    assert_eq!(
+        root.read_with(cx, |root, _| root
+            .effective_root_status(project_id(PROJECT_A))),
+        slterm_workspace::ProjectRootStatus::RelocationRequired,
+        "同根同代次的运行期状态必须生效"
+    );
+
+    relocate(
+        &root,
+        &mut window,
+        project_id(PROJECT_A),
+        root_b_canonical.clone(),
+    )
+    .unwrap();
+    assert_eq!(
+        root.read_with(cx, |root, _| root
+            .effective_root_status(project_id(PROJECT_A))),
+        slterm_workspace::ProjectRootStatus::Ready,
+        "根变化后旧投影必须失效并回退持久根状态"
+    );
+
+    relocate(
+        &root,
+        &mut window,
+        project_id(PROJECT_A),
+        root_a_canonical.clone(),
+    )
+    .unwrap();
+    assert_eq!(
+        root.read_with(cx, |root, _| root
+            .effective_root_status(project_id(PROJECT_A))),
+        slterm_workspace::ProjectRootStatus::Ready,
+        "迁回旧根时代次已推进，旧状态投影不得复活"
+    );
+}

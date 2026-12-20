@@ -1161,6 +1161,7 @@ pub(crate) fn notify_sidebar_layout_reset(cx: &mut App) {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum AgentHistoryRestoreFailure {
     PathUnavailable,
+    Busy,
     ProjectBusy,
     SnapshotBusy,
     FocusFailed,
@@ -1173,6 +1174,7 @@ impl AgentHistoryRestoreFailure {
     fn message(self) -> crate::i18n::Message {
         match self {
             Self::PathUnavailable => crate::i18n::Message::NotifyAgentHistoryRestorePathUnavailable,
+            Self::Busy => crate::i18n::Message::NotifyAgentHistoryRestoreBusy,
             Self::ProjectBusy => crate::i18n::Message::NotifyAgentHistoryRestoreProjectBusy,
             Self::SnapshotBusy => crate::i18n::Message::NotifyAgentHistoryRestoreSnapshotBusy,
             Self::FocusFailed => crate::i18n::Message::NotifyAgentHistoryRestoreFocusFailed,
