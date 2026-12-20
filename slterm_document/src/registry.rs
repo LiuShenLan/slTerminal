@@ -240,10 +240,16 @@ impl DocumentRegistry {
                 .get_mut(&existing)
                 .expect("索引必须指向存活 Document");
             if session.location.file_identity().is_none() {
-                session.location = ResolvedPath::new(
-                    session.location.canonical_path().clone(),
-                    location.file_identity(),
-                );
+                let previous = session.location.clone();
+                let mut updated =
+                    ResolvedPath::new(previous.canonical_path().clone(), location.file_identity());
+                if let Some(lexical) = previous.lexical_path() {
+                    updated = updated.with_lexical(lexical.clone());
+                }
+                if let Some(origin) = previous.link_origin() {
+                    updated = updated.with_link_origin(origin.clone());
+                }
+                session.location = updated;
             }
             if let Some(identity) = location.file_identity() {
                 self.identities.entry(identity).or_insert(existing);
@@ -331,6 +337,7 @@ impl DocumentRegistry {
             return Err(DocumentMetadataError::ReadOnly);
         }
         session.metadata.encoding.line_ending = line_ending;
+        session.history.barrier();
         Ok(())
     }
 

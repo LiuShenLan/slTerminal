@@ -52,12 +52,14 @@ pub enum ContentUnavailable {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EncodeError {
     Unrepresentable,
+    UnsupportedBom,
 }
 
 impl fmt::Display for EncodeError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str(match self {
             Self::Unrepresentable => "当前编码无法表示文本",
+            Self::UnsupportedBom => "当前编码不支持 BOM",
         })
     }
 }
@@ -263,6 +265,9 @@ impl TextEncoding {
                 }
             }
             DocumentEncoding::Gbk | DocumentEncoding::Gb18030 => {
+                if self.bom {
+                    return Err(EncodeError::UnsupportedBom);
+                }
                 let encoding = if self.encoding == DocumentEncoding::Gbk {
                     encoding_rs::GBK
                 } else {
@@ -448,5 +453,23 @@ mod tests {
         assert_eq!(encoding.line_ending, LineEnding::Crlf);
         assert!(!encoding.bom);
         assert!(!encoding.trailing_newline);
+    }
+}
+
+#[cfg(test)]
+mod encoding_invariant_tests {
+    use super::{DocumentEncoding, EncodeError, LineEnding, TextEncoding};
+
+    #[test]
+    fn gbk_encodings_reject_bom_instead_of_dropping_it() {
+        for encoding in [DocumentEncoding::Gbk, DocumentEncoding::Gb18030] {
+            let text = TextEncoding {
+                encoding,
+                bom: true,
+                line_ending: LineEnding::Lf,
+                trailing_newline: false,
+            };
+            assert_eq!(text.encode("a"), Err(EncodeError::UnsupportedBom));
+        }
     }
 }

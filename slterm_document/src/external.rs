@@ -261,12 +261,22 @@ impl DocumentRegistry {
                 self.validate_external_request(&request)?;
                 let conflict = DocumentConflict::deleted(request.location.clone());
                 let session = self.sessions_mut(request.document_id)?;
+                let next = session
+                    .external_generation
+                    .checked_add(1)
+                    .ok_or(ExternalChangeError::ExternalGenerationExhausted)?;
+                session.external_generation = next;
                 session.external_conflict = Some(conflict);
                 Ok(ExternalApplyOutcome::Deleted)
             }
             DocumentExternalChange::Conflict { request, conflict } => {
                 self.validate_external_request(&request)?;
                 let session = self.sessions_mut(request.document_id)?;
+                let next = session
+                    .external_generation
+                    .checked_add(1)
+                    .ok_or(ExternalChangeError::ExternalGenerationExhausted)?;
+                session.external_generation = next;
                 session.external_conflict = Some(conflict);
                 Ok(ExternalApplyOutcome::Conflict)
             }
@@ -286,7 +296,6 @@ impl DocumentRegistry {
                 let id = request.document_id;
                 let session = self.sessions_mut(id)?;
                 session.location = location;
-                session.external_conflict = None;
                 self.rebind_path(id);
                 let identity = self
                     .session(id)
@@ -420,6 +429,10 @@ impl DocumentRegistry {
         }
         let previous_identity = session.location.file_identity();
         let location_changed = session.location != location;
+        if force {
+            // 重载磁盘丢弃本地草稿，撤销不得回到被放弃的正文；正文相等时同样清空。
+            session.history.reset();
+        }
         if content_changed {
             let next_generation = if matches!(content, DocumentBody::Paged(_)) {
                 Some(
@@ -437,10 +450,7 @@ impl DocumentRegistry {
                     source.with_generation(next_generation.expect("分页代次已分配")),
                 ),
             };
-            if force {
-                // 重载磁盘丢弃本地草稿，撤销不得回到被放弃的正文。
-                session.history.reset();
-            } else {
+            if !force {
                 match (&session.body, &next_body) {
                     (DocumentBody::Editable(before), DocumentBody::Editable(after)) => {
                         session.history.record_reload(
@@ -468,6 +478,7 @@ impl DocumentRegistry {
         }
         session.disk_baseline = disk_baseline;
         session.metadata = metadata;
+        session.saved_encoding = session.metadata.encoding.clone();
         session.location = location;
         session.external_conflict = None;
         let current_identity = session.location.file_identity();
