@@ -148,6 +148,7 @@ fn orphan_snapshot_survives_empty_workspace_restore(cx: &mut TestAppContext) {
     registry
         .apply(
             slterm_document::EditTransaction {
+                expected_text: None,
                 document_id: id,
                 expected_text_revision: registry.session(id).unwrap().text_revision(),
                 edits: vec![slterm_document::TextEdit::new(0..4, "draft")],

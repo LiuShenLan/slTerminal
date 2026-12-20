@@ -603,7 +603,8 @@ impl DocumentTextView {
             if let Some(search) = &mut self.search {
                 search.error = Some(match error {
                     EditTransactionError::RevisionMismatch
-                    | EditTransactionError::OriginalTextMismatch => EditorSearchError::ReplaceStale,
+                    | EditTransactionError::OriginalTextMismatch
+                    | EditTransactionError::SnapshotMismatch => EditorSearchError::ReplaceStale,
                     _ => EditorSearchError::ReplaceFailed,
                 });
             }

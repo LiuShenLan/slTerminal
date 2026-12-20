@@ -470,6 +470,7 @@ fn deferred_application_close_resume_failure_is_visible(cx: &mut TestAppContext)
             root.documents
                 .apply(
                     slterm_document::EditTransaction {
+                        expected_text: None,
                         document_id: orphan,
                         expected_text_revision: 0,
                         edits: vec![slterm_document::TextEdit::new(0..1, "T")],

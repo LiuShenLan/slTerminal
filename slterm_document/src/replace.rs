@@ -106,6 +106,7 @@ impl DocumentReplaceRequest {
             return Ok(DocumentReplacement {
                 document_id: self.document_id,
                 text_revision: self.text_revision,
+                expected_text: self.text,
                 edits: Vec::new(),
             });
         }
@@ -157,6 +158,7 @@ impl DocumentReplaceRequest {
         Ok(DocumentReplacement {
             document_id: self.document_id,
             text_revision: self.text_revision,
+            expected_text: self.text,
             edits,
         })
     }
@@ -167,12 +169,14 @@ impl DocumentReplaceRequest {
 pub struct DocumentReplacement {
     document_id: DocumentId,
     text_revision: u64,
+    expected_text: Rope,
     edits: Vec<TextEdit>,
 }
 
 impl DocumentReplacement {
     pub fn into_transaction(self) -> EditTransaction {
         EditTransaction {
+            expected_text: Some(self.expected_text),
             document_id: self.document_id,
             expected_text_revision: self.text_revision,
             edits: self.edits,
@@ -267,8 +271,8 @@ mod tests {
     use slterm_path::{CanonicalPath, ResolvedPath};
 
     use crate::{
-        DocumentId, DocumentMetadata, DocumentRegistry, EditApplyOutcome, EditTransactionError,
-        ReplacePlanError, SaveTransactionError, SearchOptions, TextStateId,
+        DocumentId, DocumentMetadata, DocumentRegistry, DocumentReplaceRequest, EditApplyOutcome,
+        EditTransactionError, ReplacePlanError, SaveTransactionError, SearchOptions, TextStateId,
     };
 
     fn registry() -> (DocumentRegistry, DocumentId) {
@@ -451,6 +455,36 @@ mod tests {
             registry.begin_save(id, 0),
             Err(SaveTransactionError::ReadOnly)
         );
+    }
+
+    #[test]
+    fn forged_snapshot_with_same_revision_is_rejected_without_mutation() {
+        let (mut registry, id) = registry();
+        let before = registry.session(id).unwrap().text().unwrap().clone();
+        let request = DocumentReplaceRequest::for_editable_snapshot(
+            id,
+            0,
+            Rope::from_str(" a"),
+            "a",
+            "x",
+            SearchOptions {
+                case_sensitive: true,
+                whole_word: true,
+                regex: false,
+            },
+        );
+        let replacement = request.plan().unwrap();
+        assert_eq!(
+            registry.apply(
+                replacement.into_transaction(),
+                state("018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0f2c"),
+                Instant::now(),
+            ),
+            Err(EditTransactionError::SnapshotMismatch)
+        );
+        let session = registry.session(id).unwrap();
+        assert_eq!(session.text().unwrap(), &before);
+        assert_eq!(session.text_revision(), 0);
     }
 }
 

@@ -717,6 +717,7 @@ fn document_close_waits_for_and_follows_an_inflight_save(cx: &mut TestAppContext
         root.documents
             .apply(
                 slterm_document::EditTransaction {
+                    expected_text: None,
                     document_id: document,
                     expected_text_revision: session.text_revision(),
                     edits: vec![slterm_document::TextEdit::new(0..end, "saved")],
@@ -781,6 +782,7 @@ fn document_batch_save_waits_for_relocation_and_resumes_at_completion(cx: &mut T
         root.documents
             .apply(
                 slterm_document::EditTransaction {
+                    expected_text: None,
                     document_id: document,
                     expected_text_revision: session.text_revision(),
                     edits: vec![slterm_document::TextEdit::new(
@@ -876,6 +878,7 @@ fn document_batch_save_rechecks_relocation_arriving_during_write(cx: &mut TestAp
         root.documents
             .apply(
                 slterm_document::EditTransaction {
+                    expected_text: None,
                     document_id: document,
                     expected_text_revision: session.text_revision(),
                     edits: vec![slterm_document::TextEdit::new(
@@ -1131,6 +1134,7 @@ fn document_batch_close_partial_save(cx: &mut TestAppContext) {
             root.documents
                 .apply(
                     slterm_document::EditTransaction {
+                        expected_text: None,
                         document_id: id,
                         expected_text_revision: revision,
                         edits: vec![slterm_document::TextEdit::new(0..end, replacement)],
@@ -1263,6 +1267,7 @@ fn integration_last_reference_close(cx: &mut TestAppContext) {
         root.documents
             .apply(
                 slterm_document::EditTransaction {
+                    expected_text: None,
                     document_id: id,
                     expected_text_revision: revision,
                     edits: vec![slterm_document::TextEdit::new(0..end, "draft")],

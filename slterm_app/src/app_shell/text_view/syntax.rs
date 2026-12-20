@@ -289,6 +289,7 @@ mod tests {
     fn transaction_edits_follow_descending_application_order() {
         let before = Rope::from_str("abcd");
         let transaction = EditTransaction {
+            expected_text: None,
             document_id: "018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0f2a".parse().unwrap(),
             expected_text_revision: 0,
             edits: vec![TextEdit::new(0..1, "A"), TextEdit::new(3..4, "D")],

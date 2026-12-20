@@ -1744,6 +1744,7 @@ fn application_close_autosave_decisions_are_limited_to_closing_views(cx: &mut Te
             root.documents
                 .apply(
                     slterm_document::EditTransaction {
+                        expected_text: None,
                         document_id: orphan,
                         expected_text_revision: 0,
                         edits: vec![slterm_document::TextEdit::new(0..1, "T")],

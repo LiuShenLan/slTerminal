@@ -674,6 +674,7 @@ impl DocumentTextView {
             }
         });
         let transaction = EditTransaction {
+            expected_text: None,
             document_id: self.document_id,
             expected_text_revision: self.revision,
             edits: vec![TextEdit::new(range, text)],
@@ -1332,6 +1333,7 @@ impl DocumentTextView {
         let before = self.text.clone();
         let new_state = TextStateId::from_uuid(Uuid::now_v7()).expect("系统 UUIDv7 必须有效");
         let transaction = EditTransaction {
+            expected_text: None,
             document_id: self.document_id,
             expected_text_revision: self.revision,
             edits,

@@ -381,6 +381,7 @@ fn revision_change_discards_stale_search_replies(cx: &mut TestAppContext) {
 
     host.update(cx, |host, cx| {
         let transaction = EditTransaction {
+            expected_text: None,
             document_id: host.id,
             expected_text_revision: stale_revision,
             edits: vec![TextEdit::new(0..2, "b")],

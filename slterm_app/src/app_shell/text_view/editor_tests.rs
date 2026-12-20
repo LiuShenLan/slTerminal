@@ -621,6 +621,7 @@ fn two_painted_views_independently_adopt_a_shared_syntax_tree(cx: &mut TestAppCo
             let id = host.first.read(cx).id;
             let registry = host.first.read(cx).registry.clone();
             let transaction = EditTransaction {
+                expected_text: None,
                 document_id: id,
                 expected_text_revision: 0,
                 edits: vec![TextEdit::new(0..0, "pub ")],
@@ -943,6 +944,7 @@ fn external_edit_rebases_selection_and_marked_range(cx: &mut TestAppContext) {
                 .unwrap()
                 .text_revision();
             let transaction = EditTransaction {
+                expected_text: None,
                 document_id: host.id,
                 expected_text_revision: revision,
                 edits: vec![TextEdit::new(0..0, "Q")],
@@ -989,6 +991,7 @@ fn rejected_edit_preserves_selection_and_marked_range(cx: &mut TestAppContext) {
     window
         .update(cx, |host, window, cx| {
             let transaction = EditTransaction {
+                expected_text: None,
                 document_id: host.id,
                 expected_text_revision: 0,
                 edits: vec![TextEdit::new(0..0, "external")],
@@ -1029,6 +1032,7 @@ fn unchanged_edits_do_not_rebase_or_cancel_view_ranges(cx: &mut TestAppContext) 
                 view.set_selected_text_range(0..1, window, cx);
             });
             let transaction = EditTransaction {
+                expected_text: None,
                 document_id: host.id,
                 expected_text_revision: 0,
                 edits: vec![TextEdit::new(0..1, "a"), TextEdit::new(2..2, "X")],
@@ -1089,6 +1093,7 @@ fn snapshot_clamps_scroll_and_restores_ime_geometry(cx: &mut TestAppContext) {
         .update(cx, |host, window, cx| {
             host.view.update(cx, |view, _cx| view.scroll_line = 2);
             let transaction = EditTransaction {
+                expected_text: None,
                 document_id: host.id,
                 expected_text_revision: 0,
                 edits: vec![TextEdit::new(0..5, "x")],
@@ -1839,6 +1844,7 @@ fn snapshot_change_cancels_an_inflight_mouse_selection(cx: &mut TestAppContext) 
     window
         .update(cx, |host, _window, cx| {
             let transaction = EditTransaction {
+                expected_text: None,
                 document_id: host.id,
                 expected_text_revision: 0,
                 edits: vec![TextEdit::new(0..3, "")],

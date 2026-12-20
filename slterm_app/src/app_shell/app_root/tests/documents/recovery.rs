@@ -172,6 +172,7 @@ fn write_crash_snapshot(
     registry
         .apply(
             EditTransaction {
+                expected_text: None,
                 document_id: document,
                 expected_text_revision: revision,
                 edits: vec![TextEdit::new(0..end, draft)],

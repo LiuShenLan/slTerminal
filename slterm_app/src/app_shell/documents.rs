@@ -486,6 +486,7 @@ mod documents_tests {
         registry
             .apply(
                 EditTransaction {
+                    expected_text: None,
                     document_id: id,
                     expected_text_revision: revision,
                     edits: vec![TextEdit::new(0..end, replacement)],
@@ -745,6 +746,7 @@ mod documents_tests {
         registry
             .apply(
                 EditTransaction {
+                    expected_text: None,
                     document_id: opened.id,
                     expected_text_revision: request.text_revision(),
                     edits: vec![TextEdit::new(5..5, " newer")],

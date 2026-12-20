@@ -67,6 +67,8 @@ pub enum MergePolicy {
 pub struct EditTransaction {
     pub document_id: DocumentId,
     pub expected_text_revision: u64,
+    /// 后台替换捕获的全文快照；提交时逐字比对当前正文，杜绝同 revision 伪造快照。
+    pub expected_text: Option<Rope>,
     pub edits: Vec<TextEdit>,
     pub origin: EditOrigin,
     pub merge_policy: MergePolicy,
@@ -88,6 +90,7 @@ pub enum EditTransactionError {
     ReadOnly,
     MissingOriginalText,
     OriginalTextMismatch,
+    SnapshotMismatch,
     RevisionExhausted,
     StateConflict,
     CarriageReturn,
@@ -104,6 +107,7 @@ impl fmt::Display for EditTransactionError {
             Self::ReadOnly => "只读 Document 不接受编辑",
             Self::MissingOriginalText => "后台替换缺少原始区间文本",
             Self::OriginalTextMismatch => "后台替换的原始区间文本已变化",
+            Self::SnapshotMismatch => "替换快照与当前正文不一致",
             Self::RevisionExhausted => "文本 revision 已耗尽",
             Self::StateConflict => "新编辑复用了既有 TextStateId",
             Self::CarriageReturn => "编辑文本不能包含回车符",
@@ -240,6 +244,13 @@ impl crate::DocumentSession {
         let text = self.text().ok_or(EditTransactionError::ReadOnly)?;
         if self.text_revision != transaction.expected_text_revision {
             return Err(EditTransactionError::RevisionMismatch);
+        }
+        if transaction
+            .expected_text
+            .as_ref()
+            .is_some_and(|expected| expected != text)
+        {
+            return Err(EditTransactionError::SnapshotMismatch);
         }
         if self.text_revision == u64::MAX {
             return Err(EditTransactionError::RevisionExhausted);
@@ -446,6 +457,7 @@ mod tests {
 
     fn transaction(id: DocumentId, revision: u64, edits: Vec<TextEdit>) -> EditTransaction {
         EditTransaction {
+            expected_text: None,
             document_id: id,
             expected_text_revision: revision,
             edits,

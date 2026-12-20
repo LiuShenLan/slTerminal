@@ -279,6 +279,7 @@ mod tests {
             registry
                 .apply(
                     EditTransaction {
+                        expected_text: None,
                         document_id: id,
                         expected_text_revision: 0,
                         edits: vec![TextEdit::new(0..3, "new")],

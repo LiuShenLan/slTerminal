@@ -45,6 +45,7 @@ mod invariant_regression_tests {
 
     fn transaction(id: DocumentId, revision: u64, edits: Vec<TextEdit>) -> EditTransaction {
         EditTransaction {
+            expected_text: None,
             document_id: id,
             expected_text_revision: revision,
             edits,
@@ -315,6 +316,7 @@ mod document_state_invariant_tests {
             "a\nb\nc"
         );
         let transaction = EditTransaction {
+            expected_text: None,
             document_id: id,
             expected_text_revision: 0,
             edits: vec![TextEdit::new(0..1, "\r\n")],

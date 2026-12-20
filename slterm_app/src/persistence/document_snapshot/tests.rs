@@ -61,6 +61,7 @@ fn edit(registry: &mut DocumentRegistry, id: DocumentId, document: char, text: &
     registry
         .apply(
             EditTransaction {
+                expected_text: None,
                 document_id: id,
                 expected_text_revision: registry.session(id).unwrap().text_revision(),
                 edits: vec![TextEdit::new(0..end, text)],

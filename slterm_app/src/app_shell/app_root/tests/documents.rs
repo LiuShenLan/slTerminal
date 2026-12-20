@@ -169,6 +169,7 @@ fn write_recovered_snapshot(
     documents
         .apply(
             slterm_document::EditTransaction {
+                expected_text: None,
                 document_id: document,
                 expected_text_revision: 0,
                 edits: vec![slterm_document::TextEdit::new(0..disk.len(), draft)],
@@ -396,6 +397,7 @@ fn startup_reconciles_layout_before_snapshot(cx: &mut TestAppContext) {
     documents
         .apply(
             slterm_document::EditTransaction {
+                expected_text: None,
                 document_id: document,
                 expected_text_revision: 0,
                 edits: vec![slterm_document::TextEdit::new(0..5, "draft\n")],
@@ -666,6 +668,7 @@ fn shared_document_restore_preserves_project_grant_union(cx: &mut TestAppContext
             root.documents
                 .apply(
                     slterm_document::EditTransaction {
+                        expected_text: None,
                         document_id: document,
                         expected_text_revision: revision,
                         edits: vec![slterm_document::TextEdit::new(0..end, "changed")],

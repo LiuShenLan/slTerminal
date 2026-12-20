@@ -702,6 +702,7 @@ mod registry_tests {
         assert!(session.is_manually_read_only());
         let blocked = registry.apply(
             EditTransaction {
+                expected_text: None,
                 document_id: id(DOCUMENT_A),
                 expected_text_revision: 0,
                 edits: vec![TextEdit::new(0..1, "x")],
@@ -719,6 +720,7 @@ mod registry_tests {
             registry
                 .apply(
                     EditTransaction {
+                        expected_text: None,
                         document_id: id(DOCUMENT_A),
                         expected_text_revision: 0,
                         edits: vec![TextEdit::new(0..1, "x")],
@@ -764,6 +766,7 @@ mod registry_tests {
             registry
                 .apply(
                     EditTransaction {
+                        expected_text: None,
                         document_id: id(DOCUMENT_A),
                         expected_text_revision: 0,
                         edits: vec![TextEdit::new(0..1, "x")],
@@ -782,6 +785,7 @@ mod registry_tests {
             registry
                 .apply(
                     EditTransaction {
+                        expected_text: None,
                         document_id: id(DOCUMENT_A),
                         expected_text_revision: 0,
                         edits: vec![TextEdit::new(0..1, "x")],
