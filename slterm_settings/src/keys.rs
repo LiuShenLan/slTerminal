@@ -336,22 +336,6 @@ const fn optional_boolean(
     )
 }
 
-const fn number(
-    key: &'static str,
-    domain: SettingsDomain,
-    search_terms: &'static str,
-    default: f64,
-) -> SettingsKeyDef {
-    entry(
-        key,
-        domain,
-        search_terms,
-        SettingsValueType::Number,
-        SettingsDefault::Number(default),
-        valid_number,
-    )
-}
-
 const fn number_validated(
     key: &'static str,
     domain: SettingsDomain,
@@ -484,10 +468,6 @@ const fn agent(agent: AgentHook, search_terms: &'static str) -> SettingsKeyDef {
 
 fn valid_boolean(value: &Value) -> bool {
     matches!(value, Value::Bool(_))
-}
-
-fn valid_number(value: &Value) -> bool {
-    value.as_f64().is_some_and(|number| number.is_finite())
 }
 
 pub(crate) fn integer_value(value: &Value) -> Option<usize> {
