@@ -44,11 +44,7 @@ impl EventEmitter<DiffViewEvent> for DiffView {}
 /// 工作区侧正文：可编辑 Rope 或超限分页只读。
 pub(super) enum DiffRightContent {
     Editor(EditorContent),
-    Paged {
-        view: Entity<PagedTextView>,
-        view_states: EditorViewStateStore,
-        view_key: slterm_workspace::ViewKey,
-    },
+    Paged { view: Entity<PagedTextView> },
 }
 
 /// Diff 行内模式的单行投影；不插入真实正文行。
@@ -356,14 +352,13 @@ impl DiffView {
                     view_lease,
                 )
             }
-            DiffRightContent::Paged {
-                view,
-                view_states,
-                view_key,
-            } => {
+            DiffRightContent::Paged { view } => {
                 view.update(cx, |view, _| view.share_focus(focus.clone()));
-                let lease = view_states.lease(&view_key);
-                (None, Some(view), None, view_states, lease)
+                let (states, lease) = view
+                    .read(cx)
+                    .view_state_access()
+                    .expect("Diff 分页工作区侧必须持有 ViewState 租约");
+                (None, Some(view), None, states, lease)
             }
         };
         let left = cx.new(|cx| GitShowView::loading(cache, cx));
@@ -870,6 +865,18 @@ impl DiffView {
         (self.right.clone(), self.right_paged.clone())
     }
 
+    /// 失败回滚续租时同步子视图租约副本，保持同一 ViewKey 唯一有效代次。
+    pub(crate) fn renew_view_lease(&mut self, cx: &mut Context<'_, Self>) {
+        self.view_states.renew(&mut self.view_lease);
+        let lease = self.view_lease.clone();
+        if let Some(right) = &self.right {
+            right.update(cx, |view, _| view.share_lease(lease.clone()));
+        }
+        if let Some(paged) = &self.right_paged {
+            paged.update(cx, |view, _| view.share_lease(lease));
+        }
+    }
+
     pub(super) fn right_is_paged(&self) -> bool {
         self.right_paged.is_some()
     }
@@ -877,6 +884,11 @@ impl DiffView {
     #[cfg(all(test, feature = "gpui-test-support"))]
     pub(crate) fn head_view_for_test(&self) -> Entity<GitShowView> {
         self.left.clone()
+    }
+
+    #[cfg(all(test, feature = "gpui-test-support"))]
+    pub(crate) fn view_lease_generation_for_test(&self) -> u64 {
+        self.view_lease.generation_for_test()
     }
 
     #[cfg(all(test, feature = "gpui-test-support"))]

@@ -23,6 +23,7 @@ use slterm_document::{
     PagedSource, TextStateId,
 };
 use slterm_workspace::ViewKey;
+use unicode_segmentation::UnicodeSegmentation;
 
 use super::layout::{
     FontMetricsKey, LayoutCache, LayoutMetrics, LineLayoutKey, TextLayoutKey, ThemeFingerprint,
@@ -260,13 +261,28 @@ impl PagedTextView {
     }
 
     pub(crate) fn renew_view_lease(&mut self) {
+        if self.closed {
+            return;
+        }
         if let (Some(states), Some(lease)) = (&self.view_states, &mut self.view_lease) {
             states.renew(lease);
         }
     }
 
+    pub(crate) fn view_state_access(&self) -> Option<(EditorViewStateStore, EditorViewStateLease)> {
+        Some((self.view_states.clone()?, self.view_lease.clone()?))
+    }
+
+    pub(crate) fn share_lease(&mut self, lease: EditorViewStateLease) {
+        if self.view_states.is_some() {
+            self.view_lease = Some(lease);
+        }
+    }
+
     pub(crate) fn share_focus(&mut self, focus: FocusHandle) {
-        self.focus = focus;
+        if !self.closed {
+            self.focus = focus;
+        }
     }
 
     #[cfg(all(test, feature = "gpui-test-support"))]
@@ -294,6 +310,11 @@ impl PagedTextView {
         self.closed
     }
 
+    #[cfg(all(test, feature = "gpui-test-support"))]
+    pub(crate) fn view_state_dirty_for_test(&self) -> bool {
+        self.view_state_dirty
+    }
+
     pub(crate) fn close(&mut self) {
         if self.closed {
             return;
@@ -302,10 +323,16 @@ impl PagedTextView {
         self.tasks.clear();
         self.pending_pages.clear();
         self.pending_motion = None;
+        self.mouse_anchor = None;
+        self.view_state_dirty = false;
+        self.view_lease = None;
         self.invalidate_copy();
     }
 
     pub(crate) fn relocate_reader(&mut self, reader: BoundPageReader, cx: &mut Context<'_, Self>) {
+        if self.closed {
+            return;
+        }
         assert!(
             reader.matches_source(&self.source),
             "PagedTextView 更换 reader 必须绑定当前分页源"
@@ -325,6 +352,9 @@ impl PagedTextView {
         reader: BoundPageReader,
         cx: &mut Context<'_, Self>,
     ) {
+        if self.closed {
+            return;
+        }
         let source = session
             .paged()
             .expect("PagedTextView 只接受分页正文")
@@ -362,6 +392,8 @@ impl PagedTextView {
         self.scroll_line = self
             .scroll_line
             .min(self.source.line_index().line_count().saturating_sub(1));
+        self.scroll_column = 0;
+        self.wheel_remainder = 0.0;
         self.layout = Rc::default();
         self.layout_cache = Rc::default();
         self.invalidate_copy();
@@ -400,6 +432,9 @@ impl PagedTextView {
     }
 
     fn select_all(&mut self, cx: &mut Context<'_, Self>) {
+        if self.closed {
+            return;
+        }
         self.pending_motion = None;
         self.selection = TextSelection {
             anchor: 0,
@@ -431,7 +466,7 @@ impl PagedTextView {
         result: Result<String, slterm_document::SearchError>,
         cx: &mut Context<'_, Self>,
     ) {
-        if generation != self.copy_generation {
+        if self.closed || generation != self.copy_generation {
             return;
         }
         self.copy_cancel = None;
@@ -671,13 +706,20 @@ impl PagedTextView {
         ch.is_alphanumeric() || ch == '_'
     }
 
-    /// 局部偏移夹紧到最近的字符起点；非法字节位置不得进入切片。
-    fn floor_char_boundary(text: &str, index: usize) -> usize {
-        let mut index = index.min(text.len());
-        while index > 0 && !text.is_char_boundary(index) {
-            index -= 1;
+    /// 局部偏移夹紧到最近的完整字素起点；非法字节位置不得进入切片。
+    fn floor_grapheme_boundary(text: &str, index: usize) -> usize {
+        let index = index.min(text.len());
+        if index >= text.len() {
+            return text.len();
         }
-        index
+        text.grapheme_indices(true)
+            .take_while(|(start, _)| *start <= index)
+            .last()
+            .map_or(0, |(start, _)| start)
+    }
+
+    fn grapheme_is_word(grapheme: &str) -> bool {
+        grapheme.chars().any(Self::is_word_char)
     }
 
     /// 按词移动：逐行物化当前行，跨行时落到上一行末尾或下一行开头。
@@ -697,11 +739,11 @@ impl PagedTextView {
                 };
                 let start = view.byte_range().start;
                 let text = view.text();
-                let local = Self::floor_char_boundary(text, pos.saturating_sub(start));
+                let local = Self::floor_grapheme_boundary(text, pos.saturating_sub(start));
                 let mut word_start = None;
                 let mut in_word = false;
-                for (index, ch) in text[..local].char_indices().rev() {
-                    if Self::is_word_char(ch) {
+                for (index, grapheme) in text[..local].grapheme_indices(true).rev() {
+                    if Self::grapheme_is_word(grapheme) {
                         word_start = Some(index);
                         in_word = true;
                     } else if in_word {
@@ -739,10 +781,10 @@ impl PagedTextView {
                 };
                 let start = view.byte_range().start;
                 let text = view.text();
-                let local = Self::floor_char_boundary(text, pos.saturating_sub(start));
+                let local = Self::floor_grapheme_boundary(text, pos.saturating_sub(start));
                 let mut in_word = false;
-                for (index, ch) in text[local..].char_indices() {
-                    if Self::is_word_char(ch) {
+                for (index, grapheme) in text[local..].grapheme_indices(true) {
+                    if Self::grapheme_is_word(grapheme) {
                         in_word = true;
                     } else if in_word {
                         return Some((line, start + local + index));
@@ -853,6 +895,9 @@ impl PagedTextView {
     }
 
     fn ensure_cursor_visible(&mut self) {
+        if self.closed {
+            return;
+        }
         let previous = (self.scroll_line, self.scroll_column);
         let Some(metrics) = *self.layout.borrow() else {
             return;
@@ -889,8 +934,8 @@ impl PagedTextView {
         let row = self.scroll_line + (y / metrics.line_height).floor() as usize;
         let line_count = self.source.line_index().line_count();
         if row >= line_count {
-            // 分页正文最后一行之下的空白：选区落到文档末尾。
-            let byte = usize::try_from(self.source.index().total_bytes()).ok()?;
+            // 分页正文最后一行之下的空白：选区落到解码文本末尾，而非源字节长度。
+            let byte = self.source.line_index().total_utf8_bytes();
             return Some(PagedCursor {
                 byte,
                 line: line_count.saturating_sub(1),
@@ -925,7 +970,7 @@ impl PagedTextView {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        if event.button != MouseButton::Left {
+        if self.closed || event.button != MouseButton::Left {
             return;
         }
         let Some(position) = self.byte_for_point(event.position) else {
@@ -956,6 +1001,9 @@ impl PagedTextView {
     }
 
     fn mouse_move(&mut self, event: &MouseMoveEvent, cx: &mut Context<'_, Self>) {
+        if self.closed {
+            return;
+        }
         let Some(anchor) = self.mouse_anchor else {
             return;
         };
@@ -978,12 +1026,15 @@ impl PagedTextView {
     }
 
     fn mouse_up(&mut self, event: &MouseUpEvent) {
-        if event.button == MouseButton::Left {
+        if !self.closed && event.button == MouseButton::Left {
             self.mouse_anchor = None;
         }
     }
 
     fn scroll_wheel(&mut self, event: &ScrollWheelEvent, cx: &mut Context<'_, Self>) {
+        if self.closed {
+            return;
+        }
         let Some(metrics) = *self.layout.borrow() else {
             return;
         };
@@ -1126,6 +1177,9 @@ impl Focusable for PagedTextView {
 
 impl Render for PagedTextView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<'_, Self>) -> impl gpui::IntoElement {
+        if self.closed {
+            return div();
+        }
         let theme = cx.theme();
         let foreground = theme.foreground;
         let selection_color = theme.selection;

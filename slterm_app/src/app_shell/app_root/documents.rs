@@ -945,11 +945,7 @@ impl AppRoot {
                     cx,
                 )
             });
-            super::diff::DiffRightContent::Paged {
-                view,
-                view_states,
-                view_key,
-            }
+            super::diff::DiffRightContent::Paged { view }
         } else {
             let (right, _) = self.build_source_content(target, document_id, window, cx)?;
             let PanelContent::Editor(right) = right else {

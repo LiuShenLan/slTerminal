@@ -36,6 +36,27 @@
         )
     }
 
+    fn source_with_raw_bytes(raw_pages: &[&[u8]], decoded_pages: &[&str]) -> PagedSource {
+        let mut offset = 0_u64;
+        let mut ranges = Vec::with_capacity(raw_pages.len());
+        let mut stats = Vec::with_capacity(decoded_pages.len());
+        for (raw, decoded) in raw_pages.iter().zip(decoded_pages.iter()) {
+            let end = offset + raw.len() as u64;
+            ranges.push(SourceByteRange::new(offset, end).unwrap());
+            stats.push((
+                decoded.bytes().filter(|byte| *byte == b'\n').count(),
+                decoded.len(),
+                decoded.ends_with('\n'),
+            ));
+            offset = end;
+        }
+        PagedSource::new(
+            PageIndex::new(offset, ranges).unwrap(),
+            [23; 32],
+            PagedLineIndex::from_page_stats(&stats),
+        )
+    }
+
     fn make_view(
         cache: Rc<RefCell<DocumentPageCache>>,
         reader: PageReader,
@@ -1381,4 +1402,293 @@ cd
             });
         }));
         assert!(rejected.is_err(), "reader 替换必须拒绝其他分页源");
+    }
+
+    /// CRLF 源点击末行下方必须落解码文本末尾；方向键不得因越界域卡死。
+    #[gpui::test]
+    fn paged_click_below_last_line_uses_decoded_utf8_end_for_crlf(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            crate::app_shell::theme::apply_dark_theme(cx);
+        });
+        let cache = Rc::new(RefCell::new(DocumentPageCache::new()));
+        let id: DocumentId = "018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0f2a".parse().unwrap();
+        cache
+            .borrow_mut()
+            .insert(slterm_document::PageKey::new(id, 0, 0), "ab\n".to_owned());
+        let reader: PageReader = Arc::new(|_| Ok("ab\n".to_owned()));
+        let source = source_with_raw_bytes(&[b"ab\r\n"], &["ab\n"]);
+        assert_eq!(source.index().total_bytes(), 4);
+        assert_eq!(source.line_index().total_utf8_bytes(), 3);
+        let view = cx.update(|cx| make_view(cache, reader, source, cx));
+        let window = cx.add_window(|_, _| Host { view: view.clone() });
+        let mut visual = gpui::VisualTestContext::from_window(window.into(), cx);
+        visual.run_until_parked();
+        for _ in 0..2 {
+            visual.refresh().unwrap();
+            visual.update(|window, cx| {
+                window.draw(cx).clear(cx);
+            });
+            visual.run_until_parked();
+        }
+        let metrics = view.read_with(cx, |view, _| *view.layout.borrow());
+        let metrics = metrics.unwrap();
+        visual.simulate_click(
+            gpui::point(
+                metrics.bounds.origin.x + metrics.cell_width,
+                metrics.bounds.origin.y + metrics.line_height * 5.0,
+            ),
+            gpui::Modifiers::default(),
+        );
+        view.update(cx, |view, _| {
+            assert_eq!(view.selection.head, 3, "必须落到解码 UTF-8 文末");
+            assert_eq!(view.head_line, 1);
+        });
+        view.update(cx, |view, cx| {
+            view.start_motion(
+                PagedMotion::Horizontal {
+                    left: true,
+                    select: false,
+                },
+                cx,
+            );
+        });
+        cx.run_until_parked();
+        view.update(cx, |view, _| {
+            assert_eq!(view.selection.range(), 2..2, "方向键不得卡在文末");
+            assert_eq!(view.head_line, 0);
+        });
+    }
+
+    /// Ctrl/Alt+方向词移动把组合字素作为整体处理，列坐标与纵向移动保持可用。
+    #[gpui::test]
+    fn paged_word_motion_keeps_combination_graphemes_and_columns(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            crate::app_shell::theme::apply_dark_theme(cx);
+        });
+        let content = "e\u{301} x\nnext";
+        let id: DocumentId = "018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0f2a".parse().unwrap();
+        let cache = Rc::new(RefCell::new(DocumentPageCache::new()));
+        cache
+            .borrow_mut()
+            .insert(slterm_document::PageKey::new(id, 0, 0), content.to_owned());
+        let reader: PageReader = Arc::new(move |_| Ok(content.to_owned()));
+        let view = cx.update(|cx| make_view(cache, reader, source_for(&[content]), cx));
+        view.update(cx, |view, cx| {
+            let mut metrics = super::super::layout::LayoutMetrics {
+                bounds: gpui::Bounds::default(),
+                cell_width: px(8.0),
+                line_height: px(20.0),
+            };
+            metrics.bounds.size = gpui::size(px(160.0), px(40.0));
+            *view.layout.borrow_mut() = Some(metrics);
+            view.start_motion(
+                PagedMotion::Word {
+                    left: false,
+                    select: false,
+                },
+                cx,
+            );
+            assert_eq!(view.selection.range(), 3..3, "词尾必须落在字素边界");
+            assert_eq!(view.head_column, Some(1));
+            view.start_motion(
+                PagedMotion::Vertical {
+                    down: true,
+                    select: false,
+                },
+                cx,
+            );
+            assert_eq!(view.head_line, 1, "纵向移动必须基于有效列坐标");
+            assert_eq!(view.selection.range(), 7..7);
+
+            view.selection = super::super::source::TextSelection { anchor: 3, head: 3 };
+            view.anchor_line = 0;
+            view.head_line = 0;
+            view.anchor_column = Some(1);
+            view.head_column = Some(1);
+            view.start_motion(
+                PagedMotion::Word {
+                    left: true,
+                    select: false,
+                },
+                cx,
+            );
+            assert_eq!(view.selection.range(), 0..0, "左移必须回到字素起点");
+        });
+    }
+
+    /// 外部小源重载后滚动列清零复位，首帧绘制非空且列坐标处于新源域。
+    #[gpui::test]
+    fn paged_snapshot_reload_shrink_resets_scroll_column(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            crate::app_shell::theme::apply_dark_theme(cx);
+        });
+        let id: DocumentId = "018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0f2a".parse().unwrap();
+        let states = super::super::view_state::EditorViewStateStore::transient();
+        let key = slterm_workspace::ViewKey::Editor {
+            project_id: "018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0e2b".parse().unwrap(),
+            document_id: id,
+        };
+        states.restore(
+            key,
+            super::super::view_state::EditorViewState::new(0, 40),
+        );
+        let cache = Rc::new(RefCell::new(DocumentPageCache::new()));
+        let old_reader: PageReader = Arc::new(|_| Ok("0123456789".to_owned()));
+        let view = cx.update(|cx| {
+            make_view_with_store(
+                cache.clone(),
+                old_reader,
+                source_for(&["0123456789"]),
+                states,
+                cx,
+            )
+        });
+        view.update(cx, |view, _| assert_eq!(view.scroll_state_for_test().1, 40));
+
+        let new_source = source_for(&["abc"]);
+        let new_reader = BoundPageReader::new(&new_source, Arc::new(|_| Ok("abc".to_owned())));
+        let mut registry = DocumentRegistry::new();
+        registry
+            .open(
+                id,
+                ResolvedPath::new(CanonicalPath::new("D:/work/paged.txt").unwrap(), None),
+                new_source.clone(),
+                TextStateId::from_uuid(Uuid::now_v7()).unwrap(),
+                Arc::<[u8]>::default(),
+                DocumentMetadata {
+                    read_only: true,
+                    ..DocumentMetadata::default()
+                },
+            )
+            .unwrap();
+        let request = registry.text_request(id, 0).unwrap();
+        let session = registry.session(id).unwrap().clone();
+        view.update(cx, |view, cx| {
+            view.apply_snapshot(&session, request, new_reader, cx);
+            assert_eq!(view.scroll_state_for_test().1, 0, "新源列窗口不得越界");
+        });
+        let window = cx.add_window(|_, _| Host { view: view.clone() });
+        let mut visual = gpui::VisualTestContext::from_window(window.into(), cx);
+        for _ in 0..3 {
+            visual.refresh().unwrap();
+            visual.update(|window, cx| {
+                window.draw(cx).clear(cx);
+            });
+            visual.run_until_parked();
+        }
+        let painted = view.read_with(cx, |view, _| view.painted_lines_for_test());
+        assert_eq!(painted.first().and_then(|(_, line)| line.as_deref()), Some("abc"));
+    }
+
+    /// 行首零宽字素进入可见窗口且鼠标命中与源列坐标一致。
+    #[gpui::test]
+    fn paged_hit_testing_keeps_leading_zero_width_grapheme(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            crate::app_shell::theme::apply_dark_theme(cx);
+        });
+        let content = "\u{301}A\nx";
+        let id: DocumentId = "018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0f2a".parse().unwrap();
+        let cache = Rc::new(RefCell::new(DocumentPageCache::new()));
+        cache
+            .borrow_mut()
+            .insert(slterm_document::PageKey::new(id, 0, 0), content.to_owned());
+        let reader: PageReader = Arc::new(move |_| Ok(content.to_owned()));
+        let view = cx.update(|cx| make_view(cache, reader, source_for(&[content]), cx));
+        view.update(cx, |view, _| {
+            let mut metrics = super::super::layout::LayoutMetrics {
+                bounds: gpui::Bounds::default(),
+                cell_width: px(8.0),
+                line_height: px(20.0),
+            };
+            metrics.bounds.size = gpui::size(px(80.0), px(20.0));
+            *view.layout.borrow_mut() = Some(metrics);
+            let cursor = view
+                .byte_for_point(gpui::point(px(0.0), px(0.0)))
+                .expect("行首命中必须成功");
+            assert_eq!(cursor.byte, 0, "命中必须落到零宽前缀起点");
+            assert_eq!(cursor.line, 0);
+        });
+    }
+
+    /// close 后滚动、鼠标、全选与写盘均保持惰性。
+    #[gpui::test]
+    fn closed_paged_view_is_inert_to_events_and_view_state_writes(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            crate::app_shell::theme::apply_dark_theme(cx);
+        });
+        let cache = Rc::new(RefCell::new(DocumentPageCache::new()));
+        let id: DocumentId = "018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0f2a".parse().unwrap();
+        let content = "abcdef\nsecond\n";
+        cache
+            .borrow_mut()
+            .insert(slterm_document::PageKey::new(id, 0, 0), content.to_owned());
+        let reader: PageReader = Arc::new(move |_| Ok(content.to_owned()));
+        let states = super::super::view_state::EditorViewStateStore::transient();
+        let view = cx.update(|cx| {
+            make_view_with_store(cache, reader, source_for(&[content]), states.clone(), cx)
+        });
+        let window = cx.add_window(|_, _| Host { view: view.clone() });
+        let visual = gpui::VisualTestContext::from_window(window.into(), cx);
+        visual.run_until_parked();
+        let mut metrics = super::super::layout::LayoutMetrics {
+            bounds: gpui::Bounds::default(),
+            cell_width: px(8.0),
+            line_height: px(20.0),
+        };
+        metrics.bounds.size = gpui::size(px(80.0), px(40.0));
+        view.update(cx, |view, _| {
+            *view.layout.borrow_mut() = Some(metrics);
+            view.scroll_line = 1;
+            view.scroll_column = 2;
+            view.selection = super::super::source::TextSelection { anchor: 1, head: 2 };
+            view.close();
+        });
+        let before = view.read_with(cx, |view, _| view.scroll_state_for_test());
+        window
+            .update(cx, |_, window, cx| {
+                view.update(cx, |view, cx| {
+                    view.scroll_wheel(
+                        &gpui::ScrollWheelEvent {
+                            position: metrics.bounds.center(),
+                            delta: gpui::ScrollDelta::Lines(gpui::point(0.0, -10.0)),
+                            ..Default::default()
+                        },
+                        cx,
+                    );
+                    view.select_all(cx);
+                    view.mouse_down(
+                        &gpui::MouseDownEvent {
+                            position: gpui::point(metrics.bounds.origin.x, metrics.bounds.origin.y),
+                            modifiers: gpui::Modifiers::default(),
+                            button: gpui::MouseButton::Left,
+                            click_count: 1,
+                            first_mouse: false,
+                        },
+                        window,
+                        cx,
+                    );
+                    view.mouse_move(
+                        &gpui::MouseMoveEvent {
+                            position: gpui::point(
+                                metrics.bounds.origin.x + metrics.cell_width * 3.0,
+                                metrics.bounds.origin.y,
+                            ),
+                            modifiers: gpui::Modifiers::default(),
+                            pressed_button: Some(gpui::MouseButton::Left),
+                        },
+                        cx,
+                    );
+                });
+            })
+            .unwrap();
+        view.update(cx, |view, _| {
+            assert_eq!(view.scroll_state_for_test(), before, "关闭后状态不得变化");
+            assert!(!view.view_state_dirty_for_test());
+        });
+        assert!(states.final_states().is_empty(), "关闭后不得写 ViewState");
     }

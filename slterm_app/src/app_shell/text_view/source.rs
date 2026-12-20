@@ -309,7 +309,9 @@ impl PagedWindow {
             _ => {}
         }
         self.column += width;
-        if self.display_start.is_none() && self.column > columns.start {
+        if self.display_start.is_none()
+            && (self.column > columns.start || (grapheme_column == columns.start && width == 0))
+        {
             self.display_start = Some(grapheme_column);
             self.byte_start = Some(byte);
         }
@@ -1091,6 +1093,18 @@ mod tests {
 
         assert_eq!(text.line_byte_range(0), Some(0..3));
         assert_eq!(text.byte_at_column(0, 0), Some((0, 0)));
+        let rows = text.visible_line_windows(0..1, 0..1);
+        let line = rows[0].as_text().unwrap();
+        assert_eq!(line.text(), "\u{301}A", "行首零宽字素必须进入可见窗口");
+        assert_eq!(line.byte_range(), 0..3);
+        assert_eq!(line.display_start(), 0);
+
+        let rope = Rope::from_str("\u{301}A\nx");
+        let rope_source = RopeTextSource::new(&rope, DisplayMap::new(4));
+        let rows = rope_source.visible_line_windows(0..1, 0..1);
+        assert_eq!(rows[0].text(), "\u{301}A");
+        assert_eq!(rows[0].byte_range(), 0..3);
+        assert_eq!(rows[0].display_start(), 0);
     }
 
     #[test]

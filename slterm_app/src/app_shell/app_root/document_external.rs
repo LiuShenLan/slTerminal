@@ -748,13 +748,7 @@ impl AppRoot {
                     view.update(cx, |view, cx| view.renew_view_lease(cx));
                 }
                 ExternalPanel::Diff(view) => {
-                    let (editor, paged) = view.read(cx).external_right_views();
-                    if let Some(editor) = editor {
-                        editor.update(cx, |view, _| view.renew_view_lease());
-                    }
-                    if let Some(paged) = paged {
-                        paged.update(cx, |view, _| view.renew_view_lease());
-                    }
+                    view.update(cx, |view, cx| view.renew_view_lease(cx));
                 }
             }
         }

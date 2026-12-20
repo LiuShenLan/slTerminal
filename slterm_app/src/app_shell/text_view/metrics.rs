@@ -329,7 +329,9 @@ impl DisplayMap {
         let mut finished = None;
         self.visit_graphemes_from(text, start_byte, start_column, |range, column, width| {
             end_column = column + width;
-            if window.is_none() && end_column > columns.start {
+            if window.is_none()
+                && (end_column > columns.start || (column == columns.start && width == 0))
+            {
                 window = Some((range.start, column));
             }
             if end_column >= columns.end {

@@ -944,7 +944,8 @@ fn diff_paged_worktree_keeps_body_with_retryable_notice(cx: &mut TestAppContext)
         root.read_with(cx, |root, _| root.paged_documents.contains_key(&document)),
         "超限文件必须注册分页正文"
     );
-    open_diff(&root, &mut window, document, &binding, "first.txt");
+    let panel = open_diff(&root, &mut window, document, &binding, "first.txt");
+    let diff = diff_view(&root, panel, cx);
     draw_frame(&mut window);
     window.run_until_parked();
     draw_frame(&mut window);
@@ -961,6 +962,34 @@ fn diff_paged_worktree_keeps_body_with_retryable_notice(cx: &mut TestAppContext)
         window.debug_bounds("diff-retry").is_some(),
         "降级说明必须提供重试"
     );
+
+    let lease_generations = |cx: &TestAppContext| {
+        diff.read_with(cx, |view, cx| {
+            let paged = view
+                .external_right_views()
+                .1
+                .expect("Diff 分页工作区侧必须存在");
+            let (store, lease) = paged
+                .read(cx)
+                .view_state_access()
+                .expect("分页工作区必须持有租约");
+            (
+                view.view_lease_generation_for_test(),
+                lease.generation_for_test(),
+                store
+                    .current_generation_for_test(lease.key())
+                    .expect("当前 ViewKey 必须有代次"),
+            )
+        })
+    };
+    let (diff_generation, paged_generation, current) = lease_generations(cx);
+    assert_eq!(diff_generation, paged_generation, "Diff 与分页子视图必须共享租约");
+    assert_eq!(diff_generation, current, "共享租约必须是当前 generation");
+
+    diff.update(cx, |view, cx| view.renew_view_lease(cx));
+    let (diff_generation, paged_generation, current) = lease_generations(cx);
+    assert_eq!(diff_generation, paged_generation, "续租后子视图租约必须同步");
+    assert_eq!(diff_generation, current, "续租后代次必须仍为当前");
 }
 
 /// HEAD 侧含 NUL 时按二进制降级，另一侧正文保持可见。

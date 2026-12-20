@@ -538,6 +538,11 @@ impl EditorViewStateLease {
     pub(crate) fn key(&self) -> &ViewKey {
         &self.key
     }
+
+    #[cfg(all(test, feature = "gpui-test-support"))]
+    pub(crate) fn generation_for_test(&self) -> u64 {
+        self.generation
+    }
 }
 
 #[derive(Default)]
@@ -647,6 +652,12 @@ impl EditorViewStateStore {
     /// 失败回滚后为仍存活的旧视图重新取得最新租约。
     pub(crate) fn renew(&self, lease: &mut EditorViewStateLease) {
         *lease = self.lease(&lease.key.clone());
+    }
+
+    #[cfg(all(test, feature = "gpui-test-support"))]
+    pub(crate) fn current_generation_for_test(&self, key: &ViewKey) -> Option<u64> {
+        let id = EditorKey::new(key);
+        self.shared.borrow().generations.get(&id).copied()
     }
 
     pub(crate) fn state(&self, key: &ViewKey) -> EditorViewState {
