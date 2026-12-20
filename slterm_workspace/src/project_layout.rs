@@ -551,7 +551,7 @@ impl ProjectLayout {
             },
         );
         let tree = candidate.tree.as_ref().ok_or(LayoutError::GroupNotFound)?;
-        if !split_groups_fit(tree, target_group, new_group_id, viewport) {
+        if !tree_fits(tree, viewport) {
             return Err(LayoutError::InsufficientSpace);
         }
         *self = candidate;
@@ -596,7 +596,7 @@ impl ProjectLayout {
         if !candidate.split_leaf(target_group, new_group_id, direction, ratio) {
             return Err(LayoutError::GroupNotFound);
         }
-        if !split_groups_fit(&candidate, target_group, new_group_id, viewport) {
+        if !tree_fits(&candidate, viewport) {
             return Err(LayoutError::InsufficientSpace);
         }
         self.tree = Some(candidate);
@@ -633,6 +633,7 @@ impl ProjectLayoutDto {
             .map_err(|_| LayoutDtoError::InvalidStructure)?;
         let tree = self.tree.ok_or(LayoutDtoError::InvalidStructure)?;
         let mut seen: Vec<ViewKey> = Vec::new();
+        let mut seen_groups = BTreeSet::new();
         let mut groups = BTreeMap::new();
         for group in self.groups {
             let PanelGroupDto {
@@ -643,7 +644,7 @@ impl ProjectLayoutDto {
             let group_id = group_id
                 .parse()
                 .map_err(|_| LayoutDtoError::InvalidStructure)?;
-            if groups.contains_key(&group_id) {
+            if !seen_groups.insert(group_id) {
                 return Err(LayoutError::DuplicateGroup.into());
             }
             let mut kept = Vec::new();
@@ -673,12 +674,22 @@ impl ProjectLayoutDto {
         let rebuilt_tree = match tree {
             Some(tree) => {
                 let mut tree_ids = BTreeSet::new();
-                let domain = tree.into_domain(&mut tree_ids)?;
+                let mut domain = tree.into_domain(&mut tree_ids)?;
                 let kept_ids: BTreeSet<_> = groups.keys().copied().collect();
-                if tree_ids == kept_ids {
-                    Some(domain)
+                let dropped: Vec<_> = tree_ids.difference(&kept_ids).copied().collect();
+                let mut emptied = false;
+                for group_id in dropped {
+                    match domain.remove_leaf(group_id) {
+                        RemoveOutcome::WasRoot => emptied = true,
+                        RemoveOutcome::NotFound | RemoveOutcome::Collapsed(_) => {}
+                    }
+                }
+                if groups.is_empty() {
+                    None
+                } else if emptied {
+                    return Err(LayoutError::TreeGroupMismatch.into());
                 } else {
-                    groups.keys().next().copied().map(SplitTree::leaf)
+                    Some(domain)
                 }
             }
             None => groups.keys().next().copied().map(SplitTree::leaf),
@@ -893,41 +904,6 @@ fn child_sizes(
 
 fn group_size_is_sufficient(size: LogicalSize) -> bool {
     size.width >= MIN_GROUP_WIDTH && size.height >= MIN_GROUP_HEIGHT
-}
-
-fn group_size(
-    tree: &SplitTree<PanelGroupId>,
-    target: PanelGroupId,
-    size: LogicalSize,
-) -> Option<LogicalSize> {
-    match tree {
-        SplitTree::Leaf(group_id) => (*group_id == target).then_some(size),
-        SplitTree::Split {
-            direction,
-            ratio,
-            first,
-            second,
-            ..
-        } => {
-            if !valid_ratio(*ratio) {
-                return None;
-            }
-            let (first_size, second_size) = child_sizes(*direction, *ratio, size);
-            group_size(first, target, first_size)
-                .or_else(|| group_size(second, target, second_size))
-        }
-    }
-}
-
-fn split_groups_fit(
-    tree: &SplitTree<PanelGroupId>,
-    target_group: PanelGroupId,
-    new_group: PanelGroupId,
-    viewport: LogicalSize,
-) -> bool {
-    [target_group, new_group]
-        .into_iter()
-        .all(|group_id| group_size(tree, group_id, viewport).is_some_and(group_size_is_sufficient))
 }
 
 fn tree_fits<T>(tree: &SplitTree<T>, size: LogicalSize) -> bool {

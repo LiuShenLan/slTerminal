@@ -268,6 +268,11 @@ impl ProjectSnapshot {
         {
             return Err(ProjectSnapshotError::DocumentLocationConflict(document_id).into());
         }
+        if self.documents.iter().any(|(existing_id, existing)| {
+            *existing_id != document_id && document_locations_conflict(existing, &location)
+        }) {
+            return Err(ProjectSnapshotError::DocumentLocationConflict(document_id).into());
+        }
         let preferred = ViewKey::Editor {
             project_id,
             document_id,
@@ -614,6 +619,15 @@ impl ProjectSnapshot {
     /// 校验项目聚合、布局引用与终端归属约束。
     pub fn validate(&self) -> Result<(), ProjectSnapshotError> {
         self.registry.validate()?;
+        let mut seen_documents: Vec<(DocumentId, &ResolvedPath)> = Vec::new();
+        for (document_id, location) in &self.documents {
+            if seen_documents.iter().any(|(other_id, other)| {
+                *other_id != *document_id && document_locations_conflict(other, location)
+            }) {
+                return Err(ProjectSnapshotError::DocumentLocationConflict(*document_id));
+            }
+            seen_documents.push((*document_id, location));
+        }
 
         let mut referenced = BTreeSet::new();
         let mut referenced_documents = BTreeSet::new();
@@ -690,12 +704,7 @@ impl ProjectSnapshot {
             return Err(ProjectSnapshotError::MissingDocument(document_id));
         }
         if self.documents.iter().any(|(id, existing)| {
-            *id != document_id
-                && (existing.canonical_path() == location.canonical_path()
-                    || match (existing.file_identity(), location.file_identity()) {
-                        (Some(existing), Some(target)) => existing == target,
-                        _ => false,
-                    })
+            *id != document_id && document_locations_conflict(existing, &location)
         }) {
             return Err(ProjectSnapshotError::DocumentLocationConflict(document_id));
         }
@@ -772,5 +781,60 @@ impl ProjectSnapshot {
 
     pub fn terminals(&self) -> impl Iterator<Item = &TerminalRecord> {
         self.terminals.values()
+    }
+}
+
+fn document_locations_conflict(left: &ResolvedPath, right: &ResolvedPath) -> bool {
+    left.canonical_path() == right.canonical_path()
+        || match (left.file_identity(), right.file_identity()) {
+            (Some(left), Some(right)) => left == right,
+            _ => false,
+        }
+}
+
+#[cfg(test)]
+mod snapshot_invariant_tests {
+    use super::*;
+
+    fn id<T: std::str::FromStr>(sequence: u8) -> T
+    where
+        T::Err: std::fmt::Debug,
+    {
+        format!("018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d00{sequence:02x}")
+            .parse()
+            .unwrap()
+    }
+
+    #[test]
+    fn opened_document_rejects_location_already_owned_by_another_document() {
+        let project = id::<ProjectId>(1);
+        let mut registry = ProjectRegistry::new();
+        registry
+            .add_project(project, CanonicalPath::new("D:/work/app").unwrap())
+            .unwrap();
+        let snapshot = ProjectSnapshot::restore(registry, Vec::new()).unwrap();
+        let location = ResolvedPath::new(
+            CanonicalPath::new("D:/work/app/file.txt").unwrap(),
+            Some(slterm_path::FileIdentity { volume: 1, file: 2 }),
+        );
+        let (snapshot, _) = snapshot
+            .with_opened_document(
+                project,
+                id::<PanelGroupId>(10),
+                id::<DocumentId>(20),
+                location.clone(),
+            )
+            .unwrap();
+        assert_eq!(
+            snapshot.with_opened_document(
+                project,
+                id::<PanelGroupId>(10),
+                id::<DocumentId>(21),
+                location
+            ),
+            Err(ProjectCommandError::Snapshot(
+                ProjectSnapshotError::DocumentLocationConflict(id::<DocumentId>(21))
+            ))
+        );
     }
 }

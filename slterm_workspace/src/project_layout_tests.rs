@@ -861,6 +861,72 @@ fn lossy_recovery_filters_unknown_views_collapses_empty_groups_and_dedupes() {
 }
 
 #[test]
+fn lossy_recovery_collapses_middle_group_while_keeping_sibling_leaves() {
+    let p = project(1).to_string();
+    let g1 = group_id(1).to_string();
+    let g2 = group_id(2).to_string();
+    let g3 = group_id(3).to_string();
+    let v1: serde_json::Value =
+        serde_json::from_str(&view(project(1), 1).to_canonical_json().unwrap()).unwrap();
+    let mut v2: serde_json::Value =
+        serde_json::from_str(&view(project(1), 2).to_canonical_json().unwrap()).unwrap();
+    v2["kind"] = serde_json::json!("future_view");
+    let v3: serde_json::Value =
+        serde_json::from_str(&view(project(1), 3).to_canonical_json().unwrap()).unwrap();
+    let json = serde_json::json!({
+        "version": 1,
+        "kind": "project_layout",
+        "project_id": p,
+        "groups": [
+            {"group_id": g1, "active": v1, "views": [v1]},
+            {"group_id": g2, "active": v2, "views": [v2]},
+            {"group_id": g3, "active": v3, "views": [v3]},
+        ],
+        "tree": {
+            "kind": "split", "direction": "left_right", "ratio": 0.5,
+            "first": {"kind": "group", "group_id": g1},
+            "second": {
+                "kind": "split", "direction": "top_bottom", "ratio": 0.5,
+                "first": {"kind": "group", "group_id": g2},
+                "second": {"kind": "group", "group_id": g3},
+            }
+        }
+    });
+    let layout = ProjectLayout::from_canonical_json_lossy(&json.to_string())
+        .expect("中间组过滤后树必须塌缩保留其余叶");
+    assert_eq!(layout.group_ids(), vec![group_id(1), group_id(3)]);
+    match layout.tree().unwrap() {
+        SplitTree::Split {
+            direction,
+            first,
+            second,
+            ..
+        } => {
+            assert_eq!(*direction, SplitDirection::LeftRight);
+            assert!(matches!(first.as_ref(), SplitTree::Leaf(id) if *id == group_id(1)));
+            assert!(matches!(second.as_ref(), SplitTree::Leaf(id) if *id == group_id(3)));
+        }
+        SplitTree::Leaf(_) => panic!("剩余两组必须保留为分割树"),
+    }
+
+    // 同组重复记录即使首个组被过滤也必须拒绝。
+    let duplicate = serde_json::json!({
+        "version": 1,
+        "kind": "project_layout",
+        "project_id": p,
+        "groups": [
+            {"group_id": g1, "active": v2, "views": [v2]},
+            {"group_id": g1, "active": v1, "views": [v1]},
+        ],
+        "tree": {"kind": "group", "group_id": g1},
+    });
+    assert_eq!(
+        ProjectLayout::from_canonical_json_lossy(&duplicate.to_string()),
+        Err(LayoutDtoError::InvalidLayout(LayoutError::DuplicateGroup))
+    );
+}
+
+#[test]
 fn project_layout_dto_rejects_invalid_domain_references() {
     let (_, json) = two_group_dto_fixture();
     let base: serde_json::Value = serde_json::from_str(&json).unwrap();

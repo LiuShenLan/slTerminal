@@ -115,6 +115,12 @@ impl ProjectRegistry {
     pub fn validate(&self) -> Result<(), ProjectRegistryError> {
         let mut panel_groups = BTreeSet::new();
         for (index, project) in self.projects.iter().enumerate() {
+            if project.layout.project_id() != project.id {
+                return Err(ProjectRegistryError::LayoutProjectMismatch);
+            }
+            if project.display_name.trim().is_empty() {
+                return Err(ProjectRegistryError::EmptyName);
+            }
             if self.projects[..index]
                 .iter()
                 .any(|existing| existing.id == project.id)
@@ -305,6 +311,9 @@ impl ProjectRegistry {
             .unwrap_or_else(|| root.as_path().as_os_str())
             .to_string_lossy()
             .into_owned();
+        if base_name.trim().is_empty() {
+            return Err(ProjectRegistryError::EmptyName);
+        }
         let mut display_name = base_name.clone();
         let mut suffix = 2_u32;
         while self
@@ -339,4 +348,44 @@ fn validate_display_name(name: &str) -> Result<(), ProjectRegistryError> {
         return Err(ProjectRegistryError::NameTooLong);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod invariant_regression_tests {
+    use super::*;
+
+    fn project_id(sequence: u8) -> ProjectId {
+        format!("018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d00{sequence:02x}")
+            .parse()
+            .unwrap()
+    }
+
+    #[test]
+    fn validate_rejects_layout_belonging_to_another_project() {
+        let mut registry = ProjectRegistry::new();
+        let first = project_id(1);
+        let second = project_id(2);
+        registry
+            .add_project(first, CanonicalPath::new("D:/work/a").unwrap())
+            .unwrap();
+        registry
+            .add_project(second, CanonicalPath::new("D:/work/b").unwrap())
+            .unwrap();
+        *registry.layout_mut(first).unwrap() = ProjectLayout::empty(second);
+        assert_eq!(
+            registry.validate(),
+            Err(ProjectRegistryError::LayoutProjectMismatch)
+        );
+    }
+
+    #[test]
+    fn add_project_rejects_blank_derived_display_name() {
+        let mut registry = ProjectRegistry::new();
+        let root = CanonicalPath::new("D:/work/   ").unwrap();
+        assert_eq!(
+            registry.add_project(project_id(1), root),
+            Err(ProjectRegistryError::EmptyName)
+        );
+        assert!(registry.projects().is_empty());
+    }
 }
