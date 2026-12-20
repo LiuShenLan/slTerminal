@@ -565,6 +565,13 @@ impl AppRoot {
         self.ensure_project_snapshot_recovery_allowed()?;
         if let Some(OpenedDocumentBody::Paged(document)) = &opened.body {
             self.paged_documents.insert(opened.id, document.clone());
+        } else if self
+            .documents
+            .session(opened.id)
+            .is_some_and(|session| session.paged().is_none())
+            && self.paged_documents.remove(&opened.id).is_some()
+        {
+            self.page_cache.borrow_mut().remove_document(opened.id);
         }
         let project_id = request.project_id;
         let activate_project =

@@ -11,6 +11,7 @@ include!("documents/snapshots.rs");
 include!("documents/metadata.rs");
 include!("documents/encoding.rs");
 include!("documents/save_conflict.rs");
+include!("documents/paged_recovery.rs");
 
 pub(super) fn open_document(
     root: &Entity<AppRoot>,

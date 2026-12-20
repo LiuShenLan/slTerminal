@@ -262,12 +262,17 @@ impl DocumentOpenService {
         preferred: Option<DocumentId>,
     ) -> io::Result<OpenedDocument> {
         if let Some(id) = registry.existing(&loaded.location) {
-            // 分页恢复占位没有读取端口；重新读取的 Paged 正文必须交给安装链重建视图。
-            let keep_body = matches!(loaded.body, OpenedDocumentBody::Paged(_));
+            let protected_read_only = loaded.protected_read_only;
+            let body = Self::reconcile_existing_loaded_body(registry, id, loaded)?;
+            if protected_read_only {
+                registry
+                    .set_capability_read_only(id, true)
+                    .map_err(io::Error::other)?;
+            }
             return Ok(OpenedDocument {
                 id,
                 outcome: DocumentOpenOutcome::Existing,
-                body: keep_body.then_some(loaded.body),
+                body,
             });
         }
         let id = preferred
@@ -313,6 +318,90 @@ impl DocumentOpenService {
             outcome,
             body: (outcome == DocumentOpenOutcome::Opened).then_some(loaded.body),
         })
+    }
+
+    /// 既有聚合重开：分页正文必须与当前 PagedSource 同源；形态变化经 core
+    /// 外部重载/冲突路径结算后再交安装链，不把不兼容 body 直接透传。
+    fn reconcile_existing_loaded_body(
+        registry: &mut DocumentRegistry,
+        id: DocumentId,
+        loaded: LoadedDocument,
+    ) -> io::Result<Option<OpenedDocumentBody>> {
+        let current_paged = registry
+            .session(id)
+            .and_then(|session| session.paged().cloned());
+        match (&loaded.body, &current_paged) {
+            (OpenedDocumentBody::Editable(_), None) => Ok(None),
+            (OpenedDocumentBody::Paged(document), Some(source))
+                if super::paged_document::paged_source_matches(source, &document.source()) =>
+            {
+                Ok(Some(loaded.body))
+            }
+            (OpenedDocumentBody::Paged(_), None) => {
+                // 既有可编辑草稿不得被静默丢弃：干净才切换分页，脏态保留原正文并记冲突。
+                let outcome = Self::apply_loaded_external_reload(registry, id, &loaded, false)?;
+                Ok(match outcome {
+                    slterm_document::ExternalApplyOutcome::Reloaded => Some(loaded.body),
+                    _ => None,
+                })
+            }
+            (OpenedDocumentBody::Paged(_), Some(_))
+            | (OpenedDocumentBody::Editable(_), Some(_)) => {
+                // 既有分页只读源没有本地草稿；显式重开直接替换为新源或可编辑正文。
+                let outcome = Self::apply_loaded_external_reload(registry, id, &loaded, true)?;
+                if outcome != slterm_document::ExternalApplyOutcome::Reloaded {
+                    return Err(io::Error::other("既有分页会话未完成外部重载"));
+                }
+                Ok(Some(loaded.body))
+            }
+        }
+    }
+
+    fn apply_loaded_external_reload(
+        registry: &mut DocumentRegistry,
+        id: DocumentId,
+        loaded: &LoadedDocument,
+        force: bool,
+    ) -> io::Result<slterm_document::ExternalApplyOutcome> {
+        let request = registry
+            .external_request(id, crate::app_shell::authorization::current_generation())
+            .map_err(io::Error::other)?;
+        let (content, disk_baseline, metadata) = match &loaded.body {
+            OpenedDocumentBody::Editable(document) => (
+                slterm_document::DocumentBody::Editable(Rope::from_str(&document.text)),
+                document.bytes.clone(),
+                DocumentMetadata {
+                    encoding: document.encoding.clone(),
+                    read_only: document.read_only,
+                },
+            ),
+            OpenedDocumentBody::Paged(document) => (
+                slterm_document::DocumentBody::Paged(document.source()),
+                Arc::default(),
+                DocumentMetadata {
+                    encoding: document.encoding().clone(),
+                    read_only: true,
+                },
+            ),
+        };
+        let change = slterm_document::DocumentExternalChange::Reload {
+            request,
+            content,
+            disk_baseline,
+            metadata,
+            location: loaded.location.clone(),
+            new_state: TextStateId::from_uuid(Uuid::now_v7())
+                .expect("系统生成的 TextStateId 必须为 v7"),
+        };
+        if force {
+            registry
+                .force_reload(change, std::time::Instant::now())
+                .map_err(io::Error::other)
+        } else {
+            registry
+                .apply_external(change, std::time::Instant::now())
+                .map_err(io::Error::other)
+        }
     }
 
     #[cfg(test)]
