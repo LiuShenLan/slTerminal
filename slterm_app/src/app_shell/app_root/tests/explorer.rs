@@ -774,7 +774,7 @@ pub(super) fn wait_explorer(window: &mut VisualTestContext) {
     }
 }
 
-fn open_row_menu(window: &mut VisualTestContext, selector: &'static str) {
+pub(super) fn open_row_menu(window: &mut VisualTestContext, selector: &'static str) {
     draw_frame(window);
     let bounds = window
         .debug_bounds(selector)
@@ -784,7 +784,7 @@ fn open_row_menu(window: &mut VisualTestContext, selector: &'static str) {
     draw_frame(window);
 }
 
-fn click_visible(window: &mut VisualTestContext, selector: &'static str) {
+pub(super) fn click_visible(window: &mut VisualTestContext, selector: &'static str) {
     draw_frame(window);
     let bounds = window
         .debug_bounds(selector)

@@ -18,6 +18,7 @@ use slterm_path::CanonicalPath;
 use slterm_sidebar::{AgentHistoryState, SideViewState};
 use slterm_workspace::{ProjectId, SideViewId};
 
+use super::file_tree_row::{TreeRowPalette, tree_chevron, tree_label};
 use super::side_view::SideView;
 use crate::app_shell::theme::SidebarColors as _;
 use crate::i18n::{Message, UiLanguage};
@@ -1001,16 +1002,20 @@ fn render_group_header(
 ) -> AnyElement {
     let id_selector = selector.clone();
     let label_selector = format!("{selector}-label");
+    let chevron_selector = format!("{selector}-chevron");
+    let palette = TreeRowPalette::from_theme(cx.theme());
+    let hover_bg = palette.hover_bg;
     div()
         .id(selector)
         .h(ui::px(22.0))
-        .px_2()
+        .pl(ui::px(super::sidebar_ui::SIDEBAR_HEADER_PADDING_X))
+        .pr(ui::px(super::sidebar_ui::SIDEBAR_HEADER_PADDING_X))
         .flex()
         .items_center()
-        .gap_2()
         .min_w_0()
         .cursor_pointer()
-        .text_color(cx.theme().foreground)
+        .text_color(palette.text)
+        .hover(move |element| element.bg(hover_bg))
         .debug_selector(move || id_selector.clone())
         .on_mouse_down(
             MouseButton::Left,
@@ -1022,9 +1027,15 @@ fn render_group_header(
                 GroupTarget::PathUnknown => view.agent_history_toggle_path_unknown(cx),
             }),
         )
-        .child(super::sidebar_ui::truncated_label(
+        .child(tree_chevron(
+            true,
+            expanded,
+            palette.muted,
+            chevron_selector,
+        ))
+        .child(tree_label(
             label_selector,
-            format!("{} {label} ({count})", if expanded { "▾" } else { "▸" }),
+            format!("{label} ({count})"),
             Some(label),
         ))
         .into_any_element()

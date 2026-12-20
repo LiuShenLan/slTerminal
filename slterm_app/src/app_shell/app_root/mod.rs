@@ -27,6 +27,7 @@ mod editor_git;
 mod encoding_prompt;
 mod events;
 mod explorer;
+mod file_tree_row;
 mod focus_manager;
 pub(crate) mod git_changes;
 mod git_show;

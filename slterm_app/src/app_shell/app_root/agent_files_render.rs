@@ -11,7 +11,12 @@ use gpui_component::input::Input;
 use slterm_sidebar::{DirectoryStatus, FileTreeEntryKind};
 
 use super::agent_files::AgentFilesInputKind;
+use super::file_tree_row::{
+    TREE_ROW_HEIGHT_PX, TreeRowPalette, indent_guide, label_area, row_content_left, tree_chevron,
+    tree_icon, tree_inline_create_row, tree_label, tree_logo_slot, tree_row,
+};
 use super::side_view::SideView;
+use crate::app_shell::file_icons::{file_icon_path, folder_icon_path};
 use crate::app_shell::theme::SidebarColors as _;
 use crate::i18n::Message;
 
@@ -20,12 +25,12 @@ pub(super) fn agent_logo(path: Option<&'static str>, color: gpui::Hsla) -> gpui:
     if let Some(path) = path {
         return gpui::svg()
             .path(path)
-            .size(ui::px(14.0))
+            .size(ui::px(16.0))
             .text_color(color)
             .into_any_element();
     }
     gpui_component::Icon::new(gpui_component::IconName::Bot)
-        .size(ui::px(14.0))
+        .size(ui::px(16.0))
         .text_color(color)
         .into_any_element()
 }
@@ -118,6 +123,7 @@ pub(super) fn render_agent_files(
         });
     let has_error = runtime.error.is_some();
     let notice = runtime.notice;
+    let palette = TreeRowPalette::from_theme(cx.theme());
 
     let mut panel = div()
         .id("agent-files-panel")
@@ -302,51 +308,72 @@ pub(super) fn render_agent_files(
         let logo = crate::app_shell::assets::builtin_agent_kind(root_id)
             .and_then(crate::app_shell::assets::agent_logo_path);
         let root_menu_path = root_path.clone();
-        list = list.child(
-            div()
-                .id(("agent-files-root", root_index))
-                .h(ui::px(22.0))
-                .px_2()
-                .flex()
-                .items_center()
-                .gap_2()
-                .text_color(cx.theme().foreground)
-                .debug_selector(move || format!("agent-files-root-{root_index}"))
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(move |view, _, _, cx| {
-                        view.agent_files_toggle_root(root_id, cx);
-                    }),
-                )
-                .on_mouse_down(
-                    MouseButton::Right,
-                    cx.listener(move |view, event: &gpui::MouseDownEvent, window, cx| {
-                        cx.stop_propagation();
-                        view.agent_files_open_menu(
-                            root_id,
-                            root_menu_path.clone(),
-                            FileTreeEntryKind::Directory,
-                            event.position,
-                            window,
-                            cx,
-                        );
-                    }),
-                )
-                .child(agent_logo(logo, cx.theme().foreground))
-                .child(super::sidebar_ui::truncated_label(
-                    format!("agent-files-root-label-{root_index}"),
-                    format!("{} {}", if expanded { "▾" } else { "▸" }, display_name),
-                    Some(display_name.clone()),
-                ))
-                .when_some(hidden_label, |element, label| {
-                    element.child(
-                        div()
-                            .text_xs()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(label),
-                    )
-                }),
+        let root_guide = format!("agent-files-guide-root-{root_index}");
+        let root_chevron = tree_chevron(
+            true,
+            expanded,
+            palette.muted,
+            format!("agent-files-chevron-root-{root_index}"),
         );
+        let root_icon = tree_logo_slot(
+            agent_logo(logo, palette.text),
+            format!("agent-files-icon-root-{root_index}"),
+        );
+        let root_label = tree_label(
+            format!("agent-files-root-label-{root_index}"),
+            display_name.clone(),
+            Some(display_name.clone()),
+        );
+        let hidden_label = hidden_label.map(|label| {
+            div()
+                .flex_none()
+                .pl(ui::px(8.0))
+                .text_xs()
+                .text_color(palette.muted)
+                .child(label)
+                .into_any_element()
+        });
+        let root_row = tree_row(
+            0,
+            false,
+            false,
+            false,
+            &root_guide,
+            palette,
+            move |content| {
+                let mut content = content
+                    .child(root_chevron)
+                    .child(root_icon)
+                    .child(root_label);
+                if let Some(label) = hidden_label {
+                    content = content.child(label);
+                }
+                content
+            },
+        )
+        .id(("agent-files-root", root_index))
+        .debug_selector(move || format!("agent-files-root-{root_index}"))
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |view, _, _, cx| {
+                view.agent_files_toggle_root(root_id, cx);
+            }),
+        )
+        .on_mouse_down(
+            MouseButton::Right,
+            cx.listener(move |view, event: &gpui::MouseDownEvent, window, cx| {
+                cx.stop_propagation();
+                view.agent_files_open_menu(
+                    root_id,
+                    root_menu_path.clone(),
+                    FileTreeEntryKind::Directory,
+                    event.position,
+                    window,
+                    cx,
+                );
+            }),
+        );
+        list = list.child(root_row);
         if !expanded {
             continue;
         }
@@ -355,7 +382,7 @@ pub(super) fn render_agent_files(
             && *create_root == root_id
             && *directory == root_path
         {
-            list = list.child(agent_files_inline_row(input, *folder, cx));
+            list = list.child(agent_files_inline_row(input, *folder, 1, cx));
         }
         if rows.is_empty() && scanning {
             // 根扫描中显示行内占位，不留无说明空白，也不冒充空目录。
@@ -390,16 +417,19 @@ pub(super) fn render_agent_files(
             let path = row.path.clone();
             let left_path = path.clone();
             let right_path = path.clone();
+            let create_path = path.clone();
+            let path_for_editing = path.clone();
             let is_selected = selected.as_ref() == Some(&row.path);
             let in_multi = multi_selection.contains(&row.path);
             let kind = row.kind;
+            let is_directory = kind.is_directory();
             let cyclic = row.directory_status == Some(DirectoryStatus::Cycle);
             let marker = if cyclic {
-                " ↻"
+                "↻"
             } else {
                 match kind {
-                    FileTreeEntryKind::LinkDirectory | FileTreeEntryKind::LinkFile => " ↗",
-                    FileTreeEntryKind::BrokenLink => " ⊘",
+                    FileTreeEntryKind::LinkDirectory | FileTreeEntryKind::LinkFile => "↗",
+                    FileTreeEntryKind::BrokenLink => "⊘",
                     FileTreeEntryKind::Directory | FileTreeEntryKind::File => "",
                 }
             };
@@ -411,131 +441,142 @@ pub(super) fn render_agent_files(
                 tooltip.push_str("  ·  ");
                 tooltip.push_str(language.text(Message::SidebarExplorerLinkCycle));
             }
-            let unreadable = (kind.is_directory() && row.unreadable > 0).then(|| {
+            let unreadable = (is_directory && row.unreadable > 0).then(|| {
                 language.format(
                     Message::SidebarExplorerUnreadable,
                     &[("count", &row.unreadable.to_string())],
                 )
             });
-            let label = if kind.is_directory() {
-                format!(
-                    "{} {}{marker}",
-                    if is_expanded { "▾" } else { "▸" },
-                    row.name
-                )
-            } else {
-                format!("  {}{marker}", row.name)
-            };
+            let row_loading_text = row_loading.then(|| language.text(Message::SidebarLoading));
+            let row_depth = row.depth + 1;
+            let guide_base = format!("agent-files-guide-{root_index}-{row_index}");
             let arrow_selector = format!(
                 "agent-files-arrow-{root_index}-{row_index}-{}",
                 if is_expanded { "expanded" } else { "collapsed" }
             );
-            let row_name = row.name.clone();
-            list = list.child(
-                div()
-                    .id(("agent-files-row", root_index * 4096 + row_index))
-                    .h(ui::px(22.0))
-                    .pl(ui::px(16.0 + row.depth as f32 * 12.0))
-                    .flex()
-                    .items_center()
-                    .min_w_0()
-                    .debug_selector(move || {
-                        format!("agent-files-row-{root_index}-{row_index}-{row_name}")
-                    })
-                    .when(is_selected || in_multi, |element| {
-                        element.text_color(cx.theme().foreground)
-                    })
-                    .when(!is_selected && !in_multi, |element| {
-                        element.text_color(cx.theme().muted_foreground)
-                    })
-                    .when(is_selected && !in_multi, |element| {
-                        element.bg(cx.theme().sidebar_selected_bg())
-                    })
-                    .when(in_multi, |element| {
-                        element.bg(cx.theme().multi_select_fill())
-                    })
-                    .when(!is_selected && !in_multi, |element| {
-                        element.hover(|element| element.bg(cx.theme().sidebar_hover_bg()))
-                    })
-                    .cursor_pointer()
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |view, event: &gpui::MouseDownEvent, window, cx| {
-                            if event.modifiers.control || event.modifiers.platform {
-                                view.agent_files_toggle_multi(&left_path, cx);
-                            } else if event.click_count >= 2 {
-                                view.agent_files_clear_multi_selection(cx);
-                                view.agent_files_open_at(&left_path, window, cx);
-                            } else {
-                                view.agent_files_activate_path(&left_path, cx);
-                            }
-                        }),
-                    )
-                    .on_mouse_down(
-                        MouseButton::Right,
-                        cx.listener(move |view, event: &gpui::MouseDownEvent, window, cx| {
-                            cx.stop_propagation();
-                            view.agent_files_open_menu(
-                                root_id,
-                                right_path.clone(),
-                                kind,
-                                event.position,
-                                window,
-                                cx,
-                            );
-                        }),
-                    )
-                    .child({
-                        let editing = inline_rename.as_ref() == Some(&path);
-                        div()
-                            .flex_grow(1.0)
-                            .min_w_0()
-                            .flex()
-                            .debug_selector(move || arrow_selector.clone())
-                            .when_some(
-                                inline_input.as_ref().filter(|_| editing),
-                                |element, input| {
-                                    element
-                                        .debug_selector(|| "agent-files-menu-input".to_owned())
-                                        .child(Input::new(input))
-                                },
-                            )
-                            .when(!editing, |element| {
-                                element.child(super::sidebar_ui::truncated_label(
-                                    format!("agent-files-label-{root_index}-{row_index}"),
-                                    label,
-                                    Some(tooltip),
-                                ))
-                            })
-                    })
-                    .when_some(unreadable, |element, text| {
-                        element.child(
-                            div()
-                                .px_1()
-                                .text_xs()
-                                .text_color(cx.theme().warning)
-                                .child(text),
-                        )
-                    })
-                    .when(row_loading, |element| {
-                        element.child(
-                            div()
-                                .px_1()
-                                .text_xs()
-                                .text_color(cx.theme().muted_foreground)
-                                .debug_selector(move || {
-                                    format!("agent-files-loading-{root_index}-{row_index}")
-                                })
-                                .child(language.text(Message::SidebarLoading)),
-                        )
-                    }),
+            let chevron = div()
+                .flex_none()
+                .flex()
+                .items_center()
+                .h_full()
+                .debug_selector(move || arrow_selector.clone())
+                .child(tree_chevron(
+                    is_directory,
+                    is_expanded,
+                    palette.muted,
+                    format!("agent-files-chevron-{root_index}-{row_index}"),
+                ))
+                .into_any_element();
+            let icon_path = if kind == FileTreeEntryKind::BrokenLink {
+                file_icon_path("")
+            } else if is_directory {
+                folder_icon_path(&row.name, is_expanded)
+            } else {
+                file_icon_path(&row.name)
+            };
+            let icon = tree_icon(
+                icon_path,
+                format!("agent-files-icon-{root_index}-{row_index}"),
             );
+            let editing_input = (inline_rename.as_ref() == Some(&path_for_editing))
+                .then(|| inline_input.clone())
+                .flatten();
+            let label_element = match editing_input {
+                Some(input) => label_area()
+                    .debug_selector(|| "agent-files-menu-input".to_owned())
+                    .child(Input::new(&input))
+                    .into_any_element(),
+                None => tree_label(
+                    format!("agent-files-label-{root_index}-{row_index}"),
+                    row.name.clone(),
+                    Some(tooltip),
+                ),
+            };
+            let marker_element = (!marker.is_empty()).then(|| {
+                div()
+                    .flex_none()
+                    .pl(ui::px(2.0))
+                    .text_color(palette.muted)
+                    .child(marker)
+                    .into_any_element()
+            });
+            let unreadable_element = unreadable.map(|text| {
+                div()
+                    .flex_none()
+                    .px_1()
+                    .text_xs()
+                    .text_color(cx.theme().warning)
+                    .child(text)
+                    .into_any_element()
+            });
+            let loading_element = row_loading_text.map(|text| {
+                div()
+                    .flex_none()
+                    .px_1()
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .debug_selector(move || format!("agent-files-loading-{root_index}-{row_index}"))
+                    .child(text)
+                    .into_any_element()
+            });
+            let row_name = row.name.clone();
+            let row_element = tree_row(
+                row_depth,
+                is_selected,
+                in_multi,
+                false,
+                &guide_base,
+                palette,
+                move |content| {
+                    let mut content = content.child(chevron).child(icon).child(label_element);
+                    if let Some(element) = marker_element {
+                        content = content.child(element);
+                    }
+                    if let Some(element) = unreadable_element {
+                        content = content.child(element);
+                    }
+                    if let Some(element) = loading_element {
+                        content = content.child(element);
+                    }
+                    content
+                },
+            )
+            .id(("agent-files-row", root_index * 4096 + row_index))
+            .debug_selector(move || format!("agent-files-row-{root_index}-{row_index}-{row_name}"))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |view, event: &gpui::MouseDownEvent, window, cx| {
+                    if event.modifiers.control || event.modifiers.platform {
+                        view.agent_files_toggle_multi(&left_path, cx);
+                    } else if event.click_count >= 2 {
+                        view.agent_files_clear_multi_selection(cx);
+                        view.agent_files_open_at(&left_path, window, cx);
+                    } else {
+                        view.agent_files_activate_path(&left_path, cx);
+                    }
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |view, event: &gpui::MouseDownEvent, window, cx| {
+                    cx.stop_propagation();
+                    view.agent_files_open_menu(
+                        root_id,
+                        right_path.clone(),
+                        kind,
+                        event.position,
+                        window,
+                        cx,
+                    );
+                }),
+            );
+            list = list.child(row_element);
             if let Some(input) = inline_input.as_ref()
                 && let Some((create_root, directory, folder)) = inline_create.as_ref()
                 && *create_root == root_id
-                && *directory == path
+                && *directory == create_path
             {
-                list = list.child(agent_files_inline_row(input, *folder, cx));
+                list = list.child(agent_files_inline_row(input, *folder, row_depth + 1, cx));
             }
         }
     }
@@ -543,39 +584,53 @@ pub(super) fn render_agent_files(
     if missing_visible {
         let count = missing_entries.len().to_string();
         let expanded = missing_expanded;
-        list = list.child(
-            div()
-                .id("agent-files-missing-group")
-                .h(ui::px(22.0))
-                .px_2()
-                .flex()
-                .items_center()
-                .gap_2()
-                .text_color(cx.theme().muted_foreground)
-                .debug_selector(|| "agent-files-missing-group".to_owned())
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(|view, _, _, cx| {
-                        view.agent_files_toggle_missing(cx);
-                    }),
-                )
-                .child(super::sidebar_ui::truncated_label(
-                    "agent-files-missing-group-label".to_owned(),
-                    format!(
-                        "{} {}",
-                        if expanded { "▾" } else { "▸" },
-                        language.text(Message::SidebarAgentMissingGroup)
-                    ),
-                    Some(language.text(Message::SidebarAgentMissingGroup).to_owned()),
-                ))
-                .child(
-                    div()
-                        .flex_none()
-                        .text_xs()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(count),
-                ),
+        let missing_chevron = tree_chevron(
+            true,
+            expanded,
+            palette.muted,
+            "agent-files-chevron-missing-group".to_owned(),
         );
+        let missing_icon = tree_logo_slot(
+            agent_logo(None, palette.muted),
+            "agent-files-icon-missing-group".to_owned(),
+        );
+        let group_name = language.text(Message::SidebarAgentMissingGroup).to_owned();
+        let missing_label = tree_label(
+            "agent-files-missing-group-label".to_owned(),
+            group_name.clone(),
+            Some(group_name),
+        );
+        let group_row = tree_row(
+            0,
+            false,
+            false,
+            false,
+            "agent-files-missing-guide",
+            palette,
+            move |content| {
+                content
+                    .child(missing_chevron)
+                    .child(missing_icon)
+                    .child(missing_label)
+                    .child(
+                        div()
+                            .flex_none()
+                            .pl(ui::px(8.0))
+                            .text_xs()
+                            .text_color(palette.muted)
+                            .child(count),
+                    )
+            },
+        )
+        .id("agent-files-missing-group")
+        .debug_selector(|| "agent-files-missing-group".to_owned())
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|view, _, _, cx| {
+                view.agent_files_toggle_missing(cx);
+            }),
+        );
+        list = list.child(group_row);
         if expanded {
             for (index, missing) in missing_entries.iter().enumerate() {
                 let name = if missing.display_name.is_empty() {
@@ -591,24 +646,44 @@ pub(super) fn render_agent_files(
                 } else {
                     crate::app_shell::assets::agent_logo_for_display_name(&missing.display_name)
                 };
+                let guide_selector = format!("agent-files-missing-guide-{index}-0");
                 let mut row = div()
                     .id(("agent-files-missing-row", index))
-                    .h(ui::px(22.0))
-                    .px_2()
+                    .relative()
+                    .h(ui::px(TREE_ROW_HEIGHT_PX))
+                    .min_w_0()
                     .flex()
                     .items_center()
-                    .gap_2()
                     .text_xs()
-                    .text_color(cx.theme().muted_foreground)
+                    .text_color(palette.muted)
                     .debug_selector(move || {
                         format!("agent-files-missing-row-{index}-{selector_name}")
                     })
-                    .child(agent_logo(logo, cx.theme().muted_foreground))
-                    .child(super::sidebar_ui::truncated_label(
-                        format!("agent-files-missing-label-{index}"),
-                        name,
-                        None,
-                    ));
+                    .child(indent_guide(0, palette.guide, guide_selector))
+                    .child(
+                        div()
+                            .h_full()
+                            .flex()
+                            .items_center()
+                            .flex_grow(1.0)
+                            .min_w_0()
+                            .pl(ui::px(row_content_left(1)))
+                            .child(tree_chevron(
+                                false,
+                                false,
+                                palette.muted,
+                                format!("agent-files-chevron-missing-{index}"),
+                            ))
+                            .child(tree_logo_slot(
+                                agent_logo(logo, palette.muted),
+                                format!("agent-files-icon-missing-{index}"),
+                            ))
+                            .child(tree_label(
+                                format!("agent-files-missing-label-{index}"),
+                                name,
+                                None,
+                            )),
+                    );
                 if let Some(path) = &missing.expected_path {
                     let tooltip = path.clone();
                     row = row.tooltip(move |window, cx| {
@@ -618,8 +693,9 @@ pub(super) fn render_agent_files(
                 if missing.custom {
                     row = row.child(
                         div()
+                            .flex_none()
                             .text_xs()
-                            .text_color(cx.theme().muted_foreground)
+                            .text_color(palette.muted)
                             .child(language.text(Message::SidebarAgentMissingCustom)),
                     );
                 }
@@ -660,24 +736,27 @@ pub(super) fn render_agent_files(
     panel.into_any_element()
 }
 
-/// 行内新建输入行：与树行同高，Enter 提交由输入实体订阅。
+/// 行内新建输入行：与树行同高，按目标目录子项层级缩进。
 fn agent_files_inline_row(
     input: &gpui::Entity<gpui_component::input::InputState>,
     folder: bool,
+    depth: usize,
     cx: &Context<'_, SideView>,
 ) -> gpui::AnyElement {
-    let marker = if folder { "▸ " } else { "" };
-    div()
-        .h(ui::px(22.0))
-        .pl(ui::px(16.0))
-        .flex()
-        .items_center()
-        .gap_1()
-        .debug_selector(|| "agent-files-menu-input".to_owned())
-        .text_color(cx.theme().foreground)
-        .child(marker)
-        .child(div().flex_grow(1.0).child(Input::new(input)))
-        .into_any_element()
+    let palette = TreeRowPalette::from_theme(cx.theme());
+    let icon_path = if folder {
+        folder_icon_path("", false)
+    } else {
+        file_icon_path("")
+    };
+    tree_inline_create_row(
+        depth,
+        "agent-files-inline",
+        "agent-files-menu-input",
+        icon_path,
+        palette,
+        Input::new(input).into_any_element(),
+    )
 }
 
 /// Agent 文件删除确认面：逐项列出根名、名称、目录与目录回收站提示。

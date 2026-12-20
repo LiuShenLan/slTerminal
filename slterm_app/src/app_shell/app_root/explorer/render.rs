@@ -5,8 +5,13 @@ use gpui::prelude::FluentBuilder as _;
 use gpui::{AnyElement, Context, IntoElement as _, MouseButton, ParentElement as _, Window};
 use gpui_component::ActiveTheme as _;
 
+use super::super::file_tree_row::{
+    TreeRowPalette, label_area, tree_chevron, tree_icon, tree_inline_create_row, tree_label,
+    tree_row,
+};
 use super::super::side_view::SideView;
 use super::*;
+use crate::app_shell::file_icons::{file_icon_path, folder_icon_path};
 use crate::app_shell::theme::SidebarColors as _;
 use crate::i18n::Message;
 
@@ -65,6 +70,19 @@ pub(crate) fn render_explorer(
                 .unwrap_or(0)
         }
     });
+    let create_depth = create_directory
+        .as_ref()
+        .map(|directory| {
+            if directory == &root {
+                0
+            } else {
+                rows.iter()
+                    .find(|row| &row.path == directory)
+                    .map(|row| row.depth + 1)
+                    .unwrap_or(0)
+            }
+        })
+        .unwrap_or(0);
     let status_label = runtime.repo_root.as_ref().map(|_| {
         language.format(
             Message::SidebarExplorerChanges,
@@ -207,8 +225,14 @@ pub(crate) fn render_explorer(
     if create_index == Some(0)
         && let Some(input) = inline_input.as_ref()
     {
-        list = list.child(explorer_inline_row(input, create_is_folder, cx));
+        list = list.child(explorer_inline_row(
+            input,
+            create_is_folder,
+            create_depth,
+            cx,
+        ));
     }
+    let palette = TreeRowPalette::from_theme(cx.theme());
     for (offset, row) in rows[visible_rows.clone()].iter().enumerate() {
         let index = visible_rows.start + offset;
         let selected = row.selected;
@@ -217,78 +241,44 @@ pub(crate) fn render_explorer(
         let relative = relative_text(&root, &row.path).unwrap_or_default();
         let cyclic = row.directory_status == Some(DirectoryStatus::Cycle);
         let marker = if cyclic {
-            " ↻"
+            "↻"
         } else {
             match row.kind {
-                FileTreeEntryKind::LinkDirectory | FileTreeEntryKind::LinkFile => " ↗",
-                FileTreeEntryKind::BrokenLink => " ⊘",
+                FileTreeEntryKind::LinkDirectory | FileTreeEntryKind::LinkFile => "↗",
+                FileTreeEntryKind::BrokenLink => "⊘",
                 FileTreeEntryKind::Directory | FileTreeEntryKind::File => "",
             }
-        };
-        let label = if is_directory {
-            format!("{} {}{marker}", if open { "▾" } else { "▸" }, row.name)
-        } else {
-            format!("{}{marker}", row.name)
         };
         let ignored = path_is_ignored(&status, &row.path);
         let status_char = status
             .get(&row.path)
             .map(|(label, _)| *label)
             .filter(|label| *label != 'I');
-        let indent = 8.0 + row.depth as f32 * 12.0;
         let selector = format!("explorer-row-{relative}");
         let editing = inline_target.as_ref() == Some(&row.path);
         let multi = multi_selection.contains(&row.path);
         let path = row.path.clone();
         let menu_path = path.clone();
         let tooltip_path = path.as_path().to_string_lossy().replace('\\', "/");
-        let text_color = if ignored {
-            cx.theme().muted_foreground
-        } else {
-            cx.theme().foreground
-        };
-        let selection = cx.theme().sidebar_selected_bg();
         let editing_input = editing.then(|| inline_input.clone()).flatten();
-        let mut row_element = div()
-            .id(("explorer-row", index))
-            .h(ui::px(EXPLORER_ROW_HEIGHT_PX))
-            .pl(ui::px(indent))
-            .flex()
-            .items_center()
-            .when(selected || multi, |element| element.bg(selection))
-            .when(!(selected || multi), |element| {
-                element.hover(|element| element.bg(cx.theme().sidebar_hover_bg()))
-            })
-            .cursor_pointer()
-            .text_color(text_color)
-            .debug_selector(move || selector.clone())
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |view, event: &MouseDownEvent, window, cx| {
-                    if event.click_count >= 2 {
-                        // 目录的展开已由首击完成；双击只对文件执行打开。
-                        if !is_directory {
-                            view.explorer_double_click_at(&path, window, cx);
-                        }
-                    } else if event.modifiers.control {
-                        view.explorer_toggle_multi_selection(&path, cx);
-                    } else {
-                        view.explorer_select_at(&path, cx);
-                        if is_directory {
-                            view.explorer_toggle_directory_at(&path, cx);
-                        }
-                    }
-                }),
-            )
-            .on_mouse_down(
-                MouseButton::Right,
-                cx.listener(move |view, event: &MouseDownEvent, window, cx| {
-                    cx.stop_propagation();
-                    view.explorer_open_menu_at(&menu_path, Some(event.position), window, cx);
-                }),
-            );
-        row_element = match editing_input {
-            Some(input) => row_element.child(gpui_component::input::Input::new(&input)),
+        let icon_path = if row.kind == FileTreeEntryKind::BrokenLink {
+            file_icon_path("")
+        } else if is_directory {
+            folder_icon_path(&row.name, open)
+        } else {
+            file_icon_path(&row.name)
+        };
+        let chevron = tree_chevron(
+            is_directory,
+            open,
+            palette.muted,
+            format!("explorer-chevron-{relative}"),
+        );
+        let icon = tree_icon(icon_path, format!("explorer-icon-{relative}"));
+        let label_element = match editing_input {
+            Some(input) => label_area()
+                .child(gpui_component::input::Input::new(&input))
+                .into_any_element(),
             None => {
                 let mut tooltip = tooltip_path.clone();
                 if let Some(target) = &row.link_target {
@@ -298,43 +288,51 @@ pub(crate) fn render_explorer(
                     tooltip.push_str("  ·  ");
                     tooltip.push_str(language.text(Message::SidebarExplorerLinkCycle));
                 }
-                row_element.child(super::super::sidebar_ui::truncated_label(
+                tree_label(
                     format!("explorer-label-{relative}"),
-                    label,
+                    row.name.clone(),
                     Some(tooltip),
-                ))
+                )
             }
         };
-        if row.kind.is_directory() && row.unreadable > 0 {
+        let marker_element = (!marker.is_empty()).then(|| {
+            div()
+                .flex_none()
+                .pl(ui::px(2.0))
+                .text_color(palette.muted)
+                .child(marker)
+                .into_any_element()
+        });
+        let unreadable_element = (row.kind.is_directory() && row.unreadable > 0).then(|| {
             let text = language.format(
                 Message::SidebarExplorerUnreadable,
                 &[("count", &row.unreadable.to_string())],
             );
             let unreadable_relative = relative.clone();
-            row_element = row_element.child(
-                div()
-                    .px_1()
-                    .text_xs()
-                    .text_color(cx.theme().warning)
-                    .debug_selector(move || format!("explorer-unreadable-{unreadable_relative}"))
-                    .child(text),
-            );
-        }
-        if row.kind.is_directory()
+            div()
+                .flex_none()
+                .px_1()
+                .text_xs()
+                .text_color(cx.theme().warning)
+                .debug_selector(move || format!("explorer-unreadable-{unreadable_relative}"))
+                .child(text)
+                .into_any_element()
+        });
+        let loading_element = (row.kind.is_directory()
             && row.directory_status.is_none()
-            && runtime.tree.directory_status(&row.path) == DirectoryStatus::Loading
-        {
-            let loading_relative = relative.clone();
-            row_element = row_element.child(
+            && runtime.tree.directory_status(&row.path) == DirectoryStatus::Loading)
+            .then(|| {
+                let loading_relative = relative.clone();
                 div()
+                    .flex_none()
                     .px_1()
                     .text_xs()
                     .text_color(cx.theme().muted_foreground)
                     .debug_selector(move || format!("explorer-loading-{loading_relative}"))
-                    .child(language.text(Message::SidebarLoading)),
-            );
-        }
-        if let Some(label) = status_char {
+                    .child(language.text(Message::SidebarLoading))
+                    .into_any_element()
+            });
+        let status_element = status_char.map(|label| {
             let (color, message) = match label {
                 'U' => (
                     cx.theme().danger,
@@ -361,6 +359,7 @@ pub(crate) fn render_explorer(
             let status_text = message.map(|message| language.text(message).to_owned());
             let mut badge = div()
                 .id(("explorer-status", index))
+                .flex_none()
                 .ml_auto()
                 .pr_2()
                 .text_color(color)
@@ -373,13 +372,70 @@ pub(crate) fn render_explorer(
                         gpui_component::tooltip::Tooltip::new(status_text.clone()).build(window, cx)
                     });
             }
-            row_element = row_element.child(badge);
-        }
+            badge.into_any_element()
+        });
+        let guide_base = format!("explorer-guide-{relative}");
+        let row_element = tree_row(
+            row.depth,
+            selected,
+            multi,
+            ignored,
+            &guide_base,
+            palette,
+            move |content| {
+                let mut content = content.child(chevron).child(icon).child(label_element);
+                if let Some(element) = marker_element {
+                    content = content.child(element);
+                }
+                if let Some(element) = unreadable_element {
+                    content = content.child(element);
+                }
+                if let Some(element) = loading_element {
+                    content = content.child(element);
+                }
+                if let Some(element) = status_element {
+                    content = content.child(element);
+                }
+                content
+            },
+        )
+        .id(("explorer-row", index))
+        .debug_selector(move || selector.clone())
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |view, event: &MouseDownEvent, window, cx| {
+                if event.click_count >= 2 {
+                    // 目录的展开已由首击完成；双击只对文件执行打开。
+                    if !is_directory {
+                        view.explorer_double_click_at(&path, window, cx);
+                    }
+                } else if event.modifiers.control {
+                    view.explorer_toggle_multi_selection(&path, cx);
+                } else {
+                    view.explorer_select_at(&path, cx);
+                    if is_directory {
+                        view.explorer_toggle_directory_at(&path, cx);
+                    }
+                }
+            }),
+        )
+        .on_mouse_down(
+            MouseButton::Right,
+            cx.listener(move |view, event: &MouseDownEvent, window, cx| {
+                cx.stop_propagation();
+                view.explorer_open_menu_at(&menu_path, Some(event.position), window, cx);
+            }),
+        );
         list = list.child(row_element);
         if create_index == Some(index + 1)
             && let Some(input) = inline_input.as_ref()
         {
-            list = list.child(explorer_inline_row(input, create_is_folder, cx));
+            list = list.child(explorer_inline_row(
+                input,
+                create_is_folder,
+                create_depth,
+                cx,
+            ));
         }
     }
     if visible_rows.end < rows.len() {
@@ -558,28 +614,27 @@ pub(crate) fn no_ready_root_element(
         .into_any_element()
 }
 
-/// 新建输入行：与树行同高，调试锚点固定，Enter 提交由输入实体订阅。
+/// 新建输入行：与树行同高，按目标目录子项层级缩进。
 fn explorer_inline_row(
     input: &gpui::Entity<gpui_component::input::InputState>,
     folder: bool,
+    depth: usize,
     cx: &Context<'_, SideView>,
 ) -> AnyElement {
-    let marker = if folder { "▸ " } else { "" };
-    div()
-        .h(ui::px(EXPLORER_ROW_HEIGHT_PX))
-        .pl(ui::px(8.0))
-        .flex()
-        .items_center()
-        .gap_1()
-        .debug_selector(|| "explorer-inline-create".to_owned())
-        .text_color(cx.theme().foreground)
-        .child(marker)
-        .child(
-            div()
-                .flex_grow(1.0)
-                .child(gpui_component::input::Input::new(input)),
-        )
-        .into_any_element()
+    let palette = TreeRowPalette::from_theme(cx.theme());
+    let icon_path = if folder {
+        folder_icon_path("", false)
+    } else {
+        file_icon_path("")
+    };
+    tree_inline_create_row(
+        depth,
+        "explorer-inline-create",
+        "explorer-inline-create",
+        icon_path,
+        palette,
+        gpui_component::input::Input::new(input).into_any_element(),
+    )
 }
 
 /// Explorer 删除确认面：目标集合、永久标记与焦点都来自 AppRoot 唯一状态。

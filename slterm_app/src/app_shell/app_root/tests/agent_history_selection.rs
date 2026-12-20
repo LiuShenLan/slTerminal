@@ -146,3 +146,26 @@ fn arrow_keys_move_selection_across_rendered_rows_and_scroll_into_view(cx: &mut 
         "PageDown 必须按页移动选中"
     );
 }
+
+/// Agent History 分组标题使用 chevron 图标替代文本折叠箭头。
+#[gpui::test]
+fn history_group_headers_render_chevron_icons(cx: &mut TestAppContext) {
+    let (root, mut window, _state) = open_root(cx);
+    add_project(&root, &mut window, PROJECT_A, "D:/work/a");
+    let view = open_agent_history(&root, &mut window, cx);
+    set_history_rows(
+        &view,
+        vec![history_entry(0, "Alpha", "D:/work/a")],
+        &mut window,
+    );
+    let selector = Box::leak(
+        format!("agent-history-group-{}-chevron", project_id(PROJECT_A)).into_boxed_str(),
+    );
+    assert!(
+        window.debug_bounds(selector).is_some(),
+        "分组标题必须渲染 chevron 图标"
+    );
+    let label =
+        Box::leak(format!("agent-history-group-{}-label", project_id(PROJECT_A)).into_boxed_str());
+    assert!(window.debug_bounds(label).is_some());
+}

@@ -1461,3 +1461,38 @@ fn commit_copy_paths_use_native_absolute_and_repository_relative(cx: &mut TestAp
     let clipboard = window.update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text()));
     assert_eq!(clipboard.as_deref(), Some("first.txt"));
 }
+
+/// Commit 行采用共享布局：分组 chevron 图标、类型图标列、名称与行尾状态字母。
+#[gpui::test]
+fn commit_rows_and_group_headers_use_shared_visual_layout(cx: &mut TestAppContext) {
+    let (_temp, repository, _binding) = super::gitshow::repository();
+    std::fs::write(repository.join("first.txt"), "changed\n").unwrap();
+    let (root, mut window, _) = open_root(cx);
+    add_project(&root, &mut window, PROJECT_A, repository.to_str().unwrap());
+    open_commit(&root, &mut window, cx);
+    window.run_until_parked();
+    draw_frame(&mut window);
+    window.run_until_parked();
+
+    assert!(
+        window.debug_bounds("commit-chevron-0").is_some(),
+        "分组标题必须使用 chevron 图标"
+    );
+    let row = window
+        .debug_bounds("commit-row-first.txt")
+        .expect("Commit 行必须渲染");
+    let icon = window
+        .debug_bounds("commit-icon-first.txt")
+        .expect("文件行必须渲染类型图标");
+    let label = window
+        .debug_bounds("commit-row-idle-first.txt")
+        .expect("文件行名称区域必须渲染");
+    let status = window
+        .debug_bounds("commit-status-first.txt")
+        .expect("状态字母必须在行尾独立渲染");
+    let tolerance = px(0.6);
+    assert!((icon.origin.x - row.origin.x - px(8.0)).abs() < tolerance);
+    assert!((icon.size.width - px(16.0)).abs() < tolerance);
+    assert!((label.origin.x - icon.origin.x - px(20.0)).abs() < tolerance);
+    assert!(status.origin.x > label.origin.x, "状态字母必须位于名称之后");
+}

@@ -22,7 +22,7 @@ fn canonical(path: std::path::PathBuf) -> CanonicalPath {
     CanonicalPath::new(dunce::canonicalize(path).unwrap()).unwrap()
 }
 
-fn custom_root(
+pub(super) fn custom_root(
     seed: u8,
     name: &str,
     path: &std::path::Path,
@@ -54,7 +54,7 @@ impl RecycleBin for TestRecycleBin {
     }
 }
 
-fn draw(window: &mut VisualTestContext) {
+pub(super) fn draw(window: &mut VisualTestContext) {
     draw_frame(window);
     window.run_until_parked();
 }
@@ -109,7 +109,7 @@ fn wait_for_entries(
     }
 }
 
-fn open_agent_files_view(
+pub(super) fn open_agent_files_view(
     root: &Entity<AppRoot>,
     window: &mut VisualTestContext,
     cx: &TestAppContext,
@@ -133,7 +133,7 @@ fn selector(text: String) -> &'static str {
 }
 
 /// 等待根内某行出现并返回其可见行索引；目录读取是异步后台任务。
-fn wait_for_row(window: &mut VisualTestContext, root_index: usize, name: &str) -> usize {
+pub(super) fn wait_for_row(window: &mut VisualTestContext, root_index: usize, name: &str) -> usize {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
     loop {
         draw(window);
@@ -149,7 +149,7 @@ fn wait_for_row(window: &mut VisualTestContext, root_index: usize, name: &str) -
 }
 
 /// 等待调试元素出现；用于异步预检后才渲染的冲突面。
-fn wait_for_bounds(window: &mut VisualTestContext, selector: &'static str) {
+pub(super) fn wait_for_bounds(window: &mut VisualTestContext, selector: &'static str) {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
     loop {
         draw(window);
@@ -164,7 +164,7 @@ fn wait_for_bounds(window: &mut VisualTestContext, selector: &'static str) {
     }
 }
 
-fn click(window: &mut VisualTestContext, selector: &'static str) {
+pub(super) fn click(window: &mut VisualTestContext, selector: &'static str) {
     let bounds = window
         .debug_bounds(selector)
         .unwrap_or_else(|| panic!("缺少可点击元素: {selector}"));
@@ -172,7 +172,7 @@ fn click(window: &mut VisualTestContext, selector: &'static str) {
     draw(window);
 }
 
-fn right_click(window: &mut VisualTestContext, selector: &'static str) {
+pub(super) fn right_click(window: &mut VisualTestContext, selector: &'static str) {
     let bounds = window
         .debug_bounds(selector)
         .unwrap_or_else(|| panic!("缺少右键目标: {selector}"));

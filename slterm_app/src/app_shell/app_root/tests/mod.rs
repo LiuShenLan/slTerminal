@@ -59,6 +59,7 @@ mod shortcuts;
 mod sidebar;
 mod sidebar_descriptors;
 mod sidebar_drag;
+mod sidebar_tree_visual;
 mod startup_geometry;
 mod tab_actions;
 mod tabs;

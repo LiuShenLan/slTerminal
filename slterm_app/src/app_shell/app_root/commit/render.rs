@@ -8,8 +8,12 @@ use gpui::{
 };
 use gpui_component::ActiveTheme as _;
 
+use super::super::file_tree_row::{
+    TREE_ROW_HEIGHT_PX, TreeRowPalette, tree_chevron, tree_icon, tree_label,
+};
 use super::{CommitGroup, CommitRuntime};
 use crate::app_shell::app_root::side_view::SideView;
+use crate::app_shell::file_icons::{file_icon_path, folder_icon_path};
 use crate::app_shell::theme::SidebarColors as _;
 
 /// 分组标题与行列表；折叠标题可点击切换。
@@ -201,6 +205,7 @@ pub(in crate::app_shell::app_root) fn render_commit(
             ));
         }
     }
+    let palette = TreeRowPalette::from_theme(cx.theme());
     for group in CommitGroup::ALL {
         if group == CommitGroup::Ignored && !show_ignored {
             continue;
@@ -211,16 +216,19 @@ pub(in crate::app_shell::app_root) fn render_commit(
         }
         let is_collapsed = collapsed[index];
         let selector = format!("commit-group-{}", index);
+        let hover_bg = palette.hover_bg;
         list = list.child(
             div()
                 .id(("commit-group", index))
-                .h(ui::px(22.0))
-                .px_2()
+                .h(ui::px(TREE_ROW_HEIGHT_PX))
+                .pl(ui::px(super::super::sidebar_ui::SIDEBAR_HEADER_PADDING_X))
+                .pr(ui::px(super::super::sidebar_ui::SIDEBAR_HEADER_PADDING_X))
                 .flex()
                 .items_center()
                 .min_w_0()
-                .text_color(cx.theme().foreground)
+                .text_color(palette.text)
                 .cursor_pointer()
+                .hover(move |element| element.bg(hover_bg))
                 .debug_selector(move || selector.clone())
                 .on_mouse_down(
                     MouseButton::Left,
@@ -228,12 +236,17 @@ pub(in crate::app_shell::app_root) fn render_commit(
                         view.commit_toggle_group(group, cx);
                     }),
                 )
-                .child(div().min_w_0().truncate().child(format!(
-                    "{} {} ({})",
-                    if is_collapsed { "▸" } else { "▾" },
-                    language.text(group.message()),
-                    counts[index]
-                ))),
+                .child(tree_chevron(
+                    true,
+                    !is_collapsed,
+                    palette.muted,
+                    format!("commit-chevron-{index}"),
+                ))
+                .child(tree_label(
+                    format!("commit-group-label-{index}"),
+                    format!("{} ({})", language.text(group.message()), counts[index]),
+                    None,
+                )),
         );
         if is_collapsed {
             continue;
@@ -248,28 +261,39 @@ pub(in crate::app_shell::app_root) fn render_commit(
                 "commit-row-{}-{relative}",
                 if selected { "selected" } else { "idle" }
             );
-            let mut label = format!("{} {}", row.status_label, row.name);
+            let mut label = row.name.clone();
             let mut tooltip = format!("{} {} — {}", row.status_label, row.name, relative);
             if runtime.pending_permanent.as_ref() == Some(&row.path) {
                 let hint = language.text(crate::i18n::Message::SidebarCommitPermanentHint);
                 label.push_str(hint);
                 tooltip.push_str(hint);
             }
+            let icon_path = if row.is_dir {
+                folder_icon_path(&row.name, false)
+            } else {
+                file_icon_path(&row.name)
+            };
+            let status_color = if row.conflict || row.status_label.contains(['U', 'D', '?']) {
+                cx.theme().danger
+            } else if row.status_label.contains('A') {
+                cx.theme().success
+            } else if row.status_label.contains(['M', 'R']) {
+                cx.theme().warning
+            } else {
+                cx.theme().muted_foreground
+            };
+            let hover_bg = palette.hover_bg;
             list = list.child(
                 div()
                     .id(("commit-row", index * 1024 + row_index))
-                    .h(ui::px(22.0))
-                    .pl(ui::px(16.0))
+                    .h(ui::px(TREE_ROW_HEIGHT_PX))
+                    .min_w_0()
                     .flex()
                     .items_center()
-                    .min_w_0()
-                    .when(selected, |element| {
-                        element
-                            .bg(cx.theme().sidebar_selected_bg())
-                            .text_color(cx.theme().foreground)
-                    })
-                    .when(!selected, |element| {
-                        element.text_color(cx.theme().muted_foreground)
+                    .text_color(palette.text)
+                    .when(selected, |element| element.bg(palette.selected_bg))
+                    .when(!selected, move |element| {
+                        element.hover(move |hovered| hovered.bg(hover_bg))
                     })
                     .cursor_pointer()
                     .debug_selector(move || selector.clone())
@@ -294,11 +318,22 @@ pub(in crate::app_shell::app_root) fn render_commit(
                     )
                     .child(
                         div()
+                            .h_full()
+                            .flex()
+                            .items_center()
                             .flex_grow(1.0)
                             .min_w_0()
-                            .truncate()
-                            .debug_selector(move || state_selector.clone())
-                            .child(label),
+                            .pl(ui::px(super::super::sidebar_ui::SIDEBAR_HEADER_PADDING_X))
+                            .pr(ui::px(super::super::sidebar_ui::SIDEBAR_HEADER_PADDING_X))
+                            .child(tree_icon(icon_path, format!("commit-icon-{relative}")))
+                            .child(tree_label(state_selector, label, None))
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .text_color(status_color)
+                                    .debug_selector(move || format!("commit-status-{relative}"))
+                                    .child(row.status_label.clone()),
+                            ),
                     ),
             );
         }

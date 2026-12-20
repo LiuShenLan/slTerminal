@@ -13,6 +13,7 @@
 
 - **复制路径确认**：Explorer 与 Agent Files 的复制路径成功后，侧栏就地显示 1.5 秒确认；反馈按 SideView 实例独立过期，不持久化、不跨视图泄漏。原因：复制路径是纯剪贴板动作，需要即时反馈但不应进入通知队列。边界：剪贴板写入为 best-effort，无法回报失败时按成功处理。
 - **行交互一致性**：右键菜单锚定右键行并在点击菜单外部或 Escape 时收起；行具备 hover、选中与键盘焦点态；方向键在可见行间移动，Left 折叠或返回父级，Right 展开或进入首个子行，Enter 打开，F2 重命名。重命名与新建共用平台名称校验器，非法名称保留输入并显示 typed 提示。原因：菜单固定角落与静默关闭会让目标行与操作脱节。边界：键盘顺序按渲染过滤后的可见行，过滤输入聚焦时不抢占按键。
+- **树行视觉**：行渲染经 `file_tree_row` 共享布局与缩进辅助线；目录按展开态、文件按类型映射取图标，损坏链接回退默认文件图标；内联新建缩进到目标子项层。原因：层级视觉与 Agent 文件树、Commit 行单点一致，避免几何漂移。边界：行高与缩进常量只在共享模块定义，本模块不另写。
 
 ## 验收与测试
 
@@ -20,3 +21,4 @@
 - `explorer_menu_creates_renames_and_deletes_through_shared_executor`、`explorer_menu_copy_paste_uses_the_shared_service` 覆盖共享执行体与真实落盘。
 - `explorer_git_status_and_ignored_entries_are_rendered` 覆盖状态投影、忽略行始终显示与忽略目录展开；`explorer_filter_index_includes_ignored_entries` 覆盖过滤索引进入忽略目录。
 - `explorer_filter_index_finds_nested_files_and_keeps_ancestors`、`explorer_filter_no_match_uses_typed_empty_state`、`explorer_filter_index_failure_offers_retry` 覆盖过滤索引的深层命中、祖先保留、无匹配与失败重试。
+- `explorer_tree_rows_align_columns_and_render_indent_guides`、`agent_files_tree_rows_share_depth_layout_and_guides`、`inline_create_rows_align_with_target_directory_depth` 覆盖共享树行几何、辅助线与内联新建缩进。

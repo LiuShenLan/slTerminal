@@ -19,6 +19,7 @@ pub(crate) trait SidebarColors {
     fn drop_insert_line(&self) -> Hsla;
     fn multi_select_fill(&self) -> Hsla;
     fn divider_hover(&self) -> Hsla;
+    fn sidebar_indent_guide(&self) -> Hsla;
 }
 
 impl SidebarColors for Theme {
@@ -56,6 +57,10 @@ impl SidebarColors for Theme {
 
     fn divider_hover(&self) -> Hsla {
         self.accent.opacity(0.25)
+    }
+
+    fn sidebar_indent_guide(&self) -> Hsla {
+        self.border.opacity(0.6)
     }
 }
 
@@ -209,6 +214,11 @@ mod accent_bridge_tests {
             let mut selection = color([0xb1, 0xb2, 0xb3]);
             selection.a = 0x80 as f32 / 255.0;
             assert_eq!(cx.theme().selection, selection);
+            assert_eq!(
+                cx.theme().sidebar_indent_guide(),
+                cx.theme().border.opacity(0.6),
+                "缩进辅助线由主题边框派生"
+            );
         });
     }
 }
@@ -265,6 +275,10 @@ mod theme_tests {
             (
                 "commit/render.rs",
                 include_str!("app_root/commit/render.rs"),
+            ),
+            (
+                "file_tree_row.rs",
+                include_str!("app_root/file_tree_row.rs"),
             ),
         ] {
             assert!(

@@ -393,7 +393,7 @@ impl ExplorerRuntime {
 pub(super) const EXPLORER_DIRECTORY_ENTRY_LIMIT: usize = 10_000;
 
 /// 文件树行高与渲染窗口 overscan；渲染只建可见区间的元素。
-const EXPLORER_ROW_HEIGHT_PX: f32 = 22.0;
+const EXPLORER_ROW_HEIGHT_PX: f32 = super::file_tree_row::TREE_ROW_HEIGHT_PX;
 const EXPLORER_RENDER_OVERSCAN: usize = 20;
 
 /// 有界目录读取结果；超限时保留前 `limit` 项并显式报告截断。
