@@ -26,8 +26,13 @@ fn create(view: SideViewId, value: Value) -> Result<ViewState, ViewStateError> {
     ViewState::new(&key(view), value, &registry())
 }
 
+fn envelope_json(view: SideViewId, state: &str) -> String {
+    let identity = key(view).to_canonical_json().unwrap();
+    format!(r#"{{"key":{identity},"kind":"side_view","state":{state},"version":1}}"#)
+}
+
 fn restore_raw(view: SideViewId, state: &str) -> Result<ViewState, ViewStateError> {
-    let envelope = format!(r#"{{"kind":"side_view","state":{state},"version":1}}"#);
+    let envelope = envelope_json(view, state);
     ViewState::from_canonical_json(&envelope, &key(view), &registry())
 }
 
@@ -797,7 +802,7 @@ fn agent_files_root_path_rejects_relative_and_control_characters() {
 }
 
 fn recover_raw(view: SideViewId, state: &str) -> ViewStateRecovery {
-    let envelope = format!(r#"{{"kind":"side_view","state":{state},"version":1}}"#);
+    let envelope = envelope_json(view, state);
     ViewState::recover_canonical_json(&envelope, &key(view), &registry())
 }
 
@@ -1040,33 +1045,36 @@ fn agent_history_state_requires_version_and_path_fields() {
 #[test]
 fn view_state_repair_rejects_unrepairable_and_versioned_records() {
     let state = nav_state();
-    let envelope =
-        format!(r#"{{"kind":"side_view","state":{state},"version":1,"envelope_future":true}}"#);
+    let identity = key(SideViewId::Nav).to_canonical_json().unwrap();
+    let envelope = format!(
+        r#"{{"key":{identity},"kind":"side_view","state":{state},"version":1,"envelope_future":true}}"#
+    );
     assert!(matches!(
         ViewState::recover_canonical_json(&envelope, &key(SideViewId::Nav), &registry()),
         ViewStateRecovery::Unrepairable
     ));
-    let repairable = format!(r#"{{"kind":"side_view","state":{state},"version":1}}"#);
+    let repairable =
+        format!(r#"{{"key":{identity},"kind":"side_view","state":{state},"version":1}}"#);
     assert!(matches!(
         ViewState::recover_canonical_json(&repairable, &key(SideViewId::Nav), &registry()),
         ViewStateRecovery::Valid(_)
     ));
 
-    let mismatch = format!(r#"{{"kind":"settings","state":{state},"version":1}}"#);
+    let mismatch = format!(r#"{{"key":{identity},"kind":"settings","state":{state},"version":1}}"#);
     assert!(matches!(
         ViewState::recover_canonical_json(&mismatch, &key(SideViewId::Nav), &registry()),
         ViewStateRecovery::Unrepairable
     ));
 
-    let future = format!(r#"{{"kind":"side_view","state":{state},"version":2}}"#);
+    let future = format!(r#"{{"key":{identity},"kind":"side_view","state":{state},"version":2}}"#);
     assert!(matches!(
         ViewState::recover_canonical_json(&future, &key(SideViewId::Nav), &registry()),
         ViewStateRecovery::UnsupportedVersion
     ));
 
-    let scalar = r#"{"kind":"side_view","state":7,"version":1}"#;
+    let scalar = format!(r#"{{"key":{identity},"kind":"side_view","state":7,"version":1}}"#);
     assert!(matches!(
-        ViewState::recover_canonical_json(scalar, &key(SideViewId::Nav), &registry()),
+        ViewState::recover_canonical_json(&scalar, &key(SideViewId::Nav), &registry()),
         ViewStateRecovery::Unrepairable
     ));
 }
@@ -1148,7 +1156,9 @@ fn runtime_setters_keep_scroll_path_root_and_row_invariants() {
         let state = format!(
             r#"{{"version":{version},"projects":[],"paths":[],"path_unknown_expanded":true,"scroll":0.0}}"#
         );
-        let envelope = format!(r#"{{"kind":"side_view","state":{state},"version":1}}"#);
+        let identity = key(SideViewId::AgentHistory).to_canonical_json().unwrap();
+        let envelope =
+            format!(r#"{{"key":{identity},"kind":"side_view","state":{state},"version":1}}"#);
         assert_eq!(
             ViewState::recover_canonical_json(
                 &envelope,
