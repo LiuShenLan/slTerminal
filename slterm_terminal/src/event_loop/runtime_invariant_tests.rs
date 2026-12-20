@@ -231,12 +231,40 @@ fn pending_write_queue_is_bounded_and_exit_discards_input() {
     assert_eq!(state.write_list.len(), 64);
     assert_eq!(state.write_list.len(), MAX_PENDING_WRITES);
 
-    for _ in 0..64 {
-        sender.try_send(Msg::Input(Cow::Owned(vec![b'b']))).unwrap();
-    }
-    event_loop.drain_recv_channel(&mut state).unwrap();
-    assert_eq!(state.write_list.len(), MAX_PENDING_WRITES);
-    assert!(event_loop.rx.has_peeked());
+    // 待写队列里的输入仍占全局 64 条许可，通道与写队列合计不得翻倍。
+    assert!(matches!(
+        sender.try_send(Msg::Input(Cow::Owned(vec![b'b']))),
+        Err(EventLoopSendError::QueueFull)
+    ));
+    assert!(state.write_list.iter().all(|input| input.as_ref() == b"a"));
+
+    // 字节上限：大块输入后剩余通道消息停在 peek，不继续扩大写队列。
+    let terminal_small = Arc::new(FairMutex::new(Term::new(
+        Config::default(),
+        &TermSize::new(10, 2),
+        VoidListener,
+    )));
+    let mut byte_loop = EventLoop::new(
+        terminal_small,
+        VoidListener,
+        ScriptPty::new(Vec::new()),
+        false,
+        SIZE,
+    )
+    .unwrap();
+    let byte_sender = byte_loop.channel();
+    byte_sender
+        .try_send(Msg::Input(Cow::Owned(vec![b'x'; MAX_PENDING_WRITE_BYTES])))
+        .unwrap();
+    byte_sender
+        .try_send(Msg::Input(Cow::Owned(vec![b'y'])))
+        .unwrap();
+    let mut byte_state = State::default();
+    byte_loop.drain_recv_channel(&mut byte_state).unwrap();
+    assert_eq!(byte_state.write_list.len(), 1);
+    assert_eq!(byte_state.queued_write_bytes, MAX_PENDING_WRITE_BYTES);
+    assert!(byte_state.pending_writes_full());
+    assert!(byte_loop.rx.has_peeked());
 
     let mut event_loop = EventLoop::new(
         terminal,
@@ -256,6 +284,8 @@ fn pending_write_queue_is_bounded_and_exit_discards_input() {
     }
     event_loop.drain_recv_channel(&mut state).unwrap();
     assert!(state.write_list.is_empty());
+    event_loop.release_cleared_writes(&mut state);
+    assert_eq!(event_loop.pending_commands.load(Ordering::Acquire), 0);
 
     event_loop
         .input_open

@@ -148,6 +148,29 @@ class BlockingTests(unittest.TestCase):
             [("slterm_app/src/app_shell/foo.rs", 3, "foreground-block", "thread-sleep")],
         )
 
+    def test_blocking_terminal_command_send_is_rejected_but_shutdown_allowed(self):
+        source = (
+            "fn f(sender: &EventLoopSender) {\n"
+            "    let _ = sender.send(Msg::Input(bytes));\n"
+            "    let _ = sender.send(Msg::Shutdown);\n"
+            "    let _ = sender.try_send(Msg::Input(bytes));\n"
+            "}\n"
+        )
+        with TempRepository({"slterm_app/src/app_shell/foo.rs": source}):
+            with patch.dict(policy.BLOCK_ALLOWLIST, {}, clear=True):
+                findings = policy.check_blocking(["slterm_app/src/app_shell/foo.rs"])
+        self.assertEqual(
+            findings,
+            [
+                (
+                    "slterm_app/src/app_shell/foo.rs",
+                    2,
+                    "foreground-block",
+                    "terminal-command-send",
+                )
+            ],
+        )
+
     def test_shrunk_allowlist_is_stale(self):
         key = ("slterm_app/src/app_shell/foo.rs", "thread-sleep")
         with TempRepository({"slterm_app/src/app_shell/foo.rs": "fn f() {}\n"}):

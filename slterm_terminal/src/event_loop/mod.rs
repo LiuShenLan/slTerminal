@@ -7,7 +7,7 @@ use std::io::{self, ErrorKind, Write};
 use std::num::NonZeroUsize;
 use std::sync::Arc;
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender, TryRecvError, TrySendError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -29,6 +29,9 @@ const COMMAND_CHANNEL_CAPACITY: usize = 64;
 
 /// Worker 待写队列条数上限；满时保留输入在命令通道内形成背压。
 const MAX_PENDING_WRITES: usize = COMMAND_CHANNEL_CAPACITY;
+
+/// Worker 待写队列字节上限；防止 64 条大块输入放大内存。
+const MAX_PENDING_WRITE_BYTES: usize = 4 * 1024 * 1024;
 
 /// Max bytes to read from the PTY before forced terminal synchronization.
 pub(crate) const READ_BUFFER_SIZE: usize = 64 * 1024;
@@ -757,6 +760,7 @@ pub struct EventLoop<T: tty::EventedPty, U: EventListener> {
     initial_size: WindowSize,
     shutdown: Arc<AtomicBool>,
     input_open: Arc<AtomicBool>,
+    pending_commands: Arc<AtomicUsize>,
 }
 
 impl<T, U> EventLoop<T, U>
@@ -787,6 +791,7 @@ where
             initial_size,
             shutdown: Arc::new(AtomicBool::new(false)),
             input_open: Arc::new(AtomicBool::new(true)),
+            pending_commands: Arc::new(AtomicUsize::new(0)),
         })
     }
 
@@ -823,7 +828,17 @@ where
             poller: self.poll.clone(),
             shutdown: Arc::clone(&self.shutdown),
             input_open: Arc::clone(&self.input_open),
+            pending_commands: Some(Arc::clone(&self.pending_commands)),
         }
+    }
+
+    fn release_command(&self) {
+        self.pending_commands.fetch_sub(1, Ordering::AcqRel);
+    }
+
+    fn release_cleared_writes(&self, state: &mut State) {
+        let released = state.clear_pending_writes();
+        self.pending_commands.fetch_sub(released, Ordering::AcqRel);
     }
 
     /// Drain the channel.
@@ -858,20 +873,26 @@ where
             let Some(msg) = self.rx.recv() else {
                 break;
             };
+            let counted = !matches!(msg, Msg::Shutdown);
+            let mut input_pending = false;
             match msg {
                 Msg::Input(input) => {
                     // 退出后不接受也不积累输入；防御纵深跳过空项。
                     if input.is_empty() || !state.pty_active {
+                        if counted {
+                            self.release_command();
+                        }
                         continue;
                     }
-                    state.write_list.push_back(input);
+                    state.push_input(input);
+                    input_pending = true;
                 }
                 Msg::Resize(window_size) => {
                     resize = Some(PendingResize {
                         window_size,
                         notify_pty: true,
                         output_watermark: self.pty.output_watermark(),
-                    })
+                    });
                 }
                 Msg::ResizeGrid(window_size) => {
                     let notify_pty = resize.is_some_and(|pending| pending.notify_pty);
@@ -904,6 +925,9 @@ where
                         let _ = reply.send(snapshot);
                     }
                 }
+            }
+            if counted && !input_pending {
+                self.release_command();
             }
         }
 
@@ -1121,6 +1145,9 @@ where
                         }
                         current.advance(n);
                         if current.finished() {
+                            if current.counted {
+                                self.release_command();
+                            }
                             state.goto_next();
                             break 'write_one;
                         }
@@ -1390,7 +1417,7 @@ where
                                 self.notify_exit();
                                 self.input_open.store(false, Ordering::Release);
                                 state.pty_active = false;
-                                state.clear_pending_writes();
+                                self.release_cleared_writes(&mut state);
                                 self.publish_frame(&mut state);
                                 let _ = self.pty.deregister(&self.poll);
                                 interest.writable = false;
@@ -1506,6 +1533,8 @@ impl<T: tty::EventedPty, U: EventListener> Drop for EventLoopHandle<T, U> {
 struct Writing {
     source: Cow<'static, [u8]>,
     written: usize,
+    /// 是否占用未消费命令许可（来自用户输入写队列）。
+    counted: bool,
 }
 
 pub struct Notifier(pub EventLoopSender);
@@ -1566,6 +1595,31 @@ pub struct EventLoopSender {
     poller: Arc<Poller>,
     shutdown: Arc<AtomicBool>,
     input_open: Arc<AtomicBool>,
+    pending_commands: Option<Arc<AtomicUsize>>,
+}
+
+/// 未消费命令总数（含通道排队、待写队列与正在写出）的全局许可；空输入与
+/// Shutdown 不占许可。这样通道与待写队列不会各自放大成 2×64。
+fn reserve_command(pending: &AtomicUsize) -> bool {
+    let mut current = pending.load(Ordering::Acquire);
+    loop {
+        if current >= COMMAND_CHANNEL_CAPACITY {
+            return false;
+        }
+        match pending.compare_exchange_weak(
+            current,
+            current + 1,
+            Ordering::AcqRel,
+            Ordering::Acquire,
+        ) {
+            Ok(_) => return true,
+            Err(actual) => current = actual,
+        }
+    }
+}
+
+fn release_permit(pending: &AtomicUsize) {
+    pending.fetch_sub(1, Ordering::AcqRel);
 }
 
 impl EventLoopSender {
@@ -1578,6 +1632,7 @@ impl EventLoopSender {
                 poller: Arc::new(Poller::new()?),
                 shutdown: Arc::new(AtomicBool::new(false)),
                 input_open: Arc::new(AtomicBool::new(true)),
+                pending_commands: None,
             },
             receiver,
         ))
@@ -1590,9 +1645,18 @@ impl EventLoopSender {
             return Ok(());
         }
         self.reject_closed_input(&msg)?;
-        self.sender
-            .send(msg)
-            .map_err(|_| EventLoopSendError::Disconnected)?;
+        let counted = !matches!(msg, Msg::Shutdown);
+        if counted && let Some(pending) = &self.pending_commands {
+            while !reserve_command(pending) {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+        }
+        if self.sender.send(msg).is_err() {
+            if counted && let Some(pending) = &self.pending_commands {
+                release_permit(pending);
+            }
+            return Err(EventLoopSendError::Disconnected);
+        }
         self.poller.notify().map_err(EventLoopSendError::Io)
     }
 
@@ -1602,10 +1666,22 @@ impl EventLoopSender {
             return Ok(());
         }
         self.reject_closed_input(&msg)?;
-        self.sender.try_send(msg).map_err(|error| match error {
-            TrySendError::Full(_) => EventLoopSendError::QueueFull,
-            TrySendError::Disconnected(_) => EventLoopSendError::Disconnected,
-        })?;
+        let counted = !matches!(msg, Msg::Shutdown);
+        if counted
+            && let Some(pending) = &self.pending_commands
+            && !reserve_command(pending)
+        {
+            return Err(EventLoopSendError::QueueFull);
+        }
+        if let Err(error) = self.sender.try_send(msg) {
+            if counted && let Some(pending) = &self.pending_commands {
+                release_permit(pending);
+            }
+            return Err(match error {
+                TrySendError::Full(_) => EventLoopSendError::QueueFull,
+                TrySendError::Disconnected(_) => EventLoopSendError::Disconnected,
+            });
+        }
         self.poller.notify().map_err(EventLoopSendError::Io)
     }
 
@@ -1635,6 +1711,7 @@ fn is_empty_input(msg: &Msg) -> bool {
 /// would otherwise be mutated on the `EventLoop` goes here.
 pub struct State {
     write_list: VecDeque<Cow<'static, [u8]>>,
+    queued_write_bytes: usize,
     /// DA1/CPR 等协议代答队列；优先于用户输入写出且独立有界。
     reply_queue: VecDeque<Cow<'static, [u8]>>,
     writing: Option<Writing>,
@@ -1656,6 +1733,7 @@ impl Default for State {
     fn default() -> Self {
         Self {
             write_list: VecDeque::new(),
+            queued_write_bytes: 0,
             reply_queue: VecDeque::new(),
             writing: None,
             stream: StreamProcessor::default(),
@@ -1681,14 +1759,21 @@ impl State {
         // 空项写不出任何字节：直接跳过，避免 `write(&[])` 的 `Ok(0)`
         // 被当作背压永久停在同一项。
         loop {
-            let item = self
-                .reply_queue
-                .pop_front()
-                .or_else(|| self.write_list.pop_front());
+            let (item, counted) = match self.reply_queue.pop_front() {
+                Some(item) => (Some(item), false),
+                None => match self.write_list.pop_front() {
+                    Some(item) => {
+                        self.queued_write_bytes =
+                            self.queued_write_bytes.saturating_sub(item.len());
+                        (Some(item), true)
+                    }
+                    None => (None, true),
+                },
+            };
             match item {
                 Some(item) if item.is_empty() => continue,
                 Some(item) => {
-                    self.writing = Some(Writing::new(item));
+                    self.writing = Some(Writing::new(item, counted));
                     break;
                 }
                 None => {
@@ -1712,11 +1797,17 @@ impl State {
     #[inline]
     fn pending_writes_full(&self) -> bool {
         self.write_list.len() >= MAX_PENDING_WRITES
+            || self.queued_write_bytes >= MAX_PENDING_WRITE_BYTES
+    }
+
+    fn push_input(&mut self, input: Cow<'static, [u8]>) {
+        self.queued_write_bytes = self.queued_write_bytes.saturating_add(input.len());
+        self.write_list.push_back(input);
     }
 
     #[inline]
     fn has_peeked_input(&self) -> bool {
-        self.write_list.len() < MAX_PENDING_WRITES
+        !self.pending_writes_full()
     }
 
     /// 协议代答整条进入独立队列，由 `pty_write` 负责完整写出与背压重试。
@@ -1726,10 +1817,14 @@ impl State {
         }
     }
 
-    fn clear_pending_writes(&mut self) {
+    /// 清空待写项并返回被丢弃的计数中命令数（写队列项与当前写目标）。
+    fn clear_pending_writes(&mut self) -> usize {
         self.reply_queue.clear();
+        let had_writing = self.writing.take().is_some_and(|writing| writing.counted);
+        let released = self.write_list.len() + usize::from(had_writing);
         self.write_list.clear();
-        self.writing = None;
+        self.queued_write_bytes = 0;
+        released
     }
 
     #[inline]
@@ -1740,10 +1835,11 @@ impl State {
 
 impl Writing {
     #[inline]
-    fn new(c: Cow<'static, [u8]>) -> Writing {
+    fn new(c: Cow<'static, [u8]>, counted: bool) -> Writing {
         Writing {
             source: c,
             written: 0,
+            counted,
         }
     }
 

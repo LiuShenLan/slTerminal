@@ -78,6 +78,7 @@ BLOCK_PATTERNS = {
     ),
     "sync-fs": re.compile(r"\bstd::fs::(?:read|read_dir|read_link|write|metadata)\("),
     "thread-join": re.compile(r"\.join\(\)"),
+    "terminal-command-send": re.compile(r"\.send\(\s*Msg::(?!Shutdown)"),
 }
 # (路径, 模式) -> (当前允许次数, 理由)；次数只减不增。
 BLOCK_ALLOWLIST: dict[tuple[str, str], tuple[int, str]] = {
