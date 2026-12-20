@@ -33,7 +33,7 @@
   - 便携 zip 解压后文件集与 `PackageEntries` 全等；GUI 启动存活、正常关窗退出、无孤儿进程。
   - 生产 AppId 静默安装成功，落点 `%LOCALAPPDATA%\Programs\slTerminal`；卸载后卸载项、App Paths 与快捷方式无残留。
   - 当前卸载事实：安装器 `[UninstallRun]` 调用 `setup-ai --remove` 并在 `[UninstallDelete]` 清理 `.slterm-update*` 残留；开始菜单组由 `DefaultGroupName` 显式指定。
-  - 用户数据 `%APPDATA%\slterm` 与 ConPTY 提取缓存 `%LOCALAPPDATA%\slterm\conpty` 在卸载后保留，属预期。
+  - 用户数据与 ConPTY 提取缓存（当前统一位于 `%LOCALAPPDATA%\slterm`）在卸载后保留，属预期。
 - 2026-11-26 阶段回归证据：`package-release.tests.ps1` PASS（profile 钉值与体积预算未漂移；实测 setup 17.12 MiB、zip 22.35 MiB，均低于预算）与 `windows-runtime.tests.ps1` PASS（x64 钉文件、复用、修复与拒绝归档）。本机未安装 Inno Setup，安装器重建与真实安装／更新链复验按豁免留待发布机执行；2026-10-18／10-26 实机证据仍为最新安装器形态证据，新包体的实机核验不得以本次钉测试结果冒充。
 - 哈希口径：历史证据按日期保留原构建哈希；当前 `release-notes` 的 SHA256 块只由 `sync-release-notes.ps1` 从对应 `dist/SHA256SUMS` 派生。复现或重建包体后必须重跑同步脚本，不能沿用旧块。
 - 2026-11-26 debug 构建产物运行矩阵（隔离双数据根）：真实窗口出现后启动第二实例，第二实例经单实例移交退出码 0 且首实例存活；关窗后首实例退出码 0，工作区库 `workspace_meta` 落盘 `clean_shutdown=1` 且 `run_id` 与 `store_epoch` 有效，无残留 `slterm` 进程。安装器、发布包实机安装与更新链仍按 `scripts/release-checklist.md` 留待发布机。

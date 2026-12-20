@@ -1,7 +1,7 @@
 use std::fmt;
 use std::path::{Path, PathBuf};
 
-/// 应用数据目录的不可变值；环境与 Known Folder 解析由 application 入口完成。
+/// 应用数据目录的不可变值；默认双根布局与环境解析由 application 入口完成。
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct AppPaths {
     config_root: PathBuf,

@@ -1,7 +1,9 @@
 //! 应用数据根的平台解析与启动缓存。
 //!
 //! `AppPaths` 是纯值对象；本模块只在启动入口读取双根覆盖变量，缺省经
-//! Windows Known Folder API 解析。生产调用点只读启动缓存，不重复读取环境。
+//! Windows Known Folder API 将配置与本地状态统一解析到
+//! `%LOCALAPPDATA%\slterm\config` 与 `%LOCALAPPDATA%\slterm\data`。
+//! 生产调用点只读启动缓存，不重复读取环境。
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -29,13 +31,6 @@ fn home_dir_from(lookup: impl Fn(&str) -> Option<std::ffi::OsString>) -> Option<
     None
 }
 
-/// Windows 已知文件夹；测试用封闭身份替代 GUID。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum KnownFolder {
-    RoamingAppData,
-    LocalAppData,
-}
-
 /// 启动数据根解析结果；覆盖事实供调试演练校验复用。
 #[derive(Debug)]
 struct ResolvedAppPaths {
@@ -57,22 +52,19 @@ impl ResolvedAppPaths {
 #[derive(Debug)]
 pub(crate) enum PathResolutionError {
     Invalid(AppPathsError),
-    KnownFolder {
-        folder: KnownFolder,
-        message: String,
-    },
-    CreateDirectory {
-        path: PathBuf,
-        message: String,
-    },
+    LocalAppData { message: String },
+    CreateDirectory { path: PathBuf, message: String },
 }
 
 impl std::fmt::Display for PathResolutionError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Invalid(error) => std::fmt::Display::fmt(error, formatter),
-            Self::KnownFolder { folder, message } => {
-                write!(formatter, "无法解析 Windows 数据目录 {folder:?}：{message}")
+            Self::LocalAppData { message } => {
+                write!(
+                    formatter,
+                    "无法解析 Windows 数据目录 %LOCALAPPDATA%：{message}"
+                )
             }
             Self::CreateDirectory { path, message } => {
                 write!(formatter, "无法创建数据目录 {}：{message}", path.display())
@@ -85,21 +77,21 @@ impl std::error::Error for PathResolutionError {}
 
 fn resolve_from(
     mut variable: impl FnMut(&str) -> Option<OsString>,
-    mut known_folder: impl FnMut(KnownFolder) -> Result<PathBuf, PathResolutionError>,
+    mut local_app_data: impl FnMut() -> Result<PathBuf, PathResolutionError>,
 ) -> Result<ResolvedAppPaths, PathResolutionError> {
     let config_override = variable("SLTERM_CONFIG_DIR").map(PathBuf::from);
     #[cfg(any(test, feature = "update-test-source"))]
     let config_overridden = config_override.is_some();
-    let config_root = match config_override {
-        Some(path) => path,
-        None => known_folder(KnownFolder::RoamingAppData)?.join("slterm"),
-    };
     let local_override = variable("SLTERM_LOCAL_DIR").map(PathBuf::from);
     #[cfg(any(test, feature = "update-test-source"))]
     let local_overridden = local_override.is_some();
+    let config_root = match config_override {
+        Some(path) => path,
+        None => local_app_data()?.join("slterm").join("config"),
+    };
     let local_root = match local_override {
         Some(path) => path,
-        None => known_folder(KnownFolder::LocalAppData)?.join("slterm"),
+        None => local_app_data()?.join("slterm").join("data"),
     };
     Ok(ResolvedAppPaths {
         paths: AppPaths::new(config_root, local_root).map_err(PathResolutionError::Invalid)?,
@@ -127,7 +119,7 @@ pub(crate) fn initialize() -> Result<&'static AppPaths, PathResolutionError> {
     if let Some(resolved) = RESOLVED_PATHS.get() {
         return Ok(&resolved.paths);
     }
-    let resolved = resolve_from(|name| std::env::var_os(name), known_folder)?;
+    let resolved = resolve_from(|name| std::env::var_os(name), known_local_app_data)?;
     create_roots(&resolved.paths)?;
     let _ = RESOLVED_PATHS.set(resolved);
     Ok(&RESOLVED_PATHS
@@ -147,7 +139,7 @@ fn resolution() -> &'static ResolvedAppPaths {
     RESOLVED_PATHS.get_or_init(|| {
         let root = std::env::temp_dir().join(format!("slterm-test-data-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
-        let paths = AppPaths::new(root.join("config"), root.join("local")).unwrap();
+        let paths = AppPaths::new(root.join("config"), root.join("data")).unwrap();
         create_roots(&paths).unwrap();
         ResolvedAppPaths {
             paths,
@@ -185,26 +177,19 @@ pub(crate) fn data_roots_are_overridden() -> bool {
     resolution().data_roots_are_overridden()
 }
 
-fn known_folder(folder: KnownFolder) -> Result<PathBuf, PathResolutionError> {
+fn known_local_app_data() -> Result<PathBuf, PathResolutionError> {
     use std::os::windows::ffi::OsStringExt;
 
     use windows::Win32::System::Com::CoTaskMemFree;
-    use windows::Win32::UI::Shell::{
-        FOLDERID_LocalAppData, FOLDERID_RoamingAppData, KF_FLAG_DEFAULT, SHGetKnownFolderPath,
-    };
+    use windows::Win32::UI::Shell::{FOLDERID_LocalAppData, KF_FLAG_DEFAULT, SHGetKnownFolderPath};
 
-    let id = match folder {
-        KnownFolder::RoamingAppData => &FOLDERID_RoamingAppData,
-        KnownFolder::LocalAppData => &FOLDERID_LocalAppData,
-    };
     // SAFETY: 在释放 COM 分配前复制完整 UTF-16 路径。
     unsafe {
-        let path = SHGetKnownFolderPath(id, KF_FLAG_DEFAULT, None).map_err(|error| {
-            PathResolutionError::KnownFolder {
-                folder,
+        let path = SHGetKnownFolderPath(&FOLDERID_LocalAppData, KF_FLAG_DEFAULT, None).map_err(
+            |error| PathResolutionError::LocalAppData {
                 message: error.to_string(),
-            }
-        })?;
+            },
+        )?;
         let directory = OsString::from_wide(path.as_wide());
         CoTaskMemFree(Some(path.0.cast()));
         Ok(PathBuf::from(directory))
@@ -249,11 +234,8 @@ mod dirs_tests {
 mod app_paths_resolution_tests {
     use super::*;
 
-    fn default_folder(folder: KnownFolder) -> Result<PathBuf, PathResolutionError> {
-        Ok(PathBuf::from(match folder {
-            KnownFolder::RoamingAppData => "C:/roaming",
-            KnownFolder::LocalAppData => "C:/local",
-        }))
+    fn default_local_app_data() -> Result<PathBuf, PathResolutionError> {
+        Ok(PathBuf::from("C:/local"))
     }
 
     #[test]
@@ -271,6 +253,17 @@ mod app_paths_resolution_tests {
     }
 
     #[test]
+    fn default_roots_are_resolved_under_windows_local_app_data() {
+        let base = known_local_app_data()
+            .expect("Windows LocalAppData 必须可解析")
+            .join("slterm");
+        let resolved = resolve_from(|_| None, known_local_app_data).unwrap();
+
+        assert_eq!(resolved.paths.config_root(), base.join("config"));
+        assert_eq!(resolved.paths.local_root(), base.join("data"));
+    }
+
+    #[test]
     fn app_paths_resolve_prefers_absolute_overrides_and_reads_each_variable_once() {
         let mut lookups = Vec::new();
         let resolved = resolve_from(
@@ -282,7 +275,7 @@ mod app_paths_resolution_tests {
                     _ => None,
                 }
             },
-            |_| panic!("两个覆盖均存在时不得解析 Known Folder"),
+            || panic!("两个覆盖均存在时不得解析 Known Folder"),
         )
         .unwrap();
 
@@ -297,11 +290,25 @@ mod app_paths_resolution_tests {
     }
 
     #[test]
-    fn app_paths_resolve_uses_distinct_known_folder_defaults() {
-        let resolved = resolve_from(|_| None, default_folder).unwrap();
+    fn app_paths_resolve_unifies_defaults_under_local_app_data() {
+        let resolved = resolve_from(|_| None, default_local_app_data).unwrap();
 
-        assert_eq!(resolved.paths.config_root(), Path::new("C:/roaming/slterm"));
-        assert_eq!(resolved.paths.local_root(), Path::new("C:/local/slterm"));
+        assert_eq!(
+            resolved.paths.config_root(),
+            Path::new("C:/local/slterm/config")
+        );
+        assert_eq!(
+            resolved.paths.local_root(),
+            Path::new("C:/local/slterm/data")
+        );
+        assert_eq!(
+            resolved.paths.config_root().parent(),
+            Some(Path::new("C:/local/slterm"))
+        );
+        assert_eq!(
+            resolved.paths.local_root().parent(),
+            Some(Path::new("C:/local/slterm"))
+        );
         assert!(!resolved.config_overridden);
     }
 
@@ -318,7 +325,7 @@ mod app_paths_resolution_tests {
                     "SLTERM_LOCAL_DIR" => local.map(OsString::from),
                     _ => None,
                 },
-                default_folder,
+                default_local_app_data,
             )
             .unwrap();
             assert!(
@@ -342,7 +349,7 @@ mod app_paths_resolution_tests {
                     "SLTERM_LOCAL_DIR" => local.map(OsString::from),
                     _ => None,
                 },
-                default_folder,
+                default_local_app_data,
             );
             if expect_config {
                 assert!(matches!(
@@ -364,25 +371,18 @@ mod app_paths_resolution_tests {
 
     #[test]
     fn app_paths_resolve_surfaces_known_folder_failures() {
-        for failed in [KnownFolder::RoamingAppData, KnownFolder::LocalAppData] {
-            let result = resolve_from(
-                |_| None,
-                |folder| {
-                    if folder == failed {
-                        Err(PathResolutionError::KnownFolder {
-                            folder,
-                            message: "injected".into(),
-                        })
-                    } else {
-                        default_folder(folder)
-                    }
-                },
-            );
-            assert!(matches!(
-                result,
-                Err(PathResolutionError::KnownFolder { folder, .. }) if folder == failed
-            ));
-        }
+        let result = resolve_from(
+            |_| None,
+            || {
+                Err(PathResolutionError::LocalAppData {
+                    message: "injected".into(),
+                })
+            },
+        );
+        assert!(matches!(
+            result,
+            Err(PathResolutionError::LocalAppData { message }) if message == "injected"
+        ));
     }
 
     #[test]
@@ -435,7 +435,7 @@ mod app_paths_resolution_tests {
                 "SLTERM_LOCAL_DIR" => Some(local.clone()),
                 _ => None,
             },
-            |_| panic!("覆盖路径不应触发 Known Folder"),
+            || panic!("覆盖路径不应触发 Known Folder"),
         )
         .unwrap();
 
