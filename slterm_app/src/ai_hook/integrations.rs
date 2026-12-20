@@ -162,21 +162,11 @@ fn executable_directories() -> Vec<PathBuf> {
     paths
 }
 
-/// hook agent 的可执行名候选。身份枚举归改造节 4,落地后本表
-/// 改由身份单源供给——此处只是 hook 轴的工作表,禁作他用。
+/// hook agent 的可执行名候选直接取身份单源，禁止在此维护第二份别名表。
 fn aliases(agent: AgentHook) -> &'static [&'static str] {
-    match agent {
-        AgentHook::Claude => &["claude", "claude-code"],
-        AgentHook::Codex => &["codex", "codex-cli"],
-        AgentHook::OpenCode => &["opencode", "open-code"],
-        // Cursor 现行 CLI 二进制名是 agent;历史名保留供既有安装发现。
-        AgentHook::Cursor => &["agent", "cursor", "cursor-agent"],
-        AgentHook::Pi => &["pi"],
-        AgentHook::OhMyPi => &["omp", "oh-my-pi"],
-        AgentHook::Copilot => &["copilot", "github-copilot", "ghcs"],
-        AgentHook::Grok => &["grok", "grok-cli", "grok-build"],
-        AgentHook::Kimi => &["kimi", "kimi-code"],
-    }
+    crate::ai_agents::AgentKind::parse(agent.slug())
+        .map(crate::ai_agents::AgentKind::aliases)
+        .unwrap_or(&[])
 }
 
 fn find_executable(agent: AgentHook, directories: &[PathBuf]) -> Option<PathBuf> {
@@ -269,6 +259,27 @@ mod integration_tests {
         assert_eq!(
             find_executable(AgentHook::Claude, &[dir.path().to_path_buf()]),
             None
+        );
+    }
+
+    #[test]
+    fn hook_aliases_and_slugs_are_derived_from_agent_catalog() {
+        use std::collections::BTreeSet;
+
+        for hook in AgentHook::ALL {
+            let kind = crate::ai_agents::AgentKind::parse(hook.slug())
+                .unwrap_or_else(|| panic!("hook slug 必须能解析到 AgentKind: {}", hook.slug()));
+            assert_eq!(super::aliases(hook), kind.aliases());
+        }
+        let catalog: BTreeSet<&str> = crate::ai_agents::AgentKind::ALL
+            .into_iter()
+            .filter(|kind| kind.catalog().hooks_adapter.is_some())
+            .map(crate::ai_agents::AgentKind::slug)
+            .collect();
+        let settings: BTreeSet<&str> = AgentHook::ALL.iter().map(|hook| hook.slug()).collect();
+        assert_eq!(
+            catalog, settings,
+            "catalog hooks 适配器与设置域 slug 必须双向一致"
         );
     }
 }

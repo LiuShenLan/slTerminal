@@ -43,6 +43,8 @@ const MAX_MESSAGE_BYTES: usize = 1 << 20;
 const MAX_HEADER_BYTES: usize = 128;
 const MAX_PAYLOAD_BYTES: usize = MAX_MESSAGE_BYTES - MAX_HEADER_BYTES;
 const FORWARD_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
+const PIPE_ATTEMPTS: u32 = 20;
+const PIPE_RETRY_DELAY: std::time::Duration = std::time::Duration::from_millis(5);
 
 /// 其他 agent 的 hook runner 独有的环境变量。
 ///
@@ -216,7 +218,7 @@ fn run_main() {
                     .is_some_and(|arg| matches!(arg.as_str(), "--hooks=turns" | "--hooks=full"))
         });
         if source.is_some_and(|source| payload_on_stdin(source) || native_codex) {
-            let _ = read_payload(std::io::stdin().lock());
+            drain_stdin_bounded();
         }
     }
     // 用户自己的 notifier 与我们尽力而为的传输无关:永不等待,slTerminal 管道
@@ -247,6 +249,81 @@ fn read_payload(mut reader: impl Read) -> std::io::Result<Option<Vec<u8>>> {
         Ok(Some(bytes))
     }
 }
+
+/// worker 线程无法创建时的兜底抽干：stdin 为命名管道时在转发截止时间内
+/// 非阻塞窥探并读取可用字节，避免调用方写满管道，同时不无限等待。
+#[cfg(windows)]
+fn drain_stdin_bounded() {
+    use std::ffi::c_void;
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetStdHandle(which: u32) -> *mut c_void;
+        fn PeekNamedPipe(
+            pipe: *mut c_void,
+            buffer: *mut c_void,
+            length: u32,
+            bytes_read: *mut u32,
+            total_available: *mut u32,
+            bytes_left: *mut u32,
+        ) -> i32;
+        fn ReadFile(
+            handle: *mut c_void,
+            buffer: *mut c_void,
+            length: u32,
+            bytes_read: *mut u32,
+            overlapped: *mut c_void,
+        ) -> i32;
+    }
+
+    const STD_INPUT_HANDLE: u32 = -10_i32 as u32;
+    let handle = unsafe { GetStdHandle(STD_INPUT_HANDLE) };
+    if handle.is_null() || handle as isize == -1 {
+        return;
+    }
+    let deadline = std::time::Instant::now() + FORWARD_TIMEOUT;
+    let drain_limit = MAX_MESSAGE_BYTES * 2;
+    let mut drained = 0usize;
+    while std::time::Instant::now() < deadline && drained <= drain_limit {
+        let mut available = 0u32;
+        let ok = unsafe {
+            PeekNamedPipe(
+                handle,
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null_mut(),
+                &mut available,
+                std::ptr::null_mut(),
+            )
+        };
+        if ok == 0 {
+            return;
+        }
+        if available == 0 {
+            std::thread::sleep(PIPE_RETRY_DELAY);
+            continue;
+        }
+        let mut buffer = [0u8; 4096];
+        let request = available.min(buffer.len() as u32);
+        let mut read = 0u32;
+        let ok = unsafe {
+            ReadFile(
+                handle,
+                buffer.as_mut_ptr().cast(),
+                request,
+                &mut read,
+                std::ptr::null_mut(),
+            )
+        };
+        if ok == 0 || read == 0 {
+            return;
+        }
+        drained += read as usize;
+    }
+}
+
+#[cfg(not(windows))]
+fn drain_stdin_bounded() {}
 
 /// 已知调用方白名单。不在名单里的第一参数视为误调用:约束 2 要求在 slTerminal
 /// 之外也必须是无声 no-op。新增 provider 时同步在 `payload_on_stdin` 声明载荷通道。
@@ -349,13 +426,13 @@ fn run(args: &[String]) {
         // 服务端一次只接受一个连接、间隙重建管道实例,竞态 connect 会失败几个
         // 微秒。短暂重试后静默放弃:通知是尽力而为。
         outcome = Outcome::PipeUnavailable;
-        for _ in 0..20 {
+        for _ in 0..PIPE_ATTEMPTS {
             match send_local(&pipe, &message) {
                 Ok(()) => {
                     outcome = Outcome::Sent;
                     break;
                 }
-                Err(_) => std::thread::sleep(std::time::Duration::from_millis(5)),
+                Err(_) => std::thread::sleep(PIPE_RETRY_DELAY),
             }
         }
     }
@@ -490,6 +567,11 @@ mod routing_tests {
         }
         assert_eq!(super::native_event(&args("kimi", "done")), None);
         assert!(super::known_source("omp") && !super::payload_on_stdin("omp"));
+    }
+
+    #[test]
+    fn retry_budget_stays_within_forward_deadline() {
+        assert!(super::PIPE_RETRY_DELAY * super::PIPE_ATTEMPTS <= super::FORWARD_TIMEOUT);
     }
 
     #[test]
