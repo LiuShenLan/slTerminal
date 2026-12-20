@@ -500,3 +500,111 @@ fn link_target_outside_every_granted_root_is_denied() {
         "精确文件授权不扩张为链接子树"
     );
 }
+
+/// 链接目标能力按链接条目所在根类型判定：只读仓库根不得授予写。
+#[test]
+fn repo_root_link_target_stays_read_only() {
+    let grants = vec![PathGrant::repo_root(canonical("repo"))];
+    let target = resolved("outside/file").with_link_origin(canonical("repo/link"));
+    let read = authorize(PathOperation::Read, &target, &grants).expect("仓库根链接读必须放行");
+    assert_eq!(
+        read.capabilities(),
+        PathOperation::Read.required_capabilities()
+    );
+    assert_eq!(read.persistence(), GrantPersistence::Persistent);
+    assert_eq!(
+        authorize(PathOperation::Write, &target, &grants),
+        Err(PathDenial::Unauthorized(PathOperation::Write)),
+        "只读仓库根的链接目标不得获得写能力"
+    );
+    assert_eq!(
+        authorize(PathOperation::TerminalCwd, &target, &grants),
+        Err(PathDenial::Unauthorized(PathOperation::TerminalCwd))
+    );
+    assert_eq!(
+        authorize(PathOperation::HooksWrite, &target, &grants),
+        Err(PathDenial::Unauthorized(PathOperation::HooksWrite))
+    );
+}
+
+/// 授权请求词法路径与 CanonicalPath 采用同一校验：父目录跳转返回 NonCanonical。
+#[test]
+fn authorize_rejects_parent_jump_in_request_lexical_path() {
+    let lexical = absolute("root/../outside/file");
+    assert_eq!(
+        CanonicalPath::new(lexical.clone()),
+        Err(PathError::NonCanonical)
+    );
+    let request = request(PathOperation::Read, lexical);
+    let target = resolved("root/file");
+    let grants = vec![PathGrant::project_root(canonical("root"))];
+    assert_eq!(
+        PathPolicy::authorize(&request, &target, &grants, 7),
+        Err(PathDenial::InvalidPath(PathError::NonCanonical))
+    );
+}
+
+/// 每个操作的需求能力非空，且持久性声明顺序支撑 `>=` 与 max 语义。
+#[test]
+fn operation_capability_table_is_closed_and_ordered() {
+    let operations = [
+        PathOperation::Read,
+        PathOperation::AutomaticRead,
+        PathOperation::ResourceRead,
+        PathOperation::Write,
+        PathOperation::TerminalCwd,
+        PathOperation::RestoreTerminalCwd,
+        PathOperation::HooksRead,
+        PathOperation::HooksWrite,
+        PathOperation::HistoryRead,
+        PathOperation::HistoryQuarantine,
+        PathOperation::HistoryRestore,
+    ];
+    for operation in operations {
+        assert!(
+            !operation.required_capabilities().is_empty(),
+            "{operation:?} 的需求能力必须非空，否则空授权会误放行"
+        );
+    }
+    assert!(GrantPersistence::OneShot < GrantPersistence::Session);
+    assert!(GrantPersistence::Session < GrantPersistence::Persistent);
+}
+
+/// 任一成功授权返回的能力必须恰好等于操作需求能力。
+#[test]
+fn successful_authorization_capabilities_equal_required_capabilities() {
+    let operations = [
+        PathOperation::Read,
+        PathOperation::AutomaticRead,
+        PathOperation::ResourceRead,
+        PathOperation::Write,
+        PathOperation::TerminalCwd,
+        PathOperation::RestoreTerminalCwd,
+        PathOperation::HooksRead,
+        PathOperation::HooksWrite,
+        PathOperation::HistoryRead,
+        PathOperation::HistoryQuarantine,
+        PathOperation::HistoryRestore,
+    ];
+    let grants = vec![
+        PathGrant::project_root(canonical("project")),
+        PathGrant::agent_root(canonical("agent"), true, true),
+        PathGrant::hooks_read_target(canonical("hooks")),
+        PathGrant::hooks_write_target(canonical("hooks")),
+        PathGrant::history_read_target(canonical("history")),
+        PathGrant::history_quarantine_target(canonical("history")),
+        PathGrant::history_restore_target(canonical("history")),
+    ];
+    for operation in operations {
+        for lexical in ["project/file", "agent/file", "hooks", "history"] {
+            let request = request(operation, absolute(lexical));
+            let target = resolved(lexical);
+            if let Ok(authorization) = PathPolicy::authorize(&request, &target, &grants, 7) {
+                assert_eq!(
+                    authorization.capabilities(),
+                    operation.required_capabilities()
+                );
+            }
+        }
+    }
+}

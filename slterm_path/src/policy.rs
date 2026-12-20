@@ -129,17 +129,22 @@ fn validate_absolute(path: &Path) -> Result<(), PathError> {
     Ok(())
 }
 
+fn validate_canonical(path: &Path) -> Result<(), PathError> {
+    validate_absolute(path)?;
+    if path
+        .components()
+        .any(|component| matches!(component, Component::ParentDir))
+    {
+        return Err(PathError::NonCanonical);
+    }
+    Ok(())
+}
+
 impl CanonicalPath {
     /// 接收 PathResolver 的规范化结果；拒绝相对、设备与父目录跳转路径。
     pub fn new(path: impl Into<PathBuf>) -> Result<Self, PathError> {
         let path = path.into();
-        validate_absolute(&path)?;
-        if path
-            .components()
-            .any(|component| matches!(component, Component::ParentDir))
-        {
-            return Err(PathError::NonCanonical);
-        }
+        validate_canonical(&path)?;
         Ok(Self(path))
     }
 
@@ -227,6 +232,8 @@ pub struct PathGrant {
     path: CanonicalPath,
     scope: GrantScope,
     capabilities: Capabilities,
+    /// 链接目标按其条目所在根获得的文件能力；与根自身能力分离以保留 Agent 根例外。
+    link_capabilities: Capabilities,
     persistence: GrantPersistence,
 }
 
@@ -235,12 +242,14 @@ impl PathGrant {
         path: CanonicalPath,
         scope: GrantScope,
         capabilities: Capabilities,
+        link_capabilities: Capabilities,
         persistence: GrantPersistence,
     ) -> Self {
         Self {
             path,
             scope,
             capabilities,
+            link_capabilities,
             persistence,
         }
     }
@@ -254,6 +263,7 @@ impl PathGrant {
             path,
             GrantScope::Subtree,
             capabilities,
+            Capabilities::READ.union(Capabilities::WRITE),
             GrantPersistence::Persistent,
         )
     }
@@ -262,6 +272,7 @@ impl PathGrant {
         Self::new(
             path,
             GrantScope::Subtree,
+            Capabilities::READ,
             Capabilities::READ,
             GrantPersistence::Persistent,
         )
@@ -279,6 +290,7 @@ impl PathGrant {
             path,
             GrantScope::Subtree,
             capabilities,
+            Capabilities::READ.union(Capabilities::WRITE),
             GrantPersistence::Persistent,
         )
     }
@@ -288,6 +300,7 @@ impl PathGrant {
             path,
             GrantScope::ExactFile,
             Capabilities::READ,
+            Capabilities::empty(),
             GrantPersistence::Session,
         )
     }
@@ -297,6 +310,7 @@ impl PathGrant {
             path,
             GrantScope::ExactFile,
             Capabilities::WRITE,
+            Capabilities::empty(),
             GrantPersistence::Session,
         )
     }
@@ -306,6 +320,7 @@ impl PathGrant {
             path,
             GrantScope::ExactFile,
             Capabilities::WRITE,
+            Capabilities::empty(),
             GrantPersistence::OneShot,
         )
     }
@@ -335,6 +350,7 @@ impl PathGrant {
             path,
             GrantScope::ExactFile,
             capabilities,
+            Capabilities::empty(),
             GrantPersistence::Persistent,
         )
     }
@@ -389,6 +405,9 @@ impl PathGrant {
 /// 组件比较忽略分隔符方向与末尾分隔符；Windows 下忽略 ASCII 大小写。
 /// 含父目录跳转的目标整体拒绝，避免预检被路径回绕绕过。
 pub fn lexical_covers(root: &Path, target: &Path) -> bool {
+    if root.as_os_str().is_empty() {
+        return false;
+    }
     if target
         .components()
         .any(|component| matches!(component, Component::ParentDir))
@@ -414,7 +433,7 @@ pub fn lexical_key(path: &Path) -> String {
     for component in path.components() {
         match component {
             Component::Prefix(prefix) => {
-                key.push_str(&fold_ascii(prefix.as_os_str().to_string_lossy()));
+                push_key_component(&mut key, prefix.as_os_str());
             }
             Component::RootDir => {
                 if !key.ends_with('/') {
@@ -425,19 +444,41 @@ pub fn lexical_key(path: &Path) -> String {
                 if !key.is_empty() && !key.ends_with('/') {
                     key.push('/');
                 }
-                key.push_str(&fold_ascii(other.as_os_str().to_string_lossy()));
+                push_key_component(&mut key, other.as_os_str());
             }
         }
     }
     key
 }
 
-fn fold_ascii(text: impl AsRef<str>) -> String {
+/// 无损拼接组件：ASCII 折叠与分隔符归一只作用于原始编码字节，非法 UTF-8
+/// 字节与 `%` 以百分号转义保留，避免不同 OsStr 经替换字符碰撞。
+fn push_key_component(key: &mut String, component: &std::ffi::OsStr) {
+    let mut bytes = component.as_encoded_bytes().to_vec();
     if cfg!(windows) {
-        // UNC 前缀保留原始分隔符方向，键统一为 `/`。
-        text.as_ref().to_ascii_lowercase().replace('\\', "/")
-    } else {
-        text.as_ref().to_owned()
+        bytes.make_ascii_lowercase();
+        for byte in &mut bytes {
+            if *byte == b'\\' {
+                *byte = b'/';
+            }
+        }
+    }
+    match std::str::from_utf8(&bytes) {
+        Ok(text) => {
+            for character in text.chars() {
+                if character == '%' {
+                    key.push_str("%25");
+                } else {
+                    key.push(character);
+                }
+            }
+        }
+        Err(_) => {
+            for byte in bytes {
+                use std::fmt::Write as _;
+                let _ = write!(key, "%{byte:02X}");
+            }
+        }
     }
 }
 
@@ -445,8 +486,8 @@ fn fold_ascii(text: impl AsRef<str>) -> String {
 fn component_eq(left: Component<'_>, right: Component<'_>) -> bool {
     if cfg!(windows) {
         left.as_os_str()
-            .to_string_lossy()
-            .eq_ignore_ascii_case(&right.as_os_str().to_string_lossy())
+            .as_encoded_bytes()
+            .eq_ignore_ascii_case(right.as_os_str().as_encoded_bytes())
     } else {
         left == right
     }
@@ -502,7 +543,7 @@ impl PathPolicy {
         persistent_grants: &[PathGrant],
         current_authorization_generation: u64,
     ) -> Result<PathAuthorization, PathDenial> {
-        validate_absolute(&request.lexical_path).map_err(PathDenial::InvalidPath)?;
+        validate_canonical(&request.lexical_path).map_err(PathDenial::InvalidPath)?;
         if request.expected_authorization_generation != current_authorization_generation {
             return Err(PathDenial::GenerationMismatch {
                 expected: request.expected_authorization_generation,
@@ -518,7 +559,9 @@ impl PathPolicy {
             let origins = persistent_grants
                 .iter()
                 .chain(request.session_grant.as_ref())
-                .filter(|grant| grant.subtree_covers(origin))
+                .filter(|grant| {
+                    grant.subtree_covers(origin) && grant.link_capabilities.contains(required)
+                })
                 .collect::<Vec<_>>();
             let persistence =
                 origins
