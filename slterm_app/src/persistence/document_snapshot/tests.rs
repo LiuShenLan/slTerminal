@@ -1315,3 +1315,28 @@ fn stale_snapshot_candidates_skip_referenced_and_fresh_files() {
     assert_eq!(candidates[0].0, directory.join(format!("{old}.snap")));
     assert_eq!(candidates[0].1, 8);
 }
+
+#[test]
+fn close_delete_rejects_shared_document_not_required_decision() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut store = store(&temp, 1024 * 1024);
+    let (_registry, snapshot) = snapshot('a', "draft");
+    store
+        .write(&snapshot, &protected(&[snapshot.document_id()]))
+        .unwrap();
+    let mut close = close(snapshot.document_id(), CloseCommitStatus::StateCommitted);
+    close.intent = CloseIntent::new(
+        vec![CloseObject {
+            id: CloseTarget::Document(snapshot.document_id()),
+            generation: 0,
+            decision: CloseDecision::NotRequired,
+        }],
+        [7; 32],
+    )
+    .unwrap();
+    assert_eq!(
+        store.delete_closed(snapshot.document_id(), &close),
+        Err(SnapshotStoreError::CloseNotCommitted)
+    );
+    assert!(store.read(snapshot.document_id()).unwrap().is_some());
+}

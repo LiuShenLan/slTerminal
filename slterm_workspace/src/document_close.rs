@@ -110,8 +110,30 @@ pub fn collect_document_close(
     decisions: &BTreeMap<DocumentId, CloseDecision>,
 ) -> Result<Vec<CloseObject<CloseTarget>>, DocumentCloseError> {
     let scope = closing_scope(snapshot, closing)?;
-    if let Some(id) = decisions.keys().find(|id| !scope.documents.contains(id)) {
-        return Err(DocumentCloseError::UnexpectedDecision(*id));
+    let required: BTreeSet<DocumentId> = scope
+        .documents
+        .iter()
+        .copied()
+        .filter(|id| {
+            registry
+                .session(*id)
+                .is_some_and(|session| session.is_dirty())
+                && !has_external_reference(&scope, *id)
+        })
+        .collect();
+    for (id, decision) in decisions {
+        if !scope.documents.contains(id) || !required.contains(id) {
+            if scope.documents.contains(id)
+                && *decision == CloseDecision::Discard
+                && registry
+                    .session(*id)
+                    .is_some_and(|session| session.is_dirty())
+                && has_external_reference(&scope, *id)
+            {
+                return Err(DocumentCloseError::ExternalReference(*id));
+            }
+            return Err(DocumentCloseError::UnexpectedDecision(*id));
+        }
     }
     let unique = &scope.unique;
     let all_views = &scope.all_views;
@@ -125,27 +147,17 @@ pub fn collect_document_close(
         let has_external_reference = all_views
             .iter()
             .any(|view| view_document(view) == Some(id) && !unique.contains(view));
-        let supplied = decisions.get(&id).copied();
         let decision = if has_external_reference {
-            match supplied {
-                None | Some(CloseDecision::NotRequired) => CloseDecision::NotRequired,
-                Some(CloseDecision::Discard) => {
-                    return Err(DocumentCloseError::ExternalReference(id));
-                }
-                Some(CloseDecision::Save) => {
-                    return Err(DocumentCloseError::UnexpectedDecision(id));
-                }
-            }
+            CloseDecision::NotRequired
         } else if session.is_dirty() {
-            match supplied {
-                Some(CloseDecision::Save | CloseDecision::Discard) => supplied.unwrap(),
+            match decisions.get(&id).copied() {
+                Some(CloseDecision::Save | CloseDecision::Discard) => {
+                    decisions.get(&id).copied().unwrap()
+                }
                 _ => return Err(DocumentCloseError::MissingDecision(id)),
             }
         } else {
-            match supplied {
-                None | Some(CloseDecision::NotRequired) => CloseDecision::NotRequired,
-                _ => return Err(DocumentCloseError::UnexpectedDecision(id)),
-            }
+            CloseDecision::NotRequired
         };
         objects.push(CloseObject {
             id: CloseTarget::Document(id),
@@ -421,5 +433,62 @@ mod tests {
         let closing = vec![editor, markdown];
 
         assert!(collect_document_close(&snapshot, &registry, &closing, &BTreeMap::new(),).is_err());
+    }
+    #[test]
+    fn decisions_must_only_target_dirty_last_reference_documents() {
+        let snapshot = snapshot();
+        let (id, _, _) = ids();
+        let (editor, markdown) = views();
+        let all = vec![editor.clone(), markdown.clone()];
+        for decision in [
+            CloseDecision::Save,
+            CloseDecision::Discard,
+            CloseDecision::NotRequired,
+        ] {
+            assert_eq!(
+                collect_document_close(
+                    &snapshot,
+                    &DocumentRegistry::new(),
+                    &all,
+                    &BTreeMap::from([(id, decision)])
+                ),
+                Err(super::DocumentCloseError::UnexpectedDecision(id)),
+                "占位文档不接受显式决定"
+            );
+            let clean = documents(false);
+            assert_eq!(
+                collect_document_close(&snapshot, &clean, &all, &BTreeMap::from([(id, decision)])),
+                Err(super::DocumentCloseError::UnexpectedDecision(id)),
+                "干净正文不接受显式决定"
+            );
+        }
+        let dirty = documents(true);
+        assert_eq!(
+            collect_document_close(
+                &snapshot,
+                &dirty,
+                &all,
+                &BTreeMap::from([(id, CloseDecision::NotRequired)])
+            ),
+            Err(super::DocumentCloseError::MissingDecision(id))
+        );
+        assert_eq!(
+            collect_document_close(
+                &snapshot,
+                &dirty,
+                std::slice::from_ref(&editor),
+                &BTreeMap::from([(id, CloseDecision::Discard)])
+            ),
+            Err(super::DocumentCloseError::ExternalReference(id))
+        );
+        assert_eq!(
+            collect_document_close(
+                &snapshot,
+                &dirty,
+                std::slice::from_ref(&editor),
+                &BTreeMap::from([(id, CloseDecision::Save)])
+            ),
+            Err(super::DocumentCloseError::UnexpectedDecision(id))
+        );
     }
 }

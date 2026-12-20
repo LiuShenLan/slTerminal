@@ -7,7 +7,7 @@ use std::time::SystemTime;
 
 use slterm_document::{DocumentId, DocumentSession};
 use slterm_path::AppPaths;
-use slterm_workspace::CloseTarget;
+use slterm_workspace::{CloseDecision, CloseTarget};
 
 use super::envelope::{DocumentSnapshot, SNAPSHOT_BODY_LIMIT_BYTES, SnapshotStoreError};
 use crate::persistence::close::{CloseCommitStatus, PersistedCloseIntent};
@@ -157,10 +157,10 @@ impl DocumentSnapshotStore {
         close: &PersistedCloseIntent,
     ) -> Result<(), SnapshotStoreError> {
         if close.commit_status == CloseCommitStatus::Collected
-            || !close
-                .intent
-                .objects()
-                .any(|object| object.id == CloseTarget::Document(id))
+            || !close.intent.objects().any(|object| {
+                object.id == CloseTarget::Document(id)
+                    && object.decision != CloseDecision::NotRequired
+            })
         {
             return Err(SnapshotStoreError::CloseNotCommitted);
         }
