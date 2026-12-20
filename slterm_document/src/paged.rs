@@ -37,12 +37,24 @@ pub struct PagedSource {
 
 impl PagedSource {
     pub fn new(index: PageIndex, fingerprint: [u8; 32], line_index: PagedLineIndex) -> Self {
-        Self {
+        Self::try_new(index, fingerprint, line_index)
+            .expect("分页源必须由页数与行索引页数一致的两套索引构造")
+    }
+
+    pub fn try_new(
+        index: PageIndex,
+        fingerprint: [u8; 32],
+        line_index: PagedLineIndex,
+    ) -> Result<Self, PageIndexError> {
+        if index.len() != line_index.page_count() {
+            return Err(PageIndexError::InvalidPageStats);
+        }
+        Ok(Self {
             index,
             line_index,
             fingerprint,
             source_generation: 0,
-        }
+        })
     }
 
     pub const fn index(&self) -> &PageIndex {
@@ -78,6 +90,7 @@ pub enum PageIndexError {
     PageTooLarge,
     NonContiguous,
     LengthMismatch,
+    InvalidPageStats,
 }
 
 /// 源文件中的左闭右开字节范围。
@@ -171,6 +184,17 @@ pub struct PagedLineIndex {
 impl PagedLineIndex {
     /// stats 每项为（页内换行数，页解码后的 UTF-8 字节数，是否以换行结束）。
     pub fn from_page_stats(stats: &[(usize, usize, bool)]) -> Self {
+        Self::try_from_page_stats(stats)
+            .expect("行索引统计必须自洽：以换行结束的页至少包含一个换行")
+    }
+
+    pub fn try_from_page_stats(stats: &[(usize, usize, bool)]) -> Result<Self, PageIndexError> {
+        if stats
+            .iter()
+            .any(|(newlines, _, ended)| *ended && *newlines == 0)
+        {
+            return Err(PageIndexError::InvalidPageStats);
+        }
         let mut first_lines = Vec::with_capacity(stats.len());
         let mut utf8_offsets = Vec::with_capacity(stats.len());
         let mut newlines_in_pages = Vec::with_capacity(stats.len());
@@ -190,14 +214,18 @@ impl PagedLineIndex {
         if stats.is_empty() {
             line_count = 1;
         }
-        Self {
+        Ok(Self {
             first_lines,
             utf8_offsets,
             newlines: newlines_in_pages,
             continuations,
             line_count,
             total_utf8_bytes: utf8_offset,
-        }
+        })
+    }
+
+    pub fn page_count(&self) -> usize {
+        self.first_lines.len()
     }
 
     pub const fn line_count(&self) -> usize {
@@ -223,6 +251,9 @@ impl PagedLineIndex {
 
     /// 返回包含目标 UTF-8 偏移的页候选与页起点；调用方按真实页长复核边界。
     pub fn utf8_page(&self, byte: usize) -> Option<(usize, usize)> {
+        if byte >= self.total_utf8_bytes {
+            return None;
+        }
         let next = self.utf8_offsets.partition_point(|offset| *offset <= byte);
         let page = next.checked_sub(1)?;
         Some((page, self.utf8_offsets[page]))
@@ -367,7 +398,7 @@ mod tests {
     #[test]
     fn paged_source_preserves_its_line_index_across_clones() {
         let source = PagedSource::new(
-            PageIndex::new(0, Vec::new()).unwrap(),
+            PageIndex::new(6, vec![SourceByteRange::new(0, 6).unwrap()]).unwrap(),
             [4; 32],
             PagedLineIndex::from_page_stats(&[(2, 6, true)]),
         );
@@ -499,5 +530,28 @@ mod tests {
         cache.remove_document(document());
         assert_eq!(cache.len(), 0);
         assert_eq!(cache.used_bytes(), 0);
+    }
+}
+
+#[cfg(test)]
+mod paged_invariant_tests {
+    use super::*;
+
+    #[test]
+    fn page_constructors_reject_inconsistent_indexes_and_stats() {
+        let pages = PageIndex::new(4, vec![SourceByteRange::new(0, 4).unwrap()]).unwrap();
+        let mismatched = PagedLineIndex::from_page_stats(&[(0, 4, false), (1, 4, true)]);
+        assert_eq!(
+            PagedSource::try_new(pages.clone(), [0; 32], mismatched),
+            Err(PageIndexError::InvalidPageStats)
+        );
+        assert_eq!(
+            PagedLineIndex::try_from_page_stats(&[(0, 4, true)]),
+            Err(PageIndexError::InvalidPageStats)
+        );
+        let consistent = PagedLineIndex::from_page_stats(&[(0, 4, false)]);
+        assert!(PagedSource::try_new(pages, [0; 32], consistent).is_ok());
+        let lines = PagedLineIndex::from_page_stats(&[(0, 4, false)]);
+        assert_eq!(lines.utf8_page(4), None);
     }
 }

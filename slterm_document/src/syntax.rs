@@ -28,6 +28,7 @@ pub enum SyntaxWorkerError {
     Query(tree_sitter::QueryError),
     Parse,
     InvalidRange,
+    LanguageMismatch,
     StaleRevision,
     QueueFull,
     Closed,
@@ -38,6 +39,7 @@ impl std::fmt::Display for SyntaxWorkerError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter.write_str(match self {
             Self::MissingGrammar => "纯文本语言没有语法运行时",
+            Self::LanguageMismatch => "查询语言与解析语言不一致",
             Self::Language(_) => "语法运行时与 grammar 不兼容",
             Self::Query(_) => "高亮查询与 grammar 不兼容",
             Self::Parse => "语法解析失败",
@@ -164,6 +166,7 @@ impl FoldRange {
 
 /// 每种语言共享同一编译查询；视图按可见范围请求非重叠 span 与折叠区间。
 pub struct SyntaxHighlighter {
+    language: LanguageId,
     query: Query,
     fold_query: Option<Query>,
 }
@@ -182,7 +185,11 @@ impl SyntaxHighlighter {
             .fold_query()
             .map(|source| Query::new(&grammar, source).map_err(SyntaxWorkerError::Query))
             .transpose()?;
-        Ok(Self { query, fold_query })
+        Ok(Self {
+            language,
+            query,
+            fold_query,
+        })
     }
 
     /// 一次性解析固定源码片段并返回完整高亮；供围栏代码块等只读快照使用。
@@ -191,6 +198,9 @@ impl SyntaxHighlighter {
         language: LanguageId,
         source: &str,
     ) -> Result<Vec<SyntaxSpan>, SyntaxWorkerError> {
+        if language != self.language {
+            return Err(SyntaxWorkerError::LanguageMismatch);
+        }
         let descriptor = LanguageRegistry::new().descriptor(language);
         let grammar = descriptor
             .grammar()

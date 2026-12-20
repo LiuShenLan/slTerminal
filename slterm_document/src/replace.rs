@@ -101,6 +101,14 @@ impl DocumentReplaceRequest {
         self,
         cancellation: &std::sync::mpsc::Receiver<()>,
     ) -> Result<DocumentReplacement, ReplacePlanError> {
+        crate::search::check_cancelled(cancellation).map_err(|_| ReplacePlanError::Cancelled)?;
+        if self.pattern.is_empty() {
+            return Ok(DocumentReplacement {
+                document_id: self.document_id,
+                text_revision: self.text_revision,
+                edits: Vec::new(),
+            });
+        }
         let mut source = if self.options.regex {
             self.pattern.clone()
         } else {
@@ -443,5 +451,28 @@ mod tests {
             registry.begin_save(id, 0),
             Err(SaveTransactionError::ReadOnly)
         );
+    }
+}
+
+#[cfg(test)]
+mod replace_invariant_tests {
+    use std::str::FromStr;
+
+    use ropey::Rope;
+
+    use crate::{DocumentId, DocumentReplaceRequest, SearchOptions};
+
+    #[test]
+    fn empty_pattern_plans_no_zero_width_edits() {
+        let id = DocumentId::from_str("018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0e2a").unwrap();
+        let request = DocumentReplaceRequest::for_editable_snapshot(
+            id,
+            0,
+            Rope::from_str("ab"),
+            "",
+            "X",
+            SearchOptions::default(),
+        );
+        assert!(request.plan().unwrap().into_transaction().edits.is_empty());
     }
 }

@@ -75,12 +75,22 @@ impl SanitizedSvg {
                         .map_err(|_| SvgError::Malformed)?;
                 }
                 Event::Text(text) => {
+                    if depth == 0 {
+                        let decoded = text.decode().map_err(|_| SvgError::Malformed)?;
+                        if decoded.chars().any(|character| !character.is_whitespace()) {
+                            return Err(SvgError::Unsafe);
+                        }
+                        continue;
+                    }
                     count_node(&mut nodes)?;
                     writer
                         .write_event(Event::Text(text.into_owned()))
                         .map_err(|_| SvgError::Malformed)?;
                 }
                 Event::CData(text) => {
+                    if depth == 0 {
+                        return Err(SvgError::Unsafe);
+                    }
                     count_node(&mut nodes)?;
                     let text = text.decode().map_err(|_| SvgError::Malformed)?;
                     writer
@@ -168,11 +178,11 @@ fn clean_element(
         let value = attribute
             .decoded_and_normalized_value(XmlVersion::Implicit1_0, decoder)
             .map_err(|_| SvgError::Malformed)?;
-        if !safe_attribute(&key_lower, &value) {
-            return Err(SvgError::Unsafe);
-        }
         let raw_key =
             std::str::from_utf8(attribute.key.as_ref()).map_err(|_| SvgError::Malformed)?;
+        if raw_key.eq_ignore_ascii_case("xml:base") || !safe_attribute(&key_lower, &value) {
+            return Err(SvgError::Unsafe);
+        }
         cleaned.push_attribute((raw_key, value.as_ref()));
     }
     Ok(cleaned)
@@ -366,5 +376,26 @@ mod tests {
             Err(SvgError::Malformed)
         );
         assert_eq!(SanitizedSvg::parse(""), Err(SvgError::Malformed));
+    }
+}
+
+#[cfg(test)]
+mod svg_invariant_tests {
+    use super::*;
+
+    #[test]
+    fn root_text_cdata_and_xml_base_are_rejected() {
+        for source in [
+            "<svg xmlns=\"http://www.w3.org/2000/svg\"/>tail",
+            "leading<svg xmlns=\"http://www.w3.org/2000/svg\"/>",
+            "<![CDATA[data]]><svg xmlns=\"http://www.w3.org/2000/svg\"/>",
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" xml:base=\"https://example.com/\"><rect/></svg>",
+        ] {
+            assert_eq!(
+                SanitizedSvg::parse(source),
+                Err(SvgError::Unsafe),
+                "{source}"
+            );
+        }
     }
 }

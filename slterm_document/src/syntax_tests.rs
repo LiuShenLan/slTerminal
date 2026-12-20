@@ -468,3 +468,12 @@ fn worker_rejects_stale_revisions_and_plain_text() {
     ));
     worker.shutdown().unwrap();
 }
+
+#[test]
+fn highlighter_rejects_query_parse_language_mismatch() {
+    let highlighter = crate::SyntaxHighlighter::new(LanguageId::Rust).unwrap();
+    assert!(matches!(
+        highlighter.highlight_source(LanguageId::Markdown, "# title"),
+        Err(crate::SyntaxWorkerError::LanguageMismatch)
+    ));
+}

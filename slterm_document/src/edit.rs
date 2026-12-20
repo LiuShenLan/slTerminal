@@ -1575,16 +1575,18 @@ mod tests {
         fn paged_body() -> crate::DocumentBody {
             let total = crate::EDITABLE_LIMIT_BYTES + 1;
             let mut ranges = Vec::new();
+            let mut stats = Vec::new();
             let mut start = 0;
             while start < total {
                 let end = (start + crate::PAGE_SOURCE_BYTES).min(total);
                 ranges.push(crate::SourceByteRange::new(start, end).unwrap());
+                stats.push((0usize, (end - start) as usize, false));
                 start = end;
             }
             crate::DocumentBody::Paged(crate::PagedSource::new(
                 crate::PageIndex::new(total, ranges).unwrap(),
                 [0; 32],
-                crate::PagedLineIndex::from_page_stats(&[]),
+                crate::PagedLineIndex::from_page_stats(&stats),
             ))
         }
 

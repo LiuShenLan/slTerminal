@@ -165,6 +165,23 @@ pub(crate) fn inline_tag(source: &str) -> Option<InlineHtml> {
         return None;
     }
     let parsed = parse(trimmed, HtmlSink::new());
+    if parsed.exceeded {
+        let name = trimmed[1..]
+            .chars()
+            .take_while(|character| character.is_ascii_alphanumeric() || *character == '-')
+            .collect::<String>()
+            .to_ascii_lowercase();
+        if name.is_empty() {
+            return None;
+        }
+        return Some(InlineHtml {
+            dangerous: true,
+            name,
+            closing: false,
+            line_break: false,
+            link: None,
+        });
+    }
     let element = deepest_element(&parsed.document)?;
     let InternalKind::Element { name, .. } = &element.0.kind else {
         return None;
@@ -817,5 +834,19 @@ mod tests {
         }));
         assert!(!fragment.visible_text().contains("alert(2)"));
         assert_eq!(fragment.links(), ["https://example.invalid/good"]);
+    }
+}
+
+#[cfg(test)]
+mod inline_invariant_tests {
+    use super::*;
+
+    #[test]
+    fn oversized_inline_tag_is_suppressed_as_dangerous() {
+        let source = format!("<script {}>", "a".repeat(MAX_HTML_BYTES + 1));
+        let tag = inline_tag(&source).expect("超限开标签仍必须命名以触发抑制");
+        assert_eq!(tag.name, "script");
+        assert!(tag.dangerous);
+        assert!(!tag.closing);
     }
 }

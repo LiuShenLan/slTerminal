@@ -168,7 +168,9 @@ impl DocumentTextRequest {
         chunks: impl IntoIterator<Item = Result<TextChunk, SearchError>>,
         cancellation: &Receiver<()>,
     ) -> Result<DocumentSearchResult, SearchError> {
+        check_cancelled(cancellation)?;
         if pattern.is_empty() {
+            check_cancelled(cancellation)?;
             return Ok(self.result(Vec::new()));
         }
         if !options.regex && options.case_sensitive && !options.whole_word {
@@ -194,6 +196,7 @@ impl DocumentTextRequest {
                 range: matched.range(),
             });
         }
+        check_cancelled(cancellation)?;
         Ok(self.result(matches))
     }
 
@@ -203,25 +206,27 @@ impl DocumentTextRequest {
         chunks: impl IntoIterator<Item = Result<TextChunk, SearchError>>,
         cancellation: &Receiver<()>,
     ) -> Result<DocumentSearchResult, SearchError> {
+        check_cancelled(cancellation)?;
         let mut matches = Vec::new();
         let mut pending = String::new();
         let mut pending_offset = 0;
+        let mut expected_offset = 0usize;
         let mut nonoverlap_before: usize = 0;
         for chunk in chunks {
             check_cancelled(cancellation)?;
             let chunk = chunk?;
+            if chunk.offset != expected_offset {
+                return Err(SearchError::ChunkOffsetMismatch);
+            }
+            expected_offset = chunk
+                .offset
+                .checked_add(chunk.text.len())
+                .ok_or(SearchError::OffsetExhausted)?;
             if chunk.text.is_empty() {
                 continue;
             }
             if pending.is_empty() {
                 pending_offset = chunk.offset;
-            } else {
-                let expected = pending_offset
-                    .checked_add(pending.len())
-                    .ok_or(SearchError::OffsetExhausted)?;
-                if chunk.offset != expected {
-                    return Err(SearchError::ChunkOffsetMismatch);
-                }
             }
             pending.push_str(&chunk.text);
             let search_start = nonoverlap_before
@@ -245,6 +250,7 @@ impl DocumentTextRequest {
             pending = pending[keep_start..].to_owned();
             check_cancelled(cancellation)?;
         }
+        check_cancelled(cancellation)?;
         Ok(self.result(matches))
     }
 
@@ -254,6 +260,7 @@ impl DocumentTextRequest {
         chunks: impl IntoIterator<Item = Result<TextChunk, SearchError>>,
         cancellation: &Receiver<()>,
     ) -> Result<String, SearchError> {
+        check_cancelled(cancellation)?;
         let mut copied = String::new();
         for chunk in chunks {
             check_cancelled(cancellation)?;
@@ -264,6 +271,7 @@ impl DocumentTextRequest {
             copied.push_str(&chunk.text);
             check_cancelled(cancellation)?;
         }
+        check_cancelled(cancellation)?;
         Ok(copied)
     }
 
@@ -274,6 +282,7 @@ impl DocumentTextRequest {
         chunks: impl IntoIterator<Item = Result<TextChunk, SearchError>>,
         cancellation: &Receiver<()>,
     ) -> Result<String, SearchError> {
+        check_cancelled(cancellation)?;
         if range.start > range.end {
             return Err(SearchError::InvalidTextRange);
         }
@@ -282,6 +291,7 @@ impl DocumentTextRequest {
         let mut chunks = chunks.into_iter();
         loop {
             if covered >= range.end {
+                check_cancelled(cancellation)?;
                 return Ok(copied);
             }
             check_cancelled(cancellation)?;
@@ -660,6 +670,88 @@ mod tests {
         assert_eq!(
             request.copy_range(1..3, unicode, &cancellation),
             Err(SearchError::InvalidTextRange)
+        );
+    }
+}
+
+#[cfg(test)]
+mod search_invariant_tests {
+    use std::str::FromStr;
+    use std::sync::mpsc::sync_channel;
+
+    use ropey::Rope;
+    use slterm_path::{CanonicalPath, ResolvedPath};
+
+    use crate::{
+        DocumentId, DocumentMetadata, DocumentRegistry, DocumentTextRequest, SearchError,
+        SearchOptions, TextChunk, TextStateId,
+    };
+
+    fn request() -> DocumentTextRequest {
+        let id = DocumentId::from_str("018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0e2a").unwrap();
+        let mut registry = DocumentRegistry::new();
+        registry
+            .open(
+                id,
+                ResolvedPath::new(CanonicalPath::new("D:/work/search.txt").unwrap(), None),
+                Rope::from_str("abcd"),
+                TextStateId::from_str("018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0f2a").unwrap(),
+                std::sync::Arc::from(b"abcd".as_slice()),
+                DocumentMetadata::default(),
+            )
+            .unwrap();
+        registry.text_request(id, 1).unwrap()
+    }
+
+    #[test]
+    fn cancellation_is_observed_on_empty_inputs_and_boundaries() {
+        let request = request();
+        let cancelled = || {
+            let (cancel, receiver) = sync_channel(1);
+            drop(cancel);
+            receiver
+        };
+        assert_eq!(
+            request.search_with_options(
+                "",
+                SearchOptions::default(),
+                Vec::<Result<TextChunk, SearchError>>::new(),
+                &cancelled()
+            ),
+            Err(SearchError::Cancelled)
+        );
+        assert_eq!(
+            request.copy(Vec::<Result<TextChunk, SearchError>>::new(), &cancelled()),
+            Err(SearchError::Cancelled)
+        );
+        assert_eq!(
+            request.copy_range(
+                0..0,
+                Vec::<Result<TextChunk, SearchError>>::new(),
+                &cancelled()
+            ),
+            Err(SearchError::Cancelled)
+        );
+    }
+
+    #[test]
+    fn streaming_literal_search_requires_contiguous_offsets_from_zero() {
+        let request = request();
+        let (_cancel, cancellation) = sync_channel(1);
+        assert_eq!(
+            request.search("a", [Ok(TextChunk::new(5, "ab".to_owned()))], &cancellation),
+            Err(SearchError::ChunkOffsetMismatch)
+        );
+        assert_eq!(
+            request.search(
+                "a",
+                [
+                    Ok(TextChunk::new(0, "ab".to_owned())),
+                    Ok(TextChunk::new(3, "cd".to_owned())),
+                ],
+                &cancellation
+            ),
+            Err(SearchError::ChunkOffsetMismatch)
         );
     }
 }
