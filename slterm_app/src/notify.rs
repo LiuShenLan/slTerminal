@@ -652,9 +652,6 @@ static WINDOWS_INTEGRATION: Mutex<
 /// 任务栏状态与 OSC 进度共享一条进度条；全局单实例。
 static TASKBAR_STATE: Mutex<Option<crate::taskbar::TaskbarState>> = Mutex::new(None);
 
-/// 应用内通知保留上限；超出时淘汰最旧条目。
-pub(crate) const IN_APP_NOTICE_LIMIT: usize = 8;
-
 /// 应用内通知保留面：与系统 toast 独立，桌面开关关闭时仍可见。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct InAppNotice {
@@ -714,9 +711,6 @@ fn record_in_app(notification: &Notification) {
         source,
         action,
     });
-    while store.notices.len() > IN_APP_NOTICE_LIMIT {
-        store.notices.remove(0);
-    }
 }
 
 /// 壳事件泵排出新增应用内通知；展示与关闭归 AppRoot。

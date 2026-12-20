@@ -310,23 +310,28 @@ impl GitShowView {
                 }
                 self.subscriptions.push(cx.subscribe(
                     &editor,
-                    |_, _, event: &crate::app_shell::text_view::DocumentTextEvent, cx| match event {
-                        crate::app_shell::text_view::DocumentTextEvent::OpenInSystem => {
-                            cx.emit(GitShowEvent::OpenInSystem);
-                        }
-                        crate::app_shell::text_view::DocumentTextEvent::Scrolled(line) => {
-                            cx.emit(GitShowEvent::Scrolled(*line));
-                        }
-                        crate::app_shell::text_view::DocumentTextEvent::OpenGitDiff {
-                            line,
-                            side,
-                        } => {
-                            cx.emit(GitShowEvent::OpenGitDiff {
-                                line: *line,
-                                side: *side,
-                            });
-                        }
-                        _ => {}
+                    |_, _, event: &crate::app_shell::text_view::DocumentTextEvent, cx| {
+                        let _ = super::panel_render_guard::guard_panel_callback(
+                            "gitshow_editor_event",
+                            || match event {
+                                crate::app_shell::text_view::DocumentTextEvent::OpenInSystem => {
+                                    cx.emit(GitShowEvent::OpenInSystem);
+                                }
+                                crate::app_shell::text_view::DocumentTextEvent::Scrolled(line) => {
+                                    cx.emit(GitShowEvent::Scrolled(*line));
+                                }
+                                crate::app_shell::text_view::DocumentTextEvent::OpenGitDiff {
+                                    line,
+                                    side,
+                                } => {
+                                    cx.emit(GitShowEvent::OpenGitDiff {
+                                        line: *line,
+                                        side: *side,
+                                    });
+                                }
+                                _ => {}
+                            },
+                        );
                     },
                 ));
                 GitShowBody::Text(editor)
@@ -607,6 +612,8 @@ impl super::AppRoot {
             activate_project,
         } = request;
         self.ensure_not_closing()?;
+        self.ensure_project_snapshot_command_allowed()?;
+        self.ensure_project_snapshot_recovery_allowed()?;
         let commit_id = binding.head().clone();
         let view_key = slterm_workspace::ViewKey::GitShow {
             project_id,
@@ -658,10 +665,22 @@ impl super::AppRoot {
         let subscription = cx.subscribe_in(
             &view,
             window,
-            move |root, view, event: &GitShowEvent, _, cx| match event {
-                GitShowEvent::OpenInSystem => root.open_gitshow_system(panel_id, view.clone(), cx),
-                GitShowEvent::Refresh => root.refresh_gitshow(panel_id, view.clone(), cx),
-                GitShowEvent::Scrolled(_) | GitShowEvent::OpenGitDiff { .. } => {}
+            move |root, view, event: &GitShowEvent, _, cx| {
+                let handled =
+                    super::panel_render_guard::guard_panel_callback("gitshow_view_event", || {
+                        match event {
+                            GitShowEvent::OpenInSystem => {
+                                root.open_gitshow_system(panel_id, view.clone(), cx)
+                            }
+                            GitShowEvent::Refresh => {
+                                root.refresh_gitshow(panel_id, view.clone(), cx)
+                            }
+                            GitShowEvent::Scrolled(_) | GitShowEvent::OpenGitDiff { .. } => {}
+                        }
+                    });
+                if handled.is_none() {
+                    super::events::notify_panel_callback_failed(cx);
+                }
             },
         );
         self.panel_subscriptions.insert(panel_id, subscription);

@@ -1846,6 +1846,40 @@ impl AppRoot {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> Result<CommandOutcome, AppRootError> {
+        let result = super::panel_render_guard::guard_panel_callback("command_dispatch", || {
+            self.execute_command_inner(id, source, target, parameters, window, cx)
+        })
+        .unwrap_or(Err(AppRootError::CallbackPanicked));
+        // 键盘、菜单与指针入口共用封闭失败原因；应用内部调用只返回错误。
+        if let Err(error) = &result
+            && !matches!(source, CommandSource::Application)
+        {
+            let language = cx.global::<crate::app_shell::config::Settings>().language;
+            crate::notify::deliver_process_alert(
+                &crate::notify::Notification::ProcessAlert {
+                    text: language.text(command_failure_message(id, error)).to_owned(),
+                    severity: crate::notify::AlertSeverity::Warning,
+                },
+                cx,
+            );
+        }
+        result
+    }
+
+    fn execute_command_inner(
+        &mut self,
+        id: CommandId,
+        source: CommandSource,
+        target: CommandTarget,
+        parameters: Option<CommandParameters>,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) -> Result<CommandOutcome, AppRootError> {
+        #[cfg(all(test, feature = "gpui-test-support"))]
+        if self.panic_next_command_for_test == Some(id) {
+            self.panic_next_command_for_test = None;
+            panic!("injected command callback panic");
+        }
         let active_project = self.snapshot.registry().active();
         let focused_view = active_project.and_then(|project_id| {
             let panel_id = self.focused_panel(project_id, cx)?;
@@ -1867,7 +1901,7 @@ impl AppRoot {
             focused_side_button: self.focused_side_button(window, cx),
             modal: self.focus_manager.modal_is_active(),
         };
-        let result = CommandRegistry::execute(
+        CommandRegistry::execute(
             CommandRequest {
                 id,
                 source,
@@ -1878,21 +1912,7 @@ impl AppRoot {
             self,
             window,
             cx,
-        );
-        // 键盘、菜单与指针入口共用封闭失败原因；应用内部调用只返回错误。
-        if let Err(error) = &result
-            && !matches!(source, CommandSource::Application)
-        {
-            let language = cx.global::<crate::app_shell::config::Settings>().language;
-            crate::notify::deliver_process_alert(
-                &crate::notify::Notification::ProcessAlert {
-                    text: language.text(command_failure_message(id, error)).to_owned(),
-                    severity: crate::notify::AlertSeverity::Warning,
-                },
-                cx,
-            );
-        }
-        result
+        )
     }
 }
 

@@ -50,6 +50,7 @@ mod nav_history_delete;
 mod nav_render;
 pub(crate) mod navigation;
 mod panel_host;
+mod panel_render_guard;
 mod path_copy;
 mod project_close;
 mod project_view;
@@ -456,6 +457,9 @@ pub(crate) struct AppRoot {
     /// 测试注入的 home：导航会话扫描不读进程环境。
     #[cfg(all(test, feature = "gpui-test-support"))]
     session_home_for_test: Option<std::path::PathBuf>,
+    /// 测试注入：下一次指定命令在回调内 panic，验证命令边界隔离。
+    #[cfg(all(test, feature = "gpui-test-support"))]
+    panic_next_command_for_test: Option<command_registry::CommandId>,
     /// 虚拟窗口无法执行原生 NC 控制区；测试只记录标题栏命令。
     #[cfg(all(test, feature = "gpui-test-support"))]
     pub(crate) titlebar_commands: Vec<titlebar::TitleBarCommand>,
@@ -1128,6 +1132,8 @@ impl AppRoot {
             update_install_arm_for_test: None,
             #[cfg(all(test, feature = "gpui-test-support"))]
             session_home_for_test: None,
+            #[cfg(all(test, feature = "gpui-test-support"))]
+            panic_next_command_for_test: None,
             #[cfg(all(test, feature = "gpui-test-support"))]
             titlebar_commands: Vec::new(),
             #[cfg(all(test, feature = "gpui-test-support"))]

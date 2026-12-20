@@ -61,6 +61,7 @@ mod settings_pages;
 mod settings_sidebar;
 mod settings_unfinished;
 mod shared_edits;
+mod shell_invariants;
 mod shortcuts;
 mod sidebar;
 mod sidebar_descriptors;

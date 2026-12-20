@@ -890,7 +890,7 @@ impl AppRoot {
                 if let PanelContent::Paged(view) = &panel.content {
                     view.update(cx, |view, _| view.close());
                 }
-                panel.content = content;
+                panel.replace_content(content);
             });
             if let Some(previous) = self.panel_focus.insert(panel_id, registration) {
                 let _ = self.focus_manager.unregister(previous.token());

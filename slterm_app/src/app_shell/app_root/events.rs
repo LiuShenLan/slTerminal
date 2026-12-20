@@ -338,6 +338,20 @@ fn closing_handover_failure() -> HandoverFailure {
     HandoverFailure::Closing
 }
 
+/// 面板回调 panic 被边界隔离后的 typed 应用内提示；不含 panic 正文。
+pub(crate) fn notify_panel_callback_failed(cx: &mut App) {
+    let language = cx.global::<crate::app_shell::config::Settings>().language;
+    crate::notify::deliver_process_alert(
+        &crate::notify::Notification::ProcessAlert {
+            text: language
+                .text(crate::i18n::Message::PanelCallbackFailed)
+                .to_owned(),
+            severity: crate::notify::AlertSeverity::Warning,
+        },
+        cx,
+    );
+}
+
 pub(crate) fn notify_markdown_link_failure(failure: MarkdownLinkFailure, cx: &mut App) {
     use crate::i18n::Message;
     let language = cx.global::<crate::app_shell::config::Settings>().language;

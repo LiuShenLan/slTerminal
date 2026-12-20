@@ -9,10 +9,10 @@ use gpui::{
 use gpui_component::ActiveTheme as _;
 
 use super::AppRoot;
-use crate::notify::{AlertSeverity, IN_APP_NOTICE_LIMIT, NoticeAction};
+use crate::notify::{AlertSeverity, NoticeAction};
 
 impl AppRoot {
-    /// 事件泵排出新增通知；同一文本与严重度只保留一份，超出上限淘汰最旧。
+    /// 事件泵排出新增通知；同一文本、严重度、来源与动作只保留一份，关闭只由用户显式操作。
     pub(super) fn poll_in_app_notices(&mut self, cx: &mut Context<'_, Self>) {
         let incoming = crate::notify::drain_in_app_notices();
         if incoming.is_empty() {
@@ -22,14 +22,12 @@ impl AppRoot {
             if self.in_app_notices.iter().any(|existing| {
                 existing.text == notice.text
                     && existing.severity == notice.severity
+                    && existing.source == notice.source
                     && existing.action == notice.action
             }) {
                 continue;
             }
             self.in_app_notices.push(notice);
-        }
-        while self.in_app_notices.len() > IN_APP_NOTICE_LIMIT {
-            self.in_app_notices.remove(0);
         }
         cx.notify();
     }

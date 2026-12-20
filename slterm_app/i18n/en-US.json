@@ -45,6 +45,7 @@
     "paged_recovery_required": "Large documents open only in the read-only paged view; a prefix is never an editable body.",
     "replaced_recovery": "The file identity was replaced; the old record and body snapshot were not kept.",
     "recovery_unavailable": "The saved file is missing or undecodable. Close this panel or reopen the file.",
+    "panel_recovery_unavailable": "The panel content could not be restored. Close this panel or reopen the item.",
     "close_title": "Unsaved changes",
     "save": "Save",
     "discard": "Don't save",
@@ -1178,7 +1179,9 @@
     "shell_cmd": "Command Prompt",
     "diff": "Diff: {name}",
     "git_show": "Version: {name}",
-    "settings": "Settings"
+    "settings": "Settings",
+    "render_failed": "Panel content stopped rendering after an unexpected error.",
+    "callback_failed": "A panel action failed unexpectedly; the rest of the workspace is still available."
   },
   "agent_history": {
     "empty": "No conversation history",

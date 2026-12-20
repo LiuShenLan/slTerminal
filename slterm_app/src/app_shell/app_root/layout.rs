@@ -798,3 +798,55 @@ fn find_group_path(tree: &SplitTree<PanelGroupId>, target: PanelGroupId) -> Opti
     let mut path = Vec::new();
     walk(tree, target, &mut path).then_some(path)
 }
+
+impl AppRoot {
+    pub(super) fn focused_group(
+        &self,
+        project_id: ProjectId,
+        cx: &App,
+    ) -> Result<Option<PanelGroupId>, AppRootError> {
+        let project = self
+            .snapshot
+            .registry()
+            .project(project_id)
+            .ok_or(ProjectRegistryError::ProjectNotFound)?;
+        let layout = project.layout();
+        if layout.tree().is_none() {
+            return Ok(None);
+        }
+        if let Some(panel_id) = self.focused_panel(project_id, cx)
+            && let Some(view_key) = self.projects.get(&project_id).and_then(|project| {
+                project
+                    .read(cx)
+                    .panels
+                    .get(&panel_id)
+                    .map(|panel| panel.view_key.clone())
+            })
+            && let Some(group_id) = layout.group_ids().into_iter().find(|group_id| {
+                layout
+                    .group(*group_id)
+                    .is_some_and(|group| group.views().contains(&view_key))
+            })
+        {
+            return Ok(Some(group_id));
+        }
+        // 聚焦投影暂缺（启动恢复未送焦、Settings-only 布局等）：回退到首个
+        // 仍有真实 PanelHost 的组 active 视图，不因内部投影缺失拒绝新命令。
+        layout
+            .group_ids()
+            .into_iter()
+            .find(|group_id| {
+                layout.group(*group_id).is_some_and(|group| {
+                    self.projects.get(&project_id).is_some_and(|project| {
+                        project
+                            .read(cx)
+                            .panels
+                            .values()
+                            .any(|panel| &panel.view_key == group.active())
+                    })
+                })
+            })
+            .map(Some)
+            .ok_or(AppRootError::MissingPanel)
+    }
+}

@@ -250,6 +250,8 @@ pub(crate) enum AppRootError {
     MissingPanel,
     NoLayoutActions,
     UnexpectedParameters,
+    /// 命令或面板回调发生 panic：边界已隔离并返回封闭错误。
+    CallbackPanicked,
     Closing,
     ProjectSnapshotCommitInFlight,
     /// 项目根重定位事务在途：拒绝其他项目快照命令，避免覆盖候选。
@@ -297,6 +299,7 @@ impl fmt::Display for AppRootError {
             Self::MissingPanel => formatter.write_str("终端运行面板不存在"),
             Self::NoLayoutActions => formatter.write_str("当前组没有可用布局操作"),
             Self::UnexpectedParameters => formatter.write_str("命令参数与目标命令不匹配"),
+            Self::CallbackPanicked => formatter.write_str("命令或面板回调发生内部错误"),
             Self::Closing => formatter.write_str("应用正在关闭，拒绝新命令"),
             Self::ProjectSnapshotCommitInFlight => {
                 formatter.write_str("关闭快照正在提交，暂拒显式快照命令")
@@ -363,6 +366,7 @@ impl std::error::Error for AppRootError {
             | Self::MissingPanel
             | Self::NoLayoutActions
             | Self::UnexpectedParameters
+            | Self::CallbackPanicked
             | Self::Closing
             | Self::ProjectSnapshotCommitInFlight
             | Self::ProjectRelocationInFlight
@@ -499,7 +503,7 @@ impl AppRoot {
                     {
                         self.restore_recovery_panel(
                             project_id,
-                            view,
+                            view.clone(),
                             document_id,
                             super::document_recovery::DocumentRecoveryKind::Paged,
                             window,
@@ -515,7 +519,7 @@ impl AppRoot {
                             } else {
                                 self.restore_recovery_panel(
                                     project_id,
-                                    view,
+                                    view.clone(),
                                     document_id,
                                     super::document_recovery::DocumentRecoveryKind::Unavailable,
                                     window,
@@ -523,7 +527,13 @@ impl AppRoot {
                                 )
                             }
                         } else {
-                            self.restore_document_panel(project_id, view, document_id, window, cx)
+                            self.restore_document_panel(
+                                project_id,
+                                view.clone(),
+                                document_id,
+                                window,
+                                cx,
+                            )
                         }
                     } else if self
                         .side_view_persistence
@@ -531,7 +541,7 @@ impl AppRoot {
                     {
                         self.restore_recovery_panel(
                             project_id,
-                            view,
+                            view.clone(),
                             document_id,
                             super::document_recovery::DocumentRecoveryKind::Authorization,
                             window,
@@ -543,7 +553,7 @@ impl AppRoot {
                     {
                         self.restore_recovery_panel(
                             project_id,
-                            view,
+                            view.clone(),
                             document_id,
                             super::document_recovery::DocumentRecoveryKind::Replaced,
                             window,
@@ -553,7 +563,7 @@ impl AppRoot {
                         // 文件缺失或不可解码也保留明确占位；面板可由关闭入口移除。
                         self.restore_recovery_panel(
                             project_id,
-                            view,
+                            view.clone(),
                             document_id,
                             super::document_recovery::DocumentRecoveryKind::Unavailable,
                             window,
@@ -562,6 +572,18 @@ impl AppRoot {
                     };
                     if let Err(error) = result {
                         log::warn!("恢复 Document 面板失败: {error}");
+                        if self.panel_for_view(project_id, &view, cx).is_err()
+                            && let Err(fallback) = self.restore_recovery_panel(
+                                project_id,
+                                view,
+                                document_id,
+                                super::document_recovery::DocumentRecoveryKind::Unavailable,
+                                window,
+                                cx,
+                            )
+                        {
+                            log::warn!("恢复 Document 占位失败: {fallback}");
+                        }
                     }
                 }
                 ViewKey::Settings { .. } => {
@@ -607,7 +629,15 @@ impl AppRoot {
                             self.bind_settings_panel(panel, project_id, cx);
                             self.request_agent_hooks_if_selected(project_id, cx);
                         }
-                        Err(error) => log::warn!("恢复设置面板失败: {error}"),
+                        Err(error) => {
+                            log::warn!("恢复设置面板失败: {error}");
+                            if self.panel_for_view(project_id, &view, cx).is_err()
+                                && let Err(fallback) =
+                                    self.restore_failed_panel(project_id, view.clone(), cx)
+                            {
+                                log::warn!("恢复设置占位失败: {fallback}");
+                            }
+                        }
                     }
                 }
                 ViewKey::GitShow {
@@ -631,6 +661,12 @@ impl AppRoot {
                         cx,
                     ) {
                         log::warn!("恢复 GitShow 面板失败: {error}");
+                        if self.panel_for_view(project_id, &view, cx).is_err()
+                            && let Err(fallback) =
+                                self.restore_failed_panel(project_id, view.clone(), cx)
+                        {
+                            log::warn!("恢复 GitShow 占位失败: {fallback}");
+                        }
                     }
                 }
                 _ => {}
@@ -645,18 +681,12 @@ impl AppRoot {
                 project.layout().group(group_id).map(|group| group.active())
             })
             .cloned();
-        let default_panel = match default_view {
-            Some(ViewKey::Terminal { terminal_id, .. }) => self
+        let default_panel = default_view.and_then(|view| match view {
+            ViewKey::Terminal { terminal_id, .. } => self
                 .terminal_panel(project_id, terminal_id, cx)
                 .map(|(panel_id, _)| panel_id),
-            Some(
-                view @ (ViewKey::Editor { .. }
-                | ViewKey::Markdown { .. }
-                | ViewKey::Diff { .. }
-                | ViewKey::GitShow { .. }),
-            ) => self.panel_for_view(project_id, &view, cx).ok(),
-            _ => None,
-        };
+            view => self.panel_for_view(project_id, &view, cx).ok(),
+        });
         if let Some(project) = self.projects.get(&project_id)
             && project.read(cx).focused_panel.is_none()
         {
@@ -756,20 +786,26 @@ impl AppRoot {
             }
         };
         let subscription = cx.subscribe_in(&terminal, window, move |root, _, event, window, cx| {
-            root.on_terminal_event(panel_id, event, window, cx);
+            if super::panel_render_guard::guard_panel_callback("terminal_event", || {
+                root.on_terminal_event(panel_id, event, window, cx);
+            })
+            .is_none()
+            {
+                super::events::notify_panel_callback_failed(cx);
+            }
         });
         let cwd_fallback = terminal.read(cx).used_cwd_fallback();
         project.update(cx, |project, _| {
             project.panels.insert(
                 panel_id,
-                PanelHost {
-                    id: panel_id,
-                    view_key: ViewKey::Terminal {
+                PanelHost::new(
+                    panel_id,
+                    ViewKey::Terminal {
                         project_id,
                         terminal_id,
                     },
-                    content: PanelContent::Terminal(terminal),
-                },
+                    PanelContent::Terminal(terminal),
+                ),
             );
         });
         self.panel_focus.insert(panel_id, focus_registration);
@@ -1197,46 +1233,6 @@ impl AppRoot {
     }
 
     /// 非空布局以项目聚焦面板定位目标组；空布局由调用方生成首组身份。
-    pub(super) fn focused_group(
-        &self,
-        project_id: ProjectId,
-        cx: &App,
-    ) -> Result<Option<PanelGroupId>, AppRootError> {
-        let project = self
-            .snapshot
-            .registry()
-            .project(project_id)
-            .ok_or(ProjectRegistryError::ProjectNotFound)?;
-        let layout = project.layout();
-        if layout.tree().is_none() {
-            return Ok(None);
-        }
-        let panel_id = self
-            .focused_panel(project_id, cx)
-            .ok_or(AppRootError::MissingPanel)?;
-        let view_key = self
-            .projects
-            .get(&project_id)
-            .and_then(|project| {
-                project
-                    .read(cx)
-                    .panels
-                    .get(&panel_id)
-                    .map(|panel| panel.view_key.clone())
-            })
-            .ok_or(AppRootError::MissingPanel)?;
-        layout
-            .group_ids()
-            .into_iter()
-            .find(|group_id| {
-                layout
-                    .group(*group_id)
-                    .is_some_and(|group| group.views().contains(&view_key))
-            })
-            .map(Some)
-            .ok_or(AppRootError::MissingPanel)
-    }
-
     fn require_active_project(&self, project_id: ProjectId) -> Result<(), AppRootError> {
         if self.snapshot.registry().active() == Some(project_id) {
             Ok(())
@@ -1364,19 +1360,25 @@ impl AppRoot {
             return Err(error.into());
         }
         let subscription = cx.subscribe_in(&terminal, window, move |root, _, event, window, cx| {
-            root.on_terminal_event(panel_id, event, window, cx);
+            if super::panel_render_guard::guard_panel_callback("terminal_event", || {
+                root.on_terminal_event(panel_id, event, window, cx);
+            })
+            .is_none()
+            {
+                super::events::notify_panel_callback_failed(cx);
+            }
         });
         project.update(cx, |project, _| {
             project.panels.insert(
                 panel_id,
-                PanelHost {
-                    id: panel_id,
-                    view_key: ViewKey::Terminal {
+                PanelHost::new(
+                    panel_id,
+                    ViewKey::Terminal {
                         project_id,
                         terminal_id,
                     },
-                    content: PanelContent::Terminal(terminal),
-                },
+                    PanelContent::Terminal(terminal),
+                ),
             );
             project.focused_panel = Some(panel_id);
         });

@@ -385,17 +385,27 @@ impl DiffView {
         let mut subscriptions = Vec::new();
         if let Some(right) = &right {
             subscriptions.push(cx.subscribe(right, |view, _, event, cx| {
-                if let crate::app_shell::text_view::DocumentTextEvent::Scrolled(line) = event {
-                    view.sync_from_worktree(*line, cx);
-                }
+                let _ = super::panel_render_guard::guard_panel_callback("diff_right_event", || {
+                    if let crate::app_shell::text_view::DocumentTextEvent::Scrolled(line) = event {
+                        view.sync_from_worktree(*line, cx);
+                    }
+                });
             }));
         }
-        subscriptions.push(cx.subscribe(&left, |view, _, event, cx| match event {
-            super::git_show::GitShowEvent::Scrolled(line) => view.sync_from_head(*line, cx),
-            super::git_show::GitShowEvent::OpenGitDiff { line, side } => {
-                view.request_line(*side, *line, cx)
-            }
-            _ => {}
+        subscriptions.push(cx.subscribe(&left, |view, _, event, cx| {
+            let _ =
+                super::panel_render_guard::guard_panel_callback(
+                    "diff_left_event",
+                    || match event {
+                        super::git_show::GitShowEvent::Scrolled(line) => {
+                            view.sync_from_head(*line, cx)
+                        }
+                        super::git_show::GitShowEvent::OpenGitDiff { line, side } => {
+                            view.request_line(*side, *line, cx)
+                        }
+                        _ => {}
+                    },
+                );
         }));
         Self {
             root,
@@ -1649,6 +1659,7 @@ impl super::AppRoot {
     ) -> Result<slterm_workspace::PanelId, super::commands::AppRootError> {
         self.ensure_not_closing()?;
         self.ensure_project_snapshot_command_allowed()?;
+        self.ensure_project_snapshot_recovery_allowed()?;
         let DiffOpenRequest {
             project_id,
             target_group,
@@ -1708,9 +1719,17 @@ impl super::AppRoot {
         let subscription = cx.subscribe_in(
             &view,
             window,
-            move |root, view, event: &DiffViewEvent, window, cx| match event {
-                DiffViewEvent::RetryHead => {
-                    root.retry_diff_head(panel_id, view.clone(), window, cx)
+            move |root, view, event: &DiffViewEvent, window, cx| {
+                let handled =
+                    super::panel_render_guard::guard_panel_callback("diff_view_event", || {
+                        match event {
+                            DiffViewEvent::RetryHead => {
+                                root.retry_diff_head(panel_id, view.clone(), window, cx)
+                            }
+                        }
+                    });
+                if handled.is_none() {
+                    super::events::notify_panel_callback_failed(cx);
                 }
             },
         );

@@ -499,3 +499,89 @@ fn relocation_entry_cancel_keeps_root_and_drafts(cx: &mut TestAppContext) {
         assert!(root.pending_project_relocation.is_none());
     });
 }
+
+/// 项目重定位在途与启动恢复失败屏障必须拒绝 Diff／GitShow 快照修改入口。
+#[gpui::test]
+fn relocation_and_recovery_barriers_reject_diff_and_gitshow_open(cx: &mut TestAppContext) {
+    let (_temp, repository, binding) = super::gitshow::repository();
+    let (root, mut window, _) = open_root(cx);
+    add_project(&root, &mut window, PROJECT_A, repository.to_str().unwrap());
+    let file =
+        CanonicalPath::new(dunce::canonicalize(repository.join("first.txt")).unwrap()).unwrap();
+    super::documents::open_document(&root, &mut window, PROJECT_A, GROUP_A, file);
+    let document = root.read_with(cx, |root, _| root.snapshot().documents().next().unwrap().0);
+    let before = root.read_with(cx, |root, _| root.snapshot().clone());
+    let before_panels = root.read_with(cx, |root, cx| {
+        root.projects[&project_id(PROJECT_A)].read(cx).panels.len()
+    });
+    let open_diff = |root: &Entity<AppRoot>, window: &mut VisualTestContext| {
+        window.update(|window, cx| {
+            root.update(cx, |root, cx| {
+                root.open_diff(
+                    DiffOpenRequest {
+                        project_id: project_id(PROJECT_A),
+                        target_group: Some(group_id(GROUP_A)),
+                        document_id: document,
+                        binding: binding.clone(),
+                        path: RepoPath::from_str("first.txt").unwrap(),
+                        focus: true,
+                        target_line: None,
+                    },
+                    window,
+                    cx,
+                )
+            })
+        })
+    };
+    let open_gitshow = |root: &Entity<AppRoot>, window: &mut VisualTestContext| {
+        window.update(|window, cx| {
+            root.update(cx, |root, cx| {
+                root.open_gitshow(
+                    GitShowOpenRequest {
+                        project_id: project_id(PROJECT_A),
+                        target_group: Some(group_id(GROUP_A)),
+                        binding: binding.clone(),
+                        path: RepoPath::from_str("first.txt").unwrap(),
+                        focus: true,
+                        activate_project: false,
+                    },
+                    window,
+                    cx,
+                )
+            })
+        })
+    };
+
+    root.update(cx, |root, _| {
+        root.project_relocation_in_flight = Some(project_id(PROJECT_A));
+    });
+    assert!(matches!(
+        open_diff(&root, &mut window),
+        Err(AppRootError::ProjectRelocationInFlight)
+    ));
+    assert!(matches!(
+        open_gitshow(&root, &mut window),
+        Err(AppRootError::ProjectRelocationInFlight)
+    ));
+
+    root.update(cx, |root, _| {
+        root.project_relocation_in_flight = None;
+        root.project_snapshot_recovery_failed = true;
+    });
+    assert!(matches!(
+        open_diff(&root, &mut window),
+        Err(AppRootError::ProjectSnapshotRecoveryFailed)
+    ));
+    assert!(matches!(
+        open_gitshow(&root, &mut window),
+        Err(AppRootError::ProjectSnapshotRecoveryFailed)
+    ));
+    root.read_with(cx, |root, cx| {
+        assert_eq!(root.snapshot(), &before);
+        assert_eq!(
+            root.projects[&project_id(PROJECT_A)].read(cx).panels.len(),
+            before_panels,
+            "屏障拒绝不得安装面板"
+        );
+    });
+}

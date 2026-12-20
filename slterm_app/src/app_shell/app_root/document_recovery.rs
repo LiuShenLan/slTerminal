@@ -18,6 +18,8 @@ pub(crate) enum DocumentRecoveryKind {
     Unavailable,
     /// 实时打开的后台读取在途：读取完成后由真实正文视图替换。
     Loading,
+    /// 非文档面板恢复失败：保留 PanelHost 闭合页签，不留下幽灵视图。
+    PanelUnavailable,
 }
 
 /// 占位只发意图；重新授权由 AppRoot 持有真实恢复器与后台读取。
@@ -79,6 +81,10 @@ impl Render for DocumentRecoveryView {
                 Message::EditorRecoveryUnavailable,
             ),
             DocumentRecoveryKind::Loading => ("document-recovery-loading", Message::EditorOpening),
+            DocumentRecoveryKind::PanelUnavailable => (
+                "panel-recovery-unavailable",
+                Message::EditorPanelRecoveryUnavailable,
+            ),
         };
         let mut view = div()
             .size_full()

@@ -56,29 +56,49 @@ impl KeybindConfig {
         action.strip_prefix(UNBIND_PREFIX)
     }
 
+    /// 按持久行序解析命令的有效绑定行（组合, 行优先级）。
+    ///
+    /// 解绑行清除此前绑定，其后再次绑定恢复有效；无任何合法用户行时返回 None，
+    /// 由调用方回退目录默认。
+    fn active_binding_rows(&self, id: CommandId) -> Option<Vec<(String, usize)>> {
+        let mut customized = false;
+        let mut bindings = Vec::new();
+        for (index, (combo, action)) in self.rows.iter().enumerate() {
+            if Self::unbind_slug(action) == Some(id.slug()) {
+                customized = true;
+                bindings.clear();
+                continue;
+            }
+            if action == id.slug() && valid_combo(combo) && !self.reserved(id, combo) {
+                customized = true;
+                bindings.push((combo.to_ascii_lowercase(), index + 1));
+            }
+        }
+        customized.then_some(bindings)
+    }
+
     pub(crate) fn is_unbound(&self, id: CommandId) -> bool {
-        self.rows
-            .iter()
-            .any(|(_, action)| Self::unbind_slug(action) == Some(id.slug()))
+        self.active_binding_rows(id)
+            .is_some_and(|bindings| bindings.is_empty())
+    }
+
+    /// 最终生效绑定及每个组合的持久行优先级；默认绑定优先级最低。
+    pub(crate) fn effective_bindings(&self, id: CommandId) -> Vec<(String, usize)> {
+        match self.active_binding_rows(id) {
+            Some(bindings) => bindings,
+            None => default_combos(id)
+                .into_iter()
+                .map(|combo| (combo, 0))
+                .collect(),
+        }
     }
 
     /// 生效组合：用户覆盖优先；没有合法覆盖时回退目录默认。
     pub(crate) fn effective_combos(&self, id: CommandId) -> Vec<String> {
-        if self.is_unbound(id) {
-            return Vec::new();
-        }
-        let combos = self
-            .rows
-            .iter()
-            .filter(|(_, action)| action == id.slug())
-            .filter(|(combo, _)| valid_combo(combo) && !self.reserved(id, combo))
-            .map(|(combo, _)| combo.to_ascii_lowercase())
-            .collect::<Vec<_>>();
-        if combos.is_empty() {
-            default_combos(id)
-        } else {
-            combos
-        }
+        self.effective_bindings(id)
+            .into_iter()
+            .map(|(combo, _)| combo)
+            .collect()
     }
 
     /// 首个生效组合的显示文本；解绑或无绑定返回 None。
@@ -90,28 +110,7 @@ impl KeybindConfig {
 
     /// 是否存在生效的用户覆盖（含解绑）；坏行不算定制。
     pub(crate) fn is_customized(&self, id: CommandId) -> bool {
-        self.rows.iter().any(|(combo, action)| {
-            if let Some(slug) = Self::unbind_slug(action) {
-                return slug == id.slug();
-            }
-            action == id.slug() && valid_combo(combo) && !self.reserved(id, combo)
-        })
-    }
-
-    /// 冲突派发优先级：后出现的生效持久行优先；坏行与默认绑定最低。
-    pub(crate) fn priority(&self, id: CommandId) -> usize {
-        self.rows
-            .iter()
-            .enumerate()
-            .filter(|(_, (combo, action))| {
-                if let Some(slug) = Self::unbind_slug(action) {
-                    return slug == id.slug();
-                }
-                action == id.slug() && valid_combo(combo) && !self.reserved(id, combo)
-            })
-            .map(|(index, _)| index + 1)
-            .max()
-            .unwrap_or(0)
+        self.active_binding_rows(id).is_some()
     }
 
     pub(crate) fn invalid(&self) -> Vec<InvalidKeybind> {
@@ -374,7 +373,7 @@ pub(crate) enum RecordingError {
 pub(crate) fn apply_bindings(old: &KeybindConfig, new: &KeybindConfig, cx: &mut App) {
     // 目录内全部命令重建：先解绑旧生效组合，再按持久行序重绑。
     // 只重绑差异命令无法保持冲突的“后录制者优先”，重置也可能逆序。
-    let mut ids = CommandRegistry::all_definitions()
+    let ids = CommandRegistry::all_definitions()
         .map(|definition| definition.id)
         .collect::<std::collections::BTreeSet<_>>()
         .into_iter()
@@ -390,25 +389,23 @@ pub(crate) fn apply_bindings(old: &KeybindConfig, new: &KeybindConfig, cx: &mut 
             }
         }
     }
-    ids.sort_by_key(|id| new.priority(*id));
+    // 冲突优先级按每个 (context, combo) 的最后一条持久行计算，而不是按命令
+    // 最大行号：追加绑定不得让命令的旧组合越过其他命令的后录制行。
+    let mut plans = Vec::new();
     for id in ids {
-        if new.is_customized(id) {
-            // 解绑行必须阻止默认绑定重新出现
-            if new.is_unbound(id) {
-                continue;
+        if CommandRegistry::action_for(id).is_none() {
+            continue;
+        }
+        for (combo, priority) in new.effective_bindings(id) {
+            for context in contexts(id) {
+                plans.push((priority, id, context, combo.clone()));
             }
         }
-        let combos = if new.is_customized(id) {
-            new.effective_combos(id)
-        } else {
-            default_combos(id)
-        };
-        for context in contexts(id) {
-            for combo in &combos {
-                if let Some(action) = CommandRegistry::action_for(id) {
-                    bind(cx, combo, action, context);
-                }
-            }
+    }
+    plans.sort_by_key(|(priority, _, _, _)| *priority);
+    for (_, id, context, combo) in plans {
+        if let Some(action) = CommandRegistry::action_for(id) {
+            bind(cx, &combo, action, context);
         }
     }
 }

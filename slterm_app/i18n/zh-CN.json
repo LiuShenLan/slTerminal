@@ -45,6 +45,7 @@
     "paged_recovery_required": "大文档只在只读分页视图打开；前缀不得作为可编辑正文。",
     "replaced_recovery": "文件身份已被替换；旧记录与正文快照未保留。",
     "recovery_unavailable": "保存的文件缺失或无法解码。请关闭面板或重新打开文件。",
+    "panel_recovery_unavailable": "面板内容无法恢复。请关闭面板或重新打开该视图。",
     "close_title": "未保存的更改",
     "save": "保存",
     "discard": "不保存",
@@ -1178,7 +1179,9 @@
     "shell_cmd": "命令提示符",
     "diff": "差异：{name}",
     "git_show": "历史版本：{name}",
-    "settings": "设置"
+    "settings": "设置",
+    "render_failed": "面板内容因意外错误已停止渲染。",
+    "callback_failed": "面板动作发生意外错误；工作区其余部分仍可继续使用。"
   },
   "agent_history": {
     "empty": "没有历史会话",

@@ -530,3 +530,83 @@ fn menu_labels_show_effective_shortcuts() {
         gpui::SharedString::from(language.text(message).to_owned())
     );
 }
+
+/// 冲突优先级按每个 (context, combo) 的持久行计算：追加绑定不得让旧组合翻转胜者。
+#[gpui::test]
+fn shortcuts_conflict_priority_uses_per_combo_row_order(cx: &mut TestAppContext) {
+    let (root, mut window, _state) = super::open_root(cx);
+    focus_workspace(&root, &mut window);
+    let config = KeybindConfig::from_pairs(&pairs(&[
+        ("ctrl-shift-u", "command.new-terminal"),
+        ("ctrl-alt-1", "command.new-terminal"),
+        ("ctrl-shift-u", "command.open-settings"),
+        ("ctrl-alt-2", "command.new-terminal"),
+    ]));
+    root.update(cx, |root, cx| {
+        root.apply_keybind_config(config, Vec::new(), None, cx);
+    });
+    super::draw_frame(&mut window);
+    window.simulate_keystrokes("ctrl-shift-u");
+    super::draw_frame(&mut window);
+    assert!(
+        root.read_with(cx, |root, _| root.settings_overlay.is_some()),
+        "同组合必须由最后一条绑定行 OpenSettings 获胜"
+    );
+
+    window.simulate_keystrokes("escape");
+    super::draw_frame(&mut window);
+    root.update(cx, |root, cx| {
+        root.keybind_config = KeybindConfig::default();
+        root.initialize_keybind_config(cx);
+    });
+    super::draw_frame(&mut window);
+    window.simulate_keystrokes("ctrl-shift-u");
+    super::draw_frame(&mut window);
+    assert!(
+        root.read_with(cx, |root, _| root.settings_overlay.is_some()),
+        "重启重放后同组合胜者不得翻转"
+    );
+}
+
+/// 同一命令先解绑后再次绑定：按行序恢复生效；反向顺序则保持解绑。
+#[test]
+fn keybind_rows_resolve_unbind_then_rebind_in_row_order() {
+    let rebound = KeybindConfig::from_pairs(&pairs(&[
+        ("unbound", "unbind:command.open-settings"),
+        ("ctrl-alt-9", "command.open-settings"),
+    ]));
+    assert!(!rebound.is_unbound(CommandId::OpenSettings));
+    assert_eq!(
+        rebound.effective_combos(CommandId::OpenSettings),
+        ["ctrl-alt-9".to_owned()]
+    );
+    assert!(rebound.invalid().is_empty());
+
+    let unbound = KeybindConfig::from_pairs(&pairs(&[
+        ("ctrl-alt-9", "command.open-settings"),
+        ("unbound", "unbind:command.open-settings"),
+    ]));
+    assert!(unbound.is_unbound(CommandId::OpenSettings));
+    assert!(unbound.effective_combos(CommandId::OpenSettings).is_empty());
+}
+
+/// 解绑后再次绑定的组合必须真实派发，而不是被旧解绑行遮蔽。
+#[gpui::test]
+fn shortcuts_rebound_after_unbind_dispatches(cx: &mut TestAppContext) {
+    let (root, mut window, _state) = super::open_root(cx);
+    focus_workspace(&root, &mut window);
+    let config = KeybindConfig::from_pairs(&pairs(&[
+        ("unbound", "unbind:command.open-settings"),
+        ("ctrl-alt-9", "command.open-settings"),
+    ]));
+    root.update(cx, |root, cx| {
+        root.apply_keybind_config(config, Vec::new(), None, cx);
+    });
+    super::draw_frame(&mut window);
+    window.simulate_keystrokes("ctrl-alt-9");
+    super::draw_frame(&mut window);
+    assert!(
+        root.read_with(cx, |root, _| root.settings_overlay.is_some()),
+        "解绑后再次绑定必须恢复派发"
+    );
+}

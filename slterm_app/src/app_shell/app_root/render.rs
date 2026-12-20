@@ -267,30 +267,7 @@ impl AppRoot {
                 .panels
                 .values()
                 .find(|panel| &panel.view_key == active)
-                .map(|panel| match &panel.content {
-                    super::panel_host::PanelContent::Terminal(terminal) => {
-                        terminal.clone().into_any_element()
-                    }
-                    super::panel_host::PanelContent::Editor(editor) => {
-                        editor.view.clone().into_any_element()
-                    }
-                    super::panel_host::PanelContent::Markdown(markdown) => {
-                        markdown.view.clone().into_any_element()
-                    }
-                    super::panel_host::PanelContent::Diff(view) => view.clone().into_any_element(),
-                    super::panel_host::PanelContent::Paged(paged) => {
-                        paged.clone().into_any_element()
-                    }
-                    super::panel_host::PanelContent::GitShow(view) => {
-                        view.clone().into_any_element()
-                    }
-                    super::panel_host::PanelContent::Recovery(recovery) => {
-                        recovery.clone().into_any_element()
-                    }
-                    super::panel_host::PanelContent::Settings(settings) => {
-                        settings.clone().into_any_element()
-                    }
-                })
+                .map(|panel| panel.render_element())
         });
         let terminal_id = active.and_then(|active| match active {
             ViewKey::Terminal { terminal_id, .. } => Some(*terminal_id),

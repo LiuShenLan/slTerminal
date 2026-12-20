@@ -833,45 +833,55 @@ impl AppRoot {
             let save_subscription = cx.subscribe_in(
                 &editor,
                 window,
-                move |root, editor, event: &DocumentTextEvent, window, cx| match event {
-                    DocumentTextEvent::Save => root.save_document_explicit(document_id, window, cx),
-                    DocumentTextEvent::SaveAs => {
-                        root.start_save_document_as(document_id, window, cx)
-                    }
-                    DocumentTextEvent::OpenInSystem => {
-                        root.open_document_in_system(document_id, cx)
-                    }
-                    DocumentTextEvent::OpenGitDiff { line, side } => {
-                        if let Err(error) = root.open_editor_git_diff(
-                            project_id,
-                            document_id,
-                            *side,
-                            *line,
-                            window,
-                            cx,
-                        ) {
-                            log::warn!("打开 Editor Git Diff 失败: {error}");
-                        }
-                    }
-                    DocumentTextEvent::ToggleLineEnding => {
-                        root.toggle_document_line_ending(document_id, cx);
-                    }
-                    DocumentTextEvent::ToggleManualReadOnly => {
-                        root.toggle_document_manual_read_only(document_id, cx);
-                    }
-                    // 滚动同步由 Diff 复合视图消费；普通 Editor 无订阅者。
-                    DocumentTextEvent::Scrolled(_) => {}
-                    DocumentTextEvent::OpenLanguageSelector { position } => {
-                        if let Err(error) = root.open_language_selector(
-                            project_id,
-                            selector_key.clone(),
-                            editor.clone(),
-                            *position,
-                            window,
-                            cx,
-                        ) {
-                            log::warn!("打开 Editor 语言选择器失败: {error}");
-                        }
+                move |root, editor, event: &DocumentTextEvent, window, cx| {
+                    let handled = super::panel_render_guard::guard_panel_callback(
+                        "document_text_event",
+                        || match event {
+                            DocumentTextEvent::Save => {
+                                root.save_document_explicit(document_id, window, cx)
+                            }
+                            DocumentTextEvent::SaveAs => {
+                                root.start_save_document_as(document_id, window, cx)
+                            }
+                            DocumentTextEvent::OpenInSystem => {
+                                root.open_document_in_system(document_id, cx)
+                            }
+                            DocumentTextEvent::OpenGitDiff { line, side } => {
+                                if let Err(error) = root.open_editor_git_diff(
+                                    project_id,
+                                    document_id,
+                                    *side,
+                                    *line,
+                                    window,
+                                    cx,
+                                ) {
+                                    log::warn!("打开 Editor Git Diff 失败: {error}");
+                                }
+                            }
+                            DocumentTextEvent::ToggleLineEnding => {
+                                root.toggle_document_line_ending(document_id, cx);
+                            }
+                            DocumentTextEvent::ToggleManualReadOnly => {
+                                root.toggle_document_manual_read_only(document_id, cx);
+                            }
+                            // 滚动同步由 Diff 复合视图消费；普通 Editor 无订阅者。
+                            DocumentTextEvent::Scrolled(_) => {}
+                            DocumentTextEvent::OpenLanguageSelector { position } => {
+                                if let Err(error) = root.open_language_selector(
+                                    project_id,
+                                    selector_key.clone(),
+                                    editor.clone(),
+                                    *position,
+                                    window,
+                                    cx,
+                                ) {
+                                    log::warn!("打开 Editor 语言选择器失败: {error}");
+                                }
+                            }
+                        },
+                    );
+                    if handled.is_none() {
+                        super::events::notify_panel_callback_failed(cx);
                     }
                 },
             );
@@ -995,11 +1005,29 @@ impl AppRoot {
         let save_subscription = cx.subscribe_in(
             &editor,
             window,
-            move |root, _, event: &MarkdownViewEvent, window, cx| match event {
-                MarkdownViewEvent::Save => root.save_document_explicit(document_id, window, cx),
-                MarkdownViewEvent::SaveAs => root.start_save_document_as(document_id, window, cx),
-                MarkdownViewEvent::OpenLink(link) => {
-                    root.open_markdown_link(document_id, link_project, link.clone(), window, cx);
+            move |root, _, event: &MarkdownViewEvent, window, cx| {
+                let handled =
+                    super::panel_render_guard::guard_panel_callback("markdown_view_event", || {
+                        match event {
+                            MarkdownViewEvent::Save => {
+                                root.save_document_explicit(document_id, window, cx)
+                            }
+                            MarkdownViewEvent::SaveAs => {
+                                root.start_save_document_as(document_id, window, cx)
+                            }
+                            MarkdownViewEvent::OpenLink(link) => {
+                                root.open_markdown_link(
+                                    document_id,
+                                    link_project,
+                                    link.clone(),
+                                    window,
+                                    cx,
+                                );
+                            }
+                        }
+                    });
+                if handled.is_none() {
+                    super::events::notify_panel_callback_failed(cx);
                 }
             },
         );
@@ -1189,14 +1217,9 @@ impl AppRoot {
         }
         let is_editor = matches!(&view, ViewKey::Editor { .. });
         project.update(cx, |project, _| {
-            project.panels.insert(
-                panel_id,
-                PanelHost {
-                    id: panel_id,
-                    view_key: view,
-                    content,
-                },
-            );
+            project
+                .panels
+                .insert(panel_id, PanelHost::new(panel_id, view, content));
         });
         self.panel_focus.insert(panel_id, focus_registration);
         if is_editor {
@@ -1822,60 +1845,6 @@ impl AppRoot {
         } else {
             self.install_source_panel(target, document_id, window, cx)
         }
-    }
-
-    pub(super) fn restore_recovery_panel(
-        &mut self,
-        project_id: ProjectId,
-        view: ViewKey,
-        document_id: DocumentId,
-        kind: super::document_recovery::DocumentRecoveryKind,
-        window: &mut Window,
-        cx: &mut Context<'_, Self>,
-    ) -> Result<PanelId, AppRootError> {
-        let project = self
-            .projects
-            .get(&project_id)
-            .cloned()
-            .ok_or(ProjectRegistryError::ProjectNotFound)?;
-        let panel_id = self.panel_ids.allocate()?;
-        let parent = self.project_focus_token(project_id, cx)?;
-        let recovery = cx.new(|cx| super::document_recovery::DocumentRecoveryView::new(kind, cx));
-        let event_view = view.clone();
-        let subscription = cx.subscribe_in(&recovery, window, move |root, _, event, window, cx| {
-            if matches!(
-                event,
-                super::document_recovery::DocumentRecoveryEvent::Reauthorize
-            ) {
-                root.start_document_reauthorization(
-                    project_id,
-                    event_view.clone(),
-                    document_id,
-                    window,
-                    cx,
-                );
-            }
-        });
-        let visible = self.snapshot.registry().active() == Some(project_id);
-        let focus = self.focus_manager.register(
-            &recovery.read(cx).focus_handle,
-            parent,
-            Some(project_id),
-            visible,
-        )?;
-        project.update(cx, |project, _| {
-            project.panels.insert(
-                panel_id,
-                PanelHost {
-                    id: panel_id,
-                    view_key: view,
-                    content: PanelContent::Recovery(recovery),
-                },
-            );
-        });
-        self.panel_focus.insert(panel_id, focus);
-        self.panel_subscriptions.insert(panel_id, subscription);
-        Ok(panel_id)
     }
 
     /// 另存为成功：同步重绑唯一快照位置、登记精确单文件运行期写授权并更新视图。
