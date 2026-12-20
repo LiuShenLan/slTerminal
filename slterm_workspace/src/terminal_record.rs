@@ -48,12 +48,11 @@ impl fmt::Display for TerminalRecordError {
 
 impl std::error::Error for TerminalRecordError {}
 
-/// 一条逻辑终端记录；编号在所属项目内稳定且不复用。
+/// 一条逻辑终端记录；身份由稳定 TerminalId 表达，不承载项目内编号。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TerminalRecord {
     id: TerminalId,
     project_id: ProjectId,
-    number: u64,
     cwd: CanonicalPath,
     shell: CanonicalPath,
     custom_title: Option<String>,
@@ -65,7 +64,6 @@ impl TerminalRecord {
     pub fn new(
         id: TerminalId,
         project_id: ProjectId,
-        number: u64,
         cwd: CanonicalPath,
         shell: CanonicalPath,
         metadata: TerminalMetadata,
@@ -79,7 +77,6 @@ impl TerminalRecord {
         Ok(Self {
             id,
             project_id,
-            number,
             cwd,
             shell,
             custom_title,
@@ -94,10 +91,6 @@ impl TerminalRecord {
 
     pub const fn project_id(&self) -> ProjectId {
         self.project_id
-    }
-
-    pub const fn number(&self) -> u64 {
-        self.number
     }
 
     pub fn cwd(&self) -> &CanonicalPath {

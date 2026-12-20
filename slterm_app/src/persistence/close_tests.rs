@@ -159,12 +159,10 @@ fn multi_project_snapshot(active: ProjectId) -> ProjectSnapshot {
             )
             .unwrap();
         for terminal in terminals {
-            let number = registry.allocate_terminal_number(project_id).unwrap();
             records.push(
                 TerminalRecord::new(
                     terminal_id(terminal),
                     project_id,
-                    number,
                     root.clone(),
                     CanonicalPath::new("C:/shell/pwsh.exe").unwrap(),
                     TerminalMetadata::new(Some(format!("终端 {terminal}")), None),
@@ -192,7 +190,7 @@ fn project_registration(
             .map(|terminal| {
                 object(
                     &format!("terminal:{}", terminal.id()),
-                    terminal.number(),
+                    0,
                     CloseDecision::NotRequired,
                 )
             })

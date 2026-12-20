@@ -369,11 +369,10 @@ mod tests {
         TerminalId::from_str(text).unwrap()
     }
 
-    fn record(text: &str, number: u64) -> TerminalRecord {
+    fn record(text: &str) -> TerminalRecord {
         TerminalRecord::new(
             terminal_id(text),
             ProjectId::from_str(PROJECT).unwrap(),
-            number,
             CanonicalPath::new("D:/work").unwrap(),
             CanonicalPath::new("C:/shell/pwsh.exe").unwrap(),
             TerminalMetadata::new(None, None),
@@ -405,15 +404,13 @@ mod tests {
                     "work".to_owned(),
                     layout,
                     ProjectRootStatus::Ready,
-                    2,
                 )
                 .unwrap(),
             ],
             Some(project_id),
         )
         .unwrap();
-        ProjectSnapshot::restore(registry, vec![record(TERMINAL_A, 0), record(TERMINAL_B, 1)])
-            .unwrap()
+        ProjectSnapshot::restore(registry, vec![record(TERMINAL_A), record(TERMINAL_B)]).unwrap()
     }
 
     struct RecordingSnapshots {

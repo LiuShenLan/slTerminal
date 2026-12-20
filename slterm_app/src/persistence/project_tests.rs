@@ -63,7 +63,6 @@ fn sample_registry() -> ProjectRegistry {
         "same".to_owned(),
         nonempty_layout(),
         ProjectRootStatus::Inaccessible,
-        41,
     )
     .unwrap();
     let project_b = Project::restore(
@@ -72,7 +71,6 @@ fn sample_registry() -> ProjectRegistry {
         "same-b".to_owned(),
         ProjectLayout::empty(id(PROJECT_B)),
         ProjectRootStatus::RelocationRequired,
-        7,
     )
     .unwrap();
     ProjectRegistry::restore(vec![project_a, project_b], Some(id(PROJECT_B))).unwrap()
@@ -95,7 +93,6 @@ fn registry_with_two_terminals() -> ProjectRegistry {
 fn snapshot(registry: ProjectRegistry) -> ProjectSnapshot {
     let mut records = Vec::new();
     for project in registry.projects() {
-        let mut number = 0;
         for view in project.layout().view_keys() {
             if let ViewKey::Terminal {
                 project_id,
@@ -106,7 +103,6 @@ fn snapshot(registry: ProjectRegistry) -> ProjectSnapshot {
                     TerminalRecord::new(
                         terminal_id,
                         project_id,
-                        number,
                         root("D:/work/terminal"),
                         root("C:/shell/pwsh.exe"),
                         TerminalMetadata::new(None, None),
@@ -114,18 +110,16 @@ fn snapshot(registry: ProjectRegistry) -> ProjectSnapshot {
                     )
                     .unwrap(),
                 );
-                number += 1;
             }
         }
     }
     ProjectSnapshot::restore(registry, records).unwrap()
 }
 
-fn record(project: &str, terminal: &str, number: u64) -> TerminalRecord {
+fn record(project: &str, terminal: &str) -> TerminalRecord {
     TerminalRecord::new(
         TerminalId::from_str(terminal).unwrap(),
         id(project),
-        number,
         root("D:/work/terminal"),
         root("C:/shell/pwsh.exe"),
         TerminalMetadata::new(None, None),
@@ -134,14 +128,13 @@ fn record(project: &str, terminal: &str, number: u64) -> TerminalRecord {
     .unwrap()
 }
 
-fn insert_allocated_terminal(
+fn insert_terminal(
     registry: &mut ProjectRegistry,
     project: &str,
     group: &str,
     terminal_text: &str,
 ) -> TerminalRecord {
     let project_id = id(project);
-    let number = registry.allocate_terminal_number(project_id).unwrap();
     registry
         .layout_mut(project_id)
         .unwrap()
@@ -150,7 +143,7 @@ fn insert_allocated_terminal(
             terminal(project_id, terminal_text),
         )
         .unwrap();
-    record(project, terminal_text, number)
+    record(project, terminal_text)
 }
 
 fn versioned_snapshot(version: &str) -> ProjectSnapshot {
@@ -179,7 +172,6 @@ fn versioned_snapshot(version: &str) -> ProjectSnapshot {
                 format!("{version}-{index}"),
                 layout,
                 ProjectRootStatus::Ready,
-                1,
             )
             .unwrap(),
         );
@@ -187,7 +179,6 @@ fn versioned_snapshot(version: &str) -> ProjectSnapshot {
             TerminalRecord::new(
                 terminal_id,
                 project_id,
-                0,
                 root("D:/work/terminal"),
                 root("C:/shell/pwsh.exe"),
                 TerminalMetadata::new(Some(version.to_owned()), None),
@@ -322,7 +313,6 @@ fn project_snapshot_store_round_trips_terminal_metadata() {
     let record = TerminalRecord::new(
         TerminalId::from_str(TERMINAL_A).unwrap(),
         id(PROJECT_A),
-        40,
         root("D:/work/terminal"),
         root("C:/Program Files/PowerShell/7/pwsh.exe"),
         TerminalMetadata::new(
@@ -467,26 +457,6 @@ fn project_snapshot_store_rejects_terminal_identity_reassignment() {
     let mut store = WorkspaceDatabase::open(&fixture(&temp)).unwrap();
     let original = snapshot(sample_registry());
     store.save_project_snapshot(&original).unwrap();
-    let renumbered = ProjectSnapshot::restore(
-        sample_registry(),
-        vec![
-            TerminalRecord::new(
-                TerminalId::from_str(TERMINAL_A).unwrap(),
-                id(PROJECT_A),
-                1,
-                root("D:/work/terminal"),
-                root("C:/shell/pwsh.exe"),
-                TerminalMetadata::new(None, None),
-                RunIntent::Launch,
-            )
-            .unwrap(),
-        ],
-    )
-    .unwrap();
-    assert!(matches!(
-        store.save_project_snapshot(&renumbered),
-        Err(ProjectStoreError::CorruptRecord)
-    ));
 
     let mut moved_registry = sample_registry();
     moved_registry
@@ -509,7 +479,6 @@ fn project_snapshot_store_rejects_terminal_identity_reassignment() {
             TerminalRecord::new(
                 TerminalId::from_str(TERMINAL_A).unwrap(),
                 id(PROJECT_B),
-                0,
                 root("D:/work/terminal"),
                 root("C:/shell/pwsh.exe"),
                 TerminalMetadata::new(None, None),
@@ -524,93 +493,6 @@ fn project_snapshot_store_rejects_terminal_identity_reassignment() {
         Err(ProjectStoreError::CorruptRecord)
     ));
     assert_eq!(store.load_project_snapshot().unwrap(), original);
-}
-
-#[test]
-fn project_snapshot_store_rejects_terminal_number_counter_regression() {
-    let temp = tempfile::tempdir().unwrap();
-    let mut store = WorkspaceDatabase::open(&fixture(&temp)).unwrap();
-    let original = snapshot(sample_registry());
-    store.save_project_snapshot(&original).unwrap();
-    let project_a = Project::restore(
-        id(PROJECT_A),
-        root("D:/work/a"),
-        "changed".to_owned(),
-        nonempty_layout(),
-        ProjectRootStatus::Ready,
-        40,
-    )
-    .unwrap();
-    let changed_registry = ProjectRegistry::restore(
-        vec![
-            project_a,
-            original.registry().project(id(PROJECT_B)).unwrap().clone(),
-        ],
-        Some(id(PROJECT_B)),
-    )
-    .unwrap();
-    let changed =
-        ProjectSnapshot::restore(changed_registry, original.terminals().cloned().collect())
-            .unwrap();
-
-    assert!(matches!(
-        store.save_project_snapshot(&changed),
-        Err(ProjectStoreError::TerminalNumberRegression)
-    ));
-    assert_eq!(store.load_project_snapshot().unwrap(), original);
-}
-
-#[test]
-fn project_snapshot_store_rejects_new_terminal_number_reuse() {
-    let temp = tempfile::tempdir().unwrap();
-    let mut store = WorkspaceDatabase::open(&fixture(&temp)).unwrap();
-    let original = snapshot(sample_registry());
-    store.save_project_snapshot(&original).unwrap();
-    let mut closed_registry = sample_registry();
-    closed_registry
-        .layout_mut(id(PROJECT_A))
-        .unwrap()
-        .close_view(&terminal(id(PROJECT_A), TERMINAL_A))
-        .unwrap();
-    let mut recycled_registry = closed_registry.clone();
-    let recycled_view = terminal(id(PROJECT_A), TERMINAL_A_SECOND);
-    recycled_registry
-        .layout_mut(id(PROJECT_A))
-        .unwrap()
-        .open_first_group(
-            PanelGroupId::from_str(GROUP_A).unwrap(),
-            PanelGroup::new(vec![recycled_view.clone()], recycled_view).unwrap(),
-        )
-        .unwrap();
-    let recycled = ProjectSnapshot::restore(
-        recycled_registry,
-        vec![
-            TerminalRecord::new(
-                TerminalId::from_str(TERMINAL_A_SECOND).unwrap(),
-                id(PROJECT_A),
-                0,
-                root("D:/work/terminal"),
-                root("C:/shell/pwsh.exe"),
-                TerminalMetadata::new(None, None),
-                RunIntent::Launch,
-            )
-            .unwrap(),
-        ],
-    )
-    .unwrap();
-    let closed = ProjectSnapshot::restore(closed_registry, Vec::new()).unwrap();
-
-    assert!(matches!(
-        store.save_project_snapshot(&recycled),
-        Err(ProjectStoreError::TerminalNumberReuse)
-    ));
-    assert_eq!(store.load_project_snapshot().unwrap(), original);
-    store.save_project_snapshot(&closed).unwrap();
-    assert!(matches!(
-        store.save_project_snapshot(&recycled),
-        Err(ProjectStoreError::TerminalNumberReuse)
-    ));
-    assert_eq!(store.load_project_snapshot().unwrap(), closed);
 }
 
 #[test]
@@ -658,8 +540,8 @@ fn project_snapshot_store_save_discards_normalized_orphan_terminal() {
         .connection
         .execute(
             "INSERT INTO terminals \
-                 (terminal_id, project_id, number, cwd, shell, run_intent) \
-                 VALUES (?1, ?2, 1, 'D:/work/terminal', 'C:/shell/pwsh.exe', 'launch')",
+                 (terminal_id, project_id, cwd, shell, run_intent) \
+                 VALUES (?1, ?2, 'D:/work/terminal', 'C:/shell/pwsh.exe', 'launch')",
             [TERMINAL_A_SECOND, PROJECT_A],
         )
         .unwrap();
@@ -704,7 +586,6 @@ fn project_snapshot_store_terminal_failure_rolls_back_project_changes() {
     let changed_record = TerminalRecord::new(
         TerminalId::from_str(TERMINAL_A).unwrap(),
         id(PROJECT_A),
-        0,
         root("D:/work/terminal"),
         root("C:/shell/pwsh.exe"),
         TerminalMetadata::new(Some("changed".to_owned()), None),
@@ -756,11 +637,11 @@ fn project_registry_store_updates_revision_without_recreating_retained_terminals
     assert_eq!(terminal_rowid(&store, TERMINAL_A), terminal_a_rowid);
     assert_eq!(terminal_rowid(&store, TERMINAL_B), terminal_b_rowid);
     registry.rename_project(id(PROJECT_A), "renamed").unwrap();
-    let second = insert_allocated_terminal(&mut registry, PROJECT_A, GROUP_A, TERMINAL_A_SECOND);
+    let second = insert_terminal(&mut registry, PROJECT_A, GROUP_A, TERMINAL_A_SECOND);
     registry.remove_project(id(PROJECT_B)).unwrap();
     let changed = ProjectSnapshot::restore(
         registry.clone(),
-        vec![record(PROJECT_A, TERMINAL_A, 0), second],
+        vec![record(PROJECT_A, TERMINAL_A), second],
     )
     .unwrap();
     store.save_project_snapshot(&changed).unwrap();
@@ -867,29 +748,7 @@ fn project_registry_store_distinguishes_corruption_and_unsupported_layout() {
 
 #[test]
 fn project_registry_store_save_failures_preserve_committed_snapshot() {
-    let invalid_temp = tempfile::tempdir().unwrap();
-    let mut invalid_store = populated_store(&invalid_temp);
     let original = sample_registry();
-    let invalid_a = Project::restore(
-        id(PROJECT_A),
-        root("D:/work/a"),
-        "changed".to_owned(),
-        nonempty_layout(),
-        ProjectRootStatus::Ready,
-        u64::MAX,
-    )
-    .unwrap();
-    let invalid = ProjectRegistry::restore(
-        vec![invalid_a, original.project(id(PROJECT_B)).unwrap().clone()],
-        Some(id(PROJECT_A)),
-    )
-    .unwrap();
-    assert!(matches!(
-        save_registry(&mut invalid_store, &invalid),
-        Err(ProjectStoreError::CorruptRecord)
-    ));
-    assert_eq!(load_registry(&mut invalid_store).unwrap(), original);
-
     let revision_temp = tempfile::tempdir().unwrap();
     let mut revision_store = populated_store(&revision_temp);
     revision_store
@@ -902,9 +761,9 @@ fn project_registry_store_save_failures_preserve_committed_snapshot() {
         .unwrap();
     let mut changed = sample_registry();
     changed.rename_project(id(PROJECT_A), "changed").unwrap();
-    let second = insert_allocated_terminal(&mut changed, PROJECT_A, GROUP_A, TERMINAL_A_SECOND);
+    let second = insert_terminal(&mut changed, PROJECT_A, GROUP_A, TERMINAL_A_SECOND);
     let changed =
-        ProjectSnapshot::restore(changed, vec![record(PROJECT_A, TERMINAL_A, 0), second]).unwrap();
+        ProjectSnapshot::restore(changed, vec![record(PROJECT_A, TERMINAL_A), second]).unwrap();
     assert!(matches!(
         revision_store.save_project_snapshot(&changed),
         Err(ProjectStoreError::RevisionExhausted)
@@ -993,7 +852,6 @@ fn project_registry_store_rejects_non_unicode_root_without_writing() {
         "project".to_owned(),
         ProjectLayout::empty(id(PROJECT_A)),
         ProjectRootStatus::Ready,
-        0,
     )
     .unwrap();
     let registry = ProjectRegistry::restore(vec![project], Some(id(PROJECT_A))).unwrap();
@@ -1021,7 +879,6 @@ fn project_snapshot_store_rejects_non_unicode_terminal_paths_without_writing() {
         let record = TerminalRecord::new(
             TerminalId::from_str(TERMINAL_A).unwrap(),
             id(PROJECT_A),
-            0,
             if invalid_cwd {
                 invalid.clone()
             } else {
@@ -1086,7 +943,6 @@ fn project_registry_store_swaps_roots_without_recreating_terminals() {
         "a".to_owned(),
         nonempty_layout(),
         ProjectRootStatus::Ready,
-        41,
     )
     .unwrap();
     let project_b = Project::restore(
@@ -1095,7 +951,6 @@ fn project_registry_store_swaps_roots_without_recreating_terminals() {
         "b".to_owned(),
         original.project(id(PROJECT_B)).unwrap().layout().clone(),
         ProjectRootStatus::Ready,
-        7,
     )
     .unwrap();
     let swapped =
@@ -1120,7 +975,6 @@ fn project_registry_store_metadata_only_changes_keep_layout_revisions() {
     changed
         .set_root_status(id(PROJECT_B), ProjectRootStatus::Ready)
         .unwrap();
-    assert_eq!(changed.allocate_terminal_number(id(PROJECT_A)), Ok(41));
     changed.move_project(id(PROJECT_B), 0).unwrap();
     changed.activate_project(id(PROJECT_A)).unwrap();
 
@@ -1135,10 +989,10 @@ fn project_registry_store_save_rejects_missing_retained_layout() {
     let temp = tempfile::tempdir().unwrap();
     let mut store = populated_store(&temp);
     let mut changed = sample_registry();
-    let second = insert_allocated_terminal(&mut changed, PROJECT_A, GROUP_A, TERMINAL_A_SECOND);
+    let second = insert_terminal(&mut changed, PROJECT_A, GROUP_A, TERMINAL_A_SECOND);
     let changed_snapshot = ProjectSnapshot::restore(
         changed.clone(),
-        vec![record(PROJECT_A, TERMINAL_A, 0), second.clone()],
+        vec![record(PROJECT_A, TERMINAL_A), second.clone()],
     )
     .unwrap();
     store.save_project_snapshot(&changed_snapshot).unwrap();
@@ -1153,7 +1007,7 @@ fn project_registry_store_save_rejects_missing_retained_layout() {
         .unwrap();
     changed.rename_project(id(PROJECT_B), "changed-b").unwrap();
     let changed_snapshot =
-        ProjectSnapshot::restore(changed, vec![record(PROJECT_A, TERMINAL_A, 0), second]).unwrap();
+        ProjectSnapshot::restore(changed, vec![record(PROJECT_A, TERMINAL_A), second]).unwrap();
 
     assert!(matches!(
         store.save_project_snapshot(&changed_snapshot),
@@ -1278,7 +1132,7 @@ fn project_registry_store_late_failure_rolls_back_prior_project_writes() {
     let original = load_registry(&mut store).unwrap();
     let mut changed = registry_with_two_terminals();
     changed.rename_project(id(PROJECT_A), "changed-a").unwrap();
-    let second = insert_allocated_terminal(&mut changed, PROJECT_A, GROUP_A, TERMINAL_A_SECOND);
+    let second = insert_terminal(&mut changed, PROJECT_A, GROUP_A, TERMINAL_A_SECOND);
     changed.rename_project(id(PROJECT_B), "changed-b").unwrap();
     changed
         .layout_mut(id(PROJECT_B))
@@ -1286,7 +1140,7 @@ fn project_registry_store_late_failure_rolls_back_prior_project_writes() {
         .close_view(&terminal(id(PROJECT_B), TERMINAL_B))
         .unwrap();
     let changed =
-        ProjectSnapshot::restore(changed, vec![record(PROJECT_A, TERMINAL_A, 0), second]).unwrap();
+        ProjectSnapshot::restore(changed, vec![record(PROJECT_A, TERMINAL_A), second]).unwrap();
 
     assert!(matches!(
         store.save_project_snapshot(&changed),

@@ -831,7 +831,7 @@ impl AppRoot {
         )
     }
 
-    /// 页签显示标题：同名文件用项目相对路径消歧；无法消歧时保留稳定编号。
+    /// 页签显示标题：同名文件用项目相对路径消歧；终端页签不追加编号后缀。
     pub(super) fn tab_display_title(
         &self,
         view: &ViewKey,
@@ -855,11 +855,7 @@ impl AppRoot {
                     return path;
                 }
             }
-            ViewKey::Terminal { terminal_id, .. } => {
-                if let Some(record) = self.snapshot.terminal(*terminal_id) {
-                    return format!("{base} · {}", record.number());
-                }
-            }
+            ViewKey::Terminal { .. } => return base,
             _ => {}
         }
         let index = siblings.iter().position(|other| other == view).unwrap_or(0);
@@ -948,14 +944,7 @@ impl AppRoot {
                 project_id,
                 terminal_id,
             } => {
-                let record = self
-                    .snapshot
-                    .terminal(*terminal_id)
-                    .expect("布局中的终端必须有逻辑记录");
-                let fallback = || {
-                    let number = record.number().to_string();
-                    language.format(Message::PanelTerminal, &[("number", &number)])
-                };
+                let fallback = || language.text(Message::PanelTerminal).to_owned();
                 match self.raw_terminal_title(*project_id, *terminal_id, cx) {
                     Some(raw) => {
                         let title = sanitize_title(&raw, TITLE_DISPLAY_LIMIT);

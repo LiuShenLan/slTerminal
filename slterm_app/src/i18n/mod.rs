@@ -123,8 +123,8 @@ mod i18n_tests {
     #[test]
     fn sidebar_and_panel_labels_have_complete_translations() {
         for language in [UiLanguage::EnUs, UiLanguage::ZhCn] {
-            let terminal = language.format(Message::PanelTerminal, &[("number", "7")]);
-            assert!(terminal.contains('7'));
+            let terminal = language.text(Message::PanelTerminal);
+            assert!(!terminal.is_empty());
             assert!(!terminal.contains('{'));
             let diff = language.format(Message::PanelDiff, &[("name", "main.rs")]);
             assert!(diff.contains("main.rs"));

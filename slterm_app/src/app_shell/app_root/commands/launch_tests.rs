@@ -15,7 +15,6 @@ fn record_with_shell(dir: &std::path::Path, shell_name: &str) -> TerminalRecord 
     TerminalRecord::new(
         TerminalId::from_str("00000000-0000-7000-8000-000000000001").unwrap(),
         ProjectId::from_str("00000000-0000-7000-8000-000000000002").unwrap(),
-        1,
         cwd,
         shell,
         TerminalMetadata::new(None, None),

@@ -91,8 +91,6 @@ pub enum ProjectSnapshotError {
     TerminalProjectMismatch(TerminalId),
     MissingTerminal(TerminalId),
     OrphanTerminal(TerminalId),
-    DuplicateTerminalNumber { project_id: ProjectId, number: u64 },
-    TerminalNumberBeyondCounter(TerminalId),
     MissingDocument(DocumentId),
     DuplicateDocument(DocumentId),
     OrphanDocument(DocumentId),
@@ -172,7 +170,7 @@ impl ProjectSnapshot {
         Ok(snapshot)
     }
 
-    /// 启动恢复只归一跨记录引用；身份、编号与其他结构损坏仍然报错。
+    /// 启动恢复只归一跨记录引用；身份与其他结构损坏仍然报错。
     pub fn recover(
         registry: ProjectRegistry,
         terminals: Vec<TerminalRecord>,
@@ -598,13 +596,9 @@ impl ProjectSnapshot {
         if !within_project && !within_grant {
             return Err(ProjectCommandError::TerminalCwdOutsideProject);
         }
-        let number = self
-            .registry_mut()
-            .allocate_terminal_number(spec.project_id)?;
         let record = TerminalRecord::new(
             spec.terminal_id,
             spec.project_id,
-            number,
             cwd,
             spec.shell.clone(),
             TerminalMetadata::new(spec.custom_title.clone(), None),
@@ -617,7 +611,7 @@ impl ProjectSnapshot {
         Ok((record, view))
     }
 
-    /// 校验项目聚合、布局引用、终端归属与编号约束。
+    /// 校验项目聚合、布局引用与终端归属约束。
     pub fn validate(&self) -> Result<(), ProjectSnapshotError> {
         self.registry.validate()?;
 
@@ -657,24 +651,13 @@ impl ProjectSnapshot {
             }
         }
 
-        let mut numbers = BTreeSet::new();
         for record in self.terminals.values() {
             let id = record.id();
-            let project = self
-                .registry
+            self.registry
                 .project(record.project_id())
                 .ok_or(ProjectSnapshotError::TerminalProjectNotFound(id))?;
             if !referenced.contains(&id) {
                 return Err(ProjectSnapshotError::OrphanTerminal(id));
-            }
-            if !numbers.insert((record.project_id(), record.number())) {
-                return Err(ProjectSnapshotError::DuplicateTerminalNumber {
-                    project_id: record.project_id(),
-                    number: record.number(),
-                });
-            }
-            if record.number() >= project.next_terminal_number() {
-                return Err(ProjectSnapshotError::TerminalNumberBeyondCounter(id));
             }
         }
         Ok(())

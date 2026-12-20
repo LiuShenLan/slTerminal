@@ -37,11 +37,10 @@ fn path(text: &str) -> CanonicalPath {
     CanonicalPath::new(text).unwrap()
 }
 
-fn record(project: &str, terminal: &str, number: u64) -> TerminalRecord {
+fn record(project: &str, terminal: &str) -> TerminalRecord {
     TerminalRecord::new(
         terminal_id(terminal),
         project_id(project),
-        number,
         path("D:/work/a"),
         path("C:/Program Files/PowerShell/7/pwsh.exe"),
         TerminalMetadata::new(Some("build".to_owned()), None),
@@ -50,7 +49,7 @@ fn record(project: &str, terminal: &str, number: u64) -> TerminalRecord {
     .unwrap()
 }
 
-fn registry_with_views(next_terminal_number: u64, terminals: &[&str]) -> ProjectRegistry {
+fn registry_with_views(terminals: &[&str]) -> ProjectRegistry {
     let project_id = project_id(PROJECT_A);
     let views = terminals
         .iter()
@@ -77,7 +76,6 @@ fn registry_with_views(next_terminal_number: u64, terminals: &[&str]) -> Project
                 "a".to_owned(),
                 layout,
                 ProjectRootStatus::Ready,
-                next_terminal_number,
             )
             .unwrap(),
         ],
@@ -132,7 +130,6 @@ fn registry_with_editor(id: DocumentId) -> ProjectRegistry {
                 )
                 .unwrap(),
                 ProjectRootStatus::Ready,
-                0,
             )
             .unwrap(),
         ],
@@ -192,8 +189,7 @@ fn snapshot_with_three_projects() -> ProjectSnapshot {
 
 #[test]
 fn terminal_record_preserves_metadata_and_validates_custom_title() {
-    let record = record(PROJECT_A, TERMINAL_A, 3);
-    assert_eq!(record.number(), 3);
+    let record = record(PROJECT_A, TERMINAL_A);
     assert_eq!(record.cwd(), &path("D:/work/a"));
     assert_eq!(
         record.shell(),
@@ -207,11 +203,10 @@ fn terminal_record_preserves_metadata_and_validates_custom_title() {
             TerminalRecord::new(
                 terminal_id(TERMINAL_A),
                 project_id(PROJECT_A),
-                0,
                 path("D:/work/a"),
                 path("C:/shell/pwsh.exe"),
                 TerminalMetadata::new(title, None),
-                RunIntent::Launch,
+                RunIntent::Launch
             ),
             Err(TerminalRecordError::EmptyTitle)
         );
@@ -220,11 +215,10 @@ fn terminal_record_preserves_metadata_and_validates_custom_title() {
         TerminalRecord::new(
             terminal_id(TERMINAL_A),
             project_id(PROJECT_A),
-            0,
             path("D:/work/a"),
             path("C:/shell/pwsh.exe"),
             TerminalMetadata::new(Some("界".repeat(129)), None),
-            RunIntent::Launch,
+            RunIntent::Launch
         ),
         Err(TerminalRecordError::TitleTooLong)
     );
@@ -233,8 +227,8 @@ fn terminal_record_preserves_metadata_and_validates_custom_title() {
 #[test]
 fn project_snapshot_agent_updates_are_atomic_candidates() {
     let original = ProjectSnapshot::restore(
-        registry_with_views(1, &[TERMINAL_A]),
-        vec![record(PROJECT_A, TERMINAL_A, 0)],
+        registry_with_views(&[TERMINAL_A]),
+        vec![record(PROJECT_A, TERMINAL_A)],
     )
     .unwrap();
     let agent = slterm_agents::AgentSession {
@@ -262,8 +256,8 @@ fn project_snapshot_agent_updates_are_atomic_candidates() {
 #[test]
 fn project_snapshot_custom_title_updates_are_atomic_candidates() {
     let original = ProjectSnapshot::restore(
-        registry_with_views(1, &[TERMINAL_A]),
-        vec![record(PROJECT_A, TERMINAL_A, 0)],
+        registry_with_views(&[TERMINAL_A]),
+        vec![record(PROJECT_A, TERMINAL_A)],
     )
     .unwrap();
     let updated = original
@@ -313,8 +307,8 @@ fn project_snapshot_custom_title_updates_are_atomic_candidates() {
 
 #[test]
 fn project_snapshot_restores_terminal_metadata_by_stable_id() {
-    let registry = registry_with_views(1, &[TERMINAL_A]);
-    let record = record(PROJECT_A, TERMINAL_A, 0);
+    let registry = registry_with_views(&[TERMINAL_A]);
+    let record = record(PROJECT_A, TERMINAL_A);
     let snapshot = ProjectSnapshot::restore(registry.clone(), vec![record.clone()]).unwrap();
 
     assert_eq!(snapshot.registry(), &registry);
@@ -325,15 +319,15 @@ fn project_snapshot_restores_terminal_metadata_by_stable_id() {
 #[test]
 fn project_snapshot_rejects_missing_and_orphan_terminal_records() {
     assert_eq!(
-        ProjectSnapshot::restore(registry_with_views(1, &[TERMINAL_A]), Vec::new()),
+        ProjectSnapshot::restore(registry_with_views(&[TERMINAL_A]), Vec::new()),
         Err(ProjectSnapshotError::MissingTerminal(terminal_id(
             TERMINAL_A
         )))
     );
     assert_eq!(
         ProjectSnapshot::restore(
-            registry_with_views(1, &[]),
-            vec![record(PROJECT_A, TERMINAL_A, 0)],
+            registry_with_views(&[]),
+            vec![record(PROJECT_A, TERMINAL_A)],
         ),
         Err(ProjectSnapshotError::OrphanTerminal(terminal_id(
             TERMINAL_A
@@ -345,8 +339,8 @@ fn project_snapshot_rejects_missing_and_orphan_terminal_records() {
 fn project_snapshot_rejects_terminal_for_unknown_project() {
     assert_eq!(
         ProjectSnapshot::restore(
-            registry_with_views(0, &[]),
-            vec![record(PROJECT_B, TERMINAL_A, 0)],
+            registry_with_views(&[]),
+            vec![record(PROJECT_B, TERMINAL_A)],
         ),
         Err(ProjectSnapshotError::TerminalProjectNotFound(terminal_id(
             TERMINAL_A
@@ -356,13 +350,13 @@ fn project_snapshot_rejects_terminal_for_unknown_project() {
 
 #[test]
 fn project_snapshot_rejects_terminal_project_mismatch() {
-    let mut registry = registry_with_views(1, &[TERMINAL_A]);
+    let mut registry = registry_with_views(&[TERMINAL_A]);
     registry
         .add_project(project_id(PROJECT_B), path("D:/work/b"))
         .unwrap();
 
     assert_eq!(
-        ProjectSnapshot::restore(registry, vec![record(PROJECT_B, TERMINAL_A, 0)]),
+        ProjectSnapshot::restore(registry, vec![record(PROJECT_B, TERMINAL_A)]),
         Err(ProjectSnapshotError::TerminalProjectMismatch(terminal_id(
             TERMINAL_A
         )))
@@ -370,58 +364,25 @@ fn project_snapshot_rejects_terminal_project_mismatch() {
 }
 
 #[test]
-fn project_snapshot_rejects_duplicate_terminal_records_and_numbers() {
+fn project_snapshot_rejects_duplicate_terminal_records() {
     assert_eq!(
         ProjectSnapshot::restore(
-            registry_with_views(1, &[TERMINAL_A]),
-            vec![
-                record(PROJECT_A, TERMINAL_A, 0),
-                record(PROJECT_A, TERMINAL_A, 0),
-            ],
+            registry_with_views(&[TERMINAL_A]),
+            vec![record(PROJECT_A, TERMINAL_A), record(PROJECT_A, TERMINAL_A),],
         ),
         Err(ProjectSnapshotError::DuplicateTerminal(terminal_id(
             TERMINAL_A
         )))
-    );
-    assert_eq!(
-        ProjectSnapshot::restore(
-            registry_with_views(2, &[TERMINAL_A, TERMINAL_B]),
-            vec![
-                record(PROJECT_A, TERMINAL_A, 0),
-                record(PROJECT_A, TERMINAL_B, 0),
-            ],
-        ),
-        Err(ProjectSnapshotError::DuplicateTerminalNumber {
-            project_id: project_id(PROJECT_A),
-            number: 0,
-        })
-    );
-}
-
-#[test]
-fn project_snapshot_rejects_terminal_number_beyond_project_counter() {
-    assert_eq!(
-        ProjectSnapshot::restore(
-            registry_with_views(1, &[TERMINAL_A]),
-            vec![record(PROJECT_A, TERMINAL_A, 1)],
-        ),
-        Err(ProjectSnapshotError::TerminalNumberBeyondCounter(
-            terminal_id(TERMINAL_A)
-        ))
     );
 }
 
 #[test]
 fn project_snapshot_terminal_mutations_preserve_consistency() {
     let mut snapshot = ProjectSnapshot::restore(
-        registry_with_views(1, &[TERMINAL_A]),
-        vec![record(PROJECT_A, TERMINAL_A, 0)],
+        registry_with_views(&[TERMINAL_A]),
+        vec![record(PROJECT_A, TERMINAL_A)],
     )
     .unwrap();
-    let number = snapshot
-        .registry_mut()
-        .allocate_terminal_number(project_id(PROJECT_A))
-        .unwrap();
     snapshot
         .registry_mut()
         .layout_mut(project_id(PROJECT_A))
@@ -434,7 +395,7 @@ fn project_snapshot_terminal_mutations_preserve_consistency() {
             },
         )
         .unwrap();
-    let mut added = record(PROJECT_A, TERMINAL_B, number);
+    let mut added = record(PROJECT_A, TERMINAL_B);
     snapshot.add_terminal(added.clone()).unwrap();
     assert_eq!(snapshot.terminal(terminal_id(TERMINAL_B)), Some(&added));
     assert_eq!(snapshot.validate(), Ok(()));
@@ -468,21 +429,21 @@ fn project_snapshot_terminal_mutations_preserve_consistency() {
 #[test]
 fn project_snapshot_failed_terminal_mutations_do_not_partially_change_state() {
     let original = ProjectSnapshot::restore(
-        registry_with_views(1, &[TERMINAL_A]),
-        vec![record(PROJECT_A, TERMINAL_A, 0)],
+        registry_with_views(&[TERMINAL_A]),
+        vec![record(PROJECT_A, TERMINAL_A)],
     )
     .unwrap();
     let mut snapshot = original.clone();
 
     assert_eq!(
-        snapshot.add_terminal(record(PROJECT_A, TERMINAL_A, 0)),
+        snapshot.add_terminal(record(PROJECT_A, TERMINAL_A)),
         Err(ProjectSnapshotError::DuplicateTerminal(terminal_id(
             TERMINAL_A
         )))
     );
     assert_eq!(snapshot, original);
     assert_eq!(
-        snapshot.add_terminal(record(PROJECT_A, TERMINAL_B, 1)),
+        snapshot.add_terminal(record(PROJECT_A, TERMINAL_B)),
         Err(ProjectSnapshotError::OrphanTerminal(terminal_id(
             TERMINAL_B
         )))
@@ -512,7 +473,6 @@ fn new_terminal_commands_open_first_group_and_extend_existing_group() {
         .unwrap();
 
     assert_eq!(original, empty_snapshot());
-    assert_eq!(first.number(), 0);
     assert_eq!(first.cwd(), &path("D:/work/a"));
     assert_eq!(first.run_intent(), RunIntent::Launch);
     let first_layout = with_first
@@ -531,10 +491,9 @@ fn new_terminal_commands_open_first_group_and_extend_existing_group() {
     );
     assert_eq!(with_first.validate(), Ok(()));
 
-    let (with_second, second) = with_first
+    let (with_second, _) = with_first
         .with_new_terminal(new_terminal_spec(PROJECT_A, GROUP_A, TERMINAL_B))
         .unwrap();
-    assert_eq!(second.number(), 1);
     let second_layout = with_second
         .registry()
         .project(project_id(PROJECT_A))
@@ -614,7 +573,7 @@ fn split_terminal_command_creates_two_non_empty_groups() {
     let (original, _) = empty_snapshot()
         .with_new_terminal(new_terminal_spec(PROJECT_A, GROUP_A, TERMINAL_A))
         .unwrap();
-    let (split, added) = original
+    let (split, _) = original
         .with_split_terminal(SplitTerminalSpec {
             new_terminal: new_terminal_spec(PROJECT_A, GROUP_A, TERMINAL_B),
             new_group_id: group_id(GROUP_B),
@@ -624,7 +583,6 @@ fn split_terminal_command_creates_two_non_empty_groups() {
         })
         .unwrap();
 
-    assert_eq!(added.number(), 1);
     let layout = split
         .registry()
         .project(project_id(PROJECT_A))
@@ -928,8 +886,8 @@ fn close_terminal_command_removes_record_group_and_preserves_project() {
 #[test]
 fn recovery_normalizes_missing_terminal_views_and_orphan_records() {
     let missing = ProjectSnapshot::recover(
-        registry_with_views(2, &[TERMINAL_A, TERMINAL_B]),
-        vec![record(PROJECT_A, TERMINAL_B, 1)],
+        registry_with_views(&[TERMINAL_A, TERMINAL_B]),
+        vec![record(PROJECT_A, TERMINAL_B)],
     )
     .unwrap();
     assert_eq!(
@@ -939,18 +897,15 @@ fn recovery_normalizes_missing_terminal_views_and_orphan_records() {
     assert_eq!(missing.terminals().count(), 1);
 
     let orphan = ProjectSnapshot::recover(
-        registry_with_views(2, &[TERMINAL_A]),
-        vec![
-            record(PROJECT_A, TERMINAL_A, 0),
-            record(PROJECT_A, TERMINAL_B, 1),
-        ],
+        registry_with_views(&[TERMINAL_A]),
+        vec![record(PROJECT_A, TERMINAL_A), record(PROJECT_A, TERMINAL_B)],
     )
     .unwrap();
     assert_eq!(
         orphan,
         ProjectSnapshot::restore(
-            registry_with_views(2, &[TERMINAL_A]),
-            vec![record(PROJECT_A, TERMINAL_A, 0)],
+            registry_with_views(&[TERMINAL_A]),
+            vec![record(PROJECT_A, TERMINAL_A)],
         )
         .unwrap()
     );
@@ -1378,14 +1333,6 @@ fn failed_terminal_creation_commands_return_errors_without_changing_input() {
     assert_eq!(
         original.with_split_terminal(duplicate_group),
         Err(ProjectCommandError::Layout(LayoutError::DuplicateGroup))
-    );
-    assert_eq!(
-        original
-            .registry()
-            .project(project_id(PROJECT_A))
-            .unwrap()
-            .next_terminal_number(),
-        1
     );
 }
 

@@ -343,7 +343,6 @@ fn terminal_restore_real_pty_falls_back_to_project_root(cx: &mut TestAppContext)
     let record = TerminalRecord::new(
         terminal_id(TERMINAL_A),
         project_id(PROJECT_A),
-        0,
         missing,
         shell,
         TerminalMetadata::new(None, None),
@@ -708,7 +707,6 @@ fn local_launcher_rejects_non_unicode_shell_without_lossy_conversion(cx: &mut Te
     let record = TerminalRecord::new(
         terminal_id(TERMINAL_A),
         project_id(PROJECT_A),
-        0,
         path("D:/work/a"),
         shell,
         TerminalMetadata::new(None, None),

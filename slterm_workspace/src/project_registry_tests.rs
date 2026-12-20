@@ -124,7 +124,6 @@ fn project_registry_rejects_case_insensitive_duplicate_names_on_restore() {
         "Alpha".to_owned(),
         ProjectLayout::empty(id(PROJECT_A)),
         ProjectRootStatus::Ready,
-        0,
     )
     .unwrap();
     let beta = Project::restore(
@@ -133,7 +132,6 @@ fn project_registry_rejects_case_insensitive_duplicate_names_on_restore() {
         "alpha".to_owned(),
         ProjectLayout::empty(id(PROJECT_B)),
         ProjectRootStatus::Ready,
-        0,
     )
     .unwrap();
 
@@ -373,9 +371,9 @@ fn project_registry_noop_commands_and_inactive_removal_preserve_active() {
     assert_eq!(registry.project(id(PROJECT_B)), original.get(1));
 }
 
-/// 根状态与项目内终端编号独立推进，重定位成功后根重新就绪。
+/// 根状态随项目命令推进，重定位成功后根重新就绪。
 #[test]
-fn project_registry_root_status_and_terminal_numbers_follow_project_commands() {
+fn project_registry_root_status_follows_project_commands() {
     let mut registry = ProjectRegistry::new();
     registry
         .add_project(id(PROJECT_A), root("D:/work/a"))
@@ -385,30 +383,21 @@ fn project_registry_root_status_and_terminal_numbers_follow_project_commands() {
         .unwrap();
     let project_a = registry.project(id(PROJECT_A)).unwrap();
     assert_eq!(project_a.root_status(), ProjectRootStatus::Ready);
-    assert_eq!(project_a.next_terminal_number(), 0);
 
     assert_eq!(
         registry.set_root_status(id(PROJECT_A), ProjectRootStatus::Inaccessible),
         Ok(())
     );
-    assert_eq!(registry.allocate_terminal_number(id(PROJECT_A)), Ok(0));
-    assert_eq!(registry.allocate_terminal_number(id(PROJECT_A)), Ok(1));
-    assert_eq!(registry.allocate_terminal_number(id(PROJECT_B)), Ok(0));
     assert_eq!(
-        registry
-            .project(id(PROJECT_A))
-            .unwrap()
-            .next_terminal_number(),
-        2
+        registry.project(id(PROJECT_A)).unwrap().root_status(),
+        ProjectRootStatus::Inaccessible
     );
-
     assert_eq!(
         registry.relocate_project(id(PROJECT_A), root("D:/new/a")),
         Ok(())
     );
     let relocated = registry.project(id(PROJECT_A)).unwrap();
     assert_eq!(relocated.root_status(), ProjectRootStatus::Ready);
-    assert_eq!(relocated.next_terminal_number(), 2);
     registry
         .set_root_status(id(PROJECT_A), ProjectRootStatus::Inaccessible)
         .unwrap();
@@ -424,10 +413,6 @@ fn project_registry_root_status_and_terminal_numbers_follow_project_commands() {
         registry.set_root_status(id(PROJECT_C), ProjectRootStatus::Ready),
         Err(ProjectRegistryError::ProjectNotFound)
     );
-    assert_eq!(
-        registry.allocate_terminal_number(id(PROJECT_C)),
-        Err(ProjectRegistryError::ProjectNotFound)
-    );
 }
 
 /// 持久恢复保留全部项目字段，并拒绝身份、名称、布局和活跃关系损坏。
@@ -439,13 +424,11 @@ fn project_registry_restore_preserves_metadata_and_rejects_invalid_relations() {
         "custom".to_owned(),
         ProjectLayout::empty(id(PROJECT_A)),
         ProjectRootStatus::Inaccessible,
-        41,
     );
     assert!(restored_a.is_ok(), "合法项目必须可精确恢复");
     let restored_a = restored_a.unwrap();
     assert_eq!(restored_a.display_name(), "custom");
     assert_eq!(restored_a.root_status(), ProjectRootStatus::Inaccessible);
-    assert_eq!(restored_a.next_terminal_number(), 41);
 
     let restored_b = Project::restore(
         id(PROJECT_B),
@@ -453,7 +436,6 @@ fn project_registry_restore_preserves_metadata_and_rejects_invalid_relations() {
         "custom-b".to_owned(),
         ProjectLayout::empty(id(PROJECT_B)),
         ProjectRootStatus::RelocationRequired,
-        7,
     )
     .unwrap();
     let restored = ProjectRegistry::restore(
@@ -461,10 +443,9 @@ fn project_registry_restore_preserves_metadata_and_rejects_invalid_relations() {
         Some(id(PROJECT_B)),
     );
     assert!(restored.is_ok(), "合法项目集合必须可恢复");
-    let mut restored = restored.unwrap();
+    let restored = restored.unwrap();
     assert_eq!(restored.projects(), &[restored_a.clone(), restored_b]);
     assert_eq!(restored.active(), Some(id(PROJECT_B)));
-    assert_eq!(restored.allocate_terminal_number(id(PROJECT_A)), Ok(41));
 
     assert_eq!(
         Project::restore(
@@ -472,8 +453,7 @@ fn project_registry_restore_preserves_metadata_and_rejects_invalid_relations() {
             root("D:/work/a"),
             " \t ".to_owned(),
             ProjectLayout::empty(id(PROJECT_A)),
-            ProjectRootStatus::Ready,
-            0,
+            ProjectRootStatus::Ready
         ),
         Err(ProjectRegistryError::EmptyName)
     );
@@ -484,7 +464,6 @@ fn project_registry_restore_preserves_metadata_and_rejects_invalid_relations() {
         long_name.clone(),
         ProjectLayout::empty(id(PROJECT_A)),
         ProjectRootStatus::Ready,
-        0,
     );
     assert!(
         restored_long_name.is_ok(),
@@ -497,8 +476,7 @@ fn project_registry_restore_preserves_metadata_and_rejects_invalid_relations() {
             root("D:/work/a"),
             "custom".to_owned(),
             ProjectLayout::empty(id(PROJECT_B)),
-            ProjectRootStatus::Ready,
-            0,
+            ProjectRootStatus::Ready
         ),
         Err(ProjectRegistryError::LayoutProjectMismatch)
     );
@@ -529,7 +507,6 @@ fn project_registry_restore_preserves_metadata_and_rejects_invalid_relations() {
         "other".to_owned(),
         ProjectLayout::empty(id(PROJECT_B)),
         ProjectRootStatus::Ready,
-        0,
     )
     .unwrap();
     assert_eq!(
@@ -562,7 +539,6 @@ fn project_registry_restore_preserves_metadata_and_rejects_invalid_relations() {
             format!("custom-{project}"),
             layout,
             ProjectRootStatus::Ready,
-            0,
         )
         .unwrap()
     });
@@ -575,21 +551,4 @@ fn project_registry_restore_preserves_metadata_and_rejects_invalid_relations() {
             PanelGroupId::from_str(GROUP_A).unwrap()
         ))
     );
-
-    let exhausted = Project::restore(
-        id(PROJECT_A),
-        root("D:/work/a"),
-        "custom".to_owned(),
-        ProjectLayout::empty(id(PROJECT_A)),
-        ProjectRootStatus::Ready,
-        u64::MAX,
-    )
-    .unwrap();
-    let mut exhausted = ProjectRegistry::restore(vec![exhausted], Some(id(PROJECT_A))).unwrap();
-    let before = exhausted.projects().to_vec();
-    assert_eq!(
-        exhausted.allocate_terminal_number(id(PROJECT_A)),
-        Err(ProjectRegistryError::TerminalNumberExhausted)
-    );
-    assert_eq!(exhausted.projects(), before);
 }

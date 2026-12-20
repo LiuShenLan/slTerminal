@@ -90,12 +90,10 @@ fn project_close_snapshot() -> ProjectSnapshot {
                 PanelGroup::new(vec![view.clone()], view).unwrap(),
             )
             .unwrap();
-        let number = registry.allocate_terminal_number(project_id).unwrap();
         records.push(
             TerminalRecord::new(
                 terminal.parse().unwrap(),
                 project_id,
-                number,
                 root,
                 CanonicalPath::new("C:/shell/pwsh.exe").unwrap(),
                 TerminalMetadata::new(None, None),

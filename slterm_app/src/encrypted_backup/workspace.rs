@@ -16,7 +16,7 @@ use slterm_workspace::{
 /// 工作区条目在归档内的固定名。
 pub(crate) const WORKSPACE_ENTRY_NAME: &str = "workspace.json";
 /// 工作区投影 DTO 版本；超前或落后一律拒绝。
-pub(crate) const WORKSPACE_DTO_VERSION: u32 = 1;
+pub(crate) const WORKSPACE_DTO_VERSION: u32 = 2;
 
 /// 可移植工作区投影；物理库、WAL、日志与凭据永不进入。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -42,7 +42,6 @@ pub(crate) struct WorkspaceProjectBackup {
     pub root: String,
     /// `ProjectLayout::to_canonical_json` 原样文本。
     pub layout: String,
-    pub next_terminal_number: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -50,7 +49,6 @@ pub(crate) struct WorkspaceProjectBackup {
 pub(crate) struct WorkspaceTerminalBackup {
     pub id: String,
     pub project_id: String,
-    pub number: u64,
     pub cwd: String,
     pub shell: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -113,7 +111,6 @@ pub(crate) fn capture_workspace(input: WorkspaceCapture<'_>) -> Result<Workspace
                 .layout()
                 .to_canonical_json()
                 .map_err(|error| format!("布局编码失败: {error}"))?,
-            next_terminal_number: project.next_terminal_number(),
         });
     }
     let terminals = snapshot
@@ -122,7 +119,6 @@ pub(crate) fn capture_workspace(input: WorkspaceCapture<'_>) -> Result<Workspace
             Ok(WorkspaceTerminalBackup {
                 id: record.id().to_string(),
                 project_id: record.project_id().to_string(),
-                number: record.number(),
                 cwd: unicode_path(record.cwd())?,
                 shell: unicode_path(record.shell())?,
                 custom_title: record.custom_title().map(str::to_owned),
@@ -184,7 +180,6 @@ fn rebuild_snapshot(payload: &WorkspaceBackup) -> Result<ProjectSnapshot, String
                 backup.name.clone(),
                 layout,
                 ProjectRootStatus::Ready,
-                backup.next_terminal_number,
             )
             .map_err(|error| format!("项目记录非法: {error:?}"))?,
         );
@@ -218,7 +213,6 @@ fn rebuild_snapshot(payload: &WorkspaceBackup) -> Result<ProjectSnapshot, String
             TerminalRecord::new(
                 id,
                 project_id,
-                backup.number,
                 cwd,
                 shell,
                 TerminalMetadata::new(backup.custom_title.clone(), backup.agent.clone()),
@@ -330,14 +324,12 @@ mod workspace_backup_tests {
             "a".to_owned(),
             layout,
             ProjectRootStatus::Ready,
-            4,
         )
         .unwrap();
         let registry = ProjectRegistry::restore(vec![project], Some(project_id)).unwrap();
         let record = TerminalRecord::new(
             terminal_id,
             project_id,
-            0,
             CanonicalPath::new("D:/work/a").unwrap(),
             CanonicalPath::new("C:/shell/pwsh.exe").unwrap(),
             TerminalMetadata::default(),
@@ -387,7 +379,6 @@ mod workspace_backup_tests {
         assert_eq!(payload.projects.len(), 1);
         assert_eq!(payload.terminals.len(), 1);
         assert_eq!(payload.documents.len(), 1);
-        assert_eq!(payload.projects[0].next_terminal_number, 4);
         let layout = ProjectLayout::from_canonical_json(&payload.projects[0].layout).unwrap();
         assert_eq!(layout.view_keys().len(), 2);
         let json = serde_json::to_string(&payload).unwrap();
@@ -425,7 +416,11 @@ mod workspace_backup_tests {
     #[test]
     fn decode_rejects_version_unknown_fields_and_bad_run_intent() {
         let mut payload = captured();
-        payload.version = 2;
+        payload.version = 1;
+        assert!(decode_workspace(&serde_json::to_vec(&payload).unwrap()).is_err());
+
+        let mut payload = captured();
+        payload.version = 3;
         let bytes = serde_json::to_vec(&payload).unwrap();
         assert!(decode_workspace(&bytes).is_err());
 

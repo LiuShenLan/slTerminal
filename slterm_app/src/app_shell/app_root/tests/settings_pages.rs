@@ -1065,7 +1065,6 @@ fn backup_cross_machine_workspace_requires_relocation_before_runtime() {
             layout: ProjectLayout::empty(project_id)
                 .to_canonical_json()
                 .unwrap(),
-            next_terminal_number: 0,
         }],
         terminals: Vec::new(),
         documents: Vec::new(),

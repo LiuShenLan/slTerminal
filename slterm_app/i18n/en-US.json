@@ -1282,7 +1282,7 @@
     "exit": "Exit"
   },
   "panel": {
-    "terminal": "Terminal {number}",
+    "terminal": "Terminal",
     "shell_pwsh": "PowerShell",
     "shell_windows_powershell": "Windows PowerShell",
     "shell_cmd": "Command Prompt",

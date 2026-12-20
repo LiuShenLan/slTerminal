@@ -1061,8 +1061,8 @@ mod tests {
                 .connection
                 .execute_batch(&format!(
                     "INSERT INTO projects \
-                     (project_id, root, display_name, sort_order, root_status, next_terminal_number) \
-                     VALUES ('{project}', 'D:/work', 'work', 0, 'ready', 0); \
+                     (project_id, root, display_name, sort_order, root_status) \
+                     VALUES ('{project}', 'D:/work', 'work', 0, 'ready'); \
                      INSERT INTO project_layouts (project_id, dto_version, layout_json, revision) \
                      VALUES ('{project}', 1, '{{}}', 0);"
                 ))
@@ -1151,8 +1151,8 @@ mod tests {
                     .connection
                     .execute_batch(&format!(
                         "INSERT INTO projects \
-                         (project_id, root, display_name, sort_order, root_status, next_terminal_number) \
-                         VALUES ('{project}', 'D:/work', 'work', 0, 'ready', 0); \
+                         (project_id, root, display_name, sort_order, root_status) \
+                         VALUES ('{project}', 'D:/work', 'work', 0, 'ready'); \
                          INSERT INTO project_layouts (project_id, dto_version, layout_json, revision) \
                          VALUES ('{project}', 1, '{{}}', 0);"
                     ))

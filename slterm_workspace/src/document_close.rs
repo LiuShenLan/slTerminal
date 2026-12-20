@@ -238,7 +238,6 @@ mod tests {
                     )
                     .unwrap(),
                     ProjectRootStatus::Ready,
-                    0,
                 )
                 .unwrap()
             })

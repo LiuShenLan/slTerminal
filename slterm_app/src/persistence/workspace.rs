@@ -19,7 +19,7 @@ use crate::history_quarantine::persist::{
 use crate::history_quarantine::{BatchStatus, QuarantineBatchId, QuarantineFailurePhase};
 
 const WORKSPACE_APPLICATION_ID: i32 = 0x534C_544D;
-pub(super) const WORKSPACE_SCHEMA_VERSION: u32 = 3;
+pub(super) const WORKSPACE_SCHEMA_VERSION: u32 = 4;
 
 static WORKSPACE_OBJECTS: [SchemaObject; 19] = [
     SchemaObject {
@@ -30,7 +30,7 @@ static WORKSPACE_OBJECTS: [SchemaObject; 19] = [
     SchemaObject {
         kind: "table",
         name: "projects",
-        sql: "CREATE TABLE projects (project_id TEXT NOT NULL PRIMARY KEY, root TEXT NOT NULL UNIQUE, display_name TEXT NOT NULL, sort_order INTEGER NOT NULL, root_status TEXT NOT NULL, next_terminal_number INTEGER NOT NULL CHECK (next_terminal_number >= 0))",
+        sql: "CREATE TABLE projects (project_id TEXT NOT NULL PRIMARY KEY, root TEXT NOT NULL UNIQUE, display_name TEXT NOT NULL, sort_order INTEGER NOT NULL, root_status TEXT NOT NULL)",
     },
     SchemaObject {
         kind: "table",
@@ -55,7 +55,7 @@ static WORKSPACE_OBJECTS: [SchemaObject; 19] = [
     SchemaObject {
         kind: "table",
         name: "terminals",
-        sql: "CREATE TABLE terminals (terminal_id TEXT NOT NULL PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(project_id) ON DELETE CASCADE, number INTEGER NOT NULL CHECK (number >= 0), cwd TEXT NOT NULL, shell TEXT NOT NULL, custom_title TEXT, agent_source TEXT, agent_session_id TEXT, agent_session_file TEXT, run_intent TEXT NOT NULL, UNIQUE (project_id, number), CHECK (agent_source IS NOT NULL OR (agent_session_id IS NULL AND agent_session_file IS NULL)))",
+        sql: "CREATE TABLE terminals (terminal_id TEXT NOT NULL PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(project_id) ON DELETE CASCADE, cwd TEXT NOT NULL, shell TEXT NOT NULL, custom_title TEXT, agent_source TEXT, agent_session_id TEXT, agent_session_file TEXT, run_intent TEXT NOT NULL, CHECK (agent_source IS NOT NULL OR (agent_session_id IS NULL AND agent_session_file IS NULL)))",
     },
     SchemaObject {
         kind: "table",
@@ -410,8 +410,8 @@ mod workspace_tests {
     ];
 
     /// 元数据行的 schema 版本必须与当前合同一致，否则在线备份复核会拒绝副本。
-    const INSERT_META: &str = "INSERT INTO workspace_meta (singleton, store_epoch, run_id, clean_shutdown, schema_version, process_id, process_created_at_ms) VALUES (1, 'epoch-test', 'run-test', 0, 3, 123, 456)";
-    const INSERT_PROJECT: &str = "INSERT INTO projects (project_id, root, display_name, sort_order, root_status, next_terminal_number) VALUES ('project-test', 'D:/repo', 'Repo', 0, 'ready', 0)";
+    const INSERT_META: &str = "INSERT INTO workspace_meta (singleton, store_epoch, run_id, clean_shutdown, schema_version, process_id, process_created_at_ms) VALUES (1, 'epoch-test', 'run-test', 0, 4, 123, 456)";
+    const INSERT_PROJECT: &str = "INSERT INTO projects (project_id, root, display_name, sort_order, root_status) VALUES ('project-test', 'D:/repo', 'Repo', 0, 'ready')";
 
     fn fixture(temp: &TempDir) -> AppPaths {
         AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap()
@@ -461,7 +461,7 @@ mod workspace_tests {
             scalar_i64(connection, "PRAGMA application_id"),
             i64::from(WORKSPACE_APPLICATION_ID)
         );
-        assert_eq!(scalar_i64(connection, "PRAGMA user_version"), 3);
+        assert_eq!(scalar_i64(connection, "PRAGMA user_version"), 4);
         assert_eq!(scalar_i64(connection, "PRAGMA foreign_keys"), 1);
         assert_eq!(scalar_i64(connection, "PRAGMA query_only"), 0);
         assert!(scalar_i64(connection, "PRAGMA busy_timeout") > 0);
@@ -526,7 +526,7 @@ mod workspace_tests {
         drop(WorkspaceDatabase::open(&paths).unwrap());
         let connection = raw_connection(&paths);
         connection
-            .pragma_update(None, "user_version", 4_u32)
+            .pragma_update(None, "user_version", 5_u32)
             .unwrap();
         connection
             .execute_batch(
@@ -563,7 +563,7 @@ mod workspace_tests {
         drop(store);
         assert_eq!(database_bytes(&paths), before);
         let connection = raw_connection(&paths);
-        assert_eq!(scalar_i64(&connection, "PRAGMA user_version"), 4);
+        assert_eq!(scalar_i64(&connection, "PRAGMA user_version"), 5);
     }
 
     /// 高版本库必须以只读连接打开：主库与 WAL 字节在打开前后完全不变。
@@ -579,7 +579,7 @@ mod workspace_tests {
             "CREATE TABLE future_field (value TEXT);              INSERT INTO future_field VALUES ('kept')",
         )
         .unwrap();
-        raw.pragma_update(None, "user_version", 4_u32).unwrap();
+        raw.pragma_update(None, "user_version", 5_u32).unwrap();
         // 连接保持打开时热复制主库与 WAL，确保快照带真实 WAL 内容。
         let snapshot_root = temp.path().join("snap-local");
         fs::create_dir_all(&snapshot_root).unwrap();
@@ -801,7 +801,7 @@ mod workspace_tests {
         let cases = [
             (
                 "projects",
-                "INSERT INTO projects (project_id, root, display_name, sort_order, root_status, next_terminal_number) VALUES (NULL, 'D:/null', 'Null', 0, 'ready', 0)",
+                "INSERT INTO projects (project_id, root, display_name, sort_order, root_status) VALUES (NULL, 'D:/null', 'Null', 0, 'ready')",
             ),
             (
                 "panel_groups",
@@ -817,7 +817,7 @@ mod workspace_tests {
             ),
             (
                 "terminals",
-                "INSERT INTO terminals (terminal_id, project_id, number, cwd, shell, run_intent) VALUES (NULL, 'project-test', 0, 'D:/', 'pwsh', 'reuse')",
+                "INSERT INTO terminals (terminal_id, project_id, cwd, shell, run_intent) VALUES (NULL, 'project-test', 'D:/', 'pwsh', 'reuse')",
             ),
             (
                 "view_states",

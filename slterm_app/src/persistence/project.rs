@@ -31,8 +31,6 @@ pub(crate) enum ProjectStoreError {
     Layout(LayoutDtoError),
     CorruptRecord,
     RevisionExhausted,
-    TerminalNumberRegression,
-    TerminalNumberReuse,
     Database(DatabaseError),
 }
 
@@ -44,8 +42,6 @@ impl fmt::Display for ProjectStoreError {
             Self::Layout(error) => return fmt::Display::fmt(error, formatter),
             Self::CorruptRecord => "项目聚合持久记录不一致",
             Self::RevisionExhausted => "项目布局 revision 已耗尽",
-            Self::TerminalNumberRegression => "项目终端编号计数器不得回退",
-            Self::TerminalNumberReuse => "逻辑终端编号不得复用",
             Self::Database(_) => "项目聚合数据库操作失败",
         })
     }
@@ -54,11 +50,7 @@ impl fmt::Display for ProjectStoreError {
 impl std::error::Error for ProjectStoreError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            Self::Project(_)
-            | Self::CorruptRecord
-            | Self::RevisionExhausted
-            | Self::TerminalNumberRegression
-            | Self::TerminalNumberReuse => None,
+            Self::Project(_) | Self::CorruptRecord | Self::RevisionExhausted => None,
             Self::Snapshot(error) => Some(error),
             Self::Layout(error) => Some(error),
             Self::Database(error) => Some(error),
@@ -134,20 +126,10 @@ impl WorkspaceDatabase {
             stored_documents,
         )?;
         for terminal in snapshot.terminals() {
-            if let Some(stored) = stored_snapshot.terminal(terminal.id()) {
-                if stored.project_id() != terminal.project_id()
-                    || stored.number() != terminal.number()
-                {
-                    return Err(ProjectStoreError::CorruptRecord);
-                }
-            } else {
-                let high_watermark = stored_snapshot
-                    .registry()
-                    .project(terminal.project_id())
-                    .map_or(0, |project| project.next_terminal_number());
-                if terminal.number() < high_watermark {
-                    return Err(ProjectStoreError::TerminalNumberReuse);
-                }
+            if let Some(stored) = stored_snapshot.terminal(terminal.id())
+                && stored.project_id() != terminal.project_id()
+            {
+                return Err(ProjectStoreError::CorruptRecord);
             }
         }
 
@@ -194,16 +176,6 @@ impl WorkspaceDatabase {
         }
 
         for project in encoded {
-            let stored_next_number = transaction
-                .query_row(
-                    "SELECT next_terminal_number FROM projects WHERE project_id = ?1",
-                    [&project.id],
-                    |row| row.get::<_, i64>(0),
-                )
-                .optional()?;
-            if stored_next_number.is_some_and(|stored| project.next_terminal_number < stored) {
-                return Err(ProjectStoreError::TerminalNumberRegression);
-            }
             let stored_layout = transaction
                 .query_row(
                     "SELECT dto_version, layout_json, revision FROM project_layouts \
@@ -251,19 +223,17 @@ impl WorkspaceDatabase {
             };
             transaction.execute(
                 "INSERT INTO projects \
-                 (project_id, root, display_name, sort_order, root_status, next_terminal_number) \
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6) \
+                 (project_id, root, display_name, sort_order, root_status) \
+                 VALUES (?1, ?2, ?3, ?4, ?5) \
                  ON CONFLICT(project_id) DO UPDATE SET \
                  root = excluded.root, display_name = excluded.display_name, \
-                 sort_order = excluded.sort_order, root_status = excluded.root_status, \
-                 next_terminal_number = excluded.next_terminal_number",
+                 sort_order = excluded.sort_order, root_status = excluded.root_status",
                 params![
                     &project.id,
                     &project.root,
                     &project.display_name,
                     project.sort_order,
                     project.root_status,
-                    project.next_terminal_number,
                 ],
             )?;
             transaction.execute(
@@ -312,8 +282,8 @@ impl WorkspaceDatabase {
         for terminal in terminals {
             transaction.execute(
                 "INSERT INTO terminals \
-                 (terminal_id, project_id, number, cwd, shell, custom_title, agent_source, agent_session_id, agent_session_file, run_intent) \
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10) \
+                 (terminal_id, project_id, cwd, shell, custom_title, agent_source, agent_session_id, agent_session_file, run_intent) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9) \
                  ON CONFLICT(terminal_id) DO UPDATE SET \
                  cwd = excluded.cwd, shell = excluded.shell, \
                  custom_title = excluded.custom_title, agent_source = excluded.agent_source, \
@@ -322,7 +292,6 @@ impl WorkspaceDatabase {
                 params![
                     &terminal.id,
                     &terminal.project_id,
-                    terminal.number,
                     &terminal.cwd,
                     &terminal.shell,
                     &terminal.custom_title,
@@ -508,7 +477,7 @@ fn decode_project_snapshot_from(
 ) -> Result<DecodedProjectSnapshot, ProjectStoreError> {
     let mut statement = connection.prepare(
         "SELECT p.project_id, p.root, p.display_name, p.root_status, \
-         p.next_terminal_number, l.dto_version, l.layout_json \
+         l.dto_version, l.layout_json \
          FROM projects p \
          LEFT JOIN project_layouts l ON l.project_id = p.project_id \
          ORDER BY p.sort_order, p.project_id",
@@ -520,16 +489,15 @@ fn decode_project_snapshot_from(
                 row.get::<_, String>(1)?,
                 row.get::<_, String>(2)?,
                 row.get::<_, String>(3)?,
-                row.get::<_, i64>(4)?,
-                row.get::<_, Option<i64>>(5)?,
-                row.get::<_, Option<String>>(6)?,
+                row.get::<_, Option<i64>>(4)?,
+                row.get::<_, Option<String>>(5)?,
             ))
         })?
         .collect::<Result<Vec<_>, _>>()?;
     drop(statement);
 
     let mut projects = Vec::with_capacity(rows.len());
-    for (id, root, name, status, next_number, version, layout_json) in rows {
+    for (id, root, name, status, version, layout_json) in rows {
         let id = ProjectId::from_str(&id).map_err(|_| ProjectStoreError::CorruptRecord)?;
         let version = version.ok_or(ProjectStoreError::CorruptRecord)?;
         let layout_json = layout_json.ok_or(ProjectStoreError::CorruptRecord)?;
@@ -546,15 +514,12 @@ fn decode_project_snapshot_from(
             return Err(ProjectStoreError::CorruptRecord);
         }
         let root = CanonicalPath::new(root).map_err(|_| ProjectStoreError::CorruptRecord)?;
-        let next_number =
-            u64::try_from(next_number).map_err(|_| ProjectStoreError::CorruptRecord)?;
         projects.push(Project::restore(
             id,
             root,
             name,
             layout,
             decode_root_status(&status)?,
-            next_number,
         )?);
     }
     let active = connection
@@ -619,7 +584,6 @@ impl<'a> PreparedProjectSnapshot<'a> {
 struct EncodedTerminal {
     id: String,
     project_id: String,
-    number: i64,
     cwd: String,
     shell: String,
     custom_title: Option<String>,
@@ -634,7 +598,6 @@ impl EncodedTerminal {
         Ok(Self {
             id: record.id().to_string(),
             project_id: record.project_id().to_string(),
-            number: i64::try_from(record.number()).map_err(|_| ProjectStoreError::CorruptRecord)?,
             cwd: record
                 .cwd()
                 .as_path()
@@ -665,7 +628,6 @@ struct EncodedProject {
     display_name: String,
     sort_order: i64,
     root_status: &'static str,
-    next_terminal_number: i64,
     layout_json: String,
     group_ids: Vec<String>,
 }
@@ -683,8 +645,6 @@ impl EncodedProject {
             display_name: project.display_name().to_owned(),
             sort_order: i64::try_from(index).map_err(|_| ProjectStoreError::CorruptRecord)?,
             root_status: encode_root_status(project.root_status()),
-            next_terminal_number: i64::try_from(project.next_terminal_number())
-                .map_err(|_| ProjectStoreError::CorruptRecord)?,
             layout_json: project.layout().to_canonical_json()?,
             group_ids: project
                 .layout()
@@ -700,7 +660,7 @@ fn load_terminal_records(
     connection: &rusqlite::Connection,
 ) -> Result<Vec<TerminalRecord>, ProjectStoreError> {
     let mut statement = connection.prepare(
-        "SELECT terminal_id, project_id, number, cwd, shell, custom_title, \
+        "SELECT terminal_id, project_id, cwd, shell, custom_title, \
          agent_source, agent_session_id, agent_session_file, run_intent \
          FROM terminals ORDER BY terminal_id",
     )?;
@@ -709,14 +669,13 @@ fn load_terminal_records(
             Ok((
                 row.get::<_, String>(0)?,
                 row.get::<_, String>(1)?,
-                row.get::<_, i64>(2)?,
+                row.get::<_, String>(2)?,
                 row.get::<_, String>(3)?,
-                row.get::<_, String>(4)?,
+                row.get::<_, Option<String>>(4)?,
                 row.get::<_, Option<String>>(5)?,
                 row.get::<_, Option<String>>(6)?,
                 row.get::<_, Option<String>>(7)?,
-                row.get::<_, Option<String>>(8)?,
-                row.get::<_, String>(9)?,
+                row.get::<_, String>(8)?,
             ))
         })?
         .collect::<Result<Vec<_>, _>>()?;
@@ -725,7 +684,6 @@ fn load_terminal_records(
             |(
                 id,
                 project_id,
-                number,
                 cwd,
                 shell,
                 custom_title,
@@ -737,7 +695,6 @@ fn load_terminal_records(
                 let id = TerminalId::from_str(&id).map_err(|_| ProjectStoreError::CorruptRecord)?;
                 let project_id = ProjectId::from_str(&project_id)
                     .map_err(|_| ProjectStoreError::CorruptRecord)?;
-                let number = u64::try_from(number).map_err(|_| ProjectStoreError::CorruptRecord)?;
                 let cwd = CanonicalPath::new(cwd).map_err(|_| ProjectStoreError::CorruptRecord)?;
                 let shell =
                     CanonicalPath::new(shell).map_err(|_| ProjectStoreError::CorruptRecord)?;
@@ -754,7 +711,6 @@ fn load_terminal_records(
                 TerminalRecord::new(
                     id,
                     project_id,
-                    number,
                     cwd,
                     shell,
                     TerminalMetadata::new(custom_title, agent),

@@ -22,7 +22,6 @@ pub struct Project {
     display_name: String,
     layout: ProjectLayout,
     root_status: ProjectRootStatus,
-    next_terminal_number: u64,
 }
 
 impl Project {
@@ -46,17 +45,12 @@ impl Project {
         self.root_status
     }
 
-    pub const fn next_terminal_number(&self) -> u64 {
-        self.next_terminal_number
-    }
-
     pub fn restore(
         id: ProjectId,
         root: CanonicalPath,
         display_name: String,
         layout: ProjectLayout,
         root_status: ProjectRootStatus,
-        next_terminal_number: u64,
     ) -> Result<Self, ProjectRegistryError> {
         // 默认目录名及其消歧后缀可超过重命名输入上限，持久恢复不得拒读。
         if display_name.trim().is_empty() {
@@ -71,7 +65,6 @@ impl Project {
             display_name,
             layout,
             root_status,
-            next_terminal_number,
         })
     }
 }
@@ -95,7 +88,6 @@ pub enum ProjectRegistryError {
     NameTooLong,
     InvalidProjectIndex,
     LayoutProjectMismatch,
-    TerminalNumberExhausted,
 }
 
 /// 按导航顺序保存全部项目；存在项目时恰好一个活跃项目。
@@ -196,19 +188,6 @@ impl ProjectRegistry {
             .ok_or(ProjectRegistryError::ProjectNotFound)?;
         project.root_status = status;
         Ok(())
-    }
-
-    pub fn allocate_terminal_number(&mut self, id: ProjectId) -> Result<u64, ProjectRegistryError> {
-        let project = self
-            .projects
-            .iter_mut()
-            .find(|project| project.id == id)
-            .ok_or(ProjectRegistryError::ProjectNotFound)?;
-        let number = project.next_terminal_number;
-        project.next_terminal_number = number
-            .checked_add(1)
-            .ok_or(ProjectRegistryError::TerminalNumberExhausted)?;
-        Ok(number)
     }
 
     pub fn remove_project(&mut self, id: ProjectId) -> Result<Project, ProjectRegistryError> {
@@ -342,7 +321,6 @@ impl ProjectRegistry {
             display_name,
             layout: ProjectLayout::empty(id),
             root_status: ProjectRootStatus::Ready,
-            next_terminal_number: 0,
         });
         self.active = Some(id);
         Ok(AddProjectOutcome::Added(id))

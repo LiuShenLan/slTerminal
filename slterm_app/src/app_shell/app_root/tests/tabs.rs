@@ -353,17 +353,11 @@ fn tab_title_follows_osc_and_sanitizes_untrusted_text(cx: &mut TestAppContext) {
     });
     draw_frame(&mut window);
     root.read_with(cx, |root, cx| {
-        let number = root
-            .snapshot()
-            .terminal(terminal_id(TERMINAL_A))
-            .unwrap()
-            .number()
-            .to_string();
         let language = cx.global::<crate::app_shell::config::Settings>().language;
         assert_eq!(
             root.tab_title(&view, cx),
-            language.format(crate::i18n::Message::PanelTerminal, &[("number", &number)]),
-            "空标题必须回退本地化终端编号"
+            language.text(crate::i18n::Message::PanelTerminal),
+            "空标题必须回退本地化终端默认标题"
         );
     });
 }
@@ -376,7 +370,7 @@ fn tab_titles_use_human_labels(cx: &mut TestAppContext) {
     add_project(&root, &mut window, PROJECT_A, temp.path().to_str().unwrap());
     let panel = new_terminal(&root, &mut window, PROJECT_A, GROUP_A, TERMINAL_A);
     draw_frame(&mut window);
-    // 清空运行视图标题，验证无 CLI/OSC 标题时的编号回退。
+    // 清空运行视图标题，验证无 CLI/OSC 标题时的默认标题回退。
     let terminal = root.read_with(cx, |root, cx| {
         root.terminal_panel(project_id(PROJECT_A), terminal_id(TERMINAL_A), cx)
             .unwrap()
@@ -394,14 +388,8 @@ fn tab_titles_use_human_labels(cx: &mut TestAppContext) {
         })
     );
 
-    let (number, before, settings, history, language) = root.read_with(cx, |root, cx| {
-        let number = root
-            .snapshot()
-            .terminal(terminal_id(TERMINAL_A))
-            .unwrap()
-            .number();
+    let (before, settings, history, language) = root.read_with(cx, |root, cx| {
         (
-            number,
             root.tab_title(
                 &ViewKey::Terminal {
                     project_id: project_id(PROJECT_A),
@@ -424,12 +412,8 @@ fn tab_titles_use_human_labels(cx: &mut TestAppContext) {
             cx.global::<crate::app_shell::config::Settings>().language,
         )
     });
-    let number = number.to_string();
-    assert_eq!(
-        before,
-        language.format(crate::i18n::Message::PanelTerminal, &[("number", &number)])
-    );
-    assert_ne!(before, format!("terminal-{number}"));
+    assert_eq!(before, language.text(crate::i18n::Message::PanelTerminal));
+    assert!(!before.contains("terminal-"));
     assert_eq!(settings, language.text(crate::i18n::Message::PanelSettings));
     assert_eq!(
         history,
@@ -468,10 +452,62 @@ fn tab_titles_use_human_labels(cx: &mut TestAppContext) {
     });
     assert_eq!(
         after.0,
-        target_language.format(crate::i18n::Message::PanelTerminal, &[("number", &number)])
+        target_language.text(crate::i18n::Message::PanelTerminal)
     );
     assert_eq!(
         after.1,
         target_language.text(crate::i18n::Message::PanelSettings)
+    );
+}
+
+/// 同名终端页签不追加编号或序号后缀，保持本地化默认标题。
+#[gpui::test]
+fn duplicate_terminal_tabs_keep_default_label_without_numbering(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let (root, mut window, _) = open_root(cx);
+    add_project(&root, &mut window, PROJECT_A, temp.path().to_str().unwrap());
+    new_terminal(&root, &mut window, PROJECT_A, GROUP_A, TERMINAL_A);
+    new_terminal(&root, &mut window, PROJECT_A, GROUP_A, TERMINAL_B);
+    for terminal_key in [TERMINAL_A, TERMINAL_B] {
+        let terminal = root.read_with(cx, |root, cx| {
+            root.terminal_panel(project_id(PROJECT_A), terminal_id(terminal_key), cx)
+                .unwrap()
+                .1
+        });
+        window.update(|_, cx| {
+            terminal.update(cx, |view, _| view.title.clear());
+        });
+    }
+    draw_frame(&mut window);
+    let views = root.read_with(cx, |root, _| {
+        root.snapshot()
+            .registry()
+            .project(project_id(PROJECT_A))
+            .unwrap()
+            .layout()
+            .group(group_id(GROUP_A))
+            .unwrap()
+            .views()
+            .to_vec()
+    });
+    assert_eq!(views.len(), 2);
+    let (default_label, titles) = root.read_with(cx, |root, cx| {
+        let language = cx.global::<crate::app_shell::config::Settings>().language;
+        (
+            language
+                .text(crate::i18n::Message::PanelTerminal)
+                .to_owned(),
+            views
+                .iter()
+                .map(|view| root.tab_display_title(view, &views, cx))
+                .collect::<Vec<_>>(),
+        )
+    });
+    assert_eq!(titles, vec![default_label.clone(), default_label]);
+    assert!(
+        titles
+            .iter()
+            .all(|title| !title.contains(" · ") && !title.chars().any(|c| c.is_ascii_digit())),
+        "终端页签标题不得追加编号或序号后缀: {titles:?}"
     );
 }

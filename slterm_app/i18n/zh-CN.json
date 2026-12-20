@@ -1282,7 +1282,7 @@
     "exit": "退出"
   },
   "panel": {
-    "terminal": "终端 {number}",
+    "terminal": "终端",
     "shell_pwsh": "PowerShell",
     "shell_windows_powershell": "Windows PowerShell",
     "shell_cmd": "命令提示符",

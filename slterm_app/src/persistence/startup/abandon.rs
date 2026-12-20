@@ -322,7 +322,7 @@ mod tests {
             .database
             .connection
             .execute(
-                "INSERT INTO projects (project_id, root, display_name, sort_order, root_status, next_terminal_number) VALUES ('project-a', 'D:/work', 'work', 0, 'ready', 1)",
+                "INSERT INTO projects (project_id, root, display_name, sort_order, root_status) VALUES ('project-a', 'D:/work', 'work', 0, 'ready')",
                 [],
             )
             .unwrap();

@@ -100,7 +100,6 @@ fn terminal_project_snapshot() -> ProjectSnapshot {
     let project_id = ProjectId::from_str("018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0e2a").unwrap();
     let terminal_id = TerminalId::from_str("018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0b2a").unwrap();
     let mut registry = project_snapshot("terminal").registry().clone();
-    assert_eq!(registry.allocate_terminal_number(project_id), Ok(0));
     let view = ViewKey::Terminal {
         project_id,
         terminal_id,
@@ -116,7 +115,6 @@ fn terminal_project_snapshot() -> ProjectSnapshot {
     let record = TerminalRecord::new(
         terminal_id,
         project_id,
-        0,
         slterm_path::CanonicalPath::new("D:/work/terminal").unwrap(),
         slterm_path::CanonicalPath::new("C:/shell/pwsh.exe").unwrap(),
         TerminalMetadata::new(Some("构建".to_owned()), None),
