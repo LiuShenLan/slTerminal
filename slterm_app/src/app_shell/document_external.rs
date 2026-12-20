@@ -333,7 +333,7 @@ fn attempted_location(request: &DocumentExternalRequest) -> ResolvedPath {
 fn content_matches_request(request: &DocumentExternalRequest, content: &DocumentBody) -> bool {
     match (request.body(), content) {
         (DocumentBody::Paged(current), DocumentBody::Paged(next)) => {
-            current.index() == next.index() && current.fingerprint() == next.fingerprint()
+            super::paged_document::paged_source_matches(current, next)
         }
         (DocumentBody::Editable(_), DocumentBody::Editable(_)) => true,
         _ => false,

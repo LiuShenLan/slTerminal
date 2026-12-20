@@ -13,6 +13,36 @@ use slterm_path::ResolvedPath;
 /// 单页后台读取端口；实现只能返回该页真实完整解码文本。
 pub(crate) type PageReader = Arc<dyn Fn(usize) -> io::Result<String> + Send + Sync>;
 
+/// 结构上绑定同一分页源的读取端口；索引、指纹或行索引不一致即拒绝。
+#[derive(Clone)]
+pub(crate) struct BoundPageReader {
+    source: PagedSource,
+    reader: PageReader,
+}
+
+impl BoundPageReader {
+    pub(crate) fn new(source: &PagedSource, reader: PageReader) -> Self {
+        Self {
+            source: source.clone(),
+            reader,
+        }
+    }
+
+    pub(crate) fn matches_source(&self, source: &PagedSource) -> bool {
+        paged_source_matches(&self.source, source)
+    }
+
+    pub(crate) fn read_page(&self, page: usize) -> io::Result<String> {
+        (self.reader)(page)
+    }
+}
+
+pub(crate) fn paged_source_matches(left: &PagedSource, right: &PagedSource) -> bool {
+    left.index() == right.index()
+        && left.fingerprint() == right.fingerprint()
+        && left.line_index() == right.line_index()
+}
+
 /// 分页只读源；索引不保存完整正文，解码页由全应用 LRU 另行持有。
 pub(crate) struct PagedDocument {
     location: ResolvedPath,
@@ -20,6 +50,8 @@ pub(crate) struct PagedDocument {
     index: PageIndex,
     line_index: PagedLineIndex,
     fingerprint: [u8; 32],
+    /// 每页打开时原始字节散列；逐页读取先复核该页字节，不重扫全文。
+    page_hashes: Vec<[u8; 32]>,
 }
 
 impl PagedDocument {
@@ -35,6 +67,7 @@ impl PagedDocument {
         let mut ranges = Vec::new();
         let mut line_stats = Vec::new();
         let mut hasher = Sha256::new();
+        let mut page_hashes = Vec::new();
         let mut start = 0;
         let mut line_ending = None;
         let mut trailing_newline = false;
@@ -85,6 +118,7 @@ impl PagedDocument {
                 line_ending = first_line_ending(&bytes, encoding, body_start);
             }
             trailing_newline = decoded.ends_with('\n');
+            page_hashes.push(Sha256::digest(&bytes).into());
             hasher.update(&bytes);
             ranges.push(SourceByteRange::new(start, end).map_err(|_| invalid_encoding())?);
             start = end;
@@ -106,6 +140,7 @@ impl PagedDocument {
             index,
             line_index,
             fingerprint: hasher.finalize().into(),
+            page_hashes,
         })
     }
 
@@ -129,9 +164,16 @@ impl PagedDocument {
         &self.encoding
     }
 
-    pub(crate) fn page_reader(self: &Arc<Self>) -> PageReader {
+    pub(crate) fn page_reader(self: &Arc<Self>) -> BoundPageReader {
+        let source = self.source();
         let document = self.clone();
-        Arc::new(move |page| document.read_page(page))
+        BoundPageReader::new(&source, Arc::new(move |page| document.read_page(page)))
+    }
+
+    fn source_matches(&self, source: &PagedSource) -> bool {
+        source.index() == &self.index
+            && source.fingerprint() == &self.fingerprint
+            && source.line_index() == &self.line_index
     }
 
     /// 每次读取复核身份与源长度；旧索引不得读取已增长或已替换的文件。
@@ -148,6 +190,10 @@ impl PagedDocument {
         file.seek(std::io::SeekFrom::Start(range.start()))?;
         let mut bytes = vec![0; range.len() as usize];
         file.read_exact(&mut bytes)?;
+        let digest: [u8; 32] = Sha256::digest(&bytes).into();
+        if self.page_hashes.get(page).copied() != Some(digest) {
+            return Err(changed_source());
+        }
         let body_start = if range.start() == 0 && self.encoding.bom {
             bom_len(self.encoding.encoding)
         } else {
@@ -165,9 +211,10 @@ impl PagedDocument {
         &self,
         request: &DocumentTextRequest,
     ) -> Result<PagedReaderChunks<'_>, SearchError> {
-        if !request.paged().is_some_and(|source| {
-            source.index() == &self.index && source.fingerprint() == &self.fingerprint
-        }) {
+        if !request
+            .paged()
+            .is_some_and(|source| self.source_matches(source))
+        {
             return Err(SearchError::ReadFailed);
         }
         Ok(PagedReaderChunks {
@@ -188,13 +235,16 @@ pub(crate) struct PagedReaderChunks<'a> {
 }
 
 impl PagedReaderChunks<'static> {
-    pub(crate) fn new(source: &PagedSource, reader: PageReader) -> Self {
-        Self {
+    pub(crate) fn new(source: &PagedSource, reader: BoundPageReader) -> Result<Self, SearchError> {
+        if !reader.matches_source(source) {
+            return Err(SearchError::ReadFailed);
+        }
+        Ok(Self {
             page_count: source.index().len(),
-            reader: Box::new(move |page| reader(page)),
+            reader: Box::new(move |page| reader.read_page(page)),
             next_page: 0,
             offset: 0,
-        }
+        })
     }
 }
 
@@ -500,6 +550,79 @@ mod tests {
         assert_eq!(document.index().len(), 2);
         assert_eq!(document.encoding().line_ending, LineEnding::Crlf);
         assert_eq!(read_all(&document), text.replace("\r\n", "\n"));
+    }
+
+    #[test]
+    fn paged_rejects_same_length_in_place_overwrite_before_decoding() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("same-length.txt");
+        let text = format!("{}\r\nnext\n", "a".repeat(PAGE_SOURCE_BYTES as usize - 1));
+        std::fs::write(&path, &text).unwrap();
+        let resolved = location(&path);
+        let document = PagedDocument::open(&resolved, None).unwrap();
+        assert_eq!(document.index().len(), 2);
+        assert_eq!(read_all(&document), text.replace("\r\n", "\n"));
+
+        // 同身份、同长度的原地覆盖：即使只改页首字符，读取也必须拒绝旧页范围。
+        let mut rewritten = text.into_bytes();
+        rewritten[0] = b'b';
+        assert_eq!(rewritten.len() as u64, document.index().total_bytes());
+        std::fs::write(&path, &rewritten).unwrap();
+        let error = document.read_page(0).unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::Other);
+
+        // 页边界字节被同长度改写为 CR：旧页范围不得再解码新字节。
+        let mut boundary = std::fs::read(&path).unwrap();
+        let cr_index = PAGE_SOURCE_BYTES as usize - 1;
+        let original_cr = boundary[cr_index];
+        boundary[cr_index] = b'z';
+        assert_ne!(original_cr, boundary[cr_index]);
+        std::fs::write(&path, &boundary).unwrap();
+        let error = document.read_page(1).unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::Other);
+
+        // 跨页多字节字符被同长度改写切开时，页散列先失败而不是把半字符送入解码。
+        let utf8 = temp.path().join("multibyte-boundary.txt");
+        let mut bytes = "a".repeat(PAGE_SOURCE_BYTES as usize - 1).into_bytes();
+        bytes.extend_from_slice("😀\n".as_bytes());
+        std::fs::write(&utf8, &bytes).unwrap();
+        let document = PagedDocument::open(&location(&utf8), None).unwrap();
+        let split = bytes.len() - 5;
+        let mut rewritten = bytes.clone();
+        rewritten[split] = 0xe4;
+        rewritten[split + 1] = 0xb8;
+        rewritten[split + 2] = 0xad;
+        std::fs::write(&utf8, &rewritten).unwrap();
+        let error = document.read_page(document.index().len() - 1).unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::Other);
+    }
+
+    #[test]
+    fn paged_reader_chunks_reject_a_foreign_source_binding() {
+        use std::sync::Arc;
+
+        use slterm_document::{PageIndex, PagedLineIndex, PagedSource, SourceByteRange};
+
+        use super::{BoundPageReader, PagedReaderChunks};
+
+        let source = |fingerprint: [u8; 32]| {
+            let index = PageIndex::new(4, vec![SourceByteRange::new(0, 4).unwrap()]).unwrap();
+            let lines = PagedLineIndex::from_page_stats(&[(1, 4, true)]);
+            PagedSource::new(index, fingerprint, lines)
+        };
+        let expected = source([1; 32]);
+        let other = source([2; 32]);
+        let foreign = BoundPageReader::new(&other, Arc::new(|_| Ok("text".to_owned())));
+        assert!(matches!(
+            PagedReaderChunks::new(&expected, foreign),
+            Err(slterm_document::SearchError::ReadFailed)
+        ));
+
+        let matching = BoundPageReader::new(&expected, Arc::new(|_| Ok("text".to_owned())));
+        let mut chunks = PagedReaderChunks::new(&expected, matching).unwrap();
+        let chunk = chunks.next().unwrap().unwrap();
+        assert_eq!(chunk.text(), "text");
+        assert!(chunks.next().is_none());
     }
 
     #[test]

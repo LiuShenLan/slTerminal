@@ -32,7 +32,7 @@ use super::source::{PagedTextSource, TextSelection, VisibleLine, VisibleRow};
 use super::view_state::{EditorViewState, EditorViewStateLease, EditorViewStateStore};
 use super::{SelectDown, SelectLeft, SelectPageDown, SelectPageUp, SelectRight, SelectUp};
 use crate::app_shell::config::Settings;
-use crate::app_shell::paged_document::{PageReader, PagedReaderChunks};
+use crate::app_shell::paged_document::{BoundPageReader, PagedReaderChunks, paged_source_matches};
 use crate::i18n::Message;
 
 #[derive(Clone, Copy)]
@@ -84,7 +84,7 @@ pub(crate) struct PagedTextView {
     copy_cancel: Option<SyncSender<()>>,
     copy_task: Option<Task<()>>,
     cache: Rc<RefCell<DocumentPageCache>>,
-    reader: PageReader,
+    reader: BoundPageReader,
     pending_pages: BTreeSet<usize>,
     failed_pages: BTreeSet<usize>,
     tasks: BTreeMap<usize, Task<()>>,
@@ -114,7 +114,7 @@ struct PagedTextViewConfig {
     document_id: DocumentId,
     text_state: TextStateId,
     cache: Rc<RefCell<DocumentPageCache>>,
-    reader: PageReader,
+    reader: BoundPageReader,
     request: DocumentTextRequest,
     view_state: Option<(ViewKey, EditorViewStateStore)>,
 }
@@ -123,7 +123,7 @@ impl PagedTextView {
     pub(crate) fn new(
         session: &DocumentSession,
         cache: Rc<RefCell<DocumentPageCache>>,
-        reader: PageReader,
+        reader: BoundPageReader,
         request: DocumentTextRequest,
         view_key: ViewKey,
         view_states: EditorViewStateStore,
@@ -152,7 +152,7 @@ impl PagedTextView {
         document_id: DocumentId,
         text_state: TextStateId,
         cache: Rc<RefCell<DocumentPageCache>>,
-        reader: PageReader,
+        reader: BoundPageReader,
         request: DocumentTextRequest,
         cx: &mut Context<'_, Self>,
     ) -> Self {
@@ -184,6 +184,16 @@ impl PagedTextView {
         assert_eq!(
             request.source_generation(),
             Some(source.source_generation())
+        );
+        assert!(
+            request
+                .paged()
+                .is_some_and(|requested| paged_source_matches(requested, &source)),
+            "PagedTextView 请求必须来自同一分页源"
+        );
+        assert!(
+            reader.matches_source(&source),
+            "PagedTextView reader 必须绑定同一分页源"
         );
         let restored = view_state
             .as_ref()
@@ -295,7 +305,11 @@ impl PagedTextView {
         self.invalidate_copy();
     }
 
-    pub(crate) fn relocate_reader(&mut self, reader: PageReader, cx: &mut Context<'_, Self>) {
+    pub(crate) fn relocate_reader(&mut self, reader: BoundPageReader, cx: &mut Context<'_, Self>) {
+        assert!(
+            reader.matches_source(&self.source),
+            "PagedTextView 更换 reader 必须绑定当前分页源"
+        );
         self.reader = reader;
         self.tasks.clear();
         self.pending_pages.clear();
@@ -308,7 +322,7 @@ impl PagedTextView {
         &mut self,
         session: &DocumentSession,
         request: DocumentTextRequest,
-        reader: PageReader,
+        reader: BoundPageReader,
         cx: &mut Context<'_, Self>,
     ) {
         let source = session
@@ -319,6 +333,16 @@ impl PagedTextView {
         assert_eq!(
             request.source_generation(),
             Some(source.source_generation())
+        );
+        assert!(
+            request
+                .paged()
+                .is_some_and(|requested| paged_source_matches(requested, &source)),
+            "PagedTextView 快照请求必须来自同一分页源"
+        );
+        assert!(
+            reader.matches_source(&source),
+            "PagedTextView 快照 reader 必须绑定同一分页源"
         );
         self.source = source;
         self.text_state = session.current_state();
@@ -427,12 +451,14 @@ impl PagedTextView {
         }
         let request = self.request.clone();
         let reader = self.reader.clone();
+        let source = request.paged().expect("复制请求必须为 Paged").clone();
         let (cancel, cancellation) = sync_channel(1);
         self.copy_cancel = Some(cancel);
         let background = cx.background_executor().spawn(async move {
-            let chunks =
-                PagedReaderChunks::new(request.paged().expect("复制请求必须为 Paged"), reader);
-            request.copy_range(range, chunks, &cancellation)
+            match PagedReaderChunks::new(&source, reader) {
+                Ok(chunks) => request.copy_range(range, chunks, &cancellation),
+                Err(error) => Err(error),
+            }
         });
         let target = cx.entity().downgrade();
         self.copy_task = Some(cx.spawn(async move |_, cx| {
@@ -985,7 +1011,7 @@ impl PagedTextView {
         }
     }
 
-    fn claim_pages(&mut self, pages: &[usize]) -> Vec<(usize, u64, [u8; 32], PageReader)> {
+    fn claim_pages(&mut self, pages: &[usize]) -> Vec<(usize, u64, [u8; 32], BoundPageReader)> {
         if self.closed {
             return Vec::new();
         }
@@ -1038,12 +1064,14 @@ impl PagedTextView {
 
     fn spawn_page_requests(
         view: &Entity<Self>,
-        requests: Vec<(usize, u64, [u8; 32], PageReader)>,
+        requests: Vec<(usize, u64, [u8; 32], BoundPageReader)>,
         cx: &mut App,
     ) -> Vec<(usize, Task<()>)> {
         let mut tasks = Vec::with_capacity(requests.len());
         for (page, generation, fingerprint, reader) in requests {
-            let background = cx.background_executor().spawn(async move { reader(page) });
+            let background = cx
+                .background_executor()
+                .spawn(async move { reader.read_page(page) });
             let target = view.downgrade();
             let task = cx.spawn(async move |cx| {
                 let result = background.await;

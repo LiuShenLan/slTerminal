@@ -982,7 +982,7 @@ impl AppRoot {
         &mut self,
         target: &DocumentPanelTarget,
         document_id: slterm_document::DocumentId,
-        reader: crate::app_shell::paged_document::PageReader,
+        reader: crate::app_shell::paged_document::BoundPageReader,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> Result<(PanelContent, FocusHandle), AppRootError> {
@@ -1012,7 +1012,7 @@ impl AppRoot {
         &mut self,
         target: DocumentPanelTarget,
         document_id: slterm_document::DocumentId,
-        reader: crate::app_shell::paged_document::PageReader,
+        reader: crate::app_shell::paged_document::BoundPageReader,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> Result<PanelId, AppRootError> {

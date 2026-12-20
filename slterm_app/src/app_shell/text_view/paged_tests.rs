@@ -13,7 +13,7 @@
     use uuid::Uuid;
 
     use super::{PagedMotion, PagedTextView};
-    use crate::app_shell::paged_document::PageReader;
+    use crate::app_shell::paged_document::{BoundPageReader, PageReader};
 
     fn source_for(pages: &[&str]) -> PagedSource {
         let mut offset = 0_u64;
@@ -54,6 +54,17 @@
     fn make_view_with_store(
         cache: Rc<RefCell<DocumentPageCache>>,
         reader: PageReader,
+        source: PagedSource,
+        view_states: super::super::view_state::EditorViewStateStore,
+        cx: &mut gpui::App,
+    ) -> Entity<PagedTextView> {
+        let bound_reader = BoundPageReader::new(&source, reader);
+        make_view_with_bound_reader(cache, bound_reader, source, view_states, cx)
+    }
+
+    fn make_view_with_bound_reader(
+        cache: Rc<RefCell<DocumentPageCache>>,
+        reader: BoundPageReader,
         source: PagedSource,
         view_states: super::super::view_state::EditorViewStateStore,
         cx: &mut gpui::App,
@@ -924,9 +935,9 @@ cd
             recorded.lock().unwrap().push(page);
             Ok("b\n".to_owned())
         });
-        let view = cx.update(|cx| {
-            make_view(cache.clone(), old_reader, source_for(&["a\n", "b\n"]), cx)
-        });
+        let source = source_for(&["a\n", "b\n"]);
+        let new_reader = BoundPageReader::new(&source, new_reader);
+        let view = cx.update(|cx| make_view(cache.clone(), old_reader, source, cx));
         view.update(cx, |view, cx| {
             view.start_motion(
                 PagedMotion::Vertical {
@@ -1326,4 +1337,48 @@ cd
                 );
             })
             .unwrap();
+    }
+
+    #[gpui::test]
+    fn paged_view_rejects_foreign_reader_and_relocation(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            crate::app_shell::theme::apply_dark_theme(cx);
+            crate::app_shell::text_view::init(cx);
+        });
+        let cache = Rc::new(RefCell::new(DocumentPageCache::new()));
+        let source_a = source_for(&["a\n"]);
+        let source_b = source_for(&["bb\n"]);
+        let foreign = BoundPageReader::new(&source_b, Arc::new(|_| Ok("bb\n".to_owned())));
+        let rejected = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            cx.update(|cx| {
+                make_view_with_bound_reader(
+                    cache.clone(),
+                    foreign,
+                    source_a.clone(),
+                    super::super::view_state::EditorViewStateStore::transient(),
+                    cx,
+                )
+            });
+        }));
+        assert!(rejected.is_err(), "构造必须拒绝属于其他分页源的 reader");
+
+        let reader_a = BoundPageReader::new(&source_a, Arc::new(|_| Ok("a\n".to_owned())));
+        let view = cx.update(|cx| {
+            make_view_with_bound_reader(
+                cache,
+                reader_a,
+                source_a,
+                super::super::view_state::EditorViewStateStore::transient(),
+                cx,
+            )
+        });
+        let foreign_for_relocate =
+            BoundPageReader::new(&source_b, Arc::new(|_| Ok("bb\n".to_owned())));
+        let rejected = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            view.update(cx, |view, cx| {
+                view.relocate_reader(foreign_for_relocate, cx);
+            });
+        }));
+        assert!(rejected.is_err(), "reader 替换必须拒绝其他分页源");
     }

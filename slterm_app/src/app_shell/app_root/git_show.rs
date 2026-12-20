@@ -17,7 +17,7 @@ use slterm_document::{
 
 use super::panel_host::PanelContent;
 use crate::app_shell::config::Settings;
-use crate::app_shell::paged_document::PageReader;
+use crate::app_shell::paged_document::{BoundPageReader, PageReader};
 use crate::app_shell::text_view::{
     DiffLineDecoration, DiffLineSide, DocumentSyntax, DocumentTextSnapshot, DocumentTextView,
     GitMark, PagedTextView,
@@ -338,6 +338,7 @@ impl GitShowView {
                         std::io::Error::new(std::io::ErrorKind::InvalidInput, "固定版本页号越界")
                     })
                 });
+                let reader = BoundPageReader::new(source, reader);
                 let request = DocumentTextRequest::for_paged_snapshot(
                     document_id,
                     source.clone(),

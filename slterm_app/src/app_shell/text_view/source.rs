@@ -442,7 +442,9 @@ impl<'a> PagedTextSource<'a> {
         if byte == 0 || byte > total {
             return None;
         }
-        let (mut chunk, mut chunk_start) = self.cached_chunk(byte)?;
+        // 文末位置不在任何页的 UTF-8 区间内；取文末前一字节所在页定位完整字素。
+        let lookup = byte.min(total.saturating_sub(1));
+        let (mut chunk, mut chunk_start) = self.cached_chunk(lookup)?;
         let mut cursor = GraphemeCursor::new(byte, total, true);
         loop {
             match cursor.prev_boundary(&chunk, chunk_start) {
@@ -1371,5 +1373,23 @@ mod tests {
         let rows = text.visible_lines(0..1);
         assert!(rows[0].as_text().is_none());
         assert_eq!(rows[0].index(), 0);
+    }
+    #[test]
+    fn paged_previous_grapheme_moves_from_document_end() {
+        let id = "018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0f2a".parse().unwrap();
+        let content = "中A\nx\n中😀";
+        let pages = PageIndex::new(
+            content.len() as u64,
+            vec![SourceByteRange::new(0, content.len() as u64).unwrap()],
+        )
+        .unwrap();
+        let lines = PagedLineIndex::from_page_stats(&[(2, content.len(), false)]);
+        let source = PagedSource::new(pages, [13; 32], lines);
+        let mut cache = DocumentPageCache::new();
+        cache.insert(PageKey::new(id, 0, 0), content.to_owned());
+        let mut text = PagedTextSource::new(id, &source, &mut cache, DisplayMap::new(4));
+        assert_eq!(text.previous_grapheme_boundary(content.len()), Some(10));
+        assert_eq!(text.previous_grapheme_boundary(10), Some(7));
+        assert_eq!(text.previous_grapheme_boundary(7), Some(6));
     }
 }
