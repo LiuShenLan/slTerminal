@@ -213,6 +213,9 @@ pub fn agent_roots_from_segment(value: Option<&Value>) -> Result<Vec<AgentRoot>,
     let Some(value) = value else {
         return Ok(Vec::new());
     };
+    if !matches!(value, Value::Object(_)) {
+        return Err(AgentRootError::MissingField);
+    }
     let Some(roots) = value.get("roots") else {
         return Ok(Vec::new());
     };
@@ -300,6 +303,9 @@ pub fn agent_roots_from_segment_lenient(
     let Some(value) = value else {
         return Ok(AgentRootsDecoded::default());
     };
+    if !matches!(value, Value::Object(_)) {
+        return Err(AgentRootError::MissingField);
+    }
     let Some(roots) = value.get("roots") else {
         return Ok(AgentRootsDecoded::default());
     };
@@ -580,5 +586,34 @@ mod tests {
             ]),
         )]);
         assert_eq!(builtin_agent_root_writes_from_segment(Some(&mixed)), writes);
+    }
+}
+
+#[cfg(test)]
+mod segment_invariant_tests {
+    use super::*;
+
+    #[test]
+    fn non_object_agent_roots_segment_is_rejected() {
+        for bad in [
+            Value::Number(5.0),
+            Value::Null,
+            Value::Array(Vec::new()),
+            Value::String("oops".to_owned()),
+        ] {
+            assert_eq!(
+                agent_roots_from_segment(Some(&bad)),
+                Err(AgentRootError::MissingField)
+            );
+            assert_eq!(
+                agent_roots_from_segment_lenient(Some(&bad)),
+                Err(AgentRootError::MissingField)
+            );
+        }
+        assert_eq!(agent_roots_from_segment(None), Ok(Vec::new()));
+        assert_eq!(
+            agent_roots_from_segment(Some(&Value::empty_object())),
+            Ok(Vec::new())
+        );
     }
 }

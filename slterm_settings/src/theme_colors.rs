@@ -6,17 +6,19 @@
 use crate::{Rgb8, Rgba8};
 
 /// xterm 16–255 索引色的唯一派生公式（6×6×6 色立方 + 灰阶）。
-pub fn xterm_indexed_color(index: u8) -> Rgb8 {
+/// 0–15 由 ANSI 表层提供，不在本公式定义域内。
+pub fn xterm_indexed_color(index: u8) -> Option<Rgb8> {
     const LEVELS: [u8; 6] = [0, 95, 135, 175, 215, 255];
     match index {
         16..=231 => {
             let cube = usize::from(index - 16);
-            [LEVELS[cube / 36], LEVELS[(cube / 6) % 6], LEVELS[cube % 6]]
+            Some([LEVELS[cube / 36], LEVELS[(cube / 6) % 6], LEVELS[cube % 6]])
         }
-        _ => {
+        232..=255 => {
             let level = 8 + (index - 232) * 10;
-            [level; 3]
+            Some([level; 3])
         }
+        _ => None,
     }
 }
 
@@ -80,10 +82,16 @@ mod theme_colors_tests {
 
     #[test]
     fn indexed_colors_are_derived_from_the_single_xterm_formula() {
-        assert_eq!(xterm_indexed_color(16), [0, 0, 0]);
-        assert_eq!(xterm_indexed_color(231), [255, 255, 255]);
-        assert_eq!(xterm_indexed_color(232), [8, 8, 8]);
-        assert_eq!(xterm_indexed_color(255), [238, 238, 238]);
+        assert_eq!(xterm_indexed_color(16), Some([0, 0, 0]));
+        assert_eq!(xterm_indexed_color(231), Some([255, 255, 255]));
+        assert_eq!(xterm_indexed_color(232), Some([8, 8, 8]));
+        assert_eq!(xterm_indexed_color(255), Some([238, 238, 238]));
+        for index in 0..16 {
+            assert_eq!(xterm_indexed_color(index), None, "{index}");
+        }
+        for index in 16..=255 {
+            assert!(xterm_indexed_color(index).is_some(), "{index}");
+        }
     }
 }
 

@@ -49,6 +49,28 @@ mod scrolling_tests {
     }
 
     #[test]
+    fn scroll_speed_validator_matches_runtime_band() {
+        let registry = crate::SettingsRegistry::new();
+        for good in [0.25, 1.0, 4.0] {
+            assert_eq!(
+                registry.validate("scroll_speed", &crate::json::Value::from(good)),
+                Some(true),
+                "{good}"
+            );
+        }
+        for bad in [0.24, 4.01, 99.0, 1e300, -1.0, f64::NAN, f64::INFINITY] {
+            assert_eq!(
+                registry.validate("scroll_speed", &crate::json::Value::from(bad)),
+                Some(false),
+                "{bad}"
+            );
+        }
+        let raw = crate::RawSettings::default()
+            .with_updates(&[("scroll_speed", crate::json::Value::from(99.0))]);
+        assert_eq!(raw.f32("scroll_speed"), None);
+    }
+
+    #[test]
     fn scroll_speed_clamps_and_rejects_nonfinite_values() {
         assert_eq!(normalize_scroll_speed(0.25), 0.25);
         assert_eq!(normalize_scroll_speed(1.75), 1.75);

@@ -167,7 +167,9 @@ impl Palette {
         match index {
             0..=15 => self.ansi[index as usize],
             // 16–255 复用设置层唯一派生公式。
-            _ => from_rgb8(slterm_settings::xterm_indexed_color(index)),
+            _ => slterm_settings::xterm_indexed_color(index)
+                .map(from_rgb8)
+                .unwrap_or(self.foreground),
         }
     }
 

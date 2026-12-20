@@ -492,8 +492,24 @@ fn valid_number(value: &Value) -> bool {
 
 pub(crate) fn integer_value(value: &Value) -> Option<usize> {
     let number = value.as_f64()?;
-    (number.is_finite() && number.fract() == 0.0 && number >= 0.0 && number <= usize::MAX as f64)
-        .then_some(number as usize)
+    if !number.is_finite() || number.fract() != 0.0 || number < 0.0 {
+        return None;
+    }
+    let upper = (1u128 << usize::BITS) as f64;
+    if number >= upper {
+        return None;
+    }
+    Some(number as usize)
+}
+
+fn valid_scroll_speed(value: &Value) -> bool {
+    value.as_f64().is_some_and(|speed| {
+        let projected = speed as f32;
+        speed.is_finite()
+            && projected.is_finite()
+            && speed >= f64::from(crate::MIN_SCROLL_SPEED)
+            && speed <= f64::from(crate::MAX_SCROLL_SPEED)
+    })
 }
 
 fn valid_scrollback(value: &Value) -> bool {
@@ -643,11 +659,12 @@ pub static KEYS: &[SettingsKeyDef] = &[
         crate::DEFAULT_SCROLLBACK_LINES,
         valid_scrollback,
     ),
-    number(
+    number_validated(
         "scroll_speed",
         SettingsDomain::Scrolling,
         "scroll speed 滚动速度 wheel 滚轮",
         crate::DEFAULT_SCROLL_SPEED as f64,
+        valid_scroll_speed,
     ),
     // ---- interaction:光标/输入/剪贴/响铃/补全/标签行为 ----
     validated(
@@ -886,21 +903,26 @@ pub fn keybind_pairs_from_json(value: &crate::json::Value) -> Vec<(String, Strin
 }
 
 /// `(combo, action)` 对表 → `keybind` 段值(整表形态)。
+/// 与解析侧同口径规范化：首尾空白裁去，空 combo/action 行丢弃。
 pub fn keybind_value(pairs: &[(String, String)]) -> crate::json::Value {
     crate::json::Value::Array(
         pairs
             .iter()
-            .map(|(combo, action)| {
-                crate::json::Value::Object(vec![
-                    (
-                        "combo".to_owned(),
-                        crate::json::Value::String(combo.clone()),
-                    ),
-                    (
-                        "action".to_owned(),
-                        crate::json::Value::String(action.clone()),
-                    ),
-                ])
+            .filter_map(|(combo, action)| {
+                let combo = combo.trim();
+                let action = action.trim();
+                (!combo.is_empty() && !action.is_empty()).then(|| {
+                    crate::json::Value::Object(vec![
+                        (
+                            "combo".to_owned(),
+                            crate::json::Value::String(combo.to_owned()),
+                        ),
+                        (
+                            "action".to_owned(),
+                            crate::json::Value::String(action.to_owned()),
+                        ),
+                    ])
+                })
             })
             .collect(),
     )
@@ -1398,6 +1420,43 @@ mod registry_tests {
         assert!(
             unconsumed.is_empty(),
             "登记键未被 from_raw 消费: {unconsumed:?}"
+        );
+    }
+}
+
+#[cfg(test)]
+mod invariant_tests {
+    use super::*;
+
+    #[test]
+    fn integer_value_rejects_unrepresentable_upper_boundary() {
+        assert_eq!(integer_value(&Value::from(10usize)), Some(10));
+        let upper = (1u128 << usize::BITS) as f64;
+        assert_eq!(integer_value(&Value::Number(upper)), None);
+        assert_eq!(integer_value(&Value::Number(-0.0)), Some(0));
+        assert_eq!(integer_value(&Value::Number(-1.0)), None);
+        assert_eq!(integer_value(&Value::Number(1.5)), None);
+        assert_eq!(integer_value(&Value::Number(f64::NAN)), None);
+        #[cfg(target_pointer_width = "64")]
+        assert_eq!(integer_value(&Value::Number(18446744073709551616.0)), None);
+    }
+
+    #[test]
+    fn keybind_value_roundtrips_normalized_pairs() {
+        let pairs = vec![
+            ("ctrl+c".to_owned(), "copy".to_owned()),
+            ("ctrl+v".to_owned(), "paste".to_owned()),
+        ];
+        let value = keybind_value(&pairs);
+        assert_eq!(keybind_pairs_from_json(&value), pairs);
+        let messy = vec![
+            (String::new(), "copy".to_owned()),
+            (" ctrl+x ".to_owned(), " cut ".to_owned()),
+        ];
+        let normalized = keybind_value(&messy);
+        assert_eq!(
+            keybind_pairs_from_json(&normalized),
+            vec![("ctrl+x".to_owned(), "cut".to_owned())]
         );
     }
 }

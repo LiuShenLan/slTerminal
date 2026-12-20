@@ -250,7 +250,12 @@ impl Parser<'_> {
             self.expect(b':')?;
             self.skip_whitespace();
             let value = self.parse_value(depth + 1)?;
-            members.push((name, value));
+            if let Some((_, existing)) = members.iter_mut().find(|(existing, _)| *existing == name)
+            {
+                *existing = value;
+            } else {
+                members.push((name, value));
+            }
             self.skip_whitespace();
             match self.peek() {
                 Some(b',') => self.pos += 1,
@@ -356,9 +361,16 @@ impl Parser<'_> {
         if self.pos + 4 > self.bytes.len() {
             return Err(self.error("truncated unicode escape"));
         }
-        let digits = &self.text[self.pos..self.pos + 4];
-        let code =
-            u32::from_str_radix(digits, 16).map_err(|_| self.error("invalid unicode escape"))?;
+        let mut code = 0u32;
+        for &byte in &self.bytes[self.pos..self.pos + 4] {
+            let digit = match byte {
+                b'0'..=b'9' => byte - b'0',
+                b'a'..=b'f' => byte - b'a' + 10,
+                b'A'..=b'F' => byte - b'A' + 10,
+                _ => return Err(self.error("invalid unicode escape")),
+            };
+            code = (code << 4) | u32::from(digit);
+        }
         self.pos += 4;
         Ok(code)
     }
@@ -621,5 +633,23 @@ mod json_tests {
         assert_eq!(value.get("b").and_then(Value::as_bool), Some(true));
         assert_eq!(value.get("missing"), None);
         assert_eq!(Value::Null.get("anything"), None);
+    }
+
+    #[test]
+    fn malformed_unicode_escape_with_multibyte_tail_errors_without_panic() {
+        let bytes = b"\"\\ua\xc3\xa9\xc3\xa9\"";
+        assert!(parse(bytes).is_err());
+        assert!(parse(b"\"\\u12G4\"").is_err());
+    }
+
+    #[test]
+    fn duplicate_object_keys_collapse_to_last_value() {
+        let value = parse_text("{\"a\": 1, \"b\": 2, \"a\": 3}");
+        assert_eq!(value.get("a"), Some(&Value::Number(3.0)));
+        assert_eq!(value.object_keys().collect::<Vec<_>>(), ["a", "b"]);
+        let mut root = value;
+        root.set("a", Value::Number(4.0));
+        assert_eq!(root.get("a"), Some(&Value::Number(4.0)));
+        assert_eq!(root.object_keys().count(), 2);
     }
 }

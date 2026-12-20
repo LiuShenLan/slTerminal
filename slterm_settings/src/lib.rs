@@ -148,7 +148,10 @@ impl RawSettings {
 
     /// 通过字段校验的有限数值。
     pub fn f32(&self, key: &str) -> Option<f32> {
-        self.valid_value(key)?.as_f64().map(|number| number as f32)
+        self.valid_value(key)?
+            .as_f64()
+            .map(|number| number as f32)
+            .filter(|projected| projected.is_finite())
     }
 
     /// 通过字段校验的非负整数。
