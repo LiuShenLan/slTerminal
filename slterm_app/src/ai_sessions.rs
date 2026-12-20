@@ -146,7 +146,7 @@ const fn adapter_kind(adapter: HistoryAdapter) -> AgentKind {
     }
 }
 
-fn scan_adapter(home: &Path, adapter: HistoryAdapter) -> Vec<AiSession> {
+fn scan_adapter(home: &Path, adapter: HistoryAdapter) -> (Vec<AiSession>, bool) {
     match adapter {
         HistoryAdapter::Claude => scan_claude(home),
         HistoryAdapter::Codex => scan_codex(home),
@@ -155,8 +155,11 @@ fn scan_adapter(home: &Path, adapter: HistoryAdapter) -> Vec<AiSession> {
 
 pub(crate) fn scan_at(home: &Path, limit: usize) -> HistoryScan {
     let mut all = Vec::new();
+    let mut failed = false;
     for adapter in history_adapters() {
-        all.extend(scan_adapter(home, adapter));
+        let (mut sessions, adapter_failed) = scan_adapter(home, adapter);
+        failed |= adapter_failed;
+        all.append(&mut sessions);
     }
     all.sort_by_key(|session| std::cmp::Reverse(session.modified));
     let truncated = all.len() > limit;
@@ -179,7 +182,7 @@ pub(crate) fn scan_at(home: &Path, limit: usize) -> HistoryScan {
     HistoryScan {
         sessions: all,
         truncated,
-        failed: false,
+        failed,
     }
 }
 
@@ -287,18 +290,42 @@ pub(crate) fn watch_dir(home: &Path, adapter: HistoryAdapter) -> std::path::Path
 }
 
 /// `~/.claude/projects/<编码目录>/<uuid>.jsonl`,一个文件一个会话。
-fn scan_claude(home: &Path) -> Vec<AiSession> {
+fn scan_claude(home: &Path) -> (Vec<AiSession>, bool) {
     let root = watch_dir(home, HistoryAdapter::Claude);
-    let Ok(projects) = std::fs::read_dir(root) else {
-        return Vec::new();
+    let projects = match std::fs::read_dir(root) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return (Vec::new(), false);
+        }
+        Err(_) => return (Vec::new(), true),
     };
     let mut out = Vec::new();
-    for project in projects.flatten() {
-        let project_label = project.file_name().to_string_lossy().into_owned();
-        let Ok(files) = std::fs::read_dir(project.path()) else {
-            continue;
+    let mut failed = false;
+    for project in projects {
+        let project = match project {
+            Ok(project) => project,
+            Err(_) => {
+                failed = true;
+                continue;
+            }
         };
-        for file in files.flatten() {
+        let project_label = project.file_name().to_string_lossy().into_owned();
+        let files = match std::fs::read_dir(project.path()) {
+            Ok(files) => files,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(_) => {
+                failed = true;
+                continue;
+            }
+        };
+        for file in files {
+            let file = match file {
+                Ok(file) => file,
+                Err(_) => {
+                    failed = true;
+                    continue;
+                }
+            };
             let path = file.path();
             if path
                 .extension()
@@ -324,20 +351,33 @@ fn scan_claude(home: &Path) -> Vec<AiSession> {
             });
         }
     }
-    out
+    (out, failed)
 }
 
 /// `~/.codex/sessions/YYYY/MM/DD/rollout-<时间戳>-<uuid>.jsonl`。
-fn scan_codex(home: &Path) -> Vec<AiSession> {
+fn scan_codex(home: &Path) -> (Vec<AiSession>, bool) {
     let root = watch_dir(home, HistoryAdapter::Codex);
     let mut out = Vec::new();
+    let mut failed = false;
     // 目录按年/月/日三层嵌套;有限深度的手写递归比引一个 walkdir 轻。
     let mut stack = vec![(root, 0u8)];
     while let Some((dir, depth)) = stack.pop() {
-        let Ok(entries) = std::fs::read_dir(dir) else {
-            continue;
+        let entries = match std::fs::read_dir(&dir) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(_) => {
+                failed = true;
+                continue;
+            }
         };
-        for entry in entries.flatten() {
+        for entry in entries {
+            let entry = match entry {
+                Ok(entry) => entry,
+                Err(_) => {
+                    failed = true;
+                    continue;
+                }
+            };
             let path = entry.path();
             if path.is_dir() {
                 if depth < 4 {
@@ -370,7 +410,7 @@ fn scan_codex(home: &Path) -> Vec<AiSession> {
             });
         }
     }
-    out
+    (out, failed)
 }
 
 fn read_head(path: &Path, limit: usize) -> std::io::Result<String> {
@@ -1028,5 +1068,39 @@ mod session_scan_tests {
             "扫描不得写死兜底标题：{:?}",
             session.title
         );
+    }
+
+    /// 会话来源目录不存在属于空列表；目录不可读（含根被普通文件占用）标记失败，
+    /// 且失败不得丢弃其他来源已扫描到的会话。
+    #[test]
+    fn history_scan_distinguishes_missing_roots_from_unreadable_roots() {
+        let missing = tempfile::tempdir().unwrap();
+        let empty = scan_at(&missing.path().join("home"), 8);
+        assert!(empty.sessions.is_empty());
+        assert!(!empty.failed, "目录不存在不是扫描失败");
+
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        let claude = home.join(".claude").join("projects").join("D--project");
+        std::fs::create_dir_all(&claude).unwrap();
+        std::fs::write(
+            claude.join("readable.jsonl"),
+            "{\"type\":\"summary\",\"summary\":\"保留\"}\n",
+        )
+        .unwrap();
+        std::fs::create_dir_all(home.join(".codex")).unwrap();
+        std::fs::write(home.join(".codex").join("sessions"), b"not a directory").unwrap();
+        let partial = scan_at(&home, 8);
+        assert!(partial.failed, "不可读的 Codex 会话根必须标记扫描失败");
+        assert_eq!(partial.sessions.len(), 1, "失败不得丢弃其他来源结果");
+        assert_eq!(partial.sessions[0].id, "readable");
+
+        let claude_root_file = tempfile::tempdir().unwrap();
+        let home = claude_root_file.path().join("home");
+        std::fs::create_dir_all(home.join(".claude")).unwrap();
+        std::fs::write(home.join(".claude").join("projects"), b"not a directory").unwrap();
+        let unreadable = scan_at(&home, 8);
+        assert!(unreadable.failed, "不可读的 Claude 会话根必须标记扫描失败");
+        assert!(unreadable.sessions.is_empty());
     }
 }

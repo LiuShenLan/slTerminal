@@ -1424,6 +1424,7 @@ impl AppRoot {
             root.settings.values(),
             &std::collections::BTreeSet::new(),
         );
+        root.start_agent_hook_alias_cache(cx);
         root.reconcile_fs_watch();
         root.reconcile_split_dividers(cx);
         root.reconcile_tab_scrolls(None);

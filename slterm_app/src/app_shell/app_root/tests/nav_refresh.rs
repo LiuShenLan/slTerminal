@@ -92,6 +92,26 @@ fn history_renders_loading_failure_retry_and_truncation_states(cx: &mut TestAppC
     );
 }
 
+/// 真实扫描源不可读时必须进入失败态，而不是渲染「没有历史会话」空态。
+#[gpui::test]
+fn history_unreadable_source_enters_failed_state(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path().join("home");
+    std::fs::create_dir_all(home.join(".claude")).unwrap();
+    std::fs::write(home.join(".claude").join("projects"), b"not a directory").unwrap();
+    let (root, mut window, _) = open_root(cx);
+    root.update(cx, |root, _| root.set_session_home_for_test(home));
+    let view = open_agent_history(&root, &mut window, cx);
+    pump(&mut window, cx);
+    assert_eq!(history_state(&view, cx), HistoryScanState::Failed);
+    assert!(window.debug_bounds("agent-history-load-failed").is_some());
+    assert!(window.debug_bounds("agent-history-retry").is_some());
+    assert!(
+        window.debug_bounds("agent-history-empty").is_none(),
+        "扫描失败不得伪装为空历史"
+    );
+}
+
 /// 头部刷新按钮与 F5 命令都开启新扫描代次。
 #[gpui::test]
 fn history_refresh_button_and_command_start_a_new_scan(cx: &mut TestAppContext) {

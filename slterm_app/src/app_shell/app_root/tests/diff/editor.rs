@@ -810,7 +810,11 @@ fn git_init_repository(repository: &std::path::Path, files: &[(&str, &str)]) {
         &["config", "user.email", "slterm-test@example.invalid"],
     );
     for (name, content) in files {
-        std::fs::write(repository.join(name), content).unwrap();
+        let path = repository.join(name);
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).unwrap();
+        }
+        std::fs::write(path, content).unwrap();
     }
     let mut add = vec!["add", "--"];
     add.extend(files.iter().map(|(name, _)| *name));
@@ -878,6 +882,36 @@ fn diff_binding_head_path(
             })
             .expect("必须打开 Diff 面板")
     })
+}
+
+/// 项目根是仓库子目录时，Editor Git 行标必须与 Commit 共用含 RepoRoot 的只读授权。
+#[gpui::test]
+fn editor_git_marks_work_when_project_root_is_repository_subdirectory(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let repository = temp.path().join("repo");
+    git_init_repository(&repository, &[("src/app.rs", "line1\nline2\nline3\n")]);
+    let project = repository.join("src");
+    let (root, mut window, _) = open_root(cx);
+    add_project(&root, &mut window, PROJECT_A, project.to_str().unwrap());
+    let file = CanonicalPath::new(dunce::canonicalize(project.join("app.rs")).unwrap()).unwrap();
+    super::documents::open_document(&root, &mut window, PROJECT_A, GROUP_A, file);
+    let editor = root.read_with(cx, |root, cx| {
+        root.projects[&project_id(PROJECT_A)]
+            .read(cx)
+            .panels
+            .values()
+            .find_map(|panel| panel.editor().cloned())
+            .unwrap()
+    });
+
+    replace_editor_text(&editor, &mut window, "line1\nchanged\nline3\n");
+    let line = wait_for_editor_git_marks(&editor, &mut window, cx);
+    assert_eq!(line, 1, "子目录项目必须取得真实差分行标");
+    let marks = editor.read_with(cx, |view, _| view.git_marks_for_test());
+    assert!(
+        marks.contains(&(1, crate::app_shell::text_view::GitMarkKind::Modified)),
+        "行标语义必须来自真实 HEAD 差分: {marks:?}"
+    );
 }
 
 /// 外部改名后 Editor Git 行标与点击打开的 Diff 绑定必须采用新位置。

@@ -15,20 +15,27 @@ use crate::error::AppError;
 /// limit 缺失/为 0/不可解析 → None(该窗口失败)。
 /// 实证(2026-08 实测 + 社区审计):remaining 恒在、used 可缺——used 优先下,
 /// remaining 恒在保证换算回退必成功;used 不可解析等同缺失(落换算回退)。
+fn parse_finite(value: &str) -> Option<f64> {
+    value
+        .parse::<f64>()
+        .ok()
+        .filter(|number| number.is_finite())
+}
+
 fn used_percent(used: Option<&str>, remaining: Option<&str>, limit: Option<&str>) -> Option<u8> {
-    let limit: f64 = limit?.parse().ok()?;
+    let limit = parse_finite(limit?)?;
     if limit <= 0.0 {
         return None;
     }
-    if let Some(used) = used.and_then(|value| value.parse::<f64>().ok()) {
-        return Some((used / limit * 100.0).round().clamp(0.0, 100.0) as u8);
+    if let Some(used) = used.and_then(parse_finite) {
+        let percent = (used / limit * 100.0).round().clamp(0.0, 100.0);
+        return percent.is_finite().then_some(percent as u8);
     }
-    let remaining: f64 = remaining?.parse().ok()?;
-    Some(
-        ((limit - remaining) / limit * 100.0)
-            .round()
-            .clamp(0.0, 100.0) as u8,
-    )
+    let remaining = parse_finite(remaining?)?;
+    let percent = ((limit - remaining) / limit * 100.0)
+        .round()
+        .clamp(0.0, 100.0);
+    percent.is_finite().then_some(percent as u8)
 }
 
 /// 单窗口解析:detail 内 used/limit/remaining/resetTime 直接取值(实证:5h 窗
@@ -63,7 +70,7 @@ pub(crate) fn parse_kimi_usages(body: &serde_json::Value) -> Result<PlanBalanceI
         .get("totalQuota")
         .and_then(|quota| quota.get("remaining"))
         .and_then(|value| value.as_str())
-        .and_then(|value| value.parse::<f64>().ok())
+        .and_then(parse_finite)
         .is_some_and(|remaining| remaining <= 0.0);
     if frozen {
         return Ok(PlanBalanceInfo {
@@ -554,5 +561,55 @@ mod kimi_tests {
         }"#;
         let windows = parse(json).expect("应解析成功").windows.expect("双窗");
         assert_eq!(windows.five_hour.used_percent, 100, "105% → clamp 100");
+    }
+
+    /// 非有限数值不得经浮点饱和伪装为 0%/100%；任一窗口非法即整体失败。
+    #[test]
+    fn parse_non_finite_numeric_fields_fail_instead_of_fabricating_percentages() {
+        for invalid in ["NaN", "inf", "-inf", "infinity", ""] {
+            let five_hour_limit = format!(
+                r#"{{"usage":{{"limit":"100","used":"1"}},"limits":[{{"window":{{"duration":300,"timeUnit":"TIME_UNIT_MINUTE"}},"detail":{{"limit":"{invalid}","used":"5","remaining":"50"}}}}]}}"#
+            );
+            assert!(
+                parse(&five_hour_limit).is_err(),
+                "5h limit={invalid} 必须失败"
+            );
+            let seven_day_limit = format!(
+                r#"{{"usage":{{"limit":"{invalid}","used":"1"}},"limits":[{{"window":{{"duration":300,"timeUnit":"TIME_UNIT_MINUTE"}},"detail":{{"limit":"100","used":"5"}}}}]}}"#
+            );
+            assert!(
+                parse(&seven_day_limit).is_err(),
+                "7d limit={invalid} 必须失败"
+            );
+            let missing_used_remaining = format!(
+                r#"{{"usage":{{"limit":"100","remaining":"{invalid}"}},"limits":[{{"window":{{"duration":300,"timeUnit":"TIME_UNIT_MINUTE"}},"detail":{{"limit":"100","used":"5"}}}}]}}"#
+            );
+            assert!(
+                parse(&missing_used_remaining).is_err(),
+                "remaining={invalid} 且缺 used 必须失败"
+            );
+            let used_nan = format!(
+                r#"{{"usage":{{"limit":"100","used":"{invalid}","remaining":"50"}},"limits":[{{"window":{{"duration":300,"timeUnit":"TIME_UNIT_MINUTE"}},"detail":{{"limit":"100","used":"{invalid}","remaining":"50"}}}}]}}"#
+            );
+            let parsed = parse(&used_nan).expect("used 非法等同缺失，remaining 换算仍有效");
+            assert_eq!(
+                parsed.windows.unwrap().five_hour.used_percent,
+                50,
+                "used={invalid} 必须回退 remaining 换算而非伪造 0%"
+            );
+        }
+    }
+
+    /// 冻结判定同样只接受有限数值；NaN/inf 不得被视为冻结态。
+    #[test]
+    fn parse_non_finite_total_quota_remaining_is_not_frozen() {
+        for invalid in ["NaN", "inf", "-inf"] {
+            let json = format!(
+                r#"{{"totalQuota":{{"remaining":"{invalid}"}},"usage":{{"limit":"100","used":"25"}},"limits":[{{"window":{{"duration":300,"timeUnit":"TIME_UNIT_MINUTE"}},"detail":{{"limit":"100","used":"5"}}}}]}}"#
+            );
+            let outcome = parse(&json).expect("窗口合法时非有限冻结值仍按非冻结解析");
+            assert!(!outcome.frozen, "remaining={invalid} 不得判冻结");
+            assert_eq!(outcome.windows.unwrap().seven_day.used_percent, 25);
+        }
     }
 }

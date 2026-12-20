@@ -98,10 +98,10 @@ pub struct Detection {
 
 // ─── 声明式屏幕规则引擎 ──────────────────────────────────────────────────
 //
-// 规则由 20 份厂商 TOML + `_shared.toml` 兜底组成,随仓为资源;用户覆盖写
-// 数据目录的 `agent-detection/<slug>.toml`,按文件 mtime 节流(≤2s)热加载,
-// 运行中调参不必重启。规则匹配是 AND 语义(`not` 取反、`any` 析取),同优先级
-// 保留先声明者;本地规则排在共享规则之前。
+// 规则由 20 份厂商 TOML + `_shared.toml` 兜底组成,其余注册 CLI 只继承共享
+// 规则;随仓为资源。用户覆盖写数据目录的 `agent-detection/<slug>.toml`,按
+// 文件 mtime 节流(≤2s)热加载,运行中调参不必重启。规则匹配是 AND 语义
+// (`not` 取反、`any` 析取),同优先级保留先声明者;本地规则排在共享规则之前。
 
 /// 单厂商规则清单。
 #[derive(Debug, Deserialize, Clone)]
@@ -295,14 +295,25 @@ fn cache() -> &'static RwLock<Cache> {
 }
 
 fn build_cache() -> HashMap<AgentKind, CompiledManifest> {
-    BUNDLED
-        .iter()
-        .map(|(agent, source)| {
-            let path = override_path(*agent);
+    AgentKind::ALL
+        .into_iter()
+        .map(|agent| {
+            let path = override_path(agent);
             let disk_mtime = modified(&path);
-            let bundled = compile_manifest(source, disk_mtime).unwrap_or_else(|error| {
-                panic!("bundled {} agent rules are invalid: {error}", agent.slug())
-            });
+            let bundled_source = BUNDLED
+                .iter()
+                .find_map(|(bundled, source)| (*bundled == agent).then_some(*source));
+            let bundled = match bundled_source {
+                Some(source) => compile_manifest(source, disk_mtime).unwrap_or_else(|error| {
+                    panic!("bundled {} agent rules are invalid: {error}", agent.slug())
+                }),
+                None => compile_default_manifest(agent, disk_mtime).unwrap_or_else(|error| {
+                    panic!(
+                        "bundled {} agent shared rules are invalid: {error}",
+                        agent.slug()
+                    )
+                }),
+            };
             let loaded = std::fs::read_to_string(&path)
                 .ok()
                 .and_then(|text| {
@@ -313,7 +324,7 @@ fn build_cache() -> HashMap<AgentKind, CompiledManifest> {
                         .ok()
                 })
                 .filter(|loaded| {
-                    let matches = manifest_matches(&loaded.manifest, *agent);
+                    let matches = manifest_matches(&loaded.manifest, agent);
                     if !matches {
                         log::warn!(
                             "agent detection: ignored {} because id {} does not match {}",
@@ -325,7 +336,7 @@ fn build_cache() -> HashMap<AgentKind, CompiledManifest> {
                     matches
                 })
                 .unwrap_or(bundled);
-            (*agent, loaded)
+            (agent, loaded)
         })
         .collect()
 }
@@ -355,12 +366,12 @@ fn refresh_overrides_if_needed() {
         return;
     }
     guard.last_override_scan = Instant::now();
-    let changed = BUNDLED.iter().any(|(agent, _)| {
-        let path = override_path(*agent);
+    let changed = AgentKind::ALL.into_iter().any(|agent| {
+        let path = override_path(agent);
         let disk_mtime = modified(&path);
         guard
             .manifests
-            .get(agent)
+            .get(&agent)
             .is_none_or(|loaded| loaded.override_mtime != disk_mtime)
     });
     if changed {
@@ -429,9 +440,37 @@ fn compile_manifest(
     source: &str,
     override_mtime: Option<SystemTime>,
 ) -> Result<CompiledManifest, String> {
-    let mut manifest: Manifest = toml::from_str(source).map_err(|error| error.to_string())?;
-    if manifest.rules.is_empty() || manifest.rules.len() > 64 {
-        return Err("manifest must contain 1..=64 rules".to_owned());
+    let manifest: Manifest = toml::from_str(source).map_err(|error| error.to_string())?;
+    compile_parsed_manifest(manifest, override_mtime)
+}
+
+/// 无厂商专属 TOML 的注册 CLI：共享规则仍须对其可达。
+fn compile_default_manifest(
+    agent: AgentKind,
+    override_mtime: Option<SystemTime>,
+) -> Result<CompiledManifest, String> {
+    compile_parsed_manifest(
+        Manifest {
+            id: agent.slug().to_owned(),
+            aliases: agent
+                .aliases()
+                .iter()
+                .map(|alias| (*alias).to_owned())
+                .collect(),
+            identity: Vec::new(),
+            shared_rule_region: None,
+            rules: Vec::new(),
+        },
+        override_mtime,
+    )
+}
+
+fn compile_parsed_manifest(
+    mut manifest: Manifest,
+    override_mtime: Option<SystemTime>,
+) -> Result<CompiledManifest, String> {
+    if manifest.rules.len() > 64 {
+        return Err("manifest must contain at most 64 rules".to_owned());
     }
     // 共享骨架并入每一份 manifest——bundled 与用户覆盖一视同仁,装了新 CLI
     // 或改了本地规则都自动带上中断提示判据。理由见 _shared.toml 顶部:
@@ -711,6 +750,63 @@ mod screen_rules_tests {
                 agent.slug()
             );
         }
+    }
+
+    /// 规则缓存必须覆盖全部封闭 AgentKind：缺厂商 TOML 的 CLI 仍经共享规则与
+    /// 用户覆盖可达，持久化存储与探测入口不得对任何成员返回 None。
+    #[test]
+    fn screen_rule_cache_covers_every_agent_kind() {
+        let guard = cache().read().expect("规则缓存");
+        assert_eq!(
+            guard.manifests.len(),
+            AgentKind::ALL.len(),
+            "规则缓存必须覆盖 27 个 AgentKind"
+        );
+        for agent in AgentKind::ALL {
+            assert!(
+                guard.manifests.contains_key(&agent),
+                "{} 缺少规则清单",
+                agent.slug()
+            );
+        }
+        drop(guard);
+
+        let working = "some output\n────────\n> \n  esc to interrupt · ? for shortcuts";
+        for agent in AgentKind::ALL {
+            assert!(
+                detect(agent.slug(), working).is_some(),
+                "{} 必须能命中共享规则",
+                agent.slug()
+            );
+            let path = override_path(agent);
+            assert!(
+                path.ends_with(format!("agent-detection/{}.toml", agent.slug())),
+                "覆盖路径必须对 {} 可达: {}",
+                agent.slug(),
+                path.display()
+            );
+        }
+
+        let override_source = r#"id = 'aider'
+aliases = ['aider-chat']
+[[rules]]
+id = 'custom_aider'
+state = 'working'
+contains = ['Custom Banner']
+"#;
+        let override_manifest = compile_manifest(override_source, None).expect("覆盖清单可加载");
+        assert!(manifest_matches(
+            &override_manifest.manifest,
+            AgentKind::Aider
+        ));
+        assert!(
+            override_manifest
+                .manifest
+                .rules
+                .iter()
+                .any(|rule| rule.id == "custom_aider"),
+            "规则清单必须包含用户覆盖规则"
+        );
     }
 
     #[test]

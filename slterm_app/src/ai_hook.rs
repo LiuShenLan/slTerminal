@@ -42,8 +42,7 @@ static MANAGED_CLI_CANONICAL_KEYS: OnceLock<Mutex<BTreeMap<String, String>>> = O
 
 fn managed_cli_key(path: &Path) -> String {
     // 纯词法归一：前台能力查询不得触发文件系统规范化 I/O。
-    let text = path.to_string_lossy().replace('/', "\\");
-    text.to_lowercase()
+    slterm_path::lexical_key(path)
 }
 
 /// 全部可能受保护的 CLI 配置路径（供后台别名缓存）。
@@ -176,8 +175,15 @@ fn is_helper_executable(value: &str) -> bool {
             .is_some_and(u8::is_ascii_alphabetic)
             && value.as_bytes().get(1) == Some(&b':')
             && matches!(value.as_bytes().get(2), Some(b'/' | b'\\')));
+    // cmd / PowerShell 即使双引号内仍会解释 `%`、`$`、反引号、`!` 等展开与
+    // 转义语法;任何元字符都意味着命令不是安装器产生的纯路径调用。
+    const SHELL_META: &[char] = &[
+        '"', '\'', '\r', '\n', '\0', '%', '$', '`', '^', '!', '&', '|', '<', '>', ';', '(', ')',
+        '{', '}',
+    ];
     (value == filename || absolute)
-        && !value.contains(['"', '\r', '\n', '\0'])
+        && !value.chars().any(char::is_control)
+        && !value.contains(SHELL_META)
         && ["slterm-hook.exe", "slterm-hook"]
             .iter()
             .any(|name| filename.eq_ignore_ascii_case(name))
@@ -204,7 +210,9 @@ fn is_helper_shell_command(command: &str, source: &str) -> bool {
         quoted
     } else {
         if path.chars().any(char::is_whitespace)
-            || path.contains(['"', '\'', ';', '&', '|', '<', '>'])
+            || path.contains([
+                '"', '\'', ';', '&', '|', '<', '>', '%', '$', '`', '^', '!', '(', ')', '{', '}',
+            ])
         {
             return false;
         }
@@ -250,11 +258,25 @@ mod ownership_tests {
             "'C:\\slTerminal\\slterm-hook.exe' claude",
             r#"C:\slTerminal\slterm-hook.exe claude | more"#,
             r#"C:\slTerminal\other-hook.exe claude"#,
+            r#""C:\dir\%USERPROFILE%\slterm-hook.exe" claude"#,
+            r#""C:\dir\$env:TEMP\slterm-hook.exe" claude"#,
+            "\"C:\\dir\\`whoami\\slterm-hook.exe\" claude",
+            r#""C:\dir\!PATH!\slterm-hook.exe" claude"#,
+            r#""C:\dir\^calc\slterm-hook.exe" claude"#,
+            r#""C:\dir\(x)\slterm-hook.exe" claude"#,
+            r#""C:\dir\{a}\slterm-hook.exe" claude"#,
         ] {
             assert!(!is_helper_shell_command(command, "claude"), "{command}");
         }
         assert!(is_helper_executable(r"C:\slTerminal\SLTERM-HOOK.EXE"));
         assert!(!is_helper_executable("slterm-hook.exe; calc"));
+        assert!(!is_helper_executable(
+            r"C:\dir\%USERPROFILE%\slterm-hook.exe"
+        ));
+        assert!(!is_helper_executable(r"C:\dir\$env:x\slterm-hook.exe"));
+        assert!(!is_helper_executable("C:\\dir\\`x\\slterm-hook.exe"));
+        assert!(!is_helper_executable(r"C:\dir\!PATH!\slterm-hook.exe"));
+        assert!(!is_helper_executable(r"C:\dir\^x\slterm-hook.exe"));
         assert!(contains_helper(
             "--previous-notify C:/x/slterm-hook.exe codex"
         ));
@@ -401,6 +423,75 @@ mod managed_cli_config_tests {
             Some(old) => unsafe { std::env::set_var("CLAUDE_CONFIG_DIR", old) },
             None => unsafe { std::env::remove_var("CLAUDE_CONFIG_DIR") },
         }
+        let _ = std::fs::remove_dir(&alias);
+        set_managed_cli_configs_for_test(&[]);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn managed_cli_config_stays_protected_after_file_is_created_later() {
+        use slterm_settings::AgentHook;
+
+        struct EnvRestore(Option<std::ffi::OsString>);
+        impl Drop for EnvRestore {
+            fn drop(&mut self) {
+                match self.0.take() {
+                    Some(value) => unsafe { std::env::set_var("CLAUDE_CONFIG_DIR", value) },
+                    None => unsafe { std::env::remove_var("CLAUDE_CONFIG_DIR") },
+                }
+            }
+        }
+
+        let temp = tempfile::tempdir().unwrap();
+        let real = temp.path().join("real-claude-missing");
+        let alias = temp.path().join("alias-claude-missing");
+        std::fs::create_dir_all(&real).unwrap();
+        let status = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(&alias)
+            .arg(&real)
+            .status()
+            .expect("调用 cmd 创建 junction");
+        assert!(status.success(), "Windows 必须能创建临时目录 junction");
+        let _restore = EnvRestore(std::env::var_os("CLAUDE_CONFIG_DIR"));
+        unsafe { std::env::set_var("CLAUDE_CONFIG_DIR", &alias) };
+
+        let alias_config = alias.join("settings.json");
+        let canonical_config = real.join("settings.json");
+        assert!(!canonical_config.exists());
+        cache_managed_cli_canonical_keys(std::slice::from_ref(&alias_config));
+        let enabled = slterm_settings::RawSettings::from_json_bytes(
+            br#"{"agent_hooks":{"slterm_ai_hooks":false,"slterm_ai_hooks_claude":true}}"#,
+        );
+        refresh_managed_cli_configs(&enabled, &BTreeSet::new());
+        assert!(is_managed_cli_config(&alias_config));
+        assert!(
+            is_managed_cli_config(&canonical_config),
+            "文件尚未创建时规范别名也必须进入保护集"
+        );
+
+        std::fs::write(&canonical_config, "{}").unwrap();
+        assert!(
+            is_managed_cli_config(&canonical_config),
+            "文件创建后保护不得失效"
+        );
+        let alternate_spelling = std::path::PathBuf::from(
+            canonical_config
+                .to_string_lossy()
+                .replace('\\', "/")
+                .to_uppercase(),
+        );
+        assert!(
+            is_managed_cli_config(&alternate_spelling),
+            "同路径不同拼写必须命中保护集"
+        );
+        refresh_managed_cli_configs(&enabled, &BTreeSet::from([AgentHook::Claude]));
+        assert!(is_managed_cli_config(&canonical_config));
+        let disabled = slterm_settings::RawSettings::from_json_bytes(
+            br#"{"agent_hooks":{"slterm_ai_hooks":false,"slterm_ai_hooks_claude":false}}"#,
+        );
+        refresh_managed_cli_configs(&disabled, &BTreeSet::new());
+        assert!(!is_managed_cli_config(&canonical_config));
         let _ = std::fs::remove_dir(&alias);
         set_managed_cli_configs_for_test(&[]);
     }

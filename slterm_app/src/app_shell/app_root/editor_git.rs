@@ -107,12 +107,16 @@ impl AppRoot {
         else {
             return;
         };
-        let grants = self.document_read_grants(document_id);
+        let document_grants = self.document_read_grants(document_id);
         let git = self.git.clone();
         let executor = cx.background_executor().clone();
         let authorization_generation = crate::app_shell::authorization::current_generation();
         let load = executor.spawn(async move {
             let snapshot = (|| {
+                // 与 Commit/状态读取同源：先为项目根发现并补入 RepoRoot 只读授权，
+                // 项目根是仓库子目录时绑定与 GitShow 才可通过真实路径复核。
+                let mut grants = document_grants;
+                grants.extend(super::explorer::status_grants(&project_root).ok()?);
                 let (binding, head) = if refresh_head {
                     let binding = git
                         .diff_binding_for_path(

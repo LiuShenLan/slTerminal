@@ -239,6 +239,8 @@ pub(crate) fn build_agent_root_registry_with_capabilities(
         crate::platform::project_paths::SystemProjectPathResolver,
     ));
     for dir in dirs {
+        // 内置身份无论目录是否存在都保留全局唯一性，自定义根不得复用。
+        registry.reserve_builtin_identity(dir.root_id);
         if !dir.exists {
             // 缺失目录保留展示占位，但不参与真实目录查重或授权。
             continue;
@@ -320,7 +322,9 @@ pub(crate) fn validate_agent_roots_tolerant(
         crate::platform::project_paths::SystemProjectPathResolver,
     ));
     for dir in dirs {
-        // 存在性每次重新解析，不能信任扫描时的 `exists` 布尔快照。
+        // 存在性每次重新解析，不能信任扫描时的 `exists` 布尔快照；
+        // 身份保留不依赖目录是否可解析或是否存在。
+        registry.reserve_builtin_identity(dir.root_id);
         let Ok(lexical) = CanonicalPath::new(dir.path.clone()) else {
             continue;
         };
@@ -439,6 +443,8 @@ pub(crate) fn agent_grants_for_path(
 pub(crate) struct AgentRootRegistry {
     resolver: Arc<dyn ProjectPathResolver>,
     builtin: Vec<(AgentRootId, String, CanonicalPath)>,
+    /// 全部内置身份（含目录缺失者），自定义根在任何入口都无法复用。
+    builtin_ids: std::collections::BTreeSet<AgentRootId>,
     builtin_writes: std::collections::BTreeMap<AgentRootId, bool>,
     roots: Vec<(AgentRoot, CanonicalPath)>,
 }
@@ -448,9 +454,15 @@ impl AgentRootRegistry {
         Self {
             resolver,
             builtin: Vec::new(),
+            builtin_ids: std::collections::BTreeSet::new(),
             builtin_writes: std::collections::BTreeMap::new(),
             roots: Vec::new(),
         }
+    }
+
+    /// 预保留内置身份；目录缺失时依然占用身份，自定义根不得注册同 id。
+    pub(crate) fn reserve_builtin_identity(&mut self, id: AgentRootId) {
+        self.builtin_ids.insert(id);
     }
 
     /// 登记内置根的真实目录；同样参与查重，但不可删除或改路径。
@@ -460,14 +472,15 @@ impl AgentRootRegistry {
         name: String,
         lexical: &CanonicalPath,
     ) -> Result<CanonicalPath, AgentRootRegistryError> {
-        let real = self.resolve(lexical)?;
-        if let Some((_, _, existing)) = self.builtin.iter().find(|(_, _, path)| *path == real) {
-            return Ok(existing.clone());
-        }
         if self.builtin.iter().any(|(existing, _, _)| *existing == id)
             || self.roots.iter().any(|(root, _)| root.id() == id)
         {
             return Err(AgentRootRegistryError::DuplicateIdentity);
+        }
+        self.builtin_ids.insert(id);
+        let real = self.resolve(lexical)?;
+        if let Some((_, _, existing)) = self.builtin.iter().find(|(_, _, path)| *path == real) {
+            return Ok(existing.clone());
         }
         if self.find_owner(&real).is_some() {
             return Err(AgentRootRegistryError::DuplicateBuiltin);
@@ -564,6 +577,9 @@ impl AgentRootRegistry {
         if self.overlaps_builtin(&real) {
             return Err(AgentRootRegistryError::DuplicateBuiltin);
         }
+        // 改路径重置为只读：能力必须由用户在新路径上显式重新开启。
+        let new_root =
+            new_root.with_capabilities(slterm_settings::AgentRootCapabilities::READ_ONLY);
         let registered = new_root.id();
         self.roots[index] = (new_root, real);
         Ok(AgentRootPathChange {
@@ -706,6 +722,7 @@ impl AgentRootRegistry {
     fn contains_identity(&self, id: AgentRootId) -> bool {
         self.roots.iter().any(|(root, _)| root.id() == id)
             || self.builtin.iter().any(|(builtin, _, _)| *builtin == id)
+            || self.builtin_ids.contains(&id)
     }
 }
 
@@ -1445,6 +1462,106 @@ mod tests {
         assert_eq!(
             registry.real_path(id(3)).unwrap().as_path(),
             dunce::canonicalize(&second).unwrap()
+        );
+
+        // 调用方传入带写/终端能力的新根时，服务自身仍必须重置为只读。
+        let third = temp.path().join("third");
+        std::fs::create_dir(&third).unwrap();
+        let writable = AgentRoot::custom(
+            id(4),
+            "根 4".to_owned(),
+            third.to_string_lossy().into_owned(),
+        )
+        .unwrap()
+        .with_capabilities(slterm_settings::AgentRootCapabilities {
+            write: true,
+            terminal: true,
+        });
+        registry
+            .change_path(id(3), writable, &CanonicalPath::new(&third).unwrap())
+            .unwrap();
+        let reset = registry.find(id(4)).unwrap();
+        assert!(!reset.capabilities().allows_write());
+        assert!(!reset.capabilities().allows_terminal());
+        assert_eq!(
+            reset.capabilities(),
+            slterm_settings::AgentRootCapabilities::READ_ONLY
+        );
+    }
+
+    /// 自定义根不得复用内置根身份：内置目录存在与缺失时都必须拒绝。
+    #[test]
+    fn custom_roots_cannot_reuse_builtin_identities() {
+        let temp = tempfile::tempdir().unwrap();
+        let builtin_dir = temp.path().join("builtin");
+        let custom_dir = temp.path().join("custom");
+        let missing_builtin_dir = temp.path().join("missing-builtin");
+        std::fs::create_dir(&builtin_dir).unwrap();
+        std::fs::create_dir(&custom_dir).unwrap();
+        let present = crate::agent_dirs::AgentGlobalDir {
+            cli_id: "claude".to_owned(),
+            root_id: id(9),
+            display_name: "内置".to_owned(),
+            path: builtin_dir,
+            exists: true,
+        };
+        let missing = crate::agent_dirs::AgentGlobalDir {
+            cli_id: "codex".to_owned(),
+            root_id: id(8),
+            display_name: "缺失内置".to_owned(),
+            path: missing_builtin_dir,
+            exists: false,
+        };
+
+        let duplicate_present = AgentRoot::custom(
+            id(9),
+            "冲突".to_owned(),
+            custom_dir.to_string_lossy().into_owned(),
+        )
+        .unwrap();
+        let (registry, unresolved, _) =
+            build_agent_root_registry(std::slice::from_ref(&present), &[duplicate_present]);
+        assert_eq!(registry.builtin_roots().count(), 1);
+        assert!(registry.custom_roots().next().is_none());
+        assert_eq!(unresolved.len(), 1);
+        assert_eq!(unresolved[0].id(), Some(id(9)));
+
+        let duplicate_missing = AgentRoot::custom(
+            id(8),
+            "复用缺失内置".to_owned(),
+            custom_dir.to_string_lossy().into_owned(),
+        )
+        .unwrap();
+        let (registry, unresolved, missing_roots) =
+            build_agent_root_registry(&[present.clone(), missing], &[duplicate_missing]);
+        assert_eq!(registry.builtin_roots().count(), 1);
+        assert!(registry.custom_roots().next().is_none());
+        assert_eq!(unresolved.len(), 1);
+        assert_eq!(unresolved[0].id(), Some(id(8)));
+        assert!(missing_roots.is_empty());
+
+        let candidate = AgentRoot::custom(
+            id(8),
+            "候选".to_owned(),
+            custom_dir.to_string_lossy().into_owned(),
+        )
+        .unwrap();
+        assert!(
+            validate_agent_roots(
+                &[
+                    present,
+                    crate::agent_dirs::AgentGlobalDir {
+                        cli_id: "codex".to_owned(),
+                        root_id: id(8),
+                        display_name: "缺失内置".to_owned(),
+                        path: temp.path().join("missing-builtin"),
+                        exists: false,
+                    },
+                ],
+                &[candidate],
+            )
+            .is_err(),
+            "编辑面校验也必须拒绝复用内置身份"
         );
     }
 }

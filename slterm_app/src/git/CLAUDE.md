@@ -7,7 +7,7 @@
 - **子进程统一**：旧栈的 git2 类型化封装不移植；本模块以 git CLI 子进程重实现操作面，消费面自始单一数据源。原因：子进程形态与上游同构、跨版本稳定，双轨会永久维护两套状态解析。边界：禁止在面板侧 spawn git 或维护第二份 porcelain 解析。
 - **每命令 `--no-optional-locks`**：读操作不得触发 index 锁或后台 gc；flag 必须位于子命令之前。不可谈判。
 - **argv 不经 shell**：Windows 一律挂 `CREATE_NO_WINDOW`；路径参数是纯 argv 元素。
-- **HEAD 错误分类契约**：`head_file` 先 `verify_head`（unborn 判定）再 `cat-file -e HEAD:<relative>` 预检，`git show` 在预检通过后失败也走同一分类臂；`classify_git_failure` 按 stderr（大小写不敏感）分出权限（`GitError::AccessDenied`）与损坏（`GitError::Corrupt`），识别不出归 `GitError::NotInHead`。UI 只做占位文案，不解析具体错误。
+- **HEAD 错误分类契约**：`head_file` 先 `verify_head`（unborn 判定）再 `cat-file -e HEAD:<relative>` 预检，`git show` 在预检通过后失败也走同一分类臂；仓库根解析失败同样先按 stderr 经同一分类器，再回退 `NotRepository`。`classify_git_failure` 按 stderr（大小写不敏感）分出权限（`GitError::AccessDenied`）与损坏（`GitError::Corrupt`），识别不出归调用方默认臂。`head_file` 经有界前缀读取：超过 `limit` 即终止子进程并返回前 `limit` 字节与 `truncated=true`，不得因大 blob 报 `OutputLimit`。UI 只做占位文案，不解析具体错误。
 - **仓库根短 TTL 缓存边界**：`repository_root_cached` 仅服务只读消费面，TTL 500 毫秒；仓库根缓存键 = 起始目录（容量上限 16，过期与超限清理，解析失败不缓存）。
 - **GitShow 固定对象读取**：`GitFacade::show` 先复核原 RepositoryBinding，再以 `ls-tree -z <固定提交>` 精确解析路径对应的 blob OID，最后只经 `cat-file blob <OID>` 读取；请求携带独立 generation。原因：HEAD 前进、工作区编辑或手动刷新不得改变固定版本，对象缺失不得回退工作区。边界：路径、提交和对象输出严格校验；面板按完整 ViewKey 复用并在后台读取，重复打开只聚焦，固定身份与布局可恢复。
 - **GitShow 内容路由与系统中转**：不超过 1,000,000 字节常规只读，1,000,001–10,000,000 字节提示，大于 10,000,000 字节建立完整内存页索引并逐页严格 UTF-8 解码，前 8192 字节含 NUL 按二进制处理，非法 UTF-8 不生成伪文本。系统打开只把固定 blob 写入当前用户系统临时根下带原扩展名的只读文件，不写工作区；打开失败立即清理，句柄 Drop 覆盖关闭与正常退出，单实例启动维护只清理已超过 24 小时且属于本前缀的遗留文件。原因：固定对象不得借系统打开污染仓库，也不得把有限前缀冒充完整分页正文。边界：系统调用仍在后台执行；过期清理失败不阻断已通过持久维护的启动，存活句柄不由过期清理删除。

@@ -528,6 +528,32 @@ fn render_agent_hook_controls(
 }
 
 impl AppRoot {
+    /// 启动期在后台缓存受保护 CLI 配置的规范父目录别名；完成后按当前设置
+    /// 重建保护集。前台构造链不执行任何规范化 I/O。
+    pub(super) fn start_agent_hook_alias_cache(&mut self, cx: &mut Context<'_, Self>) {
+        if cfg!(test) {
+            // 单元测试根不读取真实 home 或环境目录。
+            return;
+        }
+        let task = TaskId::AgentHookAliasCache;
+        let cached = cx.background_executor().spawn(async {
+            crate::ai_hook::cache_managed_cli_canonical_keys(
+                &crate::ai_hook::all_cli_config_paths(),
+            );
+        });
+        let spawned = cx.spawn(async move |this, cx| {
+            cached.await;
+            let _ = this.update(cx, |root, cx| {
+                root.tasks.complete(task);
+                root.refresh_hook_config_protection(cx);
+                cx.notify();
+            });
+        });
+        if let Err(error) = self.tasks.register(task, CancellationToken::new(), spawned) {
+            log::debug!("Agent hook 别名缓存任务登记跳过: {error:?}");
+        }
+    }
+
     /// 后台探测各 CLI 的 hook 安装状态；重复请求复用同一任务。
     pub(super) fn request_agent_hooks_inspect(&mut self, cx: &mut Context<'_, Self>) {
         if self.agent_hooks_inspecting {

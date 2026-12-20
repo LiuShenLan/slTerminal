@@ -119,9 +119,17 @@ fn prepended_path(directory: &Path, current: Option<&OsStr>) -> Option<OsString>
 }
 
 fn same_directory(left: &Path, right: &Path) -> bool {
-    // Windows 路径大小写不敏感:`D:\slTerminal` 与 `d:\slterm` 是同一个
-    // 目录,不归一化判重就等于没判。
-    left.as_os_str().eq_ignore_ascii_case(right.as_os_str())
+    // 词法键先归一分隔符、尾斜杠与 Windows 大小写；存在路径再按真实目录
+    // 身份比较 junction / 8.3 短名等别名。
+    if slterm_path::lexical_key(left) == slterm_path::lexical_key(right) {
+        return true;
+    }
+    match (dunce::canonicalize(left), dunce::canonicalize(right)) {
+        (Ok(left), Ok(right)) => {
+            slterm_path::lexical_key(&left) == slterm_path::lexical_key(&right)
+        }
+        _ => false,
+    }
 }
 
 #[cfg(test)]
@@ -260,11 +268,53 @@ mod env_contract_tests {
             return;
         }
         let directory = Path::new(r"C:\Tools\slTerminal");
-        let base = std::env::join_paths([r"C:\a", r"C:\TOOLS\SLTERMINAL", r"C:\b"]).expect("join");
+        let base = std::env::join_paths([
+            r"C:\a",
+            r"C:\TOOLS\SLTERMINAL",
+            "c:/tools/slterminal/",
+            r"C:\b",
+        ])
+        .expect("join");
         let moved = prepended_path(directory, Some(base.as_os_str())).expect("应前移");
         let entries: Vec<PathBuf> = std::env::split_paths(&moved).collect();
-        assert_eq!(entries.len(), 3, "大小写不同的等值目录只留一份");
+        assert_eq!(entries.len(), 3, "大小写/分隔符/尾斜杠等值目录只留一份");
         assert!(same_directory(&entries[0], directory));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn junction_alias_is_deduped_like_the_real_directory() {
+        let temp = tempfile::tempdir().unwrap();
+        let real = temp.path().join("real-bin");
+        let alias = temp.path().join("alias-bin");
+        std::fs::create_dir(&real).unwrap();
+        let status = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(&alias)
+            .arg(&real)
+            .status()
+            .expect("调用 cmd 创建 junction");
+        assert!(status.success(), "Windows 必须能创建临时目录 junction");
+
+        assert!(
+            same_directory(&real, &alias),
+            "junction 别名必须与真实目录判等"
+        );
+        let base =
+            std::env::join_paths([std::path::Path::new(r"C:\Windows"), &alias]).expect("join");
+        let moved = prepended_path(&real, Some(base.as_os_str()))
+            .expect("junction 项应被移除并前置真实目录");
+        let entries: Vec<PathBuf> = std::env::split_paths(&moved).collect();
+        assert_eq!(
+            entries
+                .iter()
+                .filter(|entry| same_directory(entry, &real))
+                .count(),
+            1,
+            "junction 与真实目录不得同时留在 PATH"
+        );
+        assert!(same_directory(&entries[0], &real));
+        let _ = std::fs::remove_dir(&alias);
     }
 
     #[test]

@@ -151,12 +151,22 @@ pub(crate) fn repository_root(path: &Path) -> Result<PathBuf, GitError> {
 
 /// 在给定起始目录上执行 `rev-parse`(缓存读取器与实时路径共用)。
 fn resolve_repository_root(cwd: &Path) -> Result<PathBuf, GitError> {
-    let output = command(cwd)
-        .args(["rev-parse", "--show-toplevel"])
-        .output()
-        .map_err(|error| GitError::Unavailable(format!("无法运行 git: {error}")))?;
+    let mut rev_parse = repository::repository_command(cwd);
+    rev_parse.args(["rev-parse", "--show-toplevel"]);
+    let output = repository::run_repository(rev_parse)?;
+    classify_repository_root_output(cwd, output)
+}
+
+fn classify_repository_root_output(
+    cwd: &Path,
+    output: crate::platform::process_output::ProcessOutput,
+) -> Result<PathBuf, GitError> {
     let root = String::from_utf8_lossy(&output.stdout).trim().to_owned();
     if !output.status.success() || root.is_empty() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        if let Some(error) = classify_git_failure(&stderr) {
+            return Err(error);
+        }
         return Err(GitError::NotRepository(format!(
             "不在 Git 仓库内: {}",
             cwd.display()
@@ -242,7 +252,15 @@ fn store_repository_root(
 /// 子进程,避免把超大 blob 全量读进内存。对象存在性先用 `cat-file -e`
 /// 预检:失败按 stderr 分类,权限/损坏不再误报「文件不在 HEAD」。
 pub(crate) fn head_file(path: &Path, limit: usize) -> Result<(Vec<u8>, bool), GitError> {
-    let root = repository_root(path)?;
+    head_file_with_root(path, limit, repository_root)
+}
+
+fn head_file_with_root(
+    path: &Path,
+    limit: usize,
+    resolve_root: impl FnOnce(&Path) -> Result<PathBuf, GitError>,
+) -> Result<(Vec<u8>, bool), GitError> {
+    let root = resolve_root(path)?;
     let relative = relative_to_root(&root, path)?;
     // HEAD 存在性是独立判定:unborn 仓与「文件不在 HEAD tree」在 UI 上
     // 同属占位文案,但前者连 show 的输入都没有。
@@ -257,24 +275,21 @@ pub(crate) fn head_file(path: &Path, limit: usize) -> Result<(Vec<u8>, bool), Gi
         return Err(classify_git_failure(&stderr)
             .unwrap_or_else(|| GitError::NotInHead(format!("文件在 HEAD 中不存在: {relative}"))));
     }
-    // 有界读取与 deadline 由统一执行体提供；读取预算在调用方上限之外
-    // 追加仓库输出余量，超出 limit 的部分用于判定截断。
+    // 有界前缀读取：超限即终止子进程并返回前 limit 字节，blob 再大也不以
+    // OutputLimit 失败，也不把完整对象读入内存。
     let mut show = repository::repository_command(&root);
     show.args(["show", &spec]);
-    let output = repository::run_repository_with_limit(
-        show,
-        limit.saturating_add(repository::REPOSITORY_OUTPUT_LIMIT),
-    )?;
-    if !output.status.success() {
+    let output = repository::run_repository_prefix(show, limit)?;
+    if output.stdout_truncated {
+        return Ok((output.stdout, true));
+    }
+    if !output.status.is_some_and(|status| status.success()) {
         // 预检通过后 show 仍失败(如读取中途对象损坏):同一分类臂收口。
         let stderr = String::from_utf8_lossy(&output.stderr);
         return Err(classify_git_failure(&stderr)
             .unwrap_or_else(|| GitError::NotInHead(format!("文件在 HEAD 中不存在: {relative}"))));
     }
-    let truncated = output.stdout.len() > limit;
-    let mut bytes = output.stdout;
-    bytes.truncate(limit);
-    Ok((bytes, truncated))
+    Ok((output.stdout, false))
 }
 
 /// HEAD 可解析性(尚无提交 = `UnbornBranch` 的 CLI 等价物)。
@@ -808,6 +823,129 @@ mod git_tests {
         let message = error.to_string();
         assert!(message.contains("HEAD 中不存在"), "{message}");
         assert!(message.contains("untracked.txt"), "{message}");
+    }
+
+    /// 超过 limit + 1MiB 的 blob 仍返回前 limit 字节与 truncated，不得报 OutputLimit。
+    #[test]
+    fn head_file_truncates_blobs_larger_than_repository_output_limit() {
+        let repository = test_repository();
+        let big = vec![b'a'; 1024 * 1024 + 128];
+        std::fs::write(repository.path().join("big.txt"), &big).unwrap();
+        assert!(git(repository.path(), ["add", "big.txt"]).status.success());
+        let commit = git(
+            repository.path(),
+            [
+                "-c",
+                "user.name=slTerminal Test",
+                "-c",
+                "user.email=slterm@example.invalid",
+                "commit",
+                "-m",
+                "big",
+            ],
+        );
+        assert!(commit.status.success());
+        let (bytes, truncated) =
+            head_file(&repository.path().join("big.txt"), 4).expect("大 blob 必须截断成功");
+        assert_eq!(bytes, b"aaaa");
+        assert!(truncated);
+    }
+
+    #[test]
+    fn repository_root_failure_is_classified_by_stderr() {
+        let failed_status = || {
+            if cfg!(windows) {
+                Command::new("cmd")
+                    .args(["/d", "/c", "exit 1"])
+                    .status()
+                    .expect("cmd exit status")
+            } else {
+                Command::new("sh")
+                    .args(["-c", "exit 1"])
+                    .status()
+                    .expect("sh exit status")
+            }
+        };
+        let cwd = Path::new("D:/repo");
+        let output =
+            |stdout: &[u8], stderr: &[u8]| crate::platform::process_output::ProcessOutput {
+                status: failed_status(),
+                stdout: stdout.to_vec(),
+                stderr: stderr.to_vec(),
+            };
+        assert!(matches!(
+            classify_repository_root_output(
+                cwd,
+                output(b"", b"fatal: cannot open '.git': Permission denied"),
+            ),
+            Err(GitError::AccessDenied(_))
+        ));
+        assert!(matches!(
+            classify_repository_root_output(
+                cwd,
+                output(b"", b"fatal: loose object abcd is corrupt"),
+            ),
+            Err(GitError::Corrupt(_))
+        ));
+        assert!(matches!(
+            classify_repository_root_output(cwd, output(b"", b"fatal: not a git repository"),),
+            Err(GitError::NotRepository(_))
+        ));
+    }
+
+    #[test]
+    fn head_file_propagates_repository_root_classification() {
+        for error in [
+            GitError::AccessDenied("denied".to_owned()),
+            GitError::Corrupt("corrupt".to_owned()),
+            GitError::Timeout,
+            GitError::OutputLimit { limit: 4 },
+        ] {
+            let expected = match error {
+                GitError::AccessDenied(_) => "access",
+                GitError::Corrupt(_) => "corrupt",
+                GitError::Timeout => "timeout",
+                GitError::OutputLimit { .. } => "limit",
+                _ => unreachable!(),
+            };
+            let result = head_file_with_root(Path::new("D:/repo/file.txt"), 4, |_| Err(error));
+            let actual = result.expect_err("根解析失败必须原样传播");
+            let matched = matches!(
+                (expected, &actual),
+                ("access", GitError::AccessDenied(_))
+                    | ("corrupt", GitError::Corrupt(_))
+                    | ("timeout", GitError::Timeout)
+                    | ("limit", GitError::OutputLimit { .. })
+            );
+            assert!(matched, "错误分类必须原样传播: {actual:?}");
+        }
+    }
+
+    #[test]
+    fn repository_subprocess_budget_enforces_timeout_limit_and_cancellation() {
+        let ping = || {
+            let mut command = Command::new("cmd.exe");
+            command.args(["/d", "/c", "ping -n 20 127.0.0.1 >nul"]);
+            command
+        };
+        assert!(matches!(
+            repository::run_bounded_command(ping(), Duration::from_millis(50), 1024, &|| false),
+            Err(GitError::Timeout)
+        ));
+        let mut large = Command::new("cmd.exe");
+        large.args(["/d", "/c", "echo too-long-output"]);
+        assert!(matches!(
+            repository::run_bounded_command(large, Duration::from_secs(2), 2, &|| false),
+            Err(GitError::OutputLimit { limit: 2 })
+        ));
+        let checks = Cell::new(0);
+        assert!(matches!(
+            repository::run_bounded_command(ping(), Duration::from_secs(5), 1024, &|| {
+                checks.set(checks.get() + 1);
+                checks.get() > 1
+            }),
+            Err(GitError::Cancelled)
+        ));
     }
 
     /// 非仓库路径:NotRepository(不 panic、不误报 HEAD)。

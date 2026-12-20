@@ -12,7 +12,10 @@ use slterm_path::{CanonicalPath, PathGrant, PathOperation, PathPolicy, PathReque
 use super::{GitError, GitFacade, StatusSnapshot, facade::RepositoryStatusCache};
 use crate::platform::{
     document_paths::{DocumentPathResolver as _, SystemDocumentPathResolver},
-    process_output::{ProcessOutput, ProcessOutputError, run_cancellable},
+    process_output::{
+        PrefixProcessOutput, ProcessOutput, ProcessOutputError, run_cancellable,
+        run_cancellable_prefix,
+    },
 };
 
 const REPOSITORY_TIMEOUT: Duration = Duration::from_secs(3);
@@ -223,18 +226,43 @@ pub(super) fn run_repository_with_limit(
     command: Command,
     output_limit: usize,
 ) -> Result<ProcessOutput, GitError> {
-    run_cancellable(command, REPOSITORY_TIMEOUT, output_limit, &|| false).map_err(|error| {
-        match error {
-            ProcessOutputError::Spawn(error) => {
-                GitError::Unavailable(format!("无法运行 git: {error}"))
-            }
-            ProcessOutputError::Io(_) => GitError::Command("Git 仓库读取失败".to_owned()),
-            ProcessOutputError::Cancelled => GitError::Cancelled,
-            ProcessOutputError::Timeout => GitError::Timeout,
-            ProcessOutputError::OutputLimit { limit } => GitError::OutputLimit { limit },
-            ProcessOutputError::Exit(_) => unreachable!("双通道进程接口保留非零退出码"),
-        }
-    })
+    run_bounded_command(command, REPOSITORY_TIMEOUT, output_limit, &|| false)
+}
+
+/// 有界运行任意只读子进程并按统一 GitError 分类；供仓库读取与定向测试复用。
+pub(super) fn run_bounded_command(
+    command: Command,
+    timeout: Duration,
+    output_limit: usize,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<ProcessOutput, GitError> {
+    run_cancellable(command, timeout, output_limit, cancelled).map_err(map_process_output_error)
+}
+
+/// 有界读取 stdout 前缀；超过 `stdout_limit` 即终止子进程并返回截断结果。
+pub(super) fn run_repository_prefix(
+    command: Command,
+    stdout_limit: usize,
+) -> Result<PrefixProcessOutput, GitError> {
+    run_cancellable_prefix(
+        command,
+        REPOSITORY_TIMEOUT,
+        stdout_limit,
+        REPOSITORY_OUTPUT_LIMIT,
+        &|| false,
+    )
+    .map_err(map_process_output_error)
+}
+
+fn map_process_output_error(error: ProcessOutputError) -> GitError {
+    match error {
+        ProcessOutputError::Spawn(error) => GitError::Unavailable(format!("无法运行 git: {error}")),
+        ProcessOutputError::Io(_) => GitError::Command("Git 仓库读取失败".to_owned()),
+        ProcessOutputError::Cancelled => GitError::Cancelled,
+        ProcessOutputError::Timeout => GitError::Timeout,
+        ProcessOutputError::OutputLimit { limit } => GitError::OutputLimit { limit },
+        ProcessOutputError::Exit(_) => unreachable!("双通道进程接口保留非零退出码"),
+    }
 }
 
 fn resolve_authorized(

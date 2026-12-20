@@ -142,6 +142,8 @@ pub(crate) enum TaskId {
     AgentRootsScan,
     /// 设置页 AgentHooks 页的安装状态后台探测。
     AgentHooksInspect,
+    /// 启动期后台缓存受保护 CLI 配置的规范父目录别名键。
+    AgentHookAliasCache,
     /// 单个 agent 的 hook 安装/卸载后台执行。
     AgentHookApply(slterm_settings::AgentHook),
     /// 单个 agent 提交后材料清理的显式重试。

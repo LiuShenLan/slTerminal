@@ -120,6 +120,122 @@ fn read_bounded(output: std::fs::File, limit: usize) -> Result<Vec<u8>, ProcessO
     Ok(bytes)
 }
 
+/// 只保留 stdout 前缀的有界结果；`stdout_truncated` 表示子进程输出超过
+/// `stdout_limit`，此时已终止子进程且不承诺真实退出码。
+#[derive(Debug)]
+pub(crate) struct PrefixProcessOutput {
+    pub(crate) status: Option<ExitStatus>,
+    pub(crate) stdout: Vec<u8>,
+    pub(crate) stderr: Vec<u8>,
+    pub(crate) stdout_truncated: bool,
+}
+
+/// 运行命令并最多保留 `stdout_limit` 字节 stdout；首次观察到超限即终止
+/// 整个作业对象，避免超大输出全量落盘或进入内存。stderr 仍按 `stderr_limit`
+/// 有界并在超限时返回 `OutputLimit`。
+pub(crate) fn run_cancellable_prefix(
+    mut command: Command,
+    timeout: Duration,
+    stdout_limit: usize,
+    stderr_limit: usize,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<PrefixProcessOutput, ProcessOutputError> {
+    if cancelled() {
+        return Err(ProcessOutputError::Cancelled);
+    }
+    let mut stdout = tempfile::tempfile()?;
+    let mut stderr = tempfile::tempfile()?;
+    command
+        .stdin(Stdio::null())
+        .stdout(stdout.try_clone()?)
+        .stderr(stderr.try_clone()?);
+    super::process::configure_process_group(&mut command);
+    let mut child = command.spawn().map_err(ProcessOutputError::Spawn)?;
+    let group = match super::process::ProcessGroup::attach(&child) {
+        Ok(group) => group,
+        Err(error) => {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(error.into());
+        }
+    };
+    let deadline = Instant::now() + timeout;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) => {}
+            Err(error) => {
+                terminate(&group, &mut child);
+                return Err(error.into());
+            }
+        }
+        if cancelled() {
+            terminate(&group, &mut child);
+            return Err(ProcessOutputError::Cancelled);
+        }
+        if Instant::now() >= deadline {
+            terminate(&group, &mut child);
+            return Err(ProcessOutputError::Timeout);
+        }
+        let lengths = stdout
+            .metadata()
+            .and_then(|stdout| stderr.metadata().map(|stderr| (stdout.len(), stderr.len())));
+        match lengths {
+            Ok((_, stderr_len)) if stderr_len > stderr_limit as u64 => {
+                terminate(&group, &mut child);
+                return Err(ProcessOutputError::OutputLimit {
+                    limit: stderr_limit,
+                });
+            }
+            Ok((stdout_len, _)) if stdout_len > stdout_limit as u64 => {
+                terminate(&group, &mut child);
+                stdout.rewind()?;
+                stderr.rewind()?;
+                return Ok(PrefixProcessOutput {
+                    status: None,
+                    stdout: read_prefix(stdout, stdout_limit)?,
+                    stderr: read_prefix(stderr, stderr_limit)?,
+                    stdout_truncated: true,
+                });
+            }
+            Ok(_) => {}
+            Err(error) => {
+                terminate(&group, &mut child);
+                return Err(error.into());
+            }
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    group.finish();
+    if cancelled() {
+        return Err(ProcessOutputError::Cancelled);
+    }
+    let stderr_len = stderr.metadata()?.len();
+    if stderr_len > stderr_limit as u64 {
+        return Err(ProcessOutputError::OutputLimit {
+            limit: stderr_limit,
+        });
+    }
+    stdout.rewind()?;
+    stderr.rewind()?;
+    let stdout_truncated = stdout.metadata()?.len() > stdout_limit as u64;
+    let stdout = read_prefix(stdout, stdout_limit)?;
+    let stderr = read_bounded(stderr, stderr_limit)?;
+    Ok(PrefixProcessOutput {
+        status: Some(status),
+        stdout,
+        stderr,
+        stdout_truncated,
+    })
+}
+
+fn read_prefix(mut file: std::fs::File, limit: usize) -> Result<Vec<u8>, ProcessOutputError> {
+    file.rewind()?;
+    let mut bytes = Vec::new();
+    file.take(limit as u64).read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
+
 /// 运行命令并读取至多 `limit` 字节;非零退出仍按旧合同映射为 `Exit`。
 pub(crate) fn read_cancellable(
     command: Command,
@@ -195,6 +311,28 @@ mod process_output_tests {
             run_cancellable(command, Duration::from_secs(2), 4, &|| false),
             Err(ProcessOutputError::OutputLimit { limit: 4 })
         ));
+    }
+
+    #[test]
+    fn prefix_reader_stops_after_limit_and_preserves_first_bytes() {
+        let mut command = Command::new("cmd.exe");
+        command.args(["/d", "/c", "echo abcdefghijklmnopqrstuvwxyz"]);
+        let output =
+            run_cancellable_prefix(command, Duration::from_secs(2), 4, 1024, &|| false).unwrap();
+        assert!(output.stdout_truncated);
+        assert_eq!(output.stdout, b"abcd");
+        assert!(
+            output.status.is_none_or(|status| status.success()),
+            "超限路径不得携带失败退出码"
+        );
+
+        let mut short = Command::new("cmd.exe");
+        short.args(["/d", "/c", "echo ok"]);
+        let output =
+            run_cancellable_prefix(short, Duration::from_secs(2), 16, 1024, &|| false).unwrap();
+        assert!(!output.stdout_truncated);
+        assert_eq!(output.stdout, b"ok\r\n");
+        assert_eq!(output.status.and_then(|status| status.code()), Some(0));
     }
 
     #[test]
