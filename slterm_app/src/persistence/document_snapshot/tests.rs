@@ -1588,3 +1588,80 @@ fn permission_denied_snapshot_authorization_detects_disk_changes() {
         "PermissionDenied 恢复的待授权快照必须保留磁盘变化检测"
     );
 }
+
+/// 超过原命令队列容量的写入与关闭删除必须全部保留，不得静默丢失恢复职责。
+#[test]
+fn snapshot_writer_retains_all_updates_beyond_command_capacity() {
+    let temp = tempfile::tempdir().unwrap();
+    let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
+    let mut writer = DocumentSnapshotWriter::start(&paths).unwrap();
+    let client = writer.client();
+    let mut snapshots = Vec::new();
+    for index in 0..80_u32 {
+        let id =
+            DocumentId::from_str(&format!("018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d{index:04x}")).unwrap();
+        let mut registry = DocumentRegistry::new();
+        registry
+            .open(
+                id,
+                ResolvedPath::new(
+                    CanonicalPath::new(format!("D:/work/{index}.txt")).unwrap(),
+                    None,
+                ),
+                Rope::from_str("disk"),
+                state('a', '0'),
+                Arc::from(b"disk".as_slice()),
+                DocumentMetadata::default(),
+            )
+            .unwrap();
+        registry
+            .apply(
+                EditTransaction {
+                    expected_text: None,
+                    document_id: id,
+                    expected_text_revision: 0,
+                    edits: vec![TextEdit::new(0..4, format!("draft-{index}"))],
+                    origin: EditOrigin::UserInput,
+                    merge_policy: MergePolicy::Disallowed,
+                },
+                state('a', '1'),
+                Instant::now(),
+            )
+            .unwrap();
+        let snapshot =
+            DocumentSnapshot::capture(registry.session(id).unwrap(), "run-burst").unwrap();
+        client.write(&snapshot, &protected(&[id])).unwrap();
+        snapshots.push(snapshot);
+    }
+    let report = client
+        .flush()
+        .unwrap()
+        .recv_timeout(std::time::Duration::from_secs(5))
+        .unwrap();
+    assert!(report.failures().is_empty(), "{report:?}");
+    let store = DocumentSnapshotStore::new(&paths);
+    for snapshot in &snapshots {
+        assert_eq!(
+            store.read(snapshot.document_id()).unwrap().unwrap().text(),
+            snapshot.text()
+        );
+    }
+    for snapshot in &snapshots {
+        client
+            .delete_closed(
+                snapshot.document_id(),
+                &close(snapshot.document_id(), CloseCommitStatus::StateCommitted),
+            )
+            .unwrap();
+    }
+    let report = client
+        .flush()
+        .unwrap()
+        .recv_timeout(std::time::Duration::from_secs(5))
+        .unwrap();
+    assert!(report.failures().is_empty(), "{report:?}");
+    for snapshot in &snapshots {
+        assert!(store.read(snapshot.document_id()).unwrap().is_none());
+    }
+    writer.shutdown().unwrap();
+}

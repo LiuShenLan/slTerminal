@@ -1,10 +1,11 @@
-//! 快照专用有界写队列、去抖冲刷、失败通知与线程生命周期。
+//! 快照专用合并待写队列、去抖冲刷、失败通知与线程生命周期。
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt;
 use std::io;
 use std::sync::mpsc;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, TrySendError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -44,7 +45,7 @@ impl fmt::Display for SnapshotWriterError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str(match self {
             Self::Spawn(_) => "快照写线程启动失败",
-            Self::QueueFull => "快照写队列已满",
+            Self::QueueFull => "快照写控制队列已满",
             Self::Stopped => "快照写线程已停止",
             Self::FlushFailed => "快照冲刷存在失败，待写内容仍保留",
         })
@@ -53,21 +54,26 @@ impl fmt::Display for SnapshotWriterError {
 
 impl std::error::Error for SnapshotWriterError {}
 
-enum SnapshotCommand {
-    Write {
-        snapshot: Box<DocumentSnapshot>,
-        protected: BTreeSet<DocumentId>,
-    },
-    Reconcile(Box<DocumentSession>),
-    Delete {
-        id: DocumentId,
-        close: Box<PersistedCloseIntent>,
-    },
+enum SnapshotControl {
     Flush(SyncSender<SnapshotFlushReport>),
     Shutdown {
         response: SyncSender<SnapshotFlushReport>,
         force: bool,
     },
+}
+
+enum InboxEntry {
+    Write {
+        snapshot: Box<DocumentSnapshot>,
+        protected: BTreeSet<DocumentId>,
+        due: Instant,
+    },
+    Delete {
+        close: Option<Box<PersistedCloseIntent>>,
+        due: Instant,
+    },
+    /// 新脏编辑取消尚未执行的删除。
+    CancelDelete,
 }
 
 enum PendingSnapshot {
@@ -82,27 +88,81 @@ enum PendingSnapshot {
     },
 }
 
+struct QueueState {
+    inbox: BTreeMap<DocumentId, InboxEntry>,
+    controls: VecDeque<SnapshotControl>,
+    stopped: bool,
+}
+
+struct SharedQueue {
+    state: Mutex<QueueState>,
+    ready: Condvar,
+}
+
+fn lock_state(queue: &SharedQueue) -> MutexGuard<'_, QueueState> {
+    queue
+        .state
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
 #[derive(Clone)]
 pub(crate) struct DocumentSnapshotClient {
-    commands: SyncSender<SnapshotCommand>,
+    queue: Arc<SharedQueue>,
 }
 
 impl DocumentSnapshotClient {
-    /// 编辑事件非阻塞提交；同 Document 仅最新正文等待去抖写入。
+    /// 编辑事件非阻塞合并提交；同 Document 仅最新正文等待去抖写入。
+    ///
+    /// 待写集合按 DocumentId 合并而非逐命令排队：队列满不会丢失
+    /// 脏正文、清脏或关闭删除职责。
     pub(crate) fn write(
         &self,
         snapshot: &DocumentSnapshot,
         protected: &BTreeSet<DocumentId>,
     ) -> Result<(), SnapshotWriterError> {
-        self.try_send(SnapshotCommand::Write {
-            snapshot: Box::new(snapshot.clone()),
-            protected: protected.clone(),
-        })
+        let mut state = lock_state(&self.queue);
+        if state.stopped {
+            return Err(SnapshotWriterError::Stopped);
+        }
+        state.inbox.insert(
+            snapshot.document_id(),
+            InboxEntry::Write {
+                snapshot: Box::new(snapshot.clone()),
+                protected: protected.clone(),
+                due: Instant::now() + SNAPSHOT_DEBOUNCE,
+            },
+        );
+        self.queue.ready.notify_one();
+        Ok(())
     }
 
     /// 保存完成或撤销清脏转删除；新脏状态会取消尚未执行的删除。
     pub(crate) fn reconcile(&self, session: &DocumentSession) -> Result<(), SnapshotWriterError> {
-        self.try_send(SnapshotCommand::Reconcile(Box::new(session.clone())))
+        let mut state = lock_state(&self.queue);
+        if state.stopped {
+            return Err(SnapshotWriterError::Stopped);
+        }
+        let id = session.id();
+        if session.is_dirty() {
+            let superseded = matches!(
+                state.inbox.get(&id),
+                Some(InboxEntry::Write { .. } | InboxEntry::CancelDelete)
+            );
+            if !superseded {
+                state.inbox.insert(id, InboxEntry::CancelDelete);
+            }
+        } else {
+            state.inbox.insert(
+                id,
+                InboxEntry::Delete {
+                    close: None,
+                    due: Instant::now(),
+                },
+            );
+        }
+        self.queue.ready.notify_one();
+        Ok(())
     }
 
     pub(crate) fn delete_closed(
@@ -110,26 +170,50 @@ impl DocumentSnapshotClient {
         id: DocumentId,
         close: &PersistedCloseIntent,
     ) -> Result<(), SnapshotWriterError> {
-        self.try_send(SnapshotCommand::Delete {
+        let mut state = lock_state(&self.queue);
+        if state.stopped {
+            return Err(SnapshotWriterError::Stopped);
+        }
+        state.inbox.insert(
             id,
-            close: Box::new(close.clone()),
-        })
+            InboxEntry::Delete {
+                close: Some(Box::new(close.clone())),
+                due: Instant::now(),
+            },
+        );
+        self.queue.ready.notify_one();
+        Ok(())
     }
 
     /// 返回独立容量 1 回执；等待回执只能发生在后台执行体。
     pub(crate) fn flush(&self) -> Result<Receiver<SnapshotFlushReport>, SnapshotWriterError> {
+        let mut state = lock_state(&self.queue);
+        if state.stopped {
+            return Err(SnapshotWriterError::Stopped);
+        }
+        if state.controls.len() >= COMMAND_CAPACITY {
+            return Err(SnapshotWriterError::QueueFull);
+        }
         let (response, result) = mpsc::sync_channel(1);
-        self.try_send(SnapshotCommand::Flush(response))?;
+        state.controls.push_back(SnapshotControl::Flush(response));
+        self.queue.ready.notify_one();
         Ok(result)
     }
 
-    fn try_send(&self, command: SnapshotCommand) -> Result<(), SnapshotWriterError> {
-        self.commands
-            .try_send(command)
-            .map_err(|error| match error {
-                TrySendError::Full(_) => SnapshotWriterError::QueueFull,
-                TrySendError::Disconnected(_) => SnapshotWriterError::Stopped,
-            })
+    fn enqueue_shutdown(
+        &self,
+        force: bool,
+    ) -> Result<Receiver<SnapshotFlushReport>, SnapshotWriterError> {
+        let mut state = lock_state(&self.queue);
+        if state.stopped {
+            return Err(SnapshotWriterError::Stopped);
+        }
+        let (response, result) = mpsc::sync_channel(1);
+        state
+            .controls
+            .push_back(SnapshotControl::Shutdown { response, force });
+        self.queue.ready.notify_one();
+        Ok(result)
     }
 }
 
@@ -146,43 +230,24 @@ impl DocumentSnapshotWriter {
     }
 
     pub(super) fn start_with_store(
-        mut store: DocumentSnapshotStore,
+        store: DocumentSnapshotStore,
     ) -> Result<Self, SnapshotWriterError> {
-        let (commands, receiver) = mpsc::sync_channel(COMMAND_CAPACITY);
+        let queue = Arc::new(SharedQueue {
+            state: Mutex::new(QueueState {
+                inbox: BTreeMap::new(),
+                controls: VecDeque::new(),
+                stopped: false,
+            }),
+            ready: Condvar::new(),
+        });
         let (failures, failure_receiver) = mpsc::sync_channel(FAILURE_CAPACITY);
+        let worker_queue = Arc::clone(&queue);
         let worker = std::thread::Builder::new()
             .name("slterm-document-snapshots".to_owned())
-            .spawn(move || {
-                let mut pending = BTreeMap::new();
-                loop {
-                    let timeout = pending
-                        .values()
-                        .filter_map(|entry| match entry {
-                            PendingSnapshot::Write { due, .. } => *due,
-                            PendingSnapshot::Delete { due, .. } => *due,
-                        })
-                        .min()
-                        .map(|due| due.saturating_duration_since(Instant::now()))
-                        .unwrap_or(Duration::from_secs(3600));
-                    match receiver.recv_timeout(timeout) {
-                        Ok(command) => {
-                            if handle_command(command, &mut pending, &mut store) {
-                                break;
-                            }
-                        }
-                        Err(RecvTimeoutError::Timeout) => {
-                            flush_due(&mut pending, &mut store, &failures);
-                        }
-                        Err(RecvTimeoutError::Disconnected) => {
-                            let _ = flush_pending(&mut pending, &mut store);
-                            break;
-                        }
-                    }
-                }
-            })
+            .spawn(move || worker_main(worker_queue, store, failures))
             .map_err(SnapshotWriterError::Spawn)?;
         Ok(Self {
-            client: Some(DocumentSnapshotClient { commands }),
+            client: Some(DocumentSnapshotClient { queue }),
             worker: Some(worker),
             failures: Some(failure_receiver),
         })
@@ -193,6 +258,16 @@ impl DocumentSnapshotWriter {
             .as_ref()
             .expect("writer client 仅在退出时移除")
             .clone()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn start_with_quota(
+        paths: &AppPaths,
+        quota: u64,
+    ) -> Result<Self, SnapshotWriterError> {
+        let mut store = DocumentSnapshotStore::new(paths);
+        store.total_quota = quota;
+        Self::start_with_store(store)
     }
 
     /// 去抖写失败经有界通道独立上报；flush 回执仍聚合本次全部失败。
@@ -209,21 +284,25 @@ impl DocumentSnapshotWriter {
         let Some(client) = self.client.as_ref().cloned() else {
             return Err(SnapshotWriterError::Stopped);
         };
-        let (response, result) = mpsc::sync_channel(1);
         // 这是专用后台退出路径，允许等待队列腾出位置，不在 GPUI 前台调用。
-        if client
-            .commands
-            .send(SnapshotCommand::Shutdown { response, force })
-            .is_err()
-        {
-            self.reap_after_disconnect();
-            return Err(SnapshotWriterError::Stopped);
-        }
-        let report = match result.recv() {
-            Ok(report) => report,
-            Err(_) => {
-                self.reap_after_disconnect();
-                return Err(SnapshotWriterError::Stopped);
+        let result = client.enqueue_shutdown(force)?;
+        let report = loop {
+            match result.recv_timeout(Duration::from_millis(100)) {
+                Ok(report) => break report,
+                Err(RecvTimeoutError::Timeout) => {
+                    if self
+                        .worker
+                        .as_ref()
+                        .is_some_and(std::thread::JoinHandle::is_finished)
+                    {
+                        self.reap_after_disconnect();
+                        return Err(SnapshotWriterError::Stopped);
+                    }
+                }
+                Err(RecvTimeoutError::Disconnected) => {
+                    self.reap_after_disconnect();
+                    return Err(SnapshotWriterError::Stopped);
+                }
             }
         };
         if !report.failures.is_empty() && !force {
@@ -255,70 +334,143 @@ impl Drop for DocumentSnapshotWriter {
     }
 }
 
-/// 返回 true 表示 Shutdown 已冲刷并要求退出。
-fn handle_command(
-    command: SnapshotCommand,
-    pending: &mut BTreeMap<DocumentId, PendingSnapshot>,
-    store: &mut DocumentSnapshotStore,
-) -> bool {
-    match command {
-        SnapshotCommand::Write {
-            snapshot,
-            protected,
-        } => {
-            pending.insert(
-                snapshot.document_id(),
-                PendingSnapshot::Write {
-                    snapshot,
-                    protected,
-                    due: Some(Instant::now() + SNAPSHOT_DEBOUNCE),
-                },
+/// 线程退出时无论正常返回还是 panic 都关闭 client 入口并唤醒等待者。
+struct WorkerCloseGuard {
+    queue: Arc<SharedQueue>,
+}
+
+impl Drop for WorkerCloseGuard {
+    fn drop(&mut self) {
+        let mut state = lock_state(&self.queue);
+        state.stopped = true;
+        self.queue.ready.notify_all();
+    }
+}
+
+fn worker_main(
+    queue: Arc<SharedQueue>,
+    mut store: DocumentSnapshotStore,
+    failures: SyncSender<(DocumentId, SnapshotStoreError)>,
+) {
+    let _close = WorkerCloseGuard {
+        queue: Arc::clone(&queue),
+    };
+    let mut pending: BTreeMap<DocumentId, PendingSnapshot> = BTreeMap::new();
+    let mut failure_channel_full = false;
+    loop {
+        let (inbox, control, timed_out) = {
+            let mut state = lock_state(&queue);
+            let mut timed_out = false;
+            loop {
+                if !state.inbox.is_empty() || !state.controls.is_empty() {
+                    break;
+                }
+                let timeout = pending_due_timeout(&pending);
+                let (guard, wait) = queue
+                    .ready
+                    .wait_timeout(state, timeout)
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                state = guard;
+                if wait.timed_out() {
+                    timed_out = true;
+                    break;
+                }
+            }
+            let inbox = std::mem::take(&mut state.inbox);
+            let control = if inbox.is_empty() {
+                state.controls.pop_front()
+            } else {
+                None
+            };
+            (inbox, control, timed_out)
+        };
+        if !inbox.is_empty() {
+            apply_inbox(&mut pending, inbox);
+            continue;
+        }
+        if let Some(control) = control {
+            match control {
+                SnapshotControl::Flush(response) => {
+                    let report = flush_pending(&mut pending, &mut store);
+                    let _ = response.send(report);
+                }
+                SnapshotControl::Shutdown { response, force } => {
+                    let report = flush_pending(&mut pending, &mut store);
+                    let complete = report.failures.is_empty() || force;
+                    let _ = response.send(report);
+                    if complete {
+                        return;
+                    }
+                }
+            }
+            continue;
+        }
+        if timed_out {
+            flush_due(
+                &mut pending,
+                &mut store,
+                &failures,
+                &mut failure_channel_full,
             );
         }
-        SnapshotCommand::Reconcile(session) => {
-            if session.is_dirty() {
-                if matches!(
-                    pending.get(&session.id()),
-                    Some(PendingSnapshot::Delete { .. })
-                ) {
-                    pending.remove(&session.id());
-                }
-            } else {
+    }
+}
+
+fn pending_due_timeout(pending: &BTreeMap<DocumentId, PendingSnapshot>) -> Duration {
+    pending
+        .values()
+        .filter_map(|entry| match entry {
+            PendingSnapshot::Write { due, .. } => *due,
+            PendingSnapshot::Delete { due, .. } => *due,
+        })
+        .min()
+        .map(|due| due.saturating_duration_since(Instant::now()))
+        .unwrap_or(Duration::from_secs(3600))
+}
+
+fn apply_inbox(
+    pending: &mut BTreeMap<DocumentId, PendingSnapshot>,
+    inbox: BTreeMap<DocumentId, InboxEntry>,
+) {
+    for (id, entry) in inbox {
+        match entry {
+            InboxEntry::Write {
+                snapshot,
+                protected,
+                due,
+            } => {
                 pending.insert(
-                    session.id(),
-                    PendingSnapshot::Delete {
-                        close: None,
-                        due: Some(Instant::now()),
+                    id,
+                    PendingSnapshot::Write {
+                        snapshot,
+                        protected,
+                        due: Some(due),
                     },
                 );
             }
-        }
-        SnapshotCommand::Delete { id, close } => {
-            pending.insert(
-                id,
-                PendingSnapshot::Delete {
-                    close: Some(close),
-                    due: Some(Instant::now()),
-                },
-            );
-        }
-        SnapshotCommand::Flush(response) => {
-            let _ = response.send(flush_pending(pending, store));
-        }
-        SnapshotCommand::Shutdown { response, force } => {
-            let report = flush_pending(pending, store);
-            let complete = report.failures.is_empty() || force;
-            let _ = response.send(report);
-            return complete;
+            InboxEntry::Delete { close, due } => {
+                pending.insert(
+                    id,
+                    PendingSnapshot::Delete {
+                        close,
+                        due: Some(due),
+                    },
+                );
+            }
+            InboxEntry::CancelDelete => {
+                if matches!(pending.get(&id), Some(PendingSnapshot::Delete { .. })) {
+                    pending.remove(&id);
+                }
+            }
         }
     }
-    false
 }
 
 fn flush_due(
     pending: &mut BTreeMap<DocumentId, PendingSnapshot>,
     store: &mut DocumentSnapshotStore,
     failures: &SyncSender<(DocumentId, SnapshotStoreError)>,
+    failure_channel_full: &mut bool,
 ) {
     let now = Instant::now();
     let due = pending
@@ -341,7 +493,26 @@ fn flush_due(
                     PendingSnapshot::Delete { due, .. } => *due = None,
                 }
                 pending.insert(id, entry);
-                let _ = failures.try_send((id, error));
+                report_failure(failures, failure_channel_full, id, error);
+            }
+        }
+    }
+}
+
+fn report_failure(
+    failures: &SyncSender<(DocumentId, SnapshotStoreError)>,
+    already_full: &mut bool,
+    id: DocumentId,
+    error: SnapshotStoreError,
+) {
+    match failures.try_send((id, error)) {
+        Ok(()) => *already_full = false,
+        Err(TrySendError::Full(_) | TrySendError::Disconnected(_)) => {
+            if !*already_full {
+                log::warn!(
+                    "document snapshot failure notification unavailable; failures retained in pending state"
+                );
+                *already_full = true;
             }
         }
     }
@@ -399,4 +570,18 @@ fn execute_pending(
             result.map_err(|error| (PendingSnapshot::Delete { close, due }, error))
         }
     }
+}
+
+/// 将去抖写失败经有界通道转为壳层通知；通道满或断连时原待写副本仍保留。
+pub(crate) fn spawn_snapshot_failure_forwarder(
+    failures: Receiver<(DocumentId, SnapshotStoreError)>,
+    mut notify: impl FnMut() + Send + 'static,
+) -> io::Result<JoinHandle<()>> {
+    std::thread::Builder::new()
+        .name("slterm-document-snapshot-events".into())
+        .spawn(move || {
+            while failures.recv().is_ok() {
+                notify();
+            }
+        })
 }

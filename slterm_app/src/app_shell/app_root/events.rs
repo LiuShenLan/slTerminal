@@ -218,6 +218,10 @@ impl AppRoot {
                 notify_workspace_write_failed(cx);
                 cx.notify();
             }
+            SltermShellEvent::DocumentSnapshotWriteFailed => {
+                notify_document_snapshot_write_failed(cx);
+                cx.notify();
+            }
             SltermShellEvent::UpdateAvailable(result) => {
                 if !self.close_in_progress
                     && self.application_close.is_none()
@@ -554,6 +558,19 @@ pub(crate) fn notify_workspace_write_failed(cx: &mut App) {
         &crate::notify::Notification::ProcessAlert {
             text: language
                 .text(crate::i18n::Message::NotifyWorkspaceWriteFailed)
+                .to_owned(),
+            severity: crate::notify::AlertSeverity::Error,
+        },
+        cx,
+    );
+}
+
+pub(crate) fn notify_document_snapshot_write_failed(cx: &mut App) {
+    let language = cx.global::<crate::app_shell::config::Settings>().language;
+    crate::notify::deliver_process_alert(
+        &crate::notify::Notification::ProcessAlert {
+            text: language
+                .text(crate::i18n::Message::NotifyDocumentSnapshotFailed)
                 .to_owned(),
             severity: crate::notify::AlertSeverity::Error,
         },

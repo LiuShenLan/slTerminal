@@ -354,6 +354,25 @@ fn start_single_instance_service(
 }
 
 /// GPUI 外显式回收监听与端点记录；未启动服务不产生清理负担。
+fn take_snapshot_failure_forwarder(
+    writer: &mut crate::persistence::document_snapshot::writer::DocumentSnapshotWriter,
+    events: mpsc::SyncSender<SltermShellEvent>,
+) -> Option<std::thread::JoinHandle<()>> {
+    let failures = writer.take_failures()?;
+    crate::persistence::document_snapshot::writer::spawn_snapshot_failure_forwarder(
+        failures,
+        move || {
+            try_send_shell_event(
+                &events,
+                SltermShellEvent::DocumentSnapshotWriteFailed,
+                "document-snapshot",
+            );
+        },
+    )
+    .map_err(|error| log::warn!("document snapshot failure forwarder unavailable: {error}"))
+    .ok()
+}
+
 fn shutdown_single_instance_service(
     service: Option<&mut crate::single_instance::SingleInstanceService>,
 ) -> SingleInstanceCleanup {
@@ -573,19 +592,7 @@ fn run_shell_once(
     }
     // 本机窗口几何在开窗前只交付一次；损坏或无记录回退默认尺寸。
     let window_geometry = side_view_persistence.take_window_geometry();
-    // 崩溃快照写线程与工作区 writer 同层：本体留在 GPUI 外，前台只持 client。
     let snapshot_run_id = workspace_writer.metadata().run.run_id.clone();
-    let mut snapshot_writer =
-        match crate::persistence::document_snapshot::writer::DocumentSnapshotWriter::start(
-            app_paths,
-        ) {
-            Ok(writer) => Some(writer),
-            Err(error) => {
-                log::warn!("document snapshot writer unavailable: {error}");
-                None
-            }
-        };
-    let snapshot_client = snapshot_writer.as_ref().map(|writer| writer.client());
     // 退出卸载端口在 writer 移交前捕获同一 client 与世代；Journal 与安装器共用。
     let hook_exit_journal = {
         let epoch = workspace_writer.metadata().store_epoch.clone();
@@ -610,6 +617,21 @@ fn run_shell_once(
             }
         };
     let global_close_client = global_close.client();
+    // 崩溃快照写线程与工作区 writer 同层：本体留在 GPUI 外，前台只持 client。
+    let mut snapshot_writer =
+        match crate::persistence::document_snapshot::writer::DocumentSnapshotWriter::start(
+            app_paths,
+        ) {
+            Ok(writer) => Some(writer),
+            Err(error) => {
+                log::warn!("document snapshot writer unavailable: {error}");
+                None
+            }
+        };
+    let snapshot_client = snapshot_writer.as_ref().map(|writer| writer.client());
+    let snapshot_failure_forwarder = snapshot_writer
+        .as_mut()
+        .and_then(|writer| take_snapshot_failure_forwarder(writer, shell_tx.clone()));
     let open_urls_tx = shell_tx.clone();
     // 通知通道开机位:toast 点击回投走同一壳事件队列;
     // AUMID 预注册幂等,必须早于第一条通知。
@@ -725,6 +747,9 @@ fn run_shell_once(
         && let Err(error) = writer.shutdown()
     {
         log::warn!("document snapshot writer shutdown failed: {error}");
+    }
+    if let Some(handle) = snapshot_failure_forwarder {
+        let _ = handle.join();
     }
     // 托盘收尾:先删图标再退进程,否则任务栏残影要等
     // 用户悬停才消失;join 保证删图标先于进程退出。
@@ -1940,3 +1965,6 @@ mod startup_shell_tests {
 
 #[cfg(test)]
 mod hooks_journal_tests;
+
+#[cfg(test)]
+mod snapshot_failure_forwarder_tests;

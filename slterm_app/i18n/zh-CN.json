@@ -1064,6 +1064,7 @@
     "open_file_failed_not_found": "文件已不存在，无法打开。",
     "open_file_no_project": "请先打开项目，再打开 Agent 文件。",
     "workspace_write_failed": "无法保存工作区状态，最近的项目或布局更改可能无法恢复。",
+    "document_snapshot_failed": "无法保存文档崩溃快照，最近未保存的修改可能在崩溃后无法恢复。",
     "workspace_restored_from_backup": "工作区库损坏，已从有效副本恢复；原件已保留。",
     "workspace_isolated": "工作区库及副本均不可恢复；原件已隔离，已打开空工作区。",
     "workspace_repairs": "部分工作区状态未完全恢复（跳过或修复 {count} 项）。",
