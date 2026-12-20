@@ -739,7 +739,7 @@ fn backup_restore_previews_and_stages_maintenance_request(cx: &mut TestAppContex
         entries: vec![BackupEntry {
             category: BackupCategory::Settings,
             name: "settings.json".to_owned(),
-            bytes: br#"{"appearance":{"theme":"Nord"}}"#.to_vec(),
+            bytes: br#"{"appearance":{"theme":"Nord"}}"#.to_vec().into(),
         }],
     };
     let packet = crate::encrypted_backup::seal(&archive, "correct horse").unwrap();
@@ -920,7 +920,7 @@ fn backup_undo_lists_applied_point_and_stages_request(cx: &mut TestAppContext) {
             entries: vec![BackupEntry {
                 category: BackupCategory::Settings,
                 name: "settings.json".to_owned(),
-                bytes: br#"{"appearance":{"theme":"Nord"}}"#.to_vec(),
+                bytes: br#"{"appearance":{"theme":"Nord"}}"#.to_vec().into(),
             }],
         };
         stage_restore(
@@ -1369,7 +1369,7 @@ fn backup_restore_dirty_document_block_lists_files(cx: &mut TestAppContext) {
         entries: vec![BackupEntry {
             category: BackupCategory::Settings,
             name: "settings.json".to_owned(),
-            bytes: br#"{"appearance":{"theme":"Nord"}}"#.to_vec(),
+            bytes: br#"{"appearance":{"theme":"Nord"}}"#.to_vec().into(),
         }],
     };
     let packet = crate::encrypted_backup::seal(&archive, "correct horse").unwrap();

@@ -38,6 +38,7 @@ gpui-test-support = [
     "gpui/test-support",
     "gpui-component/test-support",
     "slterm_terminal/test-support",
+    "slterm_workspace/test-support",
 ]
 # 本地假 release 服务器演练通道:只用于 debug
 # 验收/发布彩排;`update_check::test_source` 在 release 构建下编译期拒绝。

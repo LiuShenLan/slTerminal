@@ -34,6 +34,13 @@ struct CloseDecisions {
     hooks_decided: bool,
 }
 
+struct ViewsClosePlan {
+    project_id: ProjectId,
+    group_id: PanelGroupId,
+    closing: Vec<ViewKey>,
+    decision_scope: super::close_decision::CloseDecisionScope,
+}
+
 pub(super) struct BatchTerminalMember {
     pub(super) record: TerminalRecord,
 }
@@ -42,6 +49,8 @@ pub(super) struct BatchTerminalMember {
 pub(super) struct LocalTerminalBatchClose {
     pub(super) project_id: ProjectId,
     pub(super) group_id: PanelGroupId,
+    /// 原交互作用域：重收集缺新决定时按同一 scope 重开决定面。
+    decision_scope: super::close_decision::CloseDecisionScope,
     pub(super) members: BTreeMap<TerminalId, BatchTerminalMember>,
     pub(super) panels: Vec<(ViewKey, PanelId)>,
     pub(super) window: AnyWindowHandle,
@@ -134,11 +143,16 @@ impl AppRoot {
         let GroupCloseTarget { group_id, mode } = target;
         self.ensure_not_closing()?;
         if let Some(terminal_id) = self.oldest_unresolved_terminal_close_failure() {
+            if let Some(batch_id) = self.terminal_close_batch_members.get(&terminal_id).copied() {
+                return self
+                    .retry_batch_close(batch_id, &document_decisions, window, cx)
+                    .map(|_| ());
+            }
             return self.close_terminal(terminal_id, window, cx).map(|_| ());
         }
         if let Some(batch_id) = self.batch_for_group(group_id) {
             return self
-                .retry_batch_close(batch_id, &document_decisions, cx)
+                .retry_batch_close(batch_id, &document_decisions, window, cx)
                 .map(|_| ());
         }
         self.ensure_project_snapshot_recovery_allowed()?;
@@ -215,9 +229,15 @@ impl AppRoot {
         }
 
         self.begin_views_close(
-            project_id,
-            group_id,
-            closing,
+            ViewsClosePlan {
+                project_id,
+                group_id,
+                closing,
+                decision_scope: super::close_decision::CloseDecisionScope::Group {
+                    group_id,
+                    others_only: matches!(mode, GroupCloseMode::Others),
+                },
+            },
             CloseDecisions {
                 documents: document_decisions,
                 hooks_decided,
@@ -262,11 +282,16 @@ impl AppRoot {
     ) -> Result<(), AppRootError> {
         self.ensure_not_closing()?;
         if let Some(terminal_id) = self.oldest_unresolved_terminal_close_failure() {
+            if let Some(batch_id) = self.terminal_close_batch_members.get(&terminal_id).copied() {
+                return self
+                    .retry_batch_close(batch_id, &document_decisions, window, cx)
+                    .map(|_| ());
+            }
             return self.close_terminal(terminal_id, window, cx).map(|_| ());
         }
         if let Some(batch_id) = self.batch_for_view(&view) {
             return self
-                .retry_batch_close(batch_id, &document_decisions, cx)
+                .retry_batch_close(batch_id, &document_decisions, window, cx)
                 .map(|_| ());
         }
         self.ensure_project_snapshot_recovery_allowed()?;
@@ -312,9 +337,12 @@ impl AppRoot {
             }
         }
         self.begin_views_close(
-            project_id,
-            group_id,
-            vec![view],
+            ViewsClosePlan {
+                project_id,
+                group_id,
+                closing: vec![view.clone()],
+                decision_scope: super::close_decision::CloseDecisionScope::View { view },
+            },
             CloseDecisions {
                 documents: document_decisions,
                 hooks_decided,
@@ -350,13 +378,17 @@ impl AppRoot {
     /// 批量关闭共同主干：从确定视图集合开始收集、持久登记并推进阶段。
     fn begin_views_close(
         &mut self,
-        project_id: ProjectId,
-        group_id: PanelGroupId,
-        closing: Vec<ViewKey>,
+        plan: ViewsClosePlan,
         decisions: CloseDecisions,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> Result<(), AppRootError> {
+        let ViewsClosePlan {
+            project_id,
+            group_id,
+            closing,
+            decision_scope,
+        } = plan;
         let CloseDecisions {
             documents: document_decisions,
             hooks_decided,
@@ -453,6 +485,7 @@ impl AppRoot {
             LocalTerminalBatchClose {
                 project_id,
                 group_id,
+                decision_scope,
                 members,
                 panels,
                 window: window.window_handle(),
@@ -506,6 +539,7 @@ impl AppRoot {
         &mut self,
         batch_id: Uuid,
         terminal_id: TerminalId,
+        window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> Result<TerminalRecord, AppRootError> {
         let record = self
@@ -514,7 +548,7 @@ impl AppRoot {
             .and_then(|close| close.members.get(&terminal_id))
             .map(|member| member.record.clone())
             .ok_or(AppRootError::MissingPanel)?;
-        self.retry_batch_close(batch_id, &BTreeMap::new(), cx)?;
+        self.retry_batch_close(batch_id, &BTreeMap::new(), window, cx)?;
         Ok(record)
     }
 
@@ -522,7 +556,7 @@ impl AppRoot {
         &mut self,
         batch_id: Uuid,
         document_decisions: &BTreeMap<DocumentId, CloseDecision>,
-        cx: &App,
+        cx: &mut Context<'_, Self>,
     ) -> Result<(), AppRootError> {
         let (previous, scope, persisted_epoch, panels) = {
             let close = self
@@ -654,15 +688,17 @@ impl AppRoot {
     pub(super) fn retry_close_failure_batch(
         &mut self,
         batch_id: Uuid,
+        window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> Result<(), AppRootError> {
-        self.retry_batch_close(batch_id, &BTreeMap::new(), cx)
+        self.retry_batch_close(batch_id, &BTreeMap::new(), window, cx)
     }
 
     fn retry_batch_close(
         &mut self,
         batch_id: Uuid,
         document_decisions: &BTreeMap<DocumentId, CloseDecision>,
+        window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> Result<(), AppRootError> {
         let Some(close) = self.terminal_close_batches.get(&batch_id) else {
@@ -679,7 +715,45 @@ impl AppRoot {
             }
         }
         if close.needs_recollect {
-            self.recollect_batch_close(batch_id, document_decisions, cx)?;
+            match self.recollect_batch_close(batch_id, document_decisions, cx) {
+                Ok(()) => {}
+                Err(AppRootError::DocumentClose(
+                    slterm_workspace::DocumentCloseError::MissingDecision(_),
+                )) => {
+                    // 新变脏的最后引用文档必须经同一决定面取得新决定，不能空决定终止。
+                    let (closing_views, decision_scope, panels) = self
+                        .terminal_close_batches
+                        .get(&batch_id)
+                        .map(|close| {
+                            (
+                                close
+                                    .panels
+                                    .iter()
+                                    .map(|(view, _)| view.clone())
+                                    .collect::<Vec<_>>(),
+                                close.decision_scope.clone(),
+                                close
+                                    .panels
+                                    .iter()
+                                    .map(|(_, panel)| *panel)
+                                    .collect::<Vec<_>>(),
+                            )
+                        })
+                        .ok_or(AppRootError::MissingPanel)?;
+                    let dirty_documents = self.dirty_documents_for_views(&closing_views)?;
+                    let hooks_panels = self.dirty_hooks_panels(panels);
+                    self.open_close_decision(
+                        decision_scope,
+                        dirty_documents,
+                        hooks_panels.clone(),
+                        !hooks_panels.is_empty(),
+                        window,
+                        cx,
+                    )?;
+                    return Ok(());
+                }
+                Err(error) => return Err(error),
+            }
             if self
                 .terminal_close_batches
                 .get(&batch_id)
@@ -893,10 +967,10 @@ impl AppRoot {
             close.persisted = Some(committed);
             committed_for_snapshots = close.persisted.clone();
         }
-        self.commit_project_snapshot(candidate, cx);
         if let Some(persisted) = &committed_for_snapshots {
-            self.delete_closed_document_snapshots(persisted);
+            self.delete_closed_document_snapshots_after(persisted, &candidate);
         }
+        self.commit_project_snapshot(candidate, cx);
         self.detach_batch_terminals(batch_id, preferred_panel, divider_focus_removed, window, cx);
         Ok(())
     }

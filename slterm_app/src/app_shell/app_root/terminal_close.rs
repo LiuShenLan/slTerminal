@@ -980,7 +980,7 @@ impl AppRoot {
         cx: &mut Context<'_, Self>,
     ) -> Result<TerminalRecord, AppRootError> {
         if let Some(batch_id) = self.terminal_close_batch_members.get(&id).copied() {
-            return self.close_batch_member(batch_id, id, cx);
+            return self.close_batch_member(batch_id, id, window, cx);
         }
         if self.project_writer.is_none() {
             self.close_terminal_in_memory(id, window, cx)

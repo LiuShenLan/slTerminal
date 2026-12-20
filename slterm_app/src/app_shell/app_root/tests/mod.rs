@@ -13,6 +13,7 @@ mod build_directory_notice;
 mod close;
 mod close_decision_revision;
 mod close_failure;
+mod close_invariants;
 mod command_failure_feedback;
 mod command_finished;
 mod commit;

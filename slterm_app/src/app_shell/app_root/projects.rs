@@ -71,6 +71,9 @@ impl AppRoot {
         let Some(writer) = self.project_writer.clone() else {
             self.advance_authorization_generation();
             self.commit_project_snapshot(candidate, cx);
+            if hooks_decided {
+                self.discard_project_hooks_drafts_for_close(project_id, cx);
+            }
             cx.notify();
             return Ok(());
         };
@@ -78,6 +81,7 @@ impl AppRoot {
             .commit_project_snapshot(&candidate)
             .map_err(AppRootError::ProjectRelocationWriter)?;
         self.project_relocation_in_flight = Some(project_id);
+        self.project_relocation_hooks_discard = hooks_decided;
         let task = TaskId::ProjectRelocation(project_id);
         let executor = cx.background_executor().clone();
         let registration = self
@@ -97,6 +101,7 @@ impl AppRoot {
             });
         if registration.is_err() {
             self.project_relocation_in_flight = None;
+            self.project_relocation_hooks_discard = false;
             log::warn!("项目根重定位回执任务未能登记");
             return Err(AppRootError::ProjectRelocationInFlight);
         }
@@ -115,9 +120,13 @@ impl AppRoot {
     ) {
         self.tasks.complete(TaskId::ProjectRelocation(project_id));
         self.project_relocation_in_flight = None;
+        let discard_hooks = std::mem::take(&mut self.project_relocation_hooks_discard);
         if result.is_ok_and(|inner| inner.is_ok()) {
             self.advance_authorization_generation();
             self.commit_project_snapshot(candidate, cx);
+            if discard_hooks {
+                self.discard_project_hooks_drafts_for_close(project_id, cx);
+            }
             cx.notify();
         } else {
             // 事务失败不改根关联，也不推进授权代次。
@@ -220,7 +229,7 @@ impl AppRoot {
     }
 
     /// Hooks 草稿处置面：重定位只允许丢弃或取消，保存仍须在 Hooks 页完成。
-    fn open_relocation_decision(
+    pub(super) fn open_relocation_decision(
         &mut self,
         project_id: ProjectId,
         window: &mut Window,

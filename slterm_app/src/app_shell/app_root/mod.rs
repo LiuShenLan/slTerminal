@@ -483,6 +483,8 @@ pub(crate) struct AppRoot {
     close_completed: bool,
     application_close: Option<application_close::ApplicationClose>,
     pending_application_close: Option<gpui::AnyWindowHandle>,
+    /// Deferred 应用关闭所携带的 Hooks 丢弃决定。
+    pending_application_close_hooks_discard: bool,
     global_close: Option<GlobalCloseClient>,
     terminal_closes: BTreeMap<slterm_workspace::TerminalId, terminal_close::LocalTerminalClose>,
     terminal_close_batches: BTreeMap<uuid::Uuid, batch_close::LocalTerminalBatchClose>,
@@ -564,6 +566,8 @@ pub(crate) struct AppRoot {
     project_add_in_flight: bool,
     /// 已选定新根、等待 Hooks 草稿处置的重定位目标。
     pending_project_relocation: Option<(ProjectId, CanonicalPath)>,
+    /// 在途项目重定位提交成功后落地的 Hooks 丢弃决定。
+    project_relocation_hooks_discard: bool,
     panel_ids: PanelIdAllocator,
     documents: DocumentRegistry,
     editor_git: BTreeMap<PanelId, editor_git::EditorGitState>,
@@ -701,6 +705,8 @@ pub(crate) struct AppRoot {
     side_view_resets: std::collections::BTreeSet<SideViewId>,
     /// 强制退出进度与待保存文档；只由失败决定面与事件泵推进。
     force_exit_prompt: close_failure::ForceExitPrompt,
+    /// 强制退出链代次；取消或重新进入后旧回执一律失效。
+    force_exit_generation: u64,
     force_exit_after_decisions: bool,
     /// 退出卸载端口；正常与强制退出各执行一次。
     hooks_exit: Option<std::sync::Arc<dyn crate::ai_hook::HookExitPort>>,
@@ -714,6 +720,8 @@ pub(crate) struct AppRoot {
     agent_hook_uninstall_pending: std::collections::BTreeSet<slterm_settings::AgentHook>,
     force_exit_save_ids: std::collections::BTreeSet<slterm_document::DocumentId>,
     force_exit_window: Option<gpui::AnyWindowHandle>,
+    /// 强制退出全部 PTY 停止任务已完成（含本无会话）。
+    force_exit_terminals_stopped: bool,
     /// 同一 typed 关闭拒绝原因的 2 秒提示去重；不按文案去重。
     close_rejection_notices: BTreeMap<CloseRejectReason, std::time::Instant>,
     /// 未知编码打开失败的显式编码重开面；保存待重试的同一打开请求。
@@ -1132,6 +1140,7 @@ impl AppRoot {
             close_completed: false,
             application_close: None,
             pending_application_close: None,
+            pending_application_close_hooks_discard: false,
             global_close,
             terminal_closes: BTreeMap::new(),
             terminal_close_batches: BTreeMap::new(),
@@ -1199,6 +1208,7 @@ impl AppRoot {
             project_relocation_in_flight: None,
             project_add_in_flight: false,
             pending_project_relocation: None,
+            project_relocation_hooks_discard: false,
             panel_ids,
             documents,
             editor_git: BTreeMap::new(),
@@ -1291,6 +1301,7 @@ impl AppRoot {
             close_failure_resume_exit: false,
             side_view_resets: std::collections::BTreeSet::new(),
             force_exit_prompt: close_failure::ForceExitPrompt::Normal,
+            force_exit_generation: 0,
             force_exit_after_decisions: false,
             hooks_exit,
             hook_exit_ran: false,
@@ -1299,6 +1310,7 @@ impl AppRoot {
             agent_hook_uninstall_pending: std::collections::BTreeSet::new(),
             force_exit_save_ids: std::collections::BTreeSet::new(),
             force_exit_window: None,
+            force_exit_terminals_stopped: false,
             close_rejection_notices: BTreeMap::new(),
             encoding_prompt: None,
             save_conflict: None,

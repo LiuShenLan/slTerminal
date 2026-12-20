@@ -11,6 +11,9 @@ test = false
 name = "lib_tests"
 path = "src/lib.rs"
 
+[features]
+test-support = []
+
 [dependencies]
 slterm_path = { path = "../slterm_path" }
 slterm_document = { path = "../slterm_document" }

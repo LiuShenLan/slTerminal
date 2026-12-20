@@ -1106,7 +1106,10 @@ impl AppRoot {
     }
 
     pub(super) fn ensure_not_closing(&self) -> Result<(), AppRootError> {
-        if self.close_in_progress || self.application_close.is_some() {
+        if self.close_in_progress
+            || self.application_close.is_some()
+            || self.force_exit_prompt != super::close_failure::ForceExitPrompt::Normal
+        {
             Err(AppRootError::Closing)
         } else {
             Ok(())

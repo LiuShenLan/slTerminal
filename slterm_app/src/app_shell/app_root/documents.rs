@@ -1204,6 +1204,10 @@ impl AppRoot {
         request: DocumentEditRequest,
         cx: &mut Context<'_, Self>,
     ) -> Result<DocumentEditResponse, EditTransactionError> {
+        // 强制退出进行中冻结普通编辑；正常关闭保存期的新编辑由代次复核触发重收集。
+        if self.force_exit_prompt != super::close_failure::ForceExitPrompt::Normal {
+            return Err(EditTransactionError::ReadOnly);
+        }
         let before = self
             .documents
             .session(document_id)
@@ -1530,7 +1534,11 @@ impl AppRoot {
         conflict_window: Option<gpui::AnyWindowHandle>,
         cx: &mut Context<'_, Self>,
     ) {
-        if self.close_in_progress || self.application_close.is_some() || self.close_completed {
+        let force_exit_saving =
+            self.force_exit_prompt == super::close_failure::ForceExitPrompt::Saving;
+        if self.close_completed
+            || (!force_exit_saving && (self.close_in_progress || self.application_close.is_some()))
+        {
             self.continue_commit_write_after_save(document_id, false, cx);
             return;
         }

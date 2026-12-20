@@ -1321,8 +1321,12 @@ impl CommandRegistry {
             parameters,
         } = request;
         // 失败关闭态只放行设置入口：用户需要进入「未完成操作」重试或强制退出。
-        let settings_entry = id == CommandId::OpenSettings && root.application_close_failed();
-        if (root.close_in_progress || root.application_close.is_some()) && !settings_entry {
+        let force_exiting = root.force_exit_prompt != super::close_failure::ForceExitPrompt::Normal;
+        let settings_entry =
+            id == CommandId::OpenSettings && root.application_close_failed() && !force_exiting;
+        if (root.close_in_progress || root.application_close.is_some() || force_exiting)
+            && !settings_entry
+        {
             return Err(AppRootError::Closing);
         }
         debug_assert!(matches!(

@@ -137,9 +137,15 @@ impl AppRoot {
                 }
             }
             _ => {
+                if let Some(close) = self.application_close.as_mut()
+                    && let Some(attempt) = close.coordinator.current_attempt()
+                {
+                    let _ = close.coordinator.fail(attempt);
+                }
                 self.close_in_progress = false;
                 self.side_view_persistence
                     .resume_checkpoint_for_close_retry(&self.side_views, cx);
+                super::events::raise_close_failure_taskbar();
                 let _ = window.update(cx, |_, _, cx| {
                     super::events::notify_workspace_write_failed(cx)
                 });

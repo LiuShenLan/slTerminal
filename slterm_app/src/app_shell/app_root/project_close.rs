@@ -684,7 +684,7 @@ impl AppRoot {
             .map_err(|_| AppRootError::ProjectCloseState)?;
         close.persisted = committed;
         let persisted = close.persisted.clone();
-        self.delete_closed_document_snapshots(&persisted);
+        self.delete_closed_document_snapshots_after(&persisted, &candidate);
         self.side_view_persistence
             .editor_view_states()
             .remove_project(id);
@@ -784,10 +784,15 @@ impl AppRoot {
                 }
                 Ok(())
             }
-            ClosePhase::Running(CloseStage::CommitState)
-            | ClosePhase::Idle
-            | ClosePhase::Failed(_)
-            | ClosePhase::Completed => Ok(()),
+            ClosePhase::Running(CloseStage::CommitState) => {
+                if self.tasks.is_registered(TaskId::ProjectClose(id)) {
+                    return Ok(());
+                }
+                let window = close.window;
+                let (candidate, _) = self.snapshot.without_project(id)?;
+                self.start_project_commit(id, candidate, window, cx)
+            }
+            ClosePhase::Idle | ClosePhase::Failed(_) | ClosePhase::Completed => Ok(()),
             ClosePhase::Running(_) => Err(AppRootError::ProjectCloseState),
         }
     }

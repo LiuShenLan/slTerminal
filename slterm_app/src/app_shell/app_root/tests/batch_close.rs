@@ -572,14 +572,21 @@ fn recollect_requires_a_decision_for_newly_dirty_document_and_persists_new_inten
         *close.persisted.as_ref().unwrap().intent.fingerprint()
     });
 
-    // 原干净 Document 已变脏，重试必须重新收集并要求新的内容决定。
-    assert!(matches!(
-        execute_batch(&root, &mut window, CommandId::CloseAllViews, group_id(GROUP_A)),
-        Err(AppRootError::DocumentClose(
-            slterm_workspace::DocumentCloseError::MissingDecision(id)
-        )) if id == clean
-    ));
+    // 原干净 Document 已变脏，重试必须打开决定面取得新的内容决定。
+    execute_batch(
+        &root,
+        &mut window,
+        CommandId::CloseAllViews,
+        group_id(GROUP_A),
+    )
+    .unwrap();
+    assert!(root.read_with(cx, |root, _| root.close_decision.is_some()));
     assert!(root.read_with(cx, |root, _| root.documents.session(clean).is_some()));
+    window.update(|window, cx| {
+        root.update(cx, |root, cx| {
+            root.cancel_close_decision(window, cx).unwrap()
+        });
+    });
 
     execute_batch_with_decisions(
         &root,

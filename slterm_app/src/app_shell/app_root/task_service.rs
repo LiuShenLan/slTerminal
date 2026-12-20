@@ -95,6 +95,8 @@ pub(crate) enum TaskId {
     SideViewStateReset(slterm_workspace::SideViewId),
     /// 强制／紧急退出：归档回执与全局强制关闭回执。
     ForceExit,
+    /// 强制／紧急退出：全部 PTY 会话后台停止与完成观测。
+    ForceExitStops,
     TerminalClose(slterm_workspace::TerminalId),
     TerminalReclaim(crate::gpui_terminal::registry::TerminalTarget),
     TerminalCloseBatch(uuid::Uuid),

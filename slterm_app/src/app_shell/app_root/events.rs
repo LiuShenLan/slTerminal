@@ -255,6 +255,7 @@ impl AppRoot {
                 let response = if self.close_in_progress
                     || self.application_close.is_some()
                     || self.close_completed
+                    || self.force_exit_prompt != super::close_failure::ForceExitPrompt::Normal
                 {
                     Err(closing_handover_failure())
                 } else {

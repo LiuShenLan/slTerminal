@@ -614,7 +614,9 @@ fn invalid_layout_target_preserves_snapshot_instances_and_focus(cx: &mut TestApp
 
     assert!(matches!(
         result,
-        Err(AppRootError::Layout(LayoutError::GroupNotFound))
+        Err(AppRootError::Project(
+            slterm_workspace::ProjectCommandError::Layout(LayoutError::GroupNotFound)
+        ))
     ));
     root.read_with(cx, |root, cx| {
         assert_eq!(root.snapshot(), &before);

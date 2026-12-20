@@ -57,8 +57,6 @@ pub(super) struct PendingCloseDecision {
     dirty_revisions: Vec<(DocumentId, u64)>,
     /// 决定面打开时刻的授权代次；授权变化后旧决定同样失配。
     authorization_generation: u64,
-    /// 本次关闭涉及的、存在未提交草稿的 Hooks 面板。
-    hooks_panels: Vec<PanelId>,
     hooks_dirty: bool,
     focus_handle: FocusHandle,
     registration: FocusRegistration,
@@ -105,7 +103,7 @@ impl AppRoot {
         &mut self,
         scope: CloseDecisionScope,
         dirty_documents: Vec<DocumentId>,
-        hooks_panels: Vec<PanelId>,
+        _hooks_panels: Vec<PanelId>,
         hooks_dirty: bool,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
@@ -151,7 +149,6 @@ impl AppRoot {
             dirty_documents,
             dirty_revisions,
             authorization_generation,
-            hooks_panels,
             hooks_dirty,
             focus_handle,
             registration,
@@ -206,6 +203,9 @@ impl AppRoot {
         };
         if matches!(host.scope, CloseDecisionScope::RelocateProject { .. }) {
             self.pending_project_relocation = None;
+        }
+        if self.force_exit_after_decisions {
+            self.cancel_force_exit();
         }
         let close = self.focus_manager.close_modal(window, cx);
         let unregister = self.focus_manager.unregister(host.registration.token());
@@ -293,8 +293,64 @@ impl AppRoot {
                         self.notify_close_rejected(super::CloseRejectReason::Internal, cx);
                     }
                 }
-                CloseDecisionScope::SettingsOverlay
-                | CloseDecisionScope::RelocateProject { .. } => {}
+                CloseDecisionScope::SettingsOverlay => {
+                    if self.settings_overlay.is_some()
+                        && self
+                            .hook_drafts
+                            .owner_has_dirty(crate::ai_hook::draft_host::HooksDraftOwner::Overlay)
+                    {
+                        if self
+                            .open_close_decision(
+                                CloseDecisionScope::SettingsOverlay,
+                                Vec::new(),
+                                Vec::new(),
+                                true,
+                                window,
+                                cx,
+                            )
+                            .is_err()
+                        {
+                            self.notify_close_rejected(super::CloseRejectReason::Internal, cx);
+                        }
+                    } else if self.settings_overlay.is_some()
+                        && let Err(error) = self.close_settings_overlay(true, window, cx)
+                    {
+                        log::warn!("关闭浮层失配后重新关闭失败: {error:?}");
+                        self.notify_close_rejected(super::CloseRejectReason::Internal, cx);
+                    }
+                }
+                CloseDecisionScope::RelocateProject { project_id } => {
+                    // 失配决定不得留下事务挂起：消费匹配的 pending，需重开决定时再放回。
+                    let pending = match &self.pending_project_relocation {
+                        Some((pending_id, _)) if *pending_id == project_id => {
+                            self.pending_project_relocation.take()
+                        }
+                        _ => None,
+                    };
+                    if self.snapshot.registry().project(project_id).is_none() {
+                        log::warn!("重定位项目已不存在，清理挂起事务");
+                        self.notify_close_rejected(super::CloseRejectReason::Internal, cx);
+                    } else if let Some((_, target)) = pending {
+                        if self.hook_drafts.project_has_drafts(project_id) {
+                            self.pending_project_relocation = Some((project_id, target.clone()));
+                            if let Err(error) =
+                                self.open_relocation_decision(project_id, window, cx)
+                            {
+                                self.pending_project_relocation = None;
+                                log::warn!("重定位决定失配后重新打开失败: {error:?}");
+                                self.notify_close_rejected(super::CloseRejectReason::Internal, cx);
+                            }
+                        } else if let Err(error) =
+                            self.relocate_project_from_request(project_id, target, false, cx)
+                        {
+                            log::warn!("重定位决定失配后重新提交失败: {error:?}");
+                            self.notify_close_rejected(super::CloseRejectReason::Internal, cx);
+                        }
+                    } else {
+                        log::warn!("重定位请求缺失挂起目标");
+                        self.notify_close_rejected(super::CloseRejectReason::Internal, cx);
+                    }
+                }
             }
             return Ok(());
         }
@@ -319,15 +375,18 @@ impl AppRoot {
                     self.continue_force_exit_with_decisions(decisions, window, cx);
                     return Ok(());
                 }
-                match self.start_application_close_with_decisions(decisions, true, window, cx) {
+                match self.start_application_close_with_decisions_and_hooks(
+                    decisions,
+                    true,
+                    discard_hooks,
+                    window,
+                    cx,
+                ) {
                     Ok(
                         super::application_close::ApplicationCloseStart::Completed
                         | super::application_close::ApplicationCloseStart::Started,
                     ) => {
                         self.update_install_resume = None;
-                        if discard_hooks {
-                            self.discard_all_hooks_drafts_for_close(cx);
-                        }
                     }
                     Ok(super::application_close::ApplicationCloseStart::Deferred) => {}
                     Ok(super::application_close::ApplicationCloseStart::Rejected(reason)) => {
@@ -358,19 +417,9 @@ impl AppRoot {
                     window,
                     cx,
                 )?;
-                if discard_hooks {
-                    for panel in &host.hooks_panels {
-                        self.discard_panel_hooks_for_close(*panel, cx);
-                    }
-                }
             }
             CloseDecisionScope::View { view } => {
                 self.close_view_from_request(view, decisions, discard_hooks, window, cx)?;
-                if discard_hooks {
-                    for panel in &host.hooks_panels {
-                        self.discard_panel_hooks_for_close(*panel, cx);
-                    }
-                }
             }
             CloseDecisionScope::Project { project_id } => {
                 let allow_hooks_discard = discard_hooks;
@@ -381,9 +430,6 @@ impl AppRoot {
                     window,
                     cx,
                 )?;
-                if discard_hooks {
-                    self.discard_project_hooks_drafts_for_close(project_id, cx);
-                }
             }
             CloseDecisionScope::SettingsOverlay => {
                 self.close_settings_overlay(discard_hooks, window, cx)?;
@@ -400,9 +446,6 @@ impl AppRoot {
                     && pending_id == project_id
                 {
                     self.relocate_project_from_request(project_id, target, discard_hooks, cx)?;
-                    if discard_hooks {
-                        self.discard_project_hooks_drafts_for_close(project_id, cx);
-                    }
                 }
             }
         }

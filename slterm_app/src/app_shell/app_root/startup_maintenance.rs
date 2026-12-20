@@ -10,6 +10,14 @@ use super::side_view::workspace_view_state_registry;
 
 impl AppRoot {
     /// 提交前意图与纯数据库阶段交给唯一写线程；其余只提示待处理。
+    fn deferred_startup_close_count(&self) -> usize {
+        let report = self.startup_close_report;
+        report
+            .pending
+            .saturating_add(report.auto_advance)
+            .saturating_add(report.discard_before_commit)
+    }
+
     pub(super) fn request_startup_close_advance(&mut self, cx: &mut Context<'_, Self>) {
         let report = self.startup_close_report;
         if report.auto_advance + report.discard_before_commit == 0 {
@@ -20,8 +28,8 @@ impl AppRoot {
             return;
         }
         let Some(writer) = &self.project_writer else {
-            if report.pending > 0 {
-                let pending = report.pending;
+            let pending = self.deferred_startup_close_count();
+            if pending > 0 {
                 cx.defer(move |cx| events::notify_startup_close_pending(pending, cx));
             }
             return;
@@ -30,8 +38,8 @@ impl AppRoot {
             Ok(receipt) => self.startup_close_advance = Some(receipt),
             Err(error) => {
                 log::warn!("could not queue startup close advancement: {error}");
-                if report.pending > 0 {
-                    let pending = report.pending;
+                let pending = self.deferred_startup_close_count();
+                if pending > 0 {
                     cx.defer(move |cx| events::notify_startup_close_pending(pending, cx));
                 }
             }
@@ -59,8 +67,8 @@ impl AppRoot {
             Ok(Err(error)) => {
                 self.startup_close_advance = None;
                 log::warn!("startup close advancement failed: {error}");
-                if self.startup_close_report.pending > 0 {
-                    let pending = self.startup_close_report.pending;
+                let pending = self.deferred_startup_close_count();
+                if pending > 0 {
                     cx.defer(move |cx| events::notify_startup_close_pending(pending, cx));
                 }
             }
@@ -68,6 +76,10 @@ impl AppRoot {
             Err(TryRecvError::Disconnected) => {
                 self.startup_close_advance = None;
                 log::warn!("startup close advancement worker disconnected");
+                let pending = self.deferred_startup_close_count();
+                if pending > 0 {
+                    cx.defer(move |cx| events::notify_startup_close_pending(pending, cx));
+                }
             }
         }
     }

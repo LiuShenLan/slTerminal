@@ -56,6 +56,8 @@ pub(super) struct ApplicationClose {
     pub(super) window: gpui::AnyWindowHandle,
     /// 恢复失败会话不写关闭意图，只在本进程内推进同一关闭状态机。
     pub(super) persist_intent: bool,
+    /// 决定面选择丢弃的 Hooks 草稿，在初始提交后落地。
+    pub(super) hooks_discard: bool,
 }
 
 impl AppRoot {
@@ -64,6 +66,9 @@ impl AppRoot {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> CloseRequestResult {
+        if self.force_exit_prompt != super::close_failure::ForceExitPrompt::Normal {
+            return CloseRequestResult::Rejected(CloseRejectReason::InProgress);
+        }
         // Hooks 草稿没有自动保存通道：只要存在未提交编辑就先进入决定面。
         if self.hook_drafts.dirty_drafts().next().is_some() {
             if let Err(error) = self.open_application_close_decision(window, cx) {
@@ -134,6 +139,28 @@ impl AppRoot {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> Result<ApplicationCloseStart, slterm_workspace::DocumentCloseError> {
+        self.start_application_close_with_decisions_and_hooks(
+            decisions,
+            defer_on_inflight,
+            false,
+            window,
+            cx,
+        )
+    }
+
+    pub(super) fn start_application_close_with_decisions_and_hooks(
+        &mut self,
+        decisions: std::collections::BTreeMap<DocumentId, CloseDecision>,
+        defer_on_inflight: bool,
+        discard_hooks: bool,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) -> Result<ApplicationCloseStart, slterm_workspace::DocumentCloseError> {
+        if self.force_exit_prompt != super::close_failure::ForceExitPrompt::Normal {
+            return Ok(ApplicationCloseStart::Rejected(
+                CloseRejectReason::InProgress,
+            ));
+        }
         if self.application_close.is_some() {
             self.retry_application_close(cx);
             return Ok(ApplicationCloseStart::Rejected(
@@ -161,6 +188,7 @@ impl AppRoot {
             }
             self.pending_application_close = Some(window.window_handle());
             self.pending_application_close_decisions = decisions;
+            self.pending_application_close_hooks_discard = discard_hooks;
             self.close_in_progress = true;
             return Ok(ApplicationCloseStart::Deferred);
         }
@@ -181,6 +209,7 @@ impl AppRoot {
             }
             self.pending_application_close = Some(window.window_handle());
             self.pending_application_close_decisions = decisions;
+            self.pending_application_close_hooks_discard = discard_hooks;
             self.close_in_progress = true;
             return Ok(ApplicationCloseStart::Deferred);
         }
@@ -198,6 +227,9 @@ impl AppRoot {
             }
             self.close_in_progress = true;
             self.close_completed = true;
+            if discard_hooks {
+                self.discard_all_hooks_drafts_for_close(cx);
+            }
             // 无 writer 的完成路径没有最终持久提交，不得保留安装预约。
             self.cancel_update_install();
             window.remove_window();
@@ -267,6 +299,7 @@ impl AppRoot {
             needs_recollect: false,
             window: window.window_handle(),
             persist_intent,
+            hooks_discard: discard_hooks,
         });
         self.close_in_progress = true;
         self.sidebar_drag = None;
@@ -324,11 +357,17 @@ impl AppRoot {
         self.pending_application_close = None;
         self.close_in_progress = false;
         let decisions = std::mem::take(&mut self.pending_application_close_decisions);
+        let discard_hooks = std::mem::take(&mut self.pending_application_close_hooks_discard);
         let root = cx.entity().downgrade();
         cx.defer(move |cx| {
             let _ = window.update(cx, |_, window, cx| {
                 let _ = root.update(cx, |root, cx| {
-                    root.resume_application_close_after_inflight(decisions, window, cx);
+                    root.resume_application_close_after_inflight(
+                        decisions,
+                        discard_hooks,
+                        window,
+                        cx,
+                    );
                 });
             });
         });
@@ -338,10 +377,17 @@ impl AppRoot {
     fn resume_application_close_after_inflight(
         &mut self,
         decisions: std::collections::BTreeMap<DocumentId, CloseDecision>,
+        discard_hooks: bool,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        match self.start_application_close_with_decisions(decisions, true, window, cx) {
+        match self.start_application_close_with_decisions_and_hooks(
+            decisions,
+            true,
+            discard_hooks,
+            window,
+            cx,
+        ) {
             Ok(ApplicationCloseStart::Rejected(reason)) => {
                 self.notify_close_rejected(reason, cx);
             }
@@ -555,6 +601,9 @@ impl AppRoot {
         snapshot: slterm_workspace::ProjectSnapshot,
         cx: &mut Context<'_, Self>,
     ) {
+        if self.flush_settings_or_wait_for_close(cx) {
+            return;
+        }
         let Some(close) = self.application_close.as_ref() else {
             return;
         };
@@ -620,8 +669,12 @@ impl AppRoot {
                 }
                 close.persisted = committed;
                 let persisted = close.persisted.clone();
+                let discard_hooks = close.hooks_discard;
                 // 状态已越过 StateCommitted：最后引用 Document 的冗余快照可删。
                 self.delete_closed_document_snapshots(&persisted);
+                if discard_hooks {
+                    self.discard_all_hooks_drafts_for_close(cx);
+                }
                 self.drive_application_close(cx);
             }
             Ok(Err(error)) => {
@@ -701,6 +754,9 @@ impl AppRoot {
 
     /// 恢复失败会话没有持久关闭意图；CommitState 直接在内存推进到 StopPty。
     fn advance_ephemeral_commit(&mut self, cx: &mut Context<'_, Self>) {
+        if self.flush_settings_or_wait_for_close(cx) {
+            return;
+        }
         let transition = {
             let Some(close) = self.application_close.as_mut() else {
                 return;
@@ -725,9 +781,38 @@ impl AppRoot {
             self.fail_application_close_unknown(attempt);
             return;
         }
+        if self
+            .application_close
+            .as_ref()
+            .is_some_and(|close| close.hooks_discard)
+        {
+            self.discard_all_hooks_drafts_for_close(cx);
+        }
         self.close_in_progress = true;
         self.drive_application_close(cx);
         cx.notify();
+    }
+
+    /// 待写设置先于文档保存与提交落盘；在途或失败时返回 true 让关闭等待/停住。
+    fn flush_settings_or_wait_for_close(&mut self, cx: &mut Context<'_, Self>) -> bool {
+        if !self.settings.is_saving() && self.settings.pending_len() == 0 {
+            return false;
+        }
+        if !self.settings.is_saving() {
+            self.settings.retry_pending(std::time::Instant::now());
+            self.poll_settings_save(cx);
+        }
+        if self.settings.is_saving() {
+            return true;
+        }
+        if let Some(close) = self.application_close.as_mut()
+            && let Some(attempt) = close.coordinator.current_attempt()
+        {
+            let _ = close.coordinator.fail(attempt);
+        }
+        self.surface_application_close_failure(cx);
+        super::events::notify_settings_write_failed(cx);
+        true
     }
 
     fn start_application_save(&mut self, cx: &mut Context<'_, Self>) {
@@ -736,22 +821,7 @@ impl AppRoot {
         {
             return;
         }
-        // 待写设置先于文档保存落盘：修改后立即关窗也不得静默丢弃已生效值。
-        if self.settings.is_saving() || self.settings.pending_len() > 0 {
-            if !self.settings.is_saving() {
-                self.settings.retry_pending(std::time::Instant::now());
-                self.poll_settings_save(cx);
-            }
-            if self.settings.is_saving() {
-                return;
-            }
-            if let Some(close) = self.application_close.as_mut()
-                && let Some(attempt) = close.coordinator.current_attempt()
-            {
-                let _ = close.coordinator.fail(attempt);
-            }
-            self.surface_application_close_failure(cx);
-            super::events::notify_settings_write_failed(cx);
+        if self.flush_settings_or_wait_for_close(cx) {
             return;
         }
         let Some((attempt, intent)) = self.application_close.as_ref().and_then(|close| {
@@ -1098,10 +1168,14 @@ impl AppRoot {
         force_after_archive: bool,
         cx: &mut Context<'_, Self>,
     ) {
+        let force_generation = force_after_archive.then_some(self.force_exit_generation);
         if force_after_archive {
             self.force_exit_after_hook_exit = true;
         }
         let Some(port) = self.hooks_exit.clone().filter(|_| !self.hook_exit_ran) else {
+            if force_generation.is_some_and(|generation| generation != self.force_exit_generation) {
+                return;
+            }
             self.hook_exit_ran = true;
             if force_after_archive {
                 self.start_global_force_exit(cx);
@@ -1119,7 +1193,7 @@ impl AppRoot {
                 .spawn(async move { port.shutdown_and_uninstall() })
                 .await;
             let _ = this.update(cx, |root, cx| {
-                root.finish_hook_exit(report, cx);
+                root.finish_hook_exit(report, force_generation, cx);
             });
         });
         if let Err(error) =
@@ -1127,6 +1201,9 @@ impl AppRoot {
                 .register(TaskId::HookExitUninstall, CancellationToken::new(), task)
         {
             log::warn!("退出卸载任务注册失败: {error:?}");
+            if force_generation.is_some_and(|generation| generation != self.force_exit_generation) {
+                return;
+            }
             self.hook_exit_ran = true;
             if force_after_archive {
                 self.start_global_force_exit(cx);
@@ -1139,14 +1216,20 @@ impl AppRoot {
     fn finish_hook_exit(
         &mut self,
         report: crate::ai_hook::HookExitReport,
+        force_generation: Option<u64>,
         cx: &mut Context<'_, Self>,
     ) {
+        if force_generation.is_some_and(|generation| generation != self.force_exit_generation) {
+            return;
+        }
         self.tasks.complete(TaskId::HookExitUninstall);
         self.hook_exit_ran = true;
         super::events::notify_hook_exit_report(&report, cx);
-        if self.force_exit_after_hook_exit {
-            self.force_exit_after_hook_exit = false;
-            self.start_global_force_exit(cx);
+        if force_generation.is_some() {
+            if self.force_exit_after_hook_exit {
+                self.force_exit_after_hook_exit = false;
+                self.start_global_force_exit(cx);
+            }
         } else {
             self.drive_application_close(cx);
         }
@@ -1273,6 +1356,7 @@ impl AppRoot {
                     let _ = close.coordinator.fail(attempt);
                 }
                 self.close_in_progress = false;
+                self.cancel_update_install();
                 log::warn!("application single instance cleanup failed");
             }
             Ok(Err(GlobalCloseError::Writer(error))) => {
@@ -1300,10 +1384,12 @@ impl AppRoot {
     /// 显式失败：保留失败关闭事实、恢复终态移交并点亮唯一失败面。
     /// 应用关闭 Save 阶段是否正在等待设置写盘结算。
     pub(super) fn application_close_waiting_for_settings(&self) -> bool {
-        self.application_close
-            .as_ref()
-            .is_some_and(|close| close.coordinator.phase() == ClosePhase::Running(CloseStage::Save))
-            && !self.tasks.is_registered(TaskId::CloseFlush)
+        self.application_close.as_ref().is_some_and(|close| {
+            matches!(
+                close.coordinator.phase(),
+                ClosePhase::Running(CloseStage::Save | CloseStage::CommitState)
+            )
+        }) && !self.tasks.is_registered(TaskId::CloseFlush)
             && !self.tasks.is_registered(TaskId::SettingsImport)
     }
 
@@ -1327,6 +1413,7 @@ impl AppRoot {
 
     fn surface_application_close_failure(&mut self, cx: &mut Context<'_, Self>) {
         self.close_in_progress = false;
+        self.cancel_update_install();
         self.side_view_persistence
             .resume_checkpoint_for_close_retry(&self.side_views, cx);
         super::events::raise_close_failure_taskbar();
@@ -1338,5 +1425,6 @@ impl AppRoot {
             let _ = close.coordinator.fail(attempt);
         }
         self.close_in_progress = false;
+        self.cancel_update_install();
     }
 }

@@ -93,8 +93,11 @@ fn navigation_relocation_guards_and_reassigns_history(cx: &mut TestAppContext) {
     assert!(
         matches!(
             conflict,
-            Err(AppRootError::Registry(ProjectRegistryError::DuplicateRoot(id)))
-                if id == project_id(PROJECT_B)
+            Err(AppRootError::Project(
+                slterm_workspace::ProjectCommandError::Registry(
+                    ProjectRegistryError::DuplicateRoot(id)
+                )
+            )) if id == project_id(PROJECT_B)
         ),
         "新根与既有项目冲突必须拒绝: {conflict:?}"
     );

@@ -77,7 +77,12 @@ impl AppRoot {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> Result<(), AppRootError> {
-        if let Some(modal) = &self.close_failure {
+        if let Some(modal) = &mut self.close_failure {
+            // 应用关窗被未完成事实拒绝时必须升级为应用模式以提供强制退出与续退出。
+            if mode == CloseFailureMode::Application {
+                modal.mode = CloseFailureMode::Application;
+                cx.notify();
+            }
             let token = modal.registration.token();
             self.focus_manager.request_focus(token, window, cx)?;
             return Ok(());
@@ -127,6 +132,7 @@ impl AppRoot {
         {
             self.pending_application_close = None;
             self.pending_application_close_decisions.clear();
+            self.pending_application_close_hooks_discard = false;
             if self.application_close.is_none() && !self.close_completed {
                 self.close_in_progress = false;
             }
@@ -191,7 +197,7 @@ impl AppRoot {
             let _ = self.close_terminal(id, window, cx);
         }
         for (id, _) in batches {
-            if let Err(error) = self.retry_close_failure_batch(id, cx) {
+            if let Err(error) = self.retry_close_failure_batch(id, window, cx) {
                 log::warn!("batch close failure retry rejected: {error:?}");
             }
         }
@@ -222,7 +228,7 @@ impl AppRoot {
                 }
             }
             CloseFailureTarget::Batch(id) => {
-                if let Err(error) = self.retry_close_failure_batch(id, cx) {
+                if let Err(error) = self.retry_close_failure_batch(id, window, cx) {
                     log::warn!("batch close failure retry rejected: {error:?}");
                 }
             }
@@ -269,7 +275,7 @@ impl AppRoot {
         self.force_exit_window = Some(window.window_handle());
         if let Err(error) = self.close_close_failure(window, cx) {
             log::warn!("强制退出前收合失败决定面失败: {error:?}");
-            self.force_exit_after_decisions = false;
+            self.cancel_force_exit();
             return;
         }
         if let Err(error) = self.open_close_decision(
@@ -281,7 +287,7 @@ impl AppRoot {
             cx,
         ) {
             log::warn!("强制退出文档决定面打开失败: {error:?}");
-            self.force_exit_after_decisions = false;
+            self.cancel_force_exit();
         }
     }
 
@@ -320,17 +326,38 @@ impl AppRoot {
         cx.notify();
     }
 
-    /// 强制退出取消：回到失败决定面，不做任何持久副作用。
+    /// 强制退出取消：递增代次并取消在途任务，回到失败决定面，不做任何持久副作用。
     pub(super) fn cancel_force_exit(&mut self) {
+        let had_force_intent = self.force_exit_prompt != ForceExitPrompt::Normal
+            || self.force_exit_after_decisions
+            || self.force_exit_after_hook_exit
+            || self.force_exit_window.is_some();
+        if had_force_intent {
+            self.force_exit_generation = self.force_exit_generation.wrapping_add(1);
+            self.tasks.cancel(super::task_service::TaskId::ForceExit);
+            self.tasks
+                .cancel(super::task_service::TaskId::ForceExitStops);
+            if self.force_exit_after_hook_exit
+                || matches!(
+                    self.force_exit_prompt,
+                    ForceExitPrompt::Archiving | ForceExitPrompt::Exiting
+                )
+            {
+                self.tasks
+                    .cancel(super::task_service::TaskId::HookExitUninstall);
+            }
+        }
         self.force_exit_after_decisions = false;
         self.force_exit_after_hook_exit = false;
         self.force_exit_hooks_discard = false;
         self.force_exit_save_ids.clear();
         self.force_exit_prompt = ForceExitPrompt::Normal;
         self.force_exit_window = None;
+        self.force_exit_terminals_stopped = false;
     }
 
     pub(super) fn start_force_exit_archive(&mut self, cx: &mut Context<'_, Self>) {
+        let generation = self.force_exit_generation;
         self.force_exit_prompt = ForceExitPrompt::Archiving;
         cx.notify();
         let Some(writer) = self.project_writer.clone() else {
@@ -355,7 +382,9 @@ impl AppRoot {
         });
         let completion = cx.spawn(async move |this, cx| {
             let result = wait.await;
-            let _ = this.update(cx, |root, cx| root.finish_force_exit_archive(result, cx));
+            let _ = this.update(cx, |root, cx| {
+                root.finish_force_exit_archive(generation, result, cx)
+            });
         });
         if let Err(error) = self.tasks.register(
             super::task_service::TaskId::ForceExit,
@@ -370,9 +399,15 @@ impl AppRoot {
 
     fn finish_force_exit_archive(
         &mut self,
+        generation: u64,
         result: Option<Result<crate::persistence::startup::ForceExitOutcome, String>>,
         cx: &mut Context<'_, Self>,
     ) {
+        if generation != self.force_exit_generation
+            || self.force_exit_prompt != ForceExitPrompt::Archiving
+        {
+            return;
+        }
         self.tasks.complete(super::task_service::TaskId::ForceExit);
         match result {
             Some(Ok(outcome)) => {
@@ -439,13 +474,21 @@ impl AppRoot {
 
     /// 归档成功后经既有全局关闭所有者退出；全局段失败也拆窗，不再困住用户。
     pub(super) fn start_global_force_exit(&mut self, cx: &mut Context<'_, Self>) {
-        self.force_exit_prompt = ForceExitPrompt::Exiting;
-        self.cancel_update_install();
-        self.force_stop_terminals(cx);
-        cx.notify();
+        if !matches!(
+            self.force_exit_prompt,
+            ForceExitPrompt::Archiving | ForceExitPrompt::EmergencyConfirm
+        ) {
+            return;
+        }
         let Some(window) = self.force_exit_window else {
             return;
         };
+        let generation = self.force_exit_generation;
+        self.force_exit_prompt = ForceExitPrompt::Exiting;
+        self.force_exit_terminals_stopped = false;
+        self.cancel_update_install();
+        self.force_stop_terminals(cx);
+        cx.notify();
         let Some(client) = self.global_close.clone() else {
             let _ = window.update(cx, |_, window, _| window.remove_window());
             return;
@@ -463,7 +506,7 @@ impl AppRoot {
             .spawn(async move { response.recv().ok() });
         let completion = cx.spawn(async move |this, cx| {
             let _ = wait.await;
-            let _ = this.update(cx, |root, cx| root.finish_force_exit(cx));
+            let _ = this.update(cx, |root, cx| root.finish_force_exit(generation, cx));
         });
         if let Err(error) = self.tasks.register(
             super::task_service::TaskId::ForceExit,
@@ -475,7 +518,12 @@ impl AppRoot {
         }
     }
 
-    fn finish_force_exit(&mut self, cx: &mut Context<'_, Self>) {
+    fn finish_force_exit(&mut self, generation: u64, cx: &mut Context<'_, Self>) {
+        if generation != self.force_exit_generation
+            || self.force_exit_prompt != ForceExitPrompt::Exiting
+        {
+            return;
+        }
         self.tasks.complete(super::task_service::TaskId::ForceExit);
         if let Some(window) = self.force_exit_window.take() {
             let _ = window.update(cx, |_, window, _| window.remove_window());
@@ -496,7 +544,13 @@ impl AppRoot {
         self.start_global_force_exit(cx);
     }
 
-    fn force_stop_terminals(&mut self, cx: &mut Context<'_, Self>) {
+    pub(super) fn force_stop_terminals(&mut self, cx: &mut Context<'_, Self>) {
+        if self
+            .tasks
+            .is_registered(super::task_service::TaskId::ForceExitStops)
+        {
+            return;
+        }
         let ids = self
             .snapshot
             .terminals()
@@ -514,10 +568,33 @@ impl AppRoot {
                 }
             }
         }
-        for session in sessions {
-            drop(cx.background_executor().spawn(async move {
-                let _ = session.shutdown();
-            }));
+        if sessions.is_empty() {
+            self.force_exit_terminals_stopped = true;
+            return;
+        }
+        let executor = cx.background_executor().clone();
+        let registration = self.tasks.register_with(
+            super::task_service::TaskId::ForceExitStops,
+            super::task_service::CancellationToken::new(),
+            move || {
+                let stop = executor.spawn(async move {
+                    for session in sessions {
+                        let _ = session.shutdown();
+                    }
+                });
+                cx.spawn(async move |this, cx| {
+                    stop.await;
+                    let _ = this.update(cx, |root, cx| {
+                        root.tasks
+                            .complete(super::task_service::TaskId::ForceExitStops);
+                        root.force_exit_terminals_stopped = true;
+                        cx.notify();
+                    });
+                })
+            },
+        );
+        if registration.is_err() {
+            log::warn!("强制退出 PTY 停止任务登记失败");
         }
     }
 
@@ -696,45 +773,57 @@ impl AppRoot {
     /// 事件泵轮询：失败事实出现时自动打开决定面，清空后收合并恢复退出。
     pub(super) fn poll_close_failure(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         let key = self.close_failure_key();
-        match (key, self.close_failure.is_some()) {
-            (None, true) => {
+        if key.is_none() {
+            // 失败事实已解决：任务栏来源必须随事实清除，不论决定面是否仍打开。
+            super::events::clear_close_failure_taskbar();
+            if self.close_failure.is_some() {
                 let _ = self.close_close_failure(window, cx);
-                super::events::clear_close_failure_taskbar();
-                if self.pending_application_close.is_some() {
-                    self.resume_pending_application_close(cx);
-                } else if self.close_failure_resume_exit
-                    && self.application_close.is_none()
-                    && !self.close_in_progress
-                {
-                    self.close_failure_resume_exit = false;
-                    let _ = self.request_close(window, cx);
-                }
             }
-            (Some(key), false) if self.close_failure_dismissed.as_deref() != Some(&key) => {
-                let mode = if self.application_close.is_some()
-                    || self.pending_application_close.is_some()
-                {
+            if self.pending_application_close.is_some() {
+                self.resume_pending_application_close(cx);
+            } else if self.close_failure_resume_exit
+                && self.application_close.is_none()
+                && !self.close_in_progress
+            {
+                self.close_failure_resume_exit = false;
+                let _ = self.request_close(window, cx);
+            } else if self.close_failure.is_none()
+                && self.pending_application_close.is_none()
+                && !self.close_failure_resume_exit
+            {
+                self.close_failure_dismissed = None;
+            }
+            return;
+        }
+        let key = key.expect("key 已确认存在");
+        if self.close_failure.is_none() && self.close_failure_dismissed.as_deref() != Some(&key) {
+            let mode =
+                if self.application_close.is_some() || self.pending_application_close.is_some() {
                     CloseFailureMode::Application
                 } else {
                     CloseFailureMode::Scope
                 };
-                if let Err(error) = self.open_close_failure(mode, window, cx) {
-                    log::warn!("关闭失败决定面打开失败: {error:?}");
-                }
-            }
-            (Some(_), _) => {}
-            (None, false) => {
-                self.close_failure_dismissed = None;
-                self.close_failure_resume_exit = false;
+            if let Err(error) = self.open_close_failure(mode, window, cx) {
+                log::warn!("关闭失败决定面打开失败: {error:?}");
             }
         }
     }
 
     /// 轻量关闭进度：只阻止交互，不改变焦点权威；失败决定面优先显示。
     pub(super) fn render_close_progress(&self, cx: &Context<'_, Self>) -> Option<AnyElement> {
-        let active = self.pending_application_close.is_some()
-            || self.application_close.is_some()
-            || self.close_in_progress;
+        let stopped_without_task = self.application_close.as_ref().is_some_and(|close| {
+            close.coordinator.phase()
+                == ClosePhase::Running(slterm_workspace::CloseStage::StopServices)
+                && !self.close_in_progress
+                && !self
+                    .tasks
+                    .is_registered(super::task_service::TaskId::CloseFlush)
+        });
+        let active = !stopped_without_task
+            && (self.pending_application_close.is_some()
+                || self.application_close.is_some()
+                || self.close_in_progress
+                || self.force_exit_prompt != ForceExitPrompt::Normal);
         if !active || self.close_failure.is_some() {
             return None;
         }
@@ -841,7 +930,7 @@ impl AppRoot {
                         }),
                     ));
             }
-            ForceExitPrompt::Archiving | ForceExitPrompt::Exiting => {
+            ForceExitPrompt::Saving | ForceExitPrompt::Archiving | ForceExitPrompt::Exiting => {
                 buttons = buttons.child(
                     div()
                         .text_xs()
@@ -849,7 +938,7 @@ impl AppRoot {
                         .child(language.text(Message::NotifyCloseFailureForceExiting)),
                 );
             }
-            ForceExitPrompt::Normal | ForceExitPrompt::Saving => {
+            ForceExitPrompt::Normal => {
                 buttons = buttons
                     .child(decision_button(
                         "close-failure-later",

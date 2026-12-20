@@ -126,12 +126,13 @@ fn project_remove_save_revision_mismatch_recollects_with_new_decisions(cx: &mut 
     });
     window.run_until_parked();
     root.read_with(cx, |root, _| {
-        let close = &root.project_closes[&project_id(PROJECT_A)];
-        assert!(!close.needs_recollect);
-        assert_ne!(
-            close.coordinator.phase(),
-            ClosePhase::Failed(CloseStage::Save),
-            "重收集后不得再次停在同一代次失配"
+        assert!(
+            !root.projects.contains_key(&project_id(PROJECT_A)),
+            "重收集得到无 Save 新意图后必须续跑提交并完成项目移除"
+        );
+        assert!(
+            root.project_closes.is_empty(),
+            "不得驻留 Running(CommitState)"
         );
     });
 

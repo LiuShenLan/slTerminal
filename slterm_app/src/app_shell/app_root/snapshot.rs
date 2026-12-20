@@ -6,7 +6,7 @@
 use std::collections::BTreeSet;
 
 use slterm_document::{DocumentId, DocumentSession};
-use slterm_workspace::{CloseIntent, CloseTarget};
+use slterm_workspace::{CloseIntent, CloseScope, CloseTarget, ProjectSnapshot};
 
 use super::AppRoot;
 use crate::persistence::close::PersistedCloseIntent;
@@ -70,7 +70,37 @@ impl AppRoot {
     }
 
     /// 关闭状态已越过 StateCommitted 后删除最后引用 Document 的冗余快照。
+    /// 布局关闭按当前快照的剩余引用过滤；全局退出意味着全部布局结束。
     pub(super) fn delete_closed_document_snapshots(&self, persisted: &PersistedCloseIntent) {
+        let referenced = match persisted.scope {
+            CloseScope::ApplicationExit | CloseScope::UpdateHandoff => BTreeSet::new(),
+            CloseScope::Panels { .. } | CloseScope::Project { .. } => {
+                document_ids_in_snapshot(&self.snapshot)
+            }
+        };
+        self.delete_closed_document_snapshots_against(persisted, &referenced);
+    }
+
+    /// 以调用方提供的提交后快照作为剩余引用集合，避免关闭前快照误删共享文档快照。
+    pub(super) fn delete_closed_document_snapshots_after(
+        &self,
+        persisted: &PersistedCloseIntent,
+        remaining: &ProjectSnapshot,
+    ) {
+        let referenced = match persisted.scope {
+            CloseScope::ApplicationExit | CloseScope::UpdateHandoff => BTreeSet::new(),
+            CloseScope::Panels { .. } | CloseScope::Project { .. } => {
+                document_ids_in_snapshot(remaining)
+            }
+        };
+        self.delete_closed_document_snapshots_against(persisted, &referenced);
+    }
+
+    fn delete_closed_document_snapshots_against(
+        &self,
+        persisted: &PersistedCloseIntent,
+        referenced: &BTreeSet<DocumentId>,
+    ) {
         let Some(client) = &self.snapshot_client else {
             return;
         };
@@ -78,6 +108,9 @@ impl AppRoot {
             let CloseTarget::Document(id) = object.id else {
                 continue;
             };
+            if referenced.contains(&id) {
+                continue;
+            }
             if let Err(error) = client.delete_closed(id, persisted) {
                 log::warn!("Document 快照删除请求失败: {error}");
             }
@@ -92,4 +125,19 @@ impl AppRoot {
             self.sync_document_snapshot(session);
         }
     }
+}
+
+fn document_ids_in_snapshot(snapshot: &ProjectSnapshot) -> BTreeSet<DocumentId> {
+    snapshot
+        .registry()
+        .projects()
+        .iter()
+        .flat_map(|project| project.layout().view_keys())
+        .filter_map(|view| match view {
+            slterm_workspace::ViewKey::Editor { document_id, .. }
+            | slterm_workspace::ViewKey::Markdown { document_id, .. }
+            | slterm_workspace::ViewKey::Diff { document_id, .. } => Some(document_id),
+            _ => None,
+        })
+        .collect()
 }

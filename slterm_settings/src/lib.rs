@@ -307,15 +307,15 @@ fn external_segment_is_valid(key: &str, value: &Value) -> bool {
 /// 单个写入项是否满足所属值域：登记键须通过字段校验器（Null 表示清除），
 /// 域外段须满足所属领域解码形态，且所有数值必须有限。
 pub fn update_is_valid(key: &str, value: &Value) -> bool {
+    if matches!(value, Value::Null) {
+        return keys::is_external_segment(key) || keys::lookup(key).is_some();
+    }
     if keys::is_external_segment(key) {
         return external_segment_is_valid(key, value);
     }
     let Some(def) = keys::lookup(key) else {
         return false;
     };
-    if matches!(value, Value::Null) {
-        return true;
-    }
     numbers_are_finite(value) && (def.validator)(value)
 }
 
@@ -1605,6 +1605,14 @@ mod write_validation_tests {
         assert!(!update_is_valid("scroll_speed", &Value::Number(f64::NAN)));
         assert!(update_is_valid("scroll_speed", &Value::Number(1.0)));
         assert!(update_is_valid("copy_on_select", &Value::Null));
+        assert!(update_is_valid(
+            keys::BACKGROUND_TASKS_SEGMENT,
+            &Value::Null
+        ));
+        assert!(update_is_valid(
+            keys::CONPTY_INPUT_MODES_SEGMENT,
+            &Value::Null
+        ));
     }
 
     #[test]
