@@ -16,6 +16,27 @@ use crate::app_shell::app_root::side_view::SideView;
 use crate::app_shell::file_icons::{file_icon_path, folder_icon_path};
 use crate::app_shell::theme::SidebarColors as _;
 
+/// Commit 状态字母语义档位，与 Explorer 行尾状态字母同源。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CommitStatusTone {
+    Danger,
+    Success,
+    Warning,
+    Muted,
+}
+
+fn commit_status_tone(status_label: &str, conflict: bool) -> CommitStatusTone {
+    if conflict || status_label.contains(['U', 'D', '?']) {
+        CommitStatusTone::Danger
+    } else if status_label.contains('A') {
+        CommitStatusTone::Success
+    } else if status_label.contains(['M', 'R']) {
+        CommitStatusTone::Warning
+    } else {
+        CommitStatusTone::Muted
+    }
+}
+
 /// 分组标题与行列表；折叠标题可点击切换。
 pub(in crate::app_shell::app_root) fn render_commit(
     view: &mut SideView,
@@ -273,14 +294,11 @@ pub(in crate::app_shell::app_root) fn render_commit(
             } else {
                 file_icon_path(&row.name)
             };
-            let status_color = if row.conflict || row.status_label.contains(['U', 'D', '?']) {
-                cx.theme().danger
-            } else if row.status_label.contains('A') {
-                cx.theme().success
-            } else if row.status_label.contains(['M', 'R']) {
-                cx.theme().warning
-            } else {
-                cx.theme().muted_foreground
+            let status_color = match commit_status_tone(&row.status_label, row.conflict) {
+                CommitStatusTone::Danger => cx.theme().danger,
+                CommitStatusTone::Success => cx.theme().success,
+                CommitStatusTone::Warning => cx.theme().warning,
+                CommitStatusTone::Muted => cx.theme().muted_foreground,
             };
             let hover_bg = palette.hover_bg;
             list = list.child(
@@ -387,4 +405,27 @@ pub(in crate::app_shell::app_root) fn render_commit(
         .child(header)
         .child(list)
         .into_any_element()
+}
+
+#[cfg(test)]
+mod commit_status_tone_tests {
+    use super::*;
+
+    /// 状态字母语义档位与 Explorer 状态色一致：冲突/未跟踪/删除危险，新增成功，修改/重命名警告。
+    #[test]
+    fn commit_status_letters_use_explorer_semantic_tones() {
+        assert_eq!(
+            commit_status_tone("UU", true),
+            CommitStatusTone::Danger,
+            "冲突优先危险色"
+        );
+        for label in ["U", "D", "?", "??"] {
+            assert_eq!(commit_status_tone(label, false), CommitStatusTone::Danger);
+        }
+        assert_eq!(commit_status_tone("A", false), CommitStatusTone::Success);
+        for label in ["M", "MM", "R"] {
+            assert_eq!(commit_status_tone(label, false), CommitStatusTone::Warning);
+        }
+        assert_eq!(commit_status_tone("!!", false), CommitStatusTone::Muted);
+    }
 }

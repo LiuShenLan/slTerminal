@@ -31,7 +31,7 @@ fn explorer_tree_rows_align_columns_and_render_indent_guides(cx: &mut TestAppCon
     std::fs::write(project.join("docs").join("deep.txt"), "deep\n").unwrap();
     let (root, mut window, _) = open_root(cx);
     add_project(&root, &mut window, PROJECT_A, project.to_str().unwrap());
-    open_explorer(&root, &mut window, cx);
+    let explorer = open_explorer(&root, &mut window, cx);
     wait_explorer(&mut window);
     click_visible(&mut window, "explorer-row-docs");
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
@@ -97,6 +97,19 @@ fn explorer_tree_rows_align_columns_and_render_indent_guides(cx: &mut TestAppCon
         window.debug_bounds("explorer-guide-docs-guide-0").is_none(),
         "顶层行没有祖先辅助线"
     );
+
+    open_row_menu(&mut window, "explorer-row-note.txt");
+    click_visible(&mut window, "explorer-menu-rename");
+    draw_frame(&mut window);
+    let rename = bounds(&mut window, "explorer-rename-input");
+    assert_px_close(
+        rename.origin.x - icon.origin.x,
+        px(16.0),
+        "重命名原位紧接图标列",
+    );
+    window.update(|_, cx| {
+        explorer.update(cx, |view, cx| view.explorer_cancel_inline_edit(cx));
+    });
 }
 
 /// Agent Files：根行深度 0、子项深度 1、chevron/图标/名称对齐与辅助线；根行保留 logo 槽。
@@ -107,13 +120,13 @@ fn agent_files_tree_rows_share_depth_layout_and_guides(cx: &mut TestAppContext) 
     std::fs::create_dir_all(agent_dir.join("box")).unwrap();
     std::fs::write(agent_dir.join("box").join("inner.txt"), "inner\n").unwrap();
     std::fs::write(agent_dir.join("note.txt"), "body\n").unwrap();
-    let custom = custom_root(11, "Layout", &agent_dir, false, false);
+    let custom = custom_root(11, "Layout", &agent_dir, true, false);
     let (root, mut window, _) = open_root(cx);
     root.update(cx, |root, _| {
         root.replace_agent_global_dirs_for_test(Vec::new());
         root.replace_custom_agent_roots_for_test(vec![custom]);
     });
-    let _view = open_agent_files_view(&root, &mut window, cx);
+    let view = open_agent_files_view(&root, &mut window, cx);
     wait_for_bounds(&mut window, "agent-files-root-0");
     wait_for_row(&mut window, 0, "note.txt");
     draw(&mut window);
@@ -205,6 +218,19 @@ fn agent_files_tree_rows_share_depth_layout_and_guides(cx: &mut TestAppContext) 
                 .is_some(),
         "深度 2 行必须绘制两层辅助线"
     );
+
+    right_click(&mut window, "agent-files-row-0-0-box");
+    click(&mut window, "agent-files-menu-rename");
+    draw(&mut window);
+    let rename = bounds(&mut window, "agent-files-menu-input");
+    assert_px_close(
+        rename.origin.x - box_icon.origin.x,
+        px(16.0),
+        "Agent 重命名原位紧接图标列",
+    );
+    window.update(|_, cx| {
+        view.update(cx, |view, cx| view.agent_files_cancel_inline_input(cx));
+    });
 }
 
 /// 行内新建输入按目标目录子项层级缩进（两树根与嵌套目录均覆盖）。

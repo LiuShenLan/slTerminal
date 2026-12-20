@@ -117,6 +117,37 @@ mod file_icons_tests {
     }
 
     #[test]
+    fn disabled_rules_are_skipped_and_light_entries_keep_dark_asset() {
+        assert_eq!(
+            icon_name(file_icon_path("main.ai")),
+            "file_type_ai.svg",
+            "disabled 的 ai2 不得覆盖已启用的 ai 规则"
+        );
+        assert_eq!(
+            icon_name(file_icon_path("main.ada")),
+            "file_type_ada.svg",
+            "light 规则使用暗色基础资源"
+        );
+        assert_eq!(
+            icon_name(folder_icon_path("alpine", false)),
+            "folder_type_alpine.svg"
+        );
+        assert_eq!(
+            icon_name(folder_icon_path("alpine", true)),
+            "folder_type_alpine_opened.svg"
+        );
+        for path in [
+            file_icon_path("main.ai"),
+            file_icon_path("main.ada"),
+            folder_icon_path("alpine", false),
+            folder_icon_path("alpine", true),
+        ] {
+            assert!(!path.contains("_light"), "{path} 不得引用 light 资源");
+            assert!(!path.contains("disabled"), "{path} 不得引用 disabled 资源");
+        }
+    }
+
+    #[test]
     fn folder_names_map_to_closed_and_opened_variants() {
         for (name, closed, opened) in [
             ("src", "folder_type_src.svg", "folder_type_src_opened.svg"),

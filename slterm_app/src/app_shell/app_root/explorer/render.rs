@@ -277,6 +277,7 @@ pub(crate) fn render_explorer(
         let icon = tree_icon(icon_path, format!("explorer-icon-{relative}"));
         let label_element = match editing_input {
             Some(input) => label_area()
+                .debug_selector(|| "explorer-rename-input".to_owned())
                 .child(gpui_component::input::Input::new(&input))
                 .into_any_element(),
             None => {
