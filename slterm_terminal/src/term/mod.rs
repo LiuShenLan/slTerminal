@@ -43,6 +43,7 @@ mod redraw_anchor;
 #[cfg(test)]
 mod redraw_anchor_tests;
 mod renderable;
+mod scroll_region;
 pub mod search;
 
 use damage::TermDamageState;
@@ -170,9 +171,6 @@ pub struct Term<T> {
     /// Opposite of the active grid. While the alternate screen buffer is active, this will be the
     /// primary grid. Otherwise it is the alternate screen buffer.
     inactive_grid: Grid<Cell>,
-
-    /// Index into `charsets`, pointing to what ASCII is currently being mapped to.
-    active_charset: CharsetIndex,
 
     /// Tabstops.
     tabs: TabStops,
@@ -390,7 +388,6 @@ impl<T> Term<T> {
             slterm_prompt_active: false,
             slterm_prompt_input: None,
             slterm_prompt_epoch: 0,
-            active_charset: Default::default(),
             vi_mode_cursor: Default::default(),
             cursor_style: Default::default(),
             cursor_blinking_override: Default::default(),
@@ -556,12 +553,13 @@ impl<T> Term<T> {
         let grid_line = &self.grid[line];
         let line_length = cmp::min(grid_line.line_length(), cols.end + 1);
 
-        // Include wide char when trailing spacer is selected.
+        // Include wide char when trailing spacer is selected; never underflow on an orphan.
         if grid_line[cols.start]
             .flags
             .contains(Flags::WIDE_CHAR_SPACER)
+            && let Some(previous) = cols.start.0.checked_sub(1)
         {
-            cols.start -= 1;
+            cols.start = Column(previous);
         }
 
         let mut tab_mode = false;
@@ -675,8 +673,9 @@ impl<T> Term<T> {
         &self.grid
     }
 
-    /// Mutable access to the raw grid data structure.
+    /// Mutable access to the raw grid data structure; edits force full damage.
     pub fn grid_mut(&mut self) -> &mut Grid<Cell> {
+        self.mark_fully_damaged();
         &mut self.grid
     }
 
@@ -798,6 +797,7 @@ impl<T> Term<T> {
     #[inline]
     fn scroll_down_relative(&mut self, origin: Line, mut lines: usize) {
         trace!("Scrolling down relative: origin={origin}, lines={lines}");
+        self.grid.cursor.input_needs_wrap = false;
 
         lines = cmp::min(
             lines,
@@ -831,6 +831,7 @@ impl<T> Term<T> {
     #[inline]
     fn scroll_up_relative(&mut self, origin: Line, mut lines: usize) {
         trace!("Scrolling up relative: origin={origin}, lines={lines}");
+        self.grid.cursor.input_needs_wrap = false;
 
         lines = cmp::min(
             lines,
@@ -1059,11 +1060,13 @@ impl<T> Term<T> {
     /// Write `c` to the cell at the cursor position.
     #[inline(always)]
     fn write_at_cursor(&mut self, c: char) {
-        let c = self.grid.cursor.charsets[self.active_charset].map(c);
+        let c = self.grid.cursor.charsets[self.grid.cursor.active_charset].map(c);
         let fg = self.grid.cursor.template.fg;
         let bg = self.grid.cursor.template.bg;
         let flags = self.grid.cursor.template.flags;
         let extra = self.grid.cursor.template.extra.clone();
+        let point = self.grid.cursor.point;
+        self.damage_line_at(point.line, point.column, point.column);
 
         let mut cursor_cell = self.grid.cursor_cell();
 
@@ -1074,13 +1077,14 @@ impl<T> Term<T> {
         {
             // Remove wide char and spacer.
             let wide = cursor_cell.flags.contains(Flags::WIDE_CHAR);
-            let point = self.grid.cursor.point;
             if wide && point.column < self.last_column() {
                 self.grid[point.line][point.column + 1]
                     .flags
                     .remove(Flags::WIDE_CHAR_SPACER);
+                self.damage_line_at(point.line, point.column + 1, point.column + 1);
             } else if point.column > 0 {
                 self.grid[point.line][point.column - 1].clear_wide();
+                self.damage_line_at(point.line, point.column - 1, point.column - 1);
             }
 
             // Remove leading spacers.
@@ -1089,6 +1093,7 @@ impl<T> Term<T> {
                 self.grid[point.line - 1i32][column]
                     .flags
                     .remove(Flags::LEADING_WIDE_CHAR_SPACER);
+                self.damage_line_at(point.line - 1, column, column);
             }
 
             cursor_cell = self.grid.cursor_cell();
@@ -1157,6 +1162,7 @@ impl<T: EventListener> Handler for Term<T> {
             }
 
             self.grid[line][column].push_zerowidth(c);
+            self.damage_line_at(line, column, column);
             return;
         }
 
@@ -1173,11 +1179,13 @@ impl<T: EventListener> Handler for Term<T> {
         if self.mode.contains(TermMode::INSERT) && self.grid.cursor.point.column + width < columns {
             let line = self.grid.cursor.point.line;
             let col = self.grid.cursor.point.column;
+            let bg = self.grid.cursor.template.bg;
             let row = &mut self.grid[line][..];
 
             for col in (col.0..(columns - width)).rev() {
                 row.swap(col + width, col);
             }
+            sanitize_wide_row(row, bg);
         }
 
         if width == 1 {
@@ -1306,6 +1314,7 @@ impl<T: EventListener> Handler for Term<T> {
             *cell = bg.into();
         }
         sanitize_wide_row(&mut row[..], bg);
+        self.grid.cursor.input_needs_wrap = false;
     }
 
     #[inline]
@@ -1488,7 +1497,7 @@ impl<T: EventListener> Handler for Term<T> {
         while self.grid.cursor.point.column < self.columns() && count != 0 {
             count -= 1;
 
-            let c = self.grid.cursor.charsets[self.active_charset].map('\t');
+            let c = self.grid.cursor.charsets[self.grid.cursor.active_charset].map('\t');
             let cell = self.grid.cursor_cell();
             if cell.c == ' ' {
                 cell.c = c;
@@ -1538,6 +1547,7 @@ impl<T: EventListener> Handler for Term<T> {
     #[inline]
     fn linefeed(&mut self) {
         trace!("Linefeed");
+        self.grid.cursor.input_needs_wrap = false;
         let next = self.grid.cursor.point.line + 1;
         if next == self.scroll_region.end {
             self.scroll_up(1);
@@ -1633,6 +1643,9 @@ impl<T: EventListener> Handler for Term<T> {
 
     #[inline]
     fn erase_chars(&mut self, count: usize) {
+        if count == 0 {
+            return;
+        }
         let cursor = &self.grid.cursor;
 
         trace!(
@@ -1640,18 +1653,32 @@ impl<T: EventListener> Handler for Term<T> {
             count, cursor.point.column
         );
 
+        let columns = self.columns();
         let start = cursor.point.column;
-        let end = cmp::min(start + count, Column(self.columns()));
+        let end = cmp::min(start + count, Column(columns));
+        if start >= end {
+            return;
+        }
 
         // Cleared cells have current background color set.
         let bg = self.grid.cursor.template.bg;
         let line = cursor.point.line;
-        self.damage.damage_line(line.0 as usize, start.0, end.0);
+        let (orphan_left, orphan_right) = {
+            let row = &self.grid[line];
+            (
+                start.0 > 0 && row[start].flags.contains(Flags::WIDE_CHAR_SPACER),
+                end.0 < columns && row[Column(end.0 - 1)].flags.contains(Flags::WIDE_CHAR),
+            )
+        };
+        let left = if orphan_left { start.0 - 1 } else { start.0 };
+        let right = if orphan_right { end.0 } else { end.0 - 1 };
+        self.damage.damage_line(line.0 as usize, left, right);
         let row = &mut self.grid[line];
         for cell in &mut row[start..end] {
             *cell = bg.into();
         }
         sanitize_wide_row(&mut row[..], bg);
+        self.grid.cursor.input_needs_wrap = false;
     }
 
     #[inline]
@@ -1683,6 +1710,7 @@ impl<T: EventListener> Handler for Term<T> {
             *cell = bg.into();
         }
         sanitize_wide_row(&mut row[..], bg);
+        self.grid.cursor.input_needs_wrap = false;
     }
 
     #[inline]
@@ -1770,14 +1798,25 @@ impl<T: EventListener> Handler for Term<T> {
             ansi::LineClearMode::All => (Column(0), Column(self.columns())),
         };
 
+        let (orphan_left, orphan_right) = {
+            let row = &self.grid[point.line];
+            (
+                left.0 > 0 && row[left].flags.contains(Flags::WIDE_CHAR_SPACER),
+                right.0 < self.columns()
+                    && row[Column(right.0 - 1)].flags.contains(Flags::WIDE_CHAR),
+            )
+        };
+        let damage_left = if orphan_left { left.0 - 1 } else { left.0 };
+        let damage_right = if orphan_right { right.0 } else { right.0 - 1 };
         self.damage
-            .damage_line(point.line.0 as usize, left.0, right.0 - 1);
+            .damage_line(point.line.0 as usize, damage_left, damage_right);
 
         let row = &mut self.grid[point.line];
         for cell in &mut row[left..right] {
             *cell = bg.into();
         }
         sanitize_wide_row(&mut row[..], bg);
+        self.grid.cursor.input_needs_wrap = false;
 
         let range = self.grid.cursor.point.line..=self.grid.cursor.point.line;
         self.selection = self.selection.take().filter(|s| !s.intersects_range(range));
@@ -1898,7 +1937,6 @@ impl<T: EventListener> Handler for Term<T> {
         if self.mode.contains(TermMode::ALT_SCREEN) {
             mem::swap(&mut self.grid, &mut self.inactive_grid);
         }
-        self.active_charset = Default::default();
         self.cursor_style = None;
         self.cursor_blinking_override = None;
         self.grid.reset();
@@ -1926,6 +1964,7 @@ impl<T: EventListener> Handler for Term<T> {
     #[inline]
     fn reverse_index(&mut self) {
         trace!("Reversing index");
+        self.grid.cursor.input_needs_wrap = false;
         // If cursor is at the top.
         if self.grid.cursor.point.line == self.scroll_region.start {
             self.scroll_down(1);
@@ -2252,27 +2291,7 @@ impl<T: EventListener> Handler for Term<T> {
 
     #[inline]
     fn set_scrolling_region(&mut self, top: usize, bottom: Option<usize>) {
-        // Fallback to the last line as default.
-        let bottom = bottom.unwrap_or_else(|| self.screen_lines());
-
-        if top >= bottom {
-            debug!("Invalid scrolling region: ({top};{bottom})");
-            return;
-        }
-
-        // Bottom should be included in the range, but range end is not
-        // usually included. One option would be to use an inclusive
-        // range, but instead we just let the open range end be 1
-        // higher.
-        let start = Line(top as i32 - 1);
-        let end = Line(bottom as i32);
-
-        trace!("Setting scrolling region: ({start};{end})");
-
-        let screen_lines = Line(self.screen_lines() as i32);
-        self.scroll_region.start = cmp::min(start, screen_lines);
-        self.scroll_region.end = cmp::min(end, screen_lines);
-        self.goto(0, 0);
+        self.apply_scrolling_region(top, bottom);
     }
 
     #[inline]
@@ -2296,7 +2315,7 @@ impl<T: EventListener> Handler for Term<T> {
     #[inline]
     fn set_active_charset(&mut self, index: CharsetIndex) {
         trace!("Setting active charset {index:?}");
-        self.active_charset = index;
+        self.grid.cursor.active_charset = index;
     }
 
     #[inline]

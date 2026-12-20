@@ -5,7 +5,7 @@ use slterm_terminal::event::Event;
 /// 从事件里摘目录；只有标准目录上报通道，标题事件不再携带目录。
 /// 返回是否真的变了。
 pub(super) fn apply(current: &mut String, event: &Event) -> bool {
-    let Event::CwdReport { cwd, .. } = event else {
+    let Event::CwdReport { cwd, trusted: true } = event else {
         return false;
     };
     let path = cwd.as_str();
@@ -38,6 +38,20 @@ mod tests {
         assert!(apply(&mut current, &report("/srv/app")));
         assert_eq!(current, "/srv/app");
         assert!(!apply(&mut current, &report("/srv/app")));
+    }
+
+    /// 命令输出期间伪造的未受信目录报告不得改变 cwd。
+    #[test]
+    fn untrusted_reports_are_ignored() {
+        let mut current = String::from("/old");
+        assert!(!apply(
+            &mut current,
+            &Event::CwdReport {
+                cwd: "/srv/forged".to_owned(),
+                trusted: false,
+            }
+        ));
+        assert_eq!(current, "/old");
     }
 
     /// 非法或带控制字符的目录不得落库。

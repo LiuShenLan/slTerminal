@@ -463,4 +463,38 @@ mod mailbox_tests {
         };
         assert_eq!(second.revision(), 2);
     }
+
+    #[test]
+    fn command_start_keeps_its_place_between_frames() {
+        use crate::gpui_terminal::session::GridSize;
+        use slterm_terminal::event::VoidListener;
+        use slterm_terminal::render::TerminalFrame;
+        use slterm_terminal::term::{Config, Term};
+
+        fn frame(revision: u64) -> Event {
+            let term = Term::new(
+                Config::default(),
+                &GridSize {
+                    columns: 80,
+                    screen_lines: 24,
+                },
+                VoidListener,
+            );
+            Event::Frame(Arc::new(TerminalFrame::capture(&term, revision)))
+        }
+
+        let (sender, mut receiver) = channel();
+        sender.send(frame(1));
+        sender.send(Event::CommandStart);
+        sender.send(frame(2));
+        let Event::Frame(first) = receiver.try_recv().unwrap() else {
+            panic!("首条必须是命令开始前的帧");
+        };
+        assert_eq!(first.revision(), 1);
+        assert!(matches!(receiver.try_recv().unwrap(), Event::CommandStart));
+        let Event::Frame(second) = receiver.try_recv().unwrap() else {
+            panic!("命令开始后的帧不得越过语义事件");
+        };
+        assert_eq!(second.revision(), 2);
+    }
 }

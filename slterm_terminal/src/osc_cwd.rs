@@ -86,6 +86,11 @@ enum Phase {
     OscEsc,
 }
 
+/// C0 bytes vte executes while staying in the Escape state.
+fn is_c0_execute(byte: u8) -> bool {
+    matches!(byte, 0x00..=0x17 | 0x19 | 0x1C..=0x1F)
+}
+
 /// OSC 原始负载的硬上限。vte 0.15 在 std 特性下把整个 OSC 负载累积在
 /// 内部缓冲中，无终止符的超大 OSC 会让该缓冲无界增长；超限后丢弃剩余
 /// 负载，只把终止符交给解析器以退出 OSC 状态。
@@ -131,15 +136,7 @@ impl OscGate {
                 }
                 Phase::Esc => {
                     output.push(byte);
-                    match byte {
-                        b']' => {
-                            self.phase = Phase::Osc;
-                            self.payload = 0;
-                            self.oversize = false;
-                        }
-                        0x1b => {}
-                        _ => self.phase = Phase::Ground,
-                    }
+                    self.step_esc(byte);
                 }
                 Phase::Osc => match byte {
                     0x07 => {
@@ -150,29 +147,41 @@ impl OscGate {
                         output.push(byte);
                         self.phase = Phase::OscEsc;
                     }
-                    _ => self.push_payload(byte, &mut output),
-                },
-                Phase::OscEsc => match byte {
-                    // ST 或 BEL 都会终止 OSC；ESC 本身属于负载，两个字节
-                    // 都保留，解析器才能正常退出 OSC 状态。
-                    b'\\' | 0x07 => {
+                    0x18 | 0x1A => {
                         output.push(byte);
                         self.phase = Phase::Ground;
                     }
-                    0x1b => {
-                        // 第一个 ESC 属于负载，第二个重新开始 ST 判定。
-                        self.push_payload(0x1b, &mut output);
-                        output.push(byte);
-                    }
-                    _ => {
-                        self.push_payload(0x1b, &mut output);
-                        self.push_payload(byte, &mut output);
-                        self.phase = Phase::Osc;
-                    }
+                    _ if is_c0_execute(byte) => output.push(byte),
+                    _ => self.push_payload(byte, &mut output),
                 },
+                Phase::OscEsc => {
+                    output.push(byte);
+                    if byte == b'\\' {
+                        // `ESC \` is the string terminator.
+                        self.phase = Phase::Ground;
+                    } else {
+                        // vte ends OSC at ESC; this byte is processed from
+                        // the Escape state (e.g. `ESC P` starts DCS).
+                        self.phase = Phase::Esc;
+                        self.step_esc(byte);
+                    }
+                }
             }
         }
         output
+    }
+
+    fn step_esc(&mut self, byte: u8) {
+        match byte {
+            b']' => {
+                self.phase = Phase::Osc;
+                self.payload = 0;
+                self.oversize = false;
+            }
+            0x1b => {}
+            _ if is_c0_execute(byte) => {}
+            _ => self.phase = Phase::Ground,
+        }
     }
 
     fn push_payload(&mut self, byte: u8, output: &mut Vec<u8>) {
@@ -198,6 +207,8 @@ pub struct CwdSniffer {
     /// Cleared once the payload's prefix rules out all sequences we care
     /// about, so the rest of that (irrelevant) OSC is skipped unbuffered.
     interested: bool,
+    /// Set when the payload exceeded its cap: the event is dropped whole.
+    truncated: bool,
 }
 
 impl CwdSniffer {
@@ -212,15 +223,7 @@ impl CwdSniffer {
                         self.phase = Phase::Esc;
                     }
                 }
-                Phase::Esc => match b {
-                    b']' => {
-                        self.phase = Phase::Osc;
-                        self.payload.clear();
-                        self.interested = true;
-                    }
-                    0x1b => {} // another ESC: stay armed
-                    _ => self.phase = Phase::Ground,
-                },
+                Phase::Esc => self.step_esc(b),
                 Phase::Osc => self.step_osc(b, i, &mut events),
                 Phase::OscEsc => {
                     if b == b'\\' {
@@ -230,16 +233,32 @@ impl CwdSniffer {
                         }
                         self.reset_to_ground();
                     } else {
-                        // The ESC belonged to the payload after all; keep it and
-                        // reprocess this byte in the normal OSC state.
-                        self.push(0x1b);
-                        self.phase = Phase::Osc;
-                        self.step_osc(b, i, &mut events);
+                        // vte ends OSC at ESC and processes this byte from the
+                        // Escape state; the abrupt termination emits no event.
+                        self.payload.clear();
+                        self.truncated = false;
+                        self.phase = Phase::Esc;
+                        self.step_esc(b);
                     }
                 }
             }
         }
         events
+    }
+
+    /// Process one byte from vte's Escape state; `]` starts a new OSC.
+    fn step_esc(&mut self, b: u8) {
+        match b {
+            b']' => {
+                self.phase = Phase::Osc;
+                self.payload.clear();
+                self.interested = true;
+                self.truncated = false;
+            }
+            0x1b => {}
+            _ if is_c0_execute(b) => {}
+            _ => self.phase = Phase::Ground,
+        }
     }
 
     /// Handle one byte while inside an OSC payload. `i` is the byte's offset
@@ -254,6 +273,8 @@ impl CwdSniffer {
                 self.reset_to_ground();
             }
             0x1b => self.phase = Phase::OscEsc,
+            0x18 | 0x1A => self.reset_to_ground(),
+            _ if is_c0_execute(b) => {}
             _ => self.push(b),
         }
     }
@@ -262,6 +283,7 @@ impl CwdSniffer {
         self.phase = Phase::Ground;
         self.payload.clear();
         self.interested = false;
+        self.truncated = false;
     }
 
     /// Append a payload byte, giving up early once the prefix can't match.
@@ -277,6 +299,7 @@ impl CwdSniffer {
         };
         if self.payload.len() >= cap {
             self.interested = false;
+            self.truncated = true;
             return;
         }
         self.payload.push(b);
@@ -289,13 +312,18 @@ impl CwdSniffer {
 
     /// Parse a completed payload into an event.
     fn parse(&self) -> Option<OscEvent> {
+        if self.truncated {
+            return None;
+        }
         if let Some(rest) = self.payload.strip_prefix(b"7;") {
             return parse_osc7_uri(rest).map(OscEvent::Cwd);
         }
         if let Some(rest) = self.payload.strip_prefix(b"9;9;") {
-            let s = String::from_utf8_lossy(rest);
-            let s = s.trim().trim_end_matches(['/', '\\']);
-            return (!s.is_empty()).then(|| OscEvent::Cwd(s.to_string()));
+            let s = std::str::from_utf8(rest).ok()?.trim();
+            if s.is_empty() {
+                return None;
+            }
+            return Some(OscEvent::Cwd(trim_trailing_separators(s).to_string()));
         }
         if let Some(rest) = self.payload.strip_prefix(b"1337;") {
             if let Some(var) = rest.strip_prefix(b"SetUserVar=") {
@@ -514,20 +542,38 @@ fn valid_dimensions(width: u32, height: u32) -> Option<(u32, u32)> {
 fn parse_osc7_uri(rest: &[u8]) -> Option<String> {
     let s = std::str::from_utf8(rest).ok()?.trim();
     let after = s.strip_prefix("file://").unwrap_or(s);
+    let bytes = after.as_bytes();
 
-    // `after` is `HOST/PATH`; the path starts at the first '/'. An empty host
-    // (`file:///C:/…`) leaves the slash at index 0.
-    let slash = after.find('/')?;
-    let decoded = percent_decode(&after[slash..]);
-
-    // Windows drive paths arrive as "/C:/Users/…"; strip the leading slash.
-    let cleaned = if is_windows_drive_path(&decoded) {
-        decoded[1..].to_string()
+    // Windows shells may emit `file://C:/...` without an empty host. A drive
+    // prefix in the authority position is the path itself, not a host.
+    let decoded = if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+        percent_decode(after)
     } else {
-        decoded
+        // `after` is `HOST/PATH`; the path starts at the first '/'. An empty
+        // host (`file:///C:/…`) leaves the slash at index 0.
+        let slash = after.find('/')?;
+        let decoded = percent_decode(&after[slash..]);
+        // Windows drive paths arrive as "/C:/Users/…"; strip the leading slash.
+        if is_windows_drive_path(&decoded) {
+            decoded[1..].to_string()
+        } else {
+            decoded
+        }
     };
 
-    (!cleaned.is_empty()).then_some(cleaned)
+    (!decoded.is_empty()).then_some(decoded)
+}
+
+/// Trim trailing directory separators without erasing roots (`/`, `C:\\`).
+fn trim_trailing_separators(s: &str) -> &str {
+    let trimmed = s.trim_end_matches(['/', '\\']);
+    let bytes = trimmed.as_bytes();
+    let is_drive_root = bytes.len() == 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':';
+    if trimmed.is_empty() || is_drive_root {
+        s
+    } else {
+        trimmed
+    }
 }
 
 /// True for "/C:/…" style paths that need their leading slash removed.
@@ -948,5 +994,113 @@ mod tests {
         oversized[16..20].copy_from_slice(&5000u32.to_be_bytes());
         oversized[20..24].copy_from_slice(&5000u32.to_be_bytes());
         assert!(events(&inline_image_osc(&oversized)).is_empty());
+    }
+}
+
+#[cfg(test)]
+mod invariant_tests {
+    use super::*;
+
+    fn events(bytes: &[u8]) -> Vec<(usize, OscEvent)> {
+        CwdSniffer::default().feed(bytes)
+    }
+
+    fn one(bytes: &[u8]) -> Option<String> {
+        events(bytes)
+            .into_iter()
+            .rev()
+            .find_map(|(_, event)| match event {
+                OscEvent::Cwd(cwd) => Some(cwd),
+                _ => None,
+            })
+    }
+
+    #[test]
+    fn osc7_accepts_drive_in_authority_and_preserves_drive_roots() {
+        assert_eq!(
+            one(b"\x1b]7;file://C:/Users/foo\x07").as_deref(),
+            Some("C:/Users/foo")
+        );
+        assert_eq!(one(b"\x1b]7;file://C:/\x07").as_deref(), Some("C:/"));
+        assert_eq!(
+            one(b"\x1b]7;file://host/C:/Users/foo\x07").as_deref(),
+            Some("C:/Users/foo")
+        );
+        assert_eq!(one(b"\x1b]7;file:///C:/\x07").as_deref(), Some("C:/"));
+    }
+
+    #[test]
+    fn osc9_9_preserves_roots_and_rejects_invalid_utf8() {
+        assert_eq!(one(b"\x1b]9;9;C:\\\x07").as_deref(), Some("C:\\"));
+        assert_eq!(one(b"\x1b]9;9;C:/\x07").as_deref(), Some("C:/"));
+        assert_eq!(one(b"\x1b]9;9;/\x07").as_deref(), Some("/"));
+        assert_eq!(
+            one(b"\x1b]9;9;C:\\Users\\foo\\\x07").as_deref(),
+            Some("C:\\Users\\foo")
+        );
+        assert_eq!(
+            one(b"\x1b]9;9;\\\\server\\share\\\x07").as_deref(),
+            Some("\\\\server\\share")
+        );
+        assert_eq!(one(b"\x1b]9;9;/tmp/\xff\x07"), None);
+    }
+
+    #[test]
+    fn oversized_payloads_are_dropped_whole_and_parser_recovers() {
+        for prefix in [
+            b"7;file:///C:/".as_slice(),
+            b"9;notify".as_slice(),
+            b"133;A;".as_slice(),
+            b"1337;SetUserVar=x=".as_slice(),
+        ] {
+            let mut bytes = b"\x1b]".to_vec();
+            bytes.extend_from_slice(prefix);
+            bytes.extend(std::iter::repeat_n(b'a', MAX_PAYLOAD));
+            bytes.push(0x07);
+            assert!(events(&bytes).is_empty(), "{prefix:?}");
+            bytes.extend_from_slice(b"\x1b]7;file:///ok\x07");
+            let recovered = events(&bytes);
+            assert_eq!(recovered.len(), 1, "{prefix:?}");
+            assert_eq!(recovered[0].1, OscEvent::Cwd("/ok".into()));
+        }
+
+        let mut image = b"\x1b]1337;File=inline=1:".to_vec();
+        image.extend(std::iter::repeat_n(b'A', MAX_IMAGE_PAYLOAD));
+        image.push(0x07);
+        assert!(events(&image).is_empty());
+        let base_len = image.len();
+        image.extend_from_slice(b"\x1b]133;A\x07");
+        let recovered = events(&image);
+        assert_eq!(recovered, vec![(base_len + 8, OscEvent::PromptMark)]);
+    }
+
+    #[test]
+    fn abrupt_osc_escape_aborts_and_c0_controls_are_ignored() {
+        assert!(events(b"\x1b]133;A;x\x1bP\x07").is_empty());
+        let ev = events(b"\x1b]133;A;x\x1bP\x07\x1b]133;B\x07");
+        assert_eq!(ev.len(), 1);
+        assert!(matches!(ev[0].1, OscEvent::PromptInput));
+
+        // C0 bytes inside OSC are ignored by vte, so the payload still matches.
+        assert_eq!(events(b"\x1b]133;A\r\x07"), vec![(9, OscEvent::PromptMark)]);
+
+        // ESC ] starts a fresh OSC even right after an aborted one.
+        assert_eq!(
+            events(b"\x1b]133;A\x1b]7;file:///a\x07"),
+            vec![(21, OscEvent::Cwd("/a".into()))]
+        );
+    }
+
+    #[test]
+    fn osc_gate_follows_vte_osc_termination_and_preserves_tail_bytes() {
+        let mut gate = OscGate::with_limit(4);
+        let mut output = Vec::new();
+        for chunk in [b"\x1b]7;abcdefgh".as_slice(), b"\x1bP", b"raw\x07"] {
+            output.extend(gate.filter(chunk));
+        }
+        assert_eq!(output, b"\x1b]7;ab\x1bPraw\x07");
+
+        let mut gate = OscGate::with_limit(8);
+        assert_eq!(gate.filter(b"\x1b]133;A\x1b\\ok"), b"\x1b]133;A\x1b\\ok");
     }
 }

@@ -1,4 +1,5 @@
 //! 清屏与滚动历史清除的网格、选区及阅读位置合同。
+use super::cell::sanitize_wide_row;
 use super::{Boundary, Column, Dimensions, EventListener, Line, Term, TermMode, ansi, cmp};
 
 impl<T: EventListener> Term<T> {
@@ -11,21 +12,25 @@ impl<T: EventListener> Term<T> {
         match mode {
             ansi::ClearMode::Above => {
                 let cursor = self.grid.cursor.point;
-                if cursor.line > 1 {
+                if cursor.line > Line(0) {
                     self.grid.reset_region(..cursor.line);
                 }
                 let end = cmp::min(cursor.column + 1, Column(self.columns()));
-                for cell in &mut self.grid[cursor.line][..end] {
+                let row = &mut self.grid[cursor.line];
+                for cell in &mut row[..end] {
                     *cell = bg.into();
                 }
+                sanitize_wide_row(&mut row[..], bg);
                 let range = Line(0)..=cursor.line;
                 self.selection = self.selection.take().filter(|s| !s.intersects_range(range));
             }
             ansi::ClearMode::Below => {
                 let cursor = self.grid.cursor.point;
-                for cell in &mut self.grid[cursor.line][cursor.column..] {
+                let row = &mut self.grid[cursor.line];
+                for cell in &mut row[cursor.column..] {
                     *cell = bg.into();
                 }
+                sanitize_wide_row(&mut row[..], bg);
                 if (cursor.line.0 as usize) < screen_lines - 1 {
                     self.grid.reset_region((cursor.line + 1)..);
                 }

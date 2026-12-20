@@ -32,6 +32,9 @@ pub(crate) const READ_BUFFER_SIZE: usize = 64 * 1024;
 /// Max bytes to read from the PTY while the terminal is locked.
 const MAX_LOCKED_READ: usize = u16::MAX as usize;
 
+/// Upper bound on rows an inline image may reserve by injecting linefeeds.
+const MAX_INLINE_IMAGE_ROWS: usize = 1024;
+
 /// ConPTY 光标对账的静默期：最后一次 resize 提交后等这么久再探针，给
 /// conhost 的内部整理（缓冲区塌缩/重锚）和 shell 的 resize 反应留时间。
 const ALIGN_DELAY: Duration = Duration::from_millis(120);
@@ -311,6 +314,10 @@ impl StreamProcessor {
                     let disp_w = width as f32 * scale;
                     let disp_h = height as f32 * scale;
                     let rows = (disp_h / cell_h).ceil().max(1.0) as usize;
+                    if rows > MAX_INLINE_IMAGE_ROWS {
+                        log::debug!("Dropping oversized inline image: {rows} rows");
+                        continue;
+                    }
                     let abs_line = terminal.slterm_cursor_abs_line();
                     for _ in 0..=rows {
                         self.advance(terminal, b"\r\n");

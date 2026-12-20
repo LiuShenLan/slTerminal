@@ -1161,7 +1161,7 @@ fn damage_cursor_movements() {
         LineDamageBounds {
             line: 7,
             left: 0,
-            right: 5
+            right: 4
         }
     );
     term.damage.reset(num_cols);
@@ -1540,4 +1540,261 @@ fn wide_character_delete_and_erase_leave_no_orphan_halves() {
     term.goto(0, 0);
     term.erase_chars(1);
     check(&term);
+}
+
+/// 测试辅助：收集一次 Partial damage 的行区间，并校验边界总在合法列范围内。
+fn collect_partial_damage(term: &mut Term<VoidListener>) -> Vec<LineDamageBounds> {
+    let columns = term.columns();
+    let lines: Vec<LineDamageBounds> = match term.damage() {
+        TermDamage::Full => panic!("期望 Partial damage"),
+        TermDamage::Partial(iter) => iter.collect(),
+    };
+    for bounds in &lines {
+        assert!(bounds.left <= bounds.right, "{bounds:?}");
+        assert!(bounds.right < columns, "{bounds:?}");
+    }
+    lines
+}
+
+fn damage_covers(bounds: &[LineDamageBounds], line: usize, column: usize) -> bool {
+    bounds
+        .iter()
+        .any(|b| b.line == line && b.left <= column && column <= b.right)
+}
+
+#[test]
+fn scroll_region_never_collapses_for_out_of_range_parameters() {
+    for top in [0usize, 1, 2, 4, 5, 6, 65535] {
+        for bottom in [
+            None,
+            Some(0),
+            Some(1),
+            Some(2),
+            Some(4),
+            Some(5),
+            Some(6),
+            Some(65535),
+        ] {
+            let size = TermSize::new(5, 6);
+            let mut term = Term::new(Config::default(), &size, VoidListener);
+            term.set_scrolling_region(top, bottom);
+            assert!(
+                term.scroll_region.start < term.scroll_region.end,
+                "top={top} bottom={bottom:?} region={:?}",
+                term.scroll_region
+            );
+            assert!(term.scroll_region.end <= Line(6));
+        }
+    }
+
+    let size = TermSize::new(5, 6);
+    let mut term = Term::new(Config::default(), &size, VoidListener);
+    let mut parser: ansi::Processor = ansi::Processor::new();
+    parser.advance(&mut term, b"\x1b[100;200r");
+    assert_eq!(term.scroll_region, Line(0)..Line(6));
+    parser.advance(&mut term, b"\x1b[2;5r");
+    assert_eq!(term.scroll_region, Line(1)..Line(5));
+    parser.advance(&mut term, b"\x1b[r");
+    assert_eq!(term.scroll_region, Line(0)..Line(6));
+}
+
+#[test]
+fn linefeed_and_index_operations_clear_pending_wrap() {
+    for op in ["linefeed", "reverse_index", "scroll_up", "scroll_down"] {
+        let size = TermSize::new(5, 2);
+        let mut term = Term::new(Config::default(), &size, VoidListener);
+        for c in "12345".chars() {
+            term.input(c);
+        }
+        assert!(term.grid.cursor.input_needs_wrap, "{op}");
+        match op {
+            "linefeed" => term.linefeed(),
+            "reverse_index" => term.reverse_index(),
+            "scroll_up" => term.scroll_up(1),
+            "scroll_down" => term.scroll_down(1),
+            _ => unreachable!(),
+        }
+        assert!(!term.grid.cursor.input_needs_wrap, "{op}");
+    }
+
+    let size = TermSize::new(5, 2);
+    let mut term = Term::new(Config::default(), &size, VoidListener);
+    let mut parser: ansi::Processor = ansi::Processor::new();
+    parser.advance(&mut term, b"12345\nX");
+    assert_eq!(term.grid[Line(0)][Column(4)].c, '5');
+    // LF moves down without resetting the column; pending wrap is cleared.
+    assert_eq!(term.grid[Line(1)][Column(4)].c, 'X');
+    assert_eq!(term.grid[Line(1)][Column(0)].c, ' ');
+    assert_eq!(term.history_size(), 0);
+}
+
+#[test]
+fn wide_character_edits_and_partial_clears_keep_pairing() {
+    let check_pairs = |term: &Term<VoidListener>| {
+        for line in term.topmost_line().0..=term.bottommost_line().0 {
+            let row = &term.grid()[Line(line)];
+            for col in 0..term.columns() {
+                let flags = row[Column(col)].flags;
+                if flags.contains(Flags::WIDE_CHAR) {
+                    assert!(col + 1 < term.columns(), "line={line} col={col}");
+                    assert!(row[Column(col + 1)].flags.contains(Flags::WIDE_CHAR_SPACER));
+                }
+                if flags.contains(Flags::WIDE_CHAR_SPACER) {
+                    assert!(col > 0, "line={line} col={col}");
+                    assert!(row[Column(col - 1)].flags.contains(Flags::WIDE_CHAR));
+                }
+            }
+        }
+    };
+
+    // Delete/erase from the spacer half must not leave an orphan.
+    let size = TermSize::new(5, 2);
+    let mut term = Term::new(Config::default(), &size, VoidListener);
+    let mut parser: ansi::Processor = ansi::Processor::new();
+    parser.advance(&mut term, "a汉b".as_bytes());
+    term.goto(0, 1);
+    term.erase_chars(1);
+    check_pairs(&term);
+    let _ = term.scrollback_text();
+
+    let mut term = Term::new(Config::default(), &size, VoidListener);
+    parser.advance(&mut term, "汉a".as_bytes());
+    term.goto(0, 0);
+    term.delete_chars(1);
+    check_pairs(&term);
+    let _ = term.scrollback_text();
+
+    // Partial line clears (ED 0/1) around a wide cell must sanitize too.
+    let mut term = Term::new(Config::default(), &size, VoidListener);
+    parser.advance(&mut term, "汉abcd".as_bytes());
+    term.goto(0, 1);
+    term.clear_screen(ansi::ClearMode::Below);
+    check_pairs(&term);
+    let mut term = Term::new(Config::default(), &size, VoidListener);
+    parser.advance(&mut term, "汉abcd".as_bytes());
+    term.goto(0, 1);
+    term.clear_screen(ansi::ClearMode::Above);
+    check_pairs(&term);
+
+    // Defensive rendering: a corrupt orphan spacer must not underflow.
+    let mut term = Term::new(Config::default(), &size, VoidListener);
+    term.grid_mut()[Line(0)][Column(0)]
+        .flags
+        .insert(Flags::WIDE_CHAR_SPACER);
+    assert_eq!(
+        term.bounds_to_string(
+            Point::new(Line(0), Column(0)),
+            Point::new(Line(0), Column(4))
+        ),
+        ""
+    );
+}
+
+#[test]
+fn saved_cursor_and_alternate_screen_keep_charsets_isolated() {
+    let size = TermSize::new(8, 2);
+    let mut term = Term::new(Config::default(), &size, VoidListener);
+    let mut parser: ansi::Processor = ansi::Processor::new();
+    // G0 = line drawing, G1 = ASCII; SO selects G1, DECSC saves it, SI
+    // selects G0, DECRC must restore G1 so 'q' stays ASCII.
+    parser.advance(&mut term, b"\x1b(0\x1b)B\x0e\x1b7\x0f\x1b8q");
+    assert_eq!(term.grid()[Line(0)][Column(0)].c, 'q');
+
+    let mut term = Term::new(Config::default(), &size, VoidListener);
+    parser.advance(&mut term, b"\x1b(0\x1b)B\x0e");
+    parser.advance(&mut term, b"\x1b[?1049h\x0f");
+    parser.advance(&mut term, b"\x1b[?1049l");
+    parser.advance(&mut term, b"a");
+    assert_eq!(term.grid()[Line(0)][Column(0)].c, 'a');
+}
+
+#[test]
+fn partial_damage_covers_zero_width_and_wide_cleanup() {
+    // Zero-width character mutates the previous cell without moving the cursor.
+    let size = TermSize::new(10, 2);
+    let mut term = Term::new(Config::default(), &size, VoidListener);
+    term.input('a');
+    let _ = term.damage();
+    term.reset_damage();
+    term.input('\u{0301}');
+    let bounds = collect_partial_damage(&mut term);
+    assert!(damage_covers(&bounds, 0, 0), "{bounds:?}");
+    term.reset_damage();
+
+    // Overwriting the spacer clears its leading wide cell too.
+    let size = TermSize::new(10, 2);
+    let mut term = Term::new(Config::default(), &size, VoidListener);
+    term.input('汉');
+    term.goto(0, 1);
+    let _ = term.damage();
+    term.reset_damage();
+    term.input('x');
+    let bounds = collect_partial_damage(&mut term);
+    assert!(damage_covers(&bounds, 0, 0), "{bounds:?}");
+    assert!(damage_covers(&bounds, 0, 1), "{bounds:?}");
+    term.reset_damage();
+
+    // erase_chars reaching the row edge must keep bounds inside the grid.
+    let size = TermSize::new(5, 2);
+    let mut term = Term::new(Config::default(), &size, VoidListener);
+    let _ = term.damage();
+    term.reset_damage();
+    term.erase_chars(10);
+    let bounds = collect_partial_damage(&mut term);
+    assert!(damage_covers(&bounds, 0, 4), "{bounds:?}");
+
+    // Public raw grid access invalidates conservatively.
+    let mut term = Term::new(Config::default(), &size, VoidListener);
+    let _ = term.damage();
+    term.reset_damage();
+    term.grid_mut()[Line(0)][Column(0)].c = 'Z';
+    assert!(matches!(term.damage(), TermDamage::Full));
+}
+
+#[test]
+fn clear_screen_above_clears_all_rows_above_cursor_line() {
+    let size = TermSize::new(5, 3);
+    let mut term = Term::new(Config::default(), &size, VoidListener);
+    let mut parser: ansi::Processor = ansi::Processor::new();
+    parser.advance(&mut term, b"aa\r\nbb");
+    term.selection = Some(Selection::new(
+        SelectionType::Lines,
+        Point::new(Line(0), Column(0)),
+        Side::Left,
+    ));
+    term.clear_screen(ansi::ClearMode::Above);
+    assert!(term.selection.is_none());
+    for col in 0..5 {
+        assert_eq!(term.grid()[Line(0)][Column(col)].c, ' ');
+        assert_eq!(term.grid()[Line(1)][Column(col)].c, ' ');
+    }
+
+    let mut term = Term::new(Config::default(), &size, VoidListener);
+    parser.advance(&mut term, b"aaa\r\nbbb");
+    term.goto(1, 1);
+    parser.advance(&mut term, b"\x1b[1J");
+    for col in 0..5 {
+        assert_eq!(term.grid()[Line(0)][Column(col)].c, ' ');
+    }
+    assert_eq!(term.grid()[Line(1)][Column(0)].c, ' ');
+    assert_eq!(term.grid()[Line(1)][Column(1)].c, ' ');
+    assert_eq!(term.grid()[Line(1)][Column(2)].c, 'b');
+}
+
+#[test]
+fn conpty_realign_rejects_targets_outside_screen() {
+    let size = TermSize::new(5, 8);
+    let mut term = Term::new(Config::default(), &size, VoidListener);
+    for row in 0..8 {
+        term.grid_mut()[Line(row)][Column(0)].c = (b'a' + row as u8) as char;
+    }
+    term.grid_mut().cursor.point = Point::new(Line(6), Column(0));
+
+    term.conpty_realign(10);
+    assert_eq!(term.grid.cursor.point, Point::new(Line(6), Column(0)));
+    assert_eq!(term.history_size(), 0);
+
+    term.conpty_realign(8);
+    assert_eq!(term.grid.cursor.point, Point::new(Line(6), Column(0)));
+    assert_eq!(term.history_size(), 0);
 }

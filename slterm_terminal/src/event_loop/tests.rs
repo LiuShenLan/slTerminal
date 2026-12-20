@@ -1422,3 +1422,95 @@ fn handle_drop_without_join_reclaims_pty() {
 
     assert_eq!(drops.load(Ordering::SeqCst), 1, "Pty 未随返回值析构");
 }
+
+#[test]
+fn prompt_snapshot_is_present_at_every_full_width_boundary() {
+    for columns in [2usize, 4] {
+        for prompt_len in 0..=columns {
+            let prompt = "x".repeat(prompt_len);
+            let bytes = format!("\x1b]133;A\x07{prompt}\x1b]133;B\x07");
+            let mut terminal =
+                Term::new(Config::default(), &TermSize::new(columns, 2), VoidListener);
+            let mut stream = StreamProcessor::default();
+            stream.feed(&mut terminal, &VoidListener, bytes.as_bytes());
+            let snapshot = terminal
+                .slterm_prompt_snapshot()
+                .unwrap_or_else(|| panic!("columns={columns} prompt_len={prompt_len}"));
+            assert_eq!(
+                snapshot.echo(),
+                "",
+                "columns={columns} prompt_len={prompt_len}"
+            );
+        }
+    }
+}
+
+#[test]
+fn read_text_snapshot_matches_published_grid_during_sync_update() {
+    let mut terminal = Term::new(Config::default(), &TermSize::new(20, 1), VoidListener);
+    let mut stream = StreamProcessor::default();
+    stream.feed(&mut terminal, &VoidListener, b"old");
+    let published = terminal.scrollback_text();
+    assert_eq!(published, "old");
+
+    stream.feed(&mut terminal, &VoidListener, b"\x1b[?2026h\rnew");
+    assert_eq!(
+        terminal.scrollback_text(),
+        published,
+        "同步更新缓冲期间网格文本仍对应最近发布帧"
+    );
+    stream.feed(&mut terminal, &VoidListener, b"\x1b[?2026l");
+    assert_eq!(terminal.scrollback_text(), "new");
+    stream.stop_sync(&mut terminal);
+    assert_eq!(terminal.scrollback_text(), "new");
+}
+
+#[test]
+fn oversized_inline_image_is_dropped_without_injecting_lines() {
+    #[derive(Clone, Default)]
+    struct InlineCollector(std::sync::Arc<std::sync::Mutex<Vec<()>>>);
+
+    impl EventListener for InlineCollector {
+        fn send_event(&self, event: Event) {
+            if let Event::InlineImage { .. } = event {
+                self.0.lock().unwrap().push(());
+            }
+        }
+    }
+
+    fn image_bytes(width: u32, height: u32) -> Vec<u8> {
+        let mut png = vec![0u8; 24];
+        png[..8].copy_from_slice(b"\x89PNG\r\n\x1a\n");
+        png[12..16].copy_from_slice(b"IHDR");
+        png[16..20].copy_from_slice(&width.to_be_bytes());
+        png[20..24].copy_from_slice(&height.to_be_bytes());
+        png
+    }
+
+    fn image_osc(data: &[u8]) -> Vec<u8> {
+        use base64::Engine as _;
+        let b64 = base64::engine::general_purpose::STANDARD.encode(data);
+        let mut seq = b"\x1b]1337;File=inline=1:".to_vec();
+        seq.extend_from_slice(b64.as_bytes());
+        seq.push(0x07);
+        seq
+    }
+
+    let listener = InlineCollector::default();
+    let mut terminal = Term::new(Config::default(), &TermSize::new(40, 5), listener.clone());
+    let mut stream = StreamProcessor::default();
+    stream.feed(
+        &mut terminal,
+        &listener,
+        &image_osc(&image_bytes(1, 16 * 1024 * 1024)),
+    );
+    assert!(listener.0.lock().unwrap().is_empty());
+    assert_eq!(terminal.history_size(), 0);
+    assert_eq!(terminal.grid().cursor.point.line, 0);
+
+    let listener = InlineCollector::default();
+    let mut terminal = Term::new(Config::default(), &TermSize::new(40, 5), listener.clone());
+    let mut stream = StreamProcessor::default();
+    stream.feed(&mut terminal, &listener, &image_osc(&image_bytes(1, 1)));
+    assert_eq!(listener.0.lock().unwrap().len(), 1);
+}

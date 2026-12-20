@@ -116,6 +116,14 @@ impl<T> Term<T> {
     pub fn slterm_prompt_snapshot(&self) -> Option<PromptSnapshot> {
         let start = self.slterm_prompt_input_point()?;
         let cursor = self.grid.cursor.point;
+        if start.column.0 >= self.columns() {
+            // A pending-wrap boundary sits just past the last written cell;
+            // the cursor is still on the filled row until input is echoed.
+            return Some(PromptSnapshot {
+                epoch: self.slterm_prompt_epoch,
+                echo: String::new(),
+            });
+        }
         if cursor.line < start.line || cursor.line == start.line && cursor.column < start.column {
             return None;
         }

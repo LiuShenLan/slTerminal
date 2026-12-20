@@ -13,7 +13,6 @@ impl<T> Term<T> {
         if self.mode.contains(TermMode::ALT_SCREEN) {
             self.swap_alt();
         }
-        self.active_charset = Default::default();
         self.cursor_style = None;
         self.cursor_blinking_override = None;
         self.slterm_prompt_marks.clear();

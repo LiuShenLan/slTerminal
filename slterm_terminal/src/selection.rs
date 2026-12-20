@@ -49,6 +49,14 @@ impl SelectionRange {
             is_block,
         }
     }
+
+    fn ordered(start: Point, end: Point, is_block: bool) -> Option<Self> {
+        (start <= end).then_some(Self {
+            start,
+            end,
+            is_block,
+        })
+    }
 }
 
 impl SelectionRange {
@@ -321,12 +329,16 @@ impl Selection {
         match self.ty {
             SelectionType::Simple => self.range_simple(start, end, columns),
             SelectionType::Block => self.range_block(start, end),
-            SelectionType::Semantic => Some(Self::range_semantic(term, start.point, end.point)),
-            SelectionType::Lines => Some(Self::range_lines(term, start.point, end.point)),
+            SelectionType::Semantic => Self::range_semantic(term, start.point, end.point),
+            SelectionType::Lines => Self::range_lines(term, start.point, end.point),
         }
     }
 
-    fn range_semantic<T>(term: &Term<T>, mut start: Point, mut end: Point) -> SelectionRange {
+    fn range_semantic<T>(
+        term: &Term<T>,
+        mut start: Point,
+        mut end: Point,
+    ) -> Option<SelectionRange> {
         if start == end
             && let Some(matching) = term.bracket_search(start)
         {
@@ -338,32 +350,20 @@ impl Selection {
                 end = matching;
             }
 
-            return SelectionRange {
-                start,
-                end,
-                is_block: false,
-            };
+            return SelectionRange::ordered(start, end, false);
         }
 
         let start = term.semantic_search_left(start);
         let end = term.semantic_search_right(end);
 
-        SelectionRange {
-            start,
-            end,
-            is_block: false,
-        }
+        SelectionRange::ordered(start, end, false)
     }
 
-    fn range_lines<T>(term: &Term<T>, start: Point, end: Point) -> SelectionRange {
+    fn range_lines<T>(term: &Term<T>, start: Point, end: Point) -> Option<SelectionRange> {
         let start = term.line_search_left(start);
         let end = term.line_search_right(end);
 
-        SelectionRange {
-            start,
-            end,
-            is_block: false,
-        }
+        SelectionRange::ordered(start, end, false)
     }
 
     fn range_simple(
@@ -398,11 +398,7 @@ impl Selection {
             }
         }
 
-        Some(SelectionRange {
-            start: start.point,
-            end: end.point,
-            is_block: false,
-        })
+        SelectionRange::ordered(start.point, end.point, false)
     }
 
     fn range_block(&self, mut start: Anchor, mut end: Anchor) -> Option<SelectionRange> {
@@ -416,6 +412,11 @@ impl Selection {
             mem::swap(&mut start.point.column, &mut end.point.column);
         }
 
+        if start.point.column == end.point.column {
+            // Same-column band: the differing sides span this column.
+            return SelectionRange::ordered(start.point, end.point, true);
+        }
+
         // Remove last cell if selection ends to the left of a cell.
         if end.side == Side::Left && start.point != end.point && end.point.column.0 > 0 {
             end.point.column -= 1;
@@ -426,11 +427,7 @@ impl Selection {
             start.point.column += 1;
         }
 
-        Some(SelectionRange {
-            start: start.point,
-            end: end.point,
-            is_block: true,
-        })
+        SelectionRange::ordered(start.point, end.point, true)
     }
 }
 
@@ -968,5 +965,84 @@ mod tests {
 
         assert!(!selection.intersects_range(..=Line(2)));
         assert!(!selection.intersects_range(Line(7)..=Line(8)));
+    }
+}
+
+#[cfg(test)]
+mod invariant_tests {
+    use super::*;
+
+    use crate::event::VoidListener;
+    use crate::term::test::TermSize;
+    use crate::term::{Config, Term};
+
+    fn term(height: usize, width: usize) -> Term<VoidListener> {
+        Term::new(
+            Config::default(),
+            &TermSize::new(width, height),
+            VoidListener,
+        )
+    }
+
+    #[test]
+    fn block_ranges_never_invert_columns() {
+        let term = term(3, 6);
+        let mut selection = Selection::new(
+            SelectionType::Block,
+            Point::new(Line(0), Column(5)),
+            Side::Right,
+        );
+        selection.update(Point::new(Line(1), Column(5)), Side::Left);
+        assert!(!selection.is_empty());
+        let range = selection.to_range(&term).expect("同一列列带仍应有效");
+        assert!(range.start <= range.end);
+        assert!(range.start.column <= range.end.column);
+        assert!(range.contains(Point::new(Line(0), Column(5))));
+        assert!(range.contains(Point::new(Line(1), Column(5))));
+        // Keep the term used; selection construction must not depend on content.
+        assert!(term.grid().columns() >= 6);
+    }
+
+    #[test]
+    fn all_anchor_pairs_produce_ordered_ranges() {
+        let term = term(4, 5);
+        for ty in [
+            SelectionType::Simple,
+            SelectionType::Block,
+            SelectionType::Semantic,
+            SelectionType::Lines,
+        ] {
+            for line_a in 0..4 {
+                for col_a in 0..5 {
+                    for line_b in 0..4 {
+                        for col_b in 0..5 {
+                            for side_a in [Side::Left, Side::Right] {
+                                for side_b in [Side::Left, Side::Right] {
+                                    let mut selection = Selection::new(
+                                        ty,
+                                        Point::new(Line(line_a), Column(col_a)),
+                                        side_a,
+                                    );
+                                    selection
+                                        .update(Point::new(Line(line_b), Column(col_b)), side_b);
+                                    if let Some(range) = selection.to_range(&term) {
+                                        assert!(
+                                            range.start <= range.end,
+                                            "{ty:?} {line_a}:{col_a} {side_a:?} -> {line_b}:{col_b} {side_b:?} = {range:?}"
+                                        );
+                                    }
+                                    if ty == SelectionType::Block && !selection.is_empty() {
+                                        assert!(
+                                            selection.to_range(&term).is_some(),
+                                            "non-empty block must produce a range"
+                                        );
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 }

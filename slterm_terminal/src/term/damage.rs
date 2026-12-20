@@ -3,7 +3,9 @@
 use std::cmp;
 use std::slice;
 
-use crate::index::Point;
+use crate::index::{Column, Line, Point};
+
+use super::Term;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LineDamageBounds {
@@ -126,5 +128,17 @@ impl TermDamageState {
     pub(super) fn reset(&mut self, num_cols: usize) {
         self.full = false;
         self.lines.iter_mut().for_each(|line| line.reset(num_cols));
+    }
+}
+
+impl<T> Term<T> {
+    /// Damage a viewport cell; out-of-viewport lines are ignored defensively.
+    #[inline]
+    pub(super) fn damage_line_at(&mut self, line: Line, left: Column, right: Column) {
+        if let Ok(row) = usize::try_from(line.0)
+            && row < self.damage.lines.len()
+        {
+            self.damage.damage_line(row, left.0, right.0);
+        }
     }
 }
