@@ -1363,7 +1363,7 @@ mod tests {
     fn paged_source_does_not_fake_empty_text_for_a_nonempty_source() {
         let id = "018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0f2a".parse().unwrap();
         let pages = PageIndex::new(1, vec![SourceByteRange::new(0, 1).unwrap()]).unwrap();
-        let lines = PagedLineIndex::from_page_stats(&[]);
+        let lines = PagedLineIndex::from_page_stats(&[(0, 1, false)]);
         let source = PagedSource::new(pages, [3; 32], lines);
         let mut cache = DocumentPageCache::new();
         let mut text = PagedTextSource::new(id, &source, &mut cache, DisplayMap::new(4));
