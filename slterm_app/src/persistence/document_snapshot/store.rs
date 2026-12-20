@@ -1,6 +1,6 @@
 //! 快照文件身份、总配额、驱逐与删除提交边界。
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
@@ -9,7 +9,9 @@ use slterm_document::{DocumentId, DocumentSession};
 use slterm_path::AppPaths;
 use slterm_workspace::{CloseDecision, CloseTarget};
 
-use super::envelope::{DocumentSnapshot, SNAPSHOT_BODY_LIMIT_BYTES, SnapshotStoreError};
+use super::envelope::{
+    DocumentSnapshot, SNAPSHOT_BODY_LIMIT_BYTES, SNAPSHOT_FILE_LIMIT_BYTES, SnapshotStoreError,
+};
 use crate::persistence::close::{CloseCommitStatus, PersistedCloseIntent};
 
 pub(crate) const SNAPSHOT_TOTAL_QUOTA_BYTES: u64 = 256 * 1024 * 1024;
@@ -26,6 +28,8 @@ struct StoredSnapshot {
 pub(crate) struct SnapshotRecoveryScan {
     pub(crate) snapshots: Vec<DocumentSnapshot>,
     pub(crate) corrupt: Vec<PathBuf>,
+    /// 同一 DocumentId 除确定性保留者外的其余有效文件，需隔离记账。
+    pub(crate) duplicates: Vec<PathBuf>,
 }
 
 /// 快照目录的唯一文件所有者；所有调用只能位于专用后台写线程。
@@ -46,8 +50,8 @@ impl DocumentSnapshotStore {
         self.root.join(format!("{id}.snap"))
     }
 
-    /// 陈旧快照候选：超过保留期且不被布局引用的普通快照文件。
-    /// 文件内容不解读，损坏文件留给启动隔离。
+    /// 陈旧快照候选：超过保留期且信封头身份不被布局引用的普通快照文件。
+    /// 损坏或无法确认身份的文件跳过，留给启动隔离。
     pub(crate) fn stale_candidates(
         &self,
         referenced: &BTreeSet<DocumentId>,
@@ -61,16 +65,25 @@ impl DocumentSnapshotStore {
         id: DocumentId,
     ) -> Result<Option<DocumentSnapshot>, SnapshotStoreError> {
         let path = self.path(id);
-        let bytes = match std::fs::read(&path) {
-            Ok(bytes) => bytes,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-            Err(error) => return Err(error.into()),
-        };
-        let snapshot = DocumentSnapshot::decode(&bytes)?;
-        if snapshot.document_id() != id {
-            return Err(SnapshotStoreError::Corrupt);
+        match std::fs::read(&path) {
+            Ok(bytes) => {
+                let snapshot = DocumentSnapshot::decode(&bytes)?;
+                if snapshot.document_id() != id {
+                    return Err(SnapshotStoreError::Corrupt);
+                }
+                Ok(Some(snapshot))
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                // 文件名不是身份：规范名缺失时按信封头查找有效快照。
+                let (entries, _corrupt) = self.scan_directory(true)?;
+                let (winners, _duplicates) = self.select_unique(entries);
+                Ok(winners
+                    .into_iter()
+                    .find(|entry| entry.snapshot.document_id() == id)
+                    .map(|entry| entry.snapshot))
+            }
+            Err(error) => Err(error.into()),
         }
-        Ok(Some(snapshot))
     }
 
     /// 配额只驱逐非打开脏 Document 的旧快照；不足时不改变任何既有文件。
@@ -80,15 +93,18 @@ impl DocumentSnapshotStore {
         protected: &BTreeSet<DocumentId>,
     ) -> Result<(), SnapshotStoreError> {
         // 无关损坏文件留给启动隔离；运行期写入不因旁路文件失败。
-        let (mut stored, _corrupt) = self.scan_entries(true)?;
+        let (entries, _corrupt) = self.scan_directory(true)?;
+        let old_paths = entries
+            .iter()
+            .filter(|entry| entry.snapshot.document_id() == candidate.document_id())
+            .map(|entry| entry.path.clone())
+            .collect::<Vec<_>>();
+        let (mut stored, _duplicates) = self.select_unique(entries);
+        stored.retain(|entry| entry.snapshot.document_id() != candidate.document_id());
         let body_len = candidate.body_len() as u64;
         if body_len > SNAPSHOT_BODY_LIMIT_BYTES {
             return Err(SnapshotStoreError::QuotaExceeded);
         }
-        let old_candidate = stored
-            .iter()
-            .position(|entry| entry.snapshot.document_id() == candidate.document_id())
-            .map(|index| stored.remove(index));
         let mut used = stored
             .iter()
             .try_fold(0_u64, |total, entry| {
@@ -123,18 +139,16 @@ impl DocumentSnapshotStore {
         }
 
         let path = self.path(candidate.document_id());
-        // 头身份优先：同一 Document 的旧文件即使文件名不符也按身份覆盖，
-        // 写成功后清除旧位置的残留文件。
-        let stale_path = old_candidate
-            .as_ref()
-            .filter(|old| old.path != path)
-            .map(|old| old.path.clone());
+        // 头身份优先：同一 Document 的所有旧有效文件即使文件名不符也按身份清理，
+        // 写成功后清除全部旧位置残留，避免同身份多文件无法消歧。
         crate::atomic_file::write_current_user(&path, &candidate.encode()?)?;
         for eviction in evictions {
             remove_file(&eviction.path)?;
         }
-        if let Some(stale) = stale_path {
-            remove_file(&stale)?;
+        for stale in old_paths {
+            if stale != path {
+                remove_file(&stale)?;
+            }
         }
         Ok(())
     }
@@ -167,19 +181,32 @@ impl DocumentSnapshotStore {
         self.delete_validated(id)
     }
 
-    /// 损坏文件留给启动隔离，任何清理路径都不得直接物理删除。
+    /// 按信封头身份删除所有匹配有效文件；损坏文件留给启动隔离，
+    /// 任何清理路径都不得直接物理删除。
     pub(super) fn delete_validated(&mut self, id: DocumentId) -> Result<(), SnapshotStoreError> {
-        if self.read(id)?.is_none() {
-            return Ok(());
+        let canonical = self.path(id);
+        if canonical.try_exists()? {
+            let snapshot = DocumentSnapshot::decode(&std::fs::read(&canonical)?)?;
+            if snapshot.document_id() != id {
+                return Err(SnapshotStoreError::Corrupt);
+            }
         }
-        remove_file(&self.path(id))
+        let (entries, _corrupt) = self.scan_directory(true)?;
+        for entry in entries {
+            if entry.snapshot.document_id() == id {
+                remove_file(&entry.path)?;
+            }
+        }
+        Ok(())
     }
 
     pub(crate) fn scan_for_recovery(&self) -> Result<SnapshotRecoveryScan, SnapshotStoreError> {
-        let (entries, corrupt) = self.scan_entries(true)?;
+        let (entries, corrupt) = self.scan_directory(true)?;
+        let (entries, duplicates) = self.select_unique(entries);
         Ok(SnapshotRecoveryScan {
             snapshots: entries.into_iter().map(|entry| entry.snapshot).collect(),
             corrupt,
+            duplicates,
         })
     }
 
@@ -208,7 +235,7 @@ impl DocumentSnapshotStore {
         Ok(target)
     }
 
-    fn scan_entries(
+    fn scan_directory(
         &self,
         allow_corrupt: bool,
     ) -> Result<(Vec<StoredSnapshot>, Vec<PathBuf>), SnapshotStoreError> {
@@ -244,7 +271,36 @@ impl DocumentSnapshotStore {
                 return Err(SnapshotStoreError::Corrupt);
             }
         }
+        snapshots.sort_by(|left, right| left.path.cmp(&right.path));
+        corrupt.sort();
         Ok((snapshots, corrupt))
+    }
+
+    /// 每个 DocumentId 确定性保留一个有效文件：规范名优先，否则路径字典序最小；
+    /// 其余有效副本作为隔离候选返回，禁止静默覆盖。
+    fn select_unique(&self, entries: Vec<StoredSnapshot>) -> (Vec<StoredSnapshot>, Vec<PathBuf>) {
+        let mut grouped: BTreeMap<DocumentId, Vec<StoredSnapshot>> = BTreeMap::new();
+        for entry in entries {
+            grouped
+                .entry(entry.snapshot.document_id())
+                .or_default()
+                .push(entry);
+        }
+        let mut winners = Vec::new();
+        let mut duplicates = Vec::new();
+        for (id, mut group) in grouped {
+            group.sort_by(|left, right| left.path.cmp(&right.path));
+            let canonical = self.path(id);
+            let winner_index = group
+                .iter()
+                .position(|entry| entry.path == canonical)
+                .unwrap_or(0);
+            winners.push(group.remove(winner_index));
+            duplicates.extend(group.into_iter().map(|entry| entry.path));
+        }
+        winners.sort_by(|left, right| left.path.cmp(&right.path));
+        duplicates.sort();
+        (winners, duplicates)
     }
 }
 
@@ -270,13 +326,7 @@ fn stale_candidates_in(
         let Some(name) = path.file_name().and_then(|value| value.to_str()) else {
             continue;
         };
-        let Some(stem) = name.strip_suffix(".snap") else {
-            continue;
-        };
-        let Ok(id) = stem.parse::<DocumentId>() else {
-            continue;
-        };
-        if referenced.contains(&id) {
+        if !name.ends_with(".snap") {
             continue;
         }
         let Ok(metadata) = std::fs::symlink_metadata(&path) else {
@@ -290,7 +340,17 @@ fn stale_candidates_in(
             .ok()
             .and_then(|modified| now.duration_since(modified).ok())
             .is_some_and(|age| age >= SNAPSHOT_STALE_AGE);
-        if !stale {
+        if !stale || metadata.len() > SNAPSHOT_FILE_LIMIT_BYTES {
+            continue;
+        }
+        let Ok(bytes) = std::fs::read(&path) else {
+            continue;
+        };
+        // 文件名不是身份：按信封头判定引用；损坏文件跳过留给启动隔离。
+        let Ok(snapshot) = DocumentSnapshot::decode(&bytes) else {
+            continue;
+        };
+        if referenced.contains(&snapshot.document_id()) {
             continue;
         }
         candidates.push((path, metadata.len()));

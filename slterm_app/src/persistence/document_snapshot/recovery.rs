@@ -84,9 +84,16 @@ pub(crate) struct DocumentSnapshotRecoverer {
 
 impl DocumentSnapshotRecoverer {
     pub(crate) fn new(paths: &AppPaths) -> Self {
+        Self::new_with_resolver(paths, Arc::new(SystemDocumentPathResolver))
+    }
+
+    pub(crate) fn new_with_resolver(
+        paths: &AppPaths,
+        resolver: Arc<dyn DocumentPathResolver>,
+    ) -> Self {
         Self {
             store: DocumentSnapshotStore::new(paths),
-            resolver: Arc::new(SystemDocumentPathResolver),
+            resolver,
             registry: DocumentRegistry::new(),
             layout: None,
             orphans: Vec::new(),
@@ -206,7 +213,7 @@ impl DocumentSnapshotRecoverer {
     fn recover_documents(&mut self, layout: &ProjectSnapshot) -> io::Result<()> {
         let scan = self.store.scan_for_recovery().map_err(io::Error::other)?;
         self.quarantined.clear();
-        for path in &scan.corrupt {
+        for path in scan.corrupt.iter().chain(scan.duplicates.iter()) {
             let result = self.store.quarantine(path);
             let succeeded = result.is_ok();
             crate::audit::record(
@@ -245,6 +252,32 @@ impl DocumentSnapshotRecoverer {
                 ));
             }
             let snapshot = snapshots.remove(&id);
+            if grants.is_empty() || !automatically_authorized(location, &grants) {
+                self.requires_authorization.insert(id);
+                if let Some(snapshot) = snapshot {
+                    self.expected_baselines
+                        .insert(id, *snapshot.disk_baseline_hash());
+                    if snapshot.location().canonical_path() == location.canonical_path() {
+                        self.restore_snapshot(snapshot, None, true)?;
+                    } else {
+                        // 未授权且位置漂移：仍以布局当前位置恢复正文并标记待授权，
+                        // 不得因漂移分支跳过授权判定。
+                        let metadata = DocumentMetadata {
+                            encoding: snapshot.encoding().clone(),
+                            read_only: false,
+                        };
+                        self.restore_snapshot_at(
+                            snapshot,
+                            location.clone(),
+                            Arc::default(),
+                            metadata,
+                            true,
+                            Some(DocumentConflict::modified_paged(location.clone())),
+                        )?;
+                    }
+                }
+                continue;
+            }
             if let Some(snapshot) = snapshot.as_ref()
                 && snapshot.location().canonical_path() != location.canonical_path()
             {
@@ -262,15 +295,6 @@ impl DocumentSnapshotRecoverer {
                     false,
                     Some(DocumentConflict::modified_paged(location.clone())),
                 )?;
-                continue;
-            }
-            if grants.is_empty() || !automatically_authorized(location, &grants) {
-                self.requires_authorization.insert(id);
-                if let Some(snapshot) = snapshot {
-                    self.expected_baselines
-                        .insert(id, *snapshot.disk_baseline_hash());
-                    self.restore_snapshot(snapshot, None, true)?;
-                }
                 continue;
             }
 
@@ -308,6 +332,8 @@ impl DocumentSnapshotRecoverer {
                 }
                 Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
                     if let Some(snapshot) = snapshot {
+                        self.expected_baselines
+                            .insert(id, *snapshot.disk_baseline_hash());
                         self.restore_snapshot(snapshot, None, true)?;
                     }
                     self.requires_authorization.insert(id);

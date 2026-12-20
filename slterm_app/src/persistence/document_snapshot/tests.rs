@@ -23,6 +23,7 @@ use crate::persistence::close::{CloseCommitStatus, PersistedCloseIntent};
 use crate::persistence::metadata::RunMarker;
 use crate::persistence::startup::recovery::SnapshotRecoverer;
 use crate::persistence::workspace::WorkspaceDatabase;
+use crate::platform::document_paths::DocumentPathResolver;
 
 fn id(document: char) -> DocumentId {
     DocumentId::from_str(&format!("018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0e{document}0")).unwrap()
@@ -1288,7 +1289,7 @@ fn clean_paged_and_oversized_documents_have_no_snapshot() {
     );
 }
 
-/// 陈旧快照候选：保留被布局引用与未过保留期的文件。
+/// 陈旧快照候选：按信封头身份保留被布局引用与未过保留期的文件。
 #[test]
 fn stale_snapshot_candidates_skip_referenced_and_fresh_files() {
     let temp = tempfile::tempdir().unwrap();
@@ -1298,8 +1299,22 @@ fn stale_snapshot_candidates_skip_referenced_and_fresh_files() {
     let old = id('a');
     let referenced = id('b');
     let fresh = id('c');
+    let mut encoded = std::collections::BTreeMap::new();
     for document in [old, referenced, fresh] {
-        std::fs::write(directory.join(format!("{document}.snap")), b"snapshot").unwrap();
+        let file = temp.path().join(format!("{document}.txt"));
+        let snapshot = snapshot_at(
+            match document {
+                value if value == old => 'a',
+                value if value == referenced => 'b',
+                _ => 'c',
+            },
+            &file,
+            "disk",
+            "draft",
+        );
+        let bytes = snapshot.encode().unwrap();
+        std::fs::write(directory.join(format!("{document}.snap")), &bytes).unwrap();
+        encoded.insert(document, bytes);
     }
     let eight_days_ago =
         std::time::SystemTime::now() - std::time::Duration::from_secs(8 * 24 * 60 * 60);
@@ -1315,7 +1330,33 @@ fn stale_snapshot_candidates_skip_referenced_and_fresh_files() {
     let candidates = store.stale_candidates(&referenced_ids, std::time::SystemTime::now());
     assert_eq!(candidates.len(), 1);
     assert_eq!(candidates[0].0, directory.join(format!("{old}.snap")));
-    assert_eq!(candidates[0].1, 8);
+    assert_eq!(candidates[0].1, encoded[&old].len() as u64);
+}
+
+/// 错名文件的引用保护按信封头身份判定，损坏文件跳过留给启动隔离。
+#[test]
+fn stale_snapshot_candidates_use_header_identity_not_file_name() {
+    let temp = tempfile::tempdir().unwrap();
+    let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
+    let directory = paths.local_root().join("snapshots");
+    std::fs::create_dir_all(&directory).unwrap();
+    let referenced = id('a');
+    let file = temp.path().join("a.txt");
+    let snapshot = snapshot_at('a', &file, "disk", "draft");
+    let wrong_name = directory.join(format!("{}.snap", id('b')));
+    std::fs::write(&wrong_name, snapshot.encode().unwrap()).unwrap();
+    let corrupt = directory.join(format!("{}.snap", id('c')));
+    std::fs::write(&corrupt, b"not a snapshot").unwrap();
+    let eight_days_ago =
+        std::time::SystemTime::now() - std::time::Duration::from_secs(8 * 24 * 60 * 60);
+    for path in [&wrong_name, &corrupt] {
+        let file = std::fs::File::options().write(true).open(path).unwrap();
+        file.set_modified(eight_days_ago).unwrap();
+    }
+    let store = DocumentSnapshotStore::new(&paths);
+    let referenced_ids: BTreeSet<DocumentId> = [referenced].into();
+    let candidates = store.stale_candidates(&referenced_ids, std::time::SystemTime::now());
+    assert!(candidates.is_empty(), "引用保护与损坏跳过必须按信封头判定");
 }
 
 #[test]
@@ -1341,4 +1382,209 @@ fn close_delete_rejects_shared_document_not_required_decision() {
         Err(SnapshotStoreError::CloseNotCommitted)
     );
     assert!(store.read(snapshot.document_id()).unwrap().is_some());
+}
+
+/// 同 DocumentId 多个有效快照必须确定性保留一份，其余隔离记账而非静默覆盖。
+#[test]
+fn duplicate_snapshot_identity_keeps_deterministic_winner_and_quarantines_rest() {
+    let temp = tempfile::tempdir().unwrap();
+    let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
+    let directory = paths.local_root().join("snapshots");
+    std::fs::create_dir_all(&directory).unwrap();
+    let (mut registry, id) = registry('a', "disk");
+    edit(&mut registry, id, 'a', "one");
+    let first = DocumentSnapshot::capture(registry.session(id).unwrap(), "run-test").unwrap();
+    edit(&mut registry, id, 'a', "two");
+    let second = DocumentSnapshot::capture(registry.session(id).unwrap(), "run-test").unwrap();
+    let loser = directory.join(format!("{}.snap", self::id('c')));
+    let winner = directory.join(format!("{}.snap", self::id('b')));
+    std::fs::write(&winner, first.encode().unwrap()).unwrap();
+    std::fs::write(&loser, second.encode().unwrap()).unwrap();
+    let store = DocumentSnapshotStore::new(&paths);
+
+    let scan = store.scan_for_recovery().unwrap();
+    assert_eq!(scan.snapshots.len(), 1, "扫描结果每个身份至多一条");
+    assert_eq!(scan.snapshots[0].text(), "one", "确定性字典序最小路径胜出");
+    assert_eq!(scan.duplicates, vec![loser.clone()]);
+
+    let layout = ProjectSnapshot::restore(ProjectRegistry::new(), Vec::new()).unwrap();
+    let mut recoverer = super::recovery::DocumentSnapshotRecoverer::new(&paths);
+    SnapshotRecoverer::recover(&mut recoverer, &layout).unwrap();
+    assert!(winner.exists(), "保留文件不得被误删");
+    assert!(!loser.exists(), "冲突副本必须移出活动目录");
+    assert_eq!(recoverer.quarantined().len(), 1);
+    assert!(recoverer.quarantined()[0].exists());
+}
+
+/// 删除与读数按信封头身份作用于实际文件路径，不依赖规范文件名。
+#[test]
+fn noncanonical_snapshot_is_deleted_by_header_identity() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut store = store(&temp, 1024 * 1024);
+    let (_registry, snapshot) = snapshot('a', "draft");
+    let id = snapshot.document_id();
+    let directory = temp.path().join("local/snapshots");
+    std::fs::create_dir_all(&directory).unwrap();
+    let wrong = directory.join(format!("{}.snap", self::id('b')));
+    std::fs::write(&wrong, snapshot.encode().unwrap()).unwrap();
+
+    assert_eq!(
+        store.read(id).unwrap().unwrap().text(),
+        "draft",
+        "规范名缺失时须按头身份读取"
+    );
+    store
+        .delete_closed(id, &close(id, CloseCommitStatus::StateCommitted))
+        .unwrap();
+
+    assert!(!wrong.exists(), "关闭删除必须移除错名实际来源文件");
+    assert!(store.read(id).unwrap().is_none());
+}
+
+/// 冗余清理同样删除错名实际来源文件，避免旧草稿复活。
+#[test]
+fn noncanonical_redundant_snapshot_is_deleted_on_recovery() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("project");
+    std::fs::create_dir(&root).unwrap();
+    let file = root.join("file.txt");
+    let snapshot = snapshot_at('a', &file, "disk\n", "draft\n");
+    std::fs::write(&file, "draft\n").unwrap();
+    let location = ResolvedPath::new(
+        CanonicalPath::new(dunce::canonicalize(&file).unwrap()).unwrap(),
+        None,
+    );
+    let layout = recovered_layout(&root, snapshot.document_id(), location);
+    let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
+    let directory = paths.local_root().join("snapshots");
+    std::fs::create_dir_all(&directory).unwrap();
+    let wrong = directory.join(format!("{}.snap", id('b')));
+    std::fs::write(&wrong, snapshot.encode().unwrap()).unwrap();
+    let store = DocumentSnapshotStore::new(&paths);
+    let mut recoverer = super::recovery::DocumentSnapshotRecoverer::new(&paths);
+
+    SnapshotRecoverer::recover(&mut recoverer, &layout).unwrap();
+
+    assert!(store.read(snapshot.document_id()).unwrap().is_none());
+    assert!(!wrong.exists(), "冗余错名快照必须删除");
+}
+
+/// 位置漂移不得跳过授权判定：根外位置须标 ReadRevoked 并登记基线。
+#[test]
+fn drifted_outside_snapshot_requires_authorization_and_detects_changes() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("project");
+    std::fs::create_dir(&root).unwrap();
+    let old = root.join("old.txt");
+    let new = temp.path().join("outside-new.txt");
+    std::fs::write(&new, "other").unwrap();
+    let snapshot = snapshot_at('a', &old, "disk", "draft");
+    let new_location = ResolvedPath::new(
+        CanonicalPath::new(dunce::canonicalize(&new).unwrap()).unwrap(),
+        None,
+    );
+    let layout = recovered_layout(&root, snapshot.document_id(), new_location.clone());
+    let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
+    let mut store = DocumentSnapshotStore::new(&paths);
+    store
+        .write(&snapshot, &protected(&[snapshot.document_id()]))
+        .unwrap();
+    let mut recoverer = super::recovery::DocumentSnapshotRecoverer::new(&paths);
+
+    SnapshotRecoverer::recover(&mut recoverer, &layout).unwrap();
+
+    let session = recoverer
+        .registry()
+        .session(snapshot.document_id())
+        .unwrap();
+    assert_eq!(session.text().unwrap().to_string(), "draft");
+    assert_eq!(
+        session.location().canonical_path(),
+        new_location.canonical_path()
+    );
+    assert!(
+        session.is_read_revoked(),
+        "无授权漂移快照必须标记 ReadRevoked"
+    );
+    assert!(recoverer.requires_authorization(snapshot.document_id()));
+    std::fs::write(&new, "changed").unwrap();
+    let (location, grant) = recoverer
+        .prepare_reauthorize(snapshot.document_id())
+        .unwrap();
+    let prepared = super::recovery::read_reauthorized_document(&location, grant).unwrap();
+    let mut registry = recoverer.take_registry();
+    recoverer
+        .finish_reauthorize(&mut registry, snapshot.document_id(), prepared)
+        .unwrap();
+    assert_eq!(
+        registry
+            .session(snapshot.document_id())
+            .unwrap()
+            .external_conflict()
+            .unwrap()
+            .kind(),
+        slterm_document::ExternalConflictKind::Modified,
+        "磁盘变化必须由已登记基线检出"
+    );
+}
+
+struct DeniedResolver;
+
+impl DocumentPathResolver for DeniedResolver {
+    fn resolve(&self, _lexical: &CanonicalPath) -> std::io::Result<ResolvedPath> {
+        Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "injected permission denied",
+        ))
+    }
+}
+
+/// 读盘 PermissionDenied 进入待授权状态时也必须登记基线以检测后续变化。
+#[test]
+fn permission_denied_snapshot_authorization_detects_disk_changes() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("project");
+    std::fs::create_dir(&root).unwrap();
+    let file = root.join("file.txt");
+    let snapshot = snapshot_at('a', &file, "disk", "draft");
+    let location = location_of(&file);
+    let layout = recovered_layout(&root, snapshot.document_id(), location);
+    let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
+    let mut store = DocumentSnapshotStore::new(&paths);
+    store
+        .write(&snapshot, &protected(&[snapshot.document_id()]))
+        .unwrap();
+    let mut recoverer = super::recovery::DocumentSnapshotRecoverer::new_with_resolver(
+        &paths,
+        Arc::new(DeniedResolver),
+    );
+
+    SnapshotRecoverer::recover(&mut recoverer, &layout).unwrap();
+
+    let session = recoverer
+        .registry()
+        .session(snapshot.document_id())
+        .unwrap();
+    assert_eq!(session.text().unwrap().to_string(), "draft");
+    assert!(session.is_read_revoked());
+    assert!(recoverer.requires_authorization(snapshot.document_id()));
+    std::fs::write(&file, "changed").unwrap();
+    let (recorded, grant) = recoverer
+        .prepare_reauthorize(snapshot.document_id())
+        .unwrap();
+    let prepared = super::recovery::read_reauthorized_document(&recorded, grant).unwrap();
+    let mut registry = recoverer.take_registry();
+    recoverer
+        .finish_reauthorize(&mut registry, snapshot.document_id(), prepared)
+        .unwrap();
+    assert_eq!(
+        registry
+            .session(snapshot.document_id())
+            .unwrap()
+            .external_conflict()
+            .unwrap()
+            .kind(),
+        slterm_document::ExternalConflictKind::Modified,
+        "PermissionDenied 恢复的待授权快照必须保留磁盘变化检测"
+    );
 }

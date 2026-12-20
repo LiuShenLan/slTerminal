@@ -16,6 +16,8 @@ const METADATA_LIMIT_BYTES: usize = 1024 * 1024;
 const MAGIC: &[u8; 8] = b"SLTSNAP1";
 const FORMAT_VERSION: u32 = 2;
 const HEADER_LEN: usize = 60;
+pub(crate) const SNAPSHOT_FILE_LIMIT_BYTES: u64 =
+    HEADER_LEN as u64 + METADATA_LIMIT_BYTES as u64 + SNAPSHOT_BODY_LIMIT_BYTES;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SnapshotCaptureError {
