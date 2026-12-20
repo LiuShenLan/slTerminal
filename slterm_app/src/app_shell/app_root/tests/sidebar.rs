@@ -63,7 +63,7 @@ fn double_click(window: &mut VisualTestContext, position: gpui::Point<gpui::Pixe
     });
 }
 
-fn open_side_button_menu(
+pub(super) fn open_side_button_menu(
     root: &Entity<AppRoot>,
     window: &mut VisualTestContext,
     cx: &TestAppContext,
@@ -75,11 +75,12 @@ fn open_side_button_menu(
     assert!(window.debug_bounds("app-root-side-button-menu").is_some());
 }
 
-fn choose_side_button_menu_item(window: &mut VisualTestContext, clickable_index: usize) {
-    for _ in 0..=clickable_index {
-        window.simulate_keystrokes("down");
-    }
-    window.simulate_keystrokes("enter");
+fn choose_side_button_menu_item(window: &mut VisualTestContext, selector: &'static str) {
+    let bounds = window
+        .debug_bounds(selector)
+        .unwrap_or_else(|| panic!("活动栏菜单项必须渲染: {selector}"));
+    window.simulate_mouse_down(bounds.center(), MouseButton::Left, Modifiers::default());
+    window.simulate_mouse_up(bounds.center(), MouseButton::Left, Modifiers::default());
     draw_frame(window);
     assert!(window.debug_bounds("app-root-side-button-menu").is_none());
 }
@@ -820,7 +821,7 @@ fn side_button_menu_reorders_within_group(cx: &mut TestAppContext) {
     let upper = slterm_sidebar::SideSlot::Upper;
     let scenarios = [
         (
-            0,
+            "app-root-side-button-menu-move-up",
             vec![
                 SideViewId::Nav,
                 SideViewId::Explorer,
@@ -830,7 +831,7 @@ fn side_button_menu_reorders_within_group(cx: &mut TestAppContext) {
             ],
         ),
         (
-            1,
+            "app-root-side-button-menu-move-down",
             vec![
                 SideViewId::Nav,
                 SideViewId::AgentHistory,
@@ -840,7 +841,7 @@ fn side_button_menu_reorders_within_group(cx: &mut TestAppContext) {
             ],
         ),
         (
-            3,
+            "app-root-side-button-menu-move-bottom",
             vec![
                 SideViewId::Nav,
                 SideViewId::AgentHistory,
@@ -850,7 +851,7 @@ fn side_button_menu_reorders_within_group(cx: &mut TestAppContext) {
             ],
         ),
         (
-            2,
+            "app-root-side-button-menu-move-top",
             vec![
                 SideViewId::Explorer,
                 SideViewId::Nav,
@@ -902,7 +903,7 @@ fn side_button_menu_moves_open_view_closing_source_when_target_occupied(cx: &mut
     });
 
     open_side_button_menu(&root, &mut window, cx, SideViewId::Nav);
-    choose_side_button_menu_item(&mut window, 4);
+    choose_side_button_menu_item(&mut window, "app-root-side-button-menu-move-other-slot");
 
     root.read_with(cx, |root, _| {
         assert_eq!(
@@ -937,7 +938,7 @@ fn side_button_menu_moves_unopened_view_to_other_slot(cx: &mut TestAppContext) {
     draw_frame(&mut window);
 
     open_side_button_menu(&root, &mut window, cx, SideViewId::Explorer);
-    choose_side_button_menu_item(&mut window, 4);
+    choose_side_button_menu_item(&mut window, "app-root-side-button-menu-move-other-slot");
 
     root.read_with(cx, |root, _| {
         assert_eq!(
@@ -972,7 +973,7 @@ fn right_click_opens_same_side_button_menu(cx: &mut TestAppContext) {
     draw_frame(&mut window);
 
     assert!(window.debug_bounds("app-root-side-button-menu").is_some());
-    choose_side_button_menu_item(&mut window, 0);
+    choose_side_button_menu_item(&mut window, "app-root-side-button-menu-move-up");
     root.read_with(cx, |root, _| {
         assert_eq!(
             root.side_views
@@ -1041,7 +1042,7 @@ fn side_button_menu_removes_entry_and_closes_view(cx: &mut TestAppContext) {
     draw_frame(&mut window);
 
     open_side_button_menu(&root, &mut window, cx, SideViewId::Nav);
-    choose_side_button_menu_item(&mut window, 5);
+    choose_side_button_menu_item(&mut window, "app-root-side-button-menu-remove");
 
     assert!(window.debug_bounds("app-root-side-button-nav").is_none());
     assert!(window.debug_bounds("app-root-side-view-nav").is_none());
@@ -1059,7 +1060,7 @@ fn side_button_menu_hiding_last_button_focuses_previous(cx: &mut TestAppContext)
     draw_frame(&mut window);
 
     open_side_button_menu(&root, &mut window, cx, SideViewId::AgentFiles);
-    choose_side_button_menu_item(&mut window, 5);
+    choose_side_button_menu_item(&mut window, "app-root-side-button-menu-remove");
 
     assert_side_button_focused(&root, &mut window, cx, SideViewId::Commit);
 }
@@ -1086,7 +1087,7 @@ fn side_button_menu_hiding_only_button_focuses_workspace(cx: &mut TestAppContext
     let workspace = root.read_with(cx, |root, _| root.workspace_focus.clone());
 
     open_side_button_menu(&root, &mut window, cx, SideViewId::Nav);
-    choose_side_button_menu_item(&mut window, 5);
+    choose_side_button_menu_item(&mut window, "app-root-side-button-menu-remove");
 
     assert!(root.read_with(cx, |root, _| {
         root.side_views.state().visible_buttons().is_empty()
@@ -1124,7 +1125,7 @@ fn side_button_menu_reset_order_preserves_other_organization(cx: &mut TestAppCon
     draw_frame(&mut window);
 
     open_side_button_menu(&root, &mut window, cx, SideViewId::Nav);
-    choose_side_button_menu_item(&mut window, 6);
+    choose_side_button_menu_item(&mut window, "app-root-side-button-menu-reset-order");
 
     root.read_with(cx, |root, _| {
         let state = root.side_views.state();
@@ -1166,7 +1167,7 @@ fn side_button_menu_organization_edit_persists(cx: &mut TestAppContext) {
     draw_frame(&mut window);
 
     open_side_button_menu(&root, &mut window, cx, SideViewId::Explorer);
-    choose_side_button_menu_item(&mut window, 0);
+    choose_side_button_menu_item(&mut window, "app-root-side-button-menu-move-up");
 
     writer.flush().unwrap();
     let store = WorkspaceDatabase::open(&paths).unwrap();
@@ -1206,7 +1207,7 @@ fn side_button_menu_noop_preserves_recovered_record(cx: &mut TestAppContext) {
     draw_frame(&mut window);
 
     open_side_button_menu(&root, &mut window, cx, SideViewId::Nav);
-    choose_side_button_menu_item(&mut window, 6);
+    choose_side_button_menu_item(&mut window, "app-root-side-button-menu-reset-order");
 
     writer.flush().unwrap();
     writer.shutdown().unwrap();
@@ -1940,7 +1941,7 @@ fn hidden_side_button_can_be_restored(cx: &mut TestAppContext) {
     let (root, mut window, _) = open_root(cx);
     draw_frame(&mut window);
     open_side_button_menu(&root, &mut window, cx, SideViewId::Explorer);
-    choose_side_button_menu_item(&mut window, 5);
+    choose_side_button_menu_item(&mut window, "app-root-side-button-menu-remove");
     assert!(
         window
             .debug_bounds("app-root-side-button-explorer")
@@ -1949,7 +1950,7 @@ fn hidden_side_button_can_be_restored(cx: &mut TestAppContext) {
     );
 
     open_side_button_menu(&root, &mut window, cx, SideViewId::Nav);
-    choose_side_button_menu_item(&mut window, 7);
+    choose_side_button_menu_item(&mut window, "app-root-side-button-menu-restore-removed");
     assert!(
         window
             .debug_bounds("app-root-side-button-explorer")

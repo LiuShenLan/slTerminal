@@ -3,10 +3,10 @@
 use crate::app_shell::ui_scale as ui;
 use gpui::{
     AnyElement, App, Context, DismissEvent, Entity, Focusable as _, InteractiveElement as _,
-    IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement as _, SharedString,
-    Styled as _, WeakEntity, Window, anchored, deferred, div,
+    IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement as _, Styled as _,
+    WeakEntity, Window, anchored, deferred, div,
 };
-use gpui_component::menu::{PopupMenu, PopupMenuItem};
+use gpui_component::menu::PopupMenu;
 use slterm_split::{DIVIDER_GAP, SplitDirection, SplitTree, commit_ratio, preview_ratio};
 use slterm_workspace::{
     LayoutError, LogicalSize, PanelGroupId, PanelId, ProjectId, ProjectRegistryError,
@@ -17,9 +17,9 @@ use uuid::Uuid;
 use super::command_registry::{CommandId, CommandParameters, CommandSource, CommandTarget};
 use super::commands::AppRootError;
 use super::focus_manager::FocusError;
-use super::menu_shortcuts::shortcut_label;
+use super::menu::{self, MenuEntry, MenuSurface};
 use super::{AppRoot, LayoutMenu, ProjectView, SplitDividerFocus};
-use crate::i18n::{Message, UiLanguage};
+use crate::i18n::Message;
 
 pub(super) const PROJECT_LAYOUT_KEY_CONTEXT: &str = "ProjectLayout";
 pub(super) const SPLIT_DIVIDER_KEY_CONTEXT: &str = "layout-split-divider";
@@ -566,8 +566,7 @@ impl AppRoot {
             .ok_or(AppRootError::MissingPanel)?;
         let viewport = self.project_viewport(window);
         let root = cx.weak_entity();
-        let language = cx.global::<crate::app_shell::config::Settings>().language;
-        let menu = self.build_layout_menu(group, viewport, root, language, window, cx)?;
+        let menu = self.build_layout_menu(group, viewport, root, window, cx)?;
         let registration =
             self.focus_manager
                 .register(&menu.focus_handle(cx), trigger, Some(project_id), true)?;
@@ -601,7 +600,6 @@ impl AppRoot {
         group: PanelGroupId,
         viewport: LogicalSize,
         root: WeakEntity<Self>,
-        language: UiLanguage,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> Result<Entity<PopupMenu>, AppRootError> {
@@ -623,6 +621,7 @@ impl AppRoot {
             .group(group)
             .map(|group| group.active().clone())
             .ok_or(LayoutError::GroupNotFound)?;
+        let language = cx.global::<crate::app_shell::config::Settings>().language;
         let keybinds = self.keybind_config.clone();
         let divider = layout
             .tree()
@@ -635,77 +634,109 @@ impl AppRoot {
         if previous.is_none() && next.is_none() && !can_split && divider.is_none() {
             return Err(AppRootError::NoLayoutActions);
         }
-        Ok(PopupMenu::build(window, cx, |mut menu, _, _| {
-            for (target, message) in [
-                (previous, Message::LayoutMenuMovePrevious),
-                (next, Message::LayoutMenuMoveNext),
-            ]
-            .into_iter()
-            .filter_map(|(target, message)| Some((target?, message)))
-            {
-                let target_index = layout.group(target).unwrap().views().len();
-                menu = menu.item(layout_menu_item(
+        let mut entries = Vec::new();
+        for (target, message, debug) in [
+            (
+                previous,
+                Message::LayoutMenuMovePrevious,
+                "app-root-layout-menu-move-previous",
+            ),
+            (
+                next,
+                Message::LayoutMenuMoveNext,
+                "app-root-layout-menu-move-next",
+            ),
+        ] {
+            let Some(target) = target else {
+                continue;
+            };
+            let target_index = layout.group(target).unwrap().views().len();
+            entries.push(layout_menu_entry(
+                &root,
+                message,
+                debug,
+                CommandId::MoveView,
+                CommandParameters::MoveView {
+                    view: active.clone(),
+                    target_group: target,
+                    target_index,
+                },
+            ));
+        }
+        if can_split {
+            for (direction, message, debug) in [
+                (
+                    SplitDirection::LeftRight,
+                    Message::LayoutMenuSplitRight,
+                    "app-root-layout-menu-split-right",
+                ),
+                (
+                    SplitDirection::TopBottom,
+                    Message::LayoutMenuSplitDown,
+                    "app-root-layout-menu-split-down",
+                ),
+            ] {
+                entries.push(layout_menu_entry(
                     &root,
-                    shortcut_label(language, message, &keybinds, CommandId::MoveView),
-                    CommandId::MoveView,
-                    CommandParameters::MoveView {
+                    message,
+                    debug,
+                    CommandId::SplitView,
+                    CommandParameters::SplitView {
                         view: active.clone(),
-                        target_group: target,
-                        target_index,
+                        target_group: group,
+                        direction,
+                        ratio: 0.5,
+                        viewport,
                     },
                 ));
             }
-            if can_split {
-                for (direction, message) in [
-                    (SplitDirection::LeftRight, Message::LayoutMenuSplitRight),
-                    (SplitDirection::TopBottom, Message::LayoutMenuSplitDown),
-                ] {
-                    menu = menu.item(layout_menu_item(
-                        &root,
-                        shortcut_label(language, message, &keybinds, CommandId::SplitView),
-                        CommandId::SplitView,
-                        CommandParameters::SplitView {
-                            view: active.clone(),
-                            target_group: group,
-                            direction,
-                            ratio: 0.5,
-                            viewport,
-                        },
-                    ));
+        }
+        for (target, message, debug) in [
+            (
+                previous,
+                Message::LayoutMenuMergePrevious,
+                "app-root-layout-menu-merge-previous",
+            ),
+            (
+                next,
+                Message::LayoutMenuMergeNext,
+                "app-root-layout-menu-merge-next",
+            ),
+        ] {
+            let Some(target) = target else {
+                continue;
+            };
+            entries.push(layout_menu_entry(
+                &root,
+                message,
+                debug,
+                CommandId::MergeGroups,
+                CommandParameters::MergeGroups {
+                    source_group: group,
+                    target_group: target,
+                },
+            ));
+        }
+        if let Some(path) = divider {
+            entries.push(layout_menu_entry(
+                &root,
+                Message::LayoutMenuFocusDivider,
+                "app-root-layout-menu-focus-divider",
+                CommandId::FocusSplitDivider,
+                CommandParameters::FocusSplitDivider { path },
+            ));
+        }
+        let close_root = root.clone();
+        let surface = MenuSurface::default().before_action(move |window, cx| {
+            let _ = close_root.update(cx, |this, cx| {
+                if let Err(error) = this.close_layout_menu(window, cx) {
+                    log::warn!("布局菜单命令前收合失败: {error:?}");
                 }
-            }
-            for (target, message) in [
-                (previous, Message::LayoutMenuMergePrevious),
-                (next, Message::LayoutMenuMergeNext),
-            ]
-            .into_iter()
-            .filter_map(|(target, message)| Some((target?, message)))
-            {
-                menu = menu.item(layout_menu_item(
-                    &root,
-                    shortcut_label(language, message, &keybinds, CommandId::MergeGroups),
-                    CommandId::MergeGroups,
-                    CommandParameters::MergeGroups {
-                        source_group: group,
-                        target_group: target,
-                    },
-                ));
-            }
-            if let Some(path) = divider {
-                menu = menu.item(layout_menu_item(
-                    &root,
-                    shortcut_label(
-                        language,
-                        Message::LayoutMenuFocusDivider,
-                        &keybinds,
-                        CommandId::FocusSplitDivider,
-                    ),
-                    CommandId::FocusSplitDivider,
-                    CommandParameters::FocusSplitDivider { path },
-                ));
-            }
-            menu
-        }))
+            });
+        });
+        Ok(menu::build_popup_menu(
+            window, cx, language, &keybinds, surface, entries,
+        ))
     }
 
     pub(super) fn render_layout_menu(&self, group: PanelGroupId) -> Option<AnyElement> {
@@ -728,19 +759,16 @@ impl AppRoot {
     }
 }
 
-fn layout_menu_item(
+fn layout_menu_entry(
     root: &WeakEntity<AppRoot>,
-    label: SharedString,
+    message: Message,
+    debug: &'static str,
     id: CommandId,
     parameters: CommandParameters,
-) -> PopupMenuItem {
+) -> MenuEntry {
     let root = root.clone();
-    PopupMenuItem::new(label).on_click(move |_, window, cx| {
+    MenuEntry::new(message, debug, move |window, cx| {
         let _ = root.update(cx, |this, cx| {
-            if let Err(error) = this.close_layout_menu(window, cx) {
-                log::warn!("布局菜单命令前收合失败: {error:?}");
-                return;
-            }
             if let Err(error) = this.execute_command(
                 id,
                 CommandSource::Menu,
@@ -753,6 +781,7 @@ fn layout_menu_item(
             }
         });
     })
+    .shortcut(id)
 }
 
 fn find_group_path(tree: &SplitTree<PanelGroupId>, target: PanelGroupId) -> Option<Vec<bool>> {

@@ -1065,6 +1065,208 @@ fn commit_row_menu_exposes_actions_with_reasons(cx: &mut TestAppContext) {
     );
 }
 
+/// 启用项不得误渲染原因；不可回滚/删除行仍就近说明原因。
+#[gpui::test]
+fn commit_menu_renders_reasons_only_for_disabled_items(cx: &mut TestAppContext) {
+    let (_temp, repository, _binding) = super::gitshow::repository();
+    std::fs::write(repository.join("first.txt"), "changed\n").unwrap();
+    std::fs::write(repository.join("untracked.txt"), "new\n").unwrap();
+    let (root, mut window, _) = open_root(cx);
+    add_project(&root, &mut window, PROJECT_A, repository.to_str().unwrap());
+    open_commit(&root, &mut window, cx);
+    window.run_until_parked();
+    draw_frame(&mut window);
+    window.run_until_parked();
+
+    let untracked = window
+        .debug_bounds("commit-row-untracked.txt")
+        .expect("未跟踪行必须渲染");
+    window.simulate_mouse_down(untracked.center(), MouseButton::Right, Modifiers::default());
+    window.simulate_mouse_up(untracked.center(), MouseButton::Right, Modifiers::default());
+    draw_frame(&mut window);
+    for selector in [
+        "commit-menu-open",
+        "commit-menu-delete",
+        "commit-menu-copy-path",
+        "commit-menu-copy-relative-path",
+        "commit-menu-refresh",
+    ] {
+        let reason: &'static str = Box::leak(format!("{selector}-reason").into_boxed_str());
+        assert!(
+            window.debug_bounds(reason).is_none(),
+            "启用项不得渲染禁用原因: {reason}"
+        );
+    }
+    assert!(
+        window.debug_bounds("commit-menu-rollback-reason").is_some(),
+        "不可回滚行必须显示原因"
+    );
+    window.simulate_keystrokes("escape");
+    draw_frame(&mut window);
+
+    let modified = window
+        .debug_bounds("commit-row-first.txt")
+        .expect("修改行必须渲染");
+    window.simulate_mouse_down(modified.center(), MouseButton::Right, Modifiers::default());
+    window.simulate_mouse_up(modified.center(), MouseButton::Right, Modifiers::default());
+    draw_frame(&mut window);
+    for selector in [
+        "commit-menu-open",
+        "commit-menu-rollback",
+        "commit-menu-copy-path",
+        "commit-menu-copy-relative-path",
+        "commit-menu-refresh",
+    ] {
+        let reason: &'static str = Box::leak(format!("{selector}-reason").into_boxed_str());
+        assert!(
+            window.debug_bounds(reason).is_none(),
+            "启用项不得渲染禁用原因: {reason}"
+        );
+    }
+    assert!(
+        window.debug_bounds("commit-menu-delete-reason").is_some(),
+        "不可删除行必须显示原因"
+    );
+}
+
+fn clear_commit_notices(root: &Entity<AppRoot>, cx: &mut TestAppContext) {
+    crate::notify::reset_in_app_notices_for_test();
+    root.update(cx, |root, cx| {
+        root.in_app_notices.clear();
+        cx.notify();
+    });
+}
+
+fn poll_commit_notices(root: &Entity<AppRoot>, cx: &mut TestAppContext) {
+    root.update(cx, |root, cx| root.poll_in_app_notices(cx));
+}
+
+fn has_commit_notice(
+    root: &Entity<AppRoot>,
+    cx: &TestAppContext,
+    message: crate::i18n::Message,
+) -> bool {
+    let expected = cx.update(|cx| {
+        cx.global::<crate::app_shell::config::Settings>()
+            .language
+            .text(message)
+            .to_owned()
+    });
+    root.read_with(cx, |root, _| {
+        root.in_app_notices
+            .iter()
+            .any(|notice| notice.text == expected)
+    })
+}
+
+/// Commit 键盘动作与菜单共用可用态：不可用时阻断并投递同因 typed 提示。
+#[gpui::test]
+fn commit_keyboard_blocked_actions_notify_and_do_nothing(cx: &mut TestAppContext) {
+    let (_temp, repository, _binding) = super::gitshow::repository();
+    std::fs::write(repository.join("first.txt"), "changed\n").unwrap();
+    std::fs::write(repository.join(".git/info/exclude"), "ignored.txt\n").unwrap();
+    std::fs::write(repository.join("ignored.txt"), "ignored\n").unwrap();
+    std::fs::write(repository.join("untracked.txt"), "untracked\n").unwrap();
+    let (root, mut window, _) = open_root(cx);
+    add_project(&root, &mut window, PROJECT_A, repository.to_str().unwrap());
+    let _commit = open_commit(&root, &mut window, cx);
+    window.run_until_parked();
+    draw_frame(&mut window);
+    window.run_until_parked();
+
+    // 未跟踪行不可回滚：Ctrl+R 阻断并提示，但 Delete 可用。
+    let untracked = window
+        .debug_bounds("commit-row-untracked.txt")
+        .expect("未跟踪行必须渲染");
+    window.simulate_click(untracked.center(), Modifiers::default());
+    draw_frame(&mut window);
+    clear_commit_notices(&root, cx);
+    window.simulate_keystrokes("ctrl-r");
+    draw_frame(&mut window);
+    assert!(window.debug_bounds("commit-confirm-dialog").is_none());
+    poll_commit_notices(&root, cx);
+    assert!(has_commit_notice(
+        &root,
+        cx,
+        crate::i18n::Message::CommitRollbackDisabled
+    ));
+    clear_commit_notices(&root, cx);
+    window.simulate_keystrokes("delete");
+    draw_frame(&mut window);
+    assert!(
+        window.debug_bounds("commit-confirm-dialog").is_some(),
+        "未跟踪行 Delete 仍可用"
+    );
+    click_commit_confirmation(&mut window, "commit-confirm-cancel");
+
+    // 已跟踪修改行不可删除：Delete 阻断并提示。
+    let modified = window
+        .debug_bounds("commit-row-first.txt")
+        .expect("修改行必须渲染");
+    window.simulate_click(modified.center(), Modifiers::default());
+    draw_frame(&mut window);
+    clear_commit_notices(&root, cx);
+    window.simulate_keystrokes("delete");
+    draw_frame(&mut window);
+    assert!(window.debug_bounds("commit-confirm-dialog").is_none());
+    poll_commit_notices(&root, cx);
+    assert!(has_commit_notice(
+        &root,
+        cx,
+        crate::i18n::Message::CommitMenuDisabled
+    ));
+    clear_commit_notices(&root, cx);
+    window.simulate_keystrokes("ctrl-r");
+    draw_frame(&mut window);
+    assert!(
+        window.debug_bounds("commit-confirm-dialog").is_some(),
+        "可回滚行 Ctrl+R 仍打开确认面"
+    );
+    click_commit_confirmation(&mut window, "commit-confirm-cancel");
+
+    // 忽略行不可打开：Enter 阻断并提示，不产生 Diff 面板。
+    let show_ignored = window
+        .debug_bounds("commit-show-ignored")
+        .expect("忽略开关必须渲染");
+    window.simulate_click(show_ignored.center(), Modifiers::default());
+    window.run_until_parked();
+    draw_frame(&mut window);
+    window.run_until_parked();
+    let ignored = window
+        .debug_bounds("commit-row-ignored.txt")
+        .expect("忽略行必须渲染");
+    window.simulate_click(ignored.center(), Modifiers::default());
+    draw_frame(&mut window);
+    let panels_before = root.read_with(cx, |root, cx| {
+        root.projects[&project_id(PROJECT_A)]
+            .read(cx)
+            .panels
+            .values()
+            .filter(|panel| matches!(panel.content, PanelContent::Diff(_)))
+            .count()
+    });
+    clear_commit_notices(&root, cx);
+    window.simulate_keystrokes("enter");
+    window.run_until_parked();
+    draw_frame(&mut window);
+    window.run_until_parked();
+    let panels_after = root.read_with(cx, |root, cx| {
+        root.projects[&project_id(PROJECT_A)]
+            .read(cx)
+            .panels
+            .values()
+            .filter(|panel| matches!(panel.content, PanelContent::Diff(_)))
+            .count()
+    });
+    assert_eq!(panels_after, panels_before, "忽略行 Enter 不得打开 Diff");
+    poll_commit_notices(&root, cx);
+    assert!(has_commit_notice(
+        &root,
+        cx,
+        crate::i18n::Message::CommitMenuDisabled
+    ));
+}
+
 /// Up/Down 在可见行间移动选中，视觉选中态与 Enter 共用同一选中事实。
 #[gpui::test]
 fn commit_arrow_keys_move_selection(cx: &mut TestAppContext) {

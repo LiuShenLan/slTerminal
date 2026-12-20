@@ -340,7 +340,6 @@ fn explorer_view_state_restore(cx: &mut TestAppContext) {
         |path: std::path::PathBuf| CanonicalPath::new(dunce::canonicalize(path).unwrap()).unwrap();
     let docs = canonical(project_root.join("docs"));
     let note = canonical(project_root.join("docs/note.txt"));
-    let other = canonical(project_root.join("other.txt"));
     add_project(
         &root,
         &mut window,
@@ -414,7 +413,7 @@ fn explorer_view_state_restore(cx: &mut TestAppContext) {
     // 瞬态不跨重开：在新实例设置后再次重开必须回到默认。
     window.update(|_, cx| {
         explorer.update(cx, |view, cx| {
-            view.explorer_toggle_multi_selection(&other, cx);
+            view.explorer_toggle_multi_selection(&note, cx);
         });
     });
     window.simulate_keystrokes("ctrl-shift-n");
@@ -643,7 +642,7 @@ fn explorer_single_click_directory_toggles_and_selects(cx: &mut TestAppContext) 
         "目录单击不得留下终端"
     );
 
-    // 多选后 Enter 不打开文件。
+    // Ctrl 单击 1 项按单选处理；右键集合外行收敛到单选。
     let note_row = window
         .debug_bounds("explorer-row-docs/note.txt")
         .expect("展开后文件行必须渲染");
@@ -664,17 +663,13 @@ fn explorer_single_click_directory_toggles_and_selects(cx: &mut TestAppContext) 
             view.explorer_multi_selection()
                 .map(|selected| selected.len()),
             Some(1),
-            "Ctrl 单击必须形成多选"
+            "Ctrl 单击形成大小为 1 的选择集"
         );
+        let other =
+            CanonicalPath::new(dunce::canonicalize(project_root.join("other.txt")).unwrap())
+                .unwrap();
+        assert_eq!(view.explorer_selected(), Some(&other), "当前行设为被点行");
     });
-    window.dispatch_action(super::super::explorer::ExplorerOpenSelected);
-    window.run_until_parked();
-    draw_frame(&mut window);
-    assert_eq!(
-        root.read_with(cx, |root, _| root.documents.len()),
-        0,
-        "多选时 Enter 不得打开文件"
-    );
 
     // 行菜单是显式打开入口：右键后点击“打开”必须走统一文件路由。
     window.simulate_mouse_down(note_row.center(), MouseButton::Right, Modifiers::default());
@@ -936,6 +931,81 @@ fn explorer_menu_anchors_at_pointer_and_avoids_clip(cx: &mut TestAppContext) {
     );
 }
 
+/// 启用项不得渲染 `-reason` 副标题；禁用项才显示准确原因。
+#[gpui::test]
+fn explorer_menu_renders_reasons_only_for_disabled_items(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let project_root = temp.path().join("project");
+    let docs = project_root.join("docs");
+    std::fs::create_dir_all(&docs).unwrap();
+    std::fs::write(project_root.join("old.txt"), "x\n").unwrap();
+    let (root, mut window, _) = open_root(cx);
+    add_project(
+        &root,
+        &mut window,
+        PROJECT_A,
+        project_root.to_str().unwrap(),
+    );
+    open_explorer(&root, &mut window, cx);
+    wait_explorer(&mut window);
+
+    open_row_menu(&mut window, "explorer-row-old.txt");
+    for selector in [
+        "explorer-menu-open",
+        "explorer-menu-open-terminal",
+        "explorer-menu-new-file",
+        "explorer-menu-new-folder",
+        "explorer-menu-rename",
+        "explorer-menu-delete",
+        "explorer-menu-copy",
+        "explorer-menu-cut",
+        "explorer-menu-copy-absolute-path",
+        "explorer-menu-copy-path",
+        "explorer-menu-refresh",
+    ] {
+        assert!(
+            window.debug_bounds(selector).is_some(),
+            "菜单项必须渲染: {selector}"
+        );
+        let reason: &'static str = Box::leak(format!("{selector}-reason").into_boxed_str());
+        assert!(
+            window.debug_bounds(reason).is_none(),
+            "启用项不得渲染禁用原因: {reason}"
+        );
+    }
+    assert!(
+        window.debug_bounds("explorer-menu-paste-reason").is_some(),
+        "空剪贴板时粘贴必须显示禁用原因"
+    );
+
+    window.simulate_keystrokes("escape");
+    draw_frame(&mut window);
+
+    open_row_menu(&mut window, "explorer-row-docs");
+    assert!(
+        window.debug_bounds("explorer-menu-open-reason").is_some(),
+        "目录打开必须禁用并显示原因"
+    );
+    for selector in [
+        "explorer-menu-open-terminal",
+        "explorer-menu-new-file",
+        "explorer-menu-new-folder",
+        "explorer-menu-rename",
+        "explorer-menu-delete",
+        "explorer-menu-copy",
+        "explorer-menu-cut",
+        "explorer-menu-copy-absolute-path",
+        "explorer-menu-copy-path",
+        "explorer-menu-refresh",
+    ] {
+        let reason: &'static str = Box::leak(format!("{selector}-reason").into_boxed_str());
+        assert!(
+            window.debug_bounds(reason).is_none(),
+            "启用项不得渲染禁用原因: {reason}"
+        );
+    }
+}
+
 /// 菜单打开期间底层树键不得执行；Escape 只收合菜单并恢复视图焦点。
 #[gpui::test]
 fn explorer_menu_blocks_tree_keys_on_escape(cx: &mut TestAppContext) {
@@ -1065,37 +1135,78 @@ fn explorer_keyboard_navigation_moves_selection_and_expands(cx: &mut TestAppCont
     });
 }
 
-/// 全部侧栏动作菜单共用同一 PopupMenu 构造器与主题 token。
+/// 全部应用菜单共用唯一 PopupMenu 构建器；普通启用项不写死前景色。
 #[test]
 fn sidebar_menus_share_popup_surface_and_theme_tokens() {
-    let menu = include_str!("../sidebar_menu.rs");
+    let menu = include_str!("../menu.rs");
     for required in [
         "PopupMenu::build",
-        "popover_foreground",
+        "MenuEntry",
+        "MenuAvailability",
         "scrollable(true)",
-        "open_sidebar_menu",
+        "before_action",
+        ".checked(checked)",
+        ".shortcut",
+        "MenuEntryKind::Separator",
+        "theme.danger",
     ] {
-        assert!(menu.contains(required), "侧栏菜单单点缺少 {required}");
+        assert!(menu.contains(required), "共享菜单构建器缺少 {required}");
     }
+    assert!(
+        include_str!("../language_selector.rs").contains(".checked("),
+        "语言选择菜单必须保留当前项勾选"
+    );
+    assert!(
+        include_str!("../tabs.rs").contains(".checked("),
+        "完整页签列表必须保留当前页签勾选"
+    );
+    assert!(!include_str!("../agent_files.rs").contains("PopupMenuItem"));
+    assert!(
+        !menu.contains("popover_foreground"),
+        "普通启用项不得在内层显式写死前景色，应继承组件库 hover 语义"
+    );
     for (name, source) in [
         ("explorer/menu.rs", include_str!("../explorer/menu.rs")),
-        ("agent_files.rs", include_str!("../agent_files.rs")),
+        (
+            "agent_files/menu.rs",
+            include_str!("../agent_files/menu.rs"),
+        ),
         ("commit/menu.rs", include_str!("../commit/menu.rs")),
-    ] {
-        assert!(
-            source.contains("open_sidebar_menu"),
-            "{name} 仍绕过统一侧栏菜单入口"
-        );
-    }
-    for (name, source) in [
         ("nav.rs", include_str!("../nav.rs")),
+        ("tabs.rs", include_str!("../tabs.rs")),
+        (
+            "terminal_context_menu.rs",
+            include_str!("../terminal_context_menu.rs"),
+        ),
+        (
+            "language_selector.rs",
+            include_str!("../language_selector.rs"),
+        ),
+        ("layout.rs", include_str!("../layout.rs")),
         ("sidebar.rs", include_str!("../sidebar.rs")),
+        ("sidebar_menu.rs", include_str!("../sidebar_menu.rs")),
     ] {
         assert!(
-            source.contains("PopupMenu::build"),
-            "{name} 未复用 PopupMenu 唯一构造器"
+            source.contains("open_sidebar_menu") || source.contains("build_popup_menu"),
+            "{name} 仍绕过统一弹出菜单入口"
+        );
+        assert!(
+            source.contains("MenuEntry"),
+            "{name} 未提交共享菜单条目模型"
+        );
+        assert!(
+            !source.contains("SidebarMenuEntry"),
+            "{name} 仍调用已退休条目模型"
+        );
+        assert!(
+            !source.contains("PopupMenuItem") && !source.contains("PopupMenu::build"),
+            "{name} 仍保留私有 PopupMenuItem 拼装路径"
         );
     }
+    assert!(
+        include_str!("../sidebar_menu.rs").contains("open_sidebar_menu"),
+        "侧栏菜单状态入口必须保留"
+    );
 }
 
 /// 空根可从头部＋与空白右键创建第一个文件。

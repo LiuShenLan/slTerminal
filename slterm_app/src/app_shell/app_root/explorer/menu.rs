@@ -5,7 +5,7 @@ use slterm_path::CanonicalPath;
 use slterm_workspace::ProjectId;
 
 use super::super::side_view::SideView;
-use super::super::{command_registry, sidebar_menu};
+use super::super::{command_registry, file_tree_actions, menu};
 use super::*;
 use crate::i18n::Message;
 
@@ -24,44 +24,45 @@ impl SideView {
         let Some(runtime) = &mut self.explorer else {
             return;
         };
-        let Some(kind) = runtime.tree.kind_of(path) else {
+        if runtime.tree.kind_of(path).is_none() {
             return;
-        };
-        if !runtime.multi_selection.contains(path) {
-            if runtime.tree.select(path).is_err() {
-                return;
-            }
+        }
+        let keep_multi = file_tree_actions::is_multi_selection(&runtime.multi_selection)
+            && runtime.multi_selection.contains(path);
+        if !keep_multi {
             runtime.multi_selection.clear();
         }
-        let multi = !runtime.multi_selection.is_empty();
-        let root = runtime.tree.root_path().clone();
-        let project_id = runtime.project;
-        let targets = if multi {
-            self.explorer_selection_targets()
-        } else {
-            vec![path.clone()]
+        if runtime.tree.select(path).is_err() {
+            return;
+        }
+        let Some(target) = self.explorer_action_context(cx) else {
+            return;
         };
-        let is_directory = kind.is_directory();
-        let is_file = matches!(kind, FileTreeEntryKind::File | FileTreeEntryKind::LinkFile);
-        let is_root = path == &root;
-        let directory = if is_directory {
-            Some(path.clone())
-        } else {
-            path.as_path()
-                .parent()
-                .and_then(|parent| CanonicalPath::new(parent.to_path_buf()).ok())
+        let multi = target.multi;
+        let root = target.root.clone();
+        let project_id = target.project_id;
+        let targets = target.targets.clone();
+        let is_file = matches!(
+            target.kind,
+            FileTreeEntryKind::File | FileTreeEntryKind::LinkFile
+        );
+        let directory = target.directory.clone();
+        let facts = target.facts;
+        let availability = |action| {
+            file_tree_actions::action_availability(
+                file_tree_actions::FileTreeScope::Explorer,
+                action,
+                facts,
+            )
         };
-        let busy = self.explorer_file_operations_busy(cx);
-        let clipboard_ready = self.explorer_clipboard_ready(cx);
-        let targets_empty = targets.is_empty();
-        let has_directory = directory.is_some();
         let weak = cx.entity().downgrade();
         let mut entries = Vec::new();
         {
             let weak = weak.clone();
             let target = path.clone();
             entries.push(
-                sidebar_menu::SidebarMenuEntry::new(
+                menu::MenuEntry::with_availability(
+                    availability(file_tree_actions::FileTreeAction::Open),
                     Message::ExplorerMenuOpen,
                     "explorer-menu-open",
                     move |window, cx| {
@@ -70,27 +71,22 @@ impl SideView {
                         });
                     },
                 )
-                .enabled(is_file && !multi)
-                .disabled_reason(Message::ExplorerMenuDisabled)
                 .shortcut(command_registry::CommandId::ExplorerOpen),
             );
         }
         {
             let weak = weak.clone();
             let target = path.clone();
-            entries.push(
-                sidebar_menu::SidebarMenuEntry::new(
-                    Message::ExplorerMenuOpenTerminal,
-                    "explorer-menu-open-terminal",
-                    move |window, cx| {
-                        let _ = weak.update(cx, |view, cx| {
-                            view.explorer_menu_open_terminal_target(&target, multi, window, cx)
-                        });
-                    },
-                )
-                .enabled(!multi)
-                .disabled_reason(Message::ExplorerMenuDisabled),
-            );
+            entries.push(menu::MenuEntry::with_availability(
+                availability(file_tree_actions::FileTreeAction::OpenTerminal),
+                Message::ExplorerMenuOpenTerminal,
+                "explorer-menu-open-terminal",
+                move |window, cx| {
+                    let _ = weak.update(cx, |view, cx| {
+                        view.explorer_menu_open_terminal_target(&target, multi, window, cx)
+                    });
+                },
+            ));
         }
         if let Some(directory) = directory.clone() {
             for (label, debug, directory_entry) in [
@@ -107,8 +103,11 @@ impl SideView {
             ] {
                 let weak = weak.clone();
                 let directory = directory.clone();
-                entries.push(
-                    sidebar_menu::SidebarMenuEntry::new(label, debug, move |window, cx| {
+                entries.push(menu::MenuEntry::with_availability(
+                    availability(file_tree_actions::FileTreeAction::NewFile),
+                    label,
+                    debug,
+                    move |window, cx| {
                         let _ = weak.update(cx, |view, cx| {
                             view.explorer_begin_inline_create(
                                 directory.clone(),
@@ -117,17 +116,16 @@ impl SideView {
                                 cx,
                             )
                         });
-                    })
-                    .enabled(!busy)
-                    .disabled_reason(Message::SidebarFileOperationBusy),
-                );
+                    },
+                ));
             }
         }
         {
             let weak = weak.clone();
             let target = path.clone();
             entries.push(
-                sidebar_menu::SidebarMenuEntry::new(
+                menu::MenuEntry::with_availability(
+                    availability(file_tree_actions::FileTreeAction::Rename),
                     Message::ExplorerMenuRename,
                     "explorer-menu-rename",
                     move |window, cx| {
@@ -136,12 +134,6 @@ impl SideView {
                         });
                     },
                 )
-                .enabled(!multi && !busy && !is_root)
-                .disabled_reason(if busy {
-                    Message::SidebarFileOperationBusy
-                } else {
-                    Message::ExplorerMenuDisabled
-                })
                 .shortcut(command_registry::CommandId::ExplorerRename),
             );
         }
@@ -149,7 +141,8 @@ impl SideView {
             let weak = weak.clone();
             let targets = targets.clone();
             entries.push(
-                sidebar_menu::SidebarMenuEntry::new(
+                menu::MenuEntry::with_availability(
+                    availability(file_tree_actions::FileTreeAction::Delete),
                     Message::ExplorerMenuDelete,
                     "explorer-menu-delete",
                     move |_, cx| {
@@ -158,12 +151,6 @@ impl SideView {
                         });
                     },
                 )
-                .enabled(!busy && !is_root && !targets_empty)
-                .disabled_reason(if busy {
-                    Message::SidebarFileOperationBusy
-                } else {
-                    Message::ExplorerMenuDisabled
-                })
                 .danger()
                 .shortcut(command_registry::CommandId::ExplorerDelete),
             );
@@ -184,14 +171,22 @@ impl SideView {
         ] {
             let weak = weak.clone();
             let targets = targets.clone();
+            let action = if mode == slterm_sidebar::FileClipboardMode::Copy {
+                file_tree_actions::FileTreeAction::Copy
+            } else {
+                file_tree_actions::FileTreeAction::Cut
+            };
             entries.push(
-                sidebar_menu::SidebarMenuEntry::new(label, debug, move |_, cx| {
-                    let _ = weak.update(cx, |view, cx| {
-                        view.explorer_copy_targets(mode, targets.clone(), project_id, cx)
-                    });
-                })
-                .enabled(!busy && !targets_empty)
-                .disabled_reason(Message::SidebarFileOperationBusy)
+                menu::MenuEntry::with_availability(
+                    availability(action),
+                    label,
+                    debug,
+                    move |_, cx| {
+                        let _ = weak.update(cx, |view, cx| {
+                            view.explorer_copy_targets(mode, targets.clone(), project_id, cx)
+                        });
+                    },
+                )
                 .shortcut(command),
             );
         }
@@ -199,7 +194,8 @@ impl SideView {
             let weak = weak.clone();
             let directory = directory.clone();
             entries.push(
-                sidebar_menu::SidebarMenuEntry::new(
+                menu::MenuEntry::with_availability(
+                    availability(file_tree_actions::FileTreeAction::Paste),
                     Message::ExplorerMenuPaste,
                     "explorer-menu-paste",
                     move |window, cx| {
@@ -211,52 +207,43 @@ impl SideView {
                         });
                     },
                 )
-                .enabled(!busy && clipboard_ready && has_directory)
-                .disabled_reason(if busy {
-                    Message::SidebarFileOperationBusy
-                } else {
-                    Message::ExplorerClipboardEmpty
-                })
                 .shortcut(command_registry::CommandId::ExplorerPaste),
             );
         }
         {
             let weak = weak.clone();
             let targets = targets.clone();
-            entries.push(
-                sidebar_menu::SidebarMenuEntry::new(
-                    Message::ExplorerMenuCopyAbsolutePath,
-                    "explorer-menu-copy-absolute-path",
-                    move |_, cx| {
-                        let _ = weak.update(cx, |view, cx| {
-                            view.copy_absolute_path_targets(&targets, cx);
-                        });
-                    },
-                )
-                .enabled(!targets_empty),
-            );
+            entries.push(menu::MenuEntry::with_availability(
+                availability(file_tree_actions::FileTreeAction::CopyAbsolutePath),
+                Message::ExplorerMenuCopyAbsolutePath,
+                "explorer-menu-copy-absolute-path",
+                move |_, cx| {
+                    let _ = weak.update(cx, |view, cx| {
+                        view.copy_absolute_path_targets(&targets, cx);
+                    });
+                },
+            ));
         }
         {
             let weak = weak.clone();
             let targets = targets.clone();
             let root = root.clone();
-            entries.push(
-                sidebar_menu::SidebarMenuEntry::new(
-                    Message::ExplorerMenuCopyPath,
-                    "explorer-menu-copy-path",
-                    move |_, cx| {
-                        let _ = weak.update(cx, |view, cx| {
-                            view.copy_relative_path_targets(&root, &targets, cx);
-                        });
-                    },
-                )
-                .enabled(!targets_empty),
-            );
+            entries.push(menu::MenuEntry::with_availability(
+                availability(file_tree_actions::FileTreeAction::CopyRelativePath),
+                Message::ExplorerMenuCopyPath,
+                "explorer-menu-copy-path",
+                move |_, cx| {
+                    let _ = weak.update(cx, |view, cx| {
+                        view.copy_relative_path_targets(&root, &targets, cx);
+                    });
+                },
+            ));
         }
         if let Some(directory) = directory {
             let weak = weak.clone();
             entries.push(
-                sidebar_menu::SidebarMenuEntry::new(
+                menu::MenuEntry::with_availability(
+                    availability(file_tree_actions::FileTreeAction::Refresh),
                     Message::ExplorerMenuRefresh,
                     "explorer-menu-refresh",
                     move |window, cx| {
@@ -283,26 +270,39 @@ impl SideView {
             return;
         };
         let root = runtime.tree.root_path().clone();
-        let busy = self.explorer_file_operations_busy(cx);
-        let clipboard_ready = self.explorer_clipboard_ready(cx);
+        let Some(facts) = self.explorer_blank_facts(cx) else {
+            return;
+        };
+        let availability = |action| {
+            file_tree_actions::action_availability(
+                file_tree_actions::FileTreeScope::Explorer,
+                action,
+                facts,
+            )
+        };
         let weak = cx.entity().downgrade();
         let mut entries = Vec::new();
-        for (label, debug, directory_entry) in [
+        for (label, debug, directory_entry, action) in [
             (
                 Message::ExplorerMenuNewFile,
                 "explorer-menu-new-file",
                 false,
+                file_tree_actions::FileTreeAction::NewFile,
             ),
             (
                 Message::ExplorerMenuNewFolder,
                 "explorer-menu-new-folder",
                 true,
+                file_tree_actions::FileTreeAction::NewFolder,
             ),
         ] {
             let weak = weak.clone();
             let directory = root.clone();
-            entries.push(
-                sidebar_menu::SidebarMenuEntry::new(label, debug, move |window, cx| {
+            entries.push(menu::MenuEntry::with_availability(
+                availability(action),
+                label,
+                debug,
+                move |window, cx| {
                     let _ = weak.update(cx, |view, cx| {
                         view.explorer_begin_inline_create(
                             directory.clone(),
@@ -311,36 +311,28 @@ impl SideView {
                             cx,
                         )
                     });
-                })
-                .enabled(!busy)
-                .disabled_reason(Message::SidebarFileOperationBusy),
-            );
+                },
+            ));
         }
         {
             let weak = weak.clone();
             let directory = root.clone();
-            entries.push(
-                sidebar_menu::SidebarMenuEntry::new(
-                    Message::ExplorerMenuPaste,
-                    "explorer-menu-paste",
-                    move |window, cx| {
-                        let _ = weak.update(cx, |view, cx| {
-                            view.explorer_menu_paste_at(&directory, window, cx)
-                        });
-                    },
-                )
-                .enabled(!busy && clipboard_ready)
-                .disabled_reason(if busy {
-                    Message::SidebarFileOperationBusy
-                } else {
-                    Message::ExplorerClipboardEmpty
-                }),
-            );
+            entries.push(menu::MenuEntry::with_availability(
+                availability(file_tree_actions::FileTreeAction::Paste),
+                Message::ExplorerMenuPaste,
+                "explorer-menu-paste",
+                move |window, cx| {
+                    let _ = weak.update(cx, |view, cx| {
+                        view.explorer_menu_paste_at(&directory, window, cx)
+                    });
+                },
+            ));
         }
         {
             let weak = weak.clone();
             let directory = root.clone();
-            entries.push(sidebar_menu::SidebarMenuEntry::new(
+            entries.push(menu::MenuEntry::with_availability(
+                availability(file_tree_actions::FileTreeAction::Refresh),
                 Message::ExplorerMenuRefresh,
                 "explorer-menu-refresh",
                 move |window, cx| {
@@ -369,7 +361,7 @@ impl SideView {
     /// 把条目模型交给 AppRoot：PopupMenu、焦点模态与收合都归同一入口。
     fn open_explorer_menu(
         &mut self,
-        entries: Vec<sidebar_menu::SidebarMenuEntry>,
+        entries: Vec<menu::MenuEntry>,
         position: Option<gpui::Point<gpui::Pixels>>,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
@@ -392,18 +384,71 @@ impl SideView {
         }
     }
 
-    fn explorer_file_operations_busy(&self, cx: &gpui::App) -> bool {
+    pub(super) fn explorer_file_operations_busy(&self, cx: &gpui::App) -> bool {
         self.root_handle
             .as_ref()
             .and_then(|root| root.upgrade())
             .is_some_and(|root| root.read(cx).file_operations_busy())
     }
 
-    fn explorer_clipboard_ready(&self, cx: &gpui::App) -> bool {
+    pub(super) fn explorer_clipboard_ready(&self, cx: &gpui::App) -> bool {
         self.root_handle
             .as_ref()
             .and_then(|root| root.upgrade())
             .is_some_and(|root| root.read(cx).file_clipboard.is_some())
+    }
+
+    /// 当前选中行的事实快照：菜单与键盘入口共用同一目标判定。
+    pub(super) fn explorer_action_context(&self, cx: &gpui::App) -> Option<ExplorerActionContext> {
+        let runtime = self.explorer.as_ref()?;
+        let path = runtime.tree.selected()?.clone();
+        let kind = runtime.tree.kind_of(&path)?;
+        let root = runtime.tree.root_path().clone();
+        let is_root = path == root;
+        let multi = file_tree_actions::is_multi_selection(&runtime.multi_selection);
+        let targets = self.explorer_selection_targets();
+        let directory = if kind.is_directory() {
+            Some(path.clone())
+        } else {
+            path.as_path()
+                .parent()
+                .and_then(|parent| CanonicalPath::new(parent.to_path_buf()).ok())
+        };
+        let facts = file_tree_actions::FileTreeActionFacts {
+            kind,
+            is_root,
+            multi,
+            directory_available: directory.is_some(),
+            targets_empty: targets.is_empty(),
+            clipboard_ready: self.explorer_clipboard_ready(cx),
+            busy: self.explorer_file_operations_busy(cx),
+        };
+        Some(ExplorerActionContext {
+            project_id: runtime.project,
+            root,
+            path,
+            kind,
+            multi,
+            targets,
+            directory,
+            facts,
+        })
+    }
+
+    pub(super) fn explorer_blank_facts(
+        &self,
+        cx: &gpui::App,
+    ) -> Option<file_tree_actions::FileTreeActionFacts> {
+        self.explorer.as_ref()?;
+        Some(file_tree_actions::FileTreeActionFacts {
+            kind: FileTreeEntryKind::Directory,
+            is_root: true,
+            multi: false,
+            directory_available: true,
+            targets_empty: false,
+            clipboard_ready: self.explorer_clipboard_ready(cx),
+            busy: self.explorer_file_operations_busy(cx),
+        })
     }
 
     /// 菜单“打开”：只对单选文件生效，走统一文件路由。
@@ -550,11 +595,12 @@ impl SideView {
         let Some(runtime) = &self.explorer else {
             return Vec::new();
         };
-        let mut targets: Vec<CanonicalPath> = if runtime.multi_selection.is_empty() {
-            runtime.tree.selected().cloned().into_iter().collect()
-        } else {
-            runtime.multi_selection.iter().cloned().collect()
-        };
+        let mut targets: Vec<CanonicalPath> =
+            if file_tree_actions::is_multi_selection(&runtime.multi_selection) {
+                runtime.multi_selection.iter().cloned().collect()
+            } else {
+                runtime.tree.selected().cloned().into_iter().collect()
+            };
         targets.sort();
         targets.dedup();
         targets
@@ -565,14 +611,19 @@ impl SideView {
         &mut self,
         cx: &mut Context<'_, Self>,
     ) {
-        let targets = self.explorer_selection_targets();
-        if targets.is_empty() {
-            return;
-        }
-        let Some(runtime) = &self.explorer else {
+        let Some(context) = self.explorer_action_context(cx) else {
             return;
         };
-        let project_id = runtime.project;
-        self.explorer_request_delete(targets, project_id, cx);
+        if let super::super::menu::MenuAvailability::Unavailable(reason) =
+            file_tree_actions::action_availability(
+                file_tree_actions::FileTreeScope::Explorer,
+                file_tree_actions::FileTreeAction::Delete,
+                context.facts,
+            )
+        {
+            self.notify_action_unavailable(reason, cx);
+            return;
+        }
+        self.explorer_request_delete(context.targets, context.project_id, cx);
     }
 }

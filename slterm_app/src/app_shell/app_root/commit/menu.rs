@@ -3,8 +3,8 @@
 use gpui::{Context, Window};
 use slterm_path::CanonicalPath;
 
+use super::super::menu;
 use super::super::side_view::SideView;
-use super::super::sidebar_menu;
 use super::*;
 
 impl SideView {
@@ -42,31 +42,26 @@ impl SideView {
         runtime.selected = Some(path.clone());
         let project_id = runtime.project;
         let open_kind = open_kind(&row);
-        let rollback = rollback_availability(&row);
-        let can_delete = row.untracked || row.index == 'A';
         let relative = row.repo_relative.clone();
         let weak = cx.entity().downgrade();
         let mut entries = Vec::new();
         {
             let weak = weak.clone();
             let target = path.clone();
-            entries.push(
-                sidebar_menu::SidebarMenuEntry::new(
-                    crate::i18n::Message::CommitMenuOpen,
-                    "commit-menu-open",
-                    move |window, cx| {
-                        let _ = weak
-                            .update(cx, |view, cx| view.commit_activate_row(&target, window, cx));
-                    },
-                )
-                .enabled(open_kind.is_some())
-                .disabled_reason(crate::i18n::Message::CommitMenuDisabled),
-            );
+            entries.push(menu::MenuEntry::with_availability(
+                commit_row_action_availability(&row, CommitRowAction::Open),
+                crate::i18n::Message::CommitMenuOpen,
+                "commit-menu-open",
+                move |window, cx| {
+                    let _ =
+                        weak.update(cx, |view, cx| view.commit_activate_row(&target, window, cx));
+                },
+            ));
         }
         if matches!(open_kind, Some(CommitOpenKind::GitShow)) {
             let weak = weak.clone();
             let target = path.clone();
-            entries.push(sidebar_menu::SidebarMenuEntry::new(
+            entries.push(menu::MenuEntry::new(
                 crate::i18n::Message::CommitMenuOpenDeleted,
                 "commit-menu-open-deleted",
                 move |window, cx| {
@@ -79,7 +74,8 @@ impl SideView {
             let weak = weak.clone();
             let target = path.clone();
             entries.push(
-                sidebar_menu::SidebarMenuEntry::new(
+                menu::MenuEntry::with_availability(
+                    commit_row_action_availability(&row, CommitRowAction::Rollback),
                     crate::i18n::Message::CommitMenuRollback,
                     "commit-menu-rollback",
                     move |window, cx| {
@@ -87,8 +83,6 @@ impl SideView {
                             weak.update(cx, |view, cx| view.commit_rollback(&target, window, cx));
                     },
                 )
-                .enabled(rollback.is_ok())
-                .disabled_reason(crate::i18n::Message::CommitRollbackDisabled)
                 .danger(),
             );
         }
@@ -96,7 +90,8 @@ impl SideView {
             let weak = weak.clone();
             let target = path.clone();
             entries.push(
-                sidebar_menu::SidebarMenuEntry::new(
+                menu::MenuEntry::with_availability(
+                    commit_row_action_availability(&row, CommitRowAction::Delete),
                     crate::i18n::Message::CommitMenuDelete,
                     "commit-menu-delete",
                     move |window, cx| {
@@ -104,8 +99,6 @@ impl SideView {
                             weak.update(cx, |view, cx| view.commit_delete_row(&target, window, cx));
                     },
                 )
-                .enabled(can_delete)
-                .disabled_reason(crate::i18n::Message::CommitMenuDisabled)
                 .danger(),
             );
         }
@@ -124,23 +117,19 @@ impl SideView {
             let weak = weak.clone();
             let target = path.clone();
             let relative = relative.clone();
-            entries.push(sidebar_menu::SidebarMenuEntry::new(
-                label,
-                debug,
-                move |_, cx| {
-                    let _ = weak.update(cx, |view, cx| {
-                        if absolute {
-                            view.copy_absolute_path_targets(std::slice::from_ref(&target), cx);
-                        } else {
-                            view.copy_relative_path_values(std::slice::from_ref(&relative), cx);
-                        }
-                    });
-                },
-            ));
+            entries.push(menu::MenuEntry::new(label, debug, move |_, cx| {
+                let _ = weak.update(cx, |view, cx| {
+                    if absolute {
+                        view.copy_absolute_path_targets(std::slice::from_ref(&target), cx);
+                    } else {
+                        view.copy_relative_path_values(std::slice::from_ref(&relative), cx);
+                    }
+                });
+            }));
         }
         {
             let weak = weak.clone();
-            entries.push(sidebar_menu::SidebarMenuEntry::new(
+            entries.push(menu::MenuEntry::new(
                 crate::i18n::Message::CommitMenuRefresh,
                 "commit-menu-refresh",
                 move |window, cx| {

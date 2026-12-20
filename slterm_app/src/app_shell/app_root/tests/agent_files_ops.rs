@@ -531,9 +531,85 @@ fn agent_files_read_only_root_denies_write_menu_actions(cx: &mut TestAppContext)
     assert!(
         window
             .debug_bounds("agent-files-menu-write-denied")
-            .is_some(),
-        "只读根必须披露写入被拒"
+            .is_none(),
+        "不得保留顶部伪状态条目"
     );
+    assert!(
+        window
+            .debug_bounds("agent-files-menu-new-file-reason")
+            .is_some(),
+        "只读根新建必须逐项说明写入被拒"
+    );
+    assert!(
+        window
+            .debug_bounds("agent-files-menu-copy-reason")
+            .is_none(),
+        "只读根复制保持可用且不显示原因"
+    );
+    click(&mut window, "agent-files-menu-new-file");
+    assert!(
+        window.debug_bounds("agent-files-menu-input").is_none(),
+        "禁用动作不得进入输入态"
+    );
+    assert_eq!(std::fs::read_dir(agent_dir.join("box")).unwrap().count(), 0);
+}
+
+/// 只读无终端根逐项显示真实禁用原因，不再插入顶部伪状态条目。
+#[gpui::test]
+fn agent_files_menu_uses_per_action_reasons_without_pseudo_entries(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let agent_dir = temp.path().join("policy-root");
+    std::fs::create_dir_all(agent_dir.join("box")).unwrap();
+    let custom = custom_root(21, "Policy", &agent_dir, false, false);
+    let (root, mut window, _) = open_root(cx);
+    root.update(cx, |root, _| {
+        root.replace_agent_global_dirs_for_test(Vec::new());
+        root.replace_custom_agent_roots_for_test(vec![custom]);
+    });
+    open_agent_files_view(&root, &mut window, cx);
+    wait_for_bounds(&mut window, "agent-files-root-0");
+
+    right_click(&mut window, "agent-files-row-0-0-box");
+    for selector in [
+        "agent-files-menu-busy",
+        "agent-files-menu-write-denied",
+        "agent-files-menu-terminal-denied",
+    ] {
+        assert!(
+            window.debug_bounds(selector).is_none(),
+            "不得保留顶部伪状态条目: {selector}"
+        );
+    }
+    for selector in [
+        "agent-files-menu-new-file-reason",
+        "agent-files-menu-new-folder-reason",
+        "agent-files-menu-rename-reason",
+        "agent-files-menu-delete-reason",
+        "agent-files-menu-paste-reason",
+        "agent-files-menu-open-terminal-reason",
+    ] {
+        assert!(
+            window.debug_bounds(selector).is_some(),
+            "被禁用动作必须就近显示原因: {selector}"
+        );
+    }
+    for selector in [
+        "agent-files-menu-copy",
+        "agent-files-menu-cut",
+        "agent-files-menu-copy-path",
+        "agent-files-menu-copy-relative-path",
+        "agent-files-menu-refresh",
+    ] {
+        assert!(
+            window.debug_bounds(selector).is_some(),
+            "菜单项必须渲染: {selector}"
+        );
+        let reason: &'static str = Box::leak(format!("{selector}-reason").into_boxed_str());
+        assert!(
+            window.debug_bounds(reason).is_none(),
+            "启用项不得渲染禁用原因: {reason}"
+        );
+    }
     click(&mut window, "agent-files-menu-new-file");
     assert!(
         window.debug_bounds("agent-files-menu-input").is_none(),
@@ -1045,9 +1121,22 @@ fn agent_files_menu_disables_actions_while_a_file_operation_runs(cx: &mut TestAp
 
     right_click(&mut window, "agent-files-row-0-0-box");
     assert!(
-        window.debug_bounds("agent-files-menu-busy").is_some(),
-        "在途文件操作必须显示忙碌原因"
+        window.debug_bounds("agent-files-menu-busy").is_none(),
+        "不得保留顶部忙碌伪状态条目"
     );
+    for selector in [
+        "agent-files-menu-new-file-reason",
+        "agent-files-menu-rename-reason",
+        "agent-files-menu-delete-reason",
+        "agent-files-menu-copy-reason",
+        "agent-files-menu-cut-reason",
+        "agent-files-menu-paste-reason",
+    ] {
+        assert!(
+            window.debug_bounds(selector).is_some(),
+            "忙碌时被禁用动作必须就近显示忙碌原因: {selector}"
+        );
+    }
     click(&mut window, "agent-files-menu-delete");
     assert!(
         window.debug_bounds("agent-files-menu-confirm").is_none(),
@@ -1240,4 +1329,549 @@ fn agent_files_ctrl_clipboard_shortcuts_match_explorer(cx: &mut TestAppContext) 
         let clipboard = root.file_clipboard.as_ref().expect("Ctrl+X 必须写入剪贴板");
         assert_eq!(clipboard.mode(), slterm_sidebar::FileClipboardMode::Cut);
     });
+}
+
+fn ctrl_click(window: &mut VisualTestContext, selector: &'static str) {
+    let bounds = window
+        .debug_bounds(selector)
+        .unwrap_or_else(|| panic!("缺少 Ctrl 点击目标: {selector}"));
+    window.simulate_click(
+        bounds.center(),
+        Modifiers {
+            control: true,
+            ..Default::default()
+        },
+    );
+    draw(window);
+}
+
+fn clear_agent_notices(root: &Entity<AppRoot>, cx: &mut TestAppContext) {
+    crate::notify::reset_in_app_notices_for_test();
+    root.update(cx, |root, cx| {
+        root.in_app_notices.clear();
+        cx.notify();
+    });
+}
+
+fn poll_agent_notices(root: &Entity<AppRoot>, cx: &mut TestAppContext) {
+    root.update(cx, |root, cx| root.poll_in_app_notices(cx));
+}
+
+fn has_agent_notice(
+    root: &Entity<AppRoot>,
+    cx: &TestAppContext,
+    message: crate::i18n::Message,
+) -> bool {
+    let expected = cx.update(|cx| {
+        cx.global::<crate::app_shell::config::Settings>()
+            .language
+            .text(message)
+            .to_owned()
+    });
+    root.read_with(cx, |root, _| {
+        root.in_app_notices
+            .iter()
+            .any(|notice| notice.text == expected)
+    })
+}
+
+fn wait_for_agent_document(
+    root: &Entity<AppRoot>,
+    window: &mut VisualTestContext,
+    cx: &TestAppContext,
+    path: &CanonicalPath,
+) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
+    loop {
+        draw(window);
+        cx.run_until_parked();
+        if root.read_with(cx, |root, _| {
+            root.snapshot()
+                .documents()
+                .any(|(_, location)| location.canonical_path() == path)
+        }) {
+            return;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "Agent 文档未打开: {path:?}"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+}
+
+fn agent_tree_fixture(
+    cx: &mut TestAppContext,
+    seed: u8,
+    files: &[&str],
+    dirs: &[&str],
+    write: bool,
+    terminal: bool,
+) -> (
+    tempfile::TempDir,
+    Entity<AppRoot>,
+    VisualTestContext,
+    Entity<super::super::side_view::SideView>,
+    std::path::PathBuf,
+) {
+    let temp = tempfile::tempdir().unwrap();
+    let agent_dir = temp.path().join("agent-tree");
+    std::fs::create_dir_all(&agent_dir).unwrap();
+    for dir in dirs {
+        std::fs::create_dir_all(agent_dir.join(dir)).unwrap();
+    }
+    for file in files {
+        std::fs::write(agent_dir.join(file), format!("{file}\n")).unwrap();
+    }
+    let custom = custom_root(seed, "AgentTree", &agent_dir, write, terminal);
+    let project_root = temp.path().join("agent-tree-project");
+    std::fs::create_dir_all(&project_root).unwrap();
+    let (root, mut window, _) = open_root(cx);
+    add_project(
+        &root,
+        &mut window,
+        PROJECT_A,
+        project_root.to_str().unwrap(),
+    );
+    root.update(cx, |root, _| {
+        root.replace_agent_global_dirs_for_test(Vec::new());
+        root.replace_custom_agent_roots_for_test(vec![custom]);
+    });
+    let view = open_agent_files_view(&root, &mut window, cx);
+    wait_for_bounds(&mut window, "agent-files-root-0");
+    for file in files {
+        wait_for_row(&mut window, 0, file);
+    }
+    (temp, root, window, view, agent_dir)
+}
+
+/// Ctrl 单选 1 项按单选处理：当前行属于集合，F2/Enter/菜单可用。
+#[gpui::test]
+fn agent_files_ctrl_single_selection_uses_single_target_semantics(cx: &mut TestAppContext) {
+    let (_temp, root, mut window, view, agent_dir) =
+        agent_tree_fixture(cx, 31, &["a.txt", "b.txt"], &[], true, true);
+    let row_a = wait_for_row(&mut window, 0, "a.txt");
+    let row_b = wait_for_row(&mut window, 0, "b.txt");
+    let a_selector = selector(format!("agent-files-row-0-{row_a}-a.txt"));
+    let b_selector = selector(format!("agent-files-row-0-{row_b}-b.txt"));
+    let b = canonical(agent_dir.join("b.txt"));
+    click(&mut window, a_selector);
+    ctrl_click(&mut window, b_selector);
+    view.read_with(cx, |view, _| {
+        let selection = view.agent_files_multi_selection_for_test();
+        assert_eq!(selection, vec![b.clone()], "Ctrl 单选仅保留被点行");
+        assert_eq!(
+            view.agent_files_selected_path_for_test(),
+            Some(b.clone()),
+            "当前行必须属于集合"
+        );
+    });
+
+    focus_side_view(&view, &mut window);
+    draw(&mut window);
+    window.simulate_keystrokes("f2");
+    draw(&mut window);
+    assert!(
+        view.read_with(cx, |view, _| view
+            .agent_files_menu_input_for_test()
+            .is_some()),
+        "Ctrl 单选 1 项时 F2 必须进入重命名"
+    );
+    window.simulate_keystrokes("escape");
+    draw(&mut window);
+
+    right_click(&mut window, b_selector);
+    assert!(window.debug_bounds("agent-files-menu-open").is_some());
+    for selector in [
+        "agent-files-menu-open-reason",
+        "agent-files-menu-open-terminal-reason",
+        "agent-files-menu-rename-reason",
+    ] {
+        assert!(
+            window.debug_bounds(selector).is_none(),
+            "Ctrl 单选 1 项不得按多选禁用: {selector}"
+        );
+    }
+    window.simulate_keystrokes("escape");
+    draw(&mut window);
+
+    focus_side_view(&view, &mut window);
+    draw(&mut window);
+    window.simulate_keystrokes("enter");
+    wait_for_agent_document(&root, &mut window, cx, &b);
+
+    // 空剪贴板 Ctrl+V 投递剪贴板为空原因。
+    focus_side_view(&view, &mut window);
+    draw(&mut window);
+    clear_agent_notices(&root, cx);
+    window.simulate_keystrokes("ctrl-v");
+    draw(&mut window);
+    poll_agent_notices(&root, cx);
+    assert!(
+        has_agent_notice(&root, cx, crate::i18n::Message::SidebarAgentClipboardEmpty),
+        "空剪贴板粘贴必须提示原因"
+    );
+    assert!(window.debug_bounds("agent-files-paste-dialog").is_none());
+
+    // 根行按单选处理但重命名/删除命中通用不可用。
+    right_click(&mut window, "agent-files-root-0");
+    window.simulate_keystrokes("escape");
+    draw(&mut window);
+    clear_agent_notices(&root, cx);
+    window.simulate_keystrokes("f2");
+    draw(&mut window);
+    assert!(
+        view.read_with(cx, |view, _| view
+            .agent_files_menu_input_for_test()
+            .is_none()),
+        "根行 F2 必须禁用"
+    );
+    poll_agent_notices(&root, cx);
+    assert!(has_agent_notice(
+        &root,
+        cx,
+        crate::i18n::Message::SidebarAgentMenuDisabled
+    ));
+    clear_agent_notices(&root, cx);
+    window.simulate_keystrokes("delete");
+    draw(&mut window);
+    assert!(window.debug_bounds("agent-files-delete-dialog").is_none());
+    poll_agent_notices(&root, cx);
+    assert!(has_agent_notice(
+        &root,
+        cx,
+        crate::i18n::Message::SidebarAgentMenuDisabled
+    ));
+}
+
+/// Ctrl+A 仅一个可见行时仍按单选处理。
+#[gpui::test]
+fn agent_files_select_all_with_single_visible_row_stays_single(cx: &mut TestAppContext) {
+    let (_temp, root, mut window, view, agent_dir) =
+        agent_tree_fixture(cx, 32, &["solo.txt"], &[], true, false);
+    let solo = canonical(agent_dir.join("solo.txt"));
+    focus_side_view(&view, &mut window);
+    draw(&mut window);
+    window.simulate_keystrokes("ctrl-a");
+    draw(&mut window);
+    view.read_with(cx, |view, _| {
+        assert_eq!(
+            view.agent_files_multi_selection_for_test(),
+            vec![solo.clone()]
+        );
+        assert_eq!(
+            view.agent_files_selected_path_for_test(),
+            Some(solo.clone())
+        );
+    });
+    window.simulate_keystrokes("enter");
+    wait_for_agent_document(&root, &mut window, cx, &solo);
+}
+
+/// 多选态动作整集排序去重；Enter/F2 阻断并投递通用提示。
+#[gpui::test]
+fn agent_files_multi_selection_invariants_and_keyboard_guards(cx: &mut TestAppContext) {
+    let (_temp, root, mut window, view, agent_dir) =
+        agent_tree_fixture(cx, 33, &["a.txt", "b.txt", "c.txt"], &["dest"], true, true);
+    let row_a = wait_for_row(&mut window, 0, "a.txt");
+    let row_b = wait_for_row(&mut window, 0, "b.txt");
+    let row_c = wait_for_row(&mut window, 0, "c.txt");
+    let a_selector = selector(format!("agent-files-row-0-{row_a}-a.txt"));
+    let b_selector = selector(format!("agent-files-row-0-{row_b}-b.txt"));
+    let c_selector = selector(format!("agent-files-row-0-{row_c}-c.txt"));
+    let a = canonical(agent_dir.join("a.txt"));
+    let b = canonical(agent_dir.join("b.txt"));
+    let c = canonical(agent_dir.join("c.txt"));
+    let dest = canonical(agent_dir.join("dest"));
+
+    click(&mut window, a_selector);
+    ctrl_click(&mut window, b_selector);
+    ctrl_click(&mut window, c_selector);
+    view.read_with(cx, |view, _| {
+        let selection = view.agent_files_multi_selection_for_test();
+        assert_eq!(selection, vec![b.clone(), c.clone()]);
+        assert_eq!(
+            view.agent_files_selected_path_for_test(),
+            Some(c.clone()),
+            "当前行必须属于集合"
+        );
+    });
+
+    right_click(&mut window, b_selector);
+    assert!(
+        window.debug_bounds("agent-files-menu-open").is_none(),
+        "多选不出现单目标打开项"
+    );
+    assert!(
+        window
+            .debug_bounds("agent-files-menu-open-terminal")
+            .is_none(),
+        "多选不出现终端打开项"
+    );
+    assert!(
+        window
+            .debug_bounds("agent-files-menu-rename-reason")
+            .is_some(),
+        "多选重命名必须禁用并显示原因"
+    );
+    view.read_with(cx, |view, _| {
+        let selection = view.agent_files_multi_selection_for_test();
+        assert_eq!(selection, vec![b.clone(), c.clone()]);
+        assert_eq!(
+            view.agent_files_selected_path_for_test(),
+            Some(b.clone()),
+            "右键集合内行设为当前行"
+        );
+    });
+    if let Some(rename) = window.debug_bounds("agent-files-menu-rename") {
+        window.simulate_click(rename.center(), Modifiers::default());
+        draw(&mut window);
+    }
+    assert!(
+        view.read_with(cx, |view, _| view
+            .agent_files_menu_input_for_test()
+            .is_none()),
+        "禁用重命名项不得进入输入"
+    );
+    if window.debug_bounds("agent-files-menu").is_some() {
+        window.simulate_keystrokes("escape");
+        draw(&mut window);
+    }
+
+    clear_agent_notices(&root, cx);
+    focus_side_view(&view, &mut window);
+    draw(&mut window);
+    window.simulate_keystrokes("enter");
+    draw(&mut window);
+    assert_eq!(root.read_with(cx, |root, _| root.documents.len()), 0);
+    poll_agent_notices(&root, cx);
+    assert!(has_agent_notice(
+        &root,
+        cx,
+        crate::i18n::Message::SidebarAgentMenuDisabled
+    ));
+
+    clear_agent_notices(&root, cx);
+    window.simulate_keystrokes("f2");
+    draw(&mut window);
+    assert!(view.read_with(cx, |view, _| {
+        view.agent_files_menu_input_for_test().is_none()
+    }));
+    poll_agent_notices(&root, cx);
+    assert!(has_agent_notice(
+        &root,
+        cx,
+        crate::i18n::Message::SidebarAgentMenuDisabled
+    ));
+
+    // 多选删除允许，目标是整集按路径排序。
+    window.simulate_keystrokes("delete");
+    draw(&mut window);
+    assert!(window.debug_bounds("agent-files-delete-dialog").is_some());
+    let mut expected_targets = vec![b.clone(), c.clone()];
+    expected_targets.sort();
+    let actual_targets = root.read_with(cx, |root, _| {
+        root.agent_files_delete_confirm.as_ref().map(|confirm| {
+            confirm
+                .targets
+                .iter()
+                .map(|target| target.path.clone())
+                .collect::<Vec<_>>()
+        })
+    });
+    assert_eq!(actual_targets, Some(expected_targets));
+    click(&mut window, "agent-files-menu-cancel");
+    focus_side_view(&view, &mut window);
+    draw(&mut window);
+
+    // 剪贴板多选目标排序去重。
+    window.simulate_keystrokes("ctrl-c");
+    draw(&mut window);
+    let tree_root_id = view
+        .read_with(cx, |view, _| view.agent_files_root_ids_for_test())
+        .first()
+        .copied()
+        .expect("Agent 根身份必须存在");
+    let target = slterm_sidebar::PasteTarget {
+        root: slterm_sidebar::FileTreeRoot::Agent(tree_root_id),
+        directory: dest.clone(),
+    };
+    let mut expected = vec![b.clone(), c.clone()];
+    expected.sort();
+    let sources = root.read_with(cx, |root, _| {
+        let clipboard = root.file_clipboard.as_ref().expect("Ctrl+C 必须写入剪贴板");
+        assert_eq!(clipboard.mode(), slterm_sidebar::FileClipboardMode::Copy);
+        clipboard
+            .plan_paste(target.clone())
+            .items
+            .into_iter()
+            .map(|item| item.source.path)
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(sources, expected);
+    window.simulate_keystrokes("ctrl-x");
+    draw(&mut window);
+    let sources = root.read_with(cx, |root, _| {
+        let clipboard = root.file_clipboard.as_ref().expect("Ctrl+X 必须写入剪贴板");
+        assert_eq!(clipboard.mode(), slterm_sidebar::FileClipboardMode::Cut);
+        clipboard
+            .plan_paste(target)
+            .items
+            .into_iter()
+            .map(|item| item.source.path)
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(sources, expected);
+
+    // 移除集合成员后只剩 1 项：当前行属于剩余集合。
+    ctrl_click(&mut window, c_selector);
+    view.read_with(cx, |view, _| {
+        assert_eq!(view.agent_files_multi_selection_for_test(), vec![b.clone()]);
+        assert_eq!(
+            view.agent_files_selected_path_for_test(),
+            Some(b.clone()),
+            "当前行必须属于剩余集合"
+        );
+    });
+    ctrl_click(&mut window, b_selector);
+    view.read_with(cx, |view, _| {
+        assert!(
+            view.agent_files_multi_selection_for_test().is_empty(),
+            "移除到 0 项回到单选态"
+        );
+        assert_eq!(view.agent_files_selected_path_for_test(), Some(b.clone()));
+    });
+
+    // 右键集合外行收敛为单选。
+    click(&mut window, a_selector);
+    ctrl_click(&mut window, a_selector);
+    ctrl_click(&mut window, b_selector);
+    view.read_with(cx, |view, _| {
+        assert_eq!(
+            view.agent_files_multi_selection_for_test(),
+            vec![a.clone(), b.clone()]
+        );
+    });
+    right_click(&mut window, c_selector);
+    view.read_with(cx, |view, _| {
+        assert!(
+            view.agent_files_multi_selection_for_test().is_empty(),
+            "右键集合外行必须清空多选"
+        );
+        assert_eq!(view.agent_files_selected_path_for_test(), Some(c.clone()));
+    });
+    assert!(window.debug_bounds("agent-files-menu-open").is_some());
+    assert!(
+        window
+            .debug_bounds("agent-files-menu-open-reason")
+            .is_none()
+    );
+    window.simulate_keystrokes("escape");
+    draw(&mut window);
+}
+
+/// 只读根键盘动作按能力拒绝，不产生输入框、确认面、剪贴板或粘贴面。
+#[gpui::test]
+fn agent_files_read_only_keyboard_actions_notify_and_do_nothing(cx: &mut TestAppContext) {
+    let (_temp, root, mut window, view, _agent_dir) =
+        agent_tree_fixture(cx, 34, &["a.txt"], &[], false, false);
+    let row_a = wait_for_row(&mut window, 0, "a.txt");
+    let a_selector = selector(format!("agent-files-row-0-{row_a}-a.txt"));
+    click(&mut window, a_selector);
+    focus_side_view(&view, &mut window);
+    draw(&mut window);
+
+    clear_agent_notices(&root, cx);
+    window.simulate_keystrokes("f2");
+    draw(&mut window);
+    assert!(view.read_with(cx, |view, _| {
+        view.agent_files_menu_input_for_test().is_none()
+    }));
+    poll_agent_notices(&root, cx);
+    assert!(has_agent_notice(
+        &root,
+        cx,
+        crate::i18n::Message::SidebarAgentMenuWriteDenied
+    ));
+
+    clear_agent_notices(&root, cx);
+    window.simulate_keystrokes("delete");
+    draw(&mut window);
+    assert!(window.debug_bounds("agent-files-delete-dialog").is_none());
+    poll_agent_notices(&root, cx);
+    assert!(has_agent_notice(
+        &root,
+        cx,
+        crate::i18n::Message::SidebarAgentMenuWriteDenied
+    ));
+
+    // 只读根复制仍可用，粘贴因能力拒绝被阻断。
+    window.simulate_keystrokes("ctrl-c");
+    draw(&mut window);
+    assert!(
+        root.read_with(cx, |root, _| root.file_clipboard.is_some()),
+        "只读根复制必须仍可用"
+    );
+    clear_agent_notices(&root, cx);
+    window.simulate_keystrokes("ctrl-v");
+    draw(&mut window);
+    assert!(window.debug_bounds("agent-files-paste-dialog").is_none());
+    poll_agent_notices(&root, cx);
+    assert!(has_agent_notice(
+        &root,
+        cx,
+        crate::i18n::Message::SidebarAgentMenuWriteDenied
+    ));
+}
+
+/// 忙碌时 Agent 键盘动作阻断并投递忙碌提示，零副作用。
+#[gpui::test]
+fn agent_files_busy_keyboard_actions_notify_and_do_nothing(cx: &mut TestAppContext) {
+    use crate::app_shell::app_root::task_service::{CancellationToken, TaskId};
+
+    let (_temp, root, mut window, view, _agent_dir) =
+        agent_tree_fixture(cx, 35, &["a.txt"], &[], true, false);
+    let row_a = wait_for_row(&mut window, 0, "a.txt");
+    let a_selector = selector(format!("agent-files-row-0-{row_a}-a.txt"));
+    click(&mut window, a_selector);
+    focus_side_view(&view, &mut window);
+    draw(&mut window);
+    root.update(cx, |root, cx| {
+        root.tasks
+            .register(
+                TaskId::AgentFilesOperation,
+                CancellationToken::new(),
+                cx.spawn(async move |_, _| {}),
+            )
+            .unwrap();
+    });
+
+    for (keystrokes, check) in [
+        ("f2", 0_u8),
+        ("delete", 1),
+        ("ctrl-c", 2),
+        ("ctrl-x", 2),
+        ("ctrl-v", 2),
+    ] {
+        clear_agent_notices(&root, cx);
+        window.simulate_keystrokes(keystrokes);
+        draw(&mut window);
+        poll_agent_notices(&root, cx);
+        assert!(
+            has_agent_notice(&root, cx, crate::i18n::Message::SidebarFileOperationBusy),
+            "{keystrokes} 必须投递忙碌提示"
+        );
+        match check {
+            0 => assert!(view.read_with(cx, |view, _| {
+                view.agent_files_menu_input_for_test().is_none()
+            })),
+            1 => assert!(window.debug_bounds("agent-files-delete-dialog").is_none()),
+            _ => {}
+        }
+    }
+    assert!(
+        root.read_with(cx, |root, _| root.file_clipboard.is_none()),
+        "忙碌时剪贴板不得修改"
+    );
+    assert!(window.debug_bounds("agent-files-paste-dialog").is_none());
 }

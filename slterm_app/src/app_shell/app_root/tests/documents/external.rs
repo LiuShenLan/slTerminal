@@ -378,6 +378,56 @@ fn open_watched_editor(
     (temp, root, window, document, editor, source, target)
 }
 
+/// 语言选择菜单走共享条目模型：无禁用原因，点击可切换覆盖语言。
+#[gpui::test]
+fn language_selector_menu_uses_shared_items_and_applies_override(cx: &mut TestAppContext) {
+    let (_temp, _root, mut window, _document, editor, _source, _target) =
+        open_watched_editor(cx, "same");
+    draw_frame(&mut window);
+    let selector =
+        Box::leak(format!("document-language-selector-{}", editor.entity_id()).into_boxed_str());
+    let bounds = window.debug_bounds(selector).unwrap();
+    window.simulate_click(bounds.center(), Modifiers::default());
+    draw_frame(&mut window);
+    assert!(
+        window
+            .debug_bounds("app-root-language-selector-menu")
+            .is_some(),
+        "语言选择菜单必须打开"
+    );
+    for selector in [
+        "app-root-language-menu-item-auto",
+        "app-root-language-menu-item-rust",
+        "app-root-language-menu-item-python",
+    ] {
+        assert!(
+            window.debug_bounds(selector).is_some(),
+            "语言菜单项必须渲染: {selector}"
+        );
+        let reason: &'static str = Box::leak(format!("{selector}-reason").into_boxed_str());
+        assert!(
+            window.debug_bounds(reason).is_none(),
+            "语言菜单全可用不得渲染原因: {reason}"
+        );
+    }
+    let rust = window
+        .debug_bounds("app-root-language-menu-item-rust")
+        .unwrap();
+    window.simulate_click(rust.center(), Modifiers::default());
+    draw_frame(&mut window);
+    assert!(
+        window
+            .debug_bounds("app-root-language-selector-menu")
+            .is_none(),
+        "选择语言后菜单必须收合"
+    );
+    assert_eq!(
+        editor.read_with(cx, |view, _| view.language_state_for_test()),
+        (Some(slterm_document::LanguageId::Rust), slterm_document::LanguageId::Rust),
+        "点击语言项必须应用覆盖"
+    );
+}
+
 #[gpui::test]
 fn clean_external_rename_growth_switches_content_without_changing_panel(cx: &mut TestAppContext) {
     let (_temp, root, mut window, document, editor, source, target) =

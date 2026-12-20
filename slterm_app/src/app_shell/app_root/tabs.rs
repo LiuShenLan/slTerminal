@@ -11,7 +11,6 @@ use gpui_component::{
     ActiveTheme as _, IconName, Sizable as _,
     button::{Button, ButtonVariants as _},
     input::{Input, InputEvent, InputState},
-    menu::{PopupMenu, PopupMenuItem},
     tab::{Tab, TabBar},
 };
 use slterm_workspace::{
@@ -21,18 +20,19 @@ use slterm_workspace::{
 
 use super::command_registry::{CommandId, CommandParameters, CommandSource, CommandTarget};
 use super::commands::AppRootError;
+use super::menu::{self, MenuAvailability, MenuEntry, MenuSurface};
 use super::{AppRoot, TabListMenu};
-use crate::i18n::{Message, UiLanguage};
+use crate::i18n::Message;
 
-fn tab_list_command_item(
+fn tab_list_command_entry(
     root: &WeakEntity<AppRoot>,
-    language: UiLanguage,
     message: Message,
+    debug: &'static str,
     id: CommandId,
     group_id: PanelGroupId,
-) -> PopupMenuItem {
+) -> MenuEntry {
     let root = root.clone();
-    PopupMenuItem::new(language.text(message)).on_click(move |_, window, cx| {
+    MenuEntry::new(message, debug, move |window, cx| {
         let _ = root.update(cx, |root, cx| {
             if let Err(error) = root.close_tab_list_menu(window, cx) {
                 log::warn!("完整页签列表命令前收合失败: {error:?}");
@@ -346,45 +346,54 @@ impl AppRoot {
             .ok_or(AppRootError::MissingPanel)?;
         let root = cx.weak_entity();
         let language = cx.global::<crate::app_shell::config::Settings>().language;
-        let menu = PopupMenu::build(window, cx, |mut menu, _, _| {
-            menu = menu.scrollable(true);
-            for (index, (view, title)) in views.iter().zip(titles).enumerate() {
-                let root = root.clone();
-                let view = view.clone();
-                menu = menu.item(
-                    PopupMenuItem::new(title)
-                        .checked(index == active_index)
-                        .on_click(move |_, window, cx| {
-                            let _ = root.update(cx, |root, cx| {
-                                if let Err(error) = root.close_tab_list_menu(window, cx) {
-                                    log::warn!("完整页签列表关闭失败: {error:?}");
-                                    return;
-                                }
-                                if let Err(error) = root.activate_view(view.clone(), window, cx) {
-                                    log::warn!("完整列表激活视图失败: {error}");
-                                }
-                            });
-                        }),
-                );
-            }
-            if views.len() > 1 {
-                menu = menu.item(tab_list_command_item(
-                    &root,
-                    language,
-                    Message::LayoutMenuCloseOthers,
-                    CommandId::CloseOtherViews,
-                    group_id,
-                ));
-            }
-            menu = menu.item(tab_list_command_item(
+        let keybinds = self.keybind_config.clone();
+        let mut entries = Vec::with_capacity(views.len() + 2);
+        for (index, (view, title)) in views.iter().zip(titles).enumerate() {
+            let root = root.clone();
+            let view = view.clone();
+            entries.push(
+                MenuEntry::new(
+                    title,
+                    format!("app-root-tab-list-menu-item-{index}"),
+                    move |window, cx| {
+                        let _ = root.update(cx, |root, cx| {
+                            if let Err(error) = root.close_tab_list_menu(window, cx) {
+                                log::warn!("完整页签列表关闭失败: {error:?}");
+                                return;
+                            }
+                            if let Err(error) = root.activate_view(view.clone(), window, cx) {
+                                log::warn!("完整列表激活视图失败: {error}");
+                            }
+                        });
+                    },
+                )
+                .checked(index == active_index),
+            );
+        }
+        if views.len() > 1 {
+            entries.push(tab_list_command_entry(
                 &root,
-                language,
-                Message::LayoutMenuCloseAll,
-                CommandId::CloseAllViews,
+                Message::LayoutMenuCloseOthers,
+                "app-root-tab-list-menu-close-others",
+                CommandId::CloseOtherViews,
                 group_id,
             ));
-            menu
-        });
+        }
+        entries.push(tab_list_command_entry(
+            &root,
+            Message::LayoutMenuCloseAll,
+            "app-root-tab-list-menu-close-all",
+            CommandId::CloseAllViews,
+            group_id,
+        ));
+        let menu = menu::build_popup_menu(
+            window,
+            cx,
+            language,
+            &keybinds,
+            MenuSurface::default().scrollable(),
+            entries,
+        );
         let registration =
             self.focus_manager
                 .register(&menu.focus_handle(cx), trigger, Some(project_id), true)?;
@@ -495,46 +504,52 @@ impl AppRoot {
         let reconnect_enabled = record.run_intent() == RunIntent::Exited;
         let root = cx.weak_entity();
         let language = cx.global::<crate::app_shell::config::Settings>().language;
-        let reconnect_label = super::menu_shortcuts::shortcut_label(
+        let keybinds = self.keybind_config.clone();
+        let reconnect_root = root.clone();
+        let rename_root = root.clone();
+        let reconnect_availability = if reconnect_enabled {
+            MenuAvailability::Available
+        } else {
+            MenuAvailability::Unavailable(Message::TerminalMenuReconnectDisabled)
+        };
+        let entries = vec![
+            MenuEntry::with_availability(
+                reconnect_availability,
+                Message::TerminalReconnect,
+                "app-root-tab-context-menu-reconnect",
+                move |window, cx| {
+                    let _ = reconnect_root.update(cx, |root, cx| {
+                        if let Err(error) = root.reconnect_from_tab_menu(window, cx) {
+                            log::warn!("页签菜单重连失败: {error}");
+                        }
+                    });
+                },
+            )
+            .shortcut(CommandId::ReconnectTerminal),
+            MenuEntry::new(
+                Message::TerminalRename,
+                "app-root-tab-context-menu-rename",
+                move |window, cx| {
+                    let _ = rename_root.update(cx, |root, cx| {
+                        if let Err(error) = root.close_tab_context_menu(window, cx) {
+                            log::warn!("页签菜单重命名前收合失败: {error:?}");
+                            return;
+                        }
+                        if let Err(error) = root.begin_terminal_rename(terminal_id, window, cx) {
+                            log::warn!("终端重命名打开失败: {error}");
+                        }
+                    });
+                },
+            ),
+        ];
+        let menu = menu::build_popup_menu(
+            window,
+            cx,
             language,
-            Message::TerminalReconnect,
-            &self.keybind_config,
-            CommandId::ReconnectTerminal,
+            &keybinds,
+            MenuSurface::default(),
+            entries,
         );
-        let menu = PopupMenu::build(window, cx, |mut menu, _, _| {
-            let reconnect_root = root.clone();
-            let rename_root = root.clone();
-            menu = menu
-                .item(
-                    PopupMenuItem::new(reconnect_label)
-                        .disabled(!reconnect_enabled)
-                        .on_click(move |_, window, cx| {
-                            let _ = reconnect_root.update(cx, |root, cx| {
-                                if let Err(error) = root.reconnect_from_tab_menu(window, cx) {
-                                    log::warn!("页签菜单重连失败: {error}");
-                                }
-                            });
-                        }),
-                )
-                .item(
-                    PopupMenuItem::new(language.text(Message::TerminalRename)).on_click(
-                        move |_, window, cx| {
-                            let _ = rename_root.update(cx, |root, cx| {
-                                if let Err(error) = root.close_tab_context_menu(window, cx) {
-                                    log::warn!("页签菜单重命名前收合失败: {error:?}");
-                                    return;
-                                }
-                                if let Err(error) =
-                                    root.begin_terminal_rename(terminal_id, window, cx)
-                                {
-                                    log::warn!("终端重命名打开失败: {error}");
-                                }
-                            });
-                        },
-                    ),
-                );
-            menu
-        });
         let registration =
             self.focus_manager
                 .register(&menu.focus_handle(cx), trigger, Some(project_id), true)?;

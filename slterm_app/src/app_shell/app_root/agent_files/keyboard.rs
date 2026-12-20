@@ -13,18 +13,7 @@ use super::{AgentFilesInputKind, AgentFilesRuntime};
 impl SideView {
     /// 可见行（渲染过滤后）：根顺序 × 展开条目顺序；键盘导航与画面一致。
     fn agent_files_navigation_paths(runtime: &AgentFilesRuntime) -> Vec<CanonicalPath> {
-        runtime
-            .roots
-            .iter()
-            .filter(|root| runtime.matches_root(root) && root.expanded)
-            .flat_map(|root| {
-                root.tree
-                    .visible_rows()
-                    .into_iter()
-                    .filter(|row| root.path_visible(&row.path))
-                    .map(|row| row.path)
-            })
-            .collect()
+        runtime.visible_paths()
     }
 
     /// 选中可见行并滚入视野；失败不改选中。
@@ -110,24 +99,36 @@ impl SideView {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        let Some(runtime) = &self.agent_files else {
+        let Some(context) = self.agent_files_action_context(cx) else {
             return;
         };
-        if runtime.selected.is_none() || !runtime.multi_selection.is_empty() {
+        if let Some(reason) = Self::agent_files_action_unavailable_reason(
+            &context,
+            super::super::file_tree_actions::FileTreeAction::Activate,
+        ) {
+            self.notify_action_unavailable(reason, cx);
             return;
         }
-        let Some(selected) = runtime.selected.clone() else {
-            return;
-        };
-        let is_directory = runtime.root_for_path(&selected).is_some_and(|root| {
-            root.tree
-                .kind_of(&selected)
-                .is_some_and(|kind| kind.is_directory())
-        });
-        if is_directory {
-            self.agent_files_activate_path(&selected, cx);
+        if context.kind.is_directory() {
+            self.agent_files_activate_path(&context.path, cx);
         } else {
-            self.agent_files_open_at(&selected, window, cx);
+            self.agent_files_open_at(&context.path, window, cx);
+        }
+    }
+
+    fn agent_files_action_unavailable_reason(
+        context: &super::AgentFilesActionContext,
+        action: super::super::file_tree_actions::FileTreeAction,
+    ) -> Option<crate::i18n::Message> {
+        use super::super::file_tree_actions::{FileTreeScope, action_availability};
+        use super::super::menu::MenuAvailability;
+        let scope = FileTreeScope::Agent {
+            write_allowed: context.write_allowed,
+            terminal_allowed: context.terminal_allowed,
+        };
+        match action_availability(scope, action, context.facts) {
+            MenuAvailability::Available => None,
+            MenuAvailability::Unavailable(reason) => Some(reason),
         }
     }
 
@@ -216,16 +217,17 @@ impl SideView {
 
     /// Delete：选中行进入统一删除确认面。
     pub(super) fn agent_files_delete_selected(&mut self, cx: &mut Context<'_, Self>) {
-        let targets = {
-            let Some(runtime) = &self.agent_files else {
-                return;
-            };
-            let Some(selected) = runtime.selected.clone() else {
-                return;
-            };
-            runtime.action_targets(&selected)
+        let Some(context) = self.agent_files_action_context(cx) else {
+            return;
         };
-        self.agent_files_request_delete(targets, cx);
+        if let Some(reason) = Self::agent_files_action_unavailable_reason(
+            &context,
+            super::super::file_tree_actions::FileTreeAction::Delete,
+        ) {
+            self.notify_action_unavailable(reason, cx);
+            return;
+        }
+        self.agent_files_request_delete(context.targets, cx);
     }
 
     /// F2：选中行进入行内重命名。
@@ -234,17 +236,18 @@ impl SideView {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        let Some(runtime) = &self.agent_files else {
+        let Some(context) = self.agent_files_action_context(cx) else {
             return;
         };
-        let Some(selected) = runtime.selected.clone() else {
+        if let Some(reason) = Self::agent_files_action_unavailable_reason(
+            &context,
+            super::super::file_tree_actions::FileTreeAction::Rename,
+        ) {
+            self.notify_action_unavailable(reason, cx);
             return;
-        };
-        let Some(root) = runtime.root_for_path(&selected) else {
-            return;
-        };
-        let root_id = root.root_id;
-        let Some(parent) = selected
+        }
+        let Some(parent) = context
+            .path
             .as_path()
             .parent()
             .and_then(|parent| CanonicalPath::new(parent.to_path_buf()).ok())
@@ -253,9 +256,9 @@ impl SideView {
         };
         self.agent_files_begin_inline_input(
             AgentFilesInputKind::Rename,
-            root_id,
+            context.root_id,
             parent,
-            Some(selected),
+            Some(context.path),
             window,
             cx,
         );
@@ -395,23 +398,20 @@ impl SideView {
 }
 
 impl SideView {
-    /// 当前选中集的剪贴板目标；与右键动作共用多选语义。
-    fn agent_files_selected_targets(&self) -> Vec<CanonicalPath> {
-        let Some(runtime) = &self.agent_files else {
-            return Vec::new();
-        };
-        let Some(selected) = runtime.selected.clone() else {
-            return Vec::new();
-        };
-        runtime.action_targets(&selected)
-    }
-
     pub(super) fn agent_files_clipboard_selected(&mut self, cut: bool, cx: &mut Context<'_, Self>) {
-        let targets = self.agent_files_selected_targets();
-        if targets.is_empty() {
+        let Some(context) = self.agent_files_action_context(cx) else {
+            return;
+        };
+        let action = if cut {
+            super::super::file_tree_actions::FileTreeAction::Cut
+        } else {
+            super::super::file_tree_actions::FileTreeAction::Copy
+        };
+        if let Some(reason) = Self::agent_files_action_unavailable_reason(&context, action) {
+            self.notify_action_unavailable(reason, cx);
             return;
         }
-        self.agent_files_copy_targets(targets, cut, cx);
+        self.agent_files_copy_targets(context.targets, cut, cx);
     }
 
     /// Ctrl+V：粘贴到选中项目录或选中文件的父目录。
@@ -420,48 +420,46 @@ impl SideView {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        let Some(runtime) = &self.agent_files else {
+        let Some(context) = self.agent_files_action_context(cx) else {
             return;
         };
-        let Some(selected) = runtime.selected.clone() else {
+        if let Some(reason) = Self::agent_files_action_unavailable_reason(
+            &context,
+            super::super::file_tree_actions::FileTreeAction::Paste,
+        ) {
+            self.notify_action_unavailable(reason, cx);
+            return;
+        }
+        let Some(directory) = context.directory else {
             return;
         };
-        let Some(root) = runtime.root_for_path(&selected) else {
-            return;
-        };
-        let root_id = root.root_id;
-        let kind = root.tree.kind_of(&selected);
-        let directory = if kind.is_some_and(|kind| kind.is_directory()) {
-            selected
-        } else {
-            let Some(parent) = selected.as_path().parent() else {
-                return;
-            };
-            let Ok(parent) = CanonicalPath::new(parent.to_path_buf()) else {
-                return;
-            };
-            parent
-        };
-        self.agent_files_paste(root_id, directory, window, cx);
+        self.agent_files_paste(context.root_id, directory, window, cx);
     }
 
-    /// Ctrl+A：选中全部可见树行；与渲染顺序一致。
+    /// Ctrl+A：选中全部可见树行；当前行必须属于集合。
     pub(super) fn agent_files_select_all_visible(&mut self, cx: &mut Context<'_, Self>) {
         let Some(runtime) = &mut self.agent_files else {
             return;
         };
-        let mut selection = BTreeSet::new();
-        for root in &runtime.roots {
-            if !runtime.matches_root(root) || !root.expanded {
-                continue;
-            }
-            for row in root.tree.visible_rows() {
-                if root.visibility.allows_entry(&row.name) {
-                    selection.insert(row.path);
-                }
-            }
-        }
+        let visible = runtime.visible_paths();
+        let selection = visible.iter().cloned().collect::<BTreeSet<_>>();
+        let current = runtime
+            .selected
+            .as_ref()
+            .filter(|selected| selection.contains(*selected))
+            .cloned()
+            .or_else(|| {
+                visible
+                    .iter()
+                    .find(|path| selection.contains(*path))
+                    .cloned()
+            });
         runtime.multi_selection = selection;
+        if let Some(current) = current {
+            runtime.selected = Some(current);
+            runtime.retained_current_row = None;
+            runtime.dirty = true;
+        }
         cx.notify();
     }
 }

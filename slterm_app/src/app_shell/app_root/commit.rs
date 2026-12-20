@@ -299,6 +299,45 @@ pub(crate) fn open_kind_for_status(
     Some(CommitOpenKind::Document)
 }
 
+/// Commit 行菜单与键盘入口共用的动作可用态判定。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum CommitRowAction {
+    Open,
+    Rollback,
+    Delete,
+}
+
+/// 直接复用既有打开映射、回滚可用性判断与删除资格，不复制第二份规则。
+pub(super) fn commit_row_action_availability(
+    row: &CommitRow,
+    action: CommitRowAction,
+) -> super::menu::MenuAvailability {
+    use super::menu::MenuAvailability;
+    match action {
+        CommitRowAction::Open => {
+            if open_kind(row).is_some() {
+                MenuAvailability::Available
+            } else {
+                MenuAvailability::Unavailable(crate::i18n::Message::CommitMenuDisabled)
+            }
+        }
+        CommitRowAction::Rollback => {
+            if rollback_availability(row).is_ok() {
+                MenuAvailability::Available
+            } else {
+                MenuAvailability::Unavailable(crate::i18n::Message::CommitRollbackDisabled)
+            }
+        }
+        CommitRowAction::Delete => {
+            if row.untracked || row.index == 'A' {
+                MenuAvailability::Available
+            } else {
+                MenuAvailability::Unavailable(crate::i18n::Message::CommitMenuDisabled)
+            }
+        }
+    }
+}
+
 /// 状态读取失败类别：非仓库与真实失败必须是不同事实。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum CommitStatusError {
@@ -722,6 +761,22 @@ impl SideView {
         }
     }
 
+    /// 不可用动作按同一原因投递 typed 提示并阻断，不静默忽略。
+    fn commit_action_unavailable(
+        &self,
+        row: &CommitRow,
+        action: CommitRowAction,
+        cx: &mut Context<'_, Self>,
+    ) -> bool {
+        match commit_row_action_availability(row, action) {
+            super::menu::MenuAvailability::Available => false,
+            super::menu::MenuAvailability::Unavailable(reason) => {
+                self.notify_action_unavailable(reason, cx);
+                true
+            }
+        }
+    }
+
     /// 键盘在当前可见行间移动选中并滚入视野。
     pub(super) fn commit_move_selection(&mut self, delta: isize, cx: &mut Context<'_, Self>) {
         let Some(runtime) = &mut self.commit else {
@@ -857,8 +912,7 @@ impl SideView {
         let Some(row) = runtime.row_for_path(path).cloned() else {
             return;
         };
-        // 只有 untracked 与 staged added 可删除；其他形态必须先回滚或提交。
-        if !(row.untracked || row.index == 'A') {
+        if self.commit_action_unavailable(&row, CommitRowAction::Delete, cx) {
             return;
         }
         let Some(root) = runtime.repo_root.clone() else {
@@ -890,6 +944,9 @@ impl SideView {
         let Some(row) = runtime.row_for_path(path).cloned() else {
             return;
         };
+        if self.commit_action_unavailable(&row, CommitRowAction::Rollback, cx) {
+            return;
+        }
         let Ok(kind) = rollback_availability(&row) else {
             return;
         };
@@ -922,6 +979,9 @@ impl SideView {
         let Some(row) = runtime.row_for_path(path).cloned() else {
             return;
         };
+        if self.commit_action_unavailable(&row, CommitRowAction::Open, cx) {
+            return;
+        }
         let Some(kind) = open_kind(&row) else {
             return;
         };

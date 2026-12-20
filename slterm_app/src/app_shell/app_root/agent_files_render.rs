@@ -101,6 +101,7 @@ pub(super) fn render_agent_files(
         .collect::<Vec<_>>();
     let selected = runtime.selected.clone();
     let multi_selection = runtime.multi_selection.clone();
+    let multi_active = super::file_tree_actions::is_multi_selection(&multi_selection);
     let inline_input = runtime
         .inline_input
         .as_ref()
@@ -420,7 +421,8 @@ pub(super) fn render_agent_files(
             let create_path = path.clone();
             let path_for_editing = path.clone();
             let is_selected = selected.as_ref() == Some(&row.path);
-            let in_multi = multi_selection.contains(&row.path);
+            let in_multi =
+                multi_active && super::file_tree_actions::row_is_multi(&multi_selection, &row.path);
             let kind = row.kind;
             let is_directory = kind.is_directory();
             let cyclic = row.directory_status == Some(DirectoryStatus::Cycle);
@@ -549,8 +551,7 @@ pub(super) fn render_agent_files(
                     if event.modifiers.control || event.modifiers.platform {
                         view.agent_files_toggle_multi(&left_path, cx);
                     } else if event.click_count >= 2 {
-                        view.agent_files_clear_multi_selection(cx);
-                        view.agent_files_open_at(&left_path, window, cx);
+                        view.agent_files_double_click_at(&left_path, window, cx);
                     } else {
                         view.agent_files_activate_path(&left_path, cx);
                     }

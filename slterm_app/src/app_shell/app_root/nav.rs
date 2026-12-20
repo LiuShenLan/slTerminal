@@ -11,11 +11,11 @@ use gpui::{
 };
 use gpui_component::ActiveTheme as _;
 use gpui_component::input::{InputEvent, InputState};
-use gpui_component::menu::{PopupMenu, PopupMenuItem};
 use slterm_path::CanonicalPath;
 use slterm_workspace::{ProjectId, ProjectRootStatus, RunIntent, TerminalId, ViewKey};
 
 use super::AppRoot;
+use super::menu::{self, MenuAvailability, MenuEntry, MenuSurface};
 use super::nav_agents;
 use super::nav_agents::{NavAgentRow, NavProjectSync};
 use super::nav_header::NavFilterState;
@@ -694,64 +694,85 @@ impl AppRoot {
         let project_count = projects.len();
         let trigger = self.focus_manager.workspace_token();
         let language = cx.global::<crate::app_shell::config::Settings>().language;
+        let keybinds = self.keybind_config.clone();
         let root = cx.weak_entity();
-        let menu = PopupMenu::build(window, cx, |menu, _, _| {
-            let mut menu = menu;
-            for (message, action, disabled) in [
-                (
-                    Message::NavProjectMenuRename,
-                    NavProjectMenuAction::Rename,
-                    false,
-                ),
-                (
-                    Message::NavProjectMenuMoveUp,
-                    NavProjectMenuAction::MoveUp,
-                    index == 0,
-                ),
-                (
-                    Message::NavProjectMenuMoveDown,
-                    NavProjectMenuAction::MoveDown,
-                    index + 1 >= project_count,
-                ),
-                (
-                    Message::NavProjectMenuShow,
-                    NavProjectMenuAction::Show,
-                    false,
-                ),
-                (
-                    Message::NavProjectMenuRelocate,
-                    NavProjectMenuAction::Relocate,
-                    false,
-                ),
-                (
-                    Message::NavProjectMenuRemove,
-                    NavProjectMenuAction::Remove,
-                    false,
-                ),
-            ] {
-                let root = root.clone();
-                menu = menu.item(
-                    PopupMenuItem::new(language.text(message))
-                        .disabled(disabled)
-                        .on_click(move |_, window, cx| {
-                            let _ = root.update(cx, |this, cx| {
-                                if let Err(error) = this.close_nav_project_menu(window, cx) {
-                                    log::warn!("导航项目菜单关闭失败: {error:?}");
-                                }
-                                this.run_nav_project_menu_action(
-                                    project_id,
-                                    action,
-                                    index,
-                                    project_count,
-                                    window,
-                                    cx,
-                                );
-                            });
-                        }),
-                );
-            }
-            menu
-        });
+        let mut entries = Vec::new();
+        for (message, debug, action, availability) in [
+            (
+                Message::NavProjectMenuRename,
+                "nav-project-menu-rename",
+                NavProjectMenuAction::Rename,
+                MenuAvailability::Available,
+            ),
+            (
+                Message::NavProjectMenuMoveUp,
+                "nav-project-menu-move-up",
+                NavProjectMenuAction::MoveUp,
+                if index == 0 {
+                    MenuAvailability::Unavailable(Message::NavProjectMenuMoveUpDisabled)
+                } else {
+                    MenuAvailability::Available
+                },
+            ),
+            (
+                Message::NavProjectMenuMoveDown,
+                "nav-project-menu-move-down",
+                NavProjectMenuAction::MoveDown,
+                if index + 1 >= project_count {
+                    MenuAvailability::Unavailable(Message::NavProjectMenuMoveDownDisabled)
+                } else {
+                    MenuAvailability::Available
+                },
+            ),
+            (
+                Message::NavProjectMenuShow,
+                "nav-project-menu-show",
+                NavProjectMenuAction::Show,
+                MenuAvailability::Available,
+            ),
+            (
+                Message::NavProjectMenuRelocate,
+                "nav-project-menu-relocate",
+                NavProjectMenuAction::Relocate,
+                MenuAvailability::Available,
+            ),
+            (
+                Message::NavProjectMenuRemove,
+                "nav-project-menu-remove",
+                NavProjectMenuAction::Remove,
+                MenuAvailability::Available,
+            ),
+        ] {
+            let root = root.clone();
+            entries.push(MenuEntry::with_availability(
+                availability,
+                message,
+                debug,
+                move |window, cx| {
+                    let _ = root.update(cx, |this, cx| {
+                        if let Err(error) = this.close_nav_project_menu(window, cx) {
+                            log::warn!("导航项目菜单关闭失败: {error:?}");
+                        }
+                        this.run_nav_project_menu_action(
+                            project_id,
+                            action,
+                            index,
+                            project_count,
+                            window,
+                            cx,
+                        );
+                    });
+                },
+            ));
+        }
+        let menu = menu::build_popup_menu(
+            window,
+            cx,
+            language,
+            &keybinds,
+            MenuSurface::default(),
+            entries,
+        );
         let registration =
             self.focus_manager
                 .register(&menu.focus_handle(cx), trigger, None, true)?;
@@ -816,31 +837,38 @@ impl AppRoot {
         };
         let trigger = self.focus_manager.workspace_token();
         let language = cx.global::<crate::app_shell::config::Settings>().language;
+        let keybinds = self.keybind_config.clone();
         let root = cx.weak_entity();
-        let menu = PopupMenu::build(window, cx, |menu, _, _| {
-            menu.item(
-                PopupMenuItem::new(language.text(Message::NavHistoryMenuDelete)).on_click(
-                    move |_, window, cx| {
-                        let source = source.clone();
-                        let _ = root.update(cx, |this, cx| {
-                            if let Err(error) = this.close_nav_history_menu(window, cx) {
-                                log::warn!("导航历史菜单关闭失败: {error:?}");
-                            }
-                            let Some(index) = this
-                                .agent_history
-                                .iter()
-                                .position(|row| row.source_path == source)
-                            else {
-                                return;
-                            };
-                            if let Err(error) = this.request_nav_history_delete(index, window, cx) {
-                                log::debug!("导航历史删除确认未打开: {error:?}");
-                            }
-                        });
-                    },
-                ),
-            )
-        });
+        let entries = vec![MenuEntry::new(
+            Message::NavHistoryMenuDelete,
+            "nav-history-menu-delete",
+            move |window, cx| {
+                let source = source.clone();
+                let _ = root.update(cx, |this, cx| {
+                    if let Err(error) = this.close_nav_history_menu(window, cx) {
+                        log::warn!("导航历史菜单关闭失败: {error:?}");
+                    }
+                    let Some(index) = this
+                        .agent_history
+                        .iter()
+                        .position(|row| row.source_path == source)
+                    else {
+                        return;
+                    };
+                    if let Err(error) = this.request_nav_history_delete(index, window, cx) {
+                        log::debug!("导航历史删除确认未打开: {error:?}");
+                    }
+                });
+            },
+        )];
+        let menu = menu::build_popup_menu(
+            window,
+            cx,
+            language,
+            &keybinds,
+            MenuSurface::default(),
+            entries,
+        );
         let registration =
             self.focus_manager
                 .register(&menu.focus_handle(cx), trigger, None, true)?;

@@ -24,6 +24,7 @@ pub(crate) fn render_explorer(
     let inline_input = view.explorer_inline_edit_input();
     let scroll_handle = view.explorer_scroll_handle().cloned();
     let multi_selection = view.explorer_multi_selection().cloned().unwrap_or_default();
+    let multi_active = super::super::file_tree_actions::is_multi_selection(&multi_selection);
     let language = cx.global::<crate::app_shell::config::Settings>().language;
     // 行内输入每帧确保持有焦点；焦点丢失由订阅收合草稿。
     if let Some(input) = view.explorer_inline_edit_input() {
@@ -256,7 +257,8 @@ pub(crate) fn render_explorer(
             .filter(|label| *label != 'I');
         let selector = format!("explorer-row-{relative}");
         let editing = inline_target.as_ref() == Some(&row.path);
-        let multi = multi_selection.contains(&row.path);
+        let multi = multi_active
+            && super::super::file_tree_actions::row_is_multi(&multi_selection, &row.path);
         let path = row.path.clone();
         let menu_path = path.clone();
         let tooltip_path = path.as_path().to_string_lossy().replace('\\', "/");

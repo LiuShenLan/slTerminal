@@ -1,25 +1,16 @@
 //! 终端内容右键菜单：复制、粘贴与搜索复用该终端的视图动作。
 
 use gpui::{
-    AnyElement, Context, DismissEvent, Focusable as _, InteractiveElement as _, IntoElement,
+    AnyElement, Context, DismissEvent, Focusable as _, InteractiveElement as _, IntoElement as _,
     ParentElement as _, Pixels, Point, Window, anchored, deferred, div,
 };
-use gpui_component::menu::{PopupMenu, PopupMenuItem};
 use slterm_workspace::TerminalId;
 
 use super::AppRoot;
 use super::commands::AppRootError;
+use super::menu::{self, MenuAvailability, MenuEntry, MenuSurface};
 use crate::app_shell::ui_scale as ui;
 use crate::i18n::Message;
-
-/// 复制项文案：无选区时直接说明禁用原因，不留下无解释的灰项。
-pub(super) fn copy_menu_label(enabled: bool) -> Message {
-    if enabled {
-        Message::TerminalMenuCopy
-    } else {
-        Message::TerminalMenuCopyUnavailable
-    }
-}
 
 impl AppRoot {
     /// 打开终端右键菜单；视图只发位置请求，执行仍回到同一终端实体。
@@ -56,47 +47,60 @@ impl AppRoot {
             .ok_or(AppRootError::MissingPanel)?;
         let copy_enabled = view.read(cx).has_selection();
         let language = cx.global::<crate::app_shell::config::Settings>().language;
+        let keybinds = self.keybind_config.clone();
         let root = cx.weak_entity();
-        let menu = PopupMenu::build(window, cx, |mut menu, _, _| {
-            let copy_root = root.clone();
-            let paste_root = root.clone();
-            let search_root = root.clone();
-            menu = menu
-                .item(
-                    PopupMenuItem::new(language.text(copy_menu_label(copy_enabled)))
-                        .disabled(!copy_enabled)
-                        .on_click(move |_, window, cx| {
-                            let _ = copy_root.update(cx, |root, cx| {
-                                if let Err(error) = root.terminal_context_menu_copy(window, cx) {
-                                    log::warn!("终端菜单复制失败: {error}");
-                                }
-                            });
-                        }),
-                )
-                .item(
-                    PopupMenuItem::new(language.text(Message::TerminalMenuPaste)).on_click(
-                        move |_, window, cx| {
-                            let _ = paste_root.update(cx, |root, cx| {
-                                if let Err(error) = root.terminal_context_menu_paste(window, cx) {
-                                    log::warn!("终端菜单粘贴失败: {error}");
-                                }
-                            });
-                        },
-                    ),
-                )
-                .item(
-                    PopupMenuItem::new(language.text(Message::TerminalMenuSearch)).on_click(
-                        move |_, window, cx| {
-                            let _ = search_root.update(cx, |root, cx| {
-                                if let Err(error) = root.terminal_context_menu_search(window, cx) {
-                                    log::warn!("终端菜单搜索失败: {error}");
-                                }
-                            });
-                        },
-                    ),
-                );
-            menu
-        });
+        let copy_root = root.clone();
+        let paste_root = root.clone();
+        let search_root = root.clone();
+        let copy_availability = if copy_enabled {
+            MenuAvailability::Available
+        } else {
+            MenuAvailability::Unavailable(Message::TerminalMenuCopyDisabledReason)
+        };
+        let entries = vec![
+            MenuEntry::with_availability(
+                copy_availability,
+                Message::TerminalMenuCopy,
+                "terminal-context-menu-copy",
+                move |window, cx| {
+                    let _ = copy_root.update(cx, |root, cx| {
+                        if let Err(error) = root.terminal_context_menu_copy(window, cx) {
+                            log::warn!("终端菜单复制失败: {error}");
+                        }
+                    });
+                },
+            ),
+            MenuEntry::new(
+                Message::TerminalMenuPaste,
+                "terminal-context-menu-paste",
+                move |window, cx| {
+                    let _ = paste_root.update(cx, |root, cx| {
+                        if let Err(error) = root.terminal_context_menu_paste(window, cx) {
+                            log::warn!("终端菜单粘贴失败: {error}");
+                        }
+                    });
+                },
+            ),
+            MenuEntry::new(
+                Message::TerminalMenuSearch,
+                "terminal-context-menu-search",
+                move |window, cx| {
+                    let _ = search_root.update(cx, |root, cx| {
+                        if let Err(error) = root.terminal_context_menu_search(window, cx) {
+                            log::warn!("终端菜单搜索失败: {error}");
+                        }
+                    });
+                },
+            ),
+        ];
+        let menu = menu::build_popup_menu(
+            window,
+            cx,
+            language,
+            &keybinds,
+            MenuSurface::default(),
+            entries,
+        );
         let registration =
             self.focus_manager
                 .register(&menu.focus_handle(cx), trigger, Some(project_id), true)?;

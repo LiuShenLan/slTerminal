@@ -250,6 +250,18 @@ fn verify_terminal_cwd(
     Ok(authorization.resolved_path().canonical_path().clone())
 }
 
+/// 文件树动作上下文：菜单与键盘入口共用同一目标事实与策略输入。
+pub(super) struct ExplorerActionContext {
+    pub(super) project_id: ProjectId,
+    pub(super) root: CanonicalPath,
+    pub(super) path: CanonicalPath,
+    pub(super) kind: FileTreeEntryKind,
+    pub(super) multi: bool,
+    pub(super) targets: Vec<CanonicalPath>,
+    pub(super) directory: Option<CanonicalPath>,
+    pub(super) facts: super::file_tree_actions::FileTreeActionFacts,
+}
+
 /// 单视图运行态；目录读取串行，旧根回执由模型代次拒绝。
 pub(super) struct ExplorerRuntime {
     project: ProjectId,
@@ -598,6 +610,16 @@ impl SideView {
         self.root_handle = Some(root);
     }
 
+    /// 被可用态策略阻断的动作按同一原因投递应用内提示。
+    pub(super) fn notify_action_unavailable(&self, reason: Message, cx: &mut Context<'_, Self>) {
+        let Some(root) = self.root_handle.as_ref().and_then(|root| root.upgrade()) else {
+            return;
+        };
+        root.update(cx, |_root, cx| {
+            super::events::notify_action_unavailable(reason, cx);
+        });
+    }
+
     /// 活跃项目根变化时重建树；持久分区来自唯一 SideViewState。
     pub(super) fn sync_explorer_root(
         &mut self,
@@ -802,6 +824,9 @@ impl SideView {
             }
         }
         self.restore_explorer_pending(cx);
+        if let Some(runtime) = &mut self.explorer {
+            Self::reconcile_explorer_multi_selection(runtime);
+        }
         self.explorer_build_filter_index(cx);
         self.start_explorer_reads(cx);
         cx.notify();
@@ -899,6 +924,7 @@ impl SideView {
         if let Ok(Some(request)) = outcome {
             runtime.pending_reads.push_back(request);
         }
+        Self::reconcile_explorer_multi_selection(runtime);
         self.start_explorer_reads(cx);
         cx.notify();
     }
@@ -915,10 +941,54 @@ impl SideView {
         if runtime.tree.kind_of(path).is_none() {
             return;
         }
-        if !runtime.multi_selection.remove(path) {
+        let removed = runtime.multi_selection.remove(path);
+        if !removed {
             runtime.multi_selection.insert(path.clone());
         }
+        let next_current = if !removed || runtime.multi_selection.is_empty() {
+            path.clone()
+        } else {
+            runtime
+                .ui_rows()
+                .into_iter()
+                .find(|row| runtime.multi_selection.contains(&row.path))
+                .map(|row| row.path)
+                .unwrap_or_else(|| path.clone())
+        };
+        if runtime.tree.select(&next_current).is_ok() {
+            runtime.dirty = true;
+        }
         cx.notify();
+    }
+
+    /// 可见行变化后裁剪多选集合并让当前行始终属于集合。
+    fn reconcile_explorer_multi_selection(runtime: &mut ExplorerRuntime) {
+        if runtime.multi_selection.is_empty() {
+            return;
+        }
+        let visible = runtime.ui_rows();
+        let visible_set = visible
+            .iter()
+            .map(|row| row.path.clone())
+            .collect::<BTreeSet<_>>();
+        runtime
+            .multi_selection
+            .retain(|path| visible_set.contains(path));
+        if runtime.multi_selection.is_empty() {
+            return;
+        }
+        let current_member = runtime
+            .tree
+            .selected()
+            .is_some_and(|selected| runtime.multi_selection.contains(selected));
+        if !current_member
+            && let Some(next) = visible
+                .into_iter()
+                .find(|row| runtime.multi_selection.contains(&row.path))
+        {
+            let _ = runtime.tree.select(&next.path);
+            runtime.dirty = true;
+        }
     }
 
     pub(super) fn explorer_scroll_handle(&self) -> Option<&gpui::ScrollHandle> {
@@ -1287,17 +1357,20 @@ impl SideView {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        let multi = self
-            .explorer
-            .as_ref()
-            .is_some_and(|runtime| !runtime.multi_selection.is_empty());
-        if multi {
-            return;
-        }
-        let Some(path) = self.explorer_selected().cloned() else {
+        let Some(context) = self.explorer_action_context(cx) else {
             return;
         };
-        self.explorer_activate_at(&path, window, cx);
+        if let super::menu::MenuAvailability::Unavailable(reason) =
+            super::file_tree_actions::action_availability(
+                super::file_tree_actions::FileTreeScope::Explorer,
+                super::file_tree_actions::FileTreeAction::Activate,
+                context.facts,
+            )
+        {
+            self.notify_action_unavailable(reason, cx);
+            return;
+        }
+        self.explorer_activate_at(&context.path, window, cx);
     }
 
     /// 双击文件：收敛多选到被双击行后走统一打开路由。
@@ -1320,6 +1393,25 @@ impl SideView {
         mode: slterm_sidebar::FileClipboardMode,
         cx: &mut Context<'_, Self>,
     ) {
+        let Some(context) = self.explorer_action_context(cx) else {
+            return;
+        };
+        let action = match mode {
+            slterm_sidebar::FileClipboardMode::Copy => {
+                super::file_tree_actions::FileTreeAction::Copy
+            }
+            slterm_sidebar::FileClipboardMode::Cut => super::file_tree_actions::FileTreeAction::Cut,
+        };
+        if let super::menu::MenuAvailability::Unavailable(reason) =
+            super::file_tree_actions::action_availability(
+                super::file_tree_actions::FileTreeScope::Explorer,
+                action,
+                context.facts,
+            )
+        {
+            self.notify_action_unavailable(reason, cx);
+            return;
+        }
         let Some(runtime) = &self.explorer else {
             return;
         };
@@ -1353,34 +1445,26 @@ impl SideView {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        let Some(runtime) = &self.explorer else {
+        let Some(context) = self.explorer_action_context(cx) else {
             return;
         };
-        let Some(selected) = runtime.tree.selected().cloned() else {
-            return;
-        };
-        let directory = if runtime
-            .tree
-            .kind_of(&selected)
-            .is_some_and(|kind| kind.is_directory())
+        if let super::menu::MenuAvailability::Unavailable(reason) =
+            super::file_tree_actions::action_availability(
+                super::file_tree_actions::FileTreeScope::Explorer,
+                super::file_tree_actions::FileTreeAction::Paste,
+                context.facts,
+            )
         {
-            selected
-        } else {
-            let Some(parent) = selected
-                .as_path()
-                .parent()
-                .and_then(|parent| CanonicalPath::new(parent.to_path_buf()).ok())
-            else {
-                return;
-            };
-            parent
+            self.notify_action_unavailable(reason, cx);
+            return;
+        }
+        let Some(directory) = context.directory else {
+            return;
         };
-        let root = runtime.tree.root_path().clone();
-        let project_id = runtime.project;
         self.dispatch_explorer_intent(
             ExplorerIntent::PasteEntries {
-                project_id,
-                root,
+                project_id: context.project_id,
+                root: context.root,
                 directory,
             },
             window,
@@ -1388,17 +1472,33 @@ impl SideView {
         );
     }
 
-    /// Ctrl+A：把全部可见行纳入多选；当前行保持不变。
+    /// Ctrl+A：把全部可见行纳入多选；当前行必须属于集合。
     pub(super) fn explorer_select_all_visible(&mut self, cx: &mut Context<'_, Self>) {
         let Some(runtime) = &mut self.explorer else {
             return;
         };
-        runtime.multi_selection = runtime
+        let visible = runtime.ui_rows();
+        let selection = visible
+            .iter()
+            .map(|row| row.path.clone())
+            .collect::<BTreeSet<_>>();
+        let current = runtime
             .tree
-            .visible_rows()
-            .into_iter()
-            .map(|row| row.path)
-            .collect();
+            .selected()
+            .filter(|selected| selection.contains(*selected))
+            .cloned()
+            .or_else(|| {
+                visible
+                    .iter()
+                    .find(|row| selection.contains(&row.path))
+                    .map(|row| row.path.clone())
+            });
+        runtime.multi_selection = selection;
+        if let Some(current) = current
+            && runtime.tree.select(&current).is_ok()
+        {
+            runtime.dirty = true;
+        }
         cx.notify();
     }
 
@@ -1446,13 +1546,20 @@ impl SideView {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        let Some(runtime) = &self.explorer else {
+        let Some(context) = self.explorer_action_context(cx) else {
             return;
         };
-        let Some(path) = runtime.tree.selected().cloned() else {
+        if let super::menu::MenuAvailability::Unavailable(reason) =
+            super::file_tree_actions::action_availability(
+                super::file_tree_actions::FileTreeScope::Explorer,
+                super::file_tree_actions::FileTreeAction::Rename,
+                context.facts,
+            )
+        {
+            self.notify_action_unavailable(reason, cx);
             return;
-        };
-        self.explorer_begin_inline_edit(&path, window, cx);
+        }
+        self.explorer_begin_inline_edit(&context.path, window, cx);
     }
 
     /// 显式提交才产生文件操作意图；非法名称保留输入并显示封闭提示。

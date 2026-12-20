@@ -14,19 +14,80 @@ fn open_terminal_menu(window: &mut VisualTestContext) -> gpui::Bounds<gpui::Pixe
     bounds
 }
 
-/// 复制项文案随选区状态变化：无选区时直接说明原因。
-#[test]
-fn copy_menu_label_explains_missing_selection() {
-    use crate::i18n::Message;
+/// 终端内容菜单复制项统一文案：无选区禁用并显示原因，有选区可用并复制。
+#[gpui::test]
+fn terminal_copy_menu_uses_reason_only_without_selection(cx: &mut TestAppContext) {
+    use slterm_terminal::index::{Column, Line, Point as TermPoint, Side};
+    use slterm_terminal::selection::{Selection, SelectionType};
 
-    assert_eq!(
-        super::super::terminal_context_menu::copy_menu_label(true),
-        Message::TerminalMenuCopy
+    let (root, mut window, _state) = open_root(cx);
+    add_project(&root, &mut window, PROJECT_A, "D:/work/a");
+    new_terminal(&root, &mut window, PROJECT_A, GROUP_A, TERMINAL_A);
+    let view = root.read_with(cx, |root, cx| {
+        root.terminal_panel(project_id(PROJECT_A), terminal_id(TERMINAL_A), cx)
+            .expect("终端视图必须存在")
+            .1
+    });
+    window.update(|_window, cx| {
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string("sentinel".to_owned()));
+    });
+    open_terminal_menu(&mut window);
+    assert!(
+        window.debug_bounds("terminal-context-menu-copy").is_some(),
+        "复制项必须保留原有调试选择器"
     );
-    assert_eq!(
-        super::super::terminal_context_menu::copy_menu_label(false),
-        Message::TerminalMenuCopyUnavailable
+    assert!(
+        window
+            .debug_bounds("terminal-context-menu-copy-reason")
+            .is_some(),
+        "无选区时复制项必须禁用并显示原因"
     );
+    assert!(
+        window
+            .debug_bounds("terminal-context-menu-paste-reason")
+            .is_none(),
+        "粘贴项保持可用且不显示原因"
+    );
+    click_copy_menu_item(&mut window);
+    assert_eq!(
+        window.update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text())),
+        Some("sentinel".to_owned()),
+        "禁用复制项不得改写系统剪贴板"
+    );
+    window.simulate_keystrokes("escape");
+    draw_frame(&mut window);
+
+    view.update(cx, |view, _| {
+        view.feed_test_bytes(b"hello");
+        let mut selection = Selection::new(
+            SelectionType::Simple,
+            TermPoint::new(Line(0), Column(0)),
+            Side::Left,
+        );
+        selection.update(TermPoint::new(Line(0), Column(4)), Side::Right);
+        view.set_test_selection(selection);
+    });
+    open_terminal_menu(&mut window);
+    assert!(
+        window
+            .debug_bounds("terminal-context-menu-copy-reason")
+            .is_none(),
+        "有选区时复制项不得渲染禁用原因"
+    );
+    click_copy_menu_item(&mut window);
+    assert_eq!(
+        window.update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text())),
+        Some("hello".to_owned()),
+        "启用复制项必须复制当前选区"
+    );
+}
+
+fn click_copy_menu_item(window: &mut VisualTestContext) {
+    let copy = window
+        .debug_bounds("terminal-context-menu-copy")
+        .expect("复制项必须渲染");
+    window.simulate_click(copy.center(), Modifiers::default());
+    draw_frame(window);
 }
 
 #[gpui::test]

@@ -4,23 +4,19 @@ use crate::app_shell::ui_scale as ui;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, Context, DismissEvent, Focusable as _, Hsla, InteractiveElement as _, IntoElement,
-    MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement as _, Point, SharedString,
+    MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement as _, Point,
     StatefulInteractiveElement as _, StyleRefinement, Styled as _, WeakEntity, Window, anchored,
     deferred, div, point, px,
 };
-use gpui_component::{
-    ActiveTheme as _, Icon, IconName,
-    menu::{PopupMenu, PopupMenuItem},
-};
+use gpui_component::{ActiveTheme as _, Icon, IconName};
 use slterm_sidebar::{ButtonMovement, ButtonPlacement, SideSlot, SidebarState, SidebarTransition};
 use slterm_workspace::SideViewId;
 
 use crate::app_shell::theme::SidebarColors as _;
-use crate::i18n::{Message, UiLanguage};
+use crate::i18n::Message;
 
 use super::command_registry::{CommandId, CommandParameters, CommandSource, CommandTarget};
-use super::keybind_config::KeybindConfig;
-use super::menu_shortcuts::shortcut_label;
+use super::menu::{self, MenuAvailability, MenuEntry, MenuSurface};
 pub(super) use super::sidebar_drag::SideButtonDropTarget;
 use super::sidebar_drag::{
     SideButtonDragGeometry, effective_ratio, side_button_drop_target, side_button_insertion_y,
@@ -330,14 +326,17 @@ impl AppRoot {
         Ok(())
     }
 
-    fn side_button_menu_item(
+    fn side_button_menu_entry(
         root: &WeakEntity<Self>,
-        label: SharedString,
+        message: Message,
+        debug: &'static str,
         view: SideViewId,
         command: SideButtonCommand,
-    ) -> PopupMenuItem {
+        availability: MenuAvailability,
+    ) -> MenuEntry {
         let root = root.clone();
-        PopupMenuItem::new(label).on_click(move |_, window, cx| {
+        let id = side_button_command_parts(command).0;
+        MenuEntry::with_availability(availability, message, debug, move |window, cx| {
             let _ = root.update(cx, |this, cx| {
                 let (id, parameters) = side_button_command_parts(command);
                 if let Err(error) = this.execute_command(
@@ -352,74 +351,105 @@ impl AppRoot {
                 }
             });
         })
+        .shortcut(id)
     }
 
     fn build_side_button_menu(
-        mut menu: PopupMenu,
         view: SideViewId,
         target_slot: SideSlot,
         has_hidden: bool,
+        at_top: bool,
+        at_bottom: bool,
         root: WeakEntity<Self>,
-        language: UiLanguage,
-        keybinds: &KeybindConfig,
-    ) -> PopupMenu {
+    ) -> Vec<MenuEntry> {
         let move_message = match target_slot {
             SideSlot::Upper => Message::SidebarButtonMoveUpper,
             SideSlot::Lower => Message::SidebarButtonMoveLower,
         };
-        for (message, command) in [
+        let mut entries = Vec::new();
+        for (message, debug, command, availability) in [
             (
                 Message::SidebarButtonMoveUp,
+                "app-root-side-button-menu-move-up",
                 SideButtonCommand::Reorder(ButtonMovement::Up),
+                if at_top {
+                    MenuAvailability::Unavailable(Message::SidebarButtonMoveUpDisabled)
+                } else {
+                    MenuAvailability::Available
+                },
             ),
             (
                 Message::SidebarButtonMoveDown,
+                "app-root-side-button-menu-move-down",
                 SideButtonCommand::Reorder(ButtonMovement::Down),
+                if at_bottom {
+                    MenuAvailability::Unavailable(Message::SidebarButtonMoveDownDisabled)
+                } else {
+                    MenuAvailability::Available
+                },
             ),
             (
                 Message::SidebarButtonMoveTop,
+                "app-root-side-button-menu-move-top",
                 SideButtonCommand::Reorder(ButtonMovement::Top),
+                if at_top {
+                    MenuAvailability::Unavailable(Message::SidebarButtonMoveUpDisabled)
+                } else {
+                    MenuAvailability::Available
+                },
             ),
             (
                 Message::SidebarButtonMoveBottom,
+                "app-root-side-button-menu-move-bottom",
                 SideButtonCommand::Reorder(ButtonMovement::Bottom),
+                if at_bottom {
+                    MenuAvailability::Unavailable(Message::SidebarButtonMoveDownDisabled)
+                } else {
+                    MenuAvailability::Available
+                },
             ),
-            (move_message, SideButtonCommand::MoveToOtherSlot),
-            (Message::SidebarButtonRemove, SideButtonCommand::Hide),
+            (
+                move_message,
+                "app-root-side-button-menu-move-other-slot",
+                SideButtonCommand::MoveToOtherSlot,
+                MenuAvailability::Available,
+            ),
+            (
+                Message::SidebarButtonRemove,
+                "app-root-side-button-menu-remove",
+                SideButtonCommand::Hide,
+                MenuAvailability::Available,
+            ),
         ] {
-            let label = shortcut_label(
-                language,
-                message,
-                keybinds,
-                side_button_command_parts(command).0,
-            );
-            menu = menu.item(Self::side_button_menu_item(&root, label, view, command));
-        }
-        let mut menu = menu.separator().item(Self::side_button_menu_item(
-            &root,
-            shortcut_label(
-                language,
-                Message::SidebarButtonResetOrder,
-                keybinds,
-                CommandId::ResetSideButtonOrder,
-            ),
-            view,
-            SideButtonCommand::ResetOrder,
-        ));
-        if has_hidden {
-            menu = menu.item(Self::side_button_menu_item(
+            entries.push(Self::side_button_menu_entry(
                 &root,
-                shortcut_label(
-                    language,
-                    Message::SidebarButtonRestoreRemoved,
-                    keybinds,
-                    CommandId::RestoreHiddenSideButtons,
-                ),
+                message,
+                debug,
                 view,
-                SideButtonCommand::RestoreHidden,
+                command,
+                availability,
             ));
         }
-        menu
+        entries.push(MenuEntry::separator());
+        entries.push(Self::side_button_menu_entry(
+            &root,
+            Message::SidebarButtonResetOrder,
+            "app-root-side-button-menu-reset-order",
+            view,
+            SideButtonCommand::ResetOrder,
+            MenuAvailability::Available,
+        ));
+        if has_hidden {
+            entries.push(Self::side_button_menu_entry(
+                &root,
+                Message::SidebarButtonRestoreRemoved,
+                "app-root-side-button-menu-restore-removed",
+                view,
+                SideButtonCommand::RestoreHidden,
+                MenuAvailability::Available,
+            ));
+        }
+        entries
     }
 
     /// 键盘与右键共用同一个菜单实体和收合订阅。
@@ -436,7 +466,11 @@ impl AppRoot {
         self.focus_side_button(view, window, cx)?;
         let button = &self.side_buttons[&view];
         let trigger = button.registration.token();
-        let target_slot = match self.side_views.state().button_slot(view) {
+        let slot = self.side_views.state().button_slot(view);
+        let buttons = self.side_views.state().buttons(slot);
+        let at_top = buttons.first() == Some(&view);
+        let at_bottom = buttons.last() == Some(&view);
+        let target_slot = match slot {
             SideSlot::Upper => SideSlot::Lower,
             SideSlot::Lower => SideSlot::Upper,
         };
@@ -444,17 +478,16 @@ impl AppRoot {
         let has_hidden = self.side_views.state().has_hidden_buttons();
         let root = cx.weak_entity();
         let keybinds = self.keybind_config.clone();
-        let menu = PopupMenu::build(window, cx, |menu, _, _| {
-            Self::build_side_button_menu(
-                menu,
-                view,
-                target_slot,
-                has_hidden,
-                root,
-                language,
-                &keybinds,
-            )
-        });
+        let entries =
+            Self::build_side_button_menu(view, target_slot, has_hidden, at_top, at_bottom, root);
+        let menu = menu::build_popup_menu(
+            window,
+            cx,
+            language,
+            &keybinds,
+            MenuSurface::default(),
+            entries,
+        );
         let registration =
             self.focus_manager
                 .register(&menu.focus_handle(cx), trigger, None, true)?;
@@ -500,13 +533,14 @@ impl AppRoot {
         Ok(())
     }
 
-    fn settings_menu_item(
+    fn settings_menu_entry(
         root: &WeakEntity<Self>,
-        label: SharedString,
+        message: Message,
+        debug: &'static str,
         command: CommandId,
-    ) -> PopupMenuItem {
+    ) -> MenuEntry {
         let root = root.clone();
-        PopupMenuItem::new(label).on_click(move |_, window, cx| {
+        MenuEntry::new(message, debug, move |window, cx| {
             let _ = root.update(cx, |this, cx| {
                 if let Err(error) = this.execute_command(
                     command,
@@ -520,6 +554,7 @@ impl AppRoot {
                 }
             });
         })
+        .shortcut(command)
     }
 
     /// 固定设置按钮右键菜单：恢复已移除入口与重置可见入口顺序。
@@ -539,34 +574,31 @@ impl AppRoot {
         let has_visible = !self.side_views.state().visible_buttons().is_empty();
         let root = cx.weak_entity();
         let keybinds = self.keybind_config.clone();
-        let menu = PopupMenu::build(window, cx, |menu, _, _| {
-            let mut menu = menu;
-            if has_hidden {
-                menu = menu.item(Self::settings_menu_item(
-                    &root,
-                    shortcut_label(
-                        language,
-                        Message::SidebarOrganizationRestore,
-                        &keybinds,
-                        CommandId::RestoreHiddenSideButtons,
-                    ),
-                    CommandId::RestoreHiddenSideButtons,
-                ));
-            }
-            if has_visible {
-                menu = menu.item(Self::settings_menu_item(
-                    &root,
-                    shortcut_label(
-                        language,
-                        Message::SidebarOrganizationReset,
-                        &keybinds,
-                        CommandId::ResetSideButtonOrder,
-                    ),
-                    CommandId::ResetSideButtonOrder,
-                ));
-            }
-            menu
-        });
+        let mut entries = Vec::new();
+        if has_hidden {
+            entries.push(Self::settings_menu_entry(
+                &root,
+                Message::SidebarOrganizationRestore,
+                "app-root-settings-menu-restore",
+                CommandId::RestoreHiddenSideButtons,
+            ));
+        }
+        if has_visible {
+            entries.push(Self::settings_menu_entry(
+                &root,
+                Message::SidebarOrganizationReset,
+                "app-root-settings-menu-reset",
+                CommandId::ResetSideButtonOrder,
+            ));
+        }
+        let menu = menu::build_popup_menu(
+            window,
+            cx,
+            language,
+            &keybinds,
+            MenuSurface::default(),
+            entries,
+        );
         let registration =
             self.focus_manager
                 .register(&menu.focus_handle(cx), trigger, None, true)?;

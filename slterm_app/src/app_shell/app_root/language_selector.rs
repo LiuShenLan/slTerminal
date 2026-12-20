@@ -5,13 +5,14 @@ use gpui::{
     AnyElement, Context, DismissEvent, Entity, Focusable as _, InteractiveElement as _,
     IntoElement, ParentElement as _, Pixels, Point, Subscription, Window, anchored, deferred, div,
 };
-use gpui_component::menu::{PopupMenu, PopupMenuItem};
+use gpui_component::menu::PopupMenu;
 use slterm_document::LanguageId;
 use slterm_workspace::{ProjectId, ViewKey};
 
 use super::AppRoot;
 use super::commands::AppRootError;
 use super::focus_manager::{FocusError, FocusRegistration};
+use super::menu::{self, MenuEntry, MenuSurface};
 use crate::app_shell::text_view::DocumentTextView;
 use crate::i18n::Message;
 
@@ -47,44 +48,48 @@ impl AppRoot {
             .map(FocusRegistration::token)
             .ok_or(AppRootError::MissingPanel)?;
         let selected = view.read(cx).language_override();
-        let automatic_label = cx
-            .global::<crate::app_shell::config::Settings>()
-            .language
-            .text(Message::EditorLanguageAuto)
-            .to_owned();
+        let language = cx.global::<crate::app_shell::config::Settings>().language;
+        let automatic_label = language.text(Message::EditorLanguageAuto).to_owned();
+        let keybinds = self.keybind_config.clone();
         let root = cx.weak_entity();
-        let menu = PopupMenu::build(window, cx, |mut menu, _, _| {
-            menu = menu.scrollable(true);
-            for language_override in
-                std::iter::once(None).chain(LanguageId::ALL.into_iter().map(Some))
-            {
+        let entries = std::iter::once(None)
+            .chain(LanguageId::ALL.into_iter().map(Some))
+            .map(|language_override| {
+                let debug = language_override.map_or_else(
+                    || "app-root-language-menu-item-auto".to_owned(),
+                    |language| format!("app-root-language-menu-item-{}", language.as_str()),
+                );
                 let label = language_override
                     .map(|language| language.as_str().to_owned())
                     .unwrap_or_else(|| automatic_label.clone());
                 let root = root.clone();
                 let view = view.clone();
                 let view_key = view_key.clone();
-                menu = menu.item(
-                    PopupMenuItem::new(label)
-                        .checked(selected == language_override)
-                        .on_click(move |_, window, cx| {
-                            let _ = root.update(cx, |root, cx| {
-                                if let Err(error) = root.select_language_override(
-                                    project_id,
-                                    view_key.clone(),
-                                    view.clone(),
-                                    language_override,
-                                    window,
-                                    cx,
-                                ) {
-                                    log::warn!("选择 Editor 语言失败: {error}");
-                                }
-                            });
-                        }),
-                );
-            }
-            menu
-        });
+                MenuEntry::new(label, debug, move |window, cx| {
+                    let _ = root.update(cx, |root, cx| {
+                        if let Err(error) = root.select_language_override(
+                            project_id,
+                            view_key.clone(),
+                            view.clone(),
+                            language_override,
+                            window,
+                            cx,
+                        ) {
+                            log::warn!("选择 Editor 语言失败: {error}");
+                        }
+                    });
+                })
+                .checked(selected == language_override)
+            })
+            .collect();
+        let menu = menu::build_popup_menu(
+            window,
+            cx,
+            language,
+            &keybinds,
+            MenuSurface::default().scrollable(),
+            entries,
+        );
         let registration =
             self.focus_manager
                 .register(&menu.focus_handle(cx), trigger, Some(project_id), true)?;

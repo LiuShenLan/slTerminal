@@ -641,6 +641,22 @@ pub(crate) fn notify_file_operation_busy(cx: &mut App) {
     );
 }
 
+/// 菜单/键盘动作命中不可用原因：按同一 typed 文案投递应用内提示。
+pub(crate) fn notify_action_unavailable(reason: crate::i18n::Message, cx: &mut App) {
+    if reason == crate::i18n::Message::SidebarFileOperationBusy {
+        notify_file_operation_busy(cx);
+        return;
+    }
+    let language = cx.global::<crate::app_shell::config::Settings>().language;
+    crate::notify::deliver_process_alert(
+        &crate::notify::Notification::ProcessAlert {
+            text: language.text(reason).to_owned(),
+            severity: crate::notify::AlertSeverity::Warning,
+        },
+        cx,
+    );
+}
+
 /// 导入文件没有任何可应用字段：明确告知，不静默返回。
 pub(crate) fn notify_settings_no_changes(cx: &mut App) {
     let language = cx.global::<crate::app_shell::config::Settings>().language;

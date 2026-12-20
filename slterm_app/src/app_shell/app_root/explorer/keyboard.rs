@@ -24,6 +24,7 @@ impl SideView {
         if runtime.tree.select_known(path).is_err() {
             return false;
         }
+        runtime.multi_selection.clear();
         runtime.dirty = true;
         let row_height = crate::app_shell::ui_scale::px(EXPLORER_ROW_HEIGHT_PX).as_f32();
         let viewport = f32::from(runtime.scroll_handle.bounds().size.height);

@@ -1380,6 +1380,74 @@ fn nav_project_menu_moves_project_between_neighbors(cx: &mut TestAppContext) {
     );
 }
 
+/// 项目菜单边界移动项禁用并显示原因；其余动作保持可用且不显示原因。
+#[gpui::test]
+fn nav_project_menu_boundary_moves_show_reasons_only_when_disabled(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let a = temp.path().join("a");
+    let b = temp.path().join("b");
+    std::fs::create_dir_all(&a).unwrap();
+    std::fs::create_dir_all(&b).unwrap();
+    let (root, mut window, _) = open_root(cx);
+    add_project(&root, &mut window, PROJECT_A, a.to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_B, b.to_str().unwrap());
+    open_nav(&root, &mut window, cx);
+    draw_frame(&mut window);
+
+    let first = window.debug_bounds("nav-project-0").unwrap();
+    window.simulate_mouse_down(first.center(), MouseButton::Right, Modifiers::default());
+    window.simulate_mouse_up(first.center(), MouseButton::Right, Modifiers::default());
+    draw_frame(&mut window);
+    assert!(
+        window
+            .debug_bounds("nav-project-menu-move-up-reason")
+            .is_some(),
+        "首个项目上移必须禁用并显示原因"
+    );
+    assert!(
+        window
+            .debug_bounds("nav-project-menu-move-down-reason")
+            .is_none(),
+        "非末个项目下移保持可用且不显示原因"
+    );
+    for selector in [
+        "nav-project-menu-rename",
+        "nav-project-menu-move-down",
+        "nav-project-menu-show",
+        "nav-project-menu-relocate",
+        "nav-project-menu-remove",
+    ] {
+        assert!(
+            window.debug_bounds(selector).is_some(),
+            "菜单项必须渲染: {selector}"
+        );
+        let reason: &'static str = Box::leak(format!("{selector}-reason").into_boxed_str());
+        assert!(
+            window.debug_bounds(reason).is_none(),
+            "启用项不得渲染禁用原因: {reason}"
+        );
+    }
+    window.simulate_keystrokes("escape");
+    draw_frame(&mut window);
+
+    let second = window.debug_bounds("nav-project-1").unwrap();
+    window.simulate_mouse_down(second.center(), MouseButton::Right, Modifiers::default());
+    window.simulate_mouse_up(second.center(), MouseButton::Right, Modifiers::default());
+    draw_frame(&mut window);
+    assert!(
+        window
+            .debug_bounds("nav-project-menu-move-up-reason")
+            .is_none(),
+        "非首个项目上移保持可用且不显示原因"
+    );
+    assert!(
+        window
+            .debug_bounds("nav-project-menu-move-down-reason")
+            .is_some(),
+        "末个项目下移必须禁用并显示原因"
+    );
+}
+
 /// 历史归属按项目快照代次实时派生：重命名与移除无需重扫即生效。
 #[test]
 fn agent_history_attribution_tracks_project_changes_by_generation() {

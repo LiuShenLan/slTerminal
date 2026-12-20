@@ -210,6 +210,30 @@ fn right_click_tab_menu_offers_reconnect_only_for_exited_terminals(cx: &mut Test
         );
     });
     assert!(window.debug_bounds("app-root-tab-context-menu").is_some());
+    assert!(
+        window
+            .debug_bounds("app-root-tab-context-menu-reconnect")
+            .is_some(),
+        "页签菜单必须暴露重连项"
+    );
+    assert!(
+        window
+            .debug_bounds("app-root-tab-context-menu-reconnect-reason")
+            .is_some(),
+        "未退出终端必须显示重连禁用原因"
+    );
+    assert!(
+        window
+            .debug_bounds("app-root-tab-context-menu-rename")
+            .is_some(),
+        "页签菜单必须暴露重命名项"
+    );
+    assert!(
+        window
+            .debug_bounds("app-root-tab-context-menu-rename-reason")
+            .is_none(),
+        "重命名项保持可用且不显示原因"
+    );
     window.update(|window, cx| {
         root.update(cx, |root, cx| root.close_tab_context_menu(window, cx))
             .unwrap();
@@ -220,6 +244,12 @@ fn right_click_tab_menu_offers_reconnect_only_for_exited_terminals(cx: &mut Test
     window.simulate_mouse_down(tab.center(), MouseButton::Right, Modifiers::default());
     window.simulate_mouse_up(tab.center(), MouseButton::Right, Modifiers::default());
     draw_frame(&mut window);
+    assert!(
+        window
+            .debug_bounds("app-root-tab-context-menu-reconnect-reason")
+            .is_none(),
+        "已退出终端重连项不得渲染禁用原因"
+    );
     root.read_with(cx, |root, _| {
         let menu = root
             .tab_context_menu
