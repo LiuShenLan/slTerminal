@@ -485,7 +485,7 @@ fn diagnostic_message(failure: &StartupFailure, language: UiLanguage) -> String 
     }
 }
 
-/// 诊断初始化不得读取并修复设置，也不得进入壁纸或终端后台链。
+/// 诊断初始化不得读取并修复设置，也不得进入终端后台链。
 fn init_diagnostic(cx: &mut App) {
     super::register_bundled_fonts(cx);
     gpui_component::init(cx);
@@ -765,7 +765,6 @@ mod tests {
         for forbidden in [
             "Settings::load",
             "apply_dark_theme",
-            "wallpaper",
             "gpui_terminal::init",
             "app_root::keymap",
         ] {

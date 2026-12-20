@@ -5,10 +5,8 @@
 
 use std::path::{Path, PathBuf};
 
-use slterm_settings::BlurMode;
 use slterm_settings::json::Value;
 
-use crate::platform::material::BlurSupport;
 use crate::platform::startup::{self, LoginStartState};
 
 /// application 访问 Windows 集成能力的唯一端口。
@@ -40,9 +38,6 @@ pub(crate) trait WindowsIntegration: Send + Sync {
 
     /// 写入开机启动项；失败原样上抛。
     fn set_login_start(&self, enabled: bool) -> std::io::Result<()>;
-
-    /// 窗口材质在当前系统的实际形态；不支持时设置页禁用并说明。
-    fn blur_support(&self, mode: BlurMode) -> BlurSupport;
 
     /// 任务栏进度；无原生窗口句柄时静默跳过。
     fn set_taskbar_progress(&self, hwnd: Option<isize>, progress: crate::taskbar::TaskProgress);
@@ -161,10 +156,6 @@ pub(crate) enum IntegrationNote {
     LoginStartEnabledButOff,
     /// 托盘不可用：静默驻留会回退为显示窗口。
     TrayUnavailable,
-    /// 材质在当前系统以经典模糊近似。
-    BlurFallback,
-    /// 材质在当前系统不生效：档位已禁用。
-    BlurUnsupported,
 }
 
 /// 按设置字段的当前值与端口事实生成说明；一致或无关字段返回 None。
@@ -196,31 +187,8 @@ pub(crate) fn settings_note(
         "silent_start" | "tray" if setting_enabled && !windows.tray_available() => {
             Some(IntegrationNote::TrayUnavailable)
         }
-        "blur" => {
-            let mode = match setting {
-                Some(Value::String(value)) => BlurMode::from_settings(value)?,
-                _ => BlurMode::None,
-            };
-            match windows.blur_support(mode) {
-                BlurSupport::Native => None,
-                BlurSupport::BlurredFallback => Some(IntegrationNote::BlurFallback),
-                BlurSupport::NoneFallback => Some(IntegrationNote::BlurUnsupported),
-            }
-        }
         _ => None,
     }
-}
-
-/// 设置页选项是否可选：不支持的材质档位明确禁用，不宣称静默生效。
-pub(crate) fn choice_is_selectable(
-    key: &str,
-    option: &str,
-    windows: &dyn WindowsIntegration,
-) -> bool {
-    if key != "blur" {
-        return true;
-    }
-    BlurMode::from_settings(option).is_none_or(|mode| windows.blur_support(mode).is_selectable())
 }
 
 /// 生产实现：委托托盘与登录启动平台模块。
@@ -241,10 +209,6 @@ impl WindowsIntegration for SystemWindowsIntegration {
 
     fn set_login_start(&self, enabled: bool) -> std::io::Result<()> {
         startup::set_launch_at_login(enabled)
-    }
-
-    fn blur_support(&self, mode: BlurMode) -> BlurSupport {
-        crate::platform::material::blur_support(mode)
     }
 
     fn set_taskbar_progress(&self, hwnd: Option<isize>, progress: crate::taskbar::TaskProgress) {
@@ -438,42 +402,6 @@ mod tests {
         );
     }
 
-    /// 材质档位不支持时给出回退/禁用说明，选项明确不可选。
-    #[test]
-    fn blur_notes_follow_the_material_capability() {
-        let windows = FakeWindowsIntegration::default();
-        let mica = Value::String("mica".to_owned());
-        assert_eq!(settings_note("blur", Some(&mica), &windows), None);
-        assert!(choice_is_selectable("blur", "mica", &windows));
-
-        windows.set_blur_support(BlurSupport::BlurredFallback);
-        assert_eq!(
-            settings_note("blur", Some(&mica), &windows),
-            Some(IntegrationNote::BlurFallback)
-        );
-        assert!(
-            choice_is_selectable("blur", "mica", &windows),
-            "经典模糊仍可选"
-        );
-
-        windows.set_blur_support(BlurSupport::NoneFallback);
-        assert_eq!(
-            settings_note("blur", Some(&mica), &windows),
-            Some(IntegrationNote::BlurUnsupported)
-        );
-        assert!(
-            !choice_is_selectable("blur", "mica", &windows),
-            "不支持档位必须禁用"
-        );
-        assert!(choice_is_selectable("blur", "none", &windows));
-        assert!(choice_is_selectable("blur", "aero", &windows));
-        assert!(choice_is_selectable("font_size", "mica", &windows));
-
-        // 当前选择为 none 时无说明。
-        let none = Value::String("none".to_owned());
-        assert_eq!(settings_note("blur", Some(&none), &windows), None);
-    }
-
     /// 设置值与真实端口写入分离：写入失败原样上抛，不吞掉也不改实际状态。
     #[test]
     fn login_start_write_reports_failures_without_faking_the_state() {
@@ -503,7 +431,6 @@ struct FakeState {
     tray_enabled: bool,
     login_start: Option<LoginStartState>,
     fail_writes: bool,
-    blur_support: BlurSupport,
     taskbar_progress: Vec<crate::taskbar::TaskProgress>,
     window_icon_calls: Vec<Option<isize>>,
     save_target: Option<PathBuf>,
@@ -523,7 +450,6 @@ impl Default for FakeState {
             tray_enabled: false,
             login_start: None,
             fail_writes: false,
-            blur_support: BlurSupport::Native,
             taskbar_progress: Vec::new(),
             window_icon_calls: Vec::new(),
             save_target: None,
@@ -540,11 +466,6 @@ impl Default for FakeState {
 impl FakeWindowsIntegration {
     pub(crate) fn set_tray_available(&self, available: bool) {
         self.lock().tray_available = available;
-    }
-
-    /// 覆盖依赖系统 backdrop 的档位形态；None/Aero 始终原生可用。
-    pub(crate) fn set_blur_support(&self, support: BlurSupport) {
-        self.lock().blur_support = support;
     }
 
     /// 取走已投递的任务栏进度序列。
@@ -654,13 +575,6 @@ impl WindowsIntegration for FakeWindowsIntegration {
             LoginStartState::Disabled
         });
         Ok(())
-    }
-
-    fn blur_support(&self, mode: BlurMode) -> BlurSupport {
-        if matches!(mode, BlurMode::None | BlurMode::Aero) {
-            return BlurSupport::Native;
-        }
-        self.lock().blur_support
     }
 
     fn set_taskbar_progress(&self, _hwnd: Option<isize>, progress: crate::taskbar::TaskProgress) {

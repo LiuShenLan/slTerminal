@@ -79,11 +79,8 @@ pub(crate) fn workspace_window_options(
         window_min_size: Some(effective_min),
         titlebar: Some(TitleBar::title_bar_options()),
         app_id: Some(brand::WINDOWS_APP_ID.to_owned()),
-        // 首帧即平台 backdrop:Mica/MicaAlt/Acrylic(22H2+)
-        // 走系统 backdrop 通道,其中 Acrylic 由壳侧改写为 TRANSIENTWINDOW;
-        // Aero 与旧系统 Acrylic 走 Blurred;None 也保留透明交换链——GPUI
-        // Windows 渲染器按枚举选清屏 alpha,Opaque 会盖死透明度与材质。
-        window_background: crate::app_shell::wallpaper::initial_background_appearance(cx),
+        // 固定暗色不透明窗口：无背景材质、透明度与壁纸配置。
+        window_background: gpui::WindowBackgroundAppearance::Opaque,
         focus,
         ..Default::default()
     }
@@ -223,10 +220,6 @@ pub(crate) fn open_initial_window(cx: &mut App, initial: InitialWindowSpec) {
     });
     match result {
         Ok(handle) => {
-            // 视效落窗:应用原生 AccentPolicy/DWMSBT 并启动
-            // 壁纸加载。只改背景外观与绘制,不 show/activate——静默窗口的
-            // `apply_start_hidden` 形态不被覆盖。
-            crate::app_shell::wallpaper::refresh(cx);
             if deferred_show {
                 first_frame::present_then_show(handle.into(), cx, move || {
                     request_instance_endpoint_open(instance_endpoint_client);
@@ -303,9 +296,8 @@ mod windowing_tests {
     /// 静默启动只改 `show`/`focus` 两轴,且不进入 present-then-show 链;
     /// 常规启动保持可视 + 聚焦形态(首帧纪律不变)。
     ///
-    /// 缝合点:视效初始化只写背景外观,不得回写 `show`/`focus`。
-    /// 这里把透明背景提前放进 options,验证 `apply_start_hidden` 的
-    /// show/focus=false 仍是最终形态。
+    /// 这里把背景外观设为非默认值作为哨兵,验证 `apply_start_hidden`
+    /// 只改 `show`/`focus`,不回写窗口其他选项。
     #[test]
     fn start_hidden_hides_the_window_and_skips_first_frame_present() {
         let mut hidden = WindowOptions {
@@ -320,7 +312,7 @@ mod windowing_tests {
         assert_eq!(
             hidden.window_background,
             gpui::WindowBackgroundAppearance::Transparent,
-            "视效背景外观不得被静默启动改写"
+            "背景外观不得被静默启动改写"
         );
         assert!(
             !first_frame::defer_show(&mut hidden),

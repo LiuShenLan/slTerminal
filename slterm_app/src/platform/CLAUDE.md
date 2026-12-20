@@ -4,11 +4,10 @@
 
 ## 决策与红线
 
-- **WindowsIntegration 端口**：application 经 `windows_integration::WindowsIntegration` 访问托盘、登录启动、目录选择与定位、窗口图标与任务栏进度；材质、窗口几何与系统通知走各自平台封装模块。业务模块不得直接调用 Win32 或读取注册表。原因：平台能力必须可注入替身，测试才能覆盖外部启动项变化与托盘不可用。边界：新增 Windows 能力先加端口方法、真实实现与假实现，再接入业务服务；托盘线程装配（初始化回调与收尾）仍归壳启动链，不属业务访问。
+- **WindowsIntegration 端口**：application 经 `windows_integration::WindowsIntegration` 访问托盘、登录启动、目录选择与定位、窗口图标与任务栏进度；窗口几何与系统通知走各自平台封装模块。业务模块不得直接调用 Win32 或读取注册表。原因：平台能力必须可注入替身，测试才能覆盖外部启动项变化与托盘不可用。边界：新增 Windows 能力先加端口方法、真实实现与假实现，再接入业务服务；托盘线程装配（初始化回调与收尾）仍归壳启动链，不属业务访问。
 - **窗口图标端口**：主窗口与启动诊断窗口创建后只经 `WindowsIntegration::set_window_icon` 设置大／小图标；真实实现从 exe 资源组 ID 1 用 `LoadImageW` 按 `SM_CXICON`／`SM_CXSMICON` 加载并发送 `WM_SETICON`，测试替身记录调用句柄。原因：GPUI 的 `WindowOptions.icon` 在 Windows 不生效，窗口图标必须走显式 Win32 路径且可注入验证。边界：`LoadImageW` 失败保持窗口可用的同时上抛错误；构建脚本让测试二进制同样链接资源，原生 `WM_GETICON` 用例验证真实设置路径，真实任务栏／Alt-Tab 呈现仍由构建产物人工验收。
 - **静默驻留依赖托盘可用**：静默启动 = 登录自启标记 `--autostart` ∧ 设置两条件 ∧ 端口托盘真实可用（已启用 ∧ 托盘窗口已创建 ∧ 图标已挂载）；手工启动不携带该标记，启动路径先把托盘设置交给端口，静默分支有界等待真实挂载，超时必须回退可见窗口。原因：隐藏窗口没有恢复入口，只看线程启动请求会掩盖建窗或 `NIM_ADD` 失败。边界：手动再次启动仍走单实例移交；产品不提供关闭到托盘；1 Hz 快照节拍归 `app_root/CLAUDE.md`「托盘快照节拍」。
 - **登录启动对账**：设置值只表达意图，`launch_at_login` 实际状态以 Startup 快捷方式内容为准；外部改指向、删除或读取失败都不得伪造启用。设置页显示对账说明，读失败显示「实际状态未知」。原因：外部修改后设置值不再代表 Windows 启动项。边界：写入失败只记录脱敏诊断，不改实际状态；真实目录读写由构建产物核验。
-- **窗口材质能力**：`material::blur_support_for` 按系统构建号把材质档位折算为原生、经典模糊回退或无材质；设置页对不可用档位不提供点击入口，对回退档位显示说明，不改主题 token、不宣称静默生效。WCA AccentPolicy 与 DWM SYSTEMBACKDROP 双通道写入只在 `material::apply_window_appearance`，业务层只传档位与 GPUI 外观。原因：系统 backdrop 只在 22H2+ 原生存在，能力必须显式呈现，Win32 调用也不得散落到业务模块。边界：构建号获取集中在 `material::windows_build_number`（缓存 RtlGetVersion），壁纸与设置页共用同一判定。
 - **任务栏进度端口**：通知与终端进度只经 `WindowsIntegration::set_taskbar_progress` 投递，真实实现转 `taskbar::apply`（COM 失败静默），测试替身记录投递序列。原因：任务栏是进程级外部状态，application 不得直接调用 ITaskbarList3。边界：无原生 HWND 时静默跳过；优先级与去重归 `taskbar::TaskbarState`，端口只接收仲裁后的形态。
 - **系统代理单点**：`system_proxy` 是 Windows `Internet Settings` 的唯一解析点；更新请求与终端子进程代理环境都消费同一投影，业务模块不得自行读注册表或拼代理 URL。socks 归一为 `socks5://`，`<local>` 例外不导出。原因：两套代理解析会对 SOCKS 端口说 HTTP 或产生规则漂移。边界：只读、不缓存；注册表读取只在后台请求或终端启动路径。
 - **目录选择与定位端口**：根重定位与导航添加项目只经 `WindowsIntegration::pick_folder` 打开原生目录对话框；根定位只经 `reveal_in_explorer` 在后台打开文件管理器并选中。STA 初始化和取消／HRESULT 映射与另存为共用 `dialog_com`，错误不插值路径或用户输入。原因：目录选择与定位都是阻塞模态 I/O，业务层不得直触 COM、子进程或在前台调用。边界：真实桌面对话框与文件管理器由构建产物人工核验；测试用假端口配置返回目录、取消、定位记录或失败。

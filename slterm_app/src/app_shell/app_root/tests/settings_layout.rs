@@ -54,16 +54,21 @@ fn settings_toggle_activates_from_the_keyboard(cx: &mut TestAppContext) {
     focus_workspace(&root, &mut window);
     open_settings(&mut window);
     draw_frame(&mut window);
+    let page = window
+        .debug_bounds("settings-page-terminal")
+        .expect("终端页入口必须存在");
+    window.simulate_click(page.center(), gpui::Modifiers::default());
+    draw_frame(&mut window);
 
     let toggle = window
-        .debug_bounds("settings-field-background_image_cover_chrome-toggle")
-        .expect("外观页开关必须绘制");
+        .debug_bounds("settings-field-copy_on_select-toggle")
+        .expect("终端页开关必须绘制");
     window.simulate_click(toggle.center(), gpui::Modifiers::default());
     draw_frame(&mut window);
     let after_click = root.read_with(cx, |root, _| {
         root.settings
             .values()
-            .persisted_value("background_image_cover_chrome")
+            .persisted_value("copy_on_select")
             .cloned()
     });
     assert_eq!(after_click, Some(Value::Bool(true)), "点击必须切换开关");
@@ -73,7 +78,7 @@ fn settings_toggle_activates_from_the_keyboard(cx: &mut TestAppContext) {
     let after_space = root.read_with(cx, |root, _| {
         root.settings
             .values()
-            .persisted_value("background_image_cover_chrome")
+            .persisted_value("copy_on_select")
             .cloned()
     });
     assert_eq!(

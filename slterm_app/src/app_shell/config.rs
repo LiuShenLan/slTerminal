@@ -12,9 +12,7 @@ use gpui::Global;
 use crate::app_shell::editor_theme::{self, EditorThemeTokens};
 use crate::gpui_terminal::colors::Palette;
 use crate::i18n::{LanguagePreference, UiLanguage};
-use slterm_settings::{
-    AcceptKeyName, BellModeName, BlurMode, RawSettings, RuntimeSettings, ThemeUiColors,
-};
+use slterm_settings::{AcceptKeyName, BellModeName, RawSettings, RuntimeSettings, ThemeUiColors};
 
 /// 默认字号：行为真值 14 逻辑像素。
 const DEFAULT_FONT_SIZE_PX: f32 = 14.0;
@@ -103,19 +101,6 @@ pub struct Settings {
     /// 静默启动:与 `tray` 合取决定首窗是否隐藏;
     /// 显式 CLI 目录启动恒不静默。
     pub silent_start: bool,
-    /// 窗口背景材质(档位,默认 None;用户显式值恒权威)。
-    pub blur: BlurMode,
-    /// 窗口不透明度:只透壳底色与终端默认背景,文字层恒不透明。
-    pub opacity: f32,
-    /// 壁纸路径;None = 无壁纸。加载/缩放/内存预算归 wallpaper 模块。
-    pub background_image: Option<PathBuf>,
-    /// 壁纸自身透明度,独立于窗口 opacity。
-    pub background_image_opacity: f32,
-    /// 壁纸 fit/alignment 存原文,解析归渲染层。
-    pub background_image_fit: Option<String>,
-    pub background_image_alignment: Option<String>,
-    /// 壁纸铺满整窗(含侧栏/标题栏)而非仅终端内容区。
-    pub background_image_cover_chrome: bool,
     /// 发现新版本后是否允许后台预取安装包(安装授权仍归更新弹窗)。
     #[allow(dead_code)] // 更新协调器接入后消费。
     pub auto_download_updates: bool,
@@ -191,9 +176,6 @@ impl Settings {
             .filter(|family| !family.is_empty())
             .map(str::to_owned)
             .unwrap_or_else(|| crate::app_shell::assets::REQUIRED_FONT_FAMILY.to_owned());
-        // 材质只由用户设置拥有;主题不再提供材质或视效缺省。
-        let opacity = runtime.opacity.clamp(0.0, 1.0);
-        let blur = runtime.blur;
         Settings {
             font_family: family.clone(),
             font_bold_family: family.clone(),
@@ -239,13 +221,6 @@ impl Settings {
             desktop_notifications: runtime.desktop_notifications,
             taskbar_flash: runtime.taskbar_flash,
             silent_start: runtime.silent_start,
-            blur,
-            opacity,
-            background_image: runtime.background_image.as_deref().map(PathBuf::from),
-            background_image_opacity: runtime.background_image_opacity,
-            background_image_fit: runtime.background_image_fit.clone(),
-            background_image_alignment: runtime.background_image_alignment.clone(),
-            background_image_cover_chrome: runtime.background_image_cover_chrome,
             auto_download_updates: runtime.auto_download_updates,
         }
     }

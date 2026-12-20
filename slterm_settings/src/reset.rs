@@ -92,7 +92,7 @@ mod reset_tests {
             br##"{
   "appearance": {
     "theme": "Nord",
-    "opacity": 0.65,
+    "background_image": "C:/wallpapers/night.png",
     "background": "#101216",
     "custom_theme": "my-night",
     "font_size": 18
@@ -119,14 +119,17 @@ mod reset_tests {
         let settings = RuntimeSettings::from_raw(&raw(&restored));
         let defaults = RuntimeSettings::from_raw(&RawSettings::default());
         assert_eq!(settings.theme, defaults.theme);
-        assert_eq!(settings.opacity, 1.0);
-        assert!(!settings.opacity_is_explicit());
         assert_eq!(settings.scrollback_lines, 10_000);
         assert_eq!(settings.scroll_speed, 1.0);
         assert_eq!(
             restored.get("appearance").unwrap().get("custom_theme"),
             None,
             "退休主题键必须随恢复默认移除"
+        );
+        assert_eq!(
+            restored.get("appearance").unwrap().get("background_image"),
+            None,
+            "退休外观键必须随恢复默认移除"
         );
         assert_eq!(settings.font_size_px, None);
         // 授权类选择原样保留(resettable=false)。

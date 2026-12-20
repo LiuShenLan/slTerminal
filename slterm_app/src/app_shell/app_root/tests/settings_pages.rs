@@ -10,107 +10,34 @@ pub(super) fn open_settings(window: &mut VisualTestContext) {
     draw_frame(window);
 }
 
-/// 外观页壁纸字段提供选择、清除与预览；清除把运行值写回「无壁纸」。
+/// 窗口不透明度、材质与壁纸已移除：外观页不再渲染对应控件。
 #[gpui::test]
-fn settings_wallpaper_actions_pick_clear_and_preview(cx: &mut TestAppContext) {
+fn settings_appearance_page_omits_removed_window_effects(cx: &mut TestAppContext) {
     let (root, mut window, _state) = open_root(cx);
     focus_workspace(&root, &mut window);
     open_settings(&mut window);
     draw_frame(&mut window);
 
-    assert!(
-        window.debug_bounds("settings-wallpaper-picker").is_some(),
-        "壁纸字段必须提供文件选择入口"
-    );
-    assert!(
-        window.debug_bounds("settings-wallpaper-clear").is_some(),
-        "壁纸字段必须提供清除入口"
-    );
-    assert!(
-        window.debug_bounds("settings-wallpaper-preview").is_some(),
-        "壁纸字段必须渲染预览面"
-    );
-    assert!(
-        window
-            .debug_bounds("settings-wallpaper-preview-empty")
-            .is_some(),
-        "未设置壁纸时预览显示空态"
-    );
-
-    root.update(cx, |root, cx| {
-        root.apply_settings_field(
-            "background_image",
-            Value::String("C:/wallpapers/night.png".into()),
-            cx,
+    for selector in [
+        "settings-field-opacity",
+        "settings-field-blur",
+        "settings-field-background_image",
+        "settings-field-background_image_opacity",
+        "settings-field-background_image_fit",
+        "settings-field-background_image_alignment",
+        "settings-field-background_image_cover_chrome",
+        "settings-wallpaper-picker",
+        "settings-wallpaper-clear",
+        "settings-wallpaper-preview",
+    ] {
+        assert!(
+            window.debug_bounds(selector).is_none(),
+            "已移除的窗口视效控件 {selector} 不得渲染"
         );
-    });
-    draw_frame(&mut window);
-    let clear = window.debug_bounds("settings-wallpaper-clear").unwrap();
-    window.simulate_click(clear.center(), Modifiers::default());
-    draw_frame(&mut window);
-
-    let cleared = root.read_with(cx, |_root, cx| {
-        cx.global::<crate::app_shell::config::Settings>()
-            .background_image
-            .clone()
-    });
-    assert!(cleared.is_none(), "清除必须把运行值归一为无壁纸");
-    assert!(
-        window
-            .debug_bounds("settings-wallpaper-preview-empty")
-            .is_some(),
-        "清除后预览回到空态"
-    );
-}
-
-/// 壁纸选择经平台端口返回路径：后台选择、回前台写入运行值并触发预览。
-#[gpui::test]
-fn settings_wallpaper_pick_uses_the_platform_port(cx: &mut TestAppContext) {
-    use crate::platform::windows_integration::FakeWindowsIntegration;
-    use std::sync::Arc;
-
-    let temp = tempfile::tempdir().unwrap();
-    let target = temp.path().join("night.png");
-    image::RgbaImage::from_pixel(16, 16, image::Rgba([1, 2, 3, 255]))
-        .save(&target)
-        .unwrap();
-    let windows = Arc::new(FakeWindowsIntegration::default());
-    windows.set_open_file_target(Some(target.clone()));
-    let (root, mut window) = open_root_with_windows(cx, AppRootPersistence::empty(None), windows);
-    focus_workspace(&root, &mut window);
-    open_settings(&mut window);
-    draw_frame(&mut window);
-
-    let picker = window
-        .debug_bounds("settings-wallpaper-picker")
-        .expect("选择入口必须渲染");
-    window.simulate_click(picker.center(), Modifiers::default());
-    for _ in 0..8 {
-        window.run_until_parked();
-        cx.run_until_parked();
     }
-    draw_frame(&mut window);
-    for _ in 0..4 {
-        window.run_until_parked();
-        cx.run_until_parked();
-    }
-    draw_frame(&mut window);
-
-    let applied = root.read_with(cx, |_root, cx| {
-        cx.global::<crate::app_shell::config::Settings>()
-            .background_image
-            .clone()
-    });
-    assert_eq!(
-        applied.as_deref(),
-        Some(target.as_path()),
-        "选择结果必须写入运行值"
-    );
     assert!(
-        window
-            .debug_bounds("settings-wallpaper-preview-empty")
-            .is_none(),
-        "预览必须已加载有效图片"
+        window.debug_bounds("settings-field-theme").is_some(),
+        "外观页其余字段必须正常渲染"
     );
 }
 
@@ -1589,8 +1516,8 @@ fn import_preview_labels_use_field_catalog() {
         "已知字段必须显示页面标签"
     );
     assert_eq!(
-        super::super::settings_import::preview_field_label(language, "blur"),
-        language.text(Message::SettingsAppearanceBlur),
+        super::super::settings_import::preview_field_label(language, "font_size"),
+        language.text(Message::SettingsAppearanceFontSize),
         "已知字段必须显示页面标签"
     );
     assert_eq!(

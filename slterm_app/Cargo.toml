@@ -140,7 +140,7 @@ sha2 = "0.11"
 base64 = "0.22"
 tempfile = "3"
 notify = "7"
-# 壁纸与文档图片的本地解码。
+# 文档图片与托盘图标的本地解码。
 image = { version = "=0.25.10", default-features = false, features = ["avif-native", "bmp", "gif", "ico", "jpeg", "png", "webp"] }
 # Markdown SVG 仅静态矢量；禁用系统字体、内存映射字体和内嵌位图解码。
 resvg = { version = "=0.46.0", default-features = false }
@@ -219,12 +219,10 @@ windows-sys = { version = "0.59", features = [
     "Win32_System_IO",
     # 全机进程快照(process_snapshot::windows::NtQuerySystemInformation)。
     "Wdk_System_SystemInformation",
-    # 窗口材质 gate:RtlGetVersion 判真实 build;
+    # OS 身份:RtlGetVersion 判真实 build;
     # OSVERSIONINFOW 是同一查询的输出结构。
     "Wdk_System_SystemServices",
     "Win32_System_SystemInformation",
-    # 窗口材质:DwmSetWindowAttribute/DwmEnableBlurBehindWindow。
-    "Win32_Graphics_Dwm",
     # 快照原生回归对拍:GetProcessTimes(process_snapshot 测试)。
     "Win32_System_Threading",
     # 托盘线程隐藏窗口的模块句柄(GetModuleHandleW)。

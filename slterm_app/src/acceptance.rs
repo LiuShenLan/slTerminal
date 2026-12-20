@@ -148,7 +148,6 @@ mod acceptance_tests {
             "src/gpui_terminal/view.rs",
             "src/gpui_terminal/view/layout.rs",
             "src/gpui_terminal/view/pointer.rs",
-            "src/app_shell/wallpaper.rs",
             "src/update_check.rs",
             "src/app_shell/app_root/update_prompt.rs",
             "src/app_shell/doc_tabs.rs",
@@ -247,15 +246,8 @@ mod acceptance_tests {
     /// 锚：平台或第三方能力缺失按边界降级或失败。
     #[test]
     fn integration_platform_boundary_failure() {
-        use crate::platform::material::{BlurSupport, blur_support_for};
         use crate::platform::windows_integration::{FakeWindowsIntegration, start_hidden_with};
-        use slterm_settings::BlurMode;
 
-        // 旧系统材质不可用时明确不可选，而不是静默宣称生效。
-        assert_eq!(
-            blur_support_for(BlurMode::Mica, 0),
-            BlurSupport::NoneFallback
-        );
         // 托盘不可用时静默启动回退为可见窗口。
         let windows = FakeWindowsIntegration::default();
         windows.set_tray_available(false);

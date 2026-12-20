@@ -585,7 +585,7 @@ mod settings_store_tests {
         let (_directory, path) = fixture();
         write_json(
             &path,
-            "{\n  \"appearance\": {\n    \"theme\": \"Nord\",\n    \"opacity\": 0.9\n  },\n  \"handmade\": {\n    \"note\": \"keep\"\n  }\n}\n",
+            "{\n  \"appearance\": {\n    \"theme\": \"Nord\",\n    \"font_size\": 18\n  },\n  \"handmade\": {\n    \"note\": \"keep\"\n  }\n}\n",
         );
         save_settings_blocking_at(
             &path,
@@ -598,7 +598,6 @@ mod settings_store_tests {
         let tree = read_tree(&path);
         let appearance = tree.get("appearance").unwrap();
         assert_eq!(appearance.get("theme").unwrap().as_str(), Some("Nord"));
-        assert_eq!(appearance.get("opacity").unwrap().as_f64(), Some(0.9));
         assert_eq!(appearance.get("font_size").unwrap().as_f64(), Some(16.0));
         assert_eq!(
             tree.get("scrolling")
@@ -758,17 +757,16 @@ mod settings_store_tests {
             ],
         )
         .unwrap();
-        save_settings_blocking_at(&path, &[("opacity", Value::Number(0.9))]).unwrap();
+        save_settings_blocking_at(&path, &[("scroll_speed", Value::Number(2.0))]).unwrap();
 
         let raw = RawSettings::from_json_bytes(&std::fs::read(&path).unwrap());
         let settings = RuntimeSettings::from_raw(&raw);
         assert_eq!(settings.theme, ThemeName::Nord);
         assert_eq!(settings.font_size_px, Some(16.0));
         assert_eq!(settings.scrollback_lines, 50_000);
+        assert_eq!(settings.scroll_speed, 2.0);
         assert_eq!(settings.bell, BellModeName::Audible);
         assert!(!settings.restore_session);
-        assert_eq!(settings.opacity, 0.9);
-        assert!(settings.opacity_is_explicit());
         assert!(AgentHook::Grok.enabled(&raw));
     }
 

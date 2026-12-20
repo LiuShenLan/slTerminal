@@ -72,7 +72,6 @@ mod settings_sidebar_panel;
 mod settings_startup_report;
 mod settings_tasks_page;
 mod settings_unfinished;
-mod settings_wallpaper;
 mod side_view;
 mod sidebar_drag;
 mod startup_maintenance;

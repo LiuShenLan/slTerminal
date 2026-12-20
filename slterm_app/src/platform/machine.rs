@@ -6,12 +6,35 @@
 pub(crate) fn os_identity() -> String {
     #[cfg(windows)]
     {
-        format!("windows-{}", super::material::windows_build_number())
+        format!("windows-{}", windows_build_number())
     }
     #[cfg(not(windows))]
     {
         "non-windows".to_owned()
     }
+}
+
+/// `GetVersionEx` 受应用兼容清单影响;RtlGetVersion 才能可靠取得真实系统
+/// 构建号。缓存结果,避免重复进内核。
+#[cfg(windows)]
+pub(crate) fn windows_build_number() -> u32 {
+    static BUILD: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    *BUILD.get_or_init(|| {
+        use windows_sys::Wdk::System::SystemServices::RtlGetVersion;
+        use windows_sys::Win32::System::SystemInformation::OSVERSIONINFOW;
+
+        // SAFETY: 输出结构按系统约定先写 Size;失败返回 0 走退化路径。
+        let mut info: OSVERSIONINFOW = unsafe { std::mem::zeroed() };
+        info.dwOSVersionInfoSize = std::mem::size_of_val(&info) as u32;
+        let status = unsafe { RtlGetVersion(&mut info) };
+        if status == 0 { info.dwBuildNumber } else { 0 }
+    })
+}
+
+#[cfg(not(windows))]
+pub(crate) fn windows_build_number() -> u32 {
+    // 非 Windows 构建只供测试编译；能力判定按最新系统处理。
+    u32::MAX
 }
 
 /// 规范化机器名：空白与缺失落到稳定占位，避免空主键。

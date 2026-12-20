@@ -1297,53 +1297,6 @@ fn settings_overlay_explains_the_unusable_tray_fallback(cx: &mut TestAppContext)
     );
 }
 
-/// 材质不支持：档位置灰不可点，当前不支持档位显示回退说明。
-#[gpui::test]
-fn settings_overlay_disables_unsupported_window_material(cx: &mut TestAppContext) {
-    let (root, mut window, _state) = open_root(cx);
-    let windows = std::sync::Arc::new(
-        crate::platform::windows_integration::FakeWindowsIntegration::default(),
-    );
-    windows.set_blur_support(crate::platform::material::BlurSupport::NoneFallback);
-    root.update(cx, |root, cx| {
-        root.replace_windows_for_test(windows.clone());
-        root.apply_settings_field(
-            "blur",
-            slterm_settings::json::Value::String("mica".to_owned()),
-            cx,
-        );
-    });
-    focus_workspace(&root, &mut window);
-    open_settings(&mut window);
-    draw_frame(&mut window);
-
-    assert!(
-        window.debug_bounds("settings-field-blur-actual").is_some(),
-        "不支持档位必须显示说明"
-    );
-    let mica = window
-        .debug_bounds("settings-choice-blur-mica")
-        .expect("mica 档位必须渲染");
-    window.simulate_click(mica.center(), Modifiers::default());
-    draw_frame(&mut window);
-    assert_eq!(
-        root.read_with(cx, |root, _| root.settings.runtime().blur),
-        slterm_settings::BlurMode::Mica,
-        "禁用档位不得被点击改写"
-    );
-
-    // 可用档位仍可正常切换。
-    let aero = window
-        .debug_bounds("settings-choice-blur-aero")
-        .expect("aero 档位必须渲染");
-    window.simulate_click(aero.center(), Modifiers::default());
-    draw_frame(&mut window);
-    assert_eq!(
-        root.read_with(cx, |root, _| root.settings.runtime().blur),
-        slterm_settings::BlurMode::Aero
-    );
-}
-
 /// 字段写入经 WindowsIntegration 端口：启动项与托盘副作用同源。
 #[gpui::test]
 fn settings_field_writes_use_the_windows_integration_port(cx: &mut TestAppContext) {
@@ -1708,8 +1661,6 @@ fn settings_path_fields_require_existing_absolute_targets(cx: &mut TestAppContex
     std::fs::write(&exe, b"MZ").unwrap();
     let startup = temp.path().join("startup");
     std::fs::create_dir(&startup).unwrap();
-    let image = temp.path().join("wallpaper.png");
-    std::fs::write(&image, b"png").unwrap();
     let plain_file = temp.path().join("plain.txt");
     std::fs::write(&plain_file, b"text").unwrap();
     let missing = temp.path().join("missing.exe");
@@ -1774,24 +1725,6 @@ fn settings_path_fields_require_existing_absolute_targets(cx: &mut TestAppContex
         runtime_value("startup_directory"),
         Some(Value::String(text(&startup))),
         "存在的目录必须写入运行值"
-    );
-
-    let invalid_image = || {
-        view.read_with(cx, |view, _| {
-            view.field_invalid_for_test("background_image")
-        })
-    };
-    commit(&mut window, "background_image", &text(&startup));
-    draw_frame(&mut window);
-    assert!(invalid_image(), "目录不得作为背景图片");
-    assert_eq!(runtime_value("background_image"), None);
-    commit(&mut window, "background_image", &text(&image));
-    draw_frame(&mut window);
-    assert!(!invalid_image(), "存在的图片文件必须清除非法标记");
-    assert_eq!(
-        runtime_value("background_image"),
-        Some(Value::String(text(&image))),
-        "存在的图片文件必须写入运行值"
     );
 }
 

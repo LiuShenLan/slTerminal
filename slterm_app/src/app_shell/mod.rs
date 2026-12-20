@@ -75,10 +75,7 @@ pub(crate) mod theme;
 pub(crate) mod ui_scale;
 // 视图手势到设置写通道的意图队列。
 pub(crate) mod settings_intents;
-// 窗口视效 + 壁纸:模糊材质/透明度纪律/有界壁纸加载。
 mod shell_events;
-#[allow(dead_code)] // 预览与设置消费归设置、主题与恢复阶段。
-pub(crate) mod wallpaper;
 #[allow(dead_code)] // 生产消费归 Explorer 与 Agent 文件树接线。
 pub(crate) mod watcher_service;
 #[cfg(test)]

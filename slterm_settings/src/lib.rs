@@ -695,65 +695,6 @@ impl BellModeName {
     }
 }
 
-/// 窗口背景材质。**按 DWM 每帧成本递增排列**,不是质量递进——五者是五套
-/// 成本模型,不存在「越靠后越好」(值域一次到位:材质枚举 +
-/// opacity 标量,无 bool 占位):
-///
-/// - `None`:无材质。窗口按不透明度直接透出后方内容,不模糊。
-/// - `Mica`:Windows 系统壁纸 backdrop;由 DWM 合成,不含后方其他窗口。
-/// - `MicaAlt`:Mica 的更强色调变体,适合带标签栏的窗口。
-/// - `Aero`:实时模糊窗口**后方的真实内容**,并叠加深色玻璃色调。
-/// - `Acrylic`:实时模糊 + tint/噪点/饱和度,最贵。
-///
-/// 默认档必须是性能安全的那个(高质量档实测会把 dwm.exe 顶到高占用),
-/// 想要实时透视的用户显式选择。
-#[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
-pub enum BlurMode {
-    #[default]
-    None,
-    Mica,
-    MicaAlt,
-    Aero,
-    Acrylic,
-}
-
-impl BlurMode {
-    pub const ALL: [Self; 5] = [
-        Self::None,
-        Self::Mica,
-        Self::MicaAlt,
-        Self::Aero,
-        Self::Acrylic,
-    ];
-    pub const VALUES: [&'static str; 5] = ["none", "mica", "mica-alt", "aero", "acrylic"];
-
-    pub fn from_settings(value: &str) -> Option<Self> {
-        match value.trim().to_ascii_lowercase().as_str() {
-            "none" => Some(Self::None),
-            "mica" => Some(Self::Mica),
-            "mica-alt" => Some(Self::MicaAlt),
-            "aero" => Some(Self::Aero),
-            "acrylic" => Some(Self::Acrylic),
-            _ => None,
-        }
-    }
-
-    pub fn settings_value(self) -> &'static str {
-        match self {
-            Self::None => "none",
-            Self::Mica => "mica",
-            Self::MicaAlt => "mica-alt",
-            Self::Aero => "aero",
-            Self::Acrylic => "acrylic",
-        }
-    }
-
-    /// 是否需要窗口内容保留透明像素(除 `None` 外都要,否则材质被自己盖住)。
-    pub fn enabled(self) -> bool {
-        !matches!(self, Self::None)
-    }
-}
-
 /// 新 UI 消费的运行时设置,单一权威大结构。`Option` 字段 None = 键未
 /// 设置,调用方自选回退。
 /// ConPTY 输入模式矩阵的设置段投影（域外段 `conpty_input_modes`）。
@@ -888,43 +829,16 @@ pub struct RuntimeSettings {
     pub silent_start: bool,
     /// 开机启动;归壳层启动项消费。
     pub launch_at_login: bool,
-    /// 窗口背景材质(材质枚举,默认 None)。
-    pub blur: BlurMode,
-    pub opacity: f32,
-    /// 「显式值权威」三元模式:主题默认可填充未设置值,用户显式写过
-    /// (哪怕恰是默认)必须保持权威。
-    opacity_explicit: bool,
-    blur_explicit: bool,
     /// 终端背景覆盖色(设置页取色器写入,优先于主题背景)。
     pub background: Option<Rgb8>,
     /// 终端前景覆盖色;切主题时可由调用方清除以恢复主题内置前景。
     pub theme_foreground: Option<Rgb8>,
-    /// 壁纸路径(空 = 无壁纸);fit/alignment 存原文,解析归渲染层。
-    pub background_image: Option<String>,
-    /// 壁纸自身透明度,独立于窗口 opacity(保文字对比度)。
-    pub background_image_opacity: f32,
-    pub background_image_fit: Option<String>,
-    pub background_image_alignment: Option<String>,
-    /// 壁纸铺满整窗(含侧栏/标题栏)而非仅终端卡。
-    pub background_image_cover_chrome: bool,
     pub panel_resize: bool,
 }
-
-/// 壁纸默认透明度(壁纸压不过文字)。
-pub const DEFAULT_BACKGROUND_IMAGE_OPACITY: f32 = 0.38;
 
 impl RuntimeSettings {
     /// 逐键宽容解析:未知值回注册表默认、范围钳制、None = 未设置。
     pub fn from_raw(raw: &RawSettings) -> Self {
-        let blur = BlurMode::from_settings(raw.value_or_default("blur")).unwrap_or_default();
-        let blur_explicit = raw
-            .value("blur")
-            .and_then(BlurMode::from_settings)
-            .is_some();
-        // 主题色默认不透明;材质选择从不主动降低不透明度。
-        let opacity = raw.f32_or_default("opacity").clamp(0.0, 1.0);
-        let opacity_explicit = raw.f32("opacity").is_some();
-
         Self {
             language: LanguagePref::from_settings(raw.value_or_default("language"))
                 .unwrap_or_default(),
@@ -1005,35 +919,10 @@ impl RuntimeSettings {
             tray: raw.bool_or_default("tray"),
             silent_start: raw.bool_or_default("silent_start"),
             launch_at_login: raw.bool_or_default("launch_at_login"),
-            blur,
-            opacity,
-            opacity_explicit,
-            blur_explicit,
             background: raw.value("background").and_then(parse_hex_rgb),
             theme_foreground: raw.value("theme_foreground").and_then(parse_hex_rgb),
-            background_image: raw
-                .value("background_image")
-                .map(str::trim)
-                .filter(|value| !value.is_empty())
-                .map(str::to_owned),
-            background_image_opacity: raw
-                .f32_or_default("background_image_opacity")
-                .clamp(0.0, 1.0),
-            background_image_fit: raw.value("background_image_fit").map(str::to_owned),
-            background_image_alignment: raw.value("background_image_alignment").map(str::to_owned),
-            background_image_cover_chrome: raw.bool_or_default("background_image_cover_chrome"),
             panel_resize: raw.bool_or_default("panel_resize"),
         }
-    }
-
-    /// 用户显式写过合法 opacity 值(含显式 1.0)时保持权威。
-    pub fn opacity_is_explicit(&self) -> bool {
-        self.opacity_explicit
-    }
-
-    /// 用户显式写过合法 blur 值(含显式 none)时保持权威。
-    pub fn blur_is_explicit(&self) -> bool {
-        self.blur_explicit
     }
 }
 
@@ -1140,15 +1029,8 @@ mod runtime_settings_tests {
             assert!(settings.tray);
             assert!(!settings.silent_start);
             assert!(!settings.launch_at_login);
-            assert_eq!(settings.blur, BlurMode::None);
-            assert_eq!(settings.opacity, 1.0);
             assert_eq!(settings.background, None);
             assert_eq!(settings.theme_foreground, None);
-            assert_eq!(settings.background_image, None);
-            assert_eq!(
-                settings.background_image_opacity,
-                DEFAULT_BACKGROUND_IMAGE_OPACITY
-            );
             assert!(settings.panel_resize);
             assert_eq!(settings.scrollback_lines, DEFAULT_SCROLLBACK_LINES);
             assert_eq!(settings.scroll_speed, 1.0);
@@ -1180,10 +1062,22 @@ mod runtime_settings_tests {
         assert_eq!(clamped.editor_font_size_px, EDITOR_FONT_SIZE_DEFAULT);
     }
 
-    /// 退休界面字体/缩放键不再登记，但登记为已知退役。
+    /// 已退休键不再登记，但登记为已知退役；外观视效键随功能删除一并退休。
     #[test]
-    fn retired_ui_keys_are_unregistered_but_known() {
-        for key in ["ui_font_family", "ui_font_size", "ctrl_wheel_font_zoom"] {
+    fn retired_keys_are_unregistered_but_known() {
+        for key in [
+            "ui_font_family",
+            "ui_font_size",
+            "ctrl_wheel_font_zoom",
+            "custom_theme",
+            "opacity",
+            "blur",
+            "background_image",
+            "background_image_opacity",
+            "background_image_fit",
+            "background_image_alignment",
+            "background_image_cover_chrome",
+        ] {
             assert!(crate::keys::lookup(key).is_none(), "{key} 不得继续登记");
             assert!(crate::keys::is_retired(key), "{key} 必须登记为已知退役");
         }
@@ -1207,15 +1101,8 @@ mod runtime_settings_tests {
     "cjk_bold_regular": false,
     "cell_width_mode": "relaxed",
     "vcs_display": "git",
-    "opacity": 0.87,
-    "blur": "mica",
     "background": "#101216",
-    "theme_foreground": "#d6dae6",
-    "background_image": "C:/wallpapers/night.png",
-    "background_image_opacity": 0.5,
-    "background_image_fit": "cover",
-    "background_image_alignment": "center",
-    "background_image_cover_chrome": true
+    "theme_foreground": "#d6dae6"
   },
   "scrolling": {
     "scrollback_lines": 50000,
@@ -1276,17 +1163,8 @@ mod runtime_settings_tests {
         assert!(!settings.cjk_bold_regular);
         assert_eq!(settings.cell_width_mode, CellWidthModeName::Relaxed);
         assert_eq!(settings.vcs_display, VcsDisplayName::Git);
-        assert!((settings.opacity - 0.87).abs() < 1e-6);
-        assert_eq!(settings.blur, BlurMode::Mica);
         assert_eq!(settings.background, Some([0x10, 0x12, 0x16]));
         assert_eq!(settings.theme_foreground, Some([0xd6, 0xda, 0xe6]));
-        assert_eq!(
-            settings.background_image.as_deref(),
-            Some("C:/wallpapers/night.png")
-        );
-        assert_eq!(settings.background_image_opacity, 0.5);
-        assert_eq!(settings.background_image_fit.as_deref(), Some("cover"));
-        assert!(settings.background_image_cover_chrome);
         assert_eq!(settings.scrollback_lines, 50_000);
         assert_eq!(settings.scroll_speed, 1.75);
         assert_eq!(settings.cursor_shape, Some(CursorShapeName::Beam));
@@ -1328,9 +1206,7 @@ mod runtime_settings_tests {
         let settings = RuntimeSettings::from_raw(&raw(r#"{
   "appearance": {
     "theme": 42,
-    "font_size": "huge",
-    "opacity": "opaque",
-    "blur": true
+    "font_size": "huge"
   },
   "interaction": {
     "bell": "loud",
@@ -1342,35 +1218,9 @@ mod runtime_settings_tests {
 }"#));
         assert_eq!(settings.theme, ThemeName::Linear);
         assert_eq!(settings.font_size_px, None);
-        assert_eq!(settings.opacity, 1.0);
-        assert!(!settings.opacity_is_explicit());
-        assert_eq!(settings.blur, BlurMode::None);
-        assert!(!settings.blur_is_explicit());
         assert_eq!(settings.bell, BellModeName::Both);
         assert_eq!(settings.cursor_blink, None, "字符串拼写不是合法布尔");
         assert!(settings.ai_toasts, "类型不符回默认开");
-    }
-
-    #[test]
-    fn explicit_values_stay_authoritative_over_theme_defaults() {
-        // 「显式值权威」:显式 1.0/none 与未设置语义不同,切主题不得改写。
-        let explicit =
-            RuntimeSettings::from_raw(&raw(r#"{"appearance": {"opacity": 1.0, "blur": "none"}}"#));
-        assert!(explicit.opacity_is_explicit());
-        assert!(explicit.blur_is_explicit());
-        assert_eq!(explicit.opacity, 1.0);
-        assert_eq!(explicit.blur, BlurMode::None);
-
-        let unset = RuntimeSettings::from_raw(&RawSettings::default());
-        assert!(!unset.opacity_is_explicit());
-        assert!(!unset.blur_is_explicit());
-        assert_eq!(unset.opacity, 1.0, "未设置时主题默认可填充");
-
-        // null 与缺键同语义:未设置。
-        let nulled =
-            RuntimeSettings::from_raw(&raw(r#"{"appearance": {"opacity": null, "blur": null}}"#));
-        assert!(!nulled.opacity_is_explicit());
-        assert!(!nulled.blur_is_explicit());
     }
 
     /// 退休的 custom_theme 不再参与解析：始终按 appearance.theme，再回退 Linear。
@@ -1451,7 +1301,6 @@ mod enum_names_tests {
         assert_round_trip!(CellWidthModeName);
         assert_round_trip!(VcsDisplayName);
         assert_round_trip!(BellModeName);
-        assert_round_trip!(BlurMode);
     }
 
     #[test]
@@ -1462,19 +1311,6 @@ mod enum_names_tests {
         assert_eq!(CompletionStyleName::from_settings("list"), None);
         assert_eq!(BellModeName::from_settings("off"), None);
         assert_eq!(BellModeName::from_settings("loud"), None);
-        for value in [
-            "1",
-            "true",
-            "yes",
-            "on",
-            "0",
-            "false",
-            "off",
-            "blurbehind",
-            "frosted",
-        ] {
-            assert_eq!(BlurMode::from_settings(value), None, "{value}");
-        }
         assert_eq!(VcsDisplayName::from_settings("svn"), None, "SVN 档已裁");
     }
 
@@ -1508,19 +1344,6 @@ mod enum_names_tests {
         assert!(BellModeName::Visual.visual() && !BellModeName::Visual.audible());
         assert!(!BellModeName::Audible.visual() && BellModeName::Audible.audible());
         assert!(BellModeName::Both.visual() && BellModeName::Both.audible());
-    }
-
-    #[test]
-    fn blur_enabled_matches_material_presence() {
-        assert!(!BlurMode::None.enabled());
-        for mode in [
-            BlurMode::Mica,
-            BlurMode::MicaAlt,
-            BlurMode::Aero,
-            BlurMode::Acrylic,
-        ] {
-            assert!(mode.enabled());
-        }
     }
 }
 
@@ -1646,8 +1469,7 @@ mod persist_tests {
         let tree = json::parse(
             br#"{
   "appearance": {
-    "theme": "Nord",
-    "opacity": 0.9
+    "theme": "Nord"
   },
   "handmade": {
     "note": "keep"
@@ -1670,7 +1492,6 @@ mod persist_tests {
         // 段内:已有键原位替换,缺失键追加;跨段键落到归属段。
         let appearance = merged.get("appearance").unwrap();
         assert_eq!(appearance.get("theme").unwrap().as_str(), Some("Linear"));
-        assert_eq!(appearance.get("opacity").unwrap().as_f64(), Some(0.9));
         assert_eq!(appearance.get("font_size").unwrap().as_f64(), Some(14.0));
         assert_eq!(
             merged

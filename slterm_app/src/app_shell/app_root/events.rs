@@ -655,20 +655,6 @@ pub(crate) fn notify_settings_no_changes(cx: &mut App) {
     );
 }
 
-/// 壁纸原生选择器打开失败；不是读图失败，文案独立。
-pub(crate) fn notify_wallpaper_pick_failed(cx: &mut App) {
-    let language = cx.global::<crate::app_shell::config::Settings>().language;
-    crate::notify::deliver_process_alert(
-        &crate::notify::Notification::ProcessAlert {
-            text: language
-                .text(crate::i18n::Message::SettingsAppearanceWallpaperPickFailed)
-                .to_owned(),
-            severity: crate::notify::AlertSeverity::Warning,
-        },
-        cx,
-    );
-}
-
 pub(crate) fn notify_settings_import_failed(cx: &mut App) {
     notify_settings_transfer_alert(crate::i18n::Message::NotifySettingsImportFailed, cx);
 }

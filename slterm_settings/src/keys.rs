@@ -420,10 +420,17 @@ const fn integer(
 }
 
 /// 已退休键：注册表不再登记；旧导出/旧备份按已知退役丢弃。
-pub const RETIRED_KEYS: [(&str, &str); 4] = [
+pub const RETIRED_KEYS: [(&str, &str); 11] = [
     ("appearance", "ui_font_family"),
     ("appearance", "ui_font_size"),
     ("appearance", "custom_theme"),
+    ("appearance", "opacity"),
+    ("appearance", "blur"),
+    ("appearance", "background_image"),
+    ("appearance", "background_image_opacity"),
+    ("appearance", "background_image_fit"),
+    ("appearance", "background_image_alignment"),
+    ("appearance", "background_image_cover_chrome"),
     ("interaction", "ctrl_wheel_font_zoom"),
 ];
 
@@ -495,11 +502,6 @@ fn valid_diff_refresh_interval(value: &Value) -> bool {
     })
 }
 
-/// 任意字符串（含空串）；空值由字段语义解释（如空壁纸 = 无壁纸）。
-fn valid_string(value: &Value) -> bool {
-    value.as_str().is_some()
-}
-
 macro_rules! string_validator {
     ($name:ident, $parser:path) => {
         fn $name(value: &Value) -> bool {
@@ -514,7 +516,6 @@ string_validator!(valid_density, crate::DensityName::from_settings);
 string_validator!(valid_tab_reveal, crate::TabRevealName::from_settings);
 string_validator!(valid_cell_width, crate::CellWidthModeName::from_settings);
 string_validator!(valid_vcs_display, crate::VcsDisplayName::from_settings);
-string_validator!(valid_blur, crate::BlurMode::from_settings);
 string_validator!(valid_color, crate::parse_hex_rgb);
 string_validator!(valid_cursor_shape, crate::CursorShapeName::from_settings);
 string_validator!(valid_cursor_motion, crate::CursorMotion::from_settings);
@@ -532,7 +533,7 @@ string_validator!(
 /// 自动入列。`static` 而非 `const`:注册表是单实例单源,const 引用会在
 /// 各使用点各自实例化(对账指针比较即依赖唯一实例)。
 pub static KEYS: &[SettingsKeyDef] = &[
-    // ---- appearance:主题/字体/窗口材质/壁纸/卡几何/侧栏显示 ----
+    // ---- appearance:主题/字体/卡几何/侧栏显示 ----
     text(
         "language",
         SettingsDomain::Appearance,
@@ -619,19 +620,6 @@ pub static KEYS: &[SettingsKeyDef] = &[
         "auto",
         valid_vcs_display,
     ),
-    number(
-        "opacity",
-        SettingsDomain::Appearance,
-        "opacity 不透明度",
-        1.0,
-    ),
-    text(
-        "blur",
-        SettingsDomain::Appearance,
-        "blur 模糊 material 材质",
-        "none",
-        valid_blur,
-    ),
     validated(
         "background",
         SettingsDomain::Appearance,
@@ -643,34 +631,6 @@ pub static KEYS: &[SettingsKeyDef] = &[
         SettingsDomain::Appearance,
         "foreground 前景色",
         valid_color,
-    ),
-    validated(
-        "background_image",
-        SettingsDomain::Appearance,
-        "wallpaper 壁纸 image 图片",
-        valid_string,
-    ),
-    number(
-        "background_image_opacity",
-        SettingsDomain::Appearance,
-        "wallpaper opacity 壁纸透明度",
-        crate::DEFAULT_BACKGROUND_IMAGE_OPACITY as f64,
-    ),
-    key(
-        "background_image_fit",
-        SettingsDomain::Appearance,
-        "wallpaper fit 壁纸适应",
-    ),
-    key(
-        "background_image_alignment",
-        SettingsDomain::Appearance,
-        "wallpaper alignment 壁纸对齐",
-    ),
-    boolean(
-        "background_image_cover_chrome",
-        SettingsDomain::Appearance,
-        "wallpaper chrome 壁纸铺满",
-        false,
     ),
     // ---- scrolling:回滚与滚速 ----
     integer(
@@ -1169,9 +1129,6 @@ mod registry_tests {
             ("font_size", SettingsValueType::Number),
             ("background", SettingsValueType::String),
             ("theme_foreground", SettingsValueType::String),
-            ("background_image", SettingsValueType::String),
-            ("background_image_fit", SettingsValueType::String),
-            ("background_image_alignment", SettingsValueType::String),
             ("cursor_shape", SettingsValueType::String),
             ("cursor_blink", SettingsValueType::Boolean),
             ("focus_follows_mouse", SettingsValueType::Boolean),
@@ -1206,7 +1163,7 @@ mod registry_tests {
         let registry = SettingsRegistry::new();
         let raw = RawSettings::from_json_bytes(
             br#"{
-              "appearance": {"theme": 42, "opacity": 0.87},
+              "appearance": {"theme": 42, "editor_font_size": 18},
               "interaction": {"bell": "loud", "copy_on_select": true, "cursor_blink": null},
               "handmade": {"note": "keep"}
             }"#,
@@ -1226,9 +1183,9 @@ mod registry_tests {
             })
         );
         assert_eq!(
-            registry.recover(&raw, "opacity"),
+            registry.recover(&raw, "editor_font_size"),
             Some(SettingRecovery {
-                value: Some(Value::Number(0.87)),
+                value: Some(Value::Number(18.0)),
                 status: SettingRecoveryStatus::Persisted,
             })
         );
@@ -1263,8 +1220,8 @@ mod registry_tests {
         let cases = [
             ("theme", Value::String("Nord".into()), true),
             ("theme", Value::String("NoSuchTheme".into()), false),
-            ("opacity", Value::Number(2.0), true),
-            ("opacity", Value::Number(f64::NAN), false),
+            ("ui_scale", Value::Number(150.0), true),
+            ("ui_scale", Value::Number(55.0), false),
             ("scrollback_lines", Value::Number(10_000.0), true),
             ("scrollback_lines", Value::Number(1_001.0), false),
             ("scrollback_lines", Value::Number(-1.0), false),
@@ -1277,15 +1234,8 @@ mod registry_tests {
             ("diff_refresh_interval_ms", Value::Number(300.5), false),
             ("copy_on_select", Value::Bool(true), true),
             ("copy_on_select", Value::String("true".into()), false),
-            // 空壁纸路径表示「无壁纸」，是清除动作的合法持久形态。
-            ("background_image", Value::String(String::new()), true),
-            ("background_image", Value::String("   ".into()), true),
-            (
-                "background_image",
-                Value::String("C:/wallpapers/night.png".into()),
-                true,
-            ),
-            ("background_image", Value::Bool(true), false),
+            ("background", Value::String("#101216".into()), true),
+            ("background", Value::String("not-hex".into()), false),
         ];
         for (key, value, expected) in cases {
             assert_eq!(registry.validate(key, &value), Some(expected), "{key}");
@@ -1301,20 +1251,19 @@ mod registry_tests {
         assert_eq!(defaults.value_or_default("language"), "system");
         assert!(defaults.bool_or_default("multiline_paste_confirm"));
         assert!(!defaults.bool_or_default("copy_on_select"));
-        assert_eq!(defaults.f32_or_default("opacity"), 1.0);
-        assert_eq!(defaults.f32_or_default("background_image_opacity"), 0.38);
+        assert_eq!(defaults.f32_or_default("editor_font_size"), 14.0);
         assert_eq!(defaults.usize_or_default("scrollback_lines"), 10_000);
         assert_eq!(defaults.usize_or_default("diff_refresh_interval_ms"), 300);
 
         let invalid = RawSettings::from_json_bytes(
             br#"{
-              "appearance": {"theme": 42, "opacity": "opaque"},
+              "appearance": {"theme": 42, "editor_font_size": "huge"},
               "scrolling": {"scrollback_lines": 1001},
               "interaction": {"multiline_paste_confirm": "yes"}
             }"#,
         );
         assert_eq!(invalid.value_or_default("theme"), "Linear");
-        assert_eq!(invalid.f32_or_default("opacity"), 1.0);
+        assert_eq!(invalid.f32_or_default("editor_font_size"), 14.0);
         assert_eq!(invalid.usize_or_default("scrollback_lines"), 10_000);
         assert!(invalid.bool_or_default("multiline_paste_confirm"));
     }

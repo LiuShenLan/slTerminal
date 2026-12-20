@@ -80,8 +80,6 @@ pub(super) enum PathRule {
     ShellExecutable,
     /// 启动目录：绝对路径且为真实目录。
     Directory,
-    /// 背景图片：绝对路径且为真实文件。
-    File,
 }
 
 /// 字段键 → 路径规则；非路径字段返回 `None`。
@@ -89,16 +87,14 @@ pub(super) fn path_rule(key: &str) -> Option<PathRule> {
     match key {
         "shell" => Some(PathRule::ShellExecutable),
         "startup_directory" => Some(PathRule::Directory),
-        "background_image" => Some(PathRule::File),
         _ => None,
     }
 }
 
-/// 无需 I/O 的形状校验：绝对路径；Shell 还要求可执行扩展名。
-/// 背景图允许空值表示「无壁纸」，其余路径字段仍必须非空。
+/// 无需 I/O 的形状校验：非空绝对路径；Shell 还要求可执行扩展名。
 pub(super) fn path_shape_ok(text: &str, rule: PathRule) -> bool {
     if text.trim().is_empty() {
-        return matches!(rule, PathRule::File);
+        return false;
     }
     let path = std::path::Path::new(text);
     if !path.is_absolute() {
@@ -114,7 +110,7 @@ pub(super) fn path_shape_ok(text: &str, rule: PathRule) -> bool {
                     "exe" | "com" | "bat" | "cmd"
                 )
             }),
-        PathRule::Directory | PathRule::File => true,
+        PathRule::Directory => true,
     }
 }
 
@@ -125,7 +121,7 @@ pub(super) fn path_target_allowed(text: &str, rule: PathRule) -> bool {
     };
     match rule {
         PathRule::Directory => metadata.is_dir(),
-        PathRule::ShellExecutable | PathRule::File => metadata.is_file(),
+        PathRule::ShellExecutable => metadata.is_file(),
     }
 }
 
@@ -162,45 +158,6 @@ const THEMES: &[ChoiceOption] = &[
     literal("CatppuccinFrappe"),
     literal("CatppuccinMacchiato"),
     literal("GlassDark"),
-];
-
-const BLUR_MODES: &[ChoiceOption] = &[
-    option("none", Message::SettingsOptionsBlurNone),
-    option("mica", Message::SettingsOptionsMica),
-    option("mica-alt", Message::SettingsOptionsMicaAlt),
-    option("aero", Message::SettingsOptionsAero),
-    option("acrylic", Message::SettingsOptionsAcrylic),
-];
-
-const WALLPAPER_FITS: &[ChoiceOption] = &[
-    option("fill", Message::SettingsAppearanceWallpaperFitFill),
-    option("uniform", Message::SettingsAppearanceWallpaperFitUniform),
-    option(
-        "uniform_to_fill",
-        Message::SettingsAppearanceWallpaperFitUniformToFill,
-    ),
-    option("none", Message::SettingsAppearanceWallpaperFitNone),
-];
-
-const WALLPAPER_ALIGNMENTS: &[ChoiceOption] = &[
-    option("top-left", Message::SettingsAppearanceWallpaperAlignTopLeft),
-    option("top", Message::SettingsAppearanceWallpaperAlignTop),
-    option(
-        "top-right",
-        Message::SettingsAppearanceWallpaperAlignTopRight,
-    ),
-    option("left", Message::SettingsAppearanceWallpaperAlignLeft),
-    option("center", Message::SettingsAppearanceWallpaperAlignCenter),
-    option("right", Message::SettingsAppearanceWallpaperAlignRight),
-    option(
-        "bottom-left",
-        Message::SettingsAppearanceWallpaperAlignBottomLeft,
-    ),
-    option("bottom", Message::SettingsAppearanceWallpaperAlignBottom),
-    option(
-        "bottom-right",
-        Message::SettingsAppearanceWallpaperAlignBottomRight,
-    ),
 ];
 
 const LIGATURE_MODES: &[ChoiceOption] = &[
@@ -276,26 +233,6 @@ pub(super) static FIELDS: &[SettingsFieldUi] = &[
         Choice(THEMES),
     ),
     field(
-        "opacity",
-        SettingsPageId::Appearance,
-        Message::SettingsAppearanceDisplay,
-        Message::SettingsAppearanceOpacity,
-        Some(Message::SettingsAppearanceOpacityDescription),
-        Stepper {
-            min: 0.05,
-            max: 1.0,
-            step: 0.05,
-        },
-    ),
-    field(
-        "blur",
-        SettingsPageId::Appearance,
-        Message::SettingsAppearanceDisplay,
-        Message::SettingsAppearanceBlur,
-        None,
-        Choice(BLUR_MODES),
-    ),
-    field(
         "background",
         SettingsPageId::Appearance,
         Message::SettingsAppearanceDisplay,
@@ -310,50 +247,6 @@ pub(super) static FIELDS: &[SettingsFieldUi] = &[
         Message::SettingsAppearanceThemeForeground,
         None,
         Color,
-    ),
-    field(
-        "background_image",
-        SettingsPageId::Appearance,
-        Message::SettingsAppearanceDisplay,
-        Message::SettingsAppearanceWallpaperPath,
-        Some(Message::SettingsAppearanceWallpaperPathDescription),
-        Text,
-    ),
-    field(
-        "background_image_opacity",
-        SettingsPageId::Appearance,
-        Message::SettingsAppearanceDisplay,
-        Message::SettingsAppearanceWallpaperOpacity,
-        Some(Message::SettingsAppearanceWallpaperOpacityDescription),
-        Stepper {
-            min: 0.0,
-            max: 1.0,
-            step: 0.05,
-        },
-    ),
-    field(
-        "background_image_fit",
-        SettingsPageId::Appearance,
-        Message::SettingsAppearanceDisplay,
-        Message::SettingsAppearanceWallpaperFit,
-        None,
-        Choice(WALLPAPER_FITS),
-    ),
-    field(
-        "background_image_alignment",
-        SettingsPageId::Appearance,
-        Message::SettingsAppearanceDisplay,
-        Message::SettingsAppearanceWallpaperAlignment,
-        None,
-        Choice(WALLPAPER_ALIGNMENTS),
-    ),
-    field(
-        "background_image_cover_chrome",
-        SettingsPageId::Appearance,
-        Message::SettingsAppearanceDisplay,
-        Message::SettingsAppearanceWallpaperCoverChrome,
-        Some(Message::SettingsAppearanceWallpaperCoverChromeDescription),
-        Toggle,
     ),
     field(
         "font_family",
@@ -724,12 +617,20 @@ mod settings_control_tests {
         "ai_toasts",
     ];
 
-    /// 已从注册表彻底退休的界面字体/缩放与自定义主题键；导入按已知退役丢弃。
-    const UNREGISTERED_RETIRED: [&str; 4] = [
+    /// 已从注册表彻底退休的界面字体/缩放、自定义主题与窗口视效键；
+    /// 导入按已知退役丢弃。
+    const UNREGISTERED_RETIRED: [&str; 11] = [
         "ctrl_wheel_font_zoom",
         "ui_font_family",
         "ui_font_size",
         "custom_theme",
+        "opacity",
+        "blur",
+        "background_image",
+        "background_image_opacity",
+        "background_image_fit",
+        "background_image_alignment",
+        "background_image_cover_chrome",
     ];
 
     /// 最终排除项与无消费点旧键不得出现在真实字段表。
@@ -884,13 +785,18 @@ mod settings_control_tests {
         assert_eq!(labels, ["Follow system", "简体中文", "English"]);
     }
 
-    /// 背景图空值表示「无壁纸」；Shell 与启动目录仍必须非空绝对路径。
+    /// 剩余路径字段（Shell 与启动目录）必须是非空绝对路径。
     #[test]
-    fn blank_wallpaper_path_is_allowed_but_other_path_fields_are_not() {
-        assert!(path_shape_ok("", PathRule::File));
-        assert!(path_shape_ok("   ", PathRule::File));
+    fn path_fields_require_non_empty_absolute_paths() {
         assert!(!path_shape_ok("", PathRule::ShellExecutable));
+        assert!(!path_shape_ok("   ", PathRule::ShellExecutable));
         assert!(!path_shape_ok("", PathRule::Directory));
+        assert!(!path_shape_ok("   ", PathRule::Directory));
+        assert!(path_shape_ok(
+            "C:/tools/pwsh.exe",
+            PathRule::ShellExecutable
+        ));
+        assert!(path_shape_ok("C:/work", PathRule::Directory));
     }
 
     #[test]
