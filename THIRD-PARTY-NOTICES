@@ -28,6 +28,13 @@ Copyright 2022 The Maple Mono Project Authors
 (https://github.com/subframe7536/maple-font).
 Its complete license text is included as licenses/LICENSE-MAPLE-MONO.
 
+The embedded file and folder icons under assets/file-icons are derived
+from vscode-icons 13.0.0 (commit c916afe873063c45e60a8b4d40129475d0295b6d,
+github.com/vscode-icons/vscode-icons), distributed under the MIT License.
+Copyright The vscode-icons Contributors. Unused icons and light-theme
+variants are omitted; SVG path geometry is unchanged.
+Its complete license text is included as licenses/LICENSE-VSCODE-ICONS.
+
 The Windows installed-shell detection (registry lookup order and the
 shell brand icon artwork) derives from Tabby (github.com/Eugeny/tabby),
 distributed under the MIT License, whose text is reproduced below.

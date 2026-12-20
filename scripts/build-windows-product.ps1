@@ -48,6 +48,7 @@ $script:SourceRoots = @(
     (Join-Path $script:RepoRoot 'assets/app-icon.rc'),
     (Join-Path $script:RepoRoot 'assets/icons'),
     (Join-Path $script:RepoRoot 'assets/cli-svg'),
+    (Join-Path $script:RepoRoot 'assets/file-icons'),
     (Join-Path $script:RepoRoot 'rust-toolchain.toml'),
     (Join-Path $script:RepoRoot 'Cargo.toml'),
     (Join-Path $script:RepoRoot 'Cargo.lock'),
@@ -74,6 +75,7 @@ $script:PackageEntries = @(
     [pscustomobject]@{ PackagePath = 'licenses/LICENSE-LATIN-MODERN-MATH'; RepoPath = 'licenses/LICENSE-LATIN-MODERN-MATH' }
     [pscustomobject]@{ PackagePath = 'licenses/LICENSE-MAPLE-MONO'; RepoPath = 'licenses/LICENSE-MAPLE-MONO' }
     [pscustomobject]@{ PackagePath = 'licenses/LICENSE-CONPTY'; RepoPath = 'licenses/LICENSE-CONPTY' }
+    [pscustomobject]@{ PackagePath = 'licenses/LICENSE-VSCODE-ICONS'; RepoPath = 'licenses/LICENSE-VSCODE-ICONS' }
 )
 
 # 目录条目:受控展开——只允许在此登记,展开后逐个进入包内清单。

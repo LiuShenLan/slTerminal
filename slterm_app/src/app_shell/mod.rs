@@ -22,6 +22,10 @@ macro_rules! eprintln {
 pub(crate) mod app_root;
 pub(crate) mod assets;
 pub(crate) mod authorization;
+#[allow(dead_code)] // 消费点归侧栏树行渲染。
+pub(crate) mod file_icons;
+#[allow(dead_code)] // 消费点归侧栏树行渲染与图标映射。
+mod file_icons_data;
 mod restart;
 pub(crate) use restart::{clear as clear_restart_request, request as request_restart};
 #[cfg(test)]

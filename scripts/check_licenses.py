@@ -45,6 +45,12 @@ BUNDLED_ASSETS = (
         ROOT / "licenses" / "LICENSE-CONPTY",
         "Microsoft Corporation",
     ),
+    (
+        "vscode-icons 文件图标",
+        ROOT / "assets" / "file-icons" / "default_file.svg",
+        ROOT / "licenses" / "LICENSE-VSCODE-ICONS",
+        "The vscode-icons Contributors",
+    ),
 )
 TEXT_PREFIXES = ("license", "licence", "copying", "notice", "copyright")
 
