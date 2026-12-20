@@ -358,7 +358,6 @@ struct TabListMenu {
 pub(crate) struct AppRootServices {
     pub(crate) persistence: AppRootPersistence,
     pub(crate) global_close: GlobalCloseClient,
-    pub(crate) learning: crate::learning::LearningService,
     /// Windows 集成端口：设置页对账与平台副作用只经此访问。
     pub(crate) windows:
         std::sync::Arc<dyn crate::platform::windows_integration::WindowsIntegration>,
@@ -767,7 +766,6 @@ pub(crate) struct AppRoot {
     hooks_generation: u64,
     #[cfg(test)]
     hooks_claude_dir_for_test: Option<std::path::PathBuf>,
-    learning: crate::learning::LearningService,
     launcher: Box<dyn TerminalPanelLauncher>,
     project_paths: Arc<dyn ProjectPathResolver>,
     shell: CanonicalPath,
@@ -921,7 +919,6 @@ impl AppRoot {
             },
             cx,
         );
-        root.learning = services.learning;
         root.install_snapshot_client(snapshot_client, snapshot_run_id);
         // 启动自动更新检查登记进同一任务所有者：Once 订阅与延迟联网都由
         // AppRoot 生命周期持有，任务句柄不 detach。
@@ -1335,7 +1332,6 @@ impl AppRoot {
             hooks_generation: 0,
             #[cfg(test)]
             hooks_claude_dir_for_test: None,
-            learning: crate::learning::LearningService::memory_only(),
             launcher,
             project_paths: Arc::new(SystemProjectPathResolver),
             shell,

@@ -6,15 +6,12 @@ parser_package_owners = ["slterm_terminal"]
 
 [crates.slterm_app]
 layer = "application"
-dependencies = ["slterm_terminal", "slterm_settings", "slterm_split", "slterm_completions", "slterm_path", "slterm_document", "slterm_workspace", "slterm_sidebar", "slterm_agents", "slterm_hooks"]
+dependencies = ["slterm_terminal", "slterm_settings", "slterm_split", "slterm_path", "slterm_document", "slterm_workspace", "slterm_sidebar", "slterm_agents", "slterm_hooks"]
 build-dependencies = ["slterm_settings"]
 # 测试经 core 的 test-support 入口驱动 VT 解析器，不直接依赖 vte。
 dev-dependencies = ["slterm_terminal"]
 
 [crates.slterm_terminal]
-layer = "core"
-
-[crates.slterm_completions]
 layer = "core"
 
 [crates.slterm_settings]

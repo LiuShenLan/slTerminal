@@ -63,10 +63,6 @@ slterm_hooks = { path = "../slterm_hooks" }
 # SQLite 仅由 application 持久化适配持有；bundled 固定内嵌实现，backup 用于灾难副本。
 rusqlite = { version = "=0.41.0", features = ["bundled", "backup"] }
 ropey = { version = "=2.0.0-beta.1", default-features = false }
-# 补全匹配/语义引擎(core crate):独立轻量库,应用层只消费候选。
-slterm_completions = { path = "../slterm_completions" }
-# workspace 选择器 glob 语义(只读 package.json/yaml 声明,不执行项目代码)。
-glob = "0.3.4"
 # 项目根真实路径解析：Windows canonicalize 的设备前缀经 dunce 规范化。
 dunce = "=1.0.5"
 # 终端 ANSI 值类型只经 slterm_terminal::ansi 类型锚点消费，应用不直接
@@ -213,7 +209,7 @@ windows-sys = { version = "0.59", features = [
     # 命名管道服务器(ai_hook::windows;PIPE_ACCESS_INBOUND 在 FileSystem,
     # ConnectNamedPipe/ReadFile 的 OVERLAPPED 引用经 Win32_System_IO)。
     "Win32_System_Pipes",
-    # 补全探测的可取消进程树回收(Job Object)。
+    # 隐藏子进程与可取消进程树回收(Job Object)。
     "Win32_System_JobObjects",
     "Win32_Storage_FileSystem",
     "Win32_System_IO",

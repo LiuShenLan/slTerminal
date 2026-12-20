@@ -11,7 +11,7 @@ from collections import defaultdict
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-RUST_ROOTS = ("slterm_app", "slterm_terminal", "slterm_completions", "slterm_hook", "slterm_settings", "slterm_split", "slterm_path", "slterm_document", "slterm_workspace", "slterm_sidebar", "slterm_agents", "slterm_hooks")
+RUST_ROOTS = ("slterm_app", "slterm_terminal", "slterm_hook", "slterm_settings", "slterm_split", "slterm_path", "slterm_document", "slterm_workspace", "slterm_sidebar", "slterm_agents", "slterm_hooks")
 BINARY_SUFFIXES = {".ttf", ".otf", ".exe", ".dll", ".ico", ".png", ".svg", ".woff2", ".icns"}
 MOD_RE = re.compile(r"(?:pub(?:\([^)]*\))?\s+)?mod\s+(\w+)\s*;")
 PATH_RE = re.compile(r'#\[path\s*=\s*"([^"]+)"\]')

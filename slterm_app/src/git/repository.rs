@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use slterm_document::{CommitId, DiffBinding, RepoPath, RepositoryBinding};
 use slterm_path::{CanonicalPath, PathGrant, PathOperation, PathPolicy, PathRequest, ResolvedPath};
 
-use super::{GitError, GitFacade, StatusSnapshot, completion::RepositoryStatusCache};
+use super::{GitError, GitFacade, StatusSnapshot, facade::RepositoryStatusCache};
 use crate::platform::{
     document_paths::{DocumentPathResolver as _, SystemDocumentPathResolver},
     process_output::{ProcessOutput, ProcessOutputError, run_cancellable},

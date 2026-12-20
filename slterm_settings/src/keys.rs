@@ -420,7 +420,7 @@ const fn integer(
 }
 
 /// 已退休键：注册表不再登记；旧导出/旧备份按已知退役丢弃。
-pub const RETIRED_KEYS: [(&str, &str); 11] = [
+pub const RETIRED_KEYS: [(&str, &str); 16] = [
     ("appearance", "ui_font_family"),
     ("appearance", "ui_font_size"),
     ("appearance", "custom_theme"),
@@ -432,6 +432,11 @@ pub const RETIRED_KEYS: [(&str, &str); 11] = [
     ("appearance", "background_image_alignment"),
     ("appearance", "background_image_cover_chrome"),
     ("interaction", "ctrl_wheel_font_zoom"),
+    ("interaction", "ghost"),
+    ("interaction", "learn_commands"),
+    ("interaction", "learn_directories"),
+    ("interaction", "accept"),
+    ("interaction", "completion_style"),
 ];
 
 /// 键名是否属于已退休集合。
@@ -521,8 +526,6 @@ string_validator!(valid_cursor_shape, crate::CursorShapeName::from_settings);
 string_validator!(valid_cursor_motion, crate::CursorMotion::from_settings);
 string_validator!(valid_ligatures, crate::Ligatures::from_settings);
 string_validator!(valid_bell, crate::BellModeName::from_settings);
-string_validator!(valid_accept, crate::AcceptKeyName::from_settings);
-string_validator!(valid_completion, crate::CompletionStyleName::from_settings);
 string_validator!(valid_new_tab, crate::NewTabPositionName::from_settings);
 string_validator!(
     valid_notification_duration,
@@ -720,33 +723,6 @@ pub static KEYS: &[SettingsKeyDef] = &[
         "bell 铃声",
         "both",
         valid_bell,
-    ),
-    boolean("ghost", SettingsDomain::Interaction, "ghost 命令补全", true),
-    boolean(
-        "learn_commands",
-        SettingsDomain::Interaction,
-        "learn commands 命令学习",
-        true,
-    ),
-    boolean(
-        "learn_directories",
-        SettingsDomain::Interaction,
-        "learn directories 目录学习",
-        true,
-    ),
-    text(
-        "accept",
-        SettingsDomain::Interaction,
-        "accept key 接受键",
-        "both",
-        valid_accept,
-    ),
-    text(
-        "completion_style",
-        SettingsDomain::Interaction,
-        "completion style 补全样式",
-        "inline",
-        valid_completion,
     ),
     text(
         "new_tab_position",

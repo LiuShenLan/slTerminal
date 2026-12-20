@@ -183,18 +183,6 @@ const BELL_MODES: &[ChoiceOption] = &[
     option("both", Message::SettingsOptionsVisualSound),
 ];
 
-const ACCEPT_KEYS: &[ChoiceOption] = &[
-    option("right", Message::SettingsOptionsRightArrow),
-    option("tab", Message::SettingsOptionsTab),
-    option("both", Message::SettingsOptionsTabOrRight),
-];
-
-const COMPLETION_STYLES: &[ChoiceOption] = &[
-    option("inline", Message::SettingsOptionsInline),
-    option("popup", Message::SettingsOptionsPopup),
-    option("hybrid", Message::SettingsOptionsHybrid),
-];
-
 const NOTIFICATION_DURATIONS: &[ChoiceOption] = &[
     option("default", Message::SettingsOptionsDurationDefault),
     option("short", Message::SettingsOptionsDurationShort),
@@ -300,22 +288,6 @@ pub(super) static FIELDS: &[SettingsFieldUi] = &[
         Some(Message::SettingsAppearanceLigaturesDescription),
         Choice(LIGATURE_MODES),
     ),
-    field(
-        "learn_commands",
-        SettingsPageId::Terminal,
-        Message::SettingsProfilesLearning,
-        Message::SettingsProfilesLearnCommands,
-        Some(Message::SettingsProfilesLearnCommandsDescription),
-        Toggle,
-    ),
-    field(
-        "learn_directories",
-        SettingsPageId::Terminal,
-        Message::SettingsProfilesLearning,
-        Message::SettingsProfilesLearnDirectories,
-        Some(Message::SettingsProfilesLearnDirectoriesDescription),
-        Toggle,
-    ),
     // ---- Scrolling ----
     field(
         "scrollback_lines",
@@ -389,30 +361,6 @@ pub(super) static FIELDS: &[SettingsFieldUi] = &[
         Message::SettingsInteractionCursorBlink,
         None,
         Toggle,
-    ),
-    field(
-        "ghost",
-        SettingsPageId::Terminal,
-        Message::SettingsInteractionTabs,
-        Message::SettingsProfilesGhost,
-        None,
-        Toggle,
-    ),
-    field(
-        "completion_style",
-        SettingsPageId::Terminal,
-        Message::SettingsInteractionTabs,
-        Message::SettingsProfilesCompletionStyle,
-        None,
-        Choice(COMPLETION_STYLES),
-    ),
-    field(
-        "accept",
-        SettingsPageId::Terminal,
-        Message::SettingsInteractionTabs,
-        Message::SettingsProfilesAccept,
-        None,
-        Choice(ACCEPT_KEYS),
     ),
     field(
         "bell",
@@ -619,7 +567,7 @@ mod settings_control_tests {
 
     /// 已从注册表彻底退休的界面字体/缩放、自定义主题与窗口视效键；
     /// 导入按已知退役丢弃。
-    const UNREGISTERED_RETIRED: [&str; 11] = [
+    const UNREGISTERED_RETIRED: [&str; 16] = [
         "ctrl_wheel_font_zoom",
         "ui_font_family",
         "ui_font_size",
@@ -631,6 +579,11 @@ mod settings_control_tests {
         "background_image_fit",
         "background_image_alignment",
         "background_image_cover_chrome",
+        "ghost",
+        "learn_commands",
+        "learn_directories",
+        "accept",
+        "completion_style",
     ];
 
     /// 最终排除项与无消费点旧键不得出现在真实字段表。

@@ -424,9 +424,9 @@ fn shortcuts_persisted_segment_is_loaded_at_startup(cx: &mut TestAppContext) {
     );
 }
 
-/// 编辑器与文件树命令进入页面分组；补全键位只读展示且不可录制。
+/// 编辑器与文件树命令进入页面分组。
 #[gpui::test]
-fn shortcuts_page_lists_editor_files_and_fixed_completion_keys(cx: &mut TestAppContext) {
+fn shortcuts_page_lists_editor_and_files_groups(cx: &mut TestAppContext) {
     let (_root, mut window) = open_shortcuts_page(cx);
     assert!(
         window
@@ -453,8 +453,10 @@ fn shortcuts_page_lists_editor_files_and_fixed_completion_keys(cx: &mut TestAppC
         "文件树重命名必须进入目录"
     );
     assert!(
-        window.debug_bounds("settings-shortcut-fixed-0").is_some(),
-        "补全固定键必须只读展示"
+        window
+            .debug_bounds("settings-shortcut-group-completion")
+            .is_none(),
+        "补全分组已移除，不得渲染"
     );
 }
 

@@ -12,8 +12,8 @@ mod build_directory_notice;
 mod close;
 mod close_decision_revision;
 mod close_failure;
-mod command_completion;
 mod command_failure_feedback;
+mod command_finished;
 mod commit;
 mod diff;
 mod divider;
@@ -237,7 +237,7 @@ impl TerminalPanelLauncher for FakeLauncher {
         Ok(super::commands::ReconnectLaunch {
             session,
             events,
-            exec_context: None,
+            shell_program: None,
             cwd_fallback: false,
         })
     }

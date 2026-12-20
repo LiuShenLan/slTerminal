@@ -1030,18 +1030,16 @@ pub(crate) enum ShortcutGroup {
     Sidebar,
     Editor,
     Files,
-    Completion,
 }
 
 impl ShortcutGroup {
-    pub(crate) const ALL: [Self; 7] = [
+    pub(crate) const ALL: [Self; 6] = [
         Self::Global,
         Self::Terminal,
         Self::Layout,
         Self::Sidebar,
         Self::Editor,
         Self::Files,
-        Self::Completion,
     ];
 
     pub(crate) const fn message(self) -> crate::i18n::Message {
@@ -1053,7 +1051,6 @@ impl ShortcutGroup {
             Self::Sidebar => Message::SettingsShortcutsGroupSidebar,
             Self::Editor => Message::SettingsShortcutsGroupEditor,
             Self::Files => Message::SettingsShortcutsGroupFiles,
-            Self::Completion => Message::SettingsShortcutsGroupCompletion,
         }
     }
 }
@@ -1222,7 +1219,6 @@ impl CommandRegistry {
                     )
                 })
                 .collect(),
-            ShortcutGroup::Completion => Vec::new(),
         }
     }
 

@@ -76,11 +76,6 @@ impl AppPaths {
     pub fn workspace_disaster_copy_path(&self) -> PathBuf {
         self.local_root.join("workspace.backup.db")
     }
-
-    /// `learning.db` 的完整路径。
-    pub fn learning_db_path(&self) -> PathBuf {
-        self.local_root.join("learning.db")
-    }
 }
 
 #[cfg(test)]
@@ -95,7 +90,7 @@ mod app_paths_tests {
         }
     }
 
-    /// 设置归属配置根，两个数据库归属本地根。
+    /// 设置归属配置根，持久数据库归属本地根。
     #[test]
     fn app_paths_scopes_files_to_their_data_roots() {
         let config = absolute_root("config");
@@ -109,7 +104,6 @@ mod app_paths_tests {
             paths.workspace_disaster_copy_path(),
             local.join("workspace.backup.db")
         );
-        assert_eq!(paths.learning_db_path(), local.join("learning.db"));
     }
 
     /// 两个数据根都必须在构造时是绝对路径，且不依赖文件系统存在性。

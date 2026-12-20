@@ -702,7 +702,7 @@ fn local_launcher_rejects_non_unicode_shell_without_lossy_conversion(cx: &mut Te
     if !cfg!(windows) {
         return;
     }
-    let shell = CanonicalPath::new(crate::platform::local_paths::non_unicode_shell_path()).unwrap();
+    let shell = CanonicalPath::new(non_unicode_shell_path()).unwrap();
 
     let record = TerminalRecord::new(
         terminal_id(TERMINAL_A),
@@ -835,4 +835,15 @@ fn missing_project_root_is_marked_relocation_required_at_startup(cx: &mut TestAp
         );
         assert_eq!(root.panel_count(project_id(PROJECT_A), cx), 0);
     });
+}
+
+#[cfg(all(test, feature = "gpui-test-support"))]
+fn non_unicode_shell_path() -> std::path::PathBuf {
+    use std::os::windows::ffi::{OsStrExt as _, OsStringExt as _};
+    let mut wide = std::ffi::OsString::from("C:/slterm-test-non-unicode-shell/")
+        .encode_wide()
+        .collect::<Vec<_>>();
+    wide.push(0xd800);
+    wide.extend(std::ffi::OsString::from(".exe").encode_wide());
+    std::ffi::OsString::from_wide(&wide).into()
 }

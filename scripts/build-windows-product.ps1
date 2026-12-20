@@ -25,7 +25,6 @@ $script:DefaultTargetDirectory = [IO.Path]::GetFullPath($TargetDirectory)
 $script:WorkspaceMembers = @(
     'slterm_app',
     'slterm_terminal',
-    'slterm_completions',
     'slterm_hook',
     'slterm_settings',
     'slterm_split',

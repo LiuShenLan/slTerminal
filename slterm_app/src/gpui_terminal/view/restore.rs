@@ -58,11 +58,8 @@ impl TerminalView {
         if self.exited.is_some() {
             return AgentCommandQueueOutcome::Unavailable;
         }
-        let delay = restore_injection_timeout(restore_shell_from_program(
-            self.exec_context
-                .as_ref()
-                .and_then(crate::completion::PaneExecContext::shell_program),
-        ));
+        let delay =
+            restore_injection_timeout(restore_shell_from_program(self.shell_program.as_deref()));
         let executor = cx.background_executor().clone();
         let timeout = cx.spawn(async move |this, cx| {
             executor.timer(delay).await;

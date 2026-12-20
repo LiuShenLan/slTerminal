@@ -7,6 +7,7 @@
 //! (锚定的 seam)。
 
 pub mod colors;
+pub(crate) mod command_line;
 pub(crate) mod copy_feedback;
 pub(crate) mod cursor_painter;
 pub(crate) mod element;
@@ -16,7 +17,6 @@ pub(crate) mod mouse_protocol;
 pub(crate) mod registry;
 pub(crate) mod session;
 pub(crate) mod session_pump;
-pub(crate) mod shell_line;
 pub(crate) mod view;
 
 pub(crate) use view::restore::AgentCommandQueueOutcome;

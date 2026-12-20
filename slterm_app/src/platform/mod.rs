@@ -24,9 +24,6 @@ pub(crate) mod file_operations;
 pub(crate) mod folder_dialog;
 pub(crate) mod instance;
 pub(crate) mod keyboard;
-// 补全路径拼写:大小写语义与回写分隔符;shell 引用仍归
-// slterm_completions 的 command_context。
-pub(crate) mod local_paths;
 pub(crate) mod machine;
 // 原生通知(AUMID 注册 + WinRT toast MTA worker)。
 #[allow(dead_code)] // 通知展示由后续领域协调器接入。
@@ -35,8 +32,8 @@ pub(crate) mod notifications;
 // `#[path]` 复编进查询核心;此处不再二次挂模块(独立合同 workspace 复编
 // 同一份实现,不引入应用壳)。
 pub(crate) mod process;
-// 有界可取消子进程输出:Git 发现的 3s/1MB 预算原语。
-#[allow(dead_code)] // 消费点 = completion::metadata 的 Git 读取（引擎已接，呈现归 UI）。
+// 有界可取消子进程输出:git 读取的 3s/1MB 预算原语。
+#[allow(dead_code)] // 消费点 = git::repository 的有界读取。
 pub(crate) mod process_output;
 pub(crate) mod process_snapshot;
 pub(crate) mod project_paths;

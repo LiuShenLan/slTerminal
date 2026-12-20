@@ -32,7 +32,7 @@ use super::{AppRoot, ProjectView};
 pub(crate) struct ReconnectLaunch {
     pub(crate) session: crate::gpui_terminal::session::TerminalSession,
     pub(crate) events: crate::gpui_terminal::event_mailbox::EventReceiver,
-    pub(crate) exec_context: Option<crate::completion::PaneExecContext>,
+    pub(crate) shell_program: Option<String>,
     pub(crate) cwd_fallback: bool,
 }
 
@@ -165,7 +165,7 @@ impl TerminalPanelLauncher for LocalTerminalLauncher {
         Ok(ReconnectLaunch {
             session,
             events,
-            exec_context: local.exec_context,
+            shell_program: local.shell_program,
             cwd_fallback: local.cwd_fallback,
         })
     }
@@ -723,9 +723,6 @@ impl AppRoot {
             self.agents.seed_session(pane_id, agent.clone());
         }
         terminal.update(cx, |terminal, cx| {
-            terminal.attach_completion_session(Rc::new(crate::completion::Session::new(
-                self.learning.clone(),
-            )));
             if record.run_intent() == RunIntent::Launch {
                 terminal.schedule_agent_resume(record.agent(), cx);
             }
@@ -1299,11 +1296,6 @@ impl AppRoot {
             .launch(panel_id, &record, &self.terminals, window, cx)?;
         let pane_id = PaneId(panel_id.sequence());
         self.agents.register(pane_id);
-        terminal.update(cx, |terminal, _| {
-            terminal.attach_completion_session(Rc::new(crate::completion::Session::new(
-                self.learning.clone(),
-            )));
-        });
         let focus_registration = match self.focus_manager.register(
             &terminal.read(cx).focus_handle,
             parent,
@@ -1516,7 +1508,7 @@ impl AppRoot {
                 .map(crate::gpui_terminal::session::LocalOptionsPolicy::from_settings)
                 .unwrap_or_default(),
         };
-        let mut exec_context = None;
+        let mut shell_program = None;
         let mut cwd_fallback = false;
         let replacement = if previous_target.is_some() {
             let launcher = &mut self.launcher;
@@ -1530,7 +1522,7 @@ impl AppRoot {
                         Some(terminal),
                         startup.clone(),
                     )?;
-                    exec_context = launched.exec_context;
+                    shell_program = launched.shell_program;
                     cwd_fallback = launched.cwd_fallback;
                     Ok((launched.session, launched.events))
                 })
@@ -1546,7 +1538,7 @@ impl AppRoot {
             let launched = self.terminals.borrow_mut().launch(terminal_id, || {
                 let launched =
                     launcher.reconnect(panel_id, &record, &recovery_root, None, startup)?;
-                exec_context = launched.exec_context;
+                shell_program = launched.shell_program;
                 cwd_fallback = launched.cwd_fallback;
                 launched_events = Some(launched.events);
                 Ok(launched.session)
@@ -1577,7 +1569,7 @@ impl AppRoot {
                 crate::gpui_terminal::view::ReconnectView {
                     events,
                     frame,
-                    exec_context,
+                    shell_program,
                     cwd_fallback,
                 },
                 cx,

@@ -421,7 +421,7 @@ pub(crate) fn spawn_reconnect(
 /// 恢复／重连共用的本地启动结果；cwd 回退只由真实目录错误触发。
 pub(crate) struct LocalSpawn {
     pub(crate) spawned: SpawnedSession,
-    pub(crate) exec_context: Option<crate::completion::PaneExecContext>,
+    pub(crate) shell_program: Option<String>,
     pub(crate) cwd: Option<std::path::PathBuf>,
     pub(crate) cwd_fallback: bool,
 }
@@ -452,12 +452,13 @@ pub(crate) fn spawn_local(
         }
         Err(error) => return Err(error),
     };
-    let exec_context = Some(crate::completion::PaneExecContext::from_pty_options(
-        &options,
-    ));
+    let shell_program = options
+        .shell
+        .as_ref()
+        .map(|shell| shell.program().to_owned());
     Ok(LocalSpawn {
         spawned,
-        exec_context,
+        shell_program,
         cwd: options.working_directory,
         cwd_fallback,
     })

@@ -41,6 +41,39 @@ fn settings_appearance_page_omits_removed_window_effects(cx: &mut TestAppContext
     );
 }
 
+/// 命令补全、本地学习与学习历史已移除：终端页不再渲染对应控件与学习面板。
+#[gpui::test]
+fn settings_terminal_page_omits_removed_completion_and_learning_controls(cx: &mut TestAppContext) {
+    let (root, mut window, _state) = open_root(cx);
+    focus_workspace(&root, &mut window);
+    open_settings(&mut window);
+    draw_frame(&mut window);
+
+    let page = window.debug_bounds("settings-page-terminal").unwrap();
+    window.simulate_click(page.center(), Modifiers::default());
+    draw_frame(&mut window);
+
+    for selector in [
+        "settings-field-ghost",
+        "settings-field-completion_style",
+        "settings-field-accept",
+        "settings-field-learn_commands",
+        "settings-field-learn_directories",
+        "settings-learning",
+    ] {
+        assert!(
+            window.debug_bounds(selector).is_none(),
+            "已移除的补全/学习控件 {selector} 不得渲染"
+        );
+    }
+    assert!(
+        window
+            .debug_bounds("settings-field-scrollback_lines")
+            .is_some(),
+        "终端页其余字段必须正常渲染"
+    );
+}
+
 /// 关于页展示版本、GPL 标识与许可全文，第三方声明默认折叠。
 #[gpui::test]
 fn settings_about_page_shows_version_and_licenses(cx: &mut TestAppContext) {
@@ -1224,72 +1257,6 @@ fn settings_shell_hot_applies_to_future_terminals(cx: &mut TestAppContext) {
             root.apply_settings_field("shell", Value::Null, cx);
         });
     });
-}
-
-/// 学习持久化不可用时显示状态，并提供重试与归档重置入口。
-#[gpui::test]
-fn settings_learning_persistence_failure_offers_retry_and_reset(cx: &mut TestAppContext) {
-    let (root, mut window, _state) = open_root(cx);
-    focus_workspace(&root, &mut window);
-    open_settings(&mut window);
-    draw_frame(&mut window);
-    let page = window.debug_bounds("settings-page-terminal").unwrap();
-    window.simulate_click(page.center(), Modifiers::default());
-    draw_frame(&mut window);
-
-    assert!(
-        window
-            .debug_bounds("settings-learning-persistence-status")
-            .is_some(),
-        "内存学习状态必须可见"
-    );
-    let retry = window
-        .debug_bounds("settings-learning-retry")
-        .expect("持久化失败必须有显式重试入口");
-    window.simulate_click(retry.center(), Modifiers::default());
-    draw_frame(&mut window);
-    let state = root.read_with(cx, |root, cx| {
-        root.settings_overlay
-            .as_ref()
-            .unwrap()
-            .view
-            .read(cx)
-            .learning_persistence_state_for_test()
-    });
-    assert_eq!(format!("{state:?}"), "RetryFailed");
-    assert!(
-        window
-            .debug_bounds("settings-learning-persistence-action")
-            .is_some(),
-        "重试失败必须显示可见结果"
-    );
-
-    let reset = window
-        .debug_bounds("settings-learning-reset")
-        .expect("持久化失败必须提供重置入口");
-    window.simulate_click(reset.center(), Modifiers::default());
-    draw_frame(&mut window);
-    let state = root.read_with(cx, |root, cx| {
-        root.settings_overlay
-            .as_ref()
-            .unwrap()
-            .view
-            .read(cx)
-            .learning_persistence_state_for_test()
-    });
-    assert_eq!(format!("{state:?}"), "ResetConfirm", "重置必须二次确认");
-    let reset = window.debug_bounds("settings-learning-reset").unwrap();
-    window.simulate_click(reset.center(), Modifiers::default());
-    draw_frame(&mut window);
-    let state = root.read_with(cx, |root, cx| {
-        root.settings_overlay
-            .as_ref()
-            .unwrap()
-            .view
-            .read(cx)
-            .learning_persistence_state_for_test()
-    });
-    assert_eq!(format!("{state:?}"), "ResetFailed");
 }
 
 /// 设置导航分组标题必须有折叠方向指示，并与真实折叠状态一致。

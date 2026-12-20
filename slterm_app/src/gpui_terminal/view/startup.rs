@@ -13,8 +13,6 @@ struct PreparedTerminal {
     palette: Arc<Palette>,
     copy_on_select: bool,
     ligatures: bool,
-    completion_style: crate::suggest::CompletionStyle,
-    ghost_enabled: bool,
     default_cursor_style: CursorStyle,
     cell_w: Pixels,
     line_h: Pixels,
@@ -22,7 +20,7 @@ struct PreparedTerminal {
     initial_cwd: String,
     initial_title: String,
     cwd_fallback: bool,
-    exec_context: Option<crate::completion::PaneExecContext>,
+    shell_program: Option<String>,
 }
 
 /// 已注册到固定 PTY 代次的会话与首帧。
@@ -48,7 +46,7 @@ pub(crate) struct RestoreLaunchOptions {
 pub(crate) struct ReconnectView {
     pub(crate) events: super::super::event_mailbox::EventReceiver,
     pub(crate) frame: slterm_terminal::render::TerminalFrame,
-    pub(crate) exec_context: Option<crate::completion::PaneExecContext>,
+    pub(crate) shell_program: Option<String>,
     pub(crate) cwd_fallback: bool,
 }
 
@@ -222,8 +220,6 @@ impl TerminalView {
             term_config,
             copy_on_select,
             ligatures,
-            completion_style,
-            ghost_enabled,
             local_options_policy,
         ) = match cx.try_global::<Settings>() {
             Some(settings) => (
@@ -238,8 +234,6 @@ impl TerminalView {
                 settings.term_config(),
                 settings.copy_on_select,
                 settings.ligatures,
-                settings.completion_style,
-                settings.ghost,
                 session::LocalOptionsPolicy::from_settings(settings),
             ),
             None => (
@@ -248,8 +242,6 @@ impl TerminalView {
                 Arc::new(Palette::default()),
                 slterm_terminal::term::Config::default(),
                 false,
-                true,
-                slterm_settings::CompletionStyleName::default(),
                 true,
                 session::LocalOptionsPolicy::default(),
             ),
@@ -264,7 +256,7 @@ impl TerminalView {
             cell_width: (cell_w.as_f32() * scale).round().max(1.0) as u16,
             cell_height: (line_h.as_f32() * scale).round().max(1.0) as u16,
         };
-        let (initial_cwd, initial_title, cwd_fallback, spawned, exec_context) = match launch {
+        let (initial_cwd, initial_title, cwd_fallback, spawned, shell_program) = match launch {
             TerminalLaunch::Local {
                 cwd,
                 shell,
@@ -278,7 +270,7 @@ impl TerminalView {
                 let mut cwd_fallback = false;
                 // 无设置 shell 键:launch 未指定即 None,core 探测链接手。
                 // 只有恢复上下文允许在真实目录错误后回退项目根。
-                let (spawned, exec_context) = if spawn {
+                let (spawned, shell_program) = if spawn {
                     match session::local_options(
                         shell,
                         explicit_command,
@@ -298,7 +290,7 @@ impl TerminalView {
                                     initial_cwd = cwd.to_string_lossy().into_owned();
                                 }
                                 cwd_fallback = local.cwd_fallback;
-                                (Some(Ok(local.spawned)), local.exec_context)
+                                (Some(Ok(local.spawned)), local.shell_program)
                             }
                             Err(error) => (Some(Err(error)), None),
                         },
@@ -310,7 +302,7 @@ impl TerminalView {
                 // 自定义标题只在展示层优先；视图从空标题开始接收 OSC。
                 let _ = shell_name;
                 let title = String::new();
-                (initial_cwd, title, cwd_fallback, spawned, exec_context)
+                (initial_cwd, title, cwd_fallback, spawned, shell_program)
             }
         };
         (
@@ -321,8 +313,6 @@ impl TerminalView {
                 palette,
                 copy_on_select,
                 ligatures,
-                completion_style,
-                ghost_enabled,
                 default_cursor_style,
                 cell_w,
                 line_h,
@@ -330,7 +320,7 @@ impl TerminalView {
                 initial_cwd,
                 initial_title,
                 cwd_fallback,
-                exec_context,
+                shell_program,
             },
             spawned,
         )
@@ -349,8 +339,6 @@ impl TerminalView {
             palette,
             copy_on_select,
             ligatures,
-            completion_style,
-            ghost_enabled,
             default_cursor_style,
             cell_w,
             line_h,
@@ -358,7 +346,7 @@ impl TerminalView {
             initial_cwd,
             initial_title,
             cwd_fallback,
-            exec_context,
+            shell_program,
         } = prepared;
         let (binding, session_task, frame, error, exited) = match startup {
             SessionStartup::Spawn(Ok(bound)) => {
@@ -407,18 +395,14 @@ impl TerminalView {
             }),
         ];
 
-        let shell_line = crate::gpui_terminal::shell_line::ShellLineTracker::new(
-            exec_context
-                .as_ref()
-                .and_then(crate::completion::PaneExecContext::shell_program),
-        );
+        let command_line = CommandLineTracker::new(shell_program.as_deref());
         let mut view = Self {
             pane_id,
             binding,
             _session_task: session_task,
             frame,
             selection_cleared: false,
-            exec_context,
+            shell_program,
             focus_handle,
             font: mono_font(
                 &families[0],
@@ -445,12 +429,7 @@ impl TerminalView {
             font_offset_y: FONT_OFFSET.1,
             line_height_multiplier: None,
             palette,
-            suggest: crate::suggest::SuggestState::default(),
-            shell_line,
-            completion_session: None,
-            suggestion_task: None,
-            completion_style,
-            ghost_enabled,
+            command_line,
             marked_text: None,
             ime_bounds: Bounds::default(),
             title: initial_title,
@@ -525,7 +504,7 @@ impl TerminalView {
         let ReconnectView {
             events,
             frame,
-            exec_context,
+            shell_program,
             cwd_fallback,
         } = reconnect;
         self.binding = Some(crate::gpui_terminal::registry::TerminalBinding::new(
@@ -535,16 +514,10 @@ impl TerminalView {
             target, events, cx,
         ));
         self.frame = Some(Arc::new(frame));
-        self.exec_context = exec_context;
+        self.shell_program = shell_program;
+        self.command_line = CommandLineTracker::new(self.shell_program.as_deref());
         self.cwd_fallback = cwd_fallback;
         self.selection_cleared = false;
-        self.suggest = crate::suggest::SuggestState::default();
-        self.shell_line = crate::gpui_terminal::shell_line::ShellLineTracker::new(
-            self.exec_context
-                .as_ref()
-                .and_then(crate::completion::PaneExecContext::shell_program),
-        );
-        self.suggestion_task = None;
         self.terminal_search = None;
         self.terminal_search_task = None;
         self.pending_paste_task = None;

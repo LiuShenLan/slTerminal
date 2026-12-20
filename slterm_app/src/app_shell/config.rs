@@ -12,7 +12,7 @@ use gpui::Global;
 use crate::app_shell::editor_theme::{self, EditorThemeTokens};
 use crate::gpui_terminal::colors::Palette;
 use crate::i18n::{LanguagePreference, UiLanguage};
-use slterm_settings::{AcceptKeyName, BellModeName, RawSettings, RuntimeSettings, ThemeUiColors};
+use slterm_settings::{BellModeName, RawSettings, RuntimeSettings, ThemeUiColors};
 
 /// 默认字号：行为真值 14 逻辑像素。
 const DEFAULT_FONT_SIZE_PX: f32 = 14.0;
@@ -57,8 +57,6 @@ pub struct Settings {
     pub shell: Option<String>,
     /// 启动目录；无 CLI 指定根时作为首个项目根。
     pub startup_directory: Option<PathBuf>,
-    /// ghost 余量的接受键（Right／Tab／Both）。
-    pub accept: AcceptKeyName,
     /// BEL 行为：视觉通知与系统响声两条通道。
     pub bell: BellModeName,
     /// 新进程是否刷新注册表环境；关 = 继承启动进程环境。
@@ -79,14 +77,6 @@ pub struct Settings {
     pub multiline_paste_confirm: bool,
     /// 重启或重连时是否恢复已持久化的 Agent 会话。
     pub resume_ai: bool,
-    /// 补全呈现形态(Inline/Popup/Hybrid;设置值本体归 `slterm-settings` 键域)。
-    pub completion_style: slterm_settings::CompletionStyleName,
-    /// AI 内联补全 ghost 开关。
-    pub ghost: bool,
-    /// 是否采集命令历史；与补全显示独立。
-    pub learn_commands: bool,
-    /// 是否采集目录历史；与命令采集独立。
-    pub learn_directories: bool,
     pub scroll_speed: f32,
     /// 解析后的界面语言(System 档的 locale 协商只在此处发生一次;
     /// 渲染路径读缓存,不再逐帧探测系统 locale)。
@@ -195,7 +185,6 @@ impl Settings {
             scrollback_lines: runtime.scrollback_lines,
             shell: runtime.shell.clone(),
             startup_directory: runtime.startup_directory.as_deref().map(PathBuf::from),
-            accept: runtime.accept,
             bell: runtime.bell,
             refresh_environment: runtime.refresh_environment,
             terminal_proxy: runtime.terminal_proxy,
@@ -211,10 +200,6 @@ impl Settings {
             osc52_unfocused: runtime.osc52_unfocused,
             multiline_paste_confirm: runtime.multiline_paste_confirm,
             resume_ai: runtime.resume_ai,
-            completion_style: runtime.completion_style,
-            ghost: runtime.ghost,
-            learn_commands: runtime.learn_commands,
-            learn_directories: runtime.learn_directories,
             scroll_speed: runtime.scroll_speed,
             language: LanguagePreference::from(runtime.language).resolved(),
             tray: runtime.tray,
@@ -267,18 +252,6 @@ mod config_tests {
     }
 
     #[test]
-    fn learning_collection_defaults_are_enabled_and_independent() {
-        let defaults = Settings::default();
-        assert!(defaults.learn_commands);
-        assert!(defaults.learn_directories);
-        let configured =
-            runtime(r#"{"interaction":{"learn_commands":false,"learn_directories":true}}"#);
-        let settings = Settings::from_runtime(&configured);
-        assert!(!settings.learn_commands);
-        assert!(settings.learn_directories);
-    }
-
-    #[test]
     fn absent_settings_fall_back_to_the_m3_constant_defaults() {
         let settings = Settings::default();
         for family in [
@@ -306,7 +279,7 @@ mod config_tests {
             r#"{
                 "appearance": {"font_family": "Cascadia Mono", "font_size": 18, "background": "112233", "ui_scale": 150, "editor_font_size": 16},
                 "scrolling": {"scroll_speed": 2.5},
-                "interaction": {"ligatures": "off", "copy_on_select": true, "document_autosave": true, "accept": "right", "bell": "visual"},
+                "interaction": {"ligatures": "off", "copy_on_select": true, "document_autosave": true, "bell": "visual"},
                 "session": {"startup_directory": "C:\\work"},
                 "system": {"terminal_proxy": true, "refresh_environment": false},
                 "conpty_input_modes": {"passthrough_mode": true, "win32_input_mode": false}
@@ -322,7 +295,6 @@ mod config_tests {
         assert!(settings.copy_on_select);
         assert!(settings.document_autosave);
         assert_eq!(settings.scroll_speed, 2.5);
-        assert_eq!(settings.accept, slterm_settings::AcceptKeyName::Right);
         assert_eq!(settings.bell, slterm_settings::BellModeName::Visual);
         assert_eq!(
             settings.startup_directory.as_deref(),

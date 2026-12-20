@@ -683,7 +683,7 @@ mod encrypted_backup_tests {
         );
     }
 
-    /// 工作区物理文件与学习历史永不进入设置类别。
+    /// 工作区物理文件永不进入设置类别。
     #[test]
     fn backup_excludes_local_workspace_and_credentials() {
         let directory = tempfile::tempdir().unwrap();
@@ -697,8 +697,7 @@ mod encrypted_backup_tests {
         .unwrap();
         fs::write(paths.local_root().join("session.json"), br#"{"version":1}"#).unwrap();
         fs::write(paths.local_root().join("workspace.db"), b"sqlite").unwrap();
-        fs::write(paths.local_root().join("history.jsonl"), b"cmd").unwrap();
-        fs::write(paths.local_root().join("learning.db"), b"learning").unwrap();
+        fs::write(paths.local_root().join("local-cache.bin"), b"cache").unwrap();
 
         let archive = collect_from(
             &paths,
@@ -893,8 +892,7 @@ mod encrypted_backup_tests {
         )
         .unwrap();
         fs::write(root.join("session.json"), r#"{"version":1}"#).unwrap();
-        fs::write(root.join("history.jsonl"), "{\"cmd\":\"ls\"}\n").unwrap();
-        fs::write(root.join("learning.db"), b"private-learning-data").unwrap();
+        fs::write(root.join("local-cache.bin"), b"private-local-cache").unwrap();
 
         let archive = collect_from(
             &single_root_paths(root),

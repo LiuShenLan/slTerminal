@@ -578,18 +578,6 @@ fn run_shell_once(
             }
         };
     let snapshot_client = snapshot_writer.as_ref().map(|writer| writer.client());
-    // 学习库独立于工作区库；损坏或高版本只暂停持久学习，不覆盖原文件。
-    // 启动返回的内存态仍保留写线程，承载设置页的显式重试/重置。
-    let (learning, learning_runtime) = match crate::learning::LearningService::start(app_paths) {
-        Ok(started) => {
-            let (service, runtime) = started;
-            (service, Some(runtime))
-        }
-        Err(error) => {
-            log::warn!("learning writer thread unavailable; using memory only: {error}");
-            (crate::learning::LearningService::memory_only(), None)
-        }
-    };
     // 退出卸载端口在 writer 移交前捕获同一 client 与世代；Journal 与安装器共用。
     let hook_exit_journal = {
         let epoch = workspace_writer.metadata().store_epoch.clone();
@@ -693,7 +681,6 @@ fn run_shell_once(
                 services: app_root::AppRootServices {
                     persistence: side_view_persistence,
                     global_close: global_close_client,
-                    learning: learning.clone(),
                     windows: windows.clone(),
                     snapshot_client,
                     snapshot_run_id,
@@ -724,12 +711,6 @@ fn run_shell_once(
             log::warn!("global workspace shutdown failed")
         }
         Err(_) => log::warn!("global close worker terminated abnormally"),
-    }
-    // 学习写线程由 GPUI 外启动作用域独占；窗口结束后仍显式排空并 join。
-    if let Some(runtime) = learning_runtime
-        && let Err(error) = runtime.shutdown()
-    {
-        log::warn!("learning writer shutdown failed: {error}");
     }
     // 崩溃快照最终冲刷：窗口销毁后仍保留待写正文，失败保留给下次启动恢复。
     if let Some(mut writer) = snapshot_writer.take()

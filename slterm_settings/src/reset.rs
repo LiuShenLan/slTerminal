@@ -61,7 +61,7 @@ mod reset_tests {
         let tree = json::parse(
             br#"{
   "appearance": {"ui_font_family": "Arial", "ui_font_size": 18, "user_custom": 7},
-  "interaction": {"ctrl_wheel_font_zoom": false}
+  "interaction": {"ctrl_wheel_font_zoom": false, "ghost": false, "learn_commands": false}
 }"#,
         )
         .unwrap();
@@ -84,6 +84,8 @@ mod reset_tests {
             .map(|(_, value)| value)
             .unwrap();
         assert_eq!(interaction.get("ctrl_wheel_font_zoom"), None);
+        assert_eq!(interaction.get("ghost"), None);
+        assert_eq!(interaction.get("learn_commands"), None);
     }
 
     #[test]

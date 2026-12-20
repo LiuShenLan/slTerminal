@@ -6,7 +6,7 @@ slTerminal is a single-process GPUI application: one window, one instance, dark 
 
 ## Features
 
-- **Native terminal core** — VT parsing, ConPTY, bounded scrollback with read-only search, selection, copy/paste guards, shell integration, completion and a bundled ConPTY runtime for Windows 10.
+- **Native terminal core** — VT parsing, ConPTY, bounded scrollback with read-only search, selection, copy/paste guards, shell integration and a bundled ConPTY runtime for Windows 10.
 - **Projects and workspace** — one window and one instance; project switching preserves running terminals; panel groups, splitters, layout and per-view state restore by stable `ViewKey`.
 - **Shared documents** — one live Document per real file across projects; Editor, Markdown and Diff share text, undo, dirty state and external-change conflicts; autosave and crash recovery with explicit reauthorization.
 - **Sidebar** — activity bar, file explorer with planned file operations and recycle-bin delete, Commit view and agent global file roots.

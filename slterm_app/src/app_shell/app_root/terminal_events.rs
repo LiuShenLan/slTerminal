@@ -279,7 +279,7 @@ impl AppRoot {
                     cx,
                 );
             }
-            TerminalViewEvent::UserInput(_) | TerminalViewEvent::CommandSubmitted(_) => {}
+            TerminalViewEvent::UserInput(_) => {}
         }
     }
 }

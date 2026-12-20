@@ -21,7 +21,7 @@ use std::time::{Duration, Instant};
 use sha2::{Digest as _, Sha256};
 use slterm_path::ResolvedPath;
 
-mod completion;
+mod facade;
 mod repository;
 #[cfg(test)]
 mod repository_tests;
@@ -36,7 +36,7 @@ pub(crate) use system_open::{
     GitShowOpenMaterial, cleanup_expired_system_open, open_snapshot as open_gitshow_snapshot,
 };
 
-pub(crate) use completion::{GitFacade, inferred_name as inferred_tracking_name};
+pub(crate) use facade::GitFacade;
 pub(crate) use show::{GitShowContent, GitShowSnapshot};
 
 /// git 执行体错误。消息保持用户可读(经 i18n `{error}` 占位展示)。

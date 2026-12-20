@@ -34,8 +34,6 @@ impl TerminalView {
         if self.terminal_search.is_none() {
             self.terminal_search = Some(TerminalSearchState::default());
         }
-        self.suggestion_task = None;
-        self.suggest.clear_completion_hints();
         cx.notify();
     }
 

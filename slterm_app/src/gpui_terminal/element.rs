@@ -7,8 +7,7 @@
 //! 合并塑形随 ligatures 模块归 06);编辑、光标和选区不能改变无关格的原点。
 //!
 //! 裁剪:主题矫正器、OSC8 链接装饰(点击授权归 pointer)、内联图片(02 开放问题 4)、
-//! ghost/补全弹窗(08)、overlay
-//! 滚动条、bell 闪烁、app_cursor 臂(已裁决删除)、
+//! overlay 滚动条、bell 闪烁、app_cursor 臂(已裁决删除)、
 //! CJK 字体族/cjk_bold_regular(06)。仅暗色定位:光标/选区色直取 palette,
 //! 不做亮暗 alpha 分档。
 
@@ -417,69 +416,6 @@ impl Element for TerminalElement {
             }
         }
 
-        // ghost 余量:画在光标之后,使用主题 dim 前景,不改网格。
-        //
-        // 光标块占据当前格,ghost 从右侧第一格开始。`suggestion_edit` 存在
-        // 时按终端列宽折行；不存在时保持旧行为——只在光标行单行绘制。
-        let (ghost, ghost_has_edit) = {
-            let view = self.view.read(cx);
-            (
-                view.suggest.suggestion.clone(),
-                view.suggest.suggestion_edit.is_some(),
-            )
-        };
-        if !ghost.is_empty()
-            && let Some(cursor) = &snap.cursor
-        {
-            let start_col = cursor.col as usize + 1;
-            // 没有编辑合同时保持旧行为:只画光标行,不折行。
-            let rows_available = if ghost_has_edit {
-                layout.rows.saturating_sub(cursor.row as usize)
-            } else {
-                1
-            };
-            let ghost_layout = ghost_segments(
-                start_col,
-                layout.cols,
-                rows_available,
-                ghost.chars().count(),
-            );
-            for segment in &ghost_layout.segments {
-                let text: String = ghost
-                    .chars()
-                    .skip(segment.chars.start)
-                    .take(segment.chars.len())
-                    .collect();
-                let run = TextRun {
-                    len: text.len(),
-                    font: font.clone(),
-                    color: theme.dim_foreground.into(),
-                    background_color: None,
-                    underline: None,
-                    strikethrough: None,
-                };
-                let shaped = window.text_system().shape_line(
-                    SharedString::from(text),
-                    font_size,
-                    std::slice::from_ref(&run),
-                    None,
-                );
-                let origin = point(
-                    bounds.origin.x + layout.cell_width * segment.col as f32,
-                    bounds.origin.y
-                        + layout.line_height * (cursor.row as usize + segment.row) as f32,
-                );
-                let _ = shaped.paint(
-                    origin,
-                    layout.line_height,
-                    gpui::TextAlign::Left,
-                    None,
-                    window,
-                    cx,
-                );
-            }
-        }
-
         if let Some(cursor) = &snap.cursor {
             // 描边形状画在文本之后;IME 锚点是逻辑网格坐标。
             if let Some(cursor) = &cursor_paint {
@@ -594,62 +530,6 @@ fn snap_to_device(value: Pixels, scale: f32) -> Pixels {
     px((value.as_f32() * scale).round() / scale)
 }
 
-/// ghost 文本的一段:起点 + 在 ghost 文本中的字符区间。
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct GhostTextSegment {
-    row: usize,
-    col: usize,
-    chars: std::ops::Range<usize>,
-}
-
-/// 一帧 ghost 的文本几何计划。
-#[derive(Debug, Default, PartialEq, Eq)]
-struct GhostLayout {
-    segments: Vec<GhostTextSegment>,
-}
-
-/// 计算 ghost 的绘制几何(纯函数,不接触网格)。
-///
-/// - `start_col`:光标右侧第一格的视觉列;等于 `cols` 时折到下一行行首。
-/// - `cols`/`rows_available`:终端列宽与光标行起的可用行数。
-/// - `text_chars`:ghost 文本字符数。
-///
-/// 文本从 `start_col` 起按终端列宽线性排布，越过底部可用行即截断。
-/// 相邻格合并成连续区间，便于逐段塑形。
-fn ghost_segments(
-    start_col: usize,
-    cols: usize,
-    rows_available: usize,
-    text_chars: usize,
-) -> GhostLayout {
-    let mut layout = GhostLayout::default();
-    let capacity = cols.saturating_mul(rows_available);
-    if cols == 0 || start_col >= capacity {
-        return layout;
-    }
-
-    let cell = |position: usize| (position / cols, position % cols);
-    let text_end = start_col.saturating_add(text_chars).min(capacity);
-    for position in start_col..text_end {
-        let (row, col) = cell(position);
-        let char_index = position - start_col;
-        match layout.segments.last_mut() {
-            Some(segment)
-                if segment.row == row
-                    && segment.col + (segment.chars.end - segment.chars.start) == col =>
-            {
-                segment.chars.end += 1
-            }
-            _ => layout.segments.push(GhostTextSegment {
-                row,
-                col,
-                chars: char_index..char_index + 1,
-            }),
-        }
-    }
-    layout
-}
-
 #[cfg(test)]
 mod ownership_tests {
     #[test]
@@ -664,111 +544,6 @@ mod ownership_tests {
                 "绘制路径不得直接访问实时终端: {forbidden}"
             );
         }
-    }
-}
-
-#[cfg(test)]
-mod ghost_tests {
-    use super::*;
-
-    #[test]
-    fn ghost_segments_keeps_text_in_one_run_when_it_fits() {
-        let layout = ghost_segments(5, 20, 3, 4);
-        assert_eq!(
-            layout.segments,
-            vec![GhostTextSegment {
-                row: 0,
-                col: 5,
-                chars: 0..4,
-            }]
-        );
-    }
-
-    #[test]
-    fn ghost_segments_finishes_exactly_at_the_row_edge() {
-        let layout = ghost_segments(16, 20, 3, 4);
-        assert_eq!(
-            layout.segments,
-            vec![GhostTextSegment {
-                row: 0,
-                col: 16,
-                chars: 0..4,
-            }],
-            "恰好在行尾结束的文本不得折行"
-        );
-    }
-
-    #[test]
-    fn ghost_segments_wraps_text_across_rows() {
-        let layout = ghost_segments(18, 20, 3, 5);
-        assert_eq!(
-            layout.segments,
-            vec![
-                GhostTextSegment {
-                    row: 0,
-                    col: 18,
-                    chars: 0..2,
-                },
-                GhostTextSegment {
-                    row: 1,
-                    col: 0,
-                    chars: 2..5,
-                },
-            ]
-        );
-    }
-
-    #[test]
-    fn ghost_segments_truncates_text_at_the_bottom() {
-        // 光标行起仅剩 2 行:容量 40 格,start=18 → 可用 22 格。
-        let layout = ghost_segments(18, 20, 2, 30);
-        assert_eq!(
-            layout.segments,
-            vec![
-                GhostTextSegment {
-                    row: 0,
-                    col: 18,
-                    chars: 0..2,
-                },
-                GhostTextSegment {
-                    row: 1,
-                    col: 0,
-                    chars: 2..22,
-                },
-            ]
-        );
-    }
-
-    #[test]
-    fn ghost_segments_wraps_from_the_last_column_to_the_next_row() {
-        let layout = ghost_segments(20, 20, 2, 3);
-        assert_eq!(
-            layout.segments,
-            vec![GhostTextSegment {
-                row: 1,
-                col: 0,
-                chars: 0..3,
-            }],
-            "末列右侧的第一格是下一行行首"
-        );
-
-        let bottom = ghost_segments(20, 20, 1, 3);
-        assert_eq!(bottom, GhostLayout::default(), "底部最后一格不得越界");
-    }
-
-    #[test]
-    fn ghost_segments_without_edit_keeps_single_line_drawing() {
-        // 无编辑合同时调用方传 rows_available = 1:只在光标行绘制,
-        // 超出列宽的部分截断(旧行为)。
-        let layout = ghost_segments(8, 10, 1, 5);
-        assert_eq!(
-            layout.segments,
-            vec![GhostTextSegment {
-                row: 0,
-                col: 8,
-                chars: 0..2,
-            }]
-        );
     }
 }
 

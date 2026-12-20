@@ -4288,16 +4288,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "nucleo-matcher"
-version = "0.3.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bf33f538733d1a5a3494b836ba913207f14d9d4a1d3cd67030c5061bdd2cac85"
-dependencies = [
- "memchr",
- "unicode-segmentation",
-]
-
-[[package]]
 name = "num"
 version = "0.4.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6542,7 +6532,6 @@ dependencies = [
  "embed-resource",
  "futures",
  "getrandom 0.3.4",
- "glob",
  "gpui",
  "gpui-component",
  "gpui-component-assets",
@@ -6563,7 +6552,6 @@ dependencies = [
  "slterm-settings",
  "slterm-split",
  "slterm_agents",
- "slterm_completions",
  "slterm_document",
  "slterm_hooks",
  "slterm_path",
@@ -6601,16 +6589,6 @@ dependencies = [
  "serde",
  "slterm-settings",
  "slterm_path",
-]
-
-[[package]]
-name = "slterm_completions"
-version = "0.0.0"
-dependencies = [
- "nucleo-matcher",
- "sha2 0.11.1",
- "unicase",
- "unicode-segmentation",
 ]
 
 [[package]]

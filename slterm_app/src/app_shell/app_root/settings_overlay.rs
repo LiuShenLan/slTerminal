@@ -31,10 +31,8 @@ use super::settings_controls::{
     path_target_allowed, typed_value, ui_scale_description,
 };
 use crate::settings_state::{SettingsPageId, SettingsViewState, SettingsViewStateStore};
-use settings_learning::{LearningClearState, LearningPersistenceState};
 
 mod hooks;
-mod settings_learning;
 mod settings_runtime;
 mod shortcuts;
 
@@ -101,14 +99,6 @@ pub(super) struct SettingsView {
         crate::ai_hook::draft_host::HooksDraftKey,
         super::hooks_page::HooksConfirm,
     )>,
-    /// 学习清空的确认／回执瞬态。
-    learning_clear_state: LearningClearState,
-    /// 等待学习写线程回执的后台任务；页面销毁即取消接收。
-    learning_clear_task: Option<gpui::Task<()>>,
-    /// 学习持久化重试/重置的确认／回执瞬态。
-    learning_persistence_state: LearningPersistenceState,
-    /// 等待学习写线程持久化回执的后台任务；页面销毁即取消接收。
-    learning_persistence_task: Option<gpui::Task<()>>,
     /// Agent 基础页当前 CLI；瞬态，不进入 ViewState。
     pub(super) agent_cli: Option<&'static str>,
     /// Agent 基础页三个新增输入；按页面生命周期存在。
@@ -288,10 +278,6 @@ impl SettingsView {
             hooks_diagnostics_expanded: false,
             about_notices_open: false,
             hooks_confirm: None,
-            learning_clear_state: LearningClearState::Idle,
-            learning_clear_task: None,
-            learning_persistence_state: LearningPersistenceState::Idle,
-            learning_persistence_task: None,
             agent_cli: None,
             agent_custom_input: None,
             agent_alias_input: None,
@@ -361,13 +347,6 @@ impl SettingsView {
             return;
         }
         self.selected_page = page;
-        // 切页取消未确认的清空/重置；回执进行中则由任务自身结算。
-        if self.learning_clear_state == LearningClearState::Confirm {
-            self.learning_clear_state = LearningClearState::Idle;
-        }
-        if self.learning_persistence_state == LearningPersistenceState::ResetConfirm {
-            self.learning_persistence_state = LearningPersistenceState::Idle;
-        }
         // 切页卸载快捷键页：录制瞬态必须结束并恢复普通命令派发
         cx.set_global(super::keybind_config::KeybindRecording::default());
         // 切页清除上一页未提交的非法文本：下一次绘制从运行值回填全部控件。
@@ -738,8 +717,6 @@ impl SettingsView {
             );
         }
         let header = self.render_page_header(self.selected_page, window, cx);
-        let learning_panel = (self.selected_page == SettingsPageId::Terminal)
-            .then(|| self.render_learning_panel(cx));
         let sidebar_panel = (self.selected_page == SettingsPageId::Application)
             .then(|| super::settings_sidebar_panel::render_sidebar_panel(&self.root, cx));
         let startup_report_panel = (self.selected_page == SettingsPageId::Application)
@@ -758,7 +735,6 @@ impl SettingsView {
             .flex_col()
             .gap_1()
             .child(header)
-            .children(learning_panel)
             .children(children)
             .children(startup_report_panel)
             .children(sidebar_panel)

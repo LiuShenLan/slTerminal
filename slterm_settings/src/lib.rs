@@ -436,83 +436,6 @@ impl CursorShapeName {
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
-pub enum AcceptKeyName {
-    Right,
-    Tab,
-    #[default]
-    Both,
-}
-
-impl AcceptKeyName {
-    pub const ALL: [Self; 3] = [Self::Right, Self::Tab, Self::Both];
-    pub const VALUES: [&'static str; 3] = ["right", "tab", "both"];
-
-    pub fn from_settings(value: &str) -> Option<Self> {
-        match value.trim().to_ascii_lowercase().as_str() {
-            "right" => Some(Self::Right),
-            "tab" => Some(Self::Tab),
-            "both" => Some(Self::Both),
-            _ => None,
-        }
-    }
-
-    pub fn settings_value(self) -> &'static str {
-        match self {
-            Self::Right => "right",
-            Self::Tab => "tab",
-            Self::Both => "both",
-        }
-    }
-}
-
-#[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
-pub enum CompletionStyleName {
-    #[default]
-    Inline,
-    Popup,
-    Hybrid,
-}
-
-impl CompletionStyleName {
-    pub const ALL: [Self; 3] = [Self::Inline, Self::Popup, Self::Hybrid];
-    pub const VALUES: [&'static str; 3] = ["inline", "popup", "hybrid"];
-
-    pub fn cycle(self) -> Self {
-        match self {
-            Self::Inline => Self::Popup,
-            Self::Popup => Self::Hybrid,
-            Self::Hybrid => Self::Inline,
-        }
-    }
-
-    /// 混合模式仅在用户请求后显示列表,候选生成仍复用已有两种呈现。
-    pub fn active_style(self, popup_requested: bool) -> Self {
-        match self {
-            Self::Hybrid if popup_requested => Self::Popup,
-            Self::Hybrid => Self::Inline,
-            style => style,
-        }
-    }
-
-    pub fn from_settings(value: &str) -> Option<Self> {
-        match value.trim().to_ascii_lowercase().as_str() {
-            "inline" => Some(Self::Inline),
-            "popup" => Some(Self::Popup),
-            "hybrid" => Some(Self::Hybrid),
-            _ => None,
-        }
-    }
-
-    pub fn settings_value(self) -> &'static str {
-        match self {
-            Self::Inline => "inline",
-            Self::Popup => "popup",
-            Self::Hybrid => "hybrid",
-        }
-    }
-}
-
-#[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
 pub enum TabRevealName {
     #[default]
     Slide,
@@ -788,14 +711,6 @@ pub struct RuntimeSettings {
     /// 默认 shell 的原始 id 往返;解析归 `slterm_terminal` shell 检测层。
     pub shell: Option<String>,
     pub startup_directory: Option<String>,
-    /// AI 内联补全 ghost text。
-    pub ghost: bool,
-    /// 是否采集命令历史；关闭不隐含关闭补全显示。
-    pub learn_commands: bool,
-    /// 是否采集目录历史；关闭不影响已有 frecency。
-    pub learn_directories: bool,
-    pub accept: AcceptKeyName,
-    pub completion_style: CompletionStyleName,
     /// 全宽字形(CJK 等)bold run 用 Regular 字形(粗体提亮不加粗)。
     pub cjk_bold_regular: bool,
     pub tab_reveal: TabRevealName,
@@ -878,15 +793,6 @@ impl RuntimeSettings {
             ),
             shell: raw.value("shell").map(str::to_owned),
             startup_directory: raw.value("startup_directory").map(str::to_owned),
-            ghost: raw.bool_or_default("ghost"),
-            learn_commands: raw.bool_or_default("learn_commands"),
-            learn_directories: raw.bool_or_default("learn_directories"),
-            accept: AcceptKeyName::from_settings(raw.value_or_default("accept"))
-                .unwrap_or_default(),
-            completion_style: CompletionStyleName::from_settings(
-                raw.value_or_default("completion_style"),
-            )
-            .unwrap_or_default(),
             cjk_bold_regular: raw.bool_or_default("cjk_bold_regular"),
             tab_reveal: TabRevealName::from_settings(raw.value_or_default("tab_reveal"))
                 .unwrap_or_default(),
@@ -1003,9 +909,6 @@ mod runtime_settings_tests {
             assert!(settings.tab_close_visible);
             assert!(!settings.terminal_proxy);
             assert!(settings.refresh_environment);
-            assert!(settings.ghost);
-            assert_eq!(settings.accept, AcceptKeyName::Both);
-            assert_eq!(settings.completion_style, CompletionStyleName::Inline);
             assert!(settings.cjk_bold_regular);
             assert_eq!(settings.tab_reveal, TabRevealName::Slide);
             assert_eq!(settings.density, DensityName::Standard);
@@ -1077,6 +980,11 @@ mod runtime_settings_tests {
             "background_image_fit",
             "background_image_alignment",
             "background_image_cover_chrome",
+            "ghost",
+            "learn_commands",
+            "learn_directories",
+            "accept",
+            "completion_style",
         ] {
             assert!(crate::keys::lookup(key).is_none(), "{key} 不得继续登记");
             assert!(crate::keys::is_retired(key), "{key} 必须登记为已知退役");
@@ -1120,9 +1028,6 @@ mod runtime_settings_tests {
     "osc52_unfocused": true,
     "ligatures": "theme",
     "bell": "audible",
-    "ghost": false,
-    "accept": "tab",
-    "completion_style": "popup",
     "new_tab_position": "end",
     "panel_resize": false
   },
@@ -1178,9 +1083,6 @@ mod runtime_settings_tests {
         assert!(settings.osc52_unfocused);
         assert_eq!(settings.ligatures, Ligatures::Theme);
         assert_eq!(settings.bell, BellModeName::Audible);
-        assert!(!settings.ghost);
-        assert_eq!(settings.accept, AcceptKeyName::Tab);
-        assert_eq!(settings.completion_style, CompletionStyleName::Popup);
         assert_eq!(settings.new_tab_position, NewTabPositionName::End);
         assert!(!settings.panel_resize);
         assert_eq!(settings.shell.as_deref(), Some("pwsh"));
@@ -1293,8 +1195,6 @@ mod enum_names_tests {
     #[test]
     fn every_key_domain_enum_round_trips_its_stable_values() {
         assert_round_trip!(CursorShapeName);
-        assert_round_trip!(AcceptKeyName);
-        assert_round_trip!(CompletionStyleName);
         assert_round_trip!(TabRevealName);
         assert_round_trip!(DensityName);
         assert_round_trip!(NewTabPositionName);
@@ -1307,35 +1207,9 @@ mod enum_names_tests {
     fn unknown_and_legacy_spellings_are_rejected() {
         // 值域 = VALUES 单源;历史别名/布尔拼写不兼容(零迁移)。
         assert_eq!(CursorShapeName::from_settings("bar"), None);
-        assert_eq!(CompletionStyleName::from_settings("ghost"), None);
-        assert_eq!(CompletionStyleName::from_settings("list"), None);
         assert_eq!(BellModeName::from_settings("off"), None);
         assert_eq!(BellModeName::from_settings("loud"), None);
         assert_eq!(VcsDisplayName::from_settings("svn"), None, "SVN 档已裁");
-    }
-
-    #[test]
-    fn completion_style_cycles_and_hybrid_defers_until_requested() {
-        assert_eq!(
-            CompletionStyleName::Hybrid.cycle(),
-            CompletionStyleName::Inline
-        );
-        assert_eq!(
-            CompletionStyleName::Inline.cycle(),
-            CompletionStyleName::Popup
-        );
-        assert_eq!(
-            CompletionStyleName::Hybrid.active_style(false),
-            CompletionStyleName::Inline
-        );
-        assert_eq!(
-            CompletionStyleName::Hybrid.active_style(true),
-            CompletionStyleName::Popup
-        );
-        assert_eq!(
-            CompletionStyleName::Popup.active_style(false),
-            CompletionStyleName::Popup
-        );
     }
 
     #[test]

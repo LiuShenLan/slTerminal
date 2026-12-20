@@ -48,16 +48,9 @@ pub(crate) mod cli;
 // 清理服务:所有者候选、活跃代次排除与逐项审计。
 #[allow(dead_code)] // 消费点 = 诊断/清理页的计划与执行接线。
 pub(crate) mod cleanup;
-// 补全应用层:Session/Request 分层、来源缓存与后台计算。
-// ghost/popup 呈现与按键接线归终端视图;引擎本体在 slterm_completions。
-#[allow(dead_code)] // 消费点归终端输入路径。
-pub(crate) mod completion;
 // 诊断服务:健康快照、白名单材料、脱敏预览与原子导出。
 #[allow(dead_code)] // 消费点 = 诊断页复制/导出与自检接线。
 pub(crate) mod diagnostics;
-// frecency 目录智能:LearningService 快照供 cd 补全与目录 ghost 使用。
-#[allow(dead_code)] // 消费点归 ghost/path 来源。
-pub(crate) mod directory_history;
 // 有界前缀读取:内存上限先于解码生效。
 #[allow(dead_code)] // 生产消费归 Document 与文本视图阶段。
 pub(crate) mod document_io;
@@ -66,21 +59,13 @@ pub(crate) mod document_io;
 #[allow(dead_code)]
 pub(crate) mod encrypted_backup;
 pub mod error;
-// git 子进程执行体 facade:仓库根、HEAD、状态与补全 refs/remotes
-// 共用只读边界；补全语义入口归 `git::GitFacade`。
+// git 子进程执行体 facade:仓库绑定、状态、Diff 与 GitShow 共用只读边界。
 #[allow(dead_code)] // 生产消费归文件与 Git 阶段。
 pub(crate) mod git;
-// 有界本地 Git 发现:3s/1MB 双预算 + TTL + 代次失效。
-#[allow(dead_code)]
-pub(crate) mod git_completion;
 pub(crate) mod gpui_terminal;
-// fish 式本地历史:LearningService 持有的内存去重与前缀 range。
-#[allow(dead_code)] // 消费点归提交事件与 ghost。
-pub(crate) mod history;
 // 界面语言:build.rs 静态生成的 typed Message 查询 API;
 // 运行时零解析、零文件读、零锁。
 pub(crate) mod i18n;
-pub(crate) mod learning;
 pub(crate) mod logging;
 pub(crate) mod single_instance;
 // 数学引擎:后端无关 TeX 子集——parser→validate→IR→layout→
@@ -123,9 +108,6 @@ pub(crate) mod settings_store;
 #[allow(dead_code)] // 消费点归设置中心导入导出入口。
 pub(crate) mod settings_transfer;
 mod time_format;
-// 补全/建议计算核心:ghost 余量与 popup 多候选同源。
-#[allow(dead_code)] // 消费点归呈现接线。
-pub(crate) mod suggest;
 // 任务栏进度:OSC 9;4 五态宽容映射 + 进程级单显示路由;
 // `ITaskbarList3` 投递在 Windows 分支自管 COM,失败一律静默。
 #[allow(dead_code)] // 生产消费归 Windows 与发布阶段。

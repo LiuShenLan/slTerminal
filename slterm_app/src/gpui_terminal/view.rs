@@ -1,7 +1,6 @@
 //! 终端视图:持有会话、处理输入与 IME、驱动重绘。
 
 mod broadcast;
-mod completion;
 mod cwd_report;
 pub(super) mod layout;
 pub(super) mod pointer;
@@ -24,6 +23,7 @@ use gpui::{
 
 #[cfg(all(test, feature = "gpui-test-support"))]
 use std::cell::RefCell;
+#[cfg(all(test, feature = "gpui-test-support"))]
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -39,6 +39,7 @@ use slterm_terminal::term::TermMode;
 use super::PaneId;
 
 use super::colors::Palette;
+use super::command_line::{CommandLineTracker, extract_program};
 use super::copy_feedback::CopyFeedback;
 use super::element::TerminalElement;
 use super::keymap;
@@ -154,9 +155,6 @@ pub enum TerminalViewEvent {
     /// 接收 pane 必须重新编码,不能复用发送方已受终端 mode 影响的字节。
     #[allow(dead_code)] // 载荷消费 = 广播扇出;宿主只收事件名。
     UserInput(TerminalInput),
-    /// Enter 提交了非空命令行:宿主把 agent 生命周期记到本 pane。
-    #[allow(dead_code)] // 载荷消费 = 后续 agent 判定;当前只作事件名。
-    CommandSubmitted(String),
     /// OSC 133;C:命令开始。宿主要求 AgentActivity 进入 submitted。
     CommandStarted,
     /// OSC 133;D:命令结束。宿主收尾 AgentActivity、发布快照并进入通知漏斗。
@@ -200,8 +198,8 @@ pub struct TerminalView {
     pub(super) frame: Option<Arc<TerminalFrame>>,
     /// 显式复制或输入已请求清选区；旧帧不得让同一选区被重复复制。
     selection_cleared: bool,
-    /// PTY 创建时冻结的 shell 与环境快照，仅供后台补全复用。
-    pub(crate) exec_context: Option<crate::completion::PaneExecContext>,
+    /// PTY 创建时冻结的 shell 程序路径；仅用于恢复注入超时分类。
+    pub(crate) shell_program: Option<String>,
     pub focus_handle: FocusHandle,
     pub font: Font,
     pub font_bold: Font,
@@ -217,17 +215,8 @@ pub struct TerminalView {
     /// 主题行高倍率:`None` 保留 shaped 字体度量;`Some` 作用于逻辑字号。
     line_height_multiplier: Option<f32>,
     pub palette: Arc<Palette>,
-    /// 补全关闭/缓存状态:键、抑制行、弹窗请求位与候选。
-    pub(crate) suggest: crate::suggest::SuggestState,
-    /// 本地 Shell 行镜像与执行确认；补全不得读取第二份输入缓冲。
-    pub(crate) shell_line: crate::gpui_terminal::shell_line::ShellLineTracker,
-    /// 壳侧按 pane 持有的来源缓存句柄(不复制缓存本体)。
-    pub(crate) completion_session: Option<Rc<crate::completion::Session>>,
-    /// 在飞的候选计算;丢弃即取消。
-    pub(super) suggestion_task: Option<completion::PendingCompletion>,
-    pub(crate) completion_style: crate::suggest::CompletionStyle,
-    /// AI 内联 ghost 开关。
-    pub(crate) ghost_enabled: bool,
+    /// 本地 Shell 行镜像与一次执行确认；只用于提取 Agent 命令身份。
+    command_line: CommandLineTracker,
     pub marked_text: Option<String>,
     pub ime_bounds: Bounds<Pixels>,
     pub title: String,
@@ -382,8 +371,6 @@ impl TerminalView {
         self.font_size = px(settings.effective_terminal_font_size_px());
         self.ligatures = settings.ligatures;
         self.copy_on_select = settings.copy_on_select;
-        self.completion_style = settings.completion_style;
-        self.ghost_enabled = settings.ghost;
         self.palette = Arc::new(settings.palette.clone());
         if self.palette.is_dark() != dark_before
             && let Err(error) =
@@ -437,18 +424,6 @@ impl TerminalView {
             .send(command)
     }
 
-    /// 命令学习开关；全局设置缺失时按默认开启。
-    fn command_learning_enabled(cx: &Context<'_, Self>) -> bool {
-        cx.try_global::<crate::app_shell::config::Settings>()
-            .is_none_or(|settings| settings.learn_commands)
-    }
-
-    /// 目录学习开关；与命令采集独立。
-    fn directory_learning_enabled(cx: &Context<'_, Self>) -> bool {
-        cx.try_global::<crate::app_shell::config::Settings>()
-            .is_none_or(|settings| settings.learn_directories)
-    }
-
     fn selected_text(&self) -> Option<&str> {
         if self.selection_cleared {
             return None;
@@ -467,22 +442,12 @@ impl TerminalView {
     /// 帧是唯一网格读取口；提示符回显同步驱动本地行镜像。
     fn adopt_frame(&mut self, frame: Arc<TerminalFrame>) {
         if frame.mode().intersects(TermMode::ALT_SCREEN | TermMode::VI) {
-            self.shell_line.invalidate();
-            // 备用屏/VI 立即夺走输入镜像；候选必须在同一次采纳内失效，
-            // 不能等到下一帧的事件比较。
-            self.cancel_completion();
+            self.command_line.invalidate();
         } else if let Some(prompt) = frame.prompt() {
-            let previous_epoch = self.shell_line.prompt_epoch();
-            self.shell_line
+            self.command_line
                 .observe_prompt(prompt.epoch(), prompt.echo());
-            if previous_epoch != Some(prompt.epoch()) {
-                // 新提示符边界开启新的输入实例；上一条行的在途计算与候选
-                // 都不再属于当前输入。
-                self.cancel_completion();
-            }
         } else {
-            self.shell_line.invalidate();
-            self.cancel_completion();
+            self.command_line.invalidate();
         }
         self.frame = Some(frame);
         self.inject_agent_resume_if_ready();
@@ -494,26 +459,12 @@ impl TerminalView {
         let cwd_changed = cwd_report::apply(&mut self.cwd, &event);
         match event {
             TermEvent::Frame(frame) => {
-                // 输入身份 = 行文本 + revision；回显使镜像重新可信时文本
-                // 可能不变，revision 也可能不变，二者都要参与比较。
-                let before = (
-                    self.shell_line.revision(),
-                    self.shell_line.completion_line().map(str::to_owned),
-                );
                 self.adopt_frame(frame);
                 if self.terminal_search.is_some() {
                     self.refresh_terminal_search_from_frame(cx);
                 }
                 if self.output_visible {
                     cx.notify();
-                }
-                if before
-                    != (
-                        self.shell_line.revision(),
-                        self.shell_line.completion_line().map(str::to_owned),
-                    )
-                {
-                    self.refresh_suggestion(cx);
                 }
             }
             TermEvent::Wakeup => {
@@ -526,13 +477,6 @@ impl TerminalView {
             }
             TermEvent::CursorBlinkingChange => self.restart_cursor_blink(cx),
             TermEvent::Title(title) => {
-                if cwd_changed
-                    && self.shell_line.completion_line().is_some()
-                    && Self::directory_learning_enabled(cx)
-                    && let Some(session) = &self.completion_session
-                {
-                    session.record_directory(&self.cwd);
-                }
                 self.set_title(title, cx);
             }
             TermEvent::ResetTitle => {
@@ -577,18 +521,10 @@ impl TerminalView {
             TermEvent::Exit => {
                 self.mark_exited(String::from("会话已结束"), cx);
             }
-            TermEvent::CwdReport { trusted, .. } => {
+            TermEvent::CwdReport { .. } => {
                 // 标准 OSC 7 / 9;9 的目录上报:cwd 变了必须发 TitleChanged,
                 // `on_terminal_event` 才会 `cx.notify()` 重绘 tab 标题。
                 if cwd_changed {
-                    // 目录 frecency 只记真实提示符边界上的上报；
-                    // 命令执行中或备用屏输出可伪造 OSC 7，不得进入学习库。
-                    if trusted
-                        && Self::directory_learning_enabled(cx)
-                        && let Some(session) = &self.completion_session
-                    {
-                        session.record_directory(&self.cwd);
-                    }
                     cx.emit(TerminalViewEvent::TitleChanged);
                     cx.notify();
                 }
@@ -601,10 +537,9 @@ impl TerminalView {
                     .get_or_insert_with(std::time::Instant::now);
                 // 注入/恢复命令没有本地行镜像；命令开始信号仍须送达宿主，
                 // 否则 Agent 生命周期与屏幕兜底无法重新武装。
-                if let Some(line) = self.shell_line.command_start()
-                    && self.running_program.is_none()
-                {
-                    self.running_program = crate::suggest::extract_program(&line);
+                let line = self.command_line.command_started();
+                if self.running_program.is_none() {
+                    self.running_program = line.and_then(|line| extract_program(&line));
                 }
                 self.command_observed = true;
                 cx.emit(TerminalViewEvent::CommandStarted);
@@ -617,18 +552,6 @@ impl TerminalView {
                         .take()
                         .map_or(std::time::Duration::ZERO, |started| started.elapsed());
                     let program = self.running_program.clone();
-                    if let Some(line) = self.shell_line.command_done() {
-                        if Self::command_learning_enabled(cx)
-                            && let Some(session) = &self.completion_session
-                            && let Some(shell) = self
-                                .exec_context
-                                .as_ref()
-                                .and_then(crate::completion::PaneExecContext::shell_program)
-                        {
-                            session.record_command(shell, &line, &self.cwd);
-                        }
-                        cx.emit(TerminalViewEvent::CommandSubmitted(line));
-                    }
                     self.running_program = None;
                     self.finish_command_title(cx);
                     cx.emit(TerminalViewEvent::CommandFinished(CommandCompletion {
@@ -669,10 +592,6 @@ impl TerminalView {
             }
             TermEvent::InlineImage { .. } => {}
             TermEvent::UserVar { .. } => {}
-        }
-        if cwd_changed {
-            // cwd 属于补全请求身份；旧目录候选与后台结果都必须失效。
-            self.refresh_suggestion(cx);
         }
     }
 
@@ -725,10 +644,8 @@ impl TerminalView {
     /// `Exited` 只对宿主发一次;重复的退出信号(ChildExit 之后必然跟 Exit)
     /// 只更新文案。
     fn mark_exited(&mut self, message: String, cx: &mut Context<'_, Self>) {
-        // 进程退出使已开始但未闭合的执行也永久取消，迟到的 Done 不得采集。
-        self.shell_line.interrupt();
-        // 输入能力退休后任何补全都失去输入事实；候选与在途计算一并停止。
-        self.cancel_completion();
+        // 进程退出使已开始但未闭合的执行也永久取消，迟到的 Done 不得读取命令身份。
+        self.command_line.interrupt();
         self.pending_resume = None;
         self.title_snapshot = None;
         self.command_title_active = false;
@@ -810,6 +727,13 @@ impl TerminalView {
         self.binding = Some(TerminalBinding::new(registry, target));
         self.selection_cleared = false;
         self.error = None;
+    }
+
+    /// 经真实 VT 提示符标记建立测试镜像，不直接伪造可信状态。
+    #[cfg(all(test, feature = "gpui-test-support"))]
+    pub(crate) fn establish_test_prompt(&mut self) {
+        self.command_line = CommandLineTracker::new(Some("cmd.exe"));
+        self.feed_test_bytes(b"\x1b]133;A\x07\x1b]133;B\x07");
     }
 
     #[cfg(all(test, feature = "gpui-test-support"))]
@@ -1146,11 +1070,54 @@ impl TerminalView {
             normalized.into_bytes()
         };
         if emit {
-            self.note_text_input(text, cx);
+            self.note_command_line_input(text);
             self.write_user_text(text.to_owned(), true, bytes, cx);
         } else {
             self.write_input(bytes, cx);
         }
+    }
+
+    /// 按键进入行镜像：只跟踪可信编辑与提交边界，不改变按键编码。
+    fn note_command_line_key(&mut self, keystroke: &gpui::Keystroke) {
+        let mods = &keystroke.modifiers;
+        if mods.control || mods.alt {
+            if keystroke.key == "c" && mods.control {
+                self.command_line.interrupt();
+            } else {
+                self.command_line.invalidate();
+            }
+            return;
+        }
+        match keystroke.key.as_str() {
+            "backspace" => {
+                self.command_line.backspace();
+            }
+            "enter" => {
+                self.command_line.submit();
+            }
+            // 任何非纯文本编辑都无法证明本地镜像仍等于 Shell 行。
+            _ if keystroke.key_char.as_deref().is_none_or(str::is_empty) => {
+                self.command_line.invalidate();
+            }
+            _ => {
+                let text = keystroke.key_char.as_deref().unwrap_or(&keystroke.key);
+                if text.chars().count() != 1 || text.chars().any(char::is_control) {
+                    return;
+                }
+                self.command_line.note_text(text);
+            }
+        }
+    }
+
+    /// IME/粘贴文本进入行镜像：换行视为提交边界。
+    fn note_command_line_input(&mut self, text: &str) {
+        let normalized = text.replace("\r\n", "\n");
+        if let Some((head, _)) = normalized.split_once('\n') {
+            self.command_line.note_text(head);
+            self.command_line.submit();
+            return;
+        }
+        self.command_line.note_text(&normalized);
     }
 
     /// 键位分发:白名单按改造节 3。分发判定唯一点 = 本函数的
@@ -1260,13 +1227,8 @@ impl TerminalView {
         }
 
         // 子进程退出后只保留只读能力：复制、搜索与回滚已在上方处理，
-        // 其余按键不得进入补全或编码器写 PTY。
+        // 其余按键不得进入编码器写 PTY。
         if self.exited.is_some() {
-            return;
-        }
-        // 补全导航/接受优先于普通键编码;消费按键时不进入编码器。
-        if self.handle_completion_key(&ks.key, mods, cx) {
-            cx.stop_propagation();
             return;
         }
         // 分屏焦点导航(ctrl+alt+方向)同样冒泡给 workspace,不编码成
@@ -1280,8 +1242,7 @@ impl TerminalView {
         // `running_program` 恒 None——agent 检测归 AI 集成域,签名留位。
         if let Some(bytes) = keymap::encode_for_program(ks, &mode, None) {
             keymap::trace_enter(ks, &mode, &bytes);
-            // 按键镜像只更新输入快照;候选重算在后台,不占按键热路径。
-            self.note_text_key(ks, cx);
+            self.note_command_line_key(ks);
             self.write_user_key(ks.clone(), bytes, cx);
             cx.stop_propagation();
         }
@@ -1350,7 +1311,6 @@ mod term_ownership_tests {
             include_str!("view/layout.rs"),
             include_str!("view/startup.rs"),
             include_str!("view/broadcast.rs"),
-            include_str!("view/completion.rs"),
             include_str!("view/cwd_report.rs"),
             include_str!("view/restore.rs"),
             include_str!("view/search.rs"),
@@ -1491,7 +1451,7 @@ impl gpui::EntityInputHandler for TerminalView {
         let had_marked_text = self.marked_text.is_some();
         self.set_marked_text(None, cx);
         if !text.is_empty() && self.exited.is_none() {
-            self.note_text_input(text, cx);
+            self.note_command_line_input(text);
             self.write_user_text(text.to_owned(), false, text.as_bytes().to_vec(), cx);
         } else if had_marked_text {
             self.restart_cursor_blink(cx);
@@ -1611,8 +1571,7 @@ impl Render for TerminalView {
                 );
             }
             // 底部浮层统一收进 bottom 锚定的 flex column:自上而下为
-            // 补全弹窗、AI 建议条、退出横幅。列式布局保证两者并存时永不
-            // 重叠——AI 条换行变高时,弹窗整体上移。
+            // 错误横幅、提示条与退出横幅，列式布局保证互不重叠。
             let mut bottom_stack = div()
                 .id("slterm-bottom-stack")
                 .debug_selector(|| "slterm-bottom-stack".to_owned())
@@ -1624,42 +1583,6 @@ impl Render for TerminalView {
                 .flex_col()
                 .items_start()
                 .gap(crate::app_shell::ui_scale::px(8.0));
-            // 补全弹窗:与 ghost 同源候选;渲染只读状态。
-            if !self.suggest.completion_items.is_empty() {
-                let language = cx
-                    .try_global::<Settings>()
-                    .map(|settings| settings.language)
-                    .unwrap_or_else(|| Settings::default().language);
-                let mut list = div()
-                    .id("slterm-completion-popup")
-                    .debug_selector(|| "slterm-completion-popup".to_owned())
-                    .w(crate::app_shell::ui_scale::px(420.0))
-                    .max_h(crate::app_shell::ui_scale::px(220.0))
-                    .overflow_hidden()
-                    .rounded_md()
-                    .border_1()
-                    .border_color(self.palette.dim_foreground.opacity(0.6))
-                    .bg(self.palette.background.opacity(0.96))
-                    .text_sm()
-                    .text_color(self.palette.foreground)
-                    .flex()
-                    .flex_col();
-                for (index, item) in self.suggest.completion_items.iter().take(8).enumerate() {
-                    let selected = self.suggest.completion_selected == Some(index);
-                    list = list.child(
-                        div()
-                            .px_2()
-                            .py_1()
-                            .when(selected, |row| row.bg(self.palette.selection))
-                            .child(format!(
-                                "{}  [{}]",
-                                item.label,
-                                language.text(completion_kind_message(item.kind))
-                            )),
-                    );
-                }
-                bottom_stack = bottom_stack.child(list);
-            }
             // 重连等可恢复失败：错误与画面并存，重试入口不被错误态吞掉。
             if let Some(error) = &self.error {
                 bottom_stack = bottom_stack.child(
@@ -1779,24 +1702,6 @@ impl Render for TerminalView {
             }
         }
         root
-    }
-}
-
-/// 弹窗候选来源标签(与呈现条目四态一一对应)；只经 typed i18n 展示。
-fn completion_kind_message(kind: crate::suggest::SltermCompletionKind) -> crate::i18n::Message {
-    match kind {
-        crate::suggest::SltermCompletionKind::History => {
-            crate::i18n::Message::TerminalCompletionSourceHistory
-        }
-        crate::suggest::SltermCompletionKind::Command => {
-            crate::i18n::Message::TerminalCompletionSourceCommand
-        }
-        crate::suggest::SltermCompletionKind::Dir => {
-            crate::i18n::Message::TerminalCompletionSourceDir
-        }
-        crate::suggest::SltermCompletionKind::File => {
-            crate::i18n::Message::TerminalCompletionSourceFile
-        }
     }
 }
 
