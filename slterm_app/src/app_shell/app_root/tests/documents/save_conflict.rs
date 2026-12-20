@@ -292,6 +292,77 @@ fn save_as_writes_selected_target_and_rebinds(cx: &mut TestAppContext) {
     });
 }
 
+/// 另存为到项目根外：快照同步重绑、运行期单文件写授权可继续保存，关闭后回收。
+#[gpui::test]
+fn save_as_outside_root_rebinds_snapshot_and_keeps_exact_runtime_grant(
+    cx: &mut TestAppContext,
+) {
+    let temp = tempfile::tempdir().unwrap();
+    let project = temp.path().join("project");
+    std::fs::create_dir(&project).unwrap();
+    let source = project.join("source.txt");
+    let target = temp.path().join("copy-outside.txt");
+    std::fs::write(&source, "source").unwrap();
+    let source = CanonicalPath::new(dunce::canonicalize(&source).unwrap()).unwrap();
+    let canonical_target = CanonicalPath::new(dunce::canonicalize(temp.path()).unwrap())
+        .unwrap()
+        .as_path()
+        .join("copy-outside.txt");
+    let canonical_target = CanonicalPath::new(canonical_target).unwrap();
+    let (root, mut window, _) = open_root(cx);
+    add_project(&root, &mut window, PROJECT_A, project.to_str().unwrap());
+    let windows = Arc::new(FakeWindowsIntegration::default());
+    windows.set_save_target(Some(target.clone()));
+    root.update(cx, |root, _| root.replace_windows_for_test(windows));
+    open_document(&root, &mut window, PROJECT_A, GROUP_A, source.clone());
+    let document = root.read_with(cx, |root, _| root.snapshot().documents().next().unwrap().0);
+    type_local_draft(&root, &mut window, cx, PROJECT_A, document);
+
+    window.update(|window, cx| {
+        root.update(cx, |root, cx| {
+            root.start_save_document_as(document, window, cx);
+        });
+    });
+    window.run_until_parked();
+
+    assert_eq!(std::fs::read_to_string(&target).unwrap(), "local source");
+    root.read_with(cx, |root, _| {
+        assert_eq!(
+            root.snapshot().document(document).unwrap().canonical_path(),
+            &canonical_target,
+            "另存为成功必须同步重绑项目快照位置"
+        );
+        let grant = root
+            .document_runtime_write_grants
+            .get(&document)
+            .expect("另存为目标必须保留精确单文件运行期写授权");
+        assert_eq!(grant.path(), &canonical_target);
+        assert_eq!(grant.persistence(), slterm_path::GrantPersistence::Session);
+        assert_eq!(grant.capabilities(), slterm_path::Capabilities::WRITE);
+    });
+
+    // 再次编辑并保存：项目根外目标仍可写。
+    type_local_draft(&root, &mut window, cx, PROJECT_A, document);
+    window.update(|_, cx| {
+        root.update(cx, |root, cx| root.save_document(document, cx));
+    });
+    window.run_until_parked();
+    assert_eq!(
+        std::fs::read_to_string(&target).unwrap(),
+        "local local source"
+    );
+    assert_eq!(std::fs::read_to_string(source.as_path()).unwrap(), "source");
+
+    // 失去全部布局引用后运行期写授权随 Registry 回收。
+    root.update(cx, |root, cx| {
+        root.commit_project_snapshot(ProjectSnapshot::default(), cx);
+    });
+    root.read_with(cx, |root, _| {
+        assert!(root.document_runtime_write_grants.is_empty());
+        assert!(root.documents.session(document).is_none());
+    });
+}
+
 /// 目标已关联其他打开 Document 时另存为必须在写前拒绝。
 #[gpui::test]
 fn save_as_rejects_target_owned_by_open_document(cx: &mut TestAppContext) {

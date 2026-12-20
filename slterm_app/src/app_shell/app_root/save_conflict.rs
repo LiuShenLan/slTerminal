@@ -713,17 +713,7 @@ impl AppRoot {
                                             super::events::notify_document_save_state(error, cx);
                                         } else {
                                             root.reconcile_saved_document(document_id);
-                                            root.apply_document_location_to_views(
-                                                document_id,
-                                                slterm_document::ExternalApplyOutcome::Relocated,
-                                                None,
-                                                window,
-                                                cx,
-                                            )
-                                            .unwrap_or_else(|error| {
-                                                log::warn!("另存为后的视图位置同步失败: {error:?}");
-                                            });
-                                            root.reconcile_fs_watch();
+                                            root.finish_save_as_location(document_id, window, cx);
                                         }
                                     }
                                     Err(error) => {

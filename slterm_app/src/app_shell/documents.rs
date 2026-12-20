@@ -170,25 +170,22 @@ impl DocumentOpenService {
         &self,
         lexical: &CanonicalPath,
         persistent_grants: &[PathGrant],
-        current_authorization_generation: u64,
+        authorization_generation: u64,
     ) -> Result<ResolvedDocument, DocumentOpenError> {
         let resolved = self
             .resolver
             .resolve(lexical)
             .map_err(DocumentOpenError::Io)?;
+        // 期望代次来自动作发起点；实际比较代次只读进程单源，过期授权一律失败。
+        let current = crate::app_shell::authorization::current_generation();
         let request = PathRequest {
             operation: PathOperation::Read,
             lexical_path: lexical.as_path().to_path_buf(),
             root_hints: Vec::new(),
             session_grant: None,
-            expected_authorization_generation: current_authorization_generation,
+            expected_authorization_generation: authorization_generation,
         };
-        let authorization = PathPolicy::authorize(
-            &request,
-            &resolved,
-            persistent_grants,
-            current_authorization_generation,
-        );
+        let authorization = PathPolicy::authorize(&request, &resolved, persistent_grants, current);
         match authorization {
             Ok(authorization) => Ok(ResolvedDocument {
                 location: authorization.resolved_path().clone(),
@@ -200,13 +197,9 @@ impl DocumentOpenService {
                     session_grant: Some(grant.clone()),
                     ..request
                 };
-                let authorization = PathPolicy::authorize(
-                    &request,
-                    &resolved,
-                    persistent_grants,
-                    current_authorization_generation,
-                )
-                .map_err(|_| DocumentOpenError::Unauthorized)?;
+                let authorization =
+                    PathPolicy::authorize(&request, &resolved, persistent_grants, current)
+                        .map_err(|_| DocumentOpenError::Unauthorized)?;
                 Ok(ResolvedDocument {
                     location: authorization.resolved_path().clone(),
                     grants: vec![grant],
@@ -232,12 +225,13 @@ impl DocumentOpenService {
             }
             OpenedDocumentBody::Paged(document)
         } else {
+            let generation = crate::app_shell::authorization::current_generation();
             let document =
                 Document::load_with_encoding(location.canonical_path().as_path(), encoding)?
                     .with_write_context(DocumentWriteContext::new(
                         resolved.grants.clone(),
-                        0,
-                        0,
+                        generation,
+                        generation,
                         self.resolver.clone(),
                     ));
             let path = document.location().canonical_path().as_path();
@@ -400,6 +394,7 @@ impl DocumentSaveService {
         current_authorization_generation: u64,
     ) -> Result<SaveAsTarget, SaveError> {
         let resolved = self.resolver.resolve_write_target(&target)?;
+        ensure_save_as_target_writable(resolved.canonical_path())?;
         let session_grant = PathGrant::save_as_target(resolved.canonical_path().clone());
         let path_request = PathRequest {
             operation: PathOperation::Write,
@@ -421,17 +416,17 @@ impl DocumentSaveService {
         })
     }
 
-    /// 另存为写盘：再次解析并授权，目标偏离前台复核结果即拒绝。
+    /// 另存为写盘：写盘时点重新解析并授权，目标偏离前台复核结果即拒绝。
     pub(crate) fn save_as(
         &self,
         request: DocumentSaveRequest,
         target: SaveAsTarget,
-        current_authorization_generation: u64,
+        _current_authorization_generation: u64,
         existing_target: ExistingTargetPolicy,
     ) -> Result<DocumentSaveReceipt, SaveError> {
-        let rechecked =
-            self.resolve_save_as_target(&request, target.target, current_authorization_generation)?;
-        if rechecked.resolved != target.resolved {
+        let current = crate::app_shell::authorization::current_generation();
+        let rechecked = self.resolve_save_as_target(&request, target.target.clone(), current)?;
+        if !same_resolved_target(&rechecked.resolved, &target.resolved) {
             return Err(SaveError::Changed);
         }
         let resolved = target.resolved;
@@ -443,11 +438,31 @@ impl DocumentSaveService {
         let write = DocumentWriteContext::new(
             Vec::new(),
             request.authorization_generation(),
-            current_authorization_generation,
+            current,
             self.resolver.clone(),
         );
         Document::save_as_request(request, resolved, write)
     }
+}
+
+/// 另存为目标不得写入受保护路径或安装器托管的共享 CLI 配置。
+pub(crate) fn ensure_save_as_target_writable(path: &CanonicalPath) -> Result<(), SaveError> {
+    let raw = path.as_path();
+    if crate::ai_hook::is_protected_path(raw) || crate::ai_hook::is_managed_cli_config(raw) {
+        return Err(SaveError::Unauthorized);
+    }
+    Ok(())
+}
+
+/// 另存为目标身份比较还必须包含词法入口与链接来源，防止链接改指复用旧规范目标。
+pub(crate) fn same_resolved_target(
+    left: &slterm_path::ResolvedPath,
+    right: &slterm_path::ResolvedPath,
+) -> bool {
+    left.canonical_path() == right.canonical_path()
+        && left.file_identity() == right.file_identity()
+        && left.lexical_path() == right.lexical_path()
+        && left.link_origin() == right.link_origin()
 }
 
 /// 前台已复核的另存为目标；写盘前必须与该解析结果一致。
@@ -706,10 +721,11 @@ mod documents_tests {
             .open(&mut registry, &root, &CanonicalPath::new(&target).unwrap())
             .unwrap();
         let source_location = registry.session(source_open.id).unwrap().location().clone();
-        let request = edited_save_request(&mut registry, source_open.id, "draft", 0);
+        let generation = crate::app_shell::authorization::current_generation();
+        let request = edited_save_request(&mut registry, source_open.id, "draft", generation);
 
         let save_target = DocumentSaveService::default()
-            .resolve_save_as_target(&request, CanonicalPath::new(&target).unwrap(), 0)
+            .resolve_save_as_target(&request, CanonicalPath::new(&target).unwrap(), generation)
             .unwrap();
 
         assert_eq!(
@@ -741,7 +757,8 @@ mod documents_tests {
         let opened = DocumentOpenService::default()
             .open(&mut registry, &root, &CanonicalPath::new(&source).unwrap())
             .unwrap();
-        let request = edited_save_request(&mut registry, opened.id, "draft", 0);
+        let generation = crate::app_shell::authorization::current_generation();
+        let request = edited_save_request(&mut registry, opened.id, "draft", generation);
         let current = TextStateId::from_uuid(Uuid::now_v7()).unwrap();
         registry
             .apply(
@@ -760,14 +777,14 @@ mod documents_tests {
 
         let service = DocumentSaveService::default();
         let save_target = service
-            .resolve_save_as_target(&request, CanonicalPath::new(&target).unwrap(), 0)
+            .resolve_save_as_target(&request, CanonicalPath::new(&target).unwrap(), generation)
             .unwrap();
         assert_eq!(registry.existing(save_target.resolved()), None);
         let receipt = service
             .save_as(
                 request,
                 save_target,
-                0,
+                generation,
                 ExistingTargetPolicy::RequireConfirmation,
             )
             .unwrap();
@@ -799,17 +816,18 @@ mod documents_tests {
         let opened = DocumentOpenService::default()
             .open(&mut registry, &root, &CanonicalPath::new(&source).unwrap())
             .unwrap();
-        let request = edited_save_request(&mut registry, opened.id, "draft", 0);
+        let generation = crate::app_shell::authorization::current_generation();
+        let request = edited_save_request(&mut registry, opened.id, "draft", generation);
 
         let service = DocumentSaveService::default();
         let save_target = service
-            .resolve_save_as_target(&request, CanonicalPath::new(&target).unwrap(), 0)
+            .resolve_save_as_target(&request, CanonicalPath::new(&target).unwrap(), generation)
             .unwrap();
         assert_eq!(registry.existing(save_target.resolved()), None);
         let result = service.save_as(
             request,
             save_target,
-            0,
+            generation,
             ExistingTargetPolicy::RequireConfirmation,
         );
 
@@ -821,15 +839,15 @@ mod documents_tests {
         assert_eq!(std::fs::read_to_string(&target).unwrap(), "target");
         registry.fail_save(opened.id, 1).unwrap();
 
-        let request = registry.begin_save(opened.id, 0).unwrap();
+        let request = registry.begin_save(opened.id, generation).unwrap();
         let save_target = service
-            .resolve_save_as_target(&request, CanonicalPath::new(&target).unwrap(), 0)
+            .resolve_save_as_target(&request, CanonicalPath::new(&target).unwrap(), generation)
             .unwrap();
         let receipt = service
             .save_as(
                 request,
                 save_target,
-                0,
+                generation,
                 ExistingTargetPolicy::OverwriteConfirmed,
             )
             .unwrap();
@@ -1119,5 +1137,107 @@ mod documents_tests {
             std::fs::read_to_string(outside_path.join("note.txt")).unwrap(),
             "second"
         );
+    }
+
+    #[test]
+    fn save_as_rechecks_generation_and_protected_target_before_writing() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = CanonicalPath::new(dunce::canonicalize(temp.path()).unwrap()).unwrap();
+        let source = temp.path().join("source.txt");
+        std::fs::write(&source, "source").unwrap();
+        let mut registry = DocumentRegistry::new();
+        let opened = DocumentOpenService::default()
+            .open(&mut registry, &root, &CanonicalPath::new(&source).unwrap())
+            .unwrap();
+        let generation = crate::app_shell::authorization::current_generation();
+        let request = edited_save_request(&mut registry, opened.id, "draft", generation);
+        let save_generation = request.save_generation();
+        let service = DocumentSaveService::default();
+        let target = CanonicalPath::new(temp.path().join("copy.txt")).unwrap();
+        let save_target = service
+            .resolve_save_as_target(&request, target.clone(), generation)
+            .unwrap();
+        crate::app_shell::authorization::advance_generation();
+        assert!(matches!(
+            service.save_as(
+                request,
+                save_target,
+                generation,
+                ExistingTargetPolicy::RequireConfirmation,
+            ),
+            Err(SaveError::Unauthorized)
+        ));
+        assert!(!target.as_path().exists(), "过期代次必须零写盘");
+        registry.fail_save(opened.id, save_generation).unwrap();
+
+        // 保护路径另存为在入口与写前复核都拒绝。
+        let generation = crate::app_shell::authorization::current_generation();
+        let request = edited_save_request(&mut registry, opened.id, "protected", generation);
+        let save_generation = request.save_generation();
+        let protected = CanonicalPath::new(temp.path().join("plugin.slterm-managed")).unwrap();
+        assert!(matches!(
+            service.resolve_save_as_target(&request, protected.clone(), generation),
+            Err(SaveError::Unauthorized)
+        ));
+        assert!(!protected.as_path().exists());
+        registry.fail_save(opened.id, save_generation).unwrap();
+
+        // 解析后出现托管 sidecar：写前复核拒绝且不覆盖目标。
+        let request = edited_save_request(&mut registry, opened.id, "managed", generation);
+        let managed = CanonicalPath::new(temp.path().join("out.txt")).unwrap();
+        let save_target = service
+            .resolve_save_as_target(&request, managed.clone(), generation)
+            .unwrap();
+        std::fs::write(temp.path().join("out.txt.slterm-managed"), b"managed").unwrap();
+        assert!(matches!(
+            service.save_as(
+                request,
+                save_target,
+                generation,
+                ExistingTargetPolicy::OverwriteConfirmed,
+            ),
+            Err(SaveError::Unauthorized)
+        ));
+        assert!(!managed.as_path().exists());
+    }
+
+    #[test]
+    fn save_as_rejects_link_retarget_between_resolve_and_write() {
+        let temp = tempfile::tempdir().unwrap();
+        let project_path = temp.path().join("project");
+        let outside_one = temp.path().join("outside-one");
+        let outside_two = temp.path().join("outside-two");
+        std::fs::create_dir(&project_path).unwrap();
+        std::fs::create_dir(&outside_one).unwrap();
+        std::fs::create_dir(&outside_two).unwrap();
+        let source = project_path.join("source.txt");
+        std::fs::write(&source, "source").unwrap();
+        let link = project_path.join("linked");
+        create_junction(&link, &outside_one);
+        let root = CanonicalPath::new(dunce::canonicalize(&project_path).unwrap()).unwrap();
+        let mut registry = DocumentRegistry::new();
+        let opened = DocumentOpenService::default()
+            .open(&mut registry, &root, &CanonicalPath::new(&source).unwrap())
+            .unwrap();
+        let generation = crate::app_shell::authorization::current_generation();
+        let request = edited_save_request(&mut registry, opened.id, "draft", generation);
+        let service = DocumentSaveService::default();
+        let target = CanonicalPath::new(project_path.join("linked/out.txt")).unwrap();
+        let save_target = service
+            .resolve_save_as_target(&request, target, generation)
+            .unwrap();
+        std::fs::remove_dir(&link).unwrap();
+        create_junction(&link, &outside_two);
+        assert!(matches!(
+            service.save_as(
+                request,
+                save_target,
+                generation,
+                ExistingTargetPolicy::RequireConfirmation,
+            ),
+            Err(SaveError::Changed)
+        ));
+        assert!(!outside_one.join("out.txt").exists());
+        assert!(!outside_two.join("out.txt").exists());
     }
 }

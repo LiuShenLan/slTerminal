@@ -289,6 +289,9 @@ impl AppRoot {
         if let Some(path) = path {
             grants.extend(self.agent_root_grants_for_path(&path));
         }
+        if let Some(grant) = self.document_runtime_write_grants.get(&document_id) {
+            grants.push(grant.clone());
+        }
         grants
     }
 

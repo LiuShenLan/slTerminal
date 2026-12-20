@@ -193,19 +193,29 @@ mod tests {
         let links = document.links();
         let heading = document.headings()[0].block();
         assert!(matches!(
-            dispatcher.dispatch(&document_location, &links[0], &[], 0).unwrap(),
+            dispatcher.dispatch(&document_location, &links[0], &[], crate::app_shell::authorization::current_generation()).unwrap(),
             MarkdownLinkOutcome::Anchor(Some(block)) if block == heading
         ));
         assert!(matches!(
             dispatcher
-                .dispatch(&document_location, &links[1], &[], 0)
+                .dispatch(
+                    &document_location,
+                    &links[1],
+                    &[],
+                    crate::app_shell::authorization::current_generation()
+                )
                 .unwrap(),
             MarkdownLinkOutcome::Rejected(MarkdownLinkFailure::UnsupportedTarget)
         ));
         for link in &links[2..5] {
             assert!(matches!(
                 dispatcher
-                    .dispatch(&document_location, link, &[], 0)
+                    .dispatch(
+                        &document_location,
+                        link,
+                        &[],
+                        crate::app_shell::authorization::current_generation()
+                    )
                     .unwrap(),
                 MarkdownLinkOutcome::System
             ));
@@ -221,7 +231,12 @@ mod tests {
         for link in &links[5..] {
             assert!(matches!(
                 dispatcher
-                    .dispatch(&document_location, link, &[], 0)
+                    .dispatch(
+                        &document_location,
+                        link,
+                        &[],
+                        crate::app_shell::authorization::current_generation()
+                    )
                     .unwrap(),
                 MarkdownLinkOutcome::Rejected(MarkdownLinkFailure::UnsupportedTarget)
             ));
@@ -247,7 +262,12 @@ mod tests {
             }),
         );
         let outcome = dispatcher
-            .dispatch(&document_location, &document.links()[0], &[], 0)
+            .dispatch(
+                &document_location,
+                &document.links()[0],
+                &[],
+                crate::app_shell::authorization::current_generation(),
+            )
             .unwrap();
         let MarkdownLinkOutcome::Local {
             document: resolved, ..
@@ -261,6 +281,41 @@ mod tests {
         assert_eq!(grant.persistence(), GrantPersistence::Session);
         assert_eq!(grant.path(), &canonical(&target));
         assert_eq!(grant.capabilities(), Capabilities::READ);
+    }
+
+    #[test]
+    fn stale_markdown_link_dispatch_rejects_without_session_grant() {
+        let directory = TempDir::new().unwrap();
+        let document_path = directory.path().join("document.md");
+        let target = directory.path().join("target.md");
+        std::fs::write(&document_path, "[target](target.md)").unwrap();
+        std::fs::write(&target, "# Target\n").unwrap();
+        let document_location = SystemDocumentPathResolver
+            .resolve(&canonical(&document_path))
+            .unwrap();
+        let document = MarkdownDocument::parse("[target](target.md)");
+        let dispatcher = MarkdownLinkDispatcher::new(
+            Arc::new(DocumentOpenService::default()),
+            Arc::new(RecordingOpener {
+                urls: Arc::new(Mutex::new(Vec::new())),
+            }),
+        );
+        let generation = crate::app_shell::authorization::current_generation();
+        let root = slterm_path::CanonicalPath::new(dunce::canonicalize(directory.path()).unwrap())
+            .unwrap();
+        let grants = [PathGrant::project_root(root)];
+        crate::app_shell::authorization::advance_generation();
+        assert!(matches!(
+            dispatcher
+                .dispatch(
+                    &document_location,
+                    &document.links()[0],
+                    &grants,
+                    generation
+                )
+                .unwrap(),
+            MarkdownLinkOutcome::Rejected(MarkdownLinkFailure::Unauthorized)
+        ));
     }
 
     struct FailingOpener;
@@ -286,7 +341,12 @@ mod tests {
         );
         assert!(matches!(
             dispatcher
-                .dispatch(&document_location, &document.links()[0], &[], 0)
+                .dispatch(
+                    &document_location,
+                    &document.links()[0],
+                    &[],
+                    crate::app_shell::authorization::current_generation()
+                )
                 .unwrap(),
             MarkdownLinkOutcome::Rejected(MarkdownLinkFailure::SystemOpenFailed)
         ));
@@ -309,7 +369,12 @@ mod tests {
         );
         assert!(matches!(
             dispatcher
-                .dispatch(&document_location, &document.links()[0], &[], 0)
+                .dispatch(
+                    &document_location,
+                    &document.links()[0],
+                    &[],
+                    crate::app_shell::authorization::current_generation()
+                )
                 .unwrap(),
             MarkdownLinkOutcome::Rejected(MarkdownLinkFailure::MissingTarget)
         ));
@@ -331,7 +396,12 @@ mod tests {
         );
         assert!(matches!(
             dispatcher
-                .dispatch(&document_location, &document.links()[0], &[], 0)
+                .dispatch(
+                    &document_location,
+                    &document.links()[0],
+                    &[],
+                    crate::app_shell::authorization::current_generation()
+                )
                 .unwrap(),
             MarkdownLinkOutcome::Rejected(MarkdownLinkFailure::UnsupportedTarget)
         ));

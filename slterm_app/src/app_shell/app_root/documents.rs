@@ -1844,6 +1844,54 @@ impl AppRoot {
         Ok(panel_id)
     }
 
+    /// 另存为成功：同步重绑唯一快照位置、登记精确单文件运行期写授权并更新视图。
+    pub(super) fn finish_save_as_location(
+        &mut self,
+        document_id: DocumentId,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let Some(location) = self
+            .documents
+            .session(document_id)
+            .map(|session| session.location().clone())
+        else {
+            return;
+        };
+        let candidate = match self
+            .snapshot
+            .with_relocated_document(document_id, location.clone())
+        {
+            Ok(candidate) => Some(candidate),
+            Err(error) => {
+                log::warn!("另存为后的项目快照重绑失败: {error}");
+                None
+            }
+        };
+        self.document_runtime_write_grants.insert(
+            document_id,
+            PathGrant::save_as_target(location.canonical_path().clone()),
+        );
+        let writable = self.document_write_allowed(document_id);
+        let _ = self
+            .documents
+            .set_capability_read_only(document_id, !writable);
+        if let Err(error) = self.apply_document_location_to_views(
+            document_id,
+            slterm_document::ExternalApplyOutcome::Relocated,
+            None,
+            window,
+            cx,
+        ) {
+            log::warn!("另存为后的视图位置同步失败: {error:?}");
+        }
+        if let Some(candidate) = candidate {
+            self.commit_project_snapshot(candidate, cx);
+        } else {
+            self.reconcile_fs_watch();
+        }
+    }
+
     pub(super) fn reconcile_document_registry(&mut self, cx: &mut App) {
         let referenced = self
             .snapshot
@@ -1869,6 +1917,8 @@ impl AppRoot {
         }
         self.documents.retain(|id| referenced.contains(&id));
         self.document_session_read_grants
+            .retain(|id, _| referenced.contains(id));
+        self.document_runtime_write_grants
             .retain(|id, _| referenced.contains(id));
         self.paged_documents.retain(|id, _| {
             if referenced.contains(id) {

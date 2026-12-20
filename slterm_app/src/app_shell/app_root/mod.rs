@@ -577,6 +577,8 @@ pub(crate) struct AppRoot {
     /// 保存完成后继续同一 Git 写；任一保存失败即取消。
     commit_write_after_save: Option<commit::CommitWriteAfterSave>,
     document_session_read_grants: BTreeMap<slterm_document::DocumentId, PathGrant>,
+    /// 另存为成功后的精确单文件运行期写授权；仅本进程会话有效，不持久化。
+    document_runtime_write_grants: BTreeMap<slterm_document::DocumentId, PathGrant>,
     document_autosave: crate::app_shell::document_autosave::DocumentAutosaveCoordinator,
     focused_document_view: Option<(slterm_document::DocumentId, slterm_workspace::ViewKey)>,
     terminals: Rc<RefCell<TerminalRegistry>>,
@@ -1216,6 +1218,7 @@ impl AppRoot {
             commit_confirmation: None,
             commit_write_after_save: None,
             document_session_read_grants: BTreeMap::new(),
+            document_runtime_write_grants: BTreeMap::new(),
             document_autosave: cx
                 .try_global::<crate::app_shell::config::Settings>()
                 .map(

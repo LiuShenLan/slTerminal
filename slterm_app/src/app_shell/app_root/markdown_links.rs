@@ -25,6 +25,7 @@ impl AppRoot {
         let location = session.location().clone();
         let revision = session.text_revision();
         let grants = self.document_read_grants(document_id);
+        let authorization_generation = crate::app_shell::authorization::current_generation();
         let task_id = TaskId::MarkdownLink(uuid::Uuid::now_v7());
         let dispatcher = MarkdownLinkDispatcher::default();
         let executor = cx.background_executor().clone();
@@ -32,8 +33,9 @@ impl AppRoot {
         let registration = self
             .tasks
             .register_with(task_id, CancellationToken::new(), move || {
-                let dispatch = executor
-                    .spawn(async move { dispatcher.dispatch(&location, &link, &grants, 0) });
+                let dispatch = executor.spawn(async move {
+                    dispatcher.dispatch(&location, &link, &grants, authorization_generation)
+                });
                 cx.spawn(async move |this, cx| {
                     let outcome = dispatch.await;
                     let _ = window_handle.update(cx, |_, window, cx| {

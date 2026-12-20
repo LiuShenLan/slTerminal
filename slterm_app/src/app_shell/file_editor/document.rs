@@ -366,15 +366,27 @@ impl Document {
     ) -> Result<DocumentSaveReceipt, SaveError> {
         let document = Self::from_save_snapshot(&request, write)?;
         let bytes = document.snapshot.encode(&request.text().to_string())?;
-        let rechecked = document
-            .write
-            .as_ref()
-            .expect("另存为快照必须携带解析器")
-            .resolver
-            .resolve_write_target(target.canonical_path())?;
-        if rechecked != target {
+        let context = document.write.as_ref().expect("另存为快照必须携带解析器");
+        let lexical = target
+            .lexical_path()
+            .unwrap_or_else(|| target.canonical_path())
+            .clone();
+        let rechecked = context.resolver.resolve_write_target(&lexical)?;
+        if !crate::app_shell::documents::same_resolved_target(&rechecked, &target) {
             return Err(SaveError::Changed);
         }
+        // 原子写紧前读取进程单源代次并重新执行写授权，旧代次或链接改指零写盘。
+        let current = crate::app_shell::authorization::current_generation();
+        let path_request = PathRequest {
+            operation: PathOperation::Write,
+            lexical_path: lexical.as_path().to_path_buf(),
+            root_hints: Vec::new(),
+            session_grant: Some(PathGrant::save_as_target(target.canonical_path().clone())),
+            expected_authorization_generation: context.expected_generation,
+        };
+        PathPolicy::authorize(&path_request, &target, &[], current)
+            .map_err(|_| SaveError::Unauthorized)?;
+        crate::app_shell::documents::ensure_save_as_target_writable(target.canonical_path())?;
         let identity =
             crate::atomic_file::write_with_identity(target.canonical_path().as_path(), &bytes)?;
         let mut location = ResolvedPath::new(target.canonical_path().clone(), Some(identity));
