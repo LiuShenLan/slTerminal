@@ -306,3 +306,64 @@ fn reenabled_hook_through_confirmation_clears_uninstall_pending(cx: &mut TestApp
         );
     });
 }
+
+/// 在册 AgentHookApply 任务与 applying 态同飞：重复启停意图不得覆盖在途任务。
+#[gpui::test]
+fn agent_hook_apply_conflict_keeps_applying_state_and_setting_intent(cx: &mut TestAppContext) {
+    use crate::app_shell::app_root::task_service::{CancellationToken, TaskId};
+
+    let (root, mut window, _state) = open_root(cx);
+    root.update(cx, |root, _| {
+        root.replace_agent_hooks_for_test(Vec::new, |_, _| {
+            Err(crate::ai_hook::integrations::HookApplyFailure::Other)
+        });
+    });
+    focus_workspace(&root, &mut window);
+    open_settings(&mut window);
+    draw_frame(&mut window);
+    let page = window.debug_bounds("settings-page-agent-basic").unwrap();
+    window.simulate_click(page.center(), Modifiers::default());
+    draw_frame(&mut window);
+
+    let hook = slterm_settings::AgentHook::Claude;
+    root.update(cx, |root, cx| {
+        root.tasks
+            .register(
+                TaskId::AgentHookApply(hook),
+                CancellationToken::new(),
+                cx.spawn(async move |_, _| {}),
+            )
+            .unwrap();
+    });
+    let before = root.read_with(cx, |root, _| {
+        root.settings.values().bool_on(hook.settings_key())
+    });
+    let toggle = window.debug_bounds("settings-agent-claude-toggle").unwrap();
+    window.simulate_click(toggle.center(), Modifiers::default());
+    draw_frame(&mut window);
+    root.read_with(cx, |root, _| {
+        assert!(root.agent_hook_applying.contains(&hook));
+        assert_eq!(
+            root.settings.values().bool_on(hook.settings_key()),
+            before,
+            "冲突拒绝不得改写设置意图"
+        );
+        assert!(
+            !root.agent_hook_apply_failures.contains_key(&hook),
+            "冲突不得登记伪失败类别"
+        );
+        assert!(root.tasks.is_registered(TaskId::AgentHookApply(hook)));
+    });
+    assert!(
+        window
+            .debug_bounds("settings-agent-hook-applying-claude")
+            .is_some(),
+        "冲突必须保留忙碌可执行提示"
+    );
+    root.update(cx, |root, cx| {
+        root.tasks.complete(TaskId::AgentHookApply(hook));
+        root.agent_hook_applying.remove(&hook);
+        cx.notify();
+    });
+    draw_frame(&mut window);
+}

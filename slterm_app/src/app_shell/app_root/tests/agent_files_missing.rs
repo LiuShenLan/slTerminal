@@ -482,7 +482,14 @@ fn agent_files_settings_removal_cleans_partition_without_open_view(cx: &mut Test
         crate::agent_root_service::build_agent_root_registry(&[], &[]);
     assert!(unresolved.is_empty() && missing_roots.is_empty());
     root.update(cx, |root, cx| {
-        root.apply_custom_agent_root_change(Vec::new(), Vec::new(), empty_registry, cx);
+        root.apply_custom_agent_root_change(
+            Vec::new(),
+            Vec::new(),
+            empty_registry,
+            Vec::new(),
+            Vec::new(),
+            cx,
+        );
     });
     let view = open_agent_files(&root, &mut window, cx);
     window.run_until_parked();
@@ -652,5 +659,110 @@ fn agent_files_filter_matches_root_names_only_and_can_clear(cx: &mut TestAppCont
     assert!(
         view.read_with(cx, |view, _| view.agent_files_visible_roots_for_test()) == vec!["Alpha"],
         "清除过滤后根必须恢复"
+    );
+}
+
+/// 扫描失败必须保留上次成功运行快照、授权注册表与代次，不只保留展示基准。
+#[gpui::test]
+fn agent_roots_failed_rescan_preserves_runtime_snapshot_and_grants(cx: &mut TestAppContext) {
+    use std::sync::{Arc, Mutex};
+
+    let temp = tempfile::tempdir().unwrap();
+    let project_root = temp.path().join("snapshot-project");
+    let custom_dir = temp.path().join("snapshot-custom");
+    std::fs::create_dir_all(&project_root).unwrap();
+    std::fs::create_dir_all(&custom_dir).unwrap();
+    let (root, mut window, _) = open_root(cx);
+    add_project(
+        &root,
+        &mut window,
+        PROJECT_A,
+        project_root.to_str().unwrap(),
+    );
+    root.update(cx, |root, _| {
+        root.replace_agent_global_dirs_for_test(Vec::new());
+    });
+    let _view = open_agent_files(&root, &mut window, cx);
+    window.run_until_parked();
+
+    let custom = slterm_settings::AgentRoot::custom(
+        agent_root_id(),
+        "CustomSnapshot".to_owned(),
+        custom_dir.to_string_lossy().into_owned(),
+    )
+    .unwrap()
+    .with_capabilities(slterm_settings::AgentRootCapabilities {
+        write: true,
+        terminal: true,
+    });
+    let scans = Arc::new(Mutex::new(std::collections::VecDeque::from([
+        scan_from(Vec::new(), vec![custom.clone()], None),
+        scan_from(
+            Vec::new(),
+            Vec::new(),
+            Some(crate::agent_root_service::AgentRootLoadError::Invalid),
+        ),
+    ])));
+    let scans_for_hook = scans.clone();
+    root.update(cx, |root, _| {
+        root.set_agent_roots_scan_for_test(Arc::new(move || {
+            scans_for_hook
+                .lock()
+                .unwrap()
+                .pop_front()
+                .expect("测试扫描队列必须就绪")
+        }));
+    });
+
+    root.update(cx, |root, cx| root.start_agent_roots_scan(true, cx));
+    window.run_until_parked();
+    let generation = crate::app_shell::authorization::current_generation();
+    let probe = slterm_path::CanonicalPath::new(custom_dir.join("file.txt")).unwrap();
+    root.read_with(cx, |root, _| {
+        assert_eq!(root.custom_agent_roots, vec![custom.clone()]);
+        assert!(
+            root.agent_root_registry
+                .as_ref()
+                .unwrap()
+                .capability_union_at(&probe)
+                .is_some_and(|caps| caps.write && caps.terminal),
+            "成功扫描后自定义根必须授予写与终端"
+        );
+    });
+
+    root.update(cx, |root, cx| root.start_agent_roots_scan(true, cx));
+    window.run_until_parked();
+    root.read_with(cx, |root, _| {
+        assert_eq!(
+            root.custom_agent_roots,
+            vec![custom.clone()],
+            "失败扫描不得清空自定义根"
+        );
+        assert!(
+            root.agent_root_registry
+                .as_ref()
+                .unwrap()
+                .capability_union_at(&probe)
+                .is_some_and(|caps| caps.write && caps.terminal),
+            "失败扫描不得撤销已授予的根能力"
+        );
+        assert_eq!(
+            root.agent_root_identities.len(),
+            1,
+            "根身份集合必须保持上次成功快照"
+        );
+        assert!(
+            root.agent_roots_base
+                .existing
+                .iter()
+                .any(|view| view.display_name == "CustomSnapshot")
+        );
+        assert!(root.agent_roots_error.is_some(), "手动重扫失败必须可见错误");
+        assert!(root.agent_roots_loaded);
+    });
+    assert_eq!(
+        crate::app_shell::authorization::current_generation(),
+        generation,
+        "失败扫描未改变授权事实，不得推进代次"
     );
 }

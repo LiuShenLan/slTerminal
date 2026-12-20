@@ -455,6 +455,10 @@ impl HooksDocument {
     pub(crate) fn reload(&self) -> Result<Self, HooksEditError> {
         Self::load_at(&self.path, &self.authorized_root)
     }
+
+    pub(crate) fn path(&self) -> &Path {
+        &self.path
+    }
 }
 
 /// matcher 组归属:`Some(true)` = 安装器认领(含 slterm-hook 命令);
@@ -703,9 +707,21 @@ fn write_editable_at(
     editable: &Value,
     authorized_root: &Path,
 ) -> Result<(), HooksEditError> {
-    let _lock = crate::atomic_file::try_lock(path)
+    // 授权与根存在性必须先于任何锁目录、临时文件与目标读取副作用。
+    authorize_hook_write(path, authorized_root)?;
+    if let Some(parent) = path.parent()
+        && !parent.is_dir()
+    {
+        // 仅允许在已存在的授权根下创建单层 .claude；根缺失绝不得重建。
+        if parent.parent() != Some(authorized_root) || !authorized_root.is_dir() {
+            return Err(HooksEditError::Io("authorized root unavailable".to_owned()));
+        }
+        std::fs::create_dir(parent).map_err(|error| HooksEditError::Io(error.to_string()))?;
+    }
+    let _lock = crate::atomic_file::try_lock_existing_parent(path)
         .map_err(|error| HooksEditError::Io(error.to_string()))?
         .ok_or(HooksEditError::LockBusy)?;
+    authorize_hook_write(path, authorized_root)?;
     let (mut root, current, original_text) = read_root_text(path)?;
     if draft_write_guard(baseline, current) == DraftWriteGuard::ExternalModified {
         return Err(HooksEditError::ExternalModified);
@@ -736,12 +752,17 @@ fn write_editable_at(
         current.extend(groups.iter().cloned());
     }
     let text = replace_hooks_subtree(original_text.as_deref(), &root)?;
+    authorize_hook_write(path, authorized_root)?;
     if let Some(original) = &original_text {
         let backup = backup_path(path);
-        crate::audit::write_hook_editor(&backup, original, "ai_hook::editor_backup")
-            .map_err(|error| HooksEditError::BackupFailed(error.to_string()))?;
+        crate::audit::write_hook_editor_existing_parent(
+            &backup,
+            original,
+            "ai_hook::editor_backup",
+        )
+        .map_err(|error| HooksEditError::BackupFailed(error.to_string()))?;
     }
-    crate::audit::write_hook_editor(path, &text, "ai_hook::editor")
+    crate::audit::write_hook_editor_existing_parent(path, &text, "ai_hook::editor")
         .map_err(|error| HooksEditError::Io(error.to_string()))
 }
 
@@ -1123,6 +1144,49 @@ mod editor_tests {
         assert!(
             !text.contains("echo audit"),
             "审计事件不得携带文件内容: {text}"
+        );
+    }
+
+    /// 授权根缺失时保存零副作用：不得重建根目录、锁或临时文件。
+    #[test]
+    fn save_rejects_missing_authorized_root_without_recreating_directories() {
+        let directory = tempfile::tempdir().unwrap();
+        let missing_root = directory.path().join("missing-root");
+        let path = missing_root.join(".claude").join("settings.json");
+        let error = write_editable_at(&path, None, &json!({"Stop":[]}), &missing_root).unwrap_err();
+        assert!(matches!(error, HooksEditError::Io(_)), "{error}");
+        assert!(!missing_root.exists(), "缺失授权根绝不得被重建");
+        assert!(!path.parent().unwrap().exists());
+    }
+
+    /// 授权根存在但 .claude 缺失：只允许创建单层 .claude 并正常写入。
+    #[test]
+    fn save_creates_single_claude_layer_under_existing_root() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        let path = root.join(".claude").join("settings.json");
+        write_editable_at(&path, None, &json!({"Stop":[]}), root).unwrap();
+        assert!(path.exists(), "已存在根下允许创建单层 .claude 配置");
+        assert!(!path.with_file_name("settings.json.bak").exists());
+    }
+
+    /// 越界目标必须在取锁与读取前拒绝，不产生任何锁或临时残留。
+    #[test]
+    fn out_of_root_save_leaves_no_lock_or_temporary_files() {
+        let root_dir = tempfile::tempdir().unwrap();
+        let outside_dir = tempfile::tempdir().unwrap();
+        let target = outside_dir.path().join("settings.json");
+        std::fs::write(&target, br#"{"hooks":{}}"#).unwrap();
+        let before = std::fs::read_dir(outside_dir.path()).unwrap().count();
+        let error =
+            write_editable_at(&target, None, &json!({"Stop":[]}), root_dir.path()).unwrap_err();
+        assert!(matches!(error, HooksEditError::Unauthorized), "{error}");
+        let after = std::fs::read_dir(outside_dir.path()).unwrap().count();
+        assert_eq!(after, before, "越界保存不得留下锁或临时文件");
+        assert_eq!(
+            std::fs::read_to_string(&target).unwrap(),
+            r#"{"hooks":{}}"#,
+            "越界保存不得修改目标"
         );
     }
 

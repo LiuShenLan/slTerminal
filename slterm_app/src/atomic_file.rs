@@ -25,6 +25,14 @@ pub(crate) fn write_with_identity(path: &Path, contents: &[u8]) -> io::Result<Fi
     write_with_acl(path, contents, copy_target_acl)
 }
 
+/// 与 [`write_with_identity`] 相同，但父目录缺失时直接失败而不重建目录。
+pub(crate) fn write_with_identity_existing_parent(
+    path: &Path,
+    contents: &[u8],
+) -> io::Result<FileIdentity> {
+    write_with_acl_mode(path, contents, copy_target_acl, false)
+}
+
 /// 发布只许当前用户访问的文件；目标旧 ACL 不得继承到替代文件。
 pub(crate) fn write_current_user(path: &Path, contents: &[u8]) -> io::Result<FileIdentity> {
     write_with_acl(path, contents, |_, temporary| {
@@ -43,10 +51,26 @@ fn write_with_acl(
     contents: &[u8],
     copy_acl: fn(&Path, &Path) -> io::Result<()>,
 ) -> io::Result<FileIdentity> {
+    write_with_acl_mode(path, contents, copy_acl, true)
+}
+
+fn write_with_acl_mode(
+    path: &Path,
+    contents: &[u8],
+    copy_acl: fn(&Path, &Path) -> io::Result<()>,
+    create_parent: bool,
+) -> io::Result<FileIdentity> {
     let parent = path
         .parent()
         .ok_or_else(|| io::Error::other("state path has no parent"))?;
-    std::fs::create_dir_all(parent)?;
+    if create_parent {
+        std::fs::create_dir_all(parent)?;
+    } else if !parent.is_dir() {
+        return Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            "target parent directory missing",
+        ));
+    }
 
     let sequence = NEXT_TEMPORARY.fetch_add(1, Ordering::Relaxed);
     let file_name = path
@@ -114,19 +138,34 @@ pub(crate) fn try_lock(path: &Path) -> io::Result<Option<FileLock>> {
 /// 释放,健康进程无论运行多久都不会被「超时回收」。锁文件可保留,所有权
 /// 只看句柄；目标路径按通用 sidecar 规则派生。
 pub(crate) fn try_lifetime_lock(path: &Path) -> io::Result<Option<LifetimeFileLock>> {
-    try_lifetime_lock_at(lock_path(path))
+    try_lifetime_lock_at(lock_path(path), true)
+}
+
+/// 不创建父目录的侧车锁：目标父目录缺失直接失败，供受限权限写路径使用。
+pub(crate) fn try_lock_existing_parent(path: &Path) -> io::Result<Option<FileLock>> {
+    try_lifetime_lock_at(lock_path(path), false)
 }
 
 /// 在调用方给定的精确路径上持常驻锁，不追加 sidecar 扩展名。
 pub(crate) fn try_lifetime_lock_exact(path: &Path) -> io::Result<Option<LifetimeFileLock>> {
-    try_lifetime_lock_at(path.to_owned())
+    try_lifetime_lock_at(path.to_owned(), true)
 }
 
-fn try_lifetime_lock_at(lock_path: PathBuf) -> io::Result<Option<LifetimeFileLock>> {
+fn try_lifetime_lock_at(
+    lock_path: PathBuf,
+    create_parent: bool,
+) -> io::Result<Option<LifetimeFileLock>> {
     use std::os::windows::fs::OpenOptionsExt as _;
 
     if let Some(parent) = lock_path.parent() {
-        std::fs::create_dir_all(parent)?;
+        if create_parent {
+            std::fs::create_dir_all(parent)?;
+        } else if !parent.is_dir() {
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                "lock parent directory missing",
+            ));
+        }
     }
     // ERROR_SHARING_VIOLATION(32)/ERROR_LOCK_VIOLATION(33)= 已被别的实例持有。
     // truncate(false) 显式化:锁内容恒由 set_len(0) + 写 pid 重置,不靠打开截断。

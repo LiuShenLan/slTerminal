@@ -147,9 +147,17 @@ pub(crate) fn scan_agent_roots() -> AgentRootsScan {
 
 /// 自定义根保存（生产设置路径）：经统一设置写通道。
 pub(crate) fn save_agent_roots(roots: &[AgentRoot]) -> std::io::Result<()> {
+    save_agent_roots_preserving(roots, &[])
+}
+
+/// 保存有效根并保留无法解析的持久原始条目，编辑无关根不得丢弃它们。
+pub(crate) fn save_agent_roots_preserving(
+    roots: &[AgentRoot],
+    unresolved: &[UnresolvedAgentRoot],
+) -> std::io::Result<()> {
     crate::settings_store::save_settings_blocking(&[(
         slterm_settings::AGENT_ROOTS_SEGMENT,
-        slterm_settings::agent_roots_to_segment(roots),
+        slterm_settings::agent_roots_to_segment_preserving(roots, unresolved),
     )])
 }
 
@@ -279,18 +287,40 @@ pub(crate) enum AgentRootsValidationError {
     Invalid,
 }
 
+/// 校验通过后的注册表与持久化保留分类：原样保留的缺失／未解析根不生成授权。
+pub(crate) struct ValidatedAgentRoots {
+    pub(crate) registry: AgentRootRegistry,
+    pub(crate) missing_roots: Vec<AgentRoot>,
+    pub(crate) unresolved_roots: Vec<UnresolvedAgentRoot>,
+}
+
 /// 候选根集合的严格校验：任一根失败即整体拒绝，不返回部分注册表。
 pub(crate) fn validate_agent_roots(
     dirs: &[crate::agent_dirs::AgentGlobalDir],
     roots: &[AgentRoot],
 ) -> Result<AgentRootRegistry, AgentRootsValidationError> {
+    validate_agent_roots_tolerant(
+        dirs,
+        roots,
+        &std::collections::BTreeSet::new(),
+        &std::collections::BTreeSet::new(),
+    )
+    .map(|validated| validated.registry)
+}
+
+/// 候选根校验：实时探测内置根真实目录；仅放行身份与路径未改动且扫描时
+/// 已缺失／未解析的持久根，本轮新增或改路径的缺失根仍拒绝。
+pub(crate) fn validate_agent_roots_tolerant(
+    dirs: &[crate::agent_dirs::AgentGlobalDir],
+    roots: &[AgentRoot],
+    preserved_missing: &std::collections::BTreeSet<(AgentRootId, String)>,
+    preserved_unresolved: &std::collections::BTreeSet<(AgentRootId, String)>,
+) -> Result<ValidatedAgentRoots, AgentRootsValidationError> {
     let mut registry = AgentRootRegistry::new(Arc::new(
         crate::platform::project_paths::SystemProjectPathResolver,
     ));
     for dir in dirs {
-        if !dir.exists {
-            continue;
-        }
+        // 存在性每次重新解析，不能信任扫描时的 `exists` 布尔快照。
         let Ok(lexical) = CanonicalPath::new(dir.path.clone()) else {
             continue;
         };
@@ -302,22 +332,55 @@ pub(crate) fn validate_agent_roots(
             Err(_) => return Err(AgentRootsValidationError::Invalid),
         }
     }
+    let mut missing_roots = Vec::new();
+    let mut unresolved_roots = Vec::new();
     for root in roots {
-        let lexical =
-            CanonicalPath::new(root.path()).map_err(|_| AgentRootsValidationError::Invalid)?;
+        let identity = (root.id(), root.path().to_owned());
+        let Ok(lexical) = CanonicalPath::new(root.path()) else {
+            if preserved_unresolved.contains(&identity) {
+                unresolved_roots.push(UnresolvedAgentRoot::from_root(
+                    root,
+                    slterm_settings::AgentRootError::InvalidPath,
+                ));
+                continue;
+            }
+            return Err(AgentRootsValidationError::Invalid);
+        };
         match registry.register(root.clone(), &lexical) {
             Ok(_) => {}
+            Err(AgentRootRegistryError::Unresolved) if preserved_missing.contains(&identity) => {
+                missing_roots.push(root.clone());
+            }
             Err(AgentRootRegistryError::DuplicateBuiltin) => {
                 return Err(AgentRootsValidationError::DuplicateBuiltin);
             }
             Err(
                 AgentRootRegistryError::DuplicateRealPath(_)
                 | AgentRootRegistryError::DuplicateIdentity,
+            ) if preserved_unresolved.contains(&identity) => {
+                unresolved_roots.push(UnresolvedAgentRoot::from_root(
+                    root,
+                    slterm_settings::AgentRootError::DuplicateIdentity,
+                ));
+            }
+            Err(
+                AgentRootRegistryError::DuplicateRealPath(_)
+                | AgentRootRegistryError::DuplicateIdentity,
             ) => return Err(AgentRootsValidationError::Duplicate),
+            Err(_) if preserved_unresolved.contains(&identity) => {
+                unresolved_roots.push(UnresolvedAgentRoot::from_root(
+                    root,
+                    slterm_settings::AgentRootError::InvalidPath,
+                ));
+            }
             Err(_) => return Err(AgentRootsValidationError::Invalid),
         }
     }
-    Ok(registry)
+    Ok(ValidatedAgentRoots {
+        registry,
+        missing_roots,
+        unresolved_roots,
+    })
 }
 
 /// 内置历史目录：Claude `projects` 与 Codex `sessions` 强制只读。
@@ -559,6 +622,42 @@ impl AgentRootRegistry {
         self.builtin
             .iter()
             .map(|(id, name, real)| (*id, name.as_str(), real))
+    }
+
+    /// 授权事实签名：内置与自定义根的已解析真实目录及能力；用于判定授权变化。
+    pub(crate) fn authorization_signature(
+        &self,
+    ) -> std::collections::BTreeMap<(AgentRootId, String), (String, bool, bool)> {
+        let mut signature = std::collections::BTreeMap::new();
+        for (id, _, real) in &self.builtin {
+            let caps = self.builtin_capabilities(*id);
+            signature.insert(
+                (*id, real.as_path().to_string_lossy().into_owned()),
+                (
+                    real.as_path().to_string_lossy().into_owned(),
+                    caps.write,
+                    false,
+                ),
+            );
+        }
+        for (id, write) in &self.builtin_writes {
+            if self.builtin.iter().any(|(root_id, _, _)| root_id == id) {
+                continue;
+            }
+            signature.insert((*id, String::new()), (String::new(), *write, false));
+        }
+        for (root, real) in &self.roots {
+            let caps = root.capabilities();
+            signature.insert(
+                (root.id(), real.as_path().to_string_lossy().into_owned()),
+                (
+                    real.as_path().to_string_lossy().into_owned(),
+                    caps.write,
+                    caps.terminal,
+                ),
+            );
+        }
+        signature
     }
 
     /// 覆盖该路径的全部根能力并集：读恒可（含内置根），写与终端逐项取或。
@@ -882,6 +981,69 @@ mod tests {
         ));
         assert!(validate_agent_roots(&dirs, &[]).is_ok());
         let _ = second;
+    }
+
+    /// 宽容校验只放行身份与路径未改动的持久缺失根，不改动的缺失根不阻断其他编辑。
+    #[test]
+    fn validation_tolerates_preserved_missing_but_rejects_new_missing_roots() {
+        let temp = tempfile::tempdir().unwrap();
+        let present = temp.path().join("present");
+        std::fs::create_dir(&present).unwrap();
+        let missing_path = temp.path().join("missing");
+        let missing_root = root(2, &missing_path);
+        let present_root = root(1, &present);
+        let identity = (missing_root.id(), missing_root.path().to_owned());
+        let preserved = std::collections::BTreeSet::from([identity.clone()]);
+        let empty = std::collections::BTreeSet::new();
+
+        let candidate_roots = [present_root.clone(), missing_root.clone()];
+        let validated = validate_agent_roots_tolerant(&[], &candidate_roots, &preserved, &empty)
+            .expect("未改动的持久缺失根必须被宽容保留");
+        assert!(validated.registry.real_path(present_root.id()).is_some());
+        assert_eq!(validated.missing_roots, vec![missing_root.clone()]);
+
+        assert!(matches!(
+            validate_agent_roots_tolerant(&[], std::slice::from_ref(&missing_root), &empty, &empty),
+            Err(AgentRootsValidationError::Invalid)
+        ));
+        let changed = missing_root
+            .clone()
+            .with_path(
+                missing_root.id(),
+                temp.path()
+                    .join("other-missing")
+                    .to_string_lossy()
+                    .into_owned(),
+            )
+            .unwrap();
+        assert!(matches!(
+            validate_agent_roots_tolerant(&[], &[changed], &preserved, &empty),
+            Err(AgentRootsValidationError::Invalid)
+        ));
+    }
+
+    /// 内置根目录在校验时实时探测：扫描时不存在、随后出现的真实内置目录仍参与重叠拒绝。
+    #[test]
+    fn validation_probes_builtin_directories_in_real_time() {
+        let temp = tempfile::tempdir().unwrap();
+        let outer = temp.path().join("late-outer");
+        let inner = outer.join("late-inner");
+        std::fs::create_dir_all(&inner).unwrap();
+        let dirs = vec![crate::agent_dirs::AgentGlobalDir {
+            cli_id: "claude".into(),
+            root_id: id(9),
+            display_name: "内置".into(),
+            path: inner.clone(),
+            exists: false,
+        }];
+        assert!(matches!(
+            validate_agent_roots(&dirs, &[root(1, &outer)]),
+            Err(AgentRootsValidationError::DuplicateBuiltin)
+        ));
+        assert!(matches!(
+            validate_agent_roots(&dirs, &[root(1, &inner)]),
+            Err(AgentRootsValidationError::DuplicateBuiltin)
+        ));
     }
 
     /// 内置根的真实目录同样参与查重：重复内置或自定义别名都必须拒绝。

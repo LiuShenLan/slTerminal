@@ -241,26 +241,40 @@ pub fn agent_roots_from_segment(value: Option<&Value>) -> Result<Vec<AgentRoot>,
 
 /// 段编码：始终写出 `roots` 数组；空列表也写空数组。
 pub fn agent_roots_to_segment(roots: &[AgentRoot]) -> Value {
-    Value::Object(vec![(
-        "roots".to_owned(),
-        Value::Array(roots.iter().map(AgentRoot::to_value).collect()),
-    )])
+    agent_roots_to_segment_preserving(roots, &[])
+}
+
+/// 段编码并保留未解析原始条目：编辑有效根不得丢弃无法解析的持久条目。
+pub fn agent_roots_to_segment_preserving(
+    roots: &[AgentRoot],
+    unresolved: &[UnresolvedAgentRoot],
+) -> Value {
+    let mut items = roots.iter().map(AgentRoot::to_value).collect::<Vec<_>>();
+    items.extend(
+        unresolved
+            .iter()
+            .filter_map(|entry| entry.raw.clone())
+            .collect::<Vec<_>>(),
+    );
+    Value::Object(vec![("roots".to_owned(), Value::Array(items))])
 }
 
 /// 宽容解码结果：有效根与无法解析项分开保留，不因单条失败丢弃整段。
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct AgentRootsDecoded {
     pub roots: Vec<AgentRoot>,
     pub unresolved: Vec<UnresolvedAgentRoot>,
 }
 
 /// 无法解析的自定义根条目；只保留可展示事实，不生成部分根或授权。
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct UnresolvedAgentRoot {
     id: Option<AgentRootId>,
     display_name: Option<String>,
     path: Option<String>,
     error: AgentRootError,
+    /// 段解码出的原始条目；运行期解析失败没有原始值，不参与写回保留。
+    raw: Option<Value>,
 }
 
 impl UnresolvedAgentRoot {
@@ -271,6 +285,7 @@ impl UnresolvedAgentRoot {
             display_name: Some(root.display_name().to_owned()),
             path: Some(root.path().to_owned()),
             error,
+            raw: None,
         }
     }
 
@@ -290,6 +305,7 @@ impl UnresolvedAgentRoot {
             display_name,
             path,
             error,
+            raw: Some(value.clone()),
         }
     }
 
@@ -307,6 +323,11 @@ impl UnresolvedAgentRoot {
 
     pub const fn error(&self) -> AgentRootError {
         self.error
+    }
+
+    /// 是否来自持久段原始条目；仅此类条目可写回保留。
+    pub fn has_raw_entry(&self) -> bool {
+        self.raw.is_some()
     }
 }
 
@@ -541,6 +562,38 @@ mod tests {
             agent_roots_to_segment(&[]),
             Value::Object(vec![("roots".to_owned(), Value::Array(Vec::new()))])
         );
+    }
+
+    /// 保留原始未解析条目：编辑有效根后的段编码不得丢弃无法解析的持久项。
+    #[test]
+    fn agent_root_segment_preserving_keeps_unresolved_raw_entries() {
+        use super::{agent_roots_from_segment_lenient, agent_roots_to_segment_preserving};
+
+        let valid =
+            AgentRoot::custom(root_id(), "工作区".to_owned(), r"C:\work".to_owned()).unwrap();
+        let bad = Value::Object(vec![
+            ("id".to_owned(), Value::String("not-an-id".to_owned())),
+            ("name".to_owned(), Value::String("坏根".to_owned())),
+        ]);
+        let segment = Value::Object(vec![(
+            "roots".to_owned(),
+            Value::Array(vec![valid.to_value(), bad.clone()]),
+        )]);
+        let decoded = agent_roots_from_segment_lenient(Some(&segment)).unwrap();
+        assert_eq!(decoded.unresolved.len(), 1);
+        assert!(decoded.unresolved[0].has_raw_entry());
+        let edited = valid.clone().with_capabilities(AgentRootCapabilities {
+            write: true,
+            terminal: false,
+        });
+        let encoded =
+            agent_roots_to_segment_preserving(std::slice::from_ref(&edited), &decoded.unresolved);
+        let encoded_text = crate::json::to_string_pretty(&encoded);
+        assert!(encoded_text.contains("not-an-id"), "{encoded_text}");
+        let redecoded = agent_roots_from_segment_lenient(Some(&encoded)).unwrap();
+        assert_eq!(redecoded.roots, vec![edited]);
+        assert_eq!(redecoded.unresolved.len(), 1);
+        assert_eq!(redecoded.unresolved[0].display_name(), Some("坏根"));
     }
 
     /// 段结构非法或元素残缺时整段拒绝，不返回部分根。

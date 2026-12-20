@@ -470,9 +470,8 @@ impl AppRoot {
         }
     }
 
-    /// 扫描回投：成功才替换根基准并清理设置中已删除的根分区。
-    ///
-    /// 自动重扫失败只保留上次基准与旧错误状态，不产生新的用户提示。
+    /// 扫描回投：成功才替换根基准并清理设置中已删除的根分区；失败保持上次
+    /// 运行快照（首次失败按内置占位初始化），只显式更新错误字段。
     fn apply_agent_roots_scan(
         &mut self,
         scan: AgentRootsScan,
@@ -480,84 +479,218 @@ impl AppRoot {
         cx: &mut Context<'_, Self>,
     ) {
         let error = scan.error;
-        let mut authorization_changed = false;
-        if error.is_none() {
-            let base = base_from_scan(&scan);
-            let next = base.known_identities();
-            authorization_changed = self.agent_root_identities != next
-                || root_configuration_changed(&self.custom_agent_roots, &scan.roots);
-            let removed = self
-                .agent_root_identities
-                .difference(&next)
-                .map(|(root_id, _)| *root_id)
-                .collect::<BTreeSet<_>>();
-            for root_id in removed {
-                self.agent_files_remove_root(root_id, cx);
+        let was_loaded = self.agent_roots_loaded;
+        if let Some(error) = error {
+            if was_loaded {
+                if manual {
+                    self.agent_roots_error = Some(error);
+                }
+                self.agent_roots_loaded = true;
+                self.sync_agent_files_roots_after_load(cx);
+                cx.notify();
+                return;
             }
-            self.agent_root_identities = next;
-            self.agent_roots_base = base;
-            if authorization_changed {
-                crate::app_shell::authorization::advance_generation();
-            }
-        } else if !self.agent_roots_loaded {
             // 首次读取失败仍保留内置根占位，不把损坏配置伪装成空根集合。
             self.agent_roots_base = builtin_base(&scan.dirs, &scan.registry);
             self.agent_root_identities = self.agent_roots_base.known_identities();
+            self.agent_global_dirs = Some(scan.dirs);
+            self.custom_agent_roots = Vec::new();
+            self.builtin_agent_root_writes = scan.builtin_writes;
+            self.unresolved_agent_roots = Vec::new();
+            self.missing_agent_roots.clear();
+            self.unresolved_root_identities.clear();
+            self.agent_root_registry = Some(scan.registry);
+            self.agent_roots_error = Some(error);
+            self.agent_roots_loaded = true;
+            self.sync_agent_files_roots_after_load(cx);
+            cx.notify();
+            return;
         }
-        self.agent_global_dirs = Some(scan.dirs);
-        self.custom_agent_roots = scan.roots;
-        self.builtin_agent_root_writes = scan.builtin_writes;
-        self.unresolved_agent_roots = scan.unresolved;
-        self.agent_root_registry = Some(scan.registry);
-        let was_loaded = self.agent_roots_loaded;
-        self.agent_roots_error = match error {
-            Some(error) if manual || !was_loaded => Some(error),
-            Some(_) => self.agent_roots_error,
-            None => None,
-        };
-        self.agent_roots_loaded = true;
-        if authorization_changed {
-            self.refresh_document_capability_read_only(cx);
-        }
-        self.sync_agent_files_roots_after_load(cx);
-        cx.notify();
-    }
-
-    /// 设置页提交后的根变更：重建根基准并清理被撤销身份的分区。
-    pub(super) fn apply_custom_agent_root_change(
-        &mut self,
-        dirs: Vec<AgentGlobalDir>,
-        roots: Vec<slterm_settings::AgentRoot>,
-        mut registry: AgentRootRegistry,
-        cx: &mut Context<'_, Self>,
-    ) {
-        registry.set_builtin_capabilities(&self.builtin_agent_root_writes);
-        let scan = AgentRootsScan {
-            dirs,
-            roots,
-            builtin_writes: self.builtin_agent_root_writes.clone(),
-            unresolved: Vec::new(),
-            missing_roots: Vec::new(),
-            registry,
-            error: None,
-        };
+        let previous_roots = self.custom_agent_roots.clone();
+        let previous_registry = self.agent_root_registry.clone();
+        let previous_signature = previous_registry
+            .as_ref()
+            .map(|registry| registry.authorization_signature())
+            .unwrap_or_default();
         let base = base_from_scan(&scan);
         let next = base.known_identities();
-        let authorization_changed = self.agent_root_identities != next
-            || root_configuration_changed(&self.custom_agent_roots, &scan.roots);
         let removed = self
             .agent_root_identities
             .difference(&next)
             .map(|(root_id, _)| *root_id)
             .collect::<BTreeSet<_>>();
-        for root_id in removed {
-            self.agent_files_remove_root(root_id, cx);
+        for root_id in &removed {
+            self.agent_files_remove_root(*root_id, cx);
+            self.pending_runtime_cleanup.insert(*root_id);
         }
         self.agent_root_identities = next;
         self.agent_roots_base = base;
+        self.agent_global_dirs = Some(scan.dirs);
+        self.custom_agent_roots = scan.roots;
+        self.builtin_agent_root_writes = scan.builtin_writes;
+        self.missing_agent_roots = scan
+            .missing_roots
+            .iter()
+            .map(|root| (root.id(), root.path().to_owned()))
+            .collect();
+        self.unresolved_root_identities = scan
+            .unresolved
+            .iter()
+            .filter_map(|root| Some((root.id()?, root.path()?.to_owned())))
+            .collect();
+        self.unresolved_agent_roots = scan.unresolved;
+        let next_signature = scan.registry.authorization_signature();
+        let next_roots_for_audit = self.custom_agent_roots.clone();
+        let authorization_changed = self.record_authorization_transition(
+            &previous_signature,
+            &next_signature,
+            &previous_roots,
+            &next_roots_for_audit,
+            &scan.registry,
+        );
+        self.agent_root_registry = Some(scan.registry);
+        self.agent_roots_error = None;
+        self.agent_roots_loaded = true;
         if authorization_changed {
-            crate::app_shell::authorization::advance_generation();
+            self.refresh_document_capability_read_only(cx);
         }
+        self.sync_agent_files_roots_after_load(cx);
+        self.flush_pending_agent_root_runtime_cleanup(cx);
+        cx.notify();
+    }
+
+    /// 授权事实是否变化；变化必须推进代次并写去内容化的能力审计。
+    #[allow(clippy::too_many_arguments)]
+    fn record_authorization_transition(
+        &mut self,
+        previous_signature: &std::collections::BTreeMap<
+            (AgentRootId, String),
+            (String, bool, bool),
+        >,
+        next_signature: &std::collections::BTreeMap<(AgentRootId, String), (String, bool, bool)>,
+        previous_roots: &[slterm_settings::AgentRoot],
+        next_roots: &[slterm_settings::AgentRoot],
+        next_registry: &AgentRootRegistry,
+    ) -> bool {
+        let changed = previous_signature != next_signature
+            || root_configuration_changed(previous_roots, next_roots);
+        if !changed {
+            return false;
+        }
+        crate::app_shell::authorization::advance_generation();
+        let mut audit_path = None;
+        for (key, next) in next_signature {
+            if previous_signature.get(key) != Some(next) && !next.0.is_empty() {
+                audit_path = Some(std::path::PathBuf::from(&next.0));
+                break;
+            }
+        }
+        if audit_path.is_none() {
+            for (key, previous) in previous_signature {
+                if next_signature.get(key).is_none() && !previous.0.is_empty() {
+                    audit_path = Some(std::path::PathBuf::from(&previous.0));
+                    break;
+                }
+            }
+        }
+        if audit_path.is_none() {
+            for root in next_roots {
+                let Some(previous) = previous_roots.iter().find(|old| old.id() == root.id()) else {
+                    continue;
+                };
+                if previous.path() != root.path() || previous.capabilities() != root.capabilities()
+                {
+                    audit_path = next_registry
+                        .real_path(root.id())
+                        .map(|real| real.as_path().to_path_buf());
+                    if audit_path.is_some() {
+                        break;
+                    }
+                }
+            }
+        }
+        let event = match audit_path.as_deref() {
+            Some(path) => crate::audit::AuditEvent::new(
+                "agent_root_capability",
+                "settings_agent_roots",
+                crate::audit::AuditResult::Ok,
+            )
+            .with_path(path),
+            None => crate::audit::AuditEvent::new(
+                "agent_root_capability",
+                "settings_agent_roots",
+                crate::audit::AuditResult::Ok,
+            ),
+        };
+        crate::audit::record(event);
+        true
+    }
+
+    /// 设置页提交后的根变更：重建根基准并清理被撤销身份的分区。
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn apply_custom_agent_root_change(
+        &mut self,
+        dirs: Vec<AgentGlobalDir>,
+        roots: Vec<slterm_settings::AgentRoot>,
+        mut registry: AgentRootRegistry,
+        missing_roots: Vec<slterm_settings::AgentRoot>,
+        unresolved_roots: Vec<UnresolvedAgentRoot>,
+        cx: &mut Context<'_, Self>,
+    ) {
+        registry.set_builtin_capabilities(&self.builtin_agent_root_writes);
+        let decoded_unresolved = self
+            .unresolved_agent_roots
+            .iter()
+            .filter(|entry| entry.has_raw_entry())
+            .cloned()
+            .collect::<Vec<_>>();
+        let mut unresolved = decoded_unresolved;
+        unresolved.extend(unresolved_roots.iter().cloned());
+        let scan = AgentRootsScan {
+            dirs,
+            roots,
+            builtin_writes: self.builtin_agent_root_writes.clone(),
+            unresolved: unresolved.clone(),
+            missing_roots,
+            registry,
+            error: None,
+        };
+        let previous_roots = self.custom_agent_roots.clone();
+        let previous_registry = self.agent_root_registry.clone();
+        let previous_signature = previous_registry
+            .as_ref()
+            .map(|registry| registry.authorization_signature())
+            .unwrap_or_default();
+        let next_signature = scan.registry.authorization_signature();
+        let base = base_from_scan(&scan);
+        let next = base.known_identities();
+        let removed = self
+            .agent_root_identities
+            .difference(&next)
+            .map(|(root_id, _)| *root_id)
+            .collect::<BTreeSet<_>>();
+        for root_id in &removed {
+            self.agent_files_remove_root(*root_id, cx);
+            self.pending_runtime_cleanup.insert(*root_id);
+        }
+        self.agent_root_identities = next;
+        self.agent_roots_base = base;
+        self.missing_agent_roots = scan
+            .missing_roots
+            .iter()
+            .map(|root| (root.id(), root.path().to_owned()))
+            .collect();
+        self.unresolved_root_identities = unresolved_roots
+            .iter()
+            .filter_map(|root| Some((root.id()?, root.path()?.to_owned())))
+            .collect();
+        let authorization_changed = self.record_authorization_transition(
+            &previous_signature,
+            &next_signature,
+            &previous_roots,
+            &scan.roots,
+            &scan.registry,
+        );
         self.agent_global_dirs = Some(scan.dirs);
         self.custom_agent_roots = scan.roots;
         self.unresolved_agent_roots = scan.unresolved;
@@ -568,6 +701,7 @@ impl AppRoot {
             self.refresh_document_capability_read_only(cx);
         }
         self.sync_agent_files_roots_after_load(cx);
+        self.flush_pending_agent_root_runtime_cleanup(cx);
         cx.notify();
     }
 

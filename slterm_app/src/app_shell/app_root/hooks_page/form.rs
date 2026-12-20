@@ -135,10 +135,11 @@ impl HooksFormState {
         self.inputs.clear();
         self.subscriptions.clear();
         self.errors.clear();
+        self.pending = None;
         self.pending_error = None;
     }
 
-    fn clear_pending(&mut self) {
+    pub(in crate::app_shell::app_root) fn clear_pending(&mut self) {
         self.pending = None;
         self.pending_error = None;
         let pending_keys = self
@@ -1242,10 +1243,15 @@ impl SettingsView {
                 cx,
             )
         });
-        if result.is_ok() {
-            let form = self.hooks_form_mut();
-            form.clear_pending();
-            form.reset_inputs();
+        match result {
+            Ok(()) => {
+                let form = self.hooks_form_mut();
+                form.clear_pending();
+                form.reset_inputs();
+            }
+            Err(error) => {
+                self.hooks_form_mut().pending_error = Some(error);
+            }
         }
         cx.notify();
     }

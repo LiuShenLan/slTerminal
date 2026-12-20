@@ -159,13 +159,20 @@ pub(crate) fn write_cli_config(
     write_audited(OP_CLI_CONFIG_WRITE, path, content, source)
 }
 
-/// Hooks 编辑器保存：审计 + 原子写；事件只记路径与结果，不记内容。
-pub(crate) fn write_hook_editor(
+/// Hooks 编辑器受限写：父目录缺失直接失败，不得重建项目根或配置目录。
+pub(crate) fn write_hook_editor_existing_parent(
     path: &Path,
     content: &str,
     source: &'static str,
 ) -> io::Result<()> {
-    write_audited(OP_HOOK_EDITOR_WRITE, path, content.as_bytes(), source)
+    let result = crate::atomic_file::write_with_identity_existing_parent(path, content.as_bytes());
+    let audit_result = if result.is_ok() {
+        AuditResult::Ok
+    } else {
+        AuditResult::Error
+    };
+    record(AuditEvent::new(OP_HOOK_EDITOR_WRITE, source, audit_result).with_path(path));
+    result.map(|_| ())
 }
 
 /// 私有写核心:审计包装之外的设置写调用点由源码扫描用例拒绝。
@@ -359,7 +366,8 @@ mod audit_tests {
         let captured = test_support::capture_events();
         let directory = tempfile::tempdir().expect("创建临时目录");
         let path = directory.path().join("settings.json");
-        write_hook_editor(&path, r#"{"hooks":{}}"#, "ai_hook::editor").expect("审计包装写入");
+        write_hook_editor_existing_parent(&path, r#"{"hooks":{}}"#, "ai_hook::editor")
+            .expect("审计包装写入");
 
         let text = captured.text();
         assert_field(&text, "operation", "hook_editor_write");

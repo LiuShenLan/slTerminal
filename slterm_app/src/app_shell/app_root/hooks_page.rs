@@ -182,6 +182,82 @@ pub(super) struct HooksEditorState {
     external_modified: BTreeSet<HooksDraftKey>,
     /// 在途外部修改复核，合并同一文件的重复事件。
     external_checks: BTreeSet<HooksDraftKey>,
+    /// 在途保存：按钮禁用并提供明确状态。
+    saving: BTreeSet<HooksDraftKey>,
+    /// 每键每类在途任务代次：丢弃/清理后旧回执必须失效。
+    task_epochs: BTreeMap<(HooksDraftKey, u8), u64>,
+    next_task_epoch: u64,
+}
+
+const HOOK_TASK_LOAD: u8 = 0;
+const HOOK_TASK_SAVE: u8 = 1;
+const HOOK_TASK_EXTERNAL: u8 = 2;
+
+impl HooksEditorState {
+    fn begin_task(&mut self, key: HooksDraftKey, kind: u8) -> u64 {
+        self.next_task_epoch = self.next_task_epoch.wrapping_add(1);
+        let epoch = self.next_task_epoch;
+        self.task_epochs.insert((key, kind), epoch);
+        epoch
+    }
+
+    fn task_current(&self, key: HooksDraftKey, kind: u8, epoch: u64) -> bool {
+        self.task_epochs.get(&(key, kind)).copied() == Some(epoch)
+    }
+
+    fn finish_task(&mut self, key: HooksDraftKey, kind: u8, epoch: u64) {
+        if self.task_current(key, kind, epoch) {
+            self.task_epochs.remove(&(key, kind));
+        }
+    }
+
+    fn clear_task(&mut self, key: HooksDraftKey, kind: u8) {
+        self.task_epochs.remove(&(key, kind));
+    }
+
+    fn keys_for_owner(&self, owner: HooksDraftOwner) -> BTreeSet<HooksDraftKey> {
+        let mut keys = BTreeSet::new();
+        keys.extend(self.documents.keys().copied());
+        keys.extend(self.loading.iter().copied());
+        keys.extend(self.errors.keys().copied());
+        keys.extend(self.external_modified.iter().copied());
+        keys.extend(self.external_checks.iter().copied());
+        keys.extend(self.saving.iter().copied());
+        if let Some(key) = self.saved_hint {
+            keys.insert(key);
+        }
+        keys.retain(|key| key.owner == owner);
+        keys
+    }
+
+    fn keys_for_project(&self, project: ProjectId) -> BTreeSet<HooksDraftKey> {
+        let mut keys = BTreeSet::new();
+        keys.extend(self.documents.keys().copied());
+        keys.extend(self.loading.iter().copied());
+        keys.extend(self.errors.keys().copied());
+        keys.extend(self.external_modified.iter().copied());
+        keys.extend(self.external_checks.iter().copied());
+        keys.extend(self.saving.iter().copied());
+        if let Some(key) = self.saved_hint {
+            keys.insert(key);
+        }
+        keys.retain(|key| key.layer.project() == Some(project));
+        keys
+    }
+
+    fn all_keys(&self) -> BTreeSet<HooksDraftKey> {
+        let mut keys = BTreeSet::new();
+        keys.extend(self.documents.keys().copied());
+        keys.extend(self.loading.iter().copied());
+        keys.extend(self.errors.keys().copied());
+        keys.extend(self.external_modified.iter().copied());
+        keys.extend(self.external_checks.iter().copied());
+        keys.extend(self.saving.iter().copied());
+        if let Some(key) = self.saved_hint {
+            keys.insert(key);
+        }
+        keys
+    }
 }
 
 fn layer_label(layer: HooksDraftLayer) -> Message {
@@ -275,9 +351,11 @@ pub(super) fn render_hooks_page(
     let mut generation = 0u64;
     let mut project_layers_available = true;
     let mut saved_just_now = false;
+    let mut saving = false;
     if let (Some(root), Some(key)) = (root_entity.as_ref(), key) {
         let root = root.read(cx);
         generation = root.hooks_generation;
+        saving = root.hooks_editor.saving.contains(&key);
         if let Some(project) = view.hooks_project() {
             project_layers_available = !root.hooks_editor.unavailable_roots.contains(&project);
         }
@@ -435,6 +513,8 @@ pub(super) fn render_hooks_page(
         .collect::<Vec<_>>();
 
     let input = view.hooks_input().cloned();
+    let input_ready =
+        key.is_some_and(|key| view.hooks_sync_matches(key, generation)) && draft_text.is_some();
     let json_editor = (mode == HooksEditMode::Json)
         .then(|| {
             input.map(|input| {
@@ -443,13 +523,21 @@ pub(super) fn render_hooks_page(
                     .border_1()
                     .border_color(cx.theme().border)
                     .debug_selector(|| "settings-hooks-editor".to_owned())
-                    .child(Input::new(&input))
+                    .child(Input::new(&input).disabled(!input_ready))
                     .into_any_element()
             })
         })
         .flatten();
     let form_editor = (mode == HooksEditMode::Form).then(|| {
         form::render_hooks_form(view, model.as_ref(), key, generation, language, window, cx)
+    });
+    let loading_reason = (draft_text.is_none() && error.is_none()).then(|| {
+        div()
+            .text_xs()
+            .text_color(cx.theme().muted_foreground)
+            .debug_selector(|| "settings-hooks-loading".to_owned())
+            .child(language.text(Message::SettingsAgentsHooksLoading))
+            .into_any_element()
     });
 
     let save_root = view.root.clone();
@@ -543,6 +631,7 @@ pub(super) fn render_hooks_page(
                     .child(hooks_error_text(language, &error)),
             )
         })
+        .children(loading_reason)
         .children(json_editor)
         .children(form_editor)
         .when_some(first_diagnostic, |element, first| {
@@ -596,10 +685,12 @@ pub(super) fn render_hooks_page(
             )
         })
         .child({
-            let save_enabled = saveable && current_layer_enabled;
+            let save_enabled = saveable && current_layer_enabled && !saving;
             let discard_enabled = dirty && current_layer_enabled;
             let reason = if !current_layer_enabled {
                 Some(Message::SettingsAgentsHooksRootUnavailable)
+            } else if saving {
+                Some(Message::SettingsAgentsHooksSaving)
             } else if draft_diagnostic.is_some() || !schema_errors.is_empty() {
                 Some(Message::SettingsAgentsHooksSaveBlockedDiagnostics)
             } else if !dirty {
@@ -834,6 +925,31 @@ impl SettingsView {
 }
 
 impl AppRoot {
+    /// 根重定位成功：清理绑定旧根的 Project/Local 文档与草稿，并重载可见 Hooks 页。
+    pub(super) fn reset_project_hooks_after_relocation(
+        &mut self,
+        project_id: ProjectId,
+        cx: &mut Context<'_, Self>,
+    ) {
+        self.discard_project_hooks_drafts_for_close(project_id, cx);
+        let mut keys = Vec::new();
+        if let Some(project) = self.projects.get(&project_id) {
+            for panel in project.read(cx).panels.values() {
+                if let super::panel_host::PanelContent::Settings(view) = &panel.content {
+                    let view = view.read(cx);
+                    if view.current_page() == crate::settings_state::SettingsPageId::Hooks
+                        && let Some(key) = view.hooks_key()
+                    {
+                        keys.push(key);
+                    }
+                }
+            }
+        }
+        for key in keys {
+            self.request_hooks_draft(key, cx);
+        }
+    }
+
     /// 面板绑定：设置面板拿到稳定 PanelId 后才能构造 Hooks 草稿键。
     pub(super) fn bind_settings_panel(
         &mut self,
@@ -975,6 +1091,7 @@ impl AppRoot {
         if !self.hooks_editor.external_checks.insert(key) {
             return;
         }
+        let epoch = self.hooks_editor.begin_task(key, HOOK_TASK_EXTERNAL);
         let cancellation = CancellationToken::new();
         let task = cx.spawn(async move |this, cx| {
             let reloaded = cx
@@ -982,7 +1099,15 @@ impl AppRoot {
                 .spawn(async move { document.reload() })
                 .await;
             let _ = this.update(cx, |root, cx| {
+                if !root
+                    .hooks_editor
+                    .task_current(key, HOOK_TASK_EXTERNAL, epoch)
+                {
+                    return;
+                }
                 root.tasks.complete(TaskId::HooksDraftExternalCheck(key));
+                root.hooks_editor
+                    .finish_task(key, HOOK_TASK_EXTERNAL, epoch);
                 root.hooks_editor.external_checks.remove(&key);
                 if !root.hooks_draft_owner_alive(key.owner, cx) {
                     return;
@@ -1018,6 +1143,7 @@ impl AppRoot {
                 .register(TaskId::HooksDraftExternalCheck(key), cancellation, task)
         {
             self.hooks_editor.external_checks.remove(&key);
+            self.hooks_editor.clear_task(key, HOOK_TASK_EXTERNAL);
             log::warn!("Hooks 外部修改复核注册失败: {error:?}");
         }
     }
@@ -1083,6 +1209,7 @@ impl AppRoot {
         };
         let user_layer = key.layer == HooksDraftLayer::User;
         self.hooks_editor.loading.insert(key);
+        let epoch = self.hooks_editor.begin_task(key, HOOK_TASK_LOAD);
         let cancellation = CancellationToken::new();
         let task = cx.spawn(async move |this, cx| {
             let loaded = cx
@@ -1100,7 +1227,11 @@ impl AppRoot {
                 })
                 .await;
             let _ = this.update(cx, |root, cx| {
+                if !root.hooks_editor.task_current(key, HOOK_TASK_LOAD, epoch) {
+                    return;
+                }
                 root.hooks_editor.loading.remove(&key);
+                root.hooks_editor.finish_task(key, HOOK_TASK_LOAD, epoch);
                 root.tasks.complete(TaskId::HooksDraftLoad(key));
                 if !root.hooks_draft_owner_alive(key.owner, cx) {
                     return;
@@ -1110,6 +1241,9 @@ impl AppRoot {
                         let text = document.editable_json();
                         let model = document.editable_value().clone();
                         let baseline = document.baseline();
+                        if let Some(project) = key.layer.project() {
+                            root.hooks_editor.unavailable_roots.remove(&project);
+                        }
                         root.hooks_editor.documents.insert(key, document);
                         root.hooks_editor.errors.remove(&key);
                         root.hooks_editor.external_modified.remove(&key);
@@ -1133,6 +1267,7 @@ impl AppRoot {
             .register(TaskId::HooksDraftLoad(key), cancellation, task)
         {
             self.hooks_editor.loading.remove(&key);
+            self.hooks_editor.clear_task(key, HOOK_TASK_LOAD);
             log::warn!("Hooks 载入任务注册失败: {error:?}");
         }
     }
@@ -1174,6 +1309,9 @@ impl AppRoot {
         if !draft.saveable() {
             return;
         }
+        if self.hooks_editor.saving.contains(&key) {
+            return;
+        }
         let Some(document) = self.hooks_editor.documents.get(&key).cloned() else {
             self.hooks_editor
                 .errors
@@ -1181,7 +1319,6 @@ impl AppRoot {
             cx.notify();
             return;
         };
-        let submitted = draft.text().to_owned();
         let guard_root = match self.hooks_layer_root(key.layer) {
             Ok(root) => root,
             Err(message) => {
@@ -1190,6 +1327,9 @@ impl AppRoot {
                 return;
             }
         };
+        let submitted = draft.text().to_owned();
+        self.hooks_editor.saving.insert(key);
+        let epoch = self.hooks_editor.begin_task(key, HOOK_TASK_SAVE);
         let user_layer = key.layer == HooksDraftLayer::User;
         let text = submitted.clone();
         let cancellation = CancellationToken::new();
@@ -1216,7 +1356,12 @@ impl AppRoot {
                 })
                 .await;
             let _ = this.update(cx, |root, cx| {
+                if !root.hooks_editor.task_current(key, HOOK_TASK_SAVE, epoch) {
+                    return;
+                }
                 root.tasks.complete(TaskId::HooksDraftSave(key));
+                root.hooks_editor.finish_task(key, HOOK_TASK_SAVE, epoch);
+                root.hooks_editor.saving.remove(&key);
                 if !root.hooks_draft_owner_alive(key.owner, cx) {
                     return;
                 }
@@ -1256,6 +1401,12 @@ impl AppRoot {
             .tasks
             .register(TaskId::HooksDraftSave(key), cancellation, task)
         {
+            self.hooks_editor.saving.remove(&key);
+            self.hooks_editor.clear_task(key, HOOK_TASK_SAVE);
+            self.hooks_editor
+                .errors
+                .insert(key, HooksPageError::Edit(HooksEditError::LockBusy));
+            cx.notify();
             log::warn!("Hooks 保存任务注册失败: {error:?}");
         }
     }
@@ -1267,10 +1418,18 @@ impl AppRoot {
             self.tasks.cancel(TaskId::HooksDraftLoad(*key));
             self.tasks.cancel(TaskId::HooksDraftSave(*key));
             self.tasks.cancel(TaskId::HooksDraftExternalCheck(*key));
+            self.hooks_editor.loading.remove(key);
+            self.hooks_editor.saving.remove(key);
+            self.hooks_editor.clear_task(*key, HOOK_TASK_LOAD);
+            self.hooks_editor.clear_task(*key, HOOK_TASK_SAVE);
+            self.hooks_editor.clear_task(*key, HOOK_TASK_EXTERNAL);
             self.hooks_editor.documents.remove(key);
             self.hooks_editor.errors.remove(key);
             self.hooks_editor.external_modified.remove(key);
             self.hooks_editor.external_checks.remove(key);
+            if self.hooks_editor.saved_hint == Some(*key) {
+                self.hooks_editor.saved_hint = None;
+            }
         }
         if !keys.is_empty() {
             self.hooks_generation = self.hooks_generation.wrapping_add(1);
@@ -1295,7 +1454,10 @@ impl AppRoot {
         owner: HooksDraftOwner,
         cx: &mut Context<'_, Self>,
     ) {
-        let keys = self.hook_drafts.clear_owner(owner);
+        let drafts = self.hook_drafts.clear_owner(owner);
+        let mut keys = self.hooks_editor.keys_for_owner(owner);
+        keys.extend(drafts);
+        let keys = keys.into_iter().collect::<Vec<_>>();
         self.forget_hooks_draft_keys(&keys);
         if !keys.is_empty() {
             cx.notify();
@@ -1318,20 +1480,33 @@ impl AppRoot {
         project: ProjectId,
         cx: &mut Context<'_, Self>,
     ) {
-        let keys = self.hook_drafts.clear_project(project);
+        let drafts = self.hook_drafts.clear_project(project);
+        let mut keys = self.hooks_editor.keys_for_project(project);
+        keys.extend(drafts);
+        self.hooks_editor.unavailable_roots.remove(&project);
+        let keys = keys.into_iter().collect::<Vec<_>>();
         self.forget_hooks_draft_keys(&keys);
         cx.notify();
     }
 
-    /// 非交互应用关闭前丢弃全部草稿：只清内存，不再发起重载。
+    /// 非交互应用关闭前丢弃全部草稿：取消在途任务，只清内存，不再发起重载。
     pub(super) fn discard_all_hooks_drafts_for_close(&mut self, cx: &mut Context<'_, Self>) {
-        for key in self.hook_drafts.keys() {
-            self.hook_drafts.discard(key);
+        let mut keys = self.hooks_editor.all_keys();
+        keys.extend(self.hook_drafts.keys());
+        let keys = keys.into_iter().collect::<Vec<_>>();
+        for key in &keys {
+            self.hook_drafts.discard(*key);
         }
+        self.forget_hooks_draft_keys(&keys);
         self.hooks_editor.documents.clear();
         self.hooks_editor.errors.clear();
         self.hooks_editor.external_modified.clear();
         self.hooks_editor.external_checks.clear();
+        self.hooks_editor.loading.clear();
+        self.hooks_editor.saving.clear();
+        self.hooks_editor.unavailable_roots.clear();
+        self.hooks_editor.task_epochs.clear();
+        self.hooks_editor.saved_hint = None;
         self.hooks_generation = self.hooks_generation.wrapping_add(1);
         self.reconcile_fs_watch();
         cx.notify();
@@ -1343,13 +1518,7 @@ impl AppRoot {
         cx: &mut Context<'_, Self>,
     ) {
         self.hook_drafts.discard(key);
-        self.hooks_editor.documents.remove(&key);
-        self.hooks_editor.errors.remove(&key);
-        self.hooks_editor.external_modified.remove(&key);
-        self.hooks_editor.external_checks.remove(&key);
-        if self.hooks_editor.saved_hint == Some(key) {
-            self.hooks_editor.saved_hint = None;
-        }
+        self.forget_hooks_draft_keys(&[key]);
         self.hooks_generation = self.hooks_generation.wrapping_add(1);
         self.reconcile_fs_watch();
         self.request_hooks_draft(key, cx);
@@ -1370,6 +1539,53 @@ impl AppRoot {
             .keys()
             .chain(self.hooks_editor.errors.keys())
             .any(|key| key.panel() == Some(panel))
+    }
+
+    #[cfg(all(test, feature = "gpui-test-support"))]
+    pub(super) fn hooks_editor_loading_for_test(&self, key: HooksDraftKey) -> bool {
+        self.hooks_editor.loading.contains(&key)
+    }
+
+    #[cfg(all(test, feature = "gpui-test-support"))]
+    pub(super) fn hooks_editor_saving_for_test(&self, key: HooksDraftKey) -> bool {
+        self.hooks_editor.saving.contains(&key)
+    }
+
+    #[cfg(all(test, feature = "gpui-test-support"))]
+    pub(super) fn hooks_editor_has_document_for_test(&self, key: HooksDraftKey) -> bool {
+        self.hooks_editor.documents.contains_key(&key)
+    }
+
+    #[cfg(all(test, feature = "gpui-test-support"))]
+    pub(super) fn hooks_editor_has_error_for_test(&self, key: HooksDraftKey) -> bool {
+        self.hooks_editor.errors.contains_key(&key)
+    }
+
+    #[cfg(all(test, feature = "gpui-test-support"))]
+    pub(super) fn hooks_editor_has_external_check_for_test(&self, key: HooksDraftKey) -> bool {
+        self.hooks_editor.external_checks.contains(&key)
+    }
+
+    #[cfg(all(test, feature = "gpui-test-support"))]
+    pub(super) fn hooks_document_path_for_test(&self, key: HooksDraftKey) -> Option<PathBuf> {
+        self.hooks_editor
+            .documents
+            .get(&key)
+            .map(|document| document.path().to_path_buf())
+    }
+
+    #[cfg(all(test, feature = "gpui-test-support"))]
+    pub(super) fn hooks_project_unavailable_for_test(&self, project: ProjectId) -> bool {
+        self.hooks_editor.unavailable_roots.contains(&project)
+    }
+
+    #[cfg(all(test, feature = "gpui-test-support"))]
+    pub(super) fn set_hooks_saving_for_test(&mut self, key: HooksDraftKey, saving: bool) {
+        if saving {
+            self.hooks_editor.saving.insert(key);
+        } else {
+            self.hooks_editor.saving.remove(&key);
+        }
     }
 
     #[cfg(test)]

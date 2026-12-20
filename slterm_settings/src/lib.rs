@@ -23,7 +23,7 @@ pub use agent_hooks::AgentHook;
 pub use agent_roots::{
     AGENT_ROOTS_SEGMENT, AgentRoot, AgentRootCapabilities, AgentRootError, AgentRootsDecoded,
     BUILTIN_AGENT_ROOT_CAPABILITIES_SEGMENT, UnresolvedAgentRoot, agent_roots_from_segment,
-    agent_roots_from_segment_lenient, agent_roots_to_segment,
+    agent_roots_from_segment_lenient, agent_roots_to_segment, agent_roots_to_segment_preserving,
     builtin_agent_root_writes_from_segment, builtin_agent_root_writes_to_segment,
 };
 mod cursor_motion;

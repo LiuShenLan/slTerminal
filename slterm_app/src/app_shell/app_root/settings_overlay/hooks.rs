@@ -18,6 +18,9 @@ impl SettingsView {
         let Some(key) = self.hooks_sync_key else {
             return;
         };
+        if self.hooks_key() != Some(key) {
+            return;
+        }
         let text = input.read(cx).value().to_string();
         if let Some(root) = self.root.upgrade() {
             root.update(cx, |root, cx| root.update_hooks_draft_text(key, &text, cx));
@@ -76,6 +79,7 @@ impl SettingsView {
         }
         self.hooks_mode = mode;
         self.hooks_sync_key = None;
+        self.hooks_form.clear_pending();
         self.hooks_form.reset_sync();
         self.hooks_diagnostics_expanded = false;
         cx.notify();

@@ -5,6 +5,7 @@
 //! 校验都在后台执行。
 
 use crate::app_shell::ui_scale as ui;
+use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, AppContext as _, Context, Entity, FocusHandle, InteractiveElement as _,
     IntoElement, MouseButton, ParentElement as _, Styled as _, Window, div,
@@ -54,7 +55,7 @@ type BuiltinAgentRootWriteCommit = (
     std::collections::BTreeMap<slterm_settings::AgentRootId, bool>,
     Vec<crate::agent_dirs::AgentGlobalDir>,
     Vec<AgentRoot>,
-    crate::agent_root_service::AgentRootRegistry,
+    crate::agent_root_service::ValidatedAgentRoots,
 );
 
 /// 删除确认快照：包含根身份、路径、能力与运行时清单。
@@ -69,6 +70,8 @@ struct AgentRootDeleteConfirm {
 }
 
 pub(super) struct AgentRootsDialog {
+    /// 对话框实例代次：异步回执必须绑定打开它的实例。
+    generation: u64,
     busy: bool,
     error: Option<Message>,
     delete_confirm: Option<AgentRootDeleteConfirm>,
@@ -111,9 +114,11 @@ impl AppRoot {
             return Err(error.into());
         }
         self.ensure_agent_files_config_loading(cx);
+        let generation = self.next_settings_dialog_generation();
         let rename = cx.new(|cx| InputState::new(window, cx));
         let runtime_input = cx.new(|cx| InputState::new(window, cx));
         self.agent_roots_dialog = Some(AgentRootsDialog {
+            generation,
             busy: false,
             error: None,
             delete_confirm: None,
@@ -134,6 +139,15 @@ impl AppRoot {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> Result<(), AppRootError> {
+        if self
+            .agent_roots_dialog
+            .as_ref()
+            .is_some_and(|dialog| dialog.busy)
+        {
+            // 在途任务绑定当前实例；忙时保持对话框并显示原因，避免旧回执改写新实例。
+            cx.notify();
+            return Ok(());
+        }
         let Some(dialog) = self.agent_roots_dialog.take() else {
             return Ok(());
         };
@@ -143,6 +157,12 @@ impl AppRoot {
         close?;
         unregister?;
         Ok(())
+    }
+
+    fn agent_roots_dialog_is_current(&self, generation: u64) -> bool {
+        self.agent_roots_dialog
+            .as_ref()
+            .is_some_and(|dialog| dialog.generation == generation)
     }
 
     /// 新增或换目录：后台选目录，再走统一候选提交。
@@ -161,6 +181,7 @@ impl AppRoot {
         if dialog.busy || !self.agent_roots_loaded {
             return;
         }
+        let generation = dialog.generation;
         let pick = relocate.map_or(AgentRootPick::Add, AgentRootPick::Relocate);
         let windows = self.windows.clone();
         let owner = crate::windowing::focus::window_hwnd(cx);
@@ -188,6 +209,9 @@ impl AppRoot {
                     let result = picked.await;
                     let _ = window_handle.update(cx, |_, window, cx| {
                         let _ = this.update(cx, |root, cx| {
+                            if !root.agent_roots_dialog_is_current(generation) {
+                                return;
+                            }
                             root.tasks.complete(task);
                             match result {
                                 Ok(Some(path)) => {
@@ -263,6 +287,13 @@ impl AppRoot {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
+        if self
+            .agent_roots_dialog
+            .as_ref()
+            .is_some_and(|dialog| dialog.busy)
+        {
+            return;
+        }
         if let Some(dialog) = self.agent_roots_dialog.as_mut() {
             dialog.delete_confirm = None;
         }
@@ -368,14 +399,14 @@ impl AppRoot {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        if let Some(dialog) = self.agent_roots_dialog.as_ref()
-            && dialog.busy
-        {
-            return;
-        }
         if !self.agent_roots_loaded {
             return;
         }
+        let generation = match self.agent_roots_dialog.as_ref() {
+            Some(dialog) if dialog.busy => return,
+            Some(dialog) => Some(dialog.generation),
+            None => None,
+        };
         let mut writes = self.builtin_agent_root_writes.clone();
         if write {
             writes.insert(id, true);
@@ -419,17 +450,31 @@ impl AppRoot {
                         log::warn!("内置 Agent 根写能力保存失败: {error}");
                         AgentRootsCommitError::Save
                     })?;
-                    let registry =
+                    let (registry, unresolved, missing_roots) =
                         crate::agent_root_service::build_agent_root_registry_with_capabilities(
                             &dirs, &roots, &writes,
-                        )
-                        .0;
-                    Ok((id, writes, dirs, roots, registry))
+                        );
+                    Ok((
+                        id,
+                        writes,
+                        dirs,
+                        roots,
+                        crate::agent_root_service::ValidatedAgentRoots {
+                            registry,
+                            missing_roots,
+                            unresolved_roots: unresolved,
+                        },
+                    ))
                 });
                 cx.spawn(async move |this, cx| {
                     let result = saved.await;
                     let _ = window_handle.update(cx, |_, _window, cx| {
                         let _ = this.update(cx, |root, cx| {
+                            if generation.is_some_and(|generation| {
+                                !root.agent_roots_dialog_is_current(generation)
+                            }) {
+                                return;
+                            }
                             root.tasks.complete(task);
                             root.finish_builtin_agent_root_write(result, cx);
                         });
@@ -449,28 +494,16 @@ impl AppRoot {
         cx: &mut Context<'_, Self>,
     ) {
         match result {
-            Ok((id, writes, dirs, roots, registry)) => {
-                crate::app_shell::authorization::advance_generation();
-                let path = registry
-                    .real_path(id)
-                    .map(|real| real.as_path().to_path_buf());
-                let event = match path.as_deref() {
-                    Some(path) => crate::audit::AuditEvent::new(
-                        "agent_root_capability",
-                        "settings_agent_roots",
-                        crate::audit::AuditResult::Ok,
-                    )
-                    .with_path(path),
-                    None => crate::audit::AuditEvent::new(
-                        "agent_root_capability",
-                        "settings_agent_roots",
-                        crate::audit::AuditResult::Ok,
-                    ),
-                };
-                crate::audit::record(event);
+            Ok((_id, writes, dirs, roots, validated)) => {
                 self.builtin_agent_root_writes = writes;
-                self.apply_custom_agent_root_change(dirs, roots, registry, cx);
-                self.refresh_document_capability_read_only(cx);
+                self.apply_custom_agent_root_change(
+                    dirs,
+                    roots,
+                    validated.registry,
+                    validated.missing_roots,
+                    validated.unresolved_roots,
+                    cx,
+                );
                 if let Some(dialog) = self.agent_roots_dialog.as_mut() {
                     dialog.busy = false;
                     dialog.error = None;
@@ -564,6 +597,16 @@ impl AppRoot {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
+        if self
+            .agent_roots_dialog
+            .as_ref()
+            .is_some_and(|dialog| dialog.busy)
+        {
+            return;
+        }
+        if !self.custom_agent_roots.iter().any(|root| root.id() == id) {
+            return;
+        }
         if let Some(dialog) = self.agent_roots_dialog.as_mut() {
             dialog.delete_confirm = None;
         }
@@ -586,15 +629,31 @@ impl AppRoot {
         cx.notify();
     }
 
+    /// 运行时清单编辑前统一 ready 门禁；未就绪时在对话框就近显示原因。
+    fn reject_agent_root_runtime_edit(&mut self, cx: &mut Context<'_, Self>) -> Option<Message> {
+        let reason = self.agent_files_config_block_reason()?;
+        if let Some(dialog) = self.agent_roots_dialog.as_mut() {
+            dialog.error = Some(reason);
+        }
+        cx.notify();
+        Some(reason)
+    }
+
     /// 添加运行时清单项：与内置根共用同一形状/唯一性校验与写通道。
     pub(super) fn add_agent_root_runtime_name(
         &mut self,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
+        if self.reject_agent_root_runtime_edit(cx).is_some() {
+            return;
+        }
         let Some(dialog) = self.agent_roots_dialog.as_ref() else {
             return;
         };
+        if dialog.busy {
+            return;
+        }
         let Some(root_id) = dialog.runtime_target else {
             return;
         };
@@ -616,18 +675,27 @@ impl AppRoot {
             cx.notify();
             return;
         }
-        if let Some(dialog) = self.agent_roots_dialog.as_mut() {
-            dialog.error = None;
-            dialog
-                .runtime_input
-                .update(cx, |state, cx| state.set_value("", window, cx));
-        }
         candidate.set_runtime_names(root_id, names);
-        self.commit_agent_files_config(candidate, cx);
+        if self.commit_agent_files_config(candidate, cx) {
+            if let Some(dialog) = self.agent_roots_dialog.as_mut() {
+                dialog.error = None;
+                dialog
+                    .runtime_input
+                    .update(cx, |state, cx| state.set_value("", window, cx));
+            }
+        } else if let Some(reason) = self.agent_files_config_block_reason()
+            && let Some(dialog) = self.agent_roots_dialog.as_mut()
+        {
+            dialog.error = Some(reason);
+        }
+        cx.notify();
     }
 
     /// 恢复当前自定义根的运行时清单默认；不清除其他根或 CLI 配置。
     pub(super) fn reset_agent_root_runtime(&mut self, cx: &mut Context<'_, Self>) {
+        if self.reject_agent_root_runtime_edit(cx).is_some() {
+            return;
+        }
         let Some(root_id) = self
             .agent_roots_dialog
             .as_ref()
@@ -637,7 +705,12 @@ impl AppRoot {
         };
         let mut candidate = self.agent_files_config.clone();
         candidate.reset_runtime_names(root_id);
-        self.commit_agent_files_config(candidate, cx);
+        if self.commit_agent_files_config(candidate, cx)
+            && let Some(dialog) = self.agent_roots_dialog.as_mut()
+        {
+            dialog.error = None;
+        }
+        cx.notify();
     }
 
     pub(super) fn remove_agent_root_runtime_name(
@@ -645,6 +718,9 @@ impl AppRoot {
         name: String,
         cx: &mut Context<'_, Self>,
     ) {
+        if self.reject_agent_root_runtime_edit(cx).is_some() {
+            return;
+        }
         let Some(root_id) = self
             .agent_roots_dialog
             .as_ref()
@@ -656,7 +732,12 @@ impl AppRoot {
         let mut names = candidate.runtime_names(root_id).to_vec();
         names.retain(|candidate| candidate != &name);
         candidate.set_runtime_names(root_id, names);
-        self.commit_agent_files_config(candidate, cx);
+        if self.commit_agent_files_config(candidate, cx)
+            && let Some(dialog) = self.agent_roots_dialog.as_mut()
+        {
+            dialog.error = None;
+        }
+        cx.notify();
     }
 
     /// 统一候选提交：后台真实目录查重 + 统一设置写通道，成功才采纳。
@@ -666,9 +747,21 @@ impl AppRoot {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
+        let Some(dialog) = self.agent_roots_dialog.as_ref() else {
+            return;
+        };
+        let generation = dialog.generation;
         let executor = cx.background_executor().clone();
         let window_handle = window.window_handle();
         let known_dirs = self.agent_global_dirs.clone();
+        let preserved_missing = self.missing_agent_roots.clone();
+        let preserved_unresolved = self.unresolved_root_identities.clone();
+        let preserved_raw = self
+            .unresolved_agent_roots
+            .iter()
+            .filter(|entry| entry.has_raw_entry())
+            .cloned()
+            .collect::<Vec<_>>();
         let task = TaskId::AgentRootsSave;
         if let Some(dialog) = self.agent_roots_dialog.as_mut() {
             dialog.busy = true;
@@ -682,8 +775,13 @@ impl AppRoot {
             .register_with(task, CancellationToken::new(), move || {
                 let saved = executor.spawn(async move {
                     let dirs = known_dirs.unwrap_or_else(crate::agent_dirs::agent_global_dirs);
-                    let registry = crate::agent_root_service::validate_agent_roots(&dirs, &roots)
-                        .map_err(|error| match error {
+                    let validated = crate::agent_root_service::validate_agent_roots_tolerant(
+                        &dirs,
+                        &roots,
+                        &preserved_missing,
+                        &preserved_unresolved,
+                    )
+                    .map_err(|error| match error {
                         crate::agent_root_service::AgentRootsValidationError::Duplicate => {
                             AgentRootsCommitError::Duplicate
                         }
@@ -700,24 +798,33 @@ impl AppRoot {
                             if let Some(save) = save_override {
                                 save(&roots)
                             } else {
-                                crate::agent_root_service::save_agent_roots(&roots)
+                                crate::agent_root_service::save_agent_roots_preserving(
+                                    &roots,
+                                    &preserved_raw,
+                                )
                             }
                         }
                         #[cfg(not(all(test, feature = "gpui-test-support")))]
                         {
-                            crate::agent_root_service::save_agent_roots(&roots)
+                            crate::agent_root_service::save_agent_roots_preserving(
+                                &roots,
+                                &preserved_raw,
+                            )
                         }
                     };
                     persisted.map_err(|error| {
                         log::warn!("Agent 根保存失败: {error}");
                         AgentRootsCommitError::Save
                     })?;
-                    Ok((dirs, roots, registry))
+                    Ok((dirs, roots, validated))
                 });
                 cx.spawn(async move |this, cx| {
                     let result = saved.await;
                     let _ = window_handle.update(cx, |_, _window, cx| {
                         let _ = this.update(cx, |root, cx| {
+                            if !root.agent_roots_dialog_is_current(generation) {
+                                return;
+                            }
                             root.tasks.complete(task);
                             root.finish_agent_roots_commit(result, cx);
                         });
@@ -737,51 +844,51 @@ impl AppRoot {
             (
                 Vec<crate::agent_dirs::AgentGlobalDir>,
                 Vec<AgentRoot>,
-                crate::agent_root_service::AgentRootRegistry,
+                crate::agent_root_service::ValidatedAgentRoots,
             ),
             AgentRootsCommitError,
         >,
         cx: &mut Context<'_, Self>,
     ) {
         match result {
-            Ok((dirs, roots, registry)) => {
-                let capabilities_changed =
-                    agent_root_capabilities_changed(&self.custom_agent_roots, &roots);
-                if capabilities_changed {
-                    crate::app_shell::authorization::advance_generation();
-                    let audit_path = self.custom_agent_roots.iter().find_map(|previous| {
-                        let next = roots.iter().find(|root| root.id() == previous.id())?;
-                        (previous.capabilities() != next.capabilities())
-                            .then(|| {
-                                registry
-                                    .real_path(previous.id())
-                                    .map(|real| real.as_path().to_path_buf())
-                            })
-                            .flatten()
-                    });
-                    let event = match audit_path.as_deref() {
-                        Some(path) => crate::audit::AuditEvent::new(
-                            "agent_root_capability",
-                            "settings_agent_roots",
-                            crate::audit::AuditResult::Ok,
-                        )
-                        .with_path(path),
-                        None => crate::audit::AuditEvent::new(
-                            "agent_root_capability",
-                            "settings_agent_roots",
-                            crate::audit::AuditResult::Ok,
-                        ),
-                    };
-                    crate::audit::record(event);
-                }
-                self.apply_custom_agent_root_change(dirs, roots, registry, cx);
-                self.reconcile_fs_watch();
+            Ok((dirs, roots, validated)) => {
+                let removed = self
+                    .custom_agent_roots
+                    .iter()
+                    .filter(|root| !roots.iter().any(|next| next.id() == root.id()))
+                    .map(|root| root.id())
+                    .collect::<Vec<_>>();
+                let unresolved_from_roots = validated.unresolved_roots.clone();
+                let missing_roots = validated.missing_roots.clone();
+                self.apply_custom_agent_root_change(
+                    dirs,
+                    roots,
+                    validated.registry,
+                    missing_roots,
+                    unresolved_from_roots,
+                    cx,
+                );
                 if let Some(dialog) = self.agent_roots_dialog.as_mut() {
                     dialog.busy = false;
                     dialog.error = None;
+                    if dialog
+                        .runtime_target
+                        .is_some_and(|id| removed.contains(&id))
+                    {
+                        dialog.runtime_target = None;
+                    }
+                    if dialog.rename_target.is_some_and(|id| removed.contains(&id)) {
+                        dialog.rename_target = None;
+                    }
                 }
+                self.reconcile_fs_watch();
             }
             Err(error) => {
+                crate::audit::record(crate::audit::AuditEvent::new(
+                    "agent_root_capability",
+                    "settings_agent_roots",
+                    crate::audit::AuditResult::Error,
+                ));
                 if let Some(dialog) = self.agent_roots_dialog.as_mut() {
                     dialog.busy = false;
                     dialog.error = Some(match error {
@@ -796,6 +903,37 @@ impl AppRoot {
             }
         }
         cx.notify();
+    }
+
+    #[cfg(all(test, feature = "gpui-test-support"))]
+    pub(crate) fn set_agent_roots_dialog_busy_for_test(&mut self, busy: bool) {
+        if let Some(dialog) = self.agent_roots_dialog.as_mut() {
+            dialog.busy = busy;
+        }
+    }
+
+    #[cfg(all(test, feature = "gpui-test-support"))]
+    pub(crate) fn agent_roots_runtime_input_value_for_test(
+        &self,
+        cx: &gpui::App,
+    ) -> Option<String> {
+        self.agent_roots_dialog
+            .as_ref()
+            .map(|dialog| dialog.runtime_input.read(cx).value().to_string())
+    }
+
+    #[cfg(all(test, feature = "gpui-test-support"))]
+    pub(crate) fn agent_roots_dialog_error_for_test(&self) -> Option<Message> {
+        self.agent_roots_dialog
+            .as_ref()
+            .and_then(|dialog| dialog.error)
+    }
+
+    #[cfg(all(test, feature = "gpui-test-support"))]
+    pub(crate) fn agent_roots_dialog_generation_for_test(&self) -> Option<u64> {
+        self.agent_roots_dialog
+            .as_ref()
+            .map(|dialog| dialog.generation)
     }
 
     #[cfg(all(test, feature = "gpui-test-support"))]
@@ -830,6 +968,9 @@ impl AppRoot {
 
     pub(super) fn render_agent_roots_dialog(&self, cx: &Context<'_, Self>) -> Option<AnyElement> {
         let dialog = self.agent_roots_dialog.as_ref()?;
+        let locked = dialog.busy;
+        let files_block = self.agent_files_config_block_reason();
+        let files_ready = files_block.is_none();
         let language = cx.global::<crate::app_shell::config::Settings>().language;
         let mut body = div().flex().flex_col().gap_3().child(
             div()
@@ -939,6 +1080,7 @@ impl AppRoot {
                             format!("agent-root-builtin-write-{index}"),
                             language.text(Message::SettingsAgentRootsWrite),
                             write_enabled,
+                            locked,
                             move |root, window, cx| {
                                 root.set_builtin_agent_root_write(id, !write_enabled, window, cx);
                             },
@@ -990,6 +1132,7 @@ impl AppRoot {
                             format!("agent-root-write-{index}"),
                             language.text(Message::SettingsAgentRootsWrite),
                             capabilities.write,
+                            locked,
                             move |root, window, cx| {
                                 root.set_agent_root_capabilities(
                                     id,
@@ -1005,6 +1148,7 @@ impl AppRoot {
                             format!("agent-root-terminal-{index}"),
                             language.text(Message::SettingsAgentRootsTerminal),
                             capabilities.terminal,
+                            locked,
                             move |root, window, cx| {
                                 root.set_agent_root_capabilities(
                                     id,
@@ -1020,6 +1164,7 @@ impl AppRoot {
                             format!("agent-root-rename-{index}"),
                             language.text(Message::SettingsAgentRootsRename),
                             cx.theme().muted_foreground,
+                            locked,
                             move |root, window, cx| {
                                 root.begin_agent_root_rename(id, window, cx);
                             },
@@ -1029,6 +1174,7 @@ impl AppRoot {
                             format!("agent-root-runtime-{index}"),
                             language.text(Message::SettingsAgentRootsRuntime),
                             cx.theme().muted_foreground,
+                            locked,
                             move |root, window, cx| {
                                 root.begin_agent_root_runtime(id, window, cx);
                             },
@@ -1038,6 +1184,7 @@ impl AppRoot {
                             format!("agent-root-relocate-{index}"),
                             language.text(Message::SettingsAgentRootsChangePath),
                             cx.theme().muted_foreground,
+                            locked,
                             move |root, window, cx| {
                                 root.start_agent_root_pick(Some(id), window, cx);
                             },
@@ -1047,6 +1194,7 @@ impl AppRoot {
                             format!("agent-root-delete-{index}"),
                             language.text(Message::SettingsAgentRootsDelete),
                             cx.theme().danger,
+                            locked,
                             move |root, _window, cx| {
                                 root.request_delete_agent_root(id, cx);
                             },
@@ -1153,6 +1301,7 @@ impl AppRoot {
                                 "agent-root-delete-confirm".to_owned(),
                                 language.text(Message::SettingsAgentRootsDeleteConfirmAccept),
                                 cx.theme().danger,
+                                locked,
                                 move |root, window, cx| {
                                     root.delete_agent_root(id, window, cx);
                                 },
@@ -1162,6 +1311,7 @@ impl AppRoot {
                                 "agent-root-delete-cancel".to_owned(),
                                 language.text(Message::SettingsAgentRootsDeleteConfirmCancel),
                                 cx.theme().foreground,
+                                locked,
                                 move |root, _window, cx| {
                                     root.cancel_delete_agent_root(cx);
                                 },
@@ -1199,16 +1349,17 @@ impl AppRoot {
                                 .debug_selector(move || {
                                     format!("agent-root-runtime-remove-{index}")
                                 })
-                                .cursor_pointer()
+                                .when(files_ready && !locked, |element| {
+                                    element.cursor_pointer().on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(move |root, _, _, cx| {
+                                            cx.stop_propagation();
+                                            root.remove_agent_root_runtime_name(name.clone(), cx);
+                                        }),
+                                    )
+                                })
                                 .text_color(cx.theme().muted_foreground)
-                                .child("×")
-                                .on_mouse_down(
-                                    MouseButton::Left,
-                                    cx.listener(move |root, _, _, cx| {
-                                        cx.stop_propagation();
-                                        root.remove_agent_root_runtime_name(name.clone(), cx);
-                                    }),
-                                ),
+                                .child("×"),
                         ),
                 );
             }
@@ -1246,15 +1397,16 @@ impl AppRoot {
                                     .debug_selector(|| "agent-root-runtime-reset".to_owned())
                                     .px_1()
                                     .text_xs()
-                                    .cursor_pointer()
+                                    .when(files_ready && !locked, |element| {
+                                        element.cursor_pointer().on_mouse_down(
+                                            MouseButton::Left,
+                                            cx.listener(|root, _, _, cx| {
+                                                root.reset_agent_root_runtime(cx);
+                                            }),
+                                        )
+                                    })
                                     .text_color(cx.theme().muted_foreground)
-                                    .child(language.text(Message::SettingsAgentFilesResetRuntime))
-                                    .on_mouse_down(
-                                        MouseButton::Left,
-                                        cx.listener(|root, _, _, cx| {
-                                            root.reset_agent_root_runtime(cx);
-                                        }),
-                                    ),
+                                    .child(language.text(Message::SettingsAgentFilesResetRuntime)),
                             )
                             .child(
                                 div()
@@ -1262,15 +1414,16 @@ impl AppRoot {
                                     .debug_selector(|| "agent-root-runtime-close".to_owned())
                                     .px_1()
                                     .text_xs()
-                                    .cursor_pointer()
+                                    .when(!locked, |element| {
+                                        element.cursor_pointer().on_mouse_down(
+                                            MouseButton::Left,
+                                            cx.listener(|root, _, _, cx| {
+                                                root.close_agent_root_runtime(cx);
+                                            }),
+                                        )
+                                    })
                                     .text_color(cx.theme().muted_foreground)
-                                    .child(language.text(Message::SettingsAgentRootsRenameCancel))
-                                    .on_mouse_down(
-                                        MouseButton::Left,
-                                        cx.listener(|root, _, _, cx| {
-                                            root.close_agent_root_runtime(cx);
-                                        }),
-                                    ),
+                                    .child(language.text(Message::SettingsAgentRootsRenameCancel)),
                             ),
                     )
                     .child(
@@ -1289,9 +1442,19 @@ impl AppRoot {
                                 "agent-root-runtime-add".to_owned(),
                                 language.text(Message::SettingsAgentFilesAdd),
                                 cx.theme().accent,
+                                locked || !files_ready,
                                 |root, window, cx| root.add_agent_root_runtime_name(window, cx),
                             )),
                     )
+                    .when_some(files_block, |element, reason| {
+                        element.child(
+                            div()
+                                .debug_selector(|| "agent-root-runtime-blocked".to_owned())
+                                .text_xs()
+                                .text_color(cx.theme().danger)
+                                .child(language.text(reason)),
+                        )
+                    })
                     .child(chips),
             );
         }
@@ -1313,6 +1476,7 @@ impl AppRoot {
                                 "agent-root-rename-cancel".to_owned(),
                                 language.text(Message::SettingsAgentRootsRenameCancel),
                                 cx.theme().muted_foreground,
+                                locked,
                                 |root, _window, cx| root.cancel_agent_root_rename(cx),
                             ))
                             .child(agent_root_action(
@@ -1320,6 +1484,7 @@ impl AppRoot {
                                 "agent-root-rename-save".to_owned(),
                                 language.text(Message::SettingsAgentRootsRenameSave),
                                 cx.theme().accent,
+                                locked,
                                 |root, window, cx| root.save_agent_root_rename(window, cx),
                             )),
                     ),
@@ -1338,6 +1503,7 @@ impl AppRoot {
         if dialog.busy || !self.agent_roots_loaded {
             actions = actions.child(
                 div()
+                    .debug_selector(|| "agent-roots-busy".to_owned())
                     .text_xs()
                     .text_color(cx.theme().muted_foreground)
                     .child(language.text(Message::SettingsAgentRootsBusy)),
@@ -1348,6 +1514,7 @@ impl AppRoot {
                 "agent-root-add".to_owned(),
                 language.text(Message::SettingsAgentRootsAdd),
                 cx.theme().accent,
+                false,
                 |root, window, cx| root.start_agent_root_pick(None, window, cx),
             ));
         }
@@ -1356,6 +1523,7 @@ impl AppRoot {
             "agent-roots-close".to_owned(),
             language.text(Message::EditorCancel),
             cx.theme().foreground,
+            locked,
             |root, window, cx| {
                 if let Err(error) = root.close_agent_roots_dialog(window, cx) {
                     log::warn!("Agent 根对话框关闭失败: {error:?}");
@@ -1409,32 +1577,40 @@ fn agent_root_toggle(
     id: String,
     label: &'static str,
     enabled: bool,
+    disabled: bool,
     action: impl Fn(&mut AppRoot, &mut Window, &mut Context<'_, AppRoot>) + 'static,
 ) -> AnyElement {
-    div()
+    let element = div()
         .id(gpui::ElementId::Name(id.clone().into()))
         .debug_selector(move || id)
         .flex()
         .flex_row()
         .items_center()
         .gap_1()
-        .cursor_pointer()
         .text_xs()
-        .text_color(if enabled {
+        .text_color(if disabled {
+            cx.theme().muted_foreground
+        } else if enabled {
             cx.theme().accent
         } else {
             cx.theme().muted_foreground
         })
         .child(if enabled { "✓" } else { "–" })
-        .child(label)
-        .on_mouse_down(
-            MouseButton::Left,
-            cx.listener(move |root, _, window, cx| {
-                cx.stop_propagation();
-                action(root, window, cx);
-            }),
-        )
-        .into_any_element()
+        .child(label);
+    if disabled {
+        element.into_any_element()
+    } else {
+        element
+            .cursor_pointer()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |root, _, window, cx| {
+                    cx.stop_propagation();
+                    action(root, window, cx);
+                }),
+            )
+            .into_any_element()
+    }
 }
 
 fn agent_root_action(
@@ -1442,24 +1618,34 @@ fn agent_root_action(
     id: String,
     label: &'static str,
     color: gpui::Hsla,
+    disabled: bool,
     action: impl Fn(&mut AppRoot, &mut Window, &mut Context<'_, AppRoot>) + 'static,
 ) -> AnyElement {
-    div()
+    let element = div()
         .id(gpui::ElementId::Name(id.clone().into()))
         .debug_selector(move || id)
         .px_1()
         .text_xs()
-        .cursor_pointer()
-        .text_color(color)
-        .child(label)
-        .on_mouse_down(
-            MouseButton::Left,
-            cx.listener(move |root, _, window, cx| {
-                cx.stop_propagation();
-                action(root, window, cx);
-            }),
-        )
-        .into_any_element()
+        .text_color(if disabled {
+            cx.theme().muted_foreground
+        } else {
+            color
+        })
+        .child(label);
+    if disabled {
+        element.into_any_element()
+    } else {
+        element
+            .cursor_pointer()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |root, _, window, cx| {
+                    cx.stop_propagation();
+                    action(root, window, cx);
+                }),
+            )
+            .into_any_element()
+    }
 }
 
 fn agent_root_default_name(path: &str) -> String {
@@ -1469,12 +1655,4 @@ fn agent_root_default_name(path: &str) -> String {
         .filter(|name| !name.is_empty())
         .map(|name| name.chars().take(64).collect())
         .unwrap_or_else(|| "Custom root".to_owned())
-}
-
-fn agent_root_capabilities_changed(previous: &[AgentRoot], next: &[AgentRoot]) -> bool {
-    previous.iter().any(|root| {
-        next.iter()
-            .find(|candidate| candidate.id() == root.id())
-            .is_some_and(|candidate| candidate.capabilities() != root.capabilities())
-    })
 }

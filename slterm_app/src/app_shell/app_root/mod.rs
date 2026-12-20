@@ -59,6 +59,7 @@ mod render;
 mod root_status;
 mod save_conflict;
 mod settings_about;
+mod settings_agent_basic;
 mod settings_agent_roots;
 mod settings_agents;
 mod settings_agents_hook_status;
@@ -564,6 +565,11 @@ pub(crate) struct AppRoot {
     /// 测试注入的 Agent 基础配置保存端口；生产走统一设置写通道。
     #[cfg(all(test, feature = "gpui-test-support"))]
     agent_files_save_for_test: Option<settings_agents::AgentFilesConfigSaveHook>,
+    #[cfg(all(test, feature = "gpui-test-support"))]
+    agent_files_load_for_test: Option<settings_agents::AgentFilesConfigLoadHook>,
+    /// 测试模拟未加载态时阻止真实设置读取。
+    #[cfg(all(test, feature = "gpui-test-support"))]
+    agent_files_load_blocked_for_test: bool,
     update_prompt: Option<update_prompt::UpdatePrompt>,
     /// 重定位事务在途：候选根尚未被事务确认，其他快照命令不得覆盖。
     project_relocation_in_flight: Option<ProjectId>,
@@ -618,6 +624,14 @@ pub(crate) struct AppRoot {
     agent_roots_base: agent_files_roots::AgentRootsBase,
     /// 自定义根值非法或真实目录解析失败的未解析项；设置页显示专用错误。
     unresolved_agent_roots: Vec<slterm_settings::UnresolvedAgentRoot>,
+    /// 上次扫描中词法合法但真实目录缺失的根身份（id + 词法路径）。
+    missing_agent_roots: std::collections::BTreeSet<(slterm_settings::AgentRootId, String)>,
+    /// 根集合中因路径非法或登记冲突而无法解析的根身份。
+    unresolved_root_identities: std::collections::BTreeSet<(slterm_settings::AgentRootId, String)>,
+    /// 已删除自定义根待清理的运行时清单；保存成功前保留待处理身份。
+    pending_runtime_cleanup: std::collections::BTreeSet<slterm_settings::AgentRootId>,
+    /// 正在写盘的运行时清单清理身份；失败时回退到待清理集合。
+    runtime_cleanup_in_flight: std::collections::BTreeSet<slterm_settings::AgentRootId>,
     /// 当前配置声明的根身份；用于删除设置中已撤销根的分区。
     agent_root_identities: std::collections::BTreeSet<(slterm_settings::AgentRootId, String)>,
     /// 根扫描单任务闸门与合并位；手动与自动请求共用。
@@ -914,6 +928,16 @@ impl AppRoot {
             error: None,
         };
         let base = agent_files_roots::base_from_scan(&scan);
+        self.missing_agent_roots = scan
+            .missing_roots
+            .iter()
+            .map(|root| (root.id(), root.path().to_owned()))
+            .collect();
+        self.unresolved_root_identities = scan
+            .unresolved
+            .iter()
+            .filter_map(|root| Some((root.id()?, root.path()?.to_owned())))
+            .collect();
         self.unresolved_agent_roots = scan.unresolved;
         self.agent_root_registry = Some(scan.registry);
         self.agent_roots_error = None;
@@ -1224,6 +1248,10 @@ impl AppRoot {
             agent_roots_scan_for_test: None,
             #[cfg(all(test, feature = "gpui-test-support"))]
             agent_files_save_for_test: None,
+            #[cfg(all(test, feature = "gpui-test-support"))]
+            agent_files_load_for_test: None,
+            #[cfg(all(test, feature = "gpui-test-support"))]
+            agent_files_load_blocked_for_test: false,
             agent_files_config: slterm_settings::AgentFilesConfig::default(),
             agent_files_config_error: None,
             agent_files_config_loaded: false,
@@ -1273,6 +1301,10 @@ impl AppRoot {
             agent_roots_loaded: false,
             agent_roots_base: agent_files_roots::AgentRootsBase::default(),
             unresolved_agent_roots: Vec::new(),
+            missing_agent_roots: std::collections::BTreeSet::new(),
+            unresolved_root_identities: std::collections::BTreeSet::new(),
+            pending_runtime_cleanup: std::collections::BTreeSet::new(),
+            runtime_cleanup_in_flight: std::collections::BTreeSet::new(),
             agent_root_identities: std::collections::BTreeSet::new(),
             agent_roots_scan_in_flight: false,
             agent_roots_scan_again: false,

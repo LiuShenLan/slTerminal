@@ -725,9 +725,16 @@ impl AppRoot {
             .remove_project(id);
         // 项目已从快照移除：授权代次推进，旧计划与在途保存不得继续生效。
         self.advance_authorization_generation();
-        // 项目专属 Hooks 草稿与文档随同一提交清理，User 草稿保留。
-        let hooks_keys = self.hook_drafts.clear_project(id);
-        self.forget_hooks_draft_keys(&hooks_keys);
+        // 项目所有面板的 Hooks 草稿与文档随同一提交清理（含面板 User 层）。
+        let panel_ids = self
+            .projects
+            .get(&id)
+            .map(|project| project.read(cx).panels.keys().copied().collect::<Vec<_>>())
+            .unwrap_or_default();
+        for panel in panel_ids {
+            self.discard_panel_hooks_for_close(panel, cx);
+        }
+        self.discard_project_hooks_drafts_for_close(id, cx);
         self.commit_project_snapshot(candidate, cx);
         if was_active && let Some(next_active) = next_active {
             self.restore_project_panels(next_active, window, cx);

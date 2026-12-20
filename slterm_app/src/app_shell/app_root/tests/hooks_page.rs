@@ -1311,3 +1311,318 @@ fn deferred_application_close_keeps_hooks_draft(cx: &mut TestAppContext) {
     root.update(cx, |root, _| root.pending_document_relocations.clear());
     let _ = runtime.shutdown(SingleInstanceCleanup::Succeeded);
 }
+
+/// 丢弃清理必须取消同键全部在途任务并清除加载/保存状态，随后可重新载入。
+#[gpui::test]
+fn hooks_forget_cancels_same_key_tasks_and_allows_reload(cx: &mut TestAppContext) {
+    use crate::app_shell::app_root::task_service::{CancellationToken, TaskId};
+
+    let temp = tempfile::tempdir().unwrap();
+    let claude_dir = temp.path().join("claude");
+    write_claude_settings(
+        &claude_dir,
+        r#"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"echo keep"}]}]}}"#,
+    );
+    let project_dir = temp.path().join("project");
+    std::fs::create_dir_all(&project_dir).unwrap();
+    let (root, mut window, _state) = open_root(cx);
+    root.update(cx, |root, _| {
+        root.replace_hooks_claude_dir_for_test(claude_dir)
+    });
+    add_project(&root, &mut window, PROJECT_A, project_dir.to_str().unwrap());
+    open_hooks_page(&root, &mut window);
+    let key = user_hooks_key(&root, cx);
+    root.read_with(cx, |root, _| {
+        assert!(root.hooks_editor_has_document_for_test(key));
+        assert!(!root.hooks_editor_loading_for_test(key));
+        assert!(!root.hooks_editor_saving_for_test(key));
+    });
+
+    root.update(cx, |root, cx| {
+        for task in [
+            TaskId::HooksDraftLoad(key),
+            TaskId::HooksDraftSave(key),
+            TaskId::HooksDraftExternalCheck(key),
+        ] {
+            root.tasks
+                .register(
+                    task,
+                    CancellationToken::new(),
+                    cx.spawn(async move |_, _| {}),
+                )
+                .unwrap();
+        }
+        root.hook_drafts.discard(key);
+        root.forget_hooks_draft_keys(&[key]);
+        for task in [
+            TaskId::HooksDraftLoad(key),
+            TaskId::HooksDraftSave(key),
+            TaskId::HooksDraftExternalCheck(key),
+        ] {
+            assert!(
+                !root.tasks.is_registered(task),
+                "清理必须取消同键在途任务 {task:?}"
+            );
+        }
+        assert!(!root.hooks_editor_loading_for_test(key));
+        assert!(!root.hooks_editor_saving_for_test(key));
+        assert!(!root.hooks_editor_has_document_for_test(key));
+        assert!(!root.hooks_editor_has_error_for_test(key));
+        assert!(!root.hooks_editor_has_external_check_for_test(key));
+
+        root.request_hooks_draft(key, cx);
+        assert!(
+            root.hooks_editor_loading_for_test(key),
+            "清理后必须能重新发起载入"
+        );
+        assert!(root.tasks.is_registered(TaskId::HooksDraftLoad(key)));
+    });
+    window.run_until_parked();
+    root.read_with(cx, |root, _| {
+        assert!(!root.hooks_editor_loading_for_test(key));
+        assert!(root.hooks_editor_has_document_for_test(key));
+        let draft = root.hook_drafts.get(key).expect("重载后草稿必须存在");
+        assert!(draft.text().contains("echo keep"));
+        assert!(!draft.dirty());
+    });
+}
+
+/// 项目根重定位成功必须清除旧根文档与草稿并绑定新根路径重新载入。
+#[gpui::test]
+fn hooks_relocation_rebinds_documents_to_new_root_and_reloads(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let claude_dir = temp.path().join("claude");
+    write_claude_settings(&claude_dir, r#"{"hooks":{}}"#);
+    let old_root = temp.path().join("old-project");
+    let new_root = temp.path().join("new-project");
+    std::fs::create_dir_all(old_root.join(".claude")).unwrap();
+    std::fs::create_dir_all(new_root.join(".claude")).unwrap();
+    let old_file = old_root.join(".claude").join("settings.json");
+    let new_file = new_root.join(".claude").join("settings.json");
+    std::fs::write(
+        &old_file,
+        r#"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"echo old-root"}]}]}}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        &new_file,
+        r#"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"echo new-root"}]}]}}"#,
+    )
+    .unwrap();
+    let (root, mut window, _state) = open_root(cx);
+    root.update(cx, |root, _| {
+        root.replace_hooks_claude_dir_for_test(claude_dir)
+    });
+    add_project(&root, &mut window, PROJECT_A, old_root.to_str().unwrap());
+    open_hooks_page(&root, &mut window);
+    click_selector(&mut window, "settings-hooks-layer-project");
+    window.run_until_parked();
+    draw_frame(&mut window);
+    let panel = settings_panel(&root, cx, project_id(PROJECT_A)).expect("设置面板必须存在");
+    let key = HooksDraftKey {
+        owner: HooksDraftOwner::Panel(panel),
+        agent: slterm_agents::AgentKind::Claude,
+        layer: HooksDraftLayer::Project(project_id(PROJECT_A)),
+    };
+    root.read_with(cx, |root, _| {
+        let draft = root.hook_drafts.get(key).expect("旧根项目层草稿必须载入");
+        assert!(draft.text().contains("echo old-root"));
+    });
+    let dirty = r#"{"Stop":[{"hooks":[{"type":"command","command":"echo dirty-old"}]}]}"#;
+    root.update(cx, |root, cx| root.update_hooks_draft_text(key, dirty, cx));
+
+    let relocated =
+        slterm_path::CanonicalPath::new(dunce::canonicalize(&new_root).unwrap()).unwrap();
+    root.update(cx, |root, cx| {
+        root.relocate_project_from_request(project_id(PROJECT_A), relocated.clone(), true, cx)
+            .unwrap();
+    });
+    window.run_until_parked();
+    draw_frame(&mut window);
+    root.read_with(cx, |root, _| {
+        let path = root
+            .hooks_document_path_for_test(key)
+            .expect("重定位后必须重新载入项目层文档");
+        assert_eq!(
+            dunce::canonicalize(&path).unwrap(),
+            dunce::canonicalize(new_file.clone()).unwrap(),
+            "文档必须绑定新根路径"
+        );
+        let draft = root.hook_drafts.get(key).expect("重定位后必须重建草稿");
+        assert!(draft.text().contains("echo new-root"), "{}", draft.text());
+        assert!(!draft.dirty());
+        assert!(!root.hooks_project_unavailable_for_test(project_id(PROJECT_A)));
+    });
+    assert!(
+        std::fs::read_to_string(&old_file)
+            .unwrap()
+            .contains("echo old-root"),
+        "重定位必须清理旧草稿且不得写入旧根"
+    );
+}
+
+/// Project/Local 不可用标记随根恢复与成功载入解除并可重新保存。
+#[gpui::test]
+fn hooks_unavailable_root_clears_after_root_restored_and_reloaded(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let claude_dir = temp.path().join("claude");
+    write_claude_settings(&claude_dir, r#"{"hooks":{}}"#);
+    let project_dir = temp.path().join("project");
+    std::fs::create_dir_all(&project_dir).unwrap();
+    let (root, mut window, _state) = open_root(cx);
+    root.update(cx, |root, _| {
+        root.replace_hooks_claude_dir_for_test(claude_dir)
+    });
+    add_project(&root, &mut window, PROJECT_A, project_dir.to_str().unwrap());
+    open_hooks_page(&root, &mut window);
+    let panel = settings_panel(&root, cx, project_id(PROJECT_A)).expect("设置面板必须存在");
+    let key = HooksDraftKey {
+        owner: HooksDraftOwner::Panel(panel),
+        agent: slterm_agents::AgentKind::Claude,
+        layer: HooksDraftLayer::Project(project_id(PROJECT_A)),
+    };
+    std::fs::remove_dir_all(&project_dir).unwrap();
+    click_selector(&mut window, "settings-hooks-layer-project");
+    window.run_until_parked();
+    draw_frame(&mut window);
+    root.read_with(cx, |root, _| {
+        assert!(
+            root.hooks_project_unavailable_for_test(project_id(PROJECT_A)),
+            "根缺失时失败载入必须标记项目层不可用"
+        );
+    });
+
+    std::fs::create_dir_all(&project_dir).unwrap();
+    root.update(cx, |root, cx| root.request_hooks_draft(key, cx));
+    window.run_until_parked();
+    draw_frame(&mut window);
+    root.read_with(cx, |root, _| {
+        assert!(
+            !root.hooks_project_unavailable_for_test(project_id(PROJECT_A)),
+            "根恢复并成功载入后必须解除不可用标记"
+        );
+        assert!(root.hooks_editor_has_document_for_test(key));
+        assert!(!root.hooks_editor_has_error_for_test(key));
+        let draft = root.hook_drafts.get(key).expect("根恢复后必须载入草稿");
+        assert_eq!(draft.text(), "{}");
+    });
+}
+
+/// 保存任务登记失败必须可见且可重试；保存中按钮禁用并说明原因。
+#[gpui::test]
+fn hooks_save_registration_failure_is_visible_and_saving_disables_button(cx: &mut TestAppContext) {
+    use crate::app_shell::app_root::task_service::{CancellationToken, TaskId};
+
+    let temp = tempfile::tempdir().unwrap();
+    let claude_dir = temp.path().join("claude");
+    write_claude_settings(&claude_dir, r#"{"hooks":{}}"#);
+    let project_dir = temp.path().join("project");
+    std::fs::create_dir_all(&project_dir).unwrap();
+    let (root, mut window, _state) = open_root(cx);
+    root.update(cx, |root, _| {
+        root.replace_hooks_claude_dir_for_test(claude_dir.clone())
+    });
+    add_project(&root, &mut window, PROJECT_A, project_dir.to_str().unwrap());
+    open_hooks_page(&root, &mut window);
+    let key = user_hooks_key(&root, cx);
+    let dirty = r#"{"Stop":[{"hooks":[{"type":"command","command":"echo saved"}]}]}"#;
+    root.update(cx, |root, cx| root.update_hooks_draft_text(key, dirty, cx));
+    draw_frame(&mut window);
+
+    root.update(cx, |root, cx| {
+        root.tasks
+            .register(
+                TaskId::HooksDraftSave(key),
+                CancellationToken::new(),
+                cx.spawn(async move |_, _| {}),
+            )
+            .unwrap();
+        root.save_hooks_draft_for(key, cx);
+        assert!(!root.hooks_editor_saving_for_test(key));
+        assert!(root.hooks_editor_has_error_for_test(key));
+        assert!(root.hook_drafts.get(key).is_some_and(|draft| draft.dirty()));
+    });
+    draw_frame(&mut window);
+    assert!(
+        window.debug_bounds("settings-hooks-error").is_some(),
+        "任务登记失败必须显示错误"
+    );
+
+    root.update(cx, |root, _| {
+        root.tasks.complete(TaskId::HooksDraftSave(key));
+    });
+    root.update(cx, |root, cx| root.save_hooks_draft_for(key, cx));
+    assert!(root.read_with(cx, |root, _| root.hooks_editor_saving_for_test(key)));
+    draw_frame(&mut window);
+    assert!(window.debug_bounds("settings-hooks-save-blocked").is_some());
+    // 保存中再次点击保存不得重新登记或覆盖状态。
+    let save = window.debug_bounds("settings-hooks-save").unwrap();
+    window.simulate_click(save.center(), Modifiers::default());
+    window.run_until_parked();
+    draw_frame(&mut window);
+    root.read_with(cx, |root, _| {
+        assert!(root.hook_drafts.get(key).is_none(), "保存成功后草稿清除");
+        assert!(!root.hooks_editor_saving_for_test(key));
+    });
+    let saved: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(claude_dir.join("settings.json")).unwrap()).unwrap();
+    assert_eq!(
+        saved["hooks"]["Stop"][0]["hooks"][0]["command"],
+        serde_json::json!("echo saved")
+    );
+
+    // 保存中（强制态）按钮禁用且不产生第二次写盘。
+    root.update(cx, |root, cx| {
+        root.update_hooks_draft_text(key, r#"{"Stop":[]}"#, cx);
+        root.set_hooks_saving_for_test(key, true);
+    });
+    draw_frame(&mut window);
+    assert!(window.debug_bounds("settings-hooks-save-blocked").is_some());
+    let save = window.debug_bounds("settings-hooks-save").unwrap();
+    window.simulate_click(save.center(), Modifiers::default());
+    window.run_until_parked();
+    root.read_with(cx, |root, _| {
+        assert!(root.hook_drafts.get(key).is_some_and(|draft| draft.dirty()));
+    });
+    let still: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(claude_dir.join("settings.json")).unwrap()).unwrap();
+    assert_eq!(
+        still["hooks"]["Stop"][0]["hooks"][0]["command"],
+        serde_json::json!("echo saved"),
+        "保存中点击不得写入新内容"
+    );
+}
+
+/// 切换 JSON/GUI 必须清空待新增 handler 及其索引绑定。
+#[gpui::test]
+fn hooks_pending_handler_clears_when_switching_editor_mode(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let claude_dir = temp.path().join("claude");
+    write_claude_settings(&claude_dir, r#"{"hooks":{}}"#);
+    let project_dir = temp.path().join("project");
+    std::fs::create_dir_all(&project_dir).unwrap();
+    let (root, mut window, _state) = open_root(cx);
+    root.update(cx, |root, _| {
+        root.replace_hooks_claude_dir_for_test(claude_dir)
+    });
+    add_project(&root, &mut window, PROJECT_A, project_dir.to_str().unwrap());
+    open_hooks_page(&root, &mut window);
+    switch_to_form(&mut window);
+    click_selector(&mut window, "settings-hooks-add-event-Stop");
+    click_selector(&mut window, "settings-hooks-add-group-Stop");
+    click_selector(&mut window, "settings-hooks-add-handler-Stop-0-command");
+    assert!(
+        window
+            .debug_bounds("settings-hooks-pending-Stop-0")
+            .is_some()
+    );
+    click_selector(&mut window, "settings-hooks-mode-json");
+    draw_frame(&mut window);
+    switch_to_form(&mut window);
+    assert!(
+        window
+            .debug_bounds("settings-hooks-pending-Stop-0")
+            .is_none(),
+        "切模式后旧 pending handler 索引绑定必须失效并清除"
+    );
+}

@@ -71,9 +71,8 @@ impl AppRoot {
         let Some(writer) = self.project_writer.clone() else {
             self.advance_authorization_generation();
             self.commit_project_snapshot(candidate, cx);
-            if hooks_decided {
-                self.discard_project_hooks_drafts_for_close(project_id, cx);
-            }
+            let _ = hooks_decided;
+            self.reset_project_hooks_after_relocation(project_id, cx);
             cx.notify();
             return Ok(());
         };
@@ -124,9 +123,8 @@ impl AppRoot {
         if result.is_ok_and(|inner| inner.is_ok()) {
             self.advance_authorization_generation();
             self.commit_project_snapshot(candidate, cx);
-            if discard_hooks {
-                self.discard_project_hooks_drafts_for_close(project_id, cx);
-            }
+            let _ = discard_hooks;
+            self.reset_project_hooks_after_relocation(project_id, cx);
             cx.notify();
         } else {
             // 事务失败不改根关联，也不推进授权代次。

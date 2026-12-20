@@ -956,6 +956,8 @@ fn custom_agent_root_change_and_removal_refresh_open_document_read_only(cx: &mut
             Vec::new(),
             vec![moved_root.clone()],
             moved_registry,
+            Vec::new(),
+            Vec::new(),
             cx,
         );
     });
@@ -972,6 +974,8 @@ fn custom_agent_root_change_and_removal_refresh_open_document_read_only(cx: &mut
             Vec::new(),
             vec![original.clone()],
             restored_registry,
+            Vec::new(),
+            Vec::new(),
             cx,
         );
     });
@@ -982,7 +986,14 @@ fn custom_agent_root_change_and_removal_refresh_open_document_read_only(cx: &mut
 
     let (empty_registry, _, _) = crate::agent_root_service::build_agent_root_registry(&[], &[]);
     root.update(cx, |root, cx| {
-        root.apply_custom_agent_root_change(Vec::new(), Vec::new(), empty_registry, cx);
+        root.apply_custom_agent_root_change(
+            Vec::new(),
+            Vec::new(),
+            empty_registry,
+            Vec::new(),
+            Vec::new(),
+            cx,
+        );
     });
     root.read_with(cx, |root, _| {
         assert!(root.documents.session(document).unwrap().is_read_only());

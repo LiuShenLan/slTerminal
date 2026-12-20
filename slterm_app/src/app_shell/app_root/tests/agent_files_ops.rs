@@ -59,7 +59,7 @@ pub(super) fn draw(window: &mut VisualTestContext) {
     window.run_until_parked();
 }
 
-fn wait_until(
+pub(super) fn wait_until(
     root: &Entity<AppRoot>,
     window: &mut VisualTestContext,
     cx: &TestAppContext,
@@ -181,7 +181,7 @@ pub(super) fn right_click(window: &mut VisualTestContext, selector: &'static str
     draw(window);
 }
 
-fn open_agent_basic_page(
+pub(super) fn open_agent_basic_page(
     root: &Entity<AppRoot>,
     window: &mut VisualTestContext,
     cx: &TestAppContext,
@@ -199,7 +199,7 @@ fn open_agent_basic_page(
     })
 }
 
-fn set_view_input(
+pub(super) fn set_view_input(
     view: &Entity<SettingsView>,
     window: &mut VisualTestContext,
     which: fn(&SettingsView) -> Option<gpui::Entity<gpui_component::input::InputState>>,
@@ -213,7 +213,9 @@ fn set_view_input(
     });
 }
 
-fn custom_input(view: &SettingsView) -> Option<gpui::Entity<gpui_component::input::InputState>> {
+pub(super) fn custom_input(
+    view: &SettingsView,
+) -> Option<gpui::Entity<gpui_component::input::InputState>> {
     view.agent_custom_input.clone()
 }
 
@@ -239,7 +241,7 @@ pub(super) fn saved_configs() -> (
     (saved, hook)
 }
 
-fn seed_agent_files_config(
+pub(super) fn seed_agent_files_config(
     root: &Entity<AppRoot>,
     cx: &mut TestAppContext,
     config: AgentFilesConfig,
