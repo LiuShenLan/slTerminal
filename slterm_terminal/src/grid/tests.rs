@@ -479,6 +479,81 @@ fn display_iterator_crop_stops_above_uncovered_bottom_rows() {
 }
 
 #[test]
+fn absolute_line_numbers_survive_scroll_and_height_resize() {
+    let abs = |grid: &Grid<usize>, line: Line| -> usize {
+        (grid.scrolled_out() as i64 + grid.history_size() as i64 + line.0 as i64) as usize
+    };
+
+    // 无历史增高：旧行保持原绝对行号，新空行追加在底部。
+    let mut grid = Grid::<usize>::new(2, 1, 0);
+    grid[Line(0)][Column(0)] = 11;
+    grid[Line(1)][Column(0)] = 12;
+    let before: Vec<_> = (0..2).map(|i| abs(&grid, Line(i))).collect();
+    grid.resize::<usize>(true, 4, 1);
+    assert_eq!(grid[Line(0)][Column(0)], 11);
+    assert_eq!(grid[Line(1)][Column(0)], 12);
+    assert_eq!(before, vec![abs(&grid, Line(0)), abs(&grid, Line(1))]);
+
+    // 有历史增高：历史行被拉入视口并整体下移，绝对行号不变。
+    let mut grid = Grid::<usize>::new(10, 1, 20);
+    for i in 0..10 {
+        grid[Line(i)][Column(0)] = i as usize + 1;
+    }
+    grid.scroll_up::<usize>(&(Line(0)..Line(10)), 10);
+    grid[Line(9)][Column(0)] = 77;
+    let mut before = Vec::new();
+    for line in -10..10 {
+        if grid[Line(line)][Column(0)] != 0 {
+            before.push((grid[Line(line)][Column(0)], abs(&grid, Line(line))));
+        }
+    }
+    grid.resize::<usize>(true, 30, 1);
+    for (label, old_abs) in before {
+        let current = (-(grid.history_size() as i32)..30)
+            .find(|&line| grid[Line(line)][Column(0)] == label)
+            .expect("旧行必须保留");
+        assert_eq!(abs(&grid, Line(current)), old_abs, "行 {label}");
+    }
+
+    // 历史满载时增高也必须保留全部旧行与绝对行号。
+    let mut grid = Grid::<usize>::new(10, 1, 20);
+    grid.scroll_up::<usize>(&(Line(0)..Line(10)), 30);
+    let history = grid.history_size() as i32;
+    for line in -history..10 {
+        grid[Line(line)][Column(0)] = (line + history + 1) as usize;
+    }
+    let before: Vec<_> = (-history..10)
+        .map(|line| (grid[Line(line)][Column(0)], abs(&grid, Line(line))))
+        .collect();
+    grid.resize::<usize>(true, 40, 1);
+    for (label, old_abs) in before {
+        let current = (0..40)
+            .find(|&line| grid[Line(line)][Column(0)] == label)
+            .expect("旧行必须保留");
+        assert_eq!(abs(&grid, Line(current)), old_abs, "行 {label}");
+    }
+
+    // 缩小视口：存活行绝对行号不变，被裁掉的是底部行。
+    let mut grid = Grid::<usize>::new(4, 1, 10);
+    for line in 0..4 {
+        grid[Line(line)][Column(0)] = line as usize + 10;
+    }
+    let before: Vec<_> = (0..4)
+        .map(|line| (grid[Line(line)][Column(0)], abs(&grid, Line(line))))
+        .collect();
+    grid.resize::<usize>(true, 2, 1);
+    for line in 0..2 {
+        let label = grid[Line(line)][Column(0)];
+        let old_abs = before
+            .iter()
+            .find(|(value, _)| *value == label)
+            .map(|(_, value)| *value)
+            .expect("存活行必须来自旧缓冲");
+        assert_eq!(abs(&grid, Line(line)), old_abs);
+    }
+}
+
+#[test]
 fn conpty_grow_lines_pins_rows_cursor_and_scrollback() {
     let mut grid = Grid::<usize>::new(2, 1, 10);
     grid[Line(0)][Column(0)] = 1;

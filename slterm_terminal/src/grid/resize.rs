@@ -116,6 +116,11 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
         D: PartialEq,
     {
         let lines_added = target - self.lines;
+        // Growing the viewport never drops existing rows: history rows move
+        // into view and new blank rows extend the bottom. Preserve the
+        // absolute-line base even though the internal scroll helpers adjust it
+        // for discarded scratch rows.
+        let scrolled_out = self.scrolled_out;
 
         // Need to resize before updating buffer.
         self.raw.grow_visible_lines(target);
@@ -140,6 +145,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
 
         self.display_offset = self.display_offset.saturating_sub(lines_added);
         self.decrease_scroll_limit(lines_added);
+        self.scrolled_out = scrolled_out;
     }
 
     /// Remove lines from the visible area.

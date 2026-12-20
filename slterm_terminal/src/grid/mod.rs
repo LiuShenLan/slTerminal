@@ -134,9 +134,11 @@ pub struct Grid<T> {
     max_scroll_limit: usize,
 
     /// Total lines dropped from the top of the scrollback (history saturated,
-    /// shrunk, or cleared). `scrolled_out + total_lines()` never decreases, so
-    /// `scrolled_out + history_size() + line` is a stable "absolute" line
-    /// number for rows still in the buffer — used by prompt marks.
+    /// shrunk, or cleared). `scrolled_out + history_size() + line` is a stable
+    /// "absolute" line number for every row that survives scrolling and height
+    /// changes — used by prompt marks. Width reflow may merge or split rows and
+    /// therefore renumbers them; callers must drop absolute anchors when the
+    /// column count changes (as `Term::resize` does for prompt marks).
     scrolled_out: usize,
 
     /// Whether growing wider re-merges soft-wrapped rows; see
