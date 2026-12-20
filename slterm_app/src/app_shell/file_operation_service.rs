@@ -178,6 +178,11 @@ impl FileOperationService {
         }
     }
 
+    /// 导航历史来源回收站删除：来源来自扫描结果，不经项目文件树计划与授权。
+    pub(crate) fn recycle_history_source(&self, path: &std::path::Path) -> io::Result<()> {
+        self.recycle_bin.send_to_recycle_bin(path)
+    }
+
     pub(crate) fn plan_create_file(
         &self,
         root_id: FileTreeRoot,

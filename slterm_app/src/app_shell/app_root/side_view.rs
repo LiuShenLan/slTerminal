@@ -71,9 +71,7 @@ pub(crate) struct AppRootPersistence {
     sidebar_version_reset: bool,
     /// 旧版 Agent 文件根身份按无记录处理；独立类别提示，不计入损坏/修复计数。
     agent_files_version_reset: bool,
-    /// 历史隔离批次与隐藏来源；清单由启动维护先对账。
-    quarantine: crate::history_quarantine::persist::QuarantineSnapshot,
-    /// 本地数据根；隔离区动作只用它拼应用管理目录。
+    /// 本地数据根；供应用级启动通知与设置路径使用。
     local_root: Option<PathBuf>,
     /// 启动期按 schema 最小修复成功的侧栏记录数。
     repaired_side_view_count: usize,
@@ -161,20 +159,6 @@ impl AppRootPersistence {
                 return persistence;
             }
         };
-        let quarantine_root = paths.local_root().join("history-quarantine");
-        match store.quarantine_records() {
-            Ok(records) => {
-                persistence.quarantine =
-                    crate::history_quarantine::persist::QuarantineSnapshot::from_records(
-                        &quarantine_root,
-                        records,
-                    );
-            }
-            Err(error) => {
-                persistence.recovery_warning_count += 1;
-                log::warn!("could not restore history quarantine records: {error}");
-            }
-        }
         match store.metadata() {
             Ok(Some(metadata)) if !metadata.store_epoch.is_empty() => {
                 persistence.store_epoch = Some(metadata.store_epoch);
@@ -529,7 +513,6 @@ impl AppRootPersistence {
             repaired_side_view_count: 0,
             damaged_side_view_count: 0,
             startup_notices_ack: None,
-            quarantine: crate::history_quarantine::persist::QuarantineSnapshot::default(),
             local_root: None,
             startup_agent_roots: None,
         }
@@ -569,19 +552,6 @@ impl AppRootPersistence {
 
     pub(super) fn take_project_snapshot(&mut self) -> ProjectSnapshot {
         self.recovered_project_snapshot.take().unwrap_or_default()
-    }
-
-    pub(super) fn take_quarantine_snapshot(
-        &mut self,
-    ) -> crate::history_quarantine::persist::QuarantineSnapshot {
-        std::mem::take(&mut self.quarantine)
-    }
-
-    /// 隔离区动作只经本地根下的固定目录，不接受调用方拼接其他路径。
-    pub(super) fn quarantine_root(&self) -> Option<PathBuf> {
-        self.local_root
-            .as_ref()
-            .map(|root| root.join("history-quarantine"))
     }
 
     pub(super) fn take_documents(&mut self) -> slterm_document::DocumentRegistry {
@@ -775,8 +745,6 @@ pub(crate) struct SideView {
     pub(super) explorer: Option<ExplorerRuntime>,
     /// Agent 历史运行态；其它视图恒为 None。
     pub(super) agent_history: Option<super::agent_history::AgentHistoryRuntime>,
-    /// 历史隔离区批次数；只由 AppRoot 同步，视图不读盘。
-    pub(super) agent_history_quarantine_count: usize,
     /// Commit 运行态；其它视图恒为 None。
     pub(super) commit: Option<super::commit::CommitRuntime>,
     /// Agent 全局文件树运行态；其它视图恒为 None。
@@ -815,7 +783,6 @@ impl SideView {
             pending_final_states,
             explorer: None,
             agent_history: None,
-            agent_history_quarantine_count: 0,
             commit: None,
             agent_files: None,
             nav: None,

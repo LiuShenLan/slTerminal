@@ -359,10 +359,10 @@ fn scan_unowned_session(
     (root, window, temp)
 }
 
-/// 真实导航删除入口：来源哈希、隔离副本、持久批次与导航隐藏一次闭合。
+/// 历史删除必须确认：取消零副作用，确认后仅把来源移入系统回收站并从模型移除。
 #[gpui::test]
-fn nav_history_delete_quarantines_and_hides_session(cx: &mut TestAppContext) {
-    let (root, mut window, paths, _home, source, _runtime) = quarantine_fixture(cx);
+fn nav_history_delete_requires_confirmation_and_moves_to_recycle_bin(cx: &mut TestAppContext) {
+    let (root, mut window, _temp, source, recycle_dir, _runtime) = history_delete_fixture(cx);
     let _view = open_agent_history(&root, &mut window, cx);
     draw_frame(&mut window);
     let index = root.read_with(cx, |root, _| {
@@ -373,48 +373,64 @@ fn nav_history_delete_quarantines_and_hides_session(cx: &mut TestAppContext) {
     });
 
     delete_via_history_menu(&root, &mut window, cx, index);
-
     assert!(
-        root.read_with(cx, |root, _| !root.quarantine.records.is_empty()),
-        "删除入口必须形成持久隔离批次"
+        window.debug_bounds("nav-history-delete-confirm").is_some(),
+        "删除入口必须先显示确认面"
     );
-    assert!(!source.exists(), "删除必须移走来源");
-    let records = WorkspaceDatabase::open(&paths)
-        .unwrap()
-        .quarantine_records()
-        .unwrap();
-    assert_eq!(records.len(), 1, "删除必须写入持久批次记录");
-    assert_eq!(
-        records[0].status,
-        crate::history_quarantine::BatchStatus::Completed
+    assert!(source.exists(), "确认前不得移动来源");
+    assert!(
+        !recycle_dir.join("delete-session.jsonl").exists(),
+        "确认前不得写入回收站"
+    );
+
+    click_selector(&mut window, "nav-history-delete-cancel");
+    settle(&root, &mut window, cx);
+    assert!(
+        window.debug_bounds("nav-history-delete-confirm").is_none(),
+        "取消必须关闭确认面"
+    );
+    assert!(source.exists(), "取消不得移动来源");
+    assert!(
+        root.read_with(cx, |root, _| root
+            .agent_history
+            .iter()
+            .any(|row| row.source_path == source)),
+        "取消不得移除历史行"
+    );
+
+    delete_via_history_menu(&root, &mut window, cx, index);
+    click_selector(&mut window, "nav-history-delete-accept");
+    wait_until_history_delete_finished(&root, &mut window, cx);
+
+    assert!(!source.exists(), "确认后来源必须移入回收站");
+    assert!(
+        recycle_dir.join("delete-session.jsonl").exists(),
+        "来源文件必须进入回收站"
     );
     assert!(
         root.read_with(cx, |root, _| root
             .agent_history
             .iter()
             .all(|row| row.source_path != source)),
-        "已隔离会话必须从导航隐藏"
+        "已删除行必须从历史模型移除"
     );
     assert!(
-        window
-            .debug_bounds("agent-history-quarantine-open")
-            .is_some(),
-        "存在批次时必须显示已删除会话入口"
+        window.debug_bounds("nav-history-delete-confirm").is_none(),
+        "确认后确认面必须关闭"
     );
-    assert!(
-        std::fs::read_dir(paths.local_root().join("history-quarantine"))
-            .unwrap()
-            .next()
-            .is_some(),
-        "隔离根必须保留清单与副本"
-    );
-    let _ = paths;
 }
 
-/// 隔离区撤销：真实副本恢复来源，导航不再隐藏，持久状态推进为已撤销。
+/// 回收站失败时保留来源与历史行，不伪装成删除成功。
 #[gpui::test]
-fn nav_quarantine_undo_restores_deleted_session(cx: &mut TestAppContext) {
-    let (root, mut window, paths, _home, source, _runtime) = quarantine_fixture(cx);
+fn nav_history_delete_failure_keeps_source_and_row(cx: &mut TestAppContext) {
+    let (root, mut window, _temp, source, _recycle_dir, _runtime) = history_delete_fixture(cx);
+    root.update(cx, |root, _| {
+        root.replace_file_operations_for_test(
+            crate::app_shell::file_operation_service::FileOperationService::with_recycle_bin_for_test(
+                Arc::new(FailingRecycleBin),
+            ),
+        );
+    });
     let _view = open_agent_history(&root, &mut window, cx);
     draw_frame(&mut window);
     let index = root.read_with(cx, |root, _| {
@@ -423,148 +439,28 @@ fn nav_quarantine_undo_restores_deleted_session(cx: &mut TestAppContext) {
             .position(|row| row.source_path == source)
             .expect("扫描必须发现待删除会话")
     });
-    invoke_delete(&root, &mut window, cx, index);
-    open_quarantine(&root, &mut window, cx);
-    assert!(
-        selector_exists(&mut window, "nav-quarantine-undo-0"),
-        "可撤销批次必须渲染撤销入口"
-    );
-    click_selector(&mut window, "nav-quarantine-undo-0");
-    settle(&root, &mut window, cx);
 
-    assert!(source.exists(), "撤销必须恢复来源");
+    delete_via_history_menu(&root, &mut window, cx, index);
+    click_selector(&mut window, "nav-history-delete-accept");
+    wait_until_history_delete_finished(&root, &mut window, cx);
+
+    assert!(source.exists(), "回收站失败不得删除来源");
     assert!(
         root.read_with(cx, |root, _| root
             .agent_history
             .iter()
             .any(|row| row.source_path == source)),
-        "撤销后会话必须重新出现在导航"
-    );
-    let records = WorkspaceDatabase::open(&paths)
-        .unwrap()
-        .quarantine_records()
-        .unwrap();
-    assert_eq!(
-        records[0].status,
-        crate::history_quarantine::BatchStatus::Undone
+        "回收站失败不得移除历史行"
     );
 }
 
-/// 永久删除必须经显式确认：点击删除只进入确认面，确认后才移除材料与记录。
-#[gpui::test]
-fn nav_quarantine_permanent_delete_requires_confirmation(cx: &mut TestAppContext) {
-    let (root, mut window, paths, _home, source, _runtime) = quarantine_fixture(cx);
-    let _view = open_agent_history(&root, &mut window, cx);
-    draw_frame(&mut window);
-    let index = root.read_with(cx, |root, _| {
-        root.agent_history
-            .iter()
-            .position(|row| row.source_path == source)
-            .expect("扫描必须发现待删除会话")
-    });
-    invoke_delete(&root, &mut window, cx, index);
-    // 模拟撤销窗口已过：到期后永久删除入口才允许出现。
-    root.update(cx, |root, cx| {
-        root.quarantine.records[0].completed_at =
-            Some(std::time::SystemTime::now() - std::time::Duration::from_secs(10));
-        root.sync_nav_quarantine(cx);
-    });
-    open_quarantine(&root, &mut window, cx);
-    assert!(
-        selector_exists(&mut window, "nav-quarantine-delete-0"),
-        "到期批次必须渲染永久删除入口"
-    );
-    click_selector(&mut window, "nav-quarantine-delete-0");
-    draw_frame(&mut window);
-    assert!(
-        window.debug_bounds("nav-quarantine-confirm").is_some(),
-        "永久删除必须先显示确认面"
-    );
-    assert_eq!(quarantine_file_count(&paths), 2, "确认前不得移除清单或副本");
-
-    click_selector(&mut window, "nav-quarantine-delete-confirm");
-    settle(&root, &mut window, cx);
-
-    assert_eq!(quarantine_file_count(&paths), 0, "确认后必须移除隔离材料");
-    assert!(
-        WorkspaceDatabase::open(&paths)
-            .unwrap()
-            .quarantine_records()
-            .unwrap()
-            .is_empty(),
-        "确认后必须移除持久批次记录"
-    );
-}
-
-/// 导出入口：后台选择目标并原子写入 ZIP；导出不清除隔离材料。
-#[gpui::test]
-fn nav_quarantine_export_writes_zip_without_clearing_material(cx: &mut TestAppContext) {
-    use crate::platform::windows_integration::FakeWindowsIntegration;
-    use std::sync::Arc;
-
-    let temp = tempfile::tempdir().unwrap();
-    let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
-    let (events, _event_rx) = std::sync::mpsc::sync_channel(64);
-    let runtime = WorkspaceWriterRuntime::start_at(&paths, events).unwrap();
-    let persistence =
-        AppRootPersistence::load_with_previous_run(&paths, Some(runtime.client()), None);
-    let target = temp.path().join("quarantine-export.zip");
-    let windows = Arc::new(FakeWindowsIntegration::default());
-    windows.set_save_target(Some(target.clone()));
-    let (root, mut window) = open_root_with_windows(cx, persistence, windows);
-    let project_dir = temp.path().join("project");
-    std::fs::create_dir_all(&project_dir).unwrap();
-    let home = temp.path().join("home");
-    let claude = home.join(".claude").join("projects").join("D--project");
-    std::fs::create_dir_all(&claude).unwrap();
-    let source = claude.join("export-session.jsonl");
-    std::fs::write(
-        &source,
-        serde_json::json!({
-            "type": "summary",
-            "summary": "导出目标",
-            "cwd": project_dir.to_str().unwrap(),
-        })
-        .to_string()
-            + "\n",
-    )
-    .unwrap();
-    root.update(cx, |root, _| root.set_session_home_for_test(home.clone()));
-    add_project(&root, &mut window, PROJECT_A, project_dir.to_str().unwrap());
-    settle(&root, &mut window, cx);
-    let _view = open_agent_history(&root, &mut window, cx);
-    draw_frame(&mut window);
-    let index = root.read_with(cx, |root, _| {
-        root.agent_history
-            .iter()
-            .position(|row| row.source_path == source)
-            .expect("扫描必须发现导出会话")
-    });
-    invoke_delete(&root, &mut window, cx, index);
-    open_quarantine(&root, &mut window, cx);
-    assert!(
-        selector_exists(&mut window, "nav-quarantine-export-0"),
-        "隔离批次必须渲染导出入口"
-    );
-    click_selector(&mut window, "nav-quarantine-export-0");
-    settle(&root, &mut window, cx);
-
-    let bytes = std::fs::read(&target).expect("导出目标必须存在");
-    assert_eq!(&bytes[..4], b"PK\x03\x04");
-    assert_eq!(
-        quarantine_file_count(&paths),
-        2,
-        "导出本身不得清除清单或副本"
-    );
-}
-
-pub(super) fn quarantine_fixture(
+pub(super) fn history_delete_fixture(
     cx: &mut TestAppContext,
 ) -> (
     Entity<AppRoot>,
     VisualTestContext,
-    AppPaths,
     tempfile::TempDir,
+    std::path::PathBuf,
     std::path::PathBuf,
     WorkspaceWriterRuntime,
 ) {
@@ -575,6 +471,15 @@ pub(super) fn quarantine_fixture(
     let persistence =
         AppRootPersistence::load_with_previous_run(&paths, Some(runtime.client()), None);
     let (root, mut window, _launcher) = open_root_with_persistence(cx, persistence);
+    let recycle_dir = temp.path().join("recycle-bin");
+    let recycle = recycle_dir.clone();
+    root.update(cx, |root, _| {
+        root.replace_file_operations_for_test(
+            crate::app_shell::file_operation_service::FileOperationService::with_recycle_bin_for_test(
+                Arc::new(HistoryTestRecycleBin { dir: recycle }),
+            ),
+        );
+    });
     let project_dir = temp.path().join("project");
     std::fs::create_dir_all(&project_dir).unwrap();
     let home = temp.path().join("home");
@@ -595,26 +500,32 @@ pub(super) fn quarantine_fixture(
     root.update(cx, |root, _| root.set_session_home_for_test(home.clone()));
     add_project(&root, &mut window, PROJECT_A, project_dir.to_str().unwrap());
     settle(&root, &mut window, cx);
-    root.read_with(cx, |root, _| {
-        assert!(root.quarantine_root.is_some(), "生产恢复必须提供隔离根")
-    });
-    (root, window, paths, temp, source, runtime)
+    (root, window, temp, source, recycle_dir, runtime)
 }
 
-fn quarantine_file_count(paths: &AppPaths) -> usize {
-    let root = paths.local_root().join("history-quarantine");
-    match std::fs::read_dir(root) {
-        Ok(entries) => entries.flatten().count(),
-        Err(_) => 0,
+struct HistoryTestRecycleBin {
+    dir: std::path::PathBuf,
+}
+
+impl crate::app_shell::file_operation_service::RecycleBin for HistoryTestRecycleBin {
+    fn send_to_recycle_bin(&self, path: &std::path::Path) -> std::io::Result<()> {
+        std::fs::create_dir_all(&self.dir)?;
+        let name = path
+            .file_name()
+            .ok_or_else(|| std::io::Error::other("missing file name"))?;
+        std::fs::rename(path, self.dir.join(name))
     }
 }
 
-fn selector_exists(window: &mut VisualTestContext, selector: &'static str) -> bool {
-    draw_frame(window);
-    window.debug_bounds(selector).is_some()
+struct FailingRecycleBin;
+
+impl crate::app_shell::file_operation_service::RecycleBin for FailingRecycleBin {
+    fn send_to_recycle_bin(&self, _path: &std::path::Path) -> std::io::Result<()> {
+        Err(std::io::Error::other("injected recycle failure"))
+    }
 }
 
-/// 导航历史单行菜单：右键行后经真实菜单入口删除。
+/// 导航历史单行菜单：右键行后经真实菜单入口打开删除确认面。
 fn delete_via_history_menu(
     root: &Entity<AppRoot>,
     window: &mut VisualTestContext,
@@ -638,30 +549,30 @@ fn delete_via_history_menu(
     settle(root, window, cx);
 }
 
-/// 导航删除的生产入口：先证明删除控件已渲染，再调用同一 AppRoot 命令。
-fn invoke_delete(
+fn wait_until_history_delete_finished(
     root: &Entity<AppRoot>,
     window: &mut VisualTestContext,
     cx: &TestAppContext,
-    index: usize,
 ) {
-    let selector: &'static str = Box::leak(format!("agent-history-row-{index}").into_boxed_str());
-    assert!(selector_exists(window, selector), "导航行必须渲染");
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.handle_nav_delete_history(index, window, cx).unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
+    loop {
+        window.run_until_parked();
+        cx.run_until_parked();
+        draw_frame(window);
+        let finished = root.read_with(cx, |root, _| {
+            !root
+                .tasks
+                .is_registered(crate::app_shell::app_root::task_service::TaskId::NavHistoryDelete)
         });
-    });
-    settle(root, window, cx);
-}
-
-fn open_quarantine(root: &Entity<AppRoot>, window: &mut VisualTestContext, cx: &TestAppContext) {
-    assert!(
-        selector_exists(window, "agent-history-quarantine-open"),
-        "存在批次时必须渲染已删除会话入口"
-    );
-    click_selector(window, "agent-history-quarantine-open");
-    settle(root, window, cx);
+        if finished {
+            return;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "导航历史删除任务未在规定时间内完成"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
 }
 
 fn language_text(cx: &TestAppContext, message: crate::i18n::Message) -> String {
@@ -1850,10 +1761,10 @@ fn nav_row_shows_root_status_and_direct_relocate_action(cx: &mut TestAppContext)
     );
 }
 
-/// Delete 键与右键共用同一隔离删除链；删除后行从视图消失。
+/// Delete 键与右键共用同一确认与回收站删除链；确认后行从视图消失。
 #[gpui::test]
-fn nav_history_delete_key_uses_quarantine_chain(cx: &mut TestAppContext) {
-    let (root, mut window, _paths, _home, source, _runtime) = quarantine_fixture(cx);
+fn nav_history_delete_key_uses_confirmation_and_recycle_bin(cx: &mut TestAppContext) {
+    let (root, mut window, _temp, source, recycle_dir, _runtime) = history_delete_fixture(cx);
     let _view = open_agent_history(&root, &mut window, cx);
     draw_frame(&mut window);
     let index = root.read_with(cx, |root, _| {
@@ -1868,19 +1779,20 @@ fn nav_history_delete_key_uses_quarantine_chain(cx: &mut TestAppContext) {
     draw_frame(&mut window);
 
     window.simulate_keystrokes("delete");
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
-    while source.exists() {
-        assert!(
-            std::time::Instant::now() < deadline,
-            "Delete 必须走真实隔离删除"
-        );
-        window.run_until_parked();
-        draw_frame(&mut window);
-        std::thread::sleep(std::time::Duration::from_millis(25));
-    }
+    settle(&root, &mut window, cx);
     assert!(
-        root.read_with(cx, |root, _| !root.quarantine.records.is_empty()),
-        "Delete 必须形成隔离批次"
+        window.debug_bounds("nav-history-delete-confirm").is_some(),
+        "Delete 必须先打开确认面"
+    );
+    assert!(source.exists(), "确认前不得移动来源");
+
+    click_selector(&mut window, "nav-history-delete-accept");
+    wait_until_history_delete_finished(&root, &mut window, cx);
+
+    assert!(!source.exists(), "确认后来源必须移入回收站");
+    assert!(
+        recycle_dir.join("delete-session.jsonl").exists(),
+        "确认后来源文件必须进入回收站"
     );
     assert!(
         root.read_with(cx, |root, _| root

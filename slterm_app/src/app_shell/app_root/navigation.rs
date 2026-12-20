@@ -115,15 +115,11 @@ mod tests {
         CanonicalPath::new(text).unwrap()
     }
 
-    /// 导航瞬态不进入持久状态；未到期隔离批次重启后按原期限恢复。
+    /// 导航瞬态不进入持久状态。
     #[test]
-    fn navigation_transient_and_quarantine_restore() {
-        use crate::history_quarantine::{
-            BatchStatus, HistoryQuarantine, PersistedBatch, QuarantineBatchId,
-        };
+    fn navigation_transient_state_is_not_persisted() {
         use slterm_sidebar::{SideViewState, side_view_state_schema};
         use slterm_workspace::{SideViewId, ViewStateRegistry};
-        use std::time::{Duration, SystemTime};
 
         let registry = ViewStateRegistry::new(&[side_view_state_schema()]).unwrap();
         let encoded = SideViewState::new(SideViewId::Nav)
@@ -141,21 +137,6 @@ mod tests {
             std::collections::BTreeSet::from(["projects", "scroll"]),
             "搜索、选中与错误等瞬态不得进入持久状态"
         );
-
-        let id = QuarantineBatchId(uuid::Uuid::from_bytes([
-            0x01, 0x9b, 0x76, 0xda, 0xa8, 0x01, 0x70, 0x00, 0x80, 0, 0, 0, 0, 0, 0, 0,
-        ]));
-        let completed = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000);
-        let restored = HistoryQuarantine::from_persisted(&[PersistedBatch {
-            id,
-            status: BatchStatus::Completed,
-            completed_at: Some(completed),
-        }]);
-        assert!(
-            restored.undoable(id, completed + Duration::from_secs(4)),
-            "未到期隔离批次按规则恢复为可撤销"
-        );
-        assert!(!restored.undoable(id, completed + Duration::from_secs(5)));
     }
 
     /// 未归属历史必须先确认目标根；已归属直接复用，不隐式创建项目。

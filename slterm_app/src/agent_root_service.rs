@@ -917,7 +917,7 @@ mod tests {
     }
 
     /// 历史目录（Claude projects / Codex sessions）在根内强制只读，
-    /// 删除只能走 Agent 历史隔离区。
+    /// 删除只能走导航历史的确认与回收站删除链。
     #[test]
     fn builtin_history_directories_stay_read_only_inside_writable_roots() {
         let temp = tempfile::tempdir().unwrap();

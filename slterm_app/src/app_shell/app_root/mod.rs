@@ -42,7 +42,7 @@ mod modal_actions;
 mod nav;
 mod nav_agents;
 mod nav_header;
-mod nav_quarantine;
+mod nav_history_delete;
 mod nav_render;
 pub(crate) mod navigation;
 mod panel_host;
@@ -518,10 +518,8 @@ pub(crate) struct AppRoot {
     /// 行内重命名的输入框焦点注册；关闭编辑或失焦时注销。
     nav_rename_focus: Option<FocusRegistration>,
     build_directory_notice: Option<build_directory_notice::BuildDirectoryNotice>,
-    /// 历史隔离批次、隐藏来源与隔离根；状态只来自持久记录与清单。
-    quarantine: crate::history_quarantine::persist::QuarantineSnapshot,
-    quarantine_root: Option<std::path::PathBuf>,
-    quarantine_dialog: Option<nav_quarantine::NavQuarantineDialog>,
+    /// 导航历史删除确认面：确认后才把来源移入系统回收站。
+    nav_history_delete_confirm: Option<nav_history_delete::NavHistoryDeleteConfirm>,
     settings_import: Option<settings_import::PendingSettingsImport>,
     /// 加密备份导出对话框：类别、口令与导出进度。
     backup_dialog: Option<settings_backup::BackupDialog>,
@@ -973,8 +971,6 @@ impl AppRoot {
         let project_writer = persistence.writer_client();
         let store_epoch = persistence.store_epoch();
         let project_snapshot_recovery_failed = persistence.project_snapshot_recovery_failed();
-        let quarantine = persistence.take_quarantine_snapshot();
-        let quarantine_root = persistence.quarantine_root();
         let startup_agent_roots = persistence.take_startup_agent_roots();
         let snapshot = persistence.take_project_snapshot();
         let documents = persistence.take_documents();
@@ -1170,9 +1166,7 @@ impl AppRoot {
             terminal_busy_probe_for_test: None,
             nav_rename_focus: None,
             build_directory_notice: None,
-            quarantine,
-            quarantine_root,
-            quarantine_dialog: None,
+            nav_history_delete_confirm: None,
             settings_import: None,
             backup_dialog: None,
             diagnostics_dialog: None,

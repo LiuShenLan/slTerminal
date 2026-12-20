@@ -225,16 +225,13 @@ impl WorkspaceWriterRuntime {
                 &undo_recoverer as &dyn MaintenanceRequestRecoverer,
             ),
         ]);
-        let quarantine_maintainer =
-            crate::persistence::startup::FileHistoryQuarantineMaintainer::new(paths);
         let mut maintenance_runner = MaintenanceRunner::new(
             &mut store,
             &started.current.store_epoch,
             &recoverers,
             &request_recoverers,
         )
-        .with_local_root(paths.local_root())
-        .with_history_quarantine(&quarantine_maintainer);
+        .with_local_root(paths.local_root());
         let maintenance = maintenance_runner
             .run()
             .map_err(WorkspaceWriterError::Maintenance)?;
@@ -1591,7 +1588,7 @@ mod shell_event_tests {
         let first_metadata = observer_metadata(&paths);
         first.shutdown(SingleInstanceCleanup::Succeeded).unwrap();
         let raw = rusqlite::Connection::open(paths.workspace_db_path()).unwrap();
-        raw.execute_batch("PRAGMA user_version = 5").unwrap();
+        raw.execute_batch("PRAGMA user_version = 6").unwrap();
 
         let (events, event_rx) = mpsc::sync_channel(super::SHELL_EVENT_CAPACITY);
         let failed = WorkspaceWriterRuntime::start_at(&paths, events);
@@ -1602,7 +1599,7 @@ mod shell_event_tests {
         );
         while event_rx.try_recv().is_ok() {}
         assert!(event_rx.recv().is_err(), "启动失败必须回收转发线程");
-        raw.execute_batch("PRAGMA user_version = 4").unwrap();
+        raw.execute_batch("PRAGMA user_version = 5").unwrap();
 
         let (events, _event_rx) = mpsc::sync_channel(super::SHELL_EVENT_CAPACITY);
         let next = WorkspaceWriterRuntime::start_at(&paths, events).unwrap();

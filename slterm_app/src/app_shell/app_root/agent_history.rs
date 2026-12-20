@@ -481,7 +481,7 @@ impl SideView {
         self.agent_history_set_filter("", cx);
     }
 
-    /// Delete 键：与右键删除共用同一隔离与撤销链。
+    /// Delete 键：与右键删除共用同一确认与回收站删除链。
     fn agent_history_delete_selected(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         let Some(index) = self.agent_history_selected_index() else {
             return;
@@ -493,8 +493,8 @@ impl SideView {
         cx.defer(move |cx| {
             let _ = window_handle.update(cx, |_, window, cx| {
                 let _ = root_handle.update(cx, |root, cx| {
-                    if let Err(error) = root.handle_nav_delete_history(index, window, cx) {
-                        log::debug!("Agent 历史删除未开始: {error:?}");
+                    if let Err(error) = root.request_nav_history_delete(index, window, cx) {
+                        log::debug!("Agent 历史删除确认未打开: {error:?}");
                     }
                 });
             });
@@ -545,22 +545,6 @@ impl SideView {
                 let _ = root_handle.update(cx, |root, cx| {
                     if let Err(error) = root.open_nav_history_menu(index, position, window, cx) {
                         log::debug!("Agent 历史菜单打开失败: {error:?}");
-                    }
-                });
-            });
-        });
-    }
-
-    fn agent_history_open_quarantine(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
-        let Some(root_handle) = self.root_handle.clone() else {
-            return;
-        };
-        let window_handle = window.window_handle();
-        cx.defer(move |cx| {
-            let _ = window_handle.update(cx, |_, window, cx| {
-                let _ = root_handle.update(cx, |root, cx| {
-                    if let Err(error) = root.open_nav_quarantine(window, cx) {
-                        log::debug!("隔离区打开失败: {error}");
                     }
                 });
             });
@@ -813,32 +797,6 @@ pub(super) fn render_agent_history(
                 .text_color(cx.theme().muted_foreground)
                 .debug_selector(|| "agent-history-loading".to_owned())
                 .child(language.text(Message::AgentHistoryLoading)),
-        );
-        child_index += 1;
-    }
-
-    let quarantine_count = view.agent_history_quarantine_count;
-    if quarantine_count > 0 {
-        list = list.child(
-            div()
-                .id("agent-history-quarantine-open")
-                .h(ui::px(22.0))
-                .px_2()
-                .flex()
-                .items_center()
-                .cursor_pointer()
-                .text_color(cx.theme().muted_foreground)
-                .debug_selector(|| "agent-history-quarantine-open".to_owned())
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(|view, _, window, cx| {
-                        view.agent_history_open_quarantine(window, cx);
-                    }),
-                )
-                .child(format!(
-                    "{} ({quarantine_count})",
-                    language.text(Message::NavQuarantineOpen)
-                )),
         );
         child_index += 1;
     }

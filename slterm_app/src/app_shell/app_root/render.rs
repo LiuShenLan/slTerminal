@@ -801,7 +801,7 @@ impl Render for AppRoot {
             .children(self.render_terminal_close_confirm(cx))
             .children(self.render_terminal_rename(cx))
             .children(self.render_build_directory_notice(cx))
-            .children(self.render_nav_quarantine_dialog(cx))
+            .children(self.render_nav_history_delete_confirm(cx))
             .children(self.render_terminal_context_menu())
             .children(self.render_nav_project_menu())
             .children(self.render_nav_history_menu())

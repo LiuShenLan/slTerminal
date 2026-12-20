@@ -833,8 +833,8 @@ impl AppRoot {
                             else {
                                 return;
                             };
-                            if let Err(error) = this.handle_nav_delete_history(index, window, cx) {
-                                log::debug!("导航历史删除未开始: {error}");
+                            if let Err(error) = this.request_nav_history_delete(index, window, cx) {
+                                log::debug!("导航历史删除确认未打开: {error:?}");
                             }
                         });
                     },
@@ -1009,7 +1009,6 @@ impl AppRoot {
                     source_path,
                 }
             })
-            .filter(|row| !self.quarantine.hidden_sources.contains(&row.source_path))
             .collect();
         self.sync_agent_history_rows(cx);
         if let Some(view) = self
@@ -1056,7 +1055,6 @@ impl AppRoot {
             view.ensure_agent_history();
             view.agent_history_set_rows(entries, project_order, cx);
         });
-        self.sync_nav_quarantine(cx);
     }
 
     /// 历史视图同步入口：项目快照变化只重建归属投影，不触发重扫。

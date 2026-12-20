@@ -4,7 +4,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::io;
 use std::path::Path;
-use std::time::SystemTime;
 
 use slterm_workspace::CloseScope;
 
@@ -168,11 +167,6 @@ where
 
 pub(crate) type JournalRecovererRegistry<'a> = BTreeMap<&'a str, &'a dyn JournalRecoverer>;
 
-/// 历史隔离对账端口：在维护期读取清单并修正状态，但绝不升级为启动阻断。
-pub(crate) trait HistoryQuarantineMaintainer {
-    fn maintain(&self, store: &mut WorkspaceDatabase, now: SystemTime);
-}
-
 /// 维护请求 kind 的恢复器独占 staged 材料的应用或回滚；协调器只推动状态。
 pub(crate) trait MaintenanceRequestRecoverer {
     fn recover(
@@ -272,7 +266,6 @@ pub(crate) struct MaintenanceRunner<'a> {
     store_epoch: String,
     recoverers: &'a JournalRecovererRegistry<'a>,
     request_recoverers: &'a MaintenanceRequestRecovererRegistry<'a>,
-    quarantine_maintainer: Option<&'a dyn HistoryQuarantineMaintainer>,
     local_root: Option<&'a Path>,
     close_intents: CloseIntentReport,
 }
@@ -289,7 +282,6 @@ impl<'a> MaintenanceRunner<'a> {
             store_epoch: store_epoch.to_owned(),
             recoverers,
             request_recoverers,
-            quarantine_maintainer: None,
             local_root: None,
             close_intents: CloseIntentReport::default(),
         }
@@ -303,15 +295,6 @@ impl<'a> MaintenanceRunner<'a> {
     /// 注入本地数据根；维护请求终结后清理无主 staged 目录。
     pub(crate) fn with_local_root(mut self, local_root: &'a Path) -> Self {
         self.local_root = Some(local_root);
-        self
-    }
-
-    /// 注入历史隔离对账端口；隔离材料不是启动阻断，失败只保留待处理事实。
-    pub(crate) fn with_history_quarantine(
-        mut self,
-        maintainer: &'a dyn HistoryQuarantineMaintainer,
-    ) -> Self {
-        self.quarantine_maintainer = Some(maintainer);
         self
     }
 
@@ -331,10 +314,6 @@ impl<'a> MaintenanceRunner<'a> {
         }
         // 关闭事实只分类不清理；writer 就绪后由 AppRoot 经唯一写线程推进。
         self.close_intents = self.classify_close_intents()?;
-        // 隔离材料先于历史展示对账；结果写入批次逐项事实，不改变启动结论。
-        if let Some(maintainer) = self.quarantine_maintainer {
-            maintainer.maintain(self.store, SystemTime::now());
-        }
         Ok(MaintenanceOutcome::Ready)
     }
 
@@ -583,77 +562,6 @@ mod tests {
                     .unwrap()
             })
             .collect()
-    }
-
-    struct CountingQuarantineMaintainer(std::cell::Cell<usize>);
-
-    impl super::HistoryQuarantineMaintainer for CountingQuarantineMaintainer {
-        fn maintain(&self, _store: &mut WorkspaceDatabase, _now: std::time::SystemTime) {
-            self.0.set(self.0.get() + 1);
-        }
-    }
-
-    /// 隔离对账是维护期的非阻断步骤：失败也保持 Ready，且不跳过后续启动。
-    #[test]
-    fn history_quarantine_maintenance_never_blocks_startup() {
-        let temp = tempfile::tempdir().unwrap();
-        let mut store = WorkspaceDatabase::open(&fixture(&temp)).unwrap();
-        begin_run(&mut store);
-        let maintainer = CountingQuarantineMaintainer(std::cell::Cell::new(0));
-        let recoverers = JournalRecovererRegistry::default();
-        let requests = MaintenanceRequestRecovererRegistry::default();
-        let outcome = MaintenanceRunner::new(&mut store, EPOCH, &recoverers, &requests)
-            .with_history_quarantine(&maintainer)
-            .run()
-            .unwrap();
-        assert_eq!(outcome, MaintenanceOutcome::Ready);
-        assert_eq!(maintainer.0.get(), 1);
-    }
-
-    /// 隔离材料存在时，生产恢复器只修正记录，不把启动升格为需要人工处理。
-    #[test]
-    fn history_quarantine_rows_do_not_become_a_startup_blocker() {
-        use crate::history_quarantine::persist::{
-            BatchStage, QuarantineBatchRecord, QuarantineItemRecord, QuarantineItemState,
-        };
-        use crate::history_quarantine::{BatchStatus, QuarantineBatchId};
-
-        let temp = tempfile::tempdir().unwrap();
-        let paths = fixture(&temp);
-        let mut store = WorkspaceDatabase::open(&paths).unwrap();
-        begin_run(&mut store);
-        let record = QuarantineBatchRecord {
-            id: QuarantineBatchId(
-                uuid::Uuid::parse_str("019bfd70-80aa-7000-8000-000000000002").unwrap(),
-            ),
-            status: BatchStatus::Completed,
-            stage: BatchStage::Committed,
-            created_at: std::time::UNIX_EPOCH,
-            completed_at: Some(std::time::UNIX_EPOCH),
-            manifest_name: "missing.manifest.json".into(),
-            items: vec![QuarantineItemRecord {
-                order: 0,
-                state: QuarantineItemState::SourceRemoved,
-                failure: None,
-            }],
-        };
-        store.upsert_quarantine_batch(&record).unwrap();
-        let maintainer = crate::persistence::startup::FileHistoryQuarantineMaintainer::new(&paths);
-        let recoverers = JournalRecovererRegistry::default();
-        let requests = MaintenanceRequestRecovererRegistry::default();
-
-        let outcome = MaintenanceRunner::new(&mut store, EPOCH, &recoverers, &requests)
-            .with_history_quarantine(&maintainer)
-            .run()
-            .unwrap();
-
-        assert_eq!(outcome, MaintenanceOutcome::Ready);
-        let reconciled = store.quarantine_records().unwrap();
-        assert_eq!(reconciled[0].status, BatchStatus::NeedsAttention);
-        assert_eq!(
-            reconciled[0].items[0].failure,
-            Some(crate::history_quarantine::QuarantineFailurePhase::ReconcileMissingManifest)
-        );
     }
 
     /// 恢复器在 Applying 与 Applied 之间轮换世代后中断：旧世代请求保留待处理。

@@ -120,36 +120,17 @@ const OP_CLI_CONFIG_WRITE: &str = "cli_config_write";
 /// 归属对账不一致的操作类别。
 const OP_HOOK_HASH_MISMATCH: &str = "hook_hash_mismatch";
 
-/// 历史隔离执行面的封闭操作类别。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum QuarantineAuditAction {
-    Delete,
-    Undo,
-    Export,
-    PermanentDelete,
-    Cleanup,
-}
+/// 导航历史删除的操作类别。
+const OP_HISTORY_DELETE: &str = "history_delete";
 
-impl QuarantineAuditAction {
-    const fn operation(self) -> &'static str {
-        match self {
-            Self::Delete => "history_quarantine_delete",
-            Self::Undo => "history_quarantine_undo",
-            Self::Export => "history_quarantine_export",
-            Self::PermanentDelete => "history_quarantine_permanent_delete",
-            Self::Cleanup => "history_quarantine_cleanup",
-        }
-    }
-}
-
-/// 历史隔离逐项审计：只记操作、路径与结果，不记文件内容。
-pub(crate) fn history_quarantine(action: QuarantineAuditAction, path: &Path, ok: bool) {
+/// 导航历史删除审计：只记操作、来源路径与结果，不记会话内容。
+pub(crate) fn history_delete(path: &Path, ok: bool) {
     let result = if ok {
         AuditResult::Ok
     } else {
         AuditResult::Error
     };
-    record(AuditEvent::new(action.operation(), "history_quarantine", result).with_path(path));
+    record(AuditEvent::new(OP_HISTORY_DELETE, "nav_history", result).with_path(path));
 }
 
 /// app 设置文件写入:审计 + 原子写。
@@ -452,6 +433,24 @@ mod audit_tests {
         assert_field(&text, "expected", "expected-fingerprint");
         assert_field(&text, "actual", "actual-fingerprint");
         assert!(text.contains("slterm.js"), "事件必须含路径: {text}");
+    }
+
+    /// 历史删除事件只携带来源路径与结果，不携带会话内容。
+    #[test]
+    fn history_delete_event_records_path_and_result() {
+        let captured = test_support::capture_events();
+        let path = Path::new("C:/Users/test/.claude/projects/p/session.jsonl");
+        history_delete(path, true);
+
+        let text = captured.text();
+        assert_field(&text, "operation", "history_delete");
+        assert_field(&text, "source", "nav_history");
+        assert_field(&text, "result", "ok");
+        assert!(text.contains("session.jsonl"), "事件必须含来源路径: {text}");
+
+        history_delete(path, false);
+        let text = captured.text();
+        assert_field(&text, "result", "error");
     }
 
     /// audit target 只由 facade 持有，业务模块不得自行组装事件字段。

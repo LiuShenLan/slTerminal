@@ -27,7 +27,8 @@ fn nav_shift_f10_opens_project_menu(cx: &mut TestAppContext) {
 /// 历史行 Shift+F10 与生成菜单动作共用同一删除入口。
 #[gpui::test]
 fn nav_history_shift_f10_opens_row_menu(cx: &mut TestAppContext) {
-    let (root, mut window, _paths, _home, source, _runtime) = super::nav::quarantine_fixture(cx);
+    let (root, mut window, _temp, source, _recycle, _runtime) =
+        super::nav::history_delete_fixture(cx);
     let view = open_agent_history(&root, &mut window, cx);
     draw_frame(&mut window);
     let index = root.read_with(cx, |root, _| {
