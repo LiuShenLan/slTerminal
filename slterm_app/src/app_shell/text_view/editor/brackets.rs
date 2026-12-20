@@ -7,6 +7,26 @@ use ropey::Rope;
 
 const SCAN_CHAR_LIMIT: usize = 1_000_000;
 
+#[cfg(all(test, feature = "gpui-test-support"))]
+thread_local! {
+    static SCAN_COUNT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+fn record_scan() {
+    #[cfg(all(test, feature = "gpui-test-support"))]
+    SCAN_COUNT.with(|count| count.set(count.get() + 1));
+}
+
+#[cfg(all(test, feature = "gpui-test-support"))]
+pub(super) fn reset_scan_count_for_test() {
+    SCAN_COUNT.with(|count| count.set(0));
+}
+
+#[cfg(all(test, feature = "gpui-test-support"))]
+pub(super) fn take_scan_count_for_test() -> usize {
+    SCAN_COUNT.with(|count| count.take())
+}
+
 /// 开括号 → 期望的闭括号。
 fn expected_closing(character: char) -> Option<char> {
     match character {
@@ -82,6 +102,7 @@ fn scan_forward(text: &Rope, from: usize) -> Option<usize> {
     let mut byte = from;
     let mut scanned = 0;
     while byte < text.len() && scanned < SCAN_CHAR_LIMIT {
+        record_scan();
         let (character, next) = char_at(text, byte)?;
         if let Some(closing) = expected_closing(character) {
             stack.push(closing);
@@ -103,6 +124,7 @@ fn scan_backward(text: &Rope, from: usize) -> Option<usize> {
     let mut byte = from;
     let mut scanned = 0;
     while byte > 0 && scanned < SCAN_CHAR_LIMIT {
+        record_scan();
         let start = char_before(text, byte)?;
         let (character, _) = char_at(text, start)?;
         if expected_opening(character).is_some() {

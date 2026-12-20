@@ -53,18 +53,27 @@ pub(crate) struct ThemeFingerprint {
     pub(crate) mono_font_size: Pixels,
 }
 
-/// 单行 shaping 的内容键；同一文本片段跨编辑、跨行移动都可复用。
+/// 单行 shaping 的内容键；同时绑定语法 runs，避免同文本异上下文错误复用。
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct LineLayoutKey {
     pub(crate) text: SharedString,
     pub(crate) display_start: usize,
+    pub(crate) syntax_runs: Vec<(usize, usize, String)>,
 }
 
 impl LineLayoutKey {
-    pub(crate) fn new(text: &str, display_start: usize) -> Self {
+    pub(crate) fn new(
+        text: &str,
+        display_start: usize,
+        spans: &[(std::ops::Range<usize>, String)],
+    ) -> Self {
         Self {
             text: text.to_owned().into(),
             display_start,
+            syntax_runs: spans
+                .iter()
+                .map(|(range, capture)| (range.start, range.end, capture.clone()))
+                .collect(),
         }
     }
 }
@@ -213,12 +222,12 @@ mod tests {
 
         let mut cache = LayoutCache::default();
         cache.activate(base.clone());
-        cache.insert(LineLayoutKey::new("line", 0), ShapedLine::default());
+        cache.insert(LineLayoutKey::new("line", 0, &[]), ShapedLine::default());
         assert!(cache.activate(base.clone()));
         assert_eq!(cache.lines.len(), 1);
         for variant in variants {
             cache.activate(base.clone());
-            cache.insert(LineLayoutKey::new("line", 0), ShapedLine::default());
+            cache.insert(LineLayoutKey::new("line", 0, &[]), ShapedLine::default());
             assert!(!cache.activate(variant));
             assert!(cache.lines.is_empty());
         }
@@ -237,7 +246,7 @@ mod layout_cache_tests {
         let mut cache = LayoutCache::default();
         for row in 0..LAYOUT_CACHE_CAPACITY {
             cache.insert(
-                LineLayoutKey::new(&format!("line{row}"), 0),
+                LineLayoutKey::new(&format!("line{row}"), 0, &[]),
                 ShapedLine::default(),
             );
         }
@@ -245,7 +254,7 @@ mod layout_cache_tests {
 
         for row in LAYOUT_CACHE_CAPACITY..LAYOUT_CACHE_CAPACITY + 1000 {
             cache.insert(
-                LineLayoutKey::new(&format!("line{row}"), 0),
+                LineLayoutKey::new(&format!("line{row}"), 0, &[]),
                 ShapedLine::default(),
             );
         }
@@ -253,12 +262,15 @@ mod layout_cache_tests {
         assert!(
             cache.lines.contains_key(&LineLayoutKey::new(
                 &format!("line{}", LAYOUT_CACHE_CAPACITY + 999),
-                0
+                0,
+                &[]
             )),
             "最近插入行必须保留"
         );
         assert!(
-            !cache.lines.contains_key(&LineLayoutKey::new("line0", 0)),
+            !cache
+                .lines
+                .contains_key(&LineLayoutKey::new("line0", 0, &[])),
             "最旧行必须淘汰"
         );
     }

@@ -87,9 +87,20 @@ impl DiffRowProjection {
         total_raw: usize,
         hidden: Vec<Range<usize>>,
     ) -> Self {
-        let mut blocks = Vec::with_capacity(placeholders.anchors().len());
-        let mut cumulative = 0usize;
+        // 锚点不得超过当前正文行数；越界旧锚点夹到末尾并合并到同一占位块。
+        let mut anchors: Vec<(usize, u32)> = Vec::new();
         for &(anchor, count) in placeholders.anchors() {
+            let anchor = anchor.min(total_raw);
+            match anchors.last_mut() {
+                Some((last, last_count)) if *last == anchor => {
+                    *last_count = last_count.saturating_add(count);
+                }
+                _ => anchors.push((anchor, count)),
+            }
+        }
+        let mut blocks = Vec::with_capacity(anchors.len());
+        let mut cumulative = 0usize;
+        for (anchor, count) in anchors {
             let base = visible_before_raw(anchor, &hidden) + cumulative;
             blocks.push((base, count, anchor));
             cumulative += count as usize;
@@ -105,6 +116,14 @@ impl DiffRowProjection {
 
     pub(super) fn total_visual(&self) -> usize {
         self.total_visual
+    }
+
+    pub(super) fn total_raw(&self) -> usize {
+        self.total_raw
+    }
+
+    pub(super) fn hidden(&self) -> &[Range<usize>] {
+        &self.hidden
     }
 
     /// 视觉行反查：占位行或真实逻辑行；越过末尾返回 None。
@@ -176,12 +195,17 @@ impl DocumentTextView {
         }
     }
 
+    /// 占位投影与语法折叠互斥：唯一谓词同时约束隐藏行、标记与切换入口。
+    pub(super) fn fold_enabled(&self) -> bool {
+        self.diff_placeholders.is_empty()
+    }
+
     pub(super) fn hidden_rows(&self) -> Vec<Range<usize>> {
         let Some(total) = self.raw_row_count() else {
             return Vec::new();
         };
         // Diff 占位投影与语法折叠互斥：对齐行只由 Diff 自身折叠，避免两侧行数漂移。
-        let mut hidden = if self.diff_placeholders.is_empty() {
+        let mut hidden = if self.fold_enabled() {
             self.fold_state.hidden_ranges(
                 self.wrap,
                 self.wrap_index.borrow().as_ref(),
@@ -267,7 +291,7 @@ impl DocumentTextView {
         cx: &mut Context<'_, Self>,
     ) {
         let placeholders = DiffRowPlaceholders::new(anchors);
-        if self.diff_placeholders == placeholders {
+        if self.diff_placeholders == placeholders && self.diff_projection_matches_inputs() {
             return;
         }
         self.diff_placeholders = placeholders;
@@ -278,7 +302,19 @@ impl DocumentTextView {
         cx.notify();
     }
 
-    fn rebuild_diff_projection(&mut self) {
+    /// 投影输入（占位源字段之外的正文行数与折叠区间）是否仍与当前投影一致。
+    fn diff_projection_matches_inputs(&self) -> bool {
+        let total = self.text.len_lines(LineType::LF);
+        if self.diff_placeholders.is_empty() || self.wrap {
+            return self.diff_projection.is_none();
+        }
+        let hidden = self.diff_collapsed_rows(total);
+        self.diff_projection.as_ref().is_some_and(|projection| {
+            projection.total_raw() == total && projection.hidden() == hidden.as_slice()
+        })
+    }
+
+    pub(super) fn rebuild_diff_projection(&mut self) {
         if self.diff_placeholders.is_empty() || self.wrap {
             self.diff_projection = None;
             return;
@@ -307,7 +343,7 @@ impl DocumentTextView {
         ranges: Vec<Range<usize>>,
         cx: &mut Context<'_, Self>,
     ) {
-        if self.diff_collapsed == ranges {
+        if self.diff_collapsed == ranges && self.diff_projection_matches_inputs() {
             return;
         }
         self.diff_collapsed = ranges;
@@ -384,6 +420,29 @@ mod diff_rows_tests {
         assert_eq!(projection.visual_of_raw(3), None);
     }
 
+    /// 旧锚点超出当前正文行数时夹到文末，不得虚构越界逻辑行或产生中间空档。
+    #[test]
+    fn out_of_range_anchors_clamp_to_the_document_end() {
+        let placeholders = DiffRowPlaceholders::new(vec![(5, 2)]);
+        let projection = DiffRowProjection::new(&placeholders, 2, Vec::new());
+        assert_eq!(projection.total_raw(), 2);
+        assert_eq!(projection.total_visual(), 4);
+        assert_eq!(projection.slot(0), Some(DiffVisualSlot::Line(0)));
+        assert_eq!(projection.slot(1), Some(DiffVisualSlot::Line(1)));
+        assert_eq!(projection.slot(2), Some(DiffVisualSlot::Placeholder));
+        assert_eq!(projection.slot(3), Some(DiffVisualSlot::Placeholder));
+        assert_eq!(projection.slot(4), None);
+        assert_eq!(projection.visual_of_raw(2), None);
+
+        let merged = DiffRowPlaceholders::new(vec![(1, 1), (5, 1)]);
+        let projection = DiffRowProjection::new(&merged, 2, Vec::new());
+        assert_eq!(projection.total_visual(), 4);
+        assert_eq!(projection.slot(0), Some(DiffVisualSlot::Line(0)));
+        assert_eq!(projection.slot(1), Some(DiffVisualSlot::Placeholder));
+        assert_eq!(projection.slot(2), Some(DiffVisualSlot::Line(1)));
+        assert_eq!(projection.slot(3), Some(DiffVisualSlot::Placeholder));
+    }
+
     /// 无占位时与普通折叠投影逐行一致。
     #[test]
     fn empty_placeholders_keep_plain_projection() {
@@ -411,10 +470,10 @@ impl DocumentTextView {
         cx: &mut Context<'_, Self>,
     ) {
         decorations.sort_by_key(|decoration| decoration.line);
-        if self.diff_decorations == decorations {
+        if *self.diff_decorations == decorations {
             return;
         }
-        self.diff_decorations = decorations;
+        self.diff_decorations = Rc::new(decorations);
         cx.notify();
     }
 }
@@ -521,7 +580,7 @@ pub(super) fn paint_diff_decorations(
         let Some((_, line)) = &painted.line else {
             continue;
         };
-        let Some(decoration) = decoration_at(&frame.decorations, line.index()) else {
+        let Some(decoration) = decoration_at(frame.decorations.as_slice(), line.index()) else {
             continue;
         };
         let row_y = text_origin.y + line_height * painted.row as f32;

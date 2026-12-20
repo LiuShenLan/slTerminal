@@ -15,6 +15,7 @@ impl DocumentTextView {
         let line = line.min(self.text.len_lines(LineType::LF).saturating_sub(1));
         // 目标行落在折叠区内时先展开，禁止把视口滚到不可见行。
         self.unfold_line(line);
+        let previous = (self.scroll_line, self.scroll_column);
         if self.wrap {
             let row = self.wrap_index.borrow().as_ref().and_then(|index| {
                 let byte = self.text.line_to_byte_idx(line, LineType::LF);
@@ -31,7 +32,9 @@ impl DocumentTextView {
             self.scroll_line = self.visual_row_of_raw(line).unwrap_or(0);
         }
         self.scroll_column = 0;
-        self.persist_view_state();
+        if previous != (self.scroll_line, self.scroll_column) {
+            self.persist_view_state();
+        }
     }
 
     pub(super) fn ensure_cursor_visible(&mut self) {
@@ -82,7 +85,7 @@ impl DocumentTextView {
             };
             let line_start = range.start;
             let Some(column) =
-                map.column_at_rope(self.text.slice(range), self.selection.head - line_start)
+                self.column_at_rope_indexed(raw, range, self.selection.head - line_start)
             else {
                 return;
             };

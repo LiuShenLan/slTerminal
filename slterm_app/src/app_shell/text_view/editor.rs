@@ -1,15 +1,18 @@
 mod brackets;
 mod buttons;
+mod columns;
 mod completion;
 mod construct;
 mod cursor;
 mod diff_sync;
 pub(crate) use self::diff_sync::{DiffLineDecoration, DiffLineKind};
+mod display_schedule;
 mod fold;
 mod goto;
 mod gutter;
 mod input;
 mod navigation;
+mod policy;
 mod render;
 mod scroll;
 mod search;
@@ -40,6 +43,7 @@ use slterm_document::{
 use uuid::Uuid;
 
 use self::diff_sync::{DiffPaintColors, DiffVisualSlot};
+use self::display_schedule::{SharedDisplayBuild, SharedDisplayIndex, schedule_display_index};
 use self::gutter::line_text_runs;
 pub(crate) use self::gutter::{GitMark, GitMarkKind};
 use self::search::{PaintFrame, PaintedRow};
@@ -73,6 +77,9 @@ pub(crate) struct DocumentTextSnapshot {
     pub(crate) revision: u64,
     pub(crate) text_state: TextStateId,
     pub(crate) read_only: bool,
+    pub(crate) manual_read_only: bool,
+    pub(crate) inherently_read_only: bool,
+    pub(crate) encoding: slterm_document::TextEncoding,
 }
 
 impl DocumentTextSnapshot {
@@ -82,6 +89,9 @@ impl DocumentTextSnapshot {
             revision: session.text_revision(),
             text_state: session.current_state(),
             read_only: session.is_read_only(),
+            manual_read_only: session.is_manually_read_only(),
+            inherently_read_only: session.is_inherently_read_only(),
+            encoding: session.encoding().clone(),
         }
     }
 }
@@ -166,6 +176,8 @@ pub(crate) struct DocumentTextView {
     wrap: bool,
     wrap_index: SharedWrapIndex,
     wrap_build: SharedWrapBuild,
+    display_index: SharedDisplayIndex,
+    display_build: SharedDisplayBuild,
     caret_affinity: super::wrap::CaretAffinity,
     wrap_reveal_cursor: bool,
     /// 编辑域固定预留行标槽位；不随瞬态 `git_marks` 显隐变化。
@@ -178,7 +190,7 @@ pub(crate) struct DocumentTextView {
     diff_collapsed: Vec<Range<usize>>,
     diff_placeholders: diff_sync::DiffRowPlaceholders,
     diff_projection: Option<Rc<diff_sync::DiffRowProjection>>,
-    diff_decorations: Vec<diff_sync::DiffLineDecoration>,
+    diff_decorations: Rc<Vec<diff_sync::DiffLineDecoration>>,
     /// 行标点击携带的侧别；固定 HEAD 视图设为 Head，普通编辑器为 Worktree。
     diff_line_side: super::DiffLineSide,
     /// Diff 两侧强制不自动换行；锁定后隐藏换行按钮。
@@ -188,6 +200,7 @@ pub(crate) struct DocumentTextView {
     completion: Option<completion::CompletionState>,
     /// 索引未就绪时待揭示的逻辑行；索引完成后换算为显示行。
     wrap_reveal_line: Option<usize>,
+    bracket_cache: Option<(TextStateId, usize, Vec<usize>)>,
     wheel_remainder: f32,
     mouse_anchor: Option<usize>,
     /// 鼠标指针样式只随命中区域变化；绘制层据此请求 I-beam 或箭头。
@@ -209,6 +222,8 @@ pub(crate) struct DocumentTextView {
     painted_cursors: Rc<RefCell<Vec<(usize, usize)>>>,
     #[cfg(all(test, feature = "gpui-test-support"))]
     painted_line_numbers: Rc<RefCell<Vec<(usize, usize)>>>,
+    #[cfg(all(test, feature = "gpui-test-support"))]
+    painted_fold_markers: Rc<RefCell<Vec<(usize, bool)>>>,
     #[cfg(all(test, feature = "gpui-test-support"))]
     painted_current_line: Rc<RefCell<Option<usize>>>,
     #[cfg(all(test, feature = "gpui-test-support"))]
@@ -275,6 +290,9 @@ impl DocumentTextView {
             revision: self.revision,
             text_state: self.text_state,
             read_only: self.read_only,
+            manual_read_only: self.manual_read_only,
+            inherently_read_only: self.inherently_read_only,
+            encoding: self.encoding.clone(),
         }
     }
 
@@ -415,18 +433,20 @@ impl DocumentTextView {
         self.caret_affinity = super::wrap::CaretAffinity::AfterWrap;
         self.scroll_column = 0;
         self.wrap_reveal_line = None;
+        self.wrap_reveal_cursor = false;
+        self.rebuild_diff_projection();
         if self.wrap {
             // 首次检查点只能使用确定有效的显示行 0，不能混入旧逻辑行。
             self.scroll_line = 0;
             self.wrap_reveal_cursor = true;
+            self.persist_view_state_after_wrap_toggle();
         } else {
-            self.wrap_reveal_cursor = false;
             self.scroll_line = self
                 .text
                 .byte_to_line_idx(self.selection.head, LineType::LF);
             self.ensure_cursor_visible();
+            self.persist_view_state();
         }
-        self.persist_view_state();
         cx.notify();
     }
 
@@ -523,22 +543,31 @@ impl DocumentTextView {
         self.revision = snapshot.revision;
         self.text_state = snapshot.text_state;
         self.read_only = snapshot.read_only;
+        self.manual_read_only = snapshot.manual_read_only;
+        self.inherently_read_only = snapshot.inherently_read_only;
+        self.encoding = snapshot.encoding;
         // 旧差分行号在新 TextStateId 下不再有效，必须等新后台结果重新投影。
         self.git_marks.clear();
         // 行号与 fold query 区间随正文失效：折叠立即展开，等新语法树再建区域。
         self.fold_state.clear_for_change();
-        // 旧正文行号不再对应新正文，Diff 折叠区间随正文失效。
+        // 旧正文行号不再对应新正文，Diff 折叠区间与装饰随正文失效。
         self.diff_collapsed.clear();
+        self.diff_decorations = Rc::new(Vec::new());
+        self.rebuild_diff_projection();
         self.completion = None;
         self.mouse_anchor = None;
         self.caret_affinity = super::wrap::CaretAffinity::AfterWrap;
         self.wrap_reveal_line = None;
+        self.wrap_reveal_cursor = false;
+        self.bracket_cache = None;
         self.invalidate_wrap_index();
         let previous_scroll_line = self.scroll_line;
         if !self.wrap {
-            self.scroll_line = self
-                .scroll_line
-                .min(self.text.len_lines(LineType::LF).saturating_sub(1));
+            let max_row = self
+                .display_row_count()
+                .unwrap_or_else(|| self.text.len_lines(LineType::LF).max(1))
+                .saturating_sub(1);
+            self.scroll_line = self.scroll_line.min(max_row);
         }
         if self.scroll_line != previous_scroll_line {
             self.persist_view_state();
@@ -549,9 +578,13 @@ impl DocumentTextView {
 
     /// 编辑可能把相邻字符合并为一个字素；最终正文决定可用的瞬态边界。
     fn reconcile_transient_ranges(&mut self) {
-        let selection = self.selection;
+        let len = self.text.len();
+        let selection = TextSelection {
+            anchor: self.selection.anchor.min(len),
+            head: self.selection.head.min(len),
+        };
         self.selection = if selection.anchor == selection.head {
-            let cursor = rope_ceil_grapheme_boundary(&self.text, selection.head).unwrap_or(0);
+            let cursor = rope_ceil_grapheme_boundary(&self.text, selection.head).unwrap_or(len);
             TextSelection {
                 anchor: cursor,
                 head: cursor,
@@ -559,7 +592,7 @@ impl DocumentTextView {
         } else {
             let range = selection.range();
             let start = rope_floor_grapheme_boundary(&self.text, range.start).unwrap_or(0);
-            let end = rope_ceil_grapheme_boundary(&self.text, range.end).unwrap_or(self.text.len());
+            let end = rope_ceil_grapheme_boundary(&self.text, range.end).unwrap_or(len);
             if selection.anchor > selection.head {
                 TextSelection {
                     anchor: end,
@@ -573,10 +606,11 @@ impl DocumentTextView {
             }
         };
         self.marked_range = self.marked_range.clone().and_then(|marked| {
-            let start = rope_floor_grapheme_boundary(&self.text, marked.start)?;
-            let end = rope_ceil_grapheme_boundary(&self.text, marked.end)?;
+            let start = rope_floor_grapheme_boundary(&self.text, marked.start.min(len))?;
+            let end = rope_ceil_grapheme_boundary(&self.text, marked.end.min(len))?;
             (start <= end).then_some(start..end)
         });
+        self.debug_assert_selection_valid();
     }
 
     fn replace(
@@ -673,6 +707,11 @@ impl DocumentTextView {
                 MergePolicy::Adjacent
             }
         });
+        // IME 组合开始即取消在途拖拽并关闭过期补全，原样提交路径同样适用。
+        if mark || self.marked_range.is_some() {
+            self.mouse_anchor = None;
+            self.completion = None;
+        }
         let transaction = EditTransaction {
             expected_text: None,
             document_id: self.document_id,
@@ -759,13 +798,11 @@ impl DocumentTextView {
         if self.marked_range.is_some() {
             return;
         }
-        self.selection = TextSelection {
+        self.set_non_drag_selection(TextSelection {
             anchor: 0,
             head: self.text.len(),
-        };
-        self.caret_affinity = super::wrap::CaretAffinity::AfterWrap;
-        self.completion = None;
-        self.preferred_column = None;
+        });
+        self.debug_assert_selection_valid();
         self.reset_cursor_blink(cx);
         cx.notify();
     }
@@ -843,6 +880,7 @@ impl DocumentTextView {
         }
         // 光标进入折叠区域时自动展开，禁止把光标画到不可见行。
         self.unfold_line(self.logical_line_of_byte(position));
+        self.mouse_anchor = None;
         self.completion = None;
         self.preferred_column = None;
         self.ensure_cursor_visible();
@@ -885,92 +923,6 @@ impl DocumentTextView {
         self.move_to(if end { range.end } else { range.start }, select, cx);
     }
 
-    fn move_vertical(&mut self, down: bool, select: bool, cx: &mut Context<'_, Self>) {
-        if self.marked_range.is_some() {
-            return;
-        }
-        // 补全弹层打开时上下键只导航候选。
-        if self.completion.is_some() {
-            if self.move_completion(down) {
-                cx.notify();
-            }
-            return;
-        }
-        let hidden = self.hidden_rows();
-        if self.wrap {
-            let Some(current) = self.wrap_position(self.selection.head) else {
-                return;
-            };
-            let Some(total_raw) = self.raw_row_count() else {
-                return;
-            };
-            let target_raw = if down {
-                fold::next_visible_raw(current.row, &hidden)
-            } else {
-                fold::previous_visible_raw(current.row, &hidden)
-            };
-            let Some(target_raw) = target_raw.filter(|row| *row < total_raw) else {
-                return;
-            };
-            if fold::visible_row(target_raw, &hidden).is_none() {
-                return;
-            }
-            let preferred = self.preferred_column.unwrap_or(current.column);
-            let target = self.wrap_index.borrow().as_ref().and_then(|index| {
-                index.byte_at_with_affinity(DisplayPosition {
-                    row: target_raw,
-                    column: preferred,
-                })
-            });
-            let Some(target) = target else {
-                return;
-            };
-            self.move_to_affined(target.byte, target.affinity, select, cx);
-            self.preferred_column = Some(preferred);
-            return;
-        }
-        let map = DisplayMap::new(4);
-        let source = RopeTextSource::new(&self.text, map);
-        let row = self.logical_line_of_byte(self.selection.head);
-        let total_raw = self.text.len_lines(LineType::LF);
-        let target_row = if down {
-            fold::next_visible_raw(row, &hidden)
-        } else {
-            fold::previous_visible_raw(row, &hidden)
-        };
-        let Some(target_row) = target_row.filter(|row| *row < total_raw) else {
-            return;
-        };
-        if fold::visible_row(target_row, &hidden).is_none() {
-            return;
-        }
-        let Some(current_range) = source.line_byte_range(row) else {
-            return;
-        };
-        let current_column = map.column_at_rope(
-            self.text.slice(current_range),
-            self.selection.head - self.text.line_to_byte_idx(row, LineType::LF),
-        );
-        let preferred = match (self.preferred_column, current_column) {
-            (Some(column), _) => column,
-            (None, Some(column)) => column,
-            (None, None) => return,
-        };
-        let Some(line) = source
-            .visible_line_windows(target_row..target_row + 1, 0..preferred + 1)
-            .into_iter()
-            .next()
-        else {
-            return;
-        };
-        let Some(local) = map.byte_at_column(line.text(), preferred) else {
-            return;
-        };
-        let target = line.byte_range().start + local;
-        self.move_to(target, select, cx);
-        self.preferred_column = Some(preferred);
-    }
-
     fn invalidate_wrap_index(&mut self) {
         *self.wrap_index.borrow_mut() = None;
         *self.wrap_build.borrow_mut() = None;
@@ -991,28 +943,45 @@ impl DocumentTextView {
     }
 
     fn persist_view_state(&mut self) {
+        self.persist_view_state_inner(false);
+    }
+
+    /// wrap 开关本身是显式变更，开启后索引尚未就绪时写入确定的显示行 0。
+    fn persist_view_state_after_wrap_toggle(&mut self) {
+        self.persist_view_state_inner(true);
+    }
+
+    fn persist_view_state_inner(&mut self, allow_pending_wrap: bool) {
         let (Some(states), Some(lease)) = (&self.view_states, &self.view_lease) else {
             return;
         };
-        self.view_state_dirty = true;
-        // 持久位置始终是逻辑行；软换行下由当前索引换算，索引未就绪时只保存确定的行 0。
+        // 索引未就绪不得按逻辑行猜测显示行，避免覆盖恢复位置。
+        if self.wrap && !allow_pending_wrap && self.wrap_index.borrow().is_none() {
+            return;
+        }
+        // 持久位置始终是逻辑行；软换行下由当前索引换算。
         let raw = self.raw_row_of_visible(self.scroll_line).unwrap_or(0);
         let scroll_line = if self.wrap {
-            self.wrap_index
-                .borrow()
-                .as_ref()
-                .and_then(|index| index.logical_line_at_display_row(raw))
-                .unwrap_or(0)
+            if allow_pending_wrap {
+                0
+            } else {
+                self.wrap_index
+                    .borrow()
+                    .as_ref()
+                    .and_then(|index| index.logical_line_at_display_row(raw))
+                    .unwrap_or(0)
+            }
         } else {
             raw.min(self.text.len_lines(LineType::LF).saturating_sub(1))
         };
-        states.checkpoint(
-            lease,
-            EditorViewState::new(scroll_line, self.scroll_column)
-                .with_wrap(self.wrap)
-                .with_language_override(self.language_override)
-                .with_scroll_unit(super::view_state::ScrollUnit::LogicalLine),
-        );
+        let next = EditorViewState::new(scroll_line, self.scroll_column)
+            .with_wrap(self.wrap)
+            .with_language_override(self.language_override)
+            .with_scroll_unit(super::view_state::ScrollUnit::LogicalLine);
+        if states.state(lease.key()) != next {
+            self.view_state_dirty = true;
+        }
+        states.checkpoint(lease, next);
     }
 
     fn byte_for_point(&self, point: Point<Pixels>) -> Option<usize> {
@@ -1048,50 +1017,13 @@ impl DocumentTextView {
             return Some(self.text.len());
         };
         let map = DisplayMap::new(4);
-        let line = RopeTextSource::new(&self.text, map)
-            .visible_line_windows(
-                raw..raw + 1,
-                self.scroll_column..self.scroll_column.saturating_add(metrics.visible_columns()),
-            )
-            .into_iter()
-            .next()?;
+        let line = self.visible_line_window_indexed(
+            raw,
+            self.scroll_column..self.scroll_column.saturating_add(metrics.visible_columns()),
+        )?;
         let target_column = self.scroll_column.saturating_add(viewport_column);
         let local = map.byte_at_column_from(line.text(), target_column, line.display_start())?;
         Some(line.byte_range().start + local)
-    }
-
-    /// 拖拽越过文本内容区底部时夹到文档末尾；点击仍由 `byte_for_point` 拒绝状态栏。
-    /// 行号槽点击：命中有折叠区域的行则切换折叠，否则保持选区不变。
-    fn gutter_mouse_down(&mut self, event: &MouseDownEvent, cx: &mut Context<'_, Self>) -> bool {
-        let Some(metrics) = self.metrics() else {
-            return false;
-        };
-        if event.position.x >= metrics.bounds.origin.x {
-            return false;
-        }
-        let visible_row = self.clamped_scroll_line().saturating_add(
-            ((event.position.y - metrics.bounds.origin.y).max(px(0.0)) / metrics.line_height)
-                .floor() as usize,
-        );
-        let Some(raw) = self.raw_row_of_visible(visible_row) else {
-            return true;
-        };
-        let line = if self.wrap {
-            let logical = {
-                let index = self.wrap_index.borrow();
-                index
-                    .as_ref()
-                    .and_then(|index| index.logical_line_at_display_row(raw))
-            };
-            let Some(logical) = logical else {
-                return true;
-            };
-            logical
-        } else {
-            raw
-        };
-        self.toggle_fold_at_line(line, cx);
-        true
     }
 
     fn mouse_down(
@@ -1242,8 +1174,11 @@ impl DocumentTextView {
         self.fold_state.set_regions(regions);
     }
 
-    /// 折叠或展开光标所在区域；无区域时零副作用。
+    /// 折叠或展开光标所在区域；无区域或占位投影禁用时零副作用。
     fn toggle_fold_at_line(&mut self, line: usize, cx: &mut Context<'_, Self>) {
+        if !self.fold_enabled() {
+            return;
+        }
         if self.fold_state.toggle(line).is_some() {
             self.completion = None;
             cx.notify();
@@ -1251,6 +1186,9 @@ impl DocumentTextView {
     }
 
     fn unfold_line(&mut self, line: usize) -> bool {
+        if !self.fold_enabled() {
+            return false;
+        }
         self.fold_state.unfold_line(line)
     }
 
@@ -1279,9 +1217,13 @@ impl DocumentTextView {
         } else {
             let line = self.logical_line_of_byte(self.selection.head);
             let line_start = self.text.line_to_byte_idx(line, LineType::LF);
-            DisplayMap::new(4).column_at_rope(
-                self.text
-                    .slice(self.text.line_to_byte_idx(line, LineType::LF)..self.text.len()),
+            let line_end = self.text.line_to_byte_idx(
+                (line + 1).min(self.text.len_lines(LineType::LF)),
+                LineType::LF,
+            );
+            self.column_at_rope_indexed(
+                line,
+                line_start..line_end,
                 self.selection.head - line_start,
             )?
         };
@@ -1341,6 +1283,7 @@ impl DocumentTextView {
             merge_policy: MergePolicy::Disallowed,
         };
         let syntax_transaction = transaction.clone();
+        let transformed_selection = transform_selection(self.selection, &transaction.edits);
         let origin = cx.entity().entity_id();
         let Ok(response) = (self.edit_sink)(
             DocumentEditRequest::Edit(transaction, new_state),
@@ -1361,10 +1304,7 @@ impl DocumentTextView {
             );
         }
         self.adopt_snapshot(response.snapshot, cx);
-        self.selection = TextSelection {
-            anchor: selection.start,
-            head: selection.end,
-        };
+        self.selection = transformed_selection;
         self.reconcile_transient_ranges();
         self.preferred_column = None;
         self.ensure_cursor_visible();
@@ -1375,6 +1315,7 @@ impl DocumentTextView {
 
 impl DocumentTextView {
     fn text_canvas(&mut self, cx: &mut Context<'_, Self>) -> gpui::Canvas<PaintFrame> {
+        self.debug_assert_selection_valid();
         if !self.wrap || self.wrap_index.borrow().is_some() {
             // 布局修正只更新运行态；后续显式滚动才会写回新位置。
             self.scroll_line = self.clamped_scroll_line();
@@ -1426,6 +1367,8 @@ impl DocumentTextView {
         let wrap = self.wrap;
         let wrap_index = self.wrap_index.clone();
         let wrap_build = self.wrap_build.clone();
+        let display_index = self.display_index.clone();
+        let display_build = self.display_build.clone();
         let layout = self.layout.clone();
         let layout_cache = self.layout_cache.clone();
         let document_id = self.document_id;
@@ -1449,6 +1392,8 @@ impl DocumentTextView {
         #[cfg(all(test, feature = "gpui-test-support"))]
         let painted_line_numbers = self.painted_line_numbers.clone();
         #[cfg(all(test, feature = "gpui-test-support"))]
+        let painted_fold_markers = self.painted_fold_markers.clone();
+        #[cfg(all(test, feature = "gpui-test-support"))]
         let painted_current_line = self.painted_current_line.clone();
         #[cfg(all(test, feature = "gpui-test-support"))]
         let painted_brackets = self.painted_brackets.clone();
@@ -1464,7 +1409,7 @@ impl DocumentTextView {
             .saturating_add(1) as usize;
         let hidden = self.hidden_rows();
         let projection = self.diff_projection.clone();
-        let decorations = self.diff_decorations.clone();
+        let decorations = Rc::clone(&self.diff_decorations);
         let diff_colors = DiffPaintColors::from_tokens(
             &cx.global::<crate::app_shell::config::Settings>()
                 .editor_theme,
@@ -1476,7 +1421,7 @@ impl DocumentTextView {
             Some(cursor_logical)
         };
         let cursor_visible_row = cursor_raw.and_then(|raw| self.visual_row_of_raw(raw));
-        let fold_visible_rows = if show_line_numbers {
+        let fold_visible_rows = if show_line_numbers && self.fold_enabled() {
             let index = self.wrap_index.borrow();
             self.fold_state
                 .regions()
@@ -1502,9 +1447,7 @@ impl DocumentTextView {
         } else {
             Vec::new()
         };
-        let bracket_bytes = brackets::matching_bracket(&self.text, cursor)
-            .map(|(open, close)| vec![open, close])
-            .unwrap_or_default();
+        let bracket_bytes = self.cached_bracket_bytes();
         let paint_font = font.clone();
         canvas(
             move |bounds, window, cx| {
@@ -1566,6 +1509,7 @@ impl DocumentTextView {
                 {
                     painted_lines.borrow_mut().clear();
                     painted_line_numbers.borrow_mut().clear();
+                    painted_fold_markers.borrow_mut().clear();
                     painted_brackets.borrow_mut().clear();
                     *painted_current_line.borrow_mut() = None;
                 }
@@ -1598,7 +1542,7 @@ impl DocumentTextView {
                         lines: Vec::new(),
                         selection,
                         cursor,
-                        search_matches: search_matches.clone(),
+                        search_matches: Rc::clone(&search_matches),
                         active_match: active_match.clone(),
                         layout: metrics,
                         wrap,
@@ -1617,9 +1561,14 @@ impl DocumentTextView {
                 } else {
                     text.len_lines(LineType::LF)
                 };
-                let source = RopeTextSource::new(&text, map);
+                let columns_index = display_index.borrow();
+                let columns_ref = columns_index
+                    .as_ref()
+                    .filter(|index| index.matches(text_state));
+                let source = RopeTextSource::new_with_columns(&text, map, columns_ref);
                 let mut visible_lines = Vec::new();
                 let mut line_numbers = Vec::new();
+                let mut has_long_visible_line = false;
                 for offset in 0..count {
                     let visual_row = scroll_line.saturating_add(offset);
                     let raw = match &projection {
@@ -1644,6 +1593,12 @@ impl DocumentTextView {
                     if raw >= total_raw {
                         break;
                     }
+                    if !wrap
+                        && !has_long_visible_line
+                        && super::display_index::line_needs_display_index(&text, raw)
+                    {
+                        has_long_visible_line = true;
+                    }
                     let line = if wrap {
                         index
                             .as_ref()
@@ -1661,21 +1616,28 @@ impl DocumentTextView {
                     let Some(line) = line else {
                         continue;
                     };
-                    if show_line_numbers && line.display_start() == 0 {
+                    let is_line_start = if wrap {
+                        line.display_start() == 0
+                    } else {
+                        true
+                    };
+                    if show_line_numbers && is_line_start {
                         line_numbers.push((offset, line.index() + 1));
                     }
                     #[cfg(all(test, feature = "gpui-test-support"))]
                     painted_lines.borrow_mut().push(line.text().to_owned());
-                    let layout_key = LineLayoutKey::new(line.text(), line.display_start());
-                    let shaped = cache.get(&layout_key).unwrap_or_else(|| {
-                        let spans = syntax
-                            .as_ref()
-                            .map(|syntax| {
-                                syntax
-                                    .borrow()
-                                    .highlight_line(&text, line.byte_range(), revision)
-                            })
-                            .unwrap_or_default();
+                    let spans = syntax
+                        .as_ref()
+                        .map(|syntax| {
+                            syntax
+                                .borrow()
+                                .highlight_line(&text, line.byte_range(), revision)
+                        })
+                        .unwrap_or_default();
+                    let layout_key = LineLayoutKey::new(line.text(), line.display_start(), &spans);
+                    let shaped = if let Some(shaped) = cache.get(&layout_key) {
+                        shaped
+                    } else {
                         let runs = line_text_runs(&line, spans, &font, foreground, &syntax_colors);
                         #[cfg(all(test, feature = "gpui-test-support"))]
                         painted_syntax
@@ -1689,17 +1651,30 @@ impl DocumentTextView {
                         );
                         cache.insert(layout_key, shaped.clone());
                         shaped
-                    });
+                    };
                     visible_lines.push(PaintedRow {
                         row: offset,
                         line: Some((shaped, line)),
                     });
+                }
+                if has_long_visible_line {
+                    schedule_display_index(
+                        text.clone(),
+                        text_state,
+                        display_index.clone(),
+                        display_build.clone(),
+                        wrap_view.clone(),
+                        cx,
+                    );
                 }
                 #[cfg(all(test, feature = "gpui-test-support"))]
                 {
                     painted_line_numbers
                         .borrow_mut()
                         .extend(line_numbers.iter().copied());
+                    painted_fold_markers
+                        .borrow_mut()
+                        .extend(fold_markers.iter().copied());
                     if current_row.is_some() {
                         *painted_current_line.borrow_mut() = Some(cursor_logical);
                     }
@@ -1711,8 +1686,8 @@ impl DocumentTextView {
                     lines: visible_lines,
                     selection,
                     cursor,
-                    search_matches,
-                    active_match,
+                    search_matches: Rc::clone(&search_matches),
+                    active_match: active_match.clone(),
                     layout: metrics,
                     wrap,
                     cursor_after_wrap,
@@ -1721,7 +1696,7 @@ impl DocumentTextView {
                     fold_markers,
                     current_row,
                     bracket_bytes,
-                    decorations,
+                    decorations: Rc::clone(&decorations),
                     diff_colors,
                 }
             },

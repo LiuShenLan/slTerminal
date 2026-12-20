@@ -54,9 +54,11 @@ pub(super) fn schedule_wrap_index(
             }
             *view.wrap_index.borrow_mut() = Some(index);
             *completed_build.borrow_mut() = None;
-            if let Some(line) = view.wrap_reveal_line.take() {
+            let reveal_line = view.wrap_reveal_line.take();
+            let reveal_cursor = std::mem::take(&mut view.wrap_reveal_cursor);
+            if let Some(line) = reveal_line {
                 view.reveal_logical_line(line);
-            } else if std::mem::take(&mut view.wrap_reveal_cursor) {
+            } else if reveal_cursor {
                 view.ensure_cursor_visible();
             }
             cx.notify();

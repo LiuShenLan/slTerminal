@@ -6,6 +6,7 @@ use ropey::{LineType, Rope};
 use slterm_document::{DocumentId, DocumentPageCache, PageKey, PagedLineIndex, PagedSource};
 use unicode_segmentation::{GraphemeCursor, GraphemeIncomplete};
 
+use super::display_index::DisplayColumnIndex;
 use super::metrics::DisplayMap;
 
 /// 视图瞬态选区；坐标始终是解码正文的全局 UTF-8 字素边界。
@@ -97,11 +98,28 @@ pub(crate) trait TextSource {
 pub(crate) struct RopeTextSource<'a> {
     text: &'a Rope,
     display: DisplayMap,
+    columns: Option<&'a DisplayColumnIndex>,
 }
 
 impl<'a> RopeTextSource<'a> {
     pub(crate) const fn new(text: &'a Rope, display: DisplayMap) -> Self {
-        Self { text, display }
+        Self {
+            text,
+            display,
+            columns: None,
+        }
+    }
+
+    pub(crate) const fn new_with_columns(
+        text: &'a Rope,
+        display: DisplayMap,
+        columns: Option<&'a DisplayColumnIndex>,
+    ) -> Self {
+        Self {
+            text,
+            display,
+            columns,
+        }
     }
 
     /// 读取行内容的全局字节范围，不物化行文本，也不含 LF／CRLF。
@@ -129,7 +147,8 @@ impl<'a> RopeTextSource<'a> {
         let start = lines.start.min(line_count);
         let end = lines.end.min(line_count).max(start);
         (start..end)
-            .map(|index| {
+            .map(|index_value| {
+                let index = index_value;
                 let line = self.text.line(index, LineType::LF);
                 let line_start = self.text.line_to_byte_idx(index, LineType::LF);
                 let has_newline = line.len() > 0 && line.byte(line.len() - 1) == b'\n';
@@ -138,8 +157,12 @@ impl<'a> RopeTextSource<'a> {
                     content_len -= 1;
                 }
                 let content = line.slice(..content_len);
-                let (visible, display_start) =
-                    self.display.visible_window(content, columns.clone());
+                let (visible, display_start) = match self.columns {
+                    Some(index) => {
+                        index.visible_window(index_value, content, columns.clone(), &self.display)
+                    }
+                    None => self.display.visible_window(content, columns.clone()),
+                };
                 let text = content.slice(visible.clone()).to_string();
                 VisibleLine {
                     index,

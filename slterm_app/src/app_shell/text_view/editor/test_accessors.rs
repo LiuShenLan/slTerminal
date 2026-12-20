@@ -26,6 +26,31 @@ impl DocumentTextView {
         self.wrap
     }
 
+    pub(crate) fn wrap_reveal_flags_for_test(&self) -> (Option<usize>, bool) {
+        (self.wrap_reveal_line, self.wrap_reveal_cursor)
+    }
+
+    pub(crate) fn mouse_anchor_for_test(&self) -> Option<usize> {
+        self.mouse_anchor
+    }
+
+    pub(crate) fn metadata_for_test(&self) -> (bool, bool, bool, slterm_document::TextEncoding) {
+        (
+            self.read_only,
+            self.manual_read_only,
+            self.inherently_read_only,
+            self.encoding.clone(),
+        )
+    }
+
+    pub(crate) fn reset_bracket_scan_count_for_test() {
+        brackets::reset_scan_count_for_test();
+    }
+
+    pub(crate) fn take_bracket_scan_count_for_test() -> usize {
+        brackets::take_scan_count_for_test()
+    }
+
     pub(crate) fn wrap_locked_for_test(&self) -> bool {
         self.wrap_locked
     }
@@ -52,6 +77,10 @@ impl DocumentTextView {
 
     pub(crate) fn painted_line_numbers_for_test(&self) -> Vec<(usize, usize)> {
         self.painted_line_numbers.borrow().clone()
+    }
+
+    pub(crate) fn painted_fold_markers_for_test(&self) -> Vec<(usize, bool)> {
+        self.painted_fold_markers.borrow().clone()
     }
 
     pub(crate) fn painted_current_line_for_test(&self) -> Option<usize> {

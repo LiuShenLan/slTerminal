@@ -14,6 +14,7 @@ use gpui::{
 use gpui_component::{ActiveTheme as _, v_flex};
 use slterm_document::NORMAL_EDIT_LIMIT_BYTES;
 
+use super::super::metrics::rope_is_grapheme_boundary;
 use super::DocumentTextView;
 
 const MAX_CANDIDATES: usize = 100;
@@ -24,6 +25,7 @@ pub(super) struct CompletionState {
     selected: usize,
     /// 被替换的当前词前缀；接受后插入候选。
     prefix: Range<usize>,
+    prefix_text: String,
 }
 
 fn is_identifier_char(character: char) -> bool {
@@ -120,12 +122,20 @@ impl DocumentTextView {
             cx.notify();
             return;
         };
+        if !rope_is_grapheme_boundary(&self.text, prefix.start)
+            || !rope_is_grapheme_boundary(&self.text, prefix.end)
+        {
+            self.completion = None;
+            cx.notify();
+            return;
+        }
         let text = self.text.slice(prefix.clone()).to_string();
         let candidates = collect_candidates(&self.text, &text, prefix.clone());
         self.completion = (!candidates.is_empty()).then_some(CompletionState {
             candidates,
             selected: 0,
             prefix,
+            prefix_text: text,
         });
         cx.notify();
     }
@@ -156,6 +166,24 @@ impl DocumentTextView {
             return false;
         };
         let prefix = completion.prefix.clone();
+        let prefix_text = completion.prefix_text.clone();
+        // 接受前复核前缀文本与位置仍紧贴当前折叠光标且仍是当前标识符前缀。
+        let valid = self.marked_range.is_none()
+            && self.selection.anchor == self.selection.head
+            && prefix.end == self.selection.head
+            && rope_is_grapheme_boundary(&self.text, prefix.start)
+            && rope_is_grapheme_boundary(&self.text, prefix.end)
+            && self
+                .text
+                .slice(prefix.clone())
+                .chars()
+                .eq(prefix_text.chars())
+            && word_prefix(&self.text, self.selection.head).as_ref() == Some(&prefix);
+        if !valid {
+            self.completion = None;
+            cx.notify();
+            return false;
+        }
         self.completion = None;
         self.edit_by_keyboard(prefix, &candidate, cx);
         true

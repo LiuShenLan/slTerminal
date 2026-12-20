@@ -54,6 +54,9 @@ impl DocumentTextView {
 
     /// 解析并跳转；非法输入只显示提示，越界夹取后说明 1..=max。
     pub(super) fn commit_goto(&mut self, cx: &mut Context<'_, Self>) {
+        if self.marked_range.is_some() {
+            return;
+        }
         let Some(goto) = &self.goto else {
             return;
         };
@@ -78,13 +81,11 @@ impl DocumentTextView {
         self.unfold_line(line.saturating_sub(1));
         self.reveal_logical_line(line.saturating_sub(1));
         let byte = self.text.line_to_byte_idx(line - 1, LineType::LF);
-        self.selection = TextSelection {
+        self.set_non_drag_selection(TextSelection {
             anchor: byte,
             head: byte,
-        };
-        self.preferred_column = None;
-        self.caret_affinity = super::super::wrap::CaretAffinity::AfterWrap;
-        self.completion = None;
+        });
+        self.debug_assert_selection_valid();
         self.ensure_cursor_visible();
         let message = clamped.then(|| {
             language.format(

@@ -707,7 +707,13 @@ impl EditorViewStateStore {
                 }
                 StoredDocumentViewState::Diff(next)
             }
-            _ => StoredDocumentViewState::Editor(state),
+            _ => {
+                if self.state(lease.key()) == state {
+                    // 未编辑恢复态与无实际变化的滚动不产生写盘。
+                    return;
+                }
+                StoredDocumentViewState::Editor(state)
+            }
         };
         self.checkpoint_state(lease, state);
     }
@@ -1141,6 +1147,25 @@ mod tests {
         let final_states = store.final_states();
         assert_eq!(final_states.len(), 1);
         assert_eq!(final_states[0].0, diff_key);
+    }
+
+    #[test]
+    fn no_op_editor_checkpoint_does_not_dirty_or_write() {
+        let registry =
+            std::sync::Arc::new(ViewStateRegistry::new(&document_view_state_schemas()).unwrap());
+        let store = EditorViewStateStore::new(registry, None);
+        let lease = store.lease(&key());
+        store.checkpoint(&lease, EditorViewState::default());
+        assert!(store.final_states().is_empty(), "启动默认态不得回写");
+        let restored = EditorViewState::new(2, 0).with_wrap(true);
+        store.restore(key(), restored);
+        store.checkpoint(&lease, restored);
+        assert!(
+            store.final_states().is_empty(),
+            "未编辑恢复态不得因无变化检查点进入写盘"
+        );
+        store.checkpoint(&lease, restored.with_wrap(false));
+        assert_eq!(store.final_states().len(), 1, "实际变化必须写盘");
     }
 
     #[test]

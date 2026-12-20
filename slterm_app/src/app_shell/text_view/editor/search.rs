@@ -4,6 +4,7 @@
 //! 回执按文档、revision 与代次对账，迟到结果不得覆盖新正文。
 
 use std::ops::Range;
+use std::rc::Rc;
 use std::sync::mpsc::{SyncSender, sync_channel};
 
 use gpui::{
@@ -46,7 +47,7 @@ pub(super) struct PaintFrame {
     pub(super) lines: Vec<PaintedRow>,
     pub(super) selection: Range<usize>,
     pub(super) cursor: usize,
-    pub(super) search_matches: Vec<Range<usize>>,
+    pub(super) search_matches: Rc<Vec<Range<usize>>>,
     pub(super) active_match: Option<Range<usize>>,
     pub(super) layout: LayoutMetrics,
     pub(super) wrap: bool,
@@ -61,7 +62,7 @@ pub(super) struct PaintFrame {
     /// 命中的一对括号字节位置；只绘制仍可见的字符。
     pub(super) bracket_bytes: Vec<usize>,
     /// Diff 按侧行装饰与三层背景色。
-    pub(super) decorations: Vec<DiffLineDecoration>,
+    pub(super) decorations: Rc<Vec<DiffLineDecoration>>,
     pub(super) diff_colors: DiffPaintColors,
 }
 
@@ -156,18 +157,28 @@ enum SearchReply {
     Failed,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ReplaceStamp {
+    generation: u64,
+    revision: u64,
+    query: String,
+    replacement: String,
+    options: SearchOptions,
+}
+
 /// 查找栏全部瞬态：查询、选项、匹配、当前项与确认态都不进入 ViewState。
 pub(super) struct EditorSearchState {
     find_input: Entity<InputState>,
     replace_input: Entity<InputState>,
     options: SearchOptions,
-    matches: Vec<Range<usize>>,
+    matches: Rc<Vec<Range<usize>>>,
     active: Option<usize>,
     error: Option<EditorSearchError>,
     /// 后台扫描在途；计数显示为省略号并提供显式取消。
     pending: bool,
     confirm_replace_all: bool,
     generation: u64,
+    replace_generation: u64,
     task: Option<Task<()>>,
     cancel: Option<SyncSender<()>>,
     replace_task: Option<Task<()>>,
@@ -215,6 +226,9 @@ impl DocumentTextView {
                     && let Some(search) = &mut view.search
                 {
                     search.confirm_replace_all = false;
+                    search.replace_generation = search.replace_generation.wrapping_add(1);
+                    search.replace_task = None;
+                    search.replace_cancel = None;
                     cx.notify();
                 }
             },
@@ -224,12 +238,13 @@ impl DocumentTextView {
             find_input,
             replace_input,
             options: SearchOptions::default(),
-            matches: Vec::new(),
+            matches: Rc::new(Vec::new()),
             active: None,
             error: None,
             pending: false,
             confirm_replace_all: false,
             generation: 0,
+            replace_generation: 0,
             task: None,
             cancel: None,
             replace_task: None,
@@ -259,13 +274,14 @@ impl DocumentTextView {
         let options = search.options;
         search.generation = search.generation.wrapping_add(1);
         let generation = search.generation;
-        search.matches.clear();
+        Rc::make_mut(&mut search.matches).clear();
         search.active = None;
         search.error = None;
         search.pending = false;
         search.confirm_replace_all = false;
         search.task = None;
         search.cancel = None;
+        search.replace_generation = search.replace_generation.wrapping_add(1);
         search.replace_task = None;
         search.replace_cancel = None;
         if query.is_empty() {
@@ -351,20 +367,22 @@ impl DocumentTextView {
             search.pending = false;
             match reply {
                 SearchReply::Matches(matches) => {
-                    search.matches = matches
-                        .into_iter()
-                        .filter(|matched| matched.end <= self.text.len())
-                        .collect();
+                    search.matches = Rc::new(
+                        matches
+                            .into_iter()
+                            .filter(|matched| matched.end <= self.text.len())
+                            .collect(),
+                    );
                     search.active = (!search.matches.is_empty()).then_some(0);
                     search.error = None;
                 }
                 SearchReply::InvalidPattern => {
-                    search.matches.clear();
+                    Rc::make_mut(&mut search.matches).clear();
                     search.active = None;
                     search.error = Some(EditorSearchError::InvalidPattern);
                 }
                 SearchReply::Failed => {
-                    search.matches.clear();
+                    Rc::make_mut(&mut search.matches).clear();
                     search.active = None;
                     search.error = Some(EditorSearchError::SearchFailed);
                 }
@@ -402,15 +420,16 @@ impl DocumentTextView {
 
     /// 当前匹配只经现有选区与滚动机制进入视口，不写任何持久状态。
     fn select_search_match(&mut self, range: Range<usize>, cx: &mut Context<'_, Self>) {
-        if range.start > range.end || range.end > self.text.len() {
+        // 组合期间导航不得改变选区。
+        if self.marked_range.is_some() || range.start > range.end || range.end > self.text.len() {
             return;
         }
-        self.selection = TextSelection {
+        self.set_non_drag_selection(TextSelection {
             anchor: range.start,
             head: range.end,
-        };
-        self.caret_affinity = super::super::wrap::CaretAffinity::AfterWrap;
-        self.preferred_column = None;
+        });
+        // 字素合并/搜索切在字素内部时吸附到完整字素边界。
+        self.reconcile_transient_ranges();
         self.ensure_cursor_visible();
         cx.notify();
     }
@@ -419,10 +438,13 @@ impl DocumentTextView {
     pub(super) fn cancel_search(&mut self, cx: &mut Context<'_, Self>) {
         if let Some(search) = &mut self.search {
             search.generation = search.generation.wrapping_add(1);
+            search.replace_generation = search.replace_generation.wrapping_add(1);
             search.task = None;
             search.cancel = None;
+            search.replace_task = None;
+            search.replace_cancel = None;
             search.pending = false;
-            search.matches.clear();
+            Rc::make_mut(&mut search.matches).clear();
             search.active = None;
             search.error = None;
             search.confirm_replace_all = false;
@@ -472,9 +494,18 @@ impl DocumentTextView {
         let replacement = search.replace_input.read(cx).value().to_string();
         let options = search.options;
         search.confirm_replace_all = false;
+        search.replace_generation = search.replace_generation.wrapping_add(1);
+        let replace_generation = search.replace_generation;
         search.replace_task = None;
         search.replace_cancel = None;
         let revision = self.revision;
+        let stamp = ReplaceStamp {
+            generation: replace_generation,
+            revision,
+            query: query.clone(),
+            replacement: replacement.clone(),
+            options,
+        };
         let request = DocumentReplaceRequest::for_editable_match(
             self.document_id,
             revision,
@@ -491,7 +522,7 @@ impl DocumentTextView {
                 .spawn(async move { request.plan_cancellable(&cancellation) })
                 .await;
             let _ = this.update(cx, |view, cx| {
-                view.accept_replace_reply(revision, result, cx);
+                view.accept_replace_reply(stamp, result, cx);
             });
         });
         if let Some(search) = self.search.as_mut() {
@@ -524,9 +555,18 @@ impl DocumentTextView {
         }
         let replacement = search.replace_input.read(cx).value().to_string();
         let options = search.options;
+        search.replace_generation = search.replace_generation.wrapping_add(1);
+        let replace_generation = search.replace_generation;
         search.replace_task = None;
         search.replace_cancel = None;
         let revision = self.revision;
+        let stamp = ReplaceStamp {
+            generation: replace_generation,
+            revision,
+            query: query.clone(),
+            replacement: replacement.clone(),
+            options,
+        };
         let request = DocumentReplaceRequest::for_editable_snapshot(
             self.document_id,
             revision,
@@ -542,7 +582,7 @@ impl DocumentTextView {
                 .spawn(async move { request.plan_cancellable(&cancellation) })
                 .await;
             let _ = this.update(cx, |view, cx| {
-                view.accept_replace_reply(revision, result, cx);
+                view.accept_replace_reply(stamp, result, cx);
             });
         });
         if let Some(search) = self.search.as_mut() {
@@ -554,11 +594,24 @@ impl DocumentTextView {
 
     fn accept_replace_reply(
         &mut self,
-        revision: u64,
+        stamp: ReplaceStamp,
         result: Result<DocumentReplacement, ReplacePlanError>,
         cx: &mut Context<'_, Self>,
     ) {
-        if revision != self.revision || self.read_only {
+        let stale = {
+            let Some(search) = &self.search else {
+                return;
+            };
+            if search.replace_generation != stamp.generation {
+                return;
+            }
+            stamp.revision != self.revision
+                || self.read_only
+                || search.find_input.read(cx).value() != stamp.query
+                || search.replace_input.read(cx).value() != stamp.replacement
+                || search.options != stamp.options
+        };
+        if stale {
             if let Some(search) = &mut self.search {
                 search.replace_task = None;
                 search.replace_cancel = None;
@@ -649,16 +702,16 @@ impl DocumentTextView {
     }
 
     /// 绘制阶段只读取当前匹配投影，不重新扫描正文。
-    pub(super) fn search_paint_ranges(&self) -> (Vec<Range<usize>>, Option<Range<usize>>) {
+    pub(super) fn search_paint_ranges(&self) -> (Rc<Vec<Range<usize>>>, Option<Range<usize>>) {
         match &self.search {
             Some(search) => (
-                search.matches.clone(),
+                Rc::clone(&search.matches),
                 search
                     .active
                     .and_then(|active| search.matches.get(active))
                     .cloned(),
             ),
-            None => (Vec::new(), None),
+            None => (Rc::new(Vec::new()), None),
         }
     }
 
@@ -856,7 +909,15 @@ impl DocumentTextView {
 #[cfg(all(test, feature = "gpui-test-support"))]
 impl DocumentTextView {
     pub(super) fn search_matches_for_test(&self) -> Option<Vec<Range<usize>>> {
-        self.search.as_ref().map(|search| search.matches.clone())
+        self.search
+            .as_ref()
+            .map(|search| search.matches.as_ref().clone())
+    }
+
+    pub(super) fn search_replace_input_for_test(&self) -> Option<Entity<InputState>> {
+        self.search
+            .as_ref()
+            .map(|search| search.replace_input.clone())
     }
 
     pub(super) fn search_active_for_test(&self) -> Option<usize> {
@@ -885,7 +946,7 @@ impl DocumentTextView {
     pub(super) fn mark_search_pending_for_test(&mut self) {
         if let Some(search) = &mut self.search {
             search.pending = true;
-            search.matches = std::iter::once(0..1).collect();
+            search.matches = Rc::new(std::iter::once(0..1).collect());
             search.active = Some(0);
         }
     }

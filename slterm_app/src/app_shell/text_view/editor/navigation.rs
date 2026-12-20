@@ -7,8 +7,13 @@ use gpui_component::RopeExt as _;
 use ropey::LineType;
 use slterm_document::MergePolicy;
 
-use super::super::metrics::{rope_next_grapheme_boundary, rope_previous_grapheme_boundary};
+use super::super::metrics::{
+    DisplayMap, rope_next_grapheme_boundary, rope_previous_grapheme_boundary,
+};
+use super::super::source::RopeTextSource;
+use super::super::wrap::DisplayPosition;
 use super::DocumentTextView;
+use super::fold;
 
 impl DocumentTextView {
     pub(super) fn insert_newline(&mut self, cx: &mut Context<'_, Self>) {
@@ -151,5 +156,88 @@ impl DocumentTextView {
             }
             _ => None,
         }
+    }
+
+    pub(super) fn move_vertical(&mut self, down: bool, select: bool, cx: &mut Context<'_, Self>) {
+        if self.marked_range.is_some() {
+            return;
+        }
+        // 补全弹层打开时上下键只导航候选。
+        if self.completion.is_some() {
+            if self.move_completion(down) {
+                cx.notify();
+            }
+            return;
+        }
+        let hidden = self.hidden_rows();
+        if self.wrap {
+            let Some(current) = self.wrap_position(self.selection.head) else {
+                return;
+            };
+            let Some(total_raw) = self.raw_row_count() else {
+                return;
+            };
+            let target_raw = if down {
+                fold::next_visible_raw(current.row, &hidden)
+            } else {
+                fold::previous_visible_raw(current.row, &hidden)
+            };
+            let Some(target_raw) = target_raw.filter(|row| *row < total_raw) else {
+                return;
+            };
+            if fold::visible_row(target_raw, &hidden).is_none() {
+                return;
+            }
+            let preferred = self.preferred_column.unwrap_or(current.column);
+            let target = self.wrap_index.borrow().as_ref().and_then(|index| {
+                index.byte_at_with_affinity(DisplayPosition {
+                    row: target_raw,
+                    column: preferred,
+                })
+            });
+            let Some(target) = target else {
+                return;
+            };
+            self.move_to_affined(target.byte, target.affinity, select, cx);
+            self.preferred_column = Some(preferred);
+            return;
+        }
+        let map = DisplayMap::new(4);
+        let source = RopeTextSource::new(&self.text, map);
+        let row = self.logical_line_of_byte(self.selection.head);
+        let total_raw = self.text.len_lines(LineType::LF);
+        let target_row = if down {
+            fold::next_visible_raw(row, &hidden)
+        } else {
+            fold::previous_visible_raw(row, &hidden)
+        };
+        let Some(target_row) = target_row.filter(|row| *row < total_raw) else {
+            return;
+        };
+        if fold::visible_row(target_row, &hidden).is_none() {
+            return;
+        }
+        let Some(current_range) = source.line_byte_range(row) else {
+            return;
+        };
+        let current_column = self.column_at_rope_indexed(
+            row,
+            current_range,
+            self.selection.head - self.text.line_to_byte_idx(row, LineType::LF),
+        );
+        let preferred = match (self.preferred_column, current_column) {
+            (Some(column), _) => column,
+            (None, Some(column)) => column,
+            (None, None) => return,
+        };
+        let Some(line) = self.visible_line_window_indexed(target_row, 0..preferred + 1) else {
+            return;
+        };
+        let Some(local) = map.byte_at_column(line.text(), preferred) else {
+            return;
+        };
+        let target = line.byte_range().start + local;
+        self.move_to(target, select, cx);
+        self.preferred_column = Some(preferred);
     }
 }

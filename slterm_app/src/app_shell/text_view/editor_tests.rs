@@ -21,6 +21,7 @@ include!("editor_tests/search.rs");
 include!("editor_tests/capabilities.rs");
 include!("editor_tests/interaction.rs");
 include!("editor_tests/pointer.rs");
+include!("editor_tests/invariants.rs");
 
 use super::{
     DocumentEditRequest, DocumentEditResponse, DocumentTextSnapshot, DocumentTextView,

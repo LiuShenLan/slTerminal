@@ -126,6 +126,29 @@ pub(crate) fn rope_next_grapheme_boundary(text: &Rope, byte: usize) -> Option<us
 /// 源字节数的该倍数，避免 `usize::MAX` 之类坏记录进入绘制与命中测试。
 pub(crate) const MAX_DISPLAY_COLUMNS_PER_BYTE: usize = 4;
 
+#[cfg(test)]
+thread_local! {
+    static GRAPHEME_SCAN_STEPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+fn record_grapheme_scan_step() {
+    GRAPHEME_SCAN_STEPS.with(|steps| steps.set(steps.get() + 1));
+}
+
+#[cfg(not(test))]
+fn record_grapheme_scan_step() {}
+
+#[cfg(test)]
+pub(crate) fn reset_grapheme_scan_steps() {
+    GRAPHEME_SCAN_STEPS.with(|steps| steps.set(0));
+}
+
+#[cfg(test)]
+pub(crate) fn grapheme_scan_steps() -> usize {
+    GRAPHEME_SCAN_STEPS.with(|steps| steps.get())
+}
+
 /// 单行文本的字素簇与显示列映射；输入不包含内部换行。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct DisplayMap {
@@ -148,6 +171,85 @@ impl DisplayMap {
         })
     }
 
+    /// 常见字素用栈缓冲计算宽度，不为不可见前缀物化堆字符串。
+    fn rope_grapheme_width(&self, grapheme: RopeSlice<'_>, column: usize) -> usize {
+        if grapheme.len() == 1 {
+            let byte = grapheme.byte(0);
+            if byte == b'\t' {
+                return self.tab_width - column % self.tab_width;
+            }
+            if byte.is_ascii() {
+                return usize::from((0x20..0x7f).contains(&byte));
+            }
+        }
+        let mut buffer = [0u8; 64];
+        if grapheme.len() <= buffer.len() {
+            let mut used = 0;
+            for chunk in grapheme.chunks() {
+                let bytes = chunk.as_bytes();
+                buffer[used..used + bytes.len()].copy_from_slice(bytes);
+                used += bytes.len();
+            }
+            let text = std::str::from_utf8(&buffer[..used]).expect("RopeSlice 字素必须是 UTF-8");
+            return self.grapheme_width(text, column);
+        }
+        self.grapheme_width(&grapheme.to_string(), column)
+    }
+
+    /// 从已知字素边界按需逐字素遍历，不在不可见前缀上物化字素文本。
+    pub(crate) fn visit_graphemes_from(
+        &self,
+        text: RopeSlice<'_>,
+        start_byte: usize,
+        start_column: usize,
+        mut visit: impl FnMut(Range<usize>, usize, usize) -> bool,
+    ) {
+        if start_byte >= text.len() {
+            return;
+        }
+        let Some((mut chunk, mut chunk_start)) = text.get_chunk(start_byte) else {
+            return;
+        };
+        let mut cursor = GraphemeCursor::new(start_byte, text.len(), true);
+        let mut column = start_column;
+        let mut start = start_byte;
+        loop {
+            match cursor.next_boundary(chunk, chunk_start) {
+                Ok(Some(end)) => {
+                    let width = self.rope_grapheme_width(text.slice(start..end), column);
+                    record_grapheme_scan_step();
+                    if !visit(start..end, column, width) {
+                        return;
+                    }
+                    column += width;
+                    start = end;
+                }
+                Ok(None) => return,
+                Err(GraphemeIncomplete::NextChunk) => {
+                    let next = chunk_start + chunk.len();
+                    if next >= text.len() {
+                        return;
+                    }
+                    let Some((next_chunk, next_start)) = text.get_chunk(next) else {
+                        return;
+                    };
+                    chunk = next_chunk;
+                    chunk_start = next_start;
+                }
+                Err(GraphemeIncomplete::PreContext(end)) => {
+                    let Some(previous) = end.checked_sub(1) else {
+                        return;
+                    };
+                    let Some((context, context_start)) = text.get_chunk(previous) else {
+                        return;
+                    };
+                    cursor.provide_context(&context[..end - context_start], context_start);
+                }
+                Err(_) => return,
+            }
+        }
+    }
+
     /// 不物化整行地计算字素边界对应的显示列。
     pub(crate) fn column_at_rope(&self, text: RopeSlice<'_>, byte: usize) -> Option<usize> {
         self.column_at_rope_from(text, byte, 0)
@@ -159,43 +261,47 @@ impl DisplayMap {
         byte: usize,
         start_column: usize,
     ) -> Option<usize> {
+        self.column_at_rope_from_with(text, byte, 0, start_column)
+    }
+
+    /// 从检查点继续计算显示列；调用方保证 start_byte 是字素边界且 `<= byte`。
+    pub(crate) fn column_at_rope_from_with(
+        &self,
+        text: RopeSlice<'_>,
+        byte: usize,
+        start_byte: usize,
+        start_column: usize,
+    ) -> Option<usize> {
         if byte > text.len() || !text.is_char_boundary(byte) {
             return None;
         }
-        if byte == 0 {
+        if byte == start_byte {
             return Some(start_column);
         }
-        let mut chunks = text.chunks();
-        let mut chunk = chunks.next()?;
-        let mut chunk_start = 0;
-        let mut cursor = GraphemeCursor::new(0, text.len(), true);
-        let mut column = start_column;
-        let mut start = 0;
-        loop {
-            match cursor.next_boundary(chunk, chunk_start) {
-                Ok(Some(end)) => {
-                    if byte > start && byte < end {
-                        return None;
-                    }
-                    column += self.grapheme_width(&text.slice(start..end).to_string(), column);
-                    start = end;
-                    if byte == end {
-                        return Some(column);
-                    }
-                }
-                Ok(None) => return (byte == text.len()).then_some(column),
-                Err(GraphemeIncomplete::NextChunk) => {
-                    chunk_start += chunk.len();
-                    chunk = chunks.next()?;
-                }
-                Err(GraphemeIncomplete::PreContext(end)) => {
-                    let previous = end.checked_sub(1)?;
-                    let (context, context_start) = text.get_chunk(previous)?;
-                    cursor.provide_context(&context[..end - context_start], context_start);
-                }
-                Err(_) => return None,
-            }
+        if byte < start_byte || start_byte >= text.len() {
+            return None;
         }
+        let mut result = None;
+        let mut end_column = start_column;
+        self.visit_graphemes_from(text, start_byte, start_column, |range, column, width| {
+            end_column = column + width;
+            if byte == range.start {
+                result = Some(column);
+                return false;
+            }
+            if byte == range.end {
+                result = Some(end_column);
+                return false;
+            }
+            if byte > range.start && byte < range.end {
+                return false;
+            }
+            true
+        });
+        if result.is_none() && byte == text.len() {
+            result = Some(end_column);
+        }
+        result
     }
 
     /// 返回与可视列相交的完整字素字节窗口及其实际起始显示列。
@@ -204,65 +310,45 @@ impl DisplayMap {
         text: RopeSlice<'_>,
         columns: Range<usize>,
     ) -> (Range<usize>, usize) {
+        self.visible_window_from(text, columns, 0, 0)
+    }
+
+    /// 从显示列检查点继续截取可见窗口；起点之前的不可见前缀不再扫描。
+    pub(crate) fn visible_window_from(
+        &self,
+        text: RopeSlice<'_>,
+        columns: Range<usize>,
+        start_byte: usize,
+        start_column: usize,
+    ) -> (Range<usize>, usize) {
         if columns.start >= columns.end || text.len() == 0 {
             return (0..0, 0);
         }
-        let mut chunks = text.chunks();
-        let Some(mut chunk) = chunks.next() else {
-            return (0..0, 0);
-        };
-        let mut chunk_start = 0;
-        let mut cursor = GraphemeCursor::new(0, text.len(), true);
-        let mut column = 0;
-        let mut start = 0;
         let mut window = None;
-        loop {
-            match cursor.next_boundary(chunk, chunk_start) {
-                Ok(Some(end)) => {
-                    let grapheme_column = column;
-                    column += self.grapheme_width(&text.slice(start..end).to_string(), column);
-                    if window.is_none() && column > columns.start {
-                        window = Some((start, grapheme_column));
-                    }
-                    if column >= columns.end
-                        && let Some((window_start, display_start)) = window
-                    {
-                        return (window_start..end, display_start);
-                    }
-                    start = end;
-                }
-                Ok(None) => {
-                    return match window {
-                        Some((start, display_start)) => (start..text.len(), display_start),
-                        None => (text.len()..text.len(), column),
-                    };
-                }
-                Err(GraphemeIncomplete::NextChunk) => {
-                    chunk_start += chunk.len();
-                    let Some(next) = chunks.next() else {
-                        return match window {
-                            Some((start, display_start)) => (start..text.len(), display_start),
-                            None => (text.len()..text.len(), column),
-                        };
-                    };
-                    chunk = next;
-                }
-                Err(GraphemeIncomplete::PreContext(end)) => {
-                    let Some(previous) = end.checked_sub(1) else {
-                        return (0..0, 0);
-                    };
-                    let Some((context, context_start)) = text.get_chunk(previous) else {
-                        return (0..0, 0);
-                    };
-                    cursor.provide_context(&context[..end - context_start], context_start);
-                }
-                Err(_) => {
-                    return match window {
-                        Some((start, display_start)) => (start..start, display_start),
-                        None => (0..0, 0),
-                    };
-                }
+        let mut end_column = start_column;
+        let mut finished = None;
+        self.visit_graphemes_from(text, start_byte, start_column, |range, column, width| {
+            end_column = column + width;
+            if window.is_none() && end_column > columns.start {
+                window = Some((range.start, column));
             }
+            if end_column >= columns.end {
+                finished = match window {
+                    Some((window_start, display_start)) => {
+                        Some((window_start..range.end, display_start))
+                    }
+                    None => Some((range.start..range.start, column)),
+                };
+                return false;
+            }
+            true
+        });
+        if let Some(finished) = finished {
+            return finished;
+        }
+        match window {
+            Some((start, display_start)) => (start..text.len(), display_start),
+            None => (text.len()..text.len(), end_column),
         }
     }
 
@@ -297,58 +383,23 @@ impl DisplayMap {
         if start_byte >= text.len() {
             return;
         }
-        let Some((mut chunk, mut chunk_start)) = text.get_chunk(start_byte) else {
-            return;
-        };
-        let mut cursor = GraphemeCursor::new(start_byte, text.len(), true);
-        let mut column = start_column;
-        let mut start = start_byte;
         let mut segment_start = start_byte;
         let mut segment_display_start = start_column;
-        loop {
-            match cursor.next_boundary(chunk, chunk_start) {
-                Ok(Some(end)) => {
-                    let grapheme = text.slice(start..end).to_string();
-                    let width = self.grapheme_width(&grapheme, column);
-                    let segment_columns = column - segment_display_start;
-                    if start > segment_start && width > max_columns.saturating_sub(segment_columns)
-                    {
-                        if !visit(segment_start..start, segment_display_start) {
-                            return;
-                        }
-                        segment_start = start;
-                        segment_display_start = column;
-                    }
-                    column += width;
-                    start = end;
+        let mut stopped = false;
+        self.visit_graphemes_from(text, start_byte, start_column, |range, column, width| {
+            let segment_columns = column - segment_display_start;
+            if range.start > segment_start && width > max_columns.saturating_sub(segment_columns) {
+                if !visit(segment_start..range.start, segment_display_start) {
+                    stopped = true;
+                    return false;
                 }
-                Ok(None) => {
-                    visit(segment_start..text.len(), segment_display_start);
-                    return;
-                }
-                Err(GraphemeIncomplete::NextChunk) => {
-                    let next = chunk_start + chunk.len();
-                    if next >= text.len() {
-                        visit(segment_start..text.len(), segment_display_start);
-                        return;
-                    }
-                    let Some((next_chunk, next_start)) = text.get_chunk(next) else {
-                        return;
-                    };
-                    chunk = next_chunk;
-                    chunk_start = next_start;
-                }
-                Err(GraphemeIncomplete::PreContext(end)) => {
-                    let Some(previous) = end.checked_sub(1) else {
-                        return;
-                    };
-                    let Some((context, context_start)) = text.get_chunk(previous) else {
-                        return;
-                    };
-                    cursor.provide_context(&context[..end - context_start], context_start);
-                }
-                Err(_) => return,
+                segment_start = range.start;
+                segment_display_start = column;
             }
+            true
+        });
+        if !stopped && segment_start < text.len() {
+            visit(segment_start..text.len(), segment_display_start);
         }
     }
 

@@ -1094,7 +1094,7 @@ impl PagedTextView {
         font_size: Pixels,
         run: &TextRun,
     ) -> (ShapedLine, VisibleLine) {
-        let layout_key = LineLayoutKey::new(line.text(), line.display_start());
+        let layout_key = LineLayoutKey::new(line.text(), line.display_start(), &[]);
         let shaped = cache.get(&layout_key).unwrap_or_else(|| {
             let shaped = window.text_system().shape_line(
                 line.text().to_owned().into(),

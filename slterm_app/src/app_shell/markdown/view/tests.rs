@@ -696,6 +696,9 @@ fn markdown_revision_change_releases_view_resource_bitmaps(cx: &mut TestAppConte
                 revision: view.revision + 1,
                 text_state: TextStateId::from_uuid(Uuid::now_v7()).unwrap(),
                 read_only: false,
+                manual_read_only: false,
+                inherently_read_only: false,
+                encoding: slterm_document::TextEncoding::default(),
             };
             view.adopt_snapshot(snapshot, view.location.clone());
             assert!(view.images.is_empty());

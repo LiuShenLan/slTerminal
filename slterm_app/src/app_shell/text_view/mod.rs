@@ -1,3 +1,4 @@
+mod display_index;
 mod editor;
 mod interaction;
 pub(crate) use editor::{

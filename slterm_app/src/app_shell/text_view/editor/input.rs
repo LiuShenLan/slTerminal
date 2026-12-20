@@ -9,7 +9,7 @@ use gpui::{
 use ropey::LineType;
 
 use super::super::metrics::{DisplayMap, rope_is_grapheme_boundary};
-use super::super::source::{RopeTextSource, TextSelection};
+use super::super::source::TextSelection;
 use super::DocumentTextView;
 use super::fold;
 
@@ -52,6 +52,7 @@ impl Drop for DocumentTextView {
     fn drop(&mut self) {
         // 任务 future 也持任务槽；先清槽打破自持环并取消在途构建。
         *self.wrap_build.borrow_mut() = None;
+        *self.display_build.borrow_mut() = None;
         if self.view_state_dirty {
             self.persist_view_state();
         }
@@ -121,16 +122,18 @@ impl EntityInputHandler for DocumentTextView {
         _: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
+        // 组合期间系统选区回写不得改变组合内选区。
+        if self.marked_range.is_some() {
+            return;
+        }
         let Some(range) = self.bytes_from_utf16(range) else {
             return;
         };
-        self.selection = TextSelection {
+        self.set_non_drag_selection(TextSelection {
             anchor: range.start,
             head: range.end,
-        };
-        self.caret_affinity = super::super::wrap::CaretAffinity::AfterWrap;
-        self.completion = None;
-        self.preferred_column = None;
+        });
+        self.debug_assert_selection_valid();
         self.ensure_cursor_visible();
         cx.notify();
     }
@@ -176,13 +179,10 @@ impl EntityInputHandler for DocumentTextView {
         }
         let visible = self.visual_row_of_raw(row)?;
         let visible_row = visible.checked_sub(self.scroll_line)?;
-        let line = RopeTextSource::new(&self.text, DisplayMap::new(4))
-            .visible_line_windows(
-                row..row + 1,
-                self.scroll_column..self.scroll_column.saturating_add(metrics.visible_columns()),
-            )
-            .into_iter()
-            .next()?;
+        let line = self.visible_line_window_indexed(
+            row,
+            self.scroll_column..self.scroll_column.saturating_add(metrics.visible_columns()),
+        )?;
         let range = line.byte_range();
         let x = if byte < range.start {
             metrics.bounds.origin.x

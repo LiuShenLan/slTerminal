@@ -1879,3 +1879,41 @@ fn diff_external_growth_converts_right_side_to_paged(cx: &mut TestAppContext) {
     });
     let _ = diff;
 }
+
+/// 外部重载仅改变磁盘行尾（正文 LF 化后相同）也必须刷新视图元数据与状态条。
+#[gpui::test]
+fn external_crlf_reload_updates_editor_status_line_ending(cx: &mut TestAppContext) {
+    let (_temp, root, window, document, editor, source, _target) =
+        open_watched_editor(cx, "old\n");
+    std::fs::write(&source, "old\r\n").unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        window
+            .executor()
+            .advance_clock(std::time::Duration::from_millis(121));
+        window.run_until_parked();
+        let ready = root.read_with(cx, |root, _| {
+            root.documents.session(document).is_some_and(|session| {
+                session.encoding().line_ending == slterm_document::LineEnding::Crlf
+                    && !session.is_dirty()
+            })
+        });
+        if ready {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "外部 CRLF 重载未到达 Session"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert_eq!(
+        editor.read_with(cx, |view, _| view.metadata_for_test()).3.line_ending,
+        slterm_document::LineEnding::Crlf
+    );
+    let texts = editor.read_with(cx, |view, cx| view.status_texts_for_test(cx));
+    assert!(
+        texts.iter().any(|text| text.contains("CRLF")),
+        "外部重载后状态条必须显示 CRLF: {texts:?}"
+    );
+}

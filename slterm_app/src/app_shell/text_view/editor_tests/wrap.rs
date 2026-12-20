@@ -334,3 +334,176 @@ fn soft_wrap_toggle_paints_segments_and_single_boundary_cursor(cx: &mut TestAppC
         "前段被纵向裁剪时不得把光标回画到后段"
     );
 }
+
+/// 折行待揭示行与光标标志在索引完成时一起消费，陈旧标志不得在重建时拉回视口。
+#[gpui::test]
+fn wrap_reveal_flags_are_consumed_together_and_do_not_reoverride_scroll(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        gpui_component::init(cx);
+        crate::app_shell::theme::apply_dark_theme(cx);
+        cx.set_global(crate::app_shell::config::Settings::default());
+        super::super::init(cx);
+    });
+    let states = super::super::view_state::EditorViewStateStore::transient();
+    let window = cx.open_window(gpui::size(px(120.0), px(120.0)), |_, cx| {
+        Host::configured_with_store("0\n1\n2\n3\n4\n5\n6\n7\n8\n9\n", false, None, states, cx)
+    });
+    let mut visual = gpui::VisualTestContext::from_window(window.into(), cx);
+    let view = window.update(cx, |host, _, _| host.view.clone()).unwrap();
+    visual.run_until_parked();
+    visual.refresh().unwrap();
+    visual.update(|window, cx| {
+        window.draw(cx).clear(cx);
+    });
+
+    view.update(cx, |view, _| {
+        view.wrap = true;
+        view.invalidate_wrap_index();
+        view.wrap_reveal_cursor = true;
+        view.wrap_reveal_line = Some(5);
+        view.scroll_line = 0;
+    });
+    visual.refresh().unwrap();
+    visual.update(|window, cx| {
+        window.draw(cx).clear(cx);
+    });
+    visual.run_until_parked();
+    visual.refresh().unwrap();
+    visual.update(|window, cx| {
+        window.draw(cx).clear(cx);
+    });
+    let (line, flags) = view.read_with(cx, |view, _| {
+        (view.scroll_state_for_test().0, view.wrap_reveal_flags_for_test())
+    });
+    assert_eq!((line, flags), (5, (None, false)), "行目标优先且两个标志都清零");
+
+    view.update(cx, |view, _| {
+        view.selection = TextSelection { anchor: 0, head: 0 };
+        view.scroll_line = 5;
+        view.invalidate_wrap_index();
+    });
+    visual.refresh().unwrap();
+    visual.update(|window, cx| {
+        window.draw(cx).clear(cx);
+    });
+    visual.run_until_parked();
+    visual.refresh().unwrap();
+    visual.update(|window, cx| {
+        window.draw(cx).clear(cx);
+    });
+    assert_eq!(
+        view.read_with(cx, |view, _| view.scroll_state_for_test().0),
+        5,
+        "旧光标标志不得在宽度重建后把视口拉回光标"
+    );
+}
+
+/// 外部快照清除待揭示光标标志并保留当前阅读行。
+#[gpui::test]
+fn external_snapshot_clears_pending_wrap_reveal_and_keeps_scroll(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        gpui_component::init(cx);
+        crate::app_shell::theme::apply_dark_theme(cx);
+        cx.set_global(crate::app_shell::config::Settings::default());
+        super::super::init(cx);
+    });
+    let window = cx.open_window(gpui::size(px(160.0), px(120.0)), |_, cx| {
+        Host::new("0\n1\n2\n3\n4\n5\n6\n7\n8\n9\n", false, cx)
+    });
+    let mut visual = gpui::VisualTestContext::from_window(window.into(), cx);
+    let view = window.update(cx, |host, _, _| host.view.clone()).unwrap();
+    visual.run_until_parked();
+    visual.refresh().unwrap();
+    visual.update(|window, cx| {
+        window.draw(cx).clear(cx);
+    });
+    view.update(cx, |view, _| {
+        view.wrap = true;
+        view.invalidate_wrap_index();
+        view.selection = TextSelection { anchor: 0, head: 0 };
+        view.scroll_line = 3;
+        view.wrap_reveal_cursor = true;
+    });
+    window
+        .update(cx, |host, _, cx| {
+            let session = host.registry.borrow().session(host.id).unwrap().clone();
+            host.view
+                .update(cx, |view, cx| view.apply_snapshot(&session, cx));
+        })
+        .unwrap();
+    assert_eq!(
+        view.read_with(cx, |view, _| view.wrap_reveal_flags_for_test()),
+        (None, false),
+        "外部快照必须清除不再适用的待揭示标志"
+    );
+    visual.refresh().unwrap();
+    visual.update(|window, cx| {
+        window.draw(cx).clear(cx);
+    });
+    visual.run_until_parked();
+    visual.refresh().unwrap();
+    visual.update(|window, cx| {
+        window.draw(cx).clear(cx);
+    });
+    assert_eq!(
+        view.read_with(cx, |view, _| view.scroll_state_for_test().0),
+        3,
+        "索引完成不得把外部快照视口拉回光标所在行"
+    );
+}
+
+/// 非折行长行绘制与命中从稀疏检查点续扫，只物化可视窗口。
+#[gpui::test]
+fn long_line_paints_and_hits_via_bounded_display_checkpoints(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        gpui_component::init(cx);
+        crate::app_shell::theme::apply_dark_theme(cx);
+        cx.set_global(crate::app_shell::config::Settings::default());
+        super::super::init(cx);
+    });
+    let text = format!("{}END", "a".repeat(5_000));
+    let window = cx.open_window(gpui::size(px(100.0), px(80.0)), |_, cx| {
+        Host::new(&text, false, cx)
+    });
+    let mut visual = gpui::VisualTestContext::from_window(window.into(), cx);
+    let view = window.update(cx, |host, _, _| host.view.clone()).unwrap();
+    visual.run_until_parked();
+    visual.refresh().unwrap();
+    visual.update(|window, cx| {
+        window.draw(cx).clear(cx);
+    });
+    visual.run_until_parked();
+    view.update(cx, |view, cx| {
+        view.move_line_boundary(true, false, cx);
+    });
+    assert!(
+        view.read_with(cx, |view, _| view.scroll_state_for_test().1) > 4_000,
+        "前置：光标到行尾必须横向滚动到长行末段"
+    );
+
+    super::super::metrics::reset_grapheme_scan_steps();
+    visual.refresh().unwrap();
+    visual.update(|window, cx| {
+        window.draw(cx).clear(cx);
+    });
+    let steps = super::super::metrics::grapheme_scan_steps();
+    let painted = view.read_with(cx, |view, _| view.painted_lines_for_test());
+    assert_eq!(painted.len(), 1);
+    assert!(painted[0].ends_with("END"), "可见窗口必须覆盖行尾: {:?}", painted);
+    assert!(painted[0].len() < 96, "不得物化不可见前缀: {} 字节", painted[0].len());
+    assert!(steps <= 256, "单帧只允许扫描一个检查点窗口，实际 {steps}");
+
+    super::super::metrics::reset_grapheme_scan_steps();
+    let mut hit = None;
+    view.update(cx, |view, _| {
+        let metrics = view.metrics().unwrap();
+        hit = view.byte_for_point(gpui::point(
+            metrics.bounds.origin.x + metrics.cell_width * 0.5,
+            metrics.bounds.origin.y + metrics.line_height * 0.5,
+        ));
+    });
+    let hit = hit.expect("可见窗口内点击必须命中");
+    assert!(hit > 4_000, "命中必须落在可视末段而非行首: {hit}");
+    let hit_steps = super::super::metrics::grapheme_scan_steps();
+    assert!(hit_steps <= 256, "命中测试不得超过检查点窗口: {hit_steps}");
+}

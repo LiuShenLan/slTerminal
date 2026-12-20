@@ -56,7 +56,7 @@ impl DocumentTextView {
         view_state: DocumentViewStateBinding,
         cx: &mut Context<'_, Self>,
     ) -> Self {
-        let mut view = Self::from_parts(
+        Self::from_parts(
             DocumentTextViewConfig {
                 snapshot: DocumentTextSnapshot::from_session(session),
                 document_id: session.id(),
@@ -67,11 +67,7 @@ impl DocumentTextView {
                 view_state: Some(view_state),
             },
             cx,
-        );
-        view.encoding = session.encoding().clone();
-        view.manual_read_only = session.is_manually_read_only();
-        view.inherently_read_only = session.is_inherently_read_only();
-        view
+        )
     }
 
     /// 固定只读快照不注册 Document，也不持有 Editor ViewState 租约；
@@ -151,9 +147,9 @@ impl DocumentTextView {
             revision: snapshot.revision,
             text_state: snapshot.text_state,
             read_only: snapshot.read_only,
-            manual_read_only: false,
-            inherently_read_only: snapshot.read_only,
-            encoding: slterm_document::TextEncoding::default(),
+            manual_read_only: snapshot.manual_read_only,
+            inherently_read_only: snapshot.inherently_read_only,
+            encoding: snapshot.encoding,
             edit_sink,
             automatic_language,
             allow_language_override,
@@ -178,6 +174,8 @@ impl DocumentTextView {
             wrap,
             wrap_index: Rc::default(),
             wrap_build: Rc::default(),
+            display_index: Rc::default(),
+            display_build: Rc::default(),
             caret_affinity: CaretAffinity::AfterWrap,
             wrap_reveal_cursor: false,
             git_gutter: true,
@@ -186,12 +184,13 @@ impl DocumentTextView {
             diff_collapsed: Vec::new(),
             diff_placeholders: Default::default(),
             diff_projection: None,
-            diff_decorations: Vec::new(),
+            diff_decorations: Rc::new(Vec::new()),
             diff_line_side: super::super::DiffLineSide::Worktree,
             wrap_locked: false,
             goto: None,
             completion: None,
             wrap_reveal_line,
+            bracket_cache: None,
             wheel_remainder: 0.0,
             mouse_anchor: None,
             hover_cursor: gpui::CursorStyle::Arrow,
@@ -210,6 +209,8 @@ impl DocumentTextView {
             painted_cursors: Rc::default(),
             #[cfg(all(test, feature = "gpui-test-support"))]
             painted_line_numbers: Rc::default(),
+            #[cfg(all(test, feature = "gpui-test-support"))]
+            painted_fold_markers: Rc::default(),
             #[cfg(all(test, feature = "gpui-test-support"))]
             painted_current_line: Rc::default(),
             #[cfg(all(test, feature = "gpui-test-support"))]
