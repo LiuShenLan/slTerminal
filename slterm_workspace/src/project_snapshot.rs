@@ -9,8 +9,8 @@ use slterm_path::{CanonicalPath, ResolvedPath};
 use slterm_split::SplitDirection;
 
 use crate::{
-    LayoutError, LogicalSize, PanelGroup, PanelGroupId, Project, ProjectId, ProjectRegistry,
-    ProjectRegistryError, RunIntent, TerminalId, TerminalMetadata, TerminalRecord,
+    LayoutError, LogicalSize, PanelGroup, PanelGroupId, Project, ProjectId, ProjectLayout,
+    ProjectRegistry, ProjectRegistryError, RunIntent, TerminalId, TerminalMetadata, TerminalRecord,
     TerminalRecordError, ViewKey,
 };
 
@@ -229,10 +229,8 @@ impl ProjectSnapshot {
             let project_id = view.project_id().expect("终端视图必须属于项目");
             recovered
                 .registry
-                .layout_mut(project_id)
-                .expect("项目布局必须属于既有项目")
-                .close_view(&view)
-                .expect("待归一视图必须存在于原布局");
+                .edit_layout(project_id, |layout| layout.close_view(&view))
+                .expect("项目布局必须属于既有项目且视图必须存在于原布局");
         }
         let referenced = recovered
             .registry
@@ -291,13 +289,14 @@ impl ProjectSnapshot {
         };
         let mut candidate = self.clone();
         candidate.documents.insert(document_id, location);
-        let layout = candidate
-            .registry_mut()
-            .layout_mut(project_id)
-            .ok_or(ProjectRegistryError::ProjectNotFound)?;
+        let existing_layout = candidate
+            .registry
+            .project(project_id)
+            .ok_or(ProjectRegistryError::ProjectNotFound)?
+            .layout();
         let contains = |view: &ViewKey| {
-            layout.group_ids().into_iter().any(|group_id| {
-                layout
+            existing_layout.group_ids().into_iter().any(|group_id| {
+                existing_layout
                     .group(group_id)
                     .is_some_and(|group| group.views().contains(view))
             })
@@ -333,24 +332,21 @@ impl ProjectSnapshot {
         target_group: PanelGroupId,
         view: ViewKey,
     ) -> Result<(), ProjectCommandError> {
-        let layout = self
-            .registry_mut()
-            .layout_mut(project_id)
-            .ok_or(ProjectRegistryError::ProjectNotFound)?;
-        if let Some(group_id) = layout.group_ids().into_iter().find(|group_id| {
-            layout
-                .group(*group_id)
-                .is_some_and(|group| group.views().contains(&view))
-        }) {
-            layout.activate_view(group_id, &view)?;
-        } else if layout.tree().is_none() {
-            let group = PanelGroup::new(vec![view.clone()], view.clone())?;
-            layout.open_first_group(target_group, group)?;
-        } else {
-            layout.insert_view(target_group, view)?;
-        }
-        self.validate()?;
-        Ok(())
+        self.edit_layout(project_id, |layout| {
+            if let Some(group_id) = layout.group_ids().into_iter().find(|group_id| {
+                layout
+                    .group(*group_id)
+                    .is_some_and(|group| group.views().contains(&view))
+            }) {
+                layout.activate_view(group_id, &view)?;
+            } else if layout.tree().is_none() {
+                let group = PanelGroup::new(vec![view.clone()], view.clone())?;
+                layout.open_first_group(target_group, group)?;
+            } else {
+                layout.insert_view(target_group, view)?;
+            }
+            Ok(())
+        })
     }
 
     /// 生成新增逻辑终端的候选快照；任何失败都不修改原快照。
@@ -361,16 +357,23 @@ impl ProjectSnapshot {
         self.validate()?;
         let mut candidate = self.clone();
         let (record, view) = candidate.prepare_record(&spec)?;
-        let layout = candidate
-            .registry_mut()
-            .layout_mut(spec.project_id)
-            .ok_or(ProjectRegistryError::ProjectNotFound)?;
-        if layout.tree().is_none() {
-            let group = PanelGroup::new(vec![view.clone()], view)?;
-            layout.open_first_group(spec.target_group, group)?;
-        } else {
-            layout.insert_view(spec.target_group, view)?;
-        }
+        candidate
+            .registry
+            .edit_layout(spec.project_id, |layout| {
+                if layout.tree().is_none() {
+                    let group = PanelGroup::new(vec![view.clone()], view)?;
+                    layout.open_first_group(spec.target_group, group)?;
+                } else {
+                    layout.insert_view(spec.target_group, view)?;
+                }
+                Ok(())
+            })
+            .map_err(|error| match error {
+                crate::ProjectLayoutEditError::Registry(error) => {
+                    ProjectCommandError::Registry(error)
+                }
+                crate::ProjectLayoutEditError::Edit(error) => error,
+            })?;
         candidate.add_terminal(record.clone())?;
         candidate.validate()?;
         Ok((candidate, record))
@@ -386,17 +389,23 @@ impl ProjectSnapshot {
         let (record, view) = candidate.prepare_record(&spec.new_terminal)?;
         let group = PanelGroup::new(vec![view.clone()], view)?;
         candidate
-            .registry_mut()
-            .layout_mut(spec.new_terminal.project_id)
-            .ok_or(ProjectRegistryError::ProjectNotFound)?
-            .split(
-                spec.new_terminal.target_group,
-                spec.new_group_id,
-                group,
-                spec.direction,
-                spec.ratio,
-                spec.viewport,
-            )?;
+            .registry
+            .edit_layout(spec.new_terminal.project_id, |layout| {
+                layout.split(
+                    spec.new_terminal.target_group,
+                    spec.new_group_id,
+                    group,
+                    spec.direction,
+                    spec.ratio,
+                    spec.viewport,
+                )
+            })
+            .map_err(|error| match error {
+                crate::ProjectLayoutEditError::Registry(error) => {
+                    ProjectCommandError::Registry(error)
+                }
+                crate::ProjectLayoutEditError::Edit(error) => ProjectCommandError::Layout(error),
+            })?;
         candidate.add_terminal(record.clone())?;
         candidate.validate()?;
         Ok((candidate, record))
@@ -406,7 +415,7 @@ impl ProjectSnapshot {
     pub fn without_project(&self, id: ProjectId) -> Result<(Self, Project), ProjectCommandError> {
         self.validate()?;
         let mut candidate = self.clone();
-        let removed = candidate.registry_mut().remove_project(id)?;
+        let removed = candidate.registry.remove_project(id)?;
         candidate
             .terminals
             .retain(|_, record| record.project_id() != id);
@@ -447,10 +456,16 @@ impl ProjectSnapshot {
                 _ => None,
             };
             candidate
-                .registry_mut()
-                .layout_mut(project_id)
-                .ok_or(ProjectRegistryError::ProjectNotFound)?
-                .close_view(view)?;
+                .registry
+                .edit_layout(project_id, |layout| layout.close_view(view))
+                .map_err(|error| match error {
+                    crate::ProjectLayoutEditError::Registry(error) => {
+                        ProjectCommandError::Registry(error)
+                    }
+                    crate::ProjectLayoutEditError::Edit(error) => {
+                        ProjectCommandError::Layout(error)
+                    }
+                })?;
             if let Some(record) = terminal {
                 candidate.remove_terminal(record.id())?;
                 closed.terminals.push(record);
@@ -503,21 +518,19 @@ impl ProjectSnapshot {
         self.validate()?;
         let project_id = view.project_id().ok_or(LayoutError::ProjectMismatch)?;
         let mut candidate = self.clone();
-        let layout = candidate
-            .registry_mut()
-            .layout_mut(project_id)
-            .ok_or(ProjectRegistryError::ProjectNotFound)?;
-        let group_id = layout
-            .group_ids()
-            .into_iter()
-            .find(|group_id| {
-                layout
-                    .group(*group_id)
-                    .is_some_and(|group| group.views().contains(view))
-            })
-            .ok_or(LayoutError::ViewNotFound)?;
-        layout.activate_view(group_id, view)?;
-        candidate.validate()?;
+        candidate.edit_layout(project_id, |layout| {
+            let group_id = layout
+                .group_ids()
+                .into_iter()
+                .find(|group_id| {
+                    layout
+                        .group(*group_id)
+                        .is_some_and(|group| group.views().contains(view))
+                })
+                .ok_or(LayoutError::ViewNotFound)?;
+            layout.activate_view(group_id, view)?;
+            Ok(())
+        })?;
         Ok(candidate)
     }
 
@@ -714,8 +727,11 @@ impl ProjectSnapshot {
         Ok(candidate)
     }
 
-    /// 原子加入逻辑终端；任何一致性校验失败都保持原快照。
-    pub fn add_terminal(&mut self, record: TerminalRecord) -> Result<(), ProjectSnapshotError> {
+    /// 候选内部加入逻辑终端；任何一致性校验失败都保持原快照。
+    pub(crate) fn add_terminal(
+        &mut self,
+        record: TerminalRecord,
+    ) -> Result<(), ProjectSnapshotError> {
         let id = record.id();
         if self.terminals.contains_key(&id) {
             return Err(ProjectSnapshotError::DuplicateTerminal(id));
@@ -728,8 +744,8 @@ impl ProjectSnapshot {
         Ok(())
     }
 
-    /// 原子移除逻辑终端；布局仍引用或记录缺失时保持原快照。
-    pub fn remove_terminal(
+    /// 候选内部移除逻辑终端；布局仍引用或记录缺失时保持原快照。
+    pub(crate) fn remove_terminal(
         &mut self,
         id: TerminalId,
     ) -> Result<TerminalRecord, ProjectSnapshotError> {
@@ -750,21 +766,76 @@ impl ProjectSnapshot {
         id: TerminalId,
         run_intent: crate::RunIntent,
     ) -> Result<(), ProjectSnapshotError> {
-        let record = self
+        self.validate()?;
+        let mut candidate = self.clone();
+        let record = candidate
             .terminals
             .get_mut(&id)
             .ok_or(ProjectSnapshotError::MissingTerminal(id))?;
         record.set_run_intent(run_intent);
+        candidate.validate()?;
+        *self = candidate;
         Ok(())
+    }
+
+    /// 仅用于构造非法输入快照验证命令拒绝；不暴露给生产调用方。
+    #[cfg(test)]
+    pub(crate) fn force_remove_view_for_test(&mut self, project_id: ProjectId, view: &ViewKey) {
+        self.registry
+            .force_layout_mut_for_test(project_id)
+            .close_view(view)
+            .expect("测试视图必须存在于布局");
+    }
+
+    #[cfg(test)]
+    pub(crate) fn force_insert_view_for_test(
+        &mut self,
+        project_id: ProjectId,
+        group_id: PanelGroupId,
+        view: ViewKey,
+    ) {
+        self.registry
+            .force_layout_mut_for_test(project_id)
+            .insert_view(group_id, view)
+            .expect("测试视图必须可插入");
     }
 
     pub const fn registry(&self) -> &ProjectRegistry {
         &self.registry
     }
 
-    /// 可变修改后必须重新执行快照校验。
-    pub fn registry_mut(&mut self) -> &mut ProjectRegistry {
-        &mut self.registry
+    /// 事务式修改项目注册表：在候选快照上执行并完整校验，失败不改态。
+    pub fn edit_registry<T>(
+        &mut self,
+        edit: impl FnOnce(&mut ProjectRegistry) -> Result<T, ProjectRegistryError>,
+    ) -> Result<T, ProjectCommandError> {
+        let mut candidate = self.clone();
+        let value = edit(&mut candidate.registry).map_err(ProjectCommandError::from)?;
+        candidate.validate().map_err(ProjectCommandError::from)?;
+        *self = candidate;
+        Ok(value)
+    }
+
+    /// 事务式修改项目布局：注册表全局校验与快照闭合校验全部通过才提交。
+    pub fn edit_layout<T>(
+        &mut self,
+        project_id: ProjectId,
+        edit: impl FnOnce(&mut ProjectLayout) -> Result<T, ProjectCommandError>,
+    ) -> Result<T, ProjectCommandError> {
+        let mut candidate = self.clone();
+        let value =
+            candidate
+                .registry
+                .edit_layout(project_id, edit)
+                .map_err(|error| match error {
+                    crate::ProjectLayoutEditError::Registry(error) => {
+                        ProjectCommandError::Registry(error)
+                    }
+                    crate::ProjectLayoutEditError::Edit(error) => error,
+                })?;
+        candidate.validate().map_err(ProjectCommandError::from)?;
+        *self = candidate;
+        Ok(value)
     }
 
     pub fn terminal(&self, id: TerminalId) -> Option<&TerminalRecord> {

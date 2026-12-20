@@ -41,7 +41,8 @@ pub use project_layout::{
     LayoutDtoError, LayoutError, LogicalSize, PROJECT_LAYOUT_DTO_VERSION, PanelGroup, ProjectLayout,
 };
 pub use project_registry::{
-    AddProjectOutcome, Project, ProjectRegistry, ProjectRegistryError, ProjectRootStatus,
+    AddProjectOutcome, Project, ProjectLayoutEditError, ProjectRegistry, ProjectRegistryError,
+    ProjectRootStatus,
 };
 pub use project_snapshot::{
     ClosedViews, NewTerminalSpec, ProjectCommandError, ProjectSnapshot, ProjectSnapshotError,

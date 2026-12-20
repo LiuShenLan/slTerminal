@@ -278,8 +278,9 @@ fn settings_panel_restores_from_snapshot(cx: &mut TestAppContext) {
     std::fs::create_dir(&project).unwrap();
     let mut snapshot = ProjectSnapshot::default();
     snapshot
-        .registry_mut()
-        .add_project(project_id(PROJECT_A), CanonicalPath::new(project).unwrap())
+        .edit_registry(|registry| {
+            registry.add_project(project_id(PROJECT_A), CanonicalPath::new(project).unwrap())
+        })
         .unwrap();
     snapshot = snapshot
         .with_opened_view(

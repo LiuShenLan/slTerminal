@@ -7,9 +7,9 @@ use slterm_document::DocumentId;
 use slterm_path::{AppPaths, CanonicalPath, ResolvedPath};
 use slterm_sidebar::side_view_state_schema;
 use slterm_workspace::{
-    CloseDecision, CloseObject, CloseScope, PanelGroup, PanelGroupId, ProjectId, ProjectRegistry,
-    ProjectSnapshot, ProjectSnapshotError, RunIntent, SideViewId, TerminalId, TerminalMetadata,
-    TerminalRecord, ViewKey, ViewKeyKind, ViewState, ViewStateRegistry, ViewStateSchema,
+    CloseDecision, CloseObject, CloseScope, PanelGroup, ProjectId, ProjectRegistry,
+    ProjectSnapshot, RunIntent, SideViewId, TerminalId, TerminalMetadata, TerminalRecord, ViewKey,
+    ViewKeyKind, ViewState, ViewStateRegistry, ViewStateSchema,
 };
 use tempfile::TempDir;
 
@@ -156,12 +156,12 @@ fn multi_project_snapshot(active: ProjectId) -> ProjectSnapshot {
             .to_vec();
         let active_view = views.first().cloned().unwrap();
         registry
-            .layout_mut(project_id)
-            .unwrap()
-            .open_first_group(
-                group.parse().unwrap(),
-                PanelGroup::new(views, active_view).unwrap(),
-            )
+            .edit_layout(project_id, |layout| {
+                layout.open_first_group(
+                    group.parse().unwrap(),
+                    PanelGroup::new(views, active_view).unwrap(),
+                )
+            })
             .unwrap();
         for terminal in terminals {
             records.push(
@@ -395,29 +395,6 @@ fn project_cleanup_fixture(temp: &TempDir, close_id: &str) -> ProjectCleanupFixt
         current,
         registry,
     }
-}
-
-fn invalid_close_snapshot() -> ProjectSnapshot {
-    let mut snapshot = close_snapshot("invalid");
-    let project_id = project_id(PROJECT_A);
-    let view = ViewKey::Terminal {
-        project_id,
-        terminal_id: "018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0b2a"
-            .parse::<TerminalId>()
-            .unwrap(),
-    };
-    snapshot
-        .registry_mut()
-        .layout_mut(project_id)
-        .unwrap()
-        .open_first_group(
-            "018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0a2a"
-                .parse::<PanelGroupId>()
-                .unwrap(),
-            PanelGroup::new(vec![view.clone()], view).unwrap(),
-        )
-        .unwrap();
-    snapshot
 }
 
 fn advance(
@@ -682,52 +659,6 @@ fn close_commit_saves_snapshot_and_advances_intent_atomically() {
 }
 
 #[test]
-fn close_commit_rejects_invalid_snapshot_without_registration() {
-    let temp = tempfile::tempdir().unwrap();
-    let mut store = store(&temp);
-
-    assert!(matches!(
-        store.commit_close_intent(&invalid_close_snapshot(), &object_registration(CLOSE_ID)),
-        Err(CloseCommitError::Project(_))
-    ));
-    assert_eq!(
-        store.load_project_snapshot().unwrap(),
-        ProjectSnapshot::default()
-    );
-    assert_eq!(count(&store, "close_intents"), 0);
-    assert_eq!(count(&store, "close_objects"), 0);
-}
-
-#[test]
-fn close_commit_snapshot_preflight_precedes_write_lock() {
-    let temp = tempfile::tempdir().unwrap();
-    let paths = fixture(&temp);
-    let mut store = store(&temp);
-    let lock = WorkspaceDatabase::open(&paths).unwrap();
-    lock.database
-        .connection
-        .execute_batch("BEGIN EXCLUSIVE")
-        .unwrap();
-
-    let started = Instant::now();
-    let result =
-        store.commit_close_intent(&invalid_close_snapshot(), &object_registration(CLOSE_ID));
-    let elapsed = started.elapsed();
-
-    lock.database.connection.execute_batch("ROLLBACK").unwrap();
-    let terminal_id = "018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0b2a"
-        .parse::<TerminalId>()
-        .unwrap();
-    assert!(matches!(
-        result,
-        Err(CloseCommitError::Project(ProjectStoreError::Snapshot(
-            ProjectSnapshotError::MissingTerminal(missing)
-        ))) if missing == terminal_id
-    ));
-    assert_preflight_did_not_wait(elapsed);
-}
-
-#[test]
 fn close_commit_registration_preflight_precedes_write_lock() {
     let temp = tempfile::tempdir().unwrap();
     let paths = fixture(&temp);
@@ -856,8 +787,7 @@ fn project_close_commit_retains_target_until_cleanup_and_persists_next_active() 
         store.save_project_snapshot(&original).unwrap();
         let (mut candidate, _) = original.without_project(target_id).unwrap();
         candidate
-            .registry_mut()
-            .rename_project(other_id, "其他项目已更新")
+            .edit_registry(|registry| registry.rename_project(other_id, "其他项目已更新"))
             .unwrap();
         let collected = project_registration(CLOSE_ID, target_id, &original);
 
@@ -925,8 +855,7 @@ fn ordinary_snapshot_save_preserves_unfinished_project_close_facts() {
         .unwrap();
     let mut changed = candidate.clone();
     changed
-        .registry_mut()
-        .rename_project(project_id(PROJECT_B), "其他项目保存后")
+        .edit_registry(|registry| registry.rename_project(project_id(PROJECT_B), "其他项目保存后"))
         .unwrap();
 
     store.save_project_snapshot(&changed).unwrap();

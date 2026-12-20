@@ -54,10 +54,7 @@ impl AppRoot {
         new_root: CanonicalPath,
     ) -> Result<ProjectSnapshot, AppRootError> {
         let mut candidate = self.snapshot.clone();
-        candidate
-            .registry_mut()
-            .relocate_project(project_id, new_root)?;
-        candidate.validate()?;
+        candidate.edit_registry(|registry| registry.relocate_project(project_id, new_root))?;
         Ok(candidate)
     }
 
@@ -248,8 +245,7 @@ impl AppRoot {
         self.ensure_not_closing()?;
         self.ensure_project_snapshot_command_allowed()?;
         let mut candidate = self.snapshot.clone();
-        candidate.registry_mut().rename_project(project_id, &name)?;
-        candidate.validate()?;
+        candidate.edit_registry(|registry| registry.rename_project(project_id, &name))?;
         // 重命名不改变任何根路径，授权代次与在途保存都必须保持有效。
         self.commit_project_snapshot(candidate, cx);
         cx.notify();
@@ -265,10 +261,7 @@ impl AppRoot {
         self.ensure_not_closing()?;
         self.ensure_project_snapshot_command_allowed()?;
         let mut candidate = self.snapshot.clone();
-        candidate
-            .registry_mut()
-            .move_project(project_id, new_index)?;
-        candidate.validate()?;
+        candidate.edit_registry(|registry| registry.move_project(project_id, new_index))?;
         // 排序不改变任何根路径，授权代次与在途保存都必须保持有效。
         self.commit_project_snapshot(candidate, cx);
         cx.notify();

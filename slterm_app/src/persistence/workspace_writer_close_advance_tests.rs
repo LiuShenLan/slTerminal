@@ -83,12 +83,12 @@ fn project_close_snapshot() -> ProjectSnapshot {
             terminal_id: terminal.parse::<TerminalId>().unwrap(),
         };
         registry
-            .layout_mut(project_id)
-            .unwrap()
-            .open_first_group(
-                group.parse::<PanelGroupId>().unwrap(),
-                PanelGroup::new(vec![view.clone()], view).unwrap(),
-            )
+            .edit_layout(project_id, |layout| {
+                layout.open_first_group(
+                    group.parse::<PanelGroupId>().unwrap(),
+                    PanelGroup::new(vec![view.clone()], view).unwrap(),
+                )
+            })
             .unwrap();
         records.push(
             TerminalRecord::new(

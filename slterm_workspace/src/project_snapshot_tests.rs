@@ -383,18 +383,14 @@ fn project_snapshot_terminal_mutations_preserve_consistency() {
         vec![record(PROJECT_A, TERMINAL_A)],
     )
     .unwrap();
-    snapshot
-        .registry_mut()
-        .layout_mut(project_id(PROJECT_A))
-        .unwrap()
-        .insert_view(
-            PanelGroupId::from_str(GROUP_A).unwrap(),
-            ViewKey::Terminal {
-                project_id: project_id(PROJECT_A),
-                terminal_id: terminal_id(TERMINAL_B),
-            },
-        )
-        .unwrap();
+    snapshot.force_insert_view_for_test(
+        project_id(PROJECT_A),
+        PanelGroupId::from_str(GROUP_A).unwrap(),
+        ViewKey::Terminal {
+            project_id: project_id(PROJECT_A),
+            terminal_id: terminal_id(TERMINAL_B),
+        },
+    );
     let mut added = record(PROJECT_A, TERMINAL_B);
     snapshot.add_terminal(added.clone()).unwrap();
     assert_eq!(snapshot.terminal(terminal_id(TERMINAL_B)), Some(&added));
@@ -412,15 +408,13 @@ fn project_snapshot_terminal_mutations_preserve_consistency() {
         RunIntent::Exited
     );
 
-    snapshot
-        .registry_mut()
-        .layout_mut(project_id(PROJECT_A))
-        .unwrap()
-        .close_view(&ViewKey::Terminal {
+    snapshot.force_remove_view_for_test(
+        project_id(PROJECT_A),
+        &ViewKey::Terminal {
             project_id: project_id(PROJECT_A),
             terminal_id: terminal_id(TERMINAL_B),
-        })
-        .unwrap();
+        },
+    );
     assert_eq!(snapshot.remove_terminal(terminal_id(TERMINAL_B)), Ok(added));
     assert_eq!(snapshot.terminal(terminal_id(TERMINAL_B)), None);
     assert_eq!(snapshot.validate(), Ok(()));
@@ -679,15 +673,14 @@ fn ordinary_open_does_not_deduplicate_diff_or_gitshow() {
         commit_id: commit,
         repo_path: slterm_document::RepoPath::from_str("shared.txt").unwrap(),
     };
-    let layout = original
-        .registry_mut()
-        .layout_mut(project_id(PROJECT_A))
+    original
+        .edit_layout(project_id(PROJECT_A), |layout| {
+            layout.insert_view(group_id(GROUP_A), diff.clone())?;
+            layout.insert_view(group_id(GROUP_A), gitshow.clone())?;
+            layout.close_view(&editor)?;
+            Ok(())
+        })
         .unwrap();
-    layout.insert_view(group_id(GROUP_A), diff.clone()).unwrap();
-    layout
-        .insert_view(group_id(GROUP_A), gitshow.clone())
-        .unwrap();
-    layout.close_view(&editor).unwrap();
     original.validate().unwrap();
 
     let (opened, editor) = original
@@ -978,8 +971,7 @@ fn remove_active_project_selects_next_and_removes_only_owned_terminals() {
 fn remove_active_last_project_selects_previous() {
     let mut original = snapshot_with_three_projects();
     original
-        .registry_mut()
-        .activate_project(project_id(PROJECT_C))
+        .edit_registry(|registry| registry.activate_project(project_id(PROJECT_C)))
         .unwrap();
 
     let (candidate, _) = original.without_project(project_id(PROJECT_C)).unwrap();
@@ -1364,12 +1356,7 @@ fn candidate_commands_reject_an_invalid_input_snapshot() {
         .with_new_terminal(new_terminal_spec(PROJECT_A, GROUP_A, TERMINAL_A))
         .unwrap();
     let mut invalid = original;
-    invalid
-        .registry_mut()
-        .layout_mut(project_id(PROJECT_A))
-        .unwrap()
-        .close_view(&view(PROJECT_A, TERMINAL_A))
-        .unwrap();
+    invalid.force_remove_view_for_test(project_id(PROJECT_A), &view(PROJECT_A, TERMINAL_A));
     let expected_snapshot = ProjectSnapshotError::OrphanTerminal(terminal_id(TERMINAL_A));
     let expected = ProjectCommandError::Snapshot(expected_snapshot.clone());
     assert_eq!(invalid.validate(), Err(expected_snapshot));

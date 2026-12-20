@@ -620,8 +620,7 @@ fn output_visible(
 fn terminal_recovery_snapshot() -> ProjectSnapshot {
     let mut snapshot = ProjectSnapshot::default();
     snapshot
-        .registry_mut()
-        .add_project(project_id(PROJECT_A), path("D:/work/a"))
+        .edit_registry(|registry| registry.add_project(project_id(PROJECT_A), path("D:/work/a")))
         .unwrap();
     let (next, _) = snapshot
         .with_new_terminal(terminal_spec(PROJECT_A, GROUP_A, TERMINAL_A))
@@ -635,16 +634,14 @@ fn terminal_recovery_snapshot() -> ProjectSnapshot {
         .with_terminal_run_intent(terminal_id(TERMINAL_C), RunIntent::Exited)
         .unwrap();
     snapshot
-        .registry_mut()
-        .add_project(project_id(PROJECT_B), path("D:/work/b"))
+        .edit_registry(|registry| registry.add_project(project_id(PROJECT_B), path("D:/work/b")))
         .unwrap();
     let (next, _) = snapshot
         .with_new_terminal(terminal_spec(PROJECT_B, GROUP_B, TERMINAL_B))
         .unwrap();
     snapshot = next;
     snapshot
-        .registry_mut()
-        .activate_project(project_id(PROJECT_A))
+        .edit_registry(|registry| registry.activate_project(project_id(PROJECT_A)))
         .unwrap();
     snapshot
 }
@@ -672,8 +669,7 @@ fn project_recovery_failure_blocks_snapshot_overwrite(cx: &mut TestAppContext) {
     let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
     let mut original = ProjectSnapshot::default();
     original
-        .registry_mut()
-        .add_project(project_id(PROJECT_A), path("D:/work/a"))
+        .edit_registry(|registry| registry.add_project(project_id(PROJECT_A), path("D:/work/a")))
         .unwrap();
     save_terminal_recovery_snapshot(&paths, &original);
     let raw = rusqlite::Connection::open(paths.workspace_db_path()).unwrap();

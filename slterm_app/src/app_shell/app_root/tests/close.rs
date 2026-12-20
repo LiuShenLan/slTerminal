@@ -1179,8 +1179,7 @@ fn close_retry_reconciles_side_view_with_project_recovery_barrier(cx: &mut TestA
     let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
     let mut original = ProjectSnapshot::default();
     original
-        .registry_mut()
-        .add_project(project_id(PROJECT_A), path("D:/work/a"))
+        .edit_registry(|registry| registry.add_project(project_id(PROJECT_A), path("D:/work/a")))
         .unwrap();
     save_terminal_recovery_snapshot(&paths, &original);
     let fault = rusqlite::Connection::open(paths.workspace_db_path()).unwrap();
@@ -1412,8 +1411,7 @@ fn close_without_writer_and_with_recovery_failure_uses_memory_path(cx: &mut Test
     let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
     let mut original = ProjectSnapshot::default();
     original
-        .registry_mut()
-        .add_project(project_id(PROJECT_A), path("D:/work/a"))
+        .edit_registry(|registry| registry.add_project(project_id(PROJECT_A), path("D:/work/a")))
         .unwrap();
     save_terminal_recovery_snapshot(&paths, &original);
     let fault = rusqlite::Connection::open(paths.workspace_db_path()).unwrap();

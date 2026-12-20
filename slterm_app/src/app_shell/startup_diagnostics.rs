@@ -902,11 +902,12 @@ mod tests {
                 .unwrap();
             let mut snapshot = slterm_workspace::ProjectSnapshot::default();
             snapshot
-                .registry_mut()
-                .add_project(
-                    "00000000-0000-7000-8000-000000000001".parse().unwrap(),
-                    slterm_path::CanonicalPath::new("D:/work").unwrap(),
-                )
+                .edit_registry(|registry| {
+                    registry.add_project(
+                        "00000000-0000-7000-8000-000000000001".parse().unwrap(),
+                        slterm_path::CanonicalPath::new("D:/work").unwrap(),
+                    )
+                })
                 .unwrap();
             store.save_project_snapshot(&snapshot).unwrap();
         }

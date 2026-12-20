@@ -614,7 +614,7 @@ impl AppRoot {
             candidate = candidate.with_relocated_document(preferred, location.clone())?;
         }
         if activate_project {
-            candidate.registry_mut().activate_project(project_id)?;
+            candidate.edit_registry(|registry| registry.activate_project(project_id))?;
         }
         let (candidate, view) =
             candidate.with_opened_document(project_id, target_group, opened.id, location)?;

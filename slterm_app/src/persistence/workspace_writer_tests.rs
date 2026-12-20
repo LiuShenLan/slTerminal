@@ -106,12 +106,12 @@ fn terminal_project_snapshot() -> ProjectSnapshot {
         terminal_id,
     };
     registry
-        .layout_mut(project_id)
-        .unwrap()
-        .open_first_group(
-            PanelGroupId::from_str("018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0a2a").unwrap(),
-            PanelGroup::new(vec![view.clone()], view).unwrap(),
-        )
+        .edit_layout(project_id, |layout| {
+            layout.open_first_group(
+                PanelGroupId::from_str("018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0a2a").unwrap(),
+                PanelGroup::new(vec![view.clone()], view).unwrap(),
+            )
+        })
         .unwrap();
     let record = TerminalRecord::new(
         terminal_id,

@@ -50,7 +50,7 @@ impl AppRoot {
             .expect("系统生成的 DocumentId 必须为 v7");
         let mut candidate = self.snapshot.clone();
         if request.activate_on_open && self.snapshot.registry().active() != Some(project_id) {
-            candidate.registry_mut().activate_project(project_id)?;
+            candidate.edit_registry(|registry| registry.activate_project(project_id))?;
         }
         let (candidate, view) =
             candidate.with_opened_document(project_id, target_group, document_id, location)?;

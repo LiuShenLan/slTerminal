@@ -29,17 +29,11 @@ fn populate_layout(registry: &mut ProjectRegistry, project: &str) {
         terminal_id: TerminalId::from_str(TERMINAL_A).unwrap(),
     };
     let group = PanelGroup::new(vec![view.clone()], view.clone()).unwrap();
-    assert!(
-        registry.layout_mut(project_id).is_some(),
-        "已登记项目必须提供受控的可变布局"
-    );
-    assert_eq!(
-        registry
-            .layout_mut(project_id)
-            .unwrap()
-            .open_first_group(PanelGroupId::from_str(GROUP_A).unwrap(), group),
-        Ok(())
-    );
+    registry
+        .edit_layout(project_id, |layout| {
+            layout.open_first_group(PanelGroupId::from_str(GROUP_A).unwrap(), group)
+        })
+        .expect("已登记项目必须提供受控的事务式布局编辑");
     assert_eq!(
         registry.project(project_id).unwrap().layout().view_keys(),
         vec![view]
@@ -333,7 +327,17 @@ fn project_registry_rejects_invalid_commands_without_mutation() {
         registry.remove_project(id(PROJECT_C)),
         Err(ProjectRegistryError::ProjectNotFound)
     );
-    assert!(registry.layout_mut(id(PROJECT_C)).is_none());
+    assert_eq!(
+        registry.edit_layout(id(PROJECT_C), |layout| layout.close_view(
+            &ViewKey::Terminal {
+                project_id: id(PROJECT_C),
+                terminal_id: TerminalId::from_str(TERMINAL_A).unwrap(),
+            }
+        )),
+        Err(crate::ProjectLayoutEditError::Registry(
+            ProjectRegistryError::ProjectNotFound
+        ))
+    );
     assert_eq!(registry.projects(), original);
     assert_eq!(registry.active(), active);
 }

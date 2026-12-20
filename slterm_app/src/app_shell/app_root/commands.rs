@@ -806,8 +806,7 @@ impl AppRoot {
         }
         self.sync_focus(window, cx);
         let mut candidate = self.snapshot.clone();
-        let outcome = candidate.registry_mut().add_project(id, root)?;
-        candidate.validate()?;
+        let outcome = candidate.edit_registry(|registry| registry.add_project(id, root))?;
         let active_id = match outcome {
             AddProjectOutcome::Added(project_id) | AddProjectOutcome::Existing(project_id) => {
                 project_id
@@ -865,8 +864,7 @@ impl AppRoot {
         self.sidebar_drag = None;
         self.sync_focus(window, cx);
         let mut candidate = self.snapshot.clone();
-        candidate.registry_mut().activate_project(id)?;
-        candidate.validate()?;
+        candidate.edit_registry(|registry| registry.activate_project(id))?;
         if !self.projects.contains_key(&id) {
             return Err(AppRootError::Registry(
                 ProjectRegistryError::ProjectNotFound,
@@ -988,8 +986,7 @@ impl AppRoot {
         cx: &mut Context<'_, Self>,
     ) -> Result<PanelId, AppRootError> {
         let mut candidate = self.snapshot.clone();
-        candidate.registry_mut().activate_project(project_id)?;
-        candidate.validate()?;
+        candidate.edit_registry(|registry| registry.activate_project(project_id))?;
         let target_group = match self.hidden_target_group(project_id, cx)? {
             Some(group_id) => group_id,
             None => PanelGroupId::from_uuid(Uuid::now_v7()).expect("系统生成的 UUID 必须为 v7"),

@@ -587,8 +587,7 @@ fn recovery_disconnected_global_worker_is_fail_closed(cx: &mut TestAppContext) {
     let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
     let mut original = ProjectSnapshot::default();
     original
-        .registry_mut()
-        .add_project(project_id(PROJECT_A), path("D:/work/a"))
+        .edit_registry(|registry| registry.add_project(project_id(PROJECT_A), path("D:/work/a")))
         .unwrap();
     save_terminal_recovery_snapshot(&paths, &original);
     rusqlite::Connection::open(paths.workspace_db_path())
@@ -630,8 +629,7 @@ fn application_recovery_failure_flushes_without_close_intent(cx: &mut TestAppCon
     let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
     let mut original = ProjectSnapshot::default();
     original
-        .registry_mut()
-        .add_project(project_id(PROJECT_A), path("D:/work/a"))
+        .edit_registry(|registry| registry.add_project(project_id(PROJECT_A), path("D:/work/a")))
         .unwrap();
     save_terminal_recovery_snapshot(&paths, &original);
     let fault = rusqlite::Connection::open(paths.workspace_db_path()).unwrap();
@@ -671,8 +669,7 @@ fn application_recovery_failure_uses_global_close_without_intent(cx: &mut TestAp
     let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
     let mut original = ProjectSnapshot::default();
     original
-        .registry_mut()
-        .add_project(project_id(PROJECT_A), path("D:/work/a"))
+        .edit_registry(|registry| registry.add_project(project_id(PROJECT_A), path("D:/work/a")))
         .unwrap();
     save_terminal_recovery_snapshot(&paths, &original);
     let fault = rusqlite::Connection::open(paths.workspace_db_path()).unwrap();

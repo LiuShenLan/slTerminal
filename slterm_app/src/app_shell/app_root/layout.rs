@@ -424,12 +424,10 @@ impl AppRoot {
         cx: &mut Context<'_, Self>,
     ) -> Result<(), AppRootError> {
         let (project_id, mut candidate) = self.layout_candidate(window, cx)?;
-        candidate
-            .registry_mut()
-            .layout_mut(project_id)
-            .ok_or(ProjectRegistryError::ProjectNotFound)?
-            .move_view(&view, target_group, target_index)?;
-        candidate.validate()?;
+        candidate.edit_layout(project_id, |layout| {
+            layout.move_view(&view, target_group, target_index)?;
+            Ok(())
+        })?;
         self.focus_layout_view(project_id, &view, window, cx)?;
         self.commit_project_snapshot(candidate, cx);
         cx.notify();
@@ -444,16 +442,13 @@ impl AppRoot {
         cx: &mut Context<'_, Self>,
     ) -> Result<(), AppRootError> {
         let (project_id, mut candidate) = self.layout_candidate(window, cx)?;
-        let layout = candidate
-            .registry_mut()
-            .layout_mut(project_id)
-            .ok_or(ProjectRegistryError::ProjectNotFound)?;
-        layout.merge_groups(source_group, target_group)?;
-        let active = layout
-            .group(target_group)
-            .map(|group| group.active().clone())
-            .ok_or(LayoutError::GroupNotFound)?;
-        candidate.validate()?;
+        let active = candidate.edit_layout(project_id, |layout| {
+            layout.merge_groups(source_group, target_group)?;
+            layout
+                .group(target_group)
+                .map(|group| group.active().clone())
+                .ok_or_else(|| LayoutError::GroupNotFound.into())
+        })?;
         self.focus_layout_view(project_id, &active, window, cx)?;
         self.commit_project_snapshot(candidate, cx);
         cx.notify();
@@ -476,11 +471,8 @@ impl AppRoot {
         let (project_id, mut candidate) = self.layout_candidate(window, cx)?;
         let new_group_id =
             PanelGroupId::from_uuid(Uuid::now_v7()).expect("系统生成的 UUID 必须为 v7");
-        candidate
-            .registry_mut()
-            .layout_mut(project_id)
-            .ok_or(ProjectRegistryError::ProjectNotFound)?
-            .split_view(
+        candidate.edit_layout(project_id, |layout| {
+            layout.split_view(
                 &view,
                 target_group,
                 new_group_id,
@@ -488,7 +480,8 @@ impl AppRoot {
                 ratio,
                 crate::app_shell::ui_scale::to_logical_units(viewport),
             )?;
-        candidate.validate()?;
+            Ok(())
+        })?;
         self.focus_layout_view(project_id, &view, window, cx)?;
         self.commit_project_snapshot(candidate, cx);
         cx.notify();
@@ -504,16 +497,14 @@ impl AppRoot {
         cx: &mut Context<'_, Self>,
     ) -> Result<(), AppRootError> {
         let (project_id, mut candidate) = self.layout_candidate(window, cx)?;
-        candidate
-            .registry_mut()
-            .layout_mut(project_id)
-            .ok_or(ProjectRegistryError::ProjectNotFound)?
-            .resize_split(
+        candidate.edit_layout(project_id, |layout| {
+            layout.resize_split(
                 &path,
                 ratio,
                 crate::app_shell::ui_scale::to_logical_units(viewport),
             )?;
-        candidate.validate()?;
+            Ok(())
+        })?;
         self.commit_project_snapshot(candidate, cx);
         cx.notify();
         Ok(())

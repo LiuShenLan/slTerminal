@@ -77,11 +77,12 @@ fn terminal_hidden_real_pty_output_advances_and_repaints_on_reveal(cx: &mut Test
     .unwrap();
     let mut snapshot = ProjectSnapshot::default();
     snapshot
-        .registry_mut()
-        .add_project(
-            project_id(PROJECT_A),
-            CanonicalPath::new(project_a).unwrap(),
-        )
+        .edit_registry(|registry| {
+            registry.add_project(
+                project_id(PROJECT_A),
+                CanonicalPath::new(project_a).unwrap(),
+            )
+        })
         .unwrap();
     snapshot = snapshot
         .with_new_terminal(NewTerminalSpec {
@@ -91,8 +92,7 @@ fn terminal_hidden_real_pty_output_advances_and_repaints_on_reveal(cx: &mut Test
         .unwrap()
         .0;
     snapshot
-        .registry_mut()
-        .activate_project(project_id(PROJECT_A))
+        .edit_registry(|registry| registry.activate_project(project_id(PROJECT_A)))
         .unwrap();
     let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
     save_terminal_recovery_snapshot(&paths, &snapshot);
@@ -183,22 +183,24 @@ fn backup_cross_machine_requires_relocation(cx: &mut TestAppContext) {
     std::fs::create_dir_all(&project_a).unwrap();
     let mut snapshot = ProjectSnapshot::default();
     snapshot
-        .registry_mut()
-        .add_project(
-            project_id(PROJECT_A),
-            CanonicalPath::new(project_a).unwrap(),
-        )
+        .edit_registry(|registry| {
+            registry.add_project(
+                project_id(PROJECT_A),
+                CanonicalPath::new(project_a).unwrap(),
+            )
+        })
         .unwrap();
     snapshot = snapshot
         .with_new_terminal(terminal_spec(PROJECT_A, GROUP_A, TERMINAL_A))
         .unwrap()
         .0;
     snapshot
-        .registry_mut()
-        .set_root_status(
-            project_id(PROJECT_A),
-            slterm_workspace::ProjectRootStatus::RelocationRequired,
-        )
+        .edit_registry(|registry| {
+            registry.set_root_status(
+                project_id(PROJECT_A),
+                slterm_workspace::ProjectRootStatus::RelocationRequired,
+            )
+        })
         .unwrap();
 
     let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
@@ -241,11 +243,12 @@ fn terminal_restore_real_pty_auto_and_lazy_launch(cx: &mut TestAppContext) {
     .unwrap();
     let mut snapshot = ProjectSnapshot::default();
     snapshot
-        .registry_mut()
-        .add_project(
-            project_id(PROJECT_A),
-            CanonicalPath::new(project_a).unwrap(),
-        )
+        .edit_registry(|registry| {
+            registry.add_project(
+                project_id(PROJECT_A),
+                CanonicalPath::new(project_a).unwrap(),
+            )
+        })
         .unwrap();
     for (project, group, terminal) in [
         (PROJECT_A, GROUP_A, TERMINAL_A),
@@ -261,11 +264,12 @@ fn terminal_restore_real_pty_auto_and_lazy_launch(cx: &mut TestAppContext) {
         .with_terminal_run_intent(terminal_id(TERMINAL_C), RunIntent::Exited)
         .unwrap();
     snapshot
-        .registry_mut()
-        .add_project(
-            project_id(PROJECT_B),
-            CanonicalPath::new(project_b).unwrap(),
-        )
+        .edit_registry(|registry| {
+            registry.add_project(
+                project_id(PROJECT_B),
+                CanonicalPath::new(project_b).unwrap(),
+            )
+        })
         .unwrap();
     snapshot = snapshot
         .with_new_terminal(NewTerminalSpec {
@@ -275,8 +279,7 @@ fn terminal_restore_real_pty_auto_and_lazy_launch(cx: &mut TestAppContext) {
         .unwrap()
         .0;
     snapshot
-        .registry_mut()
-        .activate_project(project_id(PROJECT_A))
+        .edit_registry(|registry| registry.activate_project(project_id(PROJECT_A)))
         .unwrap();
     let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
     save_terminal_recovery_snapshot(&paths, &snapshot);
@@ -756,11 +759,12 @@ fn missing_project_root_is_reported_in_first_frame_summary(cx: &mut TestAppConte
     std::fs::create_dir_all(&project_a).unwrap();
     let mut snapshot = ProjectSnapshot::default();
     snapshot
-        .registry_mut()
-        .add_project(
-            project_id(PROJECT_A),
-            CanonicalPath::new(project_a.clone()).unwrap(),
-        )
+        .edit_registry(|registry| {
+            registry.add_project(
+                project_id(PROJECT_A),
+                CanonicalPath::new(project_a.clone()).unwrap(),
+            )
+        })
         .unwrap();
 
     let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
@@ -803,11 +807,12 @@ fn missing_project_root_is_marked_relocation_required_at_startup(cx: &mut TestAp
     std::fs::create_dir_all(&project_a).unwrap();
     let mut snapshot = ProjectSnapshot::default();
     snapshot
-        .registry_mut()
-        .add_project(
-            project_id(PROJECT_A),
-            CanonicalPath::new(project_a.clone()).unwrap(),
-        )
+        .edit_registry(|registry| {
+            registry.add_project(
+                project_id(PROJECT_A),
+                CanonicalPath::new(project_a.clone()).unwrap(),
+            )
+        })
         .unwrap();
     snapshot = snapshot
         .with_new_terminal(terminal_spec(PROJECT_A, GROUP_A, TERMINAL_A))

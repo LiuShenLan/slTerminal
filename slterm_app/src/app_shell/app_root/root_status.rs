@@ -6,7 +6,7 @@
 
 use std::io;
 
-use slterm_workspace::{ProjectRegistryError, ProjectRootStatus, ProjectSnapshot};
+use slterm_workspace::{ProjectRootStatus, ProjectSnapshot};
 
 use crate::platform::project_paths::ProjectPathResolver;
 
@@ -20,7 +20,7 @@ use crate::platform::project_paths::ProjectPathResolver;
 pub(super) fn probe_project_roots(
     snapshot: &mut ProjectSnapshot,
     resolver: &dyn ProjectPathResolver,
-) -> Result<(), ProjectRegistryError> {
+) -> Result<(), slterm_workspace::ProjectCommandError> {
     let mut candidate = snapshot.clone();
     let projects = candidate
         .registry()
@@ -33,13 +33,13 @@ pub(super) fn probe_project_roots(
             Ok(resolved) if resolved == root => ProjectRootStatus::Ready,
             Ok(resolved) => {
                 // 别名归一后可能与其他项目真实根重复；core 统一拒绝。
-                candidate.registry_mut().relocate_project(id, resolved)?;
+                candidate.edit_registry(|registry| registry.relocate_project(id, resolved))?;
                 continue;
             }
             Err(error) if root_missing(&error) => ProjectRootStatus::RelocationRequired,
             Err(_) => ProjectRootStatus::Inaccessible,
         };
-        candidate.registry_mut().set_root_status(id, status)?;
+        candidate.edit_registry(|registry| registry.set_root_status(id, status))?;
     }
     *snapshot = candidate;
     Ok(())
@@ -55,7 +55,7 @@ fn root_missing(error: &io::Error) -> bool {
 /// 探测接口只接受真实路径解析端口；规范根用于归一后的词法查重。
 pub(super) fn probe_with_system_resolver(
     snapshot: &mut ProjectSnapshot,
-) -> Result<(), ProjectRegistryError> {
+) -> Result<(), slterm_workspace::ProjectCommandError> {
     probe_project_roots(
         snapshot,
         &crate::platform::project_paths::SystemProjectPathResolver,
@@ -128,8 +128,7 @@ mod tests {
         let mut snapshot = ProjectSnapshot::default();
         for (id, root) in roots {
             snapshot
-                .registry_mut()
-                .add_project(project(id), path(root))
+                .edit_registry(|registry| registry.add_project(project(id), path(root)))
                 .unwrap();
         }
         snapshot
@@ -222,11 +221,12 @@ mod tests {
         assert!(status.success(), "Windows 必须能创建临时目录 junction");
         let mut snapshot = ProjectSnapshot::default();
         snapshot
-            .registry_mut()
-            .add_project(
-                project("018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0e2b"),
-                path(alias.to_str().unwrap()),
-            )
+            .edit_registry(|registry| {
+                registry.add_project(
+                    project("018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0e2b"),
+                    path(alias.to_str().unwrap()),
+                )
+            })
             .unwrap();
 
         super::probe_with_system_resolver(&mut snapshot).unwrap();
@@ -280,8 +280,7 @@ mod runtime_status_tests {
         let project = ProjectId::from_str("018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0e2b").unwrap();
         let mut snapshot = ProjectSnapshot::default();
         snapshot
-            .registry_mut()
-            .add_project(project, path("D:/alias"))
+            .edit_registry(|registry| registry.add_project(project, path("D:/alias")))
             .unwrap();
         let resolver = FakeResolver {
             results: BTreeMap::from([

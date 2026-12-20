@@ -1,5 +1,4 @@
 use std::str::FromStr;
-use std::time::{Duration, Instant};
 
 use rusqlite::params;
 use slterm_path::{AppPaths, CanonicalPath};
@@ -80,12 +79,12 @@ fn registry_with_two_terminals() -> ProjectRegistry {
     let mut registry = sample_registry();
     let view = terminal(id(PROJECT_B), TERMINAL_B);
     registry
-        .layout_mut(id(PROJECT_B))
-        .unwrap()
-        .open_first_group(
-            PanelGroupId::from_str(GROUP_B).unwrap(),
-            PanelGroup::new(vec![view.clone()], view).unwrap(),
-        )
+        .edit_layout(id(PROJECT_B), |layout| {
+            layout.open_first_group(
+                PanelGroupId::from_str(GROUP_B).unwrap(),
+                PanelGroup::new(vec![view.clone()], view).unwrap(),
+            )
+        })
         .unwrap();
     registry
 }
@@ -136,12 +135,12 @@ fn insert_terminal(
 ) -> TerminalRecord {
     let project_id = id(project);
     registry
-        .layout_mut(project_id)
-        .unwrap()
-        .insert_view(
-            PanelGroupId::from_str(group).unwrap(),
-            terminal(project_id, terminal_text),
-        )
+        .edit_layout(project_id, |layout| {
+            layout.insert_view(
+                PanelGroupId::from_str(group).unwrap(),
+                terminal(project_id, terminal_text),
+            )
+        })
         .unwrap();
     record(project, terminal_text)
 }
@@ -268,44 +267,6 @@ fn terminal_rowid(store: &WorkspaceDatabase, terminal_id: &str) -> i64 {
 }
 
 #[test]
-fn project_snapshot_preflight_precedes_write_lock() {
-    let temp = tempfile::tempdir().unwrap();
-    let paths = fixture(&temp);
-    let mut store = WorkspaceDatabase::open(&paths).unwrap();
-    let lock = WorkspaceDatabase::open(&paths).unwrap();
-    let mut invalid = snapshot(sample_registry());
-    invalid
-        .registry_mut()
-        .layout_mut(id(PROJECT_A))
-        .unwrap()
-        .insert_view(
-            PanelGroupId::from_str(GROUP_A).unwrap(),
-            terminal(id(PROJECT_A), TERMINAL_A_SECOND),
-        )
-        .unwrap();
-    lock.database
-        .connection
-        .execute_batch("BEGIN EXCLUSIVE")
-        .unwrap();
-
-    let started = Instant::now();
-    let result = store.save_project_snapshot(&invalid);
-    let elapsed = started.elapsed();
-
-    lock.database.connection.execute_batch("ROLLBACK").unwrap();
-    assert!(matches!(
-        result,
-        Err(ProjectStoreError::Snapshot(
-            ProjectSnapshotError::MissingTerminal(terminal_id)
-        )) if terminal_id == TerminalId::from_str(TERMINAL_A_SECOND).unwrap()
-    ));
-    assert!(
-        elapsed < Duration::from_secs(1),
-        "事务前纯校验不得等待 busy_timeout"
-    );
-}
-
-#[test]
 fn project_snapshot_store_round_trips_terminal_metadata() {
     let temp = tempfile::tempdir().unwrap();
     let paths = fixture(&temp);
@@ -357,8 +318,7 @@ fn explicit_save_can_commit_the_deterministically_recovered_baseline() {
         .unwrap();
     let mut recovered = store.recover_project_snapshot().unwrap();
     recovered
-        .registry_mut()
-        .rename_project(id(PROJECT_A), "after recovery")
+        .edit_registry(|registry| registry.rename_project(id(PROJECT_A), "after recovery"))
         .unwrap();
 
     store.save_project_snapshot(&recovered).unwrap();
@@ -460,18 +420,18 @@ fn project_snapshot_store_rejects_terminal_identity_reassignment() {
 
     let mut moved_registry = sample_registry();
     moved_registry
-        .layout_mut(id(PROJECT_A))
-        .unwrap()
-        .close_view(&terminal(id(PROJECT_A), TERMINAL_A))
+        .edit_layout(id(PROJECT_A), |layout| {
+            layout.close_view(&terminal(id(PROJECT_A), TERMINAL_A))
+        })
         .unwrap();
     let moved_view = terminal(id(PROJECT_B), TERMINAL_A);
     moved_registry
-        .layout_mut(id(PROJECT_B))
-        .unwrap()
-        .open_first_group(
-            PanelGroupId::from_str(GROUP_B).unwrap(),
-            PanelGroup::new(vec![moved_view.clone()], moved_view).unwrap(),
-        )
+        .edit_layout(id(PROJECT_B), |layout| {
+            layout.open_first_group(
+                PanelGroupId::from_str(GROUP_B).unwrap(),
+                PanelGroup::new(vec![moved_view.clone()], moved_view).unwrap(),
+            )
+        })
         .unwrap();
     let moved = ProjectSnapshot::restore(
         moved_registry,
@@ -511,8 +471,7 @@ fn project_snapshot_store_save_rejects_corrupt_retained_terminal() {
         .unwrap();
     let mut changed = original.clone();
     changed
-        .registry_mut()
-        .rename_project(id(PROJECT_A), "changed")
+        .edit_registry(|registry| registry.rename_project(id(PROJECT_A), "changed"))
         .unwrap();
 
     assert!(matches!(
@@ -547,8 +506,7 @@ fn project_snapshot_store_save_discards_normalized_orphan_terminal() {
         .unwrap();
     let mut changed = original.clone();
     changed
-        .registry_mut()
-        .rename_project(id(PROJECT_A), "changed")
+        .edit_registry(|registry| registry.rename_project(id(PROJECT_A), "changed"))
         .unwrap();
 
     store.save_project_snapshot(&changed).unwrap();
@@ -1088,32 +1046,27 @@ fn project_registry_store_save_rejects_malformed_retained_layout() {
 }
 
 #[test]
-fn project_registry_store_rejects_cross_project_group_duplicates() {
-    let temp = tempfile::tempdir().unwrap();
-    let mut store = populated_store(&temp);
-    let original = load_registry(&mut store).unwrap();
+fn project_registry_transaction_rejects_cross_project_group_duplicates() {
     let mut changed = snapshot(sample_registry());
-    changed
-        .registry_mut()
-        .layout_mut(id(PROJECT_B))
-        .unwrap()
-        .open_first_group(
-            PanelGroupId::from_str(GROUP_A).unwrap(),
-            PanelGroup::new(
-                vec![terminal(id(PROJECT_B), TERMINAL_A_SECOND)],
-                terminal(id(PROJECT_B), TERMINAL_A_SECOND),
-            )
-            .unwrap(),
-        )
-        .unwrap();
-
+    let error = changed
+        .edit_layout(id(PROJECT_B), |layout| {
+            layout.open_first_group(
+                PanelGroupId::from_str(GROUP_A).unwrap(),
+                PanelGroup::new(
+                    vec![terminal(id(PROJECT_B), TERMINAL_A_SECOND)],
+                    terminal(id(PROJECT_B), TERMINAL_A_SECOND),
+                )
+                .unwrap(),
+            )?;
+            Ok::<(), slterm_workspace::ProjectCommandError>(())
+        })
+        .unwrap_err();
     assert!(matches!(
-        store.save_project_snapshot(&changed),
-        Err(ProjectStoreError::Snapshot(ProjectSnapshotError::Project(
+        error,
+        slterm_workspace::ProjectCommandError::Registry(
             ProjectRegistryError::DuplicatePanelGroup(group)
-        ))) if group == PanelGroupId::from_str(GROUP_A).unwrap()
+        ) if group == PanelGroupId::from_str(GROUP_A).unwrap()
     ));
-    assert_eq!(load_registry(&mut store).unwrap(), original);
 }
 
 #[test]
@@ -1135,9 +1088,9 @@ fn project_registry_store_late_failure_rolls_back_prior_project_writes() {
     let second = insert_terminal(&mut changed, PROJECT_A, GROUP_A, TERMINAL_A_SECOND);
     changed.rename_project(id(PROJECT_B), "changed-b").unwrap();
     changed
-        .layout_mut(id(PROJECT_B))
-        .unwrap()
-        .close_view(&terminal(id(PROJECT_B), TERMINAL_B))
+        .edit_layout(id(PROJECT_B), |layout| {
+            layout.close_view(&terminal(id(PROJECT_B), TERMINAL_B))
+        })
         .unwrap();
     let changed =
         ProjectSnapshot::restore(changed, vec![record(PROJECT_A, TERMINAL_A), second]).unwrap();

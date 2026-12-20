@@ -4,6 +4,8 @@ use std::collections::BTreeSet;
 
 use slterm_path::CanonicalPath;
 
+use std::fmt;
+
 use crate::{PanelGroupId, ProjectId, ProjectLayout};
 
 /// 项目根在当前工作区的可用状态。
@@ -90,6 +92,38 @@ pub enum ProjectRegistryError {
     LayoutProjectMismatch,
 }
 
+impl fmt::Display for ProjectRegistryError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(formatter, "{self:?}")
+    }
+}
+
+impl std::error::Error for ProjectRegistryError {}
+
+/// 事务式布局编辑失败：注册表校验错误或闭包编辑错误，均不改变原注册表。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ProjectLayoutEditError<E> {
+    Registry(ProjectRegistryError),
+    Edit(E),
+}
+
+impl<E: fmt::Display> fmt::Display for ProjectLayoutEditError<E> {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Registry(error) => error.fmt(formatter),
+            Self::Edit(error) => error.fmt(formatter),
+        }
+    }
+}
+
+impl<E: fmt::Debug + fmt::Display> std::error::Error for ProjectLayoutEditError<E> {}
+
+impl<E> From<ProjectRegistryError> for ProjectLayoutEditError<E> {
+    fn from(error: ProjectRegistryError) -> Self {
+        Self::Registry(error)
+    }
+}
+
 /// 按导航顺序保存全部项目；存在项目时恰好一个活跃项目。
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ProjectRegistry {
@@ -163,11 +197,36 @@ impl ProjectRegistry {
         self.projects.iter().find(|project| project.id == id)
     }
 
-    pub fn layout_mut(&mut self, id: ProjectId) -> Option<&mut ProjectLayout> {
+    #[cfg(test)]
+    pub(crate) fn force_layout_mut_for_test(&mut self, id: ProjectId) -> &mut ProjectLayout {
         self.projects
             .iter_mut()
             .find(|project| project.id == id)
             .map(|project| &mut project.layout)
+            .expect("测试项目必须存在")
+    }
+
+    /// 事务式编辑项目布局：在候选注册表上执行并重新校验全局唯一性，失败不改态。
+    pub fn edit_layout<T, E>(
+        &mut self,
+        id: ProjectId,
+        edit: impl FnOnce(&mut ProjectLayout) -> Result<T, E>,
+    ) -> Result<T, ProjectLayoutEditError<E>> {
+        let mut candidate = self.clone();
+        let layout = candidate
+            .projects
+            .iter_mut()
+            .find(|project| project.id == id)
+            .map(|project| &mut project.layout)
+            .ok_or(ProjectLayoutEditError::Registry(
+                ProjectRegistryError::ProjectNotFound,
+            ))?;
+        let value = edit(layout).map_err(ProjectLayoutEditError::Edit)?;
+        candidate
+            .validate()
+            .map_err(ProjectLayoutEditError::Registry)?;
+        *self = candidate;
+        Ok(value)
     }
 
     pub const fn active(&self) -> Option<ProjectId> {
@@ -352,7 +411,10 @@ fn validate_display_name(name: &str) -> Result<(), ProjectRegistryError> {
 
 #[cfg(test)]
 mod invariant_regression_tests {
+    use std::str::FromStr;
+
     use super::*;
+    use crate::{PanelGroup, ViewKey};
 
     fn project_id(sequence: u8) -> ProjectId {
         format!("018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d00{sequence:02x}")
@@ -371,11 +433,62 @@ mod invariant_regression_tests {
         registry
             .add_project(second, CanonicalPath::new("D:/work/b").unwrap())
             .unwrap();
-        *registry.layout_mut(first).unwrap() = ProjectLayout::empty(second);
+        let error = registry
+            .edit_layout(first, |layout| {
+                *layout = ProjectLayout::empty(second);
+                Ok::<(), ()>(())
+            })
+            .unwrap_err();
         assert_eq!(
-            registry.validate(),
-            Err(ProjectRegistryError::LayoutProjectMismatch)
+            error,
+            ProjectLayoutEditError::Registry(ProjectRegistryError::LayoutProjectMismatch)
         );
+        assert_eq!(
+            registry.project(first).unwrap().layout().project_id(),
+            first
+        );
+    }
+
+    #[test]
+    fn edit_layout_rejects_cross_project_duplicate_group_and_rolls_back() {
+        let mut registry = ProjectRegistry::new();
+        let first = project_id(1);
+        let second = project_id(2);
+        registry
+            .add_project(first, CanonicalPath::new("D:/work/a").unwrap())
+            .unwrap();
+        registry
+            .add_project(second, CanonicalPath::new("D:/work/b").unwrap())
+            .unwrap();
+        let shared_group = PanelGroupId::from_str("018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0c01").unwrap();
+        let view_for = |project: ProjectId, sequence: u8| ViewKey::Terminal {
+            project_id: project,
+            terminal_id: format!("018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0b{sequence:02x}")
+                .parse()
+                .unwrap(),
+        };
+        let first_view = view_for(first, 1);
+        let first_group = PanelGroup::new(vec![first_view.clone()], first_view).unwrap();
+        registry
+            .edit_layout(first, |layout| {
+                layout.open_first_group(shared_group, first_group)
+            })
+            .unwrap();
+        let before = registry.clone();
+        let second_view = view_for(second, 2);
+        let second_group = PanelGroup::new(vec![second_view.clone()], second_view).unwrap();
+        let error = registry
+            .edit_layout(second, |layout| {
+                layout.open_first_group(shared_group, second_group)
+            })
+            .unwrap_err();
+        assert_eq!(
+            error,
+            ProjectLayoutEditError::Registry(ProjectRegistryError::DuplicatePanelGroup(
+                shared_group
+            ))
+        );
+        assert_eq!(registry, before, "拒绝的布局编辑不得部分改态");
     }
 
     #[test]

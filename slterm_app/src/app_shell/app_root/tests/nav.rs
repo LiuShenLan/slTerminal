@@ -1775,11 +1775,12 @@ fn nav_row_shows_root_status_and_direct_relocate_action(cx: &mut TestAppContext)
     let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
     let mut snapshot = ProjectSnapshot::default();
     snapshot
-        .registry_mut()
-        .add_project(
-            project_id(PROJECT_A),
-            CanonicalPath::new(gone.clone()).unwrap(),
-        )
+        .edit_registry(|registry| {
+            registry.add_project(
+                project_id(PROJECT_A),
+                CanonicalPath::new(gone.clone()).unwrap(),
+            )
+        })
         .unwrap();
     save_terminal_recovery_snapshot(&paths, &snapshot);
     std::fs::remove_dir_all(&gone).unwrap();
