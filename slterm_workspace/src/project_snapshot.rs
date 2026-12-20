@@ -785,11 +785,10 @@ impl ProjectSnapshot {
 }
 
 fn document_locations_conflict(left: &ResolvedPath, right: &ResolvedPath) -> bool {
-    left.canonical_path() == right.canonical_path()
-        || match (left.file_identity(), right.file_identity()) {
-            (Some(left), Some(right)) => left == right,
-            _ => false,
-        }
+    match (left.file_identity(), right.file_identity()) {
+        (Some(left), Some(right)) => left == right,
+        _ => left.canonical_path() == right.canonical_path(),
+    }
 }
 
 #[cfg(test)]
