@@ -60,7 +60,7 @@ pub(super) fn write_point(
     {
         return Err("恢复点文件名无效".to_owned());
     }
-    let directory = restore_path(paths.local_root(), "backup-recovery")?;
+    let directory = restore_directory_path(paths.local_root(), "backup-recovery")?;
     crate::atomic_file::create_dir_current_user(&directory)
         .map_err(|error| format!("创建恢复点目录失败: {error}"))?;
     let path = directory.join(name);
@@ -86,10 +86,7 @@ pub(super) fn write_point(
 pub(super) fn read_original(paths: &AppPaths, entry: &BackupEntry) -> Result<OriginalFile, String> {
     let name = &entry.name;
     let path = restore_path(category_root(paths, entry.category), name)?;
-    if fs::symlink_metadata(&path).is_ok_and(|meta| meta.file_type().is_symlink()) {
-        return Err(format!("备份目标是符号链接: {name}"));
-    }
-    let bytes = match fs::read(path) {
+    let bytes = match crate::platform::file_operations::read_regular_file_no_follow(&path) {
         Ok(bytes) => Some(Zeroizing::new(bytes)),
         Err(error) if error.kind() == ErrorKind::NotFound => None,
         Err(error) => return Err(format!("读取恢复前现场 {name} 失败: {error}")),
@@ -105,7 +102,7 @@ pub(super) fn read_original(paths: &AppPaths, entry: &BackupEntry) -> Result<Ori
 }
 
 pub(super) fn write_originals(paths: &AppPaths, originals: &[OriginalFile]) -> Result<(), String> {
-    let restore_paths = originals
+    originals
         .iter()
         .map(|file| {
             restore_path(
@@ -114,8 +111,17 @@ pub(super) fn write_originals(paths: &AppPaths, originals: &[OriginalFile]) -> R
             )
         })
         .collect::<Result<Vec<_>, _>>()?;
-    for (original, path) in originals.iter().zip(restore_paths) {
+    for original in originals {
+        let path = restore_path(
+            category_root(paths, original.target.category),
+            &original.target.name,
+        )?;
         let result = (|| -> Result<(), String> {
+            // 写入／删除前再次复核完整链路，防止预检后目标被替换为链接。
+            let path = restore_path(
+                category_root(paths, original.target.category),
+                &original.target.name,
+            )?;
             match &original.bytes {
                 Some(bytes) => {
                     if original.target.name == "settings.json" {

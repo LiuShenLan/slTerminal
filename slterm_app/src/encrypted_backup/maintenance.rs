@@ -8,7 +8,7 @@
 use std::collections::{BTreeSet, HashSet};
 use std::fs;
 use std::io::ErrorKind;
-use std::path::{Component, Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
@@ -25,7 +25,7 @@ use super::workspace::{
 };
 use super::{
     ARCHIVE_VERSION, BackupArchive, BackupCategory, BackupEntry, BackupManifest, BackupSelection,
-    category_root, restore_path, validate_archive,
+    category_root, restore_directory_path, restore_path, validate_archive,
 };
 use crate::persistence::maintenance_request::{
     MaintenanceRequest, MaintenanceRequestStatus, RecoveryPointRecord, RecoveryPointStatus,
@@ -67,19 +67,6 @@ fn point_file_name(request_id: &str) -> String {
     format!("{request_id}.slterm-recovery")
 }
 
-fn local_path(paths: &AppPaths, relative: &str) -> Result<PathBuf, String> {
-    let path = Path::new(relative);
-    if relative.is_empty()
-        || path.is_absolute()
-        || path
-            .components()
-            .any(|component| !matches!(component, Component::Normal(_)))
-    {
-        return Err(format!("不安全的维护材料路径: {relative:?}"));
-    }
-    Ok(paths.local_root().join(path))
-}
-
 fn remove_file(path: &Path) -> Result<(), String> {
     match fs::remove_file(path) {
         Ok(()) => Ok(()),
@@ -114,13 +101,15 @@ pub(crate) fn stage_restore(
     }
     let request_id = uuid::Uuid::now_v7().to_string();
     let relative = format!("maintenance/{request_id}/staged.restore");
-    let path = local_path(paths, &relative)?;
-    let maintenance_root = local_path(paths, "maintenance")?;
+    let maintenance_root = restore_directory_path(paths.local_root(), "maintenance")?;
     crate::atomic_file::create_dir_current_user(&maintenance_root)
         .map_err(|error| format!("创建维护目录失败: {error}"))?;
-    let request_directory = path.parent().ok_or("暂存路径无效")?;
-    crate::atomic_file::create_dir_current_user(request_directory)
+    let request_directory_relative = format!("maintenance/{request_id}");
+    let request_directory =
+        restore_directory_path(paths.local_root(), &request_directory_relative)?;
+    crate::atomic_file::create_dir_current_user(&request_directory)
         .map_err(|error| format!("创建暂存目录失败: {error}"))?;
+    let path = restore_path(paths.local_root(), &relative)?;
     let plaintext = Zeroizing::new(
         serde_json::to_vec(&StagedRestore { entries })
             .map_err(|error| format!("序列化暂存材料失败: {error}"))?,
@@ -186,8 +175,9 @@ pub(crate) fn stage_undo(
         return Err("恢复点尚未完成应用".to_owned());
     }
     let relative = point_relative(point_id);
-    let path = local_path(paths, &relative)?;
-    let packet = fs::read(&path).map_err(|error| format!("读取恢复点材料失败: {error}"))?;
+    let path = restore_path(paths.local_root(), &relative)?;
+    let packet = crate::platform::file_operations::read_regular_file_no_follow(&path)
+        .map_err(|error| format!("读取恢复点材料失败: {error}"))?;
     let epoch = store
         .metadata()
         .map_err(|error| format!("读取工作区世代失败: {error}"))?
@@ -302,7 +292,7 @@ impl BackupRestoreRecoverer {
                 .map(|bytes| Sha256::digest(bytes).into());
         }
         let path = restore_path(category_root(&self.paths, entry.category), &entry.name).ok()?;
-        fs::read(path)
+        crate::platform::file_operations::read_regular_file_no_follow(&path)
             .ok()
             .map(|bytes| Sha256::digest(bytes).into())
     }
@@ -341,9 +331,10 @@ impl BackupRestoreRecoverer {
         store: &mut WorkspaceDatabase,
         request: &MaintenanceRequest,
     ) -> Result<(), String> {
-        let staged_path = local_path(&self.paths, &request.staged_path)?;
+        let staged_path = restore_path(self.paths.local_root(), &request.staged_path)?;
         let staged_bytes =
-            fs::read(&staged_path).map_err(|error| format!("读取暂存材料失败: {error}"))?;
+            crate::platform::file_operations::read_regular_file_no_follow(&staged_path)
+                .map_err(|error| format!("读取暂存材料失败: {error}"))?;
         let fingerprint: [u8; 32] = Sha256::digest(&staged_bytes).into();
         if fingerprint != request.staged_fingerprint {
             return self.block(store, request, "暂存材料指纹不符");
@@ -505,7 +496,7 @@ impl BackupRestoreRecoverer {
             .metadata()
             .map_err(|error| format!("读取工作区运行事实失败: {error}"))?
             .ok_or("工作区运行元数据缺失")?;
-        let staged = local_path(&self.paths, &request.staged_path)?;
+        let staged = restore_path(self.paths.local_root(), &request.staged_path)?;
         if let Err(error) = store.complete_maintenance_apply(
             &request.request_id,
             &metadata.run.run_id,
@@ -577,8 +568,8 @@ impl BackupRestoreRecoverer {
         if rows.iter().any(|row| row.dpapi_path != expected_point) {
             return self.block(store, request, "恢复点登记指向外部位置");
         }
-        let point = local_path(&self.paths, &expected_point)?;
-        let packet = match fs::read(&point) {
+        let point = restore_path(self.paths.local_root(), &expected_point)?;
+        let packet = match crate::platform::file_operations::read_regular_file_no_follow(&point) {
             Ok(packet) => packet,
             Err(_) => return self.block(store, request, "恢复点材料缺失或不可读"),
         };
@@ -634,11 +625,11 @@ impl BackupRestoreRecoverer {
     ) -> Result<(), String> {
         // 先删材料再清登记：删文件失败时登记仍在，留下可判定的阻断事实；
         // 反过来会在清理失败后丢失材料身份。
-        let staged = local_path(&self.paths, &request.staged_path)?;
+        let staged = restore_path(self.paths.local_root(), &request.staged_path)?;
         let result = (|| -> Result<(), String> {
             if !keep_point {
-                remove_file(&local_path(
-                    &self.paths,
+                remove_file(&restore_path(
+                    self.paths.local_root(),
                     &point_relative(&request.request_id),
                 )?)?;
             }
@@ -1649,6 +1640,134 @@ mod maintenance_restore_tests {
                 .status,
             MaintenanceRequestStatus::RolledBack
         );
+    }
+
+    fn create_junction(link: &std::path::Path, target: &std::path::Path) {
+        let status = std::process::Command::new("cmd")
+            .args([
+                "/C",
+                "mklink",
+                "/J",
+                link.to_str().unwrap(),
+                target.to_str().unwrap(),
+            ])
+            .status()
+            .unwrap();
+        assert!(status.success(), "Windows 必须能创建临时目录 junction");
+    }
+
+    /// 应用目标最终分量为 junction 时整单拒绝且不跟随写入。
+    #[test]
+    fn apply_rejects_reparsed_final_target_without_writing() {
+        let temp = tempfile::tempdir().unwrap();
+        let (paths, mut store) = setup(&temp);
+        let outside = temp.path().join("outside");
+        fs::create_dir_all(&outside).unwrap();
+        fs::write(outside.join("settings.json"), b"outside").unwrap();
+        fs::remove_file(paths.settings_path()).unwrap();
+        create_junction(&paths.settings_path(), &outside);
+        let request = stage_restore(&mut store, &paths, &archive(), selection()).unwrap();
+
+        assert!(maintenance(&mut store, &paths).is_err());
+        assert_eq!(fs::read(outside.join("settings.json")).unwrap(), b"outside");
+        assert_eq!(
+            store
+                .maintenance_request(&request.request_id)
+                .unwrap()
+                .unwrap()
+                .status,
+            MaintenanceRequestStatus::Prepared
+        );
+    }
+
+    /// 中断应用回滚遇到最终 junction：阻断为人工处理，不写穿外部目标。
+    #[test]
+    fn rollback_rejects_reparsed_final_target_without_writing() {
+        let temp = tempfile::tempdir().unwrap();
+        let (paths, mut store) = setup(&temp);
+        let request = stage_restore(&mut store, &paths, &archive(), selection()).unwrap();
+        let originals = vec![OriginalFile {
+            target: RestoreTarget {
+                category: BackupCategory::Settings,
+                name: "settings.json".into(),
+            },
+            bytes: Some(OLD_SETTINGS.to_vec().into()),
+            after: None,
+        }];
+        seed_interrupted_apply(&mut store, &paths, &request.request_id, &originals);
+        let outside = temp.path().join("outside");
+        fs::create_dir_all(&outside).unwrap();
+        fs::write(outside.join("settings.json"), b"outside").unwrap();
+        fs::remove_file(paths.settings_path()).unwrap();
+        create_junction(&paths.settings_path(), &outside);
+
+        assert!(maintenance(&mut store, &paths).is_err());
+        assert_eq!(fs::read(outside.join("settings.json")).unwrap(), b"outside");
+        assert_eq!(
+            store
+                .maintenance_request(&request.request_id)
+                .unwrap()
+                .unwrap()
+                .status,
+            MaintenanceRequestStatus::NeedsAttention
+        );
+        assert!(
+            paths
+                .local_root()
+                .join(point_relative(&request.request_id))
+                .exists()
+        );
+    }
+
+    /// 撤回目标的最终分量为 junction：判冲突保点，不沿链接改写外部文件。
+    #[test]
+    fn undo_rejects_reparsed_final_target_without_following() {
+        let temp = tempfile::tempdir().unwrap();
+        let (paths, mut store, restore_request) = applied_restore(&temp);
+        let outside = temp.path().join("outside");
+        fs::create_dir_all(&outside).unwrap();
+        fs::write(outside.join("settings.json"), NEW_SETTINGS).unwrap();
+        fs::remove_file(paths.settings_path()).unwrap();
+        create_junction(&paths.settings_path(), &outside);
+        let undo = undo_request(&mut store, &paths, &restore_request.request_id);
+
+        assert_eq!(
+            maintenance(&mut store, &paths).unwrap(),
+            MaintenanceOutcome::Ready
+        );
+        assert_eq!(
+            fs::read(outside.join("settings.json")).unwrap(),
+            NEW_SETTINGS
+        );
+        assert!(
+            !store
+                .recovery_points(&restore_request.request_id)
+                .unwrap()
+                .is_empty(),
+            "链接冲突必须保留恢复点"
+        );
+        assert_eq!(
+            store
+                .maintenance_request(&undo.request_id)
+                .unwrap()
+                .unwrap()
+                .status,
+            MaintenanceRequestStatus::RolledBack
+        );
+    }
+
+    /// 暂存父目录为 junction 时拒绝，不沿链接创建暂存材料。
+    #[test]
+    fn stage_restore_rejects_reparsed_parent_chain() {
+        let temp = tempfile::tempdir().unwrap();
+        let (paths, mut store) = setup(&temp);
+        let outside = temp.path().join("outside");
+        fs::create_dir_all(&outside).unwrap();
+        create_junction(&paths.local_root().join("maintenance"), &outside);
+
+        assert!(stage_restore(&mut store, &paths, &archive(), selection()).is_err());
+        assert!(store.unfinished_maintenance_requests().unwrap().is_empty());
+        assert!(fs::read_dir(&outside).unwrap().next().is_none());
     }
 
     /// 撤回逐项写入失败：失败项保留当前内容，恢复点材料保留供重试。

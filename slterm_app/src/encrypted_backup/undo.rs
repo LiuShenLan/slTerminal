@@ -58,7 +58,7 @@ impl BackupUndoRecoverer {
         ) else {
             return false;
         };
-        match fs::read(path) {
+        match crate::platform::file_operations::read_regular_file_no_follow(&path) {
             Ok(bytes) => <[u8; 32]>::from(Sha256::digest(&bytes)) == expected,
             Err(_) => false,
         }
@@ -116,10 +116,11 @@ impl BackupUndoRecoverer {
             return self.block(store, request, "恢复点尚未完成应用");
         }
         let point_path = restore_path(self.paths.local_root(), &request.staged_path)?;
-        let packet = match fs::read(&point_path) {
-            Ok(packet) => packet,
-            Err(_) => return self.block(store, request, "恢复点材料缺失或不可读"),
-        };
+        let packet =
+            match crate::platform::file_operations::read_regular_file_no_follow(&point_path) {
+                Ok(packet) => packet,
+                Err(_) => return self.block(store, request, "恢复点材料缺失或不可读"),
+            };
         let originals = match decode_point(&packet) {
             Ok(originals) => originals,
             Err(_) => return self.block(store, request, "恢复点材料无法解密"),

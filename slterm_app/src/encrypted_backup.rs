@@ -425,7 +425,7 @@ fn add_file(
     let path = root.join(name);
     // 白名单目标必须是普通文件；符号链接/junction 不得把根外内容带入包内。
     match fs::symlink_metadata(&path) {
-        Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_file() => {
+        Ok(metadata) if is_link_like(&metadata) || !metadata.is_file() => {
             return Err(format!("备份文件不是普通文件: {name}"));
         }
         Ok(_) => {}
@@ -459,25 +459,71 @@ fn safe_path(root: &Path, name: &str) -> Result<PathBuf, String> {
     Ok(root.join(path))
 }
 
-/// 目标路径 + 父链核查:父链命中符号链接或非目录即拒(防越界写)。
-fn restore_path(root: &Path, name: &str) -> Result<PathBuf, String> {
+fn is_link_like(metadata: &std::fs::Metadata) -> bool {
+    metadata.file_type().is_symlink()
+        || crate::platform::file_operations::is_reparse_point(metadata)
+}
+
+#[derive(Clone, Copy)]
+enum TargetKind {
+    File,
+    Directory,
+}
+
+/// 目标路径全链核查：根与全部中间分量必须是普通目录，最终分量不得是
+/// 符号链接／reparse 点且类型符合预期；缺失的中间父链拒绝，仅最终目标
+/// 允许不存在（新建文件或目录）。
+fn checked_target_path(root: &Path, name: &str, kind: TargetKind) -> Result<PathBuf, String> {
     let path = safe_path(root, name)?;
+    match fs::symlink_metadata(root) {
+        Ok(metadata) if metadata.is_dir() && !is_link_like(&metadata) => {}
+        Ok(_) => return Err(format!("备份目标根不安全: {}", root.display())),
+        Err(error) => return Err(format!("读取备份目标根失败: {error}")),
+    }
     let mut current = root.to_owned();
-    for component in Path::new(name).components() {
+    let components = Path::new(name).components().collect::<Vec<_>>();
+    for (index, component) in components.iter().enumerate() {
         let Component::Normal(component) = component else {
             unreachable!("safe_path 已拒绝非 Normal 分量");
         };
         current.push(component);
-        if current == path {
-            break;
-        }
-        if let Ok(metadata) = fs::symlink_metadata(&current)
-            && (metadata.file_type().is_symlink() || !metadata.is_dir())
-        {
-            return Err(format!("备份目标父链不安全: {}", current.display()));
+        let is_final = index + 1 == components.len();
+        match fs::symlink_metadata(&current) {
+            Ok(metadata) => {
+                if is_link_like(&metadata) {
+                    return Err(format!("备份目标是符号链接: {}", current.display()));
+                }
+                if is_final {
+                    let matches = match kind {
+                        TargetKind::File => metadata.is_file(),
+                        TargetKind::Directory => metadata.is_dir(),
+                    };
+                    if !matches {
+                        return Err(format!("备份目标类型不符: {}", current.display()));
+                    }
+                } else if !metadata.is_dir() {
+                    return Err(format!("备份目标父链不安全: {}", current.display()));
+                }
+            }
+            Err(error) if error.kind() == ErrorKind::NotFound => {
+                if !is_final {
+                    return Err(format!("备份目标父链缺失: {}", current.display()));
+                }
+            }
+            Err(error) => return Err(format!("读取备份目标元数据失败: {error}")),
         }
     }
     Ok(path)
+}
+
+/// 文件目标路径：父链与最终分量均拒绝符号链接／reparse 点。
+fn restore_path(root: &Path, name: &str) -> Result<PathBuf, String> {
+    checked_target_path(root, name, TargetKind::File)
+}
+
+/// 目录目标路径：父链与最终分量均拒绝符号链接／reparse 点。
+fn restore_directory_path(root: &Path, name: &str) -> Result<PathBuf, String> {
+    checked_target_path(root, name, TargetKind::Directory)
 }
 
 /// 恢复前全量校验:版本/类别无重复/条目类别受清单授权/重名/路径/按类别
@@ -535,6 +581,20 @@ mod encrypted_backup_tests {
 
     fn split_paths(root: &Path) -> AppPaths {
         AppPaths::new(root.join("config"), root.join("local")).unwrap()
+    }
+
+    fn create_junction(link: &Path, target: &Path) {
+        let status = std::process::Command::new("cmd")
+            .args([
+                "/C",
+                "mklink",
+                "/J",
+                link.to_str().unwrap(),
+                target.to_str().unwrap(),
+            ])
+            .status()
+            .unwrap();
+        assert!(status.success(), "Windows 必须能创建临时目录 junction");
     }
 
     fn archive() -> BackupArchive {
@@ -974,6 +1034,31 @@ mod encrypted_backup_tests {
             String::from_utf8(settings.bytes.to_vec())
                 .unwrap()
                 .contains("Nord")
+        );
+    }
+
+    /// 恢复目标最终分量或父链为 junction 时必须拒绝，不能只查中间父链。
+    #[test]
+    fn restore_paths_reject_final_and_parent_reparse_points() {
+        let directory = tempfile::tempdir().unwrap();
+        let paths = split_paths(directory.path());
+        fs::create_dir_all(paths.config_root()).unwrap();
+        fs::create_dir_all(paths.local_root()).unwrap();
+        let outside = directory.path().join("outside");
+        fs::create_dir_all(&outside).unwrap();
+        create_junction(&paths.config_root().join("settings.json"), &outside);
+        assert!(
+            restore_path(paths.config_root(), "settings.json").is_err(),
+            "最终分量为 junction 时文件目标必须拒绝"
+        );
+        create_junction(&paths.local_root().join("backup-recovery"), &outside);
+        assert!(
+            restore_directory_path(paths.local_root(), "backup-recovery").is_err(),
+            "目录目标自身为 junction 时必须拒绝"
+        );
+        assert!(
+            restore_path(paths.local_root(), "backup-recovery/point.slterm-recovery").is_err(),
+            "父链含 junction 时必须拒绝"
         );
     }
 
