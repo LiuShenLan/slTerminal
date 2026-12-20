@@ -1242,7 +1242,7 @@ impl SideView {
         {
             let weak = weak.clone();
             let target = path.clone();
-            entries.push(super::sidebar_menu::SidebarMenuEntry::new(
+            let mut entry = super::sidebar_menu::SidebarMenuEntry::new(
                 crate::i18n::Message::SidebarAgentMenuCopyRelativePath,
                 "agent-files-menu-copy-relative-path",
                 move |_, cx| {
@@ -1250,7 +1250,13 @@ impl SideView {
                         view.agent_files_copy_relative_path(&target, cx)
                     });
                 },
-            ));
+            )
+            .enabled(!is_root);
+            if is_root {
+                entry = entry
+                    .disabled_reason(crate::i18n::Message::SidebarAgentMenuCopyRelativeDisabled);
+            }
+            entries.push(entry);
         }
         {
             let weak = weak.clone();
@@ -1562,21 +1568,9 @@ impl SideView {
         let Some(root) = runtime.root_for_path(target) else {
             return;
         };
+        let root_path = root.path.clone();
         let targets = runtime.action_targets(target);
-        let text = targets
-            .iter()
-            .filter_map(|path| super::explorer::relative_text(&root.path, path))
-            .collect::<Vec<_>>()
-            .join(
-                "
-",
-            );
-        if !text.is_empty() {
-            cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
-            self.copy_feedback
-                .mark_copied(cx, |view| &mut view.copy_feedback);
-        }
-        cx.notify();
+        self.copy_relative_path_targets(&root_path, &targets, cx);
     }
 
     /// 复制绝对路径只写系统剪贴板纯文本，不读取正文。
@@ -1590,15 +1584,7 @@ impl SideView {
             .as_ref()
             .map(|runtime| runtime.action_targets(target))
             .unwrap_or_else(|| vec![target.clone()]);
-        let text = targets
-            .iter()
-            .map(|path| path.as_path().to_string_lossy().into_owned())
-            .collect::<Vec<_>>()
-            .join("\n");
-        cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
-        self.copy_feedback
-            .mark_copied(cx, |view| &mut view.copy_feedback);
-        cx.notify();
+        self.copy_absolute_path_targets(&targets, cx);
     }
 
     /// 操作回投：刷新受影响目录；根外或未加载目录不扩读。

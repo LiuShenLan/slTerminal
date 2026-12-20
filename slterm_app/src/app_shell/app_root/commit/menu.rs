@@ -45,7 +45,6 @@ impl SideView {
         let rollback = rollback_availability(&row);
         let can_delete = row.untracked || row.index == 'A';
         let relative = row.repo_relative.clone();
-        let absolute = row.path.as_path().to_string_lossy().replace('\\', "/");
         let weak = cx.entity().downgrade();
         let mut entries = Vec::new();
         {
@@ -110,27 +109,31 @@ impl SideView {
                 .danger(),
             );
         }
-        for (label, debug, text) in [
+        for (label, debug, absolute) in [
             (
                 crate::i18n::Message::CommitMenuCopyPath,
                 "commit-menu-copy-path",
-                absolute,
+                true,
             ),
             (
                 crate::i18n::Message::CommitMenuCopyRelativePath,
                 "commit-menu-copy-relative-path",
-                relative,
+                false,
             ),
         ] {
             let weak = weak.clone();
+            let target = path.clone();
+            let relative = relative.clone();
             entries.push(sidebar_menu::SidebarMenuEntry::new(
                 label,
                 debug,
                 move |_, cx| {
-                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(text.clone()));
                     let _ = weak.update(cx, |view, cx| {
-                        view.copy_feedback
-                            .mark_copied(cx, |view| &mut view.copy_feedback);
+                        if absolute {
+                            view.copy_absolute_path_targets(std::slice::from_ref(&target), cx);
+                        } else {
+                            view.copy_relative_path_values(std::slice::from_ref(&relative), cx);
+                        }
                     });
                 },
             ));

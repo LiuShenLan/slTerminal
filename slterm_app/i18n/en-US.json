@@ -408,6 +408,7 @@
     "explorer_status_modified": "Modified",
     "agent_menu_refresh": "Refresh",
     "agent_menu_copy_relative_path": "Copy relative path",
+    "agent_menu_copy_relative_disabled": "The root directory has no relative path.",
     "no_ready_root": "The project root is unavailable. Relocate it from Navigation or check the directory.",
     "go_nav": "Go to Navigation",
     "refresh": "Refresh",

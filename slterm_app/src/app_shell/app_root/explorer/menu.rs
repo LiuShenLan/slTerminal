@@ -229,7 +229,7 @@ impl SideView {
                     "explorer-menu-copy-absolute-path",
                     move |_, cx| {
                         let _ = weak.update(cx, |view, cx| {
-                            view.explorer_copy_absolute_path_targets(&targets, cx)
+                            view.copy_absolute_path_targets(&targets, cx);
                         });
                     },
                 )
@@ -246,7 +246,7 @@ impl SideView {
                     "explorer-menu-copy-path",
                     move |_, cx| {
                         let _ = weak.update(cx, |view, cx| {
-                            view.explorer_copy_path_targets(&targets, &root, cx)
+                            view.copy_relative_path_targets(&root, &targets, cx);
                         });
                     },
                 )
@@ -521,45 +521,6 @@ impl SideView {
             window,
             cx,
         );
-        cx.notify();
-    }
-
-    /// 复制绝对路径：链接复制条目路径，不解析目标。
-    pub(super) fn explorer_copy_absolute_path_targets(
-        &mut self,
-        targets: &[CanonicalPath],
-        cx: &mut Context<'_, Self>,
-    ) {
-        let text = targets
-            .iter()
-            .map(|path| path.as_path().to_string_lossy().replace('\\', "/"))
-            .collect::<Vec<_>>()
-            .join("\n");
-        if !text.is_empty() {
-            cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
-            self.copy_feedback
-                .mark_copied(cx, |view| &mut view.copy_feedback);
-        }
-        cx.notify();
-    }
-
-    /// 复制相对路径：只写系统文本剪贴板，不写内部文件剪贴板。
-    pub(super) fn explorer_copy_path_targets(
-        &mut self,
-        targets: &[CanonicalPath],
-        root: &CanonicalPath,
-        cx: &mut Context<'_, Self>,
-    ) {
-        let text = targets
-            .iter()
-            .filter_map(|path| relative_text(root, path))
-            .collect::<Vec<_>>()
-            .join("\n");
-        if !text.is_empty() {
-            cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
-            self.copy_feedback
-                .mark_copied(cx, |view| &mut view.copy_feedback);
-        }
         cx.notify();
     }
 

@@ -1715,6 +1715,56 @@ fn explorer_copy_path_shows_and_expires_confirmation(cx: &mut TestAppContext) {
     );
 }
 
+/// 复制绝对路径输出 Windows 原生分隔符；复制相对路径输出正斜杠根相对文本。
+#[gpui::test]
+fn explorer_copy_paths_use_native_absolute_and_slash_relative(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let docs = temp.path().join("docs");
+    std::fs::create_dir_all(&docs).unwrap();
+    std::fs::write(docs.join("deep.txt"), "body\n").unwrap();
+    let expected_absolute = CanonicalPath::new(dunce::canonicalize(docs.join("deep.txt")).unwrap())
+        .unwrap()
+        .as_path()
+        .to_string_lossy()
+        .into_owned();
+    let (root, mut window, _) = open_root(cx);
+    add_project(&root, &mut window, PROJECT_A, temp.path().to_str().unwrap());
+    open_explorer(&root, &mut window, cx);
+    wait_explorer(&mut window);
+    click_visible(&mut window, "explorer-row-docs");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
+    loop {
+        wait_explorer(&mut window);
+        if window.debug_bounds("explorer-row-docs/deep.txt").is_some() {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "目录展开后必须显示深层文件"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+
+    open_row_menu(&mut window, "explorer-row-docs/deep.txt");
+    click_visible(&mut window, "explorer-menu-copy-absolute-path");
+    let clipboard = window.update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text()));
+    assert_eq!(clipboard.as_deref(), Some(expected_absolute.as_str()));
+
+    open_row_menu(&mut window, "explorer-row-docs/deep.txt");
+    let menu = window
+        .debug_bounds("explorer-menu")
+        .expect("行菜单必须渲染");
+    window.simulate_event(gpui::ScrollWheelEvent {
+        position: menu.center(),
+        delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.0), px(-120.0))),
+        ..Default::default()
+    });
+    draw_frame(&mut window);
+    click_visible(&mut window, "explorer-menu-copy-path");
+    let clipboard = window.update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text()));
+    assert_eq!(clipboard.as_deref(), Some("docs/deep.txt"));
+}
+
 /// 空目录必须渲染 typed 空态，而不是留下一片无说明的空白。
 #[gpui::test]
 fn explorer_empty_directory_renders_typed_empty_state(cx: &mut TestAppContext) {

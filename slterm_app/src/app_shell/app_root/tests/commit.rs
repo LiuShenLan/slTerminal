@@ -1396,3 +1396,68 @@ fn commit_no_ready_root_offers_navigation_and_refresh(cx: &mut TestAppContext) {
             .is_some()
     );
 }
+
+/// 复制绝对路径使用 Windows 原生分隔符，复制相对路径保持仓库根相对。
+#[gpui::test]
+fn commit_copy_paths_use_native_absolute_and_repository_relative(cx: &mut TestAppContext) {
+    let (_temp, repository, _binding) = super::gitshow::repository();
+    std::fs::write(repository.join("first.txt"), "changed\n").unwrap();
+    let expected_absolute =
+        CanonicalPath::new(dunce::canonicalize(repository.join("first.txt")).unwrap())
+            .unwrap()
+            .as_path()
+            .to_string_lossy()
+            .into_owned();
+    let (root, mut window, _) = open_root(cx);
+    add_project(&root, &mut window, PROJECT_A, repository.to_str().unwrap());
+    open_commit(&root, &mut window, cx);
+    window.run_until_parked();
+    draw_frame(&mut window);
+    window.run_until_parked();
+
+    let row = window
+        .debug_bounds("commit-row-first.txt")
+        .expect("Commit 行必须渲染");
+    window.simulate_mouse_down(row.center(), MouseButton::Right, Modifiers::default());
+    window.simulate_mouse_up(row.center(), MouseButton::Right, Modifiers::default());
+    draw_frame(&mut window);
+    let menu = window.debug_bounds("commit-menu").expect("行菜单必须渲染");
+    window.simulate_event(gpui::ScrollWheelEvent {
+        position: menu.center(),
+        delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.0), px(-120.0))),
+        ..Default::default()
+    });
+    draw_frame(&mut window);
+    let copy_absolute = window
+        .debug_bounds("commit-menu-copy-path")
+        .expect("行菜单必须提供复制绝对路径");
+    window.simulate_click(copy_absolute.center(), Modifiers::default());
+    draw_frame(&mut window);
+    let clipboard = window.update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text()));
+    assert_eq!(clipboard.as_deref(), Some(expected_absolute.as_str()));
+    assert!(
+        window.debug_bounds("side-view-copy-feedback").is_some(),
+        "Commit 复制路径成功必须显示确认"
+    );
+
+    let row = window
+        .debug_bounds("commit-row-first.txt")
+        .expect("Commit 行必须渲染");
+    window.simulate_mouse_down(row.center(), MouseButton::Right, Modifiers::default());
+    window.simulate_mouse_up(row.center(), MouseButton::Right, Modifiers::default());
+    draw_frame(&mut window);
+    let menu = window.debug_bounds("commit-menu").expect("行菜单必须渲染");
+    window.simulate_event(gpui::ScrollWheelEvent {
+        position: menu.center(),
+        delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.0), px(-120.0))),
+        ..Default::default()
+    });
+    draw_frame(&mut window);
+    let copy_relative = window
+        .debug_bounds("commit-menu-copy-relative-path")
+        .expect("行菜单必须提供复制相对路径");
+    window.simulate_click(copy_relative.center(), Modifiers::default());
+    draw_frame(&mut window);
+    let clipboard = window.update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text()));
+    assert_eq!(clipboard.as_deref(), Some("first.txt"));
+}

@@ -144,6 +144,7 @@ mod i18n_tests {
                 Message::SidebarNavEmptyProjects,
                 Message::SidebarNavAddProject,
                 Message::SidebarAgentTruncated,
+                Message::SidebarAgentMenuCopyRelativeDisabled,
                 Message::AgentHistoryEmpty,
             ] {
                 assert!(!language.text(message).is_empty(), "{message:?} 不得为空");

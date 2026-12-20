@@ -408,6 +408,7 @@
     "explorer_status_modified": "已修改",
     "agent_menu_refresh": "刷新",
     "agent_menu_copy_relative_path": "复制相对路径",
+    "agent_menu_copy_relative_disabled": "根目录没有相对路径。",
     "no_ready_root": "项目根不可用。请先在导航中重定位或检查目录。",
     "go_nav": "去导航",
     "refresh": "刷新",

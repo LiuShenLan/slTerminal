@@ -46,6 +46,7 @@ mod nav_history_delete;
 mod nav_render;
 pub(crate) mod navigation;
 mod panel_host;
+mod path_copy;
 mod project_close;
 mod project_view;
 mod projects;

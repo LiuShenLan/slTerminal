@@ -1099,12 +1099,67 @@ fn agent_files_copy_path_shows_confirmation(cx: &mut TestAppContext) {
     });
     let _view = open_agent_files_view(&root, &mut window, cx);
     wait_for_bounds(&mut window, "agent-files-root-0");
+    let expected_absolute = canonical(agent_dir.join("box"))
+        .as_path()
+        .to_string_lossy()
+        .into_owned();
     right_click(&mut window, "agent-files-row-0-0-box");
     click(&mut window, "agent-files-menu-copy-path");
     assert!(
         window.debug_bounds("agent-files-copy-feedback").is_some(),
         "复制路径成功后必须显示确认"
     );
+    let clipboard = window.update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text()));
+    assert_eq!(clipboard.as_deref(), Some(expected_absolute.as_str()));
+
+    right_click(&mut window, "agent-files-row-0-0-box");
+    click(&mut window, "agent-files-menu-copy-relative-path");
+    let clipboard = window.update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text()));
+    assert_eq!(clipboard.as_deref(), Some("box"));
+}
+
+/// 根行没有相对路径：相对路径菜单禁用并显示原因，绝对路径仍可用。
+#[gpui::test]
+fn agent_files_root_copy_relative_is_disabled_with_reason(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let agent_dir = temp.path().join("copy-root");
+    std::fs::create_dir_all(&agent_dir).unwrap();
+    let custom = custom_root(2, "CopyRoot", &agent_dir, true, false);
+    let (root, mut window, _) = open_root(cx);
+    root.update(cx, |root, _| {
+        root.replace_agent_global_dirs_for_test(Vec::new());
+        root.replace_custom_agent_roots_for_test(vec![custom]);
+    });
+    let _view = open_agent_files_view(&root, &mut window, cx);
+    wait_for_bounds(&mut window, "agent-files-root-0");
+    window.update(|_, cx| {
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string("sentinel".to_owned()))
+    });
+
+    right_click(&mut window, "agent-files-root-0");
+    assert!(
+        window
+            .debug_bounds("agent-files-menu-copy-relative-path-reason")
+            .is_some(),
+        "根行复制相对路径必须展示禁用原因"
+    );
+    click(&mut window, "agent-files-menu-copy-relative-path");
+    let clipboard = window.update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text()));
+    assert_eq!(clipboard.as_deref(), Some("sentinel"));
+    assert!(
+        window.debug_bounds("agent-files-copy-feedback").is_none(),
+        "禁用项不得产生成功反馈"
+    );
+
+    let expected_absolute = canonical(agent_dir.clone())
+        .as_path()
+        .to_string_lossy()
+        .into_owned();
+    right_click(&mut window, "agent-files-root-0");
+    click(&mut window, "agent-files-menu-copy-path");
+    let clipboard = window.update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text()));
+    assert_eq!(clipboard.as_deref(), Some(expected_absolute.as_str()));
+    assert!(window.debug_bounds("agent-files-copy-feedback").is_some());
 }
 
 #[gpui::test]
