@@ -113,7 +113,7 @@ ahash = { version = "0.8.6", features = ["no-rng"] }
 # keymap/sequence.rs 的修饰键位族(与 core 同版本族)。
 bitflags = "2.4.1"
 # 凭据出域句柄即用即焚(先落消费接口 trait)。
-zeroize = "1"
+zeroize = { version = "1", features = ["serde"] }
 # 加密备份:AES-256-GCM 密封 + Argon2id 口令派生。版本与
 # 上游固定基线逐字一致(派生参数组作契约数值随迁)。
 aes-gcm = "0.11"

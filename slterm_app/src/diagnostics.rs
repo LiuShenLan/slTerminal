@@ -242,78 +242,140 @@ pub(crate) fn redact(line: &str) -> String {
     let mut rest = line;
     loop {
         let lower = rest.to_ascii_lowercase();
-        // 键名集合与备份敏感键表对齐：两套安全输出通道不得口径漂移。
         let hex_token = find_lower_hex_token(rest);
-        let (index, key_len) = [
-            ("sk-", 0usize),
-            ("bearer ", 0usize),
-            ("token=", "token=".len()),
-            ("token: ", "token: ".len()),
-            ("token\":", "token\":".len()),
-            ("access_token=", "access_token=".len()),
-            ("access_token: ", "access_token: ".len()),
-            ("refresh_token=", "refresh_token=".len()),
-            ("refresh_token: ", "refresh_token: ".len()),
-            ("api_key=", "api_key=".len()),
-            ("api_key: ", "api_key: ".len()),
-            ("api-key=", "api-key=".len()),
-            ("apikey=", "apikey=".len()),
-            ("authorization=", "authorization=".len()),
-            ("authorization: ", "authorization: ".len()),
-            ("authorization\":", "authorization\":".len()),
-            ("client_secret=", "client_secret=".len()),
-            ("client_secret: ", "client_secret: ".len()),
-            ("cookie=", "cookie=".len()),
-            ("cookie: ", "cookie: ".len()),
-            ("private_key=", "private_key=".len()),
-            ("private_key: ", "private_key: ".len()),
-            ("secret=", "secret=".len()),
-            ("secret: ", "secret: ".len()),
-            ("password=", "password=".len()),
-            ("password: ", "password: ".len()),
-        ]
-        .into_iter()
-        .filter_map(|(needle, keep)| lower.find(needle).map(|index| (index, keep)))
-        .min_by_key(|(index, _)| *index)
-        .unwrap_or((rest.len(), 0));
+        let sk = lower.find("sk-");
+        let bearer = find_bearer(rest);
+        let key = find_sensitive_key(rest);
+        let non_hex_index = [sk, bearer, key.map(|(start, _)| start)]
+            .into_iter()
+            .flatten()
+            .min()
+            .unwrap_or(rest.len());
         // 裸凭据形态：恰好 64 位小写 hex，无键名前缀。
         if let Some((start, end)) = hex_token
-            && start < index
+            && start < non_hex_index
         {
             out.push_str(&rest[..start]);
             out.push_str(MARK);
             rest = &rest[end..];
             continue;
         }
-        if index == rest.len() {
+        if non_hex_index == rest.len() {
             out.push_str(rest);
             break;
         }
-        if key_len == 0 && lower[index..].starts_with("sk-") {
-            out.push_str(&rest[..index]);
-            let end = rest[index..]
-                .find(|ch: char| ch.is_whitespace() || matches!(ch, '"' | '\'' | ',' | ';'))
-                .map_or(rest.len(), |offset| index + offset);
-            out.push_str(MARK);
-            rest = &rest[end..];
-            continue;
-        }
-        if key_len == 0 {
-            // `Bearer ` 后的凭据原样吞到分隔符。
-            out.push_str(&rest[..index + "bearer ".len()]);
-            let (prefix, end) = consume_secret(rest, index + "bearer ".len(), false, 0);
+        if let Some((start, separator_end)) = key
+            && start == non_hex_index
+        {
+            out.push_str(&rest[..separator_end]);
+            let extra_tokens = usize::from(lower[start..separator_end].contains("authorization"));
+            let (prefix, end) = consume_secret(rest, separator_end, true, extra_tokens);
             out.push_str(&prefix);
             rest = &rest[end..];
             continue;
         }
-        out.push_str(&rest[..index + key_len]);
-        // 授权头形如 `Authorization: Basic <token>`：凭据在第二个 token。
-        let extra_tokens = usize::from(lower[index..].starts_with("authorization"));
-        let (prefix, end) = consume_secret(rest, index + key_len, true, extra_tokens);
-        out.push_str(&prefix);
+        if bearer == Some(non_hex_index) {
+            let mut cursor = non_hex_index + "bearer".len();
+            out.push_str(&rest[..cursor]);
+            while cursor < rest.len() {
+                let ch = rest[cursor..].chars().next().expect("char boundary");
+                if ch.is_whitespace() {
+                    out.push(ch);
+                    cursor += ch.len_utf8();
+                } else {
+                    break;
+                }
+            }
+            let (prefix, end) = consume_secret(rest, cursor, true, 0);
+            out.push_str(&prefix);
+            rest = &rest[end..];
+            continue;
+        }
+        // 裸 `sk-` 凭据：保留前缀，吞掉到分隔符。
+        let index = non_hex_index;
+        out.push_str(&rest[..index]);
+        let end = rest[index..]
+            .find(|ch: char| ch.is_whitespace() || matches!(ch, '"' | '\'' | ',' | ';'))
+            .map_or(rest.len(), |offset| index + offset);
+        out.push_str(MARK);
         rest = &rest[end..];
     }
     out
+}
+
+fn find_bearer(line: &str) -> Option<usize> {
+    let lower = line.to_ascii_lowercase();
+    let bytes = lower.as_bytes();
+    let mut search = 0;
+    while let Some(offset) = lower[search..].find("bearer") {
+        let start = search + offset;
+        let cursor = start + "bearer".len();
+        let before_ok = start == 0 || !bytes[start - 1].is_ascii_alphanumeric();
+        let after_ok = bytes
+            .get(cursor)
+            .is_some_and(|byte| byte.is_ascii_whitespace());
+        if before_ok && after_ok {
+            return Some(start);
+        }
+        search = cursor;
+    }
+    None
+}
+
+fn is_sensitive_key(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase().replace('-', "_");
+    [
+        "token",
+        "secret",
+        "password",
+        "api_key",
+        "apikey",
+        "authorization",
+        "cookie",
+        "private_key",
+        "credential",
+    ]
+    .iter()
+    .any(|needle| lower.contains(needle))
+}
+
+/// 查找敏感键名与其后（允许空白）的 `:`/`=` 分隔符。
+fn find_sensitive_key(line: &str) -> Option<(usize, usize)> {
+    let bytes = line.as_bytes();
+    let mut index = 0;
+    while index < bytes.len() {
+        let start = index;
+        let (mut cursor, quote) = match bytes[index] {
+            b'"' | b'\'' => (index + 1, Some(bytes[index])),
+            _ => (index, None),
+        };
+        let name_start = cursor;
+        while cursor < bytes.len()
+            && (bytes[cursor].is_ascii_alphanumeric() || matches!(bytes[cursor], b'_' | b'-'))
+        {
+            cursor += 1;
+        }
+        if cursor > name_start && is_sensitive_key(&line[name_start..cursor]) {
+            let mut valid = true;
+            if let Some(quote) = quote {
+                if bytes.get(cursor) == Some(&quote) {
+                    cursor += 1;
+                } else {
+                    valid = false;
+                }
+            }
+            if valid {
+                while cursor < bytes.len() && bytes[cursor].is_ascii_whitespace() {
+                    cursor += 1;
+                }
+                if matches!(bytes.get(cursor), Some(b':') | Some(b'=')) {
+                    return Some((start, cursor + 1));
+                }
+            }
+        }
+        index += line[index..].chars().next().map_or(1, char::len_utf8);
+    }
+    None
 }
 
 /// 查找恰好 64 位小写 hex 的连续段；更长 hex 段不截断匹配。
@@ -347,36 +409,69 @@ fn consume_secret(
     extra_tokens: usize,
 ) -> (String, usize) {
     let mut prefix = String::new();
-    let value_start = skip_separators(line, start, &mut prefix);
-    let mut end = skip_token(line, value_start);
-    for _ in 0..extra_tokens {
-        let next = skip_separators(line, end, &mut String::new());
-        if next == end {
+    let mut cursor = start;
+    let mut quote = None;
+    while cursor < line.len() {
+        let ch = line[cursor..].chars().next().expect("char boundary");
+        if ch.is_whitespace() {
+            prefix.push(ch);
+            cursor += ch.len_utf8();
+        } else if ch == '"' || ch == '\'' {
+            prefix.push(ch);
+            quote = Some(ch);
+            cursor += ch.len_utf8();
+            break;
+        } else {
             break;
         }
-        end = skip_token(line, next);
     }
+    let end = if let Some(quote) = quote {
+        let mut cursor = cursor;
+        let mut escaped = false;
+        while cursor < line.len() {
+            let ch = line[cursor..].chars().next().expect("char boundary");
+            let length = ch.len_utf8();
+            if escaped {
+                escaped = false;
+                cursor += length;
+                continue;
+            }
+            if ch == '\\' {
+                escaped = true;
+                cursor += length;
+                continue;
+            }
+            if ch == quote {
+                break;
+            }
+            cursor += length;
+        }
+        cursor
+    } else {
+        let mut end = skip_token(line, cursor);
+        for _ in 0..extra_tokens {
+            let mut next = end;
+            while next < line.len() {
+                let ch = line[next..].chars().next().expect("char boundary");
+                if ch.is_whitespace() {
+                    next += ch.len_utf8();
+                } else {
+                    break;
+                }
+            }
+            if next == end || next == line.len() {
+                break;
+            }
+            end = skip_token(line, next);
+        }
+        end
+    };
     if keep_prefix {
         prefix.push_str("[redacted]");
         (prefix, end)
     } else {
         ("[redacted]".to_owned(), end)
     }
-}
-
-/// 跳过空白与引号；`prefix` 收集应保留在输出中的分隔字符。
-fn skip_separators(line: &str, start: usize, prefix: &mut String) -> usize {
-    let mut cursor = start;
-    while cursor < line.len() {
-        let ch = line[cursor..].chars().next().expect("char boundary");
-        if ch == ' ' || ch == '"' || ch == '\'' {
-            prefix.push(ch);
-            cursor += ch.len_utf8();
-        } else {
-            break;
-        }
-    }
-    cursor
 }
 
 /// 吞掉一个非分隔 token；返回 token 结束位置。
@@ -490,6 +585,32 @@ mod diagnostics_tests {
             redact(&format!("plain {token} value")),
             "plain [redacted] value"
         );
+        for (input, expected) in [
+            (r#"{"password":"hunter2"}"#, r#"{"password":"[redacted]"}"#),
+            (r#"{"api_key":"hunter2"}"#, r#"{"api_key":"[redacted]"}"#),
+            (r#"{"secret":"hunter2"}"#, r#"{"secret":"[redacted]"}"#),
+            (
+                r#"{"client_secret":"hunter2"}"#,
+                r#"{"client_secret":"[redacted]"}"#,
+            ),
+            (
+                r#"{"password" : "hunter two"}"#,
+                r#"{"password" : "[redacted]"}"#,
+            ),
+            ("password = hunter2", "password = [redacted]"),
+            ("token:\tvalue", "token:\t[redacted]"),
+            ("Bearer\tvalue", "Bearer\t[redacted]"),
+            (
+                "\"Authorization\": \"Bearer \tabc\"",
+                "\"Authorization\": \"[redacted]\"",
+            ),
+            (
+                r#"{"runtime_token":"runtime-secret"}"#,
+                r#"{"runtime_token":"[redacted]"}"#,
+            ),
+        ] {
+            assert_eq!(redact(input), expected, "input={input}");
+        }
     }
 
     /// 导出经原子写落盘，内容是完整 DTO 且不含非白名单类别。

@@ -8,6 +8,7 @@ use windows::Win32::Foundation::{HLOCAL, LocalFree};
 use windows::Win32::Security::Cryptography::{
     CRYPT_INTEGER_BLOB, CRYPTPROTECT_UI_FORBIDDEN, CryptProtectData, CryptUnprotectData,
 };
+use zeroize::Zeroizing;
 
 fn input_blob(bytes: &[u8]) -> CRYPT_INTEGER_BLOB {
     CRYPT_INTEGER_BLOB {
@@ -16,16 +17,20 @@ fn input_blob(bytes: &[u8]) -> CRYPT_INTEGER_BLOB {
     }
 }
 
-fn take_output(output: CRYPT_INTEGER_BLOB) -> Vec<u8> {
-    // SAFETY: CryptProtectData/CryptUnprotectData 用 LocalAlloc 返回输出，
-    // 复制后立即 LocalFree；空指针 + 0 长度视为空。
+fn take_output(output: CRYPT_INTEGER_BLOB) -> Zeroizing<Vec<u8>> {
+    // SAFETY: CryptProtectData/CryptUnprotectData 用 LocalAlloc 返回输出；
+    // 复制进清零句柄后先在原缓冲写零再 LocalFree；空指针 + 0 长度视为空。
     unsafe {
         let bytes = if output.pbData.is_null() || output.cbData == 0 {
-            Vec::new()
+            Zeroizing::new(Vec::new())
         } else {
-            std::slice::from_raw_parts(output.pbData, output.cbData as usize).to_vec()
+            let length = output.cbData as usize;
+            let mut copy = vec![0_u8; length];
+            std::ptr::copy_nonoverlapping(output.pbData, copy.as_mut_ptr(), length);
+            Zeroizing::new(copy)
         };
         if !output.pbData.is_null() {
+            std::ptr::write_bytes(output.pbData, 0, output.cbData as usize);
             let _ = LocalFree(Some(HLOCAL(output.pbData.cast())));
         }
         bytes
@@ -49,11 +54,11 @@ pub(crate) fn protect(plaintext: &[u8]) -> io::Result<Vec<u8>> {
         )
         .map_err(io::Error::other)?;
     }
-    Ok(take_output(output))
+    Ok(take_output(output).to_vec())
 }
 
-/// DPAPI CurrentUser 解密：密文被篡改或跨账户时返回错误。
-pub(crate) fn unprotect(ciphertext: &[u8]) -> io::Result<Vec<u8>> {
+/// DPAPI CurrentUser 解密：密文被篡改或跨账户时返回错误；明文由清零句柄持有。
+pub(crate) fn unprotect(ciphertext: &[u8]) -> io::Result<Zeroizing<Vec<u8>>> {
     let input = input_blob(ciphertext);
     let mut output = CRYPT_INTEGER_BLOB::default();
     // SAFETY: 同 protect；输出由 LocalFree 回收。
@@ -82,7 +87,9 @@ mod tests {
         let plaintext = b"recovery point body";
         let packet = protect(plaintext).unwrap();
         assert_ne!(packet, plaintext, "密文不得包含明文");
-        assert_eq!(unprotect(&packet).unwrap(), plaintext);
+        let plain = unprotect(&packet).unwrap();
+        let _: &Zeroizing<Vec<u8>> = &plain;
+        assert_eq!(plain.as_slice(), plaintext);
 
         let mut tampered = packet.clone();
         let middle = tampered.len() / 2;

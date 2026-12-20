@@ -358,14 +358,20 @@ fn save_merged_locked(path: &Path, updates: &[(&str, Value)]) -> io::Result<()> 
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    // 备份兜底:旧文件 copy 为 .bak,失败只告警——备份不阻断主写入。
+    // 备份兜底:旧文件经原子替换写为 .bak,失败只告警——备份不阻断主写入。
     if path.is_file()
-        && let Err(error) = std::fs::copy(path, backup_path(path))
+        && let Err(error) = backup_existing(path)
     {
         log::warn!("settings .bak 备份失败: {error}");
     }
     // 设置写唯一路径 = 审计包装(operation/source/result 留痕)。
     crate::audit::write_settings(path, &text, "settings_store::save_merged_locked")
+}
+
+/// 主写入前的旧文档备份；备份自身也经临时文件+原子替换。
+fn backup_existing(path: &Path) -> io::Result<()> {
+    let bytes = std::fs::read(path)?;
+    crate::atomic_file::write(&backup_path(path), &bytes)
 }
 
 /// 白名单与值域校验:更新键必须是注册表 leaf 键或域外段名，值必须通过
@@ -456,9 +462,9 @@ fn recover_corrupted(path: &Path) -> LoadResult {
 }
 
 /// 隔离损坏文件:`settings.json` → `settings.corrupted-<stamp>.json`
-/// (copy + remove,与 session 的 `session.crashed.json` 同形态)。
+/// (同目录原子改名,与 session 的 `session.crashed.json` 同形态)。
 /// 多代隔离:纳秒时间戳区分每次损坏;同 stamp 冲突时追加序号。
-/// 返回隔离文件路径;copy 失败不删除原文件。
+/// 返回隔离文件路径;改名失败保留原文件。
 fn quarantine(path: &Path) -> Option<PathBuf> {
     quarantine_at(path, now_stamp())
 }
@@ -487,8 +493,7 @@ fn quarantine_at(path: &Path, stamp: u128) -> Option<PathBuf> {
         }
         sequence = sequence.checked_add(1)?;
     };
-    std::fs::copy(path, &target).ok()?;
-    std::fs::remove_file(path).ok()?;
+    std::fs::rename(path, &target).ok()?;
     Some(target)
 }
 

@@ -135,7 +135,7 @@ impl BackupSelection {
 pub(crate) struct BackupEntry {
     pub category: BackupCategory,
     pub name: String,
-    pub bytes: Vec<u8>,
+    pub bytes: zeroize::Zeroizing<Vec<u8>>,
 }
 
 /// 归档清单。设备名字段不迁(无本地消费方)。
@@ -314,7 +314,7 @@ fn collect_from(
                         entries.push(BackupEntry {
                             category,
                             name: "settings.json".to_owned(),
-                            bytes: filtered,
+                            bytes: filtered.into(),
                         });
                     }
                     None => add_file(
@@ -336,7 +336,7 @@ fn collect_from(
                 entries.push(BackupEntry {
                     category,
                     name: workspace::WORKSPACE_ENTRY_NAME.to_owned(),
-                    bytes,
+                    bytes: bytes.into(),
                 });
             }
         }
@@ -440,7 +440,7 @@ fn add_file(
     entries.push(BackupEntry {
         category,
         name: name.to_owned(),
-        bytes: transform(bytes)?,
+        bytes: transform(bytes)?.into(),
     });
     Ok(())
 }
@@ -546,7 +546,7 @@ mod encrypted_backup_tests {
             entries: vec![BackupEntry {
                 category: BackupCategory::Settings,
                 name: "settings.json".into(),
-                bytes: br#"{"appearance":{"theme":"Nord"}}"#.to_vec(),
+                bytes: br#"{"appearance":{"theme":"Nord"}}"#.to_vec().into(),
             }],
         }
     }
@@ -913,7 +913,7 @@ mod encrypted_backup_tests {
             .iter()
             .find(|entry| entry.name == "settings.json")
             .unwrap();
-        let settings_text = String::from_utf8(settings.bytes.clone()).unwrap();
+        let settings_text = String::from_utf8(settings.bytes.to_vec()).unwrap();
         assert!(!settings_text.contains("sk-test-settings-secret"));
         assert!(!settings_text.contains("sk-test-nested-secret"));
         assert!(!settings_text.contains("Access_Token"));
@@ -971,7 +971,7 @@ mod encrypted_backup_tests {
             .find(|entry| entry.name == "settings.json")
             .unwrap();
         assert!(
-            String::from_utf8(settings.bytes.clone())
+            String::from_utf8(settings.bytes.to_vec())
                 .unwrap()
                 .contains("Nord")
         );
@@ -1062,7 +1062,8 @@ mod encrypted_backup_tests {
                 category: BackupCategory::Settings,
                 name: "settings.json".into(),
                 bytes: br#"{"appearance":{"theme":"Nord"},"handmade":{"token":"sk-test-import"}}"#
-                    .to_vec(),
+                    .to_vec()
+                    .into(),
             }],
         };
         assert!(validate_archive(&unknown).is_err(), "未知段必须拒绝");
@@ -1071,7 +1072,7 @@ mod encrypted_backup_tests {
             entries: vec![BackupEntry {
                 category: BackupCategory::Settings,
                 name: "settings.json".into(),
-                bytes: br#"{"appearance":{"api_key":"sk-test-import"}}"#.to_vec(),
+                bytes: br#"{"appearance":{"api_key":"sk-test-import"}}"#.to_vec().into(),
             }],
             ..unknown
         };
@@ -1087,7 +1088,8 @@ mod encrypted_backup_tests {
                 category: BackupCategory::Settings,
                 name: "settings.json".into(),
                 bytes: br#"{"appearance":{"ui_font_size":18},"interaction":{"ctrl_wheel_font_zoom":false}}"#
-                    .to_vec(),
+                    .to_vec()
+                    .into(),
             }],
         };
         assert!(
@@ -1099,7 +1101,7 @@ mod encrypted_backup_tests {
             entries: vec![BackupEntry {
                 category: BackupCategory::Settings,
                 name: "settings.json".into(),
-                bytes: br#"{"appearance":{"custom_theme":"acme"}}"#.to_vec(),
+                bytes: br#"{"appearance":{"custom_theme":"acme"}}"#.to_vec().into(),
             }],
             ..archive()
         };
@@ -1117,7 +1119,7 @@ mod encrypted_backup_tests {
             entries: vec![BackupEntry {
                 category: BackupCategory::Settings,
                 name: "../outside.json".into(),
-                bytes: b"{}".to_vec(),
+                bytes: b"{}".to_vec().into(),
             }],
             ..archive()
         };
@@ -1127,7 +1129,7 @@ mod encrypted_backup_tests {
             entries: vec![BackupEntry {
                 category: BackupCategory::Settings,
                 name: "session.json".into(),
-                bytes: b"{}".to_vec(),
+                bytes: b"{}".to_vec().into(),
             }],
             ..archive()
         };
@@ -1141,7 +1143,7 @@ mod encrypted_backup_tests {
             entries: vec![BackupEntry {
                 category: BackupCategory::Settings,
                 name: "themes/018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0e2b.slterm-theme.json".into(),
-                bytes: b"{}".to_vec(),
+                bytes: b"{}".to_vec().into(),
             }],
             ..archive()
         };

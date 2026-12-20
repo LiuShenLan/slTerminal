@@ -507,6 +507,19 @@ mod audit_tests {
             !save_body.contains("atomic_file::write"),
             "settings_store 写主体不得旁路 atomic_file::write"
         );
+        assert!(
+            !save_body.contains("std::fs::copy"),
+            "settings .bak 必须经原子写而非裸 copy"
+        );
+        let backup_body = function_body(&settings_store, "fn backup_existing(");
+        assert!(
+            backup_body.contains("atomic_file::write"),
+            "settings .bak 必须经原子写"
+        );
+        assert!(
+            !backup_body.contains("std::fs::copy"),
+            "settings .bak 不得裸 copy"
+        );
         let recover_body = function_body(&settings_store, "fn recover_corrupted(");
         assert!(
             recover_body.contains("audit::write_settings"),
@@ -525,6 +538,12 @@ mod audit_tests {
         assert!(
             !reset_body.contains("std::fs::write") && !reset_body.contains("std::fs::rename"),
             "恢复默认不得自建临时文件写通道"
+        );
+
+        let quarantine_body = function_body(&settings_store, "fn quarantine_at(");
+        assert!(
+            !quarantine_body.contains("std::fs::copy"),
+            "损坏隔离必须原子改名而非 copy+remove"
         );
 
         let local = std::fs::read_to_string(root.join("ai_hook/local.rs")).expect("读取 ai_hook");

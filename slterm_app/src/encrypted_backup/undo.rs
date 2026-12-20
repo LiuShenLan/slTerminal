@@ -160,17 +160,19 @@ impl BackupUndoRecoverer {
                 Some(after) => Self::file_matches(original, &self.paths, after),
                 None => false,
             };
+            let object = super::maintenance::object_key(&original.target);
+            let object_path = Path::new(&object);
             if !matched {
                 conflicts += 1;
-                audit_undo(crate::audit::AuditResult::Suspended);
+                audit_undo(object_path, crate::audit::AuditResult::Suspended);
                 continue;
             }
             match self.restore_one(store, original) {
-                Ok(()) => audit_undo(crate::audit::AuditResult::Ok),
+                Ok(()) => audit_undo(object_path, crate::audit::AuditResult::Ok),
                 Err(error) => {
                     log::warn!("撤回目标失败: {error}");
                     failures += 1;
-                    audit_undo(crate::audit::AuditResult::Error);
+                    audit_undo(object_path, crate::audit::AuditResult::Error);
                 }
             }
         }
@@ -213,12 +215,11 @@ impl BackupUndoRecoverer {
     }
 }
 
-fn audit_undo(result: crate::audit::AuditResult) {
-    crate::audit::record(crate::audit::AuditEvent::new(
-        "backup_restore_undo",
-        "encrypted_backup::undo",
-        result,
-    ));
+fn audit_undo(path: &Path, result: crate::audit::AuditResult) {
+    crate::audit::record(
+        crate::audit::AuditEvent::new("backup_restore_undo", "encrypted_backup::undo", result)
+            .with_path(path),
+    );
 }
 
 impl MaintenanceRequestRecoverer for BackupUndoRecoverer {

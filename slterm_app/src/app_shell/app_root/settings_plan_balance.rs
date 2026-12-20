@@ -411,20 +411,23 @@ impl AppRoot {
             return;
         }
         let source = dialog.selected;
-        let text = dialog.token.read(cx).value().trim().to_owned();
-        if text.is_empty() {
-            if let Some(dialog) = self.plan_balance_dialog.as_mut() {
-                dialog.error = Some(Message::SettingsPlanBalanceErrorMissingCredential);
+        let secret = {
+            let value = dialog.token.read(cx).value();
+            let trimmed = value.trim();
+            if trimmed.is_empty() {
+                if let Some(dialog) = self.plan_balance_dialog.as_mut() {
+                    dialog.error = Some(Message::SettingsPlanBalanceErrorMissingCredential);
+                }
+                cx.notify();
+                return;
             }
-            cx.notify();
-            return;
-        }
+            crate::secrets::SecretBytes::new(trimmed.as_bytes().to_vec())
+        };
         let Some(runtime) = self.plan_balance.as_ref() else {
             return;
         };
         let store = runtime.store.clone();
         let target = source.credential_target(&runtime.local_root);
-        let secret = crate::secrets::SecretBytes::new(text.into_bytes());
         let executor = cx.background_executor().clone();
         let window_handle = window.window_handle();
         let task = TaskId::PlanBalanceTokenSave;

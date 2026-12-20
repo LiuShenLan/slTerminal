@@ -9,7 +9,6 @@ use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::Duration;
 
 static NEXT_TEMPORARY: AtomicU64 = AtomicU64::new(1);
 
@@ -105,30 +104,10 @@ pub(crate) fn file_identity(file: &File) -> io::Result<FileIdentity> {
 
 /// 尝试拿同级锁文件,不在 UI 线程上等待。
 ///
-/// 短状态写锁:崩溃进程可能留下锁文件。状态写在毫秒内完成,30 秒的锁即可
-/// 视为陈旧回收,不会与健康写者竞争。
+/// 与常驻锁共用 OS 独占句柄所有权:进程崩溃内核释放句柄，遗留锁文件可
+/// 直接重新打开；存活持有者无论持锁多久都不会被按 mtime 超时回收。
 pub(crate) fn try_lock(path: &Path) -> io::Result<Option<FileLock>> {
-    let lock_path = lock_path(path);
-    match create_lock(&lock_path) {
-        Ok(lock) => Ok(Some(lock)),
-        Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {
-            let stale = std::fs::metadata(&lock_path)
-                .and_then(|metadata| metadata.modified())
-                .ok()
-                .and_then(|modified| modified.elapsed().ok())
-                .is_some_and(|age| age >= Duration::from_secs(30));
-            if !stale {
-                return Ok(None);
-            }
-            let _ = std::fs::remove_file(&lock_path);
-            match create_lock(&lock_path) {
-                Ok(lock) => Ok(Some(lock)),
-                Err(err) if err.kind() == io::ErrorKind::AlreadyExists => Ok(None),
-                Err(err) => Err(err),
-            }
-        }
-        Err(err) => Err(err),
-    }
+    try_lifetime_lock(path)
 }
 
 /// 常驻进程的全程锁:依赖 OS 句柄独占(share_mode(0)),进程崩溃内核立即
@@ -172,24 +151,6 @@ fn try_lifetime_lock_at(lock_path: PathBuf) -> io::Result<Option<LifetimeFileLoc
     }))
 }
 
-fn create_lock(path: &Path) -> io::Result<FileLock> {
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    let mut file = OpenOptions::new().write(true).create_new(true).open(path)?;
-    if let Err(err) = write!(file, "{}", std::process::id()) {
-        // 锁文件一旦创建成功就代表「已占用」;写 PID 失败必须立刻回收,
-        // 否则一次磁盘错误会伪装成持续 30 秒的跨进程竞争。
-        drop(file);
-        let _ = std::fs::remove_file(path);
-        return Err(err);
-    }
-    drop(file);
-    Ok(FileLock {
-        path: path.to_owned(),
-    })
-}
-
 pub(crate) fn lock_path(path: &Path) -> PathBuf {
     let extension = path
         .extension()
@@ -202,15 +163,7 @@ pub(crate) fn lock_path(path: &Path) -> PathBuf {
     })
 }
 
-pub(crate) struct FileLock {
-    path: PathBuf,
-}
-
-impl Drop for FileLock {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.path);
-    }
-}
+pub(crate) type FileLock = LifetimeFileLock;
 
 pub(crate) struct LifetimeFileLock {
     path: PathBuf,
@@ -730,6 +683,36 @@ mod atomic_file_tests {
         drop(owner);
         assert!(!lock_file.exists(), "正常释放后锁文件必须删除");
         assert!(try_lifetime_lock(&path).unwrap().is_some());
+    }
+
+    /// 存活持有者的锁不按 mtime 超时回收；崩溃遗留文件可重新打开接管。
+    #[test]
+    fn lock_stale_mtime_is_not_reclaimed_while_holder_lives() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.json");
+        let lock_file = super::lock_path(&path);
+        std::fs::write(&lock_file, b"dead-process").unwrap();
+        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(120);
+        std::fs::File::options()
+            .write(true)
+            .open(&lock_file)
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
+
+        let live = try_lock(&path)
+            .unwrap()
+            .expect("无存活句柄的遗留锁文件必须可直接接管");
+        assert!(try_lock(&path).unwrap().is_none());
+        assert!(
+            std::fs::File::options()
+                .write(true)
+                .open(&lock_file)
+                .is_err(),
+            "持锁期间他人不得篡改锁文件或伪造陈旧 mtime"
+        );
+        drop(live);
+        assert!(try_lock(&path).unwrap().is_some());
     }
 
     /// 写失败路径不得残留临时文件。

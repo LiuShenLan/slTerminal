@@ -217,14 +217,6 @@ pub(crate) fn stage_undo(
     Ok(request)
 }
 
-fn audit_backup_without_path(operation: &'static str, result: crate::audit::AuditResult) {
-    crate::audit::record(crate::audit::AuditEvent::new(
-        operation,
-        "encrypted_backup::maintenance",
-        result,
-    ));
-}
-
 fn audit_backup(operation: &'static str, path: &Path, result: crate::audit::AuditResult) {
     crate::audit::record(
         crate::audit::AuditEvent::new(operation, "encrypted_backup::maintenance", result)
@@ -357,7 +349,7 @@ impl BackupRestoreRecoverer {
             return self.block(store, request, "暂存材料指纹不符");
         }
         let staged_plaintext = match crate::platform::dpapi::unprotect(&staged_bytes) {
-            Ok(plaintext) => Zeroizing::new(plaintext),
+            Ok(plaintext) => plaintext,
             Err(_) => return self.block(store, request, "暂存材料无法解密"),
         };
         let staged: StagedRestore = match serde_json::from_slice(&staged_plaintext) {
@@ -391,7 +383,7 @@ impl BackupRestoreRecoverer {
                         category: entry.category,
                         name: WORKSPACE_ENTRY_NAME.to_owned(),
                     },
-                    bytes: Some(bytes),
+                    bytes: Some(Zeroizing::new(bytes)),
                     after: None,
                 });
             } else {
@@ -453,13 +445,15 @@ impl BackupRestoreRecoverer {
                         &self.registry,
                     )
                 }) {
-                    Ok(()) => audit_backup_without_path(
+                    Ok(()) => audit_backup(
                         "backup_restore_apply",
+                        Path::new(&entry.name),
                         crate::audit::AuditResult::Ok,
                     ),
                     Err(error) => {
-                        audit_backup_without_path(
+                        audit_backup(
                             "backup_restore_apply",
+                            Path::new(&entry.name),
                             crate::audit::AuditResult::Error,
                         );
                         return self.roll_back_after_failure(store, request, &originals, error);
@@ -754,7 +748,7 @@ mod maintenance_restore_tests {
             entries: vec![BackupEntry {
                 category: BackupCategory::Settings,
                 name: "settings.json".into(),
-                bytes: NEW_SETTINGS.to_vec(),
+                bytes: NEW_SETTINGS.to_vec().into(),
             }],
         }
     }
@@ -870,7 +864,7 @@ mod maintenance_restore_tests {
             entries: vec![BackupEntry {
                 category: BackupCategory::Workspace,
                 name: WORKSPACE_ENTRY_NAME.to_owned(),
-                bytes: serde_json::to_vec(&payload).unwrap(),
+                bytes: serde_json::to_vec(&payload).unwrap().into(),
             }],
         }
     }
@@ -930,7 +924,8 @@ mod maintenance_restore_tests {
             category: BackupCategory::Settings,
             name: "settings.json".into(),
             bytes: br#"{"appearance":{"ui_font_size":18,"font_size":16},"interaction":{"ctrl_wheel_font_zoom":false}}"#
-                .to_vec(),
+                .to_vec()
+                .into(),
         };
         write_backup_entry(&target, &entry).unwrap();
         let raw = slterm_settings::RawSettings::from_json_bytes(&fs::read(&target).unwrap());
@@ -1040,8 +1035,9 @@ mod maintenance_restore_tests {
         let (paths, mut store) = setup(&temp);
         let mut oversized = archive();
         let padding = "x".repeat(slterm_settings::MAX_PERSIST_BYTES);
-        oversized.entries[0].bytes =
-            format!(r#"{{"appearance":{{"font_family":"{padding}"}}}}"#).into_bytes();
+        oversized.entries[0].bytes = format!(r#"{{"appearance":{{"font_family":"{padding}"}}}}"#)
+            .into_bytes()
+            .into();
         assert!(stage_restore(&mut store, &paths, &oversized, selection()).is_err());
         assert!(store.unfinished_maintenance_requests().unwrap().is_empty());
     }
@@ -1075,6 +1071,15 @@ mod maintenance_restore_tests {
             text.contains("target=audit") || text.contains("audit"),
             "{text}"
         );
+        for line in text.lines().filter(|line| line.contains("operation=")) {
+            assert!(line.contains("path="), "审计事件缺少 path: {line}");
+            assert!(
+                !line.contains("path=None") && !line.contains("path=null"),
+                "安全写审计不得缺少路径: {line}"
+            );
+            assert!(line.contains("source="), "审计事件缺少 source: {line}");
+            assert!(line.contains("result="), "审计事件缺少 result: {line}");
+        }
         assert!(!text.contains("Nord"), "审计不得携带设置内容: {text}");
         assert_eq!(
             store
@@ -1131,7 +1136,8 @@ mod maintenance_restore_tests {
         let temp = tempfile::tempdir().unwrap();
         let (paths, mut store) = setup(&temp);
         let mut candidate = archive();
-        candidate.entries[0].bytes = br#"{"appearance":{"font_family":"SecretMarker"}}"#.to_vec();
+        candidate.entries[0].bytes =
+            br#"{"appearance":{"font_family":"SecretMarker"}}"#.to_vec().into();
         let request = stage_restore(&mut store, &paths, &candidate, selection()).unwrap();
         let staged_path = paths.local_root().join(&request.staged_path);
         assert_current_user_only(&staged_path);
@@ -1232,7 +1238,7 @@ mod maintenance_restore_tests {
                 category: BackupCategory::Settings,
                 name: "settings.json".into(),
             },
-            bytes: Some(OLD_SETTINGS.to_vec()),
+            bytes: Some(OLD_SETTINGS.to_vec().into()),
             after: None,
         }];
         seed_interrupted_apply(&mut store, &paths, &request.request_id, &originals);
@@ -1365,7 +1371,7 @@ mod maintenance_restore_tests {
         let (paths, mut store) = setup(&temp);
 
         let mut unsanitized = archive();
-        unsanitized.entries[0].bytes = br#"{"api_key":"sk-test"}"#.to_vec();
+        unsanitized.entries[0].bytes = br#"{"api_key":"sk-test"}"#.to_vec().into();
         assert!(stage_restore(&mut store, &paths, &unsanitized, selection()).is_err());
         assert!(store.unfinished_maintenance_requests().unwrap().is_empty());
         assert!(!paths.local_root().join("maintenance").exists());
@@ -1532,11 +1538,31 @@ mod maintenance_restore_tests {
             Some("Nord")
         );
 
+        let captured = crate::audit::test_support::capture_events();
         let undo = undo_request(&mut store, &paths, &restore_request.request_id);
         assert_eq!(
             maintenance(&mut store, &paths).unwrap(),
             MaintenanceOutcome::Ready
         );
+        let text = captured.text();
+        let undo_lines = text
+            .lines()
+            .filter(|line| {
+                line.contains("operation=\"backup_restore_undo\"")
+                    || line.contains("operation=backup_restore_undo")
+            })
+            .collect::<Vec<_>>();
+        assert!(!undo_lines.is_empty(), "撤回必须产生审计事件: {text}");
+        for line in undo_lines {
+            assert!(
+                line.contains("path=") && !line.contains("path=None"),
+                "{line}"
+            );
+            assert!(
+                line.contains("source=") && line.contains("result="),
+                "{line}"
+            );
+        }
         assert_eq!(
             slterm_settings::RawSettings::from_json_bytes(
                 &fs::read(paths.settings_path()).unwrap()
@@ -1574,11 +1600,31 @@ mod maintenance_restore_tests {
         let temp = tempfile::tempdir().unwrap();
         let (paths, mut store, restore_request) = applied_restore(&temp);
         fs::write(paths.settings_path(), OLD_SETTINGS).unwrap();
+        let captured = crate::audit::test_support::capture_events();
         let undo = undo_request(&mut store, &paths, &restore_request.request_id);
         assert_eq!(
             maintenance(&mut store, &paths).unwrap(),
             MaintenanceOutcome::Ready
         );
+        let text = captured.text();
+        let undo_lines = text
+            .lines()
+            .filter(|line| {
+                line.contains("operation=\"backup_restore_undo\"")
+                    || line.contains("operation=backup_restore_undo")
+            })
+            .collect::<Vec<_>>();
+        assert!(!undo_lines.is_empty(), "撤回必须产生审计事件: {text}");
+        for line in undo_lines {
+            assert!(
+                line.contains("path=") && !line.contains("path=None"),
+                "{line}"
+            );
+            assert!(
+                line.contains("source=") && line.contains("result="),
+                "{line}"
+            );
+        }
         assert_eq!(
             slterm_settings::RawSettings::from_json_bytes(
                 &fs::read(paths.settings_path()).unwrap()

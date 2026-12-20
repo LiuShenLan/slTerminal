@@ -10,6 +10,7 @@ use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use super::*;
+use zeroize::Zeroizing;
 
 /// 恢复目标的类别与根内相对名共同构成身份，禁止跨根伪造。
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -22,7 +23,7 @@ pub(super) struct RestoreTarget {
 pub(super) struct OriginalFile {
     pub(super) target: RestoreTarget,
     /// None = 恢复前该文件不存在;撤回时删除,而不是留下恢复新建的文件。
-    pub(super) bytes: Option<Vec<u8>>,
+    pub(super) bytes: Option<Zeroizing<Vec<u8>>>,
     /// 恢复成功后的文件指纹；撤回时逐项比较，后续修改项保留当前内容。
     #[serde(default)]
     pub(super) after: Option<[u8; 32]>,
@@ -39,10 +40,8 @@ pub(super) fn encode_point(originals: &[OriginalFile]) -> Result<Vec<u8>, String
 
 /// 恢复点正文明文；篡改密文或跨账户解密失败。
 pub(super) fn decode_point(packet: &[u8]) -> Result<Vec<OriginalFile>, String> {
-    let plaintext = Zeroizing::new(
-        crate::platform::dpapi::unprotect(packet)
-            .map_err(|error| format!("恢复点 DPAPI 解密失败: {error}"))?,
-    );
+    let plaintext = crate::platform::dpapi::unprotect(packet)
+        .map_err(|error| format!("恢复点 DPAPI 解密失败: {error}"))?;
     serde_json::from_slice(&plaintext).map_err(|error| format!("恢复点内容无效: {error}"))
 }
 
@@ -91,7 +90,7 @@ pub(super) fn read_original(paths: &AppPaths, entry: &BackupEntry) -> Result<Ori
         return Err(format!("备份目标是符号链接: {name}"));
     }
     let bytes = match fs::read(path) {
-        Ok(bytes) => Some(bytes),
+        Ok(bytes) => Some(Zeroizing::new(bytes)),
         Err(error) if error.kind() == ErrorKind::NotFound => None,
         Err(error) => return Err(format!("读取恢复前现场 {name} 失败: {error}")),
     };
@@ -124,8 +123,10 @@ pub(super) fn write_originals(paths: &AppPaths, originals: &[OriginalFile]) -> R
                         if bytes.len() > slterm_settings::MAX_PERSIST_BYTES {
                             return Err("撤回设置超过 1 MiB 上限".to_owned());
                         }
-                        let text = String::from_utf8(bytes.clone())
-                            .map_err(|_| "撤回设置不是合法 UTF-8".to_owned())?;
+                        let text = Zeroizing::new(
+                            String::from_utf8(bytes.to_vec())
+                                .map_err(|_| "撤回设置不是合法 UTF-8".to_owned())?,
+                        );
                         crate::audit::write_settings(
                             &path,
                             &text,
@@ -168,6 +169,7 @@ pub(super) fn write_originals(paths: &AppPaths, originals: &[OriginalFile]) -> R
 #[cfg(test)]
 mod recovery_tests {
     use super::*;
+    use zeroize::Zeroizing;
 
     const PASSPHRASE: &str = "correct horse";
 
@@ -198,7 +200,7 @@ mod recovery_tests {
             entries: vec![BackupEntry {
                 category: BackupCategory::Settings,
                 name: "settings.json".into(),
-                bytes: br#"{"appearance":{"theme":"Nord"}}"#.to_vec(),
+                bytes: br#"{"appearance":{"theme":"Nord"}}"#.to_vec().into(),
             }],
         }
     }
@@ -224,6 +226,21 @@ mod recovery_tests {
             br#"{"appearance":{"theme":"Linear"}}"#,
             "打开包不得改动现场"
         );
+    }
+
+    #[test]
+    fn recovery_plaintext_containers_are_zeroizing() {
+        let entry = OriginalFile {
+            target: RestoreTarget {
+                category: BackupCategory::Settings,
+                name: "settings.json".into(),
+            },
+            bytes: Some(Zeroizing::new(b"secret".to_vec())),
+            after: None,
+        };
+        let _: &Option<Zeroizing<Vec<u8>>> = &entry.bytes;
+        let archive = archive();
+        let _: &Zeroizing<Vec<u8>> = &archive.entries[0].bytes;
     }
 
     /// 恢复点 DPAPI 加密：明文不落盘，读回与采样内容一致。
@@ -256,7 +273,7 @@ mod recovery_tests {
         assert_eq!(restored[0].target.category, BackupCategory::Settings);
         assert_eq!(restored[0].target.name, "settings.json");
         assert_eq!(
-            restored[0].bytes.as_deref(),
+            restored[0].bytes.as_ref().map(|bytes| bytes.as_slice()),
             Some(&br#"{"appearance":{"theme":"Linear-SECRET-MARKER"}}"#[..])
         );
 
@@ -279,7 +296,7 @@ mod recovery_tests {
                 category: BackupCategory::Settings,
                 name: "settings.json".into(),
             },
-            bytes: Some(b"before".to_vec()),
+            bytes: Some(b"before".to_vec().into()),
             after: None,
         }];
         write_originals(&paths, &originals).unwrap();

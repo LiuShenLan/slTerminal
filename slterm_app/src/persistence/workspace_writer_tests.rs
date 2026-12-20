@@ -1362,7 +1362,7 @@ fn writer_stages_backup_restore_request() {
         entries: vec![crate::encrypted_backup::BackupEntry {
             category: crate::encrypted_backup::BackupCategory::Settings,
             name: "settings.json".to_owned(),
-            bytes: br#"{"appearance":{"theme":"Nord"}}"#.to_vec(),
+            bytes: br#"{"appearance":{"theme":"Nord"}}"#.to_vec().into(),
         }],
     };
     let selection = crate::encrypted_backup::BackupSelection::from_categories([

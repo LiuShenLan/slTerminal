@@ -38,10 +38,24 @@ fn extra_log_targets() -> &'static [String] {
     })
 }
 
+/// tracing 的 `log-always` 桥在调用 Logger 前先按全局 max_level 过滤；
+/// 必须放到 Info 才能让 audit 的 info 级成功事件抵达 Logger，再由
+/// [`runtime_level`] 对所有非 audit 记录恢复常态 Warn 过滤。
+const BRIDGE_MAX_LEVEL: LevelFilter = LevelFilter::Info;
+
+/// 运行期生效档位：桥接需要的 Info 映射回常态 Warn；显式 Trace/Error 等
+/// 测试或诊断档位保持原值。
+fn runtime_level() -> LevelFilter {
+    match log::max_level() {
+        LevelFilter::Info => LevelFilter::Warn,
+        other => other,
+    }
+}
+
 /// 初始化 logger。verbosity 旗标(-v/-q 抬降档位)归 CLI 重建后接线;
 /// 恒定 Warn——无旗标时可调面为空,静默优先于刷屏。
 pub fn initialize() -> Result<Option<PathBuf>, log::SetLoggerError> {
-    log::set_max_level(LevelFilter::Warn);
+    log::set_max_level(BRIDGE_MAX_LEVEL);
 
     let logger = Logger::new();
     let path = logger.file_path();
@@ -73,7 +87,7 @@ impl Logger {
 
 impl log::Log for Logger {
     fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
-        metadata.level() <= log::max_level()
+        metadata.level() <= log::max_level() || metadata.target().split(':').next() == Some("audit")
     }
 
     fn log(&self, record: &log::Record<'_>) {
@@ -87,8 +101,8 @@ impl log::Log for Logger {
         // 只放自家 crate;Trace 档下外来 crate 的 Error/Warn 也放行。
         // audit 通道不受常态 Warn 档位压制：成功审计走 info，若按档位
         // 过滤会让"成功写盘"类安全事件在生产日志中消失。
-        if !level_allowed(record.level(), target, log::max_level())
-            || !is_allowed_target(record.level(), target)
+        let max = runtime_level();
+        if !level_allowed(record.level(), target, max) || !is_allowed_target(record.level(), target)
         {
             return;
         }
@@ -182,7 +196,7 @@ fn log_file_path() -> PathBuf {
 
 /// target 是否放行。
 fn is_allowed_target(level: Level, target: &str) -> bool {
-    match (level, log::max_level()) {
+    match (level, runtime_level()) {
         (Level::Error, LevelFilter::Trace) | (Level::Warn, LevelFilter::Trace) => true,
         _ => ALLOWED_TARGETS.contains(&target) || extra_log_targets().iter().any(|t| t == target),
     }
@@ -198,6 +212,18 @@ struct OnDemandLogFile {
 impl OnDemandLogFile {
     fn new() -> Self {
         let path = log_file_path();
+        // PID 复用可能留下上一进程同名日志：先轮换旧文件，避免新进程追加
+        // 混合或被诊断误读；改名失败时后续首次打开会截断覆盖。
+        if path.is_file() {
+            let previous = path.with_file_name(format!(
+                "slterm-{}-previous-{}.log",
+                process::id(),
+                uuid::Uuid::now_v7()
+            ));
+            if std::fs::rename(&path, previous).is_err() {
+                let _ = std::fs::remove_file(&path);
+            }
+        }
 
         // 路径经环境变量发布,启动失败诊断可读回。
         unsafe {
@@ -219,8 +245,9 @@ impl OnDemandLogFile {
 
         if self.file.is_none() {
             let file = OpenOptions::new()
-                .append(true)
-                .create_new(true)
+                .write(true)
+                .create(true)
+                .truncate(true)
                 .open(&self.path);
 
             match file {
@@ -261,6 +288,7 @@ impl Write for OnDemandLogFile {
 #[cfg(test)]
 mod logging_tests {
     use super::*;
+    use log::Log as _;
 
     #[test]
     fn allowed_targets_cover_own_crates_and_trace_escape() {
@@ -283,6 +311,44 @@ mod logging_tests {
         assert!(level_allowed(Level::Info, "audit", LevelFilter::Error));
         assert!(!level_allowed(Level::Info, "slterm", LevelFilter::Warn));
         assert!(level_allowed(Level::Warn, "slterm", LevelFilter::Warn));
+    }
+
+    /// 默认桥接档位下 audit info 事件真实抵达 Logger 文件，普通 info 仍静默。
+    #[test]
+    fn audit_info_reaches_logger_while_default_info_is_filtered() {
+        let previous = log::max_level();
+        log::set_max_level(super::BRIDGE_MAX_LEVEL);
+        assert_eq!(runtime_level(), LevelFilter::Warn);
+        let logger = Logger::new();
+        let token = format!("audit-probe-{}", uuid::Uuid::now_v7());
+        let quiet = format!("quiet-probe-{}", uuid::Uuid::now_v7());
+        let audit_args = format_args!("{token}");
+        let audit = log::Record::builder()
+            .args(audit_args)
+            .level(Level::Info)
+            .target("audit")
+            .build();
+        let quiet_args = format_args!("{quiet}");
+        let own_info = log::Record::builder()
+            .args(quiet_args)
+            .level(Level::Info)
+            .target("slterm")
+            .build();
+        assert!(
+            logger.enabled(
+                &log::Metadata::builder()
+                    .level(Level::Info)
+                    .target("audit")
+                    .build()
+            ),
+            "audit info 必须通过 Logger 门控"
+        );
+        logger.log(&audit);
+        logger.log(&own_info);
+        let content = std::fs::read_to_string(log_file_path()).unwrap_or_default();
+        assert!(content.contains(&token), "audit info 必须落入日志文件");
+        assert!(!content.contains(&quiet), "常态默认下普通 info 仍不得刷屏");
+        log::set_max_level(previous);
     }
 
     /// 主日志文件归本地数据根，不散落在系统临时目录。
@@ -308,6 +374,43 @@ mod logging_tests {
         assert_eq!(indent, lines[0].find("first").unwrap());
         assert!(lines[1].ends_with("second"));
     }
+    /// 同 PID 旧日志不得阻塞或混入新进程日志，并被轮换到可清理位置。
+    #[test]
+    fn on_demand_log_file_rotates_stale_same_pid_log() {
+        let path = log_file_path();
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).unwrap();
+        }
+        let stale = "stale-old-pid-content";
+        std::fs::write(&path, stale).unwrap();
+
+        let mut logfile = OnDemandLogFile::new();
+        logfile.write_all(b"fresh-line\n").unwrap();
+        logfile.flush().unwrap();
+
+        let content = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(content, "fresh-line\n");
+        assert!(!content.contains(stale));
+        let rotated = std::fs::read_dir(path.parent().unwrap())
+            .unwrap()
+            .filter_map(Result::ok)
+            .any(|entry| {
+                let name = entry.file_name().to_string_lossy().to_string();
+                name.starts_with(&format!("slterm-{}-previous-", process::id()))
+                    && std::fs::read_to_string(entry.path()).is_ok_and(|text| text == stale)
+            });
+        assert!(rotated, "旧日志必须轮换保留且不混入新日志");
+        let _ = std::fs::remove_file(&path);
+        if let Ok(entries) = std::fs::read_dir(path.parent().unwrap()) {
+            for entry in entries.flatten() {
+                let name = entry.file_name().to_string_lossy().to_string();
+                if name.starts_with(&format!("slterm-{}-previous-", process::id())) {
+                    let _ = std::fs::remove_file(entry.path());
+                }
+            }
+        }
+    }
+
     /// 清理候选排除当前日志与非日志文件。
     #[test]
     fn cleanup_candidates_skip_current_log_and_unrelated_files() {
