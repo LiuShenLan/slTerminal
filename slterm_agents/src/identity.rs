@@ -279,6 +279,7 @@ impl AgentKind {
 
 pub(crate) fn valid_session_id(id: &str) -> Option<()> {
     (!id.is_empty()
+        && !id.starts_with('-')
         && id.len() <= 64
         && id
             .bytes()
@@ -501,5 +502,19 @@ mod identity_tests {
         );
         assert_eq!(AgentKind::Claude.resume_command("x; calc"), None);
         assert_eq!(AgentKind::Aider.resume_command("abc"), None);
+    }
+
+    #[test]
+    fn session_ids_never_render_as_cli_options() {
+        for agent in AgentKind::ALL {
+            for hostile in ["--dangerously-skip-permissions", "-x", "--yolo", "-"] {
+                assert_eq!(agent.resume_command(hostile), None, "{agent:?} resume");
+                assert_eq!(agent.fork_command(hostile), None, "{agent:?} fork");
+            }
+        }
+        assert_eq!(
+            AgentKind::Claude.resume_command("abc-123").as_deref(),
+            Some("claude --resume abc-123")
+        );
     }
 }
