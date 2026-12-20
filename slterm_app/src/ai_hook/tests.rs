@@ -20,6 +20,36 @@ fn wire_header_literal_matches_the_helper_side() {
 }
 
 #[test]
+fn envelope_header_rejects_duplicate_unknown_and_injected_fields() {
+    let payload = r#"{"hook_event_name":"Stop"}"#;
+    for header in [
+        "slterm-hook/1 source=claude pane=3 source=codex",
+        "slterm-hook/1 source=claude pane=3 pane=4",
+        "slterm-hook/1 source=claude pane=3 codex_hooks=full",
+        "slterm-hook/1 source=claude pane=3 event=prompt",
+        "slterm-hook/1 source=claude pane=3 extra=1",
+        "slterm-hook/1 source=claude pane=3x",
+        "slterm-hook/1 source=claude pane=-1",
+        "slterm-hook/1 source=claude codex_hooks=full",
+        "slterm-hook/1 source=claude event=prompt",
+        "slterm-hook/1 source=cursor event=bogus",
+        "slterm-hook/1 source=claude pane=3  source=claude",
+        "slterm-hook/1 source=",
+    ] {
+        let wire = format!("{header}\n{payload}");
+        assert!(
+            parse_envelope(wire.as_bytes()).is_none(),
+            "非法头必须拒绝: {header:?}"
+        );
+    }
+    let no_pane = format!("slterm-hook/1 source=claude\n{payload}");
+    assert!(parse_envelope(no_pane.as_bytes()).is_some());
+    let empty_pane = format!("slterm-hook/1 source=claude pane=\n{payload}");
+    let event = parse_envelope(empty_pane.as_bytes()).unwrap();
+    assert_eq!(event.pane, None);
+}
+
+#[test]
 fn claude_events_carry_their_session_id_for_cold_resume() {
     let raw = b"slterm-hook/1 source=claude pane=3\n{\"session_id\":\"0199a213-c2a4-7cf5-8f6b-d746fbb6e86c\",\"hook_event_name\":\"Stop\"}";
     let event = parse_envelope(raw).unwrap();

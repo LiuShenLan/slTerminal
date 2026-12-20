@@ -16,13 +16,24 @@ use super::{
 const ID_MAX_CHARS: usize = 512;
 const TURN_RESULT_MAX_CHARS: usize = 4_000;
 static RECEIVE_SEQUENCE: AtomicU64 = AtomicU64::new(1);
+const NATIVE_HOOK_EVENTS: &[&str] = &[
+    "session-start",
+    "session-end",
+    "prompt",
+    "tool-complete",
+    "done",
+    "failed",
+    "error",
+    "notification",
+];
 
 /// 解析一条管道消息:首行 `slterm-hook/1 source=<s> pane=<n>` 头,随后是 hook
 /// 的原样 JSON 载荷(helper 从不重编码;全部 JSON 工作在这里做,离开回合热
 /// 路径)。
 ///
 /// 协议头字面量与 helper 侧(slterm_hook crate `envelope`)互钉:两侧各有
-/// 字面量测试,改一边另一边必红。
+/// 字面量测试,改一边另一边必红。头字段严格单次出现且只允许已知键值,
+/// 重复、未知或取值非法一律拒绝。
 pub(crate) fn parse_envelope(bytes: &[u8]) -> Option<AiHookEvent> {
     let received_at_ms = unix_time_ms();
     let received_sequence = RECEIVE_SEQUENCE.fetch_add(1, Ordering::Relaxed);
@@ -30,22 +41,60 @@ pub(crate) fn parse_envelope(bytes: &[u8]) -> Option<AiHookEvent> {
     let header = std::str::from_utf8(&bytes[..nl]).ok()?.trim();
     let raw = &bytes[nl + 1..];
 
-    let mut fields = header.split_whitespace();
+    let mut fields = header.split(' ');
     if fields.next() != Some("slterm-hook/1") {
         return None;
     }
     let (mut source, mut pane, mut codex_mode, mut native_event) = (None, None, None, None);
+    let (mut seen_source, mut seen_pane, mut seen_codex_mode, mut seen_event) =
+        (false, false, false, false);
     for field in fields {
-        match field.split_once('=') {
-            Some(("source", v)) => source = Some(v.to_owned()),
-            Some(("pane", v)) => pane = v.parse().ok(),
-            Some(("codex_hooks", "full")) => codex_mode = Some(CodexHookMode::Full),
-            Some(("codex_hooks", "turns")) => codex_mode = Some(CodexHookMode::Turns),
-            Some(("event", event)) => native_event = Some(event),
-            _ => (),
+        let (key, value) = field.split_once('=')?;
+        match key {
+            "source" => {
+                if seen_source || value.is_empty() {
+                    return None;
+                }
+                seen_source = true;
+                source = Some(value.to_owned());
+            }
+            "pane" => {
+                if seen_pane {
+                    return None;
+                }
+                seen_pane = true;
+                if !value.is_empty() {
+                    pane = Some(value.parse::<u64>().ok()?);
+                }
+            }
+            "codex_hooks" => {
+                if seen_codex_mode {
+                    return None;
+                }
+                seen_codex_mode = true;
+                codex_mode = Some(match value {
+                    "full" => CodexHookMode::Full,
+                    "turns" => CodexHookMode::Turns,
+                    _ => return None,
+                });
+            }
+            "event" => {
+                if seen_event || !NATIVE_HOOK_EVENTS.contains(&value) {
+                    return None;
+                }
+                seen_event = true;
+                native_event = Some(value);
+            }
+            _ => return None,
         }
     }
     let source = source?;
+    if codex_mode.is_some() && source != "codex" {
+        return None;
+    }
+    if native_event.is_some() && !matches!(source.as_str(), "copilot" | "grok" | "cursor") {
+        return None;
+    }
 
     let payload: Value = serde_json::from_slice(raw).unwrap_or(Value::Null);
     let native_codex = source == "codex" && payload.get("hook_event_name").is_some();

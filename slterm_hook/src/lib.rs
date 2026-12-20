@@ -37,7 +37,11 @@
 
 use std::io::{Read, Write};
 
-const MAX_PAYLOAD_BYTES: usize = 1 << 20;
+/// 宿主单条消息接收上限（含信封头）。
+const MAX_MESSAGE_BYTES: usize = 1 << 20;
+/// 信封头最大字节数；载荷上限扣减头部，保证封装后总量不超过宿主上限。
+const MAX_HEADER_BYTES: usize = 128;
+const MAX_PAYLOAD_BYTES: usize = MAX_MESSAGE_BYTES - MAX_HEADER_BYTES;
 const FORWARD_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// 其他 agent 的 hook runner 独有的环境变量。
@@ -171,9 +175,24 @@ fn log_outcome(source: &str, pane: &str, bytes: usize, outcome: &Outcome) {
 }
 
 /// 进程入口(约束 1 的执行面):任何失败绝不漏给调用方 CLI。bin 薄壳的唯一
-/// 调用点。
+/// 调用点。静默 panic hook 防止 panic 文本污染 stderr;panic 与普通错误同样
+/// 落回退出码 0。
 pub fn main() {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    std::panic::set_hook(Box::new(|_| {}));
+    let _ = std::panic::catch_unwind(run_main);
+}
+
+fn os_args() -> Option<Vec<String>> {
+    std::env::args_os()
+        .skip(1)
+        .map(|arg| arg.into_string().ok())
+        .collect()
+}
+
+fn run_main() {
+    let Some(args) = os_args() else {
+        return;
+    };
     let forwarding_args = args.clone();
     let (done, finished) = std::sync::mpsc::sync_channel(1);
     // 给整个转发操作(含 stdin 抽干与管道写)上界:只给读加超时仍会留下一个
@@ -188,6 +207,17 @@ pub fn main() {
         .is_ok()
     {
         let _ = finished.recv_timeout(FORWARD_TIMEOUT);
+    } else {
+        let source = args.first().filter(|source| known_source(source));
+        let native_codex = source.is_some_and(|source| {
+            source == "codex"
+                && args
+                    .get(1)
+                    .is_some_and(|arg| matches!(arg.as_str(), "--hooks=turns" | "--hooks=full"))
+        });
+        if source.is_some_and(|source| payload_on_stdin(source) || native_codex) {
+            let _ = read_payload(std::io::stdin().lock());
+        }
     }
     // 用户自己的 notifier 与我们尽力而为的传输无关:永不等待,slTerminal 管道
     // 不可用时也不压制。
@@ -202,10 +232,14 @@ pub fn main() {
 
 fn read_payload(mut reader: impl Read) -> std::io::Result<Option<Vec<u8>>> {
     let mut bytes = Vec::with_capacity(4096);
-    reader
+    if let Err(error) = reader
         .by_ref()
         .take((MAX_PAYLOAD_BYTES + 1) as u64)
-        .read_to_end(&mut bytes)?;
+        .read_to_end(&mut bytes)
+    {
+        let _ = std::io::copy(&mut reader, &mut std::io::sink());
+        return Err(error);
+    }
     if bytes.len() > MAX_PAYLOAD_BYTES {
         std::io::copy(&mut reader, &mut std::io::sink())?;
         Ok(None)
@@ -294,6 +328,7 @@ fn run(args: &[String]) {
 
     let pane = helper_env("PANE_ID")
         .and_then(|value| value.into_string().ok())
+        .filter(|value| valid_pane_id(value))
         .unwrap_or_default();
     let contract = if native_codex {
         format!(" codex_hooks={}", args[1].strip_prefix("--hooks=").unwrap())
@@ -327,9 +362,24 @@ fn run(args: &[String]) {
     log_outcome(source, &pane, payload.len(), &outcome);
 }
 
+fn valid_pane_id(value: &str) -> bool {
+    !value.is_empty() && value.bytes().all(|byte| byte.is_ascii_digit())
+}
+
 /// 命名管道直写:Windows 命名管道以文件路径形态打开,纯 std 即达,无平台分支
 /// 残留(unix socket 臂随 unix 支持整支裁剪,本 crate 仅面向 Win10/11)。
+/// 只允许宿主命名管道前缀,拒绝把任意文件路径当端点写入。
 fn send_local(endpoint: &std::ffi::OsStr, message: &[u8]) -> std::io::Result<()> {
+    let is_pipe = endpoint.to_str().is_some_and(|path| {
+        path.len() > r"\\.\pipe\".len()
+            && path[..r"\\.\pipe\".len()].eq_ignore_ascii_case(r"\\.\pipe\")
+    });
+    if !is_pipe {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "endpoint is not a named pipe",
+        ));
+    }
     std::fs::OpenOptions::new()
         .write(true)
         .open(endpoint)?
@@ -365,6 +415,34 @@ mod payload_tests {
                 .unwrap(),
             b"{\"answer\":\"ok\"}"
         );
+    }
+
+    #[test]
+    fn payload_limit_leaves_room_for_the_envelope_within_host_message_limit() {
+        let header = super::envelope(
+            "opencode",
+            "18446744073709551615",
+            " event=notification",
+            &[],
+        );
+        assert!(header.len() <= super::MAX_HEADER_BYTES);
+        let payload = vec![b'x'; super::MAX_PAYLOAD_BYTES];
+        let message = super::envelope(
+            "opencode",
+            "18446744073709551615",
+            " event=notification",
+            &payload,
+        );
+        assert!(message.len() <= super::MAX_MESSAGE_BYTES);
+        let mut input = std::io::Cursor::new(&payload);
+        assert_eq!(
+            super::read_payload(&mut input).unwrap().unwrap().len(),
+            super::MAX_PAYLOAD_BYTES
+        );
+        let oversized = vec![b'x'; super::MAX_PAYLOAD_BYTES + 1];
+        let mut input = std::io::Cursor::new(&oversized);
+        assert!(super::read_payload(&mut input).unwrap().is_none());
+        assert_eq!(input.position(), oversized.len() as u64);
     }
 }
 
@@ -412,6 +490,46 @@ mod routing_tests {
         }
         assert_eq!(super::native_event(&args("kimi", "done")), None);
         assert!(super::known_source("omp") && !super::payload_on_stdin("omp"));
+    }
+
+    #[test]
+    fn pane_id_only_accepts_plain_decimal_digits() {
+        assert!(super::valid_pane_id("0"));
+        assert!(super::valid_pane_id("42"));
+        assert!(super::valid_pane_id("18446744073709551615"));
+        for hostile in [
+            "",
+            "3 source=codex",
+            "3\nsource=codex",
+            "-1",
+            "+3",
+            "3 ",
+            " 3",
+            "３",
+        ] {
+            assert!(!super::valid_pane_id(hostile), "{hostile:?} 必须拒绝");
+        }
+    }
+
+    #[test]
+    fn send_local_refuses_non_pipe_endpoints_without_touching_files() {
+        let dir = std::env::temp_dir();
+        let path = dir.join(format!(
+            "slterm-hook-not-pipe-{}-{}.txt",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::write(&path, b"victim").unwrap();
+        let result = super::send_local(path.as_os_str(), b"attack");
+        assert!(result.is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), b"victim");
+        let _ = std::fs::remove_file(&path);
+        for endpoint in ["", "pipe-1", r"\\.\pipe\a\..\b", "C:/pipe/x"] {
+            assert!(super::send_local(std::ffi::OsStr::new(endpoint), b"x").is_err());
+        }
     }
 }
 
@@ -627,6 +745,33 @@ mod lifetime_tests {
     fn unknown_source_invocation_is_a_silent_no_op() {
         let invocation = Invocation::spawn(&["not-a-cli", "{}"], None);
         let output = invocation.finish();
+        assert!(output.stdout.is_empty() && output.stderr.is_empty());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn non_unicode_arguments_exit_successfully_and_silently() {
+        use std::ffi::OsString;
+        use std::os::windows::ffi::OsStringExt;
+
+        let mut command = Command::new(hook_exe());
+        command
+            .arg(OsString::from_wide(&[
+                b'c' as u16,
+                b'o' as u16,
+                b'd' as u16,
+                b'e' as u16,
+                b'x' as u16,
+            ]))
+            .arg(OsString::from_wide(&[0xD800]))
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        for suffix in ["NOTIFY_PIPE", "PANE_ID", "HOOK_LOG"] {
+            command.env_remove(format!("SLTERM_{suffix}"));
+        }
+        let output = command.output().unwrap();
+        assert!(output.status.success());
         assert!(output.stdout.is_empty() && output.stderr.is_empty());
     }
 
