@@ -9,6 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
@@ -373,6 +374,8 @@ pub(crate) struct SettingsStore {
     saved_once: bool,
     subscribers: BTreeSet<u64>,
     next_subscriber: u64,
+    /// 写批次代次：导入确认/采纳推进它，使更早派发的自动保存批次在锁内跳过。
+    write_generation: Arc<AtomicU64>,
 }
 
 impl SettingsStore {
@@ -386,7 +389,21 @@ impl SettingsStore {
             saved_once: false,
             subscribers: BTreeSet::new(),
             next_subscriber: 0,
+            write_generation: Arc::new(AtomicU64::new(1)),
         }
+    }
+
+    pub(crate) fn write_generation(&self) -> u64 {
+        self.write_generation.load(Ordering::SeqCst)
+    }
+
+    pub(crate) fn generation_handle(&self) -> Arc<AtomicU64> {
+        Arc::clone(&self.write_generation)
+    }
+
+    /// 导入确认时推进代次：此前派发的自动保存批次不得覆盖导入结果。
+    pub(crate) fn invalidate_write_batches(&mut self) {
+        self.write_generation.fetch_add(1, Ordering::SeqCst);
     }
 
     /// 当前生效值：待写修改已经生效，不等待落盘。
@@ -414,6 +431,8 @@ impl SettingsStore {
         for (key, _) in updates {
             self.pending.remove(*key);
         }
+        // 导入写盘成功即成为最新事实：此前任何在途批次均视为陈旧。
+        self.write_generation.fetch_add(1, Ordering::SeqCst);
         self.saved_once = true;
         self.persist_failed = false;
     }
@@ -807,6 +826,106 @@ mod tests {
         store.finish_save(&retried, Ok(()), t0 + Duration::from_millis(2_100));
         assert!(!store.persist_failed());
         assert_eq!(store.pending_len(), 0);
+    }
+
+    /// 旧自动保存批次在导入推进代次后必须在锁内跳过，不得覆盖导入值。
+    #[test]
+    fn stale_auto_batch_cannot_overwrite_imported_value() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("settings.json");
+        let mut store = store();
+        let t0 = Instant::now();
+        assert!(store.set_auto("theme", Value::String("Nord".to_owned()), t0));
+        let batch = store
+            .begin_save(t0 + AUTO_SAVE_DELAY)
+            .expect("到期自动保存批次");
+        let old_generation = store.write_generation();
+        let generation = store.generation_handle();
+        store.invalidate_write_batches();
+        crate::settings_store::save_settings_blocking_at(
+            &path,
+            &[("theme", Value::String("MintDark".to_owned()))],
+        )
+        .unwrap();
+        store.adopt_imported(&[("theme", Value::String("MintDark".to_owned()))]);
+        let pairs: Vec<(&str, Value)> = batch
+            .iter()
+            .map(|(key, value)| (key.as_str(), value.clone()))
+            .collect();
+        let outcome = crate::settings_store::save_settings_blocking_if_current_at(
+            &path,
+            &pairs,
+            &generation,
+            old_generation,
+        )
+        .unwrap();
+        assert_eq!(
+            outcome,
+            crate::settings_store::GuardedSaveOutcome::SkippedStale
+        );
+        assert_eq!(
+            crate::settings_store::load_settings_at(&path)
+                .unwrap()
+                .data
+                .value("theme"),
+            Some("MintDark")
+        );
+        assert_eq!(store.values().value("theme"), Some("MintDark"));
+        store.abort_save();
+
+        // 当前代次批次仍可正常写入。
+        assert!(store.set_auto("font_size", Value::Number(18.0), t0));
+        let current = store
+            .begin_save(t0 + AUTO_SAVE_DELAY)
+            .expect("当前批次必须可写");
+        let current_generation = store.write_generation();
+        let current_pairs: Vec<(&str, Value)> = current
+            .iter()
+            .map(|(key, value)| (key.as_str(), value.clone()))
+            .collect();
+        let outcome = crate::settings_store::save_settings_blocking_if_current_at(
+            &path,
+            &current_pairs,
+            &store.generation_handle(),
+            current_generation,
+        )
+        .unwrap();
+        assert_eq!(outcome, crate::settings_store::GuardedSaveOutcome::Saved);
+        assert_eq!(
+            crate::settings_store::load_settings_at(&path)
+                .unwrap()
+                .data
+                .f32("font_size"),
+            Some(18.0)
+        );
+    }
+
+    /// 关闭前的设置冲刷不等去抖窗口：立即到期并落盘清除待写。
+    #[test]
+    fn pending_settings_flush_writes_before_auto_delay() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("settings.json");
+        let mut store = store();
+        let t0 = Instant::now();
+        assert!(store.set_auto("theme", Value::String("Nord".to_owned()), t0));
+        assert!(store.begin_save(t0).is_none(), "未到窗口不得自动开始");
+        store.retry_pending(t0);
+        let batch = store.begin_save(t0).expect("关闭冲刷必须立即到期");
+        let pairs: Vec<(&str, Value)> = batch
+            .iter()
+            .map(|(key, value)| (key.as_str(), value.clone()))
+            .collect();
+        let result = crate::settings_store::save_settings_blocking_at(&path, &pairs);
+        store.finish_save(&batch, result, t0);
+        assert_eq!(store.pending_len(), 0);
+        assert!(!store.persist_failed());
+        assert_eq!(
+            crate::settings_store::load_settings_at(&path)
+                .unwrap()
+                .data
+                .value("theme"),
+            Some("Nord")
+        );
     }
 
     /// 显式字段（授权开关）只入队并立即到期，未知键拒绝。

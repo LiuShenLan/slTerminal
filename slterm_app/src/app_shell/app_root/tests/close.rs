@@ -236,6 +236,51 @@ fn close_flush_success_closes_window_and_marks_clean_shutdown(cx: &mut TestAppCo
     assert!(metadata.clean_shutdown);
 }
 
+/// 修改设置后立即关窗：关闭链必须等设置待写落盘，不得静默丢弃已生效值。
+#[gpui::test]
+fn application_close_flushes_pending_settings_before_completion(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
+    let (events, _event_rx) = std::sync::mpsc::sync_channel(64);
+    let runtime = WorkspaceWriterRuntime::start_at(&paths, events).unwrap();
+    let persistence =
+        AppRootPersistence::load_with_previous_run(&paths, Some(runtime.client()), None);
+    let (root, mut window, _) = open_root_with_persistence(cx, persistence);
+    root.update(cx, |root, cx| {
+        root.apply_settings_field("font_size", slterm_settings::json::Value::Number(20.0), cx);
+    });
+    assert_eq!(root.read_with(cx, |root, _| root.settings.pending_len()), 1);
+
+    assert!(!window.simulate_close());
+    for _ in 0..10 {
+        window.run_until_parked();
+        if root.read_with(cx, |root, _| root.close_completed) {
+            break;
+        }
+    }
+
+    assert!(root.read_with(cx, |root, _| root.close_completed));
+    assert_eq!(
+        root.read_with(cx, |root, _| root.settings.pending_len()),
+        0,
+        "关闭完成前必须结算设置待写"
+    );
+    let settings_path = crate::platform::dirs::app_paths().settings_path();
+    assert_eq!(
+        crate::settings_store::load_settings_at(&settings_path)
+            .unwrap()
+            .data
+            .f32("font_size"),
+        Some(20.0),
+        "设置修改必须真实落盘"
+    );
+    drop(root);
+    cx.update(|_| {});
+    runtime.shutdown(SingleInstanceCleanup::Succeeded).unwrap();
+    let _ = std::fs::remove_file(&settings_path);
+    let _ = std::fs::remove_file(settings_path.with_extension("json.bak"));
+}
+
 pub(super) struct ApplicationMarkdownFixture {
     pub(super) _temp: tempfile::TempDir,
     pub(super) paths: AppPaths,

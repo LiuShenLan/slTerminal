@@ -1064,6 +1064,7 @@
     "open_file_failed_not_found": "The file no longer exists and could not be opened.",
     "open_file_no_project": "Open a project before opening agent files.",
     "workspace_write_failed": "Workspace state could not be saved. Recent project or layout changes may not be restored.",
+    "settings_write_failed": "Settings could not be saved. Recent changes may be lost after restart.",
     "document_snapshot_failed": "Document crash snapshots could not be saved. Recent unsaved changes may not be recoverable after a crash.",
     "workspace_restored_from_backup": "The workspace database was corrupt and restored from a valid copy; the original was kept.",
     "workspace_isolated": "Workspace database and copy were unrecoverable; originals were isolated and an empty workspace opened.",

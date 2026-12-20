@@ -17,8 +17,8 @@
 
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, MutexGuard};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use slterm_settings::json::{self, Value};
@@ -47,6 +47,12 @@ pub(crate) struct LoadResult {
 /// 为进程级故障——后续写入继续持锁执行。
 static SAVE_LOCK: Mutex<()> = Mutex::new(());
 
+fn lock_save() -> MutexGuard<'static, ()> {
+    SAVE_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
 /// 后台消费者的宽容读取：文件缺失、损坏或读取失败均回退默认。
 pub(crate) fn load_runtime_settings() -> RuntimeSettings {
     load_runtime_settings_at(&settings_path())
@@ -57,18 +63,55 @@ pub(crate) fn load_raw_settings_lenient() -> RawSettings {
     load_raw_settings_lenient_at(&settings_path())
 }
 
-/// 宽容读取：文件缺失、IO 失败或损坏都回退空树；解析只经值层。
+/// 宽容读取：文件缺失、IO 失败、损坏或更高版本都回退空树；解析只经值层。
 fn load_raw_settings_lenient_at(path: &Path) -> RawSettings {
-    std::fs::read(path)
-        .map(|bytes| RawSettings::from_json_bytes(&bytes))
-        .unwrap_or_default()
+    let Ok(bytes) = std::fs::read(path) else {
+        return RawSettings::default();
+    };
+    let Ok(tree) = json::parse(&bytes) else {
+        return RawSettings::default();
+    };
+    if !matches!(tree, Value::Object(_)) {
+        return RawSettings::default();
+    }
+    match settings_version(&tree) {
+        SettingsVersion::Valid(version) if version > CURRENT_SETTINGS_VERSION => {
+            RawSettings::default()
+        }
+        SettingsVersion::Invalid => RawSettings::default(),
+        SettingsVersion::Missing | SettingsVersion::Valid(_) => {
+            RawSettings::from_json_bytes(&bytes)
+        }
+    }
 }
 
-/// 授权路径（安装器）的严格读取：缺失 = 空树，IO 错误与损坏 = Err。
+/// 授权路径（安装器）的严格读取：缺失 = 空树，IO 错误与损坏 = Err；
+/// 更高版本只读回退默认空树，不驱动任何运行行为。
 /// 文件读取归 application，值层只解析字节。
 pub(crate) fn load_raw_settings_strict_at(path: &Path) -> io::Result<RawSettings> {
     match std::fs::read(path) {
-        Ok(bytes) => RawSettings::try_from_json_bytes(&bytes),
+        Ok(bytes) => {
+            let tree = json::parse(&bytes)
+                .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+            if !matches!(tree, Value::Object(_)) {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "设置文档根必须是对象",
+                ));
+            }
+            match settings_version(&tree) {
+                SettingsVersion::Valid(version) if version > CURRENT_SETTINGS_VERSION => {
+                    Ok(RawSettings::default())
+                }
+                SettingsVersion::Invalid => Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "设置文件版本字段非法",
+                )),
+                SettingsVersion::Missing | SettingsVersion::Valid(_) => {
+                    RawSettings::try_from_json_bytes(&bytes)
+                }
+            }
+        }
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(RawSettings::default()),
         Err(error) => Err(error),
     }
@@ -84,7 +127,15 @@ pub(crate) fn load_settings() -> io::Result<LoadResult> {
 }
 
 /// 显式路径读入口(测试注入与工作区导入共用)。
+///
+/// 损坏恢复会隔离并重建文件，必须与保存在同一把进程锁内完成，避免把
+/// 并发保存刚写入的有效文档当作损坏材料隔离。
 pub(crate) fn load_settings_at(path: &Path) -> io::Result<LoadResult> {
+    let _guard = lock_save();
+    load_settings_locked_at(path)
+}
+
+fn load_settings_locked_at(path: &Path) -> io::Result<LoadResult> {
     let bytes = match std::fs::read(path) {
         Ok(bytes) => bytes,
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
@@ -149,18 +200,45 @@ pub(crate) fn save_settings_blocking(updates: &[(&str, Value)]) -> io::Result<()
 /// .bak 备份 → 临时文件 + 原子替换。
 pub(crate) fn save_settings_blocking_at(path: &Path, updates: &[(&str, Value)]) -> io::Result<()> {
     validate_updates(updates)?;
-    let _guard = SAVE_LOCK
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let _guard = lock_save();
     save_merged_locked(path, updates)
+}
+
+/// 导入等显式写成功结果；陈旧自动保存批次在锁内发现代次已过期时跳过。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum GuardedSaveOutcome {
+    Saved,
+    SkippedStale,
+}
+
+/// 自动保存批次的代次闸门写入：代次检查与读改写在同一把 `SAVE_LOCK` 内。
+pub(crate) fn save_settings_blocking_if_current(
+    updates: &[(&str, Value)],
+    generation: &AtomicU64,
+    expected: u64,
+) -> io::Result<GuardedSaveOutcome> {
+    save_settings_blocking_if_current_at(&settings_path(), updates, generation, expected)
+}
+
+pub(crate) fn save_settings_blocking_if_current_at(
+    path: &Path,
+    updates: &[(&str, Value)],
+    generation: &AtomicU64,
+    expected: u64,
+) -> io::Result<GuardedSaveOutcome> {
+    validate_updates(updates)?;
+    let _guard = lock_save();
+    if generation.load(Ordering::SeqCst) != expected {
+        return Ok(GuardedSaveOutcome::SkippedStale);
+    }
+    save_merged_locked(path, updates)?;
+    Ok(GuardedSaveOutcome::Saved)
 }
 
 /// 与保存通道共用同一把进程锁:恢复默认等非保存写路径必须包在这里,
 /// 避免与并发保存的「读-合并-写」交错导致丢失更新。
 pub(crate) fn with_save_lock<T>(operation: impl FnOnce() -> T) -> T {
-    let _guard = SAVE_LOCK
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let _guard = lock_save();
     operation()
 }
 
@@ -213,7 +291,18 @@ fn restore_default_settings_locked(path: &Path) -> io::Result<Option<PathBuf>> {
     let Some(tree) = original else {
         return Ok(None);
     };
-    let restored = slterm_settings::default_settings_tree(&tree)?;
+    if matches!(settings_version(&tree), SettingsVersion::Invalid) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "设置文件版本字段非法, 恢复默认中止",
+        ));
+    }
+    let mut restored = slterm_settings::default_settings_tree(&tree)?;
+    // 显式恢复默认是版本只读的出口：写回当前支持版本，解除后续拒绝覆盖。
+    restored.set(
+        SETTINGS_VERSION_KEY,
+        Value::Number(CURRENT_SETTINGS_VERSION as f64),
+    );
     let timestamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
@@ -345,6 +434,14 @@ fn recover_corrupted(path: &Path) -> LoadResult {
     };
     // 备份数据重整为 pretty 形态重建主文件;损坏原件已在 quarantine 中保留。
     let text = json::to_string_pretty(&backup);
+    if text.len() > MAX_PERSIST_BYTES {
+        log::warn!("settings.json .bak 超过 1MB 上限, 拒绝重建");
+        return LoadResult {
+            data: RawSettings::default(),
+            corrupted: true,
+            unsupported_version: None,
+        };
+    }
     // 损坏恢复重建同样经审计包装(唯一写路径)。
     if let Err(error) =
         crate::audit::write_settings(path, &text, "settings_store::recover_corrupted")
@@ -395,12 +492,23 @@ fn quarantine_at(path: &Path, stamp: u128) -> Option<PathBuf> {
     Some(target)
 }
 
-/// .bak 可用的判据 = 可读且解析为对象;双损时返回 None。
+/// .bak 可用的判据 = 不超上限、可读、解析为对象且版本不超前或非法；
+/// 双损或超限时返回 None。
 fn read_backup_tree(path: &Path) -> Option<Value> {
-    let bytes = std::fs::read(backup_path(path)).ok()?;
-    match json::parse(&bytes) {
-        Ok(tree @ Value::Object(_)) => Some(tree),
-        Ok(_) | Err(_) => None,
+    let backup = backup_path(path);
+    let metadata = std::fs::metadata(&backup).ok()?;
+    if metadata.len() > MAX_PERSIST_BYTES as u64 {
+        return None;
+    }
+    let bytes = std::fs::read(&backup).ok()?;
+    let tree = match json::parse(&bytes) {
+        Ok(tree @ Value::Object(_)) => tree,
+        Ok(_) | Err(_) => return None,
+    };
+    match settings_version(&tree) {
+        SettingsVersion::Valid(version) if version > CURRENT_SETTINGS_VERSION => None,
+        SettingsVersion::Invalid => None,
+        SettingsVersion::Missing | SettingsVersion::Valid(_) => Some(tree),
     }
 }
 
@@ -490,6 +598,39 @@ mod settings_store_tests {
         assert_eq!(PEAK.load(Ordering::SeqCst), 1, "保存锁必须串行化外部写路径");
     }
 
+    /// 损坏读取的隔离与重建必须等待同一把保存锁，不得与并发保存交错。
+    #[test]
+    fn corrupt_recovery_waits_for_save_lock() {
+        let (directory, path) = fixture();
+        write_json(&path, "{ not json");
+        let worker_path = path.clone();
+        let (started_tx, started_rx) = std::sync::mpsc::channel();
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        std::thread::scope(|scope| {
+            let handle = scope.spawn(move || {
+                started_tx.send(()).unwrap();
+                done_tx.send(load_settings_at(&worker_path)).unwrap();
+            });
+            with_save_lock(|| {
+                started_rx.recv().unwrap();
+                assert!(
+                    done_rx
+                        .recv_timeout(std::time::Duration::from_millis(150))
+                        .is_err(),
+                    "损坏恢复必须等待保存锁"
+                );
+            });
+            let loaded = done_rx
+                .recv_timeout(std::time::Duration::from_secs(5))
+                .unwrap()
+                .unwrap();
+            assert!(loaded.corrupted);
+            assert_eq!(quarantine_files(directory.path()).len(), 1);
+            assert!(!path.exists());
+            handle.join().unwrap();
+        });
+    }
+
     /// 恢复默认：原文先原件备份，再由唯一设置写通道原子替换；缺失 no-op、
     /// 损坏拒绝覆盖。
     #[test]
@@ -555,6 +696,96 @@ mod settings_store_tests {
             current.get("handmade").unwrap().get("note").is_some(),
             "未知段原样保留"
         );
+    }
+
+    /// 非法版本字段属于损坏设置：恢复默认必须拒绝且零改写。
+    #[test]
+    fn reset_rejects_invalid_version_without_touching_disk() {
+        let (directory, path) = fixture();
+        for corrupt in [
+            r#"{"settings_version":"bad"}"#,
+            r#"{"settings_version":-1}"#,
+            r#"{"settings_version":1.5}"#,
+        ] {
+            write_json(&path, corrupt);
+            let error = restore_default_settings_at(&path).expect_err("非法版本必须拒绝");
+            assert_eq!(error.kind(), io::ErrorKind::InvalidData, "{corrupt}");
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), corrupt);
+            assert!(
+                std::fs::read_dir(directory.path())
+                    .unwrap()
+                    .all(|entry| !entry
+                        .unwrap()
+                        .file_name()
+                        .to_string_lossy()
+                        .starts_with("settings.before-reset-")),
+                "拒绝时不得产生备份"
+            );
+        }
+    }
+
+    /// 高版本文件在所有运行读取入口都回退默认，不驱动任何行为。
+    #[test]
+    fn higher_settings_version_lenient_reads_fall_back_to_defaults() {
+        let (_directory, path) = fixture();
+        write_json(
+            &path,
+            r#"{"settings_version":99,"appearance":{"theme":"Nord"},"keybind":[{"combo":"ctrl+x","action":"cut"}]}"#,
+        );
+        let lenient = load_raw_settings_lenient_at(&path);
+        assert_eq!(lenient.value("theme"), None);
+        assert!(lenient.external_segment(keys::KEYBIND_SEGMENT).is_none());
+        assert_eq!(load_runtime_settings_at(&path).theme, ThemeName::Linear);
+        let strict = load_raw_settings_strict_at(&path).unwrap();
+        assert_eq!(strict.value("theme"), None);
+        assert!(strict.external_segment(keys::KEYBIND_SEGMENT).is_none());
+    }
+
+    /// 恢复默认是高版本只读的显式出口：改写为当前版本并恢复可保存。
+    #[test]
+    fn reset_high_version_unlocks_writing() {
+        let (_directory, path) = fixture();
+        write_json(
+            &path,
+            r#"{"settings_version":99,"appearance":{"theme":"Nord"}}"#,
+        );
+        let backup = restore_default_settings_at(&path)
+            .unwrap()
+            .expect("高版本重置必须保留原文备份");
+        assert_eq!(
+            read_tree(&backup).get("settings_version").unwrap().as_f64(),
+            Some(99.0),
+            "备份必须保留原始高版本事实"
+        );
+        assert_eq!(
+            read_tree(&path).get("settings_version").unwrap().as_f64(),
+            Some(CURRENT_SETTINGS_VERSION as f64)
+        );
+        let loaded = load_settings_at(&path).unwrap();
+        assert_eq!(loaded.unsupported_version, None);
+        assert!(!loaded.corrupted);
+        save_settings_blocking_at(&path, &[("theme", Value::String("Nord".into()))]).unwrap();
+        assert_eq!(
+            load_settings_at(&path).unwrap().data.value("theme"),
+            Some("Nord")
+        );
+    }
+
+    /// 超过 1MiB 的 .bak 不得在损坏恢复路径写入 settings.json。
+    #[test]
+    fn oversized_backup_is_rejected_during_corruption_recovery() {
+        let (directory, path) = fixture();
+        let huge = "x".repeat(MAX_PERSIST_BYTES + 1);
+        write_json(
+            &backup_path(&path),
+            &format!(r#"{{"handmade":{{"note":"{huge}"}}}}"#),
+        );
+        write_json(&path, "{ not json");
+        let loaded = load_settings_at(&path).unwrap();
+        assert!(loaded.corrupted);
+        assert_eq!(loaded.data.value("theme"), None);
+        assert!(!path.exists(), "超限备份不得重建 settings.json");
+        assert_eq!(quarantine_files(directory.path()).len(), 1);
     }
 
     /// 高版本设置文件：读取标记不支持，写通道拒绝覆盖且不隔离。

@@ -731,7 +731,27 @@ impl AppRoot {
     }
 
     fn start_application_save(&mut self, cx: &mut Context<'_, Self>) {
-        if self.tasks.is_registered(TaskId::CloseFlush) {
+        if self.tasks.is_registered(TaskId::CloseFlush)
+            || self.tasks.is_registered(TaskId::SettingsImport)
+        {
+            return;
+        }
+        // 待写设置先于文档保存落盘：修改后立即关窗也不得静默丢弃已生效值。
+        if self.settings.is_saving() || self.settings.pending_len() > 0 {
+            if !self.settings.is_saving() {
+                self.settings.retry_pending(std::time::Instant::now());
+                self.poll_settings_save(cx);
+            }
+            if self.settings.is_saving() {
+                return;
+            }
+            if let Some(close) = self.application_close.as_mut()
+                && let Some(attempt) = close.coordinator.current_attempt()
+            {
+                let _ = close.coordinator.fail(attempt);
+            }
+            self.surface_application_close_failure(cx);
+            super::events::notify_settings_write_failed(cx);
             return;
         }
         let Some((attempt, intent)) = self.application_close.as_ref().and_then(|close| {
@@ -1278,6 +1298,33 @@ impl AppRoot {
     }
 
     /// 显式失败：保留失败关闭事实、恢复终态移交并点亮唯一失败面。
+    /// 应用关闭 Save 阶段是否正在等待设置写盘结算。
+    pub(super) fn application_close_waiting_for_settings(&self) -> bool {
+        self.application_close
+            .as_ref()
+            .is_some_and(|close| close.coordinator.phase() == ClosePhase::Running(CloseStage::Save))
+            && !self.tasks.is_registered(TaskId::CloseFlush)
+            && !self.tasks.is_registered(TaskId::SettingsImport)
+    }
+
+    /// 设置写盘在关闭 Save 阶段失败：显式失败并保留可重试关闭事实。
+    pub(super) fn fail_application_close_settings_save(&mut self, cx: &mut Context<'_, Self>) {
+        if let Some(close) = self.application_close.as_mut()
+            && let Some(attempt) = close.coordinator.current_attempt()
+        {
+            let _ = close.coordinator.fail(attempt);
+        }
+        self.surface_application_close_failure(cx);
+        super::events::notify_settings_write_failed(cx);
+    }
+
+    /// 设置写盘或导入结算完成后，若关闭仍在等待则继续推进。
+    pub(super) fn resume_application_close_after_settings(&mut self, cx: &mut Context<'_, Self>) {
+        if self.application_close_waiting_for_settings() {
+            self.drive_application_close(cx);
+        }
+    }
+
     fn surface_application_close_failure(&mut self, cx: &mut Context<'_, Self>) {
         self.close_in_progress = false;
         self.side_view_persistence

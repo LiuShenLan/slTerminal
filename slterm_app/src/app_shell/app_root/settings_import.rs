@@ -186,6 +186,8 @@ impl AppRoot {
         }
         let updates = preview.updates;
         let adopt = updates.clone();
+        // 导入确认即作废更早派发的自动保存批次，防止陈旧值后写覆盖导入结果。
+        self.settings.invalidate_write_batches();
         let executor = cx.background_executor().clone();
         let window_handle = window.window_handle();
         let task = TaskId::SettingsImport;
@@ -211,13 +213,14 @@ impl AppRoot {
                                     root.bump_settings_revision();
                                     root.notify_settings_views(cx);
                                     super::events::notify_settings_imported(cx);
-                                    cx.notify();
                                 }
                                 Err(error) => {
                                     log::warn!("导入设置写盘失败: {error}");
                                     super::events::notify_settings_import_failed_with(&error, cx);
                                 }
                             }
+                            root.resume_application_close_after_settings(cx);
+                            cx.notify();
                         });
                     });
                 })

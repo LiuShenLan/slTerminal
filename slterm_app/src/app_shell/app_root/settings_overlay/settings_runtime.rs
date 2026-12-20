@@ -546,11 +546,20 @@ impl AppRoot {
         &mut self,
         cx: &mut Context<'_, Self>,
     ) {
+        // 导入写盘完成/采纳前暂停派发自动保存，避免补写已被导入覆盖的旧值。
+        if self
+            .tasks
+            .is_registered(super::super::task_service::TaskId::SettingsImport)
+        {
+            return;
+        }
         let Some(entries) = self.settings.begin_save(Instant::now()) else {
             return;
         };
         let cancellation = super::super::task_service::CancellationToken::new();
         let written = entries.clone();
+        let generation = self.settings.write_generation();
+        let generation_handle = self.settings.generation_handle();
         let task = cx.spawn(async move |this, cx| {
             let to_write = written.clone();
             let result = cx
@@ -560,16 +569,15 @@ impl AppRoot {
                         .iter()
                         .map(|(key, value)| (key.as_str(), value.clone()))
                         .collect();
-                    crate::settings_store::save_settings_blocking(&pairs)
+                    crate::settings_store::save_settings_blocking_if_current(
+                        &pairs,
+                        &generation_handle,
+                        generation,
+                    )
                 })
                 .await;
             let _ = this.update(cx, |root, cx| {
-                root.settings.finish_save(&written, result, Instant::now());
-                root.tasks
-                    .complete(super::super::task_service::TaskId::SettingsSave);
-                root.bump_settings_revision();
-                root.notify_settings_views(cx);
-                cx.notify();
+                root.finish_settings_save(&written, result, cx);
             });
         });
         if let Err(error) = self.tasks.register(
@@ -581,6 +589,39 @@ impl AppRoot {
             self.settings.abort_save();
             log::warn!("设置保存任务注册失败: {error:?}");
         }
+    }
+
+    pub(in crate::app_shell::app_root) fn finish_settings_save(
+        &mut self,
+        written: &[(String, Value)],
+        result: std::io::Result<crate::settings_store::GuardedSaveOutcome>,
+        cx: &mut Context<'_, Self>,
+    ) {
+        self.tasks
+            .complete(super::super::task_service::TaskId::SettingsSave);
+        let mut close_failed = false;
+        match result {
+            Ok(crate::settings_store::GuardedSaveOutcome::SkippedStale) => {
+                // 导入已接管：保留剩余待写，下一节拍按新代次重新派发。
+                self.settings.abort_save();
+            }
+            Ok(crate::settings_store::GuardedSaveOutcome::Saved) => {
+                self.settings.finish_save(written, Ok(()), Instant::now());
+            }
+            Err(error) => {
+                close_failed = self.application_close_waiting_for_settings();
+                self.settings
+                    .finish_save(written, Err(error), Instant::now());
+            }
+        }
+        self.bump_settings_revision();
+        self.notify_settings_views(cx);
+        if close_failed {
+            self.fail_application_close_settings_save(cx);
+        } else {
+            self.resume_application_close_after_settings(cx);
+        }
+        cx.notify();
     }
 
     /// 恢复或新建的项目设置面板若停在 AgentHooks 页，打开即探测安装状态。
