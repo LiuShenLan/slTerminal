@@ -3,7 +3,8 @@ use super::*;
 
 impl<T: Copy + Eq> SplitTree<T> {
     /// 根级嫁接:整棵树与 `source` 并排成 50/50 的根 Split,`side` 决定方向与先后。
-    pub fn joined(self, source: Self, side: SplitNav) -> Self {
+    /// 调用方须保证两棵树叶 ID 不相交。
+    fn joined(self, source: Self, side: SplitNav) -> Self {
         let (direction, before) = match side {
             SplitNav::Left => (SplitDirection::LeftRight, true),
             SplitNav::Right => (SplitDirection::LeftRight, false),
@@ -19,14 +20,17 @@ impl<T: Copy + Eq> SplitTree<T> {
             direction,
             ratio: 0.5,
             preview_ratio: None,
-            dragging: false,
             first: Box::new(first),
             second: Box::new(second),
         }
     }
 
-    /// 目标叶在手势途中消失时,把 source 原样退回(`Err`)。
+    /// 目标叶在手势途中消失或 `source` 叶集与当前树重叠时,把 source 原样退回(`Err`)。
     pub fn dock_at_leaf(&mut self, target: T, source: Self, side: SplitNav) -> Result<(), Self> {
+        let source_leaves = source.leaves();
+        if source_leaves.iter().any(|leaf| self.contains(*leaf)) {
+            return Err(source);
+        }
         match self {
             Self::Leaf(id) if *id == target => {
                 let previous = std::mem::replace(self, Self::Leaf(target));
@@ -81,5 +85,17 @@ mod dock_tests {
         let mut target = SplitTree::leaf(1).joined(SplitTree::leaf(2), SplitNav::Right);
         target.dock_at_leaf(2, source, SplitNav::Up).unwrap();
         assert_eq!(target.leaves(), [1, 7, 8, 2]);
+    }
+
+    #[test]
+    fn docking_rejects_overlapping_source_without_mutation() {
+        let mut target = SplitTree::leaf(1).joined(SplitTree::leaf(2), SplitNav::Right);
+        let before = target.clone();
+        let source = SplitTree::leaf(2).joined(SplitTree::leaf(9), SplitNav::Down);
+        let returned = target
+            .dock_at_leaf(1, source, SplitNav::Right)
+            .expect_err("重叠叶 ID 必须退回 source");
+        assert_eq!(returned.leaves(), [2, 9]);
+        assert_eq!(target, before);
     }
 }

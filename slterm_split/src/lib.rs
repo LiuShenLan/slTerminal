@@ -59,13 +59,31 @@ impl Rect {
 }
 
 /// 扣除分隔条后按比例分配轴向长度；首段取整，次段接收余数并按最小单元钳制。
+/// 可用长度不足两个最小单元时退化为按比例切分可用长度，保证两段加分隔条不越界。
 pub fn split_lengths(total: f32, ratio: f32, divider: f32, minimum: f32) -> (f32, f32) {
-    let usable = (total - divider).max(minimum);
-    let first = (usable * ratio)
+    let ratio = if ratio.is_finite() {
+        ratio.clamp(0.0, 1.0)
+    } else {
+        0.5
+    };
+    let minimum = if minimum.is_finite() {
+        minimum.max(0.0)
+    } else {
+        0.0
+    };
+    let available = total - divider;
+    if !available.is_finite() || available <= 0.0 {
+        return (0.0, 0.0);
+    }
+    if available < 2.0 * minimum {
+        let first = (available * ratio).floor().clamp(0.0, available);
+        let second = available - first;
+        return (first, second);
+    }
+    let first = (available * ratio)
         .floor()
-        .max(minimum)
-        .min((usable - minimum).max(minimum));
-    let second = (usable - first).max(minimum);
+        .clamp(minimum, available - minimum);
+    let second = available - first;
     (first, second)
 }
 
@@ -91,6 +109,10 @@ pub enum RemoveOutcome<T> {
 }
 
 /// 分屏布局树:叶子是 pane(泛型 id),内部节点是带比例的二分。
+///
+/// 叶 ID 唯一与提交比例有限且位于 `(0, 1)` 是布局前提；`split_leaf`、
+/// `replace_leaf` 与 `dock_at_leaf` 拒绝破坏该前提的输入。公开枚举字段
+/// 仍可直接构造任意树，调用方自建树须自行保证前提。
 #[derive(Debug, Clone, PartialEq)]
 pub enum SplitTree<T> {
     Leaf(T),
@@ -100,7 +122,6 @@ pub enum SplitTree<T> {
         ratio: f32,
         /// 拖拽中的预览比例;PTY 尺寸跟随提交值直到松手。
         preview_ratio: Option<f32>,
-        dragging: bool,
         first: Box<SplitTree<T>>,
         second: Box<SplitTree<T>>,
     },
@@ -151,7 +172,11 @@ impl<T: Copy + Eq> SplitTree<T> {
     }
 
     /// 原位替换一个叶值,保留完整树形、分割方向和比例。
+    /// `replacement` 已存在于其他叶时拒绝并保持树不变。
     pub fn replace_leaf(&mut self, target: T, replacement: T) -> bool {
+        if target != replacement && self.contains(replacement) {
+            return false;
+        }
         match self {
             SplitTree::Leaf(id) if *id == target => {
                 *id = replacement;
@@ -165,7 +190,11 @@ impl<T: Copy + Eq> SplitTree<T> {
     }
 
     /// 把 `target` 叶子替换成 `[target, new]` 的 Split。找到返回 `true`。
+    /// `new` 已存在或比例非有限 `(0, 1)` 时拒绝并保持树不变。
     pub fn split_leaf(&mut self, target: T, new: T, direction: SplitDirection, ratio: f32) -> bool {
+        if self.contains(new) || !ratio.is_finite() || ratio <= 0.0 || ratio >= 1.0 {
+            return false;
+        }
         match self {
             SplitTree::Leaf(id) if *id == target => {
                 let old = *id;
@@ -173,7 +202,6 @@ impl<T: Copy + Eq> SplitTree<T> {
                     direction,
                     ratio,
                     preview_ratio: None,
-                    dragging: false,
                     first: Box::new(SplitTree::Leaf(old)),
                     second: Box::new(SplitTree::Leaf(new)),
                 };
@@ -392,8 +420,11 @@ pub fn drag_ratio(
 }
 
 /// 原始拖拽比例 → 预览比例:常规带内跟手;关闭区钉死在边缘,让 pane 可见地
-/// 塌下去,示意"松手即关"。
+/// 塌下去,示意"松手即关"。非有限输入回退到中性比例。
 pub fn preview_ratio(raw: f32) -> f32 {
+    if !raw.is_finite() {
+        return 0.5;
+    }
     if raw < CLOSE_MARGIN {
         0.02
     } else if raw > 1.0 - CLOSE_MARGIN {
@@ -415,10 +446,14 @@ pub fn drag_close_target(raw: f32) -> Option<bool> {
 }
 
 /// 提交比例:吸附到整数个单元格(pane 尺寸与字符网格对齐)再硬钳制。
+/// 非有限输入不得逃逸出钳制带。
 pub fn commit_ratio(preview: f32, extent: f32, divider: f32, cell: f32) -> f32 {
+    let preview = if preview.is_finite() { preview } else { 0.5 };
     let cell = cell.max(1.0);
     let usable = (extent - divider).max(cell);
-    (((preview * usable) / cell).round() * cell / usable).clamp(RATIO_CLAMP.0, RATIO_CLAMP.1)
+    let snapped = ((preview * usable) / cell).round() * cell / usable;
+    let snapped = if snapped.is_finite() { snapped } else { 0.5 };
+    snapped.clamp(RATIO_CLAMP.0, RATIO_CLAMP.1)
 }
 
 /// 从 `focused` 出发沿 `nav` 方向找最近的 pane。"最近"偏好垂直轴上对齐的
@@ -464,7 +499,6 @@ mod tree_tests {
             direction: SplitDirection::LeftRight,
             ratio,
             preview_ratio: None,
-            dragging: false,
             first: Box::new(first),
             second: Box::new(second),
         }
@@ -475,7 +509,6 @@ mod tree_tests {
             direction: SplitDirection::TopBottom,
             ratio,
             preview_ratio: None,
-            dragging: false,
             first: Box::new(first),
             second: Box::new(second),
         }
@@ -528,6 +561,48 @@ mod tree_tests {
         ));
         assert!(tree.node_mut(&[false, false]).is_none());
     }
+
+    #[test]
+    fn split_and_replace_reject_duplicate_leaf_ids() {
+        let mut tree = SplitTree::leaf(1u32);
+        assert!(tree.split_leaf(1, 2, SplitDirection::LeftRight, 0.5));
+        let before = tree.clone();
+        assert!(
+            !tree.split_leaf(1, 2, SplitDirection::LeftRight, 0.5),
+            "已存在叶 ID 不得重复插入"
+        );
+        assert!(
+            !tree.split_leaf(1, 1, SplitDirection::LeftRight, 0.5),
+            "新叶 ID 不得复用目标叶"
+        );
+        assert_eq!(tree, before);
+        assert!(!tree.replace_leaf(1, 2), "替换为已存在叶 ID 必须拒绝");
+        assert_eq!(tree, before);
+        assert!(tree.replace_leaf(1, 9));
+        assert_eq!(tree.leaves(), vec![9, 2]);
+    }
+
+    #[test]
+    fn split_rejects_non_finite_and_out_of_domain_ratio() {
+        for ratio in [
+            f32::NAN,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+            0.0,
+            -0.5,
+            1.0,
+            1.5,
+        ] {
+            let mut tree = SplitTree::leaf(1u32);
+            assert!(
+                !tree.split_leaf(1, 2, SplitDirection::LeftRight, ratio),
+                "非法比例 {ratio} 不得写入树"
+            );
+            assert_eq!(tree, SplitTree::leaf(1u32));
+        }
+        let mut tree = SplitTree::leaf(1u32);
+        assert!(tree.split_leaf(1, 2, SplitDirection::LeftRight, 0.5));
+    }
 }
 
 #[cfg(test)]
@@ -539,7 +614,6 @@ mod layout_tests {
             direction: SplitDirection::LeftRight,
             ratio,
             preview_ratio: None,
-            dragging: false,
             first: Box::new(first),
             second: Box::new(second),
         }
@@ -550,7 +624,6 @@ mod layout_tests {
             direction: SplitDirection::TopBottom,
             ratio,
             preview_ratio: None,
-            dragging: false,
             first: Box::new(first),
             second: Box::new(second),
         }
@@ -620,6 +693,36 @@ mod layout_tests {
     }
 
     #[test]
+    fn layout_keeps_undersized_viewport_inside_bounds() {
+        let tree = lr(0.5, SplitTree::Leaf(1), SplitTree::Leaf(2));
+        let viewport = Rect::new(0.0, 0.0, 10.0, 100.0);
+        let out = tree.layout(viewport, 10.0, 20.0, 3.0, false);
+        let (_, first) = out.panes[0];
+        let (_, second) = out.panes[1];
+        assert_eq!(first.x, 0.0);
+        assert_eq!(second.x, first.w + 3.0);
+        assert!(second.x + second.w <= viewport.w);
+        assert!(out.dividers[0].rect.x + out.dividers[0].rect.w <= viewport.w);
+
+        let vertical = tb(0.5, SplitTree::Leaf(1), SplitTree::Leaf(2));
+        let out = vertical.layout(Rect::new(0.0, 0.0, 100.0, 10.0), 10.0, 20.0, 3.0, false);
+        let (_, second) = out.panes[1];
+        assert!(second.y + second.h <= 10.0);
+    }
+
+    #[test]
+    fn non_finite_ratio_and_preview_are_sanitized() {
+        let tree = lr(f32::NAN, SplitTree::Leaf(1), SplitTree::Leaf(2));
+        let out = tree.layout(Rect::new(0.0, 0.0, 803.0, 600.0), 10.0, 20.0, 3.0, false);
+        assert!(out.panes.iter().all(|(_, rect)| rect.w.is_finite()));
+        assert_eq!(out.panes[0].1.w, 400.0);
+        assert_eq!(preview_ratio(f32::NAN), 0.5);
+        let committed = commit_ratio(f32::NAN, 803.0, 3.0, 10.0);
+        assert!(committed.is_finite());
+        assert!((RATIO_CLAMP.0..=RATIO_CLAMP.1).contains(&committed));
+    }
+
+    #[test]
     fn divider_hit_uses_slop() {
         let tree = lr(0.5, SplitTree::Leaf(1), SplitTree::Leaf(2));
         let out = tree.layout(Rect::new(0.0, 0.0, 803.0, 600.0), 10.0, 20.0, 3.0, false);
@@ -671,6 +774,20 @@ mod drag_tests {
         // 钳制带仍然生效。
         assert_eq!(commit_ratio(0.02, 803.0, 3.0, 10.0), 0.10);
         assert_eq!(commit_ratio(0.98, 803.0, 3.0, 10.0), 0.90);
+    }
+
+    #[test]
+    fn contract_constants_keep_ordering_relationships() {
+        const {
+            assert!(0.0 < CLOSE_MARGIN);
+            assert!(CLOSE_MARGIN < RATIO_CLAMP.0);
+            assert!(RATIO_CLAMP.0 < RATIO_CLAMP.1);
+            assert!(RATIO_CLAMP.1 < 1.0 - CLOSE_MARGIN);
+            assert!(DIVIDER_GAP > 0.0);
+            assert!(HIT_SLOP >= 0.0);
+        }
+        assert!(preview_ratio(0.0) < RATIO_CLAMP.0);
+        assert!(preview_ratio(1.0) > RATIO_CLAMP.1);
     }
 }
 

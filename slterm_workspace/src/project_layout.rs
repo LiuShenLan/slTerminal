@@ -789,7 +789,6 @@ impl SplitTreeDto {
                     direction: direction.into(),
                     ratio,
                     preview_ratio: None,
-                    dragging: false,
                     first: Box::new(first),
                     second: Box::new(second),
                 })
