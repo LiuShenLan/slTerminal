@@ -5,13 +5,21 @@
 //! 覆盖对账由 `keys` 注册表测试机械保证:from_raw 消费键集与 resettable
 //! 集合全等,新增键忘了登记即红。
 
+use std::io;
+
 use crate::json::Value;
 use crate::keys;
 
 /// 纯函数:删除全部 resettable 已知键(段内移除),未知段/未知键/
 /// agent_hooks 授权选择原样保留。段骨架保留(空段是「用户曾有过设置」
-/// 的无害痕迹)。
-pub fn default_settings_tree(tree: &Value) -> Value {
+/// 的无害痕迹)。非对象根视为损坏文档，拒绝投影。
+pub fn default_settings_tree(tree: &Value) -> io::Result<Value> {
+    if !matches!(tree, Value::Object(_)) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "设置文档根必须是对象",
+        ));
+    }
     let mut restored = tree.clone();
     for def in keys::KEYS.iter().filter(|def| def.resettable) {
         if let Some(section) = restored
@@ -42,7 +50,7 @@ pub fn default_settings_tree(tree: &Value) -> Value {
             section.retain(|(name, _)| name != key);
         }
     }
-    restored
+    Ok(restored)
 }
 
 #[cfg(test)]
@@ -65,7 +73,7 @@ mod reset_tests {
 }"#,
         )
         .unwrap();
-        let mut restored = default_settings_tree(&tree);
+        let mut restored = default_settings_tree(&tree).unwrap();
         let appearance = restored
             .object_mut()
             .and_then(|members| members.iter().find(|(name, _)| name == "appearance"))
@@ -117,7 +125,7 @@ mod reset_tests {
 "##,
         )
         .unwrap();
-        let restored = default_settings_tree(&tree);
+        let restored = default_settings_tree(&tree).unwrap();
         let settings = RuntimeSettings::from_raw(&raw(&restored));
         let defaults = RuntimeSettings::from_raw(&RawSettings::default());
         assert_eq!(settings.theme, defaults.theme);
@@ -174,7 +182,7 @@ mod reset_tests {
                 .set(def.key, Value::Bool(true));
         }
         tree.set("handmade", Value::empty_object());
-        let restored = default_settings_tree(&tree);
+        let restored = default_settings_tree(&tree).unwrap();
         for def in keys::KEYS {
             let present = restored
                 .get(def.domain.segment())
@@ -218,9 +226,18 @@ mod reset_tests {
         )
         .unwrap();
         let before = raw(&tree);
-        let after = raw(&default_settings_tree(&tree));
+        let after = raw(&default_settings_tree(&tree).unwrap());
         for agent in AgentHook::ALL {
             assert_eq!(agent.enabled(&before), agent.enabled(&after), "{agent:?}");
+        }
+    }
+
+    #[test]
+    fn reset_rejects_non_object_root() {
+        for literal in ["[1, 2, 3]", "null", "\"text\"", "42"] {
+            let tree = json::parse(literal.as_bytes()).unwrap();
+            let error = default_settings_tree(&tree).expect_err("非对象根必须拒绝");
+            assert_eq!(error.kind(), io::ErrorKind::InvalidData, "{literal}");
         }
     }
 }

@@ -102,9 +102,15 @@ impl RawSettings {
     /// 授权路径(安装器)不许把损坏当默认:解析失败是 Err,缺失语义归调用方。
     /// 只解析已由 application 读取的字节,本 crate 不执行文件 I/O。
     pub fn try_from_json_bytes(bytes: &[u8]) -> io::Result<Self> {
-        json::parse(bytes)
-            .map(Self::from_tree)
-            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
+        let tree = json::parse(bytes)
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+        match tree {
+            Value::Object(_) => Ok(Self { tree }),
+            _ => Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "设置文档根必须是对象",
+            )),
+        }
     }
 
     /// 宽容入口:解析失败 = 空树(不 panic),所有键 None → 全默认。
@@ -1555,14 +1561,14 @@ mod persist_tests {
     fn strict_parse_distinguishes_corrupted_bytes_from_empty_document() {
         // 损坏字节 = Err(授权路径不能把损坏当默认)。
         assert!(RawSettings::try_from_json_bytes(b"{ not json").is_err());
-        // 根非对象(可解析的损坏)= 空树,不炸。
-        assert_eq!(
-            RawSettings::try_from_json_bytes(b"[1, 2, 3]")
-                .unwrap()
-                .keys()
-                .count(),
-            0
-        );
+        // 根非对象同样是损坏,严格解析不得当作空设置。
+        for bytes in [b"[1, 2, 3]".as_slice(), b"null", b"\"text\"", b"42"] {
+            let error = RawSettings::try_from_json_bytes(bytes)
+                .err()
+                .expect("非对象根必须报错");
+            assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+            assert_eq!(RawSettings::from_json_bytes(bytes).keys().count(), 0);
+        }
         let parsed = RawSettings::try_from_json_bytes(br#"{"appearance":{"theme":"Nord"}}"#)
             .expect("合法文档");
         assert_eq!(parsed.value("theme"), Some("Nord"));

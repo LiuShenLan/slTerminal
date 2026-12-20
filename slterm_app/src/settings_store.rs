@@ -194,10 +194,18 @@ fn restore_default_settings_locked(path: &Path) -> io::Result<Option<PathBuf>> {
     }
     // 损坏文件直接报错,不覆盖(读侧宽容、写侧拒绝的刻意不对称)。
     let original = match std::fs::read(path) {
-        Ok(bytes) => Some(
-            json::parse(&bytes)
-                .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?,
-        ),
+        Ok(bytes) => Some(match json::parse(&bytes) {
+            Ok(tree @ Value::Object(_)) => tree,
+            Ok(_) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("读取设置失败: {} 根不是对象, 恢复默认中止", path.display()),
+                ));
+            }
+            Err(error) => {
+                return Err(io::Error::new(io::ErrorKind::InvalidData, error));
+            }
+        }),
         Err(error) if error.kind() == io::ErrorKind::NotFound => None,
         Err(error) => return Err(error),
     };
@@ -205,7 +213,7 @@ fn restore_default_settings_locked(path: &Path) -> io::Result<Option<PathBuf>> {
     let Some(tree) = original else {
         return Ok(None);
     };
-    let restored = slterm_settings::default_settings_tree(&tree);
+    let restored = slterm_settings::default_settings_tree(&tree)?;
     let timestamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
@@ -494,6 +502,24 @@ mod settings_store_tests {
         write_json(&path, corrupt);
         assert!(restore_default_settings_at(&path).is_err());
         assert_eq!(std::fs::read_to_string(&path).unwrap(), corrupt);
+
+        for non_object in ["[1, 2, 3]", "null", "\"text\"", "42"] {
+            write_json(&path, non_object);
+            let error = restore_default_settings_at(&path).expect_err("非对象根必须拒绝");
+            assert_eq!(error.kind(), io::ErrorKind::InvalidData, "{non_object}");
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), non_object);
+            let backups: Vec<_> = std::fs::read_dir(path.parent().unwrap())
+                .unwrap()
+                .filter_map(|entry| entry.ok())
+                .filter(|entry| {
+                    entry
+                        .file_name()
+                        .to_string_lossy()
+                        .starts_with("settings.before-reset-")
+                })
+                .collect();
+            assert!(backups.is_empty(), "非对象根不得产生备份: {backups:?}");
+        }
 
         write_json(
             &path,
