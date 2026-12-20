@@ -322,14 +322,14 @@ fn update_prompt_queues_while_modal_is_active_and_marks_only_after_opening(
     focus_workspace(&root, &mut window);
     open_settings(&mut window);
     draw_frame(&mut window);
-    let page = window.debug_bounds("settings-page-appearance").unwrap();
+    let page = window.debug_bounds("settings-page-application").unwrap();
     window.simulate_click(page.center(), Modifiers::default());
     draw_frame(&mut window);
-    let open = window.debug_bounds("settings-open-theme-library").unwrap();
+    let open = window.debug_bounds("settings-open-backup").unwrap();
     window.simulate_click(open.center(), Modifiers::default());
     draw_frame(&mut window);
     assert!(
-        window.debug_bounds("theme-library-dialog").is_some(),
+        window.debug_bounds("backup-dialog").is_some(),
         "必须先占用一个模态"
     );
 
@@ -349,7 +349,7 @@ fn update_prompt_queues_while_modal_is_active_and_marks_only_after_opening(
 
     window.simulate_keystrokes("escape");
     draw_frame(&mut window);
-    assert!(window.debug_bounds("theme-library-dialog").is_none());
+    assert!(window.debug_bounds("backup-dialog").is_none());
     window.update(|window, cx| {
         root.update(cx, |root, cx| root.retry_pending_update_prompt(window, cx));
     });

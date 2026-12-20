@@ -37,7 +37,6 @@ CFG_ALLOWLIST = {
 
 COLOR_RE = re.compile(r"\b(?:gpui::)?(?:rgba?|hsla?)\(\s*(?:0x|\d)")
 COLOR_DEFINITION_PREFIXES = (
-    "slterm_app/src/theme_library/",
     "slterm_app/src/gpui_terminal/colors.rs",
     "slterm_app/src/app_shell/editor_theme.rs",
 )

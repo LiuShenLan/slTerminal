@@ -701,7 +701,7 @@ mod settings_control_tests {
 
     /// 宿主管理或已退休的键：不进标量字段行，但注册表仍保留旧值。
     /// 光标形状固定竖线、平滑移动不在行为真值内，旧键不再暴露。
-    const EDITOR_MANAGED: [&str; 3] = ["custom_theme", "cursor_shape", "cursor_motion"];
+    const EDITOR_MANAGED: [&str; 2] = ["cursor_shape", "cursor_motion"];
 
     /// 旧上游无消费点键：注册表保留旧值以兼容导入，设置页不再暴露。
     /// 界面字体与界面字号没有真实消费方；`restore_session` 与 `fetch` 的
@@ -724,9 +724,13 @@ mod settings_control_tests {
         "ai_toasts",
     ];
 
-    /// 已从注册表彻底退休的界面字体/缩放键；导入按已知退役丢弃。
-    const UNREGISTERED_RETIRED: [&str; 3] =
-        ["ctrl_wheel_font_zoom", "ui_font_family", "ui_font_size"];
+    /// 已从注册表彻底退休的界面字体/缩放与自定义主题键；导入按已知退役丢弃。
+    const UNREGISTERED_RETIRED: [&str; 4] = [
+        "ctrl_wheel_font_zoom",
+        "ui_font_family",
+        "ui_font_size",
+        "custom_theme",
+    ];
 
     /// 最终排除项与无消费点旧键不得出现在真实字段表。
     #[test]

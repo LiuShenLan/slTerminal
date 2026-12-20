@@ -153,10 +153,6 @@ pub(crate) mod windowing;
 // 文本快照:编码/行尾/只读合同单点;编辑内核的共享底座。
 #[allow(dead_code)] // 生产消费归 Document 与文本视图阶段。
 pub(crate) mod text_document;
-// 主题库应用侧:版本化 JSON 信封、自定义主题持久化与单文件有界导入。
-// 设置层管值、应用层管格式的分层边界件。
-#[allow(dead_code)] // 生产消费归设置、主题与恢复阶段。
-pub(crate) mod theme_library;
 
 use std::error::Error;
 

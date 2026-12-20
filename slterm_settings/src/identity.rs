@@ -99,10 +99,6 @@ macro_rules! define_uuid_v7_id {
 }
 
 define_uuid_v7_id!(
-    /// 主题的跨重启稳定身份。
-    ThemeId
-);
-define_uuid_v7_id!(
     /// AgentRoot 的跨重启稳定身份。
     AgentRootId
 );
@@ -159,31 +155,22 @@ mod identity_tests {
     /// 设置域身份使用规范小写 UUID 文本。
     #[test]
     fn settings_ids_round_trip_canonical_uuid_text() {
-        assert_canonical_roundtrip::<ThemeId>();
         assert_canonical_roundtrip::<AgentRootId>();
     }
 
     /// 设置域身份拒绝非规范文本与非 v7 值。
     #[test]
     fn settings_ids_reject_noncanonical_text_and_other_versions() {
-        assert_text_rejections::<ThemeId>();
         assert_text_rejections::<AgentRootId>();
     }
 
     /// 应用提供的原始字节同样校验版本与变体。
     #[test]
     fn settings_ids_validate_application_supplied_bytes() {
-        let theme = ThemeId::from_bytes(V7_BYTES).unwrap();
         let root = AgentRootId::from_bytes(V7_BYTES).unwrap();
-        assert_eq!(theme.as_bytes(), &V7_BYTES);
         assert_eq!(root.as_bytes(), &V7_BYTES);
-        assert_eq!(theme.to_string(), V7);
         assert_eq!(root.to_string(), V7);
 
-        assert_eq!(
-            ThemeId::from_bytes(V4_BYTES),
-            Err(StableIdError::ExpectedV7)
-        );
         assert_eq!(
             AgentRootId::from_bytes(V4_BYTES),
             Err(StableIdError::ExpectedV7)
@@ -191,10 +178,6 @@ mod identity_tests {
 
         let mut wrong_variant = V7_BYTES;
         wrong_variant[8] = 0;
-        assert_eq!(
-            ThemeId::from_bytes(wrong_variant),
-            Err(StableIdError::ExpectedV7)
-        );
         assert_eq!(
             AgentRootId::from_bytes(wrong_variant),
             Err(StableIdError::ExpectedV7)

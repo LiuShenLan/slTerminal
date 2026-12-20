@@ -9,7 +9,7 @@ use gpui_component::{Theme, ThemeMode};
 
 /// 侧栏／活动栏专用语义色：全部从当前主题 accent 或组件库语义 token 派生。
 ///
-/// 渲染层不得再散落强调色透明度字面量；自定义主题桥接 accent 后同源生效。
+/// 渲染层不得再散落强调色透明度字面量；主题桥接 accent 后同源生效。
 pub(crate) trait SidebarColors {
     fn sidebar_selected_bg(&self) -> Hsla;
     fn sidebar_hover_bg(&self) -> Hsla;
@@ -124,7 +124,7 @@ pub(crate) fn bridge_theme_colors(cx: &mut App) {
     theme.sidebar = shell;
     theme.title_bar = shell;
     theme.selection = selection;
-    // 动作菜单与输入弹层共用 popover 表面；必须与自定义背景、前景同源。
+    // 动作菜单与输入弹层共用 popover 表面；必须与背景、前景同源。
     theme.popover = background;
     theme.popover_foreground = foreground;
     theme.tokens.background = background.into();
@@ -193,9 +193,9 @@ mod accent_bridge_tests {
     use gpui::TestAppContext;
     use gpui_component::ActiveTheme as _;
 
-    /// 自定义主题的 UI 槽必须进入组件库主题，侧栏语义访问器才同源。
+    /// 主题 UI 槽必须进入组件库主题，侧栏语义访问器才同源。
     #[gpui::test]
-    fn custom_theme_ui_colors_reach_the_component_theme(cx: &mut TestAppContext) {
+    fn ui_colors_reach_the_component_theme(cx: &mut TestAppContext) {
         let mut settings = crate::app_shell::config::Settings::default();
         settings.ui_colors.background = [0x10, 0x11, 0x12];
         settings.ui_colors.foreground = [0x21, 0x22, 0x23];
@@ -233,13 +233,13 @@ mod accent_bridge_tests {
             assert_eq!(cx.theme().danger, color([0x81, 0x82, 0x83]));
             assert_eq!(cx.theme().info, color([0x91, 0x92, 0x93]));
             assert_eq!(cx.theme().link, color([0x91, 0x92, 0x93]));
-            // 状态前景色必须随自定义主题桥接，语法与行标才能跟随。
+            // 状态前景色必须随主题桥接，语法与行标才能跟随。
             assert_eq!(cx.theme().success_foreground, color([0x61, 0x62, 0x63]));
             assert_eq!(cx.theme().warning_foreground, color([0x71, 0x72, 0x73]));
             assert_eq!(cx.theme().info_foreground, color([0x91, 0x92, 0x93]));
             assert_eq!(cx.theme().danger_foreground, color([0x81, 0x82, 0x83]));
             assert_eq!(cx.theme().sidebar, color([0xa1, 0xa2, 0xa3]));
-            // 动作菜单的 popover 表面与文字必须跟随自定义主题。
+            // 动作菜单的 popover 表面与文字必须跟随主题。
             assert_eq!(cx.theme().popover, color([0x10, 0x11, 0x12]));
             assert_eq!(cx.theme().popover_foreground, color([0x21, 0x22, 0x23]));
             assert_eq!(

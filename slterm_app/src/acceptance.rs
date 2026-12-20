@@ -182,11 +182,7 @@ mod acceptance_tests {
         let start = source.find("fn init(").expect("init 函数");
         let end = source[start..].find("\n}").expect("init 函数闭合") + start;
         let body = &source[start..end];
-        for banned in [
-            "load_with_warning",
-            "load_settings",
-            "from_runtime_with_theme_root",
-        ] {
+        for banned in ["load_with_warning", "load_settings"] {
             assert!(!body.contains(banned), "GPUI 启动回调内不得调用 {banned}");
         }
     }

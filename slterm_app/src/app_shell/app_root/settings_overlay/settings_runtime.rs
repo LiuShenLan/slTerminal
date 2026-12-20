@@ -222,10 +222,6 @@ impl AppRoot {
         if !accepted {
             return;
         }
-        // 联动清除：选择内置主题即撤销自定义主题覆盖，否则旧主题继续生效。
-        for followup in theme_field_followups(key) {
-            self.settings.clear_auto(followup, now);
-        }
         match key {
             "launch_at_login" => {
                 let enabled = matches!(value, Value::Bool(true));
@@ -238,15 +234,7 @@ impl AppRoot {
                 .set_tray_enabled(matches!(value, Value::Bool(true))),
             _ => {}
         }
-        let theme_commit = match (key, &value) {
-            ("custom_theme", Value::String(id)) => Some(id.clone()),
-            _ => None,
-        };
-        if let Some(id) = theme_commit {
-            self.reload_theme_definition(id, cx);
-        } else {
-            self.reload_settings_snapshot(cx);
-        }
+        self.reload_settings_snapshot(cx);
         self.bump_settings_revision();
         self.notify_settings_views(cx);
         cx.notify();
@@ -310,68 +298,6 @@ impl AppRoot {
         self.bump_settings_revision();
         self.notify_settings_views(cx);
         cx.notify();
-    }
-
-    /// 自定义主题的冷路径预载：读盘与解析只在后台执行，完成后安装缓存
-    /// 并重建快照；前台提交路径不做任何主题文件 I/O。
-    pub(in crate::app_shell::app_root) fn reload_theme_definition(
-        &mut self,
-        id: String,
-        cx: &mut Context<'_, Self>,
-    ) {
-        let store = self.theme_store();
-        let cancellation = super::super::task_service::CancellationToken::new();
-        let task = cx.spawn(async move |this, cx| {
-            let load_id = id.clone();
-            let result = cx
-                .background_executor()
-                .spawn(async move {
-                    store.load(&load_id).and_then(|document| {
-                        document
-                            .resolve()
-                            .map_err(crate::theme_library::StoreError::Document)
-                    })
-                })
-                .await;
-            let _ = this.update(cx, |root, cx| {
-                root.finish_theme_load(id, result, cx);
-            });
-        });
-        if let Err(error) = self.tasks.register(
-            super::super::task_service::TaskId::ThemeLoad,
-            cancellation,
-            task,
-        ) {
-            log::warn!("主题预载任务注册失败: {error:?}");
-            self.reload_settings_snapshot(cx);
-        }
-    }
-
-    fn finish_theme_load(
-        &mut self,
-        id: String,
-        result: Result<slterm_settings::ThemeDefinition, crate::theme_library::StoreError>,
-        cx: &mut Context<'_, Self>,
-    ) {
-        self.tasks
-            .complete(super::super::task_service::TaskId::ThemeLoad);
-        match result {
-            Ok(definition) => crate::theme_library::cache::install(&id, definition),
-            Err(error) => log::warn!("主题 {id} 预载失败: {error}"),
-        }
-        self.reload_settings_snapshot(cx);
-        cx.notify();
-    }
-
-    /// 主题库根：生产走默认数据目录；测试注入隔离根，不触碰真实 home。
-    pub(in crate::app_shell::app_root) fn theme_store(
-        &self,
-    ) -> crate::theme_library::ThemeLibraryStore {
-        #[cfg(test)]
-        if let Some(root) = &self.theme_root_for_test {
-            return crate::theme_library::ThemeLibraryStore::new(root);
-        }
-        crate::theme_library::ThemeLibraryStore::default()
     }
 
     /// 运行值 → 全局设置快照 + 主题/语言/托盘/后台任务即时生效。
@@ -499,14 +425,7 @@ impl AppRoot {
         let task = cx.spawn(async move |this, cx| {
             let loaded = cx
                 .background_executor()
-                .spawn(async move {
-                    let result = crate::settings_store::load_settings();
-                    if let Ok(loaded) = &result {
-                        let runtime = slterm_settings::RuntimeSettings::from_raw(&loaded.data);
-                        crate::app_shell::config::Settings::preload_theme_cold(&runtime);
-                    }
-                    result
-                })
+                .spawn(async move { crate::settings_store::load_settings() })
                 .await;
             let _ = this.update(cx, |root, cx| {
                 root.finish_settings_load_retry(loaded, cx);

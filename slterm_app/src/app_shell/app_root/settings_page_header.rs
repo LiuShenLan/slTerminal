@@ -100,25 +100,6 @@ impl SettingsView {
             },
         );
         let mut row = div().flex().flex_row().items_center().gap_3().child(reset);
-        if page == SettingsPageId::Appearance {
-            let theme_root = self.root.clone();
-            row = row.child(header_action(
-                window,
-                cx,
-                "settings-open-theme-library",
-                language
-                    .text(crate::i18n::Message::SettingsAppearanceThemeLibrary)
-                    .to_owned()
-                    .into(),
-                move |_view, window, cx| {
-                    let _ = theme_root.update(cx, |root, cx| {
-                        if let Err(error) = root.open_theme_library_dialog(window, cx) {
-                            log::warn!("主题库对话框打开失败: {error:?}");
-                        }
-                    });
-                },
-            ));
-        }
         if page == SettingsPageId::Application {
             let backup_root = self.root.clone();
             row = row.child(header_action(

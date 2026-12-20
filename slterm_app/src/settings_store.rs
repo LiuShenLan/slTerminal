@@ -673,7 +673,7 @@ mod settings_store_tests {
         let (_directory, path) = fixture();
         let huge = "x".repeat(MAX_PERSIST_BYTES);
         let error =
-            save_settings_blocking_at(&path, &[("custom_theme", Value::String(huge))]).unwrap_err();
+            save_settings_blocking_at(&path, &[("font_family", Value::String(huge))]).unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::FileTooLarge);
         assert!(!path.exists());
     }

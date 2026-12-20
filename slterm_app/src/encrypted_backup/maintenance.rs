@@ -717,7 +717,6 @@ mod maintenance_restore_tests {
     const EPOCH: &str = "epoch-1";
     const OLD_SETTINGS: &[u8] = br#"{"appearance":{"theme":"Linear"}}"#;
     const NEW_SETTINGS: &[u8] = br#"{"appearance":{"theme":"Nord"}}"#;
-    const NEW_THEME: &str = "themes/018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0e2b.slterm-theme.json";
 
     fn fixture(temp: &TempDir) -> AppPaths {
         AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap()
@@ -731,14 +730,6 @@ mod maintenance_restore_tests {
             aces.starts_with("A;") && !aces.contains(")("),
             "唯一显式 ACE: {dacl}"
         );
-    }
-
-    fn theme_bytes() -> Vec<u8> {
-        crate::theme_library::builtin_documents()
-            .first()
-            .expect("内置主题文档非空")
-            .to_json_bytes()
-            .expect("内置主题文档可序列化")
     }
 
     fn begin_run(store: &mut WorkspaceDatabase) {
@@ -760,18 +751,11 @@ mod maintenance_restore_tests {
                 version: super::super::ARCHIVE_VERSION,
                 categories: vec![BackupCategory::Settings],
             },
-            entries: vec![
-                BackupEntry {
-                    category: BackupCategory::Settings,
-                    name: "settings.json".into(),
-                    bytes: NEW_SETTINGS.to_vec(),
-                },
-                BackupEntry {
-                    category: BackupCategory::Settings,
-                    name: NEW_THEME.into(),
-                    bytes: theme_bytes(),
-                },
-            ],
+            entries: vec![BackupEntry {
+                category: BackupCategory::Settings,
+                name: "settings.json".into(),
+                bytes: NEW_SETTINGS.to_vec(),
+            }],
         }
     }
 
@@ -972,10 +956,6 @@ mod maintenance_restore_tests {
         );
         assert_eq!(restored.value("theme"), Some("Nord"));
         assert_eq!(
-            fs::read(paths.config_root().join(NEW_THEME)).unwrap(),
-            theme_bytes()
-        );
-        assert_eq!(
             store
                 .maintenance_request(&request.request_id)
                 .unwrap()
@@ -984,7 +964,7 @@ mod maintenance_restore_tests {
             MaintenanceRequestStatus::Applied
         );
         let points = store.recovery_points(&request.request_id).unwrap();
-        assert_eq!(points.len(), 2, "恢复点必须保留为可撤回材料");
+        assert_eq!(points.len(), 1, "恢复点必须保留为可撤回材料");
         assert!(points.iter().all(|point| {
             point.status == RecoveryPointStatus::Applied && point.after_fingerprint.is_some()
         }));
@@ -1247,24 +1227,14 @@ mod maintenance_restore_tests {
         let temp = tempfile::tempdir().unwrap();
         let (paths, mut store) = setup(&temp);
         let request = stage_restore(&mut store, &paths, &archive(), selection()).unwrap();
-        let originals = vec![
-            OriginalFile {
-                target: RestoreTarget {
-                    category: BackupCategory::Settings,
-                    name: "settings.json".into(),
-                },
-                bytes: Some(OLD_SETTINGS.to_vec()),
-                after: None,
+        let originals = vec![OriginalFile {
+            target: RestoreTarget {
+                category: BackupCategory::Settings,
+                name: "settings.json".into(),
             },
-            OriginalFile {
-                target: RestoreTarget {
-                    category: BackupCategory::Settings,
-                    name: NEW_THEME.into(),
-                },
-                bytes: None,
-                after: None,
-            },
-        ];
+            bytes: Some(OLD_SETTINGS.to_vec()),
+            after: None,
+        }];
         seed_interrupted_apply(&mut store, &paths, &request.request_id, &originals);
         // 中断现场：第一项已写为新内容。
         fs::write(paths.settings_path(), NEW_SETTINGS).unwrap();
@@ -1274,7 +1244,6 @@ mod maintenance_restore_tests {
             MaintenanceOutcome::Ready
         );
         assert_eq!(fs::read(paths.settings_path()).unwrap(), OLD_SETTINGS);
-        assert!(!paths.config_root().join(NEW_THEME).exists());
         assert_eq!(
             store
                 .maintenance_request(&request.request_id)
@@ -1305,13 +1274,12 @@ mod maintenance_restore_tests {
         let (paths, mut store) = setup(&temp);
         let request = stage_restore(&mut store, &paths, &archive(), selection()).unwrap();
 
-        *super::MAINTENANCE_APPLY_FAILPOINT.lock().unwrap() = Some(NEW_THEME.into());
+        *super::MAINTENANCE_APPLY_FAILPOINT.lock().unwrap() = Some("settings.json".into());
         let result = maintenance(&mut store, &paths);
         *super::MAINTENANCE_APPLY_FAILPOINT.lock().unwrap() = None;
 
         assert!(matches!(result, Err(MaintenanceError::Request(_))));
         assert_eq!(fs::read(paths.settings_path()).unwrap(), OLD_SETTINGS);
-        assert!(!paths.config_root().join(NEW_THEME).exists());
         assert_eq!(
             store
                 .maintenance_request(&request.request_id)
@@ -1366,10 +1334,6 @@ mod maintenance_restore_tests {
             fs::read(paths.settings_path()).unwrap(),
             OLD_SETTINGS,
             "已应用的设置必须回滚"
-        );
-        assert!(
-            !paths.config_root().join(NEW_THEME).exists(),
-            "已应用的主题必须回滚"
         );
         assert_eq!(
             store
@@ -1431,7 +1395,6 @@ mod maintenance_restore_tests {
 
         assert!(maintenance(&mut store, &paths).is_err());
         assert_eq!(fs::read(paths.settings_path()).unwrap(), OLD_SETTINGS);
-        assert!(!paths.config_root().join(NEW_THEME).exists());
         assert_eq!(
             store
                 .maintenance_request(&request.request_id)
@@ -1568,7 +1531,6 @@ mod maintenance_restore_tests {
             .value("theme"),
             Some("Nord")
         );
-        assert!(paths.config_root().join(NEW_THEME).exists());
 
         let undo = undo_request(&mut store, &paths, &restore_request.request_id);
         assert_eq!(
@@ -1582,10 +1544,6 @@ mod maintenance_restore_tests {
             .value("theme"),
             Some("Linear"),
             "撤回必须回到恢复前设置"
-        );
-        assert!(
-            !paths.config_root().join(NEW_THEME).exists(),
-            "恢复前不存在的主题必须被撤回删除"
         );
         assert!(
             store
@@ -1647,7 +1605,7 @@ mod maintenance_restore_tests {
         );
     }
 
-    /// 撤回逐项写入失败：未失败项照常恢复，失败项与恢复点材料保留。
+    /// 撤回逐项写入失败：失败项保留当前内容，恢复点材料保留供重试。
     #[test]
     fn undo_partial_failure_keeps_failed_target_and_recovery_point() {
         use std::os::windows::fs::OpenOptionsExt as _;
@@ -1655,15 +1613,31 @@ mod maintenance_restore_tests {
         use windows_sys::Win32::Storage::FileSystem::{FILE_SHARE_READ, FILE_SHARE_WRITE};
 
         let temp = tempfile::tempdir().unwrap();
-        let (paths, mut store, restore_request) = applied_restore(&temp);
-        let theme_path = paths.config_root().join(NEW_THEME);
-        assert!(theme_path.exists(), "恢复后主题必须存在");
-        let content = fs::read(&theme_path).unwrap();
-        // 真实句柄拒绝删除共享：读取指纹仍可进行，删除目标必然失败。
+        let (paths, mut store) = setup(&temp);
+        let mut combined = archive();
+        combined.manifest.categories.push(BackupCategory::Workspace);
+        combined
+            .entries
+            .extend(workspace_archive(&mut store).entries);
+        let restore_request =
+            stage_restore(&mut store, &paths, &combined, BackupSelection::default()).unwrap();
+        assert_eq!(
+            maintenance(&mut store, &paths).unwrap(),
+            MaintenanceOutcome::Ready
+        );
+        assert_eq!(
+            slterm_settings::RawSettings::from_json_bytes(
+                &fs::read(paths.settings_path()).unwrap()
+            )
+            .value("theme"),
+            Some("Nord")
+        );
+        let settings_before_undo = fs::read(paths.settings_path()).unwrap();
+        // 真实句柄拒绝删除共享：读取指纹仍可进行，替换设置目标必然失败。
         let locked = std::fs::OpenOptions::new()
             .read(true)
             .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
-            .open(&theme_path)
+            .open(paths.settings_path())
             .unwrap();
 
         let undo = undo_request(&mut store, &paths, &restore_request.request_id);
@@ -1672,16 +1646,8 @@ mod maintenance_restore_tests {
 
         assert_eq!(outcome.unwrap(), MaintenanceOutcome::Ready);
         assert_eq!(
-            slterm_settings::RawSettings::from_json_bytes(
-                &fs::read(paths.settings_path()).unwrap()
-            )
-            .value("theme"),
-            Some("Linear"),
-            "未失败项必须完成撤回"
-        );
-        assert_eq!(
-            fs::read(&theme_path).unwrap(),
-            content,
+            fs::read(paths.settings_path()).unwrap(),
+            settings_before_undo,
             "失败项保留当前内容"
         );
         assert!(

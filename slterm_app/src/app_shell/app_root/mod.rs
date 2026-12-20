@@ -71,7 +71,6 @@ mod settings_shortcuts_page;
 mod settings_sidebar_panel;
 mod settings_startup_report;
 mod settings_tasks_page;
-mod settings_theme_library;
 mod settings_unfinished;
 mod settings_wallpaper;
 mod side_view;
@@ -527,8 +526,6 @@ pub(crate) struct AppRoot {
     diagnostics_dialog: Option<settings_diagnostics::DiagnosticsDialog>,
     /// 清理对话框：分类候选预览与逐项执行结果。
     cleanup_dialog: Option<settings_cleanup::CleanupDialog>,
-    /// 主题库对话框：内置与自定义主题的列表、导入、改名与删除。
-    theme_library_dialog: Option<settings_theme_library::ThemeLibraryDialog>,
     /// AgentRoot 管理对话框：自定义根增删、改名、换目录与能力开关。
     agent_roots_dialog: Option<settings_agent_roots::AgentRootsDialog>,
     /// 套餐余量运行期协调器：状态机、凭据端口与注册表订阅。
@@ -771,8 +768,6 @@ pub(crate) struct AppRoot {
     hooks_generation: u64,
     #[cfg(test)]
     hooks_claude_dir_for_test: Option<std::path::PathBuf>,
-    #[cfg(test)]
-    theme_root_for_test: Option<std::path::PathBuf>,
     learning: crate::learning::LearningService,
     launcher: Box<dyn TerminalPanelLauncher>,
     project_paths: Arc<dyn ProjectPathResolver>,
@@ -1171,7 +1166,6 @@ impl AppRoot {
             backup_dialog: None,
             diagnostics_dialog: None,
             cleanup_dialog: None,
-            theme_library_dialog: None,
             agent_roots_dialog: None,
             plan_balance: None,
             plan_balance_dialog: None,
@@ -1342,8 +1336,6 @@ impl AppRoot {
             hooks_generation: 0,
             #[cfg(test)]
             hooks_claude_dir_for_test: None,
-            #[cfg(test)]
-            theme_root_for_test: None,
             learning: crate::learning::LearningService::memory_only(),
             launcher,
             project_paths: Arc::new(SystemProjectPathResolver),

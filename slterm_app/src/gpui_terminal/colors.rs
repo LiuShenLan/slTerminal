@@ -7,7 +7,7 @@
 //! `Palette` 静态值。
 
 use gpui::Rgba;
-use slterm_settings::{Rgb8, TermTheme, ThemeDefinition};
+use slterm_settings::{Rgb8, TermTheme};
 use slterm_terminal::ansi::{Color, NamedColor, Rgb};
 use slterm_terminal::term::color::Colors;
 
@@ -135,44 +135,6 @@ impl Palette {
         if let Some(selection_foreground) = exact.selection_foreground {
             palette.selection_foreground = Some(from_rgb8(selection_foreground));
         }
-        palette
-    }
-
-    /// 自定义主题完整定义 → 实例调色板。主题只携带 ANSI 0..15;
-    /// 16..255 由唯一 xterm 公式派生,不保存第二份色表。
-    pub fn from_definition(
-        definition: &ThemeDefinition,
-        foreground_override: Option<Rgb8>,
-    ) -> Self {
-        let terminal = &definition.terminal;
-        let mut palette = Self {
-            background: from_rgb8(terminal.background),
-            ..Self::default()
-        };
-        let foreground = from_rgb8(foreground_override.unwrap_or(terminal.foreground));
-        palette.foreground = foreground;
-        palette.bright_foreground = foreground;
-        palette.dim_foreground = Self::dim_of(foreground);
-        for index in 0..16 {
-            palette.ansi[index] = from_rgb8(terminal.ansi[index]);
-            if index < 8 {
-                palette.dim[index] = Self::dim_of(palette.ansi[index]);
-            }
-        }
-        if let Some(cursor) = terminal.cursor {
-            palette.cursor = from_rgb8(cursor);
-        }
-        palette.cursor_text = terminal.cursor_text.map(from_rgb8);
-        palette.cursor_stroke = terminal.cursor_stroke.map(from_rgb8);
-        palette.selection = match terminal.selection_background {
-            Some(selection) => from_rgb8(selection),
-            // 主题未声明选区色:走唯一共享派生规则,沿用半透明叠加语义。
-            None => Rgba {
-                a: 0.60,
-                ..from_rgb8(definition.resolved_ui().selection_rgb())
-            },
-        };
-        palette.selection_foreground = terminal.selection_foreground.map(from_rgb8);
         palette
     }
 

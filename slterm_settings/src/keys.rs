@@ -254,12 +254,6 @@ const fn entry(
     }
 }
 
-/// 保留字段的其他登记规则，仅禁止普通设置导出。
-const fn non_exported(mut def: SettingsKeyDef) -> SettingsKeyDef {
-    def.exportable = false;
-    def
-}
-
 /// 可选非空字符串。
 const fn key(
     key: &'static str,
@@ -426,9 +420,10 @@ const fn integer(
 }
 
 /// 已退休键：注册表不再登记；旧导出/旧备份按已知退役丢弃。
-pub const RETIRED_KEYS: [(&str, &str); 3] = [
+pub const RETIRED_KEYS: [(&str, &str); 4] = [
     ("appearance", "ui_font_family"),
     ("appearance", "ui_font_size"),
+    ("appearance", "custom_theme"),
     ("interaction", "ctrl_wheel_font_zoom"),
 ];
 
@@ -649,11 +644,6 @@ pub static KEYS: &[SettingsKeyDef] = &[
         "foreground 前景色",
         valid_color,
     ),
-    non_exported(key(
-        "custom_theme",
-        SettingsDomain::Appearance,
-        "custom theme 自定义主题",
-    )),
     validated(
         "background_image",
         SettingsDomain::Appearance,
@@ -1179,7 +1169,6 @@ mod registry_tests {
             ("font_size", SettingsValueType::Number),
             ("background", SettingsValueType::String),
             ("theme_foreground", SettingsValueType::String),
-            ("custom_theme", SettingsValueType::String),
             ("background_image", SettingsValueType::String),
             ("background_image_fit", SettingsValueType::String),
             ("background_image_alignment", SettingsValueType::String),
@@ -1209,7 +1198,6 @@ mod registry_tests {
             lookup("multiline_paste_confirm").unwrap().default_value(),
             Some(Value::Bool(true))
         );
-        assert_eq!(lookup("custom_theme").unwrap().default_value(), None);
     }
 
     /// 缺失、合法和非法字段分别分流，单字段回退不污染邻接值。
@@ -1335,11 +1323,6 @@ mod registry_tests {
     #[test]
     fn settings_registry_export_scope_and_save_rules_are_explicit() {
         let registry = SettingsRegistry::new();
-        let custom = lookup("custom_theme").unwrap();
-        assert!(!custom.exportable);
-        assert!(custom.resettable);
-        assert_eq!(custom.save_mode, SettingsSaveMode::Automatic);
-
         let global = lookup(AgentHook::GLOBAL_SETTINGS_KEY).unwrap();
         assert!(!global.exportable);
         assert!(!global.resettable);
@@ -1372,7 +1355,7 @@ mod registry_tests {
         }
         let expected: HashSet<_> = KEYS
             .iter()
-            .filter(|def| def.domain != SettingsDomain::AgentHooks && def.key != "custom_theme")
+            .filter(|def| def.domain != SettingsDomain::AgentHooks)
             .map(|def| def.key)
             .collect();
         assert_eq!(exported, expected);

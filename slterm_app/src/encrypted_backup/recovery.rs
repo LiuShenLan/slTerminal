@@ -195,22 +195,11 @@ mod recovery_tests {
                 version: ARCHIVE_VERSION,
                 categories: vec![BackupCategory::Settings],
             },
-            entries: vec![
-                BackupEntry {
-                    category: BackupCategory::Settings,
-                    name: "settings.json".into(),
-                    bytes: br#"{"appearance":{"theme":"Nord"}}"#.to_vec(),
-                },
-                BackupEntry {
-                    category: BackupCategory::Settings,
-                    name: "themes/018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0e2b.slterm-theme.json".into(),
-                    bytes: crate::theme_library::builtin_documents()
-                        .first()
-                        .expect("内置主题文档非空")
-                        .to_json_bytes()
-                        .expect("内置主题文档可序列化"),
-                },
-            ],
+            entries: vec![BackupEntry {
+                category: BackupCategory::Settings,
+                name: "settings.json".into(),
+                bytes: br#"{"appearance":{"theme":"Nord"}}"#.to_vec(),
+            }],
         }
     }
 
@@ -226,21 +215,6 @@ mod recovery_tests {
             br#"{"appearance":{"theme":"Linear"}}"#,
         )
         .unwrap();
-        fs::create_dir_all(paths.config_root().join("themes")).unwrap();
-        fs::write(
-            paths
-                .config_root()
-                .join("themes/018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0e2b.slterm-theme.json"),
-            crate::theme_library::builtin_documents()
-                .first()
-                .expect("内置主题文档非空")
-                .to_json_bytes()
-                .expect("内置主题文档可序列化"),
-        )
-        .unwrap();
-        fs::create_dir_all(paths.config_root().join("themes")).unwrap();
-        write_theme(&paths);
-
         let archive = collect_from(&paths, selection(), None, None).unwrap();
         let packet = seal(&archive, PASSPHRASE).unwrap();
         let opened = open(&packet, PASSPHRASE).unwrap();
@@ -300,54 +274,27 @@ mod recovery_tests {
         fs::create_dir_all(paths.config_root()).unwrap();
         fs::create_dir_all(paths.local_root()).unwrap();
         fs::write(paths.settings_path(), b"current").unwrap();
-        let originals = vec![
-            OriginalFile {
-                target: RestoreTarget {
-                    category: BackupCategory::Settings,
-                    name: "settings.json".into(),
-                },
-                bytes: Some(b"before".to_vec()),
-                after: None,
+        let originals = vec![OriginalFile {
+            target: RestoreTarget {
+                category: BackupCategory::Settings,
+                name: "settings.json".into(),
             },
-            OriginalFile {
-                target: RestoreTarget {
-                    category: BackupCategory::Settings,
-                    name: "themes/018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0e2b.slterm-theme.json".into(),
-                },
-                bytes: None,
-                after: None,
-            },
-        ];
-        fs::create_dir_all(paths.config_root().join("themes")).unwrap();
-        fs::write(
-            paths
-                .config_root()
-                .join("themes/018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0e2b.slterm-theme.json"),
-            b"created",
-        )
-        .unwrap();
+            bytes: Some(b"before".to_vec()),
+            after: None,
+        }];
         write_originals(&paths, &originals).unwrap();
         assert_eq!(fs::read(paths.settings_path()).unwrap(), b"before");
-        assert!(
-            !paths
-                .config_root()
-                .join("themes/018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0e2b.slterm-theme.json")
-                .exists()
-        );
-    }
 
-    fn write_theme(paths: &AppPaths) {
-        let theme = crate::theme_library::builtin_documents()
-            .first()
-            .expect("内置主题文档非空")
-            .to_json_bytes()
-            .expect("内置主题文档可序列化");
-        fs::write(
-            paths
-                .config_root()
-                .join("themes/018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0e2b.slterm-theme.json"),
-            theme,
-        )
-        .unwrap();
+        fs::write(paths.settings_path(), b"created").unwrap();
+        let absent_originals = vec![OriginalFile {
+            target: RestoreTarget {
+                category: BackupCategory::Settings,
+                name: "settings.json".into(),
+            },
+            bytes: None,
+            after: None,
+        }];
+        write_originals(&paths, &absent_originals).unwrap();
+        assert!(!paths.settings_path().exists());
     }
 }

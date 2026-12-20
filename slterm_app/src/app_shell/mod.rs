@@ -522,8 +522,8 @@ fn run_shell_once(
         return startup_diagnostics::ShellRunOutcome::Exit;
     }
     let regular_start = initial_cwd.is_none();
-    // 设置与自定义主题在进入 GPUI 事件循环前只读一次：启动回调内不得做
-    // 文件 I/O，首帧只消费已构建的快照。
+    // 设置在进入 GPUI 事件循环前只读一次：启动回调内不得做文件 I/O，
+    // 首帧只消费已构建的快照。
     let (startup_settings, settings_warning) = config::Settings::load_with_warning();
     // 首帧前应用持久化缩放与编辑器字号，避免先闪现默认值再跳变。
     ui_scale::apply_percent(startup_settings.ui_scale);

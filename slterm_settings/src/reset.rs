@@ -123,7 +123,11 @@ mod reset_tests {
         assert!(!settings.opacity_is_explicit());
         assert_eq!(settings.scrollback_lines, 10_000);
         assert_eq!(settings.scroll_speed, 1.0);
-        assert_eq!(settings.custom_theme, None);
+        assert_eq!(
+            restored.get("appearance").unwrap().get("custom_theme"),
+            None,
+            "退休主题键必须随恢复默认移除"
+        );
         assert_eq!(settings.font_size_px, None);
         // 授权类选择原样保留(resettable=false)。
         let hooks = restored.get("agent_hooks").unwrap();

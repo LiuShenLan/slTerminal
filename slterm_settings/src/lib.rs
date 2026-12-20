@@ -27,13 +27,9 @@ pub use agent_roots::{
     builtin_agent_root_writes_from_segment, builtin_agent_root_writes_to_segment,
 };
 mod cursor_motion;
-mod custom_theme;
 mod identity;
 pub use cursor_motion::CursorMotion;
-pub use custom_theme::{
-    TerminalThemeColors, ThemeDefinition, ThemeUiColors, ThemeValidationError, xterm_indexed_color,
-};
-pub use identity::{AgentRootId, StableIdError, ThemeId};
+pub use identity::{AgentRootId, StableIdError};
 pub mod json;
 pub mod keys;
 pub use keys::{
@@ -74,10 +70,10 @@ pub use scrolling::{
     DEFAULT_SCROLL_SPEED, DEFAULT_SCROLLBACK_LINES, MAX_SCROLL_SPEED, MIN_SCROLL_SPEED,
     SCROLL_SPEED_STEP, SCROLLBACK_VALUES, normalize_scroll_speed,
 };
-mod theme_tokens;
+mod theme_colors;
 mod themes;
 pub use language::{LanguageInfo, LanguagePref};
-pub use theme_tokens::{Ansi16, ThemeTokenError, ThemeTokens};
+pub use theme_colors::{ThemeUiColors, xterm_indexed_color};
 pub use themes::{FreshPalette, ReviewedPalette};
 
 use json::Value;
@@ -903,9 +899,6 @@ pub struct RuntimeSettings {
     pub background: Option<Rgb8>,
     /// 终端前景覆盖色;切主题时可由调用方清除以恢复主题内置前景。
     pub theme_foreground: Option<Rgb8>,
-    /// 自定义主题标识/载荷。设置层只保存值,文件加载与格式解码归
-    /// theme_library(应用侧)。
-    pub custom_theme: Option<String>,
     /// 壁纸路径(空 = 无壁纸);fit/alignment 存原文,解析归渲染层。
     pub background_image: Option<String>,
     /// 壁纸自身透明度,独立于窗口 opacity(保文字对比度)。
@@ -1018,7 +1011,6 @@ impl RuntimeSettings {
             blur_explicit,
             background: raw.value("background").and_then(parse_hex_rgb),
             theme_foreground: raw.value("theme_foreground").and_then(parse_hex_rgb),
-            custom_theme: raw.value("custom_theme").map(str::to_owned),
             background_image: raw
                 .value("background_image")
                 .map(str::trim)
@@ -1152,7 +1144,6 @@ mod runtime_settings_tests {
             assert_eq!(settings.opacity, 1.0);
             assert_eq!(settings.background, None);
             assert_eq!(settings.theme_foreground, None);
-            assert_eq!(settings.custom_theme, None);
             assert_eq!(settings.background_image, None);
             assert_eq!(
                 settings.background_image_opacity,
@@ -1220,7 +1211,6 @@ mod runtime_settings_tests {
     "blur": "mica",
     "background": "#101216",
     "theme_foreground": "#d6dae6",
-    "custom_theme": "my-night",
     "background_image": "C:/wallpapers/night.png",
     "background_image_opacity": 0.5,
     "background_image_fit": "cover",
@@ -1290,7 +1280,6 @@ mod runtime_settings_tests {
         assert_eq!(settings.blur, BlurMode::Mica);
         assert_eq!(settings.background, Some([0x10, 0x12, 0x16]));
         assert_eq!(settings.theme_foreground, Some([0xd6, 0xda, 0xe6]));
-        assert_eq!(settings.custom_theme.as_deref(), Some("my-night"));
         assert_eq!(
             settings.background_image.as_deref(),
             Some("C:/wallpapers/night.png")
@@ -1378,12 +1367,22 @@ mod runtime_settings_tests {
         assert_eq!(unset.opacity, 1.0, "未设置时主题默认可填充");
 
         // null 与缺键同语义:未设置。
-        let nulled = RuntimeSettings::from_raw(&raw(
-            r#"{"appearance": {"opacity": null, "blur": null, "custom_theme": null}}"#,
-        ));
+        let nulled =
+            RuntimeSettings::from_raw(&raw(r#"{"appearance": {"opacity": null, "blur": null}}"#));
         assert!(!nulled.opacity_is_explicit());
         assert!(!nulled.blur_is_explicit());
-        assert_eq!(nulled.custom_theme, None);
+    }
+
+    /// 退休的 custom_theme 不再参与解析：始终按 appearance.theme，再回退 Linear。
+    #[test]
+    fn retired_custom_theme_falls_back_to_appearance_theme_then_linear() {
+        let themed = RuntimeSettings::from_raw(&raw(
+            r#"{"appearance": {"theme": "Nord", "custom_theme": "my-night"}}"#,
+        ));
+        assert_eq!(themed.theme, ThemeName::Nord);
+        let only_custom =
+            RuntimeSettings::from_raw(&raw(r#"{"appearance": {"custom_theme": "my-night"}}"#));
+        assert_eq!(only_custom.theme, ThemeName::Linear);
     }
 
     #[test]

@@ -16,7 +16,7 @@
 //! 任何落盘。校验任何一条不过整单拒写,半份不可信报文零副作用。
 //!
 //! 类别与条目只来自登记白名单：设置类别只投影 `SettingsRegistry` 中
-//! 「可导出且非敏感」的字段，并包含合法自定义主题文档。未知命名空间、
+//! 「可导出且非敏感」的字段。未知命名空间、
 //! 未登记字段、会话原文、学习历史与工作区物理文件都不存在入包通道；
 //! 凭据值永不入包。
 //!
@@ -53,14 +53,11 @@ pub(crate) const MIN_PASSPHRASE_CHARS: usize = 8;
 /// 备份归档明文硬上限(契约数值):超出即拒绝密封与解封。
 const MAX_ARCHIVE_PLAINTEXT_BYTES: usize = 64 * 1024 * 1024;
 
-/// 自定义主题文件名后缀(与主题库持久化规则同源)。
-const THEME_FILE_SUFFIX: &str = ".slterm-theme.json";
-
 /// 备份类别(与设计类别集合同源;凭据域值永不入包)。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum BackupCategory {
-    /// 应用设置与自定义主题；条目只含登记导出字段与合法主题文档。
+    /// 应用设置；条目只含登记导出字段。
     Settings,
     /// 工作区逻辑投影：项目、布局、终端元数据、Document 位置与侧栏／几何。
     Workspace,
@@ -75,7 +72,7 @@ fn category_root(paths: &AppPaths, category: BackupCategory) -> &Path {
     }
 }
 
-/// 类别选择集;设置类别包含应用设置与自定义主题。
+/// 类别选择集;设置类别包含应用设置。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct BackupSelection {
     pub settings: bool,
@@ -328,7 +325,6 @@ fn collect_from(
                         filter_settings,
                     )?,
                 }
-                add_themes(root, category, &mut entries)?;
             }
             BackupCategory::Workspace => {
                 let payload = workspace.ok_or_else(|| "工作区类别缺少运行态快照".to_owned())?;
@@ -449,85 +445,6 @@ fn add_file(
     Ok(())
 }
 
-/// 收集自定义主题文档:只认 `themes/` 下合法 id + 固定后缀的普通文件;
-/// 符号链接跳过(安全边界)。坏文档整单失败:静默跳过会让备份缺件
-/// 而用户误以为完整。
-fn add_themes(
-    root: &Path,
-    category: BackupCategory,
-    entries: &mut Vec<BackupEntry>,
-) -> Result<(), String> {
-    let directory = root.join("themes");
-    // 目录本身是符号链接或 junction 时不得跟随到配置根外
-    match fs::symlink_metadata(&directory) {
-        Ok(metadata)
-            if crate::platform::file_operations::is_reparse_point(&metadata)
-                || !metadata.is_dir() =>
-        {
-            return Err("主题目录不是普通目录，备份中止".to_owned());
-        }
-        Ok(_) => {}
-        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
-        Err(error) => return Err(format!("读取主题目录元数据失败: {error}")),
-    }
-    let read_dir = match fs::read_dir(&directory) {
-        Ok(read_dir) => read_dir,
-        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
-        Err(error) => return Err(format!("读取主题目录失败: {error}")),
-    };
-    let mut names = Vec::new();
-    for item in read_dir {
-        let path = item
-            .map_err(|error| format!("读取主题目录项失败: {error}"))?
-            .path();
-        let Some(file_name) = path.file_name().and_then(|value| value.to_str()) else {
-            continue;
-        };
-        let Some(id) = file_name.strip_suffix(THEME_FILE_SUFFIX) else {
-            continue;
-        };
-        if !is_valid_theme_id(id) {
-            continue;
-        }
-        names.push(file_name.to_owned());
-    }
-    // 归档条目顺序稳定:目录枚举序不可依赖。
-    names.sort();
-    for file_name in names {
-        let path = directory.join(&file_name);
-        let metadata = fs::symlink_metadata(&path)
-            .map_err(|error| format!("读取主题文件元数据失败: {error}"))?;
-        if metadata.file_type().is_symlink() || !metadata.is_file() {
-            continue;
-        }
-        let bytes = fs::read(&path).map_err(|error| format!("读取主题文件失败: {error}"))?;
-        // 导入侧复验同一判据。坏文档整单失败:备份必须要么完整、
-        // 要么明确报错,不能静默缺件。
-        if crate::theme_library::ThemeDocument::from_json_bytes(&bytes).is_err() {
-            crate::audit::record(
-                crate::audit::AuditEvent::new(
-                    "backup_invalid_theme",
-                    "encrypted_backup::add_themes",
-                    crate::audit::AuditResult::Error,
-                )
-                .with_path(&path),
-            );
-            return Err(format!("主题文件不是有效文档,备份中止: {}", path.display()));
-        }
-        entries.push(BackupEntry {
-            category,
-            name: format!("themes/{file_name}"),
-            bytes,
-        });
-    }
-    Ok(())
-}
-
-fn is_valid_theme_id(id: &str) -> bool {
-    // 身份规则单点 = ThemeId 解析（UUIDv7），不复制第二份规则。
-    id.parse::<slterm_settings::ThemeId>().is_ok()
-}
-
 /// 归档名 → 目标路径:空名/绝对路径/非 Normal 分量(含 `..`)一律拒。
 fn safe_path(root: &Path, name: &str) -> Result<PathBuf, String> {
     let path = Path::new(name);
@@ -584,10 +501,9 @@ fn validate_archive(archive: &BackupArchive) -> Result<(), String> {
         safe_path(Path::new("."), &entry.name)?;
         let allowed = match entry.category {
             BackupCategory::Settings => {
-                (entry.name == "settings.json"
+                entry.name == "settings.json"
                     && entry.bytes.len() <= slterm_settings::MAX_PERSIST_BYTES
-                    && settings_document_is_exportable(&entry.bytes))
-                    || theme_entry_allowed(&entry.name, &entry.bytes)
+                    && settings_document_is_exportable(&entry.bytes)
             }
             BackupCategory::Workspace => {
                 entry.name == workspace::WORKSPACE_ENTRY_NAME
@@ -605,19 +521,6 @@ fn validate_archive(archive: &BackupArchive) -> Result<(), String> {
     Ok(())
 }
 
-fn theme_entry_allowed(name: &str, bytes: &[u8]) -> bool {
-    let Some(file_name) = name.strip_prefix("themes/") else {
-        return false;
-    };
-    if file_name.contains('/') {
-        return false;
-    }
-    let Some(id) = file_name.strip_suffix(THEME_FILE_SUFFIX) else {
-        return false;
-    };
-    is_valid_theme_id(id) && crate::theme_library::ThemeDocument::from_json_bytes(bytes).is_ok()
-}
-
 #[cfg(test)]
 mod encrypted_backup_tests {
     use super::*;
@@ -625,7 +528,6 @@ mod encrypted_backup_tests {
 
     const PASSPHRASE: &str = "correct horse";
     const SHORT_PASSPHRASE: &str = "short";
-    const THEME_NAME: &str = "themes/018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0e2b.slterm-theme.json";
 
     fn single_root_paths(root: &Path) -> AppPaths {
         AppPaths::new(root, root).unwrap()
@@ -633,14 +535,6 @@ mod encrypted_backup_tests {
 
     fn split_paths(root: &Path) -> AppPaths {
         AppPaths::new(root.join("config"), root.join("local")).unwrap()
-    }
-
-    fn theme_bytes() -> Vec<u8> {
-        crate::theme_library::builtin_documents()
-            .first()
-            .expect("内置主题文档非空")
-            .to_json_bytes()
-            .expect("内置主题文档可序列化")
     }
 
     fn archive() -> BackupArchive {
@@ -654,27 +548,6 @@ mod encrypted_backup_tests {
                 name: "settings.json".into(),
                 bytes: br#"{"appearance":{"theme":"Nord"}}"#.to_vec(),
             }],
-        }
-    }
-
-    fn full_archive() -> BackupArchive {
-        BackupArchive {
-            manifest: BackupManifest {
-                version: ARCHIVE_VERSION,
-                categories: vec![BackupCategory::Settings],
-            },
-            entries: vec![
-                BackupEntry {
-                    category: BackupCategory::Settings,
-                    name: "settings.json".into(),
-                    bytes: br#"{"appearance":{"theme":"Nord"}}"#.to_vec(),
-                },
-                BackupEntry {
-                    category: BackupCategory::Settings,
-                    name: THEME_NAME.into(),
-                    bytes: theme_bytes(),
-                },
-            ],
         }
     }
 
@@ -722,11 +595,8 @@ mod encrypted_backup_tests {
         fs::create_dir_all(paths.local_root()).unwrap();
         let settings = br#"{"appearance":{"theme":"Nord"}}"#.to_vec();
         fs::write(paths.config_root().join("settings.json"), &settings).unwrap();
-        fs::create_dir_all(paths.config_root().join("themes")).unwrap();
-        let theme_path = paths.config_root().join(THEME_NAME);
-        fs::write(&theme_path, theme_bytes()).unwrap();
 
-        let mut packet = seal(&full_archive(), PASSPHRASE).unwrap();
+        let mut packet = seal(&archive(), PASSPHRASE).unwrap();
         let last = packet.len() - 1;
         packet[last] ^= 0xff;
         assert!(
@@ -738,7 +608,6 @@ mod encrypted_backup_tests {
             settings,
             "鉴权失败必须零写入"
         );
-        assert_eq!(fs::read(&theme_path).unwrap(), theme_bytes());
     }
 
     /// 凭据值永不入包：未登记段与敏感字段在导出投影中直接不存在。
@@ -904,7 +773,7 @@ mod encrypted_backup_tests {
 
     #[test]
     fn seal_open_round_trips_every_category() {
-        let archive = full_archive();
+        let archive = archive();
         assert!(validate_archive(&archive).is_ok());
         let packet = seal(&archive, PASSPHRASE).unwrap();
         assert_eq!(open(&packet, PASSPHRASE).unwrap(), archive);
@@ -1025,8 +894,6 @@ mod encrypted_backup_tests {
         .unwrap();
         fs::write(root.join("session.json"), r#"{"version":1}"#).unwrap();
         fs::write(root.join("history.jsonl"), "{\"cmd\":\"ls\"}\n").unwrap();
-        fs::create_dir(root.join("themes")).unwrap();
-        fs::write(root.join(THEME_NAME), theme_bytes()).unwrap();
         fs::write(root.join("learning.db"), b"private-learning-data").unwrap();
 
         let archive = collect_from(
@@ -1041,7 +908,7 @@ mod encrypted_backup_tests {
             .iter()
             .map(|entry| entry.name.as_str())
             .collect();
-        assert_eq!(names, HashSet::from(["settings.json", THEME_NAME]));
+        assert_eq!(names, HashSet::from(["settings.json"]));
 
         let settings = archive
             .entries
@@ -1072,22 +939,14 @@ mod encrypted_backup_tests {
         }
     }
 
-    /// 主题只从配置根收集；本地根同名文件是诱饵。
+    /// 设置只从配置根收集；本地根同名文件是诱饵。
     #[test]
-    fn collection_reads_settings_and_themes_only_from_config_root() {
+    fn collection_reads_settings_only_from_config_root() {
         let directory = tempfile::tempdir().unwrap();
         let paths = split_paths(directory.path());
-        fs::create_dir_all(paths.config_root().join("themes")).unwrap();
-        fs::create_dir_all(paths.local_root().join("themes")).unwrap();
+        fs::create_dir_all(paths.config_root()).unwrap();
+        fs::create_dir_all(paths.local_root()).unwrap();
         fs::write(paths.settings_path(), br#"{"appearance":{"theme":"Nord"}}"#).unwrap();
-        fs::write(paths.config_root().join(THEME_NAME), theme_bytes()).unwrap();
-        fs::write(
-            paths
-                .local_root()
-                .join("themes/018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0e2c.slterm-theme.json"),
-            theme_bytes(),
-        )
-        .unwrap();
         fs::write(
             paths.local_root().join("settings.json"),
             br#"{"appearance":{"theme":"Linear"}}"#,
@@ -1107,7 +966,7 @@ mod encrypted_backup_tests {
             .iter()
             .map(|entry| entry.name.as_str())
             .collect();
-        assert_eq!(names, HashSet::from(["settings.json", THEME_NAME]));
+        assert_eq!(names, HashSet::from(["settings.json"]));
         let settings = archive
             .entries
             .iter()
@@ -1120,23 +979,26 @@ mod encrypted_backup_tests {
         );
     }
 
-    /// junction 父链不得把配置根外内容带入包内。
+    /// 设置文件被替换为目录 junction 时不得跟随到配置根外。
     #[test]
-    fn collection_rejects_junction_parent_chain() {
+    fn collection_rejects_junction_settings_file() {
         let directory = tempfile::tempdir().unwrap();
         let paths = split_paths(directory.path());
-        let outside = directory.path().join("outside-themes");
+        let outside = directory.path().join("outside-settings");
         fs::create_dir_all(&outside).unwrap();
-        let theme_file = THEME_NAME.rsplit('/').next().unwrap();
-        fs::write(outside.join(theme_file), theme_bytes()).unwrap();
-        let themes_link = paths.config_root().join("themes");
+        fs::write(
+            outside.join("settings.json"),
+            br#"{"appearance":{"theme":"Nord"}}"#,
+        )
+        .unwrap();
         fs::create_dir_all(paths.config_root()).unwrap();
+        let settings_link = paths.config_root().join("settings.json");
         let status = std::process::Command::new("cmd")
             .args([
                 "/C",
                 "mklink",
                 "/J",
-                themes_link.to_str().unwrap(),
+                settings_link.to_str().unwrap(),
                 outside.to_str().unwrap(),
             ])
             .status()
@@ -1148,28 +1010,7 @@ mod encrypted_backup_tests {
             None,
             None,
         );
-        assert!(result.is_err(), "主题目录为 junction 时收集必须整单拒绝");
-    }
-
-    /// 防复发:非法主题文档必须整单失败,不得静默缺件。
-    #[test]
-    fn invalid_theme_documents_abort_the_backup() {
-        let directory = tempfile::tempdir().unwrap();
-        let themes = directory.path().join("themes");
-        fs::create_dir_all(&themes).unwrap();
-        fs::write(
-            themes.join("018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0e2b.slterm-theme.json"),
-            "{ not a theme }",
-        )
-        .unwrap();
-        let error = collect_from(
-            &single_root_paths(directory.path()),
-            BackupSelection::from_categories([BackupCategory::Settings]),
-            None,
-            None,
-        )
-        .expect_err("非法主题必须中止备份");
-        assert!(error.contains("主题"), "{error}");
+        assert!(result.is_err(), "设置目标为 junction 时收集必须整单拒绝");
     }
 
     #[test]
@@ -1256,7 +1097,7 @@ mod encrypted_backup_tests {
             "退休键属于已知退役，导入复验必须放行"
         );
 
-        let hidden = BackupArchive {
+        let retired_theme = BackupArchive {
             entries: vec![BackupEntry {
                 category: BackupCategory::Settings,
                 name: "settings.json".into(),
@@ -1264,7 +1105,10 @@ mod encrypted_backup_tests {
             }],
             ..archive()
         };
-        assert!(validate_archive(&hidden).is_err(), "非导出字段必须拒绝");
+        assert!(
+            validate_archive(&retired_theme).is_ok(),
+            "退休主题键属于已知退役，导入复验必须放行"
+        );
 
         assert!(validate_archive(&archive()).is_ok());
     }
@@ -1294,11 +1138,24 @@ mod encrypted_backup_tests {
         let mut duplicate = archive();
         duplicate.entries.push(duplicate.entries[0].clone());
         assert!(validate_archive(&duplicate).is_err());
+
+        let legacy_theme = BackupArchive {
+            entries: vec![BackupEntry {
+                category: BackupCategory::Settings,
+                name: "themes/018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0e2b.slterm-theme.json".into(),
+                bytes: b"{}".to_vec(),
+            }],
+            ..archive()
+        };
+        assert!(
+            validate_archive(&legacy_theme).is_err(),
+            "旧备份中的主题条目必须被严格白名单拒绝"
+        );
     }
 
     #[test]
     fn open_rejects_authentication_failure_without_side_effects() {
-        let packet = seal(&full_archive(), PASSPHRASE).unwrap();
+        let packet = seal(&archive(), PASSPHRASE).unwrap();
         let directory = tempfile::tempdir().unwrap();
         // 鉴权失败在打开阶段即拒绝，不进入任何落盘路径。
         assert!(open(&packet, "wrong horse").is_err());
@@ -1315,11 +1172,11 @@ mod encrypted_backup_tests {
 
     #[test]
     fn summary_counts_files_and_bytes_per_category() {
-        let archive = full_archive();
+        let archive = archive();
         let summary = archive.summary();
         assert_eq!(summary.len(), 1);
         assert_eq!(summary[0].category, BackupCategory::Settings);
-        assert_eq!(summary[0].files, 2);
+        assert_eq!(summary[0].files, 1);
         let expected = archive
             .entries
             .iter()

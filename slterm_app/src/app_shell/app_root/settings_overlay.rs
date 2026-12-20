@@ -31,9 +31,7 @@ use super::settings_controls::{
     FIELDS, PathRule, SettingsControl, SettingsFieldUi, fields_for_page, path_rule, path_shape_ok,
     path_target_allowed, typed_value, ui_scale_description,
 };
-use crate::settings_state::{
-    SettingsPageId, SettingsViewState, SettingsViewStateStore, theme_field_followups,
-};
+use crate::settings_state::{SettingsPageId, SettingsViewState, SettingsViewStateStore};
 use settings_learning::{LearningClearState, LearningPersistenceState};
 
 mod hooks;
@@ -133,22 +131,6 @@ struct PathCheck {
 }
 
 /// 设置视图的共享运行根与平台端口：构造参数聚合，避免位置参数继续膨胀。
-/// 真实生效主题：自定义定义命中缓存时显示其名，否则显示回退的内置主题。
-pub(super) fn active_theme_display(
-    root: &gpui::WeakEntity<AppRoot>,
-    cx: &gpui::App,
-) -> Option<(String, bool)> {
-    let root = root.upgrade()?;
-    let runtime = root.read(cx).settings.runtime();
-    let custom = runtime.custom_theme.as_deref();
-    let cached = custom.and_then(crate::theme_library::cache::get);
-    Some(match (custom, cached) {
-        (Some(_), Some(definition)) => (definition.name.clone(), false),
-        (Some(_), None) => (runtime.theme.prompt_name().to_owned(), true),
-        (None, _) => (runtime.theme.prompt_name().to_owned(), false),
-    })
-}
-
 pub(super) struct SettingsViewRoots {
     pub(super) root: WeakEntity<AppRoot>,
     pub(super) windows:
@@ -777,41 +759,6 @@ impl SettingsView {
             );
         }
         let header = self.render_page_header(self.selected_page, window, cx);
-        let active_theme_panel = (self.selected_page == SettingsPageId::Appearance)
-            .then(|| {
-                let (name, fallback) = active_theme_display(&self.root, cx)?;
-                let language = cx.global::<crate::app_shell::config::Settings>().language;
-                Some(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap_1()
-                        .pt_2()
-                        .child(
-                            div()
-                                .debug_selector(|| "settings-active-theme".to_owned())
-                                .text_xs()
-                                .text_color(cx.theme().muted_foreground)
-                                .child(language.format(
-                                    crate::i18n::Message::SettingsAppearanceActiveTheme,
-                                    &[("name", name.as_str())],
-                                )),
-                        )
-                        .when(fallback, |element| {
-                            element.child(
-                                div()
-                                    .debug_selector(|| "settings-active-theme-fallback".to_owned())
-                                    .text_xs()
-                                    .text_color(cx.theme().danger)
-                                    .child(language.text(
-                                        crate::i18n::Message::SettingsAppearanceActiveThemeFallback,
-                                    )),
-                            )
-                        })
-                        .into_any_element(),
-                )
-            })
-            .flatten();
         let learning_panel = (self.selected_page == SettingsPageId::Terminal)
             .then(|| self.render_learning_panel(cx));
         let sidebar_panel = (self.selected_page == SettingsPageId::Application)
@@ -832,7 +779,6 @@ impl SettingsView {
             .flex_col()
             .gap_1()
             .child(header)
-            .children(active_theme_panel)
             .children(learning_panel)
             .children(children)
             .children(startup_report_panel)

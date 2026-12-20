@@ -66,11 +66,11 @@ class ColorAndWriteTests(unittest.TestCase):
         with TempRepository(
             {
                 "slterm_app/src/app_shell/foo.rs": color,
-                "slterm_app/src/theme_library/theme.rs": color,
+                "slterm_app/src/gpui_terminal/colors.rs": color,
             }
         ):
             findings = policy.check_colors(
-                ["slterm_app/src/app_shell/foo.rs", "slterm_app/src/theme_library/theme.rs"]
+                ["slterm_app/src/app_shell/foo.rs", "slterm_app/src/gpui_terminal/colors.rs"]
             )
         self.assertEqual(len(findings), 1)
         self.assertEqual(findings[0][0], "slterm_app/src/app_shell/foo.rs")

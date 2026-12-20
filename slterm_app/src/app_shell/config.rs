@@ -5,14 +5,13 @@
 //! 以及承载 `Changed` 热应用后的全局事实源。设置页写入后经
 //! [`Settings::from_runtime`] 重建并 `cx.set_global`——消费方始终读同一份。
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use gpui::Global;
 
 use crate::app_shell::editor_theme::{self, EditorThemeTokens};
 use crate::gpui_terminal::colors::Palette;
 use crate::i18n::{LanguagePreference, UiLanguage};
-use crate::theme_library::ThemeLibraryStore;
 use slterm_settings::{
     AcceptKeyName, BellModeName, BlurMode, RawSettings, RuntimeSettings, ThemeUiColors,
 };
@@ -104,8 +103,7 @@ pub struct Settings {
     /// 静默启动:与 `tray` 合取决定首窗是否隐藏;
     /// 显式 CLI 目录启动恒不静默。
     pub silent_start: bool,
-    /// 窗口背景材质(档位,默认 None;自定义主题可声明默认,
-    /// 用户显式值恒权威)。
+    /// 窗口背景材质(档位,默认 None;用户显式值恒权威)。
     pub blur: BlurMode,
     /// 窗口不透明度:只透壳底色与终端默认背景,文字层恒不透明。
     pub opacity: f32,
@@ -160,11 +158,7 @@ impl Settings {
                 } else {
                     None
                 };
-                // 启动是冷路径：允许读盘解析主题并预载缓存。
-                let settings = Self::from_runtime_with_theme_root(
-                    &RuntimeSettings::from_raw(&result.data),
-                    None,
-                );
+                let settings = Self::from_runtime(&RuntimeSettings::from_raw(&result.data));
                 (settings, warning)
             }
             Err(error) => {
@@ -177,27 +171,12 @@ impl Settings {
         }
     }
 
-    /// 热应用入口:宽容解析后的运行时设置 → 壳消费视图,自定义主题只查
-    /// 预载缓存。字体四族共用同一字族链(粗体/斜体字族键不在字体键
-    /// 白名单);字号缺省 = 15px,连字按「开」处理。
+    /// 热应用入口:宽容解析后的运行时设置 → 壳消费视图。字体四族共用
+    /// 同一字族链(粗体/斜体字族键不在字体键白名单);字号缺省 = 15px,
+    /// 连字按「开」处理。
     pub fn from_runtime(runtime: &RuntimeSettings) -> Self {
-        let (palette, ui) = resolve_theme_cached(runtime);
+        let (palette, ui) = resolve_builtin(runtime);
         Self::snapshot(runtime, palette, ui)
-    }
-
-    /// 冷路径:显式主题库根解析自定义主题并预载缓存。启动入口与测试
-    /// 注入使用;热应用必须走 [`Self::from_runtime`] 的缓存查询。
-    pub fn from_runtime_with_theme_root(
-        runtime: &RuntimeSettings,
-        theme_root: Option<&Path>,
-    ) -> Self {
-        let (palette, ui) = resolve_theme_cold(runtime, theme_root);
-        Self::snapshot(runtime, palette, ui)
-    }
-
-    /// 后台重读设置后的主题预载：只解析并安装缓存，不构造消费视图。
-    pub(crate) fn preload_theme_cold(runtime: &RuntimeSettings) {
-        let _ = resolve_theme_cold(runtime, None);
     }
 
     fn snapshot(runtime: &RuntimeSettings, mut palette: Palette, ui: ThemeUiColors) -> Self {
@@ -294,51 +273,6 @@ impl Settings {
             ..Default::default()
         }
     }
-}
-
-/// 热应用解析:只查进程内预载缓存,任何字段提交都不读主题文件。
-/// 未预载时回退内置主题,等待冷路径安装后再次重建快照。
-fn resolve_theme_cached(runtime: &RuntimeSettings) -> (Palette, ThemeUiColors) {
-    if let Some(id) = runtime.custom_theme.as_deref() {
-        if let Some(definition) = crate::theme_library::cache::get(id) {
-            let ui = definition.resolved_ui();
-            return (
-                Palette::from_definition(&definition, runtime.theme_foreground),
-                ui,
-            );
-        }
-        log::warn!("自定义主题 {id} 尚未预载,暂用内置主题");
-    }
-    resolve_builtin(runtime)
-}
-
-/// 冷路径解析:启动与显式主题库操作允许读盘;成功即安装缓存。
-/// 解析失败不把启动/热应用升级成故障——回退内置目录默认(的 linear)。
-fn resolve_theme_cold(
-    runtime: &RuntimeSettings,
-    theme_root: Option<&Path>,
-) -> (Palette, ThemeUiColors) {
-    if let Some(id) = runtime.custom_theme.as_deref() {
-        let store = theme_root.map_or_else(ThemeLibraryStore::default, ThemeLibraryStore::new);
-        match store.load(id).and_then(|document| {
-            document
-                .resolve()
-                .map_err(crate::theme_library::StoreError::Document)
-        }) {
-            Ok(definition) => {
-                crate::theme_library::cache::install(id, definition.clone());
-                let ui = definition.resolved_ui();
-                return (
-                    Palette::from_definition(&definition, runtime.theme_foreground),
-                    ui,
-                );
-            }
-            Err(error) => {
-                log::warn!("自定义主题 {id} 解析失败,回退内置主题: {error}");
-            }
-        }
-    }
-    resolve_builtin(runtime)
 }
 
 fn resolve_builtin(runtime: &RuntimeSettings) -> (Palette, ThemeUiColors) {
@@ -488,83 +422,25 @@ mod config_tests {
         );
     }
 
+    /// 退休 custom_theme 不再解析：回退 appearance.theme，再回退 Linear。
     #[test]
-    fn integration_custom_theme() {
-        let directory = tempfile::tempdir().unwrap();
-        let themes = directory.path().join("themes");
-        let store = crate::theme_library::ThemeLibraryStore::new(&themes);
-        let mut definition =
-            slterm_settings::ThemeDefinition::from_builtin(slterm_settings::ThemeName::Nord);
-        definition.name = "Custom".to_owned();
-        definition.terminal.background = [0x01, 0x02, 0x03];
-        definition.terminal.foreground = [0xd0, 0xd1, 0xd2];
-        definition.terminal.ansi[4] = [0xaa, 0xbb, 0xcc];
-        let document = crate::theme_library::from_definition(&definition).unwrap();
-        let stored = store.import(&document).unwrap();
-        let id = stored.id().unwrap();
-
-        let parsed = runtime(&format!(
-            r#"{{"appearance": {{"theme": "Linear", "custom_theme": "{id}"}}}}"#
-        ));
-        let settings = Settings::from_runtime_with_theme_root(&parsed, Some(&themes));
+    fn retired_custom_theme_uses_appearance_theme_then_linear() {
+        let theme_kept = runtime(r#"{"appearance": {"theme": "Nord", "custom_theme": "ignored"}}"#);
+        let settings = Settings::from_runtime(&theme_kept);
         assert_eq!(
             settings.palette.background,
-            crate::gpui_terminal::colors::from_rgb8([0x01, 0x02, 0x03])
+            crate::gpui_terminal::colors::from_rgb8(
+                slterm_settings::ThemeName::Nord.term_theme().background
+            )
         );
-        assert_eq!(
-            settings.palette.foreground,
-            crate::gpui_terminal::colors::from_rgb8([0xd0, 0xd1, 0xd2])
-        );
-        // ANSI 槽位进入实例调色板；16–255 由 xterm 公式派生，不随主题保存。
-        assert_eq!(
-            settings.palette.ansi[4],
-            crate::gpui_terminal::colors::from_rgb8([0xaa, 0xbb, 0xcc])
-        );
-        let derived = settings.palette.resolve(
-            slterm_terminal::ansi::Color::Indexed(16),
-            &Default::default(),
-            false,
-        );
-        assert_eq!(
-            derived,
-            crate::gpui_terminal::colors::from_rgb8(slterm_settings::xterm_indexed_color(16))
-        );
-
-        // 缺失/损坏的自定义主题回退内置主题,不炸启动。
-        let missing = runtime(r#"{"appearance": {"custom_theme": "nope"}}"#);
-        let settings = Settings::from_runtime_with_theme_root(&missing, Some(&themes));
+        let only_custom = runtime(r#"{"appearance": {"custom_theme": "ignored"}}"#);
+        let settings = Settings::from_runtime(&only_custom);
         assert_eq!(
             settings.palette.background,
             crate::gpui_terminal::colors::from_rgb8(
                 slterm_settings::ThemeName::Linear.term_theme().background
             )
         );
-    }
-
-    /// 热应用只查预载缓存：任何字段提交都不得在 GPUI 前台读主题文件。
-    #[test]
-    fn hot_snapshot_uses_the_cached_custom_theme_definition_without_disk_io() {
-        let id = "018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0e2b";
-        let mut definition =
-            slterm_settings::ThemeDefinition::from_builtin(slterm_settings::ThemeName::Nord);
-        definition.terminal.background = [0x11, 0x22, 0x33];
-        crate::theme_library::cache::install(id, definition);
-        let parsed = runtime(&format!(r#"{{"appearance": {{"custom_theme": "{id}"}}}}"#));
-        let settings = Settings::from_runtime(&parsed);
-        assert_eq!(
-            settings.palette.background,
-            crate::gpui_terminal::colors::from_rgb8([0x11, 0x22, 0x33])
-        );
-        // 改其他字段再次重建快照：仍然只读缓存，不重新解析主题文件。
-        let changed = runtime(&format!(
-            r#"{{"appearance": {{"custom_theme": "{id}", "scroll_speed": 1.5}}}}"#
-        ));
-        let settings = Settings::from_runtime(&changed);
-        assert_eq!(
-            settings.palette.background,
-            crate::gpui_terminal::colors::from_rgb8([0x11, 0x22, 0x33])
-        );
-        crate::theme_library::cache::invalidate();
     }
 
     /// 静默启动两条件进入壳视图:silent_start 单独不隐藏(无托盘 =

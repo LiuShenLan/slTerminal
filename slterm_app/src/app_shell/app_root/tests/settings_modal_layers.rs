@@ -13,26 +13,26 @@ fn settings_overlay_keeps_secondary_dialogs_above_itself(cx: &mut TestAppContext
         root.read_with(cx, |root, _| root.settings_overlay.is_some()),
         "无项目必须创建应用级设置浮层"
     );
-    let page = window.debug_bounds("settings-page-appearance").unwrap();
+    let page = window.debug_bounds("settings-page-application").unwrap();
     window.simulate_click(page.center(), Modifiers::default());
     draw_frame(&mut window);
-    let open = window.debug_bounds("settings-open-theme-library").unwrap();
+    let open = window.debug_bounds("settings-open-diagnostics").unwrap();
     window.simulate_click(open.center(), Modifiers::default());
     draw_frame(&mut window);
     assert!(
-        window.debug_bounds("theme-library-dialog").is_some(),
-        "主题库对话框必须渲染"
+        window.debug_bounds("diagnostics-dialog").is_some(),
+        "诊断对话框必须渲染"
     );
     assert!(
         window.debug_bounds("app-settings-overlay").is_some(),
         "打开二级对话框不得销毁浮层"
     );
 
-    let close = window.debug_bounds("theme-library-close").unwrap();
+    let close = window.debug_bounds("diagnostics-cancel").unwrap();
     window.simulate_click(close.center(), Modifiers::default());
     draw_frame(&mut window);
     assert!(
-        window.debug_bounds("theme-library-dialog").is_none(),
+        window.debug_bounds("diagnostics-dialog").is_none(),
         "二级对话框关闭按钮必须收到点击，不得被浮层遮挡"
     );
     assert!(

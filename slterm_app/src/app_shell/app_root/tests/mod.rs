@@ -67,7 +67,6 @@ mod terminal_context_menu;
 mod terminal_cwd;
 mod terminal_reconnect;
 mod terminal_restore;
-mod theme_library;
 mod titlebar;
 mod tray_snapshot;
 mod ui_scale;

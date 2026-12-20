@@ -362,16 +362,6 @@ fn decode_settings_view_state(
 pub(crate) const AUTO_SAVE_DELAY: Duration = Duration::from_secs(2);
 
 /// 全局设置运行值与唯一待写队列；由 AppRoot 持有，视图只持订阅身份。
-/// 字段提交的联动清除规则：选择内置主题时清除自定义主题覆盖，
-/// 否则 `resolve_theme` 仍优先加载旧的自定义主题。
-pub(crate) fn theme_field_followups(key: &str) -> &'static [&'static str] {
-    if key == "theme" {
-        &["custom_theme"]
-    } else {
-        &[]
-    }
-}
-
 pub(crate) struct SettingsStore {
     values: RawSettings,
     pending: BTreeMap<String, Value>,
@@ -690,26 +680,16 @@ mod tests {
         assert_eq!(save_status_level(false, false, 0, false), None);
     }
 
-    /// 字段提交的联动清除规则：选择内置主题时清除自定义主题覆盖。
+    /// 退休 custom_theme 不覆盖当前内置主题；切换主题只改 appearance.theme。
     #[test]
-    fn theme_field_followups_clear_only_for_builtin_theme_selection() {
-        assert_eq!(theme_field_followups("theme"), &["custom_theme"]);
-        assert!(theme_field_followups("font_size").is_empty());
-    }
-
-    /// 选择内置主题必须清除自定义主题覆盖，否则旧 custom_theme 继续生效。
-    #[test]
-    fn builtin_theme_selection_clears_custom_theme_override() {
+    fn builtin_theme_selection_ignores_retired_custom_theme() {
         let mut store = SettingsStore::new(RawSettings::from_json_bytes(
             br#"{"appearance":{"theme":"Linear","custom_theme":"my-night"}}"#,
         ));
-        assert_eq!(store.runtime().custom_theme.as_deref(), Some("my-night"));
+        assert_eq!(store.runtime().theme, slterm_settings::ThemeName::Linear);
         let now = Instant::now();
         assert!(store.set_auto("theme", Value::String("Nord".to_owned()), now));
-        for key in theme_field_followups("theme") {
-            assert!(store.clear_auto(key, now));
-        }
-        assert_eq!(store.runtime().custom_theme, None);
+        assert_eq!(store.runtime().theme, slterm_settings::ThemeName::Nord);
         assert_eq!(
             store.values().value("theme"),
             Some("Nord"),

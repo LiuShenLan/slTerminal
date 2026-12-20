@@ -1,7 +1,7 @@
 //! 普通设置导入导出：白名单投影，未知版本、未导出键与非法值严格分流。
 //!
-//! 与加密备份完全独立：只处理已登记的非敏感应用字段，不接触主题包、
-//! 工作区、Hooks、凭据或任意 CLI 文件。
+//! 与加密备份完全独立：只处理已登记的非敏感应用字段，不接触工作区、
+//! Hooks、凭据或任意 CLI 文件。
 
 use std::collections::BTreeMap;
 
@@ -228,6 +228,10 @@ mod tests {
             settings: BTreeMap::from([
                 ("theme".to_owned(), Value::String("Nord".to_owned())),
                 ("ui_font_size".to_owned(), Value::Number(18.0)),
+                (
+                    "custom_theme".to_owned(),
+                    Value::String("my-night".to_owned()),
+                ),
                 ("ctrl_wheel_font_zoom".to_owned(), Value::Bool(false)),
             ]),
         };
@@ -288,10 +292,8 @@ mod tests {
         };
         assert_eq!(
             import_settings(&hidden),
-            Err(SettingsImportError::NotExportable(
-                "custom_theme".to_owned()
-            )),
-            "非导出键不得经导入写回"
+            Ok(Vec::new()),
+            "退休键按已知退役丢弃，不写回"
         );
         let invalid = SettingsExport {
             version: SETTINGS_EXPORT_VERSION,
