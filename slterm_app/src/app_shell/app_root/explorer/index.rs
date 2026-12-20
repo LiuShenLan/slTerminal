@@ -224,14 +224,6 @@ impl super::super::side_view::SideView {
                 if runtime.tree.directory_status(&row.path) != DirectoryStatus::NotRequested {
                     continue;
                 }
-                if !runtime.show_ignored
-                    && runtime
-                        .status
-                        .get(&row.path)
-                        .is_some_and(|(_, ignored)| *ignored)
-                {
-                    continue;
-                }
                 let Ok(Some(request)) = runtime.tree.expand(&row.path) else {
                     continue;
                 };

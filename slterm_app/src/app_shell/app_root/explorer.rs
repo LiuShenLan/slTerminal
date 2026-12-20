@@ -187,6 +187,27 @@ fn explorer_status_label(entry: &crate::git::StatusEntry) -> char {
     }
 }
 
+/// 忽略投影：自身状态优先；无自身条目时，祖先命中忽略目录条目即继承忽略。
+///
+/// Git 对整目录忽略只返回目录条目（常带尾部 `/`，入库前已去尾），
+/// 其后代没有独立状态条目；祖先链逐级匹配，避免字符串前缀误伤兄弟目录。
+pub(super) fn path_is_ignored(
+    status: &std::collections::BTreeMap<CanonicalPath, (char, bool)>,
+    path: &CanonicalPath,
+) -> bool {
+    let mut current = Some(path.clone());
+    while let Some(candidate) = current {
+        if let Some((_, ignored)) = status.get(&candidate) {
+            return *ignored;
+        }
+        current = candidate
+            .as_path()
+            .parent()
+            .and_then(|parent| CanonicalPath::new(parent.to_path_buf()).ok());
+    }
+    false
+}
+
 /// 状态读取授权 = 项目根与只读父仓库根的并集；仓库根仅作读取。
 pub(crate) fn status_grants(root: &CanonicalPath) -> Result<Vec<PathGrant>, crate::git::GitError> {
     let mut grants = vec![PathGrant::project_root(root.clone())];
@@ -239,7 +260,6 @@ pub(super) struct ExplorerRuntime {
     /// 待根批次回投后应用的持久滚动偏移。
     restoring_scroll: Option<f64>,
     inline_edit: Option<InlineEdit>,
-    show_ignored: bool,
     multi_selection: BTreeSet<CanonicalPath>,
     scroll_handle: gpui::ScrollHandle,
     /// 发现到的父仓库根与状态条目数；只作展示，不参与树根。
@@ -285,7 +305,6 @@ impl ExplorerRuntime {
             restoring_row: None,
             restoring_scroll: None,
             inline_edit: None,
-            show_ignored: false,
             multi_selection: BTreeSet::new(),
             scroll_handle: gpui::ScrollHandle::new(),
             repo_root: None,
@@ -336,7 +355,6 @@ impl ExplorerRuntime {
         self.restoring_scroll = None;
         self.inline_edit = None;
         self.multi_selection.clear();
-        self.show_ignored = false;
         self.scroll_handle = gpui::ScrollHandle::new();
         self.repo_root = None;
         self.status_entries = 0;
@@ -367,7 +385,6 @@ impl ExplorerRuntime {
             .filter_map(|path| join_relative(&root, path.as_str()))
             .collect();
         self.restoring_row = restored.current_row().cloned();
-        self.show_ignored = restored.show_ignored();
         self.restoring_scroll = Some(restored.scroll());
     }
 }
@@ -691,7 +708,6 @@ impl SideView {
             .and_then(|path| persistent_path(&root, path));
         // GPUI 滚动偏移为负值；持久语义用向下滚动的正像素数。
         let scroll = f64::from(-runtime.scroll_handle.offset().y.as_f32()).max(0.0);
-        let show_ignored = runtime.show_ignored;
         let _ = self.edit_state(|state| {
             let SideViewState::Explorer(explorer) = state else {
                 return;
@@ -700,7 +716,6 @@ impl SideView {
             project.set_expanded(expanded);
             project.set_current_row(current_row);
             project.set_scroll(scroll);
-            project.set_show_ignored(show_ignored);
         });
         if let Some(runtime) = &mut self.explorer {
             runtime.dirty = false;
@@ -906,20 +921,6 @@ impl SideView {
         cx.notify();
     }
 
-    /// 忽略开关是持久展示偏好；真实过滤归后续 Git 状态投影。
-    pub(super) fn explorer_set_show_ignored(&mut self, show: bool, cx: &mut Context<'_, Self>) {
-        let Some(runtime) = &mut self.explorer else {
-            return;
-        };
-        if runtime.show_ignored == show {
-            return;
-        }
-        runtime.show_ignored = show;
-        runtime.dirty = true;
-        self.explorer_invalidate_filter_index(cx);
-        cx.notify();
-    }
-
     pub(super) fn explorer_scroll_handle(&self) -> Option<&gpui::ScrollHandle> {
         self.explorer.as_ref().map(|runtime| &runtime.scroll_handle)
     }
@@ -1012,46 +1013,6 @@ impl SideView {
             .into_iter()
             .map(|(path, label, ignored)| (path, (label, ignored)))
             .collect();
-        // 忽略条目被隐藏后，当前行不得继续指向不可见项。
-        if !runtime.show_ignored
-            && runtime.tree.selected().is_some_and(|selected| {
-                runtime
-                    .status
-                    .get(selected)
-                    .is_some_and(|(_, ignored)| *ignored)
-            })
-        {
-            // 当前行被忽略过滤隐藏时迁移到下一个可见表亲条目。
-            let hidden = runtime.tree.selected().cloned();
-            let index = hidden.as_ref().and_then(|hidden| {
-                runtime
-                    .tree
-                    .visible_rows()
-                    .iter()
-                    .position(|row| &row.path == hidden)
-            });
-            let visible = runtime
-                .tree
-                .visible_rows()
-                .into_iter()
-                .filter(|row| {
-                    runtime.show_ignored
-                        || !runtime
-                            .status
-                            .get(&row.path)
-                            .is_some_and(|(_, ignored)| *ignored)
-                })
-                .map(|row| row.path)
-                .collect::<Vec<_>>();
-            if let Some(index) = index
-                && !visible.is_empty()
-            {
-                let target = visible.get(index.min(visible.len() - 1)).cloned();
-                if let Some(target) = target {
-                    let _ = runtime.tree.select(&target);
-                }
-            }
-        }
         cx.notify();
     }
 
@@ -1125,10 +1086,11 @@ impl SideView {
             .and_then(|runtime| runtime.status.get(path).map(|(label, _)| *label))
     }
 
-    pub(super) fn explorer_show_ignored(&self) -> bool {
+    #[cfg(all(test, feature = "gpui-test-support"))]
+    pub(super) fn explorer_is_ignored_for_test(&self, path: &CanonicalPath) -> bool {
         self.explorer
             .as_ref()
-            .is_some_and(|runtime| runtime.show_ignored)
+            .is_some_and(|runtime| path_is_ignored(&runtime.status, path))
     }
 
     pub(super) fn explorer_multi_selection(&self) -> Option<&BTreeSet<CanonicalPath>> {
@@ -1646,6 +1608,37 @@ impl SideView {
                 });
             });
         });
+    }
+}
+
+#[cfg(test)]
+mod explorer_ignored_tests {
+    use super::*;
+
+    /// 忽略目录的后代继承忽略状态；自身非忽略状态优先，兄弟前缀不误伤。
+    #[test]
+    fn ignored_status_marks_directory_descendants_and_respects_own_status() {
+        let root = CanonicalPath::new("C:/repo").unwrap();
+        let build = CanonicalPath::new("C:/repo/build").unwrap();
+        let nested = CanonicalPath::new("C:/repo/build/sub/file.txt").unwrap();
+        let sibling = CanonicalPath::new("C:/repo/build2/file.txt").unwrap();
+        let tracked = CanonicalPath::new("C:/repo/build/tracked.txt").unwrap();
+        let ignored_file = CanonicalPath::new("C:/repo/ignored.txt").unwrap();
+        let status = std::collections::BTreeMap::from([
+            (build.clone(), ('I', true)),
+            (tracked.clone(), ('M', false)),
+            (ignored_file.clone(), ('I', true)),
+        ]);
+
+        assert!(path_is_ignored(&status, &build));
+        assert!(path_is_ignored(&status, &nested));
+        assert!(path_is_ignored(&status, &ignored_file));
+        assert!(!path_is_ignored(&status, &sibling));
+        assert!(
+            !path_is_ignored(&status, &tracked),
+            "自身非忽略条目覆盖祖先忽略继承"
+        );
+        assert!(!path_is_ignored(&status, &root));
     }
 }
 

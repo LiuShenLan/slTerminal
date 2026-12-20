@@ -134,10 +134,6 @@ mod i18n_tests {
             assert!(!git_show.contains('{'));
             assert!(!language.text(Message::PanelSettings).is_empty());
 
-            assert_ne!(
-                language.text(Message::ExplorerShowIgnoredOn),
-                language.text(Message::ExplorerShowIgnoredOff)
-            );
             for message in [
                 Message::ExplorerEmpty,
                 Message::ExplorerErrorRootUnavailable,

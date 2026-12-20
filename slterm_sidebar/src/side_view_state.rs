@@ -298,7 +298,6 @@ fn repair_explorer(object: &Map<String, Value>) -> Value {
                 "expanded": expanded,
                 "current_row": current_row,
                 "scroll": repair_scroll(project),
-                "show_ignored": repair_bool(project, "show_ignored"),
             }));
         }
     }
@@ -638,7 +637,6 @@ pub struct ExplorerProjectState {
     #[serde(deserialize_with = "deserialize_required_option")]
     current_row: Option<SideViewPath>,
     scroll: f64,
-    show_ignored: bool,
 }
 
 impl ExplorerProjectState {
@@ -648,7 +646,6 @@ impl ExplorerProjectState {
             expanded: Vec::new(),
             current_row: None,
             scroll: 0.0,
-            show_ignored: false,
         }
     }
 
@@ -662,10 +659,6 @@ impl ExplorerProjectState {
 
     pub fn scroll(&self) -> f64 {
         self.scroll
-    }
-
-    pub fn show_ignored(&self) -> bool {
-        self.show_ignored
     }
 
     /// 展开集合是树快照；重复路径按最后一次状态去重并保持有序。
@@ -682,10 +675,6 @@ impl ExplorerProjectState {
 
     pub fn set_scroll(&mut self, scroll: f64) {
         self.scroll = scroll;
-    }
-
-    pub fn set_show_ignored(&mut self, show_ignored: bool) {
-        self.show_ignored = show_ignored;
     }
 }
 

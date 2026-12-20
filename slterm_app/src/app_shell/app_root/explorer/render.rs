@@ -34,20 +34,13 @@ pub(crate) fn render_explorer(
         return no_ready_root_element(slterm_workspace::SideViewId::Explorer, cx);
     };
     let root = runtime.tree.root_path().clone();
-    let show_ignored_now = runtime.show_ignored;
     let status = runtime.status.clone();
     let filter_active = runtime.filter_active();
     let index_building = runtime.filter_index_building();
     let index_failed = runtime.filter_index_failed();
     let index_truncated = runtime.filter_index_truncated();
     let filter_input = runtime.filter_input.clone();
-    let rows = runtime
-        .ui_rows()
-        .into_iter()
-        .filter(|row| {
-            show_ignored_now || !status.get(&row.path).is_some_and(|(_, ignored)| *ignored)
-        })
-        .collect::<Vec<_>>();
+    let rows = runtime.ui_rows();
     let error = runtime.error;
     let notice = runtime.notice;
     let inline_target = runtime
@@ -72,7 +65,6 @@ pub(crate) fn render_explorer(
                 .unwrap_or(0)
         }
     });
-    let show_ignored = runtime.show_ignored;
     let status_label = runtime.repo_root.as_ref().map(|_| {
         language.format(
             Message::SidebarExplorerChanges,
@@ -238,7 +230,11 @@ pub(crate) fn render_explorer(
         } else {
             format!("{}{marker}", row.name)
         };
-        let status_char = status.get(&row.path).map(|(label, _)| *label);
+        let ignored = path_is_ignored(&status, &row.path);
+        let status_char = status
+            .get(&row.path)
+            .map(|(label, _)| *label)
+            .filter(|label| *label != 'I');
         let indent = 8.0 + row.depth as f32 * 12.0;
         let selector = format!("explorer-row-{relative}");
         let editing = inline_target.as_ref() == Some(&row.path);
@@ -246,10 +242,10 @@ pub(crate) fn render_explorer(
         let path = row.path.clone();
         let menu_path = path.clone();
         let tooltip_path = path.as_path().to_string_lossy().replace('\\', "/");
-        let text_color = if selected {
-            cx.theme().foreground
-        } else {
+        let text_color = if ignored {
             cx.theme().muted_foreground
+        } else {
+            cx.theme().foreground
         };
         let selection = cx.theme().sidebar_selected_bg();
         let editing_input = editing.then(|| inline_input.clone()).flatten();
@@ -360,10 +356,6 @@ pub(crate) fn render_explorer(
                     cx.theme().warning,
                     Some(Message::SidebarExplorerStatusRenamed),
                 ),
-                'I' => (
-                    cx.theme().muted_foreground,
-                    Some(Message::SidebarExplorerStatusIgnored),
-                ),
                 _ => (cx.theme().muted_foreground, None),
             };
             let status_text = message.map(|message| language.text(message).to_owned());
@@ -473,27 +465,6 @@ pub(crate) fn render_explorer(
             )
             .child("+"),
     );
-    header = header.child(
-        div()
-            .id("explorer-show-ignored")
-            .flex_none()
-            .cursor_pointer()
-            .debug_selector(|| "explorer-show-ignored".to_owned())
-            .text_color(cx.theme().muted_foreground)
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|view, _, _, cx| {
-                    let next = !view.explorer_show_ignored();
-                    view.explorer_set_show_ignored(next, cx);
-                }),
-            )
-            .child(if show_ignored {
-                language.text(Message::ExplorerShowIgnoredOn)
-            } else {
-                language.text(Message::ExplorerShowIgnoredOff)
-            }),
-    );
-
     let mut panel = div()
         .id("explorer-panel")
         .relative()

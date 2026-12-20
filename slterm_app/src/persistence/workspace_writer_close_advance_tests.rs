@@ -183,15 +183,13 @@ fn explorer_state() -> ViewState {
                     "project_id": PROJECT_A,
                     "expanded": ["src"],
                     "current_row": "src/main.rs",
-                    "scroll": 24.0,
-                    "show_ignored": true
+                    "scroll": 24.0
                 },
                 {
                     "project_id": PROJECT_B,
                     "expanded": ["docs"],
                     "current_row": null,
-                    "scroll": 48.0,
-                    "show_ignored": false
+                    "scroll": 48.0
                 }
             ]
         }),

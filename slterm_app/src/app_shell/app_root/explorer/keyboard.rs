@@ -9,18 +9,7 @@ use super::{EXPLORER_ROW_HEIGHT_PX, ExplorerRuntime};
 impl SideView {
     /// 可见行按渲染过滤后的稳定顺序；键盘导航与画面一致。
     fn explorer_navigation_paths(runtime: &ExplorerRuntime) -> Vec<CanonicalPath> {
-        runtime
-            .ui_rows()
-            .into_iter()
-            .filter(|row| {
-                runtime.show_ignored
-                    || !runtime
-                        .status
-                        .get(&row.path)
-                        .is_some_and(|(_, ignored)| *ignored)
-            })
-            .map(|row| row.path)
-            .collect()
+        runtime.ui_rows().into_iter().map(|row| row.path).collect()
     }
 
     /// 选中指定可见行并滚入视野；失败不改选中。

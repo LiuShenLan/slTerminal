@@ -4,7 +4,7 @@ use gpui::{Focusable as _, px};
 
 use super::*;
 
-fn open_explorer(
+pub(super) fn open_explorer(
     root: &Entity<AppRoot>,
     window: &mut VisualTestContext,
     cx: &TestAppContext,
@@ -54,8 +54,8 @@ fn explorer_header_exposes_filter_input(cx: &mut TestAppContext) {
         "文件浏览器顶部必须提供过滤入口"
     );
     assert!(
-        window.debug_bounds("explorer-show-ignored").is_some(),
-        "头部忽略开关必须保留"
+        window.debug_bounds("explorer-show-ignored").is_none(),
+        "已忽略条目始终显示，头部不得再提供忽略开关"
     );
 }
 
@@ -352,7 +352,6 @@ fn explorer_view_state_restore(cx: &mut TestAppContext) {
     window.update(|_, cx| {
         explorer.update(cx, |view, cx| {
             view.explorer_select_at(&note, cx);
-            view.explorer_set_show_ignored(true, cx);
             let handle = view.explorer_scroll_handle().unwrap();
             // GPUI 向下滚动 offset 为负值。
             handle.set_offset(gpui::point(gpui::px(0.0), gpui::px(-40.0)));
@@ -391,12 +390,17 @@ fn explorer_view_state_restore(cx: &mut TestAppContext) {
         Some(40.0),
         "关闭检查点必须写入当前滚动"
     );
+    assert!(
+        stored.state.state()["projects"][0]
+            .get("show_ignored")
+            .is_none(),
+        "退休的 show_ignored 字段不得写入 ViewState"
+    );
     let explorer = open_explorer(&root, &mut window, cx);
     window.run_until_parked();
     explorer.read_with(cx, |view, _| {
         assert!(view.explorer_is_expanded(&docs), "展开目录必须恢复");
         assert_eq!(view.explorer_selected(), Some(&note), "当前行必须恢复");
-        assert!(view.explorer_show_ignored(), "忽略开关必须恢复");
         assert!(
             (-view.explorer_scroll_handle().unwrap().offset().y.as_f32() - 40.0).abs() < 1.0,
             "滚动位置必须恢复"
@@ -442,7 +446,6 @@ fn explorer_view_state_restore(cx: &mut TestAppContext) {
             Some(&note),
             "重启后当前行必须恢复"
         );
-        assert!(view.explorer_show_ignored());
         assert!((-view.explorer_scroll_handle().unwrap().offset().y.as_f32() - 40.0).abs() < 1.0);
     });
 }
@@ -764,7 +767,7 @@ fn execute_file_operations_directly(
     });
 }
 
-fn wait_explorer(window: &mut VisualTestContext) {
+pub(super) fn wait_explorer(window: &mut VisualTestContext) {
     for _ in 0..20 {
         window.run_until_parked();
         draw_frame(window);
@@ -1523,45 +1526,89 @@ fn explorer_menu_copy_paste_uses_the_shared_service(cx: &mut TestAppContext) {
     );
 }
 
-/// Git 状态字母与忽略开关必须消费真实状态投影。
+/// Git 状态字母与已忽略条目必须消费真实状态投影：始终显示、无 I 徽标、忽略目录后代继承。
 #[gpui::test]
-fn explorer_git_status_and_ignored_filter_are_rendered(cx: &mut TestAppContext) {
+fn explorer_git_status_and_ignored_entries_are_rendered(cx: &mut TestAppContext) {
     let (_temp, repository, _binding) = super::gitshow::repository();
-    std::fs::write(repository.join(".gitignore"), "ignored.txt\n").unwrap();
+    std::fs::write(repository.join(".gitignore"), "ignored.txt\nbuild/\n").unwrap();
     super::gitshow::git(&repository, &["add", "--", ".gitignore"]);
     super::gitshow::git(&repository, &["commit", "--quiet", "-m", "ignore"]);
     std::fs::write(repository.join("ignored.txt"), "ignored\n").unwrap();
     std::fs::write(repository.join("first.txt"), "changed\n").unwrap();
-    let modified =
-        CanonicalPath::new(dunce::canonicalize(repository.join("first.txt")).unwrap()).unwrap();
-    let ignored =
-        CanonicalPath::new(dunce::canonicalize(repository.join("ignored.txt")).unwrap()).unwrap();
+    std::fs::create_dir_all(repository.join("build")).unwrap();
+    std::fs::write(repository.join("build").join("nested.txt"), "nested\n").unwrap();
+    let canonical =
+        |path: std::path::PathBuf| CanonicalPath::new(dunce::canonicalize(path).unwrap()).unwrap();
+    let modified = canonical(repository.join("first.txt"));
+    let ignored = canonical(repository.join("ignored.txt"));
+    let ignored_dir = canonical(repository.join("build"));
+    let nested = canonical(repository.join("build").join("nested.txt"));
     let (root, mut window, _) = open_root(cx);
     add_project(&root, &mut window, PROJECT_A, repository.to_str().unwrap());
     let explorer = open_explorer(&root, &mut window, cx);
     wait_explorer(&mut window);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
+    loop {
+        let ready = explorer.read_with(cx, |view, _| {
+            view.explorer_is_ignored_for_test(&ignored_dir)
+        });
+        if ready {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "Explorer 必须消费 Git 忽略状态"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(25));
+        wait_explorer(&mut window);
+    }
     explorer.read_with(cx, |view, _| {
         assert_eq!(
             view.explorer_status_char_for_test(&modified),
             Some('M'),
             "修改行必须显示 Git 状态字母"
         );
-        assert_eq!(view.explorer_status_char_for_test(&ignored), Some('I'));
+        assert!(view.explorer_is_ignored_for_test(&ignored));
+        assert!(view.explorer_is_ignored_for_test(&ignored_dir));
+        assert!(
+            view.explorer_is_ignored_for_test(&nested),
+            "忽略目录的后代必须继承忽略状态"
+        );
+        assert!(!view.explorer_is_ignored_for_test(&modified));
     });
+    draw_frame(&mut window);
     assert!(
-        window.debug_bounds("explorer-row-ignored.txt").is_none(),
-        "忽略开关关闭时必须隐藏忽略条目"
+        window.debug_bounds("explorer-row-ignored.txt").is_some(),
+        "已忽略条目必须始终显示"
+    );
+    assert!(
+        window.debug_bounds("explorer-show-ignored").is_none(),
+        "不得再提供忽略开关"
+    );
+    assert!(
+        window.debug_bounds("explorer-status-I").is_none(),
+        "已忽略条目不得再渲染 I 字母徽标"
     );
     assert!(
         window.debug_bounds("explorer-status-M").is_some(),
-        "Git 状态字母必须真实渲染"
+        "其他 Git 状态字母必须继续渲染"
     );
-    click_visible(&mut window, "explorer-show-ignored");
-    wait_explorer(&mut window);
-    assert!(
-        window.debug_bounds("explorer-row-ignored.txt").is_some(),
-        "打开忽略开关后必须显示忽略条目"
-    );
+    click_visible(&mut window, "explorer-row-build");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
+    loop {
+        wait_explorer(&mut window);
+        if window
+            .debug_bounds("explorer-row-build/nested.txt")
+            .is_some()
+        {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "已忽略目录必须可展开并显示后代"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
 }
 
 /// 文件树键盘入口经统一目录动作派发：F2 从前端键位打开内联重命名。
@@ -1730,188 +1777,6 @@ fn explorer_no_ready_root_offers_navigation_and_refresh(cx: &mut TestAppContext)
         window.debug_bounds("nav-panel").is_some(),
         "去导航入口必须打开导航视图"
     );
-}
-
-/// Explorer 过滤走有界后台索引：深层文件可命中，祖先自动展开；Esc 清空。
-#[gpui::test]
-fn explorer_filter_index_finds_nested_files_and_keeps_ancestors(cx: &mut TestAppContext) {
-    let temp = tempfile::tempdir().unwrap();
-    let project = temp.path().join("filter-project");
-    std::fs::create_dir_all(project.join("src").join("nested")).unwrap();
-    std::fs::create_dir_all(project.join("docs")).unwrap();
-    std::fs::write(project.join("src").join("nested").join("deep.txt"), "deep").unwrap();
-    std::fs::write(project.join("docs").join("readme.md"), "docs").unwrap();
-    std::fs::write(project.join("other.txt"), "other").unwrap();
-    let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, project.to_str().unwrap());
-    let explorer = open_explorer(&root, &mut window, cx);
-    wait_explorer(&mut window);
-
-    window.update(|_, cx| {
-        explorer.update(cx, |view, cx| view.explorer_set_filter("deep.txt", cx));
-    });
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
-    loop {
-        window.run_until_parked();
-        draw_frame(&mut window);
-        if window
-            .debug_bounds("explorer-row-src/nested/deep.txt")
-            .is_some()
-        {
-            break;
-        }
-        assert!(
-            std::time::Instant::now() < deadline,
-            "过滤索引必须找到未展开目录中的深层文件"
-        );
-        std::thread::sleep(std::time::Duration::from_millis(25));
-    }
-    assert!(
-        window.debug_bounds("explorer-row-src").is_some(),
-        "命中文件必须保留祖先目录"
-    );
-    assert!(
-        window.debug_bounds("explorer-row-src/nested").is_some(),
-        "命中文件必须保留全部祖先"
-    );
-    assert!(
-        window.debug_bounds("explorer-row-other.txt").is_none(),
-        "未命中文件不得显示"
-    );
-    assert!(
-        window.debug_bounds("explorer-row-docs").is_none(),
-        "未命中目录不得显示"
-    );
-    assert!(
-        window.debug_bounds("explorer-filter-empty").is_none(),
-        "有命中时不得显示无匹配空态"
-    );
-
-    assert!(
-        window.debug_bounds("explorer-filter-input").is_some(),
-        "过滤入口必须可见"
-    );
-    window.update(|window, cx| {
-        if let Some(handle) = explorer.read(cx).focus_handle.clone() {
-            window.focus(&handle, cx);
-        }
-    });
-    window.simulate_keystrokes("escape");
-    window.run_until_parked();
-    draw_frame(&mut window);
-    assert!(
-        window.debug_bounds("explorer-row-other.txt").is_some(),
-        "清空过滤后普通树行必须恢复"
-    );
-    assert!(
-        window
-            .debug_bounds("explorer-row-src/nested/deep.txt")
-            .is_none(),
-        "清空过滤后折叠子树不得继续展开显示"
-    );
-}
-
-/// 过滤无结果使用 typed 无匹配空态；构建失败提供重试入口。
-#[gpui::test]
-fn explorer_filter_no_match_uses_typed_empty_state(cx: &mut TestAppContext) {
-    let temp = tempfile::tempdir().unwrap();
-    let project = temp.path().join("empty-filter-project");
-    std::fs::create_dir_all(project.join("src")).unwrap();
-    std::fs::write(project.join("src").join("lib.rs"), "fn main() {}").unwrap();
-    let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, project.to_str().unwrap());
-    let explorer = open_explorer(&root, &mut window, cx);
-    wait_explorer(&mut window);
-
-    window.update(|_, cx| {
-        explorer.update(cx, |view, cx| view.explorer_set_filter("zzz-no-match", cx));
-    });
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
-    loop {
-        window.run_until_parked();
-        draw_frame(&mut window);
-        if window.debug_bounds("explorer-filter-empty").is_some() {
-            break;
-        }
-        assert!(
-            std::time::Instant::now() < deadline,
-            "无命中必须显示 typed 无匹配空态"
-        );
-        std::thread::sleep(std::time::Duration::from_millis(25));
-    }
-    assert!(
-        window.debug_bounds("explorer-empty").is_none(),
-        "过滤无结果不得显示空目录文案"
-    );
-    assert!(
-        window.debug_bounds("explorer-index-loading").is_none(),
-        "索引完成后不得残留加载态"
-    );
-    assert!(
-        window.debug_bounds("explorer-filter-clear").is_some(),
-        "无匹配必须提供清除过滤动作"
-    );
-}
-
-/// 过滤索引构建失败显示错误与重试；重试成功后回到同一查询的无匹配态。
-#[gpui::test]
-fn explorer_filter_index_failure_offers_retry(cx: &mut TestAppContext) {
-    let temp = tempfile::tempdir().unwrap();
-    let project = temp.path().join("index-failure");
-    std::fs::create_dir_all(&project).unwrap();
-    std::fs::write(project.join("only.txt"), "body").unwrap();
-    let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, project.to_str().unwrap());
-    let explorer = open_explorer(&root, &mut window, cx);
-    wait_explorer(&mut window);
-    window.update(|_, cx| {
-        explorer.update(cx, |view, cx| view.explorer_set_filter("zzz", cx));
-    });
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
-    loop {
-        window.run_until_parked();
-        draw_frame(&mut window);
-        if window.debug_bounds("explorer-filter-empty").is_some() {
-            break;
-        }
-        assert!(std::time::Instant::now() < deadline, "无匹配索引必须先建立");
-        std::thread::sleep(std::time::Duration::from_millis(25));
-    }
-
-    window.update(|_, cx| {
-        explorer.update(cx, |view, cx| {
-            view.explorer_inject_filter_index_failure_for_test(cx);
-        });
-    });
-    draw_frame(&mut window);
-    assert!(
-        window.debug_bounds("explorer-index-error").is_some(),
-        "索引失败必须显示错误态"
-    );
-    assert!(
-        window.debug_bounds("explorer-index-retry").is_some(),
-        "索引失败必须提供重试"
-    );
-    assert!(
-        window.debug_bounds("explorer-filter-empty").is_none(),
-        "索引失败不得伪装成无匹配"
-    );
-
-    let retry = window.debug_bounds("explorer-index-retry").unwrap();
-    window.simulate_click(retry.center(), Modifiers::default());
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
-    loop {
-        window.run_until_parked();
-        draw_frame(&mut window);
-        if window.debug_bounds("explorer-filter-empty").is_some() {
-            break;
-        }
-        assert!(
-            std::time::Instant::now() < deadline,
-            "重试必须重建索引并回到无匹配空态"
-        );
-        std::thread::sleep(std::time::Duration::from_millis(25));
-    }
 }
 
 /// 根读取失败时同样显示带动作的统一空态，而不是一行错误文本。

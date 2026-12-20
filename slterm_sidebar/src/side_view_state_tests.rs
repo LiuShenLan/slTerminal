@@ -63,8 +63,7 @@ fn explorer_state() -> Value {
             "project_id": PROJECT_A,
             "expanded": ["src/net", "docs", "src"],
             "current_row": "src/main.rs",
-            "scroll": 48.0,
-            "show_ignored": true
+            "scroll": 48.0
         }]
     })
 }
@@ -635,7 +634,6 @@ fn explorer_state_typed_edits_roundtrip_through_the_schema() {
     ]);
     project.set_current_row(Some(SideViewPath::new("src/main.rs".to_owned()).unwrap()));
     project.set_scroll(24.0);
-    project.set_show_ignored(true);
     assert_eq!(explorer.project_mut(project_a).scroll(), 24.0);
 
     let state = SideViewState::Explorer(explorer);
@@ -650,7 +648,10 @@ fn explorer_state_typed_edits_roundtrip_through_the_schema() {
     assert_eq!(projects[0]["expanded"], json!(["docs", "src"]));
     assert_eq!(projects[0]["current_row"], json!("src/main.rs"));
     assert_eq!(projects[0]["scroll"], json!(24.0));
-    assert_eq!(projects[0]["show_ignored"], json!(true));
+    assert!(
+        projects[0].get("show_ignored").is_none(),
+        "退休字段不得进入持久状态"
+    );
     assert_eq!(projects[1]["project_id"], json!(PROJECT_B));
     assert_eq!(projects[1]["scroll"], json!(12.0));
 
@@ -666,7 +667,6 @@ fn explorer_state_typed_edits_roundtrip_through_the_schema() {
     assert_eq!(expanded, ["docs", "src"]);
     assert_eq!(project.current_row().unwrap().as_str(), "src/main.rs");
     assert_eq!(project.scroll(), 24.0);
-    assert!(project.show_ignored());
 }
 
 /// Commit 持久展示参数可经强类型 API 读写并原样往返。
@@ -839,10 +839,9 @@ fn explorer_repair_drops_invalid_expanded_and_current_row_entries() {
                     "expanded": ["src", "../escape", "src", "", "docs"],
                     "current_row": "../escape",
                     "scroll": 12.0,
-                    "show_ignored": true,
                     "unknown": 1
                 }},
-                {{"project_id": "bad", "expanded": [], "current_row": null, "scroll": 0.0, "show_ignored": false}}
+                {{"project_id": "bad", "expanded": [], "current_row": null, "scroll": 0.0}}
             ],
             "extra": true
         }}"#

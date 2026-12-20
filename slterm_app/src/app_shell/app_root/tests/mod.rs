@@ -19,6 +19,7 @@ mod diff;
 mod divider;
 mod documents;
 mod explorer;
+mod explorer_filter;
 mod gitshow;
 mod handover;
 mod harness;
