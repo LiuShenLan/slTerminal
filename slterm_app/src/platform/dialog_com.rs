@@ -6,8 +6,10 @@
 use std::io;
 
 use windows::Win32::Foundation::{ERROR_CANCELLED, RPC_E_CHANGED_MODE};
-use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize};
-use windows::core::HRESULT;
+use windows::Win32::System::Com::{
+    COINIT_APARTMENTTHREADED, CoInitializeEx, CoTaskMemFree, CoUninitialize,
+};
+use windows::core::{HRESULT, PWSTR};
 
 /// 后台线程 STA：对话框要求单线程单元；退出时只释放本线程的初始化。
 pub(super) struct ComApartment(bool);
@@ -33,6 +35,32 @@ impl Drop for ComApartment {
             unsafe {
                 CoUninitialize();
             }
+        }
+    }
+}
+
+/// COM 任务内存字符串守卫：无论转换成功与否，Drop 都释放系统分配的缓冲。
+pub(super) struct CoTaskString(PWSTR);
+
+impl CoTaskString {
+    pub(super) fn new(value: PWSTR) -> Self {
+        Self(value)
+    }
+
+    pub(super) fn to_string(&self) -> Result<String, std::string::FromUtf16Error> {
+        if self.0.0.is_null() {
+            return String::from_utf16(&[0xD800]);
+        }
+        // SAFETY: 指针来自 COM 分配且以 NUL 结尾，生命周期由本守卫持有。
+        unsafe { self.0.to_string() }
+    }
+}
+
+impl Drop for CoTaskString {
+    fn drop(&mut self) {
+        if !self.0.0.is_null() {
+            // SAFETY: 指针来自 COM 任务分配器且仅由本守卫释放一次。
+            unsafe { CoTaskMemFree(Some(self.0.0 as *const _)) };
         }
     }
 }
@@ -63,5 +91,31 @@ mod tests {
         let error = com_error(HRESULT(0x8000_4005u32 as i32), "打开目录对话框");
         assert!(error.to_string().starts_with("打开目录对话框失败"));
         assert!(!error.to_string().contains("D:/"));
+    }
+
+    #[test]
+    fn task_string_guard_releases_invalid_unicode_results() {
+        use windows::Win32::System::Com::CoTaskMemAlloc;
+
+        // SAFETY: 分配器返回的内存足以放下 3 个 UTF-16 码元；写入后交给守卫释放。
+        let raw = unsafe { CoTaskMemAlloc(6) } as *mut u16;
+        assert!(!raw.is_null());
+        unsafe {
+            raw.write(0xD800);
+            raw.add(1).write(0x007D);
+            raw.add(2).write(0);
+        }
+        let guard = CoTaskString::new(PWSTR(raw));
+        assert!(guard.to_string().is_err());
+        drop(guard);
+        // SAFETY: 同样验证有效路径在守卫 Drop 前可正常读取，并由守卫释放。
+        let raw = unsafe { CoTaskMemAlloc(4) } as *mut u16;
+        assert!(!raw.is_null());
+        unsafe {
+            raw.write(u16::from(b'x'));
+            raw.add(1).write(0);
+        }
+        let guard = CoTaskString::new(PWSTR(raw));
+        assert_eq!(guard.to_string().unwrap(), "x");
     }
 }

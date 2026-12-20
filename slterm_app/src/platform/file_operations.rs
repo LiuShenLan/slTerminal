@@ -459,6 +459,15 @@ fn copy_directory(from: &Path, to: &Path) -> io::Result<()> {
         ));
     }
     create_directory(to)?;
+    let result = copy_directory_contents(from, to);
+    if result.is_err() {
+        // 目录复制失败不得留下半成品根目标；只回滚本次新建的目标树。
+        let _ = std::fs::remove_dir_all(to);
+    }
+    result
+}
+
+fn copy_directory_contents(from: &Path, to: &Path) -> io::Result<()> {
     let mut pending = vec![(from.to_path_buf(), to.to_path_buf())];
     while let Some((source, target)) = pending.pop() {
         for entry in std::fs::read_dir(source)? {
@@ -755,6 +764,38 @@ mod file_operations_tests {
             std::fs::read(outside.join("secret.txt")).unwrap(),
             b"outside"
         );
+    }
+
+    #[test]
+    fn directory_copy_failure_rolls_back_the_partial_target() {
+        use std::os::windows::fs::OpenOptionsExt as _;
+
+        let directory = tempfile::tempdir().unwrap();
+        let source = directory.path().join("source");
+        std::fs::create_dir(&source).unwrap();
+        std::fs::write(source.join("a.txt"), b"first").unwrap();
+        std::fs::write(source.join("b.txt"), b"second").unwrap();
+        let locked = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(source.join("b.txt"))
+            .unwrap();
+        let target = directory.path().join("target");
+
+        assert!(
+            copy_path(&source, &target).is_err(),
+            "共享冲突必须使目录复制失败"
+        );
+        assert!(
+            !target.exists(),
+            "失败后不得留下半成品目标目录: {:?}",
+            std::fs::read_dir(&target).map(|entries| entries
+                .map(|entry| entry.unwrap().file_name())
+                .collect::<Vec<_>>())
+        );
+        drop(locked);
+        copy_path(&source, &target).expect("释放冲突后复制必须成功");
+        assert_eq!(std::fs::read(target.join("b.txt")).unwrap(), b"second");
     }
 
     #[test]

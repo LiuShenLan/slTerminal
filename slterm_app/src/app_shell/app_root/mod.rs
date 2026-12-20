@@ -39,6 +39,7 @@ pub(crate) mod keybind_config;
 pub(crate) mod keymap;
 mod language_selector;
 mod layout;
+mod local_environment;
 mod markdown_links;
 mod menu;
 mod menu_shortcuts;

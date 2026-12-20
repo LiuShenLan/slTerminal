@@ -645,3 +645,15 @@ fn install_scheduled_failure_releases_reservation_and_records_failure() {
         crate::update_download::DownloadStatus::InstallFailed(_)
     ));
 }
+
+/// 计划文件是 UTF-8 JSON：非 Unicode 路径必须在任何副作用前明确拒绝。
+#[test]
+fn handoff_rejects_non_unicode_plan_paths_before_side_effects() {
+    use std::ffi::OsString;
+    use std::os::windows::ffi::OsStringExt as _;
+
+    let path = PathBuf::from(OsString::from_wide(&[0xD800, 0x0061]));
+    let error = require_unicode_path(&path, "本地数据根").unwrap_err();
+    assert!(error.contains("Unicode"));
+    assert!(require_unicode_path(Path::new("C:/slterm"), "本地数据根").is_ok());
+}

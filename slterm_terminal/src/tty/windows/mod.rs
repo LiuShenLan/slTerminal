@@ -24,7 +24,10 @@ mod spawn;
 use blocking::{UnblockedReader, UnblockedWriter};
 use conpty::Conpty as Backend;
 pub use conpty::{ConptyStatus, conpty_status};
-pub use environment::{Environment, refresh_environment};
+pub use environment::{
+    Environment, EnvironmentSnapshot, read_environment_snapshot, refresh_environment,
+    refresh_environment_from_snapshot,
+};
 use miow::pipe::{AnonRead, AnonWrite};
 use polling::{Event, Poller};
 pub use process_tree::{conpty_cursor_probe, has_live_descendant_processes};

@@ -17,16 +17,49 @@ use std::path::{Path, PathBuf};
 use std::process::Child;
 
 /// 规范化路径并去掉 Windows 的 `\\?\` 扩展前缀(统一比较形态)。
+///
+/// 前缀剥离基于原始 UTF-16 码元，不做有损 UTF-8 转换。
 pub(crate) fn canonical(path: &Path) -> io::Result<PathBuf> {
     let path = std::fs::canonicalize(path)?;
-    let text = path.to_string_lossy();
-    if let Some(unc) = text.strip_prefix(r"\\?\UNC\") {
-        return Ok(PathBuf::from(format!(r"\\{unc}")));
+    Ok(strip_verbatim_prefix(&path))
+}
+
+fn strip_verbatim_prefix(path: &Path) -> PathBuf {
+    use std::ffi::OsString;
+    use std::os::windows::ffi::{OsStrExt as _, OsStringExt as _};
+
+    let units: Vec<u16> = path.as_os_str().encode_wide().collect();
+    if units.len() < 4
+        || units[..4]
+            != [
+                u16::from(b'\\'),
+                u16::from(b'\\'),
+                u16::from(b'?'),
+                u16::from(b'\\'),
+            ]
+    {
+        return path.to_path_buf();
     }
-    if let Some(local) = text.strip_prefix(r"\\?\") {
-        return Ok(PathBuf::from(local));
+    let rest = &units[4..];
+    let is_unc = rest.len() >= 4
+        && ascii_lower_u16(rest[0]) == u16::from(b'u')
+        && ascii_lower_u16(rest[1]) == u16::from(b'n')
+        && ascii_lower_u16(rest[2]) == u16::from(b'c')
+        && rest[3] == u16::from(b'\\');
+    if is_unc {
+        let mut output = vec![u16::from(b'\\'), u16::from(b'\\')];
+        output.extend_from_slice(&rest[4..]);
+        return PathBuf::from(OsString::from_wide(&output));
     }
-    Ok(path)
+    PathBuf::from(OsString::from_wide(rest))
+}
+
+fn ascii_lower_u16(unit: u16) -> u16 {
+    if (u16::from(b'A')..=u16::from(b'Z')).contains(&unit) {
+        unit + (u16::from(b'a') - u16::from(b'A'))
+    } else {
+        unit
+    }
 }
 
 /// 当前进程的原生创建时间(FILETIME 合并成 u64)。
@@ -130,9 +163,11 @@ pub(crate) fn spawn_prepared_helper(directory: &Path, plan: &Path) -> Result<Chi
 
 #[cfg(test)]
 mod update_installation_tests {
+    use std::path::PathBuf;
+
     use super::{
         canonical, current_process_created, current_process_created_at_ms, guard_base,
-        installation_directory,
+        installation_directory, strip_verbatim_prefix,
     };
 
     #[test]
@@ -163,6 +198,75 @@ mod update_installation_tests {
         let resolved = canonical(&file).unwrap();
         assert!(resolved.is_absolute());
         assert_eq!(resolved, canonical(&file).unwrap());
+    }
+
+    #[test]
+    fn canonical_preserves_non_unicode_component_without_loss() {
+        use std::ffi::OsString;
+        use std::os::windows::ffi::{OsStrExt as _, OsStringExt as _};
+
+        let root = tempfile::tempdir().unwrap();
+        let name = OsString::from_wide(&[0x0061, 0xD800, 0x0062]);
+        let file = root.path().join(&name);
+        std::fs::write(&file, b"x").expect("Windows NTFS 必须允许孤立代理项文件名");
+        let resolved = canonical(&file).unwrap();
+        assert_eq!(
+            resolved
+                .file_name()
+                .expect("保留文件名")
+                .encode_wide()
+                .collect::<Vec<_>>(),
+            name.encode_wide().collect::<Vec<_>>()
+        );
+        assert!(resolved.exists());
+    }
+
+    #[test]
+    fn verbatim_prefix_stripping_preserves_unpaired_surrogates_and_unc() {
+        use std::ffi::OsString;
+        use std::os::windows::ffi::{OsStrExt as _, OsStringExt as _};
+
+        let local = PathBuf::from(OsString::from_wide(&[
+            u16::from(b'\\'),
+            u16::from(b'\\'),
+            u16::from(b'?'),
+            u16::from(b'\\'),
+            u16::from(b'C'),
+            u16::from(b':'),
+            u16::from(b'\\'),
+            0xD800,
+            0x0061,
+        ]));
+        let stripped = strip_verbatim_prefix(&local);
+        let expected = OsString::from_wide(&[
+            u16::from(b'C'),
+            u16::from(b':'),
+            u16::from(b'\\'),
+            0xD800,
+            0x0061,
+        ]);
+        assert_eq!(
+            stripped.as_os_str().encode_wide().collect::<Vec<_>>(),
+            expected.encode_wide().collect::<Vec<_>>()
+        );
+
+        let unc = PathBuf::from(OsString::from_wide(&[
+            u16::from(b'\\'),
+            u16::from(b'\\'),
+            u16::from(b'?'),
+            u16::from(b'\\'),
+            u16::from(b'U'),
+            u16::from(b'N'),
+            u16::from(b'C'),
+            u16::from(b'\\'),
+            u16::from(b's'),
+            u16::from(b'h'),
+            u16::from(b'a'),
+            u16::from(b'r'),
+            u16::from(b'e'),
+        ]));
+        let stripped = strip_verbatim_prefix(&unc);
+        assert_eq!(stripped, PathBuf::from(r"\\share"));
     }
 
     #[test]

@@ -28,22 +28,43 @@ const PATH_VARIABLES: [&str; 3] = ["Path", "LibPath", "Os2LibPath"];
 
 static ENVIRONMENT_STATE: OnceLock<Mutex<EnvironmentState>> = OnceLock::new();
 
-/// 为新建的 Windows 终端重建子进程环境。
-///
-/// `options.env` 里的现有条目是 pane 专属覆盖，最后叠加到最新注册表快照上。
-pub fn refresh_environment(options: &mut Options) -> io::Result<()> {
+/// 注册表环境快照：在后台或 GPUI 创建前读取，之后只做内存合并。
+#[derive(Clone, Debug)]
+pub struct EnvironmentSnapshot {
+    snapshot: RegistrySnapshot,
+}
+
+/// 读取一次完整的系统/用户/会话环境快照（阻塞注册表 I/O，禁止在 GPUI 前台调用）。
+pub fn read_environment_snapshot() -> io::Result<EnvironmentSnapshot> {
+    Ok(EnvironmentSnapshot {
+        snapshot: RegistrySnapshot::read()?,
+    })
+}
+
+/// 用已读取的注册表快照为新建终端组装完整环境；不执行任何 I/O。
+pub fn refresh_environment_from_snapshot(
+    options: &mut Options,
+    snapshot: &EnvironmentSnapshot,
+) -> io::Result<()> {
     let state = ENVIRONMENT_STATE
         .get_or_init(|| Mutex::new(EnvironmentState::new(Environment::from_process())));
     let mut state = state
         .lock()
         .map_err(|_| io::Error::other("Windows environment refresh state is poisoned"))?;
-    let snapshot = RegistrySnapshot::read()?;
 
-    // 只有在注册表读取完整成功后才取走原覆盖项；失败时 pane 仍可沿用旧的继承模式。
+    // 只有在快照可用后立即取走原覆盖项；失败路径不改变 options。
     let overrides = std::mem::take(&mut options.env);
-    options.env = state.merge(snapshot, overrides);
+    options.env = state.merge(&snapshot.snapshot, overrides);
     options.env_is_complete = true;
     Ok(())
+}
+
+/// 为新建的 Windows 终端重建子进程环境（同步读取注册表；仅限后台/启动前）。
+///
+/// `options.env` 里的现有条目是 pane 专属覆盖，最后叠加到最新注册表快照上。
+pub fn refresh_environment(options: &mut Options) -> io::Result<()> {
+    let snapshot = read_environment_snapshot()?;
+    refresh_environment_from_snapshot(options, &snapshot)
 }
 
 /// Windows 子进程环境：名称按系统规则大小写不敏感，名称和值均保留原始 UTF-16。
@@ -201,7 +222,7 @@ impl EnvironmentState {
         }
     }
 
-    fn merge(&mut self, snapshot: RegistrySnapshot, overrides: Environment) -> Environment {
+    fn merge(&mut self, snapshot: &RegistrySnapshot, overrides: Environment) -> Environment {
         let current_keys = snapshot.keys();
         let mut environment = self.inherited.clone();
         let mut expansion_environment = self.inherited.clone();
@@ -221,12 +242,12 @@ impl EnvironmentState {
         for entry in final_plain_values.entries.values() {
             expansion_environment.insert(entry.name.clone(), entry.value.clone());
         }
-        for hive in snapshot.hives {
+        for hive in &snapshot.hives {
             apply_registry_hive(
                 &mut environment,
                 &mut expansion_environment,
                 &final_plain_values,
-                &hive,
+                hive,
             );
         }
         for entry in overrides.entries.into_values() {
@@ -238,6 +259,7 @@ impl EnvironmentState {
     }
 }
 
+#[derive(Clone, Debug)]
 struct RegistrySnapshot {
     hives: Vec<Vec<RegistryValue>>,
 }
@@ -545,10 +567,29 @@ mod tests {
     }
 
     #[test]
+    fn preloaded_snapshot_applies_without_registry_read() {
+        use crate::tty::Options;
+
+        let environment = EnvironmentSnapshot {
+            snapshot: snapshot(vec![vec![plain("SLTERM_SNAPSHOT_TEST", "value")]]),
+        };
+        let mut options = Options::default();
+        refresh_environment_from_snapshot(&mut options, &environment).unwrap();
+        assert!(options.env_is_complete);
+        assert_eq!(
+            options
+                .env
+                .get("SLTERM_SNAPSHOT_TEST")
+                .and_then(OsStr::to_str),
+            Some("value")
+        );
+    }
+
+    #[test]
     fn user_variables_override_machine_variables() {
         let mut state = EnvironmentState::new(Environment::default());
         let merged = state.merge(
-            snapshot(vec![
+            &snapshot(vec![
                 vec![plain("SDK", "machine")],
                 vec![plain("SDK", "user")],
             ]),
@@ -564,7 +605,7 @@ mod tests {
         let user = PATH_VARIABLES.map(|name| plain(name, "user"));
         let mut state = EnvironmentState::new(Environment::default());
         let merged = state.merge(
-            snapshot(vec![machine.to_vec(), user.to_vec()]),
+            &snapshot(vec![machine.to_vec(), user.to_vec()]),
             Environment::default(),
         );
 
@@ -581,7 +622,7 @@ mod tests {
     fn variable_names_are_case_insensitive() {
         let mut state = EnvironmentState::new(Environment::default());
         let merged = state.merge(
-            snapshot(vec![
+            &snapshot(vec![
                 vec![plain("MixedCase", "machine")],
                 vec![plain("mIXEDcASE", "user")],
             ]),
@@ -599,7 +640,7 @@ mod tests {
     fn expandable_values_see_plain_values_from_the_same_hive() {
         let mut state = EnvironmentState::new(Environment::default());
         let merged = state.merge(
-            snapshot(vec![vec![
+            &snapshot(vec![vec![
                 expanded("SDK", r"%ROOT%\sdk"),
                 plain("ROOT", r"C:\tools"),
             ]]),
@@ -627,7 +668,7 @@ mod tests {
         inherited.insert("USERPROFILE", &profile);
         let mut state = EnvironmentState::new(inherited);
         let merged = state.merge(
-            snapshot(vec![
+            &snapshot(vec![
                 Vec::new(),
                 vec![expanded("TEMP", &temp)],
                 vec![plain("USERPROFILE", &profile)],
@@ -645,7 +686,7 @@ mod tests {
     fn later_plain_value_still_overrides_an_earlier_expanded_value() {
         let mut state = EnvironmentState::new(environment(&[("ROOT", r"C:\base")]));
         let merged = state.merge(
-            snapshot(vec![
+            &snapshot(vec![
                 vec![expanded("PROFILE", r"%ROOT%\machine")],
                 vec![plain("PROFILE", r"C:\Users\test")],
             ]),
@@ -662,7 +703,7 @@ mod tests {
     fn path_stored_as_reg_sz_is_still_expanded() {
         let mut state = EnvironmentState::new(Environment::default());
         let merged = state.merge(
-            snapshot(vec![vec![
+            &snapshot(vec![vec![
                 plain("Path", r"%ROOT%\bin"),
                 plain("ROOT", r"C:\tools"),
             ]]),
@@ -682,7 +723,7 @@ mod tests {
             ("RemovedLater", "stale inherited value"),
         ]));
         let first = state.merge(
-            snapshot(vec![vec![plain("RemovedLater", "fresh")]]),
+            &snapshot(vec![vec![plain("RemovedLater", "fresh")]]),
             Environment::default(),
         );
         assert_eq!(
@@ -690,7 +731,7 @@ mod tests {
             Some("fresh")
         );
 
-        let second = state.merge(snapshot(vec![Vec::new()]), Environment::default());
+        let second = state.merge(&snapshot(vec![Vec::new()]), Environment::default());
         assert_eq!(second.get("RemovedLater"), None);
         assert_eq!(
             second.get("SESSION_ONLY").and_then(OsStr::to_str),
@@ -702,7 +743,7 @@ mod tests {
     fn pane_overrides_are_applied_after_the_registry_snapshot() {
         let mut state = EnvironmentState::new(Environment::default());
         let merged = state.merge(
-            snapshot(vec![vec![plain("PaneValue", "registry")]]),
+            &snapshot(vec![vec![plain("PaneValue", "registry")]]),
             environment(&[("pANEvALUE", "pane")]),
         );
 

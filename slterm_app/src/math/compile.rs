@@ -29,6 +29,10 @@ pub(super) fn brace_unbraced_fraction_arguments(source: &str) -> Option<String> 
     let mut changed = false;
 
     while offset < source.len() {
+        if source.as_bytes()[offset] == b'%' {
+            offset = super::validate::skip_comment(source, offset);
+            continue;
+        }
         if source.as_bytes()[offset] != b'\\' {
             offset += source[offset..].chars().next()?.len_utf8();
             continue;
@@ -47,7 +51,14 @@ pub(super) fn brace_unbraced_fraction_arguments(source: &str) -> Option<String> 
             &source[command_start..command_end],
             "frac" | "dfrac" | "tfrac"
         ) {
-            offset = command_end.max(offset + 1);
+            offset = if command_end == command_start {
+                source[command_end..]
+                    .chars()
+                    .next()
+                    .map_or(command_end, |character| command_end + character.len_utf8())
+            } else {
+                command_end
+            };
             continue;
         }
 
@@ -95,7 +106,12 @@ fn two_tex_arguments(source: &str, command_end: usize) -> Option<(TexArgument, T
 }
 
 fn tex_argument(source: &str, mut offset: usize) -> Option<(usize, usize, bool)> {
-    while let Some(character) = source[offset..].chars().next() {
+    loop {
+        let character = source[offset..].chars().next()?;
+        if character == '%' {
+            offset = super::validate::skip_comment(source, offset);
+            continue;
+        }
         if !character.is_whitespace() {
             break;
         }
@@ -127,21 +143,34 @@ fn tex_argument(source: &str, mut offset: usize) -> Option<(usize, usize, bool)>
 fn grouped_argument_end(source: &str, start: usize) -> Option<usize> {
     let mut depth = 0usize;
     let mut escaped = false;
-    for (relative, character) in source[start..].char_indices() {
+    let mut index = start;
+    while index < source.len() {
+        let character = source[index..].chars().next()?;
         if escaped {
             escaped = false;
+            index += character.len_utf8();
             continue;
         }
         match character {
-            '\\' => escaped = true,
-            '{' => depth += 1,
+            '\\' => {
+                escaped = true;
+                index += 1;
+            }
+            '%' => {
+                index = super::validate::skip_comment(source, index);
+            }
+            '{' => {
+                depth += 1;
+                index += 1;
+            }
             '}' => {
                 depth = depth.checked_sub(1)?;
                 if depth == 0 {
-                    return Some(start + relative + character.len_utf8());
+                    return Some(index + 1);
                 }
+                index += 1;
             }
-            _ => {}
+            _ => index += character.len_utf8(),
         }
     }
     None
@@ -290,6 +319,7 @@ mod tests {
 #[cfg(test)]
 mod text_newline_regression {
     use super::*;
+    use crate::math::{DEFAULT_LIMITS, MathErrorKind};
     #[test]
     fn tex_text_newlines_never_become_single_glyph_fallback_operations() {
         let source = "\\text{第一行\n第二行}+x";
@@ -303,5 +333,113 @@ mod text_newline_regression {
         );
         assert!(layout.text.iter().any(|op| op.character == '第'));
         assert!(source.contains('\n'));
+    }
+    /// 非 ASCII 控制符在下游 lexer 会在字符边界 panic；校验层必须显式拒绝。
+    #[test]
+    fn non_ascii_control_sequences_are_rejected_without_panicking() {
+        for source in [r"\中", r"\é", r"\α", r"\😀", r"\boxed{\中}"] {
+            assert!(
+                compile_formula_source(source, false, 18.0, 1.0, DEFAULT_LIMITS).is_err(),
+                "非 ASCII 控制符必须返回错误而不是 panic: {source:?}"
+            );
+        }
+    }
+
+    /// validate 与 parser 的最大嵌套深度边界必须一致，含隐式 gathered 包装。
+    #[test]
+    fn display_depth_budget_matches_parser_boundary() {
+        let limit = format!("{}x{}{}", "{".repeat(64), "}".repeat(64), r" \\ y");
+        assert!(crate::math::validate(&limit, DEFAULT_LIMITS).is_ok());
+        assert!(
+            compile_formula_source(&limit, true, 18.0, 1.0, DEFAULT_LIMITS).is_ok(),
+            "隐式 gathered 包装不得额外消耗 max_depth"
+        );
+        let plain = format!("{}{}", "{".repeat(64), "}".repeat(64));
+        assert!(compile_formula_source(&plain, true, 18.0, 1.0, DEFAULT_LIMITS).is_ok());
+        let fraction = format!("{}{}{}", "{".repeat(62), r"\frac{1}{2}", "}".repeat(62));
+        assert!(
+            compile_formula_source(&fraction, true, 18.0, 1.0, DEFAULT_LIMITS).is_ok(),
+            "Pending 前缀不得额外消耗语法嵌套预算"
+        );
+        let shorthand = format!("{}{}{}", "{".repeat(64), r"\frac12", "}".repeat(64));
+        assert_eq!(
+            crate::math::validate(&shorthand, DEFAULT_LIMITS)
+                .unwrap_err()
+                .kind,
+            MathErrorKind::NestingTooDeep,
+            "简写分式补括号后的深度必须纳入统一预算"
+        );
+        assert!(compile_formula_source(&shorthand, true, 18.0, 1.0, DEFAULT_LIMITS).is_err());
+        let over = format!("{}x{}{}", "{".repeat(65), "}".repeat(65), r" \\ y");
+        assert!(
+            compile_formula_source(&over, true, 18.0, 1.0, DEFAULT_LIMITS).is_err(),
+            "超过 max_depth 必须在 validate 层拒绝"
+        );
+    }
+
+    /// 显示公式包装必须用换行终止末尾 `%` 注释，避免吞掉注入的结束环境。
+    #[test]
+    fn display_wrapper_terminates_trailing_comment_before_end() {
+        for source in [
+            "a\\\\b % trailing",
+            "a\\\\b % \\end{gathered}",
+            "x=1 \\\\ y=2 % note",
+        ] {
+            let layout = compile_formula_source(source, true, 18.0, 1.0, DEFAULT_LIMITS)
+                .unwrap_or_else(|error| panic!("注释结尾显示公式失败: {source:?}: {error:?}"));
+            assert!(!layout.glyphs.is_empty() || !layout.text.is_empty());
+        }
+    }
+
+    /// 呈现替换必须识别注释与转义，不得把注释内花括号当分组或改写注释。
+    #[test]
+    fn presentation_substitution_respects_comments_and_escapes() {
+        for source in [
+            "\\boxed{a % }\n b}",
+            "\\boxed{a % {\n b}",
+            "\\boxed{a \\% }",
+            "\\frac% comment\n12",
+            "\\boxed{a} % \\boxed{ignored}",
+        ] {
+            let layout = compile_formula_source(source, false, 18.0, 1.0, DEFAULT_LIMITS)
+                .unwrap_or_else(|error| panic!("注释参数公式失败: {source:?}: {error:?}"));
+            assert!(
+                !layout.glyphs.is_empty() || !layout.text.is_empty(),
+                "公式内容不得被注释改写丢失: {source:?}"
+            );
+        }
+    }
+
+    /// 递归替换受统一深度预算约束，注释内嵌套命令不得放大递归深度。
+    #[test]
+    fn presentation_substitution_depth_is_bounded_and_comments_do_not_nest() {
+        let hidden = format!(
+            "\\boxed{{a%{}{}\n}}",
+            r"\boxed{".repeat(100),
+            "}".repeat(100)
+        );
+        assert!(
+            compile_formula_source(&hidden, false, 18.0, 1.0, DEFAULT_LIMITS).is_ok(),
+            "注释内花括号不得触发深层递归"
+        );
+        let at_limit = format!("{}x{}", r"\boxed{".repeat(64), "}".repeat(64));
+        assert!(compile_formula_source(&at_limit, false, 18.0, 1.0, DEFAULT_LIMITS).is_ok());
+        let over_limit = format!("{}x{}", r"\boxed{".repeat(65), "}".repeat(65));
+        assert!(compile_formula_source(&over_limit, false, 18.0, 1.0, DEFAULT_LIMITS).is_err());
+    }
+
+    /// 非有限尺寸必须编译失败，不得把 inf/NaN 交给下游布局消费者。
+    #[test]
+    fn oversized_dimensions_fail_instead_of_infinite_metrics() {
+        let huge = format!("\\kern{}pt", "1".repeat(400));
+        assert!(
+            compile_formula_source(&huge, false, 18.0, 1.0, DEFAULT_LIMITS).is_err(),
+            "溢出的长度必须返回错误"
+        );
+        let finite = compile_formula_source("x + \\kern1pt y", false, 18.0, 1.0, DEFAULT_LIMITS);
+        if let Ok(layout) = finite {
+            assert!(layout.metrics.width.is_finite());
+            assert!(layout.metrics.height.is_finite());
+        }
     }
 }

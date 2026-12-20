@@ -327,14 +327,29 @@ pub(crate) fn local_options(
     cwd: Option<std::path::PathBuf>,
     policy: LocalOptionsPolicy,
 ) -> std::io::Result<tty::Options> {
+    let snapshot = crate::platform::local_environment::cached_snapshot();
     local_options_with_ports(
         shell,
         explicit_command,
         pane_id,
         cwd,
         policy,
-        tty::refresh_environment,
-        crate::platform::system_proxy::read,
+        |options| match snapshot
+            .as_deref()
+            .and_then(crate::platform::local_environment::LocalEnvironmentSnapshot::environment)
+        {
+            Some(environment) => tty::refresh_environment_from_snapshot(options, environment),
+            None => Err(std::io::Error::new(
+                std::io::ErrorKind::NotConnected,
+                "终端环境快照尚未就绪",
+            )),
+        },
+        || {
+            snapshot
+                .as_deref()
+                .and_then(crate::platform::local_environment::LocalEnvironmentSnapshot::proxy)
+                .cloned()
+        },
     )
 }
 

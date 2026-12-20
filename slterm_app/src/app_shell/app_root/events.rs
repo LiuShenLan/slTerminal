@@ -101,6 +101,7 @@ impl AppRoot {
                                     if tray_tick.is_multiple_of(8) {
                                         root.poll_agent_identity(cx);
                                         root.poll_agent_screen(cx);
+                                        root.poll_local_environment(cx);
                                         root.poll_explorer_status_refresh(window, cx);
                                         root.poll_tray(cx);
                                         // 可见历史视图的相对时间按 1 Hz 重绘；隐藏时不通知。

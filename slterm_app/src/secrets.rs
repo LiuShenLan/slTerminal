@@ -72,9 +72,11 @@ impl SecretBytes {
         std::str::from_utf8(&self.0).is_ok()
     }
 
-    /// UTF-8 校验并入出域句柄;非法字节返回 `None`,不构造字符串。
+    /// UTF-8 校验并入出域句柄;空值或非法字节返回 `None`,不构造字符串。
     pub(crate) fn into_string(self) -> Option<Zeroizing<String>> {
-        std::str::from_utf8(self.as_bytes()).ok()?;
+        if self.0.is_empty() || std::str::from_utf8(self.as_bytes()).is_err() {
+            return None;
+        }
         // 已通过校验,`from_utf8` 不会失败;字符串本体由 Zeroizing 持有。
         String::from_utf8(self.0.to_vec()).ok().map(Zeroizing::new)
     }
@@ -101,7 +103,11 @@ pub(crate) fn store_generic_secret(target: &str, secret: &[u8]) -> io::Result<()
 
 /// 读取凭据并立即包成出域句柄;不存在返回 `Ok(None)`。
 pub(crate) fn load_generic_secret(target: &str) -> io::Result<Option<SecretBytes>> {
-    credentials::load(target).map(|secret| secret.map(SecretBytes::new))
+    credentials::load(target).map(|secret| {
+        secret
+            .filter(|bytes| !bytes.is_empty())
+            .map(SecretBytes::new)
+    })
 }
 
 /// 删除凭据;不存在视为成功(幂等)。
@@ -168,6 +174,12 @@ mod secrets_tests {
     #[test]
     fn invalid_utf8_secret_returns_none() {
         assert!(SecretBytes::new(vec![0xff, 0xfe]).into_string().is_none());
+    }
+
+    #[test]
+    fn empty_secret_is_not_a_usable_handle_value() {
+        assert!(SecretBytes::new(Vec::new()).is_empty());
+        assert!(SecretBytes::new(Vec::new()).into_string().is_none());
     }
 
     // ---- 组件往返:真实 Windows 凭据管理器(隔离 target + Drop 清理) ----

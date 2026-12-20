@@ -100,7 +100,7 @@ impl PlanBalanceClient {
             .credentials
             .load(source)
             .map_err(|_| PlanBalanceError::Credential)?;
-        let Some(secret) = secret else {
+        let Some(secret) = secret.filter(|secret| !secret.is_empty()) else {
             return Err(PlanBalanceError::MissingCredential);
         };
         let token = secret
@@ -370,18 +370,20 @@ mod client_tests {
         fixture.finish();
     }
 
-    /// 缺少专用凭据时不发请求；凭据后端错误不携带材料。
+    /// 缺少或为空的专用凭据都不发请求；凭据后端错误不携带材料。
     #[test]
     fn plan_request_requires_a_dedicated_credential() {
-        let fixture = HttpFixture::start(Vec::new());
-        let store = Arc::new(RecordingStore { token: None });
-        let client = client(store, &fixture.url("/user/balance"));
+        for token in [None, Some(Vec::new())] {
+            let fixture = HttpFixture::start(Vec::new());
+            let store = Arc::new(RecordingStore { token });
+            let client = client(store, &fixture.url("/user/balance"));
 
-        let error = client
-            .fetch(PlanBalanceSource::Kimi)
-            .expect_err("缺少凭据必须失败");
-        assert_eq!(error, PlanBalanceError::MissingCredential);
-        assert_eq!(fixture.finish().len(), 0, "缺少凭据不得发起请求");
+            let error = client
+                .fetch(PlanBalanceSource::Kimi)
+                .expect_err("缺少或空凭据必须失败");
+            assert_eq!(error, PlanBalanceError::MissingCredential);
+            assert_eq!(fixture.finish().len(), 0, "缺少或空凭据不得发起请求");
+        }
     }
 
     /// 集成锚：套餐凭据取自专用目标，CLI 假凭据不参与请求。

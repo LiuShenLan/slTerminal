@@ -140,14 +140,35 @@ pub(crate) enum LoginStartState {
 
 /// 显式路径的登录启动实际状态（tempdir 测试与安装器核验共用）。
 pub(crate) fn login_start_state_at(path: &Path, executable: &Path) -> LoginStartState {
-    if !path.is_file() {
-        return LoginStartState::Disabled;
+    match std::fs::symlink_metadata(path) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return LoginStartState::Disabled;
+        }
+        Err(_) => return LoginStartState::Unreadable,
+        Ok(metadata) => {
+            let usable_file = metadata.is_file()
+                || (metadata.file_type().is_symlink()
+                    && std::fs::metadata(path).is_ok_and(|target| target.is_file()));
+            if !usable_file {
+                return LoginStartState::Unreadable;
+            }
+        }
     }
     match read_shortcut_at(path) {
-        Ok(shortcut) if same_executable(&shortcut.target, executable) => LoginStartState::Enabled,
+        Ok(shortcut)
+            if same_executable(&shortcut.target, executable)
+                && has_autostart_argument(&shortcut.arguments) =>
+        {
+            LoginStartState::Enabled
+        }
         Ok(shortcut) => LoginStartState::OtherTarget(shortcut.target),
         Err(_) => LoginStartState::Unreadable,
     }
+}
+
+/// 登录自启必须以静默标记启动；缺失或改写参数的快捷方式不得算启用。
+fn has_autostart_argument(arguments: &str) -> bool {
+    arguments.trim() == "--autostart"
 }
 
 /// 生产实际状态：当前进程 exe 对账用户 Startup 快捷方式。
@@ -162,13 +183,31 @@ pub(crate) fn launch_at_login_state() -> LoginStartState {
     login_start_state_at(&path, &executable)
 }
 
-/// 目标比较：优先规范路径，无法规范化时按 Windows 不区分大小写比较。
+/// 目标比较：优先规范路径，无法规范化时按 UTF-16 码元不区分 ASCII 大小写比较。
 fn same_executable(left: &Path, right: &Path) -> bool {
     match (dunce::canonicalize(left), dunce::canonicalize(right)) {
         (Ok(left), Ok(right)) => left == right,
-        _ => left
-            .to_string_lossy()
-            .eq_ignore_ascii_case(&right.to_string_lossy()),
+        _ => utf16_paths_eq_ignore_ascii_case(left, right),
+    }
+}
+
+fn utf16_paths_eq_ignore_ascii_case(left: &Path, right: &Path) -> bool {
+    use std::os::windows::ffi::OsStrExt as _;
+
+    let left: Vec<u16> = left.as_os_str().encode_wide().collect();
+    let right: Vec<u16> = right.as_os_str().encode_wide().collect();
+    left.len() == right.len()
+        && left
+            .iter()
+            .zip(right.iter())
+            .all(|(left, right)| ascii_lower_u16(*left) == ascii_lower_u16(*right))
+}
+
+fn ascii_lower_u16(unit: u16) -> u16 {
+    if (u16::from(b'A')..=u16::from(b'Z')).contains(&unit) {
+        unit + (u16::from(b'a') - u16::from(b'A'))
+    } else {
+        unit
     }
 }
 
@@ -254,13 +293,15 @@ where
         .map_err(|_| std::io::Error::other("快捷方式 COM 线程异常退出"))?
 }
 
-/// IShellLinkW + IPersistFile 幂等写入。
+/// IShellLinkW + IPersistFile 幂等写入：先落同目录临时文件再原子替换。
 fn write_shortcut(path: PathBuf, shortcut: Shortcut) -> std::io::Result<()> {
     use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, IPersistFile};
     use windows::Win32::UI::Shell::{IShellLinkW, ShellLink};
     use windows::core::{HSTRING, Interface};
 
-    with_com(move || {
+    let temporary = temporary_shortcut_path(&path)?;
+    let temporary_for_save = temporary.clone();
+    let result = with_com(move || {
         // SAFETY: 全部接口在本闭包内创建并释放,with_com 在返回后才反初始化。
         unsafe {
             let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)?;
@@ -273,9 +314,27 @@ fn write_shortcut(path: PathBuf, shortcut: Shortcut) -> std::io::Result<()> {
                 link.SetIconLocation(&HSTRING::from(icon.as_os_str()), 0)?;
             }
             let persist: IPersistFile = link.cast()?;
-            persist.Save(&HSTRING::from(path.as_os_str()), true)
+            persist.Save(&HSTRING::from(temporary_for_save.as_os_str()), true)
         }
-    })
+    });
+    if let Err(error) = result {
+        let _ = std::fs::remove_file(&temporary);
+        return Err(error);
+    }
+    if let Err(error) = crate::atomic_file::replace(&temporary, &path) {
+        let _ = std::fs::remove_file(&temporary);
+        return Err(error);
+    }
+    Ok(())
+}
+
+fn temporary_shortcut_path(path: &Path) -> std::io::Result<PathBuf> {
+    let name = path.file_name().ok_or_else(|| {
+        std::io::Error::new(std::io::ErrorKind::InvalidInput, "快捷方式缺少文件名")
+    })?;
+    let mut temporary_name = name.to_os_string();
+    temporary_name.push(format!(".tmp-{}", uuid::Uuid::now_v7()));
+    Ok(path.with_file_name(temporary_name))
 }
 
 /// IShellLinkW + IPersistFile 读回;`SLGP_RAWPATH` 避免 shell 解析改写
@@ -294,13 +353,13 @@ fn read_shortcut(path: PathBuf) -> std::io::Result<Shortcut> {
             link.cast::<IPersistFile>()?
                 .Load(&HSTRING::from(path.as_os_str()), STGM_READ)?;
 
-            let mut target = [0u16; 1024];
+            let mut target = vec![0u16; 32_768];
             link.GetPath(&mut target, std::ptr::null_mut(), SLGP_RAWPATH.0 as u32)?;
-            let mut arguments = [0u16; 1024];
+            let mut arguments = vec![0u16; 32_768];
             link.GetArguments(&mut arguments)?;
-            let mut directory = [0u16; 1024];
+            let mut directory = vec![0u16; 32_768];
             link.GetWorkingDirectory(&mut directory)?;
-            let mut icon = [0u16; 1024];
+            let mut icon = vec![0u16; 32_768];
             let mut icon_index = 0i32;
             link.GetIconLocation(&mut icon, &mut icon_index)?;
 
@@ -422,7 +481,7 @@ mod startup_tests {
 
         let shortcut = Shortcut {
             target: target.clone(),
-            arguments: String::new(),
+            arguments: "--autostart".into(),
             working_directory: None,
             icon: None,
         };
@@ -430,6 +489,23 @@ mod startup_tests {
         assert_eq!(
             login_start_state_at(&path, &target),
             LoginStartState::Enabled
+        );
+
+        // 目标相同但参数丢失：登录时不会进入静默语义，不得伪造启用。
+        set_launch_at_login_at(
+            &path,
+            true,
+            &Shortcut {
+                target: target.clone(),
+                arguments: "--help".into(),
+                working_directory: None,
+                icon: None,
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            login_start_state_at(&path, &target),
+            LoginStartState::OtherTarget(target.clone())
         );
 
         // 外部改写为其他程序：设置值不再代表 Windows 实际启动项。
@@ -457,6 +533,28 @@ mod startup_tests {
             login_start_state_at(&path, &target),
             LoginStartState::Unreadable
         );
+
+        // 同名目录是存在但不可读的非文件对象，不得等同于缺失。
+        std::fs::remove_file(&path).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        assert_eq!(
+            login_start_state_at(&path, &target),
+            LoginStartState::Unreadable
+        );
+    }
+
+    #[test]
+    fn fallback_path_comparison_preserves_unpaired_surrogates() {
+        use std::ffi::OsString;
+        use std::os::windows::ffi::OsStringExt as _;
+
+        let first = PathBuf::from(OsString::from_wide(&[0x0061, 0xD800, 0x0062]));
+        let second = PathBuf::from(OsString::from_wide(&[0x0061, 0xD801, 0x0062]));
+        assert!(utf16_paths_eq_ignore_ascii_case(&first, &first));
+        assert!(!utf16_paths_eq_ignore_ascii_case(&first, &second));
+        let upper = PathBuf::from(r"C:\TOOLS\SLTERM.EXE");
+        let lower = PathBuf::from(r"c:\tools\slterm.exe");
+        assert!(utf16_paths_eq_ignore_ascii_case(&upper, &lower));
     }
 
     /// 生产路径 = 用户 Startup 已知文件夹 + 品牌文件名(P-8),不写注册表。

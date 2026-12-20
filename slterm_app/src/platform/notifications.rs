@@ -26,6 +26,11 @@ pub(crate) fn prepare() {
     windows::ensure_aumid();
 }
 
+/// 壳退出时关闭常驻通知 worker 并回收线程；同进程重启可重新建立。
+pub(crate) fn shutdown() {
+    windows::shutdown();
+}
+
 /// 诊断/更新提示直发通道:不经漏斗、不带节流(调用方自担频率)。
 pub(crate) fn show(title: &str, body: &str) {
     #[cfg(test)]

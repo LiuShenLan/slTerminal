@@ -24,6 +24,7 @@ pub(crate) mod file_operations;
 pub(crate) mod folder_dialog;
 pub(crate) mod instance;
 pub(crate) mod keyboard;
+pub(crate) mod local_environment;
 pub(crate) mod machine;
 // 原生通知(AUMID 注册 + WinRT toast MTA worker)。
 #[allow(dead_code)] // 通知展示由后续领域协调器接入。

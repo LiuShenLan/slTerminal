@@ -31,7 +31,7 @@ pub(crate) fn parse_formula_source(
     } else {
         MathStyle::Text
     };
-    let presentation = substitute_unsupported_presentation(source.as_ref());
+    let presentation = substitute_unsupported_presentation(source.as_ref(), limits.max_depth)?;
     parse_normalized_formula(presentation.as_ref(), display, style, limits)
 }
 
@@ -43,7 +43,7 @@ fn reject_ambiguous_row_breaks(source: &str) -> Result<(), MathError> {
     let mut at = 0;
     while at < bytes.len() {
         if bytes[at] == b'%' {
-            at += source[at..].find('\n').unwrap_or(bytes.len() - at);
+            at = super::validate::skip_comment(source, at);
             continue;
         }
         if bytes[at] != b'\\' {
@@ -110,13 +110,15 @@ fn parse_normalized_formula(
     // pulldown-latex 会刻意拒绝对齐环境之外的 `\\`。Markdown 数学块常用它，
     // 所以只把含环境外换行的公式包进单列 gathered 环境；已有 matrix/align
     // 行保留自身作用域，不会被二次包裹。
-    let parser_source = if display && has_unscoped_line_break(source) {
-        Cow::Owned(format!(r"\begin{{gathered}}{}\end{{gathered}}", source))
+    let wrapped = display && has_unscoped_line_break(source);
+    // 注释必须由注入换行终止，否则末尾 `%` 会吞掉注入的 `\end{gathered}`。
+    let parser_source = if wrapped {
+        Cow::Owned(format!("\\begin{{gathered}}{}\n\\end{{gathered}}", source))
     } else {
         Cow::Borrowed(source)
     };
     let storage = Storage::new();
-    let mut builder = Builder::new(style, limits);
+    let mut builder = Builder::new(style, limits, wrapped);
     let mut event_count = 0usize;
     for event in Parser::new(parser_source.as_ref(), &storage) {
         if event_count >= limits.max_events {
@@ -151,7 +153,10 @@ fn parse_normalized_formula(
 ///   根号本身仍可渲染。
 ///
 /// 其余命令原样传递，因此不支持的宏仍会让解析失败、保留源码原文。
-fn substitute_unsupported_presentation(source: &str) -> Cow<'_, str> {
+fn substitute_unsupported_presentation(
+    source: &str,
+    remaining_depth: usize,
+) -> Result<Cow<'_, str>, MathError> {
     if ![
         r"\boxed",
         r"\tag",
@@ -164,13 +169,23 @@ fn substitute_unsupported_presentation(source: &str) -> Cow<'_, str> {
     .iter()
     .any(|command| source.contains(command))
     {
-        return Cow::Borrowed(source);
+        return Ok(Cow::Borrowed(source));
     }
 
     let mut output = String::with_capacity(source.len());
     let mut cursor = 0usize;
-    while let Some(offset) = source[cursor..].find('\\') {
-        let command = cursor + offset;
+    while cursor < source.len() {
+        let Some(relative) = source[cursor..].find(['\\', '%']) else {
+            break;
+        };
+        let special = cursor + relative;
+        if source.as_bytes()[special] == b'%' {
+            let end = super::validate::skip_comment(source, special);
+            output.push_str(&source[cursor..end]);
+            cursor = end;
+            continue;
+        }
+        let command = special;
         let name_start = command + 1;
         let name_end = name_start
             + source[name_start..]
@@ -192,8 +207,8 @@ fn substitute_unsupported_presentation(source: &str) -> Cow<'_, str> {
             "label" => ("", "", false),
             "ref" => (r"\text{", "}", true),
             "eqref" => (r"\text{(", ")}", true),
-            // 其余命令原样通过。空命令名是转义字符，必须在这里消费它的第二个
-            // `char`，否则 `\\` 会被重新扫描成命令开头。
+            // 其余命令原样通过。空命令名是转义字符，必须在这里消费它后面的
+            // 一个完整字符，否则 `\\` 或 `\%` 会被重新扫描成命令/注释开头。
             _ => {
                 let end = if name_end == name_start {
                     source[name_start..]
@@ -216,16 +231,20 @@ fn substitute_unsupported_presentation(source: &str) -> Cow<'_, str> {
         output.push_str(&source[cursor..command]);
         output.push_str(prefix);
         if keep_argument {
-            // 参数里可能还有同类命令；递归深度受 `validate` 已检查的组深度约束。
-            output.push_str(&substitute_unsupported_presentation(
+            if remaining_depth == 0 {
+                return Err(MathError::new(MathErrorKind::Parse, command));
+            }
+            let nested = substitute_unsupported_presentation(
                 &source[argument.clone()],
-            ));
+                remaining_depth - 1,
+            )?;
+            output.push_str(&nested);
         }
         output.push_str(suffix);
         cursor = argument.end + 1;
     }
     output.push_str(&source[cursor..]);
-    Cow::Owned(output)
+    Ok(Cow::Owned(output))
 }
 
 /// 消费 amsmath 根指数定位命令接受的可选有符号整数。非数字内容原样保留，
@@ -265,7 +284,10 @@ fn root_adjustment_end(source: &str, command_end: usize) -> usize {
     if end > digits_start { end } else { command_end }
 }
 
-/// `at` 处（只跳过空白）`{…}` 组内容的字节范围。被转义的花括号不开启/闭合组。
+/// `at` 处（只跳过空白）`{…}` 组内容的字节范围。
+///
+/// 与校验器共用同一词法：被转义的花括号不开启/闭合组，`%` 注释内的
+/// 花括号与转义序列同样不参与分组计数。
 fn brace_group(source: &str, at: usize) -> Option<std::ops::Range<usize>> {
     let offset = source[at..].find(|character: char| !character.is_whitespace())?;
     let open = at + offset;
@@ -275,21 +297,34 @@ fn brace_group(source: &str, at: usize) -> Option<std::ops::Range<usize>> {
 
     let mut depth = 0usize;
     let mut escaped = false;
-    for (index, character) in source[open..].char_indices() {
+    let mut index = open;
+    while index < source.len() {
+        let character = source[index..].chars().next()?;
         if escaped {
             escaped = false;
+            index += character.len_utf8();
             continue;
         }
         match character {
-            '\\' => escaped = true,
-            '{' => depth += 1,
-            '}' => {
-                depth -= 1;
-                if depth == 0 {
-                    return Some(open + 1..open + index);
-                }
+            '\\' => {
+                escaped = true;
+                index += 1;
             }
-            _ => {}
+            '%' => {
+                index = super::validate::skip_comment(source, index);
+            }
+            '{' => {
+                depth += 1;
+                index += 1;
+            }
+            '}' => {
+                depth = depth.checked_sub(1)?;
+                if depth == 0 {
+                    return Some(open + 1..index);
+                }
+                index += 1;
+            }
+            _ => index += character.len_utf8(),
         }
     }
     None
@@ -304,10 +339,7 @@ fn has_unscoped_line_break(source: &str) -> bool {
     while offset < bytes.len() {
         match bytes[offset] {
             b'%' => {
-                offset += 1;
-                while offset < bytes.len() && bytes[offset] != b'\n' {
-                    offset += 1;
-                }
+                offset = super::validate::skip_comment(source, offset);
             }
             b'\\' if bytes.get(offset + 1) == Some(&b'\\') => {
                 if environment_depth == 0 {
@@ -375,6 +407,7 @@ struct Container {
     state: ParseState,
     structural_style_override: Option<StyleOverride>,
     elements: Vec<NodeId>,
+    counts_toward_depth: bool,
 }
 
 enum ContainerKind {
@@ -428,10 +461,12 @@ struct Builder {
     limits: MathLimits,
     matrix_cell_count: usize,
     next_style_scope: u16,
+    syntactic_depth: usize,
+    skip_next_container_depth: bool,
 }
 
 impl Builder {
-    fn new(_style: MathStyle, limits: MathLimits) -> Self {
+    fn new(_style: MathStyle, limits: MathLimits, implicit_wrapper: bool) -> Self {
         let root = Container {
             kind: ContainerKind::Root,
             state: ParseState {
@@ -440,6 +475,7 @@ impl Builder {
             },
             structural_style_override: None,
             elements: Vec::new(),
+            counts_toward_depth: false,
         };
         Self {
             arena: MathArena::default(),
@@ -447,6 +483,8 @@ impl Builder {
             limits,
             matrix_cell_count: 0,
             next_style_scope: 0,
+            syntactic_depth: 0,
+            skip_next_container_depth: implicit_wrapper,
         }
     }
 
@@ -502,9 +540,18 @@ impl Builder {
     }
 
     fn push_context(&mut self, context: Context) -> Result<(), MathError> {
-        // Root 不计入 TeX 深度；Pending 也必须受同一上限，防止无花括号前缀链堆积。
-        if self.contexts.len() > self.limits.max_depth {
-            return Err(MathError::new(MathErrorKind::NestingTooDeep, 0));
+        // 深度只计语法容器（分组/环境/\left\right），与 validate 同一口径；
+        // Root 与隐式 gathered 包装不占预算。Pending 由事件/节点预算兜底。
+        if self.contexts.len() > self.limits.max_events.saturating_add(2) {
+            return Err(MathError::new(MathErrorKind::EventLimit, 0));
+        }
+        if let Context::Container(container) = &context
+            && container.counts_toward_depth
+        {
+            if self.syntactic_depth >= self.limits.max_depth {
+                return Err(MathError::new(MathErrorKind::NestingTooDeep, 0));
+            }
+            self.syntactic_depth += 1;
         }
         self.contexts.push(context);
         Ok(())
@@ -526,11 +573,13 @@ impl Builder {
                 })
             }
         };
+        let counts_toward_depth = !std::mem::take(&mut self.skip_next_container_depth);
         self.push_context(Context::Container(Container {
             kind,
             state,
             structural_style_override: state.style_override,
             elements: Vec::new(),
+            counts_toward_depth,
         }))
     }
 
@@ -541,6 +590,9 @@ impl Builder {
         let Some(Context::Container(container)) = self.contexts.pop() else {
             return Err(MathError::new(MathErrorKind::Parse, 0));
         };
+        if container.counts_toward_depth {
+            self.syntactic_depth = self.syntactic_depth.saturating_sub(1);
+        }
         let node = self.finish_container(container)?;
         self.deliver(node)
     }
@@ -1103,6 +1155,10 @@ mod tests {
         parse_formula_source(source, false, DEFAULT_LIMITS).unwrap()
     }
 
+    fn substitute(source: &str) -> Cow<'_, str> {
+        substitute_unsupported_presentation(source, DEFAULT_LIMITS.max_depth).unwrap()
+    }
+
     fn root_children(formula: &ParsedFormula) -> &[NodeId] {
         let MathNode::Row(range) = formula.arena.node(formula.root) else {
             panic!()
@@ -1114,30 +1170,21 @@ mod tests {
     fn presentation_only_commands_do_not_abort_the_parse() {
         // pulldown-latex 0.7.1 没有 `\boxed` / `\tag` 原语，未知原语会中断整条
         // 公式——一个 `\boxed` 曾让整条回答以原始 TeX 留在屏幕上。
+        assert_eq!(substitute(r"\boxed{E=mc^2}").as_ref(), "E=mc^2");
+        assert_eq!(substitute(r"x=1 \tag{3}").as_ref(), r"x=1 \quad(3)");
+        assert_eq!(substitute(r"x=1 \tag*{A}").as_ref(), r"x=1 \quad A");
         assert_eq!(
-            substitute_unsupported_presentation(r"\boxed{E=mc^2}").as_ref(),
-            "E=mc^2"
-        );
-        assert_eq!(
-            substitute_unsupported_presentation(r"x=1 \tag{3}").as_ref(),
-            r"x=1 \quad(3)"
-        );
-        assert_eq!(
-            substitute_unsupported_presentation(r"x=1 \tag*{A}").as_ref(),
-            r"x=1 \quad A"
-        );
-        assert_eq!(
-            substitute_unsupported_presentation(r"\boxed{\boxed{\frac{1}{2}}}").as_ref(),
+            substitute(r"\boxed{\boxed{\frac{1}{2}}}").as_ref(),
             r"\frac{1}{2}",
             "嵌套装饰会完全展开"
         );
         // 未命中的源码保持借用，且无关命令前的 `\\` 行断不得被重新扫描成命令。
         assert!(matches!(
-            substitute_unsupported_presentation(r"\frac{1}{2} \\ \sqrt{x}"),
+            substitute(r"\frac{1}{2} \\ \sqrt{x}"),
             Cow::Borrowed(_)
         ));
         assert_eq!(
-            substitute_unsupported_presentation(r"\\\boxed{x} \tagged{y}").as_ref(),
+            substitute(r"\\\boxed{x} \tagged{y}").as_ref(),
             r"\\x \tagged{y}"
         );
 
@@ -1152,17 +1199,11 @@ mod tests {
     #[test]
     fn cross_references_and_root_offsets_degrade_without_losing_the_formula() {
         assert_eq!(
-            substitute_unsupported_presentation(
-                r"y=Hx.\label{eq:conv} \quad \eqref{eq:conv}=\ref{eq:conv}"
-            )
-            .as_ref(),
+            substitute(r"y=Hx.\label{eq:conv} \quad \eqref{eq:conv}=\ref{eq:conv}").as_ref(),
             r"y=Hx. \quad \text{(eq:conv)}=\text{eq:conv}"
         );
         assert_eq!(
-            substitute_unsupported_presentation(
-                r"\sqrt[\leftroot-2\uproot{2} n]{x} + \leftroot{x}"
-            )
-            .as_ref(),
+            substitute(r"\sqrt[\leftroot-2\uproot{2} n]{x} + \leftroot{x}").as_ref(),
             r"\sqrt[ n]{x} + {x}",
             "只消费数字型根指数偏移"
         );

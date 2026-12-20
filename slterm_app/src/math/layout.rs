@@ -161,7 +161,43 @@ pub(crate) fn layout_formula(
         text: Vec::new(),
     };
     builder.build_all()?;
-    builder.flatten()
+    let layout = builder.flatten()?;
+    validate_layout_numbers(&layout)?;
+    Ok(layout)
+}
+
+/// 成功返回的布局必须是有限几何：任何非有限或负宽高都收敛为显式错误。
+fn validate_layout_numbers(layout: &MathLayout) -> Result<(), MathError> {
+    let finite_metrics = |value: f32| value.is_finite();
+    let metrics = layout.metrics;
+    if !finite_metrics(metrics.width)
+        || !finite_metrics(metrics.height)
+        || !finite_metrics(metrics.depth)
+        || !finite_metrics(metrics.axis)
+        || metrics.width < 0.0
+        || metrics.height < 0.0
+    {
+        return Err(MathError::new(MathErrorKind::OpLimit, 0));
+    }
+    if layout.glyphs.iter().any(|glyph| {
+        !glyph.x.is_finite()
+            || !glyph.baseline_y.is_finite()
+            || !glyph.pixel_size.is_finite()
+            || glyph.pixel_size <= 0.0
+    }) || layout.rules.iter().any(|rule| {
+        !rule.x.is_finite()
+            || !rule.y.is_finite()
+            || !rule.width.is_finite()
+            || !rule.height.is_finite()
+    }) || layout.text.iter().any(|text| {
+        !text.x.is_finite()
+            || !text.baseline_y.is_finite()
+            || !text.pixel_size.is_finite()
+            || text.pixel_size <= 0.0
+    }) {
+        return Err(MathError::new(MathErrorKind::OpLimit, 0));
+    }
+    Ok(())
 }
 
 /// 样式先自根向下传播，随后节点可按 arena 后序顺序一次完成测量。
@@ -1053,16 +1089,22 @@ impl LayoutBuilder<'_> {
         height: Option<Dimension>,
     ) -> Result<Geometry, MathError> {
         let em = self.pixel_size(index)?;
+        let convert = |dimension: Dimension| -> Result<f32, MathError> {
+            if !dimension.value.is_finite() {
+                return Err(MathError::new(MathErrorKind::Parse, 0));
+            }
+            let pixels = dimension_pixels(dimension, em, self.pixels_per_point);
+            if !pixels.is_finite() {
+                return Err(MathError::new(MathErrorKind::Parse, 0));
+            }
+            Ok(pixels)
+        };
+        let width = width.map(convert).transpose()?.unwrap_or(0.0);
+        let height = height.map(convert).transpose()?.unwrap_or(0.0).max(0.0);
         Ok(Geometry {
             metrics: MathMetrics {
-                width: width.map_or(0.0, |value| {
-                    dimension_pixels(value, em, self.pixels_per_point)
-                }),
-                height: height
-                    .map_or(0.0, |value| {
-                        dimension_pixels(value, em, self.pixels_per_point)
-                    })
-                    .max(0.0),
+                width,
+                height,
                 depth: 0.0,
                 axis: self.axis(index)?,
             },

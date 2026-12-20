@@ -38,12 +38,23 @@ pub(crate) fn min_track_size(
     } else {
         1.0
     };
-    let width = (f32::from(logical.width) * scale).round() as i32 + border.0 as i32;
-    let height = (f32::from(logical.height) * scale).round() as i32 + border.1 as i32;
     (
-        width.min(work_area.0).max(1),
-        height.min(work_area.1).max(1),
+        min_track_axis(f32::from(logical.width), scale, border.0, work_area.0),
+        min_track_axis(f32::from(logical.height), scale, border.1, work_area.1),
     )
+}
+
+fn min_track_axis(logical: f32, scale: f32, border: u32, work_area: i32) -> i32 {
+    let work = work_area.max(1);
+    if !logical.is_finite() || logical <= 0.0 {
+        return if logical == f32::INFINITY { work } else { 1 };
+    }
+    let pixels = f64::from(logical) * f64::from(scale) + f64::from(border);
+    if !pixels.is_finite() || pixels >= f64::from(work) {
+        return work;
+    }
+    let rounded = pixels.round();
+    if rounded < 1.0 { 1 } else { rounded as i32 }
 }
 
 /// 登记主窗口最小尺寸并安装消息子类；只允许在原生主窗口调用一次。
@@ -61,10 +72,16 @@ pub(crate) fn install(hwnd: isize, logical: Size<Pixels>) -> Result<(), u32> {
 
 /// 缩放变化时更新逻辑下限；已安装的子类在下一次尺寸查询立即使用新值。
 pub(crate) fn update_logical_min_size(logical: Size<Pixels>) {
-    let width = f32::from(logical.width).max(0.0);
-    let height = f32::from(logical.height).max(0.0);
-    MIN_WIDTH_BITS.store(width.to_bits(), Ordering::Relaxed);
-    MIN_HEIGHT_BITS.store(height.to_bits(), Ordering::Relaxed);
+    let sanitize = |value: Pixels| {
+        let value = f32::from(value);
+        if value.is_finite() && value > 0.0 {
+            value
+        } else {
+            0.0
+        }
+    };
+    MIN_WIDTH_BITS.store(sanitize(logical.width).to_bits(), Ordering::Relaxed);
+    MIN_HEIGHT_BITS.store(sanitize(logical.height).to_bits(), Ordering::Relaxed);
 }
 
 /// 同步调整窗口到目标逻辑尺寸，并把窗口夹回所在显示器工作区。
@@ -107,7 +124,8 @@ pub(crate) fn resize_within_work_area(hwnd: isize, logical: Size<Pixels>) -> Res
 fn logical_min() -> Option<Size<Pixels>> {
     let width = f32::from_bits(MIN_WIDTH_BITS.load(Ordering::Relaxed));
     let height = f32::from_bits(MIN_HEIGHT_BITS.load(Ordering::Relaxed));
-    (width > 0.0 && height > 0.0).then(|| gpui::size(px(width), px(height)))
+    (width.is_finite() && height.is_finite() && width > 0.0 && height > 0.0)
+        .then(|| gpui::size(px(width), px(height)))
 }
 
 fn clamp_origin(origin: i32, size: i32, work_origin: i32, work_size: i32) -> i32 {
@@ -217,5 +235,60 @@ mod window_min_size_tests {
         assert_eq!(clamp_origin(100, 800, 0, 1920), 100);
         assert_eq!(clamp_origin(1500, 800, 0, 1920), 1120);
         assert_eq!(clamp_origin(-50, 800, 0, 1920), 0);
+    }
+
+    #[test]
+    fn non_finite_and_oversized_dimensions_never_overflow_track_size() {
+        let work = (1920, 1040);
+        assert_eq!(
+            min_track_size(
+                gpui::size(gpui::px(f32::INFINITY), gpui::px(540.0)),
+                1.0,
+                (16, 39),
+                work,
+            ),
+            (1920, 579),
+            "无穷宽度必须钳到工作区而不是回绕退化为 1"
+        );
+        assert_eq!(
+            min_track_size(
+                gpui::size(gpui::px(f32::MAX), gpui::px(f32::NAN)),
+                1.0,
+                (u32::MAX, u32::MAX),
+                work,
+            ),
+            (1920, 1),
+            "极大边框与非有限输入不得溢出"
+        );
+        assert_eq!(
+            min_track_size(
+                gpui::size(gpui::px(-10.0), gpui::px(0.0)),
+                1.0,
+                (0, 0),
+                work,
+            ),
+            (1, 1)
+        );
+        assert_eq!(
+            min_track_size(
+                gpui::size(gpui::px(10.0), gpui::px(10.0)),
+                f32::INFINITY,
+                (0, 0),
+                work,
+            ),
+            (10, 10)
+        );
+    }
+
+    #[test]
+    fn invalid_logical_minimum_is_not_registered() {
+        update_logical_min_size(gpui::size(gpui::px(f32::INFINITY), gpui::px(540.0)));
+        assert!(logical_min().is_none());
+        update_logical_min_size(gpui::size(gpui::px(f32::NAN), gpui::px(540.0)));
+        assert!(logical_min().is_none());
+        update_logical_min_size(gpui::size(gpui::px(-1.0), gpui::px(540.0)));
+        assert!(logical_min().is_none());
+        update_logical_min_size(gpui::size(gpui::px(760.0), gpui::px(540.0)));
+        assert!(logical_min().is_some());
     }
 }

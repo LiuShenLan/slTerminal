@@ -480,14 +480,10 @@ fn starts_hidden(
     settings: &config::Settings,
     windows: &dyn crate::platform::windows_integration::WindowsIntegration,
 ) -> bool {
-    windows.set_tray_enabled(settings.tray);
-    // 静默启动必须等托盘真实挂载：建窗或图标失败时隐藏窗口没有恢复入口。
-    if autostart && settings.start_hidden() && settings.tray {
-        windows.wait_tray_available(std::time::Duration::from_secs(2));
-    }
-    crate::platform::windows_integration::start_hidden_with(
+    crate::platform::windows_integration::resolve_start_hidden(
         autostart,
         settings.start_hidden(),
+        settings.tray,
         windows,
     )
 }
@@ -687,6 +683,9 @@ fn run_shell_once(
             try_send_shell_event(&shell_events, tray_command_event(command), "tray");
         }
     });
+    // 静默判定与托盘就绪等待必须在进入 GPUI 前台之前完成；设置此时已冻结。
+    let start_hidden = starts_hidden(autostart, &startup_settings, windows.as_ref());
+    crate::platform::local_environment::warm_for_process_start();
     let application = gpui_platform::application()
         .with_assets(assets::SltermAssets)
         .with_quit_mode(QuitMode::LastWindowClosed);
@@ -702,8 +701,6 @@ fn run_shell_once(
         init(cx, &startup_settings, settings_warning);
         // 静默启动：只有登录自启标记参与；窗口以隐藏形态创建，
         // 托盘「显示」经 focus facade 回窗。
-        let start_hidden =
-            starts_hidden(autostart, cx.global::<config::Settings>(), windows.as_ref());
         windowing::open_initial_window(
             cx,
             windowing::InitialWindowSpec {
@@ -758,7 +755,9 @@ fn run_shell_once(
     // 用户悬停才消失;join 保证删图标先于进程退出。
     // 通知/托盘进程级绑定与节流状态一并复位，供同进程重启从干净态重建。
     crate::tray::reset_process_state_for_restart();
+    crate::platform::notifications::shutdown();
     crate::notify::reset_process_state_for_restart();
+    crate::platform::session_end::reset_process_state_for_restart();
     if restart::take() {
         startup_diagnostics::ShellRunOutcome::RetryStartup
     } else {

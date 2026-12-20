@@ -78,6 +78,8 @@ pub(crate) enum TaskId {
     AgentScreenWatchdog,
     /// 进程树身份扫描：后台读取进程快照，回前台更新 AgentHub。
     AgentIdentityScan,
+    /// 终端启动环境快照刷新：后台读取注册表，前台只发布内存快照。
+    LocalEnvironmentRefresh,
     /// 套餐余量调度拍：前台按注册表周期驱动。
     PlanBalance,
     /// 单来源套餐查询：后台网络请求与回执。

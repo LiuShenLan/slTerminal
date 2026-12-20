@@ -18,7 +18,10 @@ ROOT = Path(__file__).resolve().parents[1]
 TEST_PATH_MARKERS = ("/tests/", "_tests.rs", "/tests.rs", "_tests/")
 TEST_CFG_RE = re.compile(r"^\s*#\[cfg\([^)]*\btest\b")
 CFG_WINDOWS_RE = re.compile(r"#\[cfg\((?!not\()([^)]*\bwindows\b[^)]*)\)\]")
-WIN32_RE = re.compile(r"\bwindows_sys\b|\bwindows::Win32\b|\bwinapi\b|#\[link\(")
+WIN32_RE = re.compile(
+    r"\bwindows_sys\b|\bwindows::Win32\b|\bwinapi\b|#\[link\(|"
+    r"\bwinreg\b|\bReg[A-Z][A-Za-z0-9_]*\b|\bCred[A-Z][A-Za-z0-9_]*\b"
+)
 PLATFORM_PREFIXES = (
     "slterm_app/src/platform/",
     "slterm_terminal/src/tty/windows/",
@@ -79,6 +82,10 @@ BLOCK_PATTERNS = {
     "sync-fs": re.compile(r"\bstd::fs::(?:read|read_dir|read_link|write|metadata)\("),
     "thread-join": re.compile(r"\.join\(\)"),
     "terminal-command-send": re.compile(r"\.send\(\s*Msg::(?!Shutdown)"),
+    "platform-sync": re.compile(
+        r"\b(?:system_proxy::read|read_environment_snapshot|refresh_environment|"
+        r"wait_tray_available)\s*\("
+    ),
 }
 # (路径, 模式) -> (当前允许次数, 理由)；次数只减不增。
 BLOCK_ALLOWLIST: dict[tuple[str, str], tuple[int, str]] = {

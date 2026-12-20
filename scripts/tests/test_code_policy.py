@@ -80,6 +80,24 @@ class CfgTests(unittest.TestCase):
         self.assertEqual(findings[0][0], "slterm_app/src/foo.rs")
         self.assertEqual(findings[0][2], "win32-boundary")
 
+    def test_registry_and_credential_api_names_outside_boundary_are_rejected(self):
+        sources = {
+            "slterm_app/src/business_a.rs": "let key = winreg::RegKey::predef(root);\n",
+            "slterm_app/src/business_b.rs": "RegOpenKeyExW(root, path, 0, KEY_READ, &mut key);\n",
+            "slterm_app/src/business_c.rs": "CredReadW(target, CRED_TYPE_GENERIC, None, &mut raw);\n",
+            "slterm_app/src/platform/system_proxy.rs": "let key = winreg::RegKey::predef(root);\n",
+        }
+        with TempRepository(sources):
+            findings = policy.check_win32_boundary(list(sources))
+        self.assertEqual(
+            [(item[0], item[2]) for item in findings],
+            [
+                ("slterm_app/src/business_a.rs", "win32-boundary"),
+                ("slterm_app/src/business_b.rs", "win32-boundary"),
+                ("slterm_app/src/business_c.rs", "win32-boundary"),
+            ],
+        )
+
 
 class ColorAndWriteTests(unittest.TestCase):
     def test_component_color_is_rejected_but_theme_is_allowed(self):
@@ -168,6 +186,37 @@ class BlockingTests(unittest.TestCase):
                     "foreground-block",
                     "terminal-command-send",
                 )
+            ],
+        )
+
+    def test_blocking_platform_symbols_in_ui_prefix_are_rejected(self):
+        sources = {
+            "slterm_app/src/app_shell/foo.rs": "fn f() { let _ = crate::platform::system_proxy::read(); }\n",
+            "slterm_app/src/gpui_terminal/bar.rs": "fn g() { tty::refresh_environment(&mut options); }\n",
+            "slterm_app/src/app_shell/baz.rs": "fn h() { windows.wait_tray_available(timeout); }\n",
+            "slterm_app/src/platform/local_environment.rs": "fn bg() { let _ = system_proxy::read(); }\n",
+        }
+        with TempRepository(sources):
+            with patch.dict(policy.BLOCK_ALLOWLIST, {}, clear=True):
+                findings = policy.check_blocking(list(sources))
+        self.assertEqual(
+            [(item[0], item[2], item[3]) for item in findings],
+            [
+                (
+                    "slterm_app/src/app_shell/foo.rs",
+                    "foreground-block",
+                    "platform-sync",
+                ),
+                (
+                    "slterm_app/src/gpui_terminal/bar.rs",
+                    "foreground-block",
+                    "platform-sync",
+                ),
+                (
+                    "slterm_app/src/app_shell/baz.rs",
+                    "foreground-block",
+                    "platform-sync",
+                ),
             ],
         )
 

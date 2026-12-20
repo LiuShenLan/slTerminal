@@ -143,6 +143,22 @@ pub(crate) fn start_hidden_with(
     autostart && settings_allow && windows.tray_available()
 }
 
+/// 启动静默判定与托盘就绪等待；只能在进入 GPUI 前调用，避免前台阻塞。
+pub(crate) fn resolve_start_hidden(
+    autostart: bool,
+    settings_allow: bool,
+    tray_enabled: bool,
+    windows: &dyn WindowsIntegration,
+) -> bool {
+    windows.set_tray_enabled(tray_enabled);
+    let settings_allow = settings_allow && tray_enabled;
+    // 静默启动必须等托盘真实挂载：建窗或图标失败时隐藏窗口没有恢复入口。
+    if autostart && settings_allow {
+        windows.wait_tray_available(std::time::Duration::from_secs(2));
+    }
+    start_hidden_with(autostart, settings_allow, windows)
+}
+
 /// 设置页需要展示的 Windows 实际状态说明。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum IntegrationNote {
@@ -308,6 +324,26 @@ mod tests {
         assert!(!report.stale());
     }
 
+    /// 托盘启用请求与有界等待只在 pre-GPUI 判定入口统一执行一次。
+    #[test]
+    fn resolve_start_hidden_applies_tray_setting_before_waiting() {
+        let windows = FakeWindowsIntegration::default();
+        assert!(!windows.tray_enabled());
+        assert!(!resolve_start_hidden(true, true, false, &windows));
+        assert!(!windows.tray_enabled());
+        windows.set_tray_available(true);
+        assert!(resolve_start_hidden(true, true, true, &windows));
+        assert!(windows.tray_enabled());
+        assert!(!resolve_start_hidden(false, true, true, &windows));
+        assert_eq!(windows.tray_wait_calls(), 1);
+
+        // 托盘延迟挂载：在有界预算内等待后仍按真实可用性隐藏。
+        windows.set_tray_available(false);
+        windows.set_tray_wait_delay(Some(std::time::Duration::from_millis(15)));
+        assert!(resolve_start_hidden(true, true, true, &windows));
+        assert_eq!(windows.tray_wait_calls(), 2);
+    }
+
     /// 静默驻留依赖托盘真实可用：托盘不可用时绝不隐藏窗口。
     #[test]
     fn silent_residency_requires_a_usable_tray() {
@@ -439,6 +475,8 @@ struct FakeState {
     revealed: Vec<PathBuf>,
     reveal_fails: bool,
     folder_pick_calls: usize,
+    tray_wait_delay: Option<std::time::Duration>,
+    tray_wait_calls: usize,
 }
 
 #[cfg(test)]
@@ -458,6 +496,8 @@ impl Default for FakeState {
             revealed: Vec::new(),
             reveal_fails: false,
             folder_pick_calls: 0,
+            tray_wait_delay: None,
+            tray_wait_calls: 0,
         }
     }
 }
@@ -482,6 +522,15 @@ impl FakeWindowsIntegration {
     /// 设定另存为目标选择的固定答案；None = 用户取消。
     pub(crate) fn set_save_target(&self, target: Option<PathBuf>) {
         self.lock().save_target = target;
+    }
+
+    /// 模拟托盘延迟就绪：等待预算覆盖延迟后托盘变为可用。
+    pub(crate) fn set_tray_wait_delay(&self, delay: Option<std::time::Duration>) {
+        self.lock().tray_wait_delay = delay;
+    }
+
+    pub(crate) fn tray_wait_calls(&self) -> usize {
+        self.lock().tray_wait_calls
     }
 
     /// 设定目录选择的固定答案；None = 用户取消。
@@ -552,8 +601,19 @@ impl WindowsIntegration for FakeWindowsIntegration {
         self.lock().tray_enabled = enabled;
     }
 
-    /// 测试替身按当前状态立即回答，不等待真实托盘线程。
-    fn wait_tray_available(&self, _timeout: std::time::Duration) -> bool {
+    /// 测试替身默认立即回答；显式注入延迟时模拟托盘挂载完成。
+    fn wait_tray_available(&self, timeout: std::time::Duration) -> bool {
+        let delay = {
+            let mut state = self.lock();
+            state.tray_wait_calls += 1;
+            state.tray_wait_delay
+        };
+        if let Some(delay) = delay
+            && delay <= timeout
+        {
+            std::thread::sleep(delay);
+            self.lock().tray_available = true;
+        }
         self.tray_available()
     }
 

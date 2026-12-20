@@ -8,7 +8,7 @@
 
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, OnceLock, mpsc};
+use std::sync::{Mutex, mpsc};
 
 use ::windows::Data::Xml::Dom::XmlDocument;
 use ::windows::Foundation::TypedEventHandler;
@@ -41,6 +41,33 @@ struct Request {
     actions: Vec<ToastAction>,
 }
 
+/// 常驻通知 worker 的所有权：sender 与线程句柄同属一个槽位，关闭时两者一起回收。
+struct Worker {
+    sender: Option<mpsc::SyncSender<Request>>,
+    handle: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Worker {
+    fn start(runner: impl FnOnce(mpsc::Receiver<Request>) + Send + 'static) -> Option<Self> {
+        let (sender, receiver) = mpsc::sync_channel(QUEUE_CAPACITY);
+        match std::thread::Builder::new()
+            .name("slterm-native-notifications".into())
+            .spawn(move || runner(receiver))
+        {
+            Ok(handle) => Some(Self {
+                sender: Some(sender),
+                handle: Some(handle),
+            }),
+            Err(error) => {
+                log::warn!("notify: could not start native worker: {error}");
+                None
+            }
+        }
+    }
+}
+
+static WORKER: Mutex<Option<Worker>> = Mutex::new(None);
+
 #[cfg_attr(test, allow(dead_code))] // 测试构建只走 show_sync 诊断面。
 pub(super) fn enqueue(
     title: &str,
@@ -48,25 +75,75 @@ pub(super) fn enqueue(
     open: Option<ToastActivation>,
     actions: Vec<ToastAction>,
 ) {
-    static WORKER: OnceLock<Option<mpsc::SyncSender<Request>>> = OnceLock::new();
-    let worker = WORKER.get_or_init(|| {
-        let (sender, receiver) = mpsc::sync_channel(QUEUE_CAPACITY);
-        std::thread::Builder::new()
-            .name("slterm-native-notifications".into())
-            .spawn(move || run(receiver))
-            .map(|_| sender)
-            .map_err(|error| log::warn!("notify: could not start native worker: {error}"))
-            .ok()
-    });
-    let Some(worker) = worker else { return };
-    if let Err(error) = worker.try_send(Request {
+    let request = Request {
         title: title.to_owned(),
         body: body.to_owned(),
         open,
         actions,
-    }) {
-        log::warn!("notify: native queue unavailable: {error}");
+    };
+    enqueue_to(&WORKER, request, || Worker::start(run));
+}
+
+fn enqueue_to(
+    slot: &Mutex<Option<Worker>>,
+    request: Request,
+    mut start: impl FnMut() -> Option<Worker>,
+) {
+    let sender = {
+        let mut guard = slot.lock().unwrap_or_else(|error| error.into_inner());
+        if !guard.as_ref().is_some_and(|worker| worker.sender.is_some()) {
+            *guard = start();
+        }
+        guard.as_ref().and_then(|worker| worker.sender.clone())
+    };
+    let Some(sender) = sender else { return };
+    let request = match sender.try_send(request) {
+        Ok(()) => return,
+        Err(mpsc::TrySendError::Full(_)) => {
+            log::warn!("notify: native queue full; dropping toast");
+            return;
+        }
+        Err(mpsc::TrySendError::Disconnected(request)) => {
+            log::warn!("notify: native worker disconnected; restarting");
+            request
+        }
+    };
+    shutdown_slot(slot);
+    let sender = {
+        let mut guard = slot.lock().unwrap_or_else(|error| error.into_inner());
+        *guard = start();
+        guard.as_ref().and_then(|worker| worker.sender.clone())
+    };
+    let Some(sender) = sender else { return };
+    match sender.try_send(request) {
+        Ok(()) => {}
+        Err(mpsc::TrySendError::Full(_)) => {
+            log::warn!("notify: native queue full; dropping toast")
+        }
+        Err(mpsc::TrySendError::Disconnected(_)) => {
+            log::warn!("notify: native worker unavailable after restart")
+        }
     }
+}
+
+fn shutdown_slot(slot: &Mutex<Option<Worker>>) {
+    let worker = {
+        let mut guard = slot.lock().unwrap_or_else(|error| error.into_inner());
+        guard.take()
+    };
+    let Some(mut worker) = worker else { return };
+    // 先释放 sender 让 receiver 排空并退出，再 join 线程。
+    drop(worker.sender.take());
+    if let Some(handle) = worker.handle.take()
+        && handle.join().is_err()
+    {
+        log::warn!("notify: native worker terminated abnormally");
+    }
+}
+
+/// 关闭常驻通知 worker 并回收线程；同进程重启后下一次投递会重新建 worker。
+pub(super) fn shutdown() {
+    shutdown_slot(&WORKER);
 }
 
 #[cfg_attr(test, allow(dead_code))]
@@ -211,13 +288,24 @@ pub(super) fn duration_attribute(duration: NotificationDuration) -> Option<&'sta
 
 fn escape(text: &str) -> String {
     text.chars()
-        .filter(|c| !c.is_control() || matches!(c, '\n' | '\r' | '\t'))
+        .filter(|c| is_xml_char(*c))
         .collect::<String>()
         .replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;")
         .replace('"', "&quot;")
         .replace('\'', "&apos;")
+}
+
+/// XML 1.0 合法字符集：排除控制符与 U+FFFE/U+FFFF 等非字符。
+fn is_xml_char(character: char) -> bool {
+    matches!(
+        character,
+        '\u{9}' | '\u{A}' | '\u{D}'
+            | '\u{20}'..='\u{D7FF}'
+            | '\u{E000}'..='\u{FFFD}'
+            | '\u{10000}'..='\u{10FFFF}'
+    )
 }
 
 // ─── AUMID 注册(HKCU,免 COM/管理员) ──────────────────────────────────
@@ -365,6 +453,53 @@ mod windows_tests {
             escape("<tool>\u{1b}\u{0}\"&'"),
             "&lt;tool&gt;&quot;&amp;&apos;"
         );
+    }
+
+    /// XML 1.0 非法码点必须被过滤，边界合法码点必须保留。
+    #[test]
+    fn escape_filters_illegal_xml_code_points() {
+        assert_eq!(
+            escape("a\u{FFFE}b\u{FFFF}c\u{0}d\u{B}e"),
+            "abcde",
+            "非法 XML 1.0 字符不得进入 toast 文档"
+        );
+        assert_eq!(escape("\t\n\r"), "\t\n\r");
+        assert_eq!(escape("\u{FFFD}\u{10000}"), "\u{FFFD}\u{10000}");
+    }
+
+    /// worker 关闭必须回收线程；关闭后再次投递能够重建新 worker。
+    #[test]
+    fn worker_shutdown_joins_and_can_restart() {
+        let slot = Mutex::new(None);
+        let processed = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let (started_tx, started_rx) = mpsc::channel();
+        let mut starts = 0usize;
+        let mut start = || {
+            starts += 1;
+            let started = started_tx.clone();
+            let processed = std::sync::Arc::clone(&processed);
+            Worker::start(move |receiver| {
+                let _ = started.send(());
+                for _ in receiver {
+                    processed.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                }
+            })
+        };
+        enqueue_to(&slot, request(), &mut start);
+        started_rx.recv().unwrap();
+        shutdown_slot(&slot);
+        assert_eq!(
+            processed.load(std::sync::atomic::Ordering::Relaxed),
+            1,
+            "关闭必须排空已入队请求并 join"
+        );
+        assert!(slot.lock().unwrap().is_none());
+
+        enqueue_to(&slot, request(), &mut start);
+        started_rx.recv().unwrap();
+        shutdown_slot(&slot);
+        assert_eq!(starts, 2, "关闭后再次投递必须重建 worker");
+        assert_eq!(processed.load(std::sync::atomic::Ordering::Relaxed), 2);
     }
 
     /// duration 槽:Default 不写属性，Short/Long 映射到 WinRT 合法值。

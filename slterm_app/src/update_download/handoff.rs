@@ -160,6 +160,14 @@ fn prepare_at_paths(asset: &UpdateAsset, paths: PreparePaths) -> Result<Prepared
     })
 }
 
+fn require_unicode_path(path: &Path, label: &str) -> Result<(), String> {
+    if path.to_str().is_some() {
+        Ok(())
+    } else {
+        Err(format!("{label}路径不是有效 Unicode"))
+    }
+}
+
 /// 文件态机主体;`spawn` 是唯一平台/测试注入点。
 pub(crate) fn prepare_with(
     asset: &UpdateAsset,
@@ -167,7 +175,12 @@ pub(crate) fn prepare_with(
     spawn: impl FnOnce(&Path, &Path) -> Result<Box<dyn HelperProcess>, String>,
 ) -> Result<PreparedUpdate, String> {
     validate_installable_asset(asset)?;
+    require_unicode_path(&paths.root, "本地数据根")?;
+    require_unicode_path(&paths.executable, "可执行文件")?;
+    require_unicode_path(&paths.installation, "安装目录")?;
+    require_unicode_path(&paths.config_directory, "配置目录")?;
     let installer = super::ready_path_at(&paths.root, asset)?;
+    require_unicode_path(&installer, "安装包")?;
     let executable = canonical(&paths.executable).map_err(|error| error.to_string())?;
     let installation = canonical(&paths.installation).map_err(|error| error.to_string())?;
     let transaction = format!(

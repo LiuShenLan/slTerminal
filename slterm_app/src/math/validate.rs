@@ -82,6 +82,14 @@ pub(crate) struct ValidationStats {
     pub(crate) max_depth: usize,
 }
 
+/// `%` 注释区间：从百分号起直到换行之后（含换行）或源码末尾。
+pub(super) fn skip_comment(source: &str, percent: usize) -> usize {
+    match source[percent..].find('\n') {
+        Some(offset) => percent + offset + 1,
+        None => source.len(),
+    }
+}
+
 pub(crate) fn validate(source: &str, limits: MathLimits) -> Result<ValidationStats, MathError> {
     if source.len() > limits.max_source_bytes {
         return Err(MathError::new(
@@ -90,19 +98,31 @@ pub(crate) fn validate(source: &str, limits: MathLimits) -> Result<ValidationSta
         ));
     }
 
+    let stats = scan_source(source, limits)?;
+    let Some(normalized) = super::compile::brace_unbraced_fraction_arguments(source) else {
+        return Ok(stats);
+    };
+    // 简写分式参数会在规范化时补花括号并进入 parser；深度预算必须按同一形态计数。
+    let normalized_stats = scan_source(&normalized, limits)?;
+    Ok(ValidationStats {
+        bytes_scanned: stats.bytes_scanned,
+        control_sequences: stats.control_sequences,
+        max_depth: stats.max_depth.max(normalized_stats.max_depth),
+    })
+}
+
+fn scan_source(source: &str, limits: MathLimits) -> Result<ValidationStats, MathError> {
     let bytes = source.as_bytes();
     let mut stats = ValidationStats::default();
     let mut groups = Vec::with_capacity(limits.max_depth.min(16));
     let mut environments: Vec<(&str, usize)> = Vec::with_capacity(4);
+    let mut left_rights: Vec<usize> = Vec::new();
     let mut i = 0usize;
 
     while i < bytes.len() {
         match bytes[i] {
             b'%' => {
-                i += 1;
-                while i < bytes.len() && bytes[i] != b'\n' {
-                    i += 1;
-                }
+                i = skip_comment(source, i);
             }
             b'\\' => {
                 let command_offset = i;
@@ -125,43 +145,76 @@ pub(crate) fn validate(source: &str, limits: MathLimits) -> Result<ValidationSta
                         ));
                     }
 
-                    if matches!(command, "begin" | "end") {
-                        let Some((name, end)) = environment_name(source, i, command_offset)? else {
-                            continue;
-                        };
-                        i = end;
-                        if command == "begin" {
-                            environments.push((name, command_offset));
+                    match command {
+                        "begin" | "end" => {
+                            let Some((name, end)) = environment_name(source, i, command_offset)?
+                            else {
+                                continue;
+                            };
+                            i = end;
+                            if command == "begin" {
+                                environments.push((name, command_offset));
+                                update_depth(
+                                    groups.len(),
+                                    environments.len(),
+                                    left_rights.len(),
+                                    command_offset,
+                                    limits,
+                                    &mut stats,
+                                )?;
+                            } else {
+                                let Some((open, _)) = environments.pop() else {
+                                    return Err(MathError::new(
+                                        MathErrorKind::UnbalancedEnvironment,
+                                        command_offset,
+                                    ));
+                                };
+                                if open != name {
+                                    return Err(MathError::new(
+                                        MathErrorKind::UnbalancedEnvironment,
+                                        command_offset,
+                                    ));
+                                }
+                            }
+                        }
+                        "left" => {
+                            left_rights.push(command_offset);
                             update_depth(
                                 groups.len(),
                                 environments.len(),
+                                left_rights.len(),
                                 command_offset,
                                 limits,
                                 &mut stats,
                             )?;
-                        } else {
-                            let Some((open, _)) = environments.pop() else {
-                                return Err(MathError::new(
-                                    MathErrorKind::UnbalancedEnvironment,
-                                    command_offset,
-                                ));
-                            };
-                            if open != name {
-                                return Err(MathError::new(
-                                    MathErrorKind::UnbalancedEnvironment,
-                                    command_offset,
-                                ));
-                            }
                         }
+                        "right" => {
+                            left_rights.pop();
+                        }
+                        _ => {}
                     }
                 } else {
-                    // TeX 控制符由反斜杠加一个完整 Unicode 字符组成；被转义的花括号不入栈。
-                    i += source[i..].chars().next().map(char::len_utf8).unwrap_or(1);
+                    // TeX 控制符只允许 ASCII；非 ASCII 首字符会让下游 lexer 在
+                    // UTF-8 字符边界处切片 panic，必须在校验层明确拒绝。
+                    let Some(character) = source[i..].chars().next() else {
+                        continue;
+                    };
+                    if !character.is_ascii() {
+                        return Err(MathError::new(MathErrorKind::Parse, command_offset));
+                    }
+                    i += character.len_utf8();
                 }
             }
             b'{' => {
                 groups.push(i);
-                update_depth(groups.len(), environments.len(), i, limits, &mut stats)?;
+                update_depth(
+                    groups.len(),
+                    environments.len(),
+                    left_rights.len(),
+                    i,
+                    limits,
+                    &mut stats,
+                )?;
                 i += 1;
             }
             b'}' => {
@@ -189,11 +242,14 @@ pub(crate) fn validate(source: &str, limits: MathLimits) -> Result<ValidationSta
 fn update_depth(
     groups: usize,
     environments: usize,
+    left_rights: usize,
     offset: usize,
     limits: MathLimits,
     stats: &mut ValidationStats,
 ) -> Result<(), MathError> {
-    let depth = groups.saturating_add(environments);
+    let depth = groups
+        .saturating_add(environments)
+        .saturating_add(left_rights);
     if depth > limits.max_depth {
         return Err(MathError::new(MathErrorKind::NestingTooDeep, offset));
     }
