@@ -47,6 +47,8 @@ pub enum AgentRootError {
     InvalidPath,
     InvalidEncoding,
     MissingField,
+    DuplicateIdentity,
+    DuplicatePath,
 }
 
 /// 显示名上限；名称只是展示事实，不参与授权。
@@ -74,9 +76,8 @@ impl AgentRoot {
         self
     }
 
-    /// 改路径按撤销旧根＋登记新根处理：必须由调用方提供新身份。
-    ///
-    /// 新根回到默认只读：旧路径上的写与终端授权不得随路径迁移。
+    /// 改路径：身份由「根 id + 词法路径」共同定义，调用方可复用原 id；
+    /// 新路径视为新根并回到默认只读，旧路径上的写与终端授权不得随路径迁移。
     pub fn with_path(&self, id: AgentRootId, path: String) -> Result<Self, AgentRootError> {
         validate_path(&path)?;
         Ok(Self {
@@ -222,7 +223,20 @@ pub fn agent_roots_from_segment(value: Option<&Value>) -> Result<Vec<AgentRoot>,
     let Value::Array(items) = roots else {
         return Err(AgentRootError::MissingField);
     };
-    items.iter().map(AgentRoot::from_value).collect()
+    let mut seen_ids = BTreeMap::new();
+    let mut seen_paths = BTreeMap::new();
+    let mut decoded = Vec::with_capacity(items.len());
+    for item in items {
+        let root = AgentRoot::from_value(item)?;
+        if seen_ids.insert(root.id(), ()).is_some() {
+            return Err(AgentRootError::DuplicateIdentity);
+        }
+        if seen_paths.insert(root.path().to_lowercase(), ()).is_some() {
+            return Err(AgentRootError::DuplicatePath);
+        }
+        decoded.push(root);
+    }
+    Ok(decoded)
 }
 
 /// 段编码：始终写出 `roots` 数组；空列表也写空数组。
@@ -313,9 +327,27 @@ pub fn agent_roots_from_segment_lenient(
         return Err(AgentRootError::MissingField);
     };
     let mut decoded = AgentRootsDecoded::default();
+    let mut seen_ids = BTreeMap::new();
+    let mut seen_paths = BTreeMap::new();
     for item in items {
         match AgentRoot::from_value(item) {
-            Ok(root) => decoded.roots.push(root),
+            Ok(root) => {
+                if seen_ids.insert(root.id(), ()).is_some() {
+                    decoded.unresolved.push(UnresolvedAgentRoot::from_value(
+                        item,
+                        AgentRootError::DuplicateIdentity,
+                    ));
+                    continue;
+                }
+                if seen_paths.insert(root.path().to_lowercase(), ()).is_some() {
+                    decoded.unresolved.push(UnresolvedAgentRoot::from_value(
+                        item,
+                        AgentRootError::DuplicatePath,
+                    ));
+                    continue;
+                }
+                decoded.roots.push(root);
+            }
             Err(error) => decoded
                 .unresolved
                 .push(UnresolvedAgentRoot::from_value(item, error)),
@@ -426,9 +458,9 @@ mod tests {
         assert!(!decoded.capabilities().terminal);
     }
 
-    /// 改路径必须换身份：旧根撤销、新根登记由调用方按两个 id 完成。
+    /// 改路径可用新身份或复用原身份，新根回到默认只读。
     #[test]
-    fn agent_root_path_change_requires_new_identity() {
+    fn agent_root_path_change_resets_capabilities_for_any_identity() {
         let root = AgentRoot::custom(root_id(), "工作区".to_owned(), r"C:\work".to_owned())
             .unwrap()
             .with_capabilities(AgentRootCapabilities {
@@ -444,8 +476,12 @@ mod tests {
         assert_eq!(
             moved.capabilities(),
             AgentRootCapabilities::READ_ONLY,
-            "改路径 = 撤销旧根 + 登记新根，新根必须回到默认只读"
+            "改路径后新根必须回到默认只读"
         );
+        let relocated = root.with_path(root_id(), r"D:\work".to_owned()).unwrap();
+        assert_eq!(relocated.id(), root.id());
+        assert_eq!(relocated.path(), r"D:\work");
+        assert_eq!(relocated.capabilities(), AgentRootCapabilities::READ_ONLY);
         assert!(root.with_path(root_id(), "relative".to_owned()).is_err());
     }
 
@@ -614,6 +650,60 @@ mod segment_invariant_tests {
         assert_eq!(
             agent_roots_from_segment(Some(&Value::empty_object())),
             Ok(Vec::new())
+        );
+    }
+}
+
+#[cfg(test)]
+mod duplicate_identity_tests {
+    use super::*;
+
+    fn root_id(sequence: u8) -> AgentRootId {
+        let mut bytes = [
+            0x01, 0x8f, 0x2f, 0x7c, 0x8f, 0x5a, 0x7c, 0x3d, 0x9e, 0x2b, 0x4a, 0x6f, 0x8c, 0x1d,
+            0x0e, 0x2c,
+        ];
+        bytes[15] = sequence;
+        AgentRootId::from_bytes(bytes).unwrap()
+    }
+
+    fn root_value(id: AgentRootId, path: &str) -> Value {
+        AgentRoot::custom(id, format!("root-{path}"), path.to_owned())
+            .unwrap()
+            .to_value()
+    }
+
+    #[test]
+    fn duplicate_identity_or_path_is_rejected_in_segment() {
+        let duplicate_id = Value::Object(vec![(
+            "roots".to_owned(),
+            Value::Array(vec![
+                root_value(root_id(1), r"C:\a"),
+                root_value(root_id(1), r"C:\b"),
+            ]),
+        )]);
+        assert_eq!(
+            agent_roots_from_segment(Some(&duplicate_id)),
+            Err(AgentRootError::DuplicateIdentity)
+        );
+        let lenient = agent_roots_from_segment_lenient(Some(&duplicate_id)).unwrap();
+        assert_eq!(lenient.roots.len(), 1);
+        assert_eq!(lenient.unresolved.len(), 1);
+        assert_eq!(
+            lenient.unresolved[0].error(),
+            AgentRootError::DuplicateIdentity
+        );
+
+        let duplicate_path = Value::Object(vec![(
+            "roots".to_owned(),
+            Value::Array(vec![
+                root_value(root_id(1), r"C:\a"),
+                root_value(root_id(2), r"c:\A"),
+            ]),
+        )]);
+        assert_eq!(
+            agent_roots_from_segment(Some(&duplicate_path)),
+            Err(AgentRootError::DuplicatePath)
         );
     }
 }

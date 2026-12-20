@@ -418,9 +418,9 @@ impl SettingsStore {
         self.persist_failed = false;
     }
 
-    /// 自动保存字段：立即生效并进入待写；未知键拒绝（控件只来自注册表）。
+    /// 自动保存字段：立即生效并进入待写；未知键或非法值拒绝（控件只来自注册表）。
     pub(crate) fn set_auto(&mut self, key: &'static str, value: Value, now: Instant) -> bool {
-        if keys::lookup(key).is_none() {
+        if !slterm_settings::update_is_valid(key, &value) {
             return false;
         }
         self.values = self.values.with_updates(&[(key, value.clone())]);
@@ -447,11 +447,11 @@ impl SettingsStore {
         now: Instant,
         write: impl FnOnce(&[(&str, Value)]) -> io::Result<()>,
     ) -> io::Result<()> {
-        for (key, _) in updates {
-            if keys::lookup(key).is_none() && !keys::is_external_segment(key) {
+        for (key, value) in updates {
+            if !slterm_settings::update_is_valid(key, value) {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidInput,
-                    "设置键不在白名单内",
+                    "设置键或值不在合法域内",
                 ));
             }
         }
@@ -466,7 +466,7 @@ impl SettingsStore {
     pub(crate) fn queue_explicit(&mut self, updates: &[(&str, Value)], now: Instant) -> bool {
         if updates
             .iter()
-            .any(|(key, _)| keys::lookup(key).is_none() && !keys::is_external_segment(key))
+            .any(|(key, value)| !slterm_settings::update_is_valid(key, value))
         {
             return false;
         }

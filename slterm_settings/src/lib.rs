@@ -222,16 +222,110 @@ impl RawSettings {
     }
 }
 
+pub(crate) fn canonical_string_value(key: &str, text: &str) -> Option<&'static str> {
+    match key {
+        "language" => LanguagePref::from_settings(text).map(LanguagePref::settings_value),
+        "theme" => ThemeName::from_prompt_name(text).map(ThemeName::prompt_name),
+        "density" => DensityName::from_settings(text).map(DensityName::settings_value),
+        "tab_reveal" => TabRevealName::from_settings(text).map(TabRevealName::settings_value),
+        "cell_width_mode" => {
+            CellWidthModeName::from_settings(text).map(CellWidthModeName::settings_value)
+        }
+        "vcs_display" => VcsDisplayName::from_settings(text).map(VcsDisplayName::settings_value),
+        "cursor_shape" => CursorShapeName::from_settings(text).map(CursorShapeName::settings_value),
+        "cursor_motion" => CursorMotion::from_settings(text).map(CursorMotion::settings_value),
+        "ligatures" => Ligatures::from_settings(text).map(Ligatures::settings_value),
+        "bell" => BellModeName::from_settings(text).map(BellModeName::settings_value),
+        "new_tab_position" => {
+            NewTabPositionName::from_settings(text).map(NewTabPositionName::settings_value)
+        }
+        "notification_duration" => {
+            NotificationDuration::from_settings(text).map(NotificationDuration::settings_value)
+        }
+        _ => None,
+    }
+}
+
+fn numbers_are_finite(value: &Value) -> bool {
+    match value {
+        Value::Number(number) => number.is_finite(),
+        Value::Array(items) => items.iter().all(numbers_are_finite),
+        Value::Object(members) => members.iter().all(|(_, value)| numbers_are_finite(value)),
+        _ => true,
+    }
+}
+
+fn keybind_entries_are_canonical(value: &Value) -> bool {
+    let Value::Array(entries) = value else {
+        return false;
+    };
+    entries.iter().all(|entry| {
+        let Value::Object(_) = entry else {
+            return false;
+        };
+        let Some(combo) = entry.get("combo").and_then(Value::as_str) else {
+            return false;
+        };
+        let Some(action) = entry.get("action").and_then(Value::as_str) else {
+            return false;
+        };
+        !combo.trim().is_empty()
+            && !action.trim().is_empty()
+            && combo == combo.trim()
+            && action == action.trim()
+    })
+}
+
+fn external_segment_is_valid(key: &str, value: &Value) -> bool {
+    if !numbers_are_finite(value) {
+        return false;
+    }
+    match key {
+        keys::KEYBIND_SEGMENT => keybind_entries_are_canonical(value),
+        keys::CONPTY_INPUT_MODES_SEGMENT | keys::BACKGROUND_TASKS_SEGMENT => {
+            matches!(value, Value::Object(_))
+        }
+        crate::agent_roots::AGENT_ROOTS_SEGMENT => {
+            crate::agent_roots::agent_roots_from_segment(Some(value)).is_ok()
+        }
+        crate::agent_roots::BUILTIN_AGENT_ROOT_CAPABILITIES_SEGMENT => {
+            matches!(value, Value::Object(_))
+        }
+        crate::agent_files::AGENT_FILES_SEGMENT => {
+            crate::agent_files::AgentFilesConfig::from_segment(Some(value)).is_ok()
+        }
+        _ => false,
+    }
+}
+
+/// 单个写入项是否满足所属值域：登记键须通过字段校验器（Null 表示清除），
+/// 域外段须满足所属领域解码形态，且所有数值必须有限。
+pub fn update_is_valid(key: &str, value: &Value) -> bool {
+    if keys::is_external_segment(key) {
+        return external_segment_is_valid(key, value);
+    }
+    let Some(def) = keys::lookup(key) else {
+        return false;
+    };
+    if matches!(value, Value::Null) {
+        return true;
+    }
+    numbers_are_finite(value) && (def.validator)(value)
+}
+
 /// 读-改-写语义:已有键替换、缺失键追加、未知键/未知段在对象树原位保留。
 /// 逐键落到注册表归属段内(段级浅合并);域外段(`keybind`/
-/// `conpty_input_modes`)按段整体替换;未登记键跳过——白名单硬校验与
-/// .bak/保存锁/原子写的硬机制归应用侧写通道,本函数保持纯函数。
+/// `conpty_input_modes`)按段整体替换;未登记键与不满足值域的更新跳过——
+/// 白名单硬校验与 .bak/保存锁/原子写的硬机制归应用侧写通道,本函数保持纯函数。
 pub fn apply_updates(tree: &Value, updates: &[(&str, Value)]) -> Value {
     let mut root = match tree {
         Value::Object(_) => tree.clone(),
         _ => Value::empty_object(),
     };
     for (key, value) in updates {
+        if !update_is_valid(key, value) {
+            continue;
+        }
         if keys::is_external_segment(key) {
             // 域外段:结构与消费由所属领域锚定,写通道只做整段替换。
             root.set(key, value.clone());
@@ -1434,7 +1528,7 @@ mod persist_tests {
 "#,
         )
         .unwrap();
-        let bindings = Value::Array(vec![Value::String("ctrl+x".into())]);
+        let bindings = json::parse(br#"[{"combo":"ctrl+x","action":"cut"}]"#).unwrap();
         let modes = json::parse(br#"{ "passthrough_mode": false }"#).unwrap();
         let merged = apply_updates(
             &tree,
@@ -1472,5 +1566,54 @@ mod persist_tests {
         let parsed = RawSettings::try_from_json_bytes(br#"{"appearance":{"theme":"Nord"}}"#)
             .expect("合法文档");
         assert_eq!(parsed.value("theme"), Some("Nord"));
+    }
+}
+
+#[cfg(test)]
+mod write_validation_tests {
+    use super::*;
+
+    #[test]
+    fn updates_reject_invalid_registered_values_and_external_shapes() {
+        let raw = RawSettings::default().with_updates(&[
+            ("copy_on_select", Value::String("true".into())),
+            ("scroll_speed", Value::Number(f64::NAN)),
+            ("theme", Value::String("Nord".into())),
+            (
+                keys::KEYBIND_SEGMENT,
+                Value::Array(vec![Value::String("ctrl+x".into())]),
+            ),
+        ]);
+        assert_eq!(
+            raw.tree()
+                .get("interaction")
+                .and_then(|value| value.get("copy_on_select")),
+            None
+        );
+        assert_eq!(raw.value("theme"), Some("Nord"));
+        assert_eq!(raw.external_segment(keys::KEYBIND_SEGMENT), None);
+        assert!(!update_is_valid(
+            "copy_on_select",
+            &Value::String("true".into())
+        ));
+        assert!(!update_is_valid("scroll_speed", &Value::Number(f64::NAN)));
+        assert!(update_is_valid("scroll_speed", &Value::Number(1.0)));
+        assert!(update_is_valid("copy_on_select", &Value::Null));
+    }
+
+    #[test]
+    fn recover_returns_canonical_spellings_for_choice_keys() {
+        let raw = RawSettings::from_json_bytes(
+            br#"{"appearance":{"language":" zh-CN "},"interaction":{"bell":"AUDIBLE"}}"#,
+        );
+        let registry = SettingsRegistry::new();
+        let language = registry.recover(&raw, "language").unwrap();
+        assert_eq!(
+            language.value.as_ref().and_then(Value::as_str),
+            Some("zh-CN")
+        );
+        let bell = registry.recover(&raw, "bell").unwrap();
+        assert_eq!(bell.value.as_ref().and_then(Value::as_str), Some("audible"));
+        assert_eq!(bell.status, SettingRecoveryStatus::Persisted);
     }
 }

@@ -113,6 +113,8 @@ impl AgentCliConfig {
         let custom_names =
             string_list(value.get("custom_names")).ok_or(AgentFilesConfigError::Invalid)?;
         let aliases = string_list(value.get("aliases")).ok_or(AgentFilesConfigError::Invalid)?;
+        validate_agent_name_list(&custom_names).map_err(|_| AgentFilesConfigError::Invalid)?;
+        validate_agent_alias_list(&aliases).map_err(|_| AgentFilesConfigError::Invalid)?;
         let show_runtime_files = match value.get("show_runtime_files") {
             None => false,
             Some(raw) => raw.as_bool().ok_or(AgentFilesConfigError::Invalid)?,
@@ -163,6 +165,7 @@ impl AgentRootRuntimeFiles {
             .parse::<AgentRootId>()
             .map_err(|_| AgentFilesConfigError::Invalid)?;
         let names = string_list(value.get("names")).ok_or(AgentFilesConfigError::Invalid)?;
+        validate_agent_name_list(&names).map_err(|_| AgentFilesConfigError::Invalid)?;
         Ok(Self { root_id, names })
     }
 }
@@ -296,6 +299,7 @@ impl AgentFilesConfig {
         } else {
             self.runtime.push(AgentRootRuntimeFiles { root_id, names });
         }
+        self.runtime.sort_by_key(|entry| entry.root_id);
     }
 
     pub fn reset_runtime_names(&mut self, root_id: AgentRootId) {
@@ -337,17 +341,18 @@ impl AgentFilesConfig {
             let Value::Array(items) = runtime else {
                 return Err(AgentFilesConfigError::Invalid);
             };
+            let mut seen_runtime_ids = BTreeMap::new();
             for item in items {
                 let entry = AgentRootRuntimeFiles::from_value(item)?;
-                if config
-                    .runtime
-                    .iter()
-                    .any(|existing| existing.root_id == entry.root_id)
-                {
+                if seen_runtime_ids.insert(entry.root_id, ()).is_some() {
                     return Err(AgentFilesConfigError::Invalid);
+                }
+                if entry.names.is_empty() {
+                    continue;
                 }
                 config.runtime.push(entry);
             }
+            config.runtime.sort_by_key(|entry| entry.root_id);
         }
         Ok(config)
     }
@@ -359,11 +364,13 @@ impl AgentFilesConfig {
             .iter()
             .map(|(slug, config)| (slug.clone(), config.to_value()))
             .collect::<Vec<_>>();
+        let mut runtime = self.runtime.clone();
+        runtime.sort_by_key(|entry| entry.root_id);
         Value::Object(vec![
             ("cli".to_owned(), Value::Object(cli)),
             (
                 "runtime".to_owned(),
-                Value::Array(self.runtime.iter().map(|entry| entry.to_value()).collect()),
+                Value::Array(runtime.iter().map(|entry| entry.to_value()).collect()),
             ),
         ])
     }
@@ -396,7 +403,9 @@ pub fn validate_agent_name_list(names: &[String]) -> Result<(), AgentNameError> 
 
 /// 别名形状：非空、≤32 字符、无空白/引号/反引号、不以 `-` 开头。
 pub fn validate_agent_alias(alias: &str) -> Result<(), AgentAliasError> {
-    let alias = alias.trim();
+    if alias != alias.trim() {
+        return Err(AgentAliasError::Whitespace);
+    }
     if alias.is_empty() {
         return Err(AgentAliasError::Empty);
     }
@@ -612,5 +621,65 @@ mod tests {
         let custom = config.visibility(None, root_id());
         assert!(!custom.allows_entry("settings.json"));
         assert!(custom.allows_entry("skills"));
+    }
+}
+
+#[cfg(test)]
+mod invariant_tests {
+    use super::*;
+
+    fn root_id(sequence: u8) -> AgentRootId {
+        let mut bytes = [
+            0x01, 0x8f, 0x2f, 0x7c, 0x8f, 0x5a, 0x7c, 0x3d, 0x9e, 0x2b, 0x4a, 0x6f, 0x8c, 0x1d,
+            0x0e, 0x2c,
+        ];
+        bytes[15] = sequence;
+        AgentRootId::from_bytes(bytes).unwrap()
+    }
+
+    #[test]
+    fn decode_rejects_invalid_names_and_aliases() {
+        let invalid = format!(
+            r#"{{"cli":{{"claude":{{"display_mode":"all","custom_names":["a/b","a/b"],"aliases":["-x","two words"]}}}},"runtime":[{{"root_id":"{}","names":[]}}]}}"#,
+            root_id(1)
+        );
+        let value = crate::json::parse(invalid.as_bytes()).unwrap();
+        assert_eq!(
+            AgentFilesConfig::from_segment(Some(&value)),
+            Err(AgentFilesConfigError::Invalid)
+        );
+        for aliases in [
+            vec![" two".to_owned()],
+            vec!["two words".to_owned()],
+            vec!["-x".to_owned()],
+        ] {
+            for alias in aliases {
+                assert!(validate_agent_alias(&alias).is_err(), "{alias:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn runtime_entries_are_sorted_and_order_independent() {
+        let mut a = AgentFilesConfig::default();
+        a.set_runtime_names(root_id(1), vec!["one".to_owned()]);
+        a.set_runtime_names(root_id(2), vec!["two".to_owned()]);
+        let mut b = AgentFilesConfig::default();
+        b.set_runtime_names(root_id(2), vec!["two".to_owned()]);
+        b.set_runtime_names(root_id(1), vec!["one".to_owned()]);
+        assert_eq!(a, b);
+        assert_eq!(a.to_segment(), b.to_segment());
+        let decoded = AgentFilesConfig::from_segment(Some(&a.to_segment())).unwrap();
+        assert_eq!(decoded, a);
+        let empty_runtime = crate::json::parse(
+            format!(
+                r#"{{"cli":{{}},"runtime":[{{"root_id":"{}","names":[]}}]}}"#,
+                root_id(1)
+            )
+            .as_bytes(),
+        )
+        .unwrap();
+        let decoded = AgentFilesConfig::from_segment(Some(&empty_runtime)).unwrap();
+        assert_eq!(decoded.runtime_entries().count(), 0);
     }
 }

@@ -212,7 +212,13 @@ impl SettingsRegistry {
                 status: SettingRecoveryStatus::Missing,
             },
             Some(value) if (def.validator)(value) => SettingRecovery {
-                value: Some(value.clone()),
+                value: Some(
+                    value
+                        .as_str()
+                        .and_then(|text| crate::canonical_string_value(def.key, text))
+                        .map(|canonical| Value::String(canonical.to_owned()))
+                        .unwrap_or_else(|| value.clone()),
+                ),
                 status: SettingRecoveryStatus::Persisted,
             },
             Some(_) => SettingRecovery {

@@ -401,6 +401,11 @@ impl AgentRootRegistry {
         if let Some((_, _, existing)) = self.builtin.iter().find(|(_, _, path)| *path == real) {
             return Ok(existing.clone());
         }
+        if self.builtin.iter().any(|(existing, _, _)| *existing == id)
+            || self.roots.iter().any(|(root, _)| root.id() == id)
+        {
+            return Err(AgentRootRegistryError::DuplicateIdentity);
+        }
         if self.find_owner(&real).is_some() {
             return Err(AgentRootRegistryError::DuplicateBuiltin);
         }
@@ -601,6 +606,7 @@ impl AgentRootRegistry {
 
     fn contains_identity(&self, id: AgentRootId) -> bool {
         self.roots.iter().any(|(root, _)| root.id() == id)
+            || self.builtin.iter().any(|(builtin, _, _)| *builtin == id)
     }
 }
 

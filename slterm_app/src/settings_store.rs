@@ -22,7 +22,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use slterm_settings::json::{self, Value};
-use slterm_settings::{MAX_PERSIST_BYTES, RawSettings, RuntimeSettings, keys};
+use slterm_settings::keys;
+use slterm_settings::{MAX_PERSIST_BYTES, RawSettings, RuntimeSettings};
 
 fn settings_path() -> PathBuf {
     crate::platform::dirs::app_paths().settings_path()
@@ -270,16 +271,22 @@ fn save_merged_locked(path: &Path, updates: &[(&str, Value)]) -> io::Result<()> 
     crate::audit::write_settings(path, &text, "settings_store::save_merged_locked")
 }
 
-/// 白名单校验:更新键必须是注册表 leaf 键或域外段名;未知键拒绝落盘。
+/// 白名单与值域校验:更新键必须是注册表 leaf 键或域外段名，值必须通过
+/// 字段校验器或所属域段解码形态；非法项拒绝落盘。
 fn validate_updates(updates: &[(&str, Value)]) -> io::Result<()> {
-    for (key, _) in updates {
-        if keys::lookup(key).is_some() || keys::is_external_segment(key) {
-            continue;
+    for (key, value) in updates {
+        if keys::lookup(key).is_none() && !keys::is_external_segment(key) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("保存设置失败: 键不在白名单内: {key}"),
+            ));
         }
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            format!("保存设置失败: 键不在白名单内: {key}"),
-        ));
+        if !slterm_settings::update_is_valid(key, value) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("保存设置失败: 值不在合法域内: {key}"),
+            ));
+        }
     }
     Ok(())
 }
@@ -680,8 +687,14 @@ mod settings_store_tests {
     #[test]
     fn external_segments_are_accepted_and_replaced_whole() {
         let (_directory, path) = fixture();
-        let first = Value::Array(vec![Value::String("ctrl+shift+c".into())]);
-        let second = Value::Array(vec![Value::String("ctrl+x".into())]);
+        let keybind = |combo: &str, action: &str| {
+            Value::Array(vec![Value::Object(vec![
+                ("combo".into(), Value::String(combo.into())),
+                ("action".into(), Value::String(action.into())),
+            ])])
+        };
+        let first = keybind("ctrl+shift+c", "copy");
+        let second = keybind("ctrl+x", "cut");
         let modes = Value::Object(vec![("inherit_cursor".into(), Value::Bool(true))]);
         save_settings_blocking_at(&path, &[(keys::KEYBIND_SEGMENT, first)]).unwrap();
         save_settings_blocking_at(
