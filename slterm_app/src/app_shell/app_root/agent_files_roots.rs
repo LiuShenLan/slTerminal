@@ -320,6 +320,12 @@ impl AppRoot {
         slterm_path::PathPolicy::authorize(&request, location, &grants, generation).is_ok()
     }
 
+    /// 单个会话的授权只读态必须由当前授权并集派生。
+    pub(super) fn apply_document_capability_read_only(&mut self, id: slterm_document::DocumentId) {
+        let writable = self.document_write_allowed(id);
+        let _ = self.documents.set_capability_read_only(id, !writable);
+    }
+
     /// 能力变化后刷新全部已打开文档的只读态；不丢正文、不重开面板。
     pub(super) fn refresh_document_capability_read_only(&mut self, cx: &mut Context<'_, Self>) {
         let ids = self
@@ -327,51 +333,11 @@ impl AppRoot {
             .documents()
             .map(|(id, _)| id)
             .collect::<Vec<_>>();
+        for id in &ids {
+            self.apply_document_capability_read_only(*id);
+        }
         for id in ids {
-            let writable = self.document_write_allowed(id);
-            let _ = self.documents.set_capability_read_only(id, !writable);
-        }
-        self.notify_document_panel_views(cx);
-    }
-
-    fn notify_document_panel_views(&self, cx: &mut Context<'_, Self>) {
-        let mut editors = Vec::new();
-        let mut markdowns = Vec::new();
-        let mut diffs = Vec::new();
-        let mut pageds = Vec::new();
-        for project in self.projects.values() {
-            for panel in project.read(cx).panels.values() {
-                match &panel.content {
-                    super::panel_host::PanelContent::Editor(editor) => {
-                        editors.push(editor.view.clone());
-                    }
-                    super::panel_host::PanelContent::Markdown(markdown) => {
-                        markdowns.push(markdown.view.clone());
-                    }
-                    super::panel_host::PanelContent::Diff(diff) => {
-                        diffs.push(diff.clone());
-                    }
-                    super::panel_host::PanelContent::Paged(paged) => {
-                        pageds.push(paged.clone());
-                    }
-                    super::panel_host::PanelContent::Terminal(_)
-                    | super::panel_host::PanelContent::GitShow(_)
-                    | super::panel_host::PanelContent::Recovery(_)
-                    | super::panel_host::PanelContent::Settings(_) => {}
-                }
-            }
-        }
-        for view in editors {
-            view.update(cx, |_, cx| cx.notify());
-        }
-        for view in markdowns {
-            view.update(cx, |_, cx| cx.notify());
-        }
-        for view in diffs {
-            view.update(cx, |_, cx| cx.notify());
-        }
-        for view in pageds {
-            view.update(cx, |_, cx| cx.notify());
+            self.broadcast_document_metadata(id, cx);
         }
     }
 

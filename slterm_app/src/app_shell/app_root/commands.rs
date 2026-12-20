@@ -506,8 +506,22 @@ impl AppRoot {
                             cx,
                         )
                     } else if self.documents.session(document_id).is_some() {
+                        self.apply_document_capability_read_only(document_id);
                         if matches!(&view, ViewKey::Diff { .. }) {
-                            self.restore_diff_panel(project_id, &view, document_id, window, cx)
+                            if let Ok(panel) =
+                                self.restore_diff_panel(project_id, &view, document_id, window, cx)
+                            {
+                                Ok(panel)
+                            } else {
+                                self.restore_recovery_panel(
+                                    project_id,
+                                    view,
+                                    document_id,
+                                    super::document_recovery::DocumentRecoveryKind::Unavailable,
+                                    window,
+                                    cx,
+                                )
+                            }
                         } else {
                             self.restore_document_panel(project_id, view, document_id, window, cx)
                         }

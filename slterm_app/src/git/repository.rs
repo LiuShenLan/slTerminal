@@ -262,7 +262,8 @@ fn authorize(
         session_grant: None,
         expected_authorization_generation: authorization_generation,
     };
-    PathPolicy::authorize(&request, &resolved, grants, authorization_generation)
+    let current = crate::app_shell::authorization::current_generation();
+    PathPolicy::authorize(&request, &resolved, grants, current)
         .map(|authorization| authorization.resolved_path().clone())
         .map_err(|_| GitError::AccessDenied("仓库路径未授予读取能力".to_owned()))
 }

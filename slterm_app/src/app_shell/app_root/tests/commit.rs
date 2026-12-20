@@ -7,7 +7,7 @@ use super::*;
 use super::super::commit::CommitGroup;
 use super::super::panel_host::PanelContent;
 
-fn open_commit(
+pub(super) fn open_commit(
     root: &Entity<AppRoot>,
     window: &mut VisualTestContext,
     cx: &TestAppContext,
@@ -25,7 +25,7 @@ fn open_commit(
 }
 
 /// 破坏性写必须先经唯一确认面；测试通过真实点击提交选择。
-fn click_commit_confirmation(window: &mut VisualTestContext, selector: &'static str) {
+pub(super) fn click_commit_confirmation(window: &mut VisualTestContext, selector: &'static str) {
     draw_frame(window);
     let bounds = window
         .debug_bounds(selector)
@@ -472,10 +472,21 @@ fn commit_rollback_capability_union(cx: &mut TestAppContext) {
     let (root, mut window, _) = open_root(cx);
     add_project(&root, &mut window, PROJECT_A, project.to_str().unwrap());
     let commit = open_commit(&root, &mut window, cx);
+    clear_commit_notices(&root, cx);
     window.update(|window, cx| {
         commit.update(cx, |view, cx| view.commit_rollback(&outside, window, cx));
     });
-    click_commit_confirmation(&mut window, "commit-confirm-execute");
+    draw_frame(&mut window);
+    assert!(
+        window.debug_bounds("commit-confirm-dialog").is_none(),
+        "项目根外目标没有写能力，不得打开确认面"
+    );
+    poll_commit_notices(&root, cx);
+    assert!(has_commit_notice(
+        &root,
+        cx,
+        crate::i18n::Message::CommitWriteOutsideProject
+    ));
 
     assert_eq!(
         std::fs::read_to_string(repository.join("tracked.txt")).unwrap(),
@@ -593,19 +604,30 @@ fn unstaged_delete_rollback_keeps_mirrors_outside_the_write_root(cx: &mut TestAp
     let (root, mut window, _) = open_root(cx);
     add_project(&root, &mut window, PROJECT_A, project.to_str().unwrap());
     let commit = open_commit(&root, &mut window, cx);
+    clear_commit_notices(&root, cx);
     window.update(|window, cx| {
         commit.update(cx, |view, cx| view.commit_rollback(&base, window, cx));
     });
-    click_commit_confirmation(&mut window, "commit-confirm-execute");
+    draw_frame(&mut window);
+    assert!(
+        window.debug_bounds("commit-confirm-dialog").is_none(),
+        "项目根外目标没有写能力，不得打开确认面"
+    );
+    poll_commit_notices(&root, cx);
+    assert!(has_commit_notice(
+        &root,
+        cx,
+        crate::i18n::Message::CommitWriteOutsideProject
+    ));
     assert!(
         !repository.join("base.txt").exists(),
         "项目根外目标没有写能力，不得回滚"
     );
 }
 
-struct FakeRecycleBin {
-    dir: std::path::PathBuf,
-    fail: bool,
+pub(super) struct FakeRecycleBin {
+    pub(super) dir: std::path::PathBuf,
+    pub(super) fail: bool,
 }
 
 impl crate::app_shell::file_operation_service::RecycleBin for FakeRecycleBin {
@@ -619,7 +641,7 @@ impl crate::app_shell::file_operation_service::RecycleBin for FakeRecycleBin {
     }
 }
 
-fn delete_repository(temp: &tempfile::TempDir) -> std::path::PathBuf {
+pub(super) fn delete_repository(temp: &tempfile::TempDir) -> std::path::PathBuf {
     let repository = temp.path().join("repo");
     std::fs::create_dir(&repository).unwrap();
     super::gitshow::git(&repository, &["init", "--quiet"]);
@@ -835,6 +857,7 @@ fn permanent_delete_never_bypasses_the_shared_operation_executor() {
         DeleteChangeKind::Untracked,
         true,
         "test",
+        crate::app_shell::authorization::current_generation(),
     );
     assert_eq!(result, Err(GitChangeError::Precondition));
     assert!(
@@ -873,6 +896,7 @@ fn recycle_unavailable_is_distinct_from_other_delete_failures() {
         DeleteChangeKind::Untracked,
         false,
         "test",
+        crate::app_shell::authorization::current_generation(),
     )
     .unwrap_err();
     assert_eq!(error, GitChangeError::RecycleUnavailable);
@@ -887,6 +911,7 @@ fn recycle_unavailable_is_distinct_from_other_delete_failures() {
         DeleteChangeKind::Untracked,
         false,
         "test",
+        crate::app_shell::authorization::current_generation(),
     )
     .unwrap_err();
     assert_eq!(error, GitChangeError::Precondition);
@@ -1129,7 +1154,7 @@ fn commit_menu_renders_reasons_only_for_disabled_items(cx: &mut TestAppContext) 
     );
 }
 
-fn clear_commit_notices(root: &Entity<AppRoot>, cx: &mut TestAppContext) {
+pub(super) fn clear_commit_notices(root: &Entity<AppRoot>, cx: &mut TestAppContext) {
     crate::notify::reset_in_app_notices_for_test();
     root.update(cx, |root, cx| {
         root.in_app_notices.clear();
@@ -1137,11 +1162,11 @@ fn clear_commit_notices(root: &Entity<AppRoot>, cx: &mut TestAppContext) {
     });
 }
 
-fn poll_commit_notices(root: &Entity<AppRoot>, cx: &mut TestAppContext) {
+pub(super) fn poll_commit_notices(root: &Entity<AppRoot>, cx: &mut TestAppContext) {
     root.update(cx, |root, cx| root.poll_in_app_notices(cx));
 }
 
-fn has_commit_notice(
+pub(super) fn has_commit_notice(
     root: &Entity<AppRoot>,
     cx: &TestAppContext,
     message: crate::i18n::Message,

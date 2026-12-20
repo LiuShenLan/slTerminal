@@ -717,7 +717,16 @@ impl super::AppRoot {
         let grants = self.gitshow_grants(&binding);
         let git = self.git.clone();
         let executor = cx.background_executor().clone();
-        let load = executor.spawn(async move { git.show(&binding, &path, &grants, 0, generation) });
+        let authorization_generation = crate::app_shell::authorization::current_generation();
+        let load = executor.spawn(async move {
+            git.show(
+                &binding,
+                &path,
+                &grants,
+                authorization_generation,
+                generation,
+            )
+        });
         let task_view = view.downgrade();
         let registration = self.tasks.register_with(
             task_id,

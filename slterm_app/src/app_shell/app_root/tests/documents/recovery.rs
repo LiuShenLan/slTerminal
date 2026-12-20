@@ -67,6 +67,10 @@ fn outside_document_reauthorization_replaces_placeholder(cx: &mut TestAppContext
             root.document_session_read_grants.contains_key(&document),
             "重新授权的单文件 session grant 必须保活"
         );
+        assert!(
+            root.documents.session(document).unwrap().is_read_only(),
+            "根外文档只有会话读授权，能力只读态必须同步"
+        );
     });
     assert!(
         window
@@ -543,9 +547,10 @@ fn startup_recovery_authorizes_custom_agent_global_files(cx: &mut TestAppContext
     let (root, mut window, _) = open_root_with_persistence(cx, persistence);
     draw_frame(&mut window);
     root.read_with(cx, |root, _| {
+        let session = root.documents.session(document).unwrap();
         assert!(
-            root.documents.session(document).is_some(),
-            "自定义根文件必须在恢复期获得持久读授权"
+            session.is_read_only(),
+            "默认只读 Agent 根恢复的文档必须保持能力只读"
         );
     });
     assert!(
@@ -612,6 +617,201 @@ fn application_close_with_unavailable_placeholder_completes_without_decision(
                 .iter()
                 .all(|notice| !notice.text.contains('0')),
             "不得提示 0 个文件"
+        );
+    });
+}
+
+/// 恢复占位重开时焦点注册失败：必须保留原占位且不留下无会话真实面板。
+#[gpui::test]
+fn reopening_placeholder_focus_failure_keeps_placeholder_and_registry_clean(
+    cx: &mut TestAppContext,
+) {
+    let temp = tempfile::tempdir().unwrap();
+    let project_root = temp.path().join("project");
+    std::fs::create_dir(&project_root).unwrap();
+    let missing = project_root.join("missing.txt");
+    let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
+    let document =
+        slterm_document::DocumentId::from_str("018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0e2e").unwrap();
+    let location =
+        slterm_path::ResolvedPath::new(CanonicalPath::new(missing.clone()).unwrap(), None);
+    let mut projects = slterm_workspace::ProjectRegistry::new();
+    projects
+        .add_project(
+            project_id(PROJECT_A),
+            CanonicalPath::new(dunce::canonicalize(&project_root).unwrap()).unwrap(),
+        )
+        .unwrap();
+    let layout = ProjectSnapshot::restore(projects, Vec::new())
+        .unwrap()
+        .with_opened_document(project_id(PROJECT_A), group_id(GROUP_A), document, location)
+        .unwrap()
+        .0;
+    WorkspaceDatabase::open(&paths)
+        .unwrap()
+        .save_project_snapshot(&layout)
+        .unwrap();
+    let persistence = AppRootPersistence::load(&paths, None);
+    let (root, mut window, _) = open_root_with_persistence(cx, persistence);
+    draw_frame(&mut window);
+    assert!(window.debug_bounds("document-recovery-unavailable").is_some());
+    assert!(root.read_with(cx, |root, _| root.documents.session(document).is_none()));
+
+    std::fs::write(&missing, "restored\n").unwrap();
+    let open_path = CanonicalPath::new(dunce::canonicalize(&missing).unwrap()).unwrap();
+    root.update(cx, |root, _| {
+        root.focus_manager.fail_next_request_focus_for_test();
+    });
+    window.update(|window, cx| {
+        root.update(cx, |root, cx| {
+            let request = root
+                .prepare_document_open(
+                    project_id(PROJECT_A),
+                    Some(group_id(GROUP_A)),
+                    open_path.clone(),
+                    false,
+                )
+                .unwrap();
+            root.queue_document_open(request, None, window, cx);
+        });
+    });
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
+    loop {
+        window.run_until_parked();
+        draw_frame(&mut window);
+        if !root.read_with(cx, |root, _| {
+            root.tasks
+                .is_registered(super::super::task_service::TaskId::DocumentOpen)
+        }) {
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "等待占位重开失败回执超时");
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+    root.read_with(cx, |root, cx| {
+        assert!(
+            root.documents.session(document).is_none(),
+            "安装失败必须回收新建聚合"
+        );
+        let project = root.projects[&project_id(PROJECT_A)].read(cx);
+        assert_eq!(project.panels.len(), 1, "失败只能保留原占位面板");
+        let panel = project.panels.values().next().unwrap();
+        let super::super::panel_host::PanelContent::Recovery(view) = &panel.content else {
+            panic!("焦点失败后不得留下无 Registry 会话的真实面板");
+        };
+        assert_eq!(
+            view.read(cx).kind(),
+            super::super::document_recovery::DocumentRecoveryKind::Unavailable
+        );
+    });
+}
+
+/// 共享 Document 在跨项目与多视图的占位：一次成功打开必须全部替换。
+#[gpui::test]
+fn shared_document_reopen_replaces_placeholders_in_all_projects(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let project_a = temp.path().join("a");
+    let project_b = temp.path().join("b");
+    std::fs::create_dir(&project_a).unwrap();
+    std::fs::create_dir(&project_b).unwrap();
+    let missing = project_a.join("shared.txt");
+    let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
+    let document =
+        slterm_document::DocumentId::from_str("018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0e2f").unwrap();
+    let location =
+        slterm_path::ResolvedPath::new(CanonicalPath::new(missing.clone()).unwrap(), None);
+    let mut projects = slterm_workspace::ProjectRegistry::new();
+    projects
+        .add_project(
+            project_id(PROJECT_A),
+            CanonicalPath::new(dunce::canonicalize(&project_a).unwrap()).unwrap(),
+        )
+        .unwrap();
+    projects
+        .add_project(
+            project_id(PROJECT_B),
+            CanonicalPath::new(dunce::canonicalize(&project_b).unwrap()).unwrap(),
+        )
+        .unwrap();
+    let mut layout = ProjectSnapshot::restore(projects, Vec::new())
+        .unwrap()
+        .with_opened_document(project_id(PROJECT_A), group_id(GROUP_A), document, location)
+        .unwrap()
+        .0;
+    layout = layout
+        .with_opened_view(
+            project_id(PROJECT_B),
+            group_id(GROUP_B),
+            ViewKey::Editor {
+                project_id: project_id(PROJECT_B),
+                document_id: document,
+            },
+        )
+        .unwrap();
+    layout = layout
+        .with_opened_view(
+            project_id(PROJECT_A),
+            group_id(GROUP_A),
+            ViewKey::Markdown {
+                project_id: project_id(PROJECT_A),
+                document_id: document,
+            },
+        )
+        .unwrap();
+    layout
+        .edit_registry(|registry| registry.activate_project(project_id(PROJECT_A)))
+        .unwrap();
+    WorkspaceDatabase::open(&paths)
+        .unwrap()
+        .save_project_snapshot(&layout)
+        .unwrap();
+
+    let persistence = AppRootPersistence::load(&paths, None);
+    let (root, mut window, _) = open_root_with_persistence(cx, persistence);
+    draw_frame(&mut window);
+    activate_project(&root, &mut window, PROJECT_B);
+    activate_project(&root, &mut window, PROJECT_A);
+    root.read_with(cx, |root, cx| {
+        let project_b = root.projects[&project_id(PROJECT_B)].read(cx);
+        assert!(
+            project_b
+                .panels
+                .values()
+                .all(|panel| matches!(panel.content, super::super::panel_host::PanelContent::Recovery(_))),
+            "B 项目恢复后应为占位"
+        );
+    });
+
+    std::fs::write(&missing, "shared\n").unwrap();
+    let open_path = CanonicalPath::new(dunce::canonicalize(&missing).unwrap()).unwrap();
+    open_document(
+        &root,
+        &mut window,
+        PROJECT_A,
+        GROUP_A,
+        open_path.clone(),
+    );
+    window.run_until_parked();
+
+    root.read_with(cx, |root, cx| {
+        assert!(root.documents.session(document).is_some());
+        for project in [PROJECT_A, PROJECT_B] {
+            let panels = &root.projects[&project_id(project)].read(cx).panels;
+            assert!(
+                panels.values().all(|panel| !matches!(
+                    panel.content,
+                    super::super::panel_host::PanelContent::Recovery(_)
+                )),
+                "项目 {project} 的全部共享占位必须替换"
+            );
+        }
+        let panels = &root.projects[&project_id(PROJECT_A)].read(cx).panels;
+        assert!(
+            panels.values().any(|panel| matches!(
+                panel.content,
+                super::super::panel_host::PanelContent::Markdown(_)
+            )),
+            "同项目 Markdown 占位也必须替换"
         );
     });
 }

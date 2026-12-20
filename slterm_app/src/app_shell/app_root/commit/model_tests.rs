@@ -28,7 +28,7 @@ mod commit_group_tests {
             ],
             ..Default::default()
         };
-        let rows = build_rows(&root, &snapshot);
+        let rows = build_rows(&root, &root, &snapshot);
         let build_row = rows
             .iter()
             .find(|row| row.repo_relative == "build")
@@ -88,6 +88,7 @@ mod commit_rollback_tests {
             untracked,
             is_dir: false,
             renamed_from: None,
+            write_allowed: true,
         }
     }
 

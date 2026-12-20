@@ -12,6 +12,7 @@ use slterm_document::{
 use slterm_path::{CanonicalPath, ResolvedPath};
 
 use super::AppRoot;
+use super::diff::DiffView;
 use super::panel_host::PanelContent;
 use super::task_service::{CancellationToken, TaskId};
 use crate::app_shell::document_external::{DocumentExternalResult, DocumentExternalService};
@@ -728,6 +729,7 @@ impl AppRoot {
                                 Some(ExternalPanel::Markdown(view.view.clone()))
                             }
                             PanelContent::Paged(view) => Some(ExternalPanel::Paged(view.clone())),
+                            PanelContent::Diff(view) => Some(ExternalPanel::Diff(view.clone())),
                             _ => None,
                         }
                     })
@@ -744,6 +746,15 @@ impl AppRoot {
                 }
                 ExternalPanel::Markdown(view) => {
                     view.update(cx, |view, cx| view.renew_view_lease(cx));
+                }
+                ExternalPanel::Diff(view) => {
+                    let (editor, paged) = view.read(cx).external_right_views();
+                    if let Some(editor) = editor {
+                        editor.update(cx, |view, _| view.renew_view_lease());
+                    }
+                    if let Some(paged) = paged {
+                        paged.update(cx, |view, _| view.renew_view_lease());
+                    }
                 }
             }
         }
@@ -788,6 +799,9 @@ impl AppRoot {
                                 session.paged().is_some()
                             }
                             PanelContent::Paged(_) => session.text().is_some(),
+                            PanelContent::Diff(view) => {
+                                view.read(cx).right_is_paged() != session.paged().is_some()
+                            }
                             _ => false,
                         };
                         (matches_document && mismatched).then_some((
@@ -859,6 +873,7 @@ impl AppRoot {
                 return Err(error.into());
             }
         }
+        let mut converted_diffs = Vec::new();
         for (project_id, panel_id, content, registration) in registered {
             self.remove_editor_git(panel_id);
             let project = self
@@ -866,6 +881,7 @@ impl AppRoot {
                 .get(&project_id)
                 .cloned()
                 .expect("内容转换前 ProjectView 必须存活");
+            let is_diff = matches!(&content, PanelContent::Diff(_));
             project.update(cx, |project, cx| {
                 let panel = project
                     .panels
@@ -878,6 +894,17 @@ impl AppRoot {
             });
             if let Some(previous) = self.panel_focus.insert(panel_id, registration) {
                 let _ = self.focus_manager.unregister(previous.token());
+            }
+            if is_diff {
+                converted_diffs.push(panel_id);
+            }
+        }
+        for panel_id in converted_diffs {
+            if let Ok(view) = self.diff_view(panel_id, cx) {
+                let owner = super::task_service::ViewTaskOwner::Panel(panel_id);
+                if let Some(ticket) = self.tasks.request_view_refresh(owner) {
+                    self.schedule_diff_head(panel_id, view, ticket, false, cx);
+                }
             }
         }
         Ok(())
@@ -894,11 +921,27 @@ impl AppRoot {
         let Some(session) = self.documents.session(document_id).cloned() else {
             return Ok(());
         };
-        if outcome == ExternalApplyOutcome::Reloaded {
-            self.convert_external_panel_kinds(document_id, paged.as_ref(), window, cx)?;
-        }
-        if let Some(paged) = &paged {
-            self.paged_documents.insert(document_id, paged.clone());
+        let previous_paged = paged.as_ref().map(|paged| {
+            (
+                document_id,
+                self.paged_documents.insert(document_id, paged.clone()),
+            )
+        });
+        if outcome == ExternalApplyOutcome::Reloaded
+            && let Err(error) =
+                self.convert_external_panel_kinds(document_id, paged.as_ref(), window, cx)
+        {
+            if let Some((document_id, previous)) = previous_paged {
+                match previous {
+                    Some(previous) => {
+                        self.paged_documents.insert(document_id, previous);
+                    }
+                    None => {
+                        self.paged_documents.remove(&document_id);
+                    }
+                }
+            }
+            return Err(error);
         }
         if outcome == ExternalApplyOutcome::Reloaded {
             if let Some(text) = session.text() {
@@ -944,6 +987,7 @@ impl AppRoot {
                                 Some(ExternalPanel::Markdown(view.view.clone()))
                             }
                             PanelContent::Paged(view) => Some(ExternalPanel::Paged(view.clone())),
+                            PanelContent::Diff(view) => Some(ExternalPanel::Diff(view.clone())),
                             _ => None,
                         }
                     })
@@ -995,9 +1039,50 @@ impl AppRoot {
                         });
                     }
                 }
+                ExternalPanel::Diff(view) => {
+                    let (right_editor, right_paged) = view.read(cx).external_right_views();
+                    let automatic = slterm_document::LanguageRegistry::new()
+                        .for_path(session.location().canonical_path().as_path())
+                        .unwrap_or(slterm_document::LanguageId::PlainText);
+                    if let Some(editor) = right_editor {
+                        if outcome == ExternalApplyOutcome::Reloaded {
+                            editor.update(cx, |view, cx| view.apply_snapshot(&session, cx));
+                        }
+                        let effective = editor.read(cx).language_override().unwrap_or(automatic);
+                        let syntax = match self.document_syntax(document_id, effective) {
+                            Ok(syntax) => syntax,
+                            Err(error) => {
+                                log::warn!("Diff 工作区侧语法 worker 未建立: {error}");
+                                None
+                            }
+                        };
+                        editor.update(cx, |view, cx| {
+                            view.relocate_language(automatic, syntax, cx);
+                        });
+                    }
+                    if let Some(paged_view) = right_paged
+                        && let Some(paged) = &paged
+                    {
+                        paged_view.update(cx, |view, cx| {
+                            if outcome == ExternalApplyOutcome::Reloaded {
+                                let request = self
+                                    .documents
+                                    .text_request(document_id, 9)
+                                    .expect("已提交的分页重载必须能建立文本请求");
+                                view.apply_snapshot(&session, request, paged.page_reader(), cx);
+                            } else {
+                                view.relocate_reader(paged.page_reader(), cx);
+                            }
+                        });
+                    }
+                }
             }
         }
-        self.refresh_editor_git_for_document(document_id, cx);
+        self.refresh_editor_git_for_document(
+            document_id,
+            outcome == ExternalApplyOutcome::Relocated,
+            cx,
+        );
         Ok(())
     }
 }
@@ -1024,4 +1109,5 @@ enum ExternalPanel {
     Editor(Entity<crate::app_shell::text_view::DocumentTextView>),
     Markdown(Entity<crate::app_shell::markdown::MarkdownView>),
     Paged(Entity<crate::app_shell::text_view::PagedTextView>),
+    Diff(Entity<DiffView>),
 }

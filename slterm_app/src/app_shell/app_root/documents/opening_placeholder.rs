@@ -18,7 +18,7 @@ impl AppRoot {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> Result<(), AppRootError> {
-        if request.completion.is_some() || !self.opening_placeholders.is_empty() {
+        if !request.interactive || !self.opening_placeholders.is_empty() {
             return Ok(());
         }
         // 已有恢复占位（无会话的既有 Document）：真实安装路径原位替换，不另建占位。
@@ -26,7 +26,8 @@ impl AppRoot {
             return Ok(());
         }
         let project_id = request.project_id;
-        if !request.activate_on_open && self.snapshot.registry().active() != Some(project_id) {
+        let project_is_active = self.snapshot.registry().active() == Some(project_id);
+        if !request.activate_on_open && !project_is_active {
             return Ok(());
         }
         let project = self
@@ -48,10 +49,9 @@ impl AppRoot {
         let location = resolved.location().clone();
         let document_id = slterm_document::DocumentId::from_uuid(uuid::Uuid::now_v7())
             .expect("系统生成的 DocumentId 必须为 v7");
-        let mut candidate = self.snapshot.clone();
-        if request.activate_on_open && self.snapshot.registry().active() != Some(project_id) {
-            candidate.edit_registry(|registry| registry.activate_project(project_id))?;
-        }
+        // 占位阶段不切换活跃项目：隐藏项目在真实安装成功时再激活，
+        // 避免焦点权威与实际活跃项目在读取窗口内失配。
+        let candidate = self.snapshot.clone();
         let (candidate, view) =
             candidate.with_opened_document(project_id, target_group, document_id, location)?;
         if self.panel_for_view(project_id, &view, cx).is_ok() {
@@ -66,7 +66,7 @@ impl AppRoot {
             cx,
         )?;
         self.commit_project_snapshot(candidate, cx);
-        if request.activate_on_open {
+        if project_is_active {
             self.restore_project_panels(project_id, window, cx);
         }
         self.sync_project_visibility(cx);

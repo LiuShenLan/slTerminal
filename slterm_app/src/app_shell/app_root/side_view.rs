@@ -747,6 +747,8 @@ pub(crate) struct SideView {
     pub(super) agent_history: Option<super::agent_history::AgentHistoryRuntime>,
     /// Commit 运行态；其它视图恒为 None。
     pub(super) commit: Option<super::commit::CommitRuntime>,
+    /// Commit 状态读取单调代次；清空运行态后仍不得复位。
+    pub(super) commit_generation: u64,
     /// Agent 全局文件树运行态；其它视图恒为 None。
     pub(super) agent_files: Option<AgentFilesRuntime>,
     /// 导航视图运行态；其它视图恒为 None。
@@ -784,6 +786,7 @@ impl SideView {
             explorer: None,
             agent_history: None,
             commit: None,
+            commit_generation: 0,
             agent_files: None,
             nav: None,
             root_handle: None,

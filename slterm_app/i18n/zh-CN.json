@@ -247,6 +247,7 @@
     "menu_refresh": "刷新",
     "menu_disabled": "当前行不可用",
     "rollback_disabled": "当前状态不可回滚。",
+    "write_outside_project": "路径不在当前项目根目录内。",
     "status_error": "读取变更失败。",
     "status_retry": "重试",
     "filter_empty": "没有匹配的变更",

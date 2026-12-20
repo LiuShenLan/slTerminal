@@ -247,6 +247,7 @@
     "menu_refresh": "Refresh",
     "menu_disabled": "Unavailable for this row",
     "rollback_disabled": "This row cannot be rolled back.",
+    "write_outside_project": "The path is outside the active project root.",
     "status_error": "Could not read changes.",
     "status_retry": "Retry",
     "filter_empty": "No matching changes",

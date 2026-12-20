@@ -140,7 +140,7 @@ fn rejected_markdown_link_shows_a_closed_reason(cx: &mut TestAppContext) {
         .clone();
     window.update(|window, cx| {
         root.update(cx, |root, cx| {
-            root.open_markdown_link(document_id, link, window, cx);
+            root.open_markdown_link(document_id, project_id(PROJECT_A), link, window, cx);
         });
     });
 

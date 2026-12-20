@@ -172,3 +172,163 @@ fn oversized_gbk_file_reopens_as_paged_through_explicit_encoding(cx: &mut TestAp
         1
     );
 }
+
+/// 交互式 Explorer 打开 GBK 文件必须进入唯一编码选择面，显式选择后正常安装。
+#[gpui::test]
+fn explorer_interactive_open_prompts_for_unknown_encoding(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let project = temp.path().join("project");
+    std::fs::create_dir(&project).unwrap();
+    let file = project.join("gbk.txt");
+    std::fs::write(&file, [0xd6, 0xd0, 0xce, 0xc4, b'\n']).unwrap();
+    let file = CanonicalPath::new(dunce::canonicalize(&file).unwrap()).unwrap();
+    let (root, mut window, _) = open_root(cx);
+    add_project(&root, &mut window, PROJECT_A, project.to_str().unwrap());
+    window.simulate_keystrokes("ctrl-shift-e");
+    window.run_until_parked();
+    draw_frame(&mut window);
+    let explorer = root.read_with(cx, |root, _| {
+        root.side_views
+            .instance(SideViewId::Explorer)
+            .expect("Explorer 必须已打开")
+            .clone()
+    });
+    window.update(|window, cx| {
+        explorer.update(cx, |view, cx| view.explorer_activate_at(&file, window, cx));
+    });
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
+    loop {
+        window.run_until_parked();
+        draw_frame(&mut window);
+        if root.read_with(cx, |root, _| root.encoding_prompt.is_some()) {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "Explorer 交互式打开未知编码必须弹出编码选择面"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+    assert!(root.read_with(cx, |root, _| root.documents.is_empty()));
+    assert_eq!(
+        root.read_with(cx, |root, cx| root.panel_count(project_id(PROJECT_A), cx)),
+        0
+    );
+    window.update(|window, cx| {
+        root.update(cx, |root, cx| {
+            root.resolve_encoding_prompt(slterm_document::DocumentEncoding::Gbk, window, cx)
+                .unwrap();
+        });
+    });
+    window.run_until_parked();
+    draw_frame(&mut window);
+    assert_eq!(
+        root.read_with(cx, |root, cx| root.panel_count(project_id(PROJECT_A), cx)),
+        1
+    );
+    let document = root.read_with(cx, |root, _| root.snapshot().documents().next().unwrap().0);
+    assert_eq!(editor_text(&root, cx, PROJECT_A, document), "中文\n");
+}
+
+/// Agent Files 交互式打开 GBK 文件同样进入编码选择面。
+#[gpui::test]
+fn agent_files_interactive_open_prompts_for_unknown_encoding(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let project = temp.path().join("project");
+    std::fs::create_dir(&project).unwrap();
+    let file = project.join("gbk.txt");
+    std::fs::write(&file, [0xd6, 0xd0, 0xce, 0xc4, b'\n']).unwrap();
+    let file = CanonicalPath::new(dunce::canonicalize(&file).unwrap()).unwrap();
+    let (root, mut window, _) = open_root(cx);
+    add_project(&root, &mut window, PROJECT_A, project.to_str().unwrap());
+    window.update(|window, cx| {
+        root.update(cx, |root, cx| {
+            root.handle_agent_files_open(file.clone(), window, cx);
+        });
+    });
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
+    loop {
+        window.run_until_parked();
+        draw_frame(&mut window);
+        if root.read_with(cx, |root, _| root.encoding_prompt.is_some()) {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "Agent Files 交互式打开未知编码必须弹出编码选择面"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+    assert!(root.read_with(cx, |root, _| root.documents.is_empty()));
+    assert_eq!(
+        root.read_with(cx, |root, cx| root.panel_count(project_id(PROJECT_A), cx)),
+        0
+    );
+    window.update(|window, cx| {
+        root.update(cx, |root, cx| {
+            root.resolve_encoding_prompt(slterm_document::DocumentEncoding::Gbk, window, cx)
+                .unwrap();
+        });
+    });
+    window.run_until_parked();
+    draw_frame(&mut window);
+    assert_eq!(
+        root.read_with(cx, |root, cx| root.panel_count(project_id(PROJECT_A), cx)),
+        1
+    );
+    let document = root.read_with(cx, |root, _| root.snapshot().documents().next().unwrap().0);
+    assert_eq!(editor_text(&root, cx, PROJECT_A, document), "中文\n");
+}
+
+/// 非交互 handover 遇未知编码不得弹出选择面，只回投失败且零面板。
+#[gpui::test]
+fn handover_open_does_not_prompt_for_unknown_encoding(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let project = temp.path().join("project");
+    std::fs::create_dir(&project).unwrap();
+    let file = project.join("gbk.txt");
+    std::fs::write(&file, [0xd6, 0xd0, 0xce, 0xc4, b'\n']).unwrap();
+    let file = CanonicalPath::new(dunce::canonicalize(&file).unwrap()).unwrap();
+    let (root, mut window, _) = open_root(cx);
+    add_project(&root, &mut window, PROJECT_A, project.to_str().unwrap());
+    let request = window.update(|window, cx| {
+        root.update(cx, |root, cx| {
+            root.prepare_document_handover(file.clone(), window, cx)
+                .unwrap()
+        })
+    });
+    assert!(!request.interactive, "handover 请求必须标记为非交互");
+    let settled = std::sync::Arc::new(std::sync::Mutex::new(false));
+    let slot = settled.clone();
+    window.update(|window, cx| {
+        root.update(cx, |root, cx| {
+            root.queue_document_open(
+                request,
+                Some(Box::new(move |result, _, _| {
+                    *slot.lock().unwrap() = result.is_err();
+                })),
+                window,
+                cx,
+            );
+        });
+    });
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
+    loop {
+        window.run_until_parked();
+        draw_frame(&mut window);
+        if *settled.lock().unwrap() {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "handover 必须回投失败回执"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+    assert!(root.read_with(cx, |root, _| root.encoding_prompt.is_none()));
+    assert!(root.read_with(cx, |root, _| root.documents.is_empty()));
+    assert_eq!(
+        root.read_with(cx, |root, cx| root.panel_count(project_id(PROJECT_A), cx)),
+        0
+    );
+}

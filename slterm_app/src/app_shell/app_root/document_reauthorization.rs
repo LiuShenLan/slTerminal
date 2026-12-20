@@ -118,6 +118,7 @@ impl AppRoot {
             return;
         }
         self.document_session_read_grants.insert(document_id, grant);
+        self.apply_document_capability_read_only(document_id);
         self.reconcile_fs_watch();
         let opened = OpenedDocument {
             id: document_id,
@@ -168,7 +169,7 @@ impl AppRoot {
             .prepare_document_reauthorization(document_id)
         else {
             // 正文已读入而占位替换曾失败：直接从现有会话重建全部相关面板，不重复读盘。
-            self.replace_authorization_placeholders(
+            self.replace_document_recovery_placeholders(
                 document_id,
                 Some((project_id, panel_id)),
                 window,
@@ -254,8 +255,9 @@ impl AppRoot {
         }
         // 单文件会话读授权保活，供 watcher 外部刷新与后续自动保存资格判定。
         self.document_session_read_grants.insert(document_id, grant);
+        self.apply_document_capability_read_only(document_id);
         self.reconcile_fs_watch();
-        self.replace_authorization_placeholders(
+        self.replace_document_recovery_placeholders(
             document_id,
             Some((project_id, panel_id)),
             window,
@@ -263,14 +265,18 @@ impl AppRoot {
         );
     }
 
-    /// 同一次显式授权必须恢复该 Document 的全部占位视图；分页正文无 reader 时切专用占位。
-    fn replace_authorization_placeholders(
+    /// 同一 Document 成功打开或重授权后，替换全部项目与视图中的恢复占位。
+    /// 分页正文无 reader 时统一转专用占位；不可构造的 Diff 占位保留可重试状态。
+    pub(super) fn replace_document_recovery_placeholders(
         &mut self,
         document_id: DocumentId,
         focus: Option<(ProjectId, PanelId)>,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
+        if self.documents.session(document_id).is_none() {
+            return;
+        }
         let mut targets = Vec::new();
         for (project_id, project) in &self.projects {
             let project = project.read(cx);
@@ -281,11 +287,6 @@ impl AppRoot {
                 let PanelContent::Recovery(view) = &panel.content else {
                     continue;
                 };
-                if view.read(cx).kind()
-                    != super::document_recovery::DocumentRecoveryKind::Authorization
-                {
-                    continue;
-                }
                 targets.push((*project_id, panel.id, panel.view_key.clone(), view.clone()));
             }
         }

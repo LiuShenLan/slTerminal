@@ -17,6 +17,7 @@ mod close_invariants;
 mod command_failure_feedback;
 mod command_finished;
 mod commit;
+mod commit_invariants;
 mod diff;
 mod divider;
 mod document_lifecycle_invariants;

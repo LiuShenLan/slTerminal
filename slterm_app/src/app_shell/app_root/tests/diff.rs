@@ -7,7 +7,7 @@ use super::super::diff::{DiffOpenRequest, DiffView};
 use super::super::panel_host::PanelContent;
 use super::*;
 
-fn open_diff(
+pub(super) fn open_diff(
     root: &Entity<AppRoot>,
     window: &mut VisualTestContext,
     document_id: DocumentId,
@@ -53,7 +53,11 @@ fn open_diff_in(
 fn current_binding(repository: &std::path::Path) -> RepositoryBinding {
     let root = CanonicalPath::new(dunce::canonicalize(repository).unwrap()).unwrap();
     crate::git::GitFacade::default()
-        .repository_binding(&root, &[slterm_path::PathGrant::repo_root(root.clone())], 0)
+        .repository_binding(
+            &root,
+            &[slterm_path::PathGrant::repo_root(root.clone())],
+            crate::app_shell::authorization::current_generation(),
+        )
         .unwrap()
 }
 
@@ -115,7 +119,11 @@ fn assert_diff_recovery_placeholder(
     assert!(window.debug_bounds(selector).is_some());
 }
 
-fn diff_view(root: &Entity<AppRoot>, panel: PanelId, cx: &TestAppContext) -> Entity<DiffView> {
+pub(super) fn diff_view(
+    root: &Entity<AppRoot>,
+    panel: PanelId,
+    cx: &TestAppContext,
+) -> Entity<DiffView> {
     diff_view_in(root, panel, PROJECT_A, cx)
 }
 

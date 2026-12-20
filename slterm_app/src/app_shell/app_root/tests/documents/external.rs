@@ -1,4 +1,4 @@
-fn wait_for_document_watch(
+pub(super) fn wait_for_document_watch(
     root: &Entity<AppRoot>,
     cx: &TestAppContext,
     source: &std::path::Path,
@@ -14,7 +14,7 @@ fn wait_for_document_watch(
     }
 }
 
-fn wait_for_document_relocation(
+pub(super) fn wait_for_document_relocation(
     root: &Entity<AppRoot>,
     window: &mut VisualTestContext,
     cx: &TestAppContext,
@@ -1559,4 +1559,323 @@ fn junction_document_external_refresh_and_rename_keep_link_origin(cx: &mut TestA
             Some("renamed.txt")
         );
     });
+}
+
+fn open_watched_git_diff(
+    cx: &mut TestAppContext,
+) -> (
+    tempfile::TempDir,
+    Entity<AppRoot>,
+    VisualTestContext,
+    slterm_document::DocumentId,
+    Entity<super::super::diff::DiffView>,
+    std::path::PathBuf,
+    std::path::PathBuf,
+) {
+    let (temp, repository, binding) = super::gitshow::repository();
+    let source = repository.join("first.txt");
+    let target = repository.join("renamed.md");
+    let (root, mut window, _) = open_root(cx);
+    add_project(&root, &mut window, PROJECT_A, repository.to_str().unwrap());
+    open_document(
+        &root,
+        &mut window,
+        PROJECT_A,
+        GROUP_A,
+        CanonicalPath::new(dunce::canonicalize(&source).unwrap()).unwrap(),
+    );
+    let document = root.read_with(cx, |root, _| root.snapshot().documents().next().unwrap().0);
+    let panel = super::diff::open_diff(&root, &mut window, document, &binding, "first.txt");
+    let diff = super::diff::diff_view(&root, panel, cx);
+    draw_frame(&mut window);
+    let (_sender, receiver) = std::sync::mpsc::sync_channel(64);
+    window.update(|window, cx| {
+        root.update(cx, |root, cx| {
+            root.start_shell_event_pump(receiver, window.window_handle(), cx);
+        });
+    });
+    wait_for_document_watch(&root, cx, &source);
+    (temp, root, window, document, diff, source, target)
+}
+
+fn wait_for_external_reload(
+    root: &Entity<AppRoot>,
+    window: &mut VisualTestContext,
+    cx: &TestAppContext,
+    document: slterm_document::DocumentId,
+    expected: &str,
+) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        window
+            .executor()
+            .advance_clock(std::time::Duration::from_millis(121));
+        window.run_until_parked();
+        let reloaded = root.read_with(cx, |root, _| {
+            root.documents.session(document).is_some_and(|session| {
+                session
+                    .text()
+                    .is_some_and(|text| text.chars().eq(expected.chars()))
+                    && !session.is_dirty()
+            })
+        });
+        if reloaded {
+            return;
+        }
+        assert!(std::time::Instant::now() < deadline, "外部重载未到达 AppRoot");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
+/// 干净文档外部重载：Diff 工作区侧文本与 revision 必须同步磁盘正文。
+#[gpui::test]
+fn diff_external_reload_updates_right_editor_text(cx: &mut TestAppContext) {
+    let (_temp, root, mut window, document, diff, source, _target) =
+        open_watched_git_diff(cx);
+    std::fs::write(&source, "outside reload\n").unwrap();
+    wait_for_external_reload(&root, &mut window, cx, document, "outside reload\n");
+    root.read_with(cx, |root, app| {
+        let session = root.documents.session(document).unwrap();
+        assert_eq!(session.text().unwrap().to_string(), "outside reload\n");
+        diff.read_with(cx, |view, _| {
+            assert_eq!(view.shared_text_for_test(app), "outside reload\n");
+            assert_eq!(view.shared_identity_for_test(), document);
+        });
+    });
+    let right = diff.read_with(cx, |view, _| {
+        view.external_right_views()
+            .0
+            .expect("工作区侧必须存在")
+    });
+    assert_eq!(
+        right.read_with(cx, |editor, _| editor.input_text_for_test()),
+        "outside reload\n"
+    );
+    // revision 若仍为旧草稿代次，这次事务会被 core 拒绝。
+    window.update(|window, cx| {
+        right.update(cx, |view, cx| {
+            let length = view.input_text_for_test().len();
+            gpui::EntityInputHandler::replace_text_in_range(
+                view,
+                Some(0..length),
+                "edited after reload\n",
+                window,
+                cx,
+            );
+        });
+    });
+    root.read_with(cx, |root, _| {
+        assert_eq!(
+            root.documents
+                .session(document)
+                .unwrap()
+                .text()
+                .unwrap()
+                .to_string(),
+            "edited after reload\n",
+            "外部重载后的右侧编辑必须按当前 revision 提交"
+        );
+    });
+}
+
+/// 冲突决定面「重载磁盘」：Diff 工作区侧必须同步为磁盘正文且不再保留旧草稿。
+#[gpui::test]
+fn diff_conflict_reload_updates_shared_right_text(cx: &mut TestAppContext) {
+    let (_temp_repo, repository, binding) = super::gitshow::repository();
+    let source = repository.join("first.txt");
+    let (root, mut window, _) = open_root(cx);
+    add_project(&root, &mut window, PROJECT_A, repository.to_str().unwrap());
+    open_document(
+        &root,
+        &mut window,
+        PROJECT_A,
+        GROUP_A,
+        CanonicalPath::new(dunce::canonicalize(&source).unwrap()).unwrap(),
+    );
+    let document = root.read_with(cx, |root, _| root.snapshot().documents().next().unwrap().0);
+    let panel = super::diff::open_diff(&root, &mut window, document, &binding, "first.txt");
+    let diff = super::diff::diff_view(&root, panel, cx);
+    draw_frame(&mut window);
+    let right = diff.read_with(cx, |view, _| view.right_view().clone());
+    window.update(|window, cx| {
+        right.update(cx, |view, cx| {
+            let length = view.input_text_for_test().len();
+            gpui::EntityInputHandler::replace_text_in_range(
+                view,
+                Some(0..length),
+                "local draft\n",
+                window,
+                cx,
+            );
+        });
+    });
+    std::fs::write(&source, "outside\n").unwrap();
+    window.update(|window, cx| {
+        root.update(cx, |root, cx| {
+            root.save_document_explicit(document, window, cx);
+        });
+    });
+    window.run_until_parked();
+    draw_frame(&mut window);
+    assert!(root.read_with(cx, |root, _| root.save_conflict.is_some()));
+    window.update(|window, cx| {
+        root.update(cx, |root, cx| root.reload_conflicted_document(window, cx));
+    });
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
+    loop {
+        window.run_until_parked();
+        draw_frame(&mut window);
+        if root.read_with(cx, |root, _| {
+            root.documents.session(document).is_some_and(|session| {
+                session
+                    .text()
+                    .is_some_and(|text| text.chars().eq("outside\n".chars()))
+                    && session.external_conflict().is_none()
+            })
+        }) {
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "等待冲突重载超时");
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+    root.read_with(cx, |root, app| {
+        assert_eq!(
+            root.documents
+                .session(document)
+                .unwrap()
+                .text()
+                .unwrap()
+                .to_string(),
+            "outside\n"
+        );
+        diff.read_with(cx, |view, _| {
+            assert_eq!(view.shared_text_for_test(app), "outside\n");
+            assert_eq!(view.right_view().read(app).input_text_for_test(), "outside\n");
+        });
+    });
+    let right = diff.read_with(cx, |view, _| view.right_view().clone());
+    window.update(|window, cx| {
+        right.update(cx, |view, cx| {
+            let length = view.input_text_for_test().len();
+            gpui::EntityInputHandler::replace_text_in_range(
+                view,
+                Some(0..length),
+                "edited after conflict reload\n",
+                window,
+                cx,
+            );
+        });
+    });
+    root.read_with(cx, |root, _| {
+        assert_eq!(
+            root.documents
+                .session(document)
+                .unwrap()
+                .text()
+                .unwrap()
+                .to_string(),
+            "edited after conflict reload\n",
+            "冲突重载后的右侧编辑必须按当前 revision 提交"
+        );
+    });
+}
+
+/// Diff 面板下外部改名：右侧 Editor 自动语言更新，面板身份与视图持久。
+#[gpui::test]
+fn diff_external_rename_updates_right_language_without_replacing_panel(
+    cx: &mut TestAppContext,
+) {
+    let (_temp, root, mut window, document, diff, source, target) =
+        open_watched_git_diff(cx);
+    let panel_key_before = root.read_with(cx, |root, cx| {
+        root.projects[&project_id(PROJECT_A)]
+            .read(cx)
+            .panels
+            .iter()
+            .find_map(|(id, panel)| {
+                matches!(panel.content, super::super::panel_host::PanelContent::Diff(_))
+                    .then_some((*id, panel.view_key.clone()))
+            })
+            .unwrap()
+    });
+    std::fs::rename(&source, &target).unwrap();
+    wait_for_document_relocation(&root, &mut window, cx, document, &target);
+    root.read_with(cx, |root, cx| {
+        let project = root.projects[&project_id(PROJECT_A)].read(cx);
+        let panel = project.panels.get(&panel_key_before.0).unwrap();
+        assert_eq!(panel.view_key, panel_key_before.1);
+        assert!(matches!(
+            panel.content,
+            super::super::panel_host::PanelContent::Diff(_)
+        ));
+        let right = diff.read_with(cx, |view, _| {
+            view.external_right_views()
+                .0
+                .expect("改名后仍为可编辑工作区侧")
+        });
+        assert_eq!(
+            right.read(cx).language_state_for_test(),
+            (None, slterm_document::LanguageId::Markdown),
+            "外部改名必须刷新 Diff 工作区侧自动语言"
+        );
+    });
+}
+
+/// Diff 面板下外部增长超限：右侧工作区侧必须转换为 Paged，不得保留超限 Rope。
+#[gpui::test]
+fn diff_external_growth_converts_right_side_to_paged(cx: &mut TestAppContext) {
+    let (_temp, root, window, document, diff, source, _target) =
+        open_watched_git_diff(cx);
+    let panel_id = root.read_with(cx, |root, cx| {
+        root.projects[&project_id(PROJECT_A)]
+            .read(cx)
+            .panels
+            .iter()
+            .find_map(|(id, panel)| {
+                matches!(panel.content, super::super::panel_host::PanelContent::Diff(_))
+                    .then_some(*id)
+            })
+            .unwrap()
+    });
+    let mut bytes = b"outside paged\n".to_vec();
+    bytes.resize(slterm_document::EDITABLE_LIMIT_BYTES as usize + 1, b'x');
+    std::fs::write(&source, bytes).unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        window
+            .executor()
+            .advance_clock(std::time::Duration::from_millis(121));
+        window.run_until_parked();
+        let paged = root.read_with(cx, |root, _| {
+            root.documents
+                .session(document)
+                .is_some_and(|session| session.paged().is_some())
+                && !root.tasks.is_registered(
+                    super::super::task_service::TaskId::DocumentExternal(document),
+                )
+        });
+        if paged {
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "外部增长未生效");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let current_diff = root.read_with(cx, |root, cx| {
+        let panel = root.projects[&project_id(PROJECT_A)]
+            .read(cx)
+            .panels
+            .get(&panel_id)
+            .unwrap();
+        match &panel.content {
+            super::super::panel_host::PanelContent::Diff(view) => view.clone(),
+            _ => panic!("Diff 面板身份与 ViewKey 必须保留"),
+        }
+    });
+    current_diff.read_with(cx, |view, _| {
+        let (editor, paged) = view.external_right_views();
+        assert!(editor.is_none(), "超限后不得保留可编辑 Rope 工作区侧");
+        assert!(paged.is_some(), "超限后 Diff 工作区侧必须转换为 Paged");
+        assert!(view.right_is_paged());
+    });
+    let _ = diff;
 }

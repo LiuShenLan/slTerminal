@@ -41,7 +41,11 @@ pub(super) fn repository() -> (tempfile::TempDir, PathBuf, RepositoryBinding) {
     git(&repository, &["commit", "--quiet", "-m", "initial"]);
     let grants = vec![PathGrant::repo_root(canonical(&repository))];
     let binding = crate::git::GitFacade::default()
-        .repository_binding(&canonical(&repository), &grants, 0)
+        .repository_binding(
+            &canonical(&repository),
+            &grants,
+            crate::app_shell::authorization::current_generation(),
+        )
         .unwrap();
     (temp, repository, binding)
 }

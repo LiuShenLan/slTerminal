@@ -19,6 +19,8 @@ pub(super) struct EditorGitState {
     head: Option<GitShowSnapshot>,
     generation: u64,
     pending: bool,
+    /// 在途任务期间要求过位置刷新：合并后的下一次调度不得复用旧绑定。
+    pending_refresh_head: bool,
 }
 
 struct EditorGitComputation {
@@ -65,19 +67,28 @@ impl AppRoot {
             let state = self.editor_git.entry(panel_id).or_default();
             state.generation = state.generation.wrapping_add(1);
             state.pending = true;
+            if refresh_head {
+                state.pending_refresh_head = true;
+            }
             state.generation
         };
         let task_id = TaskId::EditorGit(panel_id);
         if self.tasks.is_registered(task_id) {
             return;
         }
-        let (binding, head) = {
+        let (binding, head, refresh_head) = {
             let state = self.editor_git.get_mut(&panel_id).expect("行标状态刚创建");
             state.pending = false;
+            let refresh_head = refresh_head || state.pending_refresh_head;
+            state.pending_refresh_head = false;
             if refresh_head {
-                (None, None)
+                (None, None, true)
             } else {
-                (state.binding.clone(), state.head.clone())
+                (
+                    state.binding.clone(),
+                    state.head.clone(),
+                    state.head.is_none(),
+                )
             }
         };
         let refresh_head = refresh_head || head.is_none();
@@ -99,18 +110,24 @@ impl AppRoot {
         let grants = self.document_read_grants(document_id);
         let git = self.git.clone();
         let executor = cx.background_executor().clone();
+        let authorization_generation = crate::app_shell::authorization::current_generation();
         let load = executor.spawn(async move {
             let snapshot = (|| {
                 let (binding, head) = if refresh_head {
                     let binding = git
-                        .diff_binding_for_path(&project_root, &document_path, &grants, 0)
+                        .diff_binding_for_path(
+                            &project_root,
+                            &document_path,
+                            &grants,
+                            authorization_generation,
+                        )
                         .ok()?;
                     let head = git
                         .show(
                             binding.repository_binding(),
                             binding.head_path(),
                             &grants,
-                            0,
+                            authorization_generation,
                             generation,
                         )
                         .ok()?;
@@ -185,7 +202,7 @@ impl AppRoot {
                 });
             editor.update(cx, |view, cx| view.set_git_marks(marks, cx));
         }
-        let pending = {
+        let (pending, pending_refresh_head) = {
             let state = self
                 .editor_git
                 .get_mut(&panel_id)
@@ -194,16 +211,17 @@ impl AppRoot {
                 state.binding = Some(binding);
                 state.head = Some(head);
             }
-            state.pending
+            (state.pending, state.pending_refresh_head)
         };
         if pending {
-            self.schedule_editor_git(panel_id, false, cx);
+            self.schedule_editor_git(panel_id, pending_refresh_head, cx);
         }
     }
 
     pub(super) fn refresh_editor_git_for_document(
         &mut self,
         document_id: DocumentId,
+        refresh_head: bool,
         cx: &mut Context<'_, Self>,
     ) {
         let target = cx.entity().downgrade();
@@ -228,7 +246,7 @@ impl AppRoot {
                     })
                     .collect::<Vec<_>>();
                 for panel_id in panels {
-                    root.schedule_editor_git(panel_id, false, cx);
+                    root.schedule_editor_git(panel_id, refresh_head, cx);
                 }
             });
         });

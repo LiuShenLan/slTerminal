@@ -27,6 +27,7 @@ use crate::app_shell::text_view::{
 };
 
 mod opening_placeholder;
+mod recovery_content;
 
 pub(super) type DocumentOpenCompletion =
     Box<dyn FnOnce(Result<(), AppRootError>, &mut Window, &mut Context<'_, AppRoot>) + Send>;
@@ -45,6 +46,8 @@ pub(super) struct DocumentOpenRequest {
     pub(super) read_grants: Vec<PathGrant>,
     /// 用户显式选择的编码重开；None = BOM 与本地检测。
     encoding: Option<slterm_document::DocumentEncoding>,
+    /// 交互式打开允许编码选择面；handover 必须无交互回执。
+    pub(super) interactive: bool,
     /// 布局里已有同规范位置的占位 Document：重开必须复用其身份与面板。
     preferred_document_id: Option<DocumentId>,
 }
@@ -168,6 +171,7 @@ impl AppRoot {
             self.hidden_target_group(project_id, cx)?
         };
         let mut request = self.prepare_document_open(project_id, target_group, path, true)?;
+        request.interactive = false;
         request.read_grants = self.agent_root_grants_for_path(&request.path);
         Ok(request)
     }
@@ -211,6 +215,7 @@ impl AppRoot {
             session_read_grant: None,
             read_grants: Vec::new(),
             encoding: None,
+            interactive: true,
             preferred_document_id: None,
         })
     }
@@ -491,7 +496,7 @@ impl AppRoot {
         }
         let completion = request.completion.take();
         // 交互式打开才有编码选择面；handover 必须保留唯一回执。
-        let promptable = completion.is_none();
+        let promptable = request.interactive;
         let opened_path = request.path.clone();
         let markdown_fragment = request.markdown_fragment.take();
         let outcome = match result {
@@ -504,8 +509,9 @@ impl AppRoot {
                     if let Some(grant) = session_read_grant {
                         self.document_session_read_grants.insert(id, grant);
                     }
-                    let writable = self.document_write_allowed(id);
-                    let _ = self.documents.set_capability_read_only(id, !writable);
+                    self.apply_document_capability_read_only(id);
+                    self.replace_document_recovery_placeholders(id, None, window, cx);
+                    self.broadcast_document_metadata(id, cx);
                     self.scroll_markdown_fragment(id, markdown_fragment.as_deref(), cx);
                 }
                 if installed.is_err() && is_new {
@@ -633,6 +639,7 @@ impl AppRoot {
                     .get(&panel_id)
                     .is_some_and(|panel| matches!(panel.content, PanelContent::Recovery(_)))
             });
+            let mut focused_replacement = false;
             if is_recovery_placeholder {
                 // 重新打开同一文件时把恢复占位替换为真实视图，占位不是死端。
                 let paged = match opened.body {
@@ -643,14 +650,42 @@ impl AppRoot {
                     None => self.paged_documents.get(&opened.id).cloned(),
                     Some(OpenedDocumentBody::Editable(_)) => None,
                 };
-                self.replace_recovery_panel(project_id, panel_id, view.clone(), paged, window, cx)?;
+                let (content, focus) = self.build_recovery_content(
+                    project_id,
+                    view.clone(),
+                    opened.id,
+                    paged.as_ref(),
+                    window,
+                    cx,
+                )?;
+                let parent = self.project_focus_token(project_id, cx)?;
+                let registration = self.focus_manager.register(
+                    &focus,
+                    parent,
+                    Some(project_id),
+                    self.snapshot.registry().active() == Some(project_id),
+                )?;
+                if let Err(error) = self.focus_panel_for_open(
+                    project_id,
+                    registration.token(),
+                    activate_project,
+                    window,
+                    cx,
+                ) {
+                    let _ = self.focus_manager.unregister(registration.token());
+                    return Err(error);
+                }
+                self.commit_recovery_content(project_id, panel_id, content, registration, cx)?;
+                focused_replacement = true;
             }
-            let token = self
-                .panel_focus
-                .get(&panel_id)
-                .map(super::focus_manager::FocusRegistration::token)
-                .ok_or(AppRootError::MissingPanel)?;
-            self.focus_panel_for_open(project_id, token, activate_project, window, cx)?;
+            if !focused_replacement {
+                let token = self
+                    .panel_focus
+                    .get(&panel_id)
+                    .map(super::focus_manager::FocusRegistration::token)
+                    .ok_or(AppRootError::MissingPanel)?;
+                self.focus_panel_for_open(project_id, token, activate_project, window, cx)?;
+            }
             self.projects
                 .get(&project_id)
                 .cloned()
@@ -956,6 +991,7 @@ impl AppRoot {
                 cx,
             )
         });
+        let link_project = target.project_id;
         let save_subscription = cx.subscribe_in(
             &editor,
             window,
@@ -963,7 +999,7 @@ impl AppRoot {
                 MarkdownViewEvent::Save => root.save_document_explicit(document_id, window, cx),
                 MarkdownViewEvent::SaveAs => root.start_save_document_as(document_id, window, cx),
                 MarkdownViewEvent::OpenLink(link) => {
-                    root.open_markdown_link(document_id, link.clone(), window, cx);
+                    root.open_markdown_link(document_id, link_project, link.clone(), window, cx);
                 }
             },
         );
@@ -1043,7 +1079,9 @@ impl AppRoot {
             focus: false,
             activate_project: false,
         };
-        if self
+        if matches!(target.view, ViewKey::Diff { .. }) {
+            self.build_diff_content(&target, document_id, None, window, cx)
+        } else if self
             .documents
             .session(document_id)
             .is_some_and(|session| session.paged().is_some())
@@ -1067,24 +1105,9 @@ impl AppRoot {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> Result<(), AppRootError> {
-        let document_id = match &view {
-            ViewKey::Editor { document_id, .. }
-            | ViewKey::Markdown { document_id, .. }
-            | ViewKey::Diff { document_id, .. } => *document_id,
-            _ => return Err(AppRootError::MissingPanel),
-        };
-        let diff = matches!(&view, ViewKey::Diff { .. });
-        let (content, focus) = if diff {
-            let target = DocumentPanelTarget {
-                project_id,
-                view: view.clone(),
-                focus: false,
-                activate_project: false,
-            };
-            self.build_diff_content(&target, document_id, None, window, cx)?
-        } else {
-            self.build_external_content(project_id, view, document_id, paged.as_ref(), window, cx)?
-        };
+        let document_id = view_document_id(&view).ok_or(AppRootError::MissingPanel)?;
+        let (content, focus) =
+            self.build_recovery_content(project_id, view, document_id, paged.as_ref(), window, cx)?;
         let parent = self.project_focus_token(project_id, cx)?;
         let registration = self.focus_manager.register(
             &focus,
@@ -1092,29 +1115,7 @@ impl AppRoot {
             Some(project_id),
             self.snapshot.registry().active() == Some(project_id),
         )?;
-        let project = self
-            .projects
-            .get(&project_id)
-            .cloned()
-            .ok_or(ProjectRegistryError::ProjectNotFound)?;
-        project.update(cx, |project, _| {
-            let panel = project
-                .panels
-                .get_mut(&panel_id)
-                .expect("恢复占位面板必须存活到替换");
-            panel.content = content;
-        });
-        if let Some(previous) = self.panel_focus.insert(panel_id, registration) {
-            let _ = self.focus_manager.unregister(previous.token());
-        }
-        if diff && let Ok(view) = self.diff_view(panel_id, cx) {
-            let owner = super::task_service::ViewTaskOwner::Panel(panel_id);
-            if let Some(ticket) = self.tasks.request_view_refresh(owner) {
-                self.schedule_diff_head(panel_id, view, ticket, false, cx);
-            }
-        }
-        self.panel_subscriptions.remove(&panel_id);
-        Ok(())
+        self.commit_recovery_content(project_id, panel_id, content, registration, cx)
     }
 
     pub(super) fn focus_panel_for_open(
@@ -1337,7 +1338,7 @@ impl AppRoot {
             // 脏正文进入崩溃快照队列；撤销回干净基线会排入删除。
             self.sync_document_snapshot(&session);
         }
-        self.refresh_editor_git_for_document(document_id, cx);
+        self.refresh_editor_git_for_document(document_id, false, cx);
         Ok(response)
     }
 
@@ -1497,7 +1498,22 @@ impl AppRoot {
         }
     }
 
-    /// AgentRoot 覆盖文档的保存写审计；事件只含 operation/path/source/result。
+    /// AgentRoot 覆盖路径的保存写审计；事件只含 operation/path/source/result。
+    pub(super) fn audit_agent_root_document_save_at(
+        &self,
+        location: &CanonicalPath,
+        result: crate::audit::AuditResult,
+    ) {
+        if self.agent_root_grants_for_path(location).is_empty() {
+            return;
+        }
+        crate::audit::record(
+            crate::audit::AuditEvent::new("agent_root_document_save", "document_save", result)
+                .with_path(location.as_path()),
+        );
+    }
+
+    /// AgentRoot 覆盖文档的保存写审计；路径取当前绑定位置。
     fn audit_agent_root_document_save(
         &self,
         document_id: DocumentId,
@@ -1510,13 +1526,7 @@ impl AppRoot {
         else {
             return;
         };
-        if self.agent_root_grants_for_path(&location).is_empty() {
-            return;
-        }
-        crate::audit::record(
-            crate::audit::AuditEvent::new("agent_root_document_save", "document_save", result)
-                .with_path(location.as_path()),
-        );
+        self.audit_agent_root_document_save_at(&location, result);
     }
 
     pub(super) fn save_document(&mut self, document_id: DocumentId, cx: &mut Context<'_, Self>) {
@@ -1749,7 +1759,11 @@ impl AppRoot {
     }
 
     /// 元数据变更广播到全部引用视图，不重建正文或 Document。
-    fn broadcast_document_metadata(&mut self, document_id: DocumentId, cx: &mut Context<'_, Self>) {
+    pub(super) fn broadcast_document_metadata(
+        &mut self,
+        document_id: DocumentId,
+        cx: &mut Context<'_, Self>,
+    ) {
         let Some(session) = self.documents.session(document_id).cloned() else {
             return;
         };
@@ -1796,6 +1810,7 @@ impl AppRoot {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> Result<PanelId, AppRootError> {
+        self.apply_document_capability_read_only(document_id);
         let target = DocumentPanelTarget {
             project_id,
             view,
@@ -1891,10 +1906,7 @@ impl AppRoot {
             document_id,
             PathGrant::save_as_target(location.canonical_path().clone()),
         );
-        let writable = self.document_write_allowed(document_id);
-        let _ = self
-            .documents
-            .set_capability_read_only(document_id, !writable);
+        self.apply_document_capability_read_only(document_id);
         if let Err(error) = self.apply_document_location_to_views(
             document_id,
             slterm_document::ExternalApplyOutcome::Relocated,

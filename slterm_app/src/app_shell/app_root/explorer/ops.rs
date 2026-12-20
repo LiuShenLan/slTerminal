@@ -717,6 +717,7 @@ impl AppRoot {
         let executor = cx.background_executor().clone();
         let window_handle = window.window_handle();
         let project_root = root.clone();
+        let authorization_generation = crate::app_shell::authorization::current_generation();
         self.tasks
             .register_with(
                 TaskId::ExplorerStatus,
@@ -724,7 +725,8 @@ impl AppRoot {
                 move || {
                     let loading = executor.spawn(async move {
                         let grants = status_grants(&project_root)?;
-                        let snapshot = git.status(&project_root, &grants, 0)?;
+                        let snapshot =
+                            git.status(&project_root, &grants, authorization_generation)?;
                         Ok::<_, crate::git::GitError>(snapshot)
                     });
                     cx.spawn(async move |this, cx| {

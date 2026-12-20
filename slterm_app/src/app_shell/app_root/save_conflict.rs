@@ -684,6 +684,7 @@ impl AppRoot {
                         } else {
                             ExistingTargetPolicy::RequireConfirmation
                         };
+                        let audit_path = save_target.resolved().canonical_path().clone();
                         let writing = executor.spawn(async move {
                             let current = crate::app_shell::authorization::current_generation();
                             crate::app_shell::documents::DocumentSaveService::default().save_as(
@@ -701,6 +702,10 @@ impl AppRoot {
                                     Ok(receipt) => {
                                         if let Err(error) = root.documents.complete_save_as(receipt)
                                         {
+                                            root.audit_agent_root_document_save_at(
+                                                &audit_path,
+                                                crate::audit::AuditResult::Error,
+                                            );
                                             log::warn!("另存为回执未采纳: {error}");
                                             let _ = root
                                                 .documents
@@ -712,11 +717,19 @@ impl AppRoot {
                                             );
                                             super::events::notify_document_save_state(error, cx);
                                         } else {
+                                            root.audit_agent_root_document_save_at(
+                                                &audit_path,
+                                                crate::audit::AuditResult::Ok,
+                                            );
                                             root.reconcile_saved_document(document_id);
                                             root.finish_save_as_location(document_id, window, cx);
                                         }
                                     }
                                     Err(error) => {
+                                        root.audit_agent_root_document_save_at(
+                                            &audit_path,
+                                            crate::audit::AuditResult::Error,
+                                        );
                                         let _ =
                                             root.documents.fail_save(document_id, save_generation);
                                         root.document_autosave.save_failed(

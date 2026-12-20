@@ -11,10 +11,18 @@ use crate::app_shell::markdown::link::{
     MarkdownLinkDispatcher, MarkdownLinkFailure, MarkdownLinkOutcome,
 };
 
+/// 链接来源面板的稳定身份；回执只按捕获的项目与目标组落点。
+pub(super) struct MarkdownLinkSource {
+    pub(super) document_id: DocumentId,
+    pub(super) project_id: slterm_workspace::ProjectId,
+    pub(super) target_group: Option<slterm_workspace::PanelGroupId>,
+}
+
 impl AppRoot {
     pub(super) fn open_markdown_link(
         &mut self,
         document_id: DocumentId,
+        source_project_id: slterm_workspace::ProjectId,
         link: MarkdownLink,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
@@ -25,6 +33,22 @@ impl AppRoot {
         let location = session.location().clone();
         let revision = session.text_revision();
         let grants = self.document_read_grants(document_id);
+        let source_view = slterm_workspace::ViewKey::Markdown {
+            project_id: source_project_id,
+            document_id,
+        };
+        let target_group = self
+            .snapshot
+            .registry()
+            .project(source_project_id)
+            .and_then(|project| {
+                project.layout().group_ids().into_iter().find(|group_id| {
+                    project
+                        .layout()
+                        .group(*group_id)
+                        .is_some_and(|group| group.views().contains(&source_view))
+                })
+            });
         let authorization_generation = crate::app_shell::authorization::current_generation();
         let task_id = TaskId::MarkdownLink(uuid::Uuid::now_v7());
         let dispatcher = MarkdownLinkDispatcher::default();
@@ -50,7 +74,11 @@ impl AppRoot {
                                     fragment,
                                 }) => {
                                     root.open_markdown_resolved(
-                                        document_id,
+                                        MarkdownLinkSource {
+                                            document_id,
+                                            project_id: source_project_id,
+                                            target_group,
+                                        },
                                         resolved,
                                         fragment,
                                         window,
@@ -140,38 +168,35 @@ impl AppRoot {
 
     fn open_markdown_resolved(
         &mut self,
-        source_document: DocumentId,
+        source: MarkdownLinkSource,
         resolved: crate::app_shell::documents::ResolvedDocument,
         fragment: Option<String>,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        let project_id = self.snapshot.registry().active().or_else(|| {
-            self.snapshot.registry().projects().iter().find_map(|project| {
-                project
-                    .layout()
-                    .view_keys()
-                    .iter()
-                    .any(|view| {
-                        matches!(view, slterm_workspace::ViewKey::Markdown { document_id, .. } if *document_id == source_document)
-                    })
-                    .then_some(project.id())
-            })
-        });
-        let Some(project_id) = project_id else {
+        let MarkdownLinkSource {
+            document_id: source_document,
+            project_id: source_project_id,
+            target_group: captured_group,
+        } = source;
+        let Some(project) = self.snapshot.registry().project(source_project_id) else {
             notify_markdown_link_failure(MarkdownLinkFailure::UnreadableTarget, cx);
             return;
         };
-        let target = self.focused_group(project_id, cx).ok().flatten();
+        let target = captured_group
+            .filter(|group_id| project.layout().group(*group_id).is_some())
+            .or_else(|| self.focused_group(source_project_id, cx).ok().flatten());
+        let activate_on_open = self.snapshot.registry().active() != Some(source_project_id);
         let path = resolved.location().canonical_path().clone();
-        let request = match self.prepare_document_open(project_id, target, path, false) {
-            Ok(request) => request,
-            Err(error) => {
-                log::warn!("Markdown 本地链接落点无效: {error}");
-                notify_markdown_link_failure(MarkdownLinkFailure::UnreadableTarget, cx);
-                return;
-            }
-        };
+        let request =
+            match self.prepare_document_open(source_project_id, target, path, activate_on_open) {
+                Ok(request) => request,
+                Err(error) => {
+                    log::warn!("Markdown 本地链接落点无效: {error:?} source={source_document:?}");
+                    notify_markdown_link_failure(MarkdownLinkFailure::UnreadableTarget, cx);
+                    return;
+                }
+            };
         self.queue_resolved_document_open(request, resolved, fragment, window, cx);
     }
 }

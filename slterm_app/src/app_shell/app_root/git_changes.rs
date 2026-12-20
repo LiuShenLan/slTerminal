@@ -69,12 +69,13 @@ pub(crate) fn rollback_unstaged(
     repo_relative: &str,
     kind: UnstagedChangeKind,
     source: &'static str,
+    authorization_generation: u64,
 ) -> Result<(), GitChangeError> {
     let _guard = write_lock();
     let mut audited_path = None;
     let result = (|| {
         let grants = status_grants(git_root)?;
-        let snapshot = git.status(git_root, &grants, 0)?;
+        let snapshot = git.status(git_root, &grants, authorization_generation)?;
         let repo_root = worktree_root(&snapshot, git_root);
         let target = repo_path(&repo_root, repo_relative);
         audited_path = Some(target.clone());
@@ -154,12 +155,13 @@ pub(crate) fn delete_change(
     kind: DeleteChangeKind,
     permanent: bool,
     source: &'static str,
+    authorization_generation: u64,
 ) -> Result<(), GitChangeError> {
     let _guard = write_lock();
     let mut audited_path = None;
     let result = (|| {
         let grants = status_grants(git_root)?;
-        let snapshot = git.status(git_root, &grants, 0)?;
+        let snapshot = git.status(git_root, &grants, authorization_generation)?;
         let repo_root = worktree_root(&snapshot, git_root);
         let target_path = repo_path(&repo_root, repo_relative);
         audited_path = Some(target_path.clone());
@@ -175,10 +177,6 @@ pub(crate) fn delete_change(
         };
         if !shape_ok || current.conflict {
             return Err(GitChangeError::Precondition);
-        }
-        // staged added 先取消暂存，失败即中止，避免索引与工作区不一致。
-        if kind == DeleteChangeKind::StagedAdded {
-            crate::git::unstage_path(repo_root.as_path(), repo_relative)?;
         }
         let target = CanonicalPath::new(target_path).map_err(|_| GitChangeError::Unauthorized)?;
         let write_grants = [PathGrant::project_root(write_root.clone())];
@@ -205,6 +203,11 @@ pub(crate) fn delete_change(
             &write_grants,
             crate::app_shell::authorization::current_generation(),
         )?;
+        // 最终删除成功后才取消暂存：任何计划或删除失败都不得留下
+        // 已取消暂存但文件仍在的中间态。
+        if kind == DeleteChangeKind::StagedAdded {
+            crate::git::unstage_path(repo_root.as_path(), repo_relative)?;
+        }
         Ok(())
     })();
     record_git_change("git_delete", source, audited_path.as_deref(), &result);

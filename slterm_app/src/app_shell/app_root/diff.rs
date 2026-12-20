@@ -850,6 +850,20 @@ impl DiffView {
             .expect("right_view 只用于可编辑工作区侧测试")
     }
 
+    /// 外部变化同步工作区侧实体；Diff 复合视图不复制正文。
+    pub(super) fn external_right_views(
+        &self,
+    ) -> (
+        Option<Entity<DocumentTextView>>,
+        Option<Entity<PagedTextView>>,
+    ) {
+        (self.right.clone(), self.right_paged.clone())
+    }
+
+    pub(super) fn right_is_paged(&self) -> bool {
+        self.right_paged.is_some()
+    }
+
     #[cfg(all(test, feature = "gpui-test-support"))]
     pub(crate) fn head_view_for_test(&self) -> Entity<GitShowView> {
         self.left.clone()
@@ -1749,11 +1763,15 @@ impl super::AppRoot {
         cx: &mut App,
     ) {
         let task_id = super::task_service::TaskId::DiffHead(panel_id);
-        let fixed = view
+        let Some(fixed) = view
             .read(cx)
-            .view_state()
-            .binding()
-            .expect("Diff 固定绑定在读取前必须有效");
+            .view_states
+            .diff_state(view.read(cx).view_lease.key())
+            .and_then(|state| state.binding().ok())
+        else {
+            log::warn!("Diff 固定绑定缺失，跳过 HEAD 刷新");
+            return;
+        };
         let generation = view.update(cx, |view, cx| {
             view.head_loading = true;
             view.left.update(cx, |left, _| left.begin_load())
@@ -1761,9 +1779,10 @@ impl super::AppRoot {
         let grants = self.gitshow_grants(fixed.repository_binding());
         let git = self.git.clone();
         let executor = cx.background_executor().clone();
+        let authorization_generation = crate::app_shell::authorization::current_generation();
         let load = executor.spawn(async move {
             let binding = if refresh {
-                git.refresh_diff_binding(&fixed, &grants, 0)?
+                git.refresh_diff_binding(&fixed, &grants, authorization_generation)?
             } else {
                 fixed
             };
@@ -1771,7 +1790,7 @@ impl super::AppRoot {
                 binding.repository_binding(),
                 binding.head_path(),
                 &grants,
-                0,
+                authorization_generation,
                 generation,
             )?;
             Ok::<_, GitError>((snapshot, refresh.then_some(binding)))

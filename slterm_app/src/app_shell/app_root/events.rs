@@ -688,6 +688,20 @@ pub(crate) fn notify_action_unavailable(reason: crate::i18n::Message, cx: &mut A
     );
 }
 
+/// Commit 破坏性写执行失败：经 typed 应用内通知反馈，不只写日志。
+pub(crate) fn notify_commit_action_failed(cx: &mut App) {
+    let language = cx.global::<crate::app_shell::config::Settings>().language;
+    crate::notify::deliver_process_alert(
+        &crate::notify::Notification::ProcessAlert {
+            text: language
+                .text(crate::i18n::Message::CommitActionFailed)
+                .to_owned(),
+            severity: crate::notify::AlertSeverity::Error,
+        },
+        cx,
+    );
+}
+
 /// 导入文件没有任何可应用字段：明确告知，不静默返回。
 pub(crate) fn notify_settings_no_changes(cx: &mut App) {
     let language = cx.global::<crate::app_shell::config::Settings>().language;

@@ -446,3 +446,103 @@ fn outside_markdown_link_retains_session_read_for_watcher_reload(cx: &mut TestAp
         !root.document_session_read_grants.contains_key(&document)
     }));
 }
+
+/// 链接后台分派期间切换活跃项目：回执落点仍绑定来源面板所属项目。
+#[gpui::test]
+fn markdown_link_keeps_source_project_after_active_project_switch(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let project_a = temp.path().join("a");
+    let project_b = temp.path().join("b");
+    std::fs::create_dir(&project_a).unwrap();
+    std::fs::create_dir(&project_b).unwrap();
+    let note = project_a.join("note.md");
+    let target = project_a.join("target.md");
+    std::fs::write(&note, "# Note\n").unwrap();
+    std::fs::write(&target, "# Target\n").unwrap();
+    let (root, mut window, _) = open_root(cx);
+    add_project(&root, &mut window, PROJECT_A, project_a.to_str().unwrap());
+    open_document(
+        &root,
+        &mut window,
+        PROJECT_A,
+        GROUP_A,
+        CanonicalPath::new(dunce::canonicalize(&note).unwrap()).unwrap(),
+    );
+    let view = root.read_with(cx, |root, cx| {
+        root.projects[&project_id(PROJECT_A)]
+            .read(cx)
+            .panels
+            .values()
+            .find_map(|panel| panel.markdown().cloned())
+            .expect("Markdown 文档必须安装 Markdown 视图")
+    });
+    add_project(&root, &mut window, PROJECT_B, project_b.to_str().unwrap());
+    activate_project(&root, &mut window, PROJECT_A);
+
+    emit_markdown_link(&view, &mut window, "target.md");
+    // 同一前台回合内立刻切换项目；后台分派回执尚未回到前台。
+    activate_project(&root, &mut window, PROJECT_B);
+
+    let target_path =
+        CanonicalPath::new(dunce::canonicalize(&target).unwrap()).unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
+    loop {
+        window.run_until_parked();
+        draw_frame(&mut window);
+        root.update(cx, |root, cx| root.poll_in_app_notices(cx));
+        if root.read_with(cx, |root, _| {
+            root.snapshot
+                .documents()
+                .any(|(_, location)| location.canonical_path() == &target_path)
+        }) {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "等待链接落点超时: active={:?} docs={:?} pending={} notices={:?} panels={:?}",
+            root.read_with(cx, |root, _| root.snapshot().registry().active()),
+            open_paths(&root, cx),
+            root.read_with(cx, |root, _| root.pending_document_opens.len()),
+            root.read_with(cx, |root, _| root.in_app_notices.iter().map(|n| n.text.clone()).collect::<Vec<_>>()),
+            root.read_with(cx, |root, cx| {
+                root.projects[&project_id(PROJECT_A)]
+                    .read(cx)
+                    .panels
+                    .values()
+                    .map(|panel| format!("{:?}", panel.view_key))
+                    .collect::<Vec<_>>()
+            }),
+        );
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+
+    root.read_with(cx, |root, cx| {
+        let project_a = root.projects[&project_id(PROJECT_A)].read(cx);
+        let target_document = root
+            .snapshot
+            .documents()
+            .find(|(_, location)| location.canonical_path() == &target_path)
+            .map(|(id, _)| id)
+            .expect("链接目标必须进入项目快照");
+        assert!(
+            project_a.panels.values().any(|panel| {
+                match &panel.view_key {
+                    ViewKey::Editor { document_id, .. }
+                    | ViewKey::Markdown { document_id, .. } => *document_id == target_document,
+                    _ => false,
+                }
+            }),
+            "链接目标必须落到来源项目 A"
+        );
+        let project_b = root.projects[&project_id(PROJECT_B)].read(cx);
+        assert!(
+            project_b.panels.is_empty(),
+            "链接目标不得落到切换后的活跃项目 B"
+        );
+        assert_eq!(
+            root.snapshot.registry().active(),
+            Some(project_id(PROJECT_A)),
+            "打开来源项目目标时需激活来源项目"
+        );
+    });
+}

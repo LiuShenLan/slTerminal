@@ -799,3 +799,234 @@ fn git_gutter_keeps_text_width_stable_when_marks_change(cx: &mut TestAppContext)
     assert_eq!(without_marks, with_marks, "行标出现不得改变正文宽度");
     assert_eq!(without_marks, cleared, "行标清空不得改变正文宽度");
 }
+
+fn git_init_repository(repository: &std::path::Path, files: &[(&str, &str)]) {
+    std::fs::create_dir_all(repository).unwrap();
+    super::gitshow::git(repository, &["init", "--quiet"]);
+    super::gitshow::git(repository, &["config", "core.autocrlf", "false"]);
+    super::gitshow::git(repository, &["config", "user.name", "slTerminal Test"]);
+    super::gitshow::git(
+        repository,
+        &["config", "user.email", "slterm-test@example.invalid"],
+    );
+    for (name, content) in files {
+        std::fs::write(repository.join(name), content).unwrap();
+    }
+    let mut add = vec!["add", "--"];
+    add.extend(files.iter().map(|(name, _)| *name));
+    super::gitshow::git(repository, &add);
+    super::gitshow::git(repository, &["commit", "--quiet", "-m", "initial"]);
+}
+
+fn wait_for_editor_git_marks(
+    editor: &Entity<crate::app_shell::text_view::DocumentTextView>,
+    window: &mut VisualTestContext,
+    cx: &TestAppContext,
+) -> usize {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        window.run_until_parked();
+        draw_frame(window);
+        let marks = editor.read_with(cx, |view, _| view.git_marks_for_test());
+        if !marks.is_empty() {
+            return marks[0].0;
+        }
+        assert!(std::time::Instant::now() < deadline, "等待 Editor Git 行标超时");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
+fn replace_editor_text(
+    editor: &Entity<crate::app_shell::text_view::DocumentTextView>,
+    window: &mut VisualTestContext,
+    text: &str,
+) {
+    window.update(|window, cx| {
+        editor.update(cx, |view, cx| {
+            let length = view.input_text_for_test().len();
+            gpui::EntityInputHandler::replace_text_in_range(
+                view,
+                Some(0..length),
+                text,
+                window,
+                cx,
+            );
+        });
+    });
+}
+
+fn diff_binding_head_path(
+    root: &Entity<AppRoot>,
+    cx: &TestAppContext,
+) -> String {
+    root.read_with(cx, |root, cx| {
+        root.projects[&project_id(PROJECT_A)]
+            .read(cx)
+            .panels
+            .values()
+            .find_map(|panel| match &panel.content {
+                PanelContent::Diff(view) => Some(
+                    view.read(cx)
+                        .view_state_for_test()
+                        .binding()
+                        .unwrap()
+                        .head_path()
+                        .as_str()
+                        .to_owned(),
+                ),
+                _ => None,
+            })
+            .expect("必须打开 Diff 面板")
+    })
+}
+
+/// 外部改名后 Editor Git 行标与点击打开的 Diff 绑定必须采用新位置。
+#[gpui::test]
+fn editor_git_binding_follows_external_rename(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let repository = temp.path().join("repo");
+    git_init_repository(
+        &repository,
+        &[("old.txt", "old head\n"), ("target.txt", "target head\n")],
+    );
+    let old = repository.join("old.txt");
+    let target = repository.join("target.txt");
+    let (root, mut window, _) = open_root(cx);
+    add_project(&root, &mut window, PROJECT_A, repository.to_str().unwrap());
+    super::documents::open_document(
+        &root,
+        &mut window,
+        PROJECT_A,
+        GROUP_A,
+        CanonicalPath::new(dunce::canonicalize(&old).unwrap()).unwrap(),
+    );
+    let (document, editor) = root.read_with(cx, |root, cx| {
+        root.projects[&project_id(PROJECT_A)]
+            .read(cx)
+            .panels
+            .values()
+            .find_map(|panel| {
+                panel
+                    .editor()
+                    .map(|editor| (root.snapshot().documents().next().unwrap().0, editor.clone()))
+            })
+            .unwrap()
+    });
+    let (_sender, receiver) = std::sync::mpsc::sync_channel(64);
+    window.update(|window, cx| {
+        root.update(cx, |root, cx| {
+            root.start_shell_event_pump(receiver, window.window_handle(), cx);
+        });
+    });
+    super::documents::wait_for_document_watch(&root, cx, &old);
+    std::fs::remove_file(&target).unwrap();
+    std::fs::rename(&old, &target).unwrap();
+    super::documents::wait_for_document_relocation(&root, &mut window, cx, document, &target);
+
+    replace_editor_text(&editor, &mut window, "old head\nchanged\n");
+    let line = wait_for_editor_git_marks(&editor, &mut window, cx);
+    draw_frame(&mut window);
+    let selector: &'static str = Box::leak(
+        format!("document-git-marker-{}-{line}", editor.entity_id()).into_boxed_str(),
+    );
+    let bounds = window.debug_bounds(selector).expect("行标必须可点击");
+    window.simulate_click(bounds.center(), Modifiers::default());
+    for _ in 0..80 {
+        window.run_until_parked();
+        draw_frame(&mut window);
+        if root.read_with(cx, |root, cx| {
+            root.projects[&project_id(PROJECT_A)]
+                .read(cx)
+                .panels
+                .values()
+                .any(|panel| matches!(panel.content, PanelContent::Diff(_)))
+        }) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert_eq!(diff_binding_head_path(&root, cx), "target.txt");
+}
+
+/// 另存为到新的仓库内位置后 Editor Git 绑定与 Diff 打开必须使用新路径。
+#[gpui::test]
+fn editor_git_binding_follows_save_as_location(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let repository = temp.path().join("repo");
+    git_init_repository(
+        &repository,
+        &[("old.txt", "old head\n"), ("target.txt", "target head\n")],
+    );
+    let old = repository.join("old.txt");
+    let target = repository.join("target.txt");
+    let (root, mut window, _) = open_root(cx);
+    add_project(&root, &mut window, PROJECT_A, repository.to_str().unwrap());
+    let windows = Arc::new(crate::platform::windows_integration::FakeWindowsIntegration::default());
+    windows.set_save_target(Some(target.clone()));
+    root.update(cx, |root, _| root.replace_windows_for_test(windows));
+    super::documents::open_document(
+        &root,
+        &mut window,
+        PROJECT_A,
+        GROUP_A,
+        CanonicalPath::new(dunce::canonicalize(&old).unwrap()).unwrap(),
+    );
+    let (document, editor) = root.read_with(cx, |root, cx| {
+        root.projects[&project_id(PROJECT_A)]
+            .read(cx)
+            .panels
+            .values()
+            .find_map(|panel| {
+                panel
+                    .editor()
+                    .map(|editor| (root.snapshot().documents().next().unwrap().0, editor.clone()))
+            })
+            .unwrap()
+    });
+    replace_editor_text(&editor, &mut window, "old head\nlocal\n");
+    window.update(|window, cx| {
+        root.update(cx, |root, cx| {
+            root.start_save_document_as(document, window, cx);
+        });
+    });
+    let target_canonical = dunce::canonicalize(&target).unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
+    loop {
+        window.run_until_parked();
+        draw_frame(&mut window);
+        let relocated = root.read_with(cx, |root, _| {
+            root.documents.session(document).is_some_and(|session| {
+                session.location().canonical_path().as_path() == target_canonical
+                    && !session.is_dirty()
+            })
+        });
+        if relocated {
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "等待另存为重绑超时");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    replace_editor_text(&editor, &mut window, "old head\nlocal\nchanged\n");
+    let line = wait_for_editor_git_marks(&editor, &mut window, cx);
+    draw_frame(&mut window);
+    let selector: &'static str = Box::leak(
+        format!("document-git-marker-{}-{line}", editor.entity_id()).into_boxed_str(),
+    );
+    let bounds = window.debug_bounds(selector).expect("行标必须可点击");
+    window.simulate_click(bounds.center(), Modifiers::default());
+    for _ in 0..80 {
+        window.run_until_parked();
+        draw_frame(&mut window);
+        if root.read_with(cx, |root, cx| {
+            root.projects[&project_id(PROJECT_A)]
+                .read(cx)
+                .panels
+                .values()
+                .any(|panel| matches!(panel.content, PanelContent::Diff(_)))
+        }) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert_eq!(diff_binding_head_path(&root, cx), "target.txt");
+}

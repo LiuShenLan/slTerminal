@@ -149,7 +149,11 @@ fn git_facade_status_binds_repo_root_and_uses_invalidation_generation() {
     let facade = GitFacade::default();
 
     let first = facade
-        .status(&CanonicalPath::new(&project).unwrap(), &grants, 0)
+        .status(
+            &CanonicalPath::new(&project).unwrap(),
+            &grants,
+            crate::app_shell::authorization::current_generation(),
+        )
         .unwrap();
     assert_eq!(
         first
@@ -162,13 +166,21 @@ fn git_facade_status_binds_repo_root_and_uses_invalidation_generation() {
     );
     std::fs::write(repository.join("new.txt"), b"new").unwrap();
     let cached = facade
-        .status(&CanonicalPath::new(&project).unwrap(), &grants, 0)
+        .status(
+            &CanonicalPath::new(&project).unwrap(),
+            &grants,
+            crate::app_shell::authorization::current_generation(),
+        )
         .unwrap();
     assert_eq!(cached.revision, first.revision);
 
     facade.invalidate();
     let refreshed = facade
-        .status(&CanonicalPath::new(&project).unwrap(), &grants, 0)
+        .status(
+            &CanonicalPath::new(&project).unwrap(),
+            &grants,
+            crate::app_shell::authorization::current_generation(),
+        )
         .unwrap();
     assert_ne!(refreshed.revision, first.revision);
 }
@@ -185,7 +197,11 @@ fn git_facade_status_supports_an_unborn_repository() {
     )];
 
     let snapshot = GitFacade::default()
-        .status(&CanonicalPath::new(&repository).unwrap(), &grants, 0)
+        .status(
+            &CanonicalPath::new(&repository).unwrap(),
+            &grants,
+            crate::app_shell::authorization::current_generation(),
+        )
         .unwrap();
 
     assert!(snapshot.entries.iter().any(|entry| entry.path == "new.txt"));

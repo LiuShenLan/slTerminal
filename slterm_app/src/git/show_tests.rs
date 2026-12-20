@@ -37,14 +37,18 @@ fn show_committed(file: &[u8]) -> GitShowSnapshot {
     let grants = vec![PathGrant::repo_root(canonical(&repository))];
     let facade = GitFacade::default();
     let binding = facade
-        .repository_binding(&canonical(&repository), &grants, 0)
+        .repository_binding(
+            &canonical(&repository),
+            &grants,
+            crate::app_shell::authorization::current_generation(),
+        )
         .unwrap();
     facade
         .show(
             &binding,
             &RepoPath::from_str("tracked.txt").unwrap(),
             &grants,
-            0,
+            crate::app_shell::authorization::current_generation(),
             1,
         )
         .unwrap()
@@ -83,14 +87,18 @@ fn gitshow_large_and_binary_degradation() {
     let grants = vec![PathGrant::repo_root(canonical(&repository))];
     let facade = GitFacade::default();
     let binding = facade
-        .repository_binding(&canonical(&repository), &grants, 0)
+        .repository_binding(
+            &canonical(&repository),
+            &grants,
+            crate::app_shell::authorization::current_generation(),
+        )
         .unwrap();
     let binary = facade
         .show(
             &binding,
             &RepoPath::from_str("tracked.txt").unwrap(),
             &grants,
-            0,
+            crate::app_shell::authorization::current_generation(),
             1,
         )
         .unwrap();
@@ -148,26 +156,52 @@ fn gitshow_fixed_commit_after_head_move() {
     let grants = vec![PathGrant::repo_root(canonical(&repository))];
     let facade = GitFacade::default();
     let binding = facade
-        .repository_binding(&canonical(&repository), &grants, 0)
+        .repository_binding(
+            &canonical(&repository),
+            &grants,
+            crate::app_shell::authorization::current_generation(),
+        )
         .unwrap();
     let path = RepoPath::from_str("tracked.txt").unwrap();
     std::fs::write(repository.join("tracked.txt"), b"second version\n").unwrap();
     git(&repository, &["add", "--", "tracked.txt"]);
     git(&repository, &["commit", "--quiet", "-m", "second"]);
 
-    let first = facade.show(&binding, &path, &grants, 0, 11).unwrap();
+    let first = facade
+        .show(
+            &binding,
+            &path,
+            &grants,
+            crate::app_shell::authorization::current_generation(),
+            11,
+        )
+        .unwrap();
     assert_eq!(first.bytes.as_ref(), b"first version\n");
     assert_eq!(first.generation, 11);
 
     std::fs::write(repository.join("tracked.txt"), b"worktree only\n").unwrap();
-    let refreshed = facade.show(&binding, &path, &grants, 0, 12).unwrap();
+    let refreshed = facade
+        .show(
+            &binding,
+            &path,
+            &grants,
+            crate::app_shell::authorization::current_generation(),
+            12,
+        )
+        .unwrap();
     assert_eq!(refreshed.bytes.as_ref(), b"first version\n");
     assert_eq!(refreshed.generation, 12);
 
     let relocated = repository.with_extension("relocated");
     std::fs::rename(&repository, &relocated).unwrap();
     assert!(matches!(
-        facade.show(&binding, &path, &grants, 0, 13),
+        facade.show(
+            &binding,
+            &path,
+            &grants,
+            crate::app_shell::authorization::current_generation(),
+            13
+        ),
         Err(GitError::BindingUnavailable)
     ));
 }
@@ -178,13 +212,33 @@ fn gitshow_refresh_reads_same_object() {
     let grants = vec![PathGrant::repo_root(canonical(&repository))];
     let facade = GitFacade::default();
     let binding = facade
-        .repository_binding(&canonical(&repository), &grants, 0)
+        .repository_binding(
+            &canonical(&repository),
+            &grants,
+            crate::app_shell::authorization::current_generation(),
+        )
         .unwrap();
     let path = RepoPath::from_str("tracked.txt").unwrap();
-    let first = facade.show(&binding, &path, &grants, 0, 20).unwrap();
+    let first = facade
+        .show(
+            &binding,
+            &path,
+            &grants,
+            crate::app_shell::authorization::current_generation(),
+            20,
+        )
+        .unwrap();
 
     std::fs::write(repository.join("tracked.txt"), b"worktree\n").unwrap();
-    let refreshed = facade.show(&binding, &path, &grants, 0, 21).unwrap();
+    let refreshed = facade
+        .show(
+            &binding,
+            &path,
+            &grants,
+            crate::app_shell::authorization::current_generation(),
+            21,
+        )
+        .unwrap();
 
     assert_eq!(refreshed.bytes, first.bytes);
     assert_eq!(refreshed.blob, first.blob);
@@ -197,7 +251,11 @@ fn gitshow_missing_object_preserves_error() {
     let grants = vec![PathGrant::repo_root(canonical(&repository))];
     let facade = GitFacade::default();
     let binding = facade
-        .repository_binding(&canonical(&repository), &grants, 0)
+        .repository_binding(
+            &canonical(&repository),
+            &grants,
+            crate::app_shell::authorization::current_generation(),
+        )
         .unwrap();
     let path = RepoPath::from_str("tracked.txt").unwrap();
     let output = git(&repository, &["ls-tree", "HEAD", "--", "tracked.txt"]);
@@ -212,7 +270,13 @@ fn gitshow_missing_object_preserves_error() {
     std::fs::write(repository.join("tracked.txt"), b"must not fallback\n").unwrap();
 
     assert!(matches!(
-        facade.show(&binding, &path, &grants, 0, 13),
+        facade.show(
+            &binding,
+            &path,
+            &grants,
+            crate::app_shell::authorization::current_generation(),
+            13
+        ),
         Err(GitError::ObjectUnavailable)
     ));
     assert!(preserved.is_file());
