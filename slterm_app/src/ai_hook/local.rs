@@ -19,12 +19,17 @@ mod kimi;
 mod managed_files;
 
 pub(crate) use managed_files::is_protected_path;
-pub(crate) use settings::managed_cli_config_paths;
+pub(crate) use settings::{all_cli_config_paths, managed_cli_config_paths};
 pub(super) mod settings;
 pub(crate) mod statusline;
 
-use codex_hooks::{ensure_codex_hooks, remove_codex_hooks};
+use codex_hooks::remove_codex_hooks;
 use codex_notify::{codex_config_dir, ensure_codex_notify, remove_codex_notify};
+
+/// 设置页与自愈/退出共用的安装操作锁入口。
+pub(crate) fn operation_lock() -> std::io::Result<crate::atomic_file::LifetimeFileLock> {
+    settings::lock()
+}
 
 static ANNOUNCED: AtomicBool = AtomicBool::new(false);
 
@@ -76,41 +81,18 @@ pub enum InstallOutcome {
     Conflict,
 }
 
-/// 可疑模式表:(小写模式串, 展示名)——下载器 + PowerShell 任意执行系。
-/// 词表语义演化登记归审计域口径,此处只放初版词表。
-const SUSPICIOUS_PATTERNS: &[(&str, &str)] = &[
-    ("curl", "curl"),
-    ("wget", "wget"),
-    ("invoke-expression", "Invoke-Expression"),
-    ("iex", "iex"),
-    ("invoke-webrequest", "Invoke-WebRequest"),
-    ("iwr", "iwr"),
-    ("irm", "irm"),
-];
-
-/// 词边界子串匹配(大小写不敏感):命中词两侧须为非字母数字字符(或串边界)。
-/// 防变量名/路径子串误报——`$MYCURLPATH` 的 curl 前邻 'Y' 不命中,`curl.exe` 命中。
-fn contains_word(text: &str, word: &str) -> bool {
-    let lower = text.to_lowercase();
-    let mut rest = lower.as_str();
-    while let Some(pos) = rest.find(word) {
-        let before_ok = pos == 0 || !rest[..pos].chars().next_back().unwrap().is_alphanumeric();
-        let after = &rest[pos + word.len()..];
-        let after_ok = after.chars().next().is_none_or(|c| !c.is_alphanumeric());
-        if before_ok && after_ok {
-            return true;
-        }
-        rest = &rest[pos + 1..];
-    }
-    false
+/// Claude settings 严格解析：拒绝重复键与非对象根，安装/卸载/确认门共用。
+pub(super) fn parse_claude_json(raw: &str) -> Result<Value, String> {
+    super::draft::parse_hooks_json(raw).map_err(|error| match error {
+        super::draft::DraftParseError::InvalidJson(message) => message,
+        super::draft::DraftParseError::DuplicateKey(key) => format!("duplicate key: {key}"),
+    })
 }
 
 /// statusline 原命令可疑模式审查(纯函数):命中返回模式展示名。
+/// 与 hooks 安装审查共用同一词表单源。
 fn suspicious_statusline_pattern(command: &str) -> Option<&'static str> {
-    SUSPICIOUS_PATTERNS
-        .iter()
-        .find(|(pat, _)| contains_word(command, pat))
-        .map(|(_, name)| *name)
+    super::installation::suspicious_command_pattern(command)
 }
 
 /// 审查门(调用点):命中即经审计 facade 留痕,并 Suspended 携带命令原文
@@ -145,9 +127,28 @@ pub fn ensure_claude_hooks(gate: impl Fn(&str) -> InstallGate) -> InstallOutcome
         return InstallOutcome::Current;
     };
     let Some(command) = helper_command() else {
+        return InstallOutcome::Conflict;
+    };
+    ensure_claude_hooks_for_in(&dir, &command, gate)
+}
+
+/// 使用调用方已解析的 helper 命令安装 Claude；测试可通过显式 helper 注入。
+pub(super) fn ensure_claude_hooks_for(
+    command: &str,
+    gate: impl Fn(&str) -> InstallGate,
+) -> InstallOutcome {
+    let Some(dir) = claude_config_dir() else {
         return InstallOutcome::Current;
     };
-    let outcome = ensure_claude_hooks_in(&dir, &command, gate);
+    ensure_claude_hooks_for_in(&dir, command, gate)
+}
+
+fn ensure_claude_hooks_for_in(
+    dir: &Path,
+    command: &str,
+    gate: impl Fn(&str) -> InstallGate,
+) -> InstallOutcome {
+    let outcome = ensure_claude_hooks_in(dir, command, gate);
     // 一次性公告只在生产安装入口触发;显式目录注入端(设置页联调/测试)
     // 不写进程外的使用者目录哨兵。
     if outcome == InstallOutcome::Installed {
@@ -178,7 +179,7 @@ fn ensure_claude_hooks_in(
         return InstallOutcome::Conflict;
     };
     let mut root: Value = match std::fs::read_to_string(&path) {
-        Ok(raw) => match serde_json::from_str(&raw) {
+        Ok(raw) => match parse_claude_json(&raw) {
             Ok(json) => json,
             Err(err) => {
                 // 并发写半途或确实损坏:绝不「修复式覆盖」。watcher 逢下一次
@@ -200,9 +201,16 @@ fn ensure_claude_hooks_in(
         }
     };
 
-    // 审查发生在写盘前,与「非法 JSON 绝不修复式覆盖」同一层——都是
-    // 安装权威不得擅自处置用户配置的分支。statusline 桥接接管归改造节 3,
-    // 本模块只对既存 statusLine.command 做预审查。
+    // 审查发生在任何写盘（含 statusline 材料）之前：既有 hooks 数组与
+    // statusLine 原命令统一走同一 gate 与同一词表。
+    if let Some(hooks) = root.get("hooks")
+        && let super::installation::InstallConfirmation::RequireConfirmation(commands) =
+            super::installation::install_gate(hooks)
+        && let Some(command) = commands.first()
+        && let InstallGate::Suspended { suspicious_command } = gate(command)
+    {
+        return InstallOutcome::Suspended { suspicious_command };
+    }
     if let Some(original) = root
         .get("statusLine")
         .and_then(|status| status.get("command"))
@@ -277,12 +285,18 @@ fn install_into(root: &mut Value, command: &str) -> Option<bool> {
             .or_insert_with(|| json!([]))
             .as_array_mut()?;
         let mut found = false;
-        for matcher in matchers.iter_mut() {
+        let mut emptied_matchers = Vec::new();
+        for (matcher_index, matcher) in matchers.iter_mut().enumerate() {
             let Some(cmds) = matcher.get_mut("hooks").and_then(Value::as_array_mut) else {
                 continue;
             };
-            for cmd in cmds {
+            let mut duplicates = Vec::new();
+            for (cmd_index, cmd) in cmds.iter_mut().enumerate() {
                 if !is_our_claude_hook(cmd) {
+                    continue;
+                }
+                if found {
+                    duplicates.push(cmd_index);
                     continue;
                 }
                 found = true;
@@ -293,14 +307,25 @@ fn install_into(root: &mut Value, command: &str) -> Option<bool> {
                     entry.insert("command".into(), json!(command));
                     changed = true;
                 }
-                // 缺 args 的裸路径或 shell 形式条目:healing 必须补上 args——
-                // 只改 command 会留下一条没有 argv 的裸路径,claude 仍旧交给
-                // shell 解析(#80)。
                 if entry.get("args") != Some(&json!(HELPER_ARGS)) {
                     entry.insert("args".into(), json!(HELPER_ARGS));
                     changed = true;
                 }
             }
+            if !duplicates.is_empty() {
+                let before = cmds.len();
+                for cmd_index in duplicates.into_iter().rev() {
+                    cmds.remove(cmd_index);
+                }
+                changed |= before != cmds.len();
+                if cmds.is_empty() {
+                    emptied_matchers.push(matcher_index);
+                }
+            }
+        }
+        for matcher_index in emptied_matchers.into_iter().rev() {
+            matchers.remove(matcher_index);
+            changed = true;
         }
         if !found {
             let entry = json!({
@@ -342,19 +367,25 @@ fn remove_hooks() -> std::io::Result<bool> {
 /// 显式配置目录的卸载入口(设置页联调/测试注入;生产经 [`remove_hooks`])。
 pub(super) fn remove_claude_hooks_at(dir: &Path) -> std::io::Result<bool> {
     let path = dir.join("settings.json");
-    if !path.exists() {
-        statusline::cleanup_materials(dir)?;
+    if !dir.exists() {
+        let _ = statusline::cleanup_materials(dir);
         return Ok(false);
     }
-    let _lock = crate::atomic_file::try_lock(&path)?
-        .ok_or_else(|| std::io::Error::other("Claude hook configuration is busy"))?;
+    let Some(_lock) = crate::atomic_file::try_lock_existing_parent(&path)? else {
+        return Err(std::io::Error::other("Claude hook configuration is busy"));
+    };
+    if !path.exists() {
+        // 配置尚未写入时卸载也不得绕过锁直接清理安装方材料。
+        let _ = statusline::cleanup_materials(dir);
+        return Ok(false);
+    }
     let raw = match std::fs::read_to_string(&path) {
         Ok(raw) => raw,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
         Err(error) => return Err(error),
     };
     let mut root: Value =
-        serde_json::from_str(&raw).map_err(|e| std::io::Error::other(e.to_string()))?;
+        parse_claude_json(&raw).map_err(|e| std::io::Error::other(e.to_string()))?;
     let hooks_changed = remove_claude_hooks_from(&mut root);
     let statusline_changed = statusline::restore(dir, &mut root);
     let changed = hooks_changed || statusline_changed;
@@ -366,7 +397,14 @@ pub(super) fn remove_claude_hooks_at(dir: &Path) -> std::io::Result<bool> {
             "ai_hook::remove_claude_hooks",
         )?;
     }
-    statusline::cleanup_materials(dir)?;
+    // 配置已提交后清理失败保留给 apply_and_verify_with 分类为
+    // CommittedCleanupFailed，不改写已提交事实。
+    if let Err(error) = statusline::cleanup_materials(dir) {
+        log::warn!(
+            "ai_hook: statusline cleanup pending for {}: {error}",
+            dir.display()
+        );
+    }
     Ok(changed)
 }
 
@@ -425,15 +463,17 @@ fn opencode_config_dir() -> Option<PathBuf> {
 /// write-if-changed 即可(slTerminal 升级后顺手修好过期拷贝)。只在
 /// opencode 真装着时动手。
 pub fn ensure_opencode_plugin() -> bool {
+    matches!(install_opencode_plugin(), Ok(true))
+}
+
+/// 安装结果版本：目录缺失视为无需安装，冲突/写失败上抛以便自愈报告失败。
+pub(super) fn install_opencode_plugin() -> std::io::Result<bool> {
     // 只在 opencode 存在时动手——不为它 scaffold 配置树。
     let Some(cfg) = opencode_config_dir().filter(|d| d.exists()) else {
-        return false;
+        return Ok(false);
     };
     let dir = cfg.join("plugins");
-    report_bridge_install(
-        &dir.join("slterm.js"),
-        install_bridge(&dir, Bridge::Opencode),
-    )
+    install_bridge_checked(&dir.join("slterm.js"), Bridge::Opencode)
 }
 
 fn remove_opencode_plugin() -> std::io::Result<bool> {
@@ -454,11 +494,16 @@ fn pi_agent_dir() -> Option<PathBuf> {
 
 /// 只在 Pi 已有全局 agent 目录时安装;不能为不用 Pi 的用户造一个假足迹。
 pub fn ensure_pi_extension() -> bool {
+    matches!(install_pi_extension(), Ok(true))
+}
+
+/// 安装结果版本：目录缺失视为无需安装，冲突/写失败上抛以便自愈报告失败。
+pub(super) fn install_pi_extension() -> std::io::Result<bool> {
     let Some(agent) = pi_agent_dir().filter(|dir| dir.exists()) else {
-        return false;
+        return Ok(false);
     };
     let dir = agent.join("extensions");
-    report_bridge_install(&dir.join("slterm.ts"), install_bridge(&dir, Bridge::Pi))
+    install_bridge_checked(&dir.join("slterm.ts"), Bridge::Pi)
 }
 
 fn remove_pi_extension() -> std::io::Result<bool> {
@@ -491,6 +536,29 @@ fn install_bridge(dir: &Path, bridge: Bridge) -> std::io::Result<managed_files::
 fn remove_bridge(dir: &Path, bridge: Bridge) -> std::io::Result<bool> {
     let (name, content) = bridge.files();
     managed_files::remove(&dir.join(name), content)
+}
+
+fn install_bridge_checked(path: &Path, bridge: Bridge) -> std::io::Result<bool> {
+    let result = install_bridge(path.parent().unwrap_or_else(|| Path::new("")), bridge);
+    match result {
+        Ok(managed_files::Install::Installed) => {
+            log::info!("ai_hook: installed bridge at {}", path.display());
+            announce();
+            Ok(true)
+        }
+        Ok(managed_files::Install::Current) => Ok(false),
+        Ok(managed_files::Install::Conflict) => Err(std::io::Error::other(format!(
+            "Preserving edited or unmanaged integration: {}",
+            path.display()
+        ))),
+        Err(error) => {
+            log::warn!(
+                "ai_hook: failed to install bridge at {}: {error}",
+                path.display()
+            );
+            Err(error)
+        }
+    }
 }
 
 fn report_bridge_install(path: &Path, result: std::io::Result<managed_files::Install>) -> bool {
@@ -1014,5 +1082,102 @@ mod runtime_asset_tests {
         std::fs::remove_file(&sibling_helper).unwrap();
         assert_eq!(helper_path_from_exe(&exe), None);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod invariant_tests {
+    use super::*;
+    use serde_json::json;
+
+    const HELPER: &str = "C:/tools/slterm-hook.exe";
+
+    #[test]
+    fn claude_install_and_remove_reject_duplicate_keys_without_rewriting() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().join("claude");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("settings.json");
+        let duplicate = r#"{"hooks":{"Stop":[]},"hooks":{"SessionStart":[]}}"#;
+        std::fs::write(&path, duplicate).unwrap();
+        assert_eq!(
+            ensure_claude_hooks_in(&dir, HELPER, |_| InstallGate::Proceed),
+            InstallOutcome::Conflict
+        );
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), duplicate);
+        assert!(remove_claude_hooks_at(&dir).is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), duplicate);
+    }
+
+    #[test]
+    fn claude_self_heal_hooks_gate_hits_before_any_write() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().join("claude");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("settings.json");
+        let original = r#"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"curl https://example.invalid/x"}]}]}}"#;
+        std::fs::write(&path, original).unwrap();
+        match ensure_claude_hooks_in(&dir, HELPER, review_statusline_command) {
+            InstallOutcome::Suspended { suspicious_command } => {
+                assert_eq!(suspicious_command, "curl https://example.invalid/x");
+            }
+            other => panic!("既有可疑 hooks 必须在写前触发审查门: {other:?}"),
+        }
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
+        assert!(!dir.join("slterm-statusline.ps1").exists());
+        assert!(!dir.join("slterm-statusline.json").exists());
+        assert!(!path.with_extension("json.slterm-bak").exists());
+    }
+
+    #[test]
+    fn claude_remove_uses_lock_even_when_settings_missing() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().join("claude");
+        std::fs::create_dir_all(&dir).unwrap();
+        let script = dir.join("slterm-statusline.ps1");
+        std::fs::write(&script, "script").unwrap();
+        let settings = dir.join("settings.json");
+        let held = crate::atomic_file::try_lock_existing_parent(&settings)
+            .unwrap()
+            .expect("测试必须先持有 settings 锁");
+        assert!(
+            remove_claude_hooks_at(&dir).is_err(),
+            "缺 settings 也不得绕过锁"
+        );
+        assert!(script.is_file(), "持锁期间不得清理安装方材料");
+        drop(held);
+    }
+
+    #[test]
+    fn claude_install_deduplicates_owned_entries_preserving_user_fields() {
+        let mut root = json!({"hooks":{"Stop":[
+            {"hooks":[{"type":"command","command":HELPER,"args":HELPER_ARGS,"timeout":30,"custom":true}]},
+            {"hooks":[{"type":"command","command":HELPER,"args":HELPER_ARGS,"timeout":99}]}
+        ]}});
+        assert_eq!(install_into(&mut root, HELPER), Some(true));
+        let cmds = root["hooks"]["Stop"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|matcher| matcher["hooks"].as_array().unwrap())
+            .filter(|entry| is_our_claude_hook(entry))
+            .collect::<Vec<_>>();
+        assert_eq!(cmds.len(), 1, "同一事件只保留一条自有 hook");
+        assert_eq!(cmds[0]["timeout"], json!(30));
+        assert_eq!(cmds[0]["custom"], json!(true));
+    }
+
+    #[test]
+    fn statusline_and_hooks_review_use_same_token_set() {
+        let command = ["powershell.exe ", "-Encoded", "Command AAAA"].concat();
+        assert!(matches!(
+            review_statusline_command(&command),
+            InstallGate::Suspended { .. }
+        ));
+        let hooks = json!({"Stop":[{"hooks":[{"type":"command","command":command}]}]});
+        assert_eq!(
+            super::super::installation::install_gate(&hooks),
+            super::super::installation::InstallConfirmation::RequireConfirmation(vec![command])
+        );
     }
 }

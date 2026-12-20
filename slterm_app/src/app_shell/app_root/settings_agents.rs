@@ -537,6 +537,7 @@ impl AppRoot {
         if let Some(probe) = self.agent_hooks_inspect_for_test {
             self.agent_integrations = Some(probe());
             self.agent_hooks_inspecting = false;
+            self.refresh_hook_config_protection(cx);
             cx.notify();
             return;
         }
@@ -547,10 +548,11 @@ impl AppRoot {
             let (integrations, usage) = cx
                 .background_executor()
                 .spawn(async move {
-                    (
-                        crate::ai_hook::integrations::inspect(),
-                        crate::ai_hook::ContextUsage::read(&signal),
-                    )
+                    let integrations = crate::ai_hook::integrations::inspect();
+                    crate::ai_hook::cache_managed_cli_canonical_keys(
+                        &crate::ai_hook::all_cli_config_paths(),
+                    );
+                    (integrations, crate::ai_hook::ContextUsage::read(&signal))
                 })
                 .await;
             let _ = this.update(cx, |root, cx| {
@@ -558,6 +560,7 @@ impl AppRoot {
                 root.agent_hook_usage = usage;
                 root.agent_hooks_inspecting = false;
                 root.tasks.complete(TaskId::AgentHooksInspect);
+                root.refresh_hook_config_protection(cx);
                 cx.notify();
             });
         });
@@ -568,6 +571,32 @@ impl AppRoot {
             self.agent_hooks_inspecting = false;
             log::warn!("agent hooks 探测任务注册失败: {error:?}");
         }
+    }
+
+    /// 当前受保护（启用或磁盘仍安装/待清理）的 CLI 集成集合。
+    pub(super) fn agent_hook_protected_agents(&self) -> std::collections::BTreeSet<AgentHook> {
+        let mut agents = self.agent_hook_uninstall_pending.clone();
+        agents.extend(self.agent_hook_cleanup_failures.iter().copied());
+        if let Some(integrations) = &self.agent_integrations {
+            agents.extend(
+                integrations
+                    .iter()
+                    .filter(|integration| integration.inspection.installed)
+                    .map(|integration| integration.agent),
+            );
+        }
+        agents
+    }
+
+    /// 按当前设置与已安装事实刷新受保护 CLI 配置集合。
+    pub(super) fn refresh_hook_config_protection(&mut self, cx: &mut Context<'_, Self>) -> bool {
+        let installed = self.agent_hook_protected_agents();
+        let changed =
+            crate::ai_hook::refresh_managed_cli_configs(self.settings.values(), &installed);
+        if changed {
+            self.refresh_document_capability_read_only(cx);
+        }
+        changed
     }
 
     /// 多文件 hook 注入的 Journal 端口；无 writer 的测试根直接写。

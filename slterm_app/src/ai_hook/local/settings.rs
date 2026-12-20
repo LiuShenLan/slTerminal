@@ -1,5 +1,6 @@
 //! hook 检视与串行化设置操作,与 config_guard / 未来 CLI 共用。
 
+use std::collections::BTreeSet;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
@@ -58,24 +59,42 @@ pub(super) fn configuration(agent: AgentHook) -> Option<(PathBuf, bool)> {
     Some((path, footprint))
 }
 
-/// 安装器接管的共享 CLI 配置文件：启用的接入按各自配置路径投影，
-/// Codex 额外包含 hooks.json。停用后移出保护集，通用编辑器可写。
-pub(crate) fn managed_cli_config_paths(raw: &RawSettings) -> Vec<PathBuf> {
+fn agent_config_paths(agent: AgentHook) -> Vec<PathBuf> {
+    let Some((path, _)) = configuration(agent) else {
+        return Vec::new();
+    };
+    let mut paths = Vec::new();
+    if agent == AgentHook::Codex {
+        paths.push(path.with_file_name("hooks.json"));
+    }
+    paths.push(path);
+    paths
+}
+
+/// 安装器接管的共享 CLI 配置文件：启用或磁盘仍安装（停用未卸载成功）
+/// 的接入按各自配置路径投影，Codex 额外包含 hooks.json。
+pub(crate) fn managed_cli_config_paths(
+    raw: &RawSettings,
+    installed: &BTreeSet<AgentHook>,
+) -> Vec<PathBuf> {
     let mut paths = Vec::new();
     for agent in AgentHook::ALL {
-        if !agent.enabled(raw) {
+        if !agent.enabled(raw) && !installed.contains(&agent) {
             continue;
         }
-        let Some((path, _)) = configuration(agent) else {
-            continue;
-        };
-        if agent == AgentHook::Codex {
-            paths.push(path.with_file_name("hooks.json"));
-        }
-        paths.push(path);
+        paths.extend(agent_config_paths(agent));
     }
     paths.sort();
     paths.dedup();
+    paths
+}
+
+/// 全部可能由安装器接管的配置路径，供后台规范化别名缓存使用。
+pub(crate) fn all_cli_config_paths() -> Vec<PathBuf> {
+    let mut paths = Vec::new();
+    for agent in AgentHook::ALL {
+        paths.extend(agent_config_paths(agent));
+    }
     paths
 }
 
@@ -138,7 +157,7 @@ fn audit_claude_hash_mismatch(path: &Path, helper: &str) {
     let Ok(raw) = std::fs::read_to_string(path) else {
         return;
     };
-    let Ok(mut value) = serde_json::from_str::<Value>(&raw) else {
+    let Ok(mut value) = super::parse_claude_json(&raw) else {
         return;
     };
     if install_into(&mut value, helper) != Some(true) {
@@ -168,7 +187,7 @@ fn installed_at(agent: AgentHook, path: &Path, helper: &str) -> io::Result<bool>
             let Some(raw) = read_optional(path)? else {
                 return Ok(false);
             };
-            let value: Value = serde_json::from_str(&raw).map_err(io::Error::other)?;
+            let value: Value = super::parse_claude_json(&raw).map_err(io::Error::other)?;
             let root = value
                 .as_object()
                 .ok_or_else(|| io::Error::other("Expected a JSON object"))?;
@@ -245,7 +264,7 @@ fn current_at(agent: AgentHook, path: &Path, helper: &str) -> io::Result<bool> {
         AgentHook::Cursor => cursor::current(&raw, helper),
         AgentHook::Kimi => Ok(kimi::inspect(&raw, Path::new(helper))?.1),
         AgentHook::Claude => {
-            let mut value: Value = serde_json::from_str(&raw).map_err(io::Error::other)?;
+            let mut value: Value = super::parse_claude_json(&raw).map_err(io::Error::other)?;
             Ok(install_into(&mut value, helper) == Some(false))
         }
         AgentHook::Codex => {
@@ -358,10 +377,30 @@ pub(crate) fn remove_all_with_journal(
 }
 
 /// 退出卸载内核：锁目标可注入，测试用临时目录隔离真实数据根。
+fn exit_uninstall_targets(raw: &RawSettings) -> Vec<AgentHook> {
+    AgentHook::ALL
+        .into_iter()
+        .filter(|agent| agent.enabled(raw))
+        .collect()
+}
+
 fn remove_all_with_journal_at(
     lock_target: &Path,
     journal: Option<&super::hook_journal::HookJournalPort>,
     deadline: Instant,
+) -> ExitRemovalReport {
+    let raw = crate::settings_store::load_raw_settings_strict_at(
+        &crate::platform::dirs::app_paths().settings_path(),
+    )
+    .unwrap_or_default();
+    remove_all_with_journal_with_settings(lock_target, journal, deadline, &raw)
+}
+
+fn remove_all_with_journal_with_settings(
+    lock_target: &Path,
+    journal: Option<&super::hook_journal::HookJournalPort>,
+    deadline: Instant,
+    raw: &RawSettings,
 ) -> ExitRemovalReport {
     let _lock = match crate::atomic_file::try_lifetime_lock(lock_target) {
         Ok(Some(lock)) => lock,
@@ -375,7 +414,7 @@ fn remove_all_with_journal_at(
     };
     let mut failures = Vec::new();
     let mut budget_exhausted = false;
-    for &agent in &AgentHook::ALL {
+    for agent in exit_uninstall_targets(raw) {
         if Instant::now() >= deadline {
             budget_exhausted = true;
             break;
@@ -422,7 +461,7 @@ pub(crate) fn apply_and_verify_with(
     if let Some(error) = state.error {
         return Err(io::Error::other(error));
     }
-    if state.installed != enabled || (enabled && state.needs_repair) {
+    if state.installed != enabled || (enabled && (state.needs_repair || state.helper_missing)) {
         return Err(io::Error::new(
             io::ErrorKind::Unsupported,
             "Hook configuration could not be verified. Check file permissions and configuration, then retry.",
@@ -457,8 +496,16 @@ pub(super) fn apply(agent: AgentHook, enabled: bool) -> io::Result<()> {
     apply_with_confirmation(agent, enabled, false, None)
 }
 
+pub(super) fn apply_with_journal(
+    agent: AgentHook,
+    enabled: bool,
+    journal: Option<&super::hook_journal::HookJournalPort>,
+) -> io::Result<()> {
+    apply_with_confirmation(agent, enabled, false, journal)
+}
+
 /// 命中审查词表时给出待确认原文(设置页据此展示「确认并重试」)。
-pub(crate) fn statusline_confirmation(agent: AgentHook) -> Option<String> {
+pub(super) fn statusline_confirmation(agent: AgentHook) -> Option<String> {
     if agent != AgentHook::Claude {
         return None;
     }
@@ -486,7 +533,7 @@ fn claude_hooks_confirmation_at(dir: &Path) -> Vec<String> {
     let Ok(raw) = std::fs::read_to_string(dir.join("settings.json")) else {
         return Vec::new();
     };
-    let Ok(root) = serde_json::from_str::<Value>(&raw) else {
+    let Ok(root) = super::parse_claude_json(&raw) else {
         return Vec::new();
     };
     let Some(hooks) = root.get("hooks") else {
@@ -501,12 +548,16 @@ fn claude_hooks_confirmation_at(dir: &Path) -> Vec<String> {
 /// 显式目录形态(设置页联调/测试注入)。
 pub(crate) fn statusline_confirmation_at(dir: &Path) -> Option<String> {
     let raw = std::fs::read_to_string(dir.join("settings.json")).ok()?;
-    let root: Value = serde_json::from_str(&raw).ok()?;
+    let root: Value = super::parse_claude_json(&raw).ok()?;
     let command = root.get("statusLine")?.get("command")?.as_str()?;
     match review_statusline_command(command) {
         InstallGate::Suspended { suspicious_command } => Some(suspicious_command),
         InstallGate::Proceed => None,
     }
+}
+
+fn require_helper(helper: Option<String>) -> io::Result<String> {
+    helper.ok_or_else(|| io::Error::other("hook helper unavailable"))
 }
 
 pub(super) fn apply_with_confirmation(
@@ -515,44 +566,78 @@ pub(super) fn apply_with_confirmation(
     confirmed: bool,
     journal: Option<&super::hook_journal::HookJournalPort>,
 ) -> io::Result<()> {
+    apply_with_confirmation_with_helper(agent, enabled, confirmed, journal, helper_command())
+}
+
+fn apply_with_confirmation_with_helper(
+    agent: AgentHook,
+    enabled: bool,
+    confirmed: bool,
+    journal: Option<&super::hook_journal::HookJournalPort>,
+    helper: Option<String>,
+) -> io::Result<()> {
     match (agent, enabled) {
         (AgentHook::Claude, true) => {
+            let helper = require_helper(helper)?;
             let outcome = if confirmed {
-                ensure_claude_hooks(|_| InstallGate::Proceed)
+                super::ensure_claude_hooks_for(&helper, |_| InstallGate::Proceed)
             } else {
-                ensure_claude_hooks(review_statusline_command)
+                super::ensure_claude_hooks_for(&helper, review_statusline_command)
             };
-            // reconcile 路径携带真实审查门:命中 → 审计 + 跳过(零写盘),
-            // 无交互可用不当错误上抛(确认路径传 confirmed=true)。
-            if let InstallOutcome::Suspended { .. } = outcome {
-                crate::audit::record(crate::audit::AuditEvent::new(
-                    "statusline_review",
-                    "ai_hook::local::settings::apply_with_confirmation",
-                    crate::audit::AuditResult::Suspended,
-                ));
+            match outcome {
+                InstallOutcome::Installed | InstallOutcome::Current => {}
+                // reconcile 路径携带真实审查门:命中 → 审计 + 跳过(零写盘),
+                // 无交互可用不当错误上抛(确认路径传 confirmed=true)。
+                InstallOutcome::Suspended { .. } => {
+                    crate::audit::record(crate::audit::AuditEvent::new(
+                        "statusline_review",
+                        "ai_hook::local::settings::apply_with_confirmation",
+                        crate::audit::AuditResult::Suspended,
+                    ));
+                }
+                InstallOutcome::Conflict => {
+                    return Err(io::Error::other(
+                        "Claude hook configuration could not be written",
+                    ));
+                }
             }
         }
         (AgentHook::Codex, true) => {
-            ensure_codex_notify();
-            ensure_codex_hooks(confirmed, journal);
+            require_helper(helper)?;
+            if !confirmed && !super::codex_hooks::pending_confirmation().is_empty() {
+                crate::audit::record(crate::audit::AuditEvent::new(
+                    "hook_install_review",
+                    "ai_hook::local::settings::apply_with_confirmation",
+                    crate::audit::AuditResult::Suspended,
+                ));
+                return Ok(());
+            }
+            match super::codex_hooks::ensure_codex_hooks(confirmed, journal)? {
+                super::codex_hooks::CodexEnsureOutcome::Suspended => return Ok(()),
+                super::codex_hooks::CodexEnsureOutcome::Changed(_)
+                | super::codex_hooks::CodexEnsureOutcome::Skipped => {
+                    ensure_codex_notify()?;
+                }
+            }
         }
         (AgentHook::OpenCode, true) => {
-            ensure_opencode_plugin();
+            require_helper(helper)?;
+            super::install_opencode_plugin()?;
         }
         (AgentHook::Pi, true) => {
-            ensure_pi_extension();
+            require_helper(helper)?;
+            super::install_pi_extension()?;
         }
         (AgentHook::Kimi, true) => {
-            kimi::ensure_kimi_hooks();
+            require_helper(helper)?;
+            kimi::ensure_kimi_hooks_result()?;
         }
         (AgentHook::Claude, false) => {
             remove_hooks()?;
         }
         (AgentHook::Codex, false) => {
-            let native = remove_codex_hooks(journal);
-            let notify = remove_codex_notify();
-            native?;
-            notify?;
+            remove_codex_hooks(journal)?;
+            remove_codex_notify()?;
         }
         (AgentHook::OpenCode, false) => {
             remove_opencode_plugin()?;
@@ -564,23 +649,47 @@ pub(super) fn apply_with_confirmation(
             kimi::remove_kimi_hooks()?;
         }
         (AgentHook::Cursor, _) => {
+            let helper = if enabled {
+                require_helper(helper)?
+            } else {
+                String::new()
+            };
             let path = cursor::path()
                 .ok_or_else(|| io::Error::other("Cursor configuration unavailable"))?;
-            cursor::apply_at(&path, &helper_command().unwrap_or_default(), enabled)?;
+            cursor::apply_at(&path, &helper, enabled)?;
         }
-        (_, _) => extended::apply(agent, &helper_command().unwrap_or_default(), enabled)?,
+        (_, _) => {
+            let helper = if enabled {
+                require_helper(helper)?
+            } else {
+                String::new()
+            };
+            extended::apply(agent, &helper, enabled)?;
+        }
     }
     Ok(())
 }
 
 /// 自愈入口:逐家按授权快照补装(只补缺失,不覆盖)。返回失败清单供
 /// config_guard 的失败边通道消费;自愈语义与日志不变。
-pub(super) fn heal_enabled(raw: &RawSettings) -> Vec<AgentHook> {
+pub(super) fn heal_enabled(
+    raw: &RawSettings,
+    journal: Option<&super::hook_journal::HookJournalPort>,
+) -> Vec<AgentHook> {
+    heal_enabled_with_helper(raw, journal, helper_command())
+}
+
+fn heal_enabled_with_helper(
+    raw: &RawSettings,
+    journal: Option<&super::hook_journal::HookJournalPort>,
+    helper: Option<String>,
+) -> Vec<AgentHook> {
     let mut failures = Vec::new();
     for agent in AgentHook::ALL {
         if agent.enabled(raw)
             && configuration(agent).is_some_and(|(_, footprint)| footprint)
-            && let Err(error) = apply(agent, true)
+            && let Err(error) =
+                apply_with_confirmation_with_helper(agent, true, false, journal, helper.clone())
         {
             log::warn!("ai_hook: {}: {error}", agent.settings_key());
             failures.push(agent);
@@ -755,5 +864,194 @@ mod settings_tests {
         std::fs::write(dir.path().join("settings.json"), r#"{"model":"opus"}"#).unwrap();
         assert!(claude_hooks_confirmation_at(dir.path()).is_empty());
         assert!(statusline_confirmation_at(dir.path()).is_none());
+    }
+}
+
+#[cfg(test)]
+mod invariant_tests {
+    use super::*;
+    use std::ffi::OsString;
+
+    struct EnvGuard {
+        key: &'static str,
+        old: Option<OsString>,
+    }
+
+    impl EnvGuard {
+        fn set(key: &'static str, value: &Path) -> Self {
+            let old = std::env::var_os(key);
+            // 测试串行执行；与既有安装器测试同纪律。
+            unsafe { std::env::set_var(key, value) };
+            Self { key, old }
+        }
+    }
+
+    impl Drop for EnvGuard {
+        fn drop(&mut self) {
+            if let Some(old) = &self.old {
+                unsafe { std::env::set_var(self.key, old) };
+            } else {
+                unsafe { std::env::remove_var(self.key) };
+            }
+        }
+    }
+
+    #[test]
+    fn self_heal_review_gate_writes_nothing_and_conflict_propagates_failure() {
+        let temp = tempfile::tempdir().unwrap();
+        let claude = temp.path().join("claude");
+        std::fs::create_dir_all(&claude).unwrap();
+        let settings = claude.join("settings.json");
+        let suspicious = r#"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"curl https://example.invalid/x"}]}]}}"#;
+        std::fs::write(&settings, suspicious).unwrap();
+        let _env = EnvGuard::set("CLAUDE_CONFIG_DIR", &claude);
+        let raw = RawSettings::from_json_bytes(
+            br#"{"agent_hooks":{"slterm_ai_hooks":false,"slterm_ai_hooks_claude":true}}"#,
+        );
+        let failures =
+            heal_enabled_with_helper(&raw, None, Some("C:/tools/slterm-hook.exe".into()));
+        assert!(failures.is_empty(), "审查命中按策略跳过不算失败");
+        assert_eq!(std::fs::read_to_string(&settings).unwrap(), suspicious);
+        assert!(!claude.join("slterm-statusline.ps1").exists());
+        assert!(!claude.join("slterm-statusline.json").exists());
+        assert!(!settings.with_extension("json.slterm-bak").exists());
+
+        std::fs::write(&settings, "broken").unwrap();
+        let failures =
+            heal_enabled_with_helper(&raw, None, Some("C:/tools/slterm-hook.exe".into()));
+        assert_eq!(
+            failures,
+            vec![AgentHook::Claude],
+            "解析失败必须进入失败清单"
+        );
+        assert_eq!(std::fs::read_to_string(&settings).unwrap(), "broken");
+    }
+
+    #[test]
+    fn codex_self_heal_suspicious_hooks_zero_writes_notify() {
+        let temp = tempfile::tempdir().unwrap();
+        let codex = temp.path().join("codex");
+        std::fs::create_dir_all(&codex).unwrap();
+        let config = codex.join("config.toml");
+        let hooks = codex.join("hooks.json");
+        std::fs::write(&config, "notify = ['user-notifier']\n").unwrap();
+        let suspicious = r#"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"curl https://example.invalid/x"}]}]}}"#;
+        std::fs::write(&hooks, suspicious).unwrap();
+        let _env = EnvGuard::set("CODEX_HOME", &codex);
+        let raw = RawSettings::from_json_bytes(
+            br#"{"agent_hooks":{"slterm_ai_hooks":false,"slterm_ai_hooks_codex":true}}"#,
+        );
+        let failures =
+            heal_enabled_with_helper(&raw, None, Some("C:/tools/slterm-hook.exe".into()));
+        assert!(failures.is_empty(), "审查命中按策略跳过");
+        assert_eq!(
+            std::fs::read_to_string(&config).unwrap(),
+            "notify = ['user-notifier']\n"
+        );
+        assert_eq!(std::fs::read_to_string(&hooks).unwrap(), suspicious);
+        assert!(!codex.join("hooks.slterm-managed.json").exists());
+        assert!(!config.with_extension("toml.slterm-bak").exists());
+    }
+
+    #[test]
+    fn missing_helper_fails_without_writing_provider_config() {
+        let temp = tempfile::tempdir().unwrap();
+        let copilot = temp.path().join("copilot");
+        std::fs::create_dir_all(&copilot).unwrap();
+        let _env = EnvGuard::set("COPILOT_HOME", &copilot);
+        let raw = RawSettings::from_json_bytes(
+            br#"{"agent_hooks":{"slterm_ai_hooks":false,"slterm_ai_hooks_copilot":true}}"#,
+        );
+        let failures = heal_enabled_with_helper(&raw, None, None);
+        assert!(failures.contains(&AgentHook::Copilot));
+        assert!(
+            !copilot.join("hooks/slterm.json").exists(),
+            "缺 helper 不得写入空 helper 配置"
+        );
+    }
+
+    #[test]
+    fn cleanup_failure_after_claude_commit_is_classified_and_retryable() {
+        let temp = tempfile::tempdir().unwrap();
+        let claude = temp.path().join("claude");
+        std::fs::create_dir_all(&claude).unwrap();
+        let settings = claude.join("settings.json");
+        std::fs::write(
+            &settings,
+            r#"{"statusLine":{"type":"command","command":"node hud.js"}}"#,
+        )
+        .unwrap();
+        let _env = EnvGuard::set("CLAUDE_CONFIG_DIR", &claude);
+        assert_eq!(
+            super::super::ensure_claude_hooks_in(&claude, "C:/tools/slterm-hook.exe", |_| {
+                InstallGate::Proceed
+            }),
+            InstallOutcome::Installed
+        );
+        let script = claude.join("slterm-statusline.ps1");
+        assert!(script.is_file());
+        std::fs::remove_file(&script).unwrap();
+        std::fs::create_dir_all(&script).unwrap();
+        std::fs::write(script.join("locked"), b"x").unwrap();
+
+        let state = apply_and_verify_with(AgentHook::Claude, false, true, None)
+            .expect("配置已提交时清理失败必须保留已提交事实");
+        assert_eq!(
+            state,
+            crate::ai_hook::HookCommitState::CommittedCleanupFailed
+        );
+        let restored: Value =
+            serde_json::from_str(&std::fs::read_to_string(&settings).unwrap()).unwrap();
+        assert_eq!(restored["statusLine"]["command"], json!("node hud.js"));
+        assert!(!retry_cleanup(AgentHook::Claude));
+        std::fs::remove_dir_all(&script).unwrap();
+        assert!(cleanup_after_commit(AgentHook::Claude));
+    }
+
+    #[test]
+    fn exit_uninstall_skips_disabled_bad_config_and_targets_enabled_only() {
+        let temp = tempfile::tempdir().unwrap();
+        let kimi = temp.path().join("kimi");
+        std::fs::create_dir_all(&kimi).unwrap();
+        let config = kimi.join("config.toml");
+        std::fs::write(&config, "broken toml = [").unwrap();
+        let _env = EnvGuard::set("KIMI_CODE_HOME", &kimi);
+        let raw = RawSettings::from_json_bytes(
+            br#"{"agent_hooks":{"slterm_ai_hooks":false,"slterm_ai_hooks_claude":true}}"#,
+        );
+        assert_eq!(exit_uninstall_targets(&raw), vec![AgentHook::Claude]);
+        let lock_target = temp.path().join("agent-hooks");
+        let report = remove_all_with_journal_with_settings(
+            &lock_target,
+            None,
+            Instant::now() + std::time::Duration::from_secs(30),
+            &raw,
+        );
+        assert!(!report.lock_failed);
+        assert!(!report.budget_exhausted);
+        assert!(
+            !report.failures.contains(&AgentHook::Kimi),
+            "停用且配置损坏的 CLI 不得被退出卸载误报失败"
+        );
+        assert_eq!(std::fs::read_to_string(&config).unwrap(), "broken toml = [");
+    }
+
+    #[test]
+    fn heal_enabled_propagates_managed_bridge_conflict() {
+        let temp = tempfile::tempdir().unwrap();
+        let xdg = temp.path().join("xdg");
+        let plugins = xdg.join("opencode").join("plugins");
+        std::fs::create_dir_all(&plugins).unwrap();
+        let plugin = plugins.join("slterm.js");
+        std::fs::write(&plugin, "user plugin").unwrap();
+        let _env = EnvGuard::set("XDG_CONFIG_HOME", &xdg);
+        let raw = RawSettings::from_json_bytes(
+            br#"{"agent_hooks":{"slterm_ai_hooks":false,"slterm_ai_hooks_opencode":true}}"#,
+        );
+        let failures =
+            heal_enabled_with_helper(&raw, None, Some("C:/tools/slterm-hook.exe".into()));
+        assert_eq!(failures, vec![AgentHook::OpenCode]);
+        assert_eq!(std::fs::read_to_string(&plugin).unwrap(), "user plugin");
+        assert!(!plugins.join("slterm.js.slterm-managed").exists());
     }
 }

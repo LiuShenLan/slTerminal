@@ -170,11 +170,14 @@ impl AiHookEventGate {
             }
             // Permission granted 后 PostToolUse 合法地把 Blocked 拉回 Working。
             StreamLifecycle::Blocked => {}
-            // Done 后的无序 ToolComplete 最常见于迟到 hook。只有 bridge
-            // sequence/time 明确证明更新,或发送端保证串行时才允许恢复。
+            // Done 后迟到的 NeedsAttention/ToolComplete 不得把终态回退为
+            // Blocked/Working；只有 bridge sequence/time 明确证明更新或发送端
+            // 保证串行时才允许恢复。
             StreamLifecycle::Done
-                if event.kind == AiHookKind::ToolComplete
-                    && !strictly_newer
+                if matches!(
+                    event.kind,
+                    AiHookKind::NeedsAttention | AiHookKind::ToolComplete
+                ) && !strictly_newer
                     && !(event.capabilities().serialized_delivery
                         && event.bridge_sequence.is_some()) =>
             {
@@ -262,4 +265,34 @@ pub(crate) fn reorder_batch(events: Vec<AiHookEvent>) -> Vec<AiHookEvent> {
     keys.into_iter()
         .filter_map(|key| groups.get_mut(&key).and_then(VecDeque::pop_front))
         .collect()
+}
+
+#[cfg(test)]
+mod invariant_tests {
+    use super::*;
+    use crate::ai_hook::parse_envelope;
+
+    fn parse(body: &str) -> AiHookEvent {
+        let raw = format!("slterm-hook/1 source=claude pane=3\n{body}");
+        parse_envelope(raw.as_bytes()).unwrap()
+    }
+
+    #[test]
+    fn done_rejects_late_needs_attention_without_newer_proof() {
+        let mut gate = AiHookEventGate::default();
+        let done = parse(r#"{"hook_event_name":"Stop","session_id":"s"}"#);
+        assert_eq!(gate.verdict(&done, 3), GateVerdict::Accepted);
+        let attention = parse(r#"{"hook_event_name":"PermissionRequest","session_id":"s"}"#);
+        assert_eq!(
+            gate.verdict(&attention, 3),
+            GateVerdict::UnorderedAfterDone,
+            "Done 后迟到等待事件不得回退终态"
+        );
+        let prompt = parse(r#"{"hook_event_name":"UserPromptSubmit","session_id":"s"}"#);
+        assert_eq!(
+            gate.verdict(&prompt, 3),
+            GateVerdict::Accepted,
+            "新回合边必须放行"
+        );
+    }
 }

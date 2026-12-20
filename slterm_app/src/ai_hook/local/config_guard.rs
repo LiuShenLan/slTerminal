@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 
 use slterm_settings::AgentHook;
 
+use super::hook_journal::HookJournalPort;
 use super::settings;
 
 /// 自愈失败的用户可见类别；不包含命令或配置正文。
@@ -81,7 +82,10 @@ impl Drop for ConfigGuard {
 ///
 /// 失败边呈现回调只拿到 [`HookFailureKind`](不含合成命令),由壳启动链转成
 /// 进程级通知;不需要提示的调用方传 `|_| {}`。
-pub fn spawn_config_guard_with<F>(on_alert: F) -> Option<ConfigGuard>
+pub fn spawn_config_guard_with<F>(
+    journal: Option<HookJournalPort>,
+    on_alert: F,
+) -> Option<ConfigGuard>
 where
     F: Fn(HookFailureKind) + Send + 'static,
 {
@@ -91,7 +95,7 @@ where
     let events = wake.clone();
     match std::thread::Builder::new()
         .name("slterm-ai-setup".into())
-        .spawn(move || config_guard(events, receive, stopping, on_alert))
+        .spawn(move || config_guard(events, receive, stopping, on_alert, journal))
     {
         Ok(worker) => Some(ConfigGuard {
             stop,
@@ -106,7 +110,11 @@ where
 }
 
 /// 自愈一轮。`failure_gate` 跨轮存活，让连续 watcher 事件共享提示冷却。
-fn heal_all(failure_gate: &mut FailureGate, on_alert: &(impl Fn(HookFailureKind) + ?Sized)) {
+fn heal_all(
+    failure_gate: &mut FailureGate,
+    on_alert: &(impl Fn(HookFailureKind) + ?Sized),
+    journal: Option<&HookJournalPort>,
+) {
     let Ok(_lock) = settings::lock() else { return };
     // 锁竞争 = 另一个安装操作在进行，不是自愈失败，不提示。
     // 锁内重读授权，不能把菜单/卸载刚移除的 hook 按旧快照装回。
@@ -127,14 +135,14 @@ fn heal_all(failure_gate: &mut FailureGate, on_alert: &(impl Fn(HookFailureKind)
     let mut failures = Vec::new();
     // 全局开关短路经由 AgentHook::enabled 逐家生效(独立键 > 全局键 > 默认
     // ——键域钉死的语义);显式开了某家的用户不因全局关闭被回拆。
-    for agent in settings::heal_enabled(&raw) {
+    for agent in settings::heal_enabled(&raw, journal) {
         failures.push(install_failure(agent));
     }
     // 已停用但仍显示已安装：自愈对账移除，失败与安装失败同通道提示。
     for agent in reconcile_disabled_agents(
         &raw,
         |agent| settings::inspect(agent).installed,
-        |agent| settings::apply(agent, false).is_ok(),
+        |agent| settings::apply_with_journal(agent, false, journal).is_ok(),
     ) {
         failures.push(install_failure(agent));
     }
@@ -188,13 +196,14 @@ fn config_guard(
     rx: mpsc::Receiver<()>,
     stop: Arc<AtomicBool>,
     on_alert: impl Fn(HookFailureKind),
+    journal: Option<HookJournalPort>,
 ) {
     use notify::{RecursiveMode, Watcher};
     use std::sync::mpsc::RecvTimeoutError;
 
     // 进程级提示冷却：跨轮存活，watcher 连发才不重复提示。
     let mut failure_gate = FailureGate::default();
-    heal_all(&mut failure_gate, &on_alert);
+    heal_all(&mut failure_gate, &on_alert, journal.as_ref());
     // 配置事件只代表需要重读;合并成一个信号,避免繁忙目录堆积整批事件。
     let mut watcher =
         match notify::recommended_watcher(move |result: notify::Result<notify::Event>| {
@@ -254,7 +263,7 @@ fn config_guard(
         }
         // 定时一轮兼顾启动后新安装的 agent,以及未能建立 watcher 的目录。
         if !stop.load(Ordering::Acquire) {
-            heal_all(&mut failure_gate, &on_alert);
+            heal_all(&mut failure_gate, &on_alert, journal.as_ref());
         }
     }
 }
@@ -337,5 +346,34 @@ mod config_guard_tests {
                 "呈现类别不得含合成命令: {display}"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod invariant_tests {
+    #[test]
+    fn config_guard_thread_propagates_journal_to_heal_and_reconcile() {
+        let source = include_str!("config_guard.rs");
+        let thread = source
+            .find("fn config_guard(")
+            .expect("必须存在守卫线程入口");
+        let body = &source[thread..];
+        assert!(
+            body.contains("heal_all(&mut failure_gate, &on_alert, journal.as_ref())"),
+            "自愈调用必须传入 Journal"
+        );
+        assert!(
+            source.contains("settings::heal_enabled(&raw, journal)"),
+            "自愈安装必须携带 Journal 端口"
+        );
+        assert!(
+            source.contains("settings::apply_with_journal(agent, false, journal)"),
+            "停用对账必须携带 Journal 端口"
+        );
+        let shell = include_str!("../../app_shell/mod.rs");
+        assert!(
+            shell.contains("hook_guard_journal") && shell.contains("spawn_config_guard_with"),
+            "生产启动链必须把 writer Journal 注入 ConfigGuard"
+        );
     }
 }

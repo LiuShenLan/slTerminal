@@ -18,28 +18,28 @@ pub(super) fn codex_config_dir() -> Option<PathBuf> {
 /// 非驱逐:slterm-hook 先转发进管道,再经 `--chain` 带同载荷调起原程序。
 /// toml_edit 保文件格式与注释。幂等;helper 搬路径后在原处自愈。返回是否
 /// 写了文件。
-pub(super) fn ensure_codex_notify() -> bool {
+pub(super) fn ensure_codex_notify() -> std::io::Result<bool> {
     let Some(path) = codex_config_dir().map(|d| d.join("config.toml")) else {
-        return false;
+        return Ok(false);
     };
     if !path.is_file() {
-        return false;
+        return Ok(false);
     }
-    let Ok(Some(_lock)) = crate::atomic_file::try_lock(&path) else {
-        return false;
+    let Some(_lock) = crate::atomic_file::try_lock(&path)? else {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::WouldBlock,
+            "Codex configuration is busy",
+        ));
     };
-    let Ok(raw) = std::fs::read_to_string(&path) else {
-        return false;
-    }; // 无 codex → 跳过
+    let raw = std::fs::read_to_string(&path)?;
     let Some(helper) = helper_path() else {
-        return false;
+        return Err(std::io::Error::other("Codex hook helper unavailable"));
     };
     let helper = helper.to_string_lossy().into_owned().replace('\\', "/");
 
-    let Ok(mut doc) = raw.parse::<toml_edit::DocumentMut>() else {
-        log::warn!("ai_hook: {} is not valid TOML; left alone", path.display());
-        return false;
-    };
+    let mut doc = raw
+        .parse::<toml_edit::DocumentMut>()
+        .map_err(std::io::Error::other)?;
 
     let current: Vec<String> = doc
         .get("notify")
@@ -52,7 +52,7 @@ pub(super) fn ensure_codex_notify() -> bool {
         .unwrap_or_default();
 
     let Some(desired) = desired_codex_notify(&current, &helper) else {
-        return false;
+        return Ok(false);
     };
 
     let mut array = toml_edit::Array::new();
@@ -63,26 +63,13 @@ pub(super) fn ensure_codex_notify() -> bool {
 
     // 首次改动留一份原始备份;已存在备份则不再覆盖(保留最早的真迹)。
     let bak = path.with_extension("toml.slterm-bak");
-    if !bak.exists()
-        && let Err(err) = backup_original(&path, &bak)
-    {
-        log::warn!(
-            "ai_hook: backup failed ({err}); not touching {}",
-            path.display()
-        );
-        return false;
+    if !bak.exists() {
+        backup_original(&path, &bak)?;
     }
-    match write_atomic(&path, &doc.to_string()) {
-        Ok(()) => {
-            log::info!("ai_hook: codex notify wired in {}", path.display());
-            announce();
-            true
-        }
-        Err(err) => {
-            log::warn!("ai_hook: failed to write {}: {err}", path.display());
-            false
-        }
-    }
+    write_atomic(&path, &doc.to_string())?;
+    log::info!("ai_hook: codex notify wired in {}", path.display());
+    announce();
+    Ok(true)
 }
 
 /// `ensure_codex_notify` 的逆操作:被包装的原 notifier 从 `--chain` 尾

@@ -83,10 +83,15 @@ fn install_into_doc(doc: &mut DocumentMut, command: &str) -> Option<bool> {
     let mut changed = false;
     for event in KIMI_EVENTS {
         let mut found = false;
-        for entry in hooks.iter_mut() {
+        let mut duplicates = Vec::new();
+        for (index, entry) in hooks.iter_mut().enumerate() {
             let ours = entry.get("event").and_then(Item::as_str) == Some(event)
                 && is_our_entry(Some(event), entry.get("command").and_then(Item::as_str));
             if !ours {
+                continue;
+            }
+            if found {
+                duplicates.push(index);
                 continue;
             }
             found = true;
@@ -96,6 +101,10 @@ fn install_into_doc(doc: &mut DocumentMut, command: &str) -> Option<bool> {
                 entry["command"] = toml_edit::value(command);
                 changed = true;
             }
+        }
+        for index in duplicates.into_iter().rev() {
+            hooks.remove(index);
+            changed = true;
         }
         if !found {
             let mut entry = Table::new();
@@ -156,60 +165,51 @@ pub(super) fn inspect(raw: &str, helper: &Path) -> std::io::Result<(bool, bool)>
     Ok((installed, current))
 }
 
-/// 在 `path`(config.toml)上执行安装/自愈。返回是否写了文件。
-fn ensure_kimi_hooks_in(path: &Path, helper: &Path) -> bool {
-    let Ok(Some(_lock)) = crate::atomic_file::try_lock(path) else {
-        return false;
+/// 在 `path`(config.toml)上执行安装/自愈，返回是否写了文件。
+pub(super) fn ensure_kimi_hooks_in_checked(path: &Path, helper: &Path) -> std::io::Result<bool> {
+    let Some(_lock) = crate::atomic_file::try_lock(path)? else {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::WouldBlock,
+            "Kimi hook configuration is busy",
+        ));
     };
     let raw = match std::fs::read_to_string(path) {
         Ok(raw) => raw,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
-        Err(error) => {
-            log::warn!(
-                "ai_hook: cannot read {} ({error}); left alone",
-                path.display()
-            );
-            return false;
-        }
+        Err(error) => return Err(error),
     };
-    let Ok(mut doc) = raw.parse::<DocumentMut>() else {
-        log::warn!("ai_hook: {} is not valid TOML; left alone", path.display());
-        return false;
-    };
+    let mut doc = raw
+        .parse::<DocumentMut>()
+        .map_err(|error| std::io::Error::other(error.to_string()))?;
     let command = hook_command(helper);
     let Some(changed) = install_into_doc(&mut doc, &command) else {
-        log::warn!(
-            "ai_hook: {} has an unexpected hooks shape; left alone",
-            path.display()
-        );
-        return false;
+        return Err(std::io::Error::other(
+            "Kimi hook configuration has an unexpected hooks shape",
+        ));
     };
     if !changed {
-        return false;
+        return Ok(false);
     }
     // 首次改动留一份原始备份;新建文件没有可备份的原文,跳过。
     if path.exists() {
         let bak = path.with_extension("toml.slterm-bak");
-        if !bak.exists()
-            && let Err(err) = super::backup_original(path, &bak)
-        {
-            log::warn!(
-                "ai_hook: backup failed ({err}); not touching {}",
-                path.display()
-            );
-            return false;
+        if !bak.exists() {
+            super::backup_original(path, &bak)?;
         }
     }
-    match super::write_atomic(path, &doc.to_string()) {
-        Ok(()) => {
-            log::info!("ai_hook: kimi hooks installed into {}", path.display());
-            true
-        }
-        Err(err) => {
-            log::warn!("ai_hook: failed to write {}: {err}", path.display());
-            false
-        }
-    }
+    super::write_atomic(path, &doc.to_string())?;
+    log::info!("ai_hook: kimi hooks installed into {}", path.display());
+    Ok(true)
+}
+
+fn ensure_kimi_hooks_in(path: &Path, helper: &Path) -> bool {
+    ensure_kimi_hooks_in_checked(path, helper).unwrap_or_else(|error| {
+        log::warn!(
+            "ai_hook: preserving Kimi hook configuration for {}: {error}",
+            path.display()
+        );
+        false
+    })
 }
 
 /// 目录不存在 = kimi 未安装,不为它 scaffold 配置树(与 pi/opencode 一致)。
@@ -222,17 +222,25 @@ fn ensure_kimi_hooks_in_dir(dir: &Path, helper: &Path) -> bool {
 
 /// 自愈/安装入口。返回是否写了文件。
 pub(super) fn ensure_kimi_hooks() -> bool {
+    matches!(ensure_kimi_hooks_result(), Ok(true))
+}
+
+/// 结果版本：区分未安装跳过与解析/锁/写失败，供自愈报告失败。
+pub(super) fn ensure_kimi_hooks_result() -> std::io::Result<bool> {
     let Some(dir) = kimi_config_dir() else {
-        return false;
+        return Ok(false);
     };
+    if !dir.exists() {
+        return Ok(false);
+    }
     let Some(helper) = super::helper_path() else {
-        return false;
+        return Err(std::io::Error::other("Kimi hook helper unavailable"));
     };
-    let changed = ensure_kimi_hooks_in_dir(&dir, &helper);
+    let changed = ensure_kimi_hooks_in_checked(&dir.join("config.toml"), &helper)?;
     if changed {
         super::announce();
     }
-    changed
+    Ok(changed)
 }
 
 fn remove_kimi_hooks_in(path: &Path) -> std::io::Result<bool> {
@@ -517,5 +525,49 @@ command = "\"D:/tools/slterm-hook.exe\" kimi && echo user"
                 .is_some_and(|entries| entries.is_empty())
         });
         assert!(empty, "我们的条目删净后只留下空 hooks(可留)");
+    }
+}
+
+#[cfg(test)]
+mod invariant_tests {
+    use super::*;
+
+    #[test]
+    fn duplicate_owned_entries_are_deduplicated_preserving_user_fields() {
+        let helper = Path::new("C:/tools/slterm-hook.exe");
+        let command = hook_command(helper);
+        let raw = format!(
+            "[[hooks]]\nevent = \"Stop\"\ncommand = '{command}'\ntimeout = 42\ncustom = true\n\n[[hooks]]\nevent = \"Stop\"\ncommand = '{command}'\ntimeout = 99\n\n[[hooks]]\nevent = \"Stop\"\ncommand = \"user-hook\"\n"
+        );
+        let mut doc = raw.parse::<DocumentMut>().unwrap();
+        assert_eq!(install_into_doc(&mut doc, &command), Some(true));
+        let hooks = doc["hooks"].as_array_of_tables().unwrap();
+        let stop_ours: Vec<_> = hooks
+            .iter()
+            .filter(|entry| {
+                entry.get("event").and_then(Item::as_str) == Some("Stop")
+                    && entry.get("command").and_then(Item::as_str) == Some(command.as_str())
+            })
+            .collect();
+        assert_eq!(stop_ours.len(), 1);
+        assert_eq!(
+            stop_ours[0].get("timeout").and_then(Item::as_integer),
+            Some(42)
+        );
+        assert_eq!(
+            stop_ours[0].get("custom").and_then(Item::as_bool),
+            Some(true)
+        );
+    }
+
+    #[test]
+    fn malformed_config_returns_error_not_silent_false() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(&path, "broken toml = [").unwrap();
+        assert!(
+            ensure_kimi_hooks_in_checked(&path, Path::new("C:/tools/slterm-hook.exe")).is_err()
+        );
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "broken toml = [");
     }
 }

@@ -581,7 +581,10 @@ mod audit_tests {
         for (file, signatures) in [
             (
                 "ai_hook/local/kimi.rs",
-                &["fn ensure_kimi_hooks_in(", "fn remove_kimi_hooks_in("][..],
+                &[
+                    "fn ensure_kimi_hooks_in_checked(",
+                    "fn remove_kimi_hooks_in(",
+                ][..],
             ),
             (
                 "ai_hook/local/codex_notify.rs",

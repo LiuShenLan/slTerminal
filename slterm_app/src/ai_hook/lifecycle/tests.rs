@@ -368,3 +368,27 @@ fn screen_observation_stays_enabled_after_command_end() {
         assert!(!activity.apply_hook(&event("claude", "old", name)));
     }
 }
+
+#[test]
+fn bound_primary_pid_rejects_same_session_events_without_agent_pid() {
+    let mut activity = AgentActivity::default();
+    let mut start = event("claude", "s", "UserPromptSubmit");
+    start.agent_pid = Some(10);
+    assert!(activity.apply_hook(&start));
+    let mut unproven = event("claude", "s", "Stop");
+    unproven.agent_pid = None;
+    assert!(
+        !activity.apply_hook(&unproven),
+        "已绑定主进程后缺 agent_pid 的事件不得取得主会话权威"
+    );
+    assert_eq!(activity.status(), AgentStatus::Working);
+
+    let mut proven = event("claude", "s", "Stop");
+    proven.agent_pid = Some(10);
+    assert!(activity.apply_hook(&proven));
+    assert_eq!(activity.status(), AgentStatus::Done);
+
+    let mut rebind = event("claude", "s", "SessionStart");
+    rebind.agent_pid = None;
+    assert!(activity.apply_hook(&rebind), "同会话 SessionStart 允许重绑");
+}

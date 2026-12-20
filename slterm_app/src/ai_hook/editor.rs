@@ -445,8 +445,12 @@ impl HooksDocument {
         raw: &str,
         authorized_root: &Path,
     ) -> Result<(), HooksEditError> {
-        let editable: Value = serde_json::from_str(raw)
-            .map_err(|error| HooksEditError::JsonSyntax(error.to_string()))?;
+        let editable: Value = super::draft::parse_hooks_json(raw).map_err(|error| match error {
+            super::draft::DraftParseError::InvalidJson(message) => {
+                HooksEditError::JsonSyntax(message)
+            }
+            super::draft::DraftParseError::DuplicateKey(key) => HooksEditError::DuplicateKey(key),
+        })?;
         validate_editable(&editable)?;
         write_editable_at(&self.path, self.baseline, &editable, authorized_root)
     }
@@ -802,6 +806,10 @@ fn replace_hooks_subtree(original: Option<&str>, root: &Value) -> Result<String,
     ))
 }
 
+fn decode_json_key(raw: &str) -> Option<String> {
+    serde_json::from_str::<String>(raw).ok()
+}
+
 struct RootObjectScan {
     /// 根对象闭合 `}` 的字节位置。
     end: usize,
@@ -836,7 +844,7 @@ fn scan_root_object(text: &str) -> Option<RootObjectScan> {
                 has_members = true;
                 let key_start = index;
                 let key_end = scan_json_string(bytes, index)?;
-                let key = &text[key_start + 1..key_end - 1];
+                let key = decode_json_key(&text[key_start..key_end])?;
                 index = skip_json_whitespace(bytes, key_end)?;
                 if bytes.get(index) != Some(&b':') {
                     return None;
@@ -1631,5 +1639,40 @@ mod dual_track_tests {
             after["hooks"]["Stop"][0], before["hooks"]["Stop"][0],
             "编辑器不得触碰 marker 组(修复归安装器)"
         );
+    }
+}
+
+#[cfg(test)]
+mod invariant_tests {
+    use super::*;
+    use crate::ai_hook::draft::parse_hooks_json;
+
+    #[test]
+    fn escaped_hooks_key_is_replaced_without_duplicate_root_key() {
+        let original = r#"{"\u0068ooks":{"Stop":[]},"other":1}"#;
+        let mut root = parse_hooks_json(original).unwrap();
+        root["hooks"] = json!({"Stop":[{"hooks":[{"type":"command","command":"x"}]}]});
+        let replaced = replace_hooks_subtree(Some(original), &root).unwrap();
+        let parsed = parse_hooks_json(&replaced).expect("替换结果必须严格可解析");
+        assert_eq!(parsed["hooks"], root["hooks"]);
+        assert_eq!(parsed["other"], json!(1));
+    }
+
+    #[test]
+    fn save_editable_rejects_duplicate_keys_and_leaves_disk_unchanged() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().join("claude");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("settings.json");
+        std::fs::write(&path, "{}").unwrap();
+        let document = HooksDocument::load_at(&path, &dir).unwrap();
+        let error = document
+            .save_editable(r#"{"Stop":[],"Stop":[]}"#, temp.path())
+            .unwrap_err();
+        assert!(
+            matches!(error, HooksEditError::DuplicateKey(ref key) if key == "Stop"),
+            "编辑器保存必须严格拒绝重复键: {error:?}"
+        );
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "{}");
     }
 }

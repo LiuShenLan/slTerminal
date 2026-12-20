@@ -126,11 +126,6 @@ pub(super) fn apply(agent: AgentHook, helper: &str, enabled: bool) -> io::Result
     let path =
         path(agent).ok_or_else(|| io::Error::other("Agent configuration directory unavailable"))?;
     let content = content(agent, helper)?;
-    if !enabled && !path.exists() {
-        return Ok(());
-    }
-    let _lock = crate::atomic_file::try_lock(&path)?
-        .ok_or_else(|| io::Error::other("Hook configuration is busy"))?;
     if enabled {
         if managed_files::install(&path, &content)? == managed_files::Install::Conflict {
             return Err(io::Error::other(format!(

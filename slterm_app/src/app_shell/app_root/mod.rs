@@ -1420,7 +1420,10 @@ impl AppRoot {
             shell,
         };
         root.initialize_keybind_config(cx);
-        crate::ai_hook::refresh_managed_cli_configs(root.settings.values());
+        crate::ai_hook::refresh_managed_cli_configs(
+            root.settings.values(),
+            &std::collections::BTreeSet::new(),
+        );
         root.reconcile_fs_watch();
         root.reconcile_split_dividers(cx);
         root.reconcile_tab_scrolls(None);

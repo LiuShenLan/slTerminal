@@ -114,9 +114,10 @@ fn bounded_hook_sink(
     }
 }
 
-fn spawn_pipe_server(sink: impl Fn(AiHookEvent) -> bool + Send + 'static) -> PipeServer {
+/// 启动期（任何线程创建之前）发布管道名与 helper 路径环境变量；此后只读。
+pub(crate) fn prepare_process_environment() {
     let name = format!(r"\\.\pipe\slterm-notify-{}", std::process::id());
-    // SAFETY: 单线程启动期;此刻还没有别的线程读环境变量。
+    // SAFETY: 由启动链在创建任何线程前调用；此后全进程只读这些变量。
     unsafe {
         std::env::set_var(PIPE_ENV, &name);
     };
@@ -129,6 +130,10 @@ fn spawn_pipe_server(sink: impl Fn(AiHookEvent) -> bool + Send + 'static) -> Pip
             std::env::set_var(HOOK_EXE_ENV, &p);
         };
     }
+}
+
+fn spawn_pipe_server(sink: impl Fn(AiHookEvent) -> bool + Send + 'static) -> PipeServer {
+    let name = format!(r"\\.\pipe\slterm-notify-{}", std::process::id());
     let stop = Arc::new(AtomicBool::new(false));
     let join = {
         let serve_name = name.clone();
@@ -377,5 +382,59 @@ mod dispatch_tests {
         assert_eq!(dropped.load(std::sync::atomic::Ordering::Relaxed), 1);
         drop(rx);
         assert_eq!(dispatch(&good, None, &sink), Dispatch::SinkClosed);
+    }
+}
+
+#[cfg(test)]
+mod invariant_tests {
+    use super::*;
+
+    #[test]
+    fn exact_message_limit_is_delivered_and_one_more_is_oversized() {
+        let base = format!(
+            "slterm-hook/1 source=claude pane=3\n{}",
+            r#"{"hook_event_name":"Stop","session_id":"s"}"#
+        );
+        let mut exact = base.clone().into_bytes();
+        exact.resize(1 << 20, b' ');
+        let delivered = std::cell::RefCell::new(Vec::new());
+        assert_eq!(
+            dispatch(&exact, None, &|event| {
+                delivered.borrow_mut().push(event);
+                true
+            }),
+            Dispatch::Delivered,
+            "恰好上限的合法消息必须投递"
+        );
+        let mut oversized = exact;
+        oversized.push(b' ');
+        assert_eq!(
+            dispatch(&oversized, None, &|_| panic!("超限消息不得投递")),
+            Dispatch::Oversized
+        );
+    }
+
+    #[test]
+    fn env_publication_precedes_thread_creation_in_startup_source() {
+        let windows = include_str!("windows.rs");
+        let spawn_start = windows.find("fn spawn_pipe_server").unwrap();
+        let spawn_end = windows[spawn_start..]
+            .find("fn serve(")
+            .map(|offset| spawn_start + offset)
+            .unwrap();
+        assert!(
+            !windows[spawn_start..spawn_end].contains("set_var"),
+            "spawn_pipe_server 不得在其它线程已启动后修改进程环境"
+        );
+        let shell = include_str!("../app_shell/mod.rs");
+        let once = shell.find("fn run_shell_once(").unwrap();
+        let body = &shell[once..];
+        let prepare = body
+            .find("prepare_process_environment()")
+            .expect("启动链必须发布管道环境");
+        let first_thread = body
+            .find("start_workspace_writer(")
+            .expect("启动链必须启动 writer");
+        assert!(prepare < first_thread, "环境变量发布必须早于任何线程创建");
     }
 }

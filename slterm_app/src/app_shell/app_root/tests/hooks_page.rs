@@ -1626,3 +1626,49 @@ fn hooks_pending_handler_clears_when_switching_editor_mode(cx: &mut TestAppConte
         "切模式后旧 pending handler 索引绑定必须失效并清除"
     );
 }
+
+/// 应用关闭丢弃全部草稿必须取消在途任务并阻止迟到回执复活。
+#[gpui::test]
+fn discard_all_hooks_drafts_cancels_inflight_and_blocks_late_resurrection(cx: &mut TestAppContext) {
+    use crate::app_shell::app_root::task_service::TaskId;
+
+    let temp = tempfile::tempdir().unwrap();
+    let claude_dir = temp.path().join("claude");
+    write_claude_settings(&claude_dir, r#"{"hooks":{"Stop":[]}}"#);
+    let project_dir = temp.path().join("project");
+    std::fs::create_dir_all(&project_dir).unwrap();
+    let (root, mut window, _state) = open_root(cx);
+    root.update(cx, |root, _| {
+        root.replace_hooks_claude_dir_for_test(claude_dir)
+    });
+    add_project(&root, &mut window, PROJECT_A, project_dir.to_str().unwrap());
+    open_hooks_page(&root, &mut window);
+    let key = user_hooks_key(&root, cx);
+    root.update(cx, |root, cx| {
+        root.hook_drafts.discard(key);
+        root.forget_hooks_draft_keys(&[key]);
+        root.request_hooks_draft(key, cx);
+        assert!(root.tasks.is_registered(TaskId::HooksDraftLoad(key)));
+        assert!(root.hooks_editor_loading_for_test(key));
+    });
+    root.update(cx, |root, cx| {
+        root.discard_all_hooks_drafts_for_close(cx);
+        assert!(!root.tasks.is_registered(TaskId::HooksDraftLoad(key)));
+        assert!(!root.hooks_editor_loading_for_test(key));
+        assert!(!root.hooks_editor_has_document_for_test(key));
+        assert!(root.hook_drafts.get(key).is_none());
+    });
+    for _ in 0..6 {
+        window.run_until_parked();
+        cx.run_until_parked();
+        draw_frame(&mut window);
+    }
+    root.read_with(cx, |root, _| {
+        assert!(
+            !root.hooks_editor_has_document_for_test(key),
+            "迟到载入回执不得复活草稿文档"
+        );
+        assert!(root.hook_drafts.get(key).is_none());
+        assert!(!root.hooks_editor_loading_for_test(key));
+    });
+}

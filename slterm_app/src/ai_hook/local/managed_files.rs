@@ -90,6 +90,8 @@ pub(super) fn installed(path: &Path, content: &str) -> io::Result<bool> {
 /// (不覆盖)。marker 只在内容原子写完后落下——崩溃不会把半个文件误认成
 /// 我们所有,后续也绝不凭文件名覆盖用户同名文件。
 pub(super) fn install(path: &Path, content: &str) -> io::Result<Install> {
+    let _lock = crate::atomic_file::try_lock(path)?
+        .ok_or_else(|| io::Error::other("Hook configuration is busy"))?;
     let current = read_if_present(path)?;
     if current
         .as_ref()
@@ -114,7 +116,17 @@ pub(super) fn install(path: &Path, content: &str) -> io::Result<Install> {
 }
 
 pub(super) fn remove(path: &Path, content: &str) -> io::Result<bool> {
+    if path.parent().is_some_and(|parent| !parent.is_dir()) {
+        return Ok(false);
+    }
+    let _lock = crate::atomic_file::try_lock(path)?
+        .ok_or_else(|| io::Error::other("Hook configuration is busy"))?;
+    let marker = marker_path(path);
     let Some(bytes) = read_if_present(path)? else {
+        // 宿主已被外部删除仍须清理归属 marker，避免后续同名用户文件误受保护。
+        if marker.is_file() {
+            std::fs::remove_file(&marker)?;
+        }
         return Ok(false);
     };
     if !is_owned(path, &bytes, content.as_bytes()) {
@@ -124,9 +136,8 @@ pub(super) fn remove(path: &Path, content: &str) -> io::Result<bool> {
         )));
     }
     std::fs::remove_file(path)?;
-    let marker = marker_path(path);
     if marker.is_file() {
-        std::fs::remove_file(marker)?;
+        std::fs::remove_file(&marker)?;
     }
     Ok(true)
 }
@@ -204,5 +215,37 @@ mod managed_files_tests {
         assert_eq!(install(&path, "our extension").unwrap(), Install::Conflict);
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "user extension");
         assert!(!path.with_extension("ts.slterm-managed").exists());
+    }
+}
+
+#[cfg(test)]
+mod invariant_tests {
+    use super::*;
+
+    #[test]
+    fn missing_host_removal_clears_orphan_marker() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("slterm.js");
+        assert_eq!(install(&path, "bridge").unwrap(), Install::Installed);
+        std::fs::remove_file(&path).unwrap();
+        assert!(marker_path(&path).is_file());
+        assert!(is_protected_path(&path));
+        assert!(!remove(&path, "bridge").unwrap());
+        assert!(!marker_path(&path).exists(), "宿主缺失也必须清理 marker");
+        std::fs::write(&path, "user file").unwrap();
+        assert!(!is_protected_path(&path), "未来同名用户文件不得误受保护");
+    }
+
+    #[test]
+    fn install_and_remove_are_serialized_by_path_lock() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("slterm.js");
+        let held = crate::atomic_file::try_lock(&path).unwrap().unwrap();
+        assert!(install(&path, "bridge").is_err(), "持锁期间安装必须失败");
+        assert!(!path.exists());
+        assert!(remove(&path, "bridge").is_err(), "持锁期间卸载必须失败");
+        drop(held);
+        assert_eq!(install(&path, "bridge").unwrap(), Install::Installed);
+        assert!(remove(&path, "bridge").unwrap());
     }
 }

@@ -154,17 +154,36 @@ pub(super) fn prepare(dir: &Path, root: &mut Value) -> std::io::Result<bool> {
     prepare_at(dir, root, &signal_path())
 }
 
+/// 标准托管 statusLine 对象：完整对象一致才算仍由本应用托管。
+fn expected_managed_statusline(owned: &Value, managed: &str) -> Option<Value> {
+    let mut replacement = owned.get("original_statusline")?.clone();
+    let object = replacement.as_object_mut()?;
+    object.insert("type".into(), json!("command"));
+    object.insert("command".into(), json!(managed));
+    Some(replacement)
+}
+
 pub(super) fn prepare_at(dir: &Path, root: &mut Value, signal: &Path) -> std::io::Result<bool> {
     let managed = managed_command(dir);
     if let Some(owned) = marker(dir) {
-        if current_command(root) == Some(managed.as_str()) {
+        let expected = expected_managed_statusline(&owned, &managed);
+        if expected.is_some() && root.get("statusLine") == expected.as_ref() {
             atomic_file::write(&script_path(dir), script_text(signal).as_bytes())?;
             write_marker(dir, &owned, signal)?;
             return Ok(false);
         }
-        // 用户已接管 statusLine：移除失效 marker，不覆盖其选择。
-        let _ = std::fs::remove_file(marker_path(dir));
-        let _ = std::fs::remove_file(script_path(dir));
+        if current_command(root) != Some(managed.as_str()) {
+            // 用户已接管 statusLine：移除失效 marker 与脚本，不覆盖其选择。
+            let _ = std::fs::remove_file(marker_path(dir));
+            let _ = std::fs::remove_file(script_path(dir));
+        }
+        // 对象被用户改写但 command 仍指向托管脚本：不覆盖、不再次包裹，
+        // 保留 materials 供卸载显式报告残留。
+        return Ok(false);
+    }
+    if current_command(root) == Some(managed.as_str()) {
+        // marker 丢失但 settings 仍指向托管命令：绝不能把它当作用户原命令
+        // 再次包裹，也不静默删除脚本留下悬空命令。
         return Ok(false);
     }
     let Some(original) = root.get("statusLine").cloned() else {
@@ -224,21 +243,27 @@ pub(super) fn restore(dir: &Path, root: &mut Value) -> bool {
         return false;
     };
     let managed = managed_command(dir);
+    let Some(expected) = expected_managed_statusline(&owned, &managed) else {
+        return false;
+    };
+    // 只有完整对象仍等于标准托管形态才恢复原始 statusLine；用户改过任何
+    // 非 command 字段都按已接管处理，不覆盖/回滚其选择。
+    if root.get("statusLine") != Some(&expected) {
+        return false;
+    }
     let mut changed = false;
-    if current_command(root) == Some(managed.as_str()) {
-        if owned.get("had_statusline").and_then(Value::as_bool) == Some(true) {
-            let original = owned
-                .get("original_statusline")
-                .cloned()
-                .unwrap_or(Value::Null);
-            if original.is_object() {
-                root["statusLine"] = original;
-                changed = true;
-            }
-        } else if let Some(object) = root.as_object_mut() {
-            object.remove("statusLine");
+    if owned.get("had_statusline").and_then(Value::as_bool) == Some(true) {
+        let original = owned
+            .get("original_statusline")
+            .cloned()
+            .unwrap_or(Value::Null);
+        if original.is_object() {
+            root["statusLine"] = original;
             changed = true;
         }
+    } else if let Some(object) = root.as_object_mut() {
+        object.remove("statusLine");
+        changed = true;
     }
     changed
 }
@@ -246,6 +271,16 @@ pub(super) fn restore(dir: &Path, root: &mut Value) -> bool {
 /// 设置文件已提交后清理脚本、marker 与信号；尽力删除全部材料并返回首个
 /// 失败，供设置页保留「已提交但清理未完成」的重试事实。
 pub(crate) fn cleanup_materials(dir: &Path) -> std::io::Result<()> {
+    // settings 仍引用托管命令（marker 丢失/损坏或用户改写了对象字段）时
+    // 删除脚本会留下悬空命令；显式报告清理失败并保留材料。
+    if let Ok(raw) = std::fs::read_to_string(dir.join("settings.json"))
+        && let Ok(root) = serde_json::from_str::<Value>(&raw)
+        && current_command(&root) == Some(managed_command(dir).as_str())
+    {
+        return Err(std::io::Error::other(
+            "statusLine still references the managed command",
+        ));
+    }
     let signal = marker(dir).and_then(|owned| {
         owned
             .get("signal")
@@ -485,5 +520,75 @@ mod tests {
         assert!(ContextUsage::read(&path).is_none());
         std::fs::write(&path, b"broken").unwrap();
         assert!(ContextUsage::read(&path).is_none());
+    }
+}
+
+#[cfg(test)]
+mod invariant_tests {
+    use super::*;
+
+    fn dir(temp: &tempfile::TempDir) -> PathBuf {
+        let dir = temp.path().join("claude");
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn user_modified_object_is_not_rewrapped_or_rolled_back() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = dir(&temp);
+        let signal = temp.path().join("usage.json");
+        let mut root = json!({"statusLine": {"type": "command", "command": "node hud.js"}});
+        assert!(prepare_at(&dir, &mut root, &signal).unwrap());
+        root["statusLine"]["padding"] = json!(5);
+        assert!(!prepare_at(&dir, &mut root, &signal).unwrap());
+        assert_eq!(root["statusLine"]["padding"], json!(5));
+        assert!(!restore(&dir, &mut root));
+        assert_eq!(
+            root["statusLine"]["padding"],
+            json!(5),
+            "用户改写字段不得回落"
+        );
+        std::fs::write(
+            dir.join("settings.json"),
+            serde_json::to_string(&root).unwrap(),
+        )
+        .unwrap();
+        assert!(
+            cleanup_materials(&dir).is_err(),
+            "仍引用托管命令必须显式失败"
+        );
+        assert!(script_path(&dir).is_file(), "悬空风险下不得删除脚本");
+        assert!(marker_path(&dir).is_file());
+    }
+
+    #[test]
+    fn missing_or_corrupt_marker_never_rewraps_or_silently_deletes_script() {
+        for corrupt_marker in [false, true] {
+            let temp = tempfile::tempdir().unwrap();
+            let dir = dir(&temp);
+            let signal = temp.path().join("usage.json");
+            let mut root = json!({"statusLine": {"type": "command", "command": "node hud.js"}});
+            prepare_at(&dir, &mut root, &signal).unwrap();
+            std::fs::write(
+                dir.join("settings.json"),
+                serde_json::to_string(&root).unwrap(),
+            )
+            .unwrap();
+            if corrupt_marker {
+                std::fs::write(marker_path(&dir), "{broken").unwrap();
+            } else {
+                std::fs::remove_file(marker_path(&dir)).unwrap();
+            }
+            let before_command = root["statusLine"]["command"].clone();
+            assert!(!prepare_at(&dir, &mut root, &signal).unwrap());
+            assert_eq!(
+                root["statusLine"]["command"], before_command,
+                "不得再次包裹"
+            );
+            assert!(!restore(&dir, &mut root));
+            assert!(cleanup_materials(&dir).is_err(), "必须显式报告残留");
+            assert!(script_path(&dir).is_file(), "不得静默删除脚本");
+        }
     }
 }

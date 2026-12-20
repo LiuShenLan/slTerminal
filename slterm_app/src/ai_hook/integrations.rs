@@ -112,13 +112,17 @@ pub(crate) fn apply_enabled_outcome(
     enabled: bool,
     journal: Option<HookJournalPort>,
 ) -> Result<ApplyOutcome, HookApplyFailure> {
+    let _lock =
+        super::local::operation_lock().map_err(|error| HookApplyFailure::from_io(&error))?;
     if enabled {
         let commands = super::local::settings::pending_confirmation(hook);
         if !commands.is_empty() {
             return Ok(ApplyOutcome::NeedsConfirmation(commands));
         }
     }
-    let state = apply_enabled_confirmed(hook, enabled, journal.as_ref())?;
+    let state =
+        super::local::settings::apply_and_verify_with(hook, enabled, true, journal.as_ref())
+            .map_err(|error| HookApplyFailure::from_io(&error))?;
     Ok(ApplyOutcome::Applied(state))
 }
 
@@ -128,6 +132,8 @@ pub(crate) fn apply_enabled_confirmed(
     enabled: bool,
     journal: Option<&HookJournalPort>,
 ) -> Result<crate::ai_hook::HookCommitState, HookApplyFailure> {
+    let _lock =
+        super::local::operation_lock().map_err(|error| HookApplyFailure::from_io(&error))?;
     super::local::settings::apply_and_verify_with(hook, enabled, true, journal)
         .map_err(|error| HookApplyFailure::from_io(&error))
 }
@@ -281,5 +287,20 @@ mod integration_tests {
             catalog, settings,
             "catalog hooks 适配器与设置域 slug 必须双向一致"
         );
+    }
+}
+
+#[cfg(test)]
+mod invariant_tests {
+    use super::*;
+
+    #[test]
+    fn ui_apply_takes_operation_lock() {
+        let held = crate::ai_hook::local::operation_lock().unwrap();
+        let result = apply_enabled_outcome(AgentHook::Cursor, false, None);
+        assert_eq!(result.unwrap_err(), HookApplyFailure::LockBusy);
+        let confirmed = apply_enabled_confirmed(AgentHook::Cursor, false, None);
+        assert_eq!(confirmed.unwrap_err(), HookApplyFailure::LockBusy);
+        drop(held);
     }
 }

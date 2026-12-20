@@ -91,6 +91,14 @@ fn supported_mode() -> Option<CodexHookMode> {
     mode
 }
 
+/// Codex 安装结果：自愈用于区分成功/跳过、审查跳过与失败。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum CodexEnsureOutcome {
+    Changed(bool),
+    Skipped,
+    Suspended,
+}
+
 /// 待确认的既有 hooks.json 命令原文；无命中或不可读时为空。
 pub(super) fn pending_confirmation() -> Vec<String> {
     let Some(directory) = codex_config_dir().filter(|path| path.is_dir()) else {
@@ -116,29 +124,34 @@ fn pending_confirmation_at(directory: &Path) -> Vec<String> {
     }
 }
 
-pub(super) fn ensure_codex_hooks(confirmed: bool, journal: Option<&HookJournalPort>) -> bool {
+pub(super) fn ensure_codex_hooks(
+    confirmed: bool,
+    journal: Option<&HookJournalPort>,
+) -> io::Result<CodexEnsureOutcome> {
     let Some(directory) = codex_config_dir().filter(|path| path.is_dir()) else {
-        return false;
+        return Ok(CodexEnsureOutcome::Skipped);
     };
     let Some(helper) = helper_path() else {
-        return false;
+        return Err(io::Error::other("Codex hook helper unavailable"));
     };
     let Some(mode) = supported_mode() else {
-        return false;
+        return Ok(CodexEnsureOutcome::Skipped);
     };
     let helper = helper.to_string_lossy().into_owned().replace('\\', "/");
-    match install(&directory, &helper, mode, confirmed, journal) {
-        Ok(changed) => {
+    match install_outcome(&directory, &helper, mode, confirmed, journal) {
+        Ok(CodexInstallOutcome::Changed(changed)) => {
             if changed {
                 log::info!(
                     "ai_hook: Codex native hooks installed; Codex may require review in /hooks"
                 );
             }
-            changed
+            Ok(CodexEnsureOutcome::Changed(changed))
         }
+        Ok(CodexInstallOutcome::Skipped) => Ok(CodexEnsureOutcome::Skipped),
+        Ok(CodexInstallOutcome::Suspended) => Ok(CodexEnsureOutcome::Suspended),
         Err(error) => {
             log::warn!("ai_hook: preserving Codex hook configuration: {error}");
-            false
+            Err(error)
         }
     }
 }
@@ -286,6 +299,13 @@ fn apply_plans(
     Ok(true)
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CodexInstallOutcome {
+    Changed(bool),
+    Skipped,
+    Suspended,
+}
+
 fn install(
     directory: &Path,
     helper: &str,
@@ -293,21 +313,42 @@ fn install(
     confirmed: bool,
     journal: Option<&HookJournalPort>,
 ) -> io::Result<bool> {
+    Ok(
+        match install_outcome(directory, helper, mode, confirmed, journal)? {
+            CodexInstallOutcome::Changed(changed) => changed,
+            CodexInstallOutcome::Skipped | CodexInstallOutcome::Suspended => false,
+        },
+    )
+}
+
+fn install_outcome(
+    directory: &Path,
+    helper: &str,
+    mode: CodexHookMode,
+    confirmed: bool,
+    journal: Option<&HookJournalPort>,
+) -> io::Result<CodexInstallOutcome> {
     let config_path = directory.join("config.toml");
     let Some(_config_lock) = crate::atomic_file::try_lock(&config_path)? else {
-        return Ok(false);
+        return Err(io::Error::new(
+            io::ErrorKind::WouldBlock,
+            "Codex configuration is busy",
+        ));
     };
     let Some(raw) = read(&config_path)? else {
-        return Ok(false);
+        return Ok(CodexInstallOutcome::Skipped);
     };
     let Some((config, introduced)) =
         installation::enable_codex_feature(&raw).map_err(io::Error::other)?
     else {
-        return Ok(false);
+        return Ok(CodexInstallOutcome::Skipped);
     };
     let hooks_path = directory.join("hooks.json");
     let Some(_lock) = crate::atomic_file::try_lock(&hooks_path)? else {
-        return Ok(false);
+        return Err(io::Error::new(
+            io::ErrorKind::WouldBlock,
+            "Codex hook configuration is busy",
+        ));
     };
     let marker_path = directory.join(MARKER);
     let previous: Value = read(&marker_path)?
@@ -331,7 +372,7 @@ fn install(
             "ai_hook::local::codex_hooks::install",
             crate::audit::AuditResult::Suspended,
         ));
-        return Ok(false);
+        return Ok(CodexInstallOutcome::Suspended);
     }
     let (hooks, _) = installation::merge_groups(
         current_hooks.as_deref(),
@@ -353,7 +394,7 @@ fn install(
     .into_iter()
     .flatten()
     .collect::<Vec<_>>();
-    apply_plans(journal, HOOKS_INSTALL_KIND, &plans)
+    apply_plans(journal, HOOKS_INSTALL_KIND, &plans).map(CodexInstallOutcome::Changed)
 }
 
 pub(super) fn remove_codex_hooks(journal: Option<&HookJournalPort>) -> io::Result<bool> {

@@ -18,6 +18,14 @@ use crate::agent_host::AgentHub;
 use crate::ai_agents::{AgentStatus, AgentStatusSource};
 use crate::ai_hook::{AiHookEvent, AiHookKind, PIPE_ENV, spawn_gpui_server};
 
+fn spawn_test_server() -> (
+    std::sync::mpsc::Receiver<AiHookEvent>,
+    super::windows::PipeServer,
+) {
+    super::windows::prepare_process_environment();
+    spawn_gpui_server()
+}
+
 /// 进程内串行锁(生产纪律之外的兜底;真机管道同名)。
 static E2E_LOCK: Mutex<()> = Mutex::new(());
 
@@ -45,7 +53,7 @@ fn write_envelope(pipe: &str, message: &[u8]) {
 #[test]
 fn pipe_server_shutdown_joins_the_accept_thread() {
     let _serial = serial();
-    let (receiver, mut server) = spawn_gpui_server();
+    let (receiver, mut server) = spawn_test_server();
     drop(receiver);
     let started = std::time::Instant::now();
     server.shutdown();
@@ -65,7 +73,7 @@ fn pipe_server_shutdown_cancels_a_client_blocking_readfile() {
     use windows_sys::Win32::Storage::FileSystem::{CreateFileW, OPEN_EXISTING};
 
     let _serial = serial();
-    let (_receiver, mut server) = spawn_gpui_server();
+    let (_receiver, mut server) = spawn_test_server();
     let pipe = std::env::var(PIPE_ENV).expect("启动管道服务必须发布管道名");
     let wide: Vec<u16> = pipe.encode_utf16().chain(Some(0)).collect();
 
@@ -120,7 +128,7 @@ fn pipe_server_shutdown_cancels_a_client_blocking_readfile() {
 #[test]
 fn real_pipe_prompt_submit_reaches_the_owning_pane_host() {
     let _serial = serial();
-    let (receiver, mut server) = spawn_gpui_server();
+    let (receiver, mut server) = spawn_test_server();
     let pipe = std::env::var(PIPE_ENV).expect("启动管道服务必须发布管道名");
 
     let mut hub = AgentHub::new();
@@ -152,7 +160,7 @@ fn real_pipe_prompt_submit_reaches_the_owning_pane_host() {
 #[test]
 fn real_pipe_foreign_payload_is_dropped_and_turn_done_is_owned_by_pane() {
     let _serial = serial();
-    let (receiver, mut server) = spawn_gpui_server();
+    let (receiver, mut server) = spawn_test_server();
     let pipe = std::env::var(PIPE_ENV).expect("启动管道服务必须发布管道名");
 
     let mut hub = AgentHub::new();

@@ -527,6 +527,8 @@ fn run_shell_once(
 ) -> startup_diagnostics::ShellRunOutcome {
     // 后台任务运行时复位:静态初值即注册表默认值,这里显式
     // 再对齐一次,保证同进程重启测试/后续配置载入从确定态出发。
+    // 环境变量必须在任何线程（writer/config guard/pipe server）创建前发布。
+    crate::ai_hook::prepare_process_environment();
     crate::background_tasks::reset_defaults();
     // 光标闪烁默认值跟随系统减少动效；必须在设置快照构建前写入。
     config::set_reduced_motion(crate::platform::animation::reduced_motion());
@@ -641,7 +643,8 @@ fn run_shell_once(
     crate::notify::install_windows_integration(windows.clone());
     // 设置域自愈：按授权安装/修复 CLI hooks，失败类别经同一壳事件队列回前台。
     let hook_alert_tx = shell_tx.clone();
-    let config_guard = crate::ai_hook::spawn_config_guard_with(move |kind| {
+    let hook_guard_journal = hook_exit_journal.clone();
+    let config_guard = crate::ai_hook::spawn_config_guard_with(hook_guard_journal, move |kind| {
         try_send_shell_event(
             &hook_alert_tx,
             SltermShellEvent::AiHookAlert(kind),

@@ -185,6 +185,9 @@ impl AgentActivity {
                     && owner.bridge_instance.is_some()
                     && owner.bridge_instance == event.bridge_instance;
             match (owner.pid, event.agent_pid) {
+                // 已绑定主进程后，缺 agent_pid 的同会话事件没有进程身份证明，
+                // 不得改写主会话状态；SessionStart 保留显式重绑入口。
+                (Some(_), None) if event.kind != AiHookKind::SessionStart => return false,
                 (Some(primary), Some(incoming)) if primary != incoming => return false,
                 _ if owner.session.is_some()
                     && event.session_id.is_some()

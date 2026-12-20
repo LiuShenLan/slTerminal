@@ -108,17 +108,44 @@ fn edit(raw: &str, helper: &str, enabled: bool) -> io::Result<(String, bool, boo
                     .and_then(Value::as_str)
                     .is_some_and(owned)
             };
-            let ours: Vec<_> = entries.iter().filter(|entry| is_owned(entry)).collect();
-            installed |= !ours.is_empty();
+            let owned_indices: Vec<usize> = entries
+                .iter()
+                .enumerate()
+                .filter(|(_, entry)| is_owned(entry))
+                .map(|(index, _)| index)
+                .collect();
+            installed |= !owned_indices.is_empty();
             let desired = json!({"command": command(helper, event), "timeout": 10});
-            if (enabled && ours == vec![&desired]) || (!enabled && ours.is_empty()) {
+            if !enabled {
+                if owned_indices.is_empty() {
+                    continue;
+                }
+                entries.retain(|entry| !is_owned(entry));
+                changed = true;
                 continue;
             }
-            entries.retain(|entry| !is_owned(entry));
-            if enabled {
-                entries.push(desired);
+            match owned_indices.as_slice() {
+                [] => {
+                    entries.push(desired);
+                    changed = true;
+                }
+                [keep] => {
+                    // 只修路径字段；用户改过的 timeout/附加字段原样保留。
+                    if entries[*keep].get("command") != desired.get("command") {
+                        entries[*keep]["command"] = desired["command"].clone();
+                        changed = true;
+                    }
+                }
+                [keep, rest @ ..] => {
+                    if entries[*keep].get("command") != desired.get("command") {
+                        entries[*keep]["command"] = desired["command"].clone();
+                    }
+                    for index in rest.iter().rev() {
+                        entries.remove(*index);
+                    }
+                    changed = true;
+                }
             }
-            changed = true;
         }
     }
     if enabled && root.get("version").is_none() {
@@ -233,5 +260,40 @@ mod cursor_tests {
         ] {
             assert!(!owned(&super::super::extended::encoded_powershell(script)));
         }
+    }
+}
+
+#[cfg(test)]
+mod invariant_tests {
+    use super::*;
+
+    const HELPER: &str = "C:/Program Files/用户's Tools/slterm-hook.exe";
+
+    #[test]
+    fn install_preserves_user_fields_and_deduplicates_owned_entries() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("hooks.json");
+        apply_at(&path, HELPER, true).unwrap();
+        let mut doc: Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        let entries = doc["hooks"]["stop"].as_array_mut().unwrap();
+        entries[0]["timeout"] = json!(30);
+        entries[0]["custom"] = json!({ "keep": true });
+        let duplicate = entries[0].clone();
+        entries.push(duplicate);
+        std::fs::write(&path, serde_json::to_string_pretty(&doc).unwrap()).unwrap();
+        apply_at(&path, HELPER, true).unwrap();
+        let updated: Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        let owned_entries: Vec<_> = updated["hooks"]["stop"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|entry| entry["command"].as_str().is_some_and(owned))
+            .collect();
+        assert_eq!(owned_entries.len(), 1, "同一事件只允许一条自有 hook");
+        assert_eq!(owned_entries[0]["timeout"], json!(30));
+        assert_eq!(owned_entries[0]["custom"], json!({"keep": true}));
+        assert_eq!(owned_entries[0]["command"], json!(command(HELPER, "done")));
     }
 }

@@ -31,12 +31,14 @@ mod local;
 
 pub(crate) use local::is_protected_path;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::{Mutex, OnceLock};
 
 /// 安装器接管的共享 CLI 配置；进程级快照，随设置快照刷新。
 static MANAGED_CLI_CONFIGS: OnceLock<Mutex<BTreeSet<String>>> = OnceLock::new();
+/// 词法键 → 规范父目录键的别名缓存；由后台探测任务填充，前台刷新只读。
+static MANAGED_CLI_CANONICAL_KEYS: OnceLock<Mutex<BTreeMap<String, String>>> = OnceLock::new();
 
 fn managed_cli_key(path: &Path) -> String {
     // 纯词法归一：前台能力查询不得触发文件系统规范化 I/O。
@@ -44,10 +46,52 @@ fn managed_cli_key(path: &Path) -> String {
     text.to_lowercase()
 }
 
-/// 按当前设置重建受保护配置集合；返回集合是否变化，供已打开文档热刷新。
-pub(crate) fn refresh_managed_cli_configs(raw: &slterm_settings::RawSettings) -> bool {
-    let paths = local::managed_cli_config_paths(raw);
-    let keys = paths.iter().map(|path| managed_cli_key(path)).collect();
+/// 全部可能受保护的 CLI 配置路径（供后台别名缓存）。
+pub(crate) fn all_cli_config_paths() -> Vec<std::path::PathBuf> {
+    local::all_cli_config_paths()
+}
+
+/// 后台解析真实父目录并缓存规范别名键；前台刷新同时登记两套键。
+pub(crate) fn cache_managed_cli_canonical_keys(paths: &[std::path::PathBuf]) {
+    let mut cache = MANAGED_CLI_CANONICAL_KEYS
+        .get_or_init(|| Mutex::new(BTreeMap::new()))
+        .lock()
+        .expect("受保护 CLI 配置别名锁不得中毒");
+    for path in paths {
+        let Some(parent) = path.parent() else {
+            continue;
+        };
+        let Ok(canonical_parent) = dunce::canonicalize(parent) else {
+            continue;
+        };
+        let Some(name) = path.file_name() else {
+            continue;
+        };
+        let canonical_path = canonical_parent.join(name);
+        cache.insert(managed_cli_key(path), managed_cli_key(&canonical_path));
+    }
+}
+
+/// 按当前设置与磁盘安装事实重建受保护配置集合；返回集合是否变化，
+/// 供已打开文档热刷新。
+pub(crate) fn refresh_managed_cli_configs(
+    raw: &slterm_settings::RawSettings,
+    installed: &BTreeSet<slterm_settings::AgentHook>,
+) -> bool {
+    let paths = local::managed_cli_config_paths(raw, installed);
+    let aliases = MANAGED_CLI_CANONICAL_KEYS
+        .get_or_init(|| Mutex::new(BTreeMap::new()))
+        .lock()
+        .expect("受保护 CLI 配置别名锁不得中毒")
+        .clone();
+    let mut keys = BTreeSet::new();
+    for path in &paths {
+        let lexical = managed_cli_key(path);
+        if let Some(canonical) = aliases.get(&lexical) {
+            keys.insert(canonical.clone());
+        }
+        keys.insert(lexical);
+    }
     let mut guard = MANAGED_CLI_CONFIGS
         .get_or_init(|| Mutex::new(BTreeSet::new()))
         .lock()
@@ -181,6 +225,7 @@ pub(crate) use slterm_hooks::{CLAUDE_EVENT_CATALOG, CLAUDE_EVENTS};
 pub(crate) use local::claude_config_dir;
 pub(crate) use local::settings::remove_all as remove_all_hooks;
 
+pub(crate) use windows::prepare_process_environment;
 /// 命名管道服务入口；生产由启动链持有，测试使用同一实现。
 pub use windows::spawn_gpui_server;
 
@@ -296,11 +341,67 @@ mod managed_cli_config_tests {
         assert!(is_managed_cli_config(&config));
         assert!(!is_managed_cli_config(&temp.path().join("other.json")));
         let raw = slterm_settings::RawSettings::default();
-        refresh_managed_cli_configs(&raw);
+        refresh_managed_cli_configs(&raw, &BTreeSet::new());
         assert!(
             !is_managed_cli_config(&config),
             "刷新后必须按当前接入设置重建集合"
         );
+        set_managed_cli_configs_for_test(&[]);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn installed_agent_stays_protected_after_disable_and_junction_alias_matches() {
+        use slterm_settings::AgentHook;
+
+        let temp = tempfile::tempdir().unwrap();
+        let real = temp.path().join("real-claude");
+        let alias = temp.path().join("alias-claude");
+        std::fs::create_dir_all(&real).unwrap();
+        let status = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(&alias)
+            .arg(&real)
+            .status()
+            .expect("必须调用 cmd 创建 junction");
+        assert!(status.success(), "Windows 必须能创建临时目录 junction");
+        let alias_config = alias.join("settings.json");
+        let canonical_config = real.join("settings.json");
+        std::fs::write(&canonical_config, "{}").unwrap();
+        let old = std::env::var_os("CLAUDE_CONFIG_DIR");
+        unsafe { std::env::set_var("CLAUDE_CONFIG_DIR", &alias) };
+
+        cache_managed_cli_canonical_keys(std::slice::from_ref(&alias_config));
+        let enabled = slterm_settings::RawSettings::from_json_bytes(
+            br#"{"agent_hooks":{"slterm_ai_hooks":false,"slterm_ai_hooks_claude":true}}"#,
+        );
+        refresh_managed_cli_configs(&enabled, &BTreeSet::new());
+        assert!(is_managed_cli_config(&alias_config));
+        assert!(
+            is_managed_cli_config(&canonical_config),
+            "规范父目录别名必须命中保护集"
+        );
+
+        let disabled = slterm_settings::RawSettings::from_json_bytes(
+            br#"{"agent_hooks":{"slterm_ai_hooks":false,"slterm_ai_hooks_claude":false}}"#,
+        );
+        let installed = BTreeSet::from([AgentHook::Claude]);
+        refresh_managed_cli_configs(&disabled, &installed);
+        assert!(
+            is_managed_cli_config(&canonical_config),
+            "停用但磁盘仍安装时保护不得撤销"
+        );
+        refresh_managed_cli_configs(&disabled, &BTreeSet::new());
+        assert!(
+            !is_managed_cli_config(&canonical_config),
+            "卸载确认后才移出保护集"
+        );
+
+        match old {
+            Some(old) => unsafe { std::env::set_var("CLAUDE_CONFIG_DIR", old) },
+            None => unsafe { std::env::remove_var("CLAUDE_CONFIG_DIR") },
+        }
+        let _ = std::fs::remove_dir(&alias);
         set_managed_cli_configs_for_test(&[]);
     }
 }
