@@ -275,7 +275,7 @@ impl AppRoot {
         for (project_id, project) in &self.projects {
             let project = project.read(cx);
             for panel in project.panels.values() {
-                if super::runtime_snapshot::view_document_id(&panel.view_key) != Some(document_id) {
+                if super::documents::view_document_id(&panel.view_key) != Some(document_id) {
                     continue;
                 }
                 let PanelContent::Recovery(view) = &panel.content else {

@@ -2,7 +2,7 @@
 //! 正常退出标记。只在 GPUI 外的全局关闭工作线程调用。
 
 use super::{
-    ControlPlaneCleanup, FinalCommitDecision, FinalShutdownOutcome, WorkspaceWriterRuntime,
+    FinalCommitDecision, FinalShutdownOutcome, SingleInstanceCleanup, WorkspaceWriterRuntime,
 };
 use crate::persistence::workspace_writer::WorkspaceWriterError;
 
@@ -35,9 +35,9 @@ impl WorkspaceWriterRuntime {
     #[cfg(test)]
     pub(super) fn shutdown(
         self,
-        control_plane_cleanup: ControlPlaneCleanup,
+        single_instance_cleanup: SingleInstanceCleanup,
     ) -> Result<(), WorkspaceWriterError> {
-        match self.shutdown_internal(control_plane_cleanup, |error| {
+        match self.shutdown_internal(single_instance_cleanup, |error| {
             FinalCommitRecovery::Fail(error)
         })? {
             FinalShutdownOutcome::Completed => Ok(()),
@@ -51,19 +51,19 @@ impl WorkspaceWriterRuntime {
     /// 最终提交失败由生产调用方决定重试或承担旧状态恢复后果。
     pub(super) fn shutdown_with_decision(
         self,
-        control_plane_cleanup: ControlPlaneCleanup,
+        single_instance_cleanup: SingleInstanceCleanup,
         mut decide: impl FnMut() -> FinalCommitDecision,
     ) -> Result<FinalShutdownOutcome, WorkspaceWriterError> {
-        self.shutdown_with_fallible_decision(control_plane_cleanup, move || Ok(decide()))
+        self.shutdown_with_fallible_decision(single_instance_cleanup, move || Ok(decide()))
     }
 
     /// 确认失败不是用户放弃；显式上抛并保持未正常退出。
     pub(super) fn shutdown_with_fallible_decision(
         self,
-        control_plane_cleanup: ControlPlaneCleanup,
+        single_instance_cleanup: SingleInstanceCleanup,
         mut decide: impl FnMut() -> Result<FinalCommitDecision, WorkspaceWriterError>,
     ) -> Result<FinalShutdownOutcome, WorkspaceWriterError> {
-        self.shutdown_internal(control_plane_cleanup, move |_| match decide() {
+        self.shutdown_internal(single_instance_cleanup, move |_| match decide() {
             Ok(FinalCommitDecision::Retry) => FinalCommitRecovery::Retry,
             Ok(FinalCommitDecision::Abandon) => FinalCommitRecovery::Abandon,
             Err(error) => FinalCommitRecovery::Fail(error),
@@ -72,7 +72,7 @@ impl WorkspaceWriterRuntime {
 
     fn shutdown_internal(
         self,
-        control_plane_cleanup: ControlPlaneCleanup,
+        single_instance_cleanup: SingleInstanceCleanup,
         mut on_final_error: impl FnMut(WorkspaceWriterError) -> FinalCommitRecovery,
     ) -> Result<FinalShutdownOutcome, WorkspaceWriterError> {
         let Self {
@@ -119,8 +119,8 @@ impl WorkspaceWriterRuntime {
             return Err(WorkspaceWriterError::FlushFailed);
         }
         forwarder.map_err(|_| WorkspaceWriterError::Stopped)?;
-        if control_plane_cleanup == ControlPlaneCleanup::Failed {
-            return Err(WorkspaceWriterError::ControlPlaneCleanupFailed);
+        if single_instance_cleanup == SingleInstanceCleanup::Failed {
+            return Err(WorkspaceWriterError::SingleInstanceCleanupFailed);
         }
         loop {
             let result = (|| {

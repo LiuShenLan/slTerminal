@@ -69,7 +69,7 @@ fn failed_project_cleanup_opens_close_failure_modal_and_postpone_suppresses_it(
     fault
         .execute_batch("DROP TRIGGER reject_project_cleanup")
         .unwrap();
-    runtime.shutdown(ControlPlaneCleanup::Succeeded).unwrap();
+    runtime.shutdown(SingleInstanceCleanup::Succeeded).unwrap();
 }
 
 /// 进度遮罩可见时命令目录必须同步冻结，不能只挡指针。
@@ -216,7 +216,7 @@ fn force_exit_archives_workspace_clears_close_facts_and_keeps_unclean_run(cx: &m
         .unwrap();
     assert_eq!(clean, 0, "强制退出不得提交正常退出事实");
     drop(observer);
-    let _ = runtime.shutdown(ControlPlaneCleanup::Succeeded);
+    let _ = runtime.shutdown(SingleInstanceCleanup::Succeeded);
 }
 
 #[gpui::test]
@@ -301,7 +301,7 @@ fn application_close_with_unfinished_facts_returns_typed_rejection_and_applicati
     fault
         .execute_batch("DROP TRIGGER reject_close_completed")
         .unwrap();
-    runtime.shutdown(ControlPlaneCleanup::Succeeded).unwrap();
+    runtime.shutdown(SingleInstanceCleanup::Succeeded).unwrap();
 }
 
 /// 强制退出在归档成功后执行退出卸载；归档失败转紧急退出时不卸载。
@@ -348,7 +348,7 @@ fn force_exit_runs_hook_uninstall_after_archive(cx: &mut TestAppContext) {
         1,
         "强制退出归档成功后必须执行一次退出卸载"
     );
-    let _ = runtime.shutdown(ControlPlaneCleanup::Succeeded);
+    let _ = runtime.shutdown(SingleInstanceCleanup::Succeeded);
 }
 
 /// 应用关闭提交失败保留窗口、进入唯一失败面，并可从同一行重试完成。
@@ -441,7 +441,7 @@ fn application_close_commit_failure_stays_in_failure_surface_and_retries(cx: &mu
         "{:?}",
         root.read_with(cx, |root, _| root.close_failure_rows())
     );
-    let _ = runtime.shutdown(ControlPlaneCleanup::Succeeded);
+    let _ = runtime.shutdown(SingleInstanceCleanup::Succeeded);
 }
 
 /// Deferred 应用关闭恢复遇到非决定错误必须显式可见，且不得静默停止关闭。
@@ -593,7 +593,7 @@ fn force_exit_archive_failure_keeps_hooks_drafts_and_skips_uninstall(cx: &mut Te
         root.update(cx, |root, cx| root.confirm_emergency_exit(window, cx));
     });
     assert_eq!(calls.load(Ordering::SeqCst), 0, "紧急退出不执行退出卸载");
-    let _ = runtime.shutdown(ControlPlaneCleanup::Succeeded);
+    let _ = runtime.shutdown(SingleInstanceCleanup::Succeeded);
     let _ = _state;
 }
 
@@ -670,7 +670,7 @@ fn postponed_application_close_failure_keeps_review_entry_and_settings_access(
     fault
         .execute_batch("DROP TRIGGER reject_close_insert")
         .unwrap();
-    let _ = runtime.shutdown(ControlPlaneCleanup::Succeeded);
+    let _ = runtime.shutdown(SingleInstanceCleanup::Succeeded);
 }
 
 /// 失败决定面的「重试关闭」必须覆盖 Application 行。
@@ -721,7 +721,7 @@ fn close_failure_modal_retries_the_application_row(cx: &mut TestAppContext) {
         assert!(Instant::now() < deadline, "应用行重试必须完成关闭");
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
-    let _ = runtime.shutdown(ControlPlaneCleanup::Succeeded);
+    let _ = runtime.shutdown(SingleInstanceCleanup::Succeeded);
 }
 
 /// 同一阶段再次失败必须重新打开失败决定面，而不是只留任务栏提示。
@@ -780,5 +780,5 @@ fn repeated_application_close_failure_reopens_the_decision_surface(cx: &mut Test
     fault
         .execute_batch("DROP TRIGGER reject_close_insert")
         .unwrap();
-    let _ = runtime.shutdown(ControlPlaneCleanup::Succeeded);
+    let _ = runtime.shutdown(SingleInstanceCleanup::Succeeded);
 }

@@ -32,8 +32,6 @@ pub(crate) enum TaskId {
     CleanupCandidates,
     /// 清理执行：后台逐项删除并写审计。
     Cleanup,
-    /// Runtime 状态刷新：后台读取非敏感发现记录。
-    RuntimeStatus,
     /// 默认 Shell 设置热解析：后台真实探测链。
     ShellResolve,
     /// 外观页壁纸选择：后台原生文件对话框。

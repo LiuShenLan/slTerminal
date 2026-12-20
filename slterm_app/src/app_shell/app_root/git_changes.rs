@@ -211,7 +211,7 @@ pub(crate) fn delete_change(
     result
 }
 
-/// 破坏操作进程内串行：面板与 Runtime 不得交错重检与写盘。
+/// 破坏操作进程内串行：不得交错重检与写盘。
 fn write_lock() -> std::sync::MutexGuard<'static, ()> {
     static WRITE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
     WRITE_LOCK

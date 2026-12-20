@@ -77,7 +77,7 @@ fn application_advance_failure_retries(
         root.update(cx, |root, cx| {
             root.handle_shell_event(
                 SltermShellEvent::Handover {
-                    params: slterm_runtime_protocol::HandoverParams::Focus,
+                    intent: crate::single_instance::HandoverIntent::Focus,
                     completion,
                 },
                 window,
@@ -85,11 +85,9 @@ fn application_advance_failure_retries(
             );
         });
     });
-    let handover = handover.try_recv().unwrap().unwrap_err();
-    assert_eq!(handover.code, -32004);
     assert_eq!(
-        handover.data.as_ref().map(|data| data.code),
-        Some(slterm_runtime_protocol::DomainErrorCode::Closing)
+        handover.try_recv().unwrap().unwrap_err(),
+        crate::single_instance::HandoverFailure::Closing
     );
     fault
         .execute_batch("DROP TRIGGER reject_application_advance")
@@ -108,7 +106,7 @@ fn application_advance_failure_retries(
         state.borrow().sessions[&panel.sequence()].try_recv(),
         Err(TryRecvError::Empty | TryRecvError::Disconnected)
     ));
-    runtime.shutdown(ControlPlaneCleanup::Succeeded).unwrap();
+    runtime.shutdown(SingleInstanceCleanup::Succeeded).unwrap();
     assert_eq!(
         WorkspaceDatabase::open(&paths)
             .unwrap()
@@ -202,7 +200,7 @@ fn application_disconnected_commit_is_fail_closed_without_reregistration(cx: &mu
         assert!(!root.tasks.is_registered(TaskId::CloseFlush));
         assert!(!root.close_completed);
     });
-    runtime.shutdown(ControlPlaneCleanup::Succeeded).unwrap();
+    runtime.shutdown(SingleInstanceCleanup::Succeeded).unwrap();
 }
 
 #[gpui::test]
@@ -263,7 +261,7 @@ fn application_duplicate_advance_is_fail_closed_after_original_receipt(cx: &mut 
         );
         assert!(!root.close_completed);
     });
-    runtime.shutdown(ControlPlaneCleanup::Succeeded).unwrap();
+    runtime.shutdown(SingleInstanceCleanup::Succeeded).unwrap();
 }
 
 #[gpui::test]
@@ -348,7 +346,7 @@ fn application_advance_receipt_validates_identity_attempt_next_and_previous(
     }
     window.run_until_parked();
     root.read_with(cx, |root, _| assert!(root.close_completed));
-    runtime.shutdown(ControlPlaneCleanup::Succeeded).unwrap();
+    runtime.shutdown(SingleInstanceCleanup::Succeeded).unwrap();
 }
 
 #[gpui::test]
@@ -389,7 +387,7 @@ fn application_commit_receipt_with_wrong_identity_is_ignored(cx: &mut TestAppCon
     });
     window.run_until_parked();
     root.read_with(cx, |root, _| assert!(root.close_completed));
-    runtime.shutdown(ControlPlaneCleanup::Succeeded).unwrap();
+    runtime.shutdown(SingleInstanceCleanup::Succeeded).unwrap();
 }
 
 #[gpui::test]
@@ -429,7 +427,6 @@ fn application_global_receipt_validates_identity_attempt_and_disconnect(cx: &mut
                 needs_recollect: false,
                 window: window_handle,
                 persist_intent: true,
-                runtime_completion: None,
             });
             root.close_in_progress = true;
             let task = cx.spawn(async move |_, _| std::future::pending::<()>().await);
@@ -533,7 +530,7 @@ fn application_exit_stops_visible_and_hidden_project_sessions(cx: &mut TestAppCo
         ));
     }
     root.read_with(cx, |root, _| assert!(root.close_completed));
-    runtime.shutdown(ControlPlaneCleanup::Succeeded).unwrap();
+    runtime.shutdown(SingleInstanceCleanup::Succeeded).unwrap();
     let completed = WorkspaceDatabase::open(&paths)
         .unwrap()
         .load_close_intent(&close_id)
@@ -580,7 +577,7 @@ fn application_disconnected_global_worker_is_fail_closed(cx: &mut TestAppContext
         );
         assert!(!root.close_completed);
     });
-    runtime.shutdown(ControlPlaneCleanup::Succeeded).unwrap();
+    runtime.shutdown(SingleInstanceCleanup::Succeeded).unwrap();
 }
 
 #[gpui::test]
@@ -623,7 +620,7 @@ fn recovery_disconnected_global_worker_is_fail_closed(cx: &mut TestAppContext) {
         assert_eq!(close.coordinator.phase(), phase);
         assert!(!root.close_completed);
     });
-    runtime.shutdown(ControlPlaneCleanup::Succeeded).unwrap();
+    runtime.shutdown(SingleInstanceCleanup::Succeeded).unwrap();
 }
 
 #[gpui::test]
@@ -656,7 +653,7 @@ fn application_recovery_failure_flushes_without_close_intent(cx: &mut TestAppCon
         assert!(root.close_completed);
         assert!(root.application_close.is_some());
     });
-    runtime.shutdown(ControlPlaneCleanup::Succeeded).unwrap();
+    runtime.shutdown(SingleInstanceCleanup::Succeeded).unwrap();
     assert_eq!(
         fault
             .query_row("SELECT COUNT(*) FROM close_intents", [], |row| {
@@ -794,5 +791,5 @@ fn recovery_failure_app_close_saves_documents_and_stops_terminals(cx: &mut TestA
         0,
         "恢复失败会话不得登记持久关闭意图"
     );
-    runtime.shutdown(ControlPlaneCleanup::Succeeded).unwrap();
+    runtime.shutdown(SingleInstanceCleanup::Succeeded).unwrap();
 }

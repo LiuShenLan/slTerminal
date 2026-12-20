@@ -778,9 +778,9 @@ mod encrypted_backup_tests {
         assert!(!opened_text.contains("sk-test-secret"));
     }
 
-    /// Runtime 凭据真实形态（64 位小写 hex）不得经未登记字段进入备份。
+    /// 凭据真实形态（64 位小写 hex）不得经未登记字段进入备份。
     #[test]
-    fn runtime_token_shape_outside_registered_fields_never_enters_backup() {
+    fn credential_shape_outside_registered_fields_never_enters_backup() {
         let token = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
         assert_eq!(token.len(), 64);
         let directory = tempfile::tempdir().unwrap();
@@ -804,7 +804,7 @@ mod encrypted_backup_tests {
         .unwrap();
         assert!(
             !serde_json::to_string(&archive).unwrap().contains(token),
-            "未登记字段携带的 Runtime token 不得入包"
+            "未登记字段携带的凭据值不得入包"
         );
         let packet = seal(&archive, PASSPHRASE).unwrap();
         assert!(

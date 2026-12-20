@@ -682,14 +682,6 @@ impl TerminalView {
         self.process_event(event, cx);
     }
 
-    /// 测试专用:读取尚未注入的 Agent 命令原文。
-    #[cfg(all(test, feature = "gpui-test-support"))]
-    pub(crate) fn pending_agent_command_for_test(&self) -> Option<&str> {
-        self.pending_resume
-            .as_ref()
-            .map(|pending| pending.command.as_str())
-    }
-
     fn set_title(&mut self, title: String, cx: &mut Context<'_, Self>) {
         if self.title == title {
             return;
@@ -933,31 +925,17 @@ impl TerminalView {
         }
     }
 
-    /// Runtime 原始输入：显式写入 PTY，不追加回车，也不做用户编辑镜像更新。
-    ///
-    /// 代次与存活校验由调用方在命令前完成；worker 仍会拒绝已退出进程。
-    pub(crate) fn runtime_input(
-        &mut self,
-        bytes: Vec<u8>,
-        cx: &mut Context<'_, Self>,
-    ) -> Result<(), super::registry::RegistryError> {
-        let result = self.send_worker_command(Msg::Input(std::borrow::Cow::Owned(bytes)));
-        if result.is_ok() {
-            self.restart_cursor_blink(cx);
-        }
-        result
-    }
-
-    /// 最近发布帧的代次；无帧时为 0。Runtime 等待只读该值。
-    pub(crate) fn runtime_revision(&self) -> u64 {
+    /// 最近发布帧的代次；无帧时为 0（虚拟窗口测试使用）。
+    #[cfg(all(test, feature = "gpui-test-support"))]
+    pub(crate) fn frame_revision(&self) -> u64 {
         self.frame
             .as_ref()
             .map(|frame| frame.revision())
             .unwrap_or(0)
     }
 
-    /// Runtime 只读文本快照：命令进入唯一 worker，等待由后台读取方完成。
-    pub(crate) fn runtime_text_snapshot(
+    /// 屏幕看门狗只读文本快照：命令进入唯一 worker，等待由后台读取方完成。
+    pub(crate) fn text_snapshot(
         &self,
     ) -> Result<
         std::sync::mpsc::Receiver<slterm_terminal::term::TextSnapshot>,

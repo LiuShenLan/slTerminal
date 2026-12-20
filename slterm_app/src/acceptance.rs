@@ -121,28 +121,18 @@ mod acceptance_tests {
         assert!(git_changes.contains("pub(crate) fn rollback_unstaged"));
         assert!(git_changes.contains("pub(crate) fn delete_change"));
 
-        // Commit 面板与 Runtime 写都只调用共享执行体，不自建 git 子进程。
-        for relative in [
-            "src/app_shell/app_root/commit.rs",
-            "src/local_control/git.rs",
-        ] {
-            let source = production_source(relative);
-            assert!(
-                !source.contains("std::process::Command"),
-                "{relative} 不得另建 git 执行体"
-            );
-            assert!(
-                source.contains("git_changes"),
-                "{relative} 必须经 git_changes 单一执行体"
-            );
-        }
+        // Commit 面板只调用共享执行体，不自建 git 子进程。
+        let commit = production_source("src/app_shell/app_root/commit.rs");
+        assert!(!commit.contains("std::process::Command"));
+        assert!(commit.contains("git_changes"));
 
-        // Runtime 命令只有一个派发入口，事件入口消费同一派发类型。
-        let snapshot = production_source("src/app_shell/app_root/runtime_snapshot.rs");
-        assert!(snapshot.contains("fn execute_runtime_mutation"));
+        // 单实例移交只保留 Focus / OpenProject 两种意图。
+        let single_instance = production_source("src/single_instance/mod.rs");
+        assert!(single_instance.contains("HandoverIntent"));
+        assert!(single_instance.contains("OpenProject"));
         let events = production_source("src/app_shell/app_root/events.rs");
-        assert!(events.contains("RuntimeMutationDispatch"));
-        assert!(!events.contains("fn execute_runtime_mutation"));
+        assert!(events.contains("HandoverIntent"));
+        assert!(!events.contains("RuntimeMutationDispatch"));
 
         // 关闭写只经工作区 writer client 与全局关闭请求通道。
         let writer = production_source("src/persistence/workspace_writer.rs");
@@ -461,9 +451,9 @@ mod acceptance_tests {
         let mut report = crate::diagnostics::DiagnosticReport::new(
             crate::diagnostics::DiagnosticSnapshot::current(Default::default()),
         );
-        report.push_event(&format!("runtime handshake token={token}"));
+        report.push_event(&format!("handshake token={token}"));
         let bare = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
-        report.push_event(&format!("runtime token {bare}"));
+        report.push_event(&format!("token {bare}"));
         let material = report.to_json();
         assert!(!material.contains(token));
         assert!(!material.contains(bare), "裸 64 位 hex 凭据必须脱敏");

@@ -14,7 +14,7 @@ use super::session::{SharedTerminal, TerminalSession};
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct PtyGeneration(u64);
 
-#[allow(dead_code)] // 代次观测与重连接入由后续 Runtime／恢复切片消费。
+#[allow(dead_code)] // 代次观测与重连接入由恢复测试消费。
 impl PtyGeneration {
     pub const fn get(self) -> u64 {
         self.0
@@ -32,7 +32,7 @@ pub struct TerminalTarget {
     generation: PtyGeneration,
 }
 
-#[allow(dead_code)] // 外部目标观测由 Runtime 与恢复测试消费。
+#[allow(dead_code)] // 外部目标观测由恢复测试消费。
 impl TerminalTarget {
     pub const fn terminal_id(self) -> TerminalId {
         self.terminal_id
@@ -92,7 +92,7 @@ impl std::error::Error for RegistryError {
 
 struct TerminalEntry {
     generation: PtyGeneration,
-    #[allow(dead_code)] // Runtime 与 Agent 经 process_identity 读取该固定身份。
+    #[allow(dead_code)] // Agent 与终端关闭确认经 process_identity 读取该固定身份。
     process: ProcessIdentity,
     process_live: bool,
     session: TerminalSession,
@@ -217,7 +217,7 @@ impl TerminalRegistry {
         Ok(entry)
     }
 
-    #[allow(dead_code)] // Runtime 与 Agent 的固定进程身份查询由后续切片消费。
+    #[allow(dead_code)] // 供 Agent 与终端关闭确认查询固定进程身份。
     pub fn process_identity(
         &self,
         target: TerminalTarget,

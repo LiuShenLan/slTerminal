@@ -12,7 +12,6 @@ slTerminal 是单进程 GPUI 应用：单窗口单实例、仅暗色模式、GPU
 - **侧栏** — 活动栏、带计划式文件操作与回收站删除的文件浏览器、Commit 视图与 Agent 全局文件根。
 - **AI CLI 集成** — Claude Code、Codex、OpenCode、Kimi、Pi 与 OhMyPi 的 hook 安装与状态信号；终端画面状态兜底与 Agent 能力范围。
 - **外观与设置** — 仅暗色；内置与自定义纯颜色主题（默认 Linear）、窗口材质、字体与本地背景图；中英双语界面。
-- **Runtime 控制面** — 仅 loopback 的 Runtime v2：发现、快照、项目激活事件与面板/终端操作；token 只存 Windows 凭据管理器。
 - **安全** — PathPolicy 授权、设置写审计、严格白名单的本地加密备份。
 - **打包** — 本地可复现发布链：Inno Setup 安装器、便携 zip、SHA-256 校验与体积预算钉测试。
 

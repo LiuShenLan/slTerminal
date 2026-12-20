@@ -81,7 +81,6 @@ impl PasteJournalRecord {
         )
         .into();
         Ok(JournalRegistration {
-            operation_id: None,
             journal_id: journal_id.to_owned(),
             kind: PASTE_JOURNAL_KIND.to_owned(),
             store_epoch: store_epoch.to_owned(),

@@ -1378,9 +1378,7 @@ impl AppRoot {
                     );
                     return;
                 };
-                let queued = view.update(cx, |view, cx| {
-                    view.schedule_agent_command(command, None, cx)
-                });
+                let queued = view.update(cx, |view, cx| view.schedule_agent_command(command, cx));
                 match queued {
                     crate::gpui_terminal::AgentCommandQueueOutcome::Queued => {
                         super::events::notify_agent_history_restore_succeeded(cx);
@@ -1572,9 +1570,7 @@ impl AppRoot {
             );
             return;
         };
-        let queued = view.update(cx, |view, cx| {
-            view.schedule_agent_command(command, None, cx)
-        });
+        let queued = view.update(cx, |view, cx| view.schedule_agent_command(command, cx));
         match queued {
             crate::gpui_terminal::AgentCommandQueueOutcome::Queued => {
                 super::events::notify_agent_history_restore_succeeded(cx);

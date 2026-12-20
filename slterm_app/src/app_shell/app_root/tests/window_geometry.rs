@@ -51,7 +51,7 @@ fn window_geometry_persists_active_machine_bounds(cx: &mut TestAppContext) {
 
     drop(root);
     cx.update(|_| {});
-    runtime.shutdown(ControlPlaneCleanup::Succeeded).unwrap();
+    runtime.shutdown(SingleInstanceCleanup::Succeeded).unwrap();
 }
 
 /// 去抖任务在 AppRoot 销毁后不残留写入。
@@ -88,5 +88,5 @@ fn window_geometry_task_stops_with_the_root(cx: &mut TestAppContext) {
         );
         std::thread::sleep(Duration::from_millis(25));
     }
-    runtime.shutdown(ControlPlaneCleanup::Succeeded).unwrap();
+    runtime.shutdown(SingleInstanceCleanup::Succeeded).unwrap();
 }

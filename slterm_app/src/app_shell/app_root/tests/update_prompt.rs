@@ -307,7 +307,7 @@ fn update_install_reservation_survives_completed_close_decision(cx: &mut TestApp
     cx.update(|_| {});
     fixture
         .runtime
-        .shutdown(ControlPlaneCleanup::Succeeded)
+        .shutdown(SingleInstanceCleanup::Succeeded)
         .unwrap();
 }
 

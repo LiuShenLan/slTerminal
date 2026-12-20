@@ -135,14 +135,7 @@ impl AppRoot {
                 degradations.push(DiagnosticDegradation::ApplicationClose(stage));
             }
         }
-        let control_plane_started = self.runtime_events.is_some();
-        if !control_plane_started {
-            degradations.push(DiagnosticDegradation::ControlPlaneUnavailable);
-        }
-        crate::diagnostics::DiagnosticFacts {
-            control_plane_started,
-            degradations,
-        }
+        crate::diagnostics::DiagnosticFacts { degradations }
     }
 
     /// 导出入口：后台构建白名单报告、选择目标并原子写。
@@ -181,17 +174,10 @@ impl AppRoot {
             .tasks
             .register_with(task, CancellationToken::new(), move || {
                 let written = executor.spawn(async move {
-                    let discovery = crate::local_control::read_discovery_for(
-                        crate::platform::dirs::app_paths(),
-                    )
-                    .ok();
                     let mut report = crate::diagnostics::DiagnosticReport::new(
                         crate::diagnostics::DiagnosticSnapshot::current(facts),
                     );
                     report.collect_app_log(&crate::logging::current_log_path(), 200);
-                    if let Some(record) = &discovery {
-                        report = report.with_runtime_discovery(record);
-                    }
                     if include_full_paths {
                         report = report.with_full_paths(full_paths);
                     }
@@ -254,17 +240,10 @@ impl AppRoot {
             .tasks
             .register_with(task, CancellationToken::new(), move || {
                 let generated = executor.spawn(async move {
-                    let discovery = crate::local_control::read_discovery_for(
-                        crate::platform::dirs::app_paths(),
-                    )
-                    .ok();
                     let mut report = crate::diagnostics::DiagnosticReport::new(
                         crate::diagnostics::DiagnosticSnapshot::current(facts),
                     );
                     report.collect_app_log(&crate::logging::current_log_path(), 200);
-                    if let Some(record) = &discovery {
-                        report = report.with_runtime_discovery(record);
-                    }
                     if include_full_paths {
                         report = report.with_full_paths(full_paths);
                     }

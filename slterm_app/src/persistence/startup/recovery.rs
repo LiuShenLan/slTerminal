@@ -530,11 +530,14 @@ mod tests {
         connection
             .pragma_update(None, "wal_autocheckpoint", 0)
             .unwrap();
+        let schema_version = crate::persistence::workspace::WORKSPACE_SCHEMA_VERSION;
         connection
             .execute(
-                "INSERT INTO workspace_meta \
-                 (singleton, store_epoch, run_id, clean_shutdown, schema_version, process_id, process_created_at_ms) \
-                 VALUES (1, 'epoch-wal', 'run-wal', 1, 2, 7, 8)",
+                &format!(
+                    "INSERT INTO workspace_meta \
+                     (singleton, store_epoch, run_id, clean_shutdown, schema_version, process_id, process_created_at_ms) \
+                     VALUES (1, 'epoch-wal', 'run-wal', 1, {schema_version}, 7, 8)"
+                ),
                 [],
             )
             .unwrap();

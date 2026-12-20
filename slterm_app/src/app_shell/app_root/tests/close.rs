@@ -81,7 +81,7 @@ fn wait_for_close_status_polls_until_writer_registers_intent() {
     });
 
     assert_eq!(loaded.commit_status, CloseCommitStatus::StateCommitted);
-    runtime.shutdown(ControlPlaneCleanup::Succeeded).unwrap();
+    runtime.shutdown(SingleInstanceCleanup::Succeeded).unwrap();
 }
 
 /// 调用方必须持有数据库写锁；强制写线程进入故障写入后确认普通队列已满。
@@ -225,7 +225,7 @@ fn close_flush_success_closes_window_and_marks_clean_shutdown(cx: &mut TestAppCo
     drop(root);
     cx.update(|_| {});
     weak.assert_released();
-    runtime.shutdown(ControlPlaneCleanup::Succeeded).unwrap();
+    runtime.shutdown(SingleInstanceCleanup::Succeeded).unwrap();
 
     let metadata = WorkspaceDatabase::open(&paths)
         .unwrap()
@@ -330,7 +330,7 @@ fn application_close_autosaves_shared_markdown_before_completion(cx: &mut TestAp
     cx.update(|_| {});
     fixture
         .runtime
-        .shutdown(ControlPlaneCleanup::Succeeded)
+        .shutdown(SingleInstanceCleanup::Succeeded)
         .unwrap();
     let metadata = WorkspaceDatabase::open(&fixture.paths)
         .unwrap()
@@ -377,7 +377,7 @@ fn application_close_recollects_document_revision_before_save_retry(cx: &mut Tes
     cx.update(|_| {});
     fixture
         .runtime
-        .shutdown(ControlPlaneCleanup::Succeeded)
+        .shutdown(SingleInstanceCleanup::Succeeded)
         .unwrap();
 }
 
@@ -402,7 +402,7 @@ fn application_close_waits_for_inflight_document_save(cx: &mut TestAppContext) {
     cx.update(|_| {});
     fixture
         .runtime
-        .shutdown(ControlPlaneCleanup::Succeeded)
+        .shutdown(SingleInstanceCleanup::Succeeded)
         .unwrap();
 }
 
@@ -442,7 +442,7 @@ fn application_close_waits_for_inflight_external_refresh(cx: &mut TestAppContext
     cx.update(|_| {});
     fixture
         .runtime
-        .shutdown(ControlPlaneCleanup::Succeeded)
+        .shutdown(SingleInstanceCleanup::Succeeded)
         .unwrap();
 }
 
@@ -471,7 +471,7 @@ fn application_close_requires_decision_when_autosave_is_disabled(cx: &mut TestAp
     cx.update(|_| {});
     fixture
         .runtime
-        .shutdown(ControlPlaneCleanup::Succeeded)
+        .shutdown(SingleInstanceCleanup::Succeeded)
         .unwrap();
 }
 
@@ -548,7 +548,7 @@ fn application_close_saves_or_cancels_through_the_decision_surface(cx: &mut Test
     cx.update(|_| {});
     fixture
         .runtime
-        .shutdown(ControlPlaneCleanup::Succeeded)
+        .shutdown(SingleInstanceCleanup::Succeeded)
         .unwrap();
 }
 
@@ -590,7 +590,7 @@ fn application_exit_commits_intent_and_stops_pty_before_window_destroy(cx: &mut 
     drop(root);
     cx.update(|_| {});
     weak.assert_released();
-    runtime.shutdown(ControlPlaneCleanup::Succeeded).unwrap();
+    runtime.shutdown(SingleInstanceCleanup::Succeeded).unwrap();
 
     let mut store = WorkspaceDatabase::open(&paths).unwrap();
     let completed = store.load_close_intent(&close_id).unwrap().unwrap();
@@ -611,12 +611,12 @@ fn application_global_close_commits_clean_shutdown_before_window_destroy(cx: &mu
     let writer_client = runtime.client();
     let (control_started, started) = std::sync::mpsc::sync_channel(1);
     let (release_control, release) = std::sync::mpsc::sync_channel(1);
-    let global = crate::app_shell::global_close::GlobalCloseRuntime::start_with_control(
+    let global = crate::app_shell::global_close::GlobalCloseRuntime::start_with_endpoint(
         runtime,
         move || {
             control_started.send(()).unwrap();
             release.recv().unwrap();
-            ControlPlaneCleanup::Succeeded
+            SingleInstanceCleanup::Succeeded
         },
         || crate::app_shell::FinalCommitDecision::Retry,
     )
@@ -691,7 +691,7 @@ fn application_global_close_commits_clean_shutdown_before_window_destroy(cx: &mu
     });
     started
         .recv_timeout(Duration::from_secs(5))
-        .expect("全局控制面必须收到关闭请求");
+        .expect("全局单实例端点必须收到关闭请求");
     root.read_with(cx, |root, _| {
         assert!(!root.close_completed, "全局回执前不得销毁窗口");
         assert_ne!(
@@ -756,14 +756,14 @@ fn application_control_cleanup_failure_keeps_window_and_retries_global_close(
         AppRootPersistence::load_with_previous_run(&paths, Some(runtime.client()), None);
     let writer_client = runtime.client();
     let mut control_attempts = 0;
-    let global = crate::app_shell::global_close::GlobalCloseRuntime::start_with_control(
+    let global = crate::app_shell::global_close::GlobalCloseRuntime::start_with_endpoint(
         runtime,
         move || {
             control_attempts += 1;
             if control_attempts == 1 {
-                ControlPlaneCleanup::Failed
+                SingleInstanceCleanup::Failed
             } else {
-                ControlPlaneCleanup::Succeeded
+                SingleInstanceCleanup::Succeeded
             }
         },
         || crate::app_shell::FinalCommitDecision::Retry,
@@ -834,9 +834,9 @@ fn application_global_abandon_closes_without_clean_shutdown(cx: &mut TestAppCont
              BEGIN SELECT RAISE(ABORT, 'injected metadata failure'); END;",
         )
         .unwrap();
-    let global = crate::app_shell::global_close::GlobalCloseRuntime::start_with_control(
+    let global = crate::app_shell::global_close::GlobalCloseRuntime::start_with_endpoint(
         runtime,
-        || ControlPlaneCleanup::Succeeded,
+        || SingleInstanceCleanup::Succeeded,
         || crate::app_shell::FinalCommitDecision::Abandon,
     )
     .unwrap();
@@ -958,7 +958,7 @@ fn application_join_panic_requires_explicit_retry_without_second_join(cx: &mut T
         state.borrow().sessions[&panel.sequence()].try_recv(),
         Err(TryRecvError::Empty | TryRecvError::Disconnected)
     ));
-    runtime.shutdown(ControlPlaneCleanup::Succeeded).unwrap();
+    runtime.shutdown(SingleInstanceCleanup::Succeeded).unwrap();
     assert_eq!(
         WorkspaceDatabase::open(&paths)
             .unwrap()
@@ -1012,7 +1012,7 @@ fn close_flush_failure_keeps_window_and_allows_retry(cx: &mut TestAppContext) {
     drop(root);
     cx.update(|_| {});
     weak.assert_released();
-    runtime.shutdown(ControlPlaneCleanup::Succeeded).unwrap();
+    runtime.shutdown(SingleInstanceCleanup::Succeeded).unwrap();
     let metadata = WorkspaceDatabase::open(&paths)
         .unwrap()
         .metadata()
@@ -1083,7 +1083,7 @@ fn close_flush_submits_rejected_final_snapshot(cx: &mut TestAppContext) {
     drop(root);
     cx.update(|_| {});
     weak.assert_released();
-    runtime.shutdown(ControlPlaneCleanup::Succeeded).unwrap();
+    runtime.shutdown(SingleInstanceCleanup::Succeeded).unwrap();
 
     let mut store = WorkspaceDatabase::open(&paths).unwrap();
     assert_eq!(store.load_project_snapshot().unwrap(), expected);
@@ -1166,7 +1166,7 @@ fn close_queue_full_failure_keeps_facts_and_retries_after_writer_drains(cx: &mut
     assert!(root.read_with(cx, |root, _| root.close_completed));
     drop(root);
     cx.update(|_| {});
-    runtime.shutdown(ControlPlaneCleanup::Succeeded).unwrap();
+    runtime.shutdown(SingleInstanceCleanup::Succeeded).unwrap();
 
     let mut store = WorkspaceDatabase::open(&paths).unwrap();
     assert_eq!(store.load_project_snapshot().unwrap(), expected);
@@ -1234,7 +1234,7 @@ fn close_retry_reconciles_side_view_with_project_recovery_barrier(cx: &mut TestA
     tray_quit_until_closed(&root, &mut window, cx);
     drop(root);
     cx.update(|_| {});
-    runtime.shutdown(ControlPlaneCleanup::Succeeded).unwrap();
+    runtime.shutdown(SingleInstanceCleanup::Succeeded).unwrap();
 
     let store = WorkspaceDatabase::open(&paths).unwrap();
     let stored = store.view_state(&key, &registry).unwrap().unwrap();
@@ -1304,7 +1304,7 @@ fn close_retry_persists_side_view_changes_after_failure(cx: &mut TestAppContext)
     root.read_with(cx, |root, _| assert!(root.close_completed));
     drop(root);
     cx.update(|_| {});
-    runtime.shutdown(ControlPlaneCleanup::Succeeded).unwrap();
+    runtime.shutdown(SingleInstanceCleanup::Succeeded).unwrap();
 
     let store = WorkspaceDatabase::open(&paths).unwrap();
     let stored = store.view_state(&key, &registry).unwrap().unwrap();
@@ -1342,7 +1342,7 @@ fn close_without_sidebar_edit_preserves_recovery_barrier(cx: &mut TestAppContext
     root.read_with(cx, |root, _| assert!(root.close_completed));
     drop(root);
     cx.update(|_| {});
-    runtime.shutdown(ControlPlaneCleanup::Succeeded).unwrap();
+    runtime.shutdown(SingleInstanceCleanup::Succeeded).unwrap();
 
     let preserved = raw_store
         .query_row(
@@ -1373,7 +1373,7 @@ fn close_without_sidebar_record_or_edit_preserves_absence(cx: &mut TestAppContex
     root.read_with(cx, |root, _| assert!(root.close_completed));
     drop(root);
     cx.update(|_| {});
-    runtime.shutdown(ControlPlaneCleanup::Succeeded).unwrap();
+    runtime.shutdown(SingleInstanceCleanup::Succeeded).unwrap();
 
     let store = WorkspaceDatabase::open(&paths).unwrap();
     assert!(
@@ -1508,7 +1508,7 @@ fn closing_cancels_and_rejects_sidebar_drag(cx: &mut TestAppContext) {
     });
     fault.execute_batch("ROLLBACK").unwrap();
     window.run_until_parked();
-    runtime.shutdown(ControlPlaneCleanup::Succeeded).unwrap();
+    runtime.shutdown(SingleInstanceCleanup::Succeeded).unwrap();
 }
 
 #[gpui::test]
@@ -1559,7 +1559,7 @@ fn closing_cancels_and_rejects_split_drag(cx: &mut TestAppContext) {
     });
     fault.execute_batch("ROLLBACK").unwrap();
     window.run_until_parked();
-    runtime.shutdown(ControlPlaneCleanup::Succeeded).unwrap();
+    runtime.shutdown(SingleInstanceCleanup::Succeeded).unwrap();
 }
 
 #[gpui::test]
@@ -1571,7 +1571,7 @@ fn close_stopped_writer_keeps_window(cx: &mut TestAppContext) {
     let persistence =
         AppRootPersistence::load_with_previous_run(&paths, Some(runtime.client()), None);
     let (root, mut window, _) = open_root_with_persistence(cx, persistence);
-    runtime.shutdown(ControlPlaneCleanup::Succeeded).unwrap();
+    runtime.shutdown(SingleInstanceCleanup::Succeeded).unwrap();
     draw_frame(&mut window);
 
     let closed =
@@ -1612,7 +1612,7 @@ fn close_flush_reconciles_exited_generation(cx: &mut TestAppContext) {
     drop(root);
     cx.update(|_| {});
     weak.assert_released();
-    runtime.shutdown(ControlPlaneCleanup::Succeeded).unwrap();
+    runtime.shutdown(SingleInstanceCleanup::Succeeded).unwrap();
     let snapshot = WorkspaceDatabase::open(&paths)
         .unwrap()
         .load_project_snapshot()
@@ -1714,7 +1714,7 @@ fn application_exit_runs_hook_uninstall_before_final_flush(cx: &mut TestAppConte
         audit.contains("result=\"suspended\"") || audit.contains("result=suspended"),
         "{audit}"
     );
-    let _ = runtime.shutdown(ControlPlaneCleanup::Succeeded);
+    let _ = runtime.shutdown(SingleInstanceCleanup::Succeeded);
 }
 
 /// 自动保存决定只覆盖关闭集合内视图，布局外脏正文不得制造 UnexpectedDecision。

@@ -74,5 +74,5 @@ fn workspace_startup_advances_committed_project_close_through_writer() {
         .unwrap(),
         0
     );
-    runtime.shutdown(ControlPlaneCleanup::Succeeded).unwrap();
+    runtime.shutdown(SingleInstanceCleanup::Succeeded).unwrap();
 }

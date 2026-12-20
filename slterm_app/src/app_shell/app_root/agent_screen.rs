@@ -42,7 +42,7 @@ impl AppRoot {
             if self.agents.host(pane).is_none() {
                 continue;
             }
-            let Ok(receiver) = view.read(cx).runtime_text_snapshot() else {
+            let Ok(receiver) = view.read(cx).text_snapshot() else {
                 continue;
             };
             receivers.push((pane, receiver));

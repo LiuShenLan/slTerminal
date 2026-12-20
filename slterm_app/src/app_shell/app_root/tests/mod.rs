@@ -45,15 +45,6 @@ mod project_close_receipts;
 mod projects;
 mod relocation;
 mod render;
-mod runtime_agents;
-mod runtime_close;
-mod runtime_events;
-mod runtime_git;
-mod runtime_mutations;
-mod runtime_panel;
-mod runtime_parity;
-mod runtime_reads;
-mod runtime_snapshot;
 mod settings_degradation;
 mod settings_hooks_pending;
 mod settings_layout;
@@ -109,7 +100,7 @@ use slterm_workspace::{
 };
 
 use crate::app_shell::global_close::GlobalCloseClient;
-use crate::app_shell::{ControlPlaneCleanup, SltermShellEvent, WorkspaceWriterRuntime};
+use crate::app_shell::{SingleInstanceCleanup, SltermShellEvent, WorkspaceWriterRuntime};
 use crate::gpui_terminal::PaneId;
 use crate::gpui_terminal::session;
 use crate::gpui_terminal::view::{TerminalLaunch, TerminalView, TerminalViewEvent};
@@ -417,7 +408,6 @@ fn open_root_with_persistence_and_size_configured(
                 persistence,
                 global_close,
                 AppRootPorts {
-                    runtime_events: None,
                     windows: std::sync::Arc::new(
                         crate::platform::windows_integration::FakeWindowsIntegration::default(),
                     ),

@@ -4,7 +4,7 @@
 
 ## 决策与红线
 
-- **单一发布入口**：正式发布只走 `scripts/release.ps1 -Version <X.Y.Z>`，依次执行许可与随包运行时核验 → Runtime schema 合同 → 发布自测 → 共享构建 → Inno 安装器 → 便携 zip → 产物钉测试 → `verify-release` → 发布说明哈希同步，逐失败即停。原因：发布步骤必须同源、可复现、不可跳步。边界：正式路径禁止绕过共享构建；`-SkipBuild` 只能由 `release.ps1` 在完成共享构建后传给子脚本；`-AllowStale` 仅限脚本自测与发布彩排。
+- **单一发布入口**：正式发布只走 `scripts/release.ps1 -Version <X.Y.Z>`，依次执行许可与随包运行时核验 → 发布自测 → 共享构建 → Inno 安装器 → 便携 zip → 产物钉测试 → `verify-release` → 发布说明哈希同步，逐失败即停。原因：发布步骤必须同源、可复现、不可跳步。边界：正式路径禁止绕过共享构建；`-SkipBuild` 只能由 `release.ps1` 在完成共享构建后传给子脚本；`-AllowStale` 仅限脚本自测与发布彩排。
 - **共享构建与 feature 图**：`scripts/build-windows-product.ps1` 以隔离的 `CARGO_TARGET_DIR` 显式构建 `slterm` 与 `slterm-hook`；安装器与便携 zip 使用同一构建产物与同一 feature 图。原因：两个产物必须同代。边界：不得从已有 `target/` 或旧 `dist/` 复用产物。
 - **清单即合同**：包内文件集唯一真值源 = `build-windows-product.ps1` 的 `PackageEntries`；`package-release.ps1` 的 staging/zip 全等校验与 `installer.iss` 的 `[Files]` 必须同步，多一件少一件都红。原因：包内文件集是外部可见合同。边界：`package-release.tests.ps1 -SelfTest` 解析安装器 `[Files]`（含通配展开）并与共享清单做集合全等，新增/删除包内文件必须同时改两处并由自测拦截。
 - **新鲜度判据**：共享构建在构建前对 `SourceRoots` 登记的全部构建输入（源码、字体、i18n、hook 脚本、内嵌 schema、vendor 原生源与 ConPTY 二进制）按路径和内容生成摘要，成功后写入 `.build-stamp`；打包前重算比对，不一致即拒绝。缺构建戳的旧目录回退为二进制与最新输入的 mtime 比较。原因：按后缀猜测会漏掉非 `.rs` 资产；内容摘要可在重新执行共享构建后对齐，避免 mtime 假红。边界：新增 workspace 成员或构建输入必须登记 `SourceRoots`；mtime 仅是旧目录回退路径。

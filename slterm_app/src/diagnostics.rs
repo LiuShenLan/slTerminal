@@ -17,8 +17,6 @@ pub(crate) enum DiagnosticSection {
     Health,
     /// 脱敏后的应用日志尾部。
     AppLog,
-    /// 端点发现记录的非敏感元数据。
-    RuntimeDiscovery,
     /// 完整路径：只在用户显式选择时加入，属于敏感材料。
     FullPaths,
 }
@@ -29,7 +27,6 @@ impl DiagnosticSection {
             Self::Environment => "environment",
             Self::Health => "health",
             Self::AppLog => "app-log",
-            Self::RuntimeDiscovery => "runtime-discovery",
             Self::FullPaths => "full-paths",
         }
     }
@@ -47,7 +44,6 @@ pub(crate) enum DiagnosticDegradation {
     SettingsCorrupted,
     SettingsUnsupportedVersion,
     SettingsReadFailed,
-    ControlPlaneUnavailable,
 }
 
 impl DiagnosticDegradation {
@@ -83,11 +79,10 @@ impl DiagnosticDegradation {
             Self::SettingsCorrupted => "settings_corrupted",
             Self::SettingsUnsupportedVersion => "settings_unsupported_version",
             Self::SettingsReadFailed => "settings_read_failed",
-            Self::ControlPlaneUnavailable => "control_plane_unavailable",
         }
     }
 
-    /// 多来源并存时的最后错误优先级：关闭失败最高，控制面不可用最低。
+    /// 多来源并存时的最后错误优先级：关闭失败最高，设置读取失败最低。
     const fn priority(self) -> u8 {
         match self {
             Self::ApplicationClose(_) => 0,
@@ -99,15 +94,13 @@ impl DiagnosticDegradation {
             Self::SettingsCorrupted
             | Self::SettingsUnsupportedVersion
             | Self::SettingsReadFailed => 4,
-            Self::ControlPlaneUnavailable => 5,
         }
     }
 }
 
-/// 真实运行事实：控制面是否启动与全部已知降级来源。
+/// 真实运行事实：全部已知降级来源。
 #[derive(Clone, Debug, Default)]
 pub(crate) struct DiagnosticFacts {
-    pub(crate) control_plane_started: bool,
     pub(crate) degradations: Vec<DiagnosticDegradation>,
 }
 
@@ -119,7 +112,6 @@ pub(crate) struct DiagnosticSnapshot {
     pub(crate) arch: &'static str,
     pub(crate) direct_install: bool,
     pub(crate) externally_managed: bool,
-    pub(crate) runtime_available: bool,
     pub(crate) last_error_code: Option<String>,
     pub(crate) healthy: bool,
     pub(crate) generated_at_ms: u64,
@@ -143,7 +135,6 @@ impl DiagnosticSnapshot {
             arch: std::env::consts::ARCH,
             direct_install: !distribution.externally_managed(),
             externally_managed: distribution.externally_managed(),
-            runtime_available: facts.control_plane_started,
             last_error_code,
             healthy: facts.degradations.is_empty(),
             generated_at_ms,
@@ -208,19 +199,6 @@ impl DiagnosticReport {
     pub(crate) fn push_event(&mut self, line: &str) {
         self.push_section(DiagnosticSection::AppLog);
         self.logs.push(redact(line));
-    }
-
-    /// 真实发现记录只贡献非敏感元数据；无记录时不声明该类别。
-    pub(crate) fn with_runtime_discovery(
-        mut self,
-        record: &slterm_runtime_protocol::DiscoveryRecord,
-    ) -> Self {
-        self.push_section(DiagnosticSection::RuntimeDiscovery);
-        self.push_event(&format!(
-            "runtime endpoint {} protocol={} run={} created_at_ms={}",
-            record.endpoint, record.protocol_version, record.run_id, record.process_created_at_ms
-        ));
-        self
     }
 
     /// 复制预览与导出共用同一 DTO：`to_json` 是唯一序列化出口。
@@ -298,7 +276,7 @@ pub(crate) fn redact(line: &str) -> String {
         .filter_map(|(needle, keep)| lower.find(needle).map(|index| (index, keep)))
         .min_by_key(|(index, _)| *index)
         .unwrap_or((rest.len(), 0));
-        // 裸 Runtime 凭据形态：恰好 64 位小写 hex，无键名前缀。
+        // 裸凭据形态：恰好 64 位小写 hex，无键名前缀。
         if let Some((start, end)) = hex_token
             && start < index
         {
@@ -424,40 +402,32 @@ mod diagnostics_tests {
             arch: "x86_64",
             direct_install: true,
             externally_managed: false,
-            runtime_available: true,
             last_error_code: None,
             healthy: true,
             generated_at_ms: 1,
         }
     }
 
-    /// 锚：端点、设置、备份和诊断不含 Runtime token。
+    /// 锚：端点、设置、备份和诊断不含裸凭据值。
     #[test]
-    fn runtime_token_absent_from_materials() {
-        // Runtime 凭据真实形态是 64 位小写 hex，不带 `sk-` 前缀。
+    fn credential_shape_absent_from_materials() {
+        // 凭据真实形态是 64 位小写 hex，不带 `sk-` 前缀。
         let token = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
         assert_eq!(token.len(), 64);
         let mut report = DiagnosticReport::new(snapshot());
-        report.push_event(&format!("runtime handshake accepted for token={token}"));
+        report.push_event(&format!("handshake accepted for token={token}"));
         report.push_event(&format!("Authorization: Bearer {token}"));
         report.push_event(&format!("credential {token} stored"));
 
         let exported = report.to_json();
-        assert!(!exported.contains(token), "导出材料不得含 Runtime token");
+        assert!(!exported.contains(token), "导出材料不得含凭据值");
         assert!(exported.contains("[redacted]"));
         // 复制预览与导出共用同一 DTO：预览正文即导出正文。
         assert_eq!(report.to_json(), exported);
 
         // 类别只允许白名单标签。
         assert!(report.sections.iter().all(|section| {
-            [
-                "environment",
-                "health",
-                "app-log",
-                "runtime-discovery",
-                "full-paths",
-            ]
-            .contains(section)
+            ["environment", "health", "app-log", "full-paths"].contains(section)
         }));
     }
 
@@ -465,14 +435,12 @@ mod diagnostics_tests {
     #[test]
     fn health_is_derived_from_real_facts() {
         let healthy = DiagnosticSnapshot::current(DiagnosticFacts {
-            control_plane_started: true,
             degradations: Vec::new(),
         });
         assert!(healthy.healthy);
         assert_eq!(healthy.last_error_code, None);
 
         let unhealthy = DiagnosticSnapshot::current(DiagnosticFacts {
-            control_plane_started: true,
             degradations: vec![
                 DiagnosticDegradation::SettingsCorrupted,
                 DiagnosticDegradation::ApplicationClose(slterm_workspace::CloseStage::Save),
@@ -487,28 +455,6 @@ mod diagnostics_tests {
     }
 
     /// 发现记录只贡献非敏感元数据；无记录时不声明该类别。
-    #[test]
-    fn runtime_discovery_materials_carry_no_token() {
-        let record = slterm_runtime_protocol::DiscoveryRecord {
-            protocol_version: 2,
-            endpoint: "127.0.0.1:54321".parse().unwrap(),
-            run_id: "018f2f7c-stream".to_owned(),
-            process_id: 123,
-            process_created_at_ms: 456,
-        };
-        let report = DiagnosticReport::new(snapshot()).with_runtime_discovery(&record);
-        assert!(report.sections.contains(&"runtime-discovery"));
-        let json = report.to_json();
-        assert!(json.contains("54321"));
-        assert!(json.contains("018f2f7c-stream"));
-        assert!(!json.contains("sk-"));
-        assert!(!json.contains("runtime_token"));
-
-        let bare = DiagnosticReport::new(snapshot());
-        assert!(!bare.sections.contains(&"runtime-discovery"));
-        assert!(!bare.to_json().contains("runtime endpoint"));
-    }
-
     /// 脱敏覆盖常见凭据形态，不破坏普通文本。
     #[test]
     fn redaction_covers_credential_shapes() {
@@ -561,10 +507,6 @@ mod diagnostics_tests {
         assert!(labels.contains(&"environment"));
         assert!(labels.contains(&"health"));
         assert!(labels.contains(&"app-log"));
-        assert!(
-            !labels.contains(&"runtime-discovery"),
-            "没有真实发现记录时不得声明该类别"
-        );
     }
 
     /// 日志尾部只保留最后 N 行。

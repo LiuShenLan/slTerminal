@@ -19,9 +19,7 @@ pub(crate) mod session_pump;
 pub(crate) mod shell_line;
 pub(crate) mod view;
 
-pub(crate) use view::restore::{
-    AgentCommandCompletion, AgentCommandOutcome, AgentCommandQueueOutcome,
-};
+pub(crate) use view::restore::AgentCommandQueueOutcome;
 
 use gpui::{App, KeyBinding};
 

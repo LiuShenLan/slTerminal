@@ -1441,12 +1441,5 @@
     "loading": "正在收集可清理项…",
     "running": "正在清理…",
     "empty": "没有可清理项。"
-  },
-  "runtime": {
-    "title": "Runtime API",
-    "available": "可用",
-    "unavailable": "不可用",
-    "endpoint": "端点：{endpoint}",
-    "no_endpoint": "未发布端点"
   }
 }

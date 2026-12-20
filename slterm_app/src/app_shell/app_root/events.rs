@@ -4,32 +4,30 @@ use std::time::Duration;
 
 use gpui::{App, Context, Window};
 use slterm_path::CanonicalPath;
-use slterm_runtime_protocol::{DomainErrorCode, HandoverParams, HandoverResponse, JsonRpcError};
-use slterm_workspace::ProjectCommandError;
 
 use super::AppRoot;
-use super::command_registry::{CommandId, CommandParameters, CommandSource, CommandTarget};
 use super::commands::AppRootError;
 use super::focus_manager::FocusError;
 use super::task_service::CancellationToken;
 use crate::app_shell::markdown::link::MarkdownLinkFailure;
-use crate::app_shell::{SltermShellEvent, documents::DocumentOpenError, handover_error};
+use crate::app_shell::{SltermShellEvent, documents::DocumentOpenError};
+use crate::single_instance::{HandoverFailure, HandoverIntent};
+
+type HandoverCompletion = std::sync::mpsc::SyncSender<Result<(), HandoverFailure>>;
 
 /// 窗口或实体先行销毁时，也必须为未结算 handover 返回 Closing。
 struct HandoverCompletionGuard {
-    completion: Option<std::sync::mpsc::SyncSender<Result<HandoverResponse, JsonRpcError>>>,
+    completion: Option<HandoverCompletion>,
 }
 
 impl HandoverCompletionGuard {
-    fn new(
-        completion: std::sync::mpsc::SyncSender<Result<HandoverResponse, JsonRpcError>>,
-    ) -> Self {
+    fn new(completion: HandoverCompletion) -> Self {
         Self {
             completion: Some(completion),
         }
     }
 
-    fn send(mut self, response: Result<HandoverResponse, JsonRpcError>) {
+    fn send(mut self, response: Result<(), HandoverFailure>) {
         if let Some(completion) = self.completion.take() {
             let _ = completion.try_send(response);
         }
@@ -39,7 +37,7 @@ impl HandoverCompletionGuard {
 impl Drop for HandoverCompletionGuard {
     fn drop(&mut self) {
         if let Some(completion) = self.completion.take() {
-            let _ = completion.try_send(Err(closing_handover_error()));
+            let _ = completion.try_send(Err(closing_handover_failure()));
         }
     }
 }
@@ -78,75 +76,18 @@ impl AppRoot {
                                         // 关闭后不再消费领域事件，但同批 handover 必须得到
                                         // 结构化 Closing，不能只让调用方观察发送端断连。
                                         for event in events {
-                                            match event {
-                                                SltermShellEvent::Handover {
-                                                    completion, ..
-                                                } => {
-                                                    let _ = completion
-                                                        .try_send(Err(closing_handover_error()));
-                                                }
-                                                SltermShellEvent::RuntimeSnapshot {
-                                                    completion,
-                                                } => {
-                                                    let _ = completion
-                                                        .try_send(Err(closing_snapshot_error()));
-                                                }
-                                                SltermShellEvent::RuntimeMutation {
-                                                    completion,
-                                                    ..
-                                                } => {
-                                                    let _ = completion
-                                                        .try_send(Err(closing_snapshot_error()));
-                                                }
-                                                SltermShellEvent::RuntimeRead {
-                                                    completion,
-                                                    ..
-                                                } => {
-                                                    let _ = completion
-                                                        .try_send(Err(closing_snapshot_error()));
-                                                }
-                                                SltermShellEvent::RuntimeWait {
-                                                    completion,
-                                                    ..
-                                                } => {
-                                                    let _ = completion
-                                                        .try_send(Err(closing_snapshot_error()));
-                                                }
-                                                SltermShellEvent::RuntimeAgents { completion } => {
-                                                    let _ = completion
-                                                        .try_send(Err(closing_snapshot_error()));
-                                                }
-                                                SltermShellEvent::RuntimeGitStatus {
-                                                    completion,
-                                                    ..
-                                                } => {
-                                                    let _ = completion
-                                                        .try_send(Err(closing_snapshot_error()));
-                                                }
-                                                SltermShellEvent::RuntimeGitDiff {
-                                                    completion,
-                                                    ..
-                                                } => {
-                                                    let _ = completion
-                                                        .try_send(Err(closing_snapshot_error()));
-                                                }
-                                                SltermShellEvent::RuntimeGitOpen {
-                                                    completion,
-                                                    ..
-                                                } => {
-                                                    let _ = completion
-                                                        .try_send(Err(closing_snapshot_error()));
-                                                }
-                                                _ => {}
+                                            if let SltermShellEvent::Handover {
+                                                completion, ..
+                                            } = event
+                                            {
+                                                let _ = completion
+                                                    .try_send(Err(closing_handover_failure()));
                                             }
                                         }
                                         break;
                                     }
                                 }
-                                if root.close_completed {
-                                    root.fail_pending_snapshot_replies();
-                                } else {
-                                    root.poll_snapshot_replies(cx);
+                                if !root.close_completed {
                                     root.poll_startup_close_advance(cx);
                                     root.poll_close_failure(window, cx);
                                     root.poll_force_exit(window, cx);
@@ -306,25 +247,25 @@ impl AppRoot {
                 notify_workspace_recovered(notice, cx);
                 cx.notify();
             }
-            SltermShellEvent::Handover { params, completion } => {
+            SltermShellEvent::Handover { intent, completion } => {
                 let response = if self.close_in_progress
                     || self.application_close.is_some()
                     || self.close_completed
                 {
-                    Err(closing_handover_error())
+                    Err(closing_handover_failure())
                 } else {
-                    match params {
-                        HandoverParams::Focus => {
+                    match intent {
+                        HandoverIntent::Focus => {
                             crate::windowing::focus::focus_window(window);
                             cx.notify();
-                            Ok(HandoverResponse::accepted())
+                            Ok(())
                         }
-                        HandoverParams::OpenProject { project_root } => {
+                        HandoverIntent::OpenProject { project_root } => {
                             let path = match CanonicalPath::new(project_root) {
                                 Ok(path) => path,
                                 Err(_) => {
                                     let _ =
-                                        completion.try_send(Err(invalid_open_project_request()));
+                                        completion.try_send(Err(HandoverFailure::InvalidRequest));
                                     return;
                                 }
                             };
@@ -340,80 +281,15 @@ impl AppRoot {
                                             if let Some(window) = window {
                                                 crate::windowing::focus::focus_window(window);
                                                 cx.notify();
-                                                Ok(HandoverResponse::accepted())
+                                                Ok(())
                                             } else {
-                                                Err(closing_handover_error())
+                                                Err(closing_handover_failure())
                                             }
                                         }
-                                        Err(error) => Err(open_project_handover_error(error)),
+                                        Err(error) => Err(open_project_handover_failure(error)),
                                     };
                                     asynchronous_completion.send(response);
                                 },
-                            );
-                            return;
-                        }
-                        HandoverParams::NewTerminal { project_root, cwd } => {
-                            let created = parse_new_terminal_paths(project_root, cwd).and_then(
-                                |(project_root, cwd)| {
-                                    let shell = self.shell.clone();
-                                    self.execute_command(
-                                        CommandId::NewTerminal,
-                                        CommandSource::Application,
-                                        CommandTarget::Focused,
-                                        Some(CommandParameters::NewTerminal {
-                                            shell,
-                                            project_root,
-                                            cwd,
-                                        }),
-                                        window,
-                                        cx,
-                                    )
-                                    .map(|_| ())
-                                    .map_err(new_terminal_handover_error)
-                                },
-                            );
-                            match created {
-                                Ok(()) => {
-                                    crate::windowing::focus::focus_window(window);
-                                    cx.notify();
-                                    Ok(HandoverResponse::accepted())
-                                }
-                                Err(error) => Err(error),
-                            }
-                        }
-                        HandoverParams::OpenFile { path } => {
-                            let path = match CanonicalPath::new(path) {
-                                Ok(path) => path,
-                                Err(_) => {
-                                    let _ = completion.try_send(Err(invalid_open_file_request()));
-                                    return;
-                                }
-                            };
-                            let request = match self.prepare_document_handover(path, window, cx) {
-                                Ok(request) => request,
-                                Err(error) => {
-                                    let _ =
-                                        completion.try_send(Err(open_file_handover_error(error)));
-                                    return;
-                                }
-                            };
-                            let asynchronous_completion =
-                                HandoverCompletionGuard::new(completion.clone());
-                            self.queue_document_open(
-                                request,
-                                Some(Box::new(move |result, window, cx| {
-                                    let response = match result {
-                                        Ok(()) => {
-                                            crate::windowing::focus::focus_window(window);
-                                            cx.notify();
-                                            Ok(HandoverResponse::accepted())
-                                        }
-                                        Err(error) => Err(open_file_handover_error(error)),
-                                    };
-                                    asynchronous_completion.send(response);
-                                })),
-                                window,
-                                cx,
                             );
                             return;
                         }
@@ -421,118 +297,6 @@ impl AppRoot {
                 };
                 // 回执接收端可能已超时退出；非阻塞发送失败只结束本次答复。
                 let _ = completion.try_send(response);
-            }
-            SltermShellEvent::RuntimeSnapshot { completion } => {
-                let result = if self.close_in_progress
-                    || self.application_close.is_some()
-                    || self.close_completed
-                {
-                    Err(closing_snapshot_error())
-                } else {
-                    self.runtime_snapshot_resources()
-                };
-                let _ = completion.try_send(result);
-            }
-            SltermShellEvent::RuntimeMutation {
-                mutation,
-                completion,
-            } => match self.handle_runtime_mutation(mutation, &completion, window, cx) {
-                super::runtime_snapshot::RuntimeMutationDispatch::Reply(reply) => {
-                    let _ = completion.try_send(reply);
-                }
-                super::runtime_snapshot::RuntimeMutationDispatch::Deferred => {}
-            },
-            SltermShellEvent::RuntimeRead {
-                terminal_id,
-                generation,
-                agent_id,
-                completion,
-            } => {
-                let result = if self.close_in_progress
-                    || self.application_close.is_some()
-                    || self.close_completed
-                {
-                    Err(closing_snapshot_error())
-                } else {
-                    self.handle_runtime_read(terminal_id, generation, agent_id.as_deref(), cx)
-                };
-                let _ = completion.try_send(result);
-            }
-            SltermShellEvent::RuntimeWait {
-                terminal_id,
-                generation,
-                agent_id,
-                completion,
-            } => {
-                let result = if self.close_in_progress
-                    || self.application_close.is_some()
-                    || self.close_completed
-                {
-                    Err(closing_snapshot_error())
-                } else {
-                    self.handle_runtime_wait(terminal_id, generation, agent_id.as_deref(), cx)
-                };
-                let _ = completion.try_send(result);
-            }
-            SltermShellEvent::RuntimeAgents { completion } => {
-                let result = if self.close_in_progress
-                    || self.application_close.is_some()
-                    || self.close_completed
-                {
-                    Err(closing_snapshot_error())
-                } else {
-                    self.runtime_agents(cx)
-                };
-                let _ = completion.try_send(result);
-            }
-            SltermShellEvent::RuntimeGitStatus {
-                project_id,
-                completion,
-            } => {
-                let result = if self.close_in_progress
-                    || self.application_close.is_some()
-                    || self.close_completed
-                {
-                    Err(closing_snapshot_error())
-                } else {
-                    self.runtime_git_target(project_id)
-                };
-                let _ = completion.try_send(result);
-            }
-            SltermShellEvent::RuntimeGitDiff {
-                project_id,
-                path,
-                completion,
-            } => {
-                let result = if self.close_in_progress
-                    || self.application_close.is_some()
-                    || self.close_completed
-                {
-                    Err(closing_snapshot_error())
-                } else {
-                    self.runtime_git_diff_target(project_id, path)
-                };
-                let _ = completion.try_send(result);
-            }
-            SltermShellEvent::RuntimeGitOpen {
-                project_id,
-                binding,
-                path,
-                kind,
-                completion,
-            } => {
-                let result =
-                    self.handle_runtime_git_open(project_id, binding, path, kind, window, cx);
-                let _ = completion.try_send(result);
-            }
-            SltermShellEvent::RuntimeGitRefresh { project_id } => {
-                // Git 写已完成；只刷新同一项目的 Commit 视图，其他视图由 watcher 刷新。
-                if !(self.close_in_progress
-                    || self.application_close.is_some()
-                    || self.close_completed)
-                {
-                    self.refresh_commit_view_for_project(project_id, window, cx);
-                }
             }
             SltermShellEvent::OpenDirectories(paths) => {
                 for path in paths {
@@ -557,103 +321,18 @@ impl AppRoot {
     }
 }
 
-fn parse_new_terminal_paths(
-    project_root: Option<String>,
-    cwd: Option<String>,
-) -> Result<(Option<CanonicalPath>, Option<CanonicalPath>), JsonRpcError> {
-    let project_root = project_root
-        .map(CanonicalPath::new)
-        .transpose()
-        .map_err(|_| invalid_new_terminal_request())?;
-    let cwd = cwd
-        .map(CanonicalPath::new)
-        .transpose()
-        .map_err(|_| invalid_new_terminal_request())?;
-    Ok((project_root, cwd))
-}
-
-fn invalid_new_terminal_request() -> JsonRpcError {
-    handover_error(
-        DomainErrorCode::InvalidRequest,
-        -32000,
-        "invalid new terminal path",
-    )
-}
-
-fn new_terminal_handover_error(error: AppRootError) -> JsonRpcError {
+fn open_project_handover_failure(error: AppRootError) -> HandoverFailure {
     match error {
-        AppRootError::Closing => closing_handover_error(),
-        AppRootError::Focus(FocusError::ModalActive)
-        | AppRootError::NewTerminalTargetUnauthorized
-        | AppRootError::Project(ProjectCommandError::TerminalCwdOutsideProject) => handover_error(
-            DomainErrorCode::Unauthorized,
-            -32002,
-            "new terminal is not authorized",
-        ),
-        _ => handover_error(
-            DomainErrorCode::NotReady,
-            -32001,
-            "new terminal is not ready",
-        ),
+        AppRootError::Closing => closing_handover_failure(),
+        AppRootError::Focus(FocusError::ModalActive) => HandoverFailure::Unauthorized,
+        _ => HandoverFailure::NotReady,
     }
 }
 
-fn invalid_open_project_request() -> JsonRpcError {
-    handover_error(
-        DomainErrorCode::InvalidRequest,
-        -32000,
-        "invalid project root",
-    )
+fn closing_handover_failure() -> HandoverFailure {
+    HandoverFailure::Closing
 }
 
-fn open_project_handover_error(error: AppRootError) -> JsonRpcError {
-    match error {
-        AppRootError::Closing => closing_handover_error(),
-        AppRootError::Focus(FocusError::ModalActive) => handover_error(
-            DomainErrorCode::Unauthorized,
-            -32002,
-            "project activation is not authorized",
-        ),
-        _ => handover_error(
-            DomainErrorCode::NotReady,
-            -32001,
-            "open project is not ready",
-        ),
-    }
-}
-
-fn invalid_open_file_request() -> JsonRpcError {
-    handover_error(DomainErrorCode::InvalidRequest, -32000, "invalid file path")
-}
-
-pub(super) fn open_file_handover_error(error: AppRootError) -> JsonRpcError {
-    match error {
-        AppRootError::Closing => closing_handover_error(),
-        AppRootError::Focus(FocusError::ModalActive)
-        | AppRootError::OpenFileTargetUnauthorized
-        | AppRootError::DocumentOpen(DocumentOpenError::Unauthorized) => handover_error(
-            DomainErrorCode::Unauthorized,
-            -32002,
-            "open file is not authorized",
-        ),
-        AppRootError::DocumentOpen(DocumentOpenError::Io(error))
-            if error.kind() == std::io::ErrorKind::InvalidInput =>
-        {
-            invalid_open_file_request()
-        }
-        _ => handover_error(DomainErrorCode::NotReady, -32001, "open file is not ready"),
-    }
-}
-
-fn closing_handover_error() -> JsonRpcError {
-    handover_error(DomainErrorCode::Closing, -32004, "closing")
-}
-
-fn closing_snapshot_error() -> JsonRpcError {
-    handover_error(DomainErrorCode::Closing, -32004, "closing")
-}
-
-/// Markdown 链接未打开时给出封闭原因；不携带 URL、路径或系统错误正文。
 pub(crate) fn notify_markdown_link_failure(failure: MarkdownLinkFailure, cx: &mut App) {
     use crate::i18n::Message;
     let language = cx.global::<crate::app_shell::config::Settings>().language;
@@ -1843,52 +1522,6 @@ mod document_save_notice_tests {
 }
 
 #[cfg(test)]
-mod open_file_handover_error_tests {
-    use super::*;
-
-    fn open_io_error(kind: std::io::ErrorKind, message: &'static str) -> AppRootError {
-        AppRootError::DocumentOpen(DocumentOpenError::Io(std::io::Error::new(kind, message)))
-    }
-
-    #[test]
-    fn open_file_errors_preserve_protocol_boundary_without_paths() {
-        let private_path = "D:/private/project/file.txt";
-        let cases = [
-            (AppRootError::Closing, DomainErrorCode::Closing),
-            (
-                AppRootError::Focus(FocusError::ModalActive),
-                DomainErrorCode::Unauthorized,
-            ),
-            (
-                AppRootError::OpenFileTargetUnauthorized,
-                DomainErrorCode::Unauthorized,
-            ),
-            (
-                AppRootError::DocumentOpen(DocumentOpenError::Unauthorized),
-                DomainErrorCode::Unauthorized,
-            ),
-            (
-                open_io_error(std::io::ErrorKind::PermissionDenied, private_path),
-                DomainErrorCode::NotReady,
-            ),
-            (
-                open_io_error(std::io::ErrorKind::InvalidInput, private_path),
-                DomainErrorCode::InvalidRequest,
-            ),
-            (
-                open_io_error(std::io::ErrorKind::NotFound, private_path),
-                DomainErrorCode::NotReady,
-            ),
-        ];
-        for (error, expected) in cases {
-            let error = open_file_handover_error(error);
-            assert_eq!(error.data.unwrap().code, expected);
-            assert!(!error.message.contains(private_path));
-        }
-    }
-}
-
-#[cfg(test)]
 mod handover_completion_guard_tests {
     use super::*;
 
@@ -1896,19 +1529,17 @@ mod handover_completion_guard_tests {
     fn dropping_unsettled_guard_returns_closing_without_a_window() {
         let (completion, response) = std::sync::mpsc::sync_channel(1);
         drop(HandoverCompletionGuard::new(completion));
-        let error = response.try_recv().unwrap().unwrap_err();
-        assert_eq!(error.code, -32004);
         assert_eq!(
-            error.data.map(|data| data.code),
-            Some(DomainErrorCode::Closing)
+            response.try_recv().unwrap().unwrap_err(),
+            HandoverFailure::Closing
         );
     }
 
     #[test]
     fn completed_guard_does_not_send_a_second_response() {
         let (completion, response) = std::sync::mpsc::sync_channel(1);
-        HandoverCompletionGuard::new(completion).send(Ok(HandoverResponse::accepted()));
-        assert!(response.try_recv().unwrap().unwrap().is_accepted());
+        HandoverCompletionGuard::new(completion).send(Ok(()));
+        assert!(response.try_recv().unwrap().is_ok());
         assert!(response.try_recv().is_err());
     }
 }

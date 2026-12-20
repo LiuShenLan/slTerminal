@@ -30,7 +30,6 @@ pub(super) fn open_root_with_windows(
                     persistence,
                     None,
                     AppRootPorts {
-                        runtime_events: None,
                         windows,
                         hooks_exit: None,
                     },

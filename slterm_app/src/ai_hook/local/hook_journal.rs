@@ -139,7 +139,6 @@ impl HookJournal {
             }
         };
         let registration = JournalRegistration {
-            operation_id: None,
             journal_id: journal_id.clone(),
             kind: kind.to_owned(),
             store_epoch: port.store_epoch.clone(),
@@ -583,7 +582,6 @@ mod tests {
             })
             .collect();
         JournalRegistration {
-            operation_id: None,
             journal_id: journal_id.to_owned(),
             kind: kind.to_owned(),
             store_epoch: EPOCH.to_owned(),

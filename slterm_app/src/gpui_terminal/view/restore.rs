@@ -9,16 +9,6 @@ use crate::app_shell::app_root::navigation::{
 };
 use crate::app_shell::config::Settings;
 
-/// 显式 Agent 命令的注入结局；取消或销毁不属于两者，回执方按结果不明处理。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum AgentCommandOutcome {
-    Injected,
-    Failed,
-}
-
-/// 只回传成功或失败；丢弃回调表示无法证明注入结果。
-pub(crate) type AgentCommandCompletion = Box<dyn FnOnce(AgentCommandOutcome) + Send>;
-
 /// 恢复命令的排队结论：只表达任务已接管，不等于真实注入成功。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum AgentCommandQueueOutcome {
@@ -28,7 +18,6 @@ pub(crate) enum AgentCommandQueueOutcome {
 
 pub(crate) struct PendingResume {
     pub(super) command: String,
-    completion: Option<AgentCommandCompletion>,
     /// 丢弃即取消；提示符提前就绪时不保留迟到写入。
     _timeout: gpui::Task<()>,
 }
@@ -55,26 +44,18 @@ impl TerminalView {
         let Some(command) = agent.and_then(AgentSession::resume_command) else {
             return;
         };
-        let _ = self.schedule_agent_command(command, None, cx);
+        let _ = self.schedule_agent_command(command, cx);
     }
 
-    /// 显式 Agent 启动／恢复／分支注入：不读 `resume_ai`，提示符或超时后只执行一次。
-    ///
-    /// 命令必须由 AgentCatalog 构造并校验；退出、关闭、重连替换与 View
-    /// 销毁都会取消待注入任务，迟到回执不补写。显式调用方经 completion
-    /// 等待真实注入落定；恢复调用不需要回执。
+    /// 历史恢复与重连的 Agent 命令注入：命令必须由 AgentCatalog 构造并校验；
+    /// 在真实提示符或超时后只执行一次，退出、关闭、重连替换与 View 销毁取消待注入任务。
     pub(crate) fn schedule_agent_command(
         &mut self,
         command: String,
-        completion: Option<AgentCommandCompletion>,
         cx: &mut Context<'_, Self>,
     ) -> AgentCommandQueueOutcome {
-        // 被替换的旧回执不再兑现，等待方按结果不明处理。
         self.pending_resume = None;
         if self.exited.is_some() {
-            if let Some(completion) = completion {
-                completion(AgentCommandOutcome::Failed);
-            }
             return AgentCommandQueueOutcome::Unavailable;
         }
         let delay = restore_injection_timeout(restore_shell_from_program(
@@ -92,7 +73,6 @@ impl TerminalView {
         });
         self.pending_resume = Some(PendingResume {
             command,
-            completion,
             _timeout: timeout,
         });
         self.inject_agent_resume_if_ready();
@@ -114,15 +94,8 @@ impl TerminalView {
         let Some(pending) = self.pending_resume.take() else {
             return;
         };
-        let PendingResume {
-            command,
-            mut completion,
-            _timeout,
-        } = pending;
+        let PendingResume { command, _timeout } = pending;
         if self.exited.is_some() {
-            if let Some(completion) = completion.take() {
-                completion(AgentCommandOutcome::Failed);
-            }
             return;
         }
         let mut command = command.into_bytes();
@@ -136,13 +109,6 @@ impl TerminalView {
             // 不携带命令正文；本代次已消费，不以自动重试制造重复执行。
             // 单次发送失败是瞬态提示，不替换终端画面。
             self.notice = Some("Agent 会话恢复注入失败".to_owned());
-        }
-        if let Some(completion) = completion.take() {
-            completion(if sent {
-                AgentCommandOutcome::Injected
-            } else {
-                AgentCommandOutcome::Failed
-            });
         }
     }
 }
@@ -185,56 +151,5 @@ mod tests {
                 Duration::from_secs(10)
             );
         }
-    }
-
-    /// 显式 Agent 注入没有可用 worker 时必须回报失败，而不是静默丢回执。
-    #[cfg(feature = "gpui-test-support")]
-    #[gpui::test]
-    fn explicit_agent_injection_reports_failure_without_a_worker(cx: &mut gpui::TestAppContext) {
-        use std::sync::mpsc;
-
-        cx.update(|cx| {
-            gpui_component::init(cx);
-            crate::gpui_terminal::init(cx);
-            cx.set_global(Settings::default());
-            crate::app_shell::theme::apply_dark_theme(cx);
-        });
-        let (terminal, window) = cx.add_window_view(|window, cx| {
-            TerminalView::restore_error(
-                crate::gpui_terminal::PaneId(1),
-                (80, 24),
-                crate::gpui_terminal::view::TerminalLaunch::Local {
-                    cwd: None,
-                    shell: Some(slterm_terminal::tty::Shell::new(
-                        "slterm-test-missing-shell-executable".into(),
-                        Vec::new(),
-                    )),
-                    shell_name: None,
-                    explicit_command: false,
-                },
-                "测试禁用真实 PTY".to_owned(),
-                window,
-                cx,
-            )
-        });
-        let (outcome_tx, outcome_rx) = mpsc::sync_channel(1);
-        window.update(|_window, cx| {
-            terminal.update(cx, |view, cx| {
-                view.schedule_agent_command(
-                    "agent".to_owned(),
-                    Some(Box::new(move |outcome| {
-                        let _ = outcome_tx.try_send(outcome);
-                    })),
-                    cx,
-                );
-            });
-        });
-        window.executor().advance_clock(Duration::from_secs(11));
-        window.run_until_parked();
-
-        assert_eq!(
-            outcome_rx.try_recv().expect("注入必须回报结局"),
-            AgentCommandOutcome::Failed
-        );
     }
 }

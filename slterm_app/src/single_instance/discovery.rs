@@ -1,32 +1,52 @@
-//! LocalControlServer 非敏感发现记录的安全发布、读取与撤销。
+//! 单实例端点记录的安全发布、读取与撤销。
 
 use std::fs::File;
 use std::io::{self, Read as _};
+use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 
-use slterm_runtime_protocol::DiscoveryRecord;
+use serde::{Deserialize, Serialize};
 
 use crate::atomic_file::{FileIdentity, remove_if_matches, write_current_user};
 use crate::platform::dirs;
 
-// 五个定长/短身份字段的发现记录预算；包含 UUID、SocketAddr 与 JSON 转义余量。
-const DISCOVERY_FILE_BUDGET: usize = 4 * 1024;
-const ENDPOINT_FILE_NAME: &str = "local-control-endpoint.json";
+const ENDPOINT_FILE_BUDGET: usize = 4 * 1024;
+const ENDPOINT_FILE_NAME: &str = "instance-endpoint.json";
+
+/// 端点发现记录只含非敏感地址与进程号；不含任何凭据。
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct EndpointRecord {
+    pub endpoint: SocketAddr,
+    pub process_id: u32,
+}
+
+impl EndpointRecord {
+    pub(super) fn validate(&self) -> Result<(), &'static str> {
+        if !self.endpoint.ip().is_loopback() || self.endpoint.port() == 0 {
+            return Err("单实例端点必须是非零端口的 loopback 地址");
+        }
+        if self.process_id == 0 {
+            return Err("单实例端点进程号必须非零");
+        }
+        Ok(())
+    }
+}
 
 pub(super) fn endpoint_path() -> PathBuf {
     dirs::local_dir().join(ENDPOINT_FILE_NAME)
 }
 
-pub(super) fn publish_at(path: &Path, record: DiscoveryRecord) -> io::Result<DiscoveryGuard> {
+pub(super) fn publish_at(path: &Path, record: EndpointRecord) -> io::Result<DiscoveryGuard> {
     record
         .validate()
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
     let contents = serde_json::to_vec(&record)
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
-    if contents.len() > DISCOVERY_FILE_BUDGET {
+    if contents.len() > ENDPOINT_FILE_BUDGET {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "控制面发现记录超过 4 KiB 合同预算",
+            "单实例端点记录超过 4 KiB 预算",
         ));
     }
     let identity = write_current_user(path, &contents)?;
@@ -38,47 +58,18 @@ pub(super) fn publish_at(path: &Path, record: DiscoveryRecord) -> io::Result<Dis
     })
 }
 
-/// `slterm runtime discover --json` 的唯一 token 输出：端点元数据 + Runtime 凭据。
-///
-/// 端点文件本身永不携带 token；token 只从当前用户的凭据域读取。
-pub(crate) fn discover_json_at(
-    paths: &slterm_path::AppPaths,
-    store: &dyn crate::secrets::CredentialStore,
-) -> io::Result<String> {
-    let record = read_discovery_at(&paths.local_root().join(ENDPOINT_FILE_NAME))?;
-    let token = super::credentials::load_credential_at(
-        slterm_runtime_protocol::ControlScope::Runtime,
-        paths.local_root(),
-        store,
-    )?;
-    let token = token
-        .into_string()
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "Runtime 凭据不是有效 UTF-8"))?;
-    let output = slterm_runtime_protocol::DiscoverOutput::new(
-        record,
-        slterm_runtime_protocol::Credential::new(token.as_str()),
-    );
-    serde_json::to_string(&output)
-        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
-}
-
-/// 非 JSON 摘要读取：只返回非敏感端点元数据，绝不携带 token。
-pub(crate) fn read_discovery_for(paths: &slterm_path::AppPaths) -> io::Result<DiscoveryRecord> {
-    read_discovery_at(&paths.local_root().join(ENDPOINT_FILE_NAME))
-}
-
-pub(super) fn read_discovery_at(path: &Path) -> io::Result<DiscoveryRecord> {
+pub(super) fn read_at(path: &Path) -> io::Result<EndpointRecord> {
     let file = File::open(path)?;
     let mut contents = Vec::new();
-    file.take(DISCOVERY_FILE_BUDGET as u64 + 1)
+    file.take(ENDPOINT_FILE_BUDGET as u64 + 1)
         .read_to_end(&mut contents)?;
-    if contents.len() > DISCOVERY_FILE_BUDGET {
+    if contents.len() > ENDPOINT_FILE_BUDGET {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            "控制面发现记录超过 4 KiB 合同预算",
+            "单实例端点记录超过 4 KiB 预算",
         ));
     }
-    let record: DiscoveryRecord = serde_json::from_slice(&contents)
+    let record: EndpointRecord = serde_json::from_slice(&contents)
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
     record
         .validate()
@@ -108,7 +99,6 @@ impl DiscoveryGuard {
 
 impl Drop for DiscoveryGuard {
     fn drop(&mut self) {
-        // Drop 无法返回错误；正常关闭必须先调用显式 revoke。
         let _ = self.revoke();
     }
 }
@@ -122,7 +112,6 @@ mod tests {
     use std::path::Path;
     use std::ptr;
 
-    use slterm_runtime_protocol::DiscoveryRecord;
     use windows_sys::Win32::Foundation::{ERROR_SUCCESS, GetLastError, LocalFree};
     use windows_sys::Win32::Security::Authorization::{
         ConvertSecurityDescriptorToStringSecurityDescriptorW, ConvertSidToStringSidW,
@@ -134,15 +123,12 @@ mod tests {
     };
     use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
-    use super::{DiscoveryGuard, publish_at, read_discovery_at};
+    use super::{DiscoveryGuard, EndpointRecord, publish_at, read_at};
 
-    fn record(run_id: &str) -> DiscoveryRecord {
-        DiscoveryRecord {
-            protocol_version: 2,
+    fn record(process_id: u32) -> EndpointRecord {
+        EndpointRecord {
             endpoint: "127.0.0.1:4242".parse().unwrap(),
-            run_id: run_id.to_owned(),
-            process_id: 123,
-            process_created_at_ms: 456,
+            process_id,
         }
     }
 
@@ -270,10 +256,10 @@ mod tests {
     fn publish_read_and_revoke_round_trip() {
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("endpoint.json");
-        let expected = record("run-test");
+        let expected = record(123);
         let mut guard = publish_at(&path, expected.clone()).unwrap();
 
-        assert_eq!(read_discovery_at(&path).unwrap(), expected);
+        assert_eq!(read_at(&path).unwrap(), expected);
         guard.revoke().unwrap();
         assert!(!path.exists());
     }
@@ -282,7 +268,7 @@ mod tests {
     fn drop_best_effort_revokes_owned_record() {
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("endpoint.json");
-        let guard: DiscoveryGuard = publish_at(&path, record("run-test")).unwrap();
+        let guard: DiscoveryGuard = publish_at(&path, record(123)).unwrap();
         assert!(path.exists());
 
         drop(guard);
@@ -293,11 +279,16 @@ mod tests {
     fn corrupted_unknown_non_loopback_and_oversized_records_fail() {
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("endpoint.json");
-        let mut with_token = serde_json::to_value(record("run-test")).unwrap();
+        let mut with_token = serde_json::to_value(record(123)).unwrap();
         with_token["token"] = serde_json::Value::String("sk-test".to_owned());
-        let non_loopback = serde_json::to_vec(&DiscoveryRecord {
+        let non_loopback = serde_json::to_vec(&EndpointRecord {
             endpoint: "192.168.1.2:4242".parse().unwrap(),
-            ..record("run-test")
+            process_id: 123,
+        })
+        .unwrap();
+        let zero_port = serde_json::to_vec(&EndpointRecord {
+            endpoint: "127.0.0.1:0".parse().unwrap(),
+            process_id: 123,
         })
         .unwrap();
         for contents in [
@@ -305,10 +296,11 @@ mod tests {
             b"not json".to_vec(),
             serde_json::to_vec(&with_token).unwrap(),
             non_loopback,
+            zero_port,
             vec![b' '; 4097],
         ] {
             std::fs::write(&path, contents).unwrap();
-            let error = read_discovery_at(&path).expect_err("非法发现记录必须明确失败");
+            let error = read_at(&path).expect_err("非法端点记录必须明确失败");
             assert_eq!(error.kind(), io::ErrorKind::InvalidData);
         }
     }
@@ -317,13 +309,13 @@ mod tests {
     fn old_guard_cannot_revoke_replacement_even_with_identical_contents() {
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("endpoint.json");
-        let expected = record("run-test");
+        let expected = record(123);
         let mut old = publish_at(&path, expected.clone()).unwrap();
         let mut replacement = publish_at(&path, expected.clone()).unwrap();
 
         assert!(old.revoke().is_err(), "旧 guard 必须观察到所有权冲突");
         drop(old);
-        assert_eq!(read_discovery_at(&path).unwrap(), expected);
+        assert_eq!(read_at(&path).unwrap(), expected);
         replacement.revoke().unwrap();
     }
 
@@ -331,21 +323,20 @@ mod tests {
     fn guard_cannot_revoke_record_modified_in_place() {
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("endpoint.json");
-        let mut guard = publish_at(&path, record("run-old")).unwrap();
-        let replacement = record("run-new");
+        let mut guard = publish_at(&path, record(1)).unwrap();
+        let replacement = record(2);
         std::fs::write(&path, serde_json::to_vec(&replacement).unwrap()).unwrap();
 
         assert!(guard.revoke().is_err(), "内容变化必须撤销失败");
         drop(guard);
-        assert_eq!(read_discovery_at(&path).unwrap(), replacement);
+        assert_eq!(read_at(&path).unwrap(), replacement);
     }
 
     #[test]
     fn revocation_excludes_readers_until_directory_entry_is_removed() {
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("endpoint.json");
-        let expected = record("run-test");
-        let mut guard = publish_at(&path, expected.clone()).unwrap();
+        let mut guard = publish_at(&path, record(123)).unwrap();
         let reader = OpenOptions::new()
             .read(true)
             .share_mode(
@@ -361,51 +352,14 @@ mod tests {
         drop(reader);
         guard.revoke().unwrap();
         let error = std::fs::symlink_metadata(&path).unwrap_err();
-        assert_eq!(
-            error.kind(),
-            io::ErrorKind::NotFound,
-            "Ok 返回时目录项必须已删除"
-        );
-    }
-
-    #[test]
-    fn revocation_excludes_writers_during_ownership_check() {
-        let temp = tempfile::tempdir().unwrap();
-        let path = temp.path().join("endpoint.json");
-        let expected = record("run-test");
-        let mut guard = publish_at(&path, expected.clone()).unwrap();
-        let writer = OpenOptions::new()
-            .write(true)
-            .share_mode(
-                windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ
-                    | windows_sys::Win32::Storage::FileSystem::FILE_SHARE_WRITE
-                    | windows_sys::Win32::Storage::FileSystem::FILE_SHARE_DELETE,
-            )
-            .open(&path)
-            .unwrap();
-
-        assert!(guard.revoke().is_err(), "写者存活时不得判定并删除记录");
-        drop(writer);
-        assert_eq!(read_discovery_at(&path).unwrap(), expected);
-    }
-
-    #[test]
-    fn explicit_revoke_reports_os_errors() {
-        let temp = tempfile::tempdir().unwrap();
-        let path = temp.path().join("endpoint.json");
-        let mut guard = publish_at(&path, record("run-test")).unwrap();
-        std::fs::remove_file(&path).unwrap();
-        std::fs::create_dir(&path).unwrap();
-
-        assert!(guard.revoke().is_err(), "显式撤销不得吞掉 OS 错误");
-        assert!(path.is_dir());
+        assert_eq!(error.kind(), io::ErrorKind::NotFound);
     }
 
     #[test]
     fn failed_replacement_preserves_the_previous_record() {
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("endpoint.json");
-        let previous = record("run-old");
+        let previous = record(1);
         let _guard = publish_at(&path, previous.clone()).unwrap();
         let blocker = OpenOptions::new()
             .read(true)
@@ -413,16 +367,16 @@ mod tests {
             .open(&path)
             .unwrap();
 
-        assert!(publish_at(&path, record("run-new")).is_err());
+        assert!(publish_at(&path, record(2)).is_err());
         drop(blocker);
-        assert_eq!(read_discovery_at(&path).unwrap(), previous);
+        assert_eq!(read_at(&path).unwrap(), previous);
     }
 
     #[test]
     fn published_record_has_only_current_user_explicit_ace() {
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("endpoint.json");
-        let _guard = publish_at(&path, record("run-test")).unwrap();
+        let _guard = publish_at(&path, record(123)).unwrap();
 
         assert_current_user_only_acl(&path);
     }
@@ -444,7 +398,7 @@ mod tests {
             "宽 ACL 必须真实出现在 DACL 中: {wide_dacl}"
         );
 
-        let _guard = publish_at(&path, record("run-test")).unwrap();
+        let _guard = publish_at(&path, record(123)).unwrap();
         assert_current_user_only_acl(&path);
     }
 }

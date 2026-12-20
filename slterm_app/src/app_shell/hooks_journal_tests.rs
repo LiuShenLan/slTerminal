@@ -5,7 +5,7 @@ use std::sync::mpsc;
 use serde_json::json;
 use slterm_path::AppPaths;
 
-use super::{ControlPlaneCleanup, WorkspaceWriterRuntime};
+use super::{SingleInstanceCleanup, WorkspaceWriterRuntime};
 use crate::persistence::journal::{JournalRegistration, JournalStepRegistration};
 use crate::persistence::workspace::WorkspaceDatabase;
 
@@ -43,7 +43,6 @@ fn hooks_journal_recovery_runs_before_writer_ownership() {
     super::shell_event_tests::seed_maintenance_run(&mut store);
     store
         .register_journal(JournalRegistration {
-            operation_id: None,
             journal_id: journal_id.into(),
             kind: crate::ai_hook::HOOKS_INSTALL_KIND.into(),
             store_epoch: "epoch-maintenance".into(),
@@ -87,5 +86,5 @@ fn hooks_journal_recovery_runs_before_writer_ownership() {
 
     assert_eq!(std::fs::read(&hooks).unwrap(), b"old-hooks");
     assert!(!marker.exists(), "混合状态必须回滚到安装前");
-    runtime.shutdown(ControlPlaneCleanup::Succeeded).unwrap();
+    runtime.shutdown(SingleInstanceCleanup::Succeeded).unwrap();
 }

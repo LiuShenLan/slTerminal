@@ -54,7 +54,6 @@ KNOWN_ROOTS = {
     "slterm_hook",
     "slterm_settings",
     "slterm_split",
-    "slterm_runtime_protocol",
     "slterm_path",
     "slterm_document",
     "slterm_workspace",

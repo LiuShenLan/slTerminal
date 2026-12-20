@@ -998,7 +998,7 @@ mod tests {
         std::thread::sleep(std::time::Duration::from_millis(600));
         let mut responses = Vec::new();
         loop {
-            match client.query_operation("missing") {
+            match client.delete_side_view_state(slterm_workspace::SideViewId::Explorer) {
                 Ok(response) => responses.push(response),
                 Err(WorkspaceWriterError::QueueFull) => break,
                 Err(error) => panic!("填充写队列失败: {error}"),

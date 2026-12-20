@@ -19,9 +19,9 @@ use crate::history_quarantine::persist::{
 use crate::history_quarantine::{BatchStatus, QuarantineBatchId, QuarantineFailurePhase};
 
 const WORKSPACE_APPLICATION_ID: i32 = 0x534C_544D;
-const WORKSPACE_SCHEMA_VERSION: u32 = 2;
+pub(super) const WORKSPACE_SCHEMA_VERSION: u32 = 3;
 
-static WORKSPACE_OBJECTS: [SchemaObject; 21] = [
+static WORKSPACE_OBJECTS: [SchemaObject; 19] = [
     SchemaObject {
         kind: "table",
         name: "workspace_meta",
@@ -74,11 +74,6 @@ static WORKSPACE_OBJECTS: [SchemaObject; 21] = [
     },
     SchemaObject {
         kind: "table",
-        name: "runtime_operations",
-        sql: "CREATE TABLE runtime_operations (operation_id TEXT NOT NULL PRIMARY KEY, store_epoch TEXT NOT NULL, client_id TEXT NOT NULL, mutation_id TEXT NOT NULL, method TEXT NOT NULL, params_dto_version INTEGER NOT NULL CHECK (params_dto_version > 0), params_hash BLOB NOT NULL CHECK (length(params_hash) = 32), resource_generations_json TEXT NOT NULL, status TEXT NOT NULL, result_json TEXT, error_json TEXT, journal_id TEXT REFERENCES managed_journals(journal_id), UNIQUE (store_epoch, client_id, mutation_id))",
-    },
-    SchemaObject {
-        kind: "table",
         name: "managed_journals",
         sql: "CREATE TABLE managed_journals (journal_id TEXT NOT NULL PRIMARY KEY, kind TEXT NOT NULL, status TEXT NOT NULL, store_epoch TEXT NOT NULL, before_fingerprint BLOB, after_fingerprint BLOB)",
     },
@@ -121,11 +116,6 @@ static WORKSPACE_OBJECTS: [SchemaObject; 21] = [
         kind: "index",
         name: "view_states_scope",
         sql: "CREATE INDEX view_states_scope ON view_states(scope)",
-    },
-    SchemaObject {
-        kind: "index",
-        name: "runtime_operations_journal",
-        sql: "CREATE INDEX runtime_operations_journal ON runtime_operations(journal_id)",
     },
 ];
 
@@ -398,7 +388,7 @@ mod workspace_tests {
 
     use super::*;
 
-    const EXPECTED_TABLES: [&str; 19] = [
+    const EXPECTED_TABLES: [&str; 18] = [
         "app_state",
         "close_intents",
         "close_objects",
@@ -413,7 +403,6 @@ mod workspace_tests {
         "quarantine_batches",
         "quarantine_items",
         "recovery_points",
-        "runtime_operations",
         "terminals",
         "view_states",
         "window_geometry",
@@ -421,7 +410,7 @@ mod workspace_tests {
     ];
 
     /// 元数据行的 schema 版本必须与当前合同一致，否则在线备份复核会拒绝副本。
-    const INSERT_META: &str = "INSERT INTO workspace_meta (singleton, store_epoch, run_id, clean_shutdown, schema_version, process_id, process_created_at_ms) VALUES (1, 'epoch-test', 'run-test', 0, 2, 123, 456)";
+    const INSERT_META: &str = "INSERT INTO workspace_meta (singleton, store_epoch, run_id, clean_shutdown, schema_version, process_id, process_created_at_ms) VALUES (1, 'epoch-test', 'run-test', 0, 3, 123, 456)";
     const INSERT_PROJECT: &str = "INSERT INTO projects (project_id, root, display_name, sort_order, root_status, next_terminal_number) VALUES ('project-test', 'D:/repo', 'Repo', 0, 'ready', 0)";
 
     fn fixture(temp: &TempDir) -> AppPaths {
@@ -472,7 +461,7 @@ mod workspace_tests {
             scalar_i64(connection, "PRAGMA application_id"),
             i64::from(WORKSPACE_APPLICATION_ID)
         );
-        assert_eq!(scalar_i64(connection, "PRAGMA user_version"), 2);
+        assert_eq!(scalar_i64(connection, "PRAGMA user_version"), 3);
         assert_eq!(scalar_i64(connection, "PRAGMA foreign_keys"), 1);
         assert_eq!(scalar_i64(connection, "PRAGMA query_only"), 0);
         assert!(scalar_i64(connection, "PRAGMA busy_timeout") > 0);
@@ -537,7 +526,7 @@ mod workspace_tests {
         drop(WorkspaceDatabase::open(&paths).unwrap());
         let connection = raw_connection(&paths);
         connection
-            .pragma_update(None, "user_version", 3_u32)
+            .pragma_update(None, "user_version", 4_u32)
             .unwrap();
         connection
             .execute_batch(
@@ -550,7 +539,7 @@ mod workspace_tests {
         let store = WorkspaceDatabase::open(&paths).unwrap();
 
         assert_eq!(store.access(), DatabaseAccess::ReadOnlyHigherVersion);
-        assert_eq!(store.schema_version(), 3);
+        assert_eq!(store.schema_version(), WORKSPACE_SCHEMA_VERSION + 1);
         assert_eq!(
             scalar_i64(&store.database.connection, "PRAGMA query_only"),
             1
@@ -574,7 +563,7 @@ mod workspace_tests {
         drop(store);
         assert_eq!(database_bytes(&paths), before);
         let connection = raw_connection(&paths);
-        assert_eq!(scalar_i64(&connection, "PRAGMA user_version"), 3);
+        assert_eq!(scalar_i64(&connection, "PRAGMA user_version"), 4);
     }
 
     /// 高版本库必须以只读连接打开：主库与 WAL 字节在打开前后完全不变。
@@ -590,7 +579,7 @@ mod workspace_tests {
             "CREATE TABLE future_field (value TEXT);              INSERT INTO future_field VALUES ('kept')",
         )
         .unwrap();
-        raw.pragma_update(None, "user_version", 3_u32).unwrap();
+        raw.pragma_update(None, "user_version", 4_u32).unwrap();
         // 连接保持打开时热复制主库与 WAL，确保快照带真实 WAL 内容。
         let snapshot_root = temp.path().join("snap-local");
         fs::create_dir_all(&snapshot_root).unwrap();
@@ -610,7 +599,7 @@ mod workspace_tests {
         let wal_before = fs::read(wal(&target_db)).ok();
         let store = WorkspaceDatabase::open(&snapshot).unwrap();
         assert_eq!(store.access(), DatabaseAccess::ReadOnlyHigherVersion);
-        assert_eq!(store.schema_version(), 3);
+        assert_eq!(store.schema_version(), WORKSPACE_SCHEMA_VERSION + 1);
         drop(store);
         assert_eq!(fs::read(&target_db).unwrap(), db_before, "主库字节不得改变");
         assert_eq!(
@@ -743,21 +732,6 @@ mod workspace_tests {
                 )
                 .is_err()
         );
-
-        let insert_operation = |operation_id: &str| {
-            connection.execute(
-                "INSERT INTO runtime_operations \
-                 (operation_id, store_epoch, client_id, mutation_id, method, params_dto_version, params_hash, resource_generations_json, status) \
-                 VALUES (?1, 'epoch-test', 'client-test', 'mutation-test', 'document.save', 1, zeroblob(32), '{}', 'queued')",
-                [operation_id],
-            )
-        };
-        assert!(insert_operation("operation-a").is_ok());
-        assert!(insert_operation("operation-b").is_err());
-        assert_eq!(
-            scalar_i64(connection, "SELECT COUNT(*) FROM runtime_operations"),
-            1
-        );
     }
 
     #[test]
@@ -856,10 +830,6 @@ mod workspace_tests {
             (
                 "window_geometry",
                 "INSERT INTO window_geometry (machine_key, dto_version, geometry_json) VALUES (NULL, 1, '{}')",
-            ),
-            (
-                "runtime_operations",
-                "INSERT INTO runtime_operations (operation_id, store_epoch, client_id, mutation_id, method, params_dto_version, params_hash, resource_generations_json, status) VALUES (NULL, 'epoch', 'client', 'mutation', 'method', 1, zeroblob(32), '{}', 'queued')",
             ),
             (
                 "managed_journals",

@@ -56,7 +56,6 @@ slterm-settings = { path = "../slterm_settings" }
 slterm-split = { path = "../slterm_split" }
 slterm_workspace = { path = "../slterm_workspace" }
 slterm_sidebar = { path = "../slterm_sidebar" }
-slterm_runtime_protocol = { path = "../slterm_runtime_protocol" }
 slterm_path = { path = "../slterm_path" }
 slterm_document = { path = "../slterm_document" }
 slterm_agents = { path = "../slterm_agents" }

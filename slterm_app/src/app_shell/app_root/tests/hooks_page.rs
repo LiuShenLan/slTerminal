@@ -1309,5 +1309,5 @@ fn deferred_application_close_keeps_hooks_draft(cx: &mut TestAppContext) {
         );
     });
     root.update(cx, |root, _| root.pending_document_relocations.clear());
-    let _ = runtime.shutdown(ControlPlaneCleanup::Succeeded);
+    let _ = runtime.shutdown(SingleInstanceCleanup::Succeeded);
 }

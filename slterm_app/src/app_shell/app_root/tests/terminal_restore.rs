@@ -35,7 +35,6 @@ fn open_real_root_with_persistence(
                     persistence,
                     None,
                     AppRootPorts {
-                        runtime_events: None,
                         windows: std::sync::Arc::new(
                             crate::platform::windows_integration::FakeWindowsIntegration::default(),
                         ),
@@ -115,7 +114,7 @@ fn terminal_hidden_real_pty_output_advances_and_repaints_on_reveal(cx: &mut Test
     });
     window.run_until_parked();
     notifications.set(0);
-    let baseline_revision = terminal.read_with(cx, |view, _| view.runtime_revision());
+    let baseline_revision = terminal.read_with(cx, |view, _| view.frame_revision());
     root.read_with(cx, |root, _| {
         let target = root
             .terminals
@@ -148,7 +147,7 @@ fn terminal_hidden_real_pty_output_advances_and_repaints_on_reveal(cx: &mut Test
         "隐藏期间真实输出必须进入最新帧:\n{text}"
     );
     assert!(
-        terminal.read_with(cx, |view, _| view.runtime_revision()) > baseline_revision,
+        terminal.read_with(cx, |view, _| view.frame_revision()) > baseline_revision,
         "隐藏期间帧 revision 必须推进"
     );
     // 帧路径的零重绘由 `terminal_hidden_output_backpressure` 确定性覆盖；

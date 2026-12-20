@@ -264,7 +264,7 @@ mod secrets_tests {
 
     /// 凭据语义的读取函数名;这些函数在凭据域外只允许返回
     /// `SecretBytes` 句柄(或包着它的 `Option`/`io::Result`)。
-    const CREDENTIAL_LOADERS: [&str; 7] = [
+    const CREDENTIAL_LOADERS: [&str; 9] = [
         "load_api_key",
         "load_generic_secret",
         "load_secret",
@@ -272,6 +272,8 @@ mod secrets_tests {
         "credential_load",
         "load_credential",
         "load_or_create_credential",
+        "load_credential_at",
+        "load_or_create_at",
     ];
 
     /// OS 原始字节层:设计上允许 `Vec<u8>` 出域,由 `secrets` 门面立即
@@ -360,12 +362,12 @@ mod secrets_tests {
 
     // ---- SecretBytes::as_bytes 借出白名单 ----
 
-    /// 允许借出 SecretBytes 字节的调用点:凭据域内部、控制面凭据校验/写入,
+    /// 允许借出 SecretBytes 字节的调用点:凭据域内部、单实例移交凭据校验/写入,
     /// 以及 server 在首包认证时的常量时间比较;新增请求组装点须先登记凭据域边界。
     const AS_BYTES_WHITELIST: [&str; 4] = [
         "secrets.rs",
-        "local_control/credentials.rs",
-        "local_control/server.rs",
+        "single_instance/credentials.rs",
+        "single_instance/server.rs",
         // 套餐 Token 保存：句柄直接交给凭据后端，未在业务层借用明文。
         "app_shell/app_root/settings_plan_balance.rs",
     ];
@@ -386,13 +388,15 @@ mod secrets_tests {
     /// 文件中以 SecretBytes 类型绑定的变量名:形参(`name: &SecretBytes`)、
     /// 构造(`let name = SecretBytes::new`)与凭据读取函数返回值。
     fn secret_bytes_bindings(source: &str) -> Vec<String> {
-        const LOADERS: [&str; 6] = [
+        const LOADERS: [&str; 8] = [
             "SecretBytes::new",
             "load_api_key",
             "load_generic_secret",
             "load_secret",
             "load_credential",
             "load_or_create_credential",
+            "load_credential_at",
+            "load_or_create_at",
         ];
         let mut names = Vec::new();
         for line in source.lines() {
@@ -450,9 +454,9 @@ mod secrets_tests {
     }
 
     #[test]
-    fn secret_bytes_borrow_scan_catches_direct_local_control_loader() {
+    fn secret_bytes_borrow_scan_catches_direct_single_instance_loader() {
         let source = r#"
-let secret = load_credential(ControlScope::Runtime, &store)?;
+let secret = load_credential_at(&root, &store)?;
 secret.as_bytes();
 "#;
         assert_eq!(
@@ -462,10 +466,10 @@ secret.as_bytes();
     }
 
     #[test]
-    fn secret_bytes_borrow_scan_catches_multiline_local_control_loader() {
+    fn secret_bytes_borrow_scan_catches_multiline_single_instance_loader() {
         let source = r#"
 let secret =
-    load_or_create_credential(ControlScope::Runtime, &store)?;
+    load_or_create_at(&root, &store)?;
 secret.as_bytes();
 "#;
         assert_eq!(
@@ -478,14 +482,14 @@ secret.as_bytes();
     fn secret_bytes_borrow_scan_catches_loaders_inside_if_let_blocks() {
         let direct = r#"
 if let Some(value) = value {
-    let secret = load_credential(ControlScope::Runtime, &store)?;
+    let secret = load_credential_at(&root, &store)?;
     secret.as_bytes();
 }
 "#;
         let multiline = r#"
 if let Some(value) = value {
     let secret =
-        load_or_create_credential(ControlScope::Runtime, &store)?;
+        load_or_create_at(&root, &store)?;
     secret.as_bytes();
 }
 "#;
@@ -501,14 +505,14 @@ if let Some(value) = value {
     fn secret_bytes_borrow_scan_catches_loaders_inside_while_let_blocks() {
         let direct = r#"
 while let Some(value) = values.next() {
-    let secret = load_credential(ControlScope::Runtime, &store)?;
+    let secret = load_credential_at(&root, &store)?;
     secret.as_bytes();
 }
 "#;
         let multiline = r#"
 while let Some(value) = values.next() {
     let secret =
-        load_or_create_credential(ControlScope::Runtime, &store)?;
+        load_or_create_at(&root, &store)?;
     secret.as_bytes();
 }
 "#;

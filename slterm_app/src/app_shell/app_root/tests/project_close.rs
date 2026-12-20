@@ -137,7 +137,7 @@ fn project_remove_save_revision_mismatch_recollects_with_new_decisions(cx: &mut 
 
     drop(root);
     cx.update(|_| {});
-    runtime.shutdown(ControlPlaneCleanup::Succeeded).unwrap();
+    runtime.shutdown(SingleInstanceCleanup::Succeeded).unwrap();
 }
 
 #[gpui::test]
@@ -330,7 +330,7 @@ fn project_remove_commits_intent_before_destroy(cx: &mut TestAppContext) {
     assert!(store.view_state(&editor_key, &registry).unwrap().is_none());
     drop(root);
     cx.update(|_| {});
-    runtime.shutdown(ControlPlaneCleanup::Succeeded).unwrap();
+    runtime.shutdown(SingleInstanceCleanup::Succeeded).unwrap();
     let after_drop = store.view_state(&nav_key, &registry).unwrap().unwrap();
     assert_eq!(
         after_drop.state.state()["projects"]
@@ -443,7 +443,7 @@ fn project_cleanup_receipt_delay_cannot_revive_editor_view_state(cx: &mut TestAp
     );
     drop(root);
     cx.update(|_| {});
-    runtime.shutdown(ControlPlaneCleanup::Succeeded).unwrap();
+    runtime.shutdown(SingleInstanceCleanup::Succeeded).unwrap();
 }
 
 #[gpui::test]
@@ -520,7 +520,7 @@ fn project_commit_failure_rolls_back_and_same_command_retries(cx: &mut TestAppCo
         state.borrow().sessions[&panel_b.sequence()].try_recv(),
         Ok(Msg::Shutdown)
     ));
-    runtime.shutdown(ControlPlaneCleanup::Succeeded).unwrap();
+    runtime.shutdown(SingleInstanceCleanup::Succeeded).unwrap();
 }
 
 #[gpui::test]
@@ -602,7 +602,7 @@ fn project_cleanup_failure_retries_without_rejoining_stopped_sessions(cx: &mut T
         ),
         "清理重试不得再次 join 已停止会话: {retry_message:?}"
     );
-    runtime.shutdown(ControlPlaneCleanup::Succeeded).unwrap();
+    runtime.shutdown(SingleInstanceCleanup::Succeeded).unwrap();
 }
 
 /// 清理阶段失败的关闭事实不得阻塞其他项目的打开或关闭。
@@ -669,7 +669,7 @@ fn failed_project_cleanup_does_not_block_other_project_commands(cx: &mut TestApp
     fault
         .execute_batch("DROP TRIGGER reject_project_cleanup")
         .unwrap();
-    runtime.shutdown(ControlPlaneCleanup::Succeeded).unwrap();
+    runtime.shutdown(SingleInstanceCleanup::Succeeded).unwrap();
 }
 
 /// 项目清理同步删除内存 AgentHistory 分区，后续检查点不得复活。
@@ -760,7 +760,7 @@ fn project_remove_cleans_in_memory_agent_history_partition(cx: &mut TestAppConte
 
     drop(root);
     cx.update(|_| {});
-    runtime.shutdown(ControlPlaneCleanup::Succeeded).unwrap();
+    runtime.shutdown(SingleInstanceCleanup::Succeeded).unwrap();
 }
 
 /// 项目只含启动恢复占位时移除直接完成：不弹决定面、不提示 0 个文件。
@@ -827,5 +827,5 @@ fn project_remove_with_recovery_placeholder_skips_documents_decision(cx: &mut Te
             "不得提示 0 个文件"
         );
     });
-    let _ = runtime.shutdown(ControlPlaneCleanup::Succeeded);
+    let _ = runtime.shutdown(SingleInstanceCleanup::Succeeded);
 }

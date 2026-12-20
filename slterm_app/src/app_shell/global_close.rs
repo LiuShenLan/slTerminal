@@ -1,17 +1,17 @@
-//! GPUI 外的控制面开放与全局退出所有者：发布发现、停止服务、回收 writer 并提交正常退出事实。
+//! GPUI 外的单实例端点开放与全局退出所有者：发布发现、停止服务、回收 writer 并提交正常退出事实。
 
 use std::sync::mpsc;
 
 use super::{
-    ControlPlaneCleanup, FinalCommitDecision, FinalShutdownOutcome, WorkspaceWriterRuntime,
-    shutdown_local_control_service,
+    FinalCommitDecision, FinalShutdownOutcome, SingleInstanceCleanup, WorkspaceWriterRuntime,
+    shutdown_single_instance_service,
 };
-use crate::local_control::LocalControlService;
 use crate::persistence::workspace_writer::WorkspaceWriterError;
+use crate::single_instance::SingleInstanceService;
 
 const GLOBAL_CLOSE_CAPACITY: usize = 1;
 
-/// 窗口只提交请求；控制面与 writer 始终由工作线程独占。
+/// 窗口只提交请求；单实例端点与 writer 始终由工作线程独占。
 #[derive(Clone)]
 pub(crate) struct GlobalCloseClient {
     requests: mpsc::SyncSender<GlobalCloseRequest>,
@@ -21,22 +21,22 @@ pub(crate) struct GlobalCloseClient {
 
 pub(crate) type GlobalCloseResponse =
     mpsc::Receiver<Result<FinalShutdownOutcome, GlobalCloseError>>;
-/// 强制退出回执：只表示控制面与 writer 已停止，不代表正常退出事实。
+/// 强制退出回执：只表示单实例端点与 writer 已停止，不代表正常退出事实。
 pub(crate) type GlobalForceCloseResponse = mpsc::Receiver<Result<(), GlobalCloseError>>;
-pub(crate) type GlobalControlOpenResponse = mpsc::Receiver<Result<(), GlobalControlOpenError>>;
+pub(crate) type GlobalInstanceOpenResponse = mpsc::Receiver<Result<(), GlobalInstanceOpenError>>;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct GlobalControlOpenError;
+pub(crate) struct GlobalInstanceOpenError;
 
 enum GlobalCloseRequest {
-    OpenControl {
-        completion: mpsc::SyncSender<Result<(), GlobalControlOpenError>>,
+    OpenInstanceEndpoint {
+        completion: mpsc::SyncSender<Result<(), GlobalInstanceOpenError>>,
     },
     Close {
         completion: mpsc::SyncSender<Result<FinalShutdownOutcome, GlobalCloseError>>,
         owner: Option<isize>,
     },
-    /// 强制退出：停止控制面与 writer，不冲刷待写、不写正常退出事实。
+    /// 强制退出：停止单实例端点与 writer，不冲刷待写、不写正常退出事实。
     ForceClose {
         completion: mpsc::SyncSender<Result<(), GlobalCloseError>>,
     },
@@ -50,7 +50,7 @@ pub(crate) enum GlobalCloseRequestError {
 
 #[derive(Debug)]
 pub(crate) enum GlobalCloseError {
-    ControlPlaneCleanupFailed,
+    SingleInstanceCleanupFailed,
     Writer(WorkspaceWriterError),
 }
 
@@ -97,13 +97,13 @@ impl GlobalCloseClient {
         Ok(response)
     }
 
-    /// 首帧可服务后请求后台发布控制面；前台只取得独立回执，不等待文件 I/O。
-    pub(crate) fn open_control_plane(
+    /// 首帧可服务后请求后台发布单实例端点；前台只取得独立回执，不等待文件 I/O。
+    pub(crate) fn open_instance_endpoint(
         &self,
-    ) -> Result<GlobalControlOpenResponse, GlobalCloseRequestError> {
+    ) -> Result<GlobalInstanceOpenResponse, GlobalCloseRequestError> {
         let (completion, response) = mpsc::sync_channel(1);
         self.requests
-            .try_send(GlobalCloseRequest::OpenControl { completion })
+            .try_send(GlobalCloseRequest::OpenInstanceEndpoint { completion })
             .map_err(|error| match error {
                 mpsc::TrySendError::Full(_) => GlobalCloseRequestError::Full,
                 mpsc::TrySendError::Disconnected(_) => GlobalCloseRequestError::Disconnected,
@@ -123,16 +123,16 @@ impl GlobalCloseClient {
     }
 }
 
-trait ControlPlane: Send {
+trait InstanceEndpoint: Send {
     fn open(&mut self) -> std::io::Result<()>;
-    fn shutdown(&mut self) -> ControlPlaneCleanup;
+    fn shutdown(&mut self) -> SingleInstanceCleanup;
 }
 
-struct LocalControlPlane {
-    service: Option<LocalControlService>,
+struct SingleInstanceEndpoint {
+    service: Option<SingleInstanceService>,
 }
 
-impl ControlPlane for LocalControlPlane {
+impl InstanceEndpoint for SingleInstanceEndpoint {
     fn open(&mut self) -> std::io::Result<()> {
         match self.service.as_mut() {
             Some(service) => service.publish_discovery(),
@@ -140,41 +140,41 @@ impl ControlPlane for LocalControlPlane {
         }
     }
 
-    fn shutdown(&mut self) -> ControlPlaneCleanup {
-        shutdown_local_control_service(self.service.as_mut())
+    fn shutdown(&mut self) -> SingleInstanceCleanup {
+        shutdown_single_instance_service(self.service.as_mut())
     }
 }
 
 #[cfg(test)]
-struct CallbackControlPlane<F>(F);
+struct CallbackEndpoint<F>(F);
 
 #[cfg(test)]
-impl<F> ControlPlane for CallbackControlPlane<F>
+impl<F> InstanceEndpoint for CallbackEndpoint<F>
 where
-    F: FnMut() -> ControlPlaneCleanup + Send,
+    F: FnMut() -> SingleInstanceCleanup + Send,
 {
     fn open(&mut self) -> std::io::Result<()> {
         Ok(())
     }
 
-    fn shutdown(&mut self) -> ControlPlaneCleanup {
+    fn shutdown(&mut self) -> SingleInstanceCleanup {
         self.0()
     }
 }
 
-type WorkerControl = Box<dyn ControlPlane>;
+type WorkerEndpoint = Box<dyn InstanceEndpoint>;
 type WorkerDecision =
     Box<dyn FnMut(Option<isize>) -> Result<FinalCommitDecision, WorkspaceWriterError> + Send>;
-type WorkerParts = (WorkspaceWriterRuntime, WorkerControl, WorkerDecision);
+type WorkerParts = (WorkspaceWriterRuntime, WorkerEndpoint, WorkerDecision);
 type WorkerMain = Box<dyn FnOnce() -> GlobalCloseSummary + Send>;
 
 impl GlobalCloseRuntime {
     pub(crate) fn start(
         runtime: WorkspaceWriterRuntime,
-        local_control: Option<LocalControlService>,
+        single_instance: Option<SingleInstanceService>,
     ) -> std::io::Result<Self> {
-        let control: WorkerControl = Box::new(LocalControlPlane {
-            service: local_control,
+        let endpoint: WorkerEndpoint = Box::new(SingleInstanceEndpoint {
+            service: single_instance,
         });
         let decide: WorkerDecision =
             Box::new(
@@ -184,28 +184,28 @@ impl GlobalCloseRuntime {
                     Err(_) => Err(WorkspaceWriterError::FinalCommitDecisionFailed),
                 },
             );
-        Self::start_with_spawn((runtime, control, decide), spawn_worker)
+        Self::start_with_spawn((runtime, endpoint, decide), spawn_worker)
     }
 
     #[cfg(test)]
-    pub(crate) fn start_with_control(
+    pub(crate) fn start_with_endpoint(
         runtime: WorkspaceWriterRuntime,
-        control: impl FnMut() -> ControlPlaneCleanup + Send + 'static,
+        endpoint: impl FnMut() -> SingleInstanceCleanup + Send + 'static,
         decide: impl FnMut() -> FinalCommitDecision + Send + 'static,
     ) -> std::io::Result<Self> {
-        Self::start_with_control_and_spawn(runtime, control, decide, spawn_worker)
+        Self::start_with_endpoint_and_spawn(runtime, endpoint, decide, spawn_worker)
     }
 
     #[cfg(test)]
-    fn start_with_control_and_spawn(
+    fn start_with_endpoint_and_spawn(
         runtime: WorkspaceWriterRuntime,
-        control: impl FnMut() -> ControlPlaneCleanup + Send + 'static,
+        endpoint: impl FnMut() -> SingleInstanceCleanup + Send + 'static,
         mut decide: impl FnMut() -> FinalCommitDecision + Send + 'static,
         spawn: impl FnOnce(WorkerMain) -> std::io::Result<std::thread::JoinHandle<GlobalCloseSummary>>,
     ) -> std::io::Result<Self> {
-        let control: WorkerControl = Box::new(CallbackControlPlane(control));
+        let endpoint: WorkerEndpoint = Box::new(CallbackEndpoint(endpoint));
         let decide: WorkerDecision = Box::new(move |_| Ok(decide()));
-        Self::start_with_spawn((runtime, control, decide), spawn)
+        Self::start_with_spawn((runtime, endpoint, decide), spawn)
     }
 
     fn start_with_spawn(
@@ -216,8 +216,8 @@ impl GlobalCloseRuntime {
         let (open_lifecycle, open_lifecycle_rx) = mpsc::sync_channel(1);
         let (handoff, handoff_receiver) = mpsc::sync_channel(1);
         let main: WorkerMain = Box::new(move || match handoff_receiver.recv() {
-            Ok((runtime, control, decide)) => {
-                run_worker(runtime, receiver, open_lifecycle_rx, control, decide)
+            Ok((runtime, endpoint, decide)) => {
+                run_worker(runtime, receiver, open_lifecycle_rx, endpoint, decide)
             }
             Err(_) => GlobalCloseSummary::Failed,
         });
@@ -264,8 +264,8 @@ fn spawn_worker(main: WorkerMain) -> std::io::Result<std::thread::JoinHandle<Glo
 }
 
 fn cleanup_unstarted(parts: WorkerParts) {
-    let (runtime, mut control, mut decide) = parts;
-    let cleanup = control.shutdown();
+    let (runtime, mut endpoint, mut decide) = parts;
+    let cleanup = endpoint.shutdown();
     match runtime.shutdown_with_fallible_decision(cleanup, || decide(None)) {
         Ok(_) => {}
         Err(error) => log::warn!("unstarted global close cleanup failed: {error}"),
@@ -284,31 +284,31 @@ fn run_worker(
     runtime: WorkspaceWriterRuntime,
     requests: mpsc::Receiver<GlobalCloseRequest>,
     open_lifecycle: mpsc::Receiver<()>,
-    mut control: WorkerControl,
+    mut endpoint: WorkerEndpoint,
     mut decide: WorkerDecision,
 ) -> GlobalCloseSummary {
     let mut runtime = Some(runtime);
     while let Ok(request) = requests.recv() {
         let (completion, owner) = match request {
-            GlobalCloseRequest::OpenControl { completion } => {
+            GlobalCloseRequest::OpenInstanceEndpoint { completion } => {
                 if open_lifecycle_disconnected(&open_lifecycle) {
-                    let _ = completion.send(Err(GlobalControlOpenError));
+                    let _ = completion.send(Err(GlobalInstanceOpenError));
                     continue;
                 }
-                let mut result = control.open().map_err(|error| {
-                    log::warn!("local control open failed: {}", error.kind());
-                    GlobalControlOpenError
+                let mut result = endpoint.open().map_err(|error| {
+                    log::warn!("single instance endpoint open failed: {}", error.kind());
+                    GlobalInstanceOpenError
                 });
                 if open_lifecycle_disconnected(&open_lifecycle) {
                     // 开放期间窗口断连：立即撤销刚发布的记录，清理失败留给关闭链重试。
-                    let _ = control.shutdown();
-                    result = Err(GlobalControlOpenError);
+                    let _ = endpoint.shutdown();
+                    result = Err(GlobalInstanceOpenError);
                 }
                 let _ = completion.send(result);
                 continue;
             }
             GlobalCloseRequest::ForceClose { completion } => {
-                let _ = control.shutdown();
+                let _ = endpoint.shutdown();
                 let outcome = runtime
                     .take()
                     .expect("writer 只能由全局关闭工作线程消费一次")
@@ -326,14 +326,14 @@ fn run_worker(
             }
             GlobalCloseRequest::Close { completion, owner } => (completion, owner),
         };
-        if control.shutdown() == ControlPlaneCleanup::Failed {
-            let _ = completion.send(Err(GlobalCloseError::ControlPlaneCleanupFailed));
+        if endpoint.shutdown() == SingleInstanceCleanup::Failed {
+            let _ = completion.send(Err(GlobalCloseError::SingleInstanceCleanupFailed));
             continue;
         }
         let outcome = runtime
             .take()
             .expect("writer 只能由全局关闭工作线程消费一次")
-            .shutdown_with_fallible_decision(ControlPlaneCleanup::Succeeded, || decide(owner));
+            .shutdown_with_fallible_decision(SingleInstanceCleanup::Succeeded, || decide(owner));
         let summary = summarize(&outcome);
         if let Err(error) = &outcome {
             log::warn!("workspace writer shutdown failed: {error}");
@@ -342,12 +342,12 @@ fn run_worker(
         return summary;
     }
 
-    // 异常窗口退出也兜底回收；只有控制面、writer 与最终提交全部成功才写正常退出。
-    let control_plane_cleanup = control.shutdown();
+    // 异常窗口退出也兜底回收；只有单实例端点、writer 与最终提交全部成功才写正常退出。
+    let single_instance_cleanup = endpoint.shutdown();
     let outcome = runtime
         .take()
         .expect("兜底关闭前 writer 必须仍由工作线程持有")
-        .shutdown_with_fallible_decision(control_plane_cleanup, || decide(None));
+        .shutdown_with_fallible_decision(single_instance_cleanup, || decide(None));
     let summary = summarize(&outcome);
     match outcome {
         Ok(FinalShutdownOutcome::Abandoned) => {
@@ -370,39 +370,40 @@ fn summarize(outcome: &Result<FinalShutdownOutcome, WorkspaceWriterError>) -> Gl
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app_shell::{ControlPlaneCleanup, WorkspaceWriterRuntime};
+    use crate::app_shell::{SingleInstanceCleanup, WorkspaceWriterRuntime};
     use crate::persistence::workspace::WorkspaceDatabase;
     use slterm_path::AppPaths;
 
     #[test]
-    fn explicit_open_precedes_control_shutdown_and_close_commit() {
+    fn explicit_open_precedes_endpoint_shutdown_and_close_commit() {
         let temp = tempfile::tempdir().unwrap();
         let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
         let (events, _event_rx) = std::sync::mpsc::sync_channel(64);
         let runtime = WorkspaceWriterRuntime::start_at(&paths, events).unwrap();
         let (operations, operation_rx) = mpsc::sync_channel(4);
-        struct RecordingControl {
+        struct RecordingEndpoint {
             operations: mpsc::SyncSender<&'static str>,
         }
-        impl ControlPlane for RecordingControl {
+        impl InstanceEndpoint for RecordingEndpoint {
             fn open(&mut self) -> std::io::Result<()> {
                 self.operations.send("open").unwrap();
                 Ok(())
             }
 
-            fn shutdown(&mut self) -> ControlPlaneCleanup {
+            fn shutdown(&mut self) -> SingleInstanceCleanup {
                 self.operations.send("shutdown").unwrap();
-                ControlPlaneCleanup::Succeeded
+                SingleInstanceCleanup::Succeeded
             }
         }
-        let control: WorkerControl = Box::new(RecordingControl { operations });
+        let endpoint: WorkerEndpoint = Box::new(RecordingEndpoint { operations });
         let decide: WorkerDecision = Box::new(|_| Ok(FinalCommitDecision::Retry));
         let global =
-            GlobalCloseRuntime::start_with_spawn((runtime, control, decide), spawn_worker).unwrap();
+            GlobalCloseRuntime::start_with_spawn((runtime, endpoint, decide), spawn_worker)
+                .unwrap();
         let client = global.client();
 
         client
-            .open_control_plane()
+            .open_instance_endpoint()
             .unwrap()
             .recv_timeout(std::time::Duration::from_secs(5))
             .unwrap()
@@ -422,16 +423,16 @@ mod tests {
         assert!(operation_rx.try_recv().is_err());
     }
 
-    /// 强制退出只停止控制面与 writer，不提交正常退出事实。
+    /// 强制退出只停止单实例端点与 writer，不提交正常退出事实。
     #[test]
     fn force_close_stops_writer_without_marking_clean_shutdown() {
         let temp = tempfile::tempdir().unwrap();
         let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
         let (events, _event_rx) = std::sync::mpsc::sync_channel(64);
         let runtime = WorkspaceWriterRuntime::start_at(&paths, events).unwrap();
-        let global = GlobalCloseRuntime::start_with_control(
+        let global = GlobalCloseRuntime::start_with_endpoint(
             runtime,
-            || ControlPlaneCleanup::Succeeded,
+            || SingleInstanceCleanup::Succeeded,
             || FinalCommitDecision::Retry,
         )
         .unwrap();
@@ -459,25 +460,25 @@ mod tests {
         let (events, _event_rx) = std::sync::mpsc::sync_channel(64);
         let runtime = WorkspaceWriterRuntime::start_at(&paths, events).unwrap();
         let (operations, operation_rx) = mpsc::sync_channel(4);
-        struct RecordingControl {
+        struct RecordingEndpoint {
             operations: mpsc::SyncSender<&'static str>,
         }
-        impl ControlPlane for RecordingControl {
+        impl InstanceEndpoint for RecordingEndpoint {
             fn open(&mut self) -> std::io::Result<()> {
                 self.operations.send("open").unwrap();
                 Ok(())
             }
 
-            fn shutdown(&mut self) -> ControlPlaneCleanup {
+            fn shutdown(&mut self) -> SingleInstanceCleanup {
                 self.operations.send("shutdown").unwrap();
-                ControlPlaneCleanup::Succeeded
+                SingleInstanceCleanup::Succeeded
             }
         }
-        let control: WorkerControl = Box::new(RecordingControl { operations });
+        let endpoint: WorkerEndpoint = Box::new(RecordingEndpoint { operations });
         let decide: WorkerDecision = Box::new(|_| Ok(FinalCommitDecision::Retry));
         let (release, release_rx) = mpsc::sync_channel(1);
         let global =
-            GlobalCloseRuntime::start_with_spawn((runtime, control, decide), move |main| {
+            GlobalCloseRuntime::start_with_spawn((runtime, endpoint, decide), move |main| {
                 std::thread::Builder::new().spawn(move || {
                     release_rx.recv().unwrap();
                     main()
@@ -485,7 +486,7 @@ mod tests {
             })
             .unwrap();
         let client = global.client();
-        let opened = client.open_control_plane().unwrap();
+        let opened = client.open_instance_endpoint().unwrap();
 
         let GlobalCloseRuntime {
             client: runtime_client,
@@ -498,45 +499,46 @@ mod tests {
         assert_eq!(worker.join().unwrap(), GlobalCloseSummary::Completed);
         assert_eq!(
             opened.recv_timeout(std::time::Duration::from_secs(5)),
-            Ok(Err(GlobalControlOpenError))
+            Ok(Err(GlobalInstanceOpenError))
         );
         assert_eq!(operation_rx.try_recv().unwrap(), "shutdown");
         assert!(operation_rx.try_recv().is_err(), "断连后不得执行已排队开放");
     }
 
     #[test]
-    fn disconnect_during_open_immediately_closes_control_plane() {
+    fn disconnect_during_open_immediately_closes_single_instance_endpoint() {
         let temp = tempfile::tempdir().unwrap();
         let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
         let (events, _event_rx) = std::sync::mpsc::sync_channel(64);
         let runtime = WorkspaceWriterRuntime::start_at(&paths, events).unwrap();
         let (operations, operation_rx) = mpsc::sync_channel(4);
         let (release_open, release_open_rx) = mpsc::sync_channel(1);
-        struct BlockingControl {
+        struct BlockingEndpoint {
             operations: mpsc::SyncSender<&'static str>,
             release_open: mpsc::Receiver<()>,
         }
-        impl ControlPlane for BlockingControl {
+        impl InstanceEndpoint for BlockingEndpoint {
             fn open(&mut self) -> std::io::Result<()> {
                 self.operations.send("open").unwrap();
                 self.release_open.recv().unwrap();
                 Ok(())
             }
 
-            fn shutdown(&mut self) -> ControlPlaneCleanup {
+            fn shutdown(&mut self) -> SingleInstanceCleanup {
                 self.operations.send("shutdown").unwrap();
-                ControlPlaneCleanup::Succeeded
+                SingleInstanceCleanup::Succeeded
             }
         }
-        let control: WorkerControl = Box::new(BlockingControl {
+        let endpoint: WorkerEndpoint = Box::new(BlockingEndpoint {
             operations,
             release_open: release_open_rx,
         });
         let decide: WorkerDecision = Box::new(|_| Ok(FinalCommitDecision::Retry));
         let global =
-            GlobalCloseRuntime::start_with_spawn((runtime, control, decide), spawn_worker).unwrap();
+            GlobalCloseRuntime::start_with_spawn((runtime, endpoint, decide), spawn_worker)
+                .unwrap();
         let client = global.client();
-        let opened = client.open_control_plane().unwrap();
+        let opened = client.open_instance_endpoint().unwrap();
         assert_eq!(operation_rx.recv().unwrap(), "open");
 
         let GlobalCloseRuntime {
@@ -549,7 +551,7 @@ mod tests {
 
         assert_eq!(
             opened.recv_timeout(std::time::Duration::from_secs(5)),
-            Ok(Err(GlobalControlOpenError))
+            Ok(Err(GlobalInstanceOpenError))
         );
         assert_eq!(operation_rx.recv().unwrap(), "shutdown");
         assert_eq!(worker.join().unwrap(), GlobalCloseSummary::Completed);
@@ -558,13 +560,13 @@ mod tests {
     }
 
     #[test]
-    fn control_open_failure_is_reported_without_stopping_close_worker() {
+    fn instance_open_failure_is_reported_without_stopping_close_worker() {
         let temp = tempfile::tempdir().unwrap();
         let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
         let (events, _event_rx) = std::sync::mpsc::sync_channel(64);
         let runtime = WorkspaceWriterRuntime::start_at(&paths, events).unwrap();
         struct FailingOpen;
-        impl ControlPlane for FailingOpen {
+        impl InstanceEndpoint for FailingOpen {
             fn open(&mut self) -> std::io::Result<()> {
                 Err(std::io::Error::new(
                     std::io::ErrorKind::PermissionDenied,
@@ -572,23 +574,24 @@ mod tests {
                 ))
             }
 
-            fn shutdown(&mut self) -> ControlPlaneCleanup {
-                ControlPlaneCleanup::Succeeded
+            fn shutdown(&mut self) -> SingleInstanceCleanup {
+                SingleInstanceCleanup::Succeeded
             }
         }
-        let control: WorkerControl = Box::new(FailingOpen);
+        let endpoint: WorkerEndpoint = Box::new(FailingOpen);
         let decide: WorkerDecision = Box::new(|_| Ok(FinalCommitDecision::Retry));
         let global =
-            GlobalCloseRuntime::start_with_spawn((runtime, control, decide), spawn_worker).unwrap();
+            GlobalCloseRuntime::start_with_spawn((runtime, endpoint, decide), spawn_worker)
+                .unwrap();
         let client = global.client();
 
         assert_eq!(
             client
-                .open_control_plane()
+                .open_instance_endpoint()
                 .unwrap()
                 .recv_timeout(std::time::Duration::from_secs(5))
                 .unwrap(),
-            Err(GlobalControlOpenError)
+            Err(GlobalInstanceOpenError)
         );
         let closed = client.request(None).unwrap();
         assert_eq!(
@@ -603,20 +606,20 @@ mod tests {
     }
 
     #[test]
-    fn control_cleanup_failure_retries_before_writer_shutdown() {
+    fn endpoint_cleanup_failure_retries_before_writer_shutdown() {
         let temp = tempfile::tempdir().unwrap();
         let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
         let (events, _event_rx) = std::sync::mpsc::sync_channel(64);
         let runtime = WorkspaceWriterRuntime::start_at(&paths, events).unwrap();
         let mut attempts = 0;
-        let global = GlobalCloseRuntime::start_with_control(
+        let global = GlobalCloseRuntime::start_with_endpoint(
             runtime,
             move || {
                 attempts += 1;
                 if attempts == 1 {
-                    ControlPlaneCleanup::Failed
+                    SingleInstanceCleanup::Failed
                 } else {
-                    ControlPlaneCleanup::Succeeded
+                    SingleInstanceCleanup::Succeeded
                 }
             },
             || FinalCommitDecision::Retry,
@@ -627,7 +630,7 @@ mod tests {
         let first = client.request(None).unwrap();
         assert!(matches!(
             first.recv_timeout(std::time::Duration::from_secs(5)),
-            Ok(Err(GlobalCloseError::ControlPlaneCleanupFailed))
+            Ok(Err(GlobalCloseError::SingleInstanceCleanupFailed))
         ));
         let second = client.request(None).unwrap();
         assert_eq!(
@@ -655,9 +658,9 @@ mod tests {
         let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
         let (events, _event_rx) = std::sync::mpsc::sync_channel(64);
         let runtime = WorkspaceWriterRuntime::start_at(&paths, events).unwrap();
-        let global = GlobalCloseRuntime::start_with_control(
+        let global = GlobalCloseRuntime::start_with_endpoint(
             runtime,
-            || ControlPlaneCleanup::Succeeded,
+            || SingleInstanceCleanup::Succeeded,
             || FinalCommitDecision::Abandon,
         )
         .unwrap();
@@ -702,14 +705,14 @@ mod tests {
             requests,
             _open_lifecycle: open_lifecycle,
         };
-        let _first = client.open_control_plane().unwrap();
+        let _first = client.open_instance_endpoint().unwrap();
         assert_eq!(
-            client.open_control_plane().unwrap_err(),
+            client.open_instance_endpoint().unwrap_err(),
             GlobalCloseRequestError::Full
         );
         drop(receiver);
         assert_eq!(
-            client.open_control_plane().unwrap_err(),
+            client.open_instance_endpoint().unwrap_err(),
             GlobalCloseRequestError::Disconnected
         );
     }
@@ -734,9 +737,9 @@ mod tests {
             .save_sidebar_state(&slterm_sidebar::SidebarState::default())
             .unwrap();
         let repair_paths = paths.clone();
-        let global = GlobalCloseRuntime::start_with_control(
+        let global = GlobalCloseRuntime::start_with_endpoint(
             runtime,
-            || ControlPlaneCleanup::Succeeded,
+            || SingleInstanceCleanup::Succeeded,
             move || {
                 // 第一次冲刷失败后解除注入；重试必须由同一 writer 真实落盘。
                 let repair = rusqlite::Connection::open(repair_paths.workspace_db_path()).unwrap();
@@ -788,9 +791,9 @@ mod tests {
             .client()
             .save_sidebar_state(&slterm_sidebar::SidebarState::default())
             .unwrap();
-        let global = GlobalCloseRuntime::start_with_control(
+        let global = GlobalCloseRuntime::start_with_endpoint(
             runtime,
-            || ControlPlaneCleanup::Succeeded,
+            || SingleInstanceCleanup::Succeeded,
             || FinalCommitDecision::Abandon,
         )
         .unwrap();
@@ -826,9 +829,9 @@ mod tests {
         let (events, event_rx) = std::sync::mpsc::sync_channel(64);
         let runtime = WorkspaceWriterRuntime::start_at(&paths, events).unwrap();
 
-        let error = match GlobalCloseRuntime::start_with_control_and_spawn(
+        let error = match GlobalCloseRuntime::start_with_endpoint_and_spawn(
             runtime,
-            || ControlPlaneCleanup::Succeeded,
+            || SingleInstanceCleanup::Succeeded,
             || FinalCommitDecision::Retry,
             |_| Err(std::io::Error::other("injected spawn failure")),
         ) {
@@ -864,14 +867,15 @@ mod tests {
                  BEGIN SELECT RAISE(ABORT, 'injected metadata failure'); END;",
             )
             .unwrap();
-        let control: WorkerControl =
-            Box::new(CallbackControlPlane(|| ControlPlaneCleanup::Succeeded));
+        let endpoint: WorkerEndpoint =
+            Box::new(CallbackEndpoint(|| SingleInstanceCleanup::Succeeded));
         let decide: WorkerDecision = Box::new(|owner| {
             assert_eq!(owner, Some(1234));
             Err(WorkspaceWriterError::FinalCommitDecisionFailed)
         });
         let global =
-            GlobalCloseRuntime::start_with_spawn((runtime, control, decide), spawn_worker).unwrap();
+            GlobalCloseRuntime::start_with_spawn((runtime, endpoint, decide), spawn_worker)
+                .unwrap();
         let client = global.client();
 
         let response = client.request(Some(1234)).unwrap();

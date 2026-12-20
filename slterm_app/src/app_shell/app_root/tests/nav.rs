@@ -820,7 +820,7 @@ fn nav_remove_does_not_activate_project(cx: &mut TestAppContext) {
         Some(project_id(PROJECT_B)),
         "点击 × 必须隔离项目行激活事件"
     );
-    runtime.shutdown(ControlPlaneCleanup::Succeeded).unwrap();
+    runtime.shutdown(SingleInstanceCleanup::Succeeded).unwrap();
 }
 
 /// Agent 历史是独立侧栏视图，不再混入项目导航。
@@ -1384,7 +1384,7 @@ fn project_remove_requires_confirmation_with_terminal_count(cx: &mut TestAppCont
         }),
         "确认后必须进入统一关闭链（在途或已完成）"
     );
-    let _ = runtime.shutdown(ControlPlaneCleanup::Succeeded);
+    let _ = runtime.shutdown(SingleInstanceCleanup::Succeeded);
 }
 
 /// 项目菜单「在资源管理器中显示」只经平台端口定位真实根。

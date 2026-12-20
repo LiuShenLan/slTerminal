@@ -343,7 +343,7 @@ fn history_path(registry: &AgentRootRegistry, path: &CanonicalPath) -> bool {
 }
 
 /// 覆盖该路径的内置与自定义根授权；恢复、Agent 树、Hooks、Handover、
-/// Runtime、保存与外部刷新共用同一构造器。内置根终端能力恒关闭。
+/// 保存与外部刷新共用同一构造器。内置根终端能力恒关闭。
 pub(crate) fn agent_grants_for_path(
     registry: &AgentRootRegistry,
     path: &CanonicalPath,

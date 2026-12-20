@@ -408,11 +408,6 @@ impl SettingsView {
         if page == SettingsPageId::Hooks {
             self.request_hooks_draft(cx);
         }
-        if page == SettingsPageId::Application
-            && let Some(root) = self.root.upgrade()
-        {
-            root.update(cx, |root, cx| root.refresh_runtime_status(cx));
-        }
         if let Some(store) = &self.view_states {
             // 声明式页内参数随页面保留；选中页是唯一可变的持久事实。
             let params = store
@@ -817,8 +812,6 @@ impl SettingsView {
                 )
             })
             .flatten();
-        let runtime_panel = (self.selected_page == SettingsPageId::Application)
-            .then(|| super::settings_runtime_panel::render_runtime_panel(&self.root, cx));
         let learning_panel = (self.selected_page == SettingsPageId::Terminal)
             .then(|| self.render_learning_panel(cx));
         let sidebar_panel = (self.selected_page == SettingsPageId::Application)
@@ -841,7 +834,6 @@ impl SettingsView {
             .child(header)
             .children(active_theme_panel)
             .children(learning_panel)
-            .children(runtime_panel)
             .children(children)
             .children(startup_report_panel)
             .children(sidebar_panel)

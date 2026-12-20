@@ -276,7 +276,7 @@ fn open_kind(row: &CommitRow) -> Option<CommitOpenKind> {
     open_kind_for_status(row.index, row.worktree, row.conflict, row.ignored)
 }
 
-/// 状态条目到打开方式的固定映射；Commit 行激活与 Runtime 打开方法共用。
+/// 状态条目到打开方式的固定映射；供 Commit 行激活使用。
 pub(crate) fn open_kind_for_status(
     index: char,
     worktree: char,
@@ -1197,7 +1197,7 @@ impl AppRoot {
 
     /// 以已捕获的仓库绑定打开共享 Document Diff；Document 未注册时排队等待打开完成。
     ///
-    /// Commit 行激活与 Runtime `git.open_diff` 共用同一打开链与落点规则。
+    /// 与 Commit 行激活共用同一打开链与落点规则。
     pub(super) fn open_commit_diff_path(
         &mut self,
         project_id: ProjectId,
@@ -1760,7 +1760,7 @@ impl AppRoot {
         let _ = self.open_commit_gitshow_path(project_id, binding, row.path, window, cx);
     }
 
-    /// 以已捕获的仓库绑定打开固定版本；Commit 行激活与 Runtime `git.open_deleted` 共用。
+    /// 以已捕获的仓库绑定打开固定版本；供 Commit 行激活使用。
     pub(super) fn open_commit_gitshow_path(
         &mut self,
         project_id: ProjectId,
@@ -1798,7 +1798,7 @@ impl AppRoot {
         Ok(())
     }
 
-    /// Runtime Git 写完成后按真实状态刷新 Commit 视图；只刷新同一项目。
+    /// Git 写完成后按真实状态刷新 Commit 视图；只刷新同一项目。
     pub(super) fn refresh_commit_view_for_project(
         &mut self,
         project_id: ProjectId,

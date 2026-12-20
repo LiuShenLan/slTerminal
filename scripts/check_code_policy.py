@@ -49,10 +49,6 @@ WRITE_ALLOWLIST = {
         "fs::write",
         "零字节隔离哨兵，不存在半写内容",
     ),
-    "slterm_runtime_protocol/src/bin/runtime_schema.rs": (
-        "fs::write",
-        "临时文件写入后 rename",
-    ),
     "slterm_terminal/src/tty/windows/conpty.rs": (
         "fs::write",
         "临时文件写入后 rename",

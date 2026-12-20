@@ -45,14 +45,6 @@ if ($LASTEXITCODE -ne 0) {
     throw "随包 ConPTY 运行时核验失败(exit $LASTEXITCODE)"
 }
 
-# Runtime schema 资产是随包合同;发布前必须与生成器逐字节一致。
-Write-Host '=== 核验 Runtime 线缆合同 ===' -ForegroundColor Cyan
-& cargo test --manifest-path (Join-Path $repoRoot 'Cargo.toml') `
-    -p slterm_runtime_protocol --features schema --test lib_tests -- --test-threads=1
-if ($LASTEXITCODE -ne 0) {
-    throw "Runtime 线缆合同核验失败(exit $LASTEXITCODE)"
-}
-
 # 发布自测:清单/新鲜度/许可/原生静态链接在构建前先跑一遍。
 Write-Host '=== 发布自测（清单与新鲜度） ===' -ForegroundColor Cyan
 & (Join-Path $PSScriptRoot 'tests/package-release.tests.ps1') -SelfTest

@@ -236,11 +236,6 @@ fn clear_stage(store: &mut WorkspaceDatabase, stage: MaintenanceStage) -> Result
     match stage {
         MaintenanceStage::Journal => {
             for journal_id in journal_ids {
-                // Journal 关联的 Operation 仍保留可查询记录，只解除指向被放弃的 Journal。
-                transaction.execute(
-                    "UPDATE runtime_operations SET journal_id = NULL WHERE journal_id = ?1",
-                    [&journal_id],
-                )?;
                 transaction.execute(
                     "DELETE FROM journal_steps WHERE journal_id = ?1",
                     [&journal_id],
@@ -461,7 +456,6 @@ mod tests {
         let mut store = store(&paths);
         store
             .register_journal(JournalRegistration {
-                operation_id: None,
                 journal_id: "journal-a".into(),
                 kind: "test".into(),
                 store_epoch: EPOCH.into(),

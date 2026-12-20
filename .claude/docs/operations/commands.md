@@ -12,7 +12,6 @@
 - **虚拟窗口测试**：`cargo test -p slterm --test lib_tests --features gpui-test-support -- --test-threads=1`。
 - **平台/真机测试**：`cargo test -p slterm_terminal --test pty_integration_tests -- --test-threads=1`；该 target 依赖真实 ConPTY，可能阻塞在 `ClosePseudoConsole` 冲刷，必须独立限时执行，超时终止并记录平台验证缺口；`cargo test -p slterm --test windows_console_startup -- --test-threads=1`。
 - **静态检查**：`cargo clippy --locked --workspace --all-targets -- -D warnings`；`cargo clippy -p slterm --all-targets --features gpui-test-support -- -D warnings`；`cargo fmt --all -- --check`。
-- **Runtime 合同门禁**：`cargo test -p slterm_runtime_protocol --features schema --test lib_tests -- --test-threads=1`；逐字节核对随包 schema 资产与生成器，CI 与发布前置均强制执行。
 - **架构门禁**：`python scripts/check_architecture.py`。
 - **文档策略门禁**：`python scripts/check_doc_policy.py full`；提交前可用 `staged`。
 - **文档一致性门禁**：`python scripts/check_doc_consistency.py full`；校验链接与锚点、路径与符号引用、文档结构、术语表交叉引用、文档地图、vendor 提交锚与命令事实。

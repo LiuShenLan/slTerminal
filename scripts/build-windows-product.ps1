@@ -29,7 +29,6 @@ $script:WorkspaceMembers = @(
     'slterm_hook',
     'slterm_settings',
     'slterm_split',
-    'slterm_runtime_protocol',
     'slterm_path',
     'slterm_document',
     'slterm_workspace',
@@ -50,7 +49,6 @@ $script:SourceRoots = @(
     (Join-Path $script:RepoRoot 'assets/app-icon.rc'),
     (Join-Path $script:RepoRoot 'assets/icons'),
     (Join-Path $script:RepoRoot 'assets/cli-svg'),
-    (Join-Path $script:RepoRoot 'assets/runtime-api-v2.schema.json'),
     (Join-Path $script:RepoRoot 'rust-toolchain.toml'),
     (Join-Path $script:RepoRoot 'Cargo.toml'),
     (Join-Path $script:RepoRoot 'Cargo.lock'),
@@ -69,8 +67,6 @@ $script:PackageEntries = @(
     [pscustomobject]@{ PackagePath = 'docs/CHANGELOG.md'; RepoPath = 'CHANGELOG.md' }
     [pscustomobject]@{ PackagePath = 'assets/app-icon.png'; RepoPath = 'assets/app-icon.png' }
     [pscustomobject]@{ PackagePath = 'assets/app-icon.ico'; RepoPath = 'assets/app-icon.ico' }
-    [pscustomobject]@{ PackagePath = 'assets/runtime-api-v2.schema.json'; RepoPath = 'assets/runtime-api-v2.schema.json' }
-    [pscustomobject]@{ PackagePath = 'assets/runtime-control-api.md'; RepoPath = 'assets/runtime-control-api.md' }
     [pscustomobject]@{ PackagePath = 'licenses/LICENSE'; RepoPath = 'LICENSE' }
     [pscustomobject]@{ PackagePath = 'licenses/THIRD-PARTY-NOTICES'; RepoPath = 'THIRD-PARTY-NOTICES' }
     [pscustomobject]@{ PackagePath = 'licenses/THIRD-PARTY-CRATE-NOTICES'; RepoPath = 'licenses/THIRD-PARTY-CRATE-NOTICES' }

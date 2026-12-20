@@ -16,7 +16,6 @@
   | `slterm_agents` | AgentCatalog、会话身份与原生记录解析 | 不读取 CLI 认证材料；不执行外部进程 |
   | `slterm_hooks` | Hooks 目录、schema 与托管识别 | 不写 CLI 配置文件；不持 GUI 状态或草稿模型 |
   | `slterm_sidebar` | 侧栏与文件树的纯状态、过滤与选择模型 | 不执行文件 I/O 或持有 watcher |
-  | `slterm_runtime_protocol` | v2 线缆 DTO 与 schema 生成 | 不依赖内部领域 crate；不承载业务执行 |
   | `slterm_settings` | 设置值模型、JSON 值与键注册表、主题色表 | 零生产依赖；不执行文件/环境 I/O，不持数据根权威或写通道硬机制 |
   | `slterm_path` | 不可变 AppPaths、路径与授权纯规则 | 不读取环境、不执行 I/O、不依赖 UI |
   | `slterm_split` | 分屏树、几何切割、拖拽比例与导航纯函数 | 零生产依赖；不出现 UI 框架类型 |

@@ -8,7 +8,6 @@ use serde_json::Value;
 
 use super::database::DatabaseError;
 use super::metadata::store_epoch_is_current;
-use super::operation::{OperationError, attach_operation_journal};
 use super::workspace::WorkspaceDatabase;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -117,7 +116,6 @@ pub(crate) struct JournalStep {
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct JournalRegistration {
-    pub(crate) operation_id: Option<String>,
     pub(crate) journal_id: String,
     pub(crate) kind: String,
     pub(crate) store_epoch: String,
@@ -148,7 +146,6 @@ pub(crate) enum JournalError {
     InvalidTransition(InvalidJournalTransition),
     InvalidTransitionFacts,
     CorruptRecord,
-    Operation(OperationError),
     Database(DatabaseError),
 }
 
@@ -165,7 +162,6 @@ impl fmt::Display for JournalError {
             Self::InvalidTransition(_) => "Journal 状态转换无效",
             Self::InvalidTransitionFacts => "Journal 状态与结果指纹不一致",
             Self::CorruptRecord => "Journal 持久记录损坏",
-            Self::Operation(_) => "Journal 关联 Operation 失败",
             Self::Database(_) => "Journal 数据库操作失败",
         })
     }
@@ -175,7 +171,6 @@ impl std::error::Error for JournalError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::InvalidTransition(error) => Some(error),
-            Self::Operation(error) => Some(error),
             Self::Database(error) => Some(error),
             _ => None,
         }
@@ -185,12 +180,6 @@ impl std::error::Error for JournalError {
 impl From<InvalidJournalTransition> for JournalError {
     fn from(error: InvalidJournalTransition) -> Self {
         Self::InvalidTransition(error)
-    }
-}
-
-impl From<OperationError> for JournalError {
-    fn from(error: OperationError) -> Self {
-        Self::Operation(error)
     }
 }
 
@@ -267,14 +256,6 @@ impl WorkspaceDatabase {
                         .as_ref()
                         .map(|fingerprint| fingerprint.as_slice()),
                 ],
-            )?;
-        }
-        if let Some(operation_id) = &registration.operation_id {
-            attach_operation_journal(
-                &transaction,
-                operation_id,
-                &registration.journal_id,
-                &registration.store_epoch,
             )?;
         }
         transaction.commit()?;
@@ -406,7 +387,6 @@ fn validate_registration(registration: &JournalRegistration) -> Result<(), Journ
     if registration.journal_id.is_empty()
         || registration.kind.is_empty()
         || registration.store_epoch.is_empty()
-        || registration.operation_id.as_deref() == Some("")
         || registration.steps.is_empty()
     {
         return Err(JournalError::InvalidRegistration);
@@ -541,16 +521,12 @@ fn parse_status(text: &str) -> Result<JournalStatus, JournalError> {
 
 #[cfg(test)]
 mod journal_tests {
-    use std::collections::BTreeMap;
-
     use serde_json::json;
     use slterm_path::AppPaths;
-    use slterm_runtime_protocol::OperationStatus;
     use tempfile::TempDir;
 
     use super::*;
     use crate::persistence::metadata::RunMarker;
-    use crate::persistence::operation::{OperationRegistration, RegistrationOutcome};
 
     fn fixture(temp: &TempDir) -> AppPaths {
         AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap()
@@ -575,19 +551,6 @@ mod journal_tests {
             .unwrap();
     }
 
-    fn operation(operation_id: &str, store_epoch: &str) -> OperationRegistration {
-        OperationRegistration {
-            operation_id: operation_id.into(),
-            store_epoch: store_epoch.into(),
-            client_id: "client-test".into(),
-            mutation_id: format!("mutation-{operation_id}"),
-            method: "document.save".into(),
-            params_dto_version: 1,
-            params_hash: [7; 32],
-            resource_generations: BTreeMap::new(),
-        }
-    }
-
     fn step(step_key: &str) -> JournalStepRegistration {
         JournalStepRegistration {
             step_key: step_key.into(),
@@ -600,7 +563,6 @@ mod journal_tests {
 
     fn registration(journal_id: &str, store_epoch: &str) -> JournalRegistration {
         JournalRegistration {
-            operation_id: None,
             journal_id: journal_id.into(),
             kind: "document.save".into(),
             store_epoch: store_epoch.into(),
@@ -625,120 +587,6 @@ mod journal_tests {
             .connection
             .query_row("SELECT COUNT(*) FROM journal_steps", [], |row| row.get(0))
             .unwrap()
-    }
-
-    #[test]
-    fn journal_registration_persists_steps_and_links_operation() {
-        let temp = tempfile::tempdir().unwrap();
-        let paths = fixture(&temp);
-        let mut store = WorkspaceDatabase::open(&paths).unwrap();
-        begin_run(&mut store, "epoch-a");
-        assert!(matches!(
-            store.register_operation(operation("operation-a", "epoch-a")),
-            Ok(RegistrationOutcome::Registered(_))
-        ));
-        let plan = JournalRegistration {
-            operation_id: Some("operation-a".into()),
-            ..registration("journal-a", "epoch-a")
-        };
-        let registered = store.register_journal(plan.clone()).unwrap();
-        assert_eq!(registered.status, JournalStatus::Prepared);
-        assert_eq!(registered.after_fingerprint, None);
-        assert_eq!(registered.steps.len(), 2);
-        assert_eq!(
-            store
-                .operation("operation-a")
-                .unwrap()
-                .unwrap()
-                .journal_id
-                .as_deref(),
-            Some("journal-a")
-        );
-
-        drop(store);
-        let mut store = WorkspaceDatabase::open(&paths).unwrap();
-        assert_eq!(store.journal("journal-a").unwrap(), Some(registered));
-        assert!(matches!(
-            store.register_journal(plan),
-            Err(JournalError::JournalIdConflict)
-        ));
-        let rebound = JournalRegistration {
-            operation_id: Some("operation-a".into()),
-            ..registration("journal-b", "epoch-a")
-        };
-        assert!(matches!(
-            store.register_journal(rebound),
-            Err(JournalError::Operation(
-                OperationError::JournalAttachmentConflict
-            ))
-        ));
-        assert_eq!(store.journal("journal-b").unwrap(), None);
-        assert_eq!(journal_count(&store), 1);
-        assert_eq!(step_count(&store), 2);
-        assert_eq!(
-            store
-                .operation("operation-a")
-                .unwrap()
-                .unwrap()
-                .journal_id
-                .as_deref(),
-            Some("journal-a")
-        );
-    }
-
-    #[test]
-    fn journal_registration_rolls_back_when_operation_attachment_fails() {
-        let temp = tempfile::tempdir().unwrap();
-        let paths = fixture(&temp);
-        let mut store = WorkspaceDatabase::open(&paths).unwrap();
-        begin_run(&mut store, "epoch-old");
-        let unknown = JournalRegistration {
-            operation_id: Some("missing".into()),
-            ..registration("journal-unknown", "epoch-old")
-        };
-        assert!(matches!(
-            store.register_journal(unknown),
-            Err(JournalError::Operation(OperationError::UnknownOperation))
-        ));
-
-        let _ = store
-            .register_operation(operation("operation-old", "epoch-old"))
-            .unwrap();
-        rotate_epoch(&mut store, "epoch-old", "epoch-new");
-        let mismatch = JournalRegistration {
-            operation_id: Some("operation-old".into()),
-            ..registration("journal-mismatch", "epoch-new")
-        };
-        assert!(matches!(
-            store.register_journal(mismatch),
-            Err(JournalError::Operation(OperationError::StoreEpochConflict))
-        ));
-
-        let _ = store
-            .register_operation(operation("operation-terminal", "epoch-new"))
-            .unwrap();
-        let _ = store
-            .transition_operation("operation-terminal", OperationStatus::Running, None, None)
-            .unwrap();
-        let _ = store
-            .transition_operation("operation-terminal", OperationStatus::Failed, None, None)
-            .unwrap();
-        let terminal = JournalRegistration {
-            operation_id: Some("operation-terminal".into()),
-            ..registration("journal-terminal", "epoch-new")
-        };
-        assert!(matches!(
-            store.register_journal(terminal),
-            Err(JournalError::Operation(
-                OperationError::JournalAttachmentConflict
-            ))
-        ));
-
-        for journal_id in ["journal-unknown", "journal-mismatch", "journal-terminal"] {
-            assert_eq!(store.journal(journal_id).unwrap(), None);
-        }
-        assert_eq!(journal_count(&store), 0);
-        assert_eq!(step_count(&store), 0);
     }
 
     #[test]
@@ -1077,10 +925,6 @@ mod journal_tests {
             },
             JournalRegistration {
                 store_epoch: String::new(),
-                ..base.clone()
-            },
-            JournalRegistration {
-                operation_id: Some(String::new()),
                 ..base.clone()
             },
             JournalRegistration {

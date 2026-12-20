@@ -98,7 +98,7 @@ fn project_join_panic_requires_explicit_retry_without_second_join(cx: &mut TestA
         retry_message,
         Err(TryRecvError::Empty | TryRecvError::Disconnected)
     ));
-    runtime.shutdown(ControlPlaneCleanup::Succeeded).unwrap();
+    runtime.shutdown(SingleInstanceCleanup::Succeeded).unwrap();
 }
 
 #[gpui::test]
@@ -172,7 +172,7 @@ fn project_unknown_commit_is_fail_closed_and_drop_cannot_delete_project(cx: &mut
 
     drop(root);
     cx.update(|_| {});
-    runtime.shutdown(ControlPlaneCleanup::Succeeded).unwrap();
+    runtime.shutdown(SingleInstanceCleanup::Succeeded).unwrap();
     let mut store = WorkspaceDatabase::open(&paths).unwrap();
     assert!(
         store
@@ -276,7 +276,7 @@ fn stale_project_receipt_preserves_current_attempt_and_task(cx: &mut TestAppCont
             .project(project_id(PROJECT_B))
             .is_none()
     );
-    runtime.shutdown(ControlPlaneCleanup::Succeeded).unwrap();
+    runtime.shutdown(SingleInstanceCleanup::Succeeded).unwrap();
 }
 
 #[gpui::test]
@@ -327,5 +327,5 @@ fn wrong_project_commit_identity_cannot_harvest_current_task(cx: &mut TestAppCon
     window.run_until_parked();
     flush_when_ready(&runtime.client());
     root.read_with(cx, |root, _| assert!(root.project_closes.is_empty()));
-    runtime.shutdown(ControlPlaneCleanup::Succeeded).unwrap();
+    runtime.shutdown(SingleInstanceCleanup::Succeeded).unwrap();
 }

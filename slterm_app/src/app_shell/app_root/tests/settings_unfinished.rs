@@ -74,7 +74,7 @@ fn settings_unfinished_lists_failed_project_close_and_retry_clears_it(cx: &mut T
         window.debug_bounds("settings-unfinished").is_none(),
         "全部成功后区域必须隐藏"
     );
-    runtime.shutdown(ControlPlaneCleanup::Succeeded).unwrap();
+    runtime.shutdown(SingleInstanceCleanup::Succeeded).unwrap();
 }
 
 #[gpui::test]
@@ -145,7 +145,7 @@ fn settings_unfinished_damaged_side_view_reset_requires_confirmation_and_deletes
             .debug_bounds("settings-unfinished-damaged-nav")
             .is_none()
     );
-    runtime.shutdown(ControlPlaneCleanup::Succeeded).unwrap();
+    runtime.shutdown(SingleInstanceCleanup::Succeeded).unwrap();
 }
 
 fn query_view_state_count(paths: &AppPaths) -> i64 {

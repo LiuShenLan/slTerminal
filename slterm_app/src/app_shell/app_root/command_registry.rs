@@ -336,7 +336,7 @@ pub(crate) enum CommandSource {
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub(crate) enum CommandTarget {
     Focused,
-    #[allow(dead_code)] // 导航与 Runtime 的项目入口按稳定身份构造该目标。
+    #[allow(dead_code)] // 导航与快捷入口按稳定身份构造该目标。
     Project(ProjectId),
     SideView(SideViewId),
     SideButton(SideViewId),
@@ -412,7 +412,7 @@ pub(crate) enum CommandParameters {
     SideButtonMenuPosition(Point<Pixels>),
 }
 
-/// 菜单、键盘、设置和 Runtime 共用的命令请求。
+/// 菜单、键盘与设置共用的命令请求。
 #[derive(Clone, Debug)]
 pub(crate) struct CommandRequest {
     pub(crate) id: CommandId,

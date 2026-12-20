@@ -90,32 +90,6 @@ fn toggle_editor_wrap(
     assert!(editor.read_with(cx, |view, _| view.wrap_enabled_for_test()));
 }
 
-fn open_file_handover(
-    root: &Entity<AppRoot>,
-    window: &mut VisualTestContext,
-    path: &std::path::Path,
-) -> Result<slterm_runtime_protocol::HandoverResponse, slterm_runtime_protocol::JsonRpcError> {
-    let (completion, response) = std::sync::mpsc::sync_channel(1);
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.handle_shell_event(
-                SltermShellEvent::Handover {
-                    params: slterm_runtime_protocol::HandoverParams::OpenFile {
-                        path: path.to_str().unwrap().to_owned(),
-                    },
-                    completion,
-                },
-                window,
-                cx,
-            );
-        });
-    });
-    window.run_until_parked();
-    response
-        .recv_timeout(std::time::Duration::from_secs(3))
-        .unwrap()
-}
-
 fn editor_text(
     root: &Entity<AppRoot>,
     cx: &TestAppContext,
@@ -1278,7 +1252,7 @@ fn large_file_paged_views_share_a_real_source_across_projects(cx: &mut TestAppCo
 
     drop(root);
     cx.update(|_| {});
-    runtime.shutdown(ControlPlaneCleanup::Succeeded).unwrap();
+    runtime.shutdown(SingleInstanceCleanup::Succeeded).unwrap();
 }
 
 #[gpui::test]
@@ -1631,7 +1605,7 @@ fn editor_view_state_restore(cx: &mut TestAppContext) {
             .contains_key(&(document, LanguageId::Python))),
         "重启后必须按覆盖安装真实 Python 语法"
     );
-    runtime.shutdown(ControlPlaneCleanup::Succeeded).unwrap();
+    runtime.shutdown(SingleInstanceCleanup::Succeeded).unwrap();
 }
 
 #[gpui::test]
@@ -1698,7 +1672,7 @@ fn markdown_panel_restores_persistent_reading_state(cx: &mut TestAppContext) {
         markdown.read_with(cx, |view, _| view.reading_top_for_test()),
         (2, 12)
     );
-    runtime.shutdown(ControlPlaneCleanup::Succeeded).unwrap();
+    runtime.shutdown(SingleInstanceCleanup::Succeeded).unwrap();
 }
 
 #[gpui::test]
@@ -1763,7 +1737,7 @@ fn editor_wrap_toggle_before_index_ready_persists_safe_origin(cx: &mut TestAppCo
     });
     assert!(restored.0);
     assert_eq!((restored.1.0, restored.1.1), (0, 0));
-    runtime.shutdown(ControlPlaneCleanup::Succeeded).unwrap();
+    runtime.shutdown(SingleInstanceCleanup::Succeeded).unwrap();
 }
 
 #[gpui::test]
@@ -1882,7 +1856,7 @@ fn document_registry_follows_shared_project_lifetime(cx: &mut TestAppContext) {
 
     drop(root);
     cx.update(|_| {});
-    runtime.shutdown(ControlPlaneCleanup::Succeeded).unwrap();
+    runtime.shutdown(SingleInstanceCleanup::Succeeded).unwrap();
 }
 
 #[gpui::test]

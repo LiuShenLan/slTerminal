@@ -8,7 +8,6 @@ pub(crate) mod learning;
 pub(crate) mod learning_writer;
 pub(crate) mod maintenance_request;
 pub(crate) mod metadata;
-pub(crate) mod operation;
 pub(crate) mod project;
 pub(crate) mod sidebar;
 pub(crate) mod startup;

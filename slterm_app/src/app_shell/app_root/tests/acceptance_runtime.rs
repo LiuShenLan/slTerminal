@@ -26,7 +26,7 @@ fn acceptance_root_recreate_leaves_no_pending_writes(cx: &mut TestAppContext) {
         window.executor().advance_clock(Duration::from_millis(600));
         window.run_until_parked();
         runtime
-            .shutdown(ControlPlaneCleanup::Succeeded)
+            .shutdown(SingleInstanceCleanup::Succeeded)
             .expect("每一轮销毁后 writer 必须可正常关闭");
     }
 

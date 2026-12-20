@@ -136,12 +136,7 @@ impl StartupDiagnosticView {
         if let Some(degradation) = degradation {
             degradations.push(degradation);
         }
-        // 诊断模式没有控制面：可用性必须如实报告。
-        degradations.push(DiagnosticDegradation::ControlPlaneUnavailable);
-        crate::diagnostics::DiagnosticFacts {
-            control_plane_started: false,
-            degradations,
-        }
+        crate::diagnostics::DiagnosticFacts { degradations }
     }
 
     fn abandon_clicked(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
@@ -520,7 +515,7 @@ fn handle_open_result<E: std::fmt::Display>(
     }
 }
 
-/// 诊断窗不创建 writer、控制面或 PTY；重试只关闭本窗，由外层重新进入启动链。
+/// 诊断窗不创建 writer、单实例服务或 PTY；重试只关闭本窗，由外层重新进入启动链。
 pub(crate) fn run(error: WorkspaceWriterError, paths: AppPaths) -> ShellRunOutcome {
     run_failure(StartupFailure::Writer(error), paths)
 }

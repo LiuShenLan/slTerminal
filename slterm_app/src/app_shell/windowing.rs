@@ -114,10 +114,10 @@ fn should_open_initial_project(
 }
 
 /// 前台只投递开放请求；发现记录的文件 I/O 由全局关闭工作线程执行。
-fn request_control_plane_open(client: super::global_close::GlobalCloseClient) {
-    match client.open_control_plane() {
+fn request_instance_endpoint_open(client: super::global_close::GlobalCloseClient) {
+    match client.open_instance_endpoint() {
         Ok(_) => {}
-        Err(error) => log::warn!("local control open request failed: {error:?}"),
+        Err(error) => log::warn!("single instance endpoint open request failed: {error:?}"),
     }
 }
 
@@ -158,7 +158,7 @@ pub(crate) fn open_initial_window(cx: &mut App, initial: InitialWindowSpec) {
     // 首帧黑窗/半构窗口不曝光:先同步画一帧再 activate(first_frame 因果链)。
     // 静默窗口不曝光,defer_show 自然返回 false,不进 present-then-show。
     let deferred_show = first_frame::defer_show(&mut options);
-    let control_open = services.global_close.clone();
+    let instance_endpoint_client = services.global_close.clone();
     let windows_for_icon = services.windows.clone();
     let result = cx.open_window(options, move |window, cx| {
         window.set_window_title(brand::NAME);
@@ -229,11 +229,11 @@ pub(crate) fn open_initial_window(cx: &mut App, initial: InitialWindowSpec) {
             crate::app_shell::wallpaper::refresh(cx);
             if deferred_show {
                 first_frame::present_then_show(handle.into(), cx, move || {
-                    request_control_plane_open(control_open);
+                    request_instance_endpoint_open(instance_endpoint_client);
                 });
             } else {
                 // 静默窗口已装配事件泵但不曝光；无需等待首帧即可接收移交。
-                request_control_plane_open(control_open);
+                request_instance_endpoint_open(instance_endpoint_client);
             }
         }
         Err(error) => {

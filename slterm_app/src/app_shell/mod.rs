@@ -102,9 +102,9 @@ pub(crate) fn try_write_stderr(args: fmt::Arguments<'_>) {
     let _ = writeln!(std::io::stderr(), "{args}");
 }
 
-/// 控制面清理结果；未启动服务按成功处理，失败只闸门正常退出标记。
+/// 单实例服务清理结果；未启动服务按成功处理，失败只闸门正常退出标记。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum ControlPlaneCleanup {
+pub(crate) enum SingleInstanceCleanup {
     Succeeded,
     Failed,
 }
@@ -338,41 +338,32 @@ fn start_workspace_writer(
     Ok((runtime, client, previous_run, startup_close_report))
 }
 
-/// writer 提供本次真实运行元数据；服务启动失败只降级控制面，不伪造运行身份。
-fn start_local_control_service(
-    workspace_writer: Option<&WorkspaceWriterRuntime>,
+/// 单实例移交服务启动失败只降级移交，不阻断 GUI 启动。
+fn start_single_instance_service(
     events: mpsc::SyncSender<SltermShellEvent>,
-) -> Option<(
-    crate::local_control::LocalControlService,
-    crate::local_control::RuntimeEventPublisher,
-)> {
-    let metadata = workspace_writer?.metadata().clone();
-    let writer = workspace_writer?.client();
-    match crate::local_control::LocalControlService::start(metadata, events, Some(writer)) {
-        Ok(service) => {
-            let publisher = service.event_publisher();
-            Some((service, publisher))
-        }
+) -> Option<crate::single_instance::SingleInstanceService> {
+    match crate::single_instance::SingleInstanceService::start(events) {
+        Ok(service) => Some(service),
         Err(error) => {
-            log::warn!("local control service startup failed: {}", error.kind());
+            log::warn!("single instance service startup failed: {}", error.kind());
             None
         }
     }
 }
 
-/// GPUI 外显式回收监听与发现记录；未启动服务不产生清理负担。
-fn shutdown_local_control_service(
-    service: Option<&mut crate::local_control::LocalControlService>,
-) -> ControlPlaneCleanup {
+/// GPUI 外显式回收监听与端点记录；未启动服务不产生清理负担。
+fn shutdown_single_instance_service(
+    service: Option<&mut crate::single_instance::SingleInstanceService>,
+) -> SingleInstanceCleanup {
     match service {
         Some(service) => match service.shutdown() {
-            Ok(()) => ControlPlaneCleanup::Succeeded,
+            Ok(()) => SingleInstanceCleanup::Succeeded,
             Err(error) => {
-                log::warn!("local control service shutdown failed: {}", error.kind());
-                ControlPlaneCleanup::Failed
+                log::warn!("single instance service shutdown failed: {}", error.kind());
+                SingleInstanceCleanup::Failed
             }
         },
-        None => ControlPlaneCleanup::Succeeded,
+        None => SingleInstanceCleanup::Succeeded,
     }
 }
 
@@ -558,7 +549,7 @@ fn run_shell_once(
         match start_workspace_writer(app_paths, shell_tx.clone()) {
             Ok(started) => started,
             Err(error) => {
-                // 维护失败只开放只读诊断；不得加载领域状态或启动控制面。
+                // 维护失败只开放只读诊断；不得加载领域状态或启动单实例服务。
                 log::warn!("workspace writer startup failed: {error}");
                 return startup_diagnostics::run(error, app_paths.clone());
             }
@@ -618,14 +609,10 @@ fn run_shell_once(
             )
         })
     };
-    // 控制面与 writer 移交给 GPUI 外关闭所有者；窗口只持有有界请求 client。
-    let (local_control, runtime_events) =
-        match start_local_control_service(Some(&workspace_writer), shell_tx.clone()) {
-            Some((service, publisher)) => (Some(service), Some(publisher)),
-            None => (None, None),
-        };
+    // 单实例端点与 writer 移交给 GPUI 外关闭所有者；窗口只持有有界请求 client。
+    let single_instance = start_single_instance_service(shell_tx.clone());
     let global_close =
-        match global_close::GlobalCloseRuntime::start(workspace_writer, local_control) {
+        match global_close::GlobalCloseRuntime::start(workspace_writer, single_instance) {
             Ok(runtime) => runtime,
             Err(error) => {
                 log::warn!("global close runtime startup failed: {error}");
@@ -713,7 +700,6 @@ fn run_shell_once(
                     persistence: side_view_persistence,
                     global_close: global_close_client,
                     learning: learning.clone(),
-                    runtime_events,
                     windows: windows.clone(),
                     snapshot_client,
                     snapshot_run_id,
@@ -815,9 +801,6 @@ mod shell_event_tests {
 
     use serde_json::{Value, json};
     use slterm_path::AppPaths;
-    use slterm_runtime_protocol::{
-        DomainErrorCode, HandoverParams, HandoverResponse, JsonRpcError,
-    };
     use slterm_settings::{RawSettings, RuntimeSettings};
     use slterm_workspace::{
         CloseIntent, CloseScope, ProjectId, ProjectSnapshot, SideViewId, ViewKey, ViewKeyKind,
@@ -825,9 +808,9 @@ mod shell_event_tests {
     };
 
     use super::{
-        ControlPlaneCleanup, FinalCommitDecision, FinalShutdownOutcome, SltermShellEvent,
-        WorkspaceWriterRuntime, shutdown_local_control_service, start_local_control_service,
-        start_workspace_writer, starts_hidden, tray_command_event, try_send_handover,
+        FinalCommitDecision, FinalShutdownOutcome, SingleInstanceCleanup, SltermShellEvent,
+        WorkspaceWriterRuntime, start_workspace_writer, starts_hidden, tray_command_event,
+        try_send_handover,
     };
     use crate::persistence::close::{CloseCommitStatus, CloseStoreError, PersistedCloseIntent};
     use crate::persistence::database::DatabaseError;
@@ -839,6 +822,7 @@ mod shell_event_tests {
     use crate::persistence::workspace::WorkspaceDatabase;
     use crate::persistence::workspace_writer::{WorkspaceWriter, WorkspaceWriterError};
     use crate::platform::windows_integration::FakeWindowsIntegration;
+    use crate::single_instance::{HandoverFailure, HandoverIntent};
     use crate::tray::GpuiTrayCommand;
 
     #[path = "../shell_event_startup_tests.rs"]
@@ -887,31 +871,22 @@ mod shell_event_tests {
         ));
     }
 
-    fn assert_handover_error(error: &JsonRpcError, numeric: i32, domain: DomainErrorCode) {
-        assert_eq!(error.code, numeric);
-        assert_eq!(error.data.as_ref().map(|data| data.code), Some(domain));
-        assert!(!error.message.contains("D:/private"));
-        assert!(!error.message.contains("sk-test"));
-    }
-
     #[test]
     fn handover_helper_returns_bounded_completion_receiver() {
         let (events, event_rx) = super::shell_event_channel();
 
-        let response = try_send_handover(&events, HandoverParams::Focus).unwrap();
+        let response = try_send_handover(&events, HandoverIntent::Focus).unwrap();
 
-        let SltermShellEvent::Handover { params, completion } = event_rx.try_recv().unwrap() else {
+        let SltermShellEvent::Handover { intent, completion } = event_rx.try_recv().unwrap() else {
             panic!("helper 必须投递 handover 事件");
         };
-        assert_eq!(params, HandoverParams::Focus);
-        completion
-            .try_send(Ok(HandoverResponse::accepted()))
-            .unwrap();
+        assert_eq!(intent, HandoverIntent::Focus);
+        completion.try_send(Ok(())).unwrap();
         assert!(matches!(
-            completion.try_send(Ok(HandoverResponse::accepted())),
+            completion.try_send(Ok(())),
             Err(mpsc::TrySendError::Full(_))
         ));
-        assert!(response.try_recv().unwrap().unwrap().is_accepted());
+        assert!(response.try_recv().unwrap().is_ok());
     }
 
     #[test]
@@ -923,13 +898,13 @@ mod shell_event_tests {
 
         let error = try_send_handover(
             &events,
-            HandoverParams::OpenProject {
+            HandoverIntent::OpenProject {
                 project_root: "D:/private/sk-test/project".to_owned(),
             },
         )
         .unwrap_err();
 
-        assert_handover_error(&error, -32003, DomainErrorCode::QueueFull);
+        assert_eq!(error, HandoverFailure::QueueFull);
     }
 
     #[test]
@@ -939,13 +914,13 @@ mod shell_event_tests {
 
         let error = try_send_handover(
             &events,
-            HandoverParams::OpenFile {
-                path: "D:/private/sk-test/secret.txt".to_owned(),
+            HandoverIntent::OpenProject {
+                project_root: "D:/private/sk-test/secret".to_owned(),
             },
         )
         .unwrap_err();
 
-        assert_handover_error(&error, -32004, DomainErrorCode::Closing);
+        assert_eq!(error, HandoverFailure::Closing);
     }
 
     fn view_state_registry() -> ViewStateRegistry {
@@ -1010,7 +985,7 @@ mod shell_event_tests {
                 crate::persistence::startup::WorkspaceRecoveryNotice::Isolated
             ))
         ));
-        runtime.shutdown(ControlPlaneCleanup::Succeeded).unwrap();
+        runtime.shutdown(SingleInstanceCleanup::Succeeded).unwrap();
     }
 
     /// 未完成 Journal 必须在 writer 与转发器取得所有权前阻断，且不改写原材料。
@@ -1021,7 +996,6 @@ mod shell_event_tests {
         let mut store = WorkspaceDatabase::open(&paths).unwrap();
         seed_maintenance_run(&mut store);
         let registration = JournalRegistration {
-            operation_id: None,
             journal_id: "journal-maintenance".into(),
             kind: "unknown.maintenance".into(),
             store_epoch: "epoch-maintenance".into(),
@@ -1096,7 +1070,7 @@ mod shell_event_tests {
             before
         );
         drop(observer);
-        runtime.shutdown(ControlPlaneCleanup::Succeeded).unwrap();
+        runtime.shutdown(SingleInstanceCleanup::Succeeded).unwrap();
     }
 
     /// 维护执行错误保持独立分类与脱敏展示，不创建可取得的 writer。
@@ -1250,23 +1224,6 @@ mod shell_event_tests {
         assert_forwarder_sender_released(&event_rx);
     }
 
-    /// writer 不可用时不存在真实运行元数据，控制面必须保持关闭。
-    #[test]
-    fn local_control_startup_requires_workspace_writer() {
-        let (events, _event_rx) = mpsc::sync_channel(super::SHELL_EVENT_CAPACITY);
-
-        assert!(start_local_control_service(None, events).is_none());
-    }
-
-    /// 未启动服务不产生控制面清理负担，writer 可沿用正常退出语义。
-    #[test]
-    fn absent_local_control_cleanup_is_successful() {
-        assert_eq!(
-            shutdown_local_control_service(None),
-            ControlPlaneCleanup::Succeeded
-        );
-    }
-
     /// 组合根共享 client、转发失败并在退出时重试待写副本、回收转发线程。
     #[test]
     fn workspace_writer_runtime_forwards_failure_and_flushes_on_shutdown() {
@@ -1308,7 +1265,7 @@ mod shell_event_tests {
         fault
             .execute_batch("DROP TRIGGER reject_view_state_write")
             .unwrap();
-        runtime.shutdown(ControlPlaneCleanup::Succeeded).unwrap();
+        runtime.shutdown(SingleInstanceCleanup::Succeeded).unwrap();
         let stored = observer.view_state(&key, &registry).unwrap().unwrap();
         assert_eq!(stored.state.state()["position"], 8);
     }
@@ -1344,7 +1301,7 @@ mod shell_event_tests {
         fault
             .execute_batch("DROP TRIGGER reject_project_write")
             .unwrap();
-        runtime.shutdown(ControlPlaneCleanup::Succeeded).unwrap();
+        runtime.shutdown(SingleInstanceCleanup::Succeeded).unwrap();
         assert_eq!(
             observer.load_project_snapshot().unwrap(),
             project_snapshot("changed")
@@ -1368,7 +1325,7 @@ mod shell_event_tests {
         client
             .save_project_snapshot(&project_snapshot("changed"))
             .unwrap();
-        runtime.shutdown(ControlPlaneCleanup::Succeeded).unwrap();
+        runtime.shutdown(SingleInstanceCleanup::Succeeded).unwrap();
 
         let finished = observer.metadata().unwrap().unwrap();
         assert_eq!(finished.run.run_id, started.run.run_id);
@@ -1379,7 +1336,7 @@ mod shell_event_tests {
         );
     }
 
-    /// Runtime 暴露的身份必须与 begin_run 已提交的同一份元数据完全一致。
+    /// writer 暴露的身份必须与 begin_run 已提交的同一份元数据完全一致。
     #[test]
     fn workspace_writer_runtime_exposes_current_begin_run_metadata() {
         let temp = tempfile::tempdir().unwrap();
@@ -1391,12 +1348,12 @@ mod shell_event_tests {
         let stored = observer.metadata().unwrap().unwrap();
         assert_eq!(runtime.metadata(), &stored);
         assert!(!runtime.metadata().clean_shutdown);
-        runtime.shutdown(ControlPlaneCleanup::Succeeded).unwrap();
+        runtime.shutdown(SingleInstanceCleanup::Succeeded).unwrap();
     }
 
-    /// 控制面清理失败不得跳过项目与侧栏终态冲刷、转发器 join 或运行标记闸门。
+    /// 单实例服务清理失败不得跳过项目与侧栏终态冲刷、转发器 join 或运行标记闸门。
     #[test]
-    fn workspace_writer_runtime_control_plane_failure_flushes_without_clean_mark() {
+    fn workspace_writer_runtime_single_instance_failure_flushes_without_clean_mark() {
         let temp = tempfile::tempdir().unwrap();
         let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
         let (events, event_rx) = mpsc::sync_channel(super::SHELL_EVENT_CAPACITY);
@@ -1409,18 +1366,21 @@ mod shell_event_tests {
         client.save_final_project_snapshot(&snapshot).unwrap();
         client.save_final_sidebar_state(&sidebar).unwrap();
 
-        let result = runtime.shutdown(ControlPlaneCleanup::Failed);
+        let result = runtime.shutdown(SingleInstanceCleanup::Failed);
 
         assert!(
-            matches!(result, Err(WorkspaceWriterError::ControlPlaneCleanupFailed)),
-            "控制面失败必须使整体关闭结果失败"
+            matches!(
+                result,
+                Err(WorkspaceWriterError::SingleInstanceCleanupFailed)
+            ),
+            "单实例服务清理失败必须使整体关闭结果失败"
         );
         let mut observer = WorkspaceDatabase::open(&paths).unwrap();
         assert_eq!(observer.load_project_snapshot().unwrap(), snapshot);
         assert_eq!(
             observer.sidebar_state().unwrap().unwrap().state,
             sidebar,
-            "控制面失败不得跳过侧栏终态冲刷"
+            "单实例服务清理失败不得跳过侧栏终态冲刷"
         );
         let finished = observer.metadata().unwrap().unwrap();
         assert_eq!(finished.run.run_id, started.run.run_id);
@@ -1429,9 +1389,9 @@ mod shell_event_tests {
         assert!(event_rx.recv().is_err(), "失败转发线程必须完成 join");
     }
 
-    /// 控制面失败不得掩盖最终冲刷失败；故障在 writer Drop 后仍保持有效。
+    /// 单实例服务清理失败不得掩盖最终冲刷失败；故障在 writer Drop 后仍保持有效。
     #[test]
-    fn workspace_writer_runtime_flush_failure_precedes_control_plane_failure() {
+    fn workspace_writer_runtime_flush_failure_precedes_single_instance_failure() {
         let temp = tempfile::tempdir().unwrap();
         let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
         let mut observer = WorkspaceDatabase::open(&paths).unwrap();
@@ -1453,11 +1413,11 @@ mod shell_event_tests {
             .save_final_project_snapshot(&project_snapshot("changed"))
             .unwrap();
 
-        let result = runtime.shutdown(ControlPlaneCleanup::Failed);
+        let result = runtime.shutdown(SingleInstanceCleanup::Failed);
 
         assert!(
             matches!(result, Err(WorkspaceWriterError::FlushFailed)),
-            "最终冲刷失败必须优先于控制面清理失败: {result:?}"
+            "最终冲刷失败必须优先于单实例服务清理失败: {result:?}"
         );
         assert_eq!(
             observer.load_project_snapshot().unwrap(),
@@ -1480,7 +1440,7 @@ mod shell_event_tests {
 
     /// 闩门释放前 shutdown 必须等待真实 forwarder join，之后才能进入清理闸门。
     #[test]
-    fn workspace_writer_runtime_shutdown_waits_for_forwarder_before_control_plane_gate() {
+    fn workspace_writer_runtime_shutdown_waits_for_forwarder_before_single_instance_gate() {
         let temp = tempfile::tempdir().unwrap();
         let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
         let (events, _event_rx) = mpsc::sync_channel(super::SHELL_EVENT_CAPACITY);
@@ -1500,7 +1460,7 @@ mod shell_event_tests {
             .expect("闩门 forwarder 必须启动");
         let (shutdown_done_tx, shutdown_done_rx) = mpsc::sync_channel(1);
         let shutdown = std::thread::spawn(move || {
-            let result = runtime.shutdown(ControlPlaneCleanup::Failed);
+            let result = runtime.shutdown(SingleInstanceCleanup::Failed);
             shutdown_done_tx.send(result).unwrap();
         });
 
@@ -1527,8 +1487,11 @@ mod shell_event_tests {
 
         assert!(waited_for_release, "闩门释放前 shutdown 不得返回");
         assert!(
-            matches!(result, Err(WorkspaceWriterError::ControlPlaneCleanupFailed)),
-            "join 后必须继续进入控制面清理闸门: {result:?}"
+            matches!(
+                result,
+                Err(WorkspaceWriterError::SingleInstanceCleanupFailed)
+            ),
+            "join 后必须继续进入单实例服务清理闸门: {result:?}"
         );
         let finished = observer_metadata(&paths);
         assert_eq!(finished.run.run_id, started.run.run_id);
@@ -1594,7 +1557,7 @@ mod shell_event_tests {
         let first = WorkspaceWriterRuntime::start_at(&paths, events).unwrap();
         let first_metadata = observer.metadata().unwrap().unwrap();
         let epoch = first_metadata.store_epoch.clone();
-        first.shutdown(ControlPlaneCleanup::Succeeded).unwrap();
+        first.shutdown(SingleInstanceCleanup::Succeeded).unwrap();
 
         let (events, _event_rx) = mpsc::sync_channel(super::SHELL_EVENT_CAPACITY);
         let second = WorkspaceWriterRuntime::start_at(&paths, events).unwrap();
@@ -1604,7 +1567,7 @@ mod shell_event_tests {
         assert_eq!(previous.run.run_id, first_metadata.run.run_id);
         assert!(previous.clean_shutdown);
         assert_eq!(observer.metadata().unwrap().unwrap().store_epoch, epoch);
-        second.shutdown(ControlPlaneCleanup::Succeeded).unwrap();
+        second.shutdown(SingleInstanceCleanup::Succeeded).unwrap();
         let raw = rusqlite::Connection::open(paths.workspace_db_path()).unwrap();
         raw.execute_batch("UPDATE workspace_meta SET clean_shutdown = 0")
             .unwrap();
@@ -1615,7 +1578,7 @@ mod shell_event_tests {
         assert!(previous.is_some(), "异常上一运行事实同样必须保留");
         assert!(!previous.unwrap().clean_shutdown);
         assert_eq!(observer.metadata().unwrap().unwrap().store_epoch, epoch);
-        third.shutdown(ControlPlaneCleanup::Succeeded).unwrap();
+        third.shutdown(SingleInstanceCleanup::Succeeded).unwrap();
     }
 
     /// 启动失败后，下一次启动仍必须能取得上一运行退出事实。
@@ -1626,9 +1589,9 @@ mod shell_event_tests {
         let (events, _event_rx) = mpsc::sync_channel(super::SHELL_EVENT_CAPACITY);
         let first = WorkspaceWriterRuntime::start_at(&paths, events).unwrap();
         let first_metadata = observer_metadata(&paths);
-        first.shutdown(ControlPlaneCleanup::Succeeded).unwrap();
+        first.shutdown(SingleInstanceCleanup::Succeeded).unwrap();
         let raw = rusqlite::Connection::open(paths.workspace_db_path()).unwrap();
-        raw.execute_batch("PRAGMA user_version = 3").unwrap();
+        raw.execute_batch("PRAGMA user_version = 4").unwrap();
 
         let (events, event_rx) = mpsc::sync_channel(super::SHELL_EVENT_CAPACITY);
         let failed = WorkspaceWriterRuntime::start_at(&paths, events);
@@ -1639,7 +1602,7 @@ mod shell_event_tests {
         );
         while event_rx.try_recv().is_ok() {}
         assert!(event_rx.recv().is_err(), "启动失败必须回收转发线程");
-        raw.execute_batch("PRAGMA user_version = 2").unwrap();
+        raw.execute_batch("PRAGMA user_version = 3").unwrap();
 
         let (events, _event_rx) = mpsc::sync_channel(super::SHELL_EVENT_CAPACITY);
         let next = WorkspaceWriterRuntime::start_at(&paths, events).unwrap();
@@ -1647,7 +1610,7 @@ mod shell_event_tests {
         assert!(previous.is_some());
         assert_eq!(previous.unwrap().run.run_id, first_metadata.run.run_id);
         assert!(previous.unwrap().clean_shutdown);
-        next.shutdown(ControlPlaneCleanup::Succeeded).unwrap();
+        next.shutdown(SingleInstanceCleanup::Succeeded).unwrap();
     }
 
     /// 转发器 panic 不得把关闭登记为正常退出。
@@ -1660,7 +1623,7 @@ mod shell_event_tests {
         let started = observer_metadata(&paths);
         runtime.failure_forwarder = std::thread::spawn(|| panic!("injected forwarder panic"));
 
-        let result = runtime.shutdown(ControlPlaneCleanup::Succeeded);
+        let result = runtime.shutdown(SingleInstanceCleanup::Succeeded);
 
         assert!(matches!(result, Err(WorkspaceWriterError::Stopped)));
         let finished = observer_metadata(&paths);
@@ -1684,7 +1647,7 @@ mod shell_event_tests {
             )
             .unwrap();
 
-        let result = runtime.shutdown(ControlPlaneCleanup::Succeeded);
+        let result = runtime.shutdown(SingleInstanceCleanup::Succeeded);
 
         assert!(
             matches!(
@@ -1725,7 +1688,7 @@ mod shell_event_tests {
         let mut decisions = 0;
 
         let outcome = runtime
-            .shutdown_with_decision(ControlPlaneCleanup::Succeeded, || {
+            .shutdown_with_decision(SingleInstanceCleanup::Succeeded, || {
                 decisions += 1;
                 fault
                     .execute_batch("DROP TRIGGER reject_clean_shutdown")
@@ -1756,7 +1719,7 @@ mod shell_event_tests {
             .unwrap();
 
         let outcome = runtime
-            .shutdown_with_decision(ControlPlaneCleanup::Succeeded, || {
+            .shutdown_with_decision(SingleInstanceCleanup::Succeeded, || {
                 FinalCommitDecision::Abandon
             })
             .unwrap();
@@ -1783,7 +1746,7 @@ mod shell_event_tests {
         permissions.set_readonly(true);
         std::fs::set_permissions(&database, permissions.clone()).unwrap();
 
-        let result = runtime.shutdown(ControlPlaneCleanup::Succeeded);
+        let result = runtime.shutdown(SingleInstanceCleanup::Succeeded);
 
         #[allow(clippy::permissions_set_readonly_false)]
         // 仅恢复本用例临时数据库的写权限，避免影响后续清理。
@@ -1837,7 +1800,7 @@ mod shell_event_tests {
             .save_project_snapshot(&project_snapshot("changed"))
             .unwrap();
 
-        let result = runtime.shutdown(ControlPlaneCleanup::Succeeded);
+        let result = runtime.shutdown(SingleInstanceCleanup::Succeeded);
         assert!(matches!(result, Err(WorkspaceWriterError::FlushFailed)));
 
         let finished = observer.metadata().unwrap().unwrap();
@@ -1881,7 +1844,7 @@ mod shell_event_tests {
             .unwrap();
 
         assert!(matches!(
-            runtime.shutdown(ControlPlaneCleanup::Succeeded),
+            runtime.shutdown(SingleInstanceCleanup::Succeeded),
             Err(WorkspaceWriterError::FlushFailed)
         ));
     }

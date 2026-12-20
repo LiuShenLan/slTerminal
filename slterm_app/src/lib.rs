@@ -84,9 +84,8 @@ pub(crate) mod history_quarantine;
 // 运行时零解析、零文件读、零锁。
 pub(crate) mod i18n;
 pub(crate) mod learning;
-#[allow(dead_code)] // 控制面仍含仅测试消费的观测接口。
-pub(crate) mod local_control;
 pub(crate) mod logging;
+pub(crate) mod single_instance;
 // 数学引擎:后端无关 TeX 子集——parser→validate→IR→layout→
 // compile→rasterizer/bitmap/cache/font/spacing 十模块。
 #[allow(dead_code)] // 消费点归 Markdown 阅读器。
@@ -201,13 +200,13 @@ pub fn run() -> Result<(), Box<dyn Error>> {
 
     // 首实例持锁继续创建 UI；第二实例只能在 GPUI 前完成移交，失败即终止。
     let instance =
-        local_control::start_instance(options.working_directory.as_deref()).map_err(|error| {
+        single_instance::start_instance(options.working_directory.as_deref()).map_err(|error| {
             log::error!("single-instance startup rejected: {error}");
             error
         })?;
     let _instance_guard = match instance {
-        local_control::InstanceStartup::Primary(guard) => guard,
-        local_control::InstanceStartup::HandedOver => {
+        single_instance::InstanceStartup::Primary(guard) => guard,
+        single_instance::InstanceStartup::HandedOver => {
             log::info!("single-instance startup handed over");
             return Ok(());
         }

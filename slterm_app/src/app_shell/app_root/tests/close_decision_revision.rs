@@ -89,7 +89,7 @@ fn close_decision_repeats_when_document_changes_while_open(cx: &mut TestAppConte
     cx.update(|_| {});
     fixture
         .runtime
-        .shutdown(ControlPlaneCleanup::Succeeded)
+        .shutdown(SingleInstanceCleanup::Succeeded)
         .unwrap();
 }
 
@@ -160,7 +160,7 @@ fn view_close_decision_repeats_when_document_changes_while_open(cx: &mut TestApp
     cx.update(|_| {});
     fixture
         .runtime
-        .shutdown(ControlPlaneCleanup::Succeeded)
+        .shutdown(SingleInstanceCleanup::Succeeded)
         .unwrap();
 }
 
@@ -238,7 +238,7 @@ fn force_exit_decision_repeats_instead_of_falling_back_to_normal_close(cx: &mut 
     cx.update(|_| {});
     fixture
         .runtime
-        .shutdown(ControlPlaneCleanup::Succeeded)
+        .shutdown(SingleInstanceCleanup::Succeeded)
         .unwrap();
 }
 
@@ -280,6 +280,6 @@ fn close_decision_repeats_when_authorization_generation_changes(cx: &mut TestApp
     cx.update(|_| {});
     fixture
         .runtime
-        .shutdown(ControlPlaneCleanup::Succeeded)
+        .shutdown(SingleInstanceCleanup::Succeeded)
         .unwrap();
 }

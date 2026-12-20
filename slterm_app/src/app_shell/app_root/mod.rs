@@ -17,8 +17,6 @@ mod close_failure;
 pub(crate) mod command_registry;
 mod commands;
 mod commit;
-mod encoding_prompt;
-pub(crate) use commit::{CommitOpenKind, open_kind_for_status};
 #[allow(dead_code)] // 消费点归 Editor 行标、Diff 启动恢复与可见性接线。
 mod diff;
 mod document_external;
@@ -26,9 +24,9 @@ mod document_reauthorization;
 mod document_recovery;
 mod documents;
 mod editor_git;
+mod encoding_prompt;
 mod events;
 mod explorer;
-pub(crate) use explorer::status_grants;
 mod focus_manager;
 pub(crate) mod git_changes;
 mod git_show;
@@ -53,8 +51,6 @@ mod project_view;
 mod projects;
 mod render;
 mod root_status;
-mod runtime_snapshot;
-mod runtime_snapshot_persist;
 mod save_conflict;
 mod settings_about;
 mod settings_agent_roots;
@@ -70,7 +66,6 @@ mod settings_overlay;
 mod settings_page_header;
 mod settings_plan_balance;
 mod settings_reset;
-mod settings_runtime_panel;
 mod settings_shell;
 mod settings_shortcuts_page;
 mod settings_sidebar_panel;
@@ -366,8 +361,6 @@ pub(crate) struct AppRootServices {
     pub(crate) persistence: AppRootPersistence,
     pub(crate) global_close: GlobalCloseClient,
     pub(crate) learning: crate::learning::LearningService,
-    /// Runtime 事件发布端口；无控制面时为 None。
-    pub(crate) runtime_events: Option<crate::local_control::RuntimeEventPublisher>,
     /// Windows 集成端口：设置页对账与平台副作用只经此访问。
     pub(crate) windows:
         std::sync::Arc<dyn crate::platform::windows_integration::WindowsIntegration>,
@@ -384,9 +377,8 @@ pub(crate) struct AppRootServices {
     pub(crate) startup_close_report: crate::persistence::startup::CloseIntentReport,
 }
 
-/// 启动期运行端口：Runtime 事件发布与 Windows 集成，不含持久化依赖。
+/// 启动期运行端口：Windows 集成与退出卸载，不含持久化依赖。
 pub(crate) struct AppRootPorts {
-    pub(crate) runtime_events: Option<crate::local_control::RuntimeEventPublisher>,
     pub(crate) windows:
         std::sync::Arc<dyn crate::platform::windows_integration::WindowsIntegration>,
     /// 退出卸载端口；None 表示本次运行未启动 CLI 集成。
@@ -438,8 +430,6 @@ pub(crate) struct AppRoot {
             slterm_workspace::ProjectRootStatus,
         ),
     >,
-    /// Runtime 轻量事件发布端口；关闭开始后不再发布。
-    runtime_events: Option<crate::local_control::RuntimeEventPublisher>,
     /// Windows 集成端口：设置页对账与平台副作用只经此访问。
     windows: std::sync::Arc<dyn crate::platform::windows_integration::WindowsIntegration>,
     /// 本机窗口几何的最近值与去抖保存任务；无 writer 时只观察不写盘。
@@ -570,8 +560,6 @@ pub(crate) struct AppRoot {
     /// 测试注入的 Agent 基础配置保存端口；生产走统一设置写通道。
     #[cfg(all(test, feature = "gpui-test-support"))]
     agent_files_save_for_test: Option<settings_agents::AgentFilesConfigSaveHook>,
-    /// Runtime 只读状态：应用页展示可用性与非敏感端点。
-    runtime_status: settings_runtime_panel::RuntimeStatus,
     update_prompt: Option<update_prompt::UpdatePrompt>,
     /// 重定位事务在途：候选根尚未被事务确认，其他快照命令不得覆盖。
     project_relocation_in_flight: Option<ProjectId>,
@@ -682,18 +670,6 @@ pub(crate) struct AppRoot {
     /// 关闭在途工作期间挂起的应用关闭所携带的 Document 决定。
     pending_application_close_decisions:
         BTreeMap<slterm_document::DocumentId, slterm_workspace::CloseDecision>,
-    /// Runtime `panel.save` 等待者：保存落定后由唯一保存链回执。
-    runtime_save_waiters: BTreeMap<
-        slterm_document::DocumentId,
-        Vec<
-            std::sync::mpsc::SyncSender<
-                Result<
-                    crate::app_shell::RuntimeMutationReply,
-                    slterm_runtime_protocol::JsonRpcError,
-                >,
-            >,
-        >,
-    >,
     panel_subscriptions: BTreeMap<PanelId, Subscription>,
     panel_focus: BTreeMap<PanelId, FocusRegistration>,
     split_dividers: BTreeMap<(ProjectId, Vec<bool>), SplitDividerFocus>,
@@ -768,8 +744,6 @@ pub(crate) struct AppRoot {
     startup_notices_ack: Option<String>,
     /// 应用内通知保留面：错误与警告与系统 toast 独立，关闭只由用户显式操作。
     in_app_notices: Vec<crate::notify::InAppNotice>,
-    /// Runtime 写操作的持久提交等待队列；成功回执只由事务回执结算。
-    pending_snapshot_replies: Vec<runtime_snapshot_persist::PendingSnapshotReply>,
     /// AgentHooks 页的安装状态快照；None = 尚未探测。
     agent_integrations: Option<Vec<crate::ai_hook::integrations::AgentIntegration>>,
     agent_hooks_inspecting: bool,
@@ -950,7 +924,6 @@ impl AppRoot {
             services.persistence,
             Some(services.global_close),
             AppRootPorts {
-                runtime_events: services.runtime_events,
                 windows: services.windows,
                 hooks_exit: services.hooks_exit,
             },
@@ -992,7 +965,6 @@ impl AppRoot {
         cx: &mut Context<'_, Self>,
     ) -> Self {
         let AppRootPorts {
-            runtime_events,
             windows,
             hooks_exit,
         } = ports;
@@ -1098,7 +1070,6 @@ impl AppRoot {
             snapshot,
             snapshot_generation: 0,
             root_status_runtime: std::collections::BTreeMap::new(),
-            runtime_events,
             windows,
             window_geometry: None,
             window_geometry_save_task: None,
@@ -1236,7 +1207,6 @@ impl AppRoot {
             explorer_paste: None,
             explorer_delete_confirm: None,
             explorer_pending_permanent_delete: None,
-            runtime_status: settings_runtime_panel::RuntimeStatus::default(),
             update_prompt: None,
             project_relocation_in_flight: None,
             project_add_in_flight: false,
@@ -1305,7 +1275,6 @@ impl AppRoot {
             watcher_service: crate::app_shell::watcher_service::WatcherService::new(),
             pending_document_saves: std::collections::BTreeSet::new(),
             pending_application_close_decisions: BTreeMap::new(),
-            runtime_save_waiters: BTreeMap::new(),
             panel_subscriptions: BTreeMap::new(),
             panel_focus: BTreeMap::new(),
             split_dividers: BTreeMap::new(),
@@ -1359,7 +1328,6 @@ impl AppRoot {
             startup_report: startup_notices::StartupRepairReport::default(),
             startup_notices_ack,
             in_app_notices: Vec::new(),
-            pending_snapshot_replies: Vec::new(),
             agent_integrations: None,
             agent_hooks_inspecting: false,
             agent_hooks_error: false,

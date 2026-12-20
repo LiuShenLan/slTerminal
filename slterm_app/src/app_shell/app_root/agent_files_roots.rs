@@ -265,7 +265,7 @@ impl AppRoot {
         );
     }
 
-    /// 覆盖该路径的 Agent 根授权；与恢复、Hooks、Runtime 共用同一构造器。
+    /// 覆盖该路径的 Agent 根授权；与恢复、Hooks 共用同一构造器。
     pub(super) fn agent_root_grants_for_path(&self, path: &CanonicalPath) -> Vec<PathGrant> {
         self.agent_root_registry
             .as_ref()

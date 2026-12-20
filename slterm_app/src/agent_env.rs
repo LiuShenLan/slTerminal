@@ -48,7 +48,6 @@ pub const PROCESS_ENV: &str = "SLTERM_PROCESS_ID";
 const TERM_PROGRAM_ENV: &str = "TERM_PROGRAM";
 const TERM_PROGRAM_VERSION_ENV: &str = "TERM_PROGRAM_VERSION";
 const PATH_ENV: &str = "PATH";
-const LEGACY_RUNTIME_ENDPOINT_ENV: &str = "SLTERM_RUNTIME_ENDPOINT";
 
 /// 把身份契约写进一个本地 PTY 的环境表。
 ///
@@ -69,23 +68,6 @@ pub fn apply(options: &mut slterm_terminal::tty::Options, pane_id: impl Display)
                 insert_env(env, PATH_ENV, path);
             }
         }
-    }
-
-    // 旧控制面端点不是子进程身份；自定义表与后续原生继承合并都必须排除。
-    remove_legacy_runtime_endpoint(options);
-}
-
-fn remove_legacy_runtime_endpoint(options: &mut slterm_terminal::tty::Options) {
-    options.env.remove(LEGACY_RUNTIME_ENDPOINT_ENV);
-    let excluded = OsStr::new(LEGACY_RUNTIME_ENDPOINT_ENV);
-    if !options
-        .inherited_env_exclusions
-        .iter()
-        .any(|name| name.eq_ignore_ascii_case(excluded))
-    {
-        options
-            .inherited_env_exclusions
-            .push(excluded.to_os_string());
     }
 }
 
@@ -196,27 +178,6 @@ mod env_contract_tests {
     }
 
     #[test]
-    fn legacy_runtime_endpoint_is_removed_from_custom_and_inherited_env() {
-        let mut options = tty::Options::default();
-        options
-            .env
-            .insert("slterm_runtime_endpoint", "stale endpoint");
-        options.env.insert("PATH", "C:/Windows");
-        remove_legacy_runtime_endpoint(&mut options);
-        assert!(
-            !options
-                .env
-                .keys()
-                .any(|key| key.eq_ignore_ascii_case("SLTERM_RUNTIME_ENDPOINT"))
-        );
-        assert_eq!(
-            options.inherited_env_exclusions,
-            vec![OsString::from("SLTERM_RUNTIME_ENDPOINT")]
-        );
-        assert_eq!(options.env.get("PATH"), Some(OsStr::new("C:/Windows")));
-    }
-
-    #[test]
     fn cli_directory_leads_path() {
         let env = applied(1);
         let bin_dir = PathBuf::from(env.get(BIN_DIR_ENV).expect("bin dir"));
@@ -290,11 +251,7 @@ mod env_contract_tests {
             "PATH 不应重复增长"
         );
         assert_eq!(options.env.len(), keys, "重复 apply 不新增键");
-        assert_eq!(
-            options.inherited_env_exclusions,
-            vec![OsString::from("SLTERM_RUNTIME_ENDPOINT")],
-            "重复 apply 不新增继承排除名"
-        );
+        assert!(options.inherited_env_exclusions.is_empty());
     }
 
     #[test]

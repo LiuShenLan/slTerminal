@@ -634,7 +634,7 @@ fn recollect_requires_a_decision_for_newly_dirty_document_and_persists_new_inten
         "completed"
     );
     drop(database);
-    runtime.shutdown(ControlPlaneCleanup::Succeeded).unwrap();
+    runtime.shutdown(SingleInstanceCleanup::Succeeded).unwrap();
 }
 
 #[gpui::test]
@@ -1091,7 +1091,7 @@ fn pending_batch_close_recomputes_document_location_after_relocation(cx: &mut Te
     fault
         .execute_batch("DROP TRIGGER reject_batch_pty_stopped")
         .unwrap();
-    runtime.shutdown(ControlPlaneCleanup::Succeeded).unwrap();
+    runtime.shutdown(SingleInstanceCleanup::Succeeded).unwrap();
 }
 
 #[gpui::test]
@@ -1635,7 +1635,7 @@ fn batch_commit_failure_preserves_every_panel_and_pty(cx: &mut TestAppContext) {
             .unwrap(),
         "completed"
     );
-    runtime.shutdown(ControlPlaneCleanup::Succeeded).unwrap();
+    runtime.shutdown(SingleInstanceCleanup::Succeeded).unwrap();
 }
 
 #[gpui::test]
@@ -1757,7 +1757,7 @@ fn batch_stop_failure_retries_original_batch_without_rejoin_or_new_target(cx: &m
             .unwrap(),
         "completed"
     );
-    runtime.shutdown(ControlPlaneCleanup::Succeeded).unwrap();
+    runtime.shutdown(SingleInstanceCleanup::Succeeded).unwrap();
 }
 
 #[gpui::test]
@@ -1839,7 +1839,7 @@ fn batch_cleanup_failure_retries_without_rejoining_members(cx: &mut TestAppConte
             .unwrap(),
         "completed"
     );
-    runtime.shutdown(ControlPlaneCleanup::Succeeded).unwrap();
+    runtime.shutdown(SingleInstanceCleanup::Succeeded).unwrap();
 }
 
 /// 页签投影共享 Document 脏态与 CLI 状态，并提供单面板关闭入口。

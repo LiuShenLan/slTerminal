@@ -25,7 +25,6 @@ use super::journal::{
     JournalError, JournalRegistration, JournalStatus, JournalStep, ManagedJournal,
 };
 use super::metadata::MetadataError;
-use super::operation::{Operation, OperationError, OperationRegistration, RegistrationOutcome};
 use super::project::ProjectStoreError;
 use super::sidebar::SidebarStateStoreError;
 use super::startup::abandon::AbandonError;
@@ -34,7 +33,6 @@ use super::view_state::{ViewStateStoreError, remove_project_from_side_view_state
 use super::window_geometry::WindowGeometryStoreError;
 use super::workspace::WorkspaceDatabase;
 use crate::windowing::geometry::WindowGeometry;
-use slterm_runtime_protocol::OperationStatus;
 
 const VIEW_STATE_DEBOUNCE: Duration = Duration::from_millis(500);
 const SIDEBAR_STATE_DEBOUNCE: Duration = Duration::from_millis(500);
@@ -88,7 +86,7 @@ pub(crate) enum WorkspaceWriterError {
     QueueFull,
     FlushFailed,
     Stopped,
-    ControlPlaneCleanupFailed,
+    SingleInstanceCleanupFailed,
     FinalCommitDecisionFailed,
 }
 
@@ -114,8 +112,8 @@ impl fmt::Display for WorkspaceWriterError {
             Self::QueueFull => formatter.write_str("工作区写队列已满"),
             Self::FlushFailed => formatter.write_str("工作区状态最终冲刷失败"),
             Self::Stopped => formatter.write_str("工作区写线程已停止"),
-            Self::ControlPlaneCleanupFailed => {
-                formatter.write_str("控制面清理失败，保持未正常退出")
+            Self::SingleInstanceCleanupFailed => {
+                formatter.write_str("单实例清理失败，保持未正常退出")
             }
             Self::FinalCommitDecisionFailed => {
                 formatter.write_str("最终退出确认失败，保持未正常退出")
@@ -161,7 +159,7 @@ enum Command {
     SaveProjectSnapshot {
         snapshot: Box<ProjectSnapshot>,
     },
-    /// Runtime 写操作：跳过去抖立即提交事务，回执携带真实提交结果。
+    /// 立即提交项目快照：跳过去抖提交事务，回执携带真实提交结果。
     CommitProjectSnapshot {
         snapshot: Box<ProjectSnapshot>,
         response: SyncSender<Result<(), ProjectStoreError>>,
@@ -185,10 +183,6 @@ enum Command {
         current: Box<PersistedCloseIntent>,
         next: CloseCommitStatus,
         response: SyncSender<Result<PersistedCloseIntent, CloseStoreError>>,
-    },
-    QueryOperation {
-        operation_id: String,
-        response: SyncSender<Result<Option<Operation>, OperationError>>,
     },
     /// 工作区备份收集：先冲刷去抖状态，再读取全部持久事实。
     CollectWorkspaceParts {
@@ -226,17 +220,6 @@ enum Command {
         selection: crate::encrypted_backup::BackupSelection,
         response:
             SyncSender<Result<crate::persistence::maintenance_request::MaintenanceRequest, String>>,
-    },
-    RegisterOperation {
-        registration: Box<OperationRegistration>,
-        response: SyncSender<Result<RegistrationOutcome, OperationError>>,
-    },
-    TransitionOperation {
-        operation_id: String,
-        next: OperationStatus,
-        result: Option<serde_json::Value>,
-        error: Option<serde_json::Value>,
-        response: SyncSender<Result<Operation, OperationError>>,
     },
     RegisterJournal {
         registration: Box<JournalRegistration>,
@@ -362,8 +345,8 @@ impl WorkspaceWriterClient {
 
     /// 非阻塞请求立即提交项目快照；事务结果经容量 1 回执返回。
     ///
-    /// 供 Runtime 写操作把成功回执推迟到真实持久提交之后；普通 UI 修改
-    /// 仍走 [`Self::save_project_snapshot`] 的 2 秒去抖。
+    /// 供项目重定位等需要真实提交结果的路径使用；普通 UI 修改仍走
+    /// [`Self::save_project_snapshot`] 的 2 秒去抖。
     pub(crate) fn commit_project_snapshot(
         &self,
         snapshot: &ProjectSnapshot,
@@ -455,66 +438,6 @@ impl WorkspaceWriterClient {
             .try_send(Command::AdvanceCloseIntent {
                 current: Box::new(current.clone()),
                 next,
-                response,
-            })
-            .map_err(|error| match error {
-                TrySendError::Full(_) => WorkspaceWriterError::QueueFull,
-                TrySendError::Disconnected(_) => WorkspaceWriterError::Stopped,
-            })?;
-        Ok(result)
-    }
-
-    /// 非阻塞登记 Runtime 写操作；幂等判定与世代闸门由唯一写线程执行。
-    pub(crate) fn register_operation(
-        &self,
-        registration: OperationRegistration,
-    ) -> Result<Receiver<Result<RegistrationOutcome, OperationError>>, WorkspaceWriterError> {
-        let (response, result) = mpsc::sync_channel(1);
-        self.commands
-            .try_send(Command::RegisterOperation {
-                registration: Box::new(registration),
-                response,
-            })
-            .map_err(|error| match error {
-                TrySendError::Full(_) => WorkspaceWriterError::QueueFull,
-                TrySendError::Disconnected(_) => WorkspaceWriterError::Stopped,
-            })?;
-        Ok(result)
-    }
-
-    /// 非阻塞推进 Runtime 写操作状态；非法边与世代冲突不改写。
-    pub(crate) fn transition_operation(
-        &self,
-        operation_id: &str,
-        next: OperationStatus,
-        result: Option<serde_json::Value>,
-        error: Option<serde_json::Value>,
-    ) -> Result<Receiver<Result<Operation, OperationError>>, WorkspaceWriterError> {
-        let (response, completed) = mpsc::sync_channel(1);
-        self.commands
-            .try_send(Command::TransitionOperation {
-                operation_id: operation_id.to_owned(),
-                next,
-                result,
-                error,
-                response,
-            })
-            .map_err(|error| match error {
-                TrySendError::Full(_) => WorkspaceWriterError::QueueFull,
-                TrySendError::Disconnected(_) => WorkspaceWriterError::Stopped,
-            })?;
-        Ok(completed)
-    }
-
-    /// 非阻塞查询显式操作结果；调用方在后台等待，视图显隐不改变持久结果。
-    pub(crate) fn query_operation(
-        &self,
-        operation_id: &str,
-    ) -> Result<Receiver<Result<Option<Operation>, OperationError>>, WorkspaceWriterError> {
-        let (response, result) = mpsc::sync_channel(1);
-        self.commands
-            .try_send(Command::QueryOperation {
-                operation_id: operation_id.to_owned(),
                 response,
             })
             .map_err(|error| match error {
@@ -1288,30 +1211,6 @@ fn run(
                     &current.store_epoch,
                 );
                 let _ = response.send(result);
-            }
-            Command::QueryOperation {
-                operation_id,
-                response,
-            } => {
-                let result = store.operation(&operation_id);
-                let _ = response.send(result);
-            }
-            Command::RegisterOperation {
-                registration,
-                response,
-            } => {
-                let result = store.register_operation(*registration);
-                let _ = response.send(result);
-            }
-            Command::TransitionOperation {
-                operation_id,
-                next,
-                result,
-                error,
-                response,
-            } => {
-                let outcome = store.transition_operation(&operation_id, next, result, error);
-                let _ = response.send(outcome);
             }
             Command::RegisterJournal {
                 registration,

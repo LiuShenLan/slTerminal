@@ -580,7 +580,7 @@ mod local_options_tests {
     }
 
     #[test]
-    fn refresh_failure_keeps_native_inheritance_and_excludes_legacy_endpoint() {
+    fn refresh_failure_keeps_native_inheritance() {
         let options = local_options_with_ports(
             None,
             false,
@@ -600,12 +600,6 @@ mod local_options_tests {
         assert!(
             !options.env_is_complete,
             "回退必须继续由 ConPTY 合并原生父环境"
-        );
-        assert!(
-            options.inherited_env_exclusions.iter().any(|name| {
-                name.eq_ignore_ascii_case(std::ffi::OsStr::new("SLTERM_RUNTIME_ENDPOINT"))
-            }),
-            "旧 Runtime 端点必须在继承合并处排除"
         );
         assert_eq!(
             options

@@ -47,7 +47,7 @@ fn project_close_rejects_concurrent_removal_without_side_effects(cx: &mut TestAp
         state.borrow().sessions[&panel_b.sequence()].try_recv(),
         Err(TryRecvError::Empty | TryRecvError::Disconnected)
     ));
-    runtime.shutdown(ControlPlaneCleanup::Succeeded).unwrap();
+    runtime.shutdown(SingleInstanceCleanup::Succeeded).unwrap();
 }
 
 #[gpui::test]
@@ -89,7 +89,7 @@ fn empty_project_close_completes_without_close_objects(cx: &mut TestAppContext) 
             .projects()
             .is_empty()
     );
-    runtime.shutdown(ControlPlaneCleanup::Succeeded).unwrap();
+    runtime.shutdown(SingleInstanceCleanup::Succeeded).unwrap();
 }
 
 #[gpui::test]
@@ -140,7 +140,7 @@ fn removing_active_project_restores_next_hidden_launch(cx: &mut TestAppContext) 
         2,
         "下一项目的隐藏 Launch 必须按既有恢复语义启动"
     );
-    runtime.shutdown(ControlPlaneCleanup::Succeeded).unwrap();
+    runtime.shutdown(SingleInstanceCleanup::Succeeded).unwrap();
 }
 
 #[gpui::test]
@@ -173,6 +173,6 @@ fn integration_project_remove_and_exit(cx: &mut TestAppContext) {
     super::close::tray_quit_until_closed(&root, &mut window, cx);
     drop(root);
     cx.update(|_| {});
-    runtime.shutdown(ControlPlaneCleanup::Succeeded).unwrap();
+    runtime.shutdown(SingleInstanceCleanup::Succeeded).unwrap();
     assert!(store.metadata().unwrap().unwrap().clean_shutdown);
 }

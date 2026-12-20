@@ -10,7 +10,7 @@ use super::super::commands::AppRootError;
 use super::{DocumentOpenRequest, ResolvedDocument};
 
 impl AppRoot {
-    /// 交互式打开先建页签/面板读取占位；Runtime/handover 与不可见项目跳过。
+    /// 交互式打开先建页签/面板读取占位；handover 与不可见项目跳过。
     pub(super) fn install_opening_placeholder(
         &mut self,
         request: &mut DocumentOpenRequest,

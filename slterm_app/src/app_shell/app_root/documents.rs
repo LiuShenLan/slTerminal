@@ -10,7 +10,6 @@ use std::time::Instant;
 use gpui::{App, AppContext as _, Context, EntityId, FocusHandle, Focusable as _, Window};
 use slterm_document::{DocumentId, DocumentOpenOutcome, EditApplyOutcome, EditTransactionError};
 use slterm_path::{CanonicalPath, PathGrant};
-use slterm_runtime_protocol::JsonRpcError;
 use slterm_workspace::{PanelGroupId, PanelId, ProjectId, ProjectRegistryError, ViewKey};
 
 use super::AppRoot;
@@ -18,7 +17,6 @@ use super::commands::AppRootError;
 use super::focus_manager::FocusToken;
 use super::panel_host::{EditorContent, MarkdownContent, PanelContent, PanelHost};
 use super::task_service::{CancellationToken, TaskId};
-use crate::app_shell::RuntimeMutationReply;
 use crate::app_shell::documents::{
     DocumentOpenError, OpenedDocument, OpenedDocumentBody, ResolvedDocument,
 };
@@ -78,6 +76,16 @@ pub(super) struct DocumentPanelTarget {
     pub(super) activate_project: bool,
 }
 
+/// 文本视图绑定的 Document；其他视图没有可保存内容。
+pub(super) fn view_document_id(view: &slterm_workspace::ViewKey) -> Option<DocumentId> {
+    match view {
+        slterm_workspace::ViewKey::Editor { document_id, .. }
+        | slterm_workspace::ViewKey::Markdown { document_id, .. }
+        | slterm_workspace::ViewKey::Diff { document_id, .. } => Some(*document_id),
+        _ => None,
+    }
+}
+
 enum DocumentEditPanel {
     Editor(gpui::Entity<DocumentTextView>),
     Markdown(gpui::Entity<MarkdownView>),
@@ -95,23 +103,6 @@ enum DocumentDerivedEntity {
 pub(super) enum DocumentSaveMode {
     Conditional,
     Overwrite,
-}
-
-/// 保存完成回执的封闭错误：不携带路径或底层错误文本。
-fn runtime_save_error(closing: bool) -> JsonRpcError {
-    if closing {
-        crate::app_shell::control_error(
-            slterm_runtime_protocol::DomainErrorCode::Closing,
-            -32004,
-            "closing",
-        )
-    } else {
-        crate::app_shell::control_error(
-            slterm_runtime_protocol::DomainErrorCode::NotReady,
-            -32001,
-            "document save not ready",
-        )
-    }
 }
 
 fn document_open_io(error: io::Error) -> AppRootError {
@@ -499,7 +490,7 @@ impl AppRoot {
             return;
         }
         let completion = request.completion.take();
-        // 交互式打开才有编码选择面；handover 与 Runtime 必须保留唯一回执。
+        // 交互式打开才有编码选择面；handover 必须保留唯一回执。
         let promptable = completion.is_none();
         let opened_path = request.path.clone();
         let markdown_fragment = request.markdown_fragment.take();
@@ -1419,7 +1410,7 @@ impl AppRoot {
             }
         }
         for key in shown {
-            let Some(document_id) = super::runtime_snapshot::view_document_id(&key) else {
+            let Some(document_id) = super::documents::view_document_id(&key) else {
                 continue;
             };
             let Some(session) = self.documents.session(document_id).cloned() else {
@@ -1540,7 +1531,6 @@ impl AppRoot {
         cx: &mut Context<'_, Self>,
     ) {
         if self.close_in_progress || self.application_close.is_some() || self.close_completed {
-            self.finish_runtime_save_waiters(document_id, Err(runtime_save_error(true)));
             self.continue_commit_write_after_save(document_id, false, cx);
             return;
         }
@@ -1563,7 +1553,6 @@ impl AppRoot {
             .session(document_id)
             .is_none_or(|session| !session.is_dirty())
         {
-            self.finish_runtime_save_waiters(document_id, Ok(()));
             self.continue_commit_write_after_save(document_id, true, cx);
             return;
         }
@@ -1574,7 +1563,6 @@ impl AppRoot {
             Err(error) => {
                 log::warn!("Document 保存请求未建立: {error}");
                 super::events::notify_document_save_state(error, cx);
-                self.finish_runtime_save_waiters(document_id, Err(runtime_save_error(false)));
                 self.continue_commit_write_after_save(document_id, false, cx);
                 return;
             }
@@ -1616,10 +1604,6 @@ impl AppRoot {
                                         attempted_revision,
                                     );
                                     super::events::notify_document_save_state(error, cx);
-                                    root.finish_runtime_save_waiters(
-                                        document_id,
-                                        Err(runtime_save_error(false)),
-                                    );
                                     root.continue_commit_write_after_save(document_id, false, cx);
                                 } else {
                                     root.audit_agent_root_document_save(
@@ -1630,7 +1614,6 @@ impl AppRoot {
                                     root.reconcile_saved_document(document_id);
                                     if !root.pending_document_saves.contains(&document_id) {
                                         // 仍有排队保存时不提前回执，由后续保存尝试落定。
-                                        root.finish_runtime_save_waiters(document_id, Ok(()));
                                         root.continue_commit_write_after_save(
                                             document_id,
                                             true,
@@ -1659,10 +1642,6 @@ impl AppRoot {
                                 conflict_required = explicit
                                     && mode == DocumentSaveMode::Conditional
                                     && matches!(error, crate::text_document::SaveError::Changed);
-                                root.finish_runtime_save_waiters(
-                                    document_id,
-                                    Err(runtime_save_error(false)),
-                                );
                                 root.continue_commit_write_after_save(document_id, false, cx);
                             }
                         }
@@ -1690,7 +1669,6 @@ impl AppRoot {
             self.document_autosave
                 .save_failed(&self.documents, document_id, attempted_revision);
             log::warn!("Document 保存任务未登记: {error:?}");
-            self.finish_runtime_save_waiters(document_id, Err(runtime_save_error(false)));
             // 任务未登记时没有后续回执，直接取消等待中的 Git 写。
             self.abort_commit_write_after_save(document_id);
         }
@@ -1781,20 +1759,6 @@ impl AppRoot {
             diff.update(cx, |view, cx| view.apply_document_metadata(&session, cx));
         }
         cx.notify();
-    }
-
-    /// 保存链唯一出口：一次性回执所有 Runtime `panel.save` 等待者。
-    fn finish_runtime_save_waiters(
-        &mut self,
-        document_id: DocumentId,
-        result: Result<(), JsonRpcError>,
-    ) {
-        let Some(waiters) = self.runtime_save_waiters.remove(&document_id) else {
-            return;
-        };
-        for waiter in waiters {
-            let _ = waiter.try_send(Ok(RuntimeMutationReply::Done(result.clone())));
-        }
     }
 
     pub(super) fn restore_document_panel(

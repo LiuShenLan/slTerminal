@@ -85,7 +85,7 @@ pub(crate) fn restore_injection_timeout(shell: RestoreShell) -> std::time::Durat
 pub(super) enum RestoreProject {
     /// 已词法归属既有项目，直接复用。
     Reuse(ProjectId),
-    /// 未归属：确认前不得创建项目；Runtime 无隐式创建分支。
+    /// 未归属：确认前不得创建项目，无隐式创建分支。
     RequiresConfirmation(CanonicalPath),
 }
 

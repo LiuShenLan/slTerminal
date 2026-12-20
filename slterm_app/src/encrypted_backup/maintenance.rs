@@ -1000,7 +1000,6 @@ mod maintenance_restore_tests {
 
         // 应用成功后旧代次写全部失效：Journal 登记必须使用新世代。
         let stale = JournalRegistration {
-            operation_id: None,
             journal_id: "journal-stale".into(),
             kind: "test.stale".into(),
             store_epoch: EPOCH.into(),

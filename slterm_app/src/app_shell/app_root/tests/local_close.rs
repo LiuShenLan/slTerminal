@@ -1589,7 +1589,7 @@ fn assert_recovery_failure_rejects_close_without_side_effects(
             .unwrap(),
         0
     );
-    runtime.shutdown(ControlPlaneCleanup::Succeeded).unwrap();
+    runtime.shutdown(SingleInstanceCleanup::Succeeded).unwrap();
 }
 
 #[gpui::test]

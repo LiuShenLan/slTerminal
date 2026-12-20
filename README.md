@@ -12,7 +12,6 @@ slTerminal is a single-process GPUI application: one window, one instance, dark 
 - **Sidebar** — activity bar, file explorer with planned file operations and recycle-bin delete, Commit view and agent global file roots.
 - **AI CLI integration** — hook installation and status signals for Claude Code, Codex, OpenCode, Kimi, Pi and OhMyPi; terminal status fallback and agent capability scopes.
 - **Appearance and settings** — dark mode only; built-in and custom color-only themes (Linear default), window materials, fonts and a local background image; English and Chinese UI.
-- **Runtime control plane** — loopback-only Runtime v2 for discovery, snapshots, project activation events and panel/terminal operations, with tokens held in Windows Credential Manager.
 - **Security** — PathPolicy authorization, audited settings writes, encrypted local backup with a strict allow-list.
 - **Packaging** — reproducible local release chain: Inno Setup installer, portable zip, SHA-256 checksums and a pinned size budget.
 
