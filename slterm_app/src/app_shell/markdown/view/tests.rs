@@ -6,16 +6,17 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use gpui::{AppContext as _, EntityInputHandler as _, TestAppContext};
+use gpui_component::ActiveTheme as _;
 use ropey::Rope;
 use slterm_document::{DocumentId, DocumentMetadata, DocumentRegistry, TextStateId};
-use slterm_path::{CanonicalPath, ResolvedPath};
+use slterm_path::{CanonicalPath, PathGrant, ResolvedPath};
 use slterm_workspace::{ProjectId, ViewKey};
 use uuid::Uuid;
 
-use super::{MarkdownRenderServices, MarkdownView, MarkdownViewEvent};
+use super::{MarkdownRenderServices, MarkdownView, MarkdownViewEvent, ResourceGrantsProvider};
 use crate::app_shell::text_view::{
     DocumentEditRequest, DocumentEditResponse, DocumentTextSnapshot, DocumentViewStateBinding,
-    EditorViewStateStore,
+    EditorViewStateStore, MarkdownViewState,
 };
 
 #[gpui::test]
@@ -66,7 +67,7 @@ fn markdown_source_render_share_document(cx: &mut TestAppContext) {
             }),
             None,
             MarkdownRenderServices::default(),
-            Vec::new(),
+            Rc::new(|_| Vec::new()),
             DocumentViewStateBinding::new(
                 ViewKey::Markdown {
                     project_id: ProjectId::from_str("018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0e2b")
@@ -322,6 +323,41 @@ fn view_for_source_with_services(
     source: &str,
     services: MarkdownRenderServices,
 ) -> (gpui::Entity<MarkdownView>, gpui::VisualTestContext) {
+    view_for_source_with_services_and_grants(cx, source, services, Rc::new(|_| Vec::new()))
+}
+
+fn markdown_test_view_key(id: DocumentId) -> ViewKey {
+    ViewKey::Markdown {
+        project_id: ProjectId::from_str("018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0e2b").unwrap(),
+        document_id: id,
+    }
+}
+
+fn view_for_source_with_services_and_grants(
+    cx: &mut TestAppContext,
+    source: &str,
+    services: MarkdownRenderServices,
+    resource_grants: ResourceGrantsProvider,
+) -> (gpui::Entity<MarkdownView>, gpui::VisualTestContext) {
+    let id = DocumentId::from_str("018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0e2a").unwrap();
+    view_for_source_with_binding(
+        cx,
+        source,
+        services,
+        resource_grants,
+        markdown_test_view_key(id),
+        EditorViewStateStore::transient(),
+    )
+}
+
+fn view_for_source_with_binding(
+    cx: &mut TestAppContext,
+    source: &str,
+    services: MarkdownRenderServices,
+    resource_grants: ResourceGrantsProvider,
+    view_key: ViewKey,
+    view_states: EditorViewStateStore,
+) -> (gpui::Entity<MarkdownView>, gpui::VisualTestContext) {
     cx.update(|cx| {
         gpui_component::init(cx);
         cx.set_global(crate::app_shell::config::Settings::default());
@@ -349,15 +385,8 @@ fn view_for_source_with_services(
                 Box::new(|_, _, _| unreachable!("资源回执测试不编辑正文")),
                 None,
                 services,
-                Vec::new(),
-                DocumentViewStateBinding::new(
-                    ViewKey::Markdown {
-                        project_id: ProjectId::from_str("018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0e2b")
-                            .unwrap(),
-                        document_id: id,
-                    },
-                    EditorViewStateStore::transient(),
-                ),
+                resource_grants,
+                DocumentViewStateBinding::new(view_key.clone(), view_states.clone()),
                 cx,
             )
         });
@@ -1062,11 +1091,442 @@ fn markdown_fenced_code_highlighting_is_scheduled_for_visible_blocks(cx: &mut Te
         }
     }
     let highlights = view.read_with(&visual, |view, _| view.code_highlights.clone());
-    let spans = highlights.get(&0).expect("Rust 围栏代码必须完成着色");
+    let spans = highlights.get(&(0, 0)).expect("Rust 围栏代码必须完成着色");
     assert!(
         spans
             .iter()
             .any(|(range, capture)| range == &(0..2) && capture.starts_with("keyword")),
         "高亮必须来自真实语法查询: {spans:?}"
+    );
+}
+
+fn canonical_dir(path: &std::path::Path) -> CanonicalPath {
+    CanonicalPath::new(dunce::canonicalize(path).unwrap()).unwrap()
+}
+
+fn local_file_url(path: &std::path::Path) -> String {
+    dunce::canonicalize(path)
+        .unwrap()
+        .to_string_lossy()
+        .replace('\\', "/")
+}
+
+fn wait_for_image_state<F>(
+    view: &gpui::Entity<MarkdownView>,
+    visual: &mut gpui::VisualTestContext,
+    check: F,
+) -> bool
+where
+    F: Fn(&MarkdownView) -> bool,
+{
+    for _ in 0..40 {
+        visual.run_until_parked();
+        visual.update(|window, cx| {
+            window.draw(cx).clear(cx);
+        });
+        visual.run_until_parked();
+        if view.read_with(&*visual, |view, _| check(view)) {
+            return true;
+        }
+    }
+    false
+}
+
+/// 本地图片授权必须在每次请求时读取当前 grants，授权代次推进后旧位图失效。
+#[gpui::test]
+fn markdown_local_images_follow_current_grants_and_generation(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let old_root = temp.path().join("old");
+    let new_root = temp.path().join("new");
+    std::fs::create_dir_all(&old_root).unwrap();
+    std::fs::create_dir_all(&new_root).unwrap();
+    let old_image = old_root.join("old.png");
+    let new_image = new_root.join("new.png");
+    image::RgbaImage::from_pixel(1, 1, image::Rgba([1, 2, 3, 255]))
+        .save(&old_image)
+        .unwrap();
+    image::RgbaImage::from_pixel(1, 1, image::Rgba([4, 5, 6, 255]))
+        .save(&new_image)
+        .unwrap();
+    let old_url = local_file_url(&old_image);
+    let new_url = local_file_url(&new_image);
+    let source = format!("![old]({old_url}) ![new]({new_url})\n");
+    let grants = Rc::new(RefCell::new(vec![PathGrant::project_root(canonical_dir(
+        &old_root,
+    ))]));
+    let dynamic = grants.clone();
+    let provider: ResourceGrantsProvider = Rc::new(move |_| dynamic.borrow().clone());
+    let (view, mut visual) = view_for_source_with_services_and_grants(
+        cx,
+        &source,
+        MarkdownRenderServices::default(),
+        provider,
+    );
+    draw_until_document_ready(&view, &mut visual);
+    assert!(
+        wait_for_image_state(&view, &mut visual, |view| {
+            view.image_loaded_for_test(&old_url) && view.image_failed_for_test(&new_url)
+        }),
+        "初始项目根授权必须读到旧根图片并拒绝新根图片"
+    );
+
+    *grants.borrow_mut() = vec![PathGrant::project_root(canonical_dir(&new_root))];
+    crate::app_shell::authorization::advance_generation();
+    assert!(
+        wait_for_image_state(&view, &mut visual, |view| {
+            view.image_loaded_for_test(&new_url)
+                && view.image_failed_for_test(&old_url)
+                && !view.image_loaded_for_test(&old_url)
+        }),
+        "授权变化后旧根图片必须失效且新根图片可见"
+    );
+}
+
+/// 同色换主题仍必须推进视图公式键并清空旧主题位图。
+#[gpui::test]
+fn markdown_formula_cache_key_tracks_theme_revision_with_unchanged_color(cx: &mut TestAppContext) {
+    let (view, mut visual) = view_for_source(cx, "$x$\n");
+    draw_until_document_ready(&view, &mut visual);
+    let color = [10, 20, 30];
+    let before_revision = view.read_with(&visual, |view, _| view.theme_revision_for_test());
+    let before_key = view.read_with(&visual, |view, _| {
+        view.formula_cache_key_for_test("x", false, 18.0, 1.0, color)
+    });
+    let mut old_border = None;
+    visual.update(|window, cx| {
+        view.update(cx, |view, _| {
+            view.formula_images.insert(before_key, bitmap(1));
+            view.formula_blocks
+                .insert(before_key, BTreeSet::from([0usize]));
+        });
+        {
+            let theme = gpui_component::Theme::global_mut(cx);
+            old_border = Some(theme.border);
+            theme.border = gpui::Hsla {
+                h: 0.37,
+                s: 0.42,
+                l: 0.51,
+                a: 1.0,
+            };
+        }
+        window.draw(cx).clear(cx);
+    });
+    let after_revision = view.read_with(&visual, |view, _| view.theme_revision_for_test());
+    assert_eq!(
+        after_revision,
+        before_revision + 1,
+        "主题 token 变化必须推进 Markdown 主题 revision"
+    );
+    let after_key = view.read_with(&visual, |view, _| {
+        view.formula_cache_key_for_test("x", false, 18.0, 1.0, color)
+    });
+    assert_ne!(
+        before_key, after_key,
+        "主题 revision 变化且颜色不变时必须产生新公式缓存键"
+    );
+    view.read_with(&visual, |view, _| {
+        assert!(!view.formula_images.contains_key(&before_key));
+        assert!(!view.formula_blocks.contains_key(&before_key));
+    });
+    visual.update(|_, cx| {
+        if let Some(border) = old_border {
+            gpui_component::Theme::global_mut(cx).border = border;
+        }
+    });
+}
+
+/// 长文档 End 必须调度底部实际可见窗口，不能只留下末尾 overscan 块。
+#[gpui::test]
+fn markdown_end_key_schedules_bottom_visible_blocks(cx: &mut TestAppContext) {
+    let source = (0..120)
+        .map(|index| format!("paragraph {index}\n\n"))
+        .collect::<String>();
+    let (view, mut visual) = view_for_source(cx, &source);
+    draw_until_document_ready(&view, &mut visual);
+    visual.update(|window, cx| {
+        window.draw(cx).clear(cx);
+        view.read(cx).focus_handle(cx).focus(window, cx);
+    });
+    visual.simulate_keystrokes("end");
+    let mut ready = false;
+    for _ in 0..40 {
+        visual.run_until_parked();
+        visual.update(|window, cx| {
+            window.draw(cx).clear(cx);
+        });
+        visual.run_until_parked();
+        ready = view.read_with(&visual, |view, _| {
+            let Some(document) = view.document.as_ref() else {
+                return false;
+            };
+            let count = document.blocks().len();
+            count > 80
+                && (count.saturating_sub(16)..count).all(|index| {
+                    view.renderer
+                        .outcome(document.blocks()[index].id())
+                        .is_some()
+                })
+        });
+        if ready {
+            break;
+        }
+    }
+    assert!(ready, "End 后底部可见块必须全部进入渲染结果");
+}
+
+/// 大纲程序化跳转必须在转换内 checkpoint 阅读位置。
+#[gpui::test]
+fn markdown_programmatic_jump_persists_reading_position(cx: &mut TestAppContext) {
+    let mut source = String::from("# Top\n\n");
+    for index in 0..60 {
+        source.push_str(&format!("paragraph {index}\n\n"));
+    }
+    source.push_str("# Target\n\n");
+    for index in 0..120 {
+        source.push_str(&format!("after {index}\n\n"));
+    }
+    let id = DocumentId::from_str("018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0e2a").unwrap();
+    let key = markdown_test_view_key(id);
+    let store = EditorViewStateStore::transient();
+    let (view, mut visual) = view_for_source_with_binding(
+        cx,
+        &source,
+        MarkdownRenderServices::default(),
+        Rc::new(|_| Vec::new()),
+        key.clone(),
+        store.clone(),
+    );
+    draw_until_document_ready(&view, &mut visual);
+    visual.update(|window, cx| {
+        window.draw(cx).clear(cx);
+    });
+    let target = visual
+        .debug_bounds("markdown-heading-1")
+        .expect("目标标题按钮必须绘制");
+    visual.simulate_click(target.center(), gpui::Modifiers::default());
+    visual.run_until_parked();
+    let (block_index, _) = view.read_with(&visual, |view, _| view.reading_top_for_test());
+    let document = slterm_document::MarkdownDocument::parse(&source);
+    let expected = document.headings()[1].block().index();
+    assert_eq!(block_index, expected, "大纲点击必须跳到目标标题块");
+    let finals = store.final_states();
+    assert_eq!(finals.len(), 1, "程序化跳转必须写入阅读位置检查点");
+    assert_eq!(finals[0].0, key);
+    let (_, state) = finals.into_iter().next().unwrap();
+    let decoded: MarkdownViewState = serde_json::from_value(state.into_state()).unwrap();
+    assert_eq!(
+        decoded.reading().resolve(&document).item_ix,
+        expected,
+        "持久阅读位置必须指向跳转目标块"
+    );
+}
+
+/// 编辑到达后，旧 revision 的在途查找回执不得写入新搜索状态。
+#[gpui::test]
+fn markdown_stale_search_receipt_is_rejected_after_revision_change(cx: &mut TestAppContext) {
+    let (view, mut visual) = view_for_source(cx, "alpha\n");
+    draw_until_document_ready(&view, &mut visual);
+    visual.update(|window, cx| {
+        window.draw(cx).clear(cx);
+        view.read(cx).focus_handle(cx).focus(window, cx);
+    });
+    visual.simulate_keystrokes("ctrl-f");
+    visual.simulate_input("alpha");
+    visual.run_until_parked();
+    let (old_revision, old_generation, old_matches) = view.read_with(&visual, |view, _| {
+        let search = view.search.as_ref().expect("查找栏必须打开");
+        (view.revision, search.generation, search.matches.len())
+    });
+    assert_eq!(old_matches, 1, "旧正文必须完成一次匹配");
+    let stale_matches = slterm_document::MarkdownDocument::parse("alpha\n").find_literal("alpha");
+    assert_eq!(stale_matches.len(), 1);
+    visual.update(|_, cx| {
+        view.update(cx, |view, _| {
+            let snapshot = DocumentTextSnapshot {
+                text: Rope::from_str("beta\n"),
+                revision: view.revision + 1,
+                text_state: TextStateId::from_uuid(Uuid::now_v7()).unwrap(),
+                read_only: false,
+                manual_read_only: false,
+                inherently_read_only: false,
+                encoding: slterm_document::TextEncoding::default(),
+            };
+            view.adopt_snapshot(snapshot, view.location.clone());
+        });
+    });
+    view.read_with(&visual, |view, _| {
+        let search = view.search.as_ref().expect("查找栏保持打开");
+        assert_eq!(
+            search.generation,
+            old_generation.wrapping_add(1),
+            "快照采纳必须推进搜索代次使在途任务失效"
+        );
+        assert!(search.matches.is_empty(), "旧匹配必须立即清空");
+        assert_eq!(search.active, None);
+    });
+    visual.update(|_, cx| {
+        view.update(cx, |view, cx| {
+            assert!(
+                !view.apply_search_receipt(
+                    old_revision,
+                    old_generation,
+                    "alpha",
+                    stale_matches.clone(),
+                    cx
+                ),
+                "旧 revision 与旧代次回执必须拒绝"
+            );
+            let current_generation = view.search.as_ref().unwrap().generation;
+            assert!(
+                !view.apply_search_receipt(
+                    old_revision,
+                    current_generation,
+                    "alpha",
+                    stale_matches.clone(),
+                    cx
+                ),
+                "旧 revision 回执即使代次匹配也必须拒绝"
+            );
+            assert!(
+                !view.apply_search_receipt(
+                    view.revision,
+                    old_generation,
+                    "alpha",
+                    stale_matches.clone(),
+                    cx
+                ),
+                "旧代次回执即使 revision 匹配也必须拒绝"
+            );
+        });
+    });
+    view.read_with(&visual, |view, _| {
+        assert!(
+            view.search
+                .as_ref()
+                .is_some_and(|search| search.matches.is_empty() && search.active.is_none()),
+            "陈旧回执不得写入新 revision 搜索状态"
+        );
+    });
+}
+
+/// 引用与列表项内围栏代码同样按 LanguageId 着色。
+#[gpui::test]
+fn nested_quote_and_list_code_blocks_use_language_highlights(cx: &mut TestAppContext) {
+    for source in [
+        "> ```rust\n> fn main() {}\n> ```\n",
+        "- item\n\n  ```rust\n  fn main() {}\n  ```\n",
+    ] {
+        let (view, mut visual) = view_for_source(cx, source);
+        draw_until_document_ready(&view, &mut visual);
+        let accent = view.read_with(&visual, |_, cx| cx.theme().accent);
+        let mut highlighted = false;
+        for _ in 0..40 {
+            visual.run_until_parked();
+            visual.update(|window, cx| {
+                window.draw(cx).clear(cx);
+            });
+            visual.run_until_parked();
+            let has_spans = view.read_with(&visual, |view, _| {
+                view.code_highlights.contains_key(&(0, 0))
+            });
+            let runs = super::render::painted_runs_for_test();
+            if has_spans
+                && runs
+                    .iter()
+                    .any(|(text, color)| text == "fn" && *color == accent)
+            {
+                highlighted = true;
+                break;
+            }
+        }
+        assert!(highlighted, "嵌套围栏代码块必须按语言高亮: {source:?}");
+    }
+}
+
+struct CountingMarkdownDecoder(Arc<AtomicUsize>);
+
+impl crate::app_shell::markdown::local_resource::MarkdownImageDecode for CountingMarkdownDecoder {
+    fn decode(
+        &self,
+        bytes: &[u8],
+        kind: crate::app_shell::markdown::decoder::MarkdownImageKind,
+    ) -> Result<image::RgbaImage, crate::app_shell::markdown::MarkdownResourceError> {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        crate::app_shell::markdown::decoder::BoundedMarkdownImageDecoder::decode(bytes, kind)
+    }
+}
+
+fn image_services_with_counter(calls: Arc<AtomicUsize>) -> MarkdownRenderServices {
+    let images =
+        crate::app_shell::markdown::local_resource::MarkdownImageService::with_dependencies(
+            Arc::new(crate::platform::document_paths::SystemDocumentPathResolver),
+            Arc::new(CountingMarkdownDecoder(calls)),
+            1024 * 1024,
+        );
+    MarkdownRenderServices {
+        images: Arc::new(std::sync::Mutex::new(images)),
+        formulas: None,
+    }
+}
+
+/// closed details 的内部本地图片不得触发 any 解码或资源登记；open 后才加载。
+#[gpui::test]
+fn closed_details_skips_local_image_decode_until_opened(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let image_path = temp.path().join("hidden.png");
+    image::RgbaImage::from_pixel(1, 1, image::Rgba([9, 8, 7, 255]))
+        .save(&image_path)
+        .unwrap();
+    let url = local_file_url(&image_path);
+    let root = PathGrant::project_root(canonical_dir(temp.path()));
+    let provider: ResourceGrantsProvider = Rc::new(move |_| vec![root.clone()]);
+
+    let closed_source = format!("<details><summary>S</summary><img src=\"{url}\"></details>\n");
+    let calls = Arc::new(AtomicUsize::new(0));
+    let (view, mut visual) = view_for_source_with_services_and_grants(
+        cx,
+        &closed_source,
+        image_services_with_counter(calls.clone()),
+        provider.clone(),
+    );
+    draw_until_document_ready(&view, &mut visual);
+    for _ in 0..6 {
+        visual.run_until_parked();
+        visual.update(|window, cx| {
+            window.draw(cx).clear(cx);
+        });
+        visual.run_until_parked();
+    }
+    assert_eq!(
+        calls.load(Ordering::SeqCst),
+        0,
+        "closed details 不得触发本地图片解码"
+    );
+    view.read_with(&visual, |view, _| {
+        assert!(
+            view.image_blocks.is_empty(),
+            "closed details 图片不得进入资源登记: {:?}",
+            view.image_blocks
+        );
+    });
+
+    let open_source = format!("<details open><summary>S</summary><img src=\"{url}\"></details>\n");
+    let open_calls = Arc::new(AtomicUsize::new(0));
+    let (open_view, mut open_visual) = view_for_source_with_services_and_grants(
+        cx,
+        &open_source,
+        image_services_with_counter(open_calls.clone()),
+        provider,
+    );
+    draw_until_document_ready(&open_view, &mut open_visual);
+    assert!(
+        wait_for_image_state(&open_view, &mut open_visual, |view| {
+            view.image_loaded_for_test(&url)
+        }),
+        "open details 图片必须可加载"
+    );
+    assert!(
+        open_calls.load(Ordering::SeqCst) >= 1,
+        "open details 图片必须真实解码"
     );
 }

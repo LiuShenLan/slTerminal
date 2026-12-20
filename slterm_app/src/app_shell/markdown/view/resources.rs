@@ -5,13 +5,25 @@ use std::sync::Arc;
 use super::super::formula::FormulaRequest;
 use gpui::{App, RenderImage, WeakEntity};
 use image::Frame;
-use sha2::{Digest as _, Sha256};
 
 use super::super::local_resource::LocalMarkdownImageRequest;
 use super::super::{MarkdownResourceError, MarkdownView};
 use crate::app_shell::text_view::MarkdownMode;
 
 impl MarkdownView {
+    /// 授权代次推进后旧资源授权与已解码位图立即失效，下一次可见请求重新读取当前 grants。
+    pub(super) fn sync_resource_authorization(&mut self, _cx: &App) {
+        let current = crate::app_shell::authorization::current_generation();
+        if self.resource_generation == current {
+            return;
+        }
+        self.resource_generation = current;
+        self.images.clear();
+        self.image_blocks.clear();
+        self.image_failures.clear();
+        self.image_tasks.clear();
+    }
+
     pub(super) fn prune_resources(&mut self, visible: std::ops::Range<usize>, overscan: usize) {
         let start = visible.start.saturating_sub(overscan);
         let end = visible.end.saturating_add(overscan);
@@ -60,6 +72,7 @@ impl MarkdownView {
         if self.mode != MarkdownMode::Render {
             return;
         }
+        self.sync_resource_authorization(cx);
         self.image_blocks
             .entry(url.to_owned())
             .or_default()
@@ -84,6 +97,7 @@ impl MarkdownView {
         owner: &WeakEntity<MarkdownView>,
         cx: &mut App,
     ) {
+        self.sync_resource_authorization(cx);
         // 已加载或已有在途请求：重复点击只保留原请求，不重启网络/绑定代次。
         if self.images.contains_key(url) || self.image_tasks.contains_key(url) {
             return;
@@ -119,19 +133,24 @@ impl MarkdownView {
         let revision = self.revision;
         let document_id = self.document_id;
         let location = self.location.clone();
-        let grants = self.resource_grants.clone();
+        let local_resource = !(fetch_remote || generation.is_some() || url.starts_with("data:"));
+        let grants = if local_resource {
+            (self.resource_grants)(cx)
+        } else {
+            Vec::new()
+        };
         let services = self.render_services.images.clone();
         let task_url = url.clone();
-        let request = if fetch_remote || generation.is_some() || url.starts_with("data:") {
-            None
-        } else {
-            match LocalMarkdownImageRequest::from_markdown(&location, &url, 0) {
+        let request = if local_resource {
+            match LocalMarkdownImageRequest::from_markdown(&location, &url) {
                 Ok(request) => Some(request),
                 Err(_) => {
                     self.image_failures.insert(url);
                     return;
                 }
             }
+        } else {
+            None
         };
         let background = cx.background_executor().spawn(async move {
             let loaded = services
@@ -151,7 +170,7 @@ impl MarkdownView {
                     } else if task_url.starts_with("data:") {
                         service.load_data_image(&task_url)
                     } else {
-                        service.load(request.as_ref().expect("本地图片必须具有请求"), &grants, 0)
+                        service.load(request.as_ref().expect("本地图片必须具有请求"), &grants)
                     }
                 });
             loaded.map(|loaded| {
@@ -217,7 +236,16 @@ impl MarkdownView {
         cx: &mut App,
     ) -> [u8; 32] {
         let zoom = self.zoom as f32 / 1_000.0;
-        let key = formula_key(source, display, font_size, scale_factor, zoom, color);
+        let request = FormulaRequest::new(
+            source,
+            display,
+            font_size,
+            scale_factor,
+            zoom,
+            self.theme_revision,
+            color,
+        );
+        let key = request.key();
         if self.mode != MarkdownMode::Render {
             return key;
         }
@@ -231,7 +259,6 @@ impl MarkdownView {
         };
         let request_id = self.allocate_resource_id();
         let revision = self.revision;
-        let request = FormulaRequest::new(source, display, font_size, scale_factor, zoom, 0, color);
         let background = cx.background_executor().spawn(async move {
             cache
                 .lock()
@@ -301,22 +328,4 @@ impl MarkdownView {
                 .get(&key)
                 .is_some_and(|attempts| *attempts < MAX_FORMULA_RETRIES)
     }
-}
-
-fn formula_key(
-    source: &str,
-    display: bool,
-    font_size: f32,
-    scale_factor: f32,
-    zoom: f32,
-    color: [u8; 3],
-) -> [u8; 32] {
-    let mut hash = Sha256::new();
-    hash.update(source.as_bytes());
-    hash.update([display as u8]);
-    hash.update(font_size.to_bits().to_le_bytes());
-    hash.update(scale_factor.to_bits().to_le_bytes());
-    hash.update(zoom.to_bits().to_le_bytes());
-    hash.update(color);
-    hash.finalize().into()
 }

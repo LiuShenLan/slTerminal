@@ -2,6 +2,7 @@
 
 use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::ops::Range;
+use std::sync::Arc;
 
 use ropey::Rope;
 use slterm_document::{BlockId, MarkdownBlock, MarkdownDocument};
@@ -110,9 +111,9 @@ pub(crate) enum MarkdownBlockFailure {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum MarkdownBlockOutcome {
-    Rendered(MarkdownBlock),
+    Rendered(Arc<MarkdownBlock>),
     Fallback {
-        source: String,
+        source: Arc<str>,
         failure: MarkdownBlockFailure,
     },
 }
@@ -212,9 +213,9 @@ impl ProgressiveMarkdownRenderer {
             return;
         };
         let outcome = match completion.result {
-            Ok(block) => MarkdownBlockOutcome::Rendered(block),
+            Ok(block) => MarkdownBlockOutcome::Rendered(Arc::new(block)),
             Err(failure) => MarkdownBlockOutcome::Fallback {
-                source: task.source,
+                source: Arc::from(task.source),
                 failure,
             },
         };
@@ -234,9 +235,16 @@ impl ProgressiveMarkdownRenderer {
         self.outcomes.get(&block)
     }
 
-    /// 渲染闭包只读快照；不能在视图自身的渲染期回借实体。
-    pub(crate) fn outcomes_snapshot(&self) -> HashMap<BlockId, MarkdownBlockOutcome> {
-        self.outcomes.clone()
+    /// 渲染闭包只读快照：只复制请求的可见/overscan 区间，块正文以 Arc 共享不深拷贝。
+    pub(crate) fn outcomes_snapshot(
+        &self,
+        visible: Range<usize>,
+    ) -> HashMap<BlockId, MarkdownBlockOutcome> {
+        self.outcomes
+            .iter()
+            .filter(|(id, _)| visible.contains(&id.index()))
+            .map(|(id, outcome)| (*id, outcome.clone()))
+            .collect()
     }
 
     fn advance_generation(&mut self) {
@@ -413,11 +421,50 @@ mod tests {
         let MarkdownBlockOutcome::Fallback { source, failure } = failed else {
             panic!("失败块必须回退源码")
         };
-        assert_eq!(source, "first");
+        assert_eq!(source.as_ref(), "first");
         assert_eq!(failure, &MarkdownBlockFailure::Formula);
         assert!(matches!(
             renderer.outcome(tasks[1].block().id()).unwrap(),
             MarkdownBlockOutcome::Rendered(_)
         ));
+    }
+
+    /// 渲染快照只复制请求区间结果，块正文以 Arc 共享，不随已访问块数增长。
+    #[test]
+    fn outcomes_snapshot_is_bounded_and_shares_rendered_blocks() {
+        let source = (0..40)
+            .map(|index| format!("paragraph {index}\n\n"))
+            .collect::<String>();
+        let document = MarkdownDocument::parse(&source);
+        let mut renderer = ProgressiveMarkdownRenderer::default();
+        renderer.schedule(11, &Rope::from_str(&source), &document, 0..4, 0);
+        let first = renderer.next_chunk(4);
+        let generation = first[0].render_generation();
+        for task in &first {
+            renderer.complete(BlockCompletion::success(task, 11, generation));
+        }
+        renderer.schedule(11, &Rope::from_str(&source), &document, 10..14, 0);
+        let second = renderer.next_chunk(4);
+        for task in &second {
+            renderer.complete(BlockCompletion::success(task, 11, generation));
+        }
+
+        let snapshot = renderer.outcomes_snapshot(1..3);
+        assert_eq!(snapshot.len(), 2, "快照只能包含请求区间内的块");
+        assert!(!snapshot.contains_key(&document.blocks()[0].id()));
+        assert!(!snapshot.contains_key(&document.blocks()[10].id()));
+        for (id, outcome) in &snapshot {
+            let Some(MarkdownBlockOutcome::Rendered(shared)) = renderer.outcome(*id) else {
+                panic!("已完成块必须是 Rendered");
+            };
+            let MarkdownBlockOutcome::Rendered(copied) = outcome else {
+                panic!("快照块必须保留 Rendered 变体");
+            };
+            assert!(
+                Arc::ptr_eq(shared, copied),
+                "快照必须共享块 Arc，不得深拷贝正文"
+            );
+        }
+        assert!(renderer.outcomes_snapshot(100..120).is_empty());
     }
 }

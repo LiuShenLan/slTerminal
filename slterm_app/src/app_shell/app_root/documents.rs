@@ -977,8 +977,15 @@ impl AppRoot {
         let view_key = target.view.clone();
         let view_states = self.side_view_persistence.editor_view_states();
         let render_services = self.markdown_render_services.clone();
-        let resource_grants = self.document_grants(document_id);
         let root = cx.entity().downgrade();
+        let grants_root = root.clone();
+        let resource_grants: crate::app_shell::markdown::ResourceGrantsProvider =
+            std::rc::Rc::new(move |app| {
+                grants_root
+                    .upgrade()
+                    .map(|root| root.read(app).document_grants(document_id))
+                    .unwrap_or_default()
+            });
         let editor = cx.new(|cx| {
             MarkdownView::new(
                 &session,

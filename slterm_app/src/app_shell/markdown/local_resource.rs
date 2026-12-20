@@ -46,7 +46,14 @@ pub(crate) struct LocalMarkdownImageRequest {
 }
 
 impl LocalMarkdownImageRequest {
-    pub(crate) fn new(lexical_path: CanonicalPath, authorization_generation: u64) -> Self {
+    pub(crate) fn new(lexical_path: CanonicalPath) -> Self {
+        Self::with_generation(
+            lexical_path,
+            crate::app_shell::authorization::current_generation(),
+        )
+    }
+
+    fn with_generation(lexical_path: CanonicalPath, authorization_generation: u64) -> Self {
         Self {
             lexical_path,
             session_grant: None,
@@ -57,12 +64,8 @@ impl LocalMarkdownImageRequest {
     pub(crate) fn from_markdown(
         document: &ResolvedPath,
         url: &str,
-        authorization_generation: u64,
     ) -> Result<Self, MarkdownResourceError> {
-        Ok(Self::new(
-            Self::path_from_markdown(document, url)?,
-            authorization_generation,
-        ))
+        Ok(Self::new(Self::path_from_markdown(document, url)?))
     }
 
     pub(crate) fn path_from_markdown(
@@ -208,7 +211,19 @@ impl MarkdownImageService {
     }
 
     /// 只在后台调用；命中缓存前仍重新解析、授权并核对当前文件内容。
+    ///
+    /// 授权实际比较代次只读取进程单源：请求捕获后若项目/Agent 根撤销推进代次，
+    /// 旧请求必须在后台触碰文件系统前失败。
     pub(crate) fn load(
+        &mut self,
+        request: &LocalMarkdownImageRequest,
+        persistent_grants: &[PathGrant],
+    ) -> Result<LoadedMarkdownImage, MarkdownResourceError> {
+        let current = crate::app_shell::authorization::current_generation();
+        self.load_at_generation(request, persistent_grants, current)
+    }
+
+    fn load_at_generation(
         &mut self,
         request: &LocalMarkdownImageRequest,
         persistent_grants: &[PathGrant],
@@ -452,9 +467,9 @@ mod tests {
             Arc::new(BoundedMarkdownImageDecoder),
             IMAGE_CACHE_BYTES,
         );
-        let request = LocalMarkdownImageRequest::new(canonical(&image), 0);
+        let request = LocalMarkdownImageRequest::new(canonical(&image));
         assert_eq!(
-            service.load(&request, &[], 0).unwrap_err(),
+            service.load(&request, &[]).unwrap_err(),
             MarkdownResourceError::Unauthorized
         );
         assert_eq!(
@@ -467,17 +482,16 @@ mod tests {
             .load(
                 &request,
                 &[PathGrant::project_root(canonical(directory.path()))],
-                0,
             )
             .unwrap();
         assert_eq!(calls.load(Ordering::SeqCst), 1, "已授权目标只解析一次");
 
         if cfg!(windows) {
             let unc = CanonicalPath::new(r"\\server\share\image.png").unwrap();
-            let request = LocalMarkdownImageRequest::new(unc, 0);
+            let request = LocalMarkdownImageRequest::new(unc);
             let before = calls.load(Ordering::SeqCst);
             assert_eq!(
-                service.load(&request, &[], 0).unwrap_err(),
+                service.load(&request, &[]).unwrap_err(),
                 MarkdownResourceError::Unauthorized
             );
             assert_eq!(
@@ -506,12 +520,11 @@ mod tests {
         let document_location = SystemDocumentPathResolver
             .resolve(&canonical(&document))
             .unwrap();
-        let request =
-            LocalMarkdownImageRequest::from_markdown(&document_location, "adjacent.png", 0)
-                .unwrap()
-                .with_session_grant(PathGrant::session_file_read(canonical(&document)));
+        let request = LocalMarkdownImageRequest::from_markdown(&document_location, "adjacent.png")
+            .unwrap()
+            .with_session_grant(PathGrant::session_file_read(canonical(&document)));
         assert_eq!(
-            service.load(&request, &[], 0).unwrap_err(),
+            service.load(&request, &[]).unwrap_err(),
             MarkdownResourceError::Unauthorized
         );
 
@@ -523,16 +536,15 @@ mod tests {
             .resolve(&canonical(&nested_document))
             .unwrap();
         let request =
-            LocalMarkdownImageRequest::from_markdown(&nested_location, "../inside.png", 0).unwrap();
+            LocalMarkdownImageRequest::from_markdown(&nested_location, "../inside.png").unwrap();
         let loaded = service
-            .load(&request, &[PathGrant::project_root(canonical(&project))], 0)
+            .load(&request, &[PathGrant::project_root(canonical(&project))])
             .unwrap();
         assert_eq!(loaded.pixels().dimensions(), (1, 1));
         assert!(matches!(
             LocalMarkdownImageRequest::from_markdown(
                 &nested_location,
                 "https://example.com/remote.png",
-                0,
             ),
             Err(MarkdownResourceError::Unsafe)
         ));
@@ -547,16 +559,16 @@ mod tests {
         let mut service = service_with_cache(calls.clone(), 128);
         let root = canonical(directory.path());
         let grants = [PathGrant::project_root(root)];
-        let request = LocalMarkdownImageRequest::new(canonical(&image), 0);
+        let request = LocalMarkdownImageRequest::new(canonical(&image));
 
-        let first = service.load(&request, &grants, 0).unwrap();
-        let second = service.load(&request, &grants, 0).unwrap();
+        let first = service.load(&request, &grants).unwrap();
+        let second = service.load(&request, &grants).unwrap();
         assert_eq!(calls.load(Ordering::SeqCst), 1);
         assert_eq!(first.key(), second.key());
         assert!(Arc::ptr_eq(first.pixels(), second.pixels()));
 
         write_png(&image, [9, 8, 7, 255]);
-        let changed = service.load(&request, &grants, 0).unwrap();
+        let changed = service.load(&request, &grants).unwrap();
         assert_eq!(calls.load(Ordering::SeqCst), 2);
         assert_ne!(first.key(), changed.key());
         assert_eq!(changed.pixels().get_pixel(0, 0).0, [9, 8, 7, 255]);
@@ -565,13 +577,13 @@ mod tests {
         write_png(&replacement, [9, 8, 7, 255]);
         std::fs::remove_file(&image).unwrap();
         std::fs::rename(&replacement, &image).unwrap();
-        let replaced = service.load(&request, &grants, 0).unwrap();
+        let replaced = service.load(&request, &grants).unwrap();
         assert_eq!(calls.load(Ordering::SeqCst), 3);
         assert_ne!(changed.key(), replaced.key());
 
         std::fs::remove_file(&image).unwrap();
         assert_eq!(
-            service.load(&request, &grants, 0).unwrap_err(),
+            service.load(&request, &grants).unwrap_err(),
             MarkdownResourceError::Read
         );
     }
@@ -586,25 +598,57 @@ mod tests {
         let grants = [PathGrant::project_root(canonical(directory.path()))];
         let calls = Arc::new(AtomicUsize::new(0));
         let mut service = service_with_cache(calls.clone(), 4);
-        let first_request = LocalMarkdownImageRequest::new(canonical(&first), 7);
-        let second_request = LocalMarkdownImageRequest::new(canonical(&second), 7);
+        let first_request = LocalMarkdownImageRequest::with_generation(canonical(&first), 7);
+        let second_request = LocalMarkdownImageRequest::with_generation(canonical(&second), 7);
         assert_eq!(
-            service.load(&first_request, &grants, 8).unwrap_err(),
+            service
+                .load_at_generation(&first_request, &grants, 8)
+                .unwrap_err(),
             MarkdownResourceError::Unauthorized
         );
-        service.load(&first_request, &grants, 7).unwrap();
-        service.load(&second_request, &grants, 7).unwrap();
+        service
+            .load_at_generation(&first_request, &grants, 7)
+            .unwrap();
+        service
+            .load_at_generation(&second_request, &grants, 7)
+            .unwrap();
         assert_eq!(service.cached_entries(), 1);
         assert_eq!(service.cached_bytes(), 4);
-        service.load(&first_request, &grants, 7).unwrap();
+        service
+            .load_at_generation(&first_request, &grants, 7)
+            .unwrap();
         assert_eq!(calls.load(Ordering::SeqCst), 3);
 
         let oversized = directory.path().join("oversized.png");
         std::fs::write(&oversized, vec![0; 20 * 1024 * 1024 + 1]).unwrap();
-        let request = LocalMarkdownImageRequest::new(canonical(&oversized), 7);
+        let request = LocalMarkdownImageRequest::with_generation(canonical(&oversized), 7);
         assert_eq!(
-            service.load(&request, &grants, 7).unwrap_err(),
+            service
+                .load_at_generation(&request, &grants, 7)
+                .unwrap_err(),
             MarkdownResourceError::TooLarge
+        );
+    }
+
+    #[test]
+    fn local_image_request_fails_when_authorization_generation_advances() {
+        let directory = TempDir::new().unwrap();
+        let image = directory.path().join("image.png");
+        write_png(&image, [1, 2, 3, 255]);
+        let document = directory.path().join("document.md");
+        std::fs::write(&document, "![image](image.png)").unwrap();
+        let document_location = SystemDocumentPathResolver
+            .resolve(&canonical(&document))
+            .unwrap();
+        let grants = [PathGrant::project_root(canonical(directory.path()))];
+        let request =
+            LocalMarkdownImageRequest::from_markdown(&document_location, "image.png").unwrap();
+        let mut service = service_with_cache(Arc::new(AtomicUsize::new(0)), 128);
+        crate::app_shell::authorization::advance_generation();
+        assert_eq!(
+            service.load(&request, &grants).unwrap_err(),
+            MarkdownResourceError::Unauthorized,
+            "捕获请求后推进授权代次，后台加载必须按实时当前代次拒绝"
         );
     }
 }

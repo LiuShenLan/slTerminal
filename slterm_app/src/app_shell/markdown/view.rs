@@ -1,5 +1,7 @@
 //! Markdown 双态生产视图。
 
+mod code_highlights;
+mod html;
 mod range_guard;
 mod render;
 mod resources;
@@ -15,10 +17,11 @@ use gpui::{
     App, AppContext as _, Context, Entity, EntityId, EventEmitter, FocusHandle, Focusable,
     IntoElement, ListAlignment, ListState, Render, ScrollHandle, Subscription, Task, Window, px,
 };
+use gpui_component::ActiveTheme as _;
 use ropey::{LineType, Rope};
 use slterm_document::{
-    DocumentId, DocumentSession, EditTransaction, LanguageId, MarkdownBlockKind, MarkdownDocument,
-    MarkdownLink, SyntaxHighlighter,
+    DocumentId, DocumentSession, EditTransaction, LanguageId, MarkdownDocument, MarkdownLink,
+    SyntaxHighlighter,
 };
 use slterm_path::{PathGrant, ResolvedPath};
 use slterm_workspace::ViewKey;
@@ -31,6 +34,7 @@ use crate::app_shell::text_view::{
     DocumentViewStateBinding, EditorViewStateLease, EditorViewStateStore, MarkdownMode,
     MarkdownReadingPosition, MarkdownViewState,
 };
+use code_highlights::CodeHighlights;
 
 #[derive(Clone)]
 pub(crate) struct MarkdownRenderServices {
@@ -78,6 +82,22 @@ enum KeyboardScroll {
     Bottom,
 }
 
+/// 本地资源授权提供者：每次资源请求实时读取当前项目/Agent 根授权。
+pub(crate) type ResourceGrantsProvider = Rc<dyn Fn(&App) -> Vec<PathGrant>>;
+
+#[derive(Clone, PartialEq)]
+struct MarkdownThemeFingerprint {
+    foreground: gpui::Hsla,
+    muted_foreground: gpui::Hsla,
+    link: gpui::Hsla,
+    selection: gpui::Hsla,
+    border: gpui::Hsla,
+    muted: gpui::Hsla,
+    background: gpui::Hsla,
+    mono_font_family: gpui::SharedString,
+    formula_color: [u8; 3],
+}
+
 /// 两态只持同一份 Session 快照；渲染态没有源码编辑入口。
 pub(crate) struct MarkdownView {
     document_id: DocumentId,
@@ -87,7 +107,8 @@ pub(crate) struct MarkdownView {
     read_only: bool,
     source: Entity<DocumentTextView>,
     render_services: MarkdownRenderServices,
-    resource_grants: Vec<PathGrant>,
+    resource_grants: ResourceGrantsProvider,
+    resource_generation: u64,
     images: HashMap<String, Arc<gpui::RenderImage>>,
     image_blocks: HashMap<String, BTreeSet<usize>>,
     image_failures: HashSet<String>,
@@ -101,6 +122,8 @@ pub(crate) struct MarkdownView {
     formula_tasks: HashMap<[u8; 32], (u64, Task<()>)>,
     /// 公式位图最近一次的界面缩放位模式；变化时释放旧缩放结果。
     formula_scale_bits: u32,
+    theme_fingerprint: Option<MarkdownThemeFingerprint>,
+    theme_revision: u64,
     next_resource_id: u64,
     focused_link: Option<MarkdownLink>,
     mode: MarkdownMode,
@@ -115,7 +138,7 @@ pub(crate) struct MarkdownView {
     parse_serial: u64,
     parse_in_flight: Option<u64>,
     parse_failed: bool,
-    code_highlights: HashMap<usize, Vec<(std::ops::Range<usize>, String)>>,
+    code_highlights: CodeHighlights,
     code_highlight_task: Option<Task<()>>,
     #[cfg(all(test, feature = "gpui-test-support"))]
     parse_starts: u64,
@@ -123,6 +146,7 @@ pub(crate) struct MarkdownView {
     parse_failure_for_test: bool,
     render_task: Option<Task<()>>,
     renderer: ProgressiveMarkdownRenderer,
+    snapshot_window: std::ops::Range<usize>,
     scroll: ListState,
     block_scrolls: Rc<RefCell<HashMap<usize, ScrollHandle>>>,
     text_layouts: Rc<RefCell<HashMap<String, selection::TextLayoutRecord>>>,
@@ -142,7 +166,7 @@ impl MarkdownView {
         edit_sink: DocumentEditSink,
         syntax: Option<Rc<std::cell::RefCell<DocumentSyntax>>>,
         render_services: MarkdownRenderServices,
-        resource_grants: Vec<PathGrant>,
+        resource_grants: ResourceGrantsProvider,
         view_state: DocumentViewStateBinding,
         cx: &mut Context<'_, Self>,
     ) -> Self {
@@ -192,6 +216,7 @@ impl MarkdownView {
             source,
             render_services,
             resource_grants,
+            resource_generation: crate::app_shell::authorization::current_generation(),
             images: HashMap::new(),
             image_blocks: HashMap::new(),
             image_failures: HashSet::new(),
@@ -203,6 +228,8 @@ impl MarkdownView {
             formula_attempts: std::collections::HashMap::new(),
             formula_tasks: HashMap::new(),
             formula_scale_bits: crate::app_shell::ui_scale::ui_scale_bits(),
+            theme_fingerprint: None,
+            theme_revision: 0,
             next_resource_id: 0,
             focused_link: None,
             mode: restored.mode(),
@@ -225,6 +252,7 @@ impl MarkdownView {
             parse_failure_for_test: false,
             render_task: None,
             renderer: ProgressiveMarkdownRenderer::default(),
+            snapshot_window: 0..0,
             scroll,
             block_scrolls: Rc::default(),
             text_layouts: Rc::default(),
@@ -379,7 +407,7 @@ impl MarkdownView {
         cx.notify();
     }
 
-    /// 围栏代码块按块有界后台着色；新 revision 到达前旧结果不写回。
+    /// 围栏代码块按块有界后台着色；顶层与嵌套块按块内序号统一收集。
     fn schedule_code_highlights(&mut self, cx: &mut Context<'_, Self>) {
         self.code_highlight_task = None;
         self.code_highlights.clear();
@@ -387,39 +415,22 @@ impl MarkdownView {
             return;
         };
         let revision = self.revision;
-        let mut blocks = Vec::new();
-        let mut total = 0usize;
-        for (index, block) in document.blocks().iter().enumerate() {
-            let MarkdownBlockKind::Code(code) = block.kind() else {
-                continue;
-            };
-            if code.language() == LanguageId::PlainText {
-                continue;
-            }
-            let bytes = code.source().len();
-            if bytes > MARKDOWN_CODE_HIGHLIGHT_MAX_BYTES {
-                continue;
-            }
-            if total.saturating_add(bytes) > MARKDOWN_CODE_HIGHLIGHT_TOTAL_BYTES {
-                break;
-            }
-            total += bytes;
-            blocks.push((index, code.language(), code.source().to_owned()));
-        }
-        if blocks.is_empty() {
+        let requests = code_highlights::collect(&document);
+        if requests.is_empty() {
             return;
         }
         let highlights = cx.background_executor().spawn(async move {
             let mut out = Vec::new();
-            for (index, language, source) in blocks {
-                let Ok(highlighter) = SyntaxHighlighter::new(language) else {
+            for request in requests {
+                let Ok(highlighter) = SyntaxHighlighter::new(request.language) else {
                     continue;
                 };
-                let Ok(spans) = highlighter.highlight_source(language, &source) else {
+                let Ok(spans) = highlighter.highlight_source(request.language, &request.source)
+                else {
                     continue;
                 };
                 out.push((
-                    index,
+                    request.key,
                     spans
                         .into_iter()
                         .map(|span| (span.range(), span.capture().to_owned()))
@@ -448,6 +459,7 @@ impl MarkdownView {
             return;
         };
         self.render_task = None;
+        self.snapshot_window = visible.clone();
         self.prune_resources(visible.clone(), 4);
         self.renderer
             .schedule(self.revision, &self.text, &document, visible, 4);
@@ -534,8 +546,7 @@ impl MarkdownView {
         self.selection = None;
         self.focused_link = None;
         if let Some(search) = &mut self.search {
-            search.matches.clear();
-            search.active = None;
+            search.invalidate();
         }
         self.selecting = false;
         self.text_layouts.borrow_mut().clear();
@@ -614,6 +625,7 @@ impl MarkdownView {
             offset_in_item: px(0.0),
         });
         self.schedule_block_window(block.index(), cx);
+        self.persist_state();
     }
 
     /// 程序化滚动不触发列表滚动回调，必须显式调度目标窗口。
@@ -631,7 +643,18 @@ impl MarkdownView {
     }
 
     fn schedule_from_scroll_top(&mut self, cx: &mut Context<'_, Self>) {
-        let start = self.scroll.logical_scroll_top().item_ix;
+        let count = self
+            .document
+            .as_ref()
+            .map_or(0, |document| document.blocks().len());
+        let top = self.scroll.logical_scroll_top().item_ix;
+        // End 滚动落点 item_ix == count；必须映射到底部实际可见窗口，
+        // 否则只会调度末尾 overscan 块，底部其余可见块停在空白占位。
+        let start = if count > 0 && top >= count {
+            count.saturating_sub(32)
+        } else {
+            top
+        };
         self.schedule_block_window(start, cx);
     }
 
@@ -732,6 +755,7 @@ impl MarkdownView {
                 offset_in_item: px(0.0),
             });
             self.schedule_from_scroll_top(cx);
+            self.persist_state();
         }
     }
 
@@ -902,6 +926,42 @@ impl MarkdownView {
     }
 
     #[cfg(all(test, feature = "gpui-test-support"))]
+    pub(crate) fn theme_revision_for_test(&self) -> u64 {
+        self.theme_revision
+    }
+
+    #[cfg(all(test, feature = "gpui-test-support"))]
+    pub(crate) fn formula_cache_key_for_test(
+        &self,
+        source: &str,
+        display: bool,
+        font_size: f32,
+        scale_factor: f32,
+        color: [u8; 3],
+    ) -> [u8; 32] {
+        super::formula::FormulaRequest::new(
+            source,
+            display,
+            font_size,
+            scale_factor,
+            self.zoom as f32 / 1_000.0,
+            self.theme_revision,
+            color,
+        )
+        .key()
+    }
+
+    #[cfg(all(test, feature = "gpui-test-support"))]
+    pub(crate) fn image_loaded_for_test(&self, url: &str) -> bool {
+        self.images.contains_key(url)
+    }
+
+    #[cfg(all(test, feature = "gpui-test-support"))]
+    pub(crate) fn image_failed_for_test(&self, url: &str) -> bool {
+        self.image_failures.contains(url)
+    }
+
+    #[cfg(all(test, feature = "gpui-test-support"))]
     pub(crate) fn reading_top_for_test(&self) -> (usize, u32) {
         let top = self.scroll.logical_scroll_top();
         (
@@ -929,6 +989,34 @@ impl Render for MarkdownView {
             self.formula_failures.clear();
             self.formula_attempts.clear();
         }
+        let theme = cx.theme();
+        let formula_color = cx
+            .try_global::<crate::app_shell::config::Settings>()
+            .map_or([0, 0, 0], |settings| settings.editor_theme.foreground);
+        let fingerprint = MarkdownThemeFingerprint {
+            foreground: theme.foreground,
+            muted_foreground: theme.muted_foreground,
+            link: theme.link,
+            selection: theme.selection,
+            border: theme.border,
+            muted: theme.muted,
+            background: theme.background,
+            mono_font_family: theme.mono_font_family.clone(),
+            formula_color,
+        };
+        if self.theme_fingerprint.as_ref() != Some(&fingerprint) {
+            self.theme_fingerprint = Some(fingerprint);
+            self.theme_revision = self
+                .theme_revision
+                .checked_add(1)
+                .expect("Markdown 主题 revision 不得耗尽");
+            self.formula_tasks.clear();
+            self.formula_images.clear();
+            self.formula_blocks.clear();
+            self.formula_failures.clear();
+            self.formula_attempts.clear();
+        }
+        self.sync_resource_authorization(cx);
         render::render_markdown(self, window, cx)
     }
 }

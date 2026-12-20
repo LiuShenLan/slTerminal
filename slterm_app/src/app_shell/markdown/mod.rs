@@ -10,7 +10,9 @@ mod view;
 
 #[cfg(all(test, feature = "gpui-test-support"))]
 pub(crate) use view::MARKDOWN_PARSE_DEBOUNCE_MS;
-pub(crate) use view::{MarkdownRenderServices, MarkdownView, MarkdownViewEvent};
+pub(crate) use view::{
+    MarkdownRenderServices, MarkdownView, MarkdownViewEvent, ResourceGrantsProvider,
+};
 
 gpui::actions!(
     markdown_view,

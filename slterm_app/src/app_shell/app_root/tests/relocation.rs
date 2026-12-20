@@ -645,3 +645,83 @@ fn root_status_runtime_projection_tracks_root_and_snapshot_generation(cx: &mut T
         "迁回旧根时代次已推进，旧状态投影不得复活"
     );
 }
+
+/// 项目根重定位推进授权代次后，已打开 Markdown 的本地图片必须实时改用新根授权。
+#[gpui::test]
+fn project_relocation_refreshes_markdown_local_image_grants(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let old_root = temp.path().join("old");
+    let new_root = temp.path().join("new");
+    std::fs::create_dir_all(&old_root).unwrap();
+    std::fs::create_dir_all(&new_root).unwrap();
+    let old_image = old_root.join("old.png");
+    let new_image = new_root.join("new.png");
+    image::RgbaImage::from_pixel(1, 1, image::Rgba([1, 2, 3, 255]))
+        .save(&old_image)
+        .unwrap();
+    image::RgbaImage::from_pixel(1, 1, image::Rgba([4, 5, 6, 255]))
+        .save(&new_image)
+        .unwrap();
+    let old_url = dunce::canonicalize(&old_image)
+        .unwrap()
+        .to_string_lossy()
+        .replace('\\', "/");
+    let new_url = dunce::canonicalize(&new_image)
+        .unwrap()
+        .to_string_lossy()
+        .replace('\\', "/");
+    let note = old_root.join("note.md");
+    std::fs::write(&note, format!("![old]({old_url}) ![new]({new_url})\n")).unwrap();
+
+    let (root, mut window, _) = open_root(cx);
+    add_project(&root, &mut window, PROJECT_A, old_root.to_str().unwrap());
+    let note = CanonicalPath::new(dunce::canonicalize(&note).unwrap()).unwrap();
+    super::documents::open_document(&root, &mut window, PROJECT_A, GROUP_A, note);
+    window.run_until_parked();
+    let view = root.read_with(cx, |root, cx| {
+        root.projects[&project_id(PROJECT_A)]
+            .read(cx)
+            .panels
+            .values()
+            .find_map(|panel| match &panel.content {
+                PanelContent::Markdown(markdown) => Some(markdown.view.clone()),
+                _ => None,
+            })
+            .expect("Markdown 文档必须安装 Markdown 视图")
+    });
+    let mut initial = false;
+    for _ in 0..40 {
+        draw_frame(&mut window);
+        window.run_until_parked();
+        if view.read_with(cx, |view, _| {
+            view.image_loaded_for_test(&old_url) && view.image_failed_for_test(&new_url)
+        }) {
+            initial = true;
+            break;
+        }
+    }
+    assert!(initial, "重定位前必须按旧项目根读取旧根图片并拒绝新根图片");
+
+    let new_root_canonical = CanonicalPath::new(dunce::canonicalize(&new_root).unwrap()).unwrap();
+    relocate(
+        &root,
+        &mut window,
+        project_id(PROJECT_A),
+        new_root_canonical,
+    )
+    .unwrap();
+    let mut switched = false;
+    for _ in 0..40 {
+        draw_frame(&mut window);
+        window.run_until_parked();
+        if view.read_with(cx, |view, _| {
+            view.image_loaded_for_test(&new_url)
+                && view.image_failed_for_test(&old_url)
+                && !view.image_loaded_for_test(&old_url)
+        }) {
+            switched = true;
+            break;
+        }
+    }
+    assert!(switched, "重定位后旧根图片授权必须失效且新根图片必须可见");
+}

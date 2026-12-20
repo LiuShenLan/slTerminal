@@ -735,6 +735,10 @@ impl EditorViewStateStore {
         state: MarkdownViewState,
     ) {
         let state = state.with_source(self.state(lease.key()));
+        if self.markdown_state(lease.key()) == state {
+            // 未改变阅读态/形态的检查点（如重复滚动路径）不产生写盘。
+            return;
+        }
         self.checkpoint_state(lease, StoredDocumentViewState::Markdown(state));
     }
 

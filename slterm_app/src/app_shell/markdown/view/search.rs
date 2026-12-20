@@ -10,9 +10,19 @@ pub(super) struct MarkdownSearch {
     pub(super) input: Entity<InputState>,
     pub(super) matches: Vec<MarkdownSearchMatch>,
     pub(super) active: Option<usize>,
-    generation: u64,
-    task: Option<gpui::Task<()>>,
+    pub(super) generation: u64,
+    pub(super) task: Option<gpui::Task<()>>,
     _subscription: Subscription,
+}
+
+impl MarkdownSearch {
+    /// 正文 revision 变化时立即作废旧查询与在途任务，旧匹配不得落入新 revision。
+    pub(super) fn invalidate(&mut self) {
+        self.matches.clear();
+        self.active = None;
+        self.generation = self.generation.wrapping_add(1);
+        self.task = None;
+    }
 }
 
 impl MarkdownView {
@@ -49,7 +59,8 @@ impl MarkdownView {
     }
 
     pub(super) fn refresh_search(&mut self, cx: &mut Context<'_, Self>) {
-        let document = (self.document_revision == Some(self.revision))
+        let revision = self.revision;
+        let document = (self.document_revision == Some(revision))
             .then(|| self.document.clone())
             .flatten();
         let Some(search) = self.search.as_mut() else {
@@ -74,28 +85,43 @@ impl MarkdownView {
                 .spawn(async move { document.find_literal(&background_query) })
                 .await;
             let _ = this.update(cx, |view, cx| {
-                let current = view.search.as_ref().is_some_and(|search| {
-                    search.generation == generation && search.input.read(cx).value() == query
-                });
-                if !current {
-                    return;
-                }
-                let target = {
-                    let Some(search) = view.search.as_mut() else {
-                        return;
-                    };
-                    search.matches = matches;
-                    search.active = (!search.matches.is_empty()).then_some(0);
-                    search.matches.first().map(|matched| matched.block())
-                };
-                if let Some(target) = target {
-                    view.scroll_to_block(target, cx);
-                }
-                cx.notify();
+                view.apply_search_receipt(revision, generation, &query, matches, cx);
             });
         });
         search.task = Some(task);
         cx.notify();
+    }
+
+    /// 搜索回执必须同时匹配当前正文 revision、已投影文档 revision 与搜索代次。
+    pub(super) fn apply_search_receipt(
+        &mut self,
+        revision: u64,
+        generation: u64,
+        query: &str,
+        matches: Vec<MarkdownSearchMatch>,
+        cx: &mut Context<'_, Self>,
+    ) -> bool {
+        let current = self.revision == revision
+            && self.document_revision == Some(revision)
+            && self.search.as_ref().is_some_and(|search| {
+                search.generation == generation && search.input.read(cx).value() == query
+            });
+        if !current {
+            return false;
+        }
+        let target = {
+            let Some(search) = self.search.as_mut() else {
+                return false;
+            };
+            search.matches = matches;
+            search.active = (!search.matches.is_empty()).then_some(0);
+            search.matches.first().map(|matched| matched.block())
+        };
+        if let Some(target) = target {
+            self.scroll_to_block(target, cx);
+        }
+        cx.notify();
+        true
     }
 
     pub(super) fn move_search(&mut self, forward: bool, cx: &mut Context<'_, Self>) {

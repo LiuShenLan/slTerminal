@@ -35,7 +35,7 @@ impl Render for SelectionHost {
             && let Ok(spans) = highlighter.highlight_source(code.language(), code.source())
         {
             code_highlights.insert(
-                0,
+                (0, 0),
                 spans
                     .into_iter()
                     .map(|span| (span.range(), span.capture().to_owned()))
@@ -98,7 +98,7 @@ fn selection_view(cx: &mut TestAppContext, source: &str) -> Entity<MarkdownView>
             Box::new(|_, _, _| unreachable!("只读选择不得编辑正文")),
             None,
             MarkdownRenderServices::default(),
-            Vec::new(),
+            std::rc::Rc::new(|_| Vec::new()),
             crate::app_shell::text_view::DocumentViewStateBinding::new(
                 ViewKey::Markdown {
                     project_id: slterm_workspace::ProjectId::from_str(
@@ -546,4 +546,43 @@ fn nested_blocks_render_code_and_html_as_structures(cx: &mut TestAppContext) {
             .is_some(),
         "列表项内代码必须按代码块绘制"
     );
+}
+
+/// 嵌套 details 与同 URL 链接在块内必须产生唯一选择器与文本 ID。
+#[gpui::test]
+fn nested_details_and_duplicate_links_keep_unique_ids(cx: &mut TestAppContext) {
+    let source = r#"<details open><summary>S</summary><details open><summary>N</summary><a href="https://example.com/in">inner</a><sub>inner</sub></details><a href="https://example.com/out">outer</a><a href="https://example.com/out">outer2</a><sub>outer</sub></details>
+"#;
+    let view = selection_view(cx, source);
+    let mut window = open_selection_window(cx, view.clone(), source);
+    for selector in [
+        "markdown-html-0-details",
+        "markdown-html-0-d1-details",
+        "markdown-html-0-d1-content-text-2-script",
+        "markdown-html-0-content-text-3-script",
+        "markdown-html-link-0",
+        "markdown-html-link-1",
+        "markdown-html-link-1-1",
+    ] {
+        assert!(
+            window.debug_bounds(selector).is_some(),
+            "嵌套 details/重复链接必须拥有唯一可定位 ID: {selector}"
+        );
+    }
+}
+
+/// closed details 的内部图片不得进入资源收集或触发任何解码。
+#[gpui::test]
+fn closed_details_does_not_collect_inner_images(cx: &mut TestAppContext) {
+    let source = r#"<details><summary>S</summary><img src="https://example.invalid/hidden.png"></details>
+"#;
+    let view = selection_view(cx, source);
+    let _window = open_selection_window(cx, view.clone(), source);
+    view.read_with(cx, |view, _| {
+        assert!(
+            view.image_blocks.is_empty(),
+            "closed details 内部图片不得登记资源块: {:?}",
+            view.image_blocks
+        );
+    });
 }

@@ -68,6 +68,11 @@ impl FormulaRequest {
     pub(crate) fn source(&self) -> &str {
         &self.source
     }
+
+    /// 视图缓存键与位图缓存键共享同一规范化字段（含主题 revision）。
+    pub(crate) fn key(&self) -> [u8; 32] {
+        FormulaBitmapKey::new(self).digest()
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -92,6 +97,18 @@ impl FormulaBitmapKey {
             theme_revision: request.theme_revision,
             color: request.color,
         }
+    }
+
+    fn digest(&self) -> [u8; 32] {
+        let mut hash = Sha256::new();
+        hash.update(self.source_hash);
+        hash.update([self.display as u8]);
+        hash.update(self.font_size_bits.to_le_bytes());
+        hash.update(self.pixels_per_point_bits.to_le_bytes());
+        hash.update(self.raster_scale_bits.to_le_bytes());
+        hash.update(self.theme_revision.to_le_bytes());
+        hash.update(self.color);
+        hash.finalize().into()
     }
 }
 
@@ -268,6 +285,18 @@ mod tests {
             assert!(!Arc::ptr_eq(&first, &rendered));
         }
         assert_eq!(cache.entries(), 8);
+    }
+
+    #[test]
+    fn formula_request_key_tracks_theme_revision_with_unchanged_color() {
+        let base = request();
+        let themed = FormulaRequest::new("x+1", false, 18.0, 1.0, 1.0, 1, [10, 20, 30]);
+        assert_ne!(
+            base.key(),
+            themed.key(),
+            "主题 revision 变化必须产生新视图键"
+        );
+        assert_eq!(base.key(), request().key());
     }
 
     #[test]
