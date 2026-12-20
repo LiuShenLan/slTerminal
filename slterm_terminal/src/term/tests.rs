@@ -530,20 +530,6 @@ fn block_selection_works() {
     );
 }
 
-/// Check that the grid can be serialized back and forth losslessly.
-///
-/// This test is in the term module as opposed to the grid since we want to
-/// test this property with a T=Cell.
-#[test]
-#[cfg(feature = "serde")]
-fn grid_serde() {
-    let grid: Grid<Cell> = Grid::new(24, 80, 0);
-    let serialized = serde_json::to_string(&grid).expect("ser");
-    let deserialized = serde_json::from_str::<Grid<Cell>>(&serialized).expect("de");
-
-    assert_eq!(deserialized, grid);
-}
-
 #[test]
 fn input_line_drawing_character() {
     let size = TermSize::new(7, 17);
@@ -1473,4 +1459,85 @@ fn scrollback_text_joins_wrapped_lines() {
 
     parser.advance(&mut term, b"abcdef");
     assert_eq!(term.scrollback_text(), "abcdef");
+}
+
+#[test]
+fn grid_constructors_reject_zero_dimensions() {
+    let zero_columns = std::panic::catch_unwind(|| Grid::<Cell>::new(1, 0, 0));
+    assert!(zero_columns.is_err());
+    let zero_lines = std::panic::catch_unwind(|| Grid::<Cell>::new(0, 1, 0));
+    assert!(zero_lines.is_err());
+}
+
+#[test]
+fn row_grow_keeps_template_tail_resettable() {
+    let mut grid: Grid<Cell> = Grid::new(1, 3, 0);
+    grid.cursor.template.bg = ansi::Color::Named(ansi::NamedColor::Red);
+    grid.scroll_up(&(Line(0)..Line(1)), 1);
+    grid.cursor.template = Cell::default();
+    grid.resize(false, 1, 5);
+    grid.reset();
+    assert!(
+        (&grid[Line(0)])
+            .into_iter()
+            .all(|cell| *cell == Cell::default())
+    );
+}
+
+#[test]
+fn storage_equality_holds_after_rotation() {
+    let mut grid: Grid<Cell> = Grid::new(2, 1, 0);
+    grid.scroll_up(&(Line(0)..Line(2)), 1);
+    assert_eq!(grid, grid.clone());
+}
+
+#[test]
+fn resize_clears_stale_pending_wrap_on_grow() {
+    let mut grid: Grid<Cell> = Grid::new(2, 5, 0);
+    grid.cursor.point = Point::new(Line(0), Column(4));
+    grid.cursor.input_needs_wrap = true;
+    grid.resize(false, 2, 7);
+    assert!(!grid.cursor.input_needs_wrap);
+}
+
+#[test]
+fn subregion_scroll_keeps_display_offset_within_history() {
+    let mut grid: Grid<Cell> = Grid::new(3, 1, 10);
+    grid.scroll_up(&(Line(0)..Line(3)), 1);
+    grid.scroll_display(Scroll::Top);
+    grid.scroll_up(&(Line(1)..Line(3)), 1);
+    assert!(grid.display_offset() <= grid.history_size());
+}
+
+#[test]
+fn wide_character_delete_and_erase_leave_no_orphan_halves() {
+    let size = TermSize::new(5, 5);
+    let mut term = Term::new(Config::default(), &size, VoidListener);
+    term.input('界');
+    term.goto(0, 0);
+    term.delete_chars(1);
+    let check = |term: &Term<VoidListener>| {
+        for line in 0..term.screen_lines() {
+            let row = &term.grid()[Line(line as i32)];
+            for column in 0..term.columns() {
+                let flags = row[Column(column)].flags;
+                if flags.contains(Flags::WIDE_CHAR) {
+                    assert!(column + 1 < term.columns());
+                    assert!(
+                        row[Column(column + 1)]
+                            .flags
+                            .contains(Flags::WIDE_CHAR_SPACER)
+                    );
+                }
+                if flags.contains(Flags::WIDE_CHAR_SPACER) {
+                    assert!(column > 0);
+                    assert!(row[Column(column - 1)].flags.contains(Flags::WIDE_CHAR));
+                }
+            }
+        }
+    };
+    check(&term);
+    term.goto(0, 0);
+    term.erase_chars(1);
+    check(&term);
 }

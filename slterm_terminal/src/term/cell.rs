@@ -298,6 +298,25 @@ impl LineLength for grid::Row<Cell> {
         length
     }
 }
+pub(super) fn sanitize_wide_row(row: &mut [Cell], bg: Color) {
+    let len = row.len();
+    for column in 0..len {
+        let flags = row[column].flags;
+        if flags.contains(Flags::WIDE_CHAR) {
+            let paired =
+                column + 1 < len && row[column + 1].flags.contains(Flags::WIDE_CHAR_SPACER);
+            if !paired {
+                row[column] = bg.into();
+            }
+        } else if flags.contains(Flags::WIDE_CHAR_SPACER) {
+            let paired = column > 0 && row[column - 1].flags.contains(Flags::WIDE_CHAR);
+            if !paired {
+                row[column] = bg.into();
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

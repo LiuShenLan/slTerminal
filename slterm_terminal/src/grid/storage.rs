@@ -3,9 +3,6 @@ use std::mem;
 use std::mem::MaybeUninit;
 use std::ops::{Index, IndexMut};
 
-#[cfg(feature = "serde")]
-use serde::{Deserialize, Serialize};
-
 use super::Row;
 use crate::index::Line;
 
@@ -30,7 +27,6 @@ const MAX_CACHE_SIZE: usize = 128;
 /// [`Deref`]: std::ops::Deref
 /// [`zero`]: #structfield.zero
 #[derive(Clone, Debug)]
-#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 pub struct Storage<T> {
     inner: Vec<Row<T>>,
 
@@ -55,11 +51,14 @@ pub struct Storage<T> {
 
 impl<T: PartialEq> PartialEq for Storage<T> {
     fn eq(&self, other: &Self) -> bool {
-        // Both storage buffers need to be truncated and zeroed.
-        assert_eq!(self.zero, 0);
-        assert_eq!(other.zero, 0);
-
-        self.inner == other.inner && self.len == other.len
+        if self.len != other.len || self.visible_lines != other.visible_lines {
+            return false;
+        }
+        let history = self.len - self.visible_lines;
+        (0..self.len).all(|index| {
+            let line = Line(index as i32 - history as i32);
+            self.inner[self.compute_index(line)] == other.inner[other.compute_index(line)]
+        })
     }
 }
 

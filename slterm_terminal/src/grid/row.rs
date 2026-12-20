@@ -4,9 +4,6 @@ use std::cmp::{max, min};
 use std::ops::{Index, IndexMut, Range, RangeFrom, RangeFull, RangeTo, RangeToInclusive};
 use std::{ptr, slice};
 
-#[cfg(feature = "serde")]
-use serde::{Deserialize, Serialize};
-
 use crate::grid::GridCell;
 use crate::index::Column;
 use crate::term::cell::ResetDiscriminant;
@@ -16,7 +13,6 @@ const MIN_RECLAIMABLE_CELLS: usize = 32;
 
 /// A row in the grid.
 #[derive(Default, Clone, Debug)]
-#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 pub struct Row<T> {
     inner: Vec<T>,
 
@@ -38,7 +34,7 @@ impl<T: Default> Row<T> {
     ///
     /// Ideally the `template` should be `Copy` in all performance sensitive scenarios.
     pub fn new(columns: usize) -> Row<T> {
-        debug_assert!(columns >= 1);
+        assert!(columns >= 1, "row must have at least one column");
 
         let mut inner: Vec<T> = Vec::with_capacity(columns);
 
@@ -65,6 +61,7 @@ impl<T: Default> Row<T> {
             return;
         }
 
+        self.occ = self.inner.len();
         self.inner.resize_with(columns, T::default);
     }
 

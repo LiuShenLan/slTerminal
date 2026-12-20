@@ -6,6 +6,7 @@
 //! 唤醒位与最新帧由同一把锁原子交换：接收端取帧时清除标记，UI 处理期间
 //! 到达的新输出仍能再入队一次重绘，哪怕落在非活动 tab 上。
 
+use std::collections::VecDeque;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
@@ -25,36 +26,59 @@ struct WakeState(Arc<Mutex<WakeStateInner>>);
 
 #[derive(Default)]
 struct WakeStateInner {
-    wake_pending: bool,
-    frame: Option<Arc<TerminalFrame>>,
+    /// 每条已入队的 Wakeup 对应一个槽位；连续 Wakeup 只有最后一个槽位可合并。
+    frames: VecDeque<Option<Arc<TerminalFrame>>>,
+    /// 通道尾部是否为未插入语义事件的 Wakeup。
+    tail_open: bool,
 }
 
 impl WakeState {
     /// 保存最新帧；返回 true 表示需要向通道投递一条 Wakeup。
     fn enqueue_frame(&self, frame: Arc<TerminalFrame>) -> bool {
         let mut state = self.0.lock().unwrap();
-        state.frame = Some(frame);
-        !std::mem::replace(&mut state.wake_pending, true)
+        if state.tail_open && !state.frames.is_empty() {
+            if let Some(slot) = state.frames.back_mut() {
+                *slot = Some(frame);
+            }
+            return false;
+        }
+        state.frames.push_back(Some(frame));
+        state.tail_open = true;
+        true
     }
 
     /// 无帧刷新；返回 true 表示需要向通道投递一条 Wakeup。
     fn enqueue_wakeup(&self) -> bool {
         let mut state = self.0.lock().unwrap();
-        !std::mem::replace(&mut state.wake_pending, true)
+        if state.tail_open && !state.frames.is_empty() {
+            return false;
+        }
+        state.frames.push_back(None);
+        state.tail_open = true;
+        true
     }
 
-    /// 取最新帧并同时清除唤醒标记，允许后续新帧重新入队。
+    /// 语义事件入队前封闭尾部 Wakeup，后续帧不得再合并到它上面。
+    fn seal(&self) {
+        let mut state = self.0.lock().unwrap();
+        state.tail_open = false;
+    }
+
+    /// 取下一个唤醒对应的帧并允许后续新帧重新入队。
     fn take_wakeup(&self) -> Option<Arc<TerminalFrame>> {
         let mut state = self.0.lock().unwrap();
-        state.wake_pending = false;
-        state.frame.take()
+        let frame = state.frames.pop_front().flatten();
+        if state.frames.is_empty() {
+            state.tail_open = false;
+        }
+        frame
     }
 
     /// 通道断连时撤销本次唤醒；接收端已不存在，只保持状态自洽。
     fn cancel_wakeup(&self) {
         let mut state = self.0.lock().unwrap();
-        state.wake_pending = false;
-        state.frame = None;
+        state.frames.clear();
+        state.tail_open = false;
     }
 }
 
@@ -192,7 +216,10 @@ impl EventSender {
                 }
                 Event::Wakeup
             }
-            event => event,
+            event => {
+                self.wake.seal();
+                event
+            }
         };
         let wake = matches!(event, Event::Wakeup);
         if futures::executor::block_on(self.sender.clone().send(event)).is_err() && wake {
@@ -401,5 +428,39 @@ mod mailbox_tests {
             receiver.try_recv().unwrap(),
             Event::UserVar { .. }
         ));
+    }
+
+    #[test]
+    fn frame_merge_stops_at_semantic_events_and_preserves_order() {
+        use crate::gpui_terminal::session::GridSize;
+        use slterm_terminal::event::VoidListener;
+        use slterm_terminal::render::TerminalFrame;
+        use slterm_terminal::term::{Config, Term};
+
+        fn frame(revision: u64) -> Event {
+            let term = Term::new(
+                Config::default(),
+                &GridSize {
+                    columns: 80,
+                    screen_lines: 24,
+                },
+                VoidListener,
+            );
+            Event::Frame(Arc::new(TerminalFrame::capture(&term, revision)))
+        }
+
+        let (sender, mut receiver) = channel();
+        sender.send(frame(1));
+        sender.send(Event::Exit);
+        sender.send(frame(2));
+        let Event::Frame(first) = receiver.try_recv().unwrap() else {
+            panic!("首条必须是第一帧");
+        };
+        assert_eq!(first.revision(), 1);
+        assert!(matches!(receiver.try_recv().unwrap(), Event::Exit));
+        let Event::Frame(second) = receiver.try_recv().unwrap() else {
+            panic!("语义事件后的帧不得前移");
+        };
+        assert_eq!(second.revision(), 2);
     }
 }

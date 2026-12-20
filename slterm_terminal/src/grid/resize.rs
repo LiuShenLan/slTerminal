@@ -38,6 +38,10 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
         T: ResetDiscriminant<D>,
         D: PartialEq,
     {
+        assert!(
+            lines >= 1 && columns >= 1,
+            "resize requires positive dimensions"
+        );
         // Use empty template cell for resetting cells due to resize.
         let template = mem::take(&mut self.cursor.template);
 
@@ -218,9 +222,11 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
         let mut cursor_line_delta = 0;
 
         // Remove the linewrap special case, by moving the cursor outside of the grid.
-        if self.cursor.input_needs_wrap && reflow {
+        if self.cursor.input_needs_wrap {
             self.cursor.input_needs_wrap = false;
-            self.cursor.point.column += 1;
+            if reflow {
+                self.cursor.point.column += 1;
+            }
         }
 
         let mut rows = self.raw.take_all();

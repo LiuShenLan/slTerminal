@@ -18,7 +18,7 @@ use crate::event::{Event, EventListener};
 use crate::grid::{Dimensions, Grid, Scroll};
 use crate::index::{self, Boundary, Column, Direction, Line, Point, Side};
 use crate::selection::{Selection, SelectionRange, SelectionType};
-use crate::term::cell::{Cell, Flags, LineLength};
+use crate::term::cell::{Cell, Flags, LineLength, sanitize_wide_row};
 use crate::term::color::Colors;
 use crate::vi_mode::ViModeCursor;
 use vte::ansi::{
@@ -34,6 +34,8 @@ mod damage;
 mod keyboard;
 #[cfg(test)]
 mod keyboard_contract_tests;
+
+mod conpty_realign;
 mod prompt;
 pub use prompt::PromptSnapshot;
 mod reconnect;
@@ -881,43 +883,6 @@ impl<T> Term<T> {
     /// `GetConsoleScreenBufferInfo`，见 event_loop 的对账探针）并把本地网格滚
     /// 到同一坐标系。滚动后两侧光标同行，后续输出同步推进，永久对齐；被滚走
     /// 的行仍在历史里可回看。
-    pub fn conpty_realign(&mut self, target: usize) {
-        if self.mode.contains(TermMode::ALT_SCREEN) {
-            return;
-        }
-        let cursor = self.grid.cursor.point.line.0;
-        if cursor < 0 {
-            return;
-        }
-        let cursor = cursor as usize;
-        let delta = cursor.abs_diff(target);
-        if delta == 0 || delta >= self.screen_lines() {
-            return;
-        }
-        let region = Line(0)..Line(self.screen_lines() as i32);
-        // 选区跟着内容走：`rotate` 的正负与内容位移同向（上滚为负）。
-        let rotation = if target < cursor {
-            delta as i32
-        } else {
-            -(delta as i32)
-        };
-        self.selection = self
-            .selection
-            .take()
-            .and_then(|s| s.rotate(self, &region, rotation));
-        if target < cursor {
-            self.grid.scroll_up(&region, delta);
-            self.grid.cursor.point.line -= delta;
-        } else {
-            // 顶部补出的行是空的：被 conhost 留在视口里的那几行在我们这边
-            // 已经进了历史，取不回来。视觉代价是几行空白，换来的是此后每一
-            // 条绝对 CUP 都落在正确的行。
-            self.grid.scroll_down(&region, delta);
-            self.grid.cursor.point.line += delta;
-        }
-        self.mark_fully_damaged();
-    }
-
     fn deccolm(&mut self)
     where
         T: EventListener,
@@ -1202,6 +1167,9 @@ impl<T: EventListener> Handler for Term<T> {
 
         // If in insert mode, first shift cells to the right.
         let columns = self.columns();
+        if width >= 2 && columns < 2 {
+            return;
+        }
         if self.mode.contains(TermMode::INSERT) && self.grid.cursor.point.column + width < columns {
             let line = self.grid.cursor.point.line;
             let col = self.grid.cursor.point.column;
@@ -1337,6 +1305,7 @@ impl<T: EventListener> Handler for Term<T> {
         for cell in &mut row[source.0..destination] {
             *cell = bg.into();
         }
+        sanitize_wide_row(&mut row[..], bg);
     }
 
     #[inline]
@@ -1682,6 +1651,7 @@ impl<T: EventListener> Handler for Term<T> {
         for cell in &mut row[start..end] {
             *cell = bg.into();
         }
+        sanitize_wide_row(&mut row[..], bg);
     }
 
     #[inline]
@@ -1712,6 +1682,7 @@ impl<T: EventListener> Handler for Term<T> {
         for cell in &mut row[end..] {
             *cell = bg.into();
         }
+        sanitize_wide_row(&mut row[..], bg);
     }
 
     #[inline]
@@ -1806,6 +1777,7 @@ impl<T: EventListener> Handler for Term<T> {
         for cell in &mut row[left..right] {
             *cell = bg.into();
         }
+        sanitize_wide_row(&mut row[..], bg);
 
         let range = self.grid.cursor.point.line..=self.grid.cursor.point.line;
         self.selection = self.selection.take().filter(|s| !s.intersects_range(range));

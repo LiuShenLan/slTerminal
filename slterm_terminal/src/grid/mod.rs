@@ -3,9 +3,6 @@
 use std::cmp::{max, min};
 use std::ops::{Bound, Deref, Index, IndexMut, Range, RangeBounds};
 
-#[cfg(feature = "serde")]
-use serde::{Deserialize, Serialize};
-
 use crate::index::{Column, Line, Point};
 use crate::term::cell::{Flags, ResetDiscriminant};
 use vte::ansi::{CharsetIndex, StandardCharset};
@@ -106,14 +103,11 @@ pub enum Scroll {
 ///                        columns
 /// ```
 #[derive(Clone, Debug)]
-#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 pub struct Grid<T> {
     /// Current cursor for writing data.
-    #[cfg_attr(feature = "serde", serde(skip))]
     pub cursor: Cursor<T>,
 
     /// Last saved cursor.
-    #[cfg_attr(feature = "serde", serde(skip))]
     pub saved_cursor: Cursor<T>,
 
     /// Lines in the grid. Each row holds a list of cells corresponding to the
@@ -140,25 +134,20 @@ pub struct Grid<T> {
     /// shrunk, or cleared). `scrolled_out + total_lines()` never decreases, so
     /// `scrolled_out + history_size() + line` is a stable "absolute" line
     /// number for rows still in the buffer — used by prompt marks.
-    #[cfg_attr(feature = "serde", serde(default))]
     scrolled_out: usize,
 
     /// Whether growing wider re-merges soft-wrapped rows; see
     /// [`Self::set_reflow_on_grow`]. Shrink-time wrapping is unconditional, so
     /// this only gates the *inverse* operation.
-    #[cfg_attr(feature = "serde", serde(skip, default = "reflow_on_grow_default"))]
     reflow_on_grow: bool,
-}
-
-/// Re-merging on grow is what makes a shrink→grow round-trip lossless, so it is
-/// the default; hosts that run a second reflow engine opt out explicitly.
-#[cfg(feature = "serde")]
-fn reflow_on_grow_default() -> bool {
-    true
 }
 
 impl<T: GridCell + Default + PartialEq> Grid<T> {
     pub fn new(lines: usize, columns: usize, max_scroll_limit: usize) -> Grid<T> {
+        assert!(
+            lines >= 1 && columns >= 1,
+            "grid requires positive dimensions"
+        );
         Grid {
             raw: Storage::with_capacity(lines, columns),
             max_scroll_limit,
@@ -307,11 +296,6 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
             return;
         }
 
-        // Update display offset when not pinned to active area.
-        if self.display_offset != 0 {
-            self.display_offset = min(self.display_offset + positions, self.max_scroll_limit);
-        }
-
         // Only rotate the entire history if the active region starts at the top.
         if region.start == 0 {
             // Rotated-away lines beyond the remaining scrollback capacity are
@@ -321,6 +305,9 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
 
             // Create scrollback for the new lines.
             self.increase_scroll_limit(positions);
+            if self.display_offset != 0 {
+                self.display_offset = min(self.display_offset + positions, self.history_size());
+            }
 
             // Swap the lines fixed at the top to their target positions after rotation.
             //
@@ -493,7 +480,19 @@ impl<T> Grid<T> {
         debug_assert!(columns > 0);
 
         let columns = min(columns, self.columns);
-        let lines = min(lines, (self.bottommost_line() - top).0.max(0) as usize + 1);
+        let bottommost = self.bottommost_line();
+        if top > bottommost {
+            let last_column = Column(columns - 1);
+            let point = Point::new(bottommost + 1, last_column);
+            return GridIterator {
+                grid: self,
+                point,
+                end: Point::new(bottommost, last_column),
+                last_column,
+            };
+        }
+        let top = max(top, self.topmost_line());
+        let lines = min(lines, (bottommost - top).0.max(0) as usize + 1);
         let last_column = Column(columns - 1);
         // `start` sits one cell before the first yielded cell; advancing by
         // `lines` rows therefore lands exactly on the crop's last row.
