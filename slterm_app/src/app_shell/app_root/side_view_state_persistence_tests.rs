@@ -12,6 +12,14 @@ fn paths(temp: &tempfile::TempDir) -> AppPaths {
     AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap()
 }
 
+fn raw_envelope(key: &ViewKey, state: &str) -> String {
+    format!(
+        r#"{{"key":{},"kind":"{}","state":{state},"version":1}}"#,
+        key.to_canonical_json().unwrap(),
+        key.kind_str()
+    )
+}
+
 fn persisted_nav(registry: &ViewStateRegistry) -> ViewState {
     ViewState::new(
         &ViewKey::SideView {
@@ -96,13 +104,17 @@ fn side_view_repair_is_queued_and_next_load_does_not_repair() {
         )
         .unwrap();
     drop(store);
-    let raw =
-        r#"{"kind":"side_view","state":{"projects":[],"scroll":42.0,"future":true},"version":1}"#;
+    let raw = raw_envelope(
+        &ViewKey::SideView {
+            side_view_id: SideViewId::Nav,
+        },
+        r#"{"projects":[],"scroll":42.0,"future":true}"#,
+    );
     rusqlite::Connection::open(paths.workspace_db_path())
         .unwrap()
         .execute(
             "UPDATE view_states SET state_json = ?1 WHERE scope = 'application'",
-            [raw],
+            [&raw],
         )
         .unwrap();
     let writer = WorkspaceWriter::start(paths.clone()).unwrap();
@@ -300,13 +312,17 @@ fn side_view_load_repairs_minimum_state_without_write_barrier() {
         )
         .unwrap();
     drop(store);
-    let repaired =
-        r#"{"kind":"side_view","state":{"projects":[],"scroll":42.0,"future":true},"version":1}"#;
+    let repaired = raw_envelope(
+        &ViewKey::SideView {
+            side_view_id: SideViewId::Nav,
+        },
+        r#"{"projects":[],"scroll":42.0,"future":true}"#,
+    );
     rusqlite::Connection::open(paths.workspace_db_path())
         .unwrap()
         .execute(
             "UPDATE view_states SET state_json = ?1 WHERE scope = 'application'",
-            [repaired],
+            [&repaired],
         )
         .unwrap();
 
@@ -348,7 +364,7 @@ fn agent_files_outdated_state_resets_without_damage_barrier() {
             "UPDATE view_states SET state_json = ?2 WHERE view_key = ?1",
             rusqlite::params![
                 key.to_canonical_json().unwrap(),
-                r#"{"kind":"side_view","state":{"roots":[],"current_row":null,"scroll":0.0},"version":1}"#
+                raw_envelope(&key, r#"{"roots":[],"current_row":null,"scroll":0.0}"#)
             ],
         )
         .unwrap();

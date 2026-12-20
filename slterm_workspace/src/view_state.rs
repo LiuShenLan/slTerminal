@@ -194,8 +194,8 @@ impl ViewState {
         key: &ViewKey,
         registry: &ViewStateRegistry,
     ) -> Result<Self, ViewStateError> {
-        let (kind, dto) = Self::parse_strict_envelope(text)?;
-        if kind != key.kind() {
+        let (kind, identity, dto) = Self::parse_strict_envelope(text)?;
+        if identity != *key || kind != key.kind() {
             return Err(ViewStateError::KeyMismatch);
         }
         let schema = registry.schema(kind)?;
@@ -210,7 +210,9 @@ impl ViewState {
         })
     }
 
-    fn parse_strict_envelope(text: &str) -> Result<(ViewKeyKind, ViewStateDto), ViewStateError> {
+    fn parse_strict_envelope(
+        text: &str,
+    ) -> Result<(ViewKeyKind, ViewKey, ViewStateDto), ViewStateError> {
         let envelope: ViewStateEnvelope =
             serde_json::from_str(text).map_err(|_| ViewStateError::InvalidStructure)?;
         if envelope.version != VIEW_STATE_VERSION {
@@ -219,7 +221,12 @@ impl ViewState {
         let kind = ViewKeyKind::parse(&envelope.kind).ok_or(ViewStateError::UnknownKind)?;
         let dto: ViewStateDto =
             serde_json::from_str(text).map_err(|_| ViewStateError::InvalidStructure)?;
-        Ok((kind, dto))
+        let identity = ViewKey::from_canonical_json(dto.key.get())
+            .map_err(|_| ViewStateError::InvalidStructure)?;
+        if identity.kind() != kind {
+            return Err(ViewStateError::KeyMismatch);
+        }
+        Ok((kind, identity, dto))
     }
 
     /// 恢复并按 schema 修复器收敛最小可表达状态；版本分类不由修复器改写。
@@ -253,9 +260,9 @@ impl ViewState {
         key: &ViewKey,
         registry: &ViewStateRegistry,
     ) -> Result<Self, ViewStateDecodeError> {
-        let (kind, dto) =
+        let (kind, identity, dto) =
             Self::parse_strict_envelope(text).map_err(|_| ViewStateDecodeError::Invalid)?;
-        if kind != key.kind() {
+        if kind != key.kind() || identity != *key {
             return Err(ViewStateDecodeError::Invalid);
         }
         let schema = registry
@@ -272,7 +279,13 @@ impl ViewState {
 
     /// 序列化为确定键序且可逐字节重放的 JSON。
     pub fn to_canonical_json(&self) -> Result<String, ViewStateError> {
+        let key = self
+            .key
+            .to_canonical_json()
+            .map_err(|_| ViewStateError::Encode)?;
+        let identity = serde_json::from_str(&key).map_err(|_| ViewStateError::Encode)?;
         let object = BTreeMap::from([
+            ("key", identity),
             ("kind", Value::String(self.key.kind().id_str().to_owned())),
             ("state", self.state.clone()),
             ("version", Value::from(VIEW_STATE_VERSION)),
@@ -376,6 +389,7 @@ struct ViewStateDto {
     _version: u64,
     #[serde(rename = "kind")]
     _kind: String,
+    key: Box<RawValue>,
     state: Box<RawValue>,
 }
 
@@ -474,6 +488,14 @@ mod view_state_tests {
         ViewStateRegistry::new(&schemas).unwrap()
     }
 
+    fn envelope(key: &ViewKey, state: &str) -> String {
+        format!(
+            r#"{{"key":{},"kind":"{}","state":{state},"version":1}}"#,
+            key.to_canonical_json().unwrap(),
+            key.kind_str()
+        )
+    }
+
     fn project_id() -> ProjectId {
         ProjectId::from_str(PROJECT).unwrap()
     }
@@ -534,7 +556,7 @@ mod view_state_tests {
     #[test]
     fn view_state_round_trips_registered_schema_with_canonical_json() {
         let registry = registry();
-        let expected = r#"{"kind":"editor","state":{"persistent":true,"position":7},"version":1}"#;
+        let expected = r#"{"key":{"document_id":"018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0e2d","kind":"editor","project_id":"018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0e2b","version":1},"kind":"editor","state":{"persistent":true,"position":7},"version":1}"#;
         let state = ViewState::new(
             &editor_key(),
             json!({"position":7,"persistent":true}),
@@ -545,8 +567,12 @@ mod view_state_tests {
         assert_eq!(state.state(), &json!({"persistent":true,"position":7}));
         assert_eq!(state.to_canonical_json().unwrap(), expected);
 
-        let reordered = r#"{"state":{"position":7,"persistent":true},"version":1,"kind":"editor"}"#;
-        let restored = ViewState::from_canonical_json(reordered, &editor_key(), &registry).unwrap();
+        let reordered = format!(
+            r#"{{"state":{{"position":7,"persistent":true}},"version":1,"key":{},"kind":"editor"}}"#,
+            editor_key().to_canonical_json().unwrap()
+        );
+        let restored =
+            ViewState::from_canonical_json(&reordered, &editor_key(), &registry).unwrap();
         assert_eq!(restored, state);
         assert_eq!(restored.to_canonical_json().unwrap(), expected);
         assert_eq!(
@@ -564,9 +590,13 @@ mod view_state_tests {
         let registry =
             ViewStateRegistry::new(&[ViewStateSchema::new(ViewKeyKind::SideView, decode_outdated)])
                 .unwrap();
-        let text = r#"{"kind":"side_view","state":{},"version":1}"#;
+        let text = envelope(&side_view_key(SideViewId::AgentFiles), "{}");
         assert_eq!(
-            ViewState::from_canonical_json(text, &side_view_key(SideViewId::AgentFiles), &registry),
+            ViewState::from_canonical_json(
+                &text,
+                &side_view_key(SideViewId::AgentFiles),
+                &registry
+            ),
             Err(ViewStateError::OutdatedVersion)
         );
         assert_eq!(
@@ -615,7 +645,13 @@ mod view_state_tests {
         }
         assert_eq!(
             ViewState::from_canonical_json(
-                r#"{"kind":"terminal","state":{"persistent":true,"position":0},"version":1}"#,
+                &envelope(
+                    &ViewKey::Terminal {
+                        project_id: project_id(),
+                        terminal_id: TerminalId::from_str(TERMINAL).unwrap(),
+                    },
+                    r#"{"persistent":true,"position":0}"#,
+                ),
                 &ViewKey::Terminal {
                     project_id: project_id(),
                     terminal_id: TerminalId::from_str(TERMINAL).unwrap(),
@@ -667,7 +703,7 @@ mod view_state_tests {
             r#"{"persistent":"yes","position":1}"#,
             r#"{"persistent":true,"position":-1}"#,
         ] {
-            let text = format!(r#"{{"kind":"editor","state":{state},"version":1}}"#);
+            let text = envelope(&editor_key(), state);
             assert_eq!(
                 ViewState::from_canonical_json(&text, &editor_key(), &registry),
                 Err(ViewStateError::InvalidState),
@@ -743,6 +779,28 @@ mod view_state_tests {
         assert_eq!(state.scope(&explorer), Err(ViewStateError::KeyMismatch));
     }
 
+    /// 同类型不同身份的序列化状态不得交叉恢复：信封携带完整键身份。
+    #[test]
+    fn canonical_envelope_binds_full_key_for_same_kind_views() {
+        let registry = registry();
+        let first = editor_key();
+        let second = ViewKey::Editor {
+            project_id: project_id(),
+            document_id: DocumentId::from_str("018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0e2e").unwrap(),
+        };
+        let state =
+            ViewState::new(&first, json!({"persistent":true,"position":7}), &registry).unwrap();
+        let text = state.to_canonical_json().unwrap();
+        assert_eq!(
+            ViewState::from_canonical_json(&text, &second, &registry),
+            Err(ViewStateError::KeyMismatch)
+        );
+        assert!(matches!(
+            ViewState::recover_canonical_json(&text, &second, &registry),
+            ViewStateRecovery::Unrepairable
+        ));
+    }
+
     /// SideView 的内存状态按完整 ViewKey 选择精确 schema。
     #[test]
     fn side_view_schema_uses_view_key_for_memory_states() {
@@ -778,28 +836,28 @@ mod view_state_tests {
         let registry = side_view_registry();
         let nav = side_view_key(SideViewId::Nav);
         let explorer = side_view_key(SideViewId::Explorer);
-        let nav_json = r#"{"kind":"side_view","state":{"position":7},"version":1}"#;
-        let explorer_json = r#"{"kind":"side_view","state":{"expanded":true},"version":1}"#;
+        let nav_json = envelope(&nav, r#"{"position":7}"#);
+        let explorer_json = envelope(&explorer, r#"{"expanded":true}"#);
 
         assert_eq!(
-            ViewState::from_canonical_json(nav_json, &nav, &registry)
+            ViewState::from_canonical_json(&nav_json, &nav, &registry)
                 .unwrap()
                 .state(),
             &json!({"position":7})
         );
         assert_eq!(
-            ViewState::from_canonical_json(explorer_json, &explorer, &registry)
+            ViewState::from_canonical_json(&explorer_json, &explorer, &registry)
                 .unwrap()
                 .state(),
             &json!({"expanded":true})
         );
         assert_eq!(
-            ViewState::from_canonical_json(explorer_json, &nav, &registry),
-            Err(ViewStateError::InvalidState)
+            ViewState::from_canonical_json(&explorer_json, &nav, &registry),
+            Err(ViewStateError::KeyMismatch)
         );
         assert_eq!(
-            ViewState::from_canonical_json(nav_json, &explorer, &registry),
-            Err(ViewStateError::InvalidState)
+            ViewState::from_canonical_json(&nav_json, &explorer, &registry),
+            Err(ViewStateError::KeyMismatch)
         );
     }
 
@@ -882,6 +940,14 @@ mod view_state_repair_tests {
         .unwrap()
     }
 
+    fn envelope(key: &ViewKey, state: &str) -> String {
+        format!(
+            r#"{{"key":{},"kind":"{}","state":{state},"version":1}}"#,
+            key.to_canonical_json().unwrap(),
+            key.kind_str()
+        )
+    }
+
     fn key() -> ViewKey {
         ViewKey::SideView {
             side_view_id: SideViewId::Nav,
@@ -892,19 +958,21 @@ mod view_state_repair_tests {
     fn repair_only_accepts_strict_envelope_and_unique_state_fields() {
         let registry = registry();
         let key = key();
-        let valid_state =
-            r#"{"kind":"side_view","state":{"position":1,"future":true},"version":1}"#;
+        let valid_state = envelope(&key, r#"{"position":1,"future":true}"#);
         assert!(matches!(
-            ViewState::recover_canonical_json(valid_state, &key, &registry),
+            ViewState::recover_canonical_json(&valid_state, &key, &registry),
             ViewStateRecovery::Repaired(_)
         ));
         for text in [
-            r#"{"kind":"side_view","state":{"position":1},"version":1,"extra":true}"#,
-            r#"{"kind":"side_view","kind":"side_view","state":{"position":1},"version":1}"#,
-            r#"{"kind":"side_view","state":{"position":1,"position":2},"version":1}"#,
+            envelope(&key, r#"{"position":1}"#).replacen('}', r#","extra":true}"#, 1),
+            format!(
+                r#"{{"key":{},"kind":"side_view","kind":"side_view","state":{{"position":1}},"version":1}}"#,
+                key.to_canonical_json().unwrap()
+            ),
+            envelope(&key, r#"{"position":1,"position":2}"#),
         ] {
             assert_eq!(
-                ViewState::recover_canonical_json(text, &key, &registry),
+                ViewState::recover_canonical_json(&text, &key, &registry),
                 ViewStateRecovery::Unrepairable,
                 "{text}"
             );

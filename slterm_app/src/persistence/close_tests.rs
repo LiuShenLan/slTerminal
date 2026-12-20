@@ -977,7 +977,8 @@ fn project_cleanup_repairs_repairable_side_view_and_preserves_other_partitions()
         side_view_id: SideViewId::Nav,
     };
     let raw = format!(
-        r#"{{"kind":"side_view","state":{{"projects":[{{"project_id":"{PROJECT_A}","expanded":true}},{{"project_id":"{PROJECT_A}","expanded":false}},{{"project_id":"{PROJECT_B}","expanded":true}}],"scroll":12.0,"future":1}},"version":1}}"#
+        r#"{{"key":{},"kind":"side_view","state":{{"projects":[{{"project_id":"{PROJECT_A}","expanded":true}},{{"project_id":"{PROJECT_A}","expanded":false}},{{"project_id":"{PROJECT_B}","expanded":true}}],"scroll":12.0,"future":1}},"version":1}}"#,
+        nav_key.to_canonical_json().unwrap()
     );
     fixture
         .store

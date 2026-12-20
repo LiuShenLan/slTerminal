@@ -1059,8 +1059,10 @@ mod tests {
         assert_eq!(final_states.len(), 1);
         assert_eq!(
             final_states[0].1.to_canonical_json().unwrap(),
-            json!({"kind":"editor","state":{"scroll_line":2,"scroll_column":2,"scroll_unit":"logical_line"},"version":1})
-                .to_string()
+            format!(
+                r#"{{"key":{},"kind":"editor","state":{{"scroll_line":2,"scroll_column":2,"scroll_unit":"logical_line"}},"version":1}}"#,
+                key().to_canonical_json().unwrap()
+            )
         );
     }
 

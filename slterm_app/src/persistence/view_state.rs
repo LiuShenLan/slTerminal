@@ -973,8 +973,11 @@ mod view_state_store_tests {
         let key = ViewKey::SideView {
             side_view_id: SideViewId::AgentFiles,
         };
-        let envelope = r#"{"kind":"side_view","state":{"roots":[],"current_row":null,"scroll":0.0},"version":1}"#;
-        insert_raw(&store, &key, 1, envelope, 0, "application");
+        let envelope = format!(
+            r#"{{"key":{},"kind":"side_view","state":{{"roots":[],"current_row":null,"scroll":0.0}},"version":1}}"#,
+            key.to_canonical_json().unwrap()
+        );
+        insert_raw(&store, &key, 1, &envelope, 0, "application");
         let root_a = slterm_settings::AgentRootId::from_str(ROOT_A).unwrap();
 
         assert!(
