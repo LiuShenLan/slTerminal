@@ -76,6 +76,10 @@ impl DocumentSession {
         self.saved_state
     }
 
+    pub fn saved_encoding(&self) -> &TextEncoding {
+        &self.saved_encoding
+    }
+
     pub fn disk_baseline(&self) -> &Arc<[u8]> {
         &self.disk_baseline
     }
@@ -172,6 +176,24 @@ pub struct DocumentRegistry {
     sessions: BTreeMap<DocumentId, DocumentSession>,
     identities: BTreeMap<FileIdentity, DocumentId>,
     paths: BTreeMap<CanonicalPath, DocumentId>,
+    /// 每 DocumentId 的保存代次高水位：关闭重开后旧代次不得命中新会话。
+    pub(crate) save_generations: BTreeMap<DocumentId, u64>,
+}
+
+pub(crate) fn normalize_editable_body(body: DocumentBody) -> DocumentBody {
+    match body {
+        DocumentBody::Editable(rope) => {
+            let text = rope.to_string();
+            if text.contains('\r') {
+                DocumentBody::Editable(Rope::from_str(
+                    &text.replace("\r\n", "\n").replace('\r', "\n"),
+                ))
+            } else {
+                DocumentBody::Editable(rope)
+            }
+        }
+        other => other,
+    }
 }
 
 impl DocumentRegistry {
@@ -259,11 +281,12 @@ impl DocumentRegistry {
         }
 
         let path = location.canonical_path().clone();
-        let body = text.into();
+        let body = normalize_editable_body(text.into());
         let paged_generation = match &body {
             DocumentBody::Paged(source) => source.source_generation(),
             DocumentBody::Editable(_) => 0,
         };
+        let save_generation = self.save_generations.get(&id).copied().unwrap_or(0);
         self.sessions.insert(
             id,
             DocumentSession {
@@ -278,7 +301,7 @@ impl DocumentRegistry {
                 manual_read_only: false,
                 capability_read_only: false,
                 disk_baseline,
-                save_generation: 0,
+                save_generation,
                 active_save: None,
                 external_conflict: None,
                 external_generation: 0,
@@ -293,6 +316,10 @@ impl DocumentRegistry {
         }
         self.paths.insert(path, id);
         Ok((id, DocumentOpenOutcome::Opened))
+    }
+
+    pub(crate) fn path_owner(&self, path: &CanonicalPath) -> Option<DocumentId> {
+        self.paths.get(path).copied()
     }
 
     pub(crate) fn rebind_path(&mut self, id: DocumentId) {

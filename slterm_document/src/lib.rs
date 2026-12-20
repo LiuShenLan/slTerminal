@@ -12,6 +12,8 @@ mod diff;
 #[cfg(test)]
 mod diff_tests;
 mod edit;
+#[cfg(test)]
+mod edit_invariant_tests;
 mod encoding;
 mod external;
 mod identity;

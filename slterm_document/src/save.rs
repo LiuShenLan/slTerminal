@@ -171,7 +171,7 @@ impl DocumentRegistry {
         session.active_save = Some(save_generation);
         // 保存快照是撤销合并边界；在途编辑必须可单独撤回到被保存状态。
         session.history.barrier();
-        Ok(DocumentSaveRequest {
+        let request = DocumentSaveRequest {
             document_id: session.id,
             text_revision: session.text_revision,
             text_state: session.current_state,
@@ -181,7 +181,9 @@ impl DocumentRegistry {
             location: session.location.clone(),
             authorization_generation,
             save_generation,
-        })
+        };
+        self.save_generations.insert(id, save_generation);
+        Ok(request)
     }
 
     /// 失败只释放在途闸门；正文、保存状态与磁盘基线保持原值。
@@ -242,6 +244,9 @@ impl DocumentRegistry {
             .session_mut(id)
             .ok_or(SaveTransactionError::DocumentNotFound(id))?;
         if session.active_save != Some(receipt.request.save_generation) {
+            return Err(SaveTransactionError::StaleSave);
+        }
+        if !session.known_states.contains(&receipt.request.text_state) {
             return Err(SaveTransactionError::StaleSave);
         }
         let original = receipt.request.location.canonical_path();

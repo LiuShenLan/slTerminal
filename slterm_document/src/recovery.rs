@@ -7,7 +7,7 @@ use slterm_path::ResolvedPath;
 
 use crate::{
     DocumentBody, DocumentConflict, DocumentId, DocumentMetadata, DocumentOpenOutcome,
-    DocumentRegistry, DocumentRegistryError, TextStateId,
+    DocumentRegistry, DocumentRegistryError, TextEncoding, TextStateId,
 };
 
 /// 启动恢复输入；只恢复文本与必要元数据，不恢复撤销树。
@@ -18,6 +18,7 @@ pub struct DocumentRecovery {
     pub current_state: TextStateId,
     pub disk_baseline: Arc<[u8]>,
     pub metadata: DocumentMetadata,
+    pub saved_encoding: TextEncoding,
     pub read_revoked: bool,
     pub external_conflict: Option<DocumentConflict>,
 }
@@ -56,6 +57,7 @@ impl DocumentRegistry {
             current_state,
             disk_baseline,
             metadata,
+            saved_encoding,
             read_revoked,
             external_conflict,
         } = recovery;
@@ -66,6 +68,7 @@ impl DocumentRegistry {
         if result.1 == DocumentOpenOutcome::Opened {
             let session = self.session_mut(id).expect("新恢复 Document 必须存在");
             session.saved_state = saved_state;
+            session.saved_encoding = saved_encoding;
             session.known_states.insert(saved_state);
             session.read_revoked = read_revoked;
             session.external_conflict = external_conflict;
@@ -86,15 +89,32 @@ impl DocumentRegistry {
         {
             return Err(ReauthorizationError::LocationConflict(existing));
         }
+        if let Some(owner) = self.path_owner(location.canonical_path())
+            && owner != id
+        {
+            return Err(ReauthorizationError::LocationConflict(owner));
+        }
+        if let Some(identity) = location.file_identity()
+            && let Some(owner) = self.identity_owner(identity)
+            && owner != id
+        {
+            return Err(ReauthorizationError::LocationConflict(owner));
+        }
+        let (read_revoked, external_generation) = {
+            let session = self
+                .session(id)
+                .ok_or(ReauthorizationError::DocumentNotFound(id))?;
+            (session.read_revoked, session.external_generation)
+        };
+        if !read_revoked {
+            return Err(ReauthorizationError::NotReadRevoked);
+        }
+        let Some(next) = external_generation.checked_add(1) else {
+            return Err(ReauthorizationError::GenerationExhausted);
+        };
         let session = self
             .session_mut(id)
             .ok_or(ReauthorizationError::DocumentNotFound(id))?;
-        if !session.read_revoked {
-            return Err(ReauthorizationError::NotReadRevoked);
-        }
-        let Some(next) = session.external_generation.checked_add(1) else {
-            return Err(ReauthorizationError::GenerationExhausted);
-        };
         session.external_generation = next;
         session.location = location;
         session.disk_baseline = disk_baseline;
@@ -152,6 +172,7 @@ mod tests {
                     current_state: state('b'),
                     disk_baseline: Arc::default(),
                     metadata: DocumentMetadata::default(),
+                    saved_encoding: Default::default(),
                     read_revoked: true,
                     external_conflict: None,
                 },
@@ -183,6 +204,7 @@ mod tests {
                     current_state: state('b'),
                     disk_baseline: Arc::default(),
                     metadata: DocumentMetadata::default(),
+                    saved_encoding: Default::default(),
                     read_revoked: true,
                     external_conflict: None,
                 },
@@ -307,6 +329,7 @@ mod tests {
                     current_state: state('b'),
                     disk_baseline: Arc::default(),
                     metadata: DocumentMetadata::default(),
+                    saved_encoding: Default::default(),
                     read_revoked: false,
                     external_conflict: None,
                 },

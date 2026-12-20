@@ -14,7 +14,7 @@ use slterm_path::{CanonicalPath, FileIdentity, ResolvedPath};
 pub(crate) const SNAPSHOT_BODY_LIMIT_BYTES: u64 = 64 * 1024 * 1024;
 const METADATA_LIMIT_BYTES: usize = 1024 * 1024;
 const MAGIC: &[u8; 8] = b"SLTSNAP1";
-const FORMAT_VERSION: u32 = 1;
+const FORMAT_VERSION: u32 = 2;
 const HEADER_LEN: usize = 60;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -56,6 +56,7 @@ struct SnapshotMetadata {
     document_id: DocumentId,
     location: ResolvedPath,
     encoding: TextEncoding,
+    saved_encoding: TextEncoding,
     disk_baseline_hash: [u8; 32],
     saved_state: TextStateId,
     current_state: TextStateId,
@@ -98,6 +99,7 @@ impl DocumentSnapshot {
                 document_id: session.id(),
                 location: session.location().clone(),
                 encoding: session.encoding().clone(),
+                saved_encoding: session.saved_encoding().clone(),
                 disk_baseline_hash: Sha256::digest(session.disk_baseline()).into(),
                 saved_state: session.saved_state(),
                 current_state: session.current_state(),
@@ -126,6 +128,10 @@ impl DocumentSnapshot {
 
     pub(crate) fn encoding(&self) -> &TextEncoding {
         &self.metadata.encoding
+    }
+
+    pub(crate) fn saved_encoding(&self) -> &TextEncoding {
+        &self.metadata.saved_encoding
     }
 
     pub(crate) const fn disk_baseline_hash(&self) -> &[u8; 32] {
@@ -218,6 +224,10 @@ struct MetadataDto {
     bom: bool,
     line_ending: LineEndingDto,
     trailing_newline: bool,
+    saved_encoding: EncodingDto,
+    saved_bom: bool,
+    saved_line_ending: LineEndingDto,
+    saved_trailing_newline: bool,
     disk_baseline_hash: String,
     saved_state: String,
     current_state: String,
@@ -283,6 +293,19 @@ fn encode_metadata(metadata: &SnapshotMetadata) -> Result<Vec<u8>, SnapshotStore
             LineEnding::Crlf => LineEndingDto::Crlf,
         },
         trailing_newline: metadata.encoding.trailing_newline,
+        saved_encoding: match metadata.saved_encoding.encoding {
+            DocumentEncoding::Utf8 => EncodingDto::Utf8,
+            DocumentEncoding::Utf16Le => EncodingDto::Utf16Le,
+            DocumentEncoding::Utf16Be => EncodingDto::Utf16Be,
+            DocumentEncoding::Gbk => EncodingDto::Gbk,
+            DocumentEncoding::Gb18030 => EncodingDto::Gb18030,
+        },
+        saved_bom: metadata.saved_encoding.bom,
+        saved_line_ending: match metadata.saved_encoding.line_ending {
+            LineEnding::Lf => LineEndingDto::Lf,
+            LineEnding::Crlf => LineEndingDto::Crlf,
+        },
+        saved_trailing_newline: metadata.saved_encoding.trailing_newline,
         disk_baseline_hash: hex(&metadata.disk_baseline_hash),
         saved_state: metadata.saved_state.to_string(),
         current_state: metadata.current_state.to_string(),
@@ -335,6 +358,21 @@ fn decode_metadata(bytes: &[u8]) -> Result<SnapshotMetadata, SnapshotStoreError>
                 LineEndingDto::Crlf => LineEnding::Crlf,
             },
             trailing_newline: dto.trailing_newline,
+        },
+        saved_encoding: TextEncoding {
+            encoding: match dto.saved_encoding {
+                EncodingDto::Utf8 => DocumentEncoding::Utf8,
+                EncodingDto::Utf16Le => DocumentEncoding::Utf16Le,
+                EncodingDto::Utf16Be => DocumentEncoding::Utf16Be,
+                EncodingDto::Gbk => DocumentEncoding::Gbk,
+                EncodingDto::Gb18030 => DocumentEncoding::Gb18030,
+            },
+            bom: dto.saved_bom,
+            line_ending: match dto.saved_line_ending {
+                LineEndingDto::Lf => LineEnding::Lf,
+                LineEndingDto::Crlf => LineEnding::Crlf,
+            },
+            trailing_newline: dto.saved_trailing_newline,
         },
         disk_baseline_hash: unhex(&dto.disk_baseline_hash)?,
         saved_state: TextStateId::from_str(&dto.saved_state)

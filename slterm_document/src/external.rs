@@ -381,6 +381,7 @@ impl DocumentRegistry {
         } = reload;
         self.validate_external_request(&request)?;
         let id = request.document_id;
+        let content = crate::registry::normalize_editable_body(content);
         if request.location.canonical_path() != location.canonical_path() {
             if self
                 .existing(&location)

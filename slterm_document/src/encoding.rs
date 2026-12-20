@@ -156,7 +156,7 @@ impl DocumentContent {
                 LineEnding::Lf
             }
         });
-        let text = decoded.replace("\r\n", "\n");
+        let text = decoded.replace("\r\n", "\n").replace('\r', "\n");
         let trailing_newline = text.ends_with('\n');
         let decoded = DecodedText {
             text,
