@@ -160,7 +160,45 @@ pub(crate) fn decode_workspace(bytes: &[u8]) -> Result<WorkspaceBackup, String> 
         return Err("工作区投影版本不受支持".to_owned());
     }
     rebuild_snapshot(&payload)?;
+    if let Some(sidebar) = payload.sidebar.as_deref() {
+        SidebarState::from_canonical_json(sidebar)
+            .map_err(|error| format!("侧栏状态非法: {error}"))?;
+    }
     Ok(payload)
+}
+
+/// 已全量复验的工作区投影；恢复只消费此结构，避免校验与写入漂移。
+pub(crate) struct ValidatedWorkspace {
+    snapshot: ProjectSnapshot,
+    sidebar: Option<SidebarState>,
+    view_states: Vec<(ViewKey, ViewState)>,
+}
+
+/// 在写入前按完整注册表校验侧栏与每条 ViewState。
+pub(crate) fn validate_workspace(
+    payload: &WorkspaceBackup,
+    registry: &ViewStateRegistry,
+) -> Result<ValidatedWorkspace, String> {
+    let snapshot = rebuild_snapshot(payload)?;
+    let sidebar = payload
+        .sidebar
+        .as_deref()
+        .map(SidebarState::from_canonical_json)
+        .transpose()
+        .map_err(|error| format!("侧栏状态非法: {error}"))?;
+    let mut view_states = Vec::with_capacity(payload.view_states.len());
+    for backup in &payload.view_states {
+        let key = ViewKey::from_canonical_json(&backup.view_key)
+            .map_err(|error| format!("ViewKey 非法: {error}"))?;
+        let state = ViewState::from_canonical_json(&backup.state, &key, registry)
+            .map_err(|error| format!("ViewState 非法: {error}"))?;
+        view_states.push((key, state));
+    }
+    Ok(ValidatedWorkspace {
+        snapshot,
+        sidebar,
+        view_states,
+    })
 }
 
 fn rebuild_snapshot(payload: &WorkspaceBackup) -> Result<ProjectSnapshot, String> {
@@ -238,51 +276,26 @@ fn rebuild_snapshot(payload: &WorkspaceBackup) -> Result<ProjectSnapshot, String
         .map_err(|error| format!("工作区快照非法: {error:?}"))
 }
 
-/// 恢复工作区：项目与终端写唯一快照通道，侧栏写规范 JSON，
-/// 几何只在本机匹配时应用；ViewState 经注册表逐条复验后写库。
+/// 恢复工作区：先按完整注册表全量复验，再在单一事务写项目快照、
+/// 侧栏、ViewState 与本机几何；任一步失败整体回滚。
 pub(crate) fn restore_workspace(
     store: &mut crate::persistence::workspace::WorkspaceDatabase,
     payload: &WorkspaceBackup,
     local_machine: &str,
     registry: &ViewStateRegistry,
 ) -> Result<(), String> {
-    let snapshot = rebuild_snapshot(payload)?;
-    let sidebar = payload
-        .sidebar
-        .as_deref()
-        .map(SidebarState::from_canonical_json)
-        .transpose()
-        .map_err(|error| format!("侧栏状态非法: {error}"))?;
-    // 先全量复验，任何一项不成立都不得产生部分写入。
-    let mut view_states = Vec::with_capacity(payload.view_states.len());
-    for backup in &payload.view_states {
-        let key = ViewKey::from_canonical_json(&backup.view_key)
-            .map_err(|error| format!("ViewKey 非法: {error}"))?;
-        let state = ViewState::from_canonical_json(&backup.state, &key, registry)
-            .map_err(|error| format!("ViewState 非法: {error}"))?;
-        view_states.push((key, state));
-    }
-    store
-        .save_project_snapshot(&snapshot)
-        .map_err(|error| format!("保存项目快照失败: {error}"))?;
-    if let Some(sidebar) = sidebar {
-        store
-            .save_sidebar_state(&sidebar)
-            .map_err(|error| format!("保存侧栏状态失败: {error}"))?;
-    }
-    for (key, state) in view_states {
-        store
-            .save_view_state(&key, &state)
-            .map_err(|error| format!("保存 ViewState 失败: {error}"))?;
-    }
-    if let Some(geometry) = &payload.window_geometry
-        && geometry.machine_key == local_machine
-    {
-        store
-            .save_window_geometry(local_machine, &geometry.geometry)
-            .map_err(|error| format!("保存窗口几何失败: {error}"))?;
-    }
-    Ok(())
+    let validated = validate_workspace(payload, registry)?;
+    let geometry = payload
+        .window_geometry
+        .as_ref()
+        .filter(|geometry| geometry.machine_key == local_machine)
+        .map(|geometry| (local_machine, &geometry.geometry));
+    store.restore_workspace_state(
+        &validated.snapshot,
+        validated.sidebar.as_ref(),
+        &validated.view_states,
+        geometry,
+    )
 }
 
 #[cfg(test)]

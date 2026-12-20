@@ -2,9 +2,13 @@
 
 use std::path::Path;
 
+use rusqlite::TransactionBehavior;
 use slterm_path::AppPaths;
+use slterm_sidebar::SidebarState;
+use slterm_workspace::{ProjectSnapshot, ViewKey, ViewState};
 
 use super::database::{Database, DatabaseAccess, DatabaseError, DatabaseSpec, SchemaObject};
+use crate::windowing::geometry::WindowGeometry;
 
 const WORKSPACE_APPLICATION_ID: i32 = 0x534C_544D;
 pub(super) const WORKSPACE_SCHEMA_VERSION: u32 = 5;
@@ -107,6 +111,47 @@ static WORKSPACE_SPEC: DatabaseSpec = DatabaseSpec {
 /// 工作区数据库连接；领域 API 分到 persistence 内各存储模块。
 pub(crate) struct WorkspaceDatabase {
     pub(super) database: Database,
+}
+
+impl WorkspaceDatabase {
+    /// 单一 Immediate 事务恢复工作区投影：项目快照、侧栏、ViewState 与几何
+    /// 要么同时提交，要么整体回滚，失败不留下部分撤回状态。
+    pub(crate) fn restore_workspace_state(
+        &mut self,
+        snapshot: &ProjectSnapshot,
+        sidebar: Option<&SidebarState>,
+        view_states: &[(ViewKey, ViewState)],
+        geometry: Option<(&str, &WindowGeometry)>,
+    ) -> Result<(), String> {
+        let transaction = self
+            .database
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|error| format!("开启工作区恢复事务失败: {}", DatabaseError::from(error)))?;
+        Self::save_project_snapshot_in_connection(&transaction, snapshot)
+            .map_err(|error| format!("保存项目快照失败: {error}"))?;
+        if let Some(sidebar) = sidebar {
+            let json = sidebar
+                .to_canonical_json()
+                .map_err(|error| format!("保存侧栏状态失败: {error}"))?;
+            Self::save_sidebar_state_in(&transaction, &json)
+                .map_err(|error| format!("保存侧栏状态失败: {error}"))?;
+        }
+        for (key, state) in view_states {
+            super::view_state::save_view_state_in(&transaction, key, state)
+                .map_err(|error| format!("保存 ViewState 失败: {error}"))?;
+        }
+        if let Some((machine_key, geometry)) = geometry {
+            let json = serde_json::to_string(geometry)
+                .map_err(|error| format!("保存窗口几何失败: {error}"))?;
+            Self::save_window_geometry_in(&transaction, machine_key, &json)
+                .map_err(|error| format!("保存窗口几何失败: {error}"))?;
+        }
+        transaction
+            .commit()
+            .map_err(|error| format!("提交工作区恢复失败: {}", DatabaseError::from(error)))?;
+        Ok(())
+    }
 }
 
 impl WorkspaceDatabase {

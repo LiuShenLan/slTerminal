@@ -17,6 +17,10 @@ pub(crate) enum MaintenanceRequestStatus {
     Applied,
     RolledBack,
     NeedsAttention,
+    /// 应用已提交但清理暂存材料尚未成功；启动维护继续重试清理。
+    CleanupPendingApplied,
+    /// 回滚／撤回已生效但清理材料尚未成功；启动维护继续重试清理。
+    CleanupPendingRolledBack,
 }
 
 impl MaintenanceRequestStatus {
@@ -27,6 +31,8 @@ impl MaintenanceRequestStatus {
             Self::Applied => "Applied",
             Self::RolledBack => "RolledBack",
             Self::NeedsAttention => "NeedsAttention",
+            Self::CleanupPendingApplied => "CleanupPendingApplied",
+            Self::CleanupPendingRolledBack => "CleanupPendingRolledBack",
         }
     }
 
@@ -37,11 +43,13 @@ impl MaintenanceRequestStatus {
             "Applied" => Some(Self::Applied),
             "RolledBack" => Some(Self::RolledBack),
             "NeedsAttention" => Some(Self::NeedsAttention),
+            "CleanupPendingApplied" => Some(Self::CleanupPendingApplied),
+            "CleanupPendingRolledBack" => Some(Self::CleanupPendingRolledBack),
             _ => None,
         }
     }
 
-    /// 终态请求不再进入未完成枚举；NeedsAttention 仍需人工处理。
+    /// 终态请求不再进入未完成枚举；NeedsAttention 与清理待重试仍需处理。
     pub(crate) const fn is_terminal(self) -> bool {
         matches!(self, Self::Applied | Self::RolledBack)
     }
@@ -56,6 +64,10 @@ impl MaintenanceRequestStatus {
                 Self::Applying,
                 Self::Applied | Self::RolledBack | Self::NeedsAttention
             ) | (Self::NeedsAttention, Self::RolledBack)
+                | (Self::Applied, Self::CleanupPendingApplied)
+                | (Self::RolledBack, Self::CleanupPendingRolledBack)
+                | (Self::CleanupPendingApplied, Self::Applied)
+                | (Self::CleanupPendingRolledBack, Self::RolledBack)
         )
     }
 }
@@ -792,6 +804,94 @@ mod maintenance_request_tests {
                 .collect::<Vec<_>>(),
             ["request-b"]
         );
+    }
+
+    #[test]
+    fn cleanup_pending_states_are_nonterminal_and_transition_explicitly() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut store = WorkspaceDatabase::open(&fixture(&temp)).unwrap();
+        begin_run(&mut store);
+        store
+            .register_maintenance_request(&request("request-a", MaintenanceRequestStatus::Prepared))
+            .unwrap();
+        store
+            .register_maintenance_request(&request("request-b", MaintenanceRequestStatus::Prepared))
+            .unwrap();
+        store
+            .transition_maintenance_request(
+                "request-a",
+                MaintenanceRequestStatus::Prepared,
+                MaintenanceRequestStatus::Applying,
+            )
+            .unwrap();
+        store
+            .transition_maintenance_request(
+                "request-a",
+                MaintenanceRequestStatus::Applying,
+                MaintenanceRequestStatus::Applied,
+            )
+            .unwrap();
+        store
+            .transition_maintenance_request(
+                "request-a",
+                MaintenanceRequestStatus::Applied,
+                MaintenanceRequestStatus::CleanupPendingApplied,
+            )
+            .unwrap();
+        store
+            .transition_maintenance_request(
+                "request-b",
+                MaintenanceRequestStatus::Prepared,
+                MaintenanceRequestStatus::Applying,
+            )
+            .unwrap();
+        store
+            .transition_maintenance_request(
+                "request-b",
+                MaintenanceRequestStatus::Applying,
+                MaintenanceRequestStatus::RolledBack,
+            )
+            .unwrap();
+        store
+            .transition_maintenance_request(
+                "request-b",
+                MaintenanceRequestStatus::RolledBack,
+                MaintenanceRequestStatus::CleanupPendingRolledBack,
+            )
+            .unwrap();
+
+        let unfinished = store.unfinished_maintenance_requests().unwrap();
+        assert_eq!(
+            unfinished
+                .iter()
+                .map(|request| request.request_id.as_str())
+                .collect::<Vec<_>>(),
+            ["request-a", "request-b"],
+            "清理待重试必须进入未完成枚举"
+        );
+        store
+            .transition_maintenance_request(
+                "request-a",
+                MaintenanceRequestStatus::CleanupPendingApplied,
+                MaintenanceRequestStatus::Applied,
+            )
+            .unwrap();
+        store
+            .transition_maintenance_request(
+                "request-b",
+                MaintenanceRequestStatus::CleanupPendingRolledBack,
+                MaintenanceRequestStatus::RolledBack,
+            )
+            .unwrap();
+        assert!(store.unfinished_maintenance_requests().unwrap().is_empty());
+        assert!(matches!(
+            store.transition_maintenance_request(
+                "request-a",
+                MaintenanceRequestStatus::Applied,
+                MaintenanceRequestStatus::Applying
+            ),
+            Err(MaintenanceStoreError::Conflict)
+        ));
     }
 
     #[test]

@@ -57,7 +57,18 @@ impl WorkspaceDatabase {
             .database
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let existing = transaction
+        Self::save_window_geometry_in(&transaction, machine_key, &json)?;
+        transaction.commit()?;
+        Ok(())
+    }
+
+    /// 在调用方事务内写几何行；不自行提交。
+    pub(super) fn save_window_geometry_in(
+        connection: &rusqlite::Connection,
+        machine_key: &str,
+        json: &str,
+    ) -> Result<(), WindowGeometryStoreError> {
+        let existing = connection
             .query_row(
                 "SELECT dto_version, geometry_json FROM window_geometry WHERE machine_key = ?1",
                 [machine_key],
@@ -70,14 +81,13 @@ impl WorkspaceDatabase {
         {
             return Err(WindowGeometryStoreError::ProtectedRow);
         }
-        transaction.execute(
+        connection.execute(
             "INSERT INTO window_geometry (machine_key, dto_version, geometry_json) \
              VALUES (?1, ?2, ?3) \
              ON CONFLICT(machine_key) DO UPDATE SET \
              dto_version = excluded.dto_version, geometry_json = excluded.geometry_json",
             rusqlite::params![machine_key, WINDOW_GEOMETRY_DTO_VERSION, json],
         )?;
-        transaction.commit()?;
         Ok(())
     }
 

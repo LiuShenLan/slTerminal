@@ -353,8 +353,15 @@ impl<'a> MaintenanceRunner<'a> {
     fn reconcile_maintenance_requests(&mut self) -> Result<MaintenanceOutcome, MaintenanceError> {
         for request in self.store.unfinished_maintenance_requests()? {
             // 恢复器可轮换世代；每条请求前重读当前世代，旧世代立即阻断。
+            // 清理待重试只删除已终结材料、不写目标，允许跨越应用提交后的世代轮换。
             self.refresh_epoch()?;
-            if request.store_epoch != self.store_epoch {
+            if request.store_epoch != self.store_epoch
+                && !matches!(
+                    request.status,
+                    MaintenanceRequestStatus::CleanupPendingApplied
+                        | MaintenanceRequestStatus::CleanupPendingRolledBack
+                )
+            {
                 return Ok(MaintenanceOutcome::NeedsAttention {
                     stage: MaintenanceStage::MaintenanceRequests,
                 });

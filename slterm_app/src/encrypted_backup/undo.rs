@@ -89,19 +89,64 @@ impl BackupUndoRecoverer {
         write_originals(&self.paths, std::slice::from_ref(original))
     }
 
+    fn undo_point(
+        &self,
+        request: &MaintenanceRequest,
+    ) -> Result<(String, std::path::PathBuf), String> {
+        let point_id = Self::point_id(request).ok_or_else(|| "撤回材料路径无效".to_owned())?;
+        let expected_path = super::maintenance::point_relative(&point_id);
+        if request.staged_path != expected_path {
+            return Err("撤回材料路径与恢复点登记不一致".to_owned());
+        }
+        let point_path = restore_path(self.paths.local_root(), &expected_path)?;
+        Ok((point_id, point_path))
+    }
+
+    /// 清理待重试：先删恢复点密文再清登记，任一步失败保持待重试状态。
+    fn retry_undo_cleanup(
+        &self,
+        store: &mut WorkspaceDatabase,
+        request: &MaintenanceRequest,
+    ) -> Result<(), String> {
+        let (point_id, point_path) = self.undo_point(request)?;
+        remove_file_if_present(&point_path)
+            .map_err(|error| format!("恢复点密文删除失败: {error}"))?;
+        store
+            .clear_recovery_points(&point_id)
+            .map_err(|error| format!("清理恢复点登记失败: {error}"))?;
+        store
+            .transition_maintenance_request(
+                &request.request_id,
+                MaintenanceRequestStatus::CleanupPendingRolledBack,
+                MaintenanceRequestStatus::RolledBack,
+            )
+            .map_err(|error| format!("标记撤回终态失败: {error}"))?;
+        Ok(())
+    }
+
     fn undo(
         &self,
         store: &mut WorkspaceDatabase,
         request: &MaintenanceRequest,
     ) -> Result<(), String> {
-        if matches!(
-            request.status,
-            MaintenanceRequestStatus::Applied | MaintenanceRequestStatus::RolledBack
-        ) {
-            return Ok(());
+        match request.status {
+            MaintenanceRequestStatus::Applied | MaintenanceRequestStatus::RolledBack => {
+                return Ok(());
+            }
+            MaintenanceRequestStatus::NeedsAttention => {
+                return Err("维护请求需要人工处理".to_owned());
+            }
+            MaintenanceRequestStatus::CleanupPendingRolledBack => {
+                return self.retry_undo_cleanup(store, request);
+            }
+            MaintenanceRequestStatus::CleanupPendingApplied => {
+                return Err("撤回请求清理状态无效".to_owned());
+            }
+            MaintenanceRequestStatus::Prepared | MaintenanceRequestStatus::Applying => {}
         }
-        let Some(point_id) = Self::point_id(request) else {
-            return self.block(store, request, "撤回材料路径无效");
+        let (point_id, point_path) = match self.undo_point(request) {
+            Ok(point) => point,
+            Err(detail) => return self.block(store, request, &detail),
         };
         let rows = store
             .recovery_points(&point_id)
@@ -115,12 +160,20 @@ impl BackupUndoRecoverer {
         {
             return self.block(store, request, "恢复点尚未完成应用");
         }
-        let point_path = restore_path(self.paths.local_root(), &request.staged_path)?;
+        if rows
+            .iter()
+            .any(|row| row.recovery_point_id != point_id || row.dpapi_path != request.staged_path)
+        {
+            return self.block(store, request, "恢复点登记路径与请求不一致");
+        }
         let packet =
             match crate::platform::file_operations::read_regular_file_no_follow(&point_path) {
                 Ok(packet) => packet,
                 Err(_) => return self.block(store, request, "恢复点材料缺失或不可读"),
             };
+        if <[u8; 32]>::from(Sha256::digest(&packet)) != request.staged_fingerprint {
+            return self.block(store, request, "恢复点密文指纹不符");
+        }
         let originals = match decode_point(&packet) {
             Ok(originals) => originals,
             Err(_) => return self.block(store, request, "恢复点材料无法解密"),
@@ -185,15 +238,21 @@ impl BackupUndoRecoverer {
             )
             .map_err(|error| format!("标记撤回终态失败: {error}"))?;
         if conflicts == 0 && failures == 0 {
-            if let Err(error) = store.clear_recovery_points(&point_id) {
-                return self.block(store, request, &format!("清理恢复点登记失败: {error}"));
-            }
-            match fs::remove_file(&point_path) {
-                Ok(()) => {}
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                Err(error) => {
-                    log::warn!("恢复点密文删除失败: {error}");
-                }
+            let cleanup = (|| -> Result<(), String> {
+                remove_file_if_present(&point_path)
+                    .map_err(|error| format!("恢复点密文删除失败: {error}"))?;
+                store
+                    .clear_recovery_points(&point_id)
+                    .map_err(|error| format!("清理恢复点登记失败: {error}"))?;
+                Ok(())
+            })();
+            if let Err(error) = cleanup {
+                let _ = store.transition_maintenance_request(
+                    &request.request_id,
+                    MaintenanceRequestStatus::RolledBack,
+                    MaintenanceRequestStatus::CleanupPendingRolledBack,
+                );
+                return Err(error);
             }
         } else {
             log::info!("撤回保留材料: conflicts={conflicts} failures={failures} point={point_id}");
@@ -213,6 +272,14 @@ impl BackupUndoRecoverer {
             MaintenanceRequestStatus::NeedsAttention,
         );
         Err(detail.to_owned())
+    }
+}
+
+fn remove_file_if_present(path: &Path) -> std::io::Result<()> {
+    match fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error),
     }
 }
 

@@ -527,8 +527,16 @@ fn restore_directory_path(root: &Path, name: &str) -> Result<PathBuf, String> {
 }
 
 /// 恢复前全量校验:版本/类别无重复/条目类别受清单授权/重名/路径/按类别
-/// 文件名白名单/JSON 可解析项。任何一条不过整单拒写。
+/// 文件名白名单/工作区侧栏与 ViewState 经完整注册表复验。任何一条不过整单拒写。
 fn validate_archive(archive: &BackupArchive) -> Result<(), String> {
+    let registry = crate::app_shell::app_root::workspace_view_state_registry();
+    validate_archive_with_registry(archive, &registry)
+}
+
+fn validate_archive_with_registry(
+    archive: &BackupArchive,
+    registry: &slterm_workspace::ViewStateRegistry,
+) -> Result<(), String> {
     if archive.manifest.version != ARCHIVE_VERSION {
         return Err("备份归档版本不受支持".to_owned());
     }
@@ -554,7 +562,9 @@ fn validate_archive(archive: &BackupArchive) -> Result<(), String> {
             BackupCategory::Workspace => {
                 entry.name == workspace::WORKSPACE_ENTRY_NAME
                     && entry.bytes.len() <= MAX_ARCHIVE_PLAINTEXT_BYTES
-                    && workspace::decode_workspace(&entry.bytes).is_ok()
+                    && workspace::decode_workspace(&entry.bytes)
+                        .and_then(|payload| workspace::validate_workspace(&payload, registry))
+                        .is_ok()
             }
         };
         if !allowed {

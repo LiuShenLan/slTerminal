@@ -63,13 +63,22 @@ impl WorkspaceDatabase {
             .database
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        transaction.execute(
+        Self::save_sidebar_state_in(&transaction, &json)?;
+        transaction.commit()?;
+        Ok(())
+    }
+
+    /// 在调用方事务内写侧栏列；不自行提交。
+    pub(super) fn save_sidebar_state_in(
+        connection: &rusqlite::Connection,
+        json: &str,
+    ) -> Result<(), SidebarStateStoreError> {
+        connection.execute(
             "INSERT INTO app_state (singleton, active_project_id, sidebar_json) \
              VALUES (1, NULL, ?1) \
              ON CONFLICT(singleton) DO UPDATE SET sidebar_json = excluded.sidebar_json",
             [json],
         )?;
-        transaction.commit()?;
         Ok(())
     }
 

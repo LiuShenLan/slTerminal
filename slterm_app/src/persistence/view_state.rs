@@ -293,7 +293,7 @@ pub(super) fn remove_project_from_side_view_state(
 }
 
 /// 在调用方事务内保存；事务所有者统一决定提交或整体回滚。
-fn save_view_state_in(
+pub(super) fn save_view_state_in(
     connection: &Connection,
     key: &ViewKey,
     state: &ViewState,

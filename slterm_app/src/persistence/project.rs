@@ -104,6 +104,15 @@ impl WorkspaceDatabase {
         Ok(())
     }
 
+    /// 在调用方事务内完成项目快照预检与写入；不自行提交。
+    pub(super) fn save_project_snapshot_in_connection(
+        connection: &Connection,
+        snapshot: &ProjectSnapshot,
+    ) -> Result<(), ProjectStoreError> {
+        let prepared = PreparedProjectSnapshot::new(snapshot)?;
+        Self::save_project_snapshot_in_transaction(connection, &prepared, None)
+    }
+
     /// 在调用方事务内保存已完成纯校验与编码的项目快照；本函数不自行提交。
     pub(super) fn save_project_snapshot_in_transaction(
         transaction: &Connection,
