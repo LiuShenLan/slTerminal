@@ -5,9 +5,13 @@ use std::path::PathBuf;
 
 use rusqlite::TransactionBehavior;
 use slterm_path::AppPaths;
+use slterm_workspace::{ProjectId, ViewStateRegistry};
 
 use crate::persistence::database::DatabaseError;
 use crate::persistence::startup::MaintenanceStage;
+use crate::persistence::view_state::{
+    ViewStateStoreError, delete_project_view_states_in_transaction,
+};
 use crate::persistence::workspace::WorkspaceDatabase;
 
 /// 放弃结果；归档库保留全部原始阻断事实供诊断，界面不展示路径。
@@ -28,6 +32,7 @@ pub(crate) enum AbandonError {
     Database(DatabaseError),
     Archive(std::io::Error),
     Store(rusqlite::Error),
+    ViewState(ViewStateStoreError),
     /// 领域查询失败；细节不进入展示。
     Query,
 }
@@ -78,18 +83,38 @@ pub(crate) fn abandon_maintenance_blockers(
     Ok(AbandonOutcome { archive_path })
 }
 
-/// 领域恢复失败（项目/布局）放弃：先整库归档，再删除全部项目聚合。
+/// 领域恢复失败（项目/布局）放弃：先整库归档，再在同一事务清除全部项目聚合
+/// 及其派生事实。
 ///
-/// 删除 projects 由外键级联清理面板组、布局与终端；文档与视图状态在下次
-/// 启动恢复时按失去布局引用被回收，重走同一启动链得到空工作区。
-pub(crate) fn abandon_project_recovery(paths: &AppPaths) -> Result<AbandonOutcome, AbandonError> {
+/// 删除 projects 由外键级联清理面板组、布局与终端；同时清除项目作用域
+/// ViewState、SideView 项目分区、失去布局引用的 Document 与 Diff 绑定，
+/// 重走同一启动链即得到空工作区，不留无法寻址的孤儿行。
+pub(crate) fn abandon_project_recovery(
+    paths: &AppPaths,
+    registry: &ViewStateRegistry,
+) -> Result<AbandonOutcome, AbandonError> {
     let (mut store, archive_path) = archive_workspace(paths, "project_recovery")?;
     let result = (|| -> Result<(), AbandonError> {
         let transaction = store
             .database
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let project_ids = {
+            let mut statement = transaction.prepare("SELECT project_id FROM projects")?;
+            let rows = statement.query_map([], |row| row.get::<_, String>(0))?;
+            rows.collect::<Result<Vec<_>, _>>()?
+        };
+        for raw_id in project_ids {
+            if let Ok(project_id) = raw_id.parse::<ProjectId>() {
+                delete_project_view_states_in_transaction(&transaction, project_id, registry, None)
+                    .map_err(AbandonError::ViewState)?;
+            }
+        }
+        // 损坏项目身份无法解析时也不得留下任何项目作用域孤儿记录。
+        transaction.execute("DELETE FROM view_states WHERE scope <> 'application'", [])?;
         transaction.execute("DELETE FROM projects", [])?;
+        transaction.execute("DELETE FROM documents", [])?;
+        transaction.execute("DELETE FROM diff_bindings", [])?;
         transaction.commit()?;
         Ok(())
     })();
@@ -253,7 +278,17 @@ fn clear_stage(store: &mut WorkspaceDatabase, stage: MaintenanceStage) -> Result
                     [&request_id],
                 )?;
             }
-            transaction.execute("DELETE FROM recovery_points", [])?;
+            // 只删除不再属于 Applied/RolledBack 请求的恢复点遗留；
+            // 已完成请求的恢复点是显式可撤回材料，必须保留登记与密文对应。
+            transaction.execute(
+                "DELETE FROM recovery_points \
+                 WHERE NOT EXISTS ( \
+                     SELECT 1 FROM maintenance_requests r \
+                     WHERE r.request_id = recovery_points.recovery_point_id \
+                       AND r.status IN ('Applied', 'RolledBack') \
+                 )",
+                [],
+            )?;
         }
         MaintenanceStage::CloseIntents => {
             for close_id in close_ids {
@@ -271,7 +306,8 @@ fn clear_stage(store: &mut WorkspaceDatabase, stage: MaintenanceStage) -> Result
 #[cfg(test)]
 mod tests {
     use serde_json::json;
-    use slterm_workspace::{CloseIntent, CloseScope};
+    use slterm_sidebar::SideViewState;
+    use slterm_workspace::{CloseIntent, CloseScope, SideViewId, ViewKey, ViewState};
     use tempfile::TempDir;
 
     use super::*;
@@ -329,7 +365,8 @@ mod tests {
             .unwrap();
         drop(store);
 
-        let outcome = abandon_project_recovery(&paths).unwrap();
+        let registry = crate::app_shell::app_root::workspace_view_state_registry();
+        let outcome = abandon_project_recovery(&paths, &registry).unwrap();
 
         let store = WorkspaceDatabase::open(&paths).unwrap();
         let remaining: i64 = store
@@ -510,5 +547,209 @@ mod tests {
             })
             .unwrap();
         assert_eq!(clean, 0);
+    }
+
+    #[test]
+    fn maintenance_request_abandon_preserves_applied_recovery_points_and_staged_files() {
+        let temp = tempfile::tempdir().unwrap();
+        let paths = fixture(&temp);
+        let mut store = store(&paths);
+        store
+            .register_maintenance_request(&MaintenanceRequest {
+                request_id: "request-done".into(),
+                kind: "backup.restore".into(),
+                status: MaintenanceRequestStatus::Prepared,
+                staged_fingerprint: [1; 32],
+                store_epoch: EPOCH.into(),
+                staged_path: "maintenance/request-done/staged.bin".into(),
+            })
+            .unwrap();
+        store
+            .transition_maintenance_request(
+                "request-done",
+                MaintenanceRequestStatus::Prepared,
+                MaintenanceRequestStatus::Applying,
+            )
+            .unwrap();
+        store
+            .transition_maintenance_request(
+                "request-done",
+                MaintenanceRequestStatus::Applying,
+                MaintenanceRequestStatus::Applied,
+            )
+            .unwrap();
+        store
+            .record_recovery_point(&RecoveryPointRecord {
+                recovery_point_id: "request-done".into(),
+                object_key: "settings/settings.json".into(),
+                status: RecoveryPointStatus::Prepared,
+                before_fingerprint: Some([2; 32]),
+                after_fingerprint: None,
+                dpapi_path: "maintenance/request-done.point".into(),
+            })
+            .unwrap();
+        store
+            .mark_recovery_point_applied("request-done", "settings/settings.json", Some([3; 32]))
+            .unwrap();
+        store
+            .register_maintenance_request(&MaintenanceRequest {
+                request_id: "request-pending".into(),
+                kind: "backup.restore".into(),
+                status: MaintenanceRequestStatus::Prepared,
+                staged_fingerprint: [4; 32],
+                store_epoch: EPOCH.into(),
+                staged_path: "maintenance/request-pending/staged.bin".into(),
+            })
+            .unwrap();
+        store
+            .record_recovery_point(&RecoveryPointRecord {
+                recovery_point_id: "request-pending".into(),
+                object_key: "settings/settings.json".into(),
+                status: RecoveryPointStatus::Prepared,
+                before_fingerprint: None,
+                after_fingerprint: None,
+                dpapi_path: "maintenance/request-pending.point".into(),
+            })
+            .unwrap();
+        store
+            .record_recovery_point(&RecoveryPointRecord {
+                recovery_point_id: "orphan-point".into(),
+                object_key: "settings/settings.json".into(),
+                status: RecoveryPointStatus::Prepared,
+                before_fingerprint: None,
+                after_fingerprint: None,
+                dpapi_path: "maintenance/orphan.point".into(),
+            })
+            .unwrap();
+        let staged = paths
+            .local_root()
+            .join("maintenance/request-pending/staged.bin");
+        std::fs::create_dir_all(staged.parent().unwrap()).unwrap();
+        std::fs::write(&staged, b"staged").unwrap();
+        drop(store);
+
+        abandon_maintenance_blockers(&paths, MaintenanceStage::MaintenanceRequests).unwrap();
+
+        let store = WorkspaceDatabase::open(&paths).unwrap();
+        assert!(
+            store
+                .maintenance_request("request-pending")
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(
+            store
+                .maintenance_request("request-done")
+                .unwrap()
+                .unwrap()
+                .status,
+            MaintenanceRequestStatus::Applied
+        );
+        assert_eq!(
+            store.applied_recovery_points().unwrap(),
+            vec!["request-done".to_owned()]
+        );
+        assert_eq!(store.recovery_points("request-done").unwrap().len(), 1);
+        assert!(store.recovery_points("request-pending").unwrap().is_empty());
+        assert!(store.recovery_points("orphan-point").unwrap().is_empty());
+        assert!(staged.exists(), "放弃阶段不得直接删除 staged 材料本体");
+    }
+
+    #[test]
+    fn project_recovery_abandon_clears_orphan_documents_and_project_view_states() {
+        const PROJECT: &str = "018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0e2a";
+        const DOCUMENT: &str = "018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0f2a";
+        let temp = tempfile::tempdir().unwrap();
+        let paths = fixture(&temp);
+        let mut store = store(&paths);
+        let registry = crate::app_shell::app_root::workspace_view_state_registry();
+        store
+            .database
+            .connection
+            .execute(
+                "INSERT INTO projects (project_id, root, display_name, sort_order, root_status) \
+                 VALUES (?1, 'D:/work', 'work', 0, 'ready')",
+                [PROJECT],
+            )
+            .unwrap();
+        store
+            .database
+            .connection
+            .execute(
+                "INSERT INTO documents (document_id, location_json, file_identity_json) \
+                 VALUES (?1, '{\"path\":\"D:/work/a.rs\",\"version\":1}', NULL)",
+                [DOCUMENT],
+            )
+            .unwrap();
+        store
+            .database
+            .connection
+            .execute(
+                "INSERT INTO diff_bindings (view_key, repository_binding_json, head_path, revision) \
+                 VALUES ('{\"kind\":\"diff\"}', '{}', '', 0)",
+                [],
+            )
+            .unwrap();
+        store
+            .database
+            .connection
+            .execute(
+                "INSERT INTO view_states (view_key, dto_version, state_json, revision, scope) \
+                 VALUES ('{\"kind\":\"terminal\",\"project_id\":\"018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0e2a\"}', 1, '{}', 0, ?1)",
+                [format!("project:{PROJECT}")],
+            )
+            .unwrap();
+        let nav_key = ViewKey::SideView {
+            side_view_id: SideViewId::Nav,
+        };
+        let nav_state = ViewState::new(
+            &nav_key,
+            json!({"projects": [{"project_id": PROJECT, "expanded": true}], "scroll": 12.0}),
+            &registry,
+        )
+        .unwrap();
+        store.save_view_state(&nav_key, &nav_state).unwrap();
+        drop(store);
+
+        abandon_project_recovery(&paths, &registry).unwrap();
+
+        let mut store = WorkspaceDatabase::open(&paths).unwrap();
+        for table in ["projects", "documents", "diff_bindings"] {
+            let count: i64 = store
+                .database
+                .connection
+                .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| {
+                    row.get(0)
+                })
+                .unwrap();
+            assert_eq!(count, 0, "{table} 不得遗留孤儿行");
+        }
+        let project_states: i64 = store
+            .database
+            .connection
+            .query_row(
+                "SELECT COUNT(*) FROM view_states WHERE scope <> 'application'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(project_states, 0);
+        let stored = store.view_state(&nav_key, &registry).unwrap().unwrap();
+        let nav = SideViewState::from_view_state(SideViewId::Nav, stored.state).unwrap();
+        match nav {
+            SideViewState::Nav(nav) => {
+                assert_eq!(nav.project_count(), 0, "SideView 项目分区必须清除");
+                assert_eq!(nav.scroll(), 12.0, "非项目状态必须保留");
+            }
+            _ => panic!("Nav 状态变体不符"),
+        }
+        assert!(
+            store
+                .recover_project_snapshot()
+                .unwrap()
+                .registry()
+                .projects()
+                .is_empty()
+        );
     }
 }

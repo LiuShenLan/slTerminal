@@ -138,12 +138,12 @@ pub(crate) fn open_workspace_with_recovery(
     let interrupted_isolation = complete_interrupted_isolation(paths)?;
     match WorkspaceDatabase::open(paths) {
         Ok(store) => {
-            if let Some(quarantine_path) = interrupted_isolation {
-                finalize_isolation(&quarantine_path)?;
+            if !interrupted_isolation.is_empty() {
+                finalize_isolations(&interrupted_isolation)?;
                 return Ok(RecoveredWorkspace {
                     store,
                     disposition: WorkspaceOpenDisposition::Isolated,
-                    quarantine_path: Some(quarantine_path),
+                    quarantine_path: interrupted_isolation.last().cloned(),
                 });
             }
             return Ok(RecoveredWorkspace {
@@ -158,7 +158,18 @@ pub(crate) fn open_workspace_with_recovery(
 
     let backup_path = paths.workspace_disaster_copy_path();
     let backup = if backup_path.try_exists()? {
-        WorkspaceDatabase::open_path(&backup_path).ok()
+        match WorkspaceDatabase::open_path(&backup_path) {
+            Ok(backup) if backup.access() == DatabaseAccess::ReadWrite => Some(backup),
+            // 高版本副本保持只读且不得降级：不能把双损路径误判后隔离覆盖。
+            Ok(_) => {
+                return Err(WorkspaceOpenError::Database(
+                    DatabaseError::IncompatibleSchema,
+                ));
+            }
+            // 仅物理损坏的副本视为不可用；异库、合同错误与 I/O 失败必须上抛。
+            Err(DatabaseError::Corrupt) => None,
+            Err(error) => return Err(WorkspaceOpenError::Database(error)),
+        }
     } else {
         None
     };
@@ -186,7 +197,7 @@ pub(crate) fn open_workspace_with_recovery(
 
     let quarantine_path = quarantine_files(paths)?;
     let store = WorkspaceDatabase::open(paths)?;
-    finalize_isolation(&quarantine_path)?;
+    finalize_isolations(std::slice::from_ref(&quarantine_path))?;
     Ok(RecoveredWorkspace {
         store,
         disposition: WorkspaceOpenDisposition::Isolated,
@@ -218,11 +229,11 @@ fn workspace_sources(paths: &AppPaths) -> Vec<PathBuf> {
 ///
 /// 标记存在即代表双损隔离已开始。此时只向前完成改名：任一文件同时存在于
 /// 原位与隔离目录视为矛盾，明确失败；绝不把中间态交给「首次使用」空库路径。
-fn complete_interrupted_isolation(paths: &AppPaths) -> Result<Option<PathBuf>, WorkspaceOpenError> {
+fn complete_interrupted_isolation(paths: &AppPaths) -> Result<Vec<PathBuf>, WorkspaceOpenError> {
     let root = paths.local_root().join("quarantine");
     let entries = match std::fs::read_dir(&root) {
         Ok(entries) => entries,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(error) => return Err(WorkspaceOpenError::Isolation(error)),
     };
     let mut incomplete = Vec::new();
@@ -252,15 +263,18 @@ fn complete_interrupted_isolation(paths: &AppPaths) -> Result<Option<PathBuf>, W
             }
         }
     }
-    Ok(incomplete.pop())
+    Ok(incomplete)
 }
 
-fn finalize_isolation(directory: &Path) -> Result<(), WorkspaceOpenError> {
-    match std::fs::remove_file(directory.join(ISOLATION_MARKER)) {
-        Ok(()) => Ok(()),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(WorkspaceOpenError::Isolation(error)),
+fn finalize_isolations(directories: &[PathBuf]) -> Result<(), WorkspaceOpenError> {
+    for directory in directories {
+        match std::fs::remove_file(directory.join(ISOLATION_MARKER)) {
+            Ok(()) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(WorkspaceOpenError::Isolation(error)),
+        }
     }
+    Ok(())
 }
 
 fn quarantine_directory(paths: &AppPaths) -> Result<PathBuf, WorkspaceOpenError> {
@@ -275,16 +289,28 @@ fn quarantine_directory(paths: &AppPaths) -> Result<PathBuf, WorkspaceOpenError>
     Ok(directory)
 }
 
-/// 有效副本恢复前复制原现场；替换失败时原损坏库仍留在原路径。
+/// 有效副本恢复前隔离原现场：主库复制留证，旧 WAL/SHM 移离活动路径，
+/// 避免恢复库打开时误配旧侧车；替换失败时原损坏主库仍留在原路径。
 fn preserve_files(paths: &AppPaths) -> Result<PathBuf, WorkspaceOpenError> {
     let directory = quarantine_directory(paths)?;
-    let mut sources = vec![paths.workspace_db_path()];
-    sources.extend(
-        ["-wal", "-shm"]
-            .into_iter()
-            .map(|suffix| sidecar_path(&paths.workspace_db_path(), suffix)),
-    );
-    for source in sources {
+    let main = paths.workspace_db_path();
+    match std::fs::metadata(&main) {
+        Ok(_) => {
+            let file_name = main
+                .file_name()
+                .ok_or_else(|| WorkspaceOpenError::Isolation(io::Error::other("隔离文件名无效")))?;
+            let destination = directory.join(file_name);
+            std::fs::copy(&main, &destination)?;
+            std::fs::OpenOptions::new()
+                .write(true)
+                .open(destination)?
+                .sync_all()?;
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(WorkspaceOpenError::Isolation(error)),
+    }
+    for suffix in ["-wal", "-shm"] {
+        let source = sidecar_path(&main, suffix);
         match std::fs::metadata(&source) {
             Ok(_) => {}
             Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
@@ -293,12 +319,7 @@ fn preserve_files(paths: &AppPaths) -> Result<PathBuf, WorkspaceOpenError> {
         let file_name = source
             .file_name()
             .ok_or_else(|| WorkspaceOpenError::Isolation(io::Error::other("隔离文件名无效")))?;
-        let destination = directory.join(file_name);
-        std::fs::copy(&source, &destination)?;
-        std::fs::OpenOptions::new()
-            .write(true)
-            .open(destination)?
-            .sync_all()?;
+        std::fs::rename(&source, directory.join(file_name))?;
     }
     Ok(directory)
 }
@@ -724,5 +745,238 @@ mod tests {
             reopened.load_project_snapshot().unwrap(),
             ProjectSnapshot::default()
         );
+    }
+
+    #[test]
+    fn high_version_disaster_copy_is_not_isolated_or_downgraded() {
+        let temp = tempfile::tempdir().unwrap();
+        let paths = paths(&temp);
+        let store = WorkspaceDatabase::open(&paths).unwrap();
+        store
+            .backup_to_new(&paths.workspace_disaster_copy_path())
+            .unwrap();
+        drop(store);
+        let backup = paths.workspace_disaster_copy_path();
+        let connection = rusqlite::Connection::open(&backup).unwrap();
+        connection
+            .pragma_update(None, "user_version", 6i64)
+            .unwrap();
+        drop(connection);
+        let main = b"corrupt-main-workspace";
+        std::fs::write(paths.workspace_db_path(), main).unwrap();
+
+        let result = open_workspace_with_recovery(&paths);
+
+        assert!(
+            matches!(
+                result,
+                Err(super::WorkspaceOpenError::Database(
+                    crate::persistence::database::DatabaseError::IncompatibleSchema
+                ))
+            ),
+            "高版本副本必须明确上抛且不得隔离降级"
+        );
+        assert_eq!(std::fs::read(paths.workspace_db_path()).unwrap(), main);
+        assert!(backup.exists());
+        let quarantine = paths.local_root().join("quarantine");
+        assert!(
+            !quarantine.exists() || std::fs::read_dir(&quarantine).unwrap().next().is_none(),
+            "高版本副本不得触发隔离"
+        );
+    }
+
+    #[test]
+    fn foreign_application_disaster_copy_is_not_isolated() {
+        let temp = tempfile::tempdir().unwrap();
+        let paths = paths(&temp);
+        let store = WorkspaceDatabase::open(&paths).unwrap();
+        store
+            .backup_to_new(&paths.workspace_disaster_copy_path())
+            .unwrap();
+        drop(store);
+        let backup = paths.workspace_disaster_copy_path();
+        let connection = rusqlite::Connection::open(&backup).unwrap();
+        connection
+            .execute_batch("PRAGMA application_id = 12345;")
+            .unwrap();
+        drop(connection);
+        let main = b"corrupt-main-workspace";
+        std::fs::write(paths.workspace_db_path(), main).unwrap();
+
+        let result = open_workspace_with_recovery(&paths);
+
+        assert!(matches!(
+            result,
+            Err(super::WorkspaceOpenError::Database(
+                crate::persistence::database::DatabaseError::WrongApplication
+            ))
+        ));
+        assert_eq!(std::fs::read(paths.workspace_db_path()).unwrap(), main);
+        assert!(backup.exists());
+        let quarantine = paths.local_root().join("quarantine");
+        assert!(!quarantine.exists() || std::fs::read_dir(&quarantine).unwrap().next().is_none());
+    }
+
+    #[test]
+    fn storage_contract_error_disaster_copy_is_not_isolated() {
+        let temp = tempfile::tempdir().unwrap();
+        let paths = paths(&temp);
+        let store = WorkspaceDatabase::open(&paths).unwrap();
+        store
+            .backup_to_new(&paths.workspace_disaster_copy_path())
+            .unwrap();
+        drop(store);
+        let backup = paths.workspace_disaster_copy_path();
+        let connection = rusqlite::Connection::open(&backup).unwrap();
+        connection
+            .execute_batch("PRAGMA journal_mode = DELETE;")
+            .unwrap();
+        drop(connection);
+        let main = b"corrupt-main-workspace";
+        std::fs::write(paths.workspace_db_path(), main).unwrap();
+
+        let result = open_workspace_with_recovery(&paths);
+
+        assert!(matches!(
+            result,
+            Err(super::WorkspaceOpenError::Database(
+                crate::persistence::database::DatabaseError::StorageContract
+            ))
+        ));
+        assert_eq!(std::fs::read(paths.workspace_db_path()).unwrap(), main);
+        assert!(backup.exists());
+        let quarantine = paths.local_root().join("quarantine");
+        assert!(!quarantine.exists() || std::fs::read_dir(&quarantine).unwrap().next().is_none());
+    }
+
+    #[test]
+    fn backup_restore_moves_stale_active_sidecars_into_quarantine() {
+        let temp = tempfile::tempdir().unwrap();
+        let paths = paths(&temp);
+        let store = WorkspaceDatabase::open(&paths).unwrap();
+        store
+            .backup_to_new(&paths.workspace_disaster_copy_path())
+            .unwrap();
+        drop(store);
+        let main = paths.workspace_db_path();
+        let corrupt = b"corrupt-main-workspace";
+        let stale_wal = b"stale-main-wal";
+        let stale_shm = b"stale-main-shm";
+        std::fs::write(&main, corrupt).unwrap();
+        let sidecar = |suffix: &str| PathBuf::from(format!("{}{suffix}", main.display()));
+        std::fs::write(sidecar("-wal"), stale_wal).unwrap();
+        std::fs::write(sidecar("-shm"), stale_shm).unwrap();
+
+        let opened = open_workspace_with_recovery(&paths).unwrap();
+
+        assert_eq!(
+            opened.disposition,
+            WorkspaceOpenDisposition::RestoredFromBackup
+        );
+        let quarantine = opened.quarantine_path().unwrap();
+        assert_eq!(
+            std::fs::read(quarantine.join("workspace.db")).unwrap(),
+            corrupt
+        );
+        assert_eq!(
+            std::fs::read(quarantine.join("workspace.db-wal")).unwrap(),
+            stale_wal
+        );
+        assert!(
+            quarantine.join("workspace.db-shm").exists(),
+            "旧 shm 侧车必须移入隔离目录"
+        );
+        let active_wal = sidecar("-wal");
+        assert!(
+            !active_wal.exists() || std::fs::read(&active_wal).unwrap() != stale_wal,
+            "旧 WAL 不得残留在活动路径"
+        );
+        let active_shm = sidecar("-shm");
+        assert!(
+            !active_shm.exists() || std::fs::read(&active_shm).unwrap() != stale_shm,
+            "旧 SHM 不得残留在活动路径"
+        );
+    }
+
+    #[test]
+    fn preserve_files_moves_old_sidecars_into_quarantine() {
+        let temp = tempfile::tempdir().unwrap();
+        let paths = paths(&temp);
+        let main = paths.workspace_db_path();
+        std::fs::create_dir_all(paths.local_root()).unwrap();
+        std::fs::write(&main, b"main").unwrap();
+        let sidecar = |suffix: &str| PathBuf::from(format!("{}{suffix}", main.display()));
+        std::fs::write(sidecar("-wal"), b"old-wal").unwrap();
+        std::fs::write(sidecar("-shm"), b"old-shm").unwrap();
+
+        let quarantine = super::preserve_files(&paths).unwrap();
+
+        assert_eq!(std::fs::read(&main).unwrap(), b"main");
+        assert!(!sidecar("-wal").exists());
+        assert!(!sidecar("-shm").exists());
+        assert_eq!(
+            std::fs::read(quarantine.join("workspace.db")).unwrap(),
+            b"main"
+        );
+        assert_eq!(
+            std::fs::read(quarantine.join("workspace.db-wal")).unwrap(),
+            b"old-wal"
+        );
+        assert_eq!(
+            std::fs::read(quarantine.join("workspace.db-shm")).unwrap(),
+            b"old-shm"
+        );
+    }
+
+    #[test]
+    fn multiple_interrupted_isolation_markers_are_all_finalized() {
+        let temp = tempfile::tempdir().unwrap();
+        let paths = paths(&temp);
+        let root = paths.local_root().join("quarantine");
+        let first = root.join("workspace-first");
+        let second = root.join("workspace-second");
+        std::fs::create_dir_all(&first).unwrap();
+        std::fs::create_dir_all(&second).unwrap();
+        for (directory, prefix) in [(&first, "first"), (&second, "second")] {
+            std::fs::write(directory.join(super::ISOLATION_MARKER), b"").unwrap();
+            std::fs::write(directory.join("workspace.db"), prefix.as_bytes()).unwrap();
+        }
+
+        let opened = open_workspace_with_recovery(&paths).unwrap();
+
+        assert_eq!(opened.disposition, WorkspaceOpenDisposition::Isolated);
+        assert!(!first.join(super::ISOLATION_MARKER).exists());
+        assert!(!second.join(super::ISOLATION_MARKER).exists());
+        assert_eq!(std::fs::read(first.join("workspace.db")).unwrap(), b"first");
+        assert_eq!(
+            std::fs::read(second.join("workspace.db")).unwrap(),
+            b"second"
+        );
+        drop(opened);
+        let reopened = open_workspace_with_recovery(&paths).unwrap();
+        assert_eq!(reopened.disposition, WorkspaceOpenDisposition::Clean);
+    }
+
+    #[test]
+    fn interrupted_isolation_with_created_empty_workspace_blocks_startup() {
+        let temp = tempfile::tempdir().unwrap();
+        let paths = paths(&temp);
+        let store = WorkspaceDatabase::open(&paths).unwrap();
+        drop(store);
+        let quarantine = paths
+            .local_root()
+            .join("quarantine")
+            .join("workspace-crash");
+        std::fs::create_dir_all(&quarantine).unwrap();
+        std::fs::write(quarantine.join(super::ISOLATION_MARKER), b"").unwrap();
+        std::fs::write(quarantine.join("workspace.db"), b"previous-corrupt").unwrap();
+
+        let result = open_workspace_with_recovery(&paths);
+
+        assert!(matches!(
+            result,
+            Err(super::WorkspaceOpenError::Isolation(_))
+        ));
+        assert!(quarantine.join(super::ISOLATION_MARKER).exists());
     }
 }

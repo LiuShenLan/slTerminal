@@ -187,7 +187,9 @@ impl StartupDiagnosticView {
                                 .map(|_| ())
                         }
                         AbandonTarget::ProjectRecovery => {
-                            crate::persistence::startup::abandon_project_recovery(&paths)
+                            let registry =
+                                crate::app_shell::app_root::workspace_view_state_registry();
+                            crate::persistence::startup::abandon_project_recovery(&paths, &registry)
                                 .map(|_| ())
                         }
                         AbandonTarget::SnapshotRecovery => {
