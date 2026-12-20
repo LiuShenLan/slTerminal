@@ -1054,9 +1054,9 @@ fn agent_files_keyboard_rename_delete_and_menu(cx: &mut TestAppContext) {
     );
 }
 
-/// 根节点右键允许新建，但重命名与删除必须禁用并说明原因。
+/// 根节点右键禁用新建、粘贴、重命名与删除，并就近说明原因且不进入输入态。
 #[gpui::test]
-fn agent_files_root_menu_allows_create_but_not_rename_or_delete(cx: &mut TestAppContext) {
+fn agent_files_root_menu_disables_create_paste_rename_and_delete(cx: &mut TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
     let agent_dir = temp.path().join("root-menu");
     std::fs::create_dir_all(&agent_dir).unwrap();
@@ -1070,28 +1070,24 @@ fn agent_files_root_menu_allows_create_but_not_rename_or_delete(cx: &mut TestApp
     wait_for_bounds(&mut window, "agent-files-root-0");
 
     right_click(&mut window, "agent-files-root-0");
-    assert!(
-        window.debug_bounds("agent-files-menu-new-file").is_some(),
-        "根节点必须允许新建"
-    );
-    assert!(
-        window
-            .debug_bounds("agent-files-menu-rename-reason")
-            .is_some(),
-        "根节点重命名必须禁用并说明原因"
-    );
-    assert!(
-        window
-            .debug_bounds("agent-files-menu-delete-reason")
-            .is_some(),
-        "根节点删除必须禁用并说明原因"
-    );
+    for selector in [
+        "agent-files-menu-new-file-reason",
+        "agent-files-menu-new-folder-reason",
+        "agent-files-menu-paste-reason",
+        "agent-files-menu-rename-reason",
+        "agent-files-menu-delete-reason",
+    ] {
+        assert!(
+            window.debug_bounds(selector).is_some(),
+            "根节点动作必须禁用并说明原因: {selector}"
+        );
+    }
     click(&mut window, "agent-files-menu-new-file");
     assert!(
         view.read_with(cx, |view, _| view
             .agent_files_menu_input_for_test()
-            .is_some()),
-        "根节点新建必须进入行内输入"
+            .is_none()),
+        "根节点新建不得进入行内输入"
     );
 }
 

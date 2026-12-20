@@ -3,6 +3,7 @@
 mod acceptance_runtime;
 mod agent_files;
 mod agent_files_gates;
+mod agent_files_invariants;
 mod agent_files_missing;
 mod agent_files_ops;
 mod agent_files_selection;

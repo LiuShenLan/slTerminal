@@ -117,7 +117,7 @@ pub(super) fn action_availability(
                 busy
             } else if !write_allowed {
                 write_denied
-            } else if !facts.directory_available {
+            } else if (!explorer && facts.is_root) || !facts.directory_available {
                 generic
             } else {
                 Available
@@ -159,6 +159,8 @@ pub(super) fn action_availability(
                 busy
             } else if !write_allowed {
                 write_denied
+            } else if !explorer && facts.is_root {
+                generic
             } else if !facts.clipboard_ready {
                 if explorer {
                     Unavailable(Message::ExplorerClipboardEmpty)

@@ -207,6 +207,19 @@ impl FileTreeModel {
         }
     }
 
+    /// 取消尚未执行的待处理读取：仅当请求仍匹配当前代次与偏移时把 Loading 复位。
+    pub fn cancel_request(&mut self, request: &DirectoryReadRequest) -> Result<(), FileTreeError> {
+        self.validate_request(request)?;
+        let node = self
+            .nodes
+            .get_mut(&request.directory)
+            .expect("请求目录必须存在");
+        if node.status == DirectoryStatus::Loading {
+            node.status = DirectoryStatus::NotRequested;
+        }
+        Ok(())
+    }
+
     pub fn request_directory(&mut self, directory: &CanonicalPath) -> Option<DirectoryReadRequest> {
         let node = self.nodes.get(directory)?;
         if !node.kind.is_directory()

@@ -36,6 +36,11 @@ pub(super) fn agent_logo(path: Option<&'static str>, color: gpui::Hsla) -> gpui:
 }
 
 /// 渲染：根标题行 + 展开根的可见行，共享一个滚动区。
+/// 行元素 id 由根索引与根内行索引唯一组合，禁止进位编码碰撞。
+pub(super) fn agent_files_row_id_key(root_index: usize, row_index: usize) -> String {
+    format!("agent-files-row-{root_index}-{row_index}")
+}
+
 pub(super) fn render_agent_files(
     view: &mut SideView,
     window: &mut gpui::Window,
@@ -64,8 +69,11 @@ pub(super) fn render_agent_files(
     let roots = runtime
         .roots
         .iter()
-        .filter(|root| runtime.matches_root(root))
-        .map(|root| {
+        .enumerate()
+        .filter(|(index, root)| {
+            runtime.matches_root(root) && runtime.root_owns_path(*index, &root.path)
+        })
+        .map(|(root_index, root)| {
             let all_rows = root.tree.visible_rows();
             let top_level = |row: &&slterm_sidebar::FileTreeRow| {
                 row.path.as_path().parent() == Some(root.path.as_path())
@@ -85,7 +93,10 @@ pub(super) fn render_agent_files(
                 raw_top_level,
                 all_rows
                     .into_iter()
-                    .filter(|row| root.path_visible(&row.path))
+                    .filter(|row| {
+                        root.path_visible(&row.path)
+                            && runtime.root_owns_path(root_index, &row.path)
+                    })
                     .map(|row| {
                         let expanded = root.tree.is_expanded(&row.path);
                         // 展开目录的在途读取：行内占位，不留无说明空白。
@@ -96,6 +107,7 @@ pub(super) fn render_agent_files(
                     })
                     .collect::<Vec<_>>(),
                 root.tree.directory_status(&root.path),
+                runtime.root_has_error(root.root_id),
             )
         })
         .collect::<Vec<_>>();
@@ -122,9 +134,10 @@ pub(super) fn render_agent_files(
                 input.kind == AgentFilesInputKind::NewFolder,
             )
         });
-    let has_error = runtime.error.is_some();
+    let has_error = runtime.has_error();
     let notice = runtime.notice;
     let palette = TreeRowPalette::from_theme(cx.theme());
+    let danger_color = cx.theme().danger;
 
     let mut panel = div()
         .id("agent-files-panel")
@@ -147,7 +160,7 @@ pub(super) fn render_agent_files(
         );
     }
 
-    if runtime.truncated {
+    if runtime.truncated() {
         panel = panel.child(
             div()
                 .px_2()
@@ -244,7 +257,18 @@ pub(super) fn render_agent_files(
     }
 
     let roots_empty = roots.is_empty() && !missing_visible;
-    if roots_empty && filter_active {
+    if roots_empty && scanning {
+        // 首次扫描/导入尚未完成：显示加载占位，不冒充空根集合。
+        list = list.child(
+            div()
+                .px_2()
+                .py_1()
+                .text_xs()
+                .text_color(cx.theme().muted_foreground)
+                .debug_selector(|| "agent-files-loading".to_owned())
+                .child(language.text(Message::SidebarLoading)),
+        );
+    } else if roots_empty && filter_active {
         list = list.child(
             super::sidebar_ui::empty_state_container(cx)
                 .id("agent-files-filter-empty")
@@ -299,7 +323,17 @@ pub(super) fn render_agent_files(
     }
     for (
         root_index,
-        (root_id, display_name, root_path, expanded, hidden, raw_top_level, rows, status),
+        (
+            root_id,
+            display_name,
+            root_path,
+            expanded,
+            hidden,
+            raw_top_level,
+            rows,
+            status,
+            root_failed,
+        ),
     ) in roots.into_iter().enumerate()
     {
         let hidden_label = (hidden > 0).then(|| {
@@ -334,6 +368,8 @@ pub(super) fn render_agent_files(
                 .child(label)
                 .into_any_element()
         });
+        let root_error_label =
+            root_failed.then(|| language.text(Message::SidebarAgentOpFailed).to_owned());
         let root_row = tree_row(
             0,
             false,
@@ -348,6 +384,17 @@ pub(super) fn render_agent_files(
                     .child(root_label);
                 if let Some(label) = hidden_label {
                     content = content.child(label);
+                }
+                if let Some(label) = root_error_label.clone() {
+                    content = content.child(
+                        div()
+                            .flex_none()
+                            .pl(ui::px(4.0))
+                            .text_xs()
+                            .text_color(danger_color)
+                            .debug_selector(move || format!("agent-files-root-error-{root_index}"))
+                            .child(label),
+                    );
                 }
                 content
             },
@@ -543,7 +590,9 @@ pub(super) fn render_agent_files(
                     content
                 },
             )
-            .id(("agent-files-row", root_index * 4096 + row_index))
+            .id(gpui::ElementId::Name(
+                agent_files_row_id_key(root_index, row_index).into(),
+            ))
             .debug_selector(move || format!("agent-files-row-{root_index}-{row_index}-{row_name}"))
             .on_mouse_down(
                 MouseButton::Left,

@@ -542,3 +542,31 @@ fn partial_refresh_reclassification_clears_selected_removed_descendant() {
         .unwrap();
     assert_eq!(tree.selected(), None);
 }
+
+#[test]
+fn file_tree_cancel_request_resets_loading_and_allows_requeue() {
+    let mut tree = model();
+    let root = path("D:/work/project");
+    let first = tree.request_directory(&root).unwrap();
+    assert_eq!(tree.directory_status(&root), DirectoryStatus::Loading);
+    tree.cancel_request(&first).unwrap();
+    assert_eq!(
+        tree.directory_status(&root),
+        DirectoryStatus::NotRequested,
+        "取消待处理读取必须复位 Loading，避免目录永久卡在加载态"
+    );
+    let again = tree.request_directory(&root).unwrap();
+    assert_eq!(again.read_generation, first.read_generation);
+    assert_eq!(again.offset, first.offset);
+    let stale = DirectoryReadRequest {
+        offset: first.offset + 1,
+        ..first
+    };
+    assert_eq!(
+        tree.cancel_request(&stale),
+        Err(FileTreeError::StaleRead),
+        "偏移不匹配的请求不得取消新节点状态"
+    );
+    apply(&mut tree, &again, Vec::new(), true);
+    assert_eq!(tree.directory_status(&root), DirectoryStatus::Loaded);
+}

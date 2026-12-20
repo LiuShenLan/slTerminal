@@ -145,6 +145,16 @@ impl SideView {
             }
             return;
         };
+        let selected_is_root = runtime
+            .root_for_path(&selected)
+            .is_some_and(|root| root.path == selected);
+        if selected_is_root {
+            if let Some(root_id) = runtime.root_for_path(&selected).map(|root| root.root_id) {
+                runtime.toggle_root(root_id);
+                cx.notify();
+            }
+            return;
+        }
         let expanded_directory = runtime.root_for_path(&selected).is_some_and(|root| {
             root.tree
                 .kind_of(&selected)
@@ -155,6 +165,8 @@ impl SideView {
             if let Some(index) = runtime.root_index_for_path(&selected) {
                 let _ = runtime.roots[index].tree.collapse(&selected);
                 runtime.dirty = true;
+                runtime.reconcile_selection();
+                runtime.prune_pending_queues();
                 cx.notify();
             }
             return;
@@ -184,6 +196,18 @@ impl SideView {
                 }
                 return;
             };
+            if runtime
+                .root_for_path(&selected)
+                .is_some_and(|root| root.path == selected)
+            {
+                if let Some(root_id) = runtime.root_for_path(&selected).map(|root| root.root_id)
+                    && !runtime.expanded(root_id)
+                {
+                    runtime.toggle_root(root_id);
+                    cx.notify();
+                }
+                return;
+            }
             let expanded_directory = runtime.root_for_path(&selected).is_some_and(|root| {
                 root.tree
                     .kind_of(&selected)

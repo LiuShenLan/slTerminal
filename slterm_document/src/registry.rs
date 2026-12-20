@@ -32,6 +32,8 @@ pub struct DocumentSession {
     pub(crate) manual_read_only: bool,
     /// 授权能力只读：根写能力关闭或托管文件；随设置变化可逆。
     pub(crate) capability_read_only: bool,
+    /// 受保护路径（marker/静态只读名）缓存：在打开或恢复的后台阶段计算。
+    pub(crate) protected_read_only: bool,
     pub(crate) disk_baseline: Arc<[u8]>,
     pub(crate) save_generation: u64,
     pub(crate) active_save: Option<u64>,
@@ -110,6 +112,7 @@ impl DocumentSession {
         self.metadata.read_only
             || self.manual_read_only
             || self.capability_read_only
+            || self.protected_read_only
             || matches!(&self.body, DocumentBody::Paged(_))
     }
 
@@ -117,7 +120,12 @@ impl DocumentSession {
     pub const fn is_inherently_read_only(&self) -> bool {
         self.metadata.read_only
             || self.capability_read_only
+            || self.protected_read_only
             || matches!(&self.body, DocumentBody::Paged(_))
+    }
+
+    pub const fn is_protected_read_only(&self) -> bool {
+        self.protected_read_only
     }
 
     pub const fn is_manually_read_only(&self) -> bool {
@@ -309,6 +317,7 @@ impl DocumentRegistry {
                 saved_encoding: metadata.encoding.clone(),
                 manual_read_only: false,
                 capability_read_only: false,
+                protected_read_only: false,
                 disk_baseline,
                 save_generation,
                 active_save: None,
@@ -391,6 +400,19 @@ impl DocumentRegistry {
             .session_mut(id)
             .ok_or(DocumentMetadataError::DocumentNotFound(id))?;
         session.capability_read_only = enabled;
+        Ok(())
+    }
+
+    /// 设置后台计算出的受保护路径标记；前台只读该缓存，不访问磁盘。
+    pub fn set_protected_read_only(
+        &mut self,
+        id: DocumentId,
+        enabled: bool,
+    ) -> Result<(), DocumentMetadataError> {
+        let session = self
+            .session_mut(id)
+            .ok_or(DocumentMetadataError::DocumentNotFound(id))?;
+        session.protected_read_only = enabled;
         Ok(())
     }
 

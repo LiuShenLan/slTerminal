@@ -63,6 +63,8 @@ pub(crate) struct LoadedDocument {
     body: OpenedDocumentBody,
     /// 托管文件或受保护路径：登记后以能力只读阻止编辑，停用接管可热恢复。
     protected_read_only: bool,
+    /// 仅受保护路径（marker/静态只读名）缓存，供前台纯内存能力查询。
+    protected_marker: bool,
 }
 
 /// 打开失败必须区分授权边界与普通 I/O，供 handover 映射稳定协议错误。
@@ -218,6 +220,7 @@ impl DocumentOpenService {
         let location = resolved.location;
         let initial_bytes = std::fs::metadata(location.canonical_path().as_path())?.len();
         let mut protected_read_only = false;
+        let mut protected_marker = false;
         let body = if initial_bytes > EDITABLE_LIMIT_BYTES {
             let document = Arc::new(PagedDocument::open(&location, encoding)?);
             if document.index().total_bytes() != initial_bytes {
@@ -235,8 +238,8 @@ impl DocumentOpenService {
                         self.resolver.clone(),
                     ));
             let path = document.location().canonical_path().as_path();
-            protected_read_only = crate::ai_hook::is_protected_path(path)
-                || crate::ai_hook::is_managed_cli_config(path);
+            protected_marker = crate::ai_hook::is_protected_path(path);
+            protected_read_only = protected_marker || crate::ai_hook::is_managed_cli_config(path);
             if document.location() != &location {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,
@@ -252,6 +255,7 @@ impl DocumentOpenService {
             location,
             body,
             protected_read_only,
+            protected_marker,
         })
     }
 
@@ -263,7 +267,11 @@ impl DocumentOpenService {
     ) -> io::Result<OpenedDocument> {
         if let Some(id) = registry.existing(&loaded.location) {
             let protected_read_only = loaded.protected_read_only;
+            let protected_marker = loaded.protected_marker;
             let body = Self::reconcile_existing_loaded_body(registry, id, loaded)?;
+            registry
+                .set_protected_read_only(id, protected_marker)
+                .map_err(io::Error::other)?;
             if protected_read_only {
                 registry
                     .set_capability_read_only(id, true)
@@ -283,6 +291,7 @@ impl DocumentOpenService {
         let state =
             TextStateId::from_uuid(Uuid::now_v7()).expect("系统生成的 TextStateId 必须为 v7");
         let protected_read_only = loaded.protected_read_only;
+        let protected_marker = loaded.protected_marker;
         let (id, outcome) = match &loaded.body {
             OpenedDocumentBody::Editable(document) => registry.open(
                 id,
@@ -308,6 +317,11 @@ impl DocumentOpenService {
             ),
         }
         .map_err(io::Error::other)?;
+        if protected_marker {
+            registry
+                .set_protected_read_only(id, true)
+                .map_err(io::Error::other)?;
+        }
         if protected_read_only {
             registry
                 .set_capability_read_only(id, true)

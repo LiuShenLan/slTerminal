@@ -39,8 +39,9 @@ use std::sync::{Mutex, OnceLock};
 static MANAGED_CLI_CONFIGS: OnceLock<Mutex<BTreeSet<String>>> = OnceLock::new();
 
 fn managed_cli_key(path: &Path) -> String {
-    let canonical = dunce::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-    canonical.to_string_lossy().to_lowercase()
+    // 纯词法归一：前台能力查询不得触发文件系统规范化 I/O。
+    let text = path.to_string_lossy().replace('/', "\\");
+    text.to_lowercase()
 }
 
 /// 按当前设置重建受保护配置集合；返回集合是否变化，供已打开文档热刷新。

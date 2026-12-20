@@ -23,11 +23,11 @@ impl SideView {
         let Some(runtime) = &self.agent_files else {
             return;
         };
-        let Some(root) = runtime
-            .roots
-            .iter()
-            .find(|root| root.capabilities.allows_write() && root.path_visible(&root.path))
-        else {
+        let Some(root) = runtime.roots.iter().find(|root| {
+            runtime.matches_root(root)
+                && root.capabilities.allows_write()
+                && root.path_visible(&root.path)
+        }) else {
             return;
         };
         let root_id = root.root_id;
@@ -60,6 +60,9 @@ impl SideView {
         };
         if !root.path_visible(&path) {
             return;
+        }
+        if runtime.selected.as_ref() != Some(&path) {
+            runtime.dirty = true;
         }
         runtime.selected = Some(path.clone());
         runtime.retained_current_row = None;

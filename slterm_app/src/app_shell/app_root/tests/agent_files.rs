@@ -333,18 +333,19 @@ fn agent_root_capability_union_and_revoke(cx: &mut TestAppContext) {
         assert_eq!(root.documents.len(), 1, "项目外 Agent 文件必须能打开");
         root.snapshot().documents().next().unwrap().0
     });
+    let generation = crate::app_shell::authorization::current_generation();
     let write_request = PathRequest {
         operation: PathOperation::Write,
         lexical_path: note.as_path().to_path_buf(),
         root_hints: Vec::new(),
         session_grant: None,
-        expected_authorization_generation: 0,
+        expected_authorization_generation: generation,
     };
     let resolved = ResolvedPath::new(note.clone(), None);
     root.read_with(cx, |root, _| {
         let grants = root.document_grants(document);
         assert!(
-            PathPolicy::authorize(&write_request, &resolved, &grants, 0).is_ok(),
+            PathPolicy::authorize(&write_request, &resolved, &grants, generation).is_ok(),
             "可写 Agent 根必须提供保存授权"
         );
     });
@@ -364,7 +365,7 @@ fn agent_root_capability_union_and_revoke(cx: &mut TestAppContext) {
             .get(&document)
             .expect("关闭意图中的文档必须有授权集合");
         assert!(
-            PathPolicy::authorize(&write_request, &resolved, grants, 0).is_ok(),
+            PathPolicy::authorize(&write_request, &resolved, grants, generation).is_ok(),
             "批量/项目/应用关闭保存必须叠加可写 Agent 根"
         );
     });
@@ -375,7 +376,7 @@ fn agent_root_capability_union_and_revoke(cx: &mut TestAppContext) {
     root.read_with(cx, |root, _| {
         let grants = root.document_grants(document);
         assert!(
-            PathPolicy::authorize(&write_request, &resolved, &grants, 0).is_err(),
+            PathPolicy::authorize(&write_request, &resolved, &grants, generation).is_err(),
             "撤销可写根后保存必须失去写授权"
         );
     });
@@ -385,7 +386,7 @@ fn agent_root_capability_union_and_revoke(cx: &mut TestAppContext) {
             .get(&document)
             .expect("关闭意图中的文档必须有授权集合");
         assert!(
-            PathPolicy::authorize(&write_request, &resolved, grants, 0).is_err(),
+            PathPolicy::authorize(&write_request, &resolved, grants, generation).is_err(),
             "撤销可写根后关闭保存同样失去授权"
         );
     });
@@ -497,17 +498,18 @@ fn agent_root_path_change_resets_state_and_authorization(cx: &mut TestAppContext
         );
     });
 
+    let generation = crate::app_shell::authorization::current_generation();
     let grants = root.read_with(cx, |root, _| root.agent_root_grants_for_path(&skill));
     let request = PathRequest {
         operation: PathOperation::Write,
         lexical_path: skill.as_path().to_path_buf(),
         root_hints: Vec::new(),
         session_grant: None,
-        expected_authorization_generation: 0,
+        expected_authorization_generation: generation,
     };
     let resolved = ResolvedPath::new(skill.clone(), None);
     assert!(
-        PathPolicy::authorize(&request, &resolved, &grants, 0).is_err(),
+        PathPolicy::authorize(&request, &resolved, &grants, generation).is_err(),
         "改路径后旧根授权不得套用"
     );
 }
@@ -675,17 +677,18 @@ fn agent_files_filter_is_not_authorization(cx: &mut TestAppContext) {
     });
 
     // 过滤不是授权：隐藏的可写根仍提供保存写授权。
+    let generation = crate::app_shell::authorization::current_generation();
     let grants = root.read_with(cx, |root, _| root.agent_root_grants_for_path(&beta_file));
     let request = PathRequest {
         operation: PathOperation::Write,
         lexical_path: beta_file.as_path().to_path_buf(),
         root_hints: Vec::new(),
         session_grant: None,
-        expected_authorization_generation: 0,
+        expected_authorization_generation: generation,
     };
     let resolved = ResolvedPath::new(beta_file.clone(), None);
     assert!(
-        PathPolicy::authorize(&request, &resolved, &grants, 0).is_ok(),
+        PathPolicy::authorize(&request, &resolved, &grants, generation).is_ok(),
         "显示过滤不得改变授权"
     );
 }
@@ -736,16 +739,23 @@ fn integration_path_capability_union(cx: &mut TestAppContext) {
     window.run_until_parked();
     let document = root.read_with(cx, |root, _| root.snapshot().documents().next().unwrap().0);
     let resolved = ResolvedPath::new(note.clone(), None);
+    let generation = crate::app_shell::authorization::current_generation();
     let request = |operation| PathRequest {
         operation,
         lexical_path: note.as_path().to_path_buf(),
         root_hints: Vec::new(),
         session_grant: None,
-        expected_authorization_generation: 0,
+        expected_authorization_generation: generation,
     };
     let read_only_repo = [PathGrant::repo_root(canonical(agent_dir.clone()))];
     assert!(
-        PathPolicy::authorize(&request(PathOperation::Read), &resolved, &read_only_repo, 0).is_ok(),
+        PathPolicy::authorize(
+            &request(PathOperation::Read),
+            &resolved,
+            &read_only_repo,
+            generation
+        )
+        .is_ok(),
         "只读仓库根必须提供读取"
     );
     assert!(
@@ -753,7 +763,7 @@ fn integration_path_capability_union(cx: &mut TestAppContext) {
             &request(PathOperation::Write),
             &resolved,
             &read_only_repo,
-            0
+            generation
         )
         .is_err(),
         "只读仓库根不得提供写入"
@@ -761,10 +771,22 @@ fn integration_path_capability_union(cx: &mut TestAppContext) {
     root.read_with(cx, |root, _| {
         let grants = root.document_grants(document);
         assert!(
-            PathPolicy::authorize(&request(PathOperation::Read), &resolved, &grants, 0).is_ok()
+            PathPolicy::authorize(
+                &request(PathOperation::Read),
+                &resolved,
+                &grants,
+                generation
+            )
+            .is_ok()
         );
         assert!(
-            PathPolicy::authorize(&request(PathOperation::Write), &resolved, &grants, 0).is_ok(),
+            PathPolicy::authorize(
+                &request(PathOperation::Write),
+                &resolved,
+                &grants,
+                generation
+            )
+            .is_ok(),
             "可写 Agent 根与项目根并集必须覆盖保存"
         );
     });

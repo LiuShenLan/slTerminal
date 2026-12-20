@@ -121,6 +121,8 @@ pub(super) enum ExplorerInputKind {
 pub(super) struct ExplorerPastePending {
     prepared: crate::app_shell::paste_service::PreparedPaste,
     grants: Vec<PathGrant>,
+    /// 与 grants 同一时点捕获的授权代次；确认执行前必须仍等于当前代次。
+    authorization_generation: u64,
     mode: slterm_sidebar::FileClipboardMode,
     target_dir: CanonicalPath,
     source_dirs: Vec<CanonicalPath>,

@@ -470,9 +470,11 @@ impl DocumentSnapshotRecoverer {
         revoked: bool,
         conflict: Option<DocumentConflict>,
     ) -> io::Result<()> {
+        let document_id = snapshot.document_id();
+        let protected = crate::ai_hook::is_protected_path(location.canonical_path().as_path());
         self.registry
             .restore(
-                snapshot.document_id(),
+                document_id,
                 DocumentRecovery {
                     location,
                     body: Rope::from_str(snapshot.text()).into(),
@@ -486,6 +488,9 @@ impl DocumentSnapshotRecoverer {
                 },
             )
             .map_err(io::Error::other)?;
+        self.registry
+            .set_protected_read_only(document_id, protected)
+            .map_err(io::Error::other)?;
         Ok(())
     }
 
@@ -496,38 +501,44 @@ impl DocumentSnapshotRecoverer {
     ) -> io::Result<()> {
         let state =
             TextStateId::from_uuid(uuid::Uuid::now_v7()).expect("系统生成的 TextStateId 必须为 v7");
-        let recovery = match disk {
+        let (location, recovery) = match disk {
             DiskDocument::Editable {
                 location,
                 text,
                 baseline,
                 metadata,
-            } => DocumentRecovery {
-                location,
-                body: Rope::from_str(&text).into(),
-                saved_state: state,
-                current_state: state,
-                disk_baseline: baseline,
-                saved_encoding: metadata.encoding.clone(),
-                metadata,
-                read_revoked: false,
-                external_conflict: None,
-            },
+            } => (
+                location.clone(),
+                DocumentRecovery {
+                    location,
+                    body: Rope::from_str(&text).into(),
+                    saved_state: state,
+                    current_state: state,
+                    disk_baseline: baseline,
+                    saved_encoding: metadata.encoding.clone(),
+                    metadata,
+                    read_revoked: false,
+                    external_conflict: None,
+                },
+            ),
             DiskDocument::Paged {
                 location,
                 source,
                 metadata,
-            } => DocumentRecovery {
-                location,
-                body: source.into(),
-                saved_state: state,
-                current_state: state,
-                disk_baseline: Arc::default(),
-                saved_encoding: metadata.encoding.clone(),
-                metadata,
-                read_revoked: false,
-                external_conflict: None,
-            },
+            } => (
+                location.clone(),
+                DocumentRecovery {
+                    location,
+                    body: source.into(),
+                    saved_state: state,
+                    current_state: state,
+                    disk_baseline: Arc::default(),
+                    saved_encoding: metadata.encoding.clone(),
+                    metadata,
+                    read_revoked: false,
+                    external_conflict: None,
+                },
+            ),
             DiskDocument::Unavailable { .. } => {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,
@@ -535,7 +546,11 @@ impl DocumentSnapshotRecoverer {
                 ));
             }
         };
+        let protected = crate::ai_hook::is_protected_path(location.canonical_path().as_path());
         registry.restore(id, recovery).map_err(io::Error::other)?;
+        registry
+            .set_protected_read_only(id, protected)
+            .map_err(io::Error::other)?;
         Ok(())
     }
 

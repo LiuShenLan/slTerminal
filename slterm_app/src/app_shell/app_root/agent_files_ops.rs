@@ -47,6 +47,8 @@ fn agent_operation_failure_message(
 pub(super) struct AgentFilesPastePending {
     prepared: PreparedPaste,
     grants: Vec<PathGrant>,
+    /// 与 grants 同一时点捕获的授权代次；确认执行前必须仍等于当前代次。
+    authorization_generation: u64,
     mode: FileClipboardMode,
     target_dir: CanonicalPath,
     source_dirs: Vec<CanonicalPath>,
@@ -156,7 +158,7 @@ impl AppRoot {
         directory_entry: bool,
         cx: &mut Context<'_, Self>,
     ) {
-        if self.tasks.is_registered(TaskId::AgentFilesOperation) {
+        if self.file_operations_busy() {
             super::events::notify_file_operation_busy(cx);
             return;
         }
@@ -167,6 +169,7 @@ impl AppRoot {
                 return;
             }
         };
+        let generation = crate::app_shell::authorization::current_generation();
         let grants = self.agent_operation_grants(&[&directory, &target]);
         if grants.is_empty() {
             self.notify_agent_files(Some(Message::SidebarAgentMenuWriteDenied), Vec::new(), cx);
@@ -179,7 +182,6 @@ impl AppRoot {
             let result = cx
                 .background_executor()
                 .spawn(async move {
-                    let generation = crate::app_shell::authorization::current_generation();
                     let plan = if directory_entry {
                         service.plan_create_directory(
                             FileTreeRoot::Agent(root_id),
@@ -239,10 +241,11 @@ impl AppRoot {
         to: CanonicalPath,
         cx: &mut Context<'_, Self>,
     ) {
-        if self.tasks.is_registered(TaskId::AgentFilesOperation) {
+        if self.file_operations_busy() {
             super::events::notify_file_operation_busy(cx);
             return;
         }
+        let generation = crate::app_shell::authorization::current_generation();
         let grants = self.agent_operation_grants(&[&from, &to]);
         if grants.is_empty() {
             self.notify_agent_files(Some(Message::SidebarAgentMenuWriteDenied), Vec::new(), cx);
@@ -263,7 +266,6 @@ impl AppRoot {
             let result = cx
                 .background_executor()
                 .spawn(async move {
-                    let generation = crate::app_shell::authorization::current_generation();
                     let plan = service.plan_rename(
                         FileTreeRoot::Agent(root_id),
                         &from,
@@ -314,10 +316,11 @@ impl AppRoot {
         items: Vec<(AgentRootId, CanonicalPath)>,
         cx: &mut Context<'_, Self>,
     ) {
-        if self.tasks.is_registered(TaskId::AgentFilesOperation) {
+        if self.file_operations_busy() {
             super::events::notify_file_operation_busy(cx);
             return;
         }
+        let generation = crate::app_shell::authorization::current_generation();
         let service = Arc::clone(&self.file_operations);
         let mut refresh = Vec::new();
         let mut plans = Vec::new();
@@ -360,7 +363,10 @@ impl AppRoot {
                         .map(|path| (path, false))
                         .collect::<Vec<_>>();
                     for (root_id, path, grants) in plans {
-                        let generation = crate::app_shell::authorization::current_generation();
+                        if crate::app_shell::authorization::current_generation() != generation {
+                            outcomes.push((path, false));
+                            continue;
+                        }
                         let plan = match service.plan_delete(
                             FileTreeRoot::Agent(root_id),
                             &path,
@@ -422,10 +428,7 @@ impl AppRoot {
         cx: &mut Context<'_, Self>,
     ) {
         // 粘贴预检、待决冲突与执行共享同一闸门，保证多次粘贴串行。
-        if self.tasks.is_registered(TaskId::AgentFilesPastePrepare)
-            || self.tasks.is_registered(TaskId::AgentFilesPasteExecute)
-            || self.agent_files_paste.is_some()
-        {
+        if self.file_operations_busy() {
             super::events::notify_file_operation_busy(cx);
             return;
         }
@@ -464,6 +467,7 @@ impl AppRoot {
                 source_dirs.push(parent);
             }
         }
+        let generation = crate::app_shell::authorization::current_generation();
         let grants = self.agent_operation_grants(&paths);
         let mode = plan.mode;
         let rejections = plan.rejections.len();
@@ -475,19 +479,14 @@ impl AppRoot {
         let task = cx.spawn(async move |this, cx| {
             let prepared = cx
                 .background_executor()
-                .spawn(async move {
-                    service.prepare(
-                        &plan,
-                        &prepare_grants,
-                        crate::app_shell::authorization::current_generation(),
-                    )
-                })
+                .spawn(async move { service.prepare(&plan, &prepare_grants, generation) })
                 .await;
             let _ = this.update(cx, |root, cx| {
                 root.tasks.complete(TaskId::AgentFilesPastePrepare);
                 let pending = AgentFilesPastePending {
                     prepared,
                     grants,
+                    authorization_generation: generation,
                     mode,
                     target_dir: directory,
                     source_dirs,
@@ -541,7 +540,7 @@ impl AppRoot {
         decision: PasteConflictDecision,
         cx: &mut Context<'_, Self>,
     ) {
-        if self.tasks.is_registered(TaskId::AgentFilesPasteExecute) {
+        if self.file_operations_busy() {
             super::events::notify_file_operation_busy(cx);
             return;
         }
@@ -549,6 +548,15 @@ impl AppRoot {
             self.notify_agent_files(Some(Message::SidebarAgentOpFailed), Vec::new(), cx);
             return;
         };
+        let current_generation = crate::app_shell::authorization::current_generation();
+        if current_generation != pending.authorization_generation {
+            self.notify_agent_files(
+                Some(Message::SidebarAgentOpFailedPermission),
+                Vec::new(),
+                cx,
+            );
+            return;
+        }
         let AgentFilesPastePending {
             prepared,
             grants,
@@ -565,14 +573,9 @@ impl AppRoot {
         let task = cx.spawn(async move |this, cx| {
             let report = cx
                 .background_executor()
-                .spawn(async move {
-                    service.execute(
-                        prepared,
-                        decision,
-                        &grants,
-                        crate::app_shell::authorization::current_generation(),
-                    )
-                })
+                .spawn(
+                    async move { service.execute(prepared, decision, &grants, current_generation) },
+                )
                 .await;
             let _ = this.update(cx, |root, cx| {
                 root.tasks.complete(TaskId::AgentFilesPasteExecute);
@@ -694,7 +697,8 @@ impl AppRoot {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        if self.tasks.is_registered(TaskId::AgentFilesTerminalCwd) {
+        if self.file_operations_busy() {
+            super::events::notify_file_operation_busy(cx);
             return;
         }
         let Some(grant_root) = self.agent_terminal_grant_root(&cwd) else {
@@ -705,6 +709,7 @@ impl AppRoot {
             );
             return;
         };
+        let generation = crate::app_shell::authorization::current_generation();
         let grants = self.agent_root_grants_for_path(&cwd);
         let resolver = Arc::clone(&self.path_resolver);
         let window_handle = window.window_handle();
@@ -720,8 +725,7 @@ impl AppRoot {
                         lexical_path: verify_cwd.as_path().to_path_buf(),
                         root_hints: Vec::new(),
                         session_grant: None,
-                        expected_authorization_generation:
-                            crate::app_shell::authorization::current_generation(),
+                        expected_authorization_generation: generation,
                     };
                     PathPolicy::authorize(
                         &request,

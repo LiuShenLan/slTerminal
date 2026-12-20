@@ -66,6 +66,8 @@ impl AgentRootsBase {
 /// 交给视图与 watcher 的不可变快照。
 #[derive(Clone, Debug, Default)]
 pub(super) struct AgentRootsSnapshot {
+    /// 只有成功加载过的基准才能参与删除差异清理；未加载时视图保持加载态。
+    pub(super) loaded: bool,
     pub(super) existing: Vec<AgentRootView>,
     pub(super) missing: Vec<AgentMissingRootView>,
     pub(super) error: Option<AgentRootLoadError>,
@@ -265,6 +267,14 @@ impl AppRoot {
         );
     }
 
+    /// 具体路径的根能力并集（含嵌套根与历史目录强制只读），只读内存注册表。
+    pub(super) fn agent_files_capabilities_at(
+        &self,
+        path: &CanonicalPath,
+    ) -> Option<slterm_settings::AgentRootCapabilities> {
+        self.agent_root_registry.as_ref()?.capability_union_at(path)
+    }
+
     /// 覆盖该路径的 Agent 根授权；与恢复、Hooks 共用同一构造器。
     pub(super) fn agent_root_grants_for_path(&self, path: &CanonicalPath) -> Vec<PathGrant> {
         self.agent_root_registry
@@ -305,7 +315,12 @@ impl AppRoot {
             return false;
         };
         let path = location.canonical_path().as_path();
-        if crate::ai_hook::is_protected_path(path) || crate::ai_hook::is_managed_cli_config(path) {
+        if self
+            .documents
+            .session(id)
+            .is_some_and(|session| session.is_protected_read_only())
+            || crate::ai_hook::is_managed_cli_config(path)
+        {
             return false;
         }
         let grants = self.document_grants(id);
@@ -344,6 +359,7 @@ impl AppRoot {
     /// 视图渲染与 watcher 共用的快照：叠加当前 Agent 文件展示配置。
     pub(super) fn agent_files_roots(&self) -> AgentRootsSnapshot {
         let mut snapshot = AgentRootsSnapshot {
+            loaded: self.agent_roots_loaded,
             existing: self.agent_roots_base.existing.clone(),
             missing: self.agent_roots_base.missing.clone(),
             error: self.agent_roots_error,

@@ -23,6 +23,8 @@ use crate::i18n::Message;
 
 mod keyboard;
 mod menu;
+#[cfg(all(test, feature = "gpui-test-support"))]
+mod test_support;
 
 /// 单根运行态：内置根与自定义根共用同一形态。
 pub(super) struct AgentFilesRoot {
@@ -132,12 +134,13 @@ pub(super) struct AgentFilesRuntime {
     _filter_change: Option<gpui::Subscription>,
     pub(super) scroll_handle: ScrollHandle,
     reading: bool,
-    /// 最近一次目录读取是否因单目录上限被截断。
-    pub(super) truncated: bool,
+    /// 因单目录上限截断的根集合；按根保持直到该根成功重读。
+    truncated_roots: BTreeSet<AgentRootId>,
+    /// 按根保持的目录读取失败；无关根成功回投不得清除。
+    root_errors: BTreeMap<AgentRootId, AgentFilesError>,
     /// 用户动作产生的持久变更；恢复本身不写盘。
     dirty: bool,
     task: Option<Task<()>>,
-    pub(super) error: Option<AgentFilesError>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -241,10 +244,10 @@ impl AgentFilesRuntime {
             _filter_change: None,
             scroll_handle: ScrollHandle::new(),
             reading: false,
-            truncated: false,
+            truncated_roots: BTreeSet::new(),
+            root_errors: BTreeMap::new(),
             dirty: false,
             task: None,
-            error: None,
         };
         if let Some(restored) = restored {
             for (identity, expanded, directories) in restored.partitions() {
@@ -302,11 +305,25 @@ impl AgentFilesRuntime {
                 continue;
             };
             let mut root = if let Some(mut root) = self.dormant.remove(&identity) {
-                root.display_name = view.display_name;
-                root.visibility = view.visibility;
-                root.capabilities = view.capabilities;
-                root.path = view.path;
-                root
+                if root.path == view.path {
+                    root.display_name = view.display_name;
+                    root.visibility = view.visibility;
+                    root.capabilities = view.capabilities;
+                    root
+                } else {
+                    // 同身份但真实路径改指：旧树根失效，按新路径重建并清理旧状态。
+                    self.discard_root_path_state(&root.path);
+                    self.retained.remove(&identity);
+                    self.dirty = true;
+                    AgentFilesRoot::new(
+                        view.root_id,
+                        view.display_name,
+                        view.identity_path,
+                        view.path,
+                        view.visibility,
+                        view.capabilities,
+                    )
+                }
             } else {
                 AgentFilesRoot::new(
                     view.root_id,
@@ -343,6 +360,8 @@ impl AgentFilesRuntime {
             if !missing_identities
                 .contains(&(identity.root_id(), identity.path().as_str().to_owned()))
             {
+                // 被新路径或新根取代的旧运行根：清理旧真实路径上的选中与多选。
+                self.discard_root_path_state(&root.path);
                 continue;
             }
             if let Some((row_identity, path)) = self.current_row()
@@ -378,8 +397,59 @@ impl AgentFilesRuntime {
         }
         self.missing = snapshot.missing;
         self.roots_error = snapshot.error;
+        self.prune_pending_queues();
+    }
+
+    /// 清理不再归属指定根路径的选中、多选与待执行队列。
+    fn discard_root_path_state(&mut self, root_path: &CanonicalPath) {
+        if self
+            .selected
+            .as_ref()
+            .is_some_and(|path| path.as_path().starts_with(root_path.as_path()))
+        {
+            self.selected = None;
+            self.dirty = true;
+        }
+        let before = self.multi_selection.len();
+        self.multi_selection
+            .retain(|path| !path.as_path().starts_with(root_path.as_path()));
+        if self.multi_selection.len() != before {
+            self.reconcile_selection();
+        }
         self.pending_reads
-            .retain(|(root_id, _)| self.roots.iter().any(|root| root.root_id == *root_id));
+            .retain(|(_, request)| !request.directory.as_path().starts_with(root_path.as_path()));
+        self.pending_expanded
+            .retain(|(_, path)| !path.as_path().starts_with(root_path.as_path()));
+    }
+
+    /// 裁剪不再满足「根展开且匹配过滤」的读取与恢复队列；被裁读取复位节点状态。
+    fn prune_pending_queues(&mut self) {
+        let pending_reads = std::mem::take(&mut self.pending_reads);
+        for (root_id, request) in pending_reads {
+            let eligible = self.roots.iter().any(|root| {
+                root.root_id == root_id
+                    && root.expanded
+                    && self.matches_root(root)
+                    && root.path_visible(&request.directory)
+            });
+            if eligible {
+                self.pending_reads.push_back((root_id, request));
+            } else if let Some(root) = self.roots.iter_mut().find(|root| root.root_id == root_id) {
+                let _ = root.tree.cancel_request(&request);
+            }
+        }
+        let pending_expanded = std::mem::take(&mut self.pending_expanded);
+        self.pending_expanded = pending_expanded
+            .into_iter()
+            .filter(|(root_id, path)| {
+                self.roots.iter().any(|root| {
+                    root.root_id == *root_id
+                        && root.expanded
+                        && self.matches_root(root)
+                        && root.path_visible(path)
+                })
+            })
+            .collect();
     }
 
     /// 当前运行态声明过的根身份：存在根、休眠根与保留分区。
@@ -399,21 +469,41 @@ impl AgentFilesRuntime {
         roots.chain(retained).collect()
     }
 
+    /// 最深匹配根：嵌套自定义根共用路径时归属更具体的根模型。
     fn root_for_path(&self, path: &CanonicalPath) -> Option<&AgentFilesRoot> {
-        self.roots
-            .iter()
-            .find(|root| path.as_path().starts_with(root.path.as_path()))
+        self.root_index_for_path(path)
+            .and_then(|index| self.roots.get(index))
     }
 
     fn root_index_for_path(&self, path: &CanonicalPath) -> Option<usize> {
         self.roots
             .iter()
-            .position(|root| path.as_path().starts_with(root.path.as_path()))
+            .enumerate()
+            .filter(|(_, root)| path.as_path().starts_with(root.path.as_path()))
+            .min_by_key(|(index, root)| {
+                (
+                    std::cmp::Reverse(root.path.as_path().components().count()),
+                    *index,
+                )
+            })
+            .map(|(index, _)| index)
     }
 
     #[cfg(all(test, feature = "gpui-test-support"))]
     pub(super) fn selected(&self) -> Option<&CanonicalPath> {
         self.selected.as_ref()
+    }
+
+    pub(super) fn has_error(&self) -> bool {
+        !self.root_errors.is_empty()
+    }
+
+    pub(super) fn truncated(&self) -> bool {
+        !self.truncated_roots.is_empty()
+    }
+
+    pub(super) fn root_has_error(&self, root_id: AgentRootId) -> bool {
+        self.root_errors.contains_key(&root_id)
     }
 
     pub(super) fn expanded(&self, root_id: AgentRootId) -> bool {
@@ -435,19 +525,26 @@ impl AgentFilesRuntime {
         filter.is_empty() || root.display_name.to_lowercase().contains(&filter)
     }
 
+    /// 路径归属当前根：嵌套根更深匹配时祖先根不再重复拥有该路径。
+    pub(super) fn root_owns_path(&self, root_index: usize, path: &CanonicalPath) -> bool {
+        self.root_index_for_path(path) == Some(root_index)
+    }
+
     /// 渲染与键盘共用的可见行顺序：根顺序 × 展开条目顺序。
     pub(super) fn visible_paths(&self) -> Vec<CanonicalPath> {
-        self.roots
-            .iter()
-            .filter(|root| self.matches_root(root) && root.expanded)
-            .flat_map(|root| {
-                root.tree
-                    .visible_rows()
-                    .into_iter()
-                    .filter(|row| root.path_visible(&row.path))
-                    .map(|row| row.path)
-            })
-            .collect()
+        let mut paths = Vec::new();
+        for (index, root) in self.roots.iter().enumerate() {
+            if !self.matches_root(root) || !root.expanded || !self.root_owns_path(index, &root.path)
+            {
+                continue;
+            }
+            for row in root.tree.visible_rows() {
+                if root.path_visible(&row.path) && self.root_owns_path(index, &row.path) {
+                    paths.push(row.path);
+                }
+            }
+        }
+        paths
     }
 
     /// 可见行变化后裁剪多选集合并让当前行始终属于集合。
@@ -558,6 +655,8 @@ impl AgentFilesRuntime {
             .retain(|(pending_root, _)| *pending_root != root_id);
         self.pending_expanded
             .retain(|(pending_root, _)| *pending_root != root_id);
+        self.root_errors.remove(&root_id);
+        self.truncated_roots.remove(&root_id);
         if self
             .selected
             .as_ref()
@@ -577,6 +676,7 @@ impl AgentFilesRuntime {
     /// 展示配置变化后裁剪隐藏项的展开、待展开、选中与多选；
     /// 只调整显示与读取调度，不改变任何授权来源。
     pub(super) fn prune_hidden(&mut self) {
+        let mut collapsed_any = false;
         for root in &mut self.roots {
             let mut expanded = root
                 .tree
@@ -587,7 +687,9 @@ impl AgentFilesRuntime {
             // 先收合最浅层，后代随祖先一并消失。
             expanded.sort_by_key(|path| path.as_path().components().count());
             for path in expanded {
-                let _ = root.tree.collapse(&path);
+                if root.tree.collapse(&path).is_ok() {
+                    collapsed_any = true;
+                }
             }
         }
         let pending = std::mem::take(&mut self.pending_expanded);
@@ -601,20 +703,25 @@ impl AgentFilesRuntime {
         self.pending_expanded = retained;
         if self.selected.as_ref().is_some_and(|path| {
             self.root_for_path(path)
-                .is_some_and(|root| !root.path_visible(path))
+                .is_none_or(|root| !root.path_visible(path))
         }) {
             self.selected = None;
+            collapsed_any = true;
         }
         let selection = std::mem::take(&mut self.multi_selection);
         let retained = selection
             .into_iter()
             .filter(|path| {
                 self.root_for_path(path)
-                    .is_none_or(|root| root.path_visible(path))
+                    .is_some_and(|root| root.path_visible(path))
             })
             .collect();
         self.multi_selection = retained;
         self.reconcile_selection();
+        if collapsed_any {
+            self.dirty = true;
+        }
+        self.prune_pending_queues();
         if self.inline_input.as_ref().is_some_and(|input| {
             self.root_for_id(input.root_id)
                 .is_none_or(|root| !root.path_visible(&input.directory))
@@ -643,6 +750,8 @@ impl AgentFilesRuntime {
             root.expanded = !root.expanded;
             self.dirty = true;
         }
+        self.reconcile_selection();
+        self.prune_pending_queues();
     }
 
     /// Ctrl 点击：切换多选并把当前行同步为集合成员；隐藏项不可进入选择集。
@@ -681,6 +790,12 @@ impl AgentFilesRuntime {
         let Some(kind) = self.roots[index].tree.kind_of(path) else {
             return;
         };
+        if kind.is_directory() && path == &self.roots[index].path {
+            // 根节点展开态恒真；根折叠只经 root.expanded 单源。
+            let root_id = self.roots[index].root_id;
+            self.toggle_root(root_id);
+            return;
+        }
         self.selected = Some(path.clone());
         self.multi_selection.clear();
         self.retained_current_row = None;
@@ -811,11 +926,15 @@ impl SideView {
                     continue;
                 }
                 let root_id = runtime.roots[index].root_id;
-                let path = runtime.roots[index].path.clone();
-                let request = runtime.roots[index].tree.request_directory(&path);
-                if let Some(request) = request {
-                    runtime.pending_reads.push_back((root_id, request));
+                let mut paths = vec![runtime.roots[index].path.clone()];
+                paths.extend(runtime.roots[index].tree.expanded_paths());
+                let mut requests = Vec::new();
+                for path in paths {
+                    if let Some(request) = runtime.roots[index].tree.request_directory(&path) {
+                        requests.push((root_id, request));
+                    }
                 }
+                runtime.pending_reads.extend(requests);
             }
         }
         self.start_agent_files_reads(cx);
@@ -829,8 +948,19 @@ impl SideView {
         if runtime.reading {
             return;
         }
-        let Some((root_id, request)) = runtime.pending_reads.pop_front() else {
-            return;
+        let (root_id, request) = loop {
+            let Some((root_id, request)) = runtime.pending_reads.pop_front() else {
+                return;
+            };
+            let eligible = runtime.roots.iter().any(|root| {
+                root.root_id == root_id
+                    && root.expanded
+                    && runtime.matches_root(root)
+                    && root.path_visible(&request.directory)
+            });
+            if eligible {
+                break (root_id, request);
+            }
         };
         runtime.reading = true;
         let directory = request.directory.clone();
@@ -864,6 +994,23 @@ impl SideView {
         let Some(runtime) = &mut self.agent_files else {
             return;
         };
+        let eligible = runtime.roots.iter().any(|root| {
+            root.root_id == root_id
+                && root.expanded
+                && runtime.matches_root(root)
+                && root.path_visible(&request.directory)
+        });
+        if !eligible {
+            // 过滤/折叠后到达的回执丢弃并复位节点，避免把隐藏读取写入状态。
+            if let Some(root) = runtime
+                .roots
+                .iter_mut()
+                .find(|root| root.root_id == root_id)
+            {
+                let _ = root.tree.cancel_request(request);
+            }
+            return;
+        }
         let Some(root) = runtime
             .roots
             .iter_mut()
@@ -882,20 +1029,31 @@ impl SideView {
                     .apply_batch(request, outcome.entries, true, outcome.unreadable)
                 {
                     Ok(_) => {
-                        runtime.error = None;
-                        runtime.truncated = outcome.truncated;
+                        runtime.root_errors.remove(&root_id);
+                        if outcome.truncated {
+                            runtime.truncated_roots.insert(root_id);
+                        } else {
+                            runtime.truncated_roots.remove(&root_id);
+                        }
                     }
                     Err(FileTreeError::StaleRoot | FileTreeError::StaleRead) => {}
-                    Err(_) => runtime.error = Some(AgentFilesError::DirectoryRead),
+                    Err(_) => {
+                        runtime
+                            .root_errors
+                            .insert(root_id, AgentFilesError::DirectoryRead);
+                    }
                 }
             }
             Err(_) => {
                 if root.tree.fail_directory(request).is_ok() {
-                    runtime.error = Some(if is_root {
-                        AgentFilesError::RootUnavailable
-                    } else {
-                        AgentFilesError::DirectoryRead
-                    });
+                    runtime.root_errors.insert(
+                        root_id,
+                        if is_root {
+                            AgentFilesError::RootUnavailable
+                        } else {
+                            AgentFilesError::DirectoryRead
+                        },
+                    );
                 }
             }
         }
@@ -922,6 +1080,8 @@ impl SideView {
                 continue;
             };
             if !kind.is_directory()
+                || !runtime.roots[index].expanded
+                || !runtime.matches_root(&runtime.roots[index])
                 || runtime.roots[index].tree.is_expanded(&path)
                 || !runtime.roots[index].path_visible(&path)
             {
@@ -953,8 +1113,12 @@ impl SideView {
         if runtime.roots[index].tree.kind_of(&absolute).is_some()
             && runtime.roots[index].path_visible(&absolute)
         {
-            runtime.selected = Some(absolute);
+            // 用户已有非空多选时不得让迟到恢复行覆盖当前行。
+            if runtime.multi_selection.is_empty() {
+                runtime.selected = Some(absolute);
+            }
             runtime.restoring_row = None;
+            runtime.reconcile_selection();
         } else if runtime.roots[index].tree.kind_of(&absolute).is_some() {
             // 隐藏或失效路径不恢复当前行。
             runtime.restoring_row = None;
@@ -993,20 +1157,8 @@ impl SideView {
         };
         runtime.toggle_root(root_id);
         runtime.inline_input = None;
-        // 根展开后需要根批次；已加载根不重复请求。
-        if let Some(runtime) = &mut self.agent_files
-            && runtime.expanded(root_id)
-            && let Some(index) = runtime
-                .roots
-                .iter()
-                .position(|root| root.root_id == root_id)
-        {
-            let path = runtime.roots[index].path.clone();
-            if let Some(request) = runtime.roots[index].tree.request_directory(&path) {
-                runtime.pending_reads.push_back((root_id, request));
-            }
-        }
-        self.start_agent_files_reads(cx);
+        // 根展开后重排全部可见展开目录；已加载目录不重复请求。
+        self.agent_files_begin(cx);
         cx.notify();
     }
 
@@ -1044,6 +1196,31 @@ impl SideView {
             .is_some_and(|root| root.read(cx).file_operations_busy())
     }
 
+    /// 具体路径的真实能力（含嵌套根并集与历史目录只读）；无注册表时回退根投影。
+    fn agent_files_path_capabilities(
+        &self,
+        root_id: AgentRootId,
+        path: &CanonicalPath,
+        cx: &gpui::App,
+    ) -> AgentRootCapabilities {
+        let Some(root) = self.root_handle.as_ref().and_then(|root| root.upgrade()) else {
+            return self
+                .agent_files
+                .as_ref()
+                .and_then(|runtime| runtime.root_for_id(root_id))
+                .map_or(AgentRootCapabilities::READ_ONLY, |root| root.capabilities);
+        };
+        let root = root.read(cx);
+        root.agent_files_capabilities_at(path)
+            .or_else(|| {
+                self.agent_files
+                    .as_ref()
+                    .and_then(|runtime| runtime.root_for_id(root_id))
+                    .map(|root| root.capabilities)
+            })
+            .unwrap_or(AgentRootCapabilities::READ_ONLY)
+    }
+
     fn agent_files_clipboard_ready(&self, cx: &gpui::App) -> bool {
         self.root_handle
             .as_ref()
@@ -1066,8 +1243,9 @@ impl SideView {
         };
         let kind = root.tree.kind_of(&path)?;
         let root_id = root.root_id;
-        let write_allowed = root.capabilities.allows_write();
-        let terminal_allowed = root.capabilities.allows_terminal();
+        let capabilities = self.agent_files_path_capabilities(root_id, &path, cx);
+        let write_allowed = capabilities.allows_write();
+        let terminal_allowed = capabilities.allows_terminal();
         let is_root = path == root.path;
         let multi = is_multi_selection(&runtime.multi_selection);
         let targets = runtime.action_targets(&path);
@@ -1126,6 +1304,23 @@ impl SideView {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
+        let write_path = target.as_ref().unwrap_or(&directory);
+        let permitted = self.agent_files.as_ref().is_some_and(|runtime| {
+            runtime.root_for_id(root_id).is_some_and(|root| {
+                root.capabilities.allows_write()
+                    && root.path_visible(&directory)
+                    && runtime.matches_root(root)
+                    && target.as_ref() != Some(&root.path)
+                    && !(kind != AgentFilesInputKind::Rename && directory == root.path)
+            })
+        });
+        if !permitted
+            || !self
+                .agent_files_path_capabilities(root_id, write_path, cx)
+                .allows_write()
+        {
+            return;
+        }
         let Some(runtime) = &mut self.agent_files else {
             return;
         };
@@ -1136,11 +1331,6 @@ impl SideView {
         else {
             return;
         };
-        if !runtime.roots[index].capabilities.allows_write()
-            || !runtime.roots[index].path_visible(&directory)
-        {
-            return;
-        }
         if kind != AgentFilesInputKind::Rename && !runtime.roots[index].tree.is_expanded(&directory)
         {
             let expanded = runtime.roots[index].tree.expand(&directory).ok().flatten();
@@ -1193,16 +1383,18 @@ impl SideView {
         let Some(runtime) = &mut self.agent_files else {
             return;
         };
-        let Some(input) = runtime.inline_input.take() else {
+        let Some(input) = runtime.inline_input.as_ref() else {
             return;
         };
         let name = input.input.read(cx).value().trim().to_owned();
-        if name.is_empty() || name.contains(['/', '\\']) || name == "." || name == ".." {
+        if crate::platform::file_operations::validate_entry_name(&name).is_err() {
             runtime.set_notice(Some(crate::i18n::Message::SidebarAgentInvalidName));
-            runtime.inline_input = Some(input);
             cx.notify();
             return;
         }
+        let Some(input) = runtime.inline_input.take() else {
+            return;
+        };
         let target = match CanonicalPath::new(input.directory.as_path().join(&name)) {
             Ok(target) => target,
             Err(_) => {
@@ -1380,12 +1572,20 @@ impl SideView {
         let Some(runtime) = &self.agent_files else {
             return;
         };
-        let Some(root) = runtime.root_for_path(target) else {
+        if runtime.root_for_path(target).is_none() {
             return;
-        };
-        let root_path = root.path.clone();
+        }
         let targets = runtime.action_targets(target);
-        self.copy_relative_path_targets(&root_path, &targets, cx);
+        let mut values = Vec::new();
+        for target in targets {
+            let Some(root) = runtime.root_for_path(&target) else {
+                continue;
+            };
+            if let Some(relative) = super::explorer::relative_text(&root.path, &target) {
+                values.push(relative);
+            }
+        }
+        self.copy_relative_path_values(&values, cx);
     }
 
     /// 复制绝对路径只写系统剪贴板纯文本，不读取正文。
@@ -1522,6 +1722,13 @@ impl SideView {
         cx: &mut Context<'_, Self>,
     ) {
         self.ensure_agent_files();
+        if !snapshot.loaded {
+            if let Some(runtime) = &mut self.agent_files {
+                runtime.set_scanning(true);
+            }
+            cx.notify();
+            return;
+        }
         let previous_paths = self
             .agent_files
             .as_ref()
@@ -1542,7 +1749,8 @@ impl SideView {
             crate::app_shell::authorization::advance_generation();
         }
         // 设置中撤销或改路径的根：视图路径也负责清理，不依赖 AppRoot 先跑。
-        if snapshot.error.is_none()
+        if snapshot.loaded
+            && snapshot.error.is_none()
             && let Some(runtime) = &self.agent_files
         {
             let removed = runtime
@@ -1592,6 +1800,7 @@ impl SideView {
         }
         runtime.set_filter("");
         runtime.reconcile_selection();
+        runtime.prune_pending_queues();
         cx.notify();
     }
 
@@ -1599,6 +1808,7 @@ impl SideView {
         if let Some(runtime) = &mut self.agent_files {
             runtime.set_filter(filter);
             runtime.reconcile_selection();
+            runtime.prune_pending_queues();
         }
         self.agent_files_begin(cx);
         cx.notify();
@@ -1639,59 +1849,6 @@ impl SideView {
         }
     }
 
-    #[cfg(all(test, feature = "gpui-test-support"))]
-    pub(super) fn agent_files_root_status_for_test(
-        &self,
-        root_id: AgentRootId,
-    ) -> Option<DirectoryStatus> {
-        self.agent_files
-            .as_ref()?
-            .roots
-            .iter()
-            .find(|root| root.root_id == root_id)
-            .map(|root| root.tree.directory_status(&root.path))
-    }
-
-    #[cfg(all(test, feature = "gpui-test-support"))]
-    pub(super) fn agent_files_visible_roots_for_test(&self) -> Vec<String> {
-        self.agent_files
-            .as_ref()
-            .map(|runtime| runtime.visible_root_names())
-            .unwrap_or_default()
-    }
-
-    /// 根层可见条目名；与渲染共用同一可见性投影。
-    #[cfg(all(test, feature = "gpui-test-support"))]
-    pub(super) fn agent_files_visible_entries_for_test(&self, root_id: AgentRootId) -> Vec<String> {
-        let Some(runtime) = self.agent_files.as_ref() else {
-            return Vec::new();
-        };
-        let Some(root) = runtime.root_for_id(root_id) else {
-            return Vec::new();
-        };
-        root.tree
-            .visible_rows()
-            .into_iter()
-            .filter(|row| row.path.as_path().parent() == Some(root.path.as_path()))
-            .filter(|row| root.visibility.allows_entry(&row.name))
-            .map(|row| row.name)
-            .collect()
-    }
-
-    #[cfg(all(test, feature = "gpui-test-support"))]
-    pub(super) fn agent_files_menu_input_for_test(&self) -> Option<gpui::Entity<InputState>> {
-        self.agent_files
-            .as_ref()?
-            .inline_input
-            .as_ref()
-            .map(|input| input.input.clone())
-    }
-
-    #[cfg(all(test, feature = "gpui-test-support"))]
-    pub(super) fn agent_files_notice_for_test(&self) -> Option<crate::i18n::Message> {
-        self.agent_files.as_ref()?.notice
-    }
-
     /// 关闭/退出共用检查点出口；无用户动作时不写盘。
     pub(super) fn checkpoint_agent_files_state(&mut self) {
         let Some(runtime) = &self.agent_files else {
@@ -1707,113 +1864,6 @@ impl SideView {
         });
         if let Some(runtime) = &mut self.agent_files {
             runtime.dirty = false;
-        }
-    }
-
-    #[cfg(all(test, feature = "gpui-test-support"))]
-    pub(super) fn agent_files_missing_names_for_test(&self) -> Vec<String> {
-        self.agent_files
-            .as_ref()
-            .map(|runtime| {
-                runtime
-                    .missing_roots()
-                    .map(|root| root.display_name.clone())
-                    .collect()
-            })
-            .unwrap_or_default()
-    }
-
-    #[cfg(all(test, feature = "gpui-test-support"))]
-    pub(super) fn agent_files_missing_expanded_for_test(&self) -> bool {
-        self.agent_files
-            .as_ref()
-            .is_some_and(|runtime| runtime.missing_expanded)
-    }
-
-    #[cfg(all(test, feature = "gpui-test-support"))]
-    pub(super) fn agent_files_scan_failed_for_test(&self) -> bool {
-        self.agent_files
-            .as_ref()
-            .is_some_and(|runtime| runtime.scan_failed())
-    }
-
-    #[cfg(all(test, feature = "gpui-test-support"))]
-    pub(super) fn agent_files_roots_error_for_test(&self) -> bool {
-        self.agent_files
-            .as_ref()
-            .is_some_and(|runtime| runtime.roots_error().is_some())
-    }
-
-    #[cfg(all(test, feature = "gpui-test-support"))]
-    pub(super) fn agent_files_expanded_for_test(&self, root_id: AgentRootId) -> bool {
-        self.agent_files
-            .as_ref()
-            .is_some_and(|runtime| runtime.expanded(root_id))
-    }
-
-    #[cfg(all(test, feature = "gpui-test-support"))]
-    pub(super) fn agent_files_selected_text_for_test(&self) -> Option<String> {
-        let runtime = self.agent_files.as_ref()?;
-        let path = runtime.selected()?;
-        let root = runtime.root_for_path(path)?;
-        Some(
-            persistent_path(&root.path, path)
-                .map(|relative| relative.as_str().to_owned())
-                .unwrap_or_default(),
-        )
-    }
-
-    #[cfg(all(test, feature = "gpui-test-support"))]
-    pub(super) fn agent_files_selected_path_for_test(&self) -> Option<CanonicalPath> {
-        self.agent_files
-            .as_ref()
-            .and_then(|runtime| runtime.selected.clone())
-    }
-
-    #[cfg(all(test, feature = "gpui-test-support"))]
-    pub(super) fn agent_files_row_visible_for_test(&self, name: &str) -> bool {
-        self.agent_files.as_ref().is_some_and(|runtime| {
-            runtime
-                .roots
-                .iter()
-                .any(|root| root.tree.visible_rows().iter().any(|row| row.name == name))
-        })
-    }
-
-    #[cfg(all(test, feature = "gpui-test-support"))]
-    pub(super) fn agent_files_scroll_handle_for_test(&self) -> Option<ScrollHandle> {
-        self.agent_files
-            .as_ref()
-            .map(|runtime| runtime.scroll_handle.clone())
-    }
-
-    #[cfg(all(test, feature = "gpui-test-support"))]
-    pub(super) fn agent_files_multi_selection_is_empty_for_test(&self) -> bool {
-        self.agent_files
-            .as_ref()
-            .is_some_and(|runtime| runtime.multi_selection.is_empty())
-    }
-
-    #[cfg(all(test, feature = "gpui-test-support"))]
-    pub(super) fn agent_files_multi_selection_for_test(&self) -> Vec<CanonicalPath> {
-        self.agent_files
-            .as_ref()
-            .map(|runtime| runtime.multi_selection.iter().cloned().collect())
-            .unwrap_or_default()
-    }
-
-    #[cfg(all(test, feature = "gpui-test-support"))]
-    pub(super) fn agent_files_root_ids_for_test(&self) -> Vec<AgentRootId> {
-        self.agent_files
-            .as_ref()
-            .map(|runtime| runtime.roots.iter().map(|root| root.root_id).collect())
-            .unwrap_or_default()
-    }
-
-    #[cfg(all(test, feature = "gpui-test-support"))]
-    pub(super) fn agent_files_set_multi_selection_for_test(&mut self, path: CanonicalPath) {
-        if let Some(runtime) = &mut self.agent_files {
-            runtime.multi_selection.insert(path);
         }
     }
 }

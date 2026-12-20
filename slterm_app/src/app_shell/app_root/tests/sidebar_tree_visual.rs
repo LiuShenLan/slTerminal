@@ -281,24 +281,24 @@ fn inline_create_rows_align_with_target_directory_depth(cx: &mut TestAppContext)
         explorer.update(cx, |view, cx| view.explorer_cancel_inline_edit(cx));
     });
 
-    let view = open_agent_files_view(&root, &mut window, cx);
+    let _view = open_agent_files_view(&root, &mut window, cx);
     wait_for_bounds(&mut window, "agent-files-root-0");
     wait_for_row(&mut window, 0, "box");
     draw(&mut window);
     let root_row = bounds(&mut window, "agent-files-root-0");
     right_click(&mut window, "agent-files-root-0");
+    assert!(
+        window
+            .debug_bounds("agent-files-menu-new-file-reason")
+            .is_some(),
+        "Agent 根节点不提供新建"
+    );
     click(&mut window, "agent-files-menu-new-file");
     draw(&mut window);
-    let inline = bounds(&mut window, "agent-files-menu-input");
-    assert_px_close(
-        inline.origin.x - root_row.origin.x,
-        px(16.0),
-        "Agent 根下新建深度 1",
+    assert!(
+        window.debug_bounds("agent-files-menu-input").is_none(),
+        "根节点新建禁用不得进入输入态"
     );
-    window.update(|_, cx| {
-        view.update(cx, |view, cx| view.agent_files_cancel_inline_input(cx));
-    });
-    draw(&mut window);
     right_click(&mut window, "agent-files-row-0-0-box");
     click(&mut window, "agent-files-menu-new-file");
     draw(&mut window);

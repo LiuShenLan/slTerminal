@@ -31,16 +31,22 @@ fn operation_failure_message(
 impl AppRoot {
     /// 任一侧栏文件操作在途：菜单项禁用与重复请求提示共用同一事实。
     pub(in crate::app_shell::app_root) fn file_operations_busy(&self) -> bool {
-        [
-            TaskId::ExplorerFileOperation,
-            TaskId::ExplorerPastePrepare,
-            TaskId::ExplorerPasteExecute,
-            TaskId::AgentFilesOperation,
-            TaskId::AgentFilesPastePrepare,
-            TaskId::AgentFilesPasteExecute,
-        ]
-        .into_iter()
-        .any(|task| self.tasks.is_registered(task))
+        self.agent_files_paste.is_some()
+            || self.agent_files_delete_confirm.is_some()
+            || self.explorer_paste.is_some()
+            || self.explorer_delete_confirm.is_some()
+            || [
+                TaskId::ExplorerFileOperation,
+                TaskId::ExplorerPastePrepare,
+                TaskId::ExplorerPasteExecute,
+                TaskId::ExplorerTerminalCwd,
+                TaskId::AgentFilesOperation,
+                TaskId::AgentFilesPastePrepare,
+                TaskId::AgentFilesPasteExecute,
+                TaskId::AgentFilesTerminalCwd,
+            ]
+            .into_iter()
+            .any(|task| self.tasks.is_registered(task))
     }
 
     /// 唯一删除确认入口：右键与 Delete 键都只登记目标，真实副作用在确认后执行。
@@ -270,7 +276,7 @@ impl AppRoot {
         directory_entry: bool,
         cx: &mut Context<'_, Self>,
     ) {
-        if self.tasks.is_registered(TaskId::ExplorerFileOperation) {
+        if self.file_operations_busy() {
             super::super::events::notify_file_operation_busy(cx);
             return;
         }
@@ -341,7 +347,7 @@ impl AppRoot {
         permanent: bool,
         cx: &mut Context<'_, Self>,
     ) {
-        if self.tasks.is_registered(TaskId::ExplorerFileOperation) {
+        if self.file_operations_busy() {
             super::super::events::notify_file_operation_busy(cx);
             return;
         }
@@ -431,10 +437,7 @@ impl AppRoot {
         directory: CanonicalPath,
         cx: &mut Context<'_, Self>,
     ) {
-        if self.tasks.is_registered(TaskId::ExplorerPastePrepare)
-            || self.tasks.is_registered(TaskId::ExplorerPasteExecute)
-            || self.explorer_paste.is_some()
-        {
+        if self.file_operations_busy() {
             super::super::events::notify_file_operation_busy(cx);
             return;
         }
@@ -468,23 +471,20 @@ impl AppRoot {
             self.notify_explorer(Some(Message::ExplorerOpFailed), Vec::new(), cx);
             return;
         };
+        let generation = crate::app_shell::authorization::current_generation();
+        let prepare_generation = generation;
         let prepare_grants = grants.clone();
         let task = cx.spawn(async move |this, cx| {
             let prepared = cx
                 .background_executor()
-                .spawn(async move {
-                    service.prepare(
-                        &plan,
-                        &prepare_grants,
-                        crate::app_shell::authorization::current_generation(),
-                    )
-                })
+                .spawn(async move { service.prepare(&plan, &prepare_grants, prepare_generation) })
                 .await;
             let _ = this.update(cx, |root, cx| {
                 root.tasks.complete(TaskId::ExplorerPastePrepare);
                 let pending = ExplorerPastePending {
                     prepared,
                     grants,
+                    authorization_generation: generation,
                     mode,
                     target_dir: directory,
                     source_dirs,
@@ -518,7 +518,7 @@ impl AppRoot {
         decision: crate::app_shell::paste_service::PasteConflictDecision,
         cx: &mut Context<'_, Self>,
     ) {
-        if self.tasks.is_registered(TaskId::ExplorerPasteExecute) {
+        if self.file_operations_busy() {
             super::super::events::notify_file_operation_busy(cx);
             return;
         }
@@ -526,6 +526,11 @@ impl AppRoot {
             self.notify_explorer(Some(Message::ExplorerOpFailed), Vec::new(), cx);
             return;
         };
+        let current_generation = crate::app_shell::authorization::current_generation();
+        if current_generation != pending.authorization_generation {
+            self.notify_explorer(Some(Message::ExplorerOpFailedPermission), Vec::new(), cx);
+            return;
+        }
         let ExplorerPastePending {
             prepared,
             grants,
@@ -542,14 +547,9 @@ impl AppRoot {
         let task = cx.spawn(async move |this, cx| {
             let report = cx
                 .background_executor()
-                .spawn(async move {
-                    service.execute(
-                        prepared,
-                        decision,
-                        &grants,
-                        crate::app_shell::authorization::current_generation(),
-                    )
-                })
+                .spawn(
+                    async move { service.execute(prepared, decision, &grants, current_generation) },
+                )
                 .await;
             let _ = this.update(cx, |root, cx| {
                 root.tasks.complete(TaskId::ExplorerPasteExecute);
@@ -825,7 +825,7 @@ impl AppRoot {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        if self.tasks.is_registered(TaskId::ExplorerFileOperation) {
+        if self.file_operations_busy() {
             super::super::events::notify_file_operation_busy(cx);
             return;
         }
@@ -915,7 +915,8 @@ impl AppRoot {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        if self.tasks.is_registered(TaskId::ExplorerTerminalCwd) {
+        if self.file_operations_busy() {
+            super::super::events::notify_file_operation_busy(cx);
             return;
         }
         let resolver = std::sync::Arc::clone(&self.path_resolver);
