@@ -114,6 +114,7 @@ pub(super) struct SettingsView {
 /// 单个路径字段的后台检查身份；任务释放即取消，代次拦截迟到回执。
 struct PathCheck {
     generation: u64,
+    field_revision: u64,
     _task: gpui::Task<()>,
 }
 
@@ -157,15 +158,6 @@ impl SettingsView {
         let restored = view_states
             .as_ref()
             .and_then(|store| store.state(&view_key));
-        let (global_group_collapsed, agent_group_collapsed) = restored
-            .as_ref()
-            .map(|state| {
-                (
-                    state.global_group_collapsed(),
-                    state.agent_group_collapsed(),
-                )
-            })
-            .unwrap_or((false, false));
         let (selected_page, fell_back) = match &restored {
             Some(state) => {
                 let (state, fell_back) = SettingsViewState::restore(
@@ -180,11 +172,7 @@ impl SettingsView {
         if fell_back {
             super::events::notify_settings_page_fallback(cx);
             if let Some(store) = &view_states {
-                store.checkpoint(
-                    &view_key,
-                    SettingsViewState::new(selected_page)
-                        .with_collapsed_groups(global_group_collapsed, agent_group_collapsed),
-                );
+                store.checkpoint(&view_key, SettingsViewState::new(selected_page));
             }
         }
         // 重建视图（关闭重开、重启）恒回 User 层；项目／Local 层由用户显式切换。
@@ -271,8 +259,8 @@ impl SettingsView {
             nav_filter,
             nav_filter_subscription,
             nav_query: String::new(),
-            global_group_collapsed,
-            agent_group_collapsed,
+            global_group_collapsed: false,
+            agent_group_collapsed: false,
             hooks_mode: super::hooks_page::HooksEditMode::Json,
             hooks_form: super::hooks_page::HooksFormState::default(),
             hooks_diagnostics_expanded: false,
@@ -325,23 +313,6 @@ impl SettingsView {
         self.nav_query.clone()
     }
 
-    /// 折叠分组变化即写回同一 ViewState；过滤与临时态仍不持久化。
-    fn persist_nav_state(&self) {
-        let Some(store) = &self.view_states else {
-            return;
-        };
-        let params = store
-            .state(&self.view_key)
-            .map(|state| state.declared_page_params().clone())
-            .unwrap_or_default();
-        let mut state = SettingsViewState::new(self.selected_page)
-            .with_collapsed_groups(self.global_group_collapsed, self.agent_group_collapsed);
-        for (key, value) in params {
-            state = state.with_page_param(&key, &value);
-        }
-        store.checkpoint(&self.view_key, state);
-    }
-
     pub(super) fn select_page(&mut self, page: SettingsPageId, cx: &mut Context<'_, Self>) {
         if self.selected_page == page {
             return;
@@ -371,14 +342,60 @@ impl SettingsView {
                 .state(&self.view_key)
                 .map(|state| state.declared_page_params().clone())
                 .unwrap_or_default();
-            let mut state = SettingsViewState::new(page)
-                .with_collapsed_groups(self.global_group_collapsed, self.agent_group_collapsed);
+            let mut state = SettingsViewState::new(page);
             for (key, value) in params {
                 state = state.with_page_param(&key, &value);
             }
             store.checkpoint(&self.view_key, state);
         }
         cx.notify();
+    }
+
+    /// 录制只在拥有者仍是可见宿主且停在快捷键页时生效；隐藏项目面板不得吞键。
+    pub(in crate::app_shell::app_root) fn shortcut_capture_allowed(
+        &self,
+        owner_id: gpui::EntityId,
+        cx: &App,
+    ) -> bool {
+        if self.selected_page != SettingsPageId::Shortcuts {
+            return false;
+        }
+        let Some(root_entity) = self.root.upgrade() else {
+            return false;
+        };
+        let root = root_entity.read(cx);
+        match &self.view_key {
+            ViewKey::AppSettingsOverlay => root
+                .settings_overlay
+                .as_ref()
+                .is_some_and(|host| host.view.entity_id() == owner_id),
+            ViewKey::Settings { project_id } => {
+                if root.snapshot.registry().active() != Some(*project_id) {
+                    return false;
+                }
+                root.projects.get(project_id).is_some_and(|project| {
+                    project.read(cx).panels.values().any(|panel| {
+                        panel.view_key == self.view_key
+                            && panel.view_key
+                                == ViewKey::Settings {
+                                    project_id: *project_id,
+                                }
+                    })
+                }) && root
+                    .snapshot
+                    .registry()
+                    .project(*project_id)
+                    .is_some_and(|project| {
+                        let layout = project.layout();
+                        layout.group_ids().into_iter().any(|group_id| {
+                            layout
+                                .group(group_id)
+                                .is_some_and(|group| group.active() == &self.view_key)
+                        })
+                    })
+            }
+            _ => false,
+        }
     }
 
     fn request_close(cx: &mut Context<'_, Self>) {
@@ -451,6 +468,10 @@ impl SettingsView {
             cx.notify();
             return;
         }
+        let Some(root) = self.root.upgrade() else {
+            return;
+        };
+        let field_revision = root.read(cx).settings.field_revision(key);
         self.next_path_check = self.next_path_check.wrapping_add(1);
         let generation = self.next_path_check;
         let executor = cx.background_executor().clone();
@@ -467,6 +488,7 @@ impl SettingsView {
             key,
             PathCheck {
                 generation,
+                field_revision,
                 _task: task,
             },
         );
@@ -482,17 +504,29 @@ impl SettingsView {
         allowed: bool,
         cx: &mut Context<'_, Self>,
     ) {
-        if self.path_checks.get(key).map(|check| check.generation) != Some(generation) {
+        let Some(expected_revision) = self
+            .path_checks
+            .get(key)
+            .filter(|check| check.generation == generation)
+            .map(|check| check.field_revision)
+        else {
+            return;
+        };
+        let Some(root_entity) = self.root.upgrade() else {
+            self.path_checks.remove(key);
+            return;
+        };
+        // 字段经任何入口（其他视图、重置、导入、重载）更新后，迟到检查必须丢弃。
+        if root_entity.read(cx).settings.field_revision(key) != expected_revision {
+            self.path_checks.remove(key);
             return;
         }
         self.path_checks.remove(key);
         if allowed {
             self.invalid_fields.remove(key);
-            if let Some(root) = self.root.upgrade() {
-                root.update(cx, |root, cx| {
-                    root.apply_settings_field(key, Value::String(text), cx);
-                });
-            }
+            root_entity.update(cx, |root, cx| {
+                root.apply_settings_field(key, Value::String(text), cx);
+            });
         } else {
             self.invalid_fields.insert(key, Instant::now());
         }
@@ -1391,7 +1425,7 @@ impl Render for SettingsView {
                                     view.agent_group_collapsed = !view.agent_group_collapsed;
                                 }
                             }
-                            view.persist_nav_state();
+                            // 折叠是瞬态视图状态，不写盘。
                             cx.notify();
                         }),
                     )

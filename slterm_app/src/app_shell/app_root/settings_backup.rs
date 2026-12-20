@@ -60,6 +60,8 @@ enum RestorePhase {
 }
 
 pub(super) struct BackupDialog {
+    /// 对话框实例代次；旧实例的异步回执必须丢弃。
+    generation: u64,
     selection: BackupSelection,
     /// 脏正文预检的逐文件说明；错误标题之外的可见原因。
     dirty_detail: Option<String>,
@@ -116,7 +118,9 @@ impl AppRoot {
             return Err(error.into());
         }
         let passphrase = cx.new(|cx| InputState::new(window, cx));
+        let generation = self.next_settings_dialog_generation();
         self.backup_dialog = Some(BackupDialog {
+            generation,
             selection: BackupSelection::default(),
             dirty_detail: None,
             restore_selection: BackupSelection::from_categories([]),
@@ -147,6 +151,9 @@ impl AppRoot {
         if self.tasks.is_registered(TaskId::BackupUndo) {
             return;
         }
+        let Some(generation) = self.backup_dialog.as_ref().map(|dialog| dialog.generation) else {
+            return;
+        };
         if let Some(dialog) = self.backup_dialog.as_mut() {
             dialog.recovery_points_state = RecoveryPointsState::Loading;
         }
@@ -154,40 +161,49 @@ impl AppRoot {
         let executor = cx.background_executor().clone();
         let window_handle = window.window_handle();
         let task = TaskId::BackupUndo;
-        let registration = self
-            .tasks
-            .register_with(task, CancellationToken::new(), move || {
-                let listed = executor.spawn(async move {
-                    writer
-                        .list_recovery_points()
-                        .map_err(|error| format!("列出恢复点失败: {error}"))?
-                        .recv_timeout(std::time::Duration::from_secs(5))
-                        .map_err(|_| "列出恢复点超时".to_owned())?
-                });
-                cx.spawn(async move |this, cx| {
-                    let listed = listed.await;
-                    let _ = window_handle.update(cx, |_, _, cx| {
-                        let _ = this.update(cx, |root, cx| {
-                            root.tasks.complete(task);
-                            if let Some(dialog) = root.backup_dialog.as_mut() {
-                                match listed {
-                                    Ok(points) => {
-                                        dialog.recovery_points = points;
-                                        dialog.recovery_points_state = RecoveryPointsState::Loaded;
-                                    }
-                                    Err(error) => {
-                                        log::warn!("恢复点列表加载失败: {error}");
-                                        dialog.recovery_points_state = RecoveryPointsState::Failed;
-                                    }
+        let future = {
+            let listed = executor.spawn(async move {
+                writer
+                    .list_recovery_points()
+                    .map_err(|error| format!("列出恢复点失败: {error}"))?
+                    .recv_timeout(std::time::Duration::from_secs(5))
+                    .map_err(|_| "列出恢复点超时".to_owned())?
+            });
+            cx.spawn(async move |this, cx| {
+                let listed = listed.await;
+                let _ = window_handle.update(cx, |_, _, cx| {
+                    let _ = this.update(cx, |root, cx| {
+                        if !root
+                            .backup_dialog
+                            .as_ref()
+                            .is_some_and(|dialog| dialog.generation == generation)
+                        {
+                            return;
+                        }
+                        root.tasks.complete(task);
+                        if let Some(dialog) = root.backup_dialog.as_mut() {
+                            match listed {
+                                Ok(points) => {
+                                    dialog.recovery_points = points;
+                                    dialog.recovery_points_state = RecoveryPointsState::Loaded;
+                                }
+                                Err(error) => {
+                                    log::warn!("恢复点列表加载失败: {error}");
+                                    dialog.recovery_points_state = RecoveryPointsState::Failed;
                                 }
                             }
-                            cx.notify();
-                        });
+                        }
+                        cx.notify();
                     });
-                })
-            });
-        if registration.is_err() {
-            log::debug!("恢复点列表任务未登记");
+                });
+            })
+        };
+        let registration = self.tasks.register(task, CancellationToken::new(), future);
+        if registration.is_err()
+            && let Some(dialog) = self.backup_dialog.as_mut()
+        {
+            dialog.recovery_points_state = RecoveryPointsState::Failed;
+            cx.notify();
         }
     }
 
@@ -205,6 +221,9 @@ impl AppRoot {
             self.set_backup_error(Message::BackupUnavailable, cx);
             return;
         };
+        let Some(generation) = self.backup_dialog.as_ref().map(|dialog| dialog.generation) else {
+            return;
+        };
         let executor = cx.background_executor().clone();
         let window_handle = window.window_handle();
         let task = TaskId::BackupUndo;
@@ -214,45 +233,55 @@ impl AppRoot {
         }
         cx.notify();
         let point_id_for_retain = point_id.clone();
-        let registration = self
-            .tasks
-            .register_with(task, CancellationToken::new(), move || {
-                let staged = executor.spawn(async move {
-                    writer
-                        .stage_backup_undo(&point_id)
-                        .map_err(|error| format!("登记撤回失败: {error}"))?
-                        .recv_timeout(std::time::Duration::from_secs(10))
-                        .map_err(|_| "登记撤回超时".to_owned())?
-                });
-                cx.spawn(async move |this, cx| {
-                    let staged = staged.await;
-                    let _ = window_handle.update(cx, |_, _, cx| {
-                        let _ = this.update(cx, |root, cx| {
-                            root.tasks.complete(task);
-                            let removed = match staged {
-                                Ok(_) => true,
-                                Err(error) => {
-                                    log::warn!("撤回登记失败: {error}");
-                                    false
-                                }
-                            };
-                            if let Some(dialog) = root.backup_dialog.as_mut() {
-                                if removed {
-                                    dialog
-                                        .recovery_points
-                                        .retain(|id| id != &point_id_for_retain);
-                                    dialog.undo_message = Some(Message::BackupUndoStaged);
-                                } else {
-                                    dialog.error = Some(Message::BackupRestoreFailed);
-                                }
-                            }
-                            cx.notify();
-                        });
-                    });
-                })
+        let future = {
+            let staged = executor.spawn(async move {
+                writer
+                    .stage_backup_undo(&point_id)
+                    .map_err(|error| format!("登记撤回失败: {error}"))?
+                    .recv_timeout(std::time::Duration::from_secs(10))
+                    .map_err(|_| "登记撤回超时".to_owned())?
             });
+            cx.spawn(async move |this, cx| {
+                let staged = staged.await;
+                let _ = window_handle.update(cx, |_, _, cx| {
+                    let _ = this.update(cx, |root, cx| {
+                        if !root
+                            .backup_dialog
+                            .as_ref()
+                            .is_some_and(|dialog| dialog.generation == generation)
+                        {
+                            return;
+                        }
+                        root.tasks.complete(task);
+                        let removed = match staged {
+                            Ok(_) => true,
+                            Err(error) => {
+                                log::warn!("撤回登记失败: {error}");
+                                false
+                            }
+                        };
+                        if let Some(dialog) = root.backup_dialog.as_mut() {
+                            if removed {
+                                dialog
+                                    .recovery_points
+                                    .retain(|id| id != &point_id_for_retain);
+                                dialog.undo_message = Some(Message::BackupUndoStaged);
+                            } else {
+                                dialog.error = Some(Message::BackupRestoreFailed);
+                            }
+                        }
+                        cx.notify();
+                    });
+                });
+            })
+        };
+        let registration = self.tasks.register(task, CancellationToken::new(), future);
         if registration.is_err() {
             log::debug!("撤回任务未登记");
+            if let Some(dialog) = self.backup_dialog.as_mut() {
+                dialog.error = Some(Message::BackupRestoreFailed);
+                cx.notify();
+            }
         }
     }
 
@@ -264,11 +293,33 @@ impl AppRoot {
         let Some(dialog) = self.backup_dialog.take() else {
             return Ok(());
         };
-        let close = self.focus_manager.close_modal(window, cx);
-        let unregister = self.focus_manager.unregister(dialog.registration.token());
+        if let Err(error) = self.focus_manager.close_modal(window, cx) {
+            self.backup_dialog = Some(dialog);
+            cx.notify();
+            return Err(error.into());
+        }
+        if let Err(error) = self.focus_manager.unregister(dialog.registration.token()) {
+            let token = dialog.registration.token();
+            let _ = self.focus_manager.open_modal(
+                self.focus_manager.workspace_token(),
+                self.focus_manager.workspace_token(),
+                token,
+                window,
+                cx,
+            );
+            self.backup_dialog = Some(dialog);
+            cx.notify();
+            return Err(error.into());
+        }
+        for task in [
+            TaskId::BackupUndo,
+            TaskId::BackupExport,
+            TaskId::BackupRestore,
+            TaskId::BackupDiscardStaged,
+        ] {
+            self.tasks.cancel(task);
+        }
         cx.notify();
-        close?;
-        unregister?;
         Ok(())
     }
 
@@ -344,6 +395,7 @@ impl AppRoot {
         if self.ensure_not_closing().is_err() {
             return;
         }
+        let generation = dialog.generation;
         let passphrase_input = dialog.passphrase.clone();
         let selection = dialog.selection;
         let passphrase = passphrase_input.read(cx).value().to_string();
@@ -369,64 +421,76 @@ impl AppRoot {
             dialog.error = None;
         }
         cx.notify();
-        let registration = self
-            .tasks
-            .register_with(task, CancellationToken::new(), move || {
-                let written = executor.spawn(async move {
-                    let parts = writer
-                        .collect_workspace_parts(&machine_key)
-                        .map_err(|error| format!("收集工作区失败: {error}"))?
-                        .recv_timeout(std::time::Duration::from_secs(15))
-                        .map_err(|_| "收集工作区超时".to_owned())??;
-                    let workspace = capture_workspace(WorkspaceCapture {
-                        snapshot: &parts.snapshot,
-                        view_states: parts
-                            .view_states
-                            .into_iter()
-                            .map(|(view_key, state)| WorkspaceViewStateBackup { view_key, state })
-                            .collect(),
-                        sidebar: parts.sidebar,
-                        geometry: parts
-                            .window_geometry
-                            .map(|geometry| WorkspaceGeometryBackup {
-                                machine_key: machine_key.clone(),
-                                geometry,
-                            }),
-                        source_machine: &machine_key,
-                    })?;
-                    let archive = crate::encrypted_backup::collect(
-                        selection,
-                        Some(settings.as_bytes()),
-                        Some(&workspace),
-                    )?;
-                    let packet = crate::encrypted_backup::seal(&archive, &passphrase)?;
-                    let Some(target) = windows
-                        .pick_save_target(owner, std::path::Path::new("slterm-backup.sltmbk"))
-                        .map_err(|error| format!("选择备份目标失败: {error}"))?
-                    else {
-                        return Ok::<bool, String>(false);
-                    };
-                    crate::atomic_file::write(&target, &packet)
-                        .map_err(|error| format!("写入备份文件失败: {error}"))?;
-                    Ok(true)
-                });
-                cx.spawn(async move |this, cx| {
-                    let result = written.await;
-                    let _ = window_handle.update(cx, |_, window, cx| {
-                        let _ = this.update(cx, |root, cx| {
-                            root.tasks.complete(task);
-                            root.finish_backup_export(result, window, cx);
-                        });
-                    });
-                })
+        let future = {
+            let written = executor.spawn(async move {
+                let parts = writer
+                    .collect_workspace_parts(&machine_key)
+                    .map_err(|error| format!("收集工作区失败: {error}"))?
+                    .recv_timeout(std::time::Duration::from_secs(15))
+                    .map_err(|_| "收集工作区超时".to_owned())??;
+                let workspace = capture_workspace(WorkspaceCapture {
+                    snapshot: &parts.snapshot,
+                    view_states: parts
+                        .view_states
+                        .into_iter()
+                        .map(|(view_key, state)| WorkspaceViewStateBackup { view_key, state })
+                        .collect(),
+                    sidebar: parts.sidebar,
+                    geometry: parts
+                        .window_geometry
+                        .map(|geometry| WorkspaceGeometryBackup {
+                            machine_key: machine_key.clone(),
+                            geometry,
+                        }),
+                    source_machine: &machine_key,
+                })?;
+                let archive = crate::encrypted_backup::collect(
+                    selection,
+                    Some(settings.as_bytes()),
+                    Some(&workspace),
+                )?;
+                let packet = crate::encrypted_backup::seal(&archive, &passphrase)?;
+                let Some(target) = windows
+                    .pick_save_target(owner, std::path::Path::new("slterm-backup.sltmbk"))
+                    .map_err(|error| format!("选择备份目标失败: {error}"))?
+                else {
+                    return Ok::<bool, String>(false);
+                };
+                crate::atomic_file::write(&target, &packet)
+                    .map_err(|error| format!("写入备份文件失败: {error}"))?;
+                Ok(true)
             });
+            cx.spawn(async move |this, cx| {
+                let result = written.await;
+                let _ = window_handle.update(cx, |_, window, cx| {
+                    let _ = this.update(cx, |root, cx| {
+                        if !root
+                            .backup_dialog
+                            .as_ref()
+                            .is_some_and(|dialog| dialog.generation == generation)
+                        {
+                            return;
+                        }
+                        root.tasks.complete(task);
+                        root.finish_backup_export(generation, result, window, cx);
+                    });
+                });
+            })
+        };
+        let registration = self.tasks.register(task, CancellationToken::new(), future);
         if registration.is_err() {
             log::debug!("加密备份导出任务未登记");
+            if let Some(dialog) = self.backup_dialog.as_mut() {
+                dialog.busy = false;
+                dialog.error = Some(Message::BackupExportFailed);
+                cx.notify();
+            }
         }
     }
 
     fn finish_backup_export(
         &mut self,
+        generation: u64,
         result: Result<bool, String>,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
@@ -437,6 +501,9 @@ impl AppRoot {
         let Some(dialog) = self.backup_dialog.as_mut() else {
             return;
         };
+        if dialog.generation != generation {
+            return;
+        }
         dialog.busy = false;
         match result {
             Ok(true) => {
@@ -466,6 +533,7 @@ impl AppRoot {
         if self.ensure_not_closing().is_err() {
             return;
         }
+        let generation = dialog.generation;
         let windows = self.windows.clone();
         let owner = crate::windowing::focus::window_hwnd(cx);
         let executor = cx.background_executor().clone();
@@ -476,42 +544,54 @@ impl AppRoot {
             dialog.error = None;
         }
         cx.notify();
-        let registration = self
-            .tasks
-            .register_with(task, CancellationToken::new(), move || {
-                let loaded = executor.spawn(async move {
-                    let Some(path) = windows
-                        .pick_open_file(owner, None)
-                        .map_err(|error| format!("选择备份文件失败: {error}"))?
-                    else {
-                        return Ok(None);
-                    };
-                    let metadata = std::fs::metadata(&path)
-                        .map_err(|error| format!("读取备份文件元数据失败: {error}"))?;
-                    if metadata.len() > MAX_BACKUP_BYTES {
-                        return Err("备份文件超过大小上限".to_owned());
-                    }
-                    std::fs::read(&path)
-                        .map(Some)
-                        .map_err(|error| format!("读取备份文件失败: {error}"))
-                });
-                cx.spawn(async move |this, cx| {
-                    let loaded = loaded.await;
-                    let _ = window_handle.update(cx, |_, window, cx| {
-                        let _ = this.update(cx, |root, cx| {
-                            root.tasks.complete(task);
-                            root.finish_restore_pick(loaded, window, cx);
-                        });
-                    });
-                })
+        let future = {
+            let loaded = executor.spawn(async move {
+                let Some(path) = windows
+                    .pick_open_file(owner, None)
+                    .map_err(|error| format!("选择备份文件失败: {error}"))?
+                else {
+                    return Ok(None);
+                };
+                let metadata = std::fs::metadata(&path)
+                    .map_err(|error| format!("读取备份文件元数据失败: {error}"))?;
+                if metadata.len() > MAX_BACKUP_BYTES {
+                    return Err("备份文件超过大小上限".to_owned());
+                }
+                std::fs::read(&path)
+                    .map(Some)
+                    .map_err(|error| format!("读取备份文件失败: {error}"))
             });
+            cx.spawn(async move |this, cx| {
+                let loaded = loaded.await;
+                let _ = window_handle.update(cx, |_, window, cx| {
+                    let _ = this.update(cx, |root, cx| {
+                        if !root
+                            .backup_dialog
+                            .as_ref()
+                            .is_some_and(|dialog| dialog.generation == generation)
+                        {
+                            return;
+                        }
+                        root.tasks.complete(task);
+                        root.finish_restore_pick(generation, loaded, window, cx);
+                    });
+                });
+            })
+        };
+        let registration = self.tasks.register(task, CancellationToken::new(), future);
         if registration.is_err() {
             log::debug!("备份恢复选择任务未登记");
+            if let Some(dialog) = self.backup_dialog.as_mut() {
+                dialog.phase = RestorePhase::None;
+                dialog.error = Some(Message::BackupRestoreReadFailed);
+                cx.notify();
+            }
         }
     }
 
     fn finish_restore_pick(
         &mut self,
+        generation: u64,
         loaded: Result<Option<Vec<u8>>, String>,
         _window: &mut Window,
         cx: &mut Context<'_, Self>,
@@ -522,6 +602,9 @@ impl AppRoot {
         let Some(dialog) = self.backup_dialog.as_mut() else {
             return;
         };
+        if dialog.generation != generation {
+            return;
+        }
         match loaded {
             Ok(Some(bytes)) => {
                 dialog.phase = RestorePhase::Passphrase(bytes);
@@ -545,6 +628,7 @@ impl AppRoot {
         let RestorePhase::Passphrase(bytes) = &dialog.phase else {
             return;
         };
+        let generation = dialog.generation;
         let bytes = bytes.clone();
         let passphrase = dialog.passphrase.read(cx).value().to_string();
         if passphrase.chars().count() < MIN_PASSPHRASE_CHARS {
@@ -562,28 +646,40 @@ impl AppRoot {
             dialog.error = None;
         }
         cx.notify();
-        let registration = self
-            .tasks
-            .register_with(task, CancellationToken::new(), move || {
-                let opened = executor
-                    .spawn(async move { crate::encrypted_backup::open(&bytes, &passphrase) });
-                cx.spawn(async move |this, cx| {
-                    let opened = opened.await;
-                    let _ = window_handle.update(cx, |_, window, cx| {
-                        let _ = this.update(cx, |root, cx| {
-                            root.tasks.complete(task);
-                            root.finish_restore_open(opened, window, cx);
-                        });
+        let future = {
+            let opened =
+                executor.spawn(async move { crate::encrypted_backup::open(&bytes, &passphrase) });
+            cx.spawn(async move |this, cx| {
+                let opened = opened.await;
+                let _ = window_handle.update(cx, |_, window, cx| {
+                    let _ = this.update(cx, |root, cx| {
+                        if !root
+                            .backup_dialog
+                            .as_ref()
+                            .is_some_and(|dialog| dialog.generation == generation)
+                        {
+                            return;
+                        }
+                        root.tasks.complete(task);
+                        root.finish_restore_open(generation, opened, window, cx);
                     });
-                })
-            });
+                });
+            })
+        };
+        let registration = self.tasks.register(task, CancellationToken::new(), future);
         if registration.is_err() {
             log::debug!("备份恢复解密任务未登记");
+            if let Some(dialog) = self.backup_dialog.as_mut() {
+                dialog.phase = RestorePhase::None;
+                dialog.error = Some(Message::BackupRestoreFailed);
+                cx.notify();
+            }
         }
     }
 
     fn finish_restore_open(
         &mut self,
+        generation: u64,
         opened: Result<BackupArchive, String>,
         _window: &mut Window,
         cx: &mut Context<'_, Self>,
@@ -594,6 +690,9 @@ impl AppRoot {
         let Some(dialog) = self.backup_dialog.as_mut() else {
             return;
         };
+        if dialog.generation != generation {
+            return;
+        }
         match opened {
             Ok(archive) => {
                 dialog.restore_selection =
@@ -622,6 +721,7 @@ impl AppRoot {
         let RestorePhase::Preview(archive) = &dialog.phase else {
             return;
         };
+        let generation = dialog.generation;
         let archive = archive.clone();
         let selection = dialog.restore_selection;
         if selection.is_empty() {
@@ -685,33 +785,45 @@ impl AppRoot {
         let executor = cx.background_executor().clone();
         let window_handle = window.window_handle();
         let task = TaskId::BackupRestore;
+        let archive_for_rollback = archive.clone();
         if let Some(dialog) = self.backup_dialog.as_mut() {
             dialog.phase = RestorePhase::Staging;
             dialog.error = None;
         }
         cx.notify();
-        let registration = self
-            .tasks
-            .register_with(task, CancellationToken::new(), move || {
-                let staged = executor.spawn(async move {
-                    writer
-                        .stage_backup_restore(&archive, selection)
-                        .map_err(|error| format!("登记维护请求失败: {error}"))?
-                        .recv_timeout(std::time::Duration::from_secs(15))
-                        .map_err(|_| "登记维护请求超时".to_owned())?
-                });
-                cx.spawn(async move |this, cx| {
-                    let staged = staged.await;
-                    let _ = window_handle.update(cx, |_, window, cx| {
-                        let _ = this.update(cx, |root, cx| {
-                            root.tasks.complete(task);
-                            root.finish_restore_stage(staged, window, cx);
-                        });
-                    });
-                })
+        let future = {
+            let staged = executor.spawn(async move {
+                writer
+                    .stage_backup_restore(&archive, selection)
+                    .map_err(|error| format!("登记维护请求失败: {error}"))?
+                    .recv_timeout(std::time::Duration::from_secs(15))
+                    .map_err(|_| "登记维护请求超时".to_owned())?
             });
+            cx.spawn(async move |this, cx| {
+                let staged = staged.await;
+                let _ = window_handle.update(cx, |_, window, cx| {
+                    let _ = this.update(cx, |root, cx| {
+                        if !root
+                            .backup_dialog
+                            .as_ref()
+                            .is_some_and(|dialog| dialog.generation == generation)
+                        {
+                            return;
+                        }
+                        root.tasks.complete(task);
+                        root.finish_restore_stage(generation, staged, window, cx);
+                    });
+                });
+            })
+        };
+        let registration = self.tasks.register(task, CancellationToken::new(), future);
         if registration.is_err() {
             log::debug!("备份恢复登记任务未登记");
+            if let Some(dialog) = self.backup_dialog.as_mut() {
+                dialog.phase = RestorePhase::Preview(archive_for_rollback);
+                dialog.error = Some(Message::BackupRestoreFailed);
+                cx.notify();
+            }
         }
     }
 
@@ -735,6 +847,9 @@ impl AppRoot {
         if self.tasks.is_registered(task) {
             return;
         }
+        let Some(generation) = self.backup_dialog.as_ref().map(|dialog| dialog.generation) else {
+            return;
+        };
         if let Some(dialog) = self.backup_dialog.as_mut() {
             dialog.busy = true;
             dialog.error = None;
@@ -742,37 +857,52 @@ impl AppRoot {
         }
         cx.notify();
         let executor = cx.background_executor().clone();
-        let registration = self
-            .tasks
-            .register_with(task, CancellationToken::new(), move || {
-                let discarded = executor.spawn(async move {
-                    writer
-                        .discard_prepared_maintenance_request(&request_id)
-                        .map_err(|error| format!("登记撤销请求失败: {error}"))?
-                        .recv_timeout(std::time::Duration::from_secs(15))
-                        .map_err(|_| "撤销请求回执超时".to_owned())?
-                });
-                cx.spawn(async move |this, cx| {
-                    let discarded = discarded.await;
-                    let _ = this.update(cx, |root, cx| {
-                        root.tasks.complete(task);
-                        root.finish_discard_staged_restore(discarded, cx);
-                    });
-                })
+        let future = {
+            let discarded = executor.spawn(async move {
+                writer
+                    .discard_prepared_maintenance_request(&request_id)
+                    .map_err(|error| format!("登记撤销请求失败: {error}"))?
+                    .recv_timeout(std::time::Duration::from_secs(15))
+                    .map_err(|_| "撤销请求回执超时".to_owned())?
             });
+            cx.spawn(async move |this, cx| {
+                let discarded = discarded.await;
+                let _ = this.update(cx, |root, cx| {
+                    if !root
+                        .backup_dialog
+                        .as_ref()
+                        .is_some_and(|dialog| dialog.generation == generation)
+                    {
+                        return;
+                    }
+                    root.tasks.complete(task);
+                    root.finish_discard_staged_restore(generation, discarded, cx);
+                });
+            })
+        };
+        let registration = self.tasks.register(task, CancellationToken::new(), future);
         if registration.is_err() {
             log::debug!("撤销暂存恢复任务未登记");
+            if let Some(dialog) = self.backup_dialog.as_mut() {
+                dialog.busy = false;
+                dialog.undo_message = Some(Message::BackupDiscardStagedFailed);
+                cx.notify();
+            }
         }
     }
 
     fn finish_discard_staged_restore(
         &mut self,
+        generation: u64,
         discarded: Result<(), String>,
         cx: &mut Context<'_, Self>,
     ) {
         let Some(dialog) = self.backup_dialog.as_mut() else {
             return;
         };
+        if dialog.generation != generation {
+            return;
+        }
         dialog.busy = false;
         match discarded {
             Ok(()) => {
@@ -808,6 +938,7 @@ impl AppRoot {
 
     fn finish_restore_stage(
         &mut self,
+        generation: u64,
         staged: Result<crate::persistence::maintenance_request::MaintenanceRequest, String>,
         _window: &mut Window,
         cx: &mut Context<'_, Self>,
@@ -818,6 +949,9 @@ impl AppRoot {
         let Some(dialog) = self.backup_dialog.as_mut() else {
             return;
         };
+        if dialog.generation != generation {
+            return;
+        }
         match staged {
             Ok(request) => {
                 dialog.phase = RestorePhase::Staged {
@@ -833,6 +967,28 @@ impl AppRoot {
             }
         }
         cx.notify();
+    }
+
+    #[cfg(all(test, feature = "gpui-test-support"))]
+    pub(crate) fn backup_dialog_generation_for_test(&self) -> Option<u64> {
+        self.backup_dialog.as_ref().map(|dialog| dialog.generation)
+    }
+
+    #[cfg(all(test, feature = "gpui-test-support"))]
+    pub(crate) fn finish_restore_pick_for_test(
+        &mut self,
+        generation: u64,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        self.finish_restore_pick(generation, Ok(Some(vec![1])), window, cx);
+    }
+
+    #[cfg(all(test, feature = "gpui-test-support"))]
+    pub(crate) fn backup_dialog_has_passphrase_phase_for_test(&self) -> bool {
+        self.backup_dialog
+            .as_ref()
+            .is_some_and(|dialog| matches!(dialog.phase, RestorePhase::Passphrase(_)))
     }
 
     #[cfg(all(test, feature = "gpui-test-support"))]

@@ -1493,3 +1493,82 @@ fn import_preview_labels_use_field_catalog() {
         "未知键不得被静默丢弃或改写"
     );
 }
+
+/// 默认 Shell 热解析：连续变更与失败后的新请求都必须由最新值收敛。
+#[gpui::test]
+fn settings_shell_hot_apply_coalesces_requests_to_latest_intent(cx: &mut TestAppContext) {
+    let (root, mut window, _state) = open_root(cx);
+    let system_root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".to_owned());
+    let powershell = format!(r"{system_root}\System32\WindowsPowerShell\v1.0\powershell.exe");
+    let cmd = format!(r"{system_root}\System32\cmd.exe");
+    let invalid = format!(r"{system_root}\System32\slterm-no-such-shell.exe");
+
+    // 两个合法值连续提交：第一条解析回执不得胜出。
+    window.update(|_window, cx| {
+        root.update(cx, |root, cx| {
+            root.apply_settings_field("shell", Value::String(cmd.clone()), cx);
+            root.apply_settings_field("shell", Value::String(powershell.clone()), cx);
+        });
+    });
+    for _ in 0..120 {
+        window.run_until_parked();
+        cx.run_until_parked();
+        if root.read_with(cx, |root, _| {
+            root.resolved_shell_setting.as_deref() == Some(powershell.as_str())
+        }) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+    root.read_with(cx, |root, _| {
+        assert_eq!(
+            root.resolved_shell_setting.as_deref(),
+            Some(powershell.as_str()),
+            "连续变更必须由最新意图收敛"
+        );
+    });
+
+    // 先提交不可用值再提交合法值：失败回执不得吞掉后续请求。
+    window.update(|_window, cx| {
+        root.update(cx, |root, cx| {
+            root.apply_settings_field("shell", Value::String(invalid), cx);
+            root.apply_settings_field("shell", Value::String(cmd.clone()), cx);
+        });
+    });
+    for _ in 0..120 {
+        window.run_until_parked();
+        cx.run_until_parked();
+        if root.read_with(cx, |root, _| {
+            root.resolved_shell_setting.as_deref() == Some(cmd.as_str())
+        }) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+    root.read_with(cx, |root, _| {
+        assert_eq!(
+            root.resolved_shell_setting.as_deref(),
+            Some(cmd.as_str()),
+            "失败请求不得吞掉后续新值"
+        );
+    });
+
+    // 还原为默认值：已解析值也必须跟随最新设置。
+    window.update(|_window, cx| {
+        root.update(cx, |root, cx| {
+            assert!(root.settings.clear_auto("shell", std::time::Instant::now()));
+            root.reload_settings_snapshot(cx);
+        });
+    });
+    for _ in 0..120 {
+        window.run_until_parked();
+        cx.run_until_parked();
+        if root.read_with(cx, |root, _| root.resolved_shell_setting.is_none()) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+    root.read_with(cx, |root, _| {
+        assert!(root.resolved_shell_setting.is_none(), "默认值必须重新解析");
+    });
+}

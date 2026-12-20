@@ -25,6 +25,7 @@ use crate::i18n::Message;
 const PREVIEW_LIMIT: usize = 12;
 
 pub(super) struct CleanupDialog {
+    generation: u64,
     caches: bool,
     audit_logs: bool,
     recovery_archives: bool,
@@ -66,7 +67,9 @@ impl AppRoot {
             let _ = self.focus_manager.unregister(registration.token());
             return Err(error.into());
         }
+        let generation = self.next_settings_dialog_generation();
         self.cleanup_dialog = Some(CleanupDialog {
+            generation,
             caches: true,
             audit_logs: true,
             recovery_archives: true,
@@ -91,11 +94,27 @@ impl AppRoot {
         let Some(dialog) = self.cleanup_dialog.take() else {
             return Ok(());
         };
-        let close = self.focus_manager.close_modal(window, cx);
-        let unregister = self.focus_manager.unregister(dialog.registration.token());
+        if let Err(error) = self.focus_manager.close_modal(window, cx) {
+            self.cleanup_dialog = Some(dialog);
+            cx.notify();
+            return Err(error.into());
+        }
+        if let Err(error) = self.focus_manager.unregister(dialog.registration.token()) {
+            let token = dialog.registration.token();
+            let _ = self.focus_manager.open_modal(
+                self.focus_manager.workspace_token(),
+                self.focus_manager.workspace_token(),
+                token,
+                window,
+                cx,
+            );
+            self.cleanup_dialog = Some(dialog);
+            cx.notify();
+            return Err(error.into());
+        }
+        self.tasks.cancel(TaskId::CleanupCandidates);
+        self.tasks.cancel(TaskId::Cleanup);
         cx.notify();
-        close?;
-        unregister?;
         Ok(())
     }
 
@@ -135,92 +154,104 @@ impl AppRoot {
     }
 
     fn start_load_cleanup_candidates(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        let Some(generation) = self.cleanup_dialog.as_ref().map(|dialog| dialog.generation) else {
+            return;
+        };
         let referenced = self.referenced_documents();
         let executor = cx.background_executor().clone();
         let window_handle = window.window_handle();
         let task = TaskId::CleanupCandidates;
-        let registration = self
-            .tasks
-            .register_with(task, CancellationToken::new(), move || {
-                let collected = executor.spawn(async move {
-                    let app_paths = crate::platform::dirs::app_paths();
-                    let local_root = app_paths.local_root().to_path_buf();
-                    let mut candidates = Vec::new();
-                    for (path, _) in crate::logging::cleanup_candidates() {
-                        if let Some(candidate) = CleanupCandidate::from_owned_file(
-                            CleanupCategory::AuditLogs,
-                            "logging",
-                            local_root.clone(),
-                            path,
-                            None,
-                        ) {
-                            candidates.push(candidate);
-                        }
+        let future = {
+            let collected = executor.spawn(async move {
+                let app_paths = crate::platform::dirs::app_paths();
+                let local_root = app_paths.local_root().to_path_buf();
+                let mut candidates = Vec::new();
+                for (path, _) in crate::logging::cleanup_candidates() {
+                    if let Some(candidate) = CleanupCandidate::from_owned_file(
+                        CleanupCategory::AuditLogs,
+                        "logging",
+                        local_root.clone(),
+                        path,
+                        None,
+                    ) {
+                        candidates.push(candidate);
                     }
-                    for (path, _) in crate::update_download::cleanup_candidates() {
-                        if let Some(candidate) = CleanupCandidate::from_owned_file(
-                            CleanupCategory::FinishedUpdateDownloads,
-                            "update_download",
-                            local_root.join("updates"),
-                            path,
-                            None,
-                        ) {
-                            candidates.push(candidate);
-                        }
+                }
+                for (path, _) in crate::update_download::cleanup_candidates() {
+                    if let Some(candidate) = CleanupCandidate::from_owned_file(
+                        CleanupCategory::FinishedUpdateDownloads,
+                        "update_download",
+                        local_root.join("updates"),
+                        path,
+                        None,
+                    ) {
+                        candidates.push(candidate);
                     }
-                    for (path, _) in crate::cleanup::recovery_archive_candidates(app_paths) {
-                        if let Some(candidate) = CleanupCandidate::from_owned_file(
-                            CleanupCategory::RecoveryArchives,
-                            "recovery_archive",
-                            local_root.join("recovery-abandon"),
-                            path,
-                            None,
-                        ) {
-                            candidates.push(candidate);
-                        }
+                }
+                for (path, _) in crate::cleanup::recovery_archive_candidates(app_paths) {
+                    if let Some(candidate) = CleanupCandidate::from_owned_file(
+                        CleanupCategory::RecoveryArchives,
+                        "recovery_archive",
+                        local_root.join("recovery-abandon"),
+                        path,
+                        None,
+                    ) {
+                        candidates.push(candidate);
                     }
-                    let store =
-                        crate::persistence::document_snapshot::store::DocumentSnapshotStore::new(
-                            app_paths,
-                        );
-                    let snapshot_root = store.root().to_path_buf();
-                    for (path, _) in
-                        store.stale_candidates(&referenced, std::time::SystemTime::now())
-                    {
-                        if let Some(candidate) = CleanupCandidate::from_owned_file(
-                            CleanupCategory::StaleCrashSites,
-                            "document_snapshot",
-                            snapshot_root.clone(),
-                            path,
-                            None,
-                        ) {
-                            candidates.push(candidate);
-                        }
+                }
+                let store =
+                    crate::persistence::document_snapshot::store::DocumentSnapshotStore::new(
+                        app_paths,
+                    );
+                let snapshot_root = store.root().to_path_buf();
+                for (path, _) in store.stale_candidates(&referenced, std::time::SystemTime::now()) {
+                    if let Some(candidate) = CleanupCandidate::from_owned_file(
+                        CleanupCategory::StaleCrashSites,
+                        "document_snapshot",
+                        snapshot_root.clone(),
+                        path,
+                        None,
+                    ) {
+                        candidates.push(candidate);
                     }
-                    Ok::<_, String>(candidates)
-                });
-                cx.spawn(async move |this, cx| {
-                    let collected = collected.await;
-                    let _ = window_handle.update(cx, |_, _, cx| {
-                        let _ = this.update(cx, |root, cx| {
-                            root.tasks.complete(task);
-                            if let Some(dialog) = root.cleanup_dialog.as_mut() {
-                                dialog.loaded = true;
-                                match collected {
-                                    Ok(candidates) => dialog.candidates = candidates,
-                                    Err(error) => {
-                                        log::warn!("清理候选收集失败: {error}");
-                                        dialog.error = Some(Message::CleanupFailed);
-                                    }
+                }
+                Ok::<_, String>(candidates)
+            });
+            cx.spawn(async move |this, cx| {
+                let collected = collected.await;
+                let _ = window_handle.update(cx, |_, _, cx| {
+                    let _ = this.update(cx, |root, cx| {
+                        if !root
+                            .cleanup_dialog
+                            .as_ref()
+                            .is_some_and(|dialog| dialog.generation == generation)
+                        {
+                            return;
+                        }
+                        root.tasks.complete(task);
+                        if let Some(dialog) = root.cleanup_dialog.as_mut() {
+                            dialog.loaded = true;
+                            match collected {
+                                Ok(candidates) => dialog.candidates = candidates,
+                                Err(error) => {
+                                    log::warn!("清理候选收集失败: {error}");
+                                    dialog.error = Some(Message::CleanupFailed);
                                 }
                             }
-                            cx.notify();
-                        });
+                        }
+                        cx.notify();
                     });
-                })
-            });
+                });
+            })
+        };
+        let registration = self.tasks.register(task, CancellationToken::new(), future);
         if registration.is_err() {
             log::debug!("清理候选任务未登记");
+            if let Some(dialog) = self.cleanup_dialog.as_mut() {
+                dialog.loaded = true;
+                dialog.error = Some(Message::CleanupFailed);
+                cx.notify();
+            }
         }
     }
 
@@ -235,6 +266,7 @@ impl AppRoot {
         if self.ensure_not_closing().is_err() {
             return;
         }
+        let generation = dialog.generation;
         let request = CleanupRequest {
             caches: dialog.caches,
             audit_logs: dialog.audit_logs,
@@ -250,45 +282,56 @@ impl AppRoot {
             dialog.result = None;
         }
         cx.notify();
-        let registration = self
-            .tasks
-            .register_with(task, CancellationToken::new(), move || {
-                let executed = executor.spawn(async move {
-                    let planned = CleanupService::plan(candidates, request);
-                    let report = CleanupService::execute(
-                        &planned,
-                        &|_| crate::app_shell::authorization::current_generation(),
-                        crate::platform::dirs::app_paths(),
-                    );
-                    let mut removed = 0usize;
-                    let mut skipped = 0usize;
-                    let mut failed = 0usize;
-                    for outcome in &report.outcomes {
-                        match outcome {
-                            CleanupOutcome::Removed { .. } => removed += 1,
-                            CleanupOutcome::ExcludedActive { .. }
-                            | CleanupOutcome::SkippedUnsafe { .. } => skipped += 1,
-                            CleanupOutcome::Failed { .. } => failed += 1,
-                        }
+        let future = {
+            let executed = executor.spawn(async move {
+                let planned = CleanupService::plan(candidates, request);
+                let report = CleanupService::execute(
+                    &planned,
+                    &|_| crate::app_shell::authorization::current_generation(),
+                    crate::platform::dirs::app_paths(),
+                );
+                let mut removed = 0usize;
+                let mut skipped = 0usize;
+                let mut failed = 0usize;
+                for outcome in &report.outcomes {
+                    match outcome {
+                        CleanupOutcome::Removed { .. } => removed += 1,
+                        CleanupOutcome::ExcludedActive { .. }
+                        | CleanupOutcome::SkippedUnsafe { .. } => skipped += 1,
+                        CleanupOutcome::Failed { .. } => failed += 1,
                     }
-                    (removed, skipped, failed)
-                });
-                cx.spawn(async move |this, cx| {
-                    let result = executed.await;
-                    let _ = window_handle.update(cx, |_, _, cx| {
-                        let _ = this.update(cx, |root, cx| {
-                            root.tasks.complete(task);
-                            if let Some(dialog) = root.cleanup_dialog.as_mut() {
-                                dialog.busy = false;
-                                dialog.result = Some(result);
-                            }
-                            cx.notify();
-                        });
-                    });
-                })
+                }
+                (removed, skipped, failed)
             });
+            cx.spawn(async move |this, cx| {
+                let result = executed.await;
+                let _ = window_handle.update(cx, |_, _, cx| {
+                    let _ = this.update(cx, |root, cx| {
+                        if !root
+                            .cleanup_dialog
+                            .as_ref()
+                            .is_some_and(|dialog| dialog.generation == generation)
+                        {
+                            return;
+                        }
+                        root.tasks.complete(task);
+                        if let Some(dialog) = root.cleanup_dialog.as_mut() {
+                            dialog.busy = false;
+                            dialog.result = Some(result);
+                        }
+                        cx.notify();
+                    });
+                });
+            })
+        };
+        let registration = self.tasks.register(task, CancellationToken::new(), future);
         if registration.is_err() {
             log::debug!("清理任务未登记");
+            if let Some(dialog) = self.cleanup_dialog.as_mut() {
+                dialog.busy = false;
+                dialog.error = Some(Message::CleanupFailed);
+                cx.notify();
+            }
         }
     }
 

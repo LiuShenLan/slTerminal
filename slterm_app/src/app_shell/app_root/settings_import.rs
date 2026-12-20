@@ -55,37 +55,36 @@ impl AppRoot {
         let owner = crate::windowing::focus::window_hwnd(cx);
         let executor = cx.background_executor().clone();
         let window_handle = window.window_handle();
-        let registration = self
-            .tasks
-            .register_with(task, CancellationToken::new(), move || {
-                let loaded = executor.spawn(async move {
-                    let Some(path) = windows.pick_open_file(owner, None)? else {
-                        return Ok(None);
-                    };
-                    let metadata = std::fs::metadata(&path)?;
-                    if metadata.len() > MAX_IMPORT_BYTES {
-                        return Err(std::io::Error::new(
-                            std::io::ErrorKind::FileTooLarge,
-                            "导入文件超过大小上限",
-                        ));
-                    }
-                    let bytes = std::fs::read(&path)?;
-                    let export = crate::settings_transfer::parse_export(&bytes)
-                        .map_err(|_| std::io::Error::other("导入文件结构非法"))?;
-                    let updates = crate::settings_transfer::import_settings(&export)
-                        .map_err(|_| std::io::Error::other("导入字段校验失败"))?;
-                    Ok::<_, std::io::Error>(Some(updates))
-                });
-                cx.spawn(async move |this, cx| {
-                    let loaded = loaded.await;
-                    let _ = window_handle.update(cx, |_, window, cx| {
-                        let _ = this.update(cx, |root, cx| {
-                            root.tasks.complete(task);
-                            root.finish_settings_import_pick(loaded, window, cx);
-                        });
-                    });
-                })
+        let future = {
+            let loaded = executor.spawn(async move {
+                let Some(path) = windows.pick_open_file(owner, None)? else {
+                    return Ok(None);
+                };
+                let metadata = std::fs::metadata(&path)?;
+                if metadata.len() > MAX_IMPORT_BYTES {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::FileTooLarge,
+                        "导入文件超过大小上限",
+                    ));
+                }
+                let bytes = std::fs::read(&path)?;
+                let export = crate::settings_transfer::parse_export(&bytes)
+                    .map_err(|_| std::io::Error::other("导入文件结构非法"))?;
+                let updates = crate::settings_transfer::import_settings(&export)
+                    .map_err(|_| std::io::Error::other("导入字段校验失败"))?;
+                Ok::<_, std::io::Error>(Some(updates))
             });
+            cx.spawn(async move |this, cx| {
+                let loaded = loaded.await;
+                let _ = window_handle.update(cx, |_, window, cx| {
+                    let _ = this.update(cx, |root, cx| {
+                        root.tasks.complete(task);
+                        root.finish_settings_import_pick(loaded, window, cx);
+                    });
+                });
+            })
+        };
+        let registration = self.tasks.register(task, CancellationToken::new(), future);
         if registration.is_err() {
             log::debug!("设置导入任务未登记");
         }
@@ -159,11 +158,25 @@ impl AppRoot {
         let Some(preview) = self.settings_import.take() else {
             return Ok(());
         };
-        let close = self.focus_manager.close_modal(window, cx);
-        let unregister = self.focus_manager.unregister(preview.registration.token());
+        if let Err(error) = self.focus_manager.close_modal(window, cx) {
+            self.settings_import = Some(preview);
+            cx.notify();
+            return Err(error.into());
+        }
+        if let Err(error) = self.focus_manager.unregister(preview.registration.token()) {
+            let token = preview.registration.token();
+            let _ = self.focus_manager.open_modal(
+                self.focus_manager.workspace_token(),
+                self.focus_manager.workspace_token(),
+                token,
+                window,
+                cx,
+            );
+            self.settings_import = Some(preview);
+            cx.notify();
+            return Err(error.into());
+        }
         cx.notify();
-        close?;
-        unregister?;
         Ok(())
     }
 
@@ -176,58 +189,82 @@ impl AppRoot {
         let Some(preview) = self.settings_import.take() else {
             return Ok(());
         };
-        let close = self.focus_manager.close_modal(window, cx);
-        let unregister = self.focus_manager.unregister(preview.registration.token());
-        cx.notify();
-        close?;
-        unregister?;
+        if let Err(error) = self.focus_manager.close_modal(window, cx) {
+            self.settings_import = Some(preview);
+            cx.notify();
+            return Err(error.into());
+        }
+        if let Err(error) = self.focus_manager.unregister(preview.registration.token()) {
+            let token = preview.registration.token();
+            let _ = self.focus_manager.open_modal(
+                self.focus_manager.workspace_token(),
+                self.focus_manager.workspace_token(),
+                token,
+                window,
+                cx,
+            );
+            self.settings_import = Some(preview);
+            cx.notify();
+            return Err(error.into());
+        }
         if self.ensure_not_closing().is_err() {
+            cx.notify();
             return Ok(());
         }
         let updates = preview.updates;
         let adopt = updates.clone();
+        let adopt_baseline = updates
+            .iter()
+            .map(|(key, _)| (*key, self.settings.field_revision(key)))
+            .collect::<Vec<_>>();
+        let rollback_updates = updates.clone();
         // 导入确认即作废更早派发的自动保存批次，防止陈旧值后写覆盖导入结果。
         self.settings.invalidate_write_batches();
         let executor = cx.background_executor().clone();
         let window_handle = window.window_handle();
         let task = TaskId::SettingsImport;
-        let registration = self
-            .tasks
-            .register_with(task, CancellationToken::new(), move || {
-                let written = executor.spawn(async move {
-                    let pairs: Vec<(&str, Value)> = updates
-                        .iter()
-                        .map(|(key, value)| (*key, value.clone()))
-                        .collect();
-                    crate::settings_store::save_settings_blocking(&pairs)
-                });
-                cx.spawn(async move |this, cx| {
-                    let result = written.await;
-                    let _ = window_handle.update(cx, |_, _window, cx| {
-                        let _ = this.update(cx, |root, cx| {
-                            root.tasks.complete(task);
-                            match result {
-                                Ok(()) => {
-                                    root.settings.adopt_imported(&adopt);
-                                    root.reload_settings_snapshot(cx);
-                                    root.bump_settings_revision();
-                                    root.notify_settings_views(cx);
-                                    super::events::notify_settings_imported(cx);
-                                }
-                                Err(error) => {
-                                    log::warn!("导入设置写盘失败: {error}");
-                                    super::events::notify_settings_import_failed_with(&error, cx);
-                                }
-                            }
-                            root.resume_application_close_after_settings(cx);
-                            cx.notify();
-                        });
-                    });
-                })
+        let future = {
+            let written = executor.spawn(async move {
+                let pairs: Vec<(&str, Value)> = updates
+                    .iter()
+                    .map(|(key, value)| (*key, value.clone()))
+                    .collect();
+                crate::settings_store::save_settings_blocking(&pairs)
             });
+            cx.spawn(async move |this, cx| {
+                let result = written.await;
+                let _ = window_handle.update(cx, |_, _window, cx| {
+                    let _ = this.update(cx, |root, cx| {
+                        root.tasks.complete(task);
+                        match result {
+                            Ok(()) => {
+                                root.settings
+                                    .adopt_imported_with_baseline(&adopt, &adopt_baseline);
+                                root.reload_settings_snapshot(cx);
+                                root.bump_settings_revision();
+                                root.notify_settings_views(cx);
+                                super::events::notify_settings_imported(cx);
+                            }
+                            Err(error) => {
+                                log::warn!("导入设置写盘失败: {error}");
+                                super::events::notify_settings_import_failed_with(&error, cx);
+                            }
+                        }
+                        root.resume_application_close_after_settings(cx);
+                        cx.notify();
+                    });
+                });
+            })
+        };
+        let registration = self.tasks.register(task, CancellationToken::new(), future);
         if registration.is_err() {
-            // 注册失败时前台已无可用回执通道；运行值与磁盘均未改变。
             log::warn!("设置导入写盘任务未登记");
+            // 注册失败时运行值与磁盘均未改变：恢复预览面并显式提示。
+            if let Err(error) = self.open_settings_import_preview(rollback_updates, window, cx) {
+                log::warn!("导入预览恢复失败: {error:?}");
+            }
+            super::events::notify_settings_import_failed(cx);
+            cx.notify();
         }
         Ok(())
     }

@@ -610,3 +610,41 @@ fn shortcuts_rebound_after_unbind_dispatches(cx: &mut TestAppContext) {
         "解绑后再次绑定必须恢复派发"
     );
 }
+
+/// 隐藏项目的设置面板不得在切换项目后继续吞掉普通按键。
+#[gpui::test]
+fn shortcut_recording_stops_when_settings_host_hidden(cx: &mut TestAppContext) {
+    use super::{PROJECT_A, PROJECT_B, activate_project, add_project};
+    let (root, mut window, state) = super::open_root(cx);
+    add_project(&root, &mut window, PROJECT_A, "D:/work/a");
+    add_project(&root, &mut window, PROJECT_B, "D:/work/b");
+    activate_project(&root, &mut window, PROJECT_A);
+    focus_workspace(&root, &mut window);
+    super::settings_pages::open_settings(&mut window);
+    super::draw_frame(&mut window);
+    let page = window.debug_bounds("settings-page-shortcuts").unwrap();
+    window.simulate_click(page.center(), Modifiers::default());
+    super::draw_frame(&mut window);
+    click_row(&mut window, "settings-shortcut-item-command.open-settings");
+
+    activate_project(&root, &mut window, PROJECT_B);
+    super::draw_frame(&mut window);
+    let before = state.borrow().attempts;
+    window.simulate_keystrokes("ctrl-shift-t");
+    super::draw_frame(&mut window);
+    assert_eq!(
+        state.borrow().attempts,
+        before + 1,
+        "隐藏项目的录制态不得吞掉普通命令按键"
+    );
+    root.read_with(cx, |root, _| {
+        assert!(
+            !root
+                .keybind_config
+                .effective_combos(CommandId::OpenSettings)
+                .iter()
+                .any(|combo| combo == "ctrl-shift-t"),
+            "不可见页不得形成快捷键绑定"
+        );
+    });
+}

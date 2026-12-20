@@ -228,6 +228,12 @@ impl PlanBalanceService {
         state.next_due = Some(now);
     }
 
+    /// 该 token 是否仍是当前在途代次的请求（用于延迟补投前复核）。
+    pub(crate) fn is_current_in_flight(&self, token: FetchToken) -> bool {
+        let state = self.state(token.source);
+        state.generation == token.generation && state.in_flight.is_some()
+    }
+
     /// 单来源展示判定：过期只在错过完整周期且无新成功结果时成立。
     pub(crate) fn view(&self, source: PlanBalanceSource, now: SystemTime) -> PlanBalanceView {
         let state = self.state(source);

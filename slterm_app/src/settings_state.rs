@@ -194,11 +194,6 @@ pub(crate) struct SettingsViewState {
     selected_page: SettingsPageId,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     declared_page_params: BTreeMap<String, String>,
-    /// 导航分组折叠状态；旧记录缺字段时默认展开。
-    #[serde(default)]
-    global_group_collapsed: bool,
-    #[serde(default)]
-    agent_group_collapsed: bool,
 }
 
 impl SettingsViewState {
@@ -206,8 +201,6 @@ impl SettingsViewState {
         Self {
             selected_page,
             declared_page_params: BTreeMap::new(),
-            global_group_collapsed: false,
-            agent_group_collapsed: false,
         }
     }
 
@@ -217,20 +210,6 @@ impl SettingsViewState {
 
     pub(crate) fn declared_page_params(&self) -> &BTreeMap<String, String> {
         &self.declared_page_params
-    }
-
-    pub(crate) const fn global_group_collapsed(&self) -> bool {
-        self.global_group_collapsed
-    }
-
-    pub(crate) const fn agent_group_collapsed(&self) -> bool {
-        self.agent_group_collapsed
-    }
-
-    pub(crate) fn with_collapsed_groups(mut self, global: bool, agent: bool) -> Self {
-        self.global_group_collapsed = global;
-        self.agent_group_collapsed = agent;
-        self
     }
 
     pub(crate) fn with_page_param(mut self, key: &str, value: &str) -> Self {
@@ -250,8 +229,6 @@ impl SettingsViewState {
                 Self {
                     selected_page,
                     declared_page_params,
-                    global_group_collapsed: false,
-                    agent_group_collapsed: false,
                 },
                 false,
             );
@@ -264,8 +241,6 @@ impl SettingsViewState {
             Self {
                 selected_page: fallback,
                 declared_page_params,
-                global_group_collapsed: false,
-                agent_group_collapsed: false,
             },
             true,
         )
@@ -355,7 +330,13 @@ fn decode_settings_view_state(
         ViewKey::Settings { .. } | ViewKey::AppSettingsOverlay => {}
         _ => return Err(Invalid),
     }
-    let state: SettingsViewState = serde_json::from_str(text).map_err(|_| Invalid)?;
+    let mut value: serde_json::Value = serde_json::from_str(text).map_err(|_| Invalid)?;
+    // 旧记录可能带有已移除的导航折叠字段；忽略它们，折叠状态为瞬态。
+    if let Some(object) = value.as_object_mut() {
+        object.remove("global_group_collapsed");
+        object.remove("agent_group_collapsed");
+    }
+    let state: SettingsViewState = serde_json::from_value(value).map_err(|_| Invalid)?;
     serde_json::to_value(state).map_err(|_| Invalid)
 }
 
@@ -376,6 +357,9 @@ pub(crate) struct SettingsStore {
     next_subscriber: u64,
     /// 写批次代次：导入确认/采纳推进它，使更早派发的自动保存批次在锁内跳过。
     write_generation: Arc<AtomicU64>,
+    /// 每个字段的最新意图修订号；路径检查等迟到回执据此丢弃。
+    field_revisions: BTreeMap<String, u64>,
+    next_field_revision: u64,
 }
 
 impl SettingsStore {
@@ -390,6 +374,8 @@ impl SettingsStore {
             subscribers: BTreeSet::new(),
             next_subscriber: 0,
             write_generation: Arc::new(AtomicU64::new(1)),
+            field_revisions: BTreeMap::new(),
+            next_field_revision: 0,
         }
     }
 
@@ -399,6 +385,17 @@ impl SettingsStore {
 
     pub(crate) fn generation_handle(&self) -> Arc<AtomicU64> {
         Arc::clone(&self.write_generation)
+    }
+
+    pub(crate) fn field_revision(&self, key: &str) -> u64 {
+        self.field_revisions.get(key).copied().unwrap_or(0)
+    }
+
+    fn bump_field_revisions(&mut self, keys: impl IntoIterator<Item = String>) {
+        for key in keys {
+            self.next_field_revision = self.next_field_revision.wrapping_add(1);
+            self.field_revisions.insert(key, self.next_field_revision);
+        }
     }
 
     /// 导入确认时推进代次：此前派发的自动保存批次不得覆盖导入结果。
@@ -418,23 +415,68 @@ impl SettingsStore {
         for (key, value) in &self.pending {
             values = values.with_updates(&[(key.as_str(), value.clone())]);
         }
+        let changed = self
+            .values
+            .keys()
+            .chain(values.keys())
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .filter(|key| values.persisted_value(key) != self.values.persisted_value(key))
+            .map(str::to_owned)
+            .collect::<Vec<_>>();
         self.values = values;
+        self.bump_field_revisions(changed);
     }
 
     pub(crate) fn values(&self) -> &RawSettings {
         &self.values
     }
 
-    /// 导入写盘成功后采纳同一批更新：覆盖内存值与待写，不再二次写盘。
+    /// 导入写盘成功后采纳（无并发编辑基线）：以当前修订号为基线覆盖并清待写。
     pub(crate) fn adopt_imported(&mut self, updates: &[(&'static str, Value)]) {
-        self.values = self.values.with_updates(updates);
-        for (key, _) in updates {
+        let baseline = updates
+            .iter()
+            .map(|(key, _)| (*key, self.field_revision(key)))
+            .collect::<Vec<_>>();
+        self.adopt_imported_with_baseline(updates, &baseline);
+    }
+
+    /// 导入确认时记录每键修订号；写盘期间发生新编辑的键保留运行值与待写，
+    /// 失败标记仅在无剩余待写时清除。
+    pub(crate) fn adopt_imported_with_baseline(
+        &mut self,
+        updates: &[(&'static str, Value)],
+        baseline: &[(&'static str, u64)],
+    ) {
+        let mut applied = Vec::new();
+        for (key, value) in updates {
+            let baseline_revision = baseline
+                .iter()
+                .find(|(baseline_key, _)| baseline_key == key)
+                .map(|(_, revision)| *revision)
+                .unwrap_or_else(|| self.field_revision(key));
+            if self.field_revision(key) != baseline_revision {
+                // 写盘期间该字段出现更新的意图：磁盘导入值不得覆盖运行值/待写。
+                continue;
+            }
+            applied.push((*key, value.clone()));
             self.pending.remove(*key);
         }
+        if !applied.is_empty() {
+            let pairs = applied
+                .iter()
+                .map(|(key, value)| (*key, value.clone()))
+                .collect::<Vec<_>>();
+            self.values = self.values.with_updates(&pairs);
+        }
+        self.bump_field_revisions(updates.iter().map(|(key, _)| (*key).to_owned()));
         // 导入写盘成功即成为最新事实：此前任何在途批次均视为陈旧。
         self.write_generation.fetch_add(1, Ordering::SeqCst);
         self.saved_once = true;
-        self.persist_failed = false;
+        if self.pending.is_empty() {
+            self.persist_failed = false;
+            self.last_edit = None;
+        }
     }
 
     /// 自动保存字段：立即生效并进入待写；未知键或非法值拒绝（控件只来自注册表）。
@@ -445,6 +487,7 @@ impl SettingsStore {
         self.values = self.values.with_updates(&[(key, value.clone())]);
         self.pending.insert(key.to_owned(), value);
         self.last_edit = Some(now);
+        self.bump_field_revisions([key.to_owned()]);
         true
     }
 
@@ -456,6 +499,7 @@ impl SettingsStore {
         self.values = self.values.with_updates(&[(key, Value::Null)]);
         self.pending.insert(key.to_owned(), Value::Null);
         self.last_edit = Some(now);
+        self.bump_field_revisions([key.to_owned()]);
         true
     }
 
@@ -478,6 +522,7 @@ impl SettingsStore {
         for (key, value) in updates {
             self.pending.insert((*key).to_owned(), value.clone());
         }
+        self.bump_field_revisions(updates.iter().map(|(key, _)| (*key).to_owned()));
         self.flush(now, write)
     }
 
@@ -495,6 +540,7 @@ impl SettingsStore {
         }
         // 立即到期等价于「满足去抖窗口」，仍由下一节拍的后台写盘接管。
         self.last_edit = Some(now.checked_sub(AUTO_SAVE_DELAY).unwrap_or(now));
+        self.bump_field_revisions(updates.iter().map(|(key, _)| (*key).to_owned()));
         true
     }
 
@@ -1070,12 +1116,10 @@ mod tests {
         assert_eq!(
             persisted,
             BTreeSet::from([
-                "agent_group_collapsed".to_owned(),
                 "declared_page_params".to_owned(),
-                "global_group_collapsed".to_owned(),
                 "selected_page".to_owned()
             ]),
-            "搜索、录制与普通输入等瞬态不得进入持久状态；折叠分组属于持久视图状态"
+            "搜索、录制、折叠分组与普通输入等瞬态不得进入持久状态"
         );
 
         let text = project_state.to_canonical_json().unwrap();
@@ -1200,24 +1244,91 @@ mod tests {
         );
     }
 
-    /// 折叠分组随 ViewState 持久化；旧记录缺字段默认展开。
+    /// 折叠分组是瞬态：DTO 不含折叠字段，旧记录带旧字段时忽略并恢复选中页。
     #[test]
-    fn collapsed_groups_round_trip_and_default_to_expanded() {
-        let state =
-            SettingsViewState::new(SettingsPageId::Appearance).with_collapsed_groups(true, false);
+    fn collapsed_groups_are_transient_and_legacy_fields_are_ignored() {
+        let state = SettingsViewState::new(SettingsPageId::Appearance);
         let encoded = serde_json::to_value(&state).expect("设置页状态必须可序列化");
-        let decoded: SettingsViewState =
-            serde_json::from_value(encoded).expect("设置页状态必须可恢复");
-        assert!(decoded.global_group_collapsed());
-        assert!(!decoded.agent_group_collapsed());
+        let object = encoded.as_object().unwrap();
+        assert!(!object.contains_key("global_group_collapsed"));
+        assert!(!object.contains_key("agent_group_collapsed"));
+        let mut legacy = encoded.clone();
+        legacy.as_object_mut().unwrap().insert(
+            "global_group_collapsed".to_owned(),
+            serde_json::Value::Bool(true),
+        );
+        let key = ViewKey::AppSettingsOverlay;
+        let value = decode_settings_view_state(&key, &legacy.to_string());
+        assert!(value.is_ok(), "旧记录携带折叠字段也必须可解码: {value:?}");
+    }
 
-        let mut legacy =
-            serde_json::to_value(SettingsViewState::new(SettingsPageId::Appearance)).unwrap();
-        let object = legacy.as_object_mut().unwrap();
-        object.remove("global_group_collapsed");
-        object.remove("agent_group_collapsed");
-        let decoded: SettingsViewState = serde_json::from_value(legacy).expect("旧记录必须可恢复");
-        assert!(!decoded.global_group_collapsed());
-        assert!(!decoded.agent_group_collapsed());
+    /// 导入采纳不得覆盖写盘期间的新编辑，也不得清除无关失败标记。
+    #[test]
+    fn import_adoption_preserves_concurrent_edits_and_failure_state() {
+        let mut current = store();
+        let t0 = Instant::now();
+        // 导入确认时基线：旧编辑已入队；随后写盘期间用户改为另一值。
+        assert!(current.set_auto("theme", Value::String("Nord".to_owned()), t0));
+        let baseline = [("theme", current.field_revision("theme"))];
+        assert!(current.set_auto("theme", Value::String("MintDark".to_owned()), t0));
+        // 另一字段写失败留下 persist_failed。
+        assert!(current.set_auto("font_size", Value::Number(18.0), t0));
+        let batch = current
+            .begin_save(t0 + AUTO_SAVE_DELAY)
+            .expect("待写批次必须到期");
+        current.finish_save(
+            &batch,
+            Err(io::Error::other("disk full")),
+            t0 + AUTO_SAVE_DELAY,
+        );
+        assert!(current.persist_failed());
+        let theme_revision = current.field_revision("theme");
+
+        current.adopt_imported_with_baseline(
+            &[("theme", Value::String("Nord".to_owned()))],
+            &baseline,
+        );
+
+        assert_eq!(
+            current.values().value("theme"),
+            Some("MintDark"),
+            "写盘期间的新编辑不得被导入值覆盖"
+        );
+        assert_eq!(
+            current.pending_len(),
+            2,
+            "theme 新编辑与 font_size 失败项都必须保留"
+        );
+        assert!(current.persist_failed(), "无关键失败不得因导入成功被清除");
+        assert!(current.field_revision("theme") > theme_revision);
+
+        // 无剩余待写时，导入成功可清除失败标记并清除同值待写项。
+        let mut clean = store();
+        assert!(clean.set_auto("theme", Value::String("Nord".to_owned()), t0));
+        clean.adopt_imported(&[("theme", Value::String("Nord".to_owned()))]);
+        assert_eq!(clean.pending_len(), 0);
+        assert!(!clean.persist_failed());
+        assert_eq!(clean.values().value("theme"), Some("Nord"));
+    }
+
+    /// 任意字段入口更新都会推进该字段修订号；无关字段不联动。
+    #[test]
+    fn field_revisions_track_each_intent_change() {
+        let mut store = store();
+        let t0 = Instant::now();
+        let initial = store.field_revision("shell");
+        assert!(store.set_auto("theme", Value::String("Nord".to_owned()), t0));
+        assert_eq!(store.field_revision("shell"), initial);
+        assert!(store.set_auto("shell", Value::String("C:/fake-pwsh.exe".to_owned()), t0));
+        let after_set = store.field_revision("shell");
+        assert!(after_set > initial);
+        assert!(store.clear_auto("shell", t0));
+        assert!(store.field_revision("shell") > after_set);
+        let before_import = store.field_revision("shell");
+        store.adopt_imported(&[("shell", Value::String("C:/imported.exe".to_owned()))]);
+        assert!(store.field_revision("shell") > before_import);
+        let before_queue = store.field_revision("shell");
+        assert!(store.queue_explicit(&[("shell", Value::String("C:/queued.exe".to_owned()))], t0));
+        assert!(store.field_revision("shell") > before_queue);
     }
 }

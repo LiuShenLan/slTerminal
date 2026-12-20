@@ -23,7 +23,7 @@ pub(super) fn render_unfinished_panel(
     cx: &Context<'_, SettingsView>,
 ) -> Option<AnyElement> {
     let root_entity = root.upgrade()?;
-    let (rows, damaged, pending_hooks) = {
+    let (rows, damaged, pending_hooks, hook_applying) = {
         let root = root_entity.read(cx);
         (
             root.close_failure_rows(),
@@ -31,6 +31,10 @@ pub(super) fn render_unfinished_panel(
             root.agent_hook_uninstall_pending
                 .iter()
                 .copied()
+                .collect::<Vec<_>>(),
+            root.agent_hook_uninstall_pending
+                .iter()
+                .map(|hook| root.agent_hook_applying.contains(hook))
                 .collect::<Vec<_>>(),
         )
     };
@@ -81,6 +85,7 @@ pub(super) fn render_unfinished_panel(
                     .child(hook_uninstall_retry_button(
                         &root_entity.downgrade(),
                         hook,
+                        hook_applying.get(index).copied().unwrap_or(false),
                         index,
                         cx,
                     )),
@@ -166,6 +171,7 @@ pub(super) fn render_unfinished_panel(
 fn hook_uninstall_retry_button(
     root: &WeakEntity<AppRoot>,
     hook: slterm_settings::AgentHook,
+    applying: bool,
     index: usize,
     cx: &Context<'_, SettingsView>,
 ) -> AnyElement {
@@ -183,8 +189,12 @@ fn hook_uninstall_retry_button(
         .border_1()
         .border_color(cx.theme().border)
         .text_sm()
-        .cursor_pointer()
-        .hover(|button| button.bg(cx.theme().list_hover))
+        .when(applying, |button| button.opacity(0.45))
+        .when(!applying, |button| {
+            button
+                .cursor_pointer()
+                .hover(|button| button.bg(cx.theme().list_hover))
+        })
         .on_mouse_down(
             MouseButton::Left,
             cx.listener(move |view, _, _window, cx| {
@@ -192,6 +202,12 @@ fn hook_uninstall_retry_button(
                 let Some(root) = root.upgrade() else {
                     return;
                 };
+                if applying {
+                    root.update(cx, |_, cx| {
+                        super::events::notify_file_operation_busy(cx);
+                    });
+                    return;
+                }
                 root.update(cx, |root, cx| root.retry_agent_hook_uninstall(hook, cx));
                 cx.notify();
             }),
@@ -386,4 +402,20 @@ fn cancel_button(
         )
         .child(language.text(Message::SettingsUnfinishedResetCancel))
         .into_any_element()
+}
+
+impl AppRoot {
+    /// 停用成功或用户恢复启用：卸载待完成事实随真实状态消失。
+    pub(in crate::app_shell::app_root) fn resolve_hook_uninstall_pending(
+        &mut self,
+        hook: slterm_settings::AgentHook,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if self.agent_hook_uninstall_pending.remove(&hook)
+            && self.agent_hook_uninstall_pending.is_empty()
+        {
+            super::events::clear_hook_uninstall_taskbar();
+        }
+        let _ = cx;
+    }
 }

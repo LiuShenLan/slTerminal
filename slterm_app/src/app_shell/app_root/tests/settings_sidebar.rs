@@ -126,3 +126,62 @@ fn application_page_sidebar_panel_restores_removed_entries(cx: &mut TestAppConte
         );
     });
 }
+
+/// 关闭闸门期间点击设置页活动栏命令：失败必须投递可见通知且零副作用。
+#[gpui::test]
+fn settings_sidebar_pointer_command_failure_shows_in_app_notice(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
+    let mut store = WorkspaceDatabase::open(&paths).unwrap();
+    let mut sidebar = slterm_sidebar::SidebarState::default();
+    sidebar.set_button_hidden(SideViewId::AgentHistory, true);
+    store.save_sidebar_state(&sidebar).unwrap();
+    drop(store);
+    let persistence = AppRootPersistence::load(&paths, None);
+    let (root, mut window, _) = open_root_with_persistence(cx, persistence);
+    draw_frame(&mut window);
+    let button = window.debug_bounds("app-root-settings-button").unwrap();
+    window.simulate_click(button.center(), Modifiers::default());
+    draw_frame(&mut window);
+    let view = root.read_with(cx, |root, _| {
+        root.settings_overlay
+            .as_ref()
+            .expect("设置浮层必须打开")
+            .view
+            .clone()
+    });
+    view.update(cx, |view, cx| {
+        view.select_page_for_test(SettingsPageId::Application, cx)
+    });
+    draw_frame(&mut window);
+    let page = window.debug_bounds("settings-page-content").unwrap();
+    window.simulate_event(gpui::ScrollWheelEvent {
+        position: page.center(),
+        delta: gpui::ScrollDelta::Pixels(gpui::point(gpui::px(0.0), gpui::px(-2000.0))),
+        modifiers: Modifiers::default(),
+        touch_phase: gpui::TouchPhase::Moved,
+    });
+    draw_frame(&mut window);
+    let restore = window
+        .debug_bounds("settings-sidebar-command.restore-hidden-side-buttons")
+        .expect("恢复按钮必须渲染");
+    let _ = crate::notify::drain_in_app_notices();
+    root.update(cx, |root, _| root.close_in_progress = true);
+    window.simulate_click(restore.center(), Modifiers::default());
+    draw_frame(&mut window);
+    let notices = crate::notify::drain_in_app_notices();
+    root.update(cx, |root, _| root.close_in_progress = false);
+    assert!(
+        !notices.is_empty(),
+        "关闭闸门拒绝的侧栏命令必须以应用内通知显形"
+    );
+    root.read_with(cx, |root, _| {
+        assert!(
+            root.side_views
+                .state()
+                .hidden_buttons()
+                .contains(&SideViewId::AgentHistory),
+            "失败命令不得改变活动栏组织状态"
+        );
+    });
+}

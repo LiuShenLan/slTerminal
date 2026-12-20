@@ -600,6 +600,9 @@ impl AppRoot {
         force_apply: bool,
         cx: &mut Context<'_, Self>,
     ) {
+        if self.agent_hook_applying.contains(&hook) {
+            return;
+        }
         let restore_enabled = self
             .settings
             .values()
@@ -612,6 +615,10 @@ impl AppRoot {
             )
         {
             return;
+        }
+        // 重新启用意图立即收敛旧停用待完成事实；停用意图保留到真实回执。
+        if enabled {
+            self.resolve_hook_uninstall_pending(hook, cx);
         }
         // 同一 agent 的新开关意图取代其尚未确认的旧确认面。
         self.agent_hook_confirmations
@@ -686,6 +693,11 @@ impl AppRoot {
             }
             Ok(ApplyOutcome::NeedsConfirmation(commands)) => {
                 self.agent_hooks_error = false;
+                if enabled {
+                    self.resolve_hook_uninstall_pending(hook, cx);
+                } else if self.agent_hook_uninstall_pending.insert(hook) {
+                    super::events::raise_hook_uninstall_taskbar();
+                }
                 self.agent_hook_confirmations
                     .retain(|confirmation| confirmation.hook != hook);
                 self.agent_hook_confirmations.push(AgentHookConfirmation {
@@ -701,7 +713,9 @@ impl AppRoot {
                 self.agent_hook_confirmations
                     .retain(|confirmation| confirmation.hook != hook);
                 // 停用失败：开关保持关（用户意图），磁盘仍安装，事实进入未完成操作。
-                if !enabled && self.agent_hook_uninstall_pending.insert(hook) {
+                if enabled {
+                    self.resolve_hook_uninstall_pending(hook, cx);
+                } else if self.agent_hook_uninstall_pending.insert(hook) {
                     super::events::raise_hook_uninstall_taskbar();
                 }
                 // 失败后重新探测，状态行与磁盘事实保持一致。
@@ -768,27 +782,20 @@ impl AppRoot {
             Ok(state) => {
                 self.agent_hooks_error = false;
                 self.agent_hook_apply_failures.remove(&hook);
+                self.resolve_hook_uninstall_pending(hook, cx);
                 self.record_hook_commit_state(hook, state);
                 self.request_agent_hooks_inspect(cx);
                 self.refresh_user_hooks_after_install(cx);
             }
             Err(failure) => {
+                // 确认通道只用于重新启用：设置值为启用，不再保留停用待完成事实。
+                self.resolve_hook_uninstall_pending(hook, cx);
                 self.agent_hook_apply_failures.insert(hook, failure);
                 self.request_agent_hooks_inspect(cx);
             }
         }
         self.reload_settings_snapshot(cx);
         cx.notify();
-    }
-
-    /// 停用成功或用户恢复启用：卸载待完成事实随真实状态消失。
-    fn resolve_hook_uninstall_pending(&mut self, hook: AgentHook, cx: &mut Context<'_, Self>) {
-        if self.agent_hook_uninstall_pending.remove(&hook)
-            && self.agent_hook_uninstall_pending.is_empty()
-        {
-            super::events::clear_hook_uninstall_taskbar();
-        }
-        let _ = cx;
     }
 
     /// 行内重试：按当前设置意图强制重走同一安装/卸载链。

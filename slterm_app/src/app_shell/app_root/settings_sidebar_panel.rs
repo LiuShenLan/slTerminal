@@ -69,7 +69,7 @@ pub(super) fn render_sidebar_panel(
                         if let Err(error) = root.update(cx, |root, cx| {
                             root.execute_command(
                                 command,
-                                CommandSource::Application,
+                                CommandSource::Pointer,
                                 CommandTarget::SideButton(SideViewId::Nav),
                                 None,
                                 window,

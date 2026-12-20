@@ -1751,3 +1751,166 @@ fn agent_hooks_cleanup_failure_offers_cleanup_only_retry(cx: &mut TestAppContext
         "清理成功后提示必须消失"
     );
 }
+
+/// 字段被重置或他处更新后，迟到的路径检查回执不得覆盖最新意图。
+#[gpui::test]
+fn stale_path_check_cannot_overwrite_newer_field_intent(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let startup = temp.path().join("startup");
+    let newer = temp.path().join("newer");
+    std::fs::create_dir(&startup).unwrap();
+    std::fs::create_dir(&newer).unwrap();
+    let startup_text = startup.to_string_lossy().into_owned();
+    let newer_text = newer.to_string_lossy().into_owned();
+
+    let (root, mut window, _state) = open_root(cx);
+    focus_workspace(&root, &mut window);
+    open_settings(&mut window);
+    draw_frame(&mut window);
+    let view = root.read_with(cx, |root, _| {
+        root.settings_overlay
+            .as_ref()
+            .expect("浮层必须存在")
+            .view
+            .clone()
+    });
+    window.update(|_, cx| {
+        view.update(cx, |view, cx| {
+            view.commit_text_for_test("startup_directory", &startup_text, cx);
+        });
+    });
+    // 后台检查尚在途时经另一入口写入更新值，推进字段修订号。
+    root.update(cx, |root, cx| {
+        root.apply_settings_field("startup_directory", Value::String(newer_text.clone()), cx);
+    });
+    for _ in 0..30 {
+        draw_frame(&mut window);
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    root.read_with(cx, |root, _| {
+        let value = SettingsRegistry::new()
+            .recover(root.settings.values(), "startup_directory")
+            .and_then(|recovery| recovery.value);
+        assert_eq!(
+            value,
+            Some(Value::String(newer_text.clone())),
+            "迟到路径检查不得覆盖更新的字段意图"
+        );
+    });
+}
+
+/// 模态关闭失败（还焦失败）必须保留已取出的设置对话框与焦点注册。
+#[gpui::test]
+fn settings_dialog_close_failure_keeps_dialog_and_registration(cx: &mut TestAppContext) {
+    let (root, mut window, _state) = open_root(cx);
+    let open_backup =
+        window.update(|window, cx| root.update(cx, |root, cx| root.open_backup_dialog(window, cx)));
+    assert!(open_backup.is_ok());
+    root.update(cx, |root, _| {
+        root.focus_manager.fail_next_request_focus_for_test();
+    });
+    let failed = window
+        .update(|window, cx| root.update(cx, |root, cx| root.close_backup_dialog(window, cx)));
+    assert!(failed.is_err(), "还焦失败必须上抛关闭错误");
+    root.read_with(cx, |root, _| {
+        assert!(
+            root.backup_dialog.is_some(),
+            "关闭失败不得丢失备份对话框状态"
+        );
+    });
+    let closed = window
+        .update(|window, cx| root.update(cx, |root, cx| root.close_backup_dialog(window, cx)));
+    assert!(closed.is_ok());
+    root.read_with(cx, |root, _| assert!(root.backup_dialog.is_none()));
+
+    // 清理/诊断/套餐对话框共用同一关闭回滚语义。
+    let open_cleanup = window
+        .update(|window, cx| root.update(cx, |root, cx| root.open_cleanup_dialog(window, cx)));
+    assert!(open_cleanup.is_ok());
+    root.update(cx, |root, _| {
+        root.focus_manager.fail_next_request_focus_for_test();
+    });
+    let failed = window
+        .update(|window, cx| root.update(cx, |root, cx| root.close_cleanup_dialog(window, cx)));
+    assert!(failed.is_err());
+    root.read_with(cx, |root, _| assert!(root.cleanup_dialog.is_some()));
+    window
+        .update(|window, cx| root.update(cx, |root, cx| root.close_cleanup_dialog(window, cx)))
+        .unwrap();
+
+    let open_diag = window
+        .update(|window, cx| root.update(cx, |root, cx| root.open_diagnostics_dialog(window, cx)));
+    assert!(open_diag.is_ok());
+    root.update(cx, |root, _| {
+        root.focus_manager.fail_next_request_focus_for_test();
+    });
+    let failed = window
+        .update(|window, cx| root.update(cx, |root, cx| root.close_diagnostics_dialog(window, cx)));
+    assert!(failed.is_err());
+    root.read_with(cx, |root, _| assert!(root.diagnostics_dialog.is_some()));
+    window
+        .update(|window, cx| root.update(cx, |root, cx| root.close_diagnostics_dialog(window, cx)))
+        .unwrap();
+
+    let open_plan = window
+        .update(|window, cx| root.update(cx, |root, cx| root.open_plan_balance_dialog(window, cx)));
+    assert!(open_plan.is_ok());
+    root.update(cx, |root, _| {
+        root.focus_manager.fail_next_request_focus_for_test();
+    });
+    let failed = window.update(|window, cx| {
+        root.update(cx, |root, cx| root.close_plan_balance_dialog(window, cx))
+    });
+    assert!(failed.is_err());
+    root.read_with(cx, |root, _| assert!(root.plan_balance_dialog.is_some()));
+    window
+        .update(|window, cx| root.update(cx, |root, cx| root.close_plan_balance_dialog(window, cx)))
+        .unwrap();
+}
+
+/// 关闭重开备份对话框后，旧实例的回执不得写入新实例状态。
+#[gpui::test]
+fn stale_backup_dialog_callback_is_ignored_after_reopen(cx: &mut TestAppContext) {
+    let (root, mut window, _state) = open_root(cx);
+    window
+        .update(|window, cx| root.update(cx, |root, cx| root.open_backup_dialog(window, cx)))
+        .unwrap();
+    let old_generation = root.read_with(cx, |root, _| {
+        root.backup_dialog_generation_for_test()
+            .expect("备份对话框必须存在")
+    });
+    window
+        .update(|window, cx| root.update(cx, |root, cx| root.close_backup_dialog(window, cx)))
+        .unwrap();
+    window
+        .update(|window, cx| root.update(cx, |root, cx| root.open_backup_dialog(window, cx)))
+        .unwrap();
+    let new_generation = root.read_with(cx, |root, _| {
+        root.backup_dialog_generation_for_test()
+            .expect("重建后备份对话框必须存在")
+    });
+    assert_ne!(old_generation, new_generation);
+
+    window.update(|window, cx| {
+        root.update(cx, |root, cx| {
+            root.finish_restore_pick_for_test(old_generation, window, cx);
+        });
+    });
+    root.read_with(cx, |root, _| {
+        assert!(
+            !root.backup_dialog_has_passphrase_phase_for_test(),
+            "旧实例回执不得写入新对话框"
+        );
+    });
+    window.update(|window, cx| {
+        root.update(cx, |root, cx| {
+            root.finish_restore_pick_for_test(new_generation, window, cx);
+        });
+    });
+    root.read_with(cx, |root, _| {
+        assert!(
+            root.backup_dialog_has_passphrase_phase_for_test(),
+            "当前实例回执必须正常结算"
+        );
+    });
+}

@@ -785,6 +785,8 @@ pub(crate) struct AppRoot {
     hooks_editor: hooks_page::HooksEditorState,
     /// 草稿文本同步代次：载入/保存/丢弃后自增，驱动编辑器回填。
     hooks_generation: u64,
+    /// 设置模态对话框实例代次：关闭重开后旧异步回执据此丢弃。
+    settings_dialog_generation: u64,
     #[cfg(test)]
     hooks_claude_dir_for_test: Option<std::path::PathBuf>,
     launcher: Box<dyn TerminalPanelLauncher>,
@@ -792,6 +794,10 @@ pub(crate) struct AppRoot {
     shell: CanonicalPath,
     /// 已应用的默认 Shell 设置值；变更时才重新解析探测链。
     resolved_shell_setting: Option<String>,
+    /// 默认 Shell 热解析的目标代次与合并位：最新设置值驱动探测，旧回执丢弃。
+    shell_resolve_desired: Option<Option<String>>,
+    shell_resolve_generation: u64,
+    shell_resolve_failed_generation: Option<u64>,
 }
 
 #[cfg(all(test, feature = "gpui-test-support"))]
@@ -918,6 +924,11 @@ impl AppRoot {
 }
 
 impl AppRoot {
+    pub(super) fn next_settings_dialog_generation(&mut self) -> u64 {
+        self.settings_dialog_generation = self.settings_dialog_generation.wrapping_add(1);
+        self.settings_dialog_generation
+    }
+
     pub(crate) fn new(
         panel_ids: PanelIdAllocator,
         shell: CanonicalPath,
@@ -1110,19 +1121,27 @@ impl AppRoot {
                     return;
                 };
                 let keystroke = event.keystroke.clone();
+                let owner_id = owner.entity_id();
                 let handled = owner
                     .update(cx, |view, cx| {
+                        if !view.shortcut_capture_allowed(owner_id, cx) {
+                            return false;
+                        }
                         view.record_shortcut_keystroke(keystroke, cx);
+                        true
                     })
-                    .is_ok();
+                    .unwrap_or(false);
                 if handled {
                     cx.stop_propagation();
                 } else {
-                    // 视图已销毁：恢复普通派发，不留下全局录制闸门
+                    // 视图已销毁或宿主不可见：恢复普通派发，不留下全局录制闸门
                     cx.set_global(keybind_config::KeybindRecording::default());
                 }
             }),
             resolved_shell_setting: None,
+            shell_resolve_desired: None,
+            shell_resolve_generation: 0,
+            shell_resolve_failed_generation: None,
             machine_key: crate::platform::machine::machine_key(),
             update_install: None,
             update_install_resume: None,
@@ -1359,6 +1378,7 @@ impl AppRoot {
             agent_hook_cleanup_for_test: None,
             hooks_editor: hooks_page::HooksEditorState::default(),
             hooks_generation: 0,
+            settings_dialog_generation: 0,
             #[cfg(test)]
             hooks_claude_dir_for_test: None,
             launcher,

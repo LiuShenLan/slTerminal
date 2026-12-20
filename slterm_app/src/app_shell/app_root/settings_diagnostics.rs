@@ -17,6 +17,7 @@ use super::task_service::{CancellationToken, TaskId};
 use crate::i18n::Message;
 
 pub(super) struct DiagnosticsDialog {
+    generation: u64,
     include_full_paths: bool,
     busy: bool,
     error: Option<Message>,
@@ -53,7 +54,9 @@ impl AppRoot {
             let _ = self.focus_manager.unregister(registration.token());
             return Err(error.into());
         }
+        let generation = self.next_settings_dialog_generation();
         self.diagnostics_dialog = Some(DiagnosticsDialog {
+            generation,
             include_full_paths: false,
             busy: false,
             error: None,
@@ -72,11 +75,27 @@ impl AppRoot {
         let Some(dialog) = self.diagnostics_dialog.take() else {
             return Ok(());
         };
-        let close = self.focus_manager.close_modal(window, cx);
-        let unregister = self.focus_manager.unregister(dialog.registration.token());
+        if let Err(error) = self.focus_manager.close_modal(window, cx) {
+            self.diagnostics_dialog = Some(dialog);
+            cx.notify();
+            return Err(error.into());
+        }
+        if let Err(error) = self.focus_manager.unregister(dialog.registration.token()) {
+            let token = dialog.registration.token();
+            let _ = self.focus_manager.open_modal(
+                self.focus_manager.workspace_token(),
+                self.focus_manager.workspace_token(),
+                token,
+                window,
+                cx,
+            );
+            self.diagnostics_dialog = Some(dialog);
+            cx.notify();
+            return Err(error.into());
+        }
+        self.tasks.cancel(TaskId::DiagnosticsExport);
+        self.tasks.cancel(TaskId::DiagnosticsCopy);
         cx.notify();
-        close?;
-        unregister?;
         Ok(())
     }
 
@@ -153,6 +172,7 @@ impl AppRoot {
         if self.ensure_not_closing().is_err() {
             return;
         }
+        let generation = dialog.generation;
         let include_full_paths = dialog.include_full_paths;
         let facts = self.diagnostic_facts();
         let full_paths = if include_full_paths {
@@ -170,39 +190,50 @@ impl AppRoot {
             dialog.error = None;
         }
         cx.notify();
-        let registration = self
-            .tasks
-            .register_with(task, CancellationToken::new(), move || {
-                let written = executor.spawn(async move {
-                    let mut report = crate::diagnostics::DiagnosticReport::new(
-                        crate::diagnostics::DiagnosticSnapshot::current(facts),
-                    );
-                    report.collect_app_log(&crate::logging::current_log_path(), 200);
-                    if include_full_paths {
-                        report = report.with_full_paths(full_paths);
-                    }
-                    let Some(target) = windows
-                        .pick_save_target(owner, std::path::Path::new("diagnostics.json"))
-                        .map_err(|error| format!("选择诊断目标失败: {error}"))?
-                    else {
-                        return Ok::<bool, String>(false);
-                    };
-                    crate::atomic_file::write(&target, report.to_json().as_bytes())
-                        .map_err(|error| format!("写入诊断文件失败: {error}"))?;
-                    Ok(true)
-                });
-                cx.spawn(async move |this, cx| {
-                    let result = written.await;
-                    let _ = window_handle.update(cx, |_, window, cx| {
-                        let _ = this.update(cx, |root, cx| {
-                            root.tasks.complete(task);
-                            root.finish_export_diagnostics(result, window, cx);
-                        });
-                    });
-                })
+        let future = {
+            let written = executor.spawn(async move {
+                let mut report = crate::diagnostics::DiagnosticReport::new(
+                    crate::diagnostics::DiagnosticSnapshot::current(facts),
+                );
+                report.collect_app_log(&crate::logging::current_log_path(), 200);
+                if include_full_paths {
+                    report = report.with_full_paths(full_paths);
+                }
+                let Some(target) = windows
+                    .pick_save_target(owner, std::path::Path::new("diagnostics.json"))
+                    .map_err(|error| format!("选择诊断目标失败: {error}"))?
+                else {
+                    return Ok::<bool, String>(false);
+                };
+                crate::atomic_file::write(&target, report.to_json().as_bytes())
+                    .map_err(|error| format!("写入诊断文件失败: {error}"))?;
+                Ok(true)
             });
+            cx.spawn(async move |this, cx| {
+                let result = written.await;
+                let _ = window_handle.update(cx, |_, window, cx| {
+                    let _ = this.update(cx, |root, cx| {
+                        if !root
+                            .diagnostics_dialog
+                            .as_ref()
+                            .is_some_and(|dialog| dialog.generation == generation)
+                        {
+                            return;
+                        }
+                        root.tasks.complete(task);
+                        root.finish_export_diagnostics(generation, result, window, cx);
+                    });
+                });
+            })
+        };
+        let registration = self.tasks.register(task, CancellationToken::new(), future);
         if registration.is_err() {
             log::debug!("诊断导出任务未登记");
+            if let Some(dialog) = self.diagnostics_dialog.as_mut() {
+                dialog.busy = false;
+                dialog.error = Some(Message::DiagnosticsFailed);
+                cx.notify();
+            }
         }
     }
 
@@ -221,6 +252,7 @@ impl AppRoot {
         if self.ensure_not_closing().is_err() {
             return;
         }
+        let generation = dialog.generation;
         let include_full_paths = dialog.include_full_paths;
         let facts = self.diagnostic_facts();
         let full_paths = if include_full_paths {
@@ -236,41 +268,53 @@ impl AppRoot {
             dialog.error = None;
         }
         cx.notify();
-        let registration = self
-            .tasks
-            .register_with(task, CancellationToken::new(), move || {
-                let generated = executor.spawn(async move {
-                    let mut report = crate::diagnostics::DiagnosticReport::new(
-                        crate::diagnostics::DiagnosticSnapshot::current(facts),
-                    );
-                    report.collect_app_log(&crate::logging::current_log_path(), 200);
-                    if include_full_paths {
-                        report = report.with_full_paths(full_paths);
-                    }
-                    report.to_json()
-                });
-                cx.spawn(async move |this, cx| {
-                    let generated = generated.await;
-                    let _ = window_handle.update(cx, |_, _, cx| {
-                        let _ = this.update(cx, |root, cx| {
-                            root.tasks.complete(task);
-                            if let Some(dialog) = root.diagnostics_dialog.as_mut() {
-                                dialog.busy = false;
-                            }
-                            cx.write_to_clipboard(gpui::ClipboardItem::new_string(generated));
-                            super::events::notify_diagnostics_copied(cx);
-                            cx.notify();
-                        });
-                    });
-                })
+        let future = {
+            let generated = executor.spawn(async move {
+                let mut report = crate::diagnostics::DiagnosticReport::new(
+                    crate::diagnostics::DiagnosticSnapshot::current(facts),
+                );
+                report.collect_app_log(&crate::logging::current_log_path(), 200);
+                if include_full_paths {
+                    report = report.with_full_paths(full_paths);
+                }
+                report.to_json()
             });
+            cx.spawn(async move |this, cx| {
+                let generated = generated.await;
+                let _ = window_handle.update(cx, |_, _, cx| {
+                    let _ = this.update(cx, |root, cx| {
+                        if !root
+                            .diagnostics_dialog
+                            .as_ref()
+                            .is_some_and(|dialog| dialog.generation == generation)
+                        {
+                            return;
+                        }
+                        root.tasks.complete(task);
+                        if let Some(dialog) = root.diagnostics_dialog.as_mut() {
+                            dialog.busy = false;
+                        }
+                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(generated));
+                        super::events::notify_diagnostics_copied(cx);
+                        cx.notify();
+                    });
+                });
+            })
+        };
+        let registration = self.tasks.register(task, CancellationToken::new(), future);
         if registration.is_err() {
             log::debug!("诊断复制任务未登记");
+            if let Some(dialog) = self.diagnostics_dialog.as_mut() {
+                dialog.busy = false;
+                dialog.error = Some(Message::DiagnosticsFailed);
+                cx.notify();
+            }
         }
     }
 
     fn finish_export_diagnostics(
         &mut self,
+        generation: u64,
         result: Result<bool, String>,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
@@ -281,6 +325,9 @@ impl AppRoot {
         let Some(dialog) = self.diagnostics_dialog.as_mut() else {
             return;
         };
+        if dialog.generation != generation {
+            return;
+        }
         dialog.busy = false;
         match result {
             Ok(true) => {

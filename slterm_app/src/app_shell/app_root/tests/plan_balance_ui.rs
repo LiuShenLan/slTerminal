@@ -726,3 +726,79 @@ fn plan_balance_stale_is_visible_from_the_settings_page(cx: &mut TestAppContext)
         "设置页必须消费同一过期视图"
     );
 }
+
+/// 旧 fetch 在途时保存新凭据：新代次查询不得因任务身份重复被丢弃。
+#[gpui::test]
+fn saving_token_while_fetch_in_flight_runs_new_generation(cx: &mut TestAppContext) {
+    use crate::app_shell::app_root::task_service::TaskId;
+
+    let store = Arc::new(MemoryCredentialStore::default());
+    let target = PlanBalanceSource::DeepSeek.credential_target(std::path::Path::new(""));
+    store.store(&target, b"sk-test-plan-token").unwrap();
+    let fetched = Arc::new(Mutex::new(0usize));
+    let observed = Arc::clone(&fetched);
+    let (root, mut window, _state) = open_root(cx);
+    root.update(cx, |root, _| {
+        root.set_plan_balance_store_for_test(store.clone());
+        root.set_plan_balance_fetch_for_test(Arc::new(move |_| {
+            *observed.lock().unwrap() += 1;
+            Ok(PlanBalanceInfo {
+                frozen: false,
+                amount: Some(AmountInfo {
+                    value: "2.00".to_owned(),
+                    currency: "CNY".to_owned(),
+                }),
+                windows: None,
+            })
+        }));
+    });
+    root.update(cx, |root, cx| {
+        root.restart_plan_balance_runtime_for_test(cx)
+    });
+    wait_until(&root, &mut window, cx, |root| {
+        root.plan_balance_configured(PlanBalanceSource::DeepSeek)
+    });
+    open_plan_balance(&root, &mut window);
+    root.update(cx, |root, cx| {
+        root.force_plan_balance_inflight_for_test(PlanBalanceSource::DeepSeek, cx);
+    });
+
+    // 旧 fetch 在途时保存新凭据：新代次令牌被保留等待旧任务结束补投。
+    window.update(|window, cx| {
+        root.update(cx, |root, cx| {
+            root.set_plan_balance_token_for_test("sk-test-plan-token-2", window, cx);
+        });
+    });
+    let save = window.debug_bounds("plan-balance-save-token").unwrap();
+    window.simulate_click(save.center(), Modifiers::default());
+    wait_until(&root, &mut window, cx, |root| {
+        !root.tasks.is_registered(TaskId::PlanBalanceTokenSave)
+            && store
+                .load(&target)
+                .unwrap()
+                .is_some_and(|secret| secret.as_bytes() == b"sk-test-plan-token-2")
+    });
+    assert_eq!(
+        *fetched.lock().unwrap(),
+        0,
+        "旧任务占用身份期间不得发起新请求"
+    );
+
+    root.update(cx, |root, cx| {
+        root.finish_forced_plan_balance_inflight_for_test(PlanBalanceSource::DeepSeek, cx);
+    });
+    wait_until(&root, &mut window, cx, |root| {
+        root.plan_balance_view(PlanBalanceSource::DeepSeek)
+            .is_some_and(|view| {
+                view.result
+                    .and_then(|info| info.amount)
+                    .is_some_and(|amount| amount.value == "2.00")
+                    && !view.loading
+            })
+    });
+    assert_eq!(
+        *fetched.lock().unwrap(),
+        1,
+        "旧任务结束后必须补投新代次查询"
+    );
+}

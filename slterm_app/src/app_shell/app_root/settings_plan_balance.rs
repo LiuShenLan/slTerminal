@@ -38,6 +38,10 @@ pub(super) struct PlanBalanceRuntime {
     local_root: std::path::PathBuf,
     configured: [bool; 2],
     configured_refresh_pending: bool,
+    /// 同一来源查询任务仍在途时保存的最新令牌；旧任务结束后补投。
+    pending_fetch: [Option<FetchToken>; 2],
+    #[cfg(all(test, feature = "gpui-test-support"))]
+    forced_inflight_for_test: [Option<FetchToken>; 2],
     clock: Arc<dyn Clock>,
     _subscription: crate::background_tasks::TaskSubscription,
 }
@@ -47,6 +51,7 @@ pub(crate) type PlanBalanceFetchHook =
     Arc<dyn Fn(PlanBalanceSource) -> Result<PlanBalanceInfo, PlanBalanceError> + Send + Sync>;
 
 pub(super) struct PlanBalanceDialog {
+    generation: u64,
     selected: PlanBalanceSource,
     token: Entity<InputState>,
     busy: bool,
@@ -140,6 +145,9 @@ impl AppRoot {
             local_root,
             configured: [false; 2],
             configured_refresh_pending: false,
+            pending_fetch: [None, None],
+            #[cfg(all(test, feature = "gpui-test-support"))]
+            forced_inflight_for_test: [None, None],
             _subscription: subscription,
         });
         self.refresh_plan_balance_configured(cx);
@@ -239,30 +247,34 @@ impl AppRoot {
         let fetch_override = self.plan_balance_fetch_for_test.clone();
         #[cfg(not(all(test, feature = "gpui-test-support")))]
         let fetch_override: Option<PlanBalanceFetchHook> = None;
-        let clock = self
-            .plan_balance
-            .as_ref()
-            .map(|runtime| runtime.clock.clone());
-        let fetched = cx.background_spawn(async move {
-            match fetch_override {
-                Some(fetch) => fetch(source),
-                None => PlanBalanceClient::new(credentials).fetch(source),
-            }
-        });
+        let clock = runtime.clock.clone();
         let id = TaskId::PlanBalanceFetch(source);
-        let task = cx.spawn(async move |this, cx| {
-            let result = fetched.await;
-            let now = clock.map_or_else(SystemTime::now, |clock| clock.now());
-            let _ = this.update(cx, |root, cx| {
-                root.tasks.complete(id);
-                if let Some(runtime) = root.plan_balance.as_mut() {
-                    runtime.service.complete(token, result, now);
+        let registration = self.tasks.register_with(id, CancellationToken::new(), || {
+            let fetched = cx.background_spawn(async move {
+                match fetch_override {
+                    Some(fetch) => fetch(source),
+                    None => PlanBalanceClient::new(credentials).fetch(source),
                 }
-                cx.notify();
             });
+            cx.spawn(async move |this, cx| {
+                let result = fetched.await;
+                let now = clock.now();
+                let _ = this.update(cx, |root, cx| {
+                    root.tasks.complete(id);
+                    root.finish_plan_balance_fetch(source, token, result, now, cx);
+                    cx.notify();
+                });
+            })
         });
-        if let Err(error) = self.tasks.register(id, CancellationToken::new(), task) {
-            log::debug!("套餐查询任务登记跳过: {error:?}");
+        if let Err(error) = registration {
+            // 旧代次任务仍占同名身份：保留最新令牌，旧任务结束补投；
+            // 若旧任务已不再对应在途代次则直接丢弃，避免服务停在伪 in_flight。
+            log::debug!("套餐查询任务登记延后: {error:?}");
+            if let Some(runtime) = self.plan_balance.as_mut()
+                && runtime.service.is_current_in_flight(token)
+            {
+                runtime.pending_fetch[source.index()] = Some(token);
+            }
         }
     }
 
@@ -353,7 +365,9 @@ impl AppRoot {
             state.set_masked(true, window, cx);
             state
         });
+        let generation = self.next_settings_dialog_generation();
         self.plan_balance_dialog = Some(PlanBalanceDialog {
+            generation,
             selected: PlanBalanceSource::DeepSeek,
             token,
             busy: false,
@@ -375,11 +389,25 @@ impl AppRoot {
         let Some(dialog) = self.plan_balance_dialog.take() else {
             return Ok(());
         };
-        let close = self.focus_manager.close_modal(window, cx);
-        let unregister = self.focus_manager.unregister(dialog.registration.token());
+        if let Err(error) = self.focus_manager.close_modal(window, cx) {
+            self.plan_balance_dialog = Some(dialog);
+            cx.notify();
+            return Err(error.into());
+        }
+        if let Err(error) = self.focus_manager.unregister(dialog.registration.token()) {
+            let token = dialog.registration.token();
+            let _ = self.focus_manager.open_modal(
+                self.focus_manager.workspace_token(),
+                self.focus_manager.workspace_token(),
+                token,
+                window,
+                cx,
+            );
+            self.plan_balance_dialog = Some(dialog);
+            cx.notify();
+            return Err(error.into());
+        }
         cx.notify();
-        close?;
-        unregister?;
         Ok(())
     }
 
@@ -410,6 +438,7 @@ impl AppRoot {
         if dialog.busy {
             return;
         }
+        let generation = dialog.generation;
         let source = dialog.selected;
         let secret = {
             let value = dialog.token.read(cx).value();
@@ -437,28 +466,31 @@ impl AppRoot {
             dialog.notice = None;
         }
         cx.notify();
-        let registration = self
-            .tasks
-            .register_with(task, CancellationToken::new(), move || {
-                let saved = executor.spawn(async move {
-                    store
-                        .store(&target, secret.as_bytes())
-                        .map_err(|error| error.to_string())
-                });
-                cx.spawn(async move |this, cx| {
-                    let result = saved.await;
-                    let _ = window_handle.update(cx, |_, window, cx| {
-                        let _ = this.update(cx, |root, cx| {
-                            root.tasks.complete(task);
-                            root.finish_plan_balance_credential(source, result, true, window, cx);
-                        });
-                    });
-                })
+        let future = {
+            let saved = executor.spawn(async move {
+                store
+                    .store(&target, secret.as_bytes())
+                    .map_err(|error| error.to_string())
             });
+            cx.spawn(async move |this, cx| {
+                let result = saved.await;
+                let _ = window_handle.update(cx, |_, window, cx| {
+                    let _ = this.update(cx, |root, cx| {
+                        root.tasks.complete(task);
+                        root.finish_plan_balance_credential(
+                            generation, source, result, true, window, cx,
+                        );
+                    });
+                });
+            })
+        };
+        let registration = self.tasks.register(task, CancellationToken::new(), future);
         if registration.is_err()
             && let Some(dialog) = self.plan_balance_dialog.as_mut()
         {
             dialog.busy = false;
+            dialog.error = Some(Message::SettingsPlanBalanceSaveFailed);
+            cx.notify();
         }
     }
 
@@ -481,6 +513,7 @@ impl AppRoot {
             cx.notify();
             return;
         }
+        let generation = dialog.generation;
         let source = dialog.selected;
         let Some(runtime) = self.plan_balance.as_ref() else {
             return;
@@ -497,30 +530,96 @@ impl AppRoot {
             dialog.notice = None;
         }
         cx.notify();
-        let registration = self
-            .tasks
-            .register_with(task, CancellationToken::new(), move || {
-                let deleted = executor
-                    .spawn(async move { store.delete(&target).map_err(|error| error.to_string()) });
-                cx.spawn(async move |this, cx| {
-                    let result = deleted.await;
-                    let _ = window_handle.update(cx, |_, window, cx| {
-                        let _ = this.update(cx, |root, cx| {
-                            root.tasks.complete(task);
-                            root.finish_plan_balance_credential(source, result, false, window, cx);
-                        });
+        let future = {
+            let deleted = executor
+                .spawn(async move { store.delete(&target).map_err(|error| error.to_string()) });
+            cx.spawn(async move |this, cx| {
+                let result = deleted.await;
+                let _ = window_handle.update(cx, |_, window, cx| {
+                    let _ = this.update(cx, |root, cx| {
+                        root.tasks.complete(task);
+                        root.finish_plan_balance_credential(
+                            generation, source, result, false, window, cx,
+                        );
                     });
-                })
-            });
+                });
+            })
+        };
+        let registration = self.tasks.register(task, CancellationToken::new(), future);
         if registration.is_err()
             && let Some(dialog) = self.plan_balance_dialog.as_mut()
         {
             dialog.busy = false;
+            dialog.error = Some(Message::SettingsPlanBalanceDeleteFailed);
+            cx.notify();
         }
+    }
+
+    fn finish_plan_balance_fetch(
+        &mut self,
+        source: PlanBalanceSource,
+        token: FetchToken,
+        result: Result<PlanBalanceInfo, PlanBalanceError>,
+        now: SystemTime,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let mut next = None;
+        if let Some(runtime) = self.plan_balance.as_mut() {
+            runtime.service.complete(token, result, now);
+            if let Some(pending) = runtime.pending_fetch[source.index()].take()
+                && runtime.service.is_current_in_flight(pending)
+            {
+                next = Some(pending);
+            }
+        }
+        if let Some(next) = next {
+            self.start_plan_balance_fetch(next, cx);
+        }
+    }
+
+    #[cfg(all(test, feature = "gpui-test-support"))]
+    pub(crate) fn force_plan_balance_inflight_for_test(
+        &mut self,
+        source: PlanBalanceSource,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let Some(runtime) = self.plan_balance.as_mut() else {
+            return;
+        };
+        let now = runtime.clock.now();
+        let Some(token) = runtime.service.begin_refresh(source, now) else {
+            return;
+        };
+        runtime.forced_inflight_for_test[source.index()] = Some(token);
+        let id = TaskId::PlanBalanceFetch(source);
+        let task = cx.spawn(async move |_, _| {
+            std::future::pending::<()>().await;
+        });
+        if let Err(error) = self.tasks.register(id, CancellationToken::new(), task) {
+            log::debug!("测试在途查询任务未登记: {error:?}");
+        }
+    }
+
+    #[cfg(all(test, feature = "gpui-test-support"))]
+    pub(crate) fn finish_forced_plan_balance_inflight_for_test(
+        &mut self,
+        source: PlanBalanceSource,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let Some(runtime) = self.plan_balance.as_mut() else {
+            return;
+        };
+        let Some(token) = runtime.forced_inflight_for_test[source.index()].take() else {
+            return;
+        };
+        let now = runtime.clock.now();
+        self.tasks.complete(TaskId::PlanBalanceFetch(source));
+        self.finish_plan_balance_fetch(source, token, Err(PlanBalanceError::Parse), now, cx);
     }
 
     fn finish_plan_balance_credential(
         &mut self,
+        generation: u64,
         source: PlanBalanceSource,
         result: Result<(), String>,
         saved: bool,
@@ -538,7 +637,9 @@ impl AppRoot {
                         immediate = runtime.service.begin_refresh(source, now);
                     }
                 }
-                if let Some(dialog) = self.plan_balance_dialog.as_mut() {
+                if let Some(dialog) = self.plan_balance_dialog.as_mut()
+                    && dialog.generation == generation
+                {
                     dialog.busy = false;
                     dialog.notice = Some(if saved {
                         Message::SettingsPlanBalanceSaved
@@ -558,7 +659,9 @@ impl AppRoot {
             }
             Err(error) => {
                 log::warn!("套餐凭据写入失败: {error}");
-                if let Some(dialog) = self.plan_balance_dialog.as_mut() {
+                if let Some(dialog) = self.plan_balance_dialog.as_mut()
+                    && dialog.generation == generation
+                {
                     dialog.busy = false;
                     dialog.error = Some(if saved {
                         Message::SettingsPlanBalanceSaveFailed
