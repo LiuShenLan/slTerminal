@@ -61,7 +61,31 @@ pub(super) struct ApplicationClose {
 }
 
 impl AppRoot {
+    /// 重启意图只在本次显式关闭真正完成时转为进程级请求；撤回时同步清理。
+    pub(super) fn clear_restart_after_close(&mut self) {
+        self.restart_after_close = false;
+        crate::app_shell::clear_restart_request();
+    }
+
+    pub(super) fn complete_restart_after_close(&mut self) {
+        if std::mem::take(&mut self.restart_after_close) {
+            crate::app_shell::request_restart();
+        }
+    }
+
     pub(super) fn start_application_close(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) -> CloseRequestResult {
+        let result = self.start_application_close_inner(window, cx);
+        if matches!(result, CloseRequestResult::Rejected(_)) {
+            self.clear_restart_after_close();
+        }
+        result
+    }
+
+    fn start_application_close_inner(
         &mut self,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
@@ -232,6 +256,7 @@ impl AppRoot {
             }
             // 无 writer 的完成路径没有最终持久提交，不得保留安装预约。
             self.cancel_update_install();
+            self.complete_restart_after_close();
             window.remove_window();
             return Ok(ApplicationCloseStart::Completed);
         };
@@ -389,6 +414,7 @@ impl AppRoot {
             cx,
         ) {
             Ok(ApplicationCloseStart::Rejected(reason)) => {
+                self.clear_restart_after_close();
                 self.notify_close_rejected(reason, cx);
             }
             Ok(_) => {}
@@ -426,7 +452,7 @@ impl AppRoot {
         // 自动保存只补关闭集合内的真实 Document，布局外正文不产生决定。
         let scope_documents = slterm_workspace::documents_in_views(&closing);
         for id in self.document_autosave.on_exit(&self.documents) {
-            if scope_documents.contains(&id) {
+            if scope_documents.contains(&id) && !self.document_autosave_blocked(id) {
                 decisions.entry(id).or_insert(CloseDecision::Save);
             }
         }
@@ -566,6 +592,7 @@ impl AppRoot {
             .is_some_and(|close| close.needs_recollect)
             && !self.recollect_application_close(cx)
         {
+            self.clear_restart_after_close();
             self.application_close = None;
             self.close_in_progress = false;
             self.side_view_persistence
@@ -612,6 +639,29 @@ impl AppRoot {
             .coordinator
             .current_attempt()
             .expect("提交阶段必须有 attempt");
+        let intent = close.coordinator.intent().cloned();
+        if let Some(intent) = &intent
+            && let Err(failures) =
+                crate::app_shell::document_close::validate_document_close_generations(
+                    &self.documents,
+                    intent,
+                )
+        {
+            if let Some(close) = self.application_close.as_mut() {
+                close.needs_recollect = true;
+                let _ = close.coordinator.fail(attempt);
+            }
+            self.surface_application_close_failure(cx);
+            log::warn!("应用关闭提交前 Document 代次已变化: {} 项", failures.len());
+            super::events::notify_document_save_error(
+                &crate::text_document::SaveError::Io(std::io::Error::other(
+                    "应用关闭提交前的文档代次已变化",
+                )),
+                cx,
+            );
+            cx.notify();
+            return;
+        }
         let response = match writer.commit_close_intent(&snapshot, &registration) {
             Ok(response) => response,
             Err(error) => {
@@ -657,6 +707,19 @@ impl AppRoot {
             && (committed.commit_status != CloseCommitStatus::StateCommitted
                 || !same_close_fact(&close.persisted, committed))
         {
+            return;
+        }
+        if let Ok(Ok(committed)) = &result
+            && let Err(failures) =
+                crate::app_shell::document_close::validate_document_close_generations(
+                    &self.documents,
+                    &committed.intent,
+                )
+        {
+            self.tasks.complete(TaskId::CloseFlush);
+            log::warn!("应用关闭回执后 Document 代次已变化: {} 项", failures.len());
+            self.fail_application_close_unknown(attempt);
+            cx.notify();
             return;
         }
         self.tasks.complete(TaskId::CloseFlush);
@@ -1346,8 +1409,10 @@ impl AppRoot {
                 self.close_completed = true;
                 if outcome == crate::app_shell::FinalShutdownOutcome::Completed {
                     self.finish_update_install();
+                    self.complete_restart_after_close();
                 } else {
                     self.cancel_update_install();
+                    self.clear_restart_after_close();
                 }
                 let _ = window.update(cx, |_, window, _| window.remove_window());
             }
@@ -1357,6 +1422,7 @@ impl AppRoot {
                 }
                 self.close_in_progress = false;
                 self.cancel_update_install();
+                self.clear_restart_after_close();
                 log::warn!("application single instance cleanup failed");
             }
             Ok(Err(GlobalCloseError::Writer(error))) => {
@@ -1414,6 +1480,7 @@ impl AppRoot {
     fn surface_application_close_failure(&mut self, cx: &mut Context<'_, Self>) {
         self.close_in_progress = false;
         self.cancel_update_install();
+        self.clear_restart_after_close();
         self.side_view_persistence
             .resume_checkpoint_for_close_retry(&self.side_views, cx);
         super::events::raise_close_failure_taskbar();
@@ -1426,5 +1493,6 @@ impl AppRoot {
         }
         self.close_in_progress = false;
         self.cancel_update_install();
+        self.clear_restart_after_close();
     }
 }

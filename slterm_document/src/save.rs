@@ -13,6 +13,7 @@ use crate::{DocumentId, DocumentRegistry, TextEncoding, TextStateId};
 pub struct DocumentSaveRequest {
     document_id: DocumentId,
     text_revision: u64,
+    mutation_generation: u64,
     text_state: TextStateId,
     text: Rope,
     disk_baseline: Arc<[u8]>,
@@ -29,6 +30,10 @@ impl DocumentSaveRequest {
 
     pub const fn text_revision(&self) -> u64 {
         self.text_revision
+    }
+
+    pub const fn mutation_generation(&self) -> u64 {
+        self.mutation_generation
     }
 
     pub const fn text_state(&self) -> TextStateId {
@@ -174,6 +179,7 @@ impl DocumentRegistry {
         let request = DocumentSaveRequest {
             document_id: session.id,
             text_revision: session.text_revision,
+            mutation_generation: session.mutation_generation,
             text_state: session.current_state,
             text,
             disk_baseline: session.disk_baseline.clone(),

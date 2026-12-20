@@ -19,6 +19,7 @@ mod command_finished;
 mod commit;
 mod diff;
 mod divider;
+mod document_lifecycle_invariants;
 mod documents;
 mod explorer;
 mod explorer_filter;

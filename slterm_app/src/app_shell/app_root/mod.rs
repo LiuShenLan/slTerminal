@@ -19,6 +19,7 @@ mod commands;
 mod commit;
 #[allow(dead_code)] // 消费点归 Editor 行标、Diff 启动恢复与可见性接线。
 mod diff;
+mod document_autosave_gate;
 mod document_external;
 mod document_reauthorization;
 mod document_recovery;
@@ -703,6 +704,8 @@ pub(crate) struct AppRoot {
     close_failure_dismissed: Option<String>,
     /// 从应用关闭决定面重试全部成功后自动继续退出。
     close_failure_resume_exit: bool,
+    /// 本次显式关闭完成后是否重启；只随当前关闭事务存活，取消/拒绝/失败即撤回。
+    restart_after_close: bool,
     /// 设置区正在重置的损坏侧栏状态；回执落定前禁用对应行。
     side_view_resets: std::collections::BTreeSet<SideViewId>,
     /// 强制退出进度与待保存文档；只由失败决定面与事件泵推进。
@@ -1302,6 +1305,7 @@ impl AppRoot {
             close_failure: None,
             close_failure_dismissed: None,
             close_failure_resume_exit: false,
+            restart_after_close: false,
             side_view_resets: std::collections::BTreeSet::new(),
             force_exit_prompt: close_failure::ForceExitPrompt::Normal,
             force_exit_generation: 0,

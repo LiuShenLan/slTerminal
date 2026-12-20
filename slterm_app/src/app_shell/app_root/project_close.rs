@@ -552,7 +552,7 @@ impl AppRoot {
         window: gpui::AnyWindowHandle,
         cx: &mut Context<'_, Self>,
     ) -> Result<(), AppRootError> {
-        let (writer, registration, attempt) = {
+        let (writer, registration, attempt, intent) = {
             let close = self
                 .project_closes
                 .get(&id)
@@ -568,8 +568,30 @@ impl AppRoot {
                     .coordinator
                     .current_attempt()
                     .ok_or(AppRootError::ProjectCloseState)?,
+                close.coordinator.intent().cloned(),
             )
         };
+        if let Some(intent) = &intent
+            && let Err(failures) =
+                crate::app_shell::document_close::validate_document_close_generations(
+                    &self.documents,
+                    intent,
+                )
+        {
+            if let Some(close) = self.project_closes.get_mut(&id) {
+                close.needs_recollect = true;
+                let _ = close.coordinator.fail(attempt);
+            }
+            log::warn!("项目移除提交前 Document 代次已变化: {} 项", failures.len());
+            super::events::notify_document_save_error(
+                &crate::text_document::SaveError::Io(std::io::Error::other(
+                    "项目移除提交前的文档代次已变化",
+                )),
+                cx,
+            );
+            cx.notify();
+            return Ok(());
+        }
         let response = match writer.commit_project_close_intent(&candidate, &registration) {
             Ok(response) => response,
             Err(error) => {
@@ -626,6 +648,19 @@ impl AppRoot {
             && (committed.commit_status != CloseCommitStatus::StateCommitted
                 || !same_close_fact(&close.persisted, committed))
         {
+            return;
+        }
+        if let Ok(Ok(committed)) = &result
+            && let Err(failures) =
+                crate::app_shell::document_close::validate_document_close_generations(
+                    &self.documents,
+                    &committed.intent,
+                )
+        {
+            self.tasks.complete(TaskId::ProjectClose(id));
+            log::warn!("项目移除回执后 Document 代次已变化: {} 项", failures.len());
+            self.fail_project_close_outcome_unknown(id, attempt);
+            cx.notify();
             return;
         }
         self.tasks.complete(TaskId::ProjectClose(id));

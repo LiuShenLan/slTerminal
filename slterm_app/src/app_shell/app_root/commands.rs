@@ -1879,6 +1879,9 @@ impl AppRoot {
                 .document_autosave
                 .on_blur(document_id, view, &self.documents);
             for document_id in ready {
+                if self.document_autosave_blocked(document_id) {
+                    continue;
+                }
                 self.save_document(document_id, cx);
             }
         }

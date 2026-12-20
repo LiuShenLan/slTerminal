@@ -590,6 +590,11 @@ impl AppRoot {
                     if let Some(candidate) = candidate {
                         self.commit_project_snapshot(candidate, cx);
                     }
+                    if outcome == ExternalApplyOutcome::Reloaded
+                        && let Some(session) = self.documents.session(document_id)
+                    {
+                        self.sync_document_snapshot(session);
+                    }
                 }
                 if outcome == ExternalApplyOutcome::ReadRevoked {
                     self.reconcile_fs_watch();

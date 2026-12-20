@@ -1212,7 +1212,9 @@ impl AppRoot {
         cx: &mut Context<'_, Self>,
     ) -> Result<DocumentEditResponse, EditTransactionError> {
         // 强制退出进行中冻结普通编辑；正常关闭保存期的新编辑由代次复核触发重收集。
-        if self.force_exit_prompt != super::close_failure::ForceExitPrompt::Normal {
+        if self.force_exit_prompt != super::close_failure::ForceExitPrompt::Normal
+            || self.document_edit_frozen_by_close(document_id)
+        {
             return Err(EditTransactionError::ReadOnly);
         }
         let before = self
@@ -1481,6 +1483,9 @@ impl AppRoot {
         self.sync_document_autosave_enabled(cx);
         let ready = self.document_autosave.tick(&self.documents, Instant::now());
         for document_id in ready {
+            if self.document_autosave_blocked(document_id) {
+                continue;
+            }
             self.save_document(document_id, cx);
         }
     }
@@ -1515,6 +1520,9 @@ impl AppRoot {
     }
 
     pub(super) fn save_document(&mut self, document_id: DocumentId, cx: &mut Context<'_, Self>) {
+        if self.document_autosave_blocked(document_id) {
+            return;
+        }
         self.save_document_with_mode(document_id, DocumentSaveMode::Conditional, None, cx);
     }
 
@@ -1583,7 +1591,7 @@ impl AppRoot {
             }
         };
         let save_generation = request.save_generation();
-        let attempted_revision = request.text_revision();
+        let attempted_revision = request.mutation_generation();
         let executor = cx.background_executor().clone();
         let explicit = conflict_window.is_some();
         if let Err(error) = self
@@ -1695,7 +1703,7 @@ impl AppRoot {
         document_id: DocumentId,
         cx: &mut Context<'_, Self>,
     ) {
-        if self.ensure_not_closing().is_err() {
+        if self.ensure_not_closing().is_err() || self.document_edit_frozen_by_close(document_id) {
             return;
         }
         let Some(next) = self.documents.session(document_id).map(|session| {
@@ -1709,6 +1717,10 @@ impl AppRoot {
         if let Err(error) = self.documents.set_line_ending(document_id, next) {
             log::warn!("行尾切换未生效: {error}");
             return;
+        }
+        self.document_autosave.on_edit(document_id, Instant::now());
+        if let Some(session) = self.documents.session(document_id) {
+            self.sync_document_snapshot(session);
         }
         self.broadcast_document_metadata(document_id, cx);
     }

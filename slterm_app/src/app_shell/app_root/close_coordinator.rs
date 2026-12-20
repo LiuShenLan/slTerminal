@@ -133,6 +133,7 @@ impl AppRoot {
                 } else {
                     self.close_in_progress = false;
                     self.close_completed = true;
+                    self.complete_restart_after_close();
                     let _ = window.update(cx, |_, window, _| window.remove_window());
                 }
             }
@@ -143,6 +144,7 @@ impl AppRoot {
                     let _ = close.coordinator.fail(attempt);
                 }
                 self.close_in_progress = false;
+                self.clear_restart_after_close();
                 self.side_view_persistence
                     .resume_checkpoint_for_close_retry(&self.side_views, cx);
                 super::events::raise_close_failure_taskbar();

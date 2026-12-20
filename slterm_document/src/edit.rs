@@ -252,7 +252,7 @@ impl crate::DocumentSession {
         {
             return Err(EditTransactionError::SnapshotMismatch);
         }
-        if self.text_revision == u64::MAX {
+        if self.text_revision == u64::MAX || self.mutation_generation == u64::MAX {
             return Err(EditTransactionError::RevisionExhausted);
         }
         if self.state_is_known(new_state) {
@@ -331,6 +331,7 @@ impl crate::DocumentSession {
         self.current_state = new_state;
         self.known_states.insert(new_state);
         self.text_revision += 1;
+        self.mutation_generation += 1;
         Ok(EditApplyOutcome::Applied)
     }
 
@@ -341,7 +342,7 @@ impl crate::DocumentSession {
         if self.text().is_none() {
             return Ok(EditApplyOutcome::Unchanged);
         }
-        if self.text_revision == u64::MAX {
+        if self.text_revision == u64::MAX || self.mutation_generation == u64::MAX {
             return Err(EditTransactionError::RevisionExhausted);
         }
         let stack = if redo {
@@ -371,6 +372,7 @@ impl crate::DocumentSession {
             group.before_state
         };
         self.text_revision += 1;
+        self.mutation_generation += 1;
         if redo {
             self.history.undo.push(group);
         } else {

@@ -137,6 +137,7 @@ impl AppRoot {
                 self.close_in_progress = false;
             }
             self.cancel_update_install();
+            self.clear_restart_after_close();
         }
         self.close_failure_dismissed = self.close_failure_key();
         self.close_failure_resume_exit = false;
@@ -242,6 +243,7 @@ impl AppRoot {
 
     /// 强制退出入口：先取得全部 Document 与 Hooks 决定，再归档并清理事实。
     pub(super) fn request_force_exit(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        self.clear_restart_after_close();
         if self
             .close_failure
             .as_ref()

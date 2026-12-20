@@ -164,7 +164,7 @@ pub fn collect_document_close(
         };
         objects.push(CloseObject {
             id: CloseTarget::Document(id),
-            generation: session.text_revision(),
+            generation: session.mutation_generation(),
             decision,
         });
     }

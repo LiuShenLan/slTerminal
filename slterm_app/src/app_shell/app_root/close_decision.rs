@@ -65,6 +65,15 @@ pub(super) struct PendingCloseDecision {
 }
 
 /// 决定面文件名列表：项目相对路径，最多 10 个，其余计入额外数量。
+impl AppRoot {
+    /// 决定面展示期间该 Document 的保存必须被阻断，避免自动保存改写用户未决内容。
+    pub(super) fn close_decision_blocks_document(&self, document_id: DocumentId) -> bool {
+        self.close_decision
+            .as_ref()
+            .is_some_and(|host| host.dirty_documents.contains(&document_id))
+    }
+}
+
 pub(super) fn close_decision_file_labels(
     snapshot: &slterm_workspace::ProjectSnapshot,
     registry: &slterm_document::DocumentRegistry,
@@ -140,7 +149,7 @@ impl AppRoot {
             .filter_map(|id| {
                 self.documents
                     .session(*id)
-                    .map(|session| (*id, session.text_revision()))
+                    .map(|session| (*id, session.mutation_generation()))
             })
             .collect();
         let authorization_generation = crate::app_shell::authorization::current_generation();
@@ -188,7 +197,7 @@ impl AppRoot {
         host.dirty_revisions.iter().any(|(id, revision)| {
             self.documents
                 .session(*id)
-                .is_some_and(|session| session.text_revision() != *revision)
+                .is_some_and(|session| session.mutation_generation() != *revision)
         })
     }
 
@@ -203,6 +212,9 @@ impl AppRoot {
         };
         if matches!(host.scope, CloseDecisionScope::RelocateProject { .. }) {
             self.pending_project_relocation = None;
+        }
+        if matches!(host.scope, CloseDecisionScope::Application) {
+            self.clear_restart_after_close();
         }
         if self.force_exit_after_decisions {
             self.cancel_force_exit();
@@ -390,9 +402,11 @@ impl AppRoot {
                     }
                     Ok(super::application_close::ApplicationCloseStart::Deferred) => {}
                     Ok(super::application_close::ApplicationCloseStart::Rejected(reason)) => {
+                        self.clear_restart_after_close();
                         self.notify_close_rejected(reason, cx);
                     }
                     Err(error) => {
+                        self.clear_restart_after_close();
                         log::warn!("应用关闭仍缺少文档决定: {error}");
                         super::events::notify_application_close_decision_required(
                             host.dirty_documents.len(),

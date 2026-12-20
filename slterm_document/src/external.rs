@@ -425,7 +425,9 @@ impl DocumentRegistry {
             }
             _ => true,
         };
-        if content_changed && session.text_revision == u64::MAX {
+        if content_changed
+            && (session.text_revision == u64::MAX || session.mutation_generation == u64::MAX)
+        {
             return Err(ExternalChangeError::RevisionExhausted);
         }
         let previous_identity = session.location.file_identity();
@@ -473,6 +475,7 @@ impl DocumentRegistry {
             session.saved_state = new_state;
             session.known_states.insert(new_state);
             session.text_revision += 1;
+            session.mutation_generation += 1;
         } else {
             session.saved_state = session.current_state;
             session.history.barrier();

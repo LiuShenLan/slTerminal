@@ -22,6 +22,8 @@ pub struct DocumentSession {
     pub(crate) body: DocumentBody,
     pub(crate) paged_generation: u64,
     pub(crate) text_revision: u64,
+    /// 覆盖正文与编码等全部脏态来源的单调修改代次；关闭决定与保存代次使用。
+    pub(crate) mutation_generation: u64,
     pub(crate) current_state: TextStateId,
     pub(crate) saved_state: TextStateId,
     /// 最近一次保存完成的编码事实；行尾切换只改当前编码并使其进入脏态。
@@ -66,6 +68,10 @@ impl DocumentSession {
 
     pub const fn text_revision(&self) -> u64 {
         self.text_revision
+    }
+
+    pub const fn mutation_generation(&self) -> u64 {
+        self.mutation_generation
     }
 
     pub const fn current_state(&self) -> TextStateId {
@@ -142,6 +148,7 @@ pub enum DocumentMetadataError {
     ReadOnly,
     Dirty,
     NotEditable,
+    GenerationExhausted,
 }
 
 impl fmt::Display for DocumentMetadataError {
@@ -151,6 +158,7 @@ impl fmt::Display for DocumentMetadataError {
             Self::ReadOnly => "只读 Document 不接受元数据写入",
             Self::Dirty => "存在未保存修改时不得开启手动只读",
             Self::NotEditable => "分页或不可编辑正文没有行尾切换",
+            Self::GenerationExhausted => "Document 修改代次已耗尽",
         })
     }
 }
@@ -295,6 +303,7 @@ impl DocumentRegistry {
                 body,
                 paged_generation,
                 text_revision: 0,
+                mutation_generation: 0,
                 current_state: state,
                 saved_state: state,
                 saved_encoding: metadata.encoding.clone(),
@@ -363,7 +372,11 @@ impl DocumentRegistry {
         if session.is_read_only() {
             return Err(DocumentMetadataError::ReadOnly);
         }
+        if session.mutation_generation == u64::MAX {
+            return Err(DocumentMetadataError::GenerationExhausted);
+        }
         session.metadata.encoding.line_ending = line_ending;
+        session.mutation_generation += 1;
         session.history.barrier();
         Ok(())
     }

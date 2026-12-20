@@ -514,10 +514,11 @@ impl AppRoot {
         cx: &mut Context<'_, Self>,
     ) {
         let error = scan.error;
+        let mut authorization_changed = false;
         if error.is_none() {
             let base = base_from_scan(&scan);
             let next = base.known_identities();
-            let authorization_changed = self.agent_root_identities != next
+            authorization_changed = self.agent_root_identities != next
                 || root_configuration_changed(&self.custom_agent_roots, &scan.roots);
             let removed = self
                 .agent_root_identities
@@ -549,6 +550,9 @@ impl AppRoot {
             None => None,
         };
         self.agent_roots_loaded = true;
+        if authorization_changed {
+            self.refresh_document_capability_read_only(cx);
+        }
         self.sync_agent_files_roots_after_load(cx);
         cx.notify();
     }
@@ -594,6 +598,9 @@ impl AppRoot {
         self.agent_root_registry = Some(scan.registry);
         self.agent_roots_error = None;
         self.agent_roots_loaded = true;
+        if authorization_changed {
+            self.refresh_document_capability_read_only(cx);
+        }
         self.sync_agent_files_roots_after_load(cx);
         cx.notify();
     }

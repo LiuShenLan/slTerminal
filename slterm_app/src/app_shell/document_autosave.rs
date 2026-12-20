@@ -116,7 +116,7 @@ impl DocumentAutosaveCoordinator {
     ) {
         if registry
             .session(id)
-            .is_some_and(|session| session.text_revision() == attempted_revision)
+            .is_some_and(|session| session.mutation_generation() == attempted_revision)
         {
             self.activities.entry(id).or_default().failed_revision = Some(attempted_revision);
         }
@@ -305,7 +305,7 @@ mod tests {
                 .is_empty()
         );
         registry.fail_save(id, request.save_generation()).unwrap();
-        autosave.save_failed(&registry, id, request.text_revision());
+        autosave.save_failed(&registry, id, request.mutation_generation());
         assert_eq!(
             autosave.tick(&registry, start + Duration::from_secs(4)),
             vec![id],

@@ -74,6 +74,8 @@ pub(crate) struct Document {
     modified: Option<SystemTime>,
     /// 未挂接写授权的加载入口必须 fail-closed。
     write: Option<DocumentWriteContext>,
+    /// 保存请求携带的编码/行尾与磁盘基线解码结果不同，即使正文相同也必须重写。
+    encoding_changed: bool,
 }
 
 impl std::ops::Deref for Document {
@@ -156,6 +158,7 @@ impl Document {
             total_bytes: metadata.len(),
             modified: metadata.modified().ok(),
             write: None,
+            encoding_changed: false,
         })
     }
 
@@ -181,6 +184,7 @@ impl Document {
             total_bytes: session.disk_baseline().len() as u64,
             modified: None,
             write,
+            encoding_changed: false,
         })
     }
 
@@ -268,7 +272,7 @@ impl Document {
             self.check_writable_identity(&resolved)?;
         } else {
             self.check_current(&resolved)?;
-            if text == self.text {
+            if text == self.text && !self.encoding_changed {
                 return Ok(self.clone());
             }
         }
@@ -294,6 +298,7 @@ impl Document {
             location,
             modified,
             write: self.write.clone(),
+            encoding_changed: false,
         })
     }
 
@@ -307,7 +312,7 @@ impl Document {
             request.disk_baseline().len() as u64,
             Some(request.encoding().encoding),
         );
-        let snapshot = match content {
+        let mut snapshot = match content {
             DocumentContent::Editable(decoded) | DocumentContent::Paged(decoded) => {
                 TextSnapshot::from_content(DocumentContent::Editable(decoded), false, false)
             }
@@ -319,12 +324,15 @@ impl Document {
                 .into());
             }
         };
+        let encoding_changed = snapshot.encoding != *request.encoding();
+        snapshot.encoding = request.encoding().clone();
         Ok(Self {
             snapshot,
             location: request.location().clone(),
             total_bytes: request.disk_baseline().len() as u64,
             modified: None,
             write: Some(write),
+            encoding_changed,
         })
     }
 

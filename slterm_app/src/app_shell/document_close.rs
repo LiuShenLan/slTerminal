@@ -66,7 +66,7 @@ pub(crate) fn prepare_document_save_stage(
         }
         if registry
             .session(id)
-            .is_none_or(|session| session.text_revision() != object.generation)
+            .is_none_or(|session| session.mutation_generation() != object.generation)
         {
             failures.push(DocumentSaveFailure {
                 document_id: id,
@@ -164,7 +164,7 @@ pub(crate) fn validate_document_close_generations(
             };
             registry
                 .session(id)
-                .is_none_or(|session| session.text_revision() != object.generation)
+                .is_none_or(|session| session.mutation_generation() != object.generation)
                 .then_some(DocumentSaveFailure {
                     document_id: id,
                     kind: DocumentSaveFailureKind::RevisionMismatch,
@@ -256,7 +256,7 @@ mod tests {
             .into_iter()
             .map(|id| CloseObject {
                 id: CloseTarget::Document(id),
-                generation: registry.session(id).unwrap().text_revision(),
+                generation: registry.session(id).unwrap().mutation_generation(),
                 decision: CloseDecision::Save,
             })
             .collect::<Vec<_>>();
@@ -313,7 +313,7 @@ mod tests {
         let intent = CloseIntent::new(
             vec![CloseObject {
                 id: CloseTarget::Document(opened.id),
-                generation: registry.session(opened.id).unwrap().text_revision(),
+                generation: registry.session(opened.id).unwrap().mutation_generation(),
                 decision: CloseDecision::Save,
             }],
             [4; 32],

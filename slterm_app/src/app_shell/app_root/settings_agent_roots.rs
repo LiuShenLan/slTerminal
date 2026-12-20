@@ -775,9 +775,6 @@ impl AppRoot {
                     crate::audit::record(event);
                 }
                 self.apply_custom_agent_root_change(dirs, roots, registry, cx);
-                if capabilities_changed {
-                    self.refresh_document_capability_read_only(cx);
-                }
                 self.reconcile_fs_watch();
                 if let Some(dialog) = self.agent_roots_dialog.as_mut() {
                     dialog.busy = false;

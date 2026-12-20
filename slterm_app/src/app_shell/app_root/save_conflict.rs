@@ -634,7 +634,7 @@ impl AppRoot {
             }
         };
         let save_generation = request.save_generation();
-        let attempted_revision = request.text_revision();
+        let attempted_generation = request.mutation_generation();
         let executor = cx.background_executor().clone();
         let window_handle = window.window_handle();
         let registration =
@@ -656,7 +656,7 @@ impl AppRoot {
                                     cx,
                                     document_id,
                                     save_generation,
-                                    attempted_revision,
+                                    attempted_generation,
                                     error,
                                 );
                                 return;
@@ -674,7 +674,7 @@ impl AppRoot {
                                 cx,
                                 document_id,
                                 save_generation,
-                                attempted_revision,
+                                attempted_generation,
                                 crate::text_document::SaveError::TargetOpen,
                             );
                             return;
@@ -708,7 +708,7 @@ impl AppRoot {
                                             root.document_autosave.save_failed(
                                                 &root.documents,
                                                 document_id,
-                                                attempted_revision,
+                                                attempted_generation,
                                             );
                                             super::events::notify_document_save_state(error, cx);
                                         } else {
@@ -722,7 +722,7 @@ impl AppRoot {
                                         root.document_autosave.save_failed(
                                             &root.documents,
                                             document_id,
-                                            attempted_revision,
+                                            attempted_generation,
                                         );
                                         log::warn!("另存为失败: {error}");
                                         super::events::notify_document_save_error(&error, cx);
@@ -1099,7 +1099,7 @@ fn finish_save_as_failure(
     cx: &mut gpui::AsyncApp,
     document_id: DocumentId,
     save_generation: u64,
-    attempted_revision: u64,
+    attempted_generation: u64,
     error: crate::text_document::SaveError,
 ) {
     let _ = this.update(cx, |root, cx| {
@@ -1108,7 +1108,7 @@ fn finish_save_as_failure(
             log::warn!("另存为失败闸门未释放: {release}");
         }
         root.document_autosave
-            .save_failed(&root.documents, document_id, attempted_revision);
+            .save_failed(&root.documents, document_id, attempted_generation);
         log::warn!("另存为解析失败: {error}");
         super::events::notify_document_save_error(&error, cx);
         cx.notify();

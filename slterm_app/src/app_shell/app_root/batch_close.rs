@@ -806,7 +806,7 @@ impl AppRoot {
         window: AnyWindowHandle,
         cx: &mut Context<'_, Self>,
     ) -> Result<(), AppRootError> {
-        let (writer, registration, attempt) = {
+        let (writer, registration, attempt, intent) = {
             let close = self
                 .terminal_close_batches
                 .get(&batch_id)
@@ -823,8 +823,25 @@ impl AppRoot {
                 .coordinator
                 .current_attempt()
                 .ok_or(AppRootError::TerminalCloseState)?;
-            (writer, registration, attempt)
+            let intent = close.coordinator.intent().cloned();
+            (writer, registration, attempt, intent)
         };
+        if let Some(intent) = &intent
+            && let Err(failures) =
+                crate::app_shell::document_close::validate_document_close_generations(
+                    &self.documents,
+                    intent,
+                )
+        {
+            if let Some(close) = self.terminal_close_batches.get_mut(&batch_id) {
+                close.unresolved_failure = true;
+                close.needs_recollect = true;
+                let _ = close.coordinator.fail(attempt);
+            }
+            log::warn!("批量关闭提交前 Document 代次已变化: {} 项", failures.len());
+            cx.notify();
+            return Ok(());
+        }
         let response = match writer.commit_close_intent(&candidate, &registration) {
             Ok(response) => response,
             Err(error) => {
@@ -873,6 +890,18 @@ impl AppRoot {
             if committed.commit_status != CloseCommitStatus::StateCommitted
                 || !same_close_fact(current, committed)
             {
+                return;
+            }
+            if let Err(failures) =
+                crate::app_shell::document_close::validate_document_close_generations(
+                    &self.documents,
+                    &committed.intent,
+                )
+            {
+                self.tasks.complete(TaskId::TerminalCloseBatch(batch_id));
+                log::warn!("批量关闭回执后 Document 代次已变化: {} 项", failures.len());
+                self.fail_batch_close_outcome_unknown(batch_id, attempt);
+                cx.notify();
                 return;
             }
         }
@@ -1136,6 +1165,16 @@ impl AppRoot {
     ) -> Result<Vec<CloseObject<CloseTarget>>, slterm_workspace::DocumentCloseError> {
         self.sync_document_autosave_enabled(cx);
         let mut decisions = decisions.clone();
+        let scope_documents = slterm_workspace::documents_in_views(closing);
+        // 旧决定只对仍脏的范围内 Document 有效；决定面期间被外部或显式保存
+        // 变干净的条目按当前事实重新收集，避免 UnexpectedDecision。
+        decisions.retain(|id, _| {
+            scope_documents.contains(id)
+                && self
+                    .documents
+                    .session(*id)
+                    .is_some_and(|session| session.is_dirty())
+        });
         loop {
             match slterm_workspace::collect_document_close(
                 &self.snapshot,
@@ -1144,10 +1183,11 @@ impl AppRoot {
                 &decisions,
             ) {
                 Err(slterm_workspace::DocumentCloseError::MissingDecision(id))
-                    if self
-                        .document_autosave
-                        .on_last_reference(id, &self.documents)
-                        == vec![id] =>
+                    if !self.document_autosave_blocked(id)
+                        && self
+                            .document_autosave
+                            .on_last_reference(id, &self.documents)
+                            == vec![id] =>
                 {
                     decisions.insert(id, CloseDecision::Save);
                 }

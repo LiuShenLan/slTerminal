@@ -797,12 +797,12 @@ impl AppRoot {
         if self.ensure_not_closing().is_err() {
             return;
         }
-        crate::app_shell::request_restart();
+        self.restart_after_close = true;
         if matches!(
             self.request_close(window, cx),
             super::CloseRequestResult::Rejected(_)
         ) {
-            crate::app_shell::clear_restart_request();
+            self.clear_restart_after_close();
         }
     }
 
