@@ -308,8 +308,8 @@ impl<'a> MaintenanceRunner<'a> {
             return Ok(requests);
         }
         if let Some(local_root) = self.local_root {
-            let request_ids = self.store.maintenance_request_ids()?;
-            cleanup_orphan_staged_material(local_root, &request_ids)
+            let reserved = self.store.maintenance_staged_directories()?;
+            cleanup_orphan_staged_material(local_root, &reserved)
                 .map_err(MaintenanceError::Staged)?;
         }
         // 关闭事实只分类不清理；writer 就绪后由 AppRoot 经唯一写线程推进。
@@ -1473,5 +1473,53 @@ mod tests {
             assert!(!error.to_string().contains(marker));
             assert!(!error.to_string().contains("maintenance_requests"));
         }
+    }
+}
+
+#[cfg(test)]
+mod staged_ownership_tests {
+    use super::*;
+    use slterm_path::AppPaths;
+
+    #[test]
+    fn staged_path_directory_is_reserved_even_for_non_uuid_request_id() {
+        let temp = tempfile::tempdir().unwrap();
+        let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
+        let mut store = WorkspaceDatabase::open(&paths).unwrap();
+        let local = paths.local_root();
+        let directory = local.join("maintenance/019bfd70-80aa-7000-8000-000000000201");
+        std::fs::create_dir_all(&directory).unwrap();
+        std::fs::write(directory.join("staged.restore"), b"material").unwrap();
+        store
+            .begin_run(
+                "epoch-staged",
+                crate::persistence::metadata::RunMarker {
+                    run_id: "run-staged".into(),
+                    process_id: 1,
+                    process_created_at_ms: 1,
+                },
+            )
+            .unwrap();
+        store
+            .database
+            .connection
+            .execute(
+                "INSERT INTO maintenance_requests \
+                 (request_id, kind, status, staged_fingerprint, store_epoch, staged_path) \
+                 VALUES ('request-a', 'backup.restore', 'Applied', zeroblob(32), 'epoch-staged', ?1)",
+                [format!(
+                    "maintenance/{}/staged.restore",
+                    directory.file_name().unwrap().to_string_lossy()
+                )],
+            )
+            .unwrap();
+        let reserved = store.maintenance_staged_directories().unwrap();
+        assert!(reserved.contains("019bfd70-80aa-7000-8000-000000000201"));
+        let removed = cleanup_orphan_staged_material(local, &reserved).unwrap();
+        assert_eq!(removed, 0);
+        assert!(
+            directory.exists(),
+            "请求行 staged_path 指向的目录不得被清理"
+        );
     }
 }

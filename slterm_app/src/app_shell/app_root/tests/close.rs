@@ -828,13 +828,10 @@ fn application_global_abandon_closes_without_clean_shutdown(cx: &mut TestAppCont
     let runtime = WorkspaceWriterRuntime::start_at(&paths, events).unwrap();
     let persistence =
         AppRootPersistence::load_with_previous_run(&paths, Some(runtime.client()), None);
-    let fault = rusqlite::Connection::open(paths.workspace_db_path()).unwrap();
-    fault
-        .execute_batch(
-            "CREATE TRIGGER reject_clean_shutdown BEFORE UPDATE ON workspace_meta \
-             BEGIN SELECT RAISE(ABORT, 'injected metadata failure'); END;",
-        )
-        .unwrap();
+    let database = paths.workspace_db_path();
+    let mut permissions = std::fs::metadata(&database).unwrap().permissions();
+    permissions.set_readonly(true);
+    std::fs::set_permissions(&database, permissions.clone()).unwrap();
     let global = crate::app_shell::global_close::GlobalCloseRuntime::start_with_endpoint(
         runtime,
         || SingleInstanceCleanup::Succeeded,
@@ -854,9 +851,9 @@ fn application_global_abandon_closes_without_clean_shutdown(cx: &mut TestAppCont
             ClosePhase::Completed
         );
     });
-    fault
-        .execute_batch("DROP TRIGGER reject_clean_shutdown")
-        .unwrap();
+    #[allow(clippy::permissions_set_readonly_false)]
+    permissions.set_readonly(false);
+    std::fs::set_permissions(&database, permissions).unwrap();
     assert!(
         !WorkspaceDatabase::open(&paths)
             .unwrap()

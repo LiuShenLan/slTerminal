@@ -81,6 +81,7 @@ pub(crate) enum WorkspaceWriterError {
     ProcessCreated(std::io::Error),
     MaintenanceNeedsAttention(MaintenanceStage),
     Maintenance(MaintenanceError),
+    DisasterCopy(DatabaseError),
     ViewKey(ViewKeyError),
     ViewState(ViewStateError),
     QueueFull,
@@ -107,6 +108,7 @@ impl fmt::Display for WorkspaceWriterError {
                 write!(formatter, "工作区启动维护需要人工处理：{stage}")
             }
             Self::Maintenance(_) => formatter.write_str("工作区启动维护执行失败"),
+            Self::DisasterCopy(_) => formatter.write_str("工作区灾难副本刷新失败"),
             Self::ViewKey(_) => formatter.write_str("ViewState 的 ViewKey 编码失败"),
             Self::ViewState(error) => fmt::Display::fmt(error, formatter),
             Self::QueueFull => formatter.write_str("工作区写队列已满"),
@@ -238,7 +240,7 @@ enum Command {
         response: SyncSender<WorkspaceFlushReport>,
     },
     Shutdown {
-        response: SyncSender<WorkspaceFlushReport>,
+        response: SyncSender<Result<WorkspaceFlushReport, WorkspaceWriterError>>,
     },
 }
 
@@ -840,7 +842,8 @@ impl WorkspaceWriter {
             .commands
             .send(Command::Shutdown { response })
             .map_err(|_| WorkspaceWriterError::Stopped)
-            .and_then(|()| result.recv().map_err(|_| WorkspaceWriterError::Stopped));
+            .and_then(|()| result.recv().map_err(|_| WorkspaceWriterError::Stopped))
+            .and_then(std::convert::identity);
         let _ = worker.join();
         #[cfg(test)]
         if let Some(probe) = self.join_completion_probe.take() {
@@ -1237,13 +1240,20 @@ fn run(
             Command::Shutdown { response } => {
                 let report =
                     write_pending(&mut store, &mut pending, &failures, true, &final_states);
-                // 正常关闭后刷新灾难副本：全部待写已落定，副本代表最新事实。
-                if report.failed == 0
-                    && let Err(error) = store.refresh_disaster_copy(&paths)
-                {
-                    log::warn!("workspace disaster copy refresh failed: {error}");
-                }
-                let _ = response.send(report);
+                // 正常关闭后刷新灾难副本：全部待写已落定，副本代表最新事实；
+                // 刷新失败必须以显式错误上抛，调用方不得继续提交正常退出标记。
+                let outcome = if report.failed == 0 {
+                    store
+                        .refresh_disaster_copy(&paths)
+                        .map(|()| report)
+                        .map_err(|error| {
+                            log::warn!("workspace disaster copy refresh failed: {error}");
+                            WorkspaceWriterError::DisasterCopy(error)
+                        })
+                } else {
+                    Ok(report)
+                };
+                let _ = response.send(outcome);
                 return;
             }
         }

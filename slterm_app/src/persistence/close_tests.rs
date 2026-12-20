@@ -1899,3 +1899,16 @@ fn persisted_scope_mismatch_is_corrupt_on_load() {
         Err(CloseStoreError::CorruptRecord)
     ));
 }
+
+#[test]
+fn ordinary_snapshot_save_rejects_retained_unfinished_close_project() {
+    let temp = tempfile::tempdir().unwrap();
+    let fixture = project_cleanup_fixture(&temp, CLOSE_ID);
+    let current = fixture.store;
+    let mut store = current;
+    assert!(matches!(
+        store.save_project_snapshot(&fixture.original),
+        Err(ProjectStoreError::CorruptRecord)
+    ));
+    assert_eq!(project_rows(&store, "projects", PROJECT_A), 1);
+}

@@ -239,10 +239,17 @@ impl WorkspaceWriterRuntime {
         }
         let startup_close_report = maintenance_runner.close_intent_report();
         hooks_recoverer.cleanup_orphans(&store);
-        // 维护成功即刷新灾难副本，副本不得停留在旧世代。
-        if let Err(error) = store.refresh_disaster_copy(paths) {
-            log::warn!("workspace disaster copy refresh failed at startup: {error}");
-        }
+        // 维护可能轮换 store_epoch：运行期元数据必须取自维护后的当前行。
+        let metadata = store
+            .metadata()
+            .map_err(WorkspaceWriterError::Metadata)?
+            .ok_or(WorkspaceWriterError::Metadata(
+                crate::persistence::metadata::MetadataError::InvalidMetadata,
+            ))?;
+        // 维护成功即刷新灾难副本，副本不得停留在旧世代；失败不得静默放行。
+        store
+            .refresh_disaster_copy(paths)
+            .map_err(WorkspaceWriterError::DisasterCopy)?;
         drop(store);
         // 单实例锁保证此时没有另一实例的存活中转句柄；过期清理失败不阻断工作区。
         let _ = cleanup_temp();
@@ -259,7 +266,6 @@ impl WorkspaceWriterRuntime {
             }),
         )
         .map_err(WorkspaceWriterError::Spawn)?;
-        let metadata = started.current;
         let previous_run = started.previous;
         Ok(Self {
             writer,
@@ -1610,9 +1616,9 @@ mod shell_event_tests {
         assert!(!finished.clean_shutdown);
     }
 
-    /// 正常退出标记失败必须保留 unclean 并返回元数据错误。
+    /// 运行期 schema 被外部改写时，最终冲刷拒绝刷新副本并保持 unclean。
     #[test]
-    fn workspace_writer_runtime_mark_failure_is_reported() {
+    fn workspace_writer_runtime_schema_mutation_is_reported() {
         let temp = tempfile::tempdir().unwrap();
         let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
         let (events, event_rx) = mpsc::sync_channel(super::SHELL_EVENT_CAPACITY);
@@ -1631,7 +1637,7 @@ mod shell_event_tests {
         assert!(
             matches!(
                 result,
-                Err(WorkspaceWriterError::Open(
+                Err(WorkspaceWriterError::DisasterCopy(
                     DatabaseError::IncompatibleSchema
                 ))
             ),
@@ -1657,21 +1663,18 @@ mod shell_event_tests {
         let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
         let (events, _event_rx) = mpsc::sync_channel(super::SHELL_EVENT_CAPACITY);
         let runtime = WorkspaceWriterRuntime::start_at(&paths, events).unwrap();
-        let fault = rusqlite::Connection::open(paths.workspace_db_path()).unwrap();
-        fault
-            .execute_batch(
-                "CREATE TRIGGER reject_clean_shutdown BEFORE UPDATE ON workspace_meta \
-                 BEGIN SELECT RAISE(ABORT, 'injected metadata failure'); END;",
-            )
-            .unwrap();
+        let database = paths.workspace_db_path();
+        let mut permissions = std::fs::metadata(&database).unwrap().permissions();
+        permissions.set_readonly(true);
+        std::fs::set_permissions(&database, permissions.clone()).unwrap();
         let mut decisions = 0;
 
         let outcome = runtime
             .shutdown_with_decision(SingleInstanceCleanup::Succeeded, || {
                 decisions += 1;
-                fault
-                    .execute_batch("DROP TRIGGER reject_clean_shutdown")
-                    .unwrap();
+                #[allow(clippy::permissions_set_readonly_false)]
+                permissions.set_readonly(false);
+                std::fs::set_permissions(&database, permissions.clone()).unwrap();
                 FinalCommitDecision::Retry
             })
             .unwrap();
@@ -1689,13 +1692,10 @@ mod shell_event_tests {
         let (events, _event_rx) = mpsc::sync_channel(super::SHELL_EVENT_CAPACITY);
         let runtime = WorkspaceWriterRuntime::start_at(&paths, events).unwrap();
         let started = observer_metadata(&paths);
-        let fault = rusqlite::Connection::open(paths.workspace_db_path()).unwrap();
-        fault
-            .execute_batch(
-                "CREATE TRIGGER reject_clean_shutdown BEFORE UPDATE ON workspace_meta \
-                 BEGIN SELECT RAISE(ABORT, 'injected metadata failure'); END;",
-            )
-            .unwrap();
+        let database = paths.workspace_db_path();
+        let mut permissions = std::fs::metadata(&database).unwrap().permissions();
+        permissions.set_readonly(true);
+        std::fs::set_permissions(&database, permissions.clone()).unwrap();
 
         let outcome = runtime
             .shutdown_with_decision(SingleInstanceCleanup::Succeeded, || {
@@ -1704,9 +1704,9 @@ mod shell_event_tests {
             .unwrap();
 
         assert_eq!(outcome, FinalShutdownOutcome::Abandoned);
-        fault
-            .execute_batch("DROP TRIGGER reject_clean_shutdown")
-            .unwrap();
+        #[allow(clippy::permissions_set_readonly_false)]
+        permissions.set_readonly(false);
+        std::fs::set_permissions(&database, permissions).unwrap();
         let finished = observer_metadata(&paths);
         assert_eq!(finished.run.run_id, started.run.run_id);
         assert!(!finished.clean_shutdown);

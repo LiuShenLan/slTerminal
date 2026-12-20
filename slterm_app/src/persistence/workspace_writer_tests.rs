@@ -1641,3 +1641,16 @@ fn delete_side_view_state_failure_keeps_pending_and_drains_final_states() {
     );
     writer.shutdown().unwrap();
 }
+
+#[test]
+fn shutdown_reports_disaster_copy_refresh_failure() {
+    let temp = tempfile::tempdir().unwrap();
+    let paths = fixture(&temp);
+    std::fs::create_dir_all(paths.workspace_disaster_copy_path()).unwrap();
+    let writer = WorkspaceWriter::start(paths).unwrap();
+    let error = writer.shutdown().unwrap_err();
+    assert!(
+        matches!(error, WorkspaceWriterError::DisasterCopy(_)),
+        "灾难副本刷新失败必须显式上抛: {error:?}"
+    );
+}

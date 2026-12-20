@@ -165,6 +165,13 @@ impl WorkspaceDatabase {
         if let Some(project_id) = retained_project {
             retained_projects.insert(project_id);
         }
+        if desired_ids.iter().any(|id| {
+            retained_projects
+                .iter()
+                .any(|project_id| project_id.to_string() == *id)
+        }) {
+            return Err(ProjectStoreError::CorruptRecord);
+        }
         for stale_id in stored_ids
             .iter()
             .filter(|id| !desired_ids.contains(id.as_str()))

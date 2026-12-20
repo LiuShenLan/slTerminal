@@ -860,13 +860,10 @@ mod tests {
         let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
         let (events, _event_rx) = std::sync::mpsc::sync_channel(64);
         let runtime = WorkspaceWriterRuntime::start_at(&paths, events).unwrap();
-        let fault = rusqlite::Connection::open(paths.workspace_db_path()).unwrap();
-        fault
-            .execute_batch(
-                "CREATE TRIGGER reject_clean_shutdown BEFORE UPDATE ON workspace_meta \
-                 BEGIN SELECT RAISE(ABORT, 'injected metadata failure'); END;",
-            )
-            .unwrap();
+        let database = paths.workspace_db_path();
+        let mut permissions = std::fs::metadata(&database).unwrap().permissions();
+        permissions.set_readonly(true);
+        std::fs::set_permissions(&database, permissions.clone()).unwrap();
         let endpoint: WorkerEndpoint =
             Box::new(CallbackEndpoint(|| SingleInstanceCleanup::Succeeded));
         let decide: WorkerDecision = Box::new(|owner| {
@@ -887,9 +884,9 @@ mod tests {
         ));
         drop(client);
         assert_eq!(global.join().unwrap(), GlobalCloseSummary::Failed);
-        fault
-            .execute_batch("DROP TRIGGER reject_clean_shutdown")
-            .unwrap();
+        #[allow(clippy::permissions_set_readonly_false)]
+        permissions.set_readonly(false);
+        std::fs::set_permissions(&database, permissions).unwrap();
         assert!(
             !WorkspaceDatabase::open(&paths)
                 .unwrap()

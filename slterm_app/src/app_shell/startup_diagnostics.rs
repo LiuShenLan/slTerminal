@@ -51,6 +51,36 @@ enum AbandonTarget {
     SnapshotRecovery,
 }
 
+fn abandon_target_for(failure: &StartupFailure) -> Option<AbandonTarget> {
+    match failure {
+        StartupFailure::Writer(WorkspaceWriterError::MaintenanceNeedsAttention(stage)) => {
+            Some(AbandonTarget::Maintenance(*stage))
+        }
+        StartupFailure::Writer(WorkspaceWriterError::Maintenance(error)) => {
+            let stage = match error {
+                crate::persistence::startup::MaintenanceError::Journal(_) => {
+                    MaintenanceStage::Journal
+                }
+                crate::persistence::startup::MaintenanceError::Close(_) => {
+                    MaintenanceStage::CloseIntents
+                }
+                _ => MaintenanceStage::MaintenanceRequests,
+            };
+            Some(AbandonTarget::Maintenance(stage))
+        }
+        StartupFailure::Writer(WorkspaceWriterError::DisasterCopy(_)) => Some(
+            AbandonTarget::Maintenance(MaintenanceStage::MaintenanceRequests),
+        ),
+        StartupFailure::Domain(DomainRecoveryFailure::Project) => {
+            Some(AbandonTarget::ProjectRecovery)
+        }
+        StartupFailure::Domain(DomainRecoveryFailure::Snapshot) => {
+            Some(AbandonTarget::SnapshotRecovery)
+        }
+        _ => None,
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum CopyState {
     #[default]
@@ -100,18 +130,7 @@ impl StartupDiagnosticView {
     }
 
     fn abandon_target(&self) -> Option<AbandonTarget> {
-        match &self.failure {
-            StartupFailure::Writer(WorkspaceWriterError::MaintenanceNeedsAttention(stage)) => {
-                Some(AbandonTarget::Maintenance(*stage))
-            }
-            StartupFailure::Domain(DomainRecoveryFailure::Project) => {
-                Some(AbandonTarget::ProjectRecovery)
-            }
-            StartupFailure::Domain(DomainRecoveryFailure::Snapshot) => {
-                Some(AbandonTarget::SnapshotRecovery)
-            }
-            _ => None,
-        }
+        abandon_target_for(&self.failure)
     }
 
     /// 启动失败进入诊断报告：只映射封闭错误码，不携带底层文本。
@@ -1040,5 +1059,44 @@ mod tests {
             vec![None],
             "诊断窗必须调用同一窗口图标端口"
         );
+    }
+}
+
+#[cfg(test)]
+mod abandon_target_tests {
+    use super::*;
+
+    #[test]
+    fn maintenance_failures_have_abandon_targets() {
+        for (error, expected) in [
+            (
+                crate::persistence::startup::MaintenanceError::Journal(
+                    crate::persistence::journal::JournalError::CorruptRecord,
+                ),
+                MaintenanceStage::Journal,
+            ),
+            (
+                crate::persistence::startup::MaintenanceError::Request(
+                    crate::persistence::startup::MaintenanceRequestError::new("tampered"),
+                ),
+                MaintenanceStage::MaintenanceRequests,
+            ),
+            (
+                crate::persistence::startup::MaintenanceError::Staged(std::io::Error::other("x")),
+                MaintenanceStage::MaintenanceRequests,
+            ),
+            (
+                crate::persistence::startup::MaintenanceError::Close(
+                    crate::persistence::close::CloseStoreError::CorruptRecord,
+                ),
+                MaintenanceStage::CloseIntents,
+            ),
+        ] {
+            let failure = StartupFailure::Writer(WorkspaceWriterError::Maintenance(error));
+            assert_eq!(
+                abandon_target_for(&failure),
+                Some(AbandonTarget::Maintenance(expected))
+            );
+        }
     }
 }

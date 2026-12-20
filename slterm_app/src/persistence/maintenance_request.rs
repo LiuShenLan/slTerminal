@@ -216,6 +216,28 @@ impl WorkspaceDatabase {
             .map_err(MaintenanceStoreError::from)
     }
 
+    /// 请求行 staged_path 所属的维护目录名；无主清理据此保留仍有主材料。
+    pub(crate) fn maintenance_staged_directories(
+        &self,
+    ) -> Result<BTreeSet<String>, MaintenanceStoreError> {
+        let mut statement = self
+            .database
+            .connection
+            .prepare("SELECT staged_path FROM maintenance_requests")?;
+        let rows = statement.query_map([], |row| row.get::<_, String>(0))?;
+        let mut directories = BTreeSet::new();
+        for row in rows {
+            let path = row?;
+            let mut parts = path.split(['/', '\\']).filter(|part| !part.is_empty());
+            if parts.next() == Some("maintenance")
+                && let Some(directory) = parts.next()
+            {
+                directories.insert(directory.to_owned());
+            }
+        }
+        Ok(directories)
+    }
+
     /// 未完成请求按 id 排序返回；未知状态值视为损坏并阻断。
     pub(crate) fn unfinished_maintenance_requests(
         &self,
