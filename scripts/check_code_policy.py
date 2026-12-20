@@ -28,6 +28,10 @@ PLATFORM_FILES = {
     "slterm_app/src/tray.rs": "托盘 Shell_NotifyIcon 封闭实现",
     "slterm_app/src/taskbar.rs": "任务栏 ITaskbarList3 封闭实现",
     "slterm_app/src/windowing/focus.rs": "窗口聚焦 Win32 封闭实现",
+    "slterm_app/src/ai_hook/windows.rs": "hook 命名管道与进程身份 Win32 封闭实现",
+    "slterm_app/src/atomic_file.rs": "原子替换与文件锁 Win32 封闭实现",
+    "slterm_app/src/gpui_terminal/keymap/win32.rs": "Win32 输入记录适配封闭实现",
+    "slterm_app/src/panic.rs": "启动期错误弹窗 Win32 封闭实现",
 }
 
 # 业务代码里的 Windows 条件编译只允许无 Win32 调用的元数据分支。
@@ -198,6 +202,30 @@ def check_cfg_branches(files: list[str]) -> list[tuple[str, int, str, str]]:
     return findings
 
 
+def check_win32_boundary(files: list[str]) -> list[tuple[str, int, str, str]]:
+    findings: list[tuple[str, int, str, str]] = []
+    for relative in files:
+        if (
+            is_test_path(relative)
+            or relative.startswith(PLATFORM_PREFIXES)
+            or relative in PLATFORM_FILES
+            or relative in CFG_ALLOWLIST
+        ):
+            continue
+        text = production_text(relative)
+        for line_no, line in enumerate(text.splitlines(), 1):
+            if WIN32_RE.search(line):
+                findings.append(
+                    (
+                        relative,
+                        line_no,
+                        "win32-boundary",
+                        "平台封装模块外出现 Win32 调用",
+                    )
+                )
+    return findings
+
+
 def check_colors(files: list[str]) -> list[tuple[str, int, str, str]]:
     findings: list[tuple[str, int, str, str]] = []
     for relative in files:
@@ -297,6 +325,7 @@ def collect(files: list[str] | None = None) -> list[tuple[str, int, str, str]]:
     rust_files = [relative for relative in entries if relative.endswith(".rs")]
     findings: list[tuple[str, int, str, str]] = []
     findings.extend(check_cfg_branches(rust_files))
+    findings.extend(check_win32_boundary(rust_files))
     findings.extend(check_colors(rust_files))
     findings.extend(check_writes(rust_files))
     findings.extend(check_secrets(entries))

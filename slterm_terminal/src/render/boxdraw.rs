@@ -52,14 +52,22 @@ pub enum Primitive {
 /// 生成 `c` 的填充图元。`width`/`height` 是该字形占据的逻辑像素盒
 /// （宽字符由调用方先乘 2），`scale` 是设备缩放。非内建字符返回 `None`。
 pub fn primitives(c: char, width: f32, height: f32, scale: f32) -> Option<Vec<Primitive>> {
-    if !is_builtin(c) {
+    if !is_builtin(c)
+        || !width.is_finite()
+        || !height.is_finite()
+        || !scale.is_finite()
+        || width <= 0.0
+        || height <= 0.0
+        || scale <= 0.0
+    {
         return None;
     }
-    let scale = if scale > 0.0 { scale } else { 1.0 };
-    let mut geom = Geom::new(
-        (width * scale).round().max(1.0),
-        (height * scale).round().max(1.0),
-    );
+    let device_w = (width * scale).round();
+    let device_h = (height * scale).round();
+    if !device_w.is_finite() || !device_h.is_finite() {
+        return None;
+    }
+    let mut geom = Geom::new(device_w.max(1.0), device_h.max(1.0));
     draw(c, &mut geom);
     Some(geom.finish(scale))
 }
@@ -782,7 +790,7 @@ fn draw(c: char, g: &mut Geom) {
                     p[0] = w - p[0];
                 }
             }
-            g.poly(points);
+            g.poly_clipped(points);
         }
         // Powerline 箭头 '',''：两道竖向厚度 = stroke 的斜笔画；
         // 尖端被截平时补一段竖桥封口（同旧实现的封口行为）。
@@ -821,7 +829,7 @@ fn draw(c: char, g: &mut Geom) {
                         p[0] = w - p[0];
                     }
                 }
-                g.poly(points);
+                g.poly_clipped(points);
             }
         }
         // Powerline 圆头 '',''：半椭圆（凸），折线近似。
@@ -838,7 +846,7 @@ fn draw(c: char, g: &mut Geom) {
                 let a = -FRAC_PI_2 + PI * i as f32 / SEGMENTS as f32;
                 points.push([flat_x + dir * rx * a.cos(), h / 2.0 + ry * a.sin()]);
             }
-            g.poly(points);
+            g.poly_clipped(points);
         }
         _ => unreachable!("is_builtin 与 draw 的覆盖必须一致: {c:?}"),
     }
@@ -1196,6 +1204,96 @@ mod tests {
                                     }
                                 }
                             }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod invariant_tests {
+    use super::*;
+
+    fn is_diagonal(c: char) -> bool {
+        matches!(c, '\u{2571}'..='\u{2573}')
+    }
+
+    #[test]
+    fn primitive_inputs_reject_non_finite_and_non_positive() {
+        for (w, h, scale) in [
+            (0.0, 1.0, 1.0),
+            (1.0, 0.0, 1.0),
+            (1.0, 1.0, 0.0),
+            (-1.0, 10.0, 1.0),
+            (f32::NAN, 10.0, 1.0),
+            (10.0, f32::INFINITY, 1.0),
+            (10.0, 10.0, f32::NAN),
+            (f32::MAX, 1.0, 2.0),
+        ] {
+            assert!(
+                primitives('\u{2500}', w, h, scale).is_none(),
+                "{w}x{h}@{scale}"
+            );
+        }
+        assert!(primitives('x', 9.0, 20.0, 1.0).is_none());
+    }
+
+    #[test]
+    fn builtin_primitives_are_finite_and_inside_cell() {
+        for code in 0x2500..=0x259f {
+            let c = char::from_u32(code).unwrap();
+            for width in [1.0_f32, 2.0, 3.0, 4.0, 5.0, 7.0, 8.0, 9.0] {
+                for height in [1.0_f32, 2.0, 3.0, 4.0, 5.0, 7.0, 8.0, 9.0] {
+                    for scale in [1.0_f32, 1.25, 1.5, 2.0] {
+                        let prims = primitives(c, width, height, scale)
+                            .unwrap_or_else(|| panic!("{c:?} missing at {width}x{height}@{scale}"));
+                        // Device-pixel rounding may enlarge the snapped box by <0.5 device px.
+                        let slack = 0.5 / scale + 1e-3;
+                        for prim in prims {
+                            match prim {
+                                Primitive::Rect { rect, alpha } => {
+                                    assert!(alpha.is_finite());
+                                    for v in [rect.x, rect.y, rect.w, rect.h] {
+                                        assert!(v.is_finite(), "{c:?}");
+                                    }
+                                    assert!(rect.x >= -slack && rect.x + rect.w <= width + slack);
+                                    assert!(rect.y >= -slack && rect.y + rect.h <= height + slack);
+                                }
+                                Primitive::Poly { points } => {
+                                    assert!(points.len() >= 3, "{c:?}");
+                                    for [x, y] in points {
+                                        assert!(x.is_finite() && y.is_finite(), "{c:?}");
+                                        if !is_diagonal(c) {
+                                            assert!(
+                                                x >= -slack && x <= width + slack,
+                                                "{c:?} x={x} width={width} h={height}"
+                                            );
+                                            assert!(
+                                                y >= -slack && y <= height + slack,
+                                                "{c:?} y={y} width={width} h={height}"
+                                            );
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        for c in [
+            '\u{e0b0}', '\u{e0b1}', '\u{e0b2}', '\u{e0b3}', '\u{e0b4}', '\u{e0b6}',
+        ] {
+            for (width, height) in [(1.0_f32, 1.0_f32), (4.0, 1.0), (1.0, 2.0), (9.0, 20.0)] {
+                for prim in primitives(c, width, height, 1.0).unwrap() {
+                    if let Primitive::Poly { points } = prim {
+                        for [x, y] in points {
+                            assert!(
+                                x >= -1e-3 && x <= width + 1e-3 && y >= -1e-3 && y <= height + 1e-3,
+                                "{c:?} {width}x{height} -> {x},{y}"
+                            );
                         }
                     }
                 }

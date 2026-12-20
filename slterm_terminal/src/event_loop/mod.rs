@@ -7,6 +7,7 @@ use std::io::{self, ErrorKind, Write};
 use std::num::NonZeroUsize;
 use std::sync::Arc;
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender, TryRecvError, TrySendError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -25,6 +26,9 @@ use vte::ansi;
 
 /// 每个 worker 的命令队列容量；发送方不得在前台阻塞等待空位。
 const COMMAND_CHANNEL_CAPACITY: usize = 64;
+
+/// Worker 待写队列条数上限；满时保留输入在命令通道内形成背压。
+const MAX_PENDING_WRITES: usize = COMMAND_CHANNEL_CAPACITY;
 
 /// Max bytes to read from the PTY before forced terminal synchronization.
 pub(crate) const READ_BUFFER_SIZE: usize = 64 * 1024;
@@ -92,75 +96,6 @@ struct PendingResize {
     output_watermark: tty::OutputWatermark,
 }
 
-/// conhost 的一次光标真值读数。
-#[derive(Copy, Clone, Debug)]
-struct ConhostCursor {
-    /// 视口相对行（0 基）。
-    row: usize,
-    /// conhost 自己的视口高度，用来判断新尺寸有没有落地。
-    rows: u16,
-}
-
-/// 向 conhost 要光标真值：临时 `AttachConsole` 到 ConPTY 子进程的控制台，
-/// 读 `GetConsoleScreenBufferInfo`，换算成视口相对行（0 基）。
-///
-/// 进程同一时刻只能挂一个控制台，多 pane 并发对账用全局锁串行化；每次
-/// 探针都 attach→读→detach，窗口只有微秒级。Slterm 主进程是 GUI 子系统
-/// （自身无控制台），detach 后回到无控制台状态，不影响任何组件。失败
-/// （子进程已退出、权限等）一律返回 None，对账静默放弃。
-fn conpty_cursor_probe(pid: u32) -> Option<ConhostCursor> {
-    use std::sync::Mutex;
-
-    use windows_sys::Win32::Foundation::{
-        CloseHandle, GENERIC_READ, GENERIC_WRITE, INVALID_HANDLE_VALUE,
-    };
-    use windows_sys::Win32::Storage::FileSystem::{
-        CreateFileW, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
-    };
-    use windows_sys::Win32::System::Console::{
-        AttachConsole, CONSOLE_SCREEN_BUFFER_INFO, FreeConsole, GetConsoleScreenBufferInfo,
-    };
-
-    static ATTACH_LOCK: Mutex<()> = Mutex::new(());
-    let _guard = ATTACH_LOCK.lock().ok()?;
-
-    // SAFETY: 纯 Win32 控制台句柄操作；FreeConsole 对无控制台进程是无害
-    // no-op，收尾的 FreeConsole 恢复 GUI 进程的无控制台状态。
-    unsafe {
-        FreeConsole();
-        if AttachConsole(pid) == 0 {
-            return None;
-        }
-        let mut conout: Vec<u16> = "CONOUT$\0".encode_utf16().collect();
-        let handle = CreateFileW(
-            conout.as_mut_ptr(),
-            GENERIC_READ | GENERIC_WRITE,
-            FILE_SHARE_READ | FILE_SHARE_WRITE,
-            std::ptr::null(),
-            OPEN_EXISTING,
-            0,
-            std::ptr::null_mut(),
-        );
-        if handle == INVALID_HANDLE_VALUE {
-            FreeConsole();
-            return None;
-        }
-        let mut info: CONSOLE_SCREEN_BUFFER_INFO = std::mem::zeroed();
-        let ok = GetConsoleScreenBufferInfo(handle, &mut info);
-        CloseHandle(handle);
-        FreeConsole();
-        if ok == 0 {
-            return None;
-        }
-        let row = i32::from(info.dwCursorPosition.Y) - i32::from(info.srWindow.Top);
-        let rows = i32::from(info.srWindow.Bottom) - i32::from(info.srWindow.Top) + 1;
-        Some(ConhostCursor {
-            row: usize::try_from(row).ok()?,
-            rows: u16::try_from(rows.max(0)).ok()?,
-        })
-    }
-}
-
 /// 本地 PTY 与远端传输共用的有状态终端字节流处理器。
 /// OSC 提取必须紧贴 VT 解析，避免两类会话产生不同的目录、命令和图片状态。
 #[derive(Default)]
@@ -183,6 +118,8 @@ pub struct StreamProcessor {
     /// OSC 原始负载闸门：解析器内部会累积整条 OSC，超长未终止负载
     /// 必须在进入解析器前截断。
     osc_gate: crate::osc_cwd::OscGate,
+    /// 启动窗口内可能属于未完成启动序列的尾部字节。
+    pending_startup: Vec<u8>,
 }
 
 impl StreamProcessor {
@@ -213,42 +150,92 @@ impl StreamProcessor {
     /// bundled 首条宿主 DA1 只剥离，其余 DA1 每查必答；DSR 仅启动窗口内代答。
     /// 返回 `None` = 整块剥离且不置 drained；`Some(out)` 恒非空并置 drained。
     fn strip_and_answer<W: Write>(&mut self, bytes: &[u8], writer: &mut W) -> Option<Vec<u8>> {
-        // 跨块防裂:拼接上轮扣留残片,再扣留本块尾部查询前缀。
+        // 跨块防裂:拼接上轮扣留残片,再扣留本块尾部不完整前缀。
         let mut frame = std::mem::take(&mut self.pending_query);
+        if !self.startup_drained && !self.pending_startup.is_empty() {
+            let mut held = std::mem::take(&mut self.pending_startup);
+            held.extend(frame);
+            frame = held;
+        }
         frame.extend_from_slice(bytes);
-        let (body, rest) = split_trailing_query_prefix(frame);
-        self.pending_query = rest;
-        if body.is_empty() {
-            // 整块均为查询前缀残片(≤3B)——待下轮补全。
+        if frame.is_empty() {
+            return None;
+        }
+        let query_cut = trailing_query_prefix_start(&frame);
+        let mut cut = query_cut;
+        let mut startup_cut = None;
+        if !self.startup_drained
+            && let Some(at) = incomplete_startup_start(&frame)
+            && at < cut
+        {
+            cut = at;
+            startup_cut = Some(at);
+        }
+        let body = frame[..cut].to_vec();
+        let tail = frame[cut..].to_vec();
+
+        let mut out = Vec::new();
+        let mut drained_now = false;
+        if !body.is_empty() {
+            // bundled 首条宿主 DA1 只剥离：迟答会成为 shell 输入；其余逐条代答。
+            let queries = count_da1_queries(&body);
+            let skip = queries > 0 && std::mem::take(&mut self.bringup_da1_pending);
+            for _ in usize::from(skip)..queries {
+                inject_da1_response(writer);
+            }
+
+            // DSR 握手按需代答:仅启动窗口内(ConPTY VtIo 握手查询)。问什么
+            // 答什么,绝不盲注(握手查询集随宿主变——Win11+bundled OpenConsole
+            // 1.24 实测 DA1+DSR 双发;盲注 CPR 在无查询时会被键事件模式解析
+            // 为 F3 吞键)。窗口外 DSR 不代答——
+            // Win11+ 透传 Term 实答真实位置;Win10 家族由 apply_output_strip
+            // 门控剥离。
+            if should_answer_dsr(self.startup_drained, &body) {
+                inject_cpr_response(writer);
+            }
+
+            if let Some(stripped) = apply_output_strip(self.startup_drained, self.strip_dsr, &body)
+            {
+                if !self.startup_drained {
+                    self.startup_drained = true;
+                    drained_now = true;
+                }
+                out.extend_from_slice(&stripped);
+            }
+        }
+
+        if startup_cut.is_some() && !self.startup_drained {
+            // 启动窗口仍未关闭：尾部可能是下一块启动序列的前缀。
+            self.pending_startup = tail;
             return None;
         }
 
-        // bundled 首条宿主 DA1 只剥离：迟答会成为 shell 输入；其余逐条代答。
-        let queries = count_da1_queries(&body);
-        let skip = queries > 0 && std::mem::take(&mut self.bringup_da1_pending);
-        for _ in usize::from(skip)..queries {
-            inject_da1_response(writer);
+        if !tail.is_empty() {
+            if self.startup_drained {
+                if drained_now {
+                    // 窗口在本体字节处关闭：尾部不再是启动序列，立即吐出；
+                    // 仅保留查询前缀防止跨块 DA1/DSR 漏拆。
+                    let qcut = trailing_query_prefix_start(&tail);
+                    out.extend_from_slice(&tail[..qcut]);
+                    if qcut < tail.len() {
+                        self.pending_query = tail[qcut..].to_vec();
+                    }
+                } else {
+                    self.pending_query = tail;
+                }
+            } else {
+                self.pending_query = tail;
+            }
         }
 
-        // DSR 握手按需代答:仅启动窗口内(ConPTY VtIo 握手查询)。问什么
-        // 答什么,绝不盲注(握手查询集随宿主变——Win11+bundled OpenConsole
-        // 1.24 实测 DA1+DSR 双发;盲注 CPR 在无查询时会被键事件模式解析
-        // 为 F3 吞键)。窗口外 DSR 不代答——
-        // Win11+ 透传 Term 实答真实位置;Win10 家族由 apply_output_strip
-        // 门控剥离。
-        if should_answer_dsr(self.startup_drained, &body) {
-            inject_cpr_response(writer);
-        }
-
-        let out = apply_output_strip(self.startup_drained, self.strip_dsr, &body)?;
-        self.startup_drained = true;
-        Some(out)
+        if out.is_empty() { None } else { Some(out) }
     }
 
-    /// EOF 冲刷：子进程退出后扣留的查询前缀残片原样吐出（不完整序列不再
-    /// 有下块，原样进 parser 不丢字节）。
+    /// EOF 冲刷：子进程退出后扣留的残片原样吐出（不完整序列不再有下块）。
     fn take_pending_query(&mut self) -> Vec<u8> {
-        std::mem::take(&mut self.pending_query)
+        let mut pending = std::mem::take(&mut self.pending_startup);
+        pending.extend(std::mem::take(&mut self.pending_query));
+        pending
     }
 
     fn advance<U: EventListener>(&mut self, terminal: &mut Term<U>, bytes: &[u8]) {
@@ -276,6 +263,11 @@ impl StreamProcessor {
             // directory to the parent shell's completion history.
             let filtered = self.osc_gate.filter(&bytes[advanced..offset]);
             self.advance(terminal, &filtered);
+            if self.parser.sync_bytes_count() > 0 {
+                // The event belongs after the bytes preceding its offset on the
+                // wire; commit any synchronized-update buffer before dispatching.
+                self.stop_sync(terminal);
+            }
             advanced = offset;
             match event {
                 OscEvent::Cwd(cwd) => event_proxy.send_event(Event::CwdReport {
@@ -507,7 +499,7 @@ fn strip_dsr_queries(data: &[u8]) -> Vec<u8> {
 /// 防止半条序列送 parser 后被跨写入拼合自答。扣留只延迟不丢字节
 /// （ESC[6 也是 CUP `ESC[6;..H` 的前缀，随下块原样拼回）。
 /// 返回（主体, 扣留残片）。
-fn split_trailing_query_prefix(data: Vec<u8>) -> (Vec<u8>, Vec<u8>) {
+fn trailing_query_prefix_start(data: &[u8]) -> usize {
     for prefix in [
         b"\x1b[0".as_slice(),
         b"\x1b[6".as_slice(),
@@ -515,11 +507,58 @@ fn split_trailing_query_prefix(data: Vec<u8>) -> (Vec<u8>, Vec<u8>) {
         b"\x1b".as_slice(),
     ] {
         if data.ends_with(prefix) {
-            let at = data.len() - prefix.len();
-            return (data[..at].to_vec(), data[at..].to_vec());
+            return data.len() - prefix.len();
         }
     }
-    (data, Vec::new())
+    data.len()
+}
+
+#[cfg(test)]
+fn split_trailing_query_prefix(data: Vec<u8>) -> (Vec<u8>, Vec<u8>) {
+    let at = trailing_query_prefix_start(&data);
+    (data[..at].to_vec(), data[at..].to_vec())
+}
+
+/// 启动窗口内，尾部若可能是某个启动序列的前缀，返回其起始下标。
+fn incomplete_startup_start(data: &[u8]) -> Option<usize> {
+    const CSI_SEQUENCES: [&[u8]; 8] = [
+        b"\x1b[H",
+        b"\x1b[c",
+        b"\x1b[0c",
+        b"\x1b[2J",
+        b"\x1b[3J",
+        b"\x1b[6n",
+        b"\x1b[?25h",
+        b"\x1b[?25l",
+    ];
+    let mut i = 0;
+    while i < data.len() {
+        if data[i] != 0x1b {
+            i += 1;
+            continue;
+        }
+        let suffix = &data[i..];
+        if suffix.len() >= 2 && suffix[1] == b']' {
+            if let Some(end) = find_osc_end(suffix) {
+                i += end;
+                continue;
+            }
+            if suffix.len() >= 3 && (suffix[2] == b'0' || suffix[2] == b'2') {
+                return Some(i);
+            }
+            if suffix.len() == 2 {
+                return Some(i);
+            }
+        }
+        if CSI_SEQUENCES
+            .iter()
+            .any(|sequence| suffix.len() < sequence.len() && sequence.starts_with(suffix))
+        {
+            return Some(i);
+        }
+        i += 1;
+    }
+    None
 }
 
 /// 输出剥离统一入口（纯函数）。
@@ -715,6 +754,9 @@ pub struct EventLoop<T: tty::EventedPty, U: EventListener> {
     event_proxy: U,
     display_epoch: u64,
     drain_on_exit: bool,
+    initial_size: WindowSize,
+    shutdown: Arc<AtomicBool>,
+    input_open: Arc<AtomicBool>,
 }
 
 impl<T, U> EventLoop<T, U>
@@ -728,6 +770,7 @@ where
         event_proxy: U,
         pty: T,
         drain_on_exit: bool,
+        initial_size: WindowSize,
     ) -> io::Result<EventLoop<T, U>> {
         let (tx, rx) = mpsc::sync_channel(COMMAND_CHANNEL_CAPACITY);
         let poll = Poller::new()?.into();
@@ -741,7 +784,26 @@ where
             event_proxy,
             display_epoch,
             drain_on_exit,
+            initial_size,
+            shutdown: Arc::new(AtomicBool::new(false)),
+            input_open: Arc::new(AtomicBool::new(true)),
         })
+    }
+
+    /// 在同一把锁内校验代次并访问共享 Terminal；旧代次 worker 不得改网格。
+    fn with_current_term<R>(&self, f: impl FnOnce(&mut Term<U>) -> R) -> Option<R> {
+        let mut terminal = self.terminal.lock();
+        if terminal.display_epoch() != self.display_epoch {
+            return None;
+        }
+        Some(f(&mut *terminal))
+    }
+
+    /// 关闭命令接收端：worker 终止后 sender 必须观察到 Disconnected。
+    fn close_receiver(&mut self) {
+        let (closed_tx, closed_rx) = mpsc::sync_channel(1);
+        drop(closed_tx);
+        self.rx = PeekableReceiver::new(closed_rx);
     }
 
     /// 重连接管完成后同步当前网格代次；此后旧代次命令与退出通知都被忽略。
@@ -759,6 +821,8 @@ where
         EventLoopSender {
             sender: self.tx.clone(),
             poller: self.poll.clone(),
+            shutdown: Arc::clone(&self.shutdown),
+            input_open: Arc::clone(&self.input_open),
         }
     }
 
@@ -781,13 +845,26 @@ where
         // reverse is fine — a full resize supersedes a pending grid-only one,
         // because it reflows the grid too.
         let mut resize: Option<PendingResize> = None;
-        while let Some(msg) = self.rx.recv() {
+        loop {
+            if self.shutdown.load(Ordering::Acquire) {
+                return Err(());
+            }
+            let blocked = matches!(self.rx.peek(), Some(Msg::Input(_)))
+                && state.pty_active
+                && state.pending_writes_full();
+            if blocked {
+                break;
+            }
+            let Some(msg) = self.rx.recv() else {
+                break;
+            };
             match msg {
                 Msg::Input(input) => {
-                    // 防御纵深：旧路径或测试注入的空项也不得进入写队列。
-                    if !input.is_empty() {
-                        state.write_list.push_back(input);
+                    // 退出后不接受也不积累输入；防御纵深跳过空项。
+                    if input.is_empty() || !state.pty_active {
+                        continue;
                     }
+                    state.write_list.push_back(input);
                 }
                 Msg::Resize(window_size) => {
                     resize = Some(PendingResize {
@@ -818,15 +895,14 @@ where
                     }
                 }
                 Msg::ReadText { reply } => {
-                    // 文本快照在 worker 内同锁捕获；游标绑定最近发布的帧
-                    // revision，任何网格或显示边界都保守地使旧页失效。
-                    let terminal = self.terminal.lock();
-                    let text = terminal.scrollback_text();
-                    drop(terminal);
-                    let _ = reply.send(crate::term::TextSnapshot {
+                    // 文本快照在 worker 内同锁捕获并校验代次；旧代次不回复。
+                    let snapshot = self.with_current_term(|terminal| crate::term::TextSnapshot {
                         revision: state.frame_revision,
-                        text,
+                        text: terminal.scrollback_text(),
                     });
+                    if let Some(snapshot) = snapshot {
+                        let _ = reply.send(snapshot);
+                    }
                 }
             }
         }
@@ -835,12 +911,17 @@ where
     }
 
     fn publish_frame(&mut self, state: &mut State) {
-        state.frame_revision = state
+        let terminal = self.terminal.lock();
+        if terminal.display_epoch() != self.display_epoch {
+            return;
+        }
+        let revision = state
             .frame_revision
             .checked_add(1)
             .expect("终端帧 revision 不得回绕");
-        let frame =
-            crate::render::TerminalFrame::capture(&self.terminal.lock(), state.frame_revision);
+        let frame = crate::render::TerminalFrame::capture(&*terminal, revision);
+        state.frame_revision = revision;
+        drop(terminal);
         self.event_proxy.send_event(Event::Frame(Arc::new(frame)));
     }
 
@@ -851,24 +932,34 @@ where
     /// 个坐标系，照它对账会把网格滚到更错的位置。宁可放弃这一次——死线上的
     /// 兜底探针会再来一遍。
     fn realign_to_conpty(&mut self, stage: &str, expect_rows: Option<u16>, state: &mut State) {
-        let Some(probe) = self.pty.child_pid().and_then(conpty_cursor_probe) else {
+        let Some((row, rows)) = self
+            .pty
+            .child_pid()
+            .and_then(crate::tty::conpty_cursor_probe)
+        else {
             return;
         };
         if resize_trace_enabled() {
             eprintln!(
-                "[slterm:resize-trace] {stage} conhost row={} rows={} expect_rows={expect_rows:?}",
-                probe.row, probe.rows,
+                "[slterm:resize-trace] {stage} conhost row={row} rows={rows} expect_rows={expect_rows:?}",
             );
         }
-        if expect_rows.is_some_and(|rows| rows != probe.rows) {
+        if expect_rows.is_some_and(|expected| expected != rows) {
             return;
         }
-        let mut terminal = self.terminal.lock();
-        trace_terminal_state(&format!("before-{stage}"), &terminal);
-        terminal.conpty_realign(probe.row);
-        trace_terminal_state(&format!("after-{stage}"), &terminal);
-        drop(terminal);
-        self.publish_frame(state);
+        let current = {
+            let mut terminal = self.terminal.lock();
+            if terminal.display_epoch() != self.display_epoch {
+                return;
+            }
+            trace_terminal_state(&format!("before-{stage}"), &terminal);
+            terminal.conpty_realign(row);
+            trace_terminal_state(&format!("after-{stage}"), &terminal);
+            true
+        };
+        if current {
+            self.publish_frame(state);
+        }
     }
 
     #[inline]
@@ -886,12 +977,18 @@ where
         // DA1/DSR 接管族的产出累积（剥离后字节）；替代旧 unprocessed 的原位
         // 累积——剥离只删不增，但跨块残片拼接使进出不再同缓冲。
         let mut stripped: Vec<u8> = Vec::new();
+        let mut replies: Vec<u8> = Vec::new();
+        let mut replies_queued = false;
 
         // Reserve the next terminal lock for PTY reading.
         let _terminal_lease = Some(self.terminal.lease());
         let mut terminal = None;
 
         loop {
+            // 待写协议代答优先排空，期间暂停读取避免代答队列无界增长。
+            if !state.reply_queue.is_empty() {
+                break;
+            }
             // Read from the PTY.
             match self.pty.read_before(watermark, buf) {
                 // This is received on Windows/macOS when no more data is readable from the PTY.
@@ -920,11 +1017,12 @@ where
                     // DA1/DSR 全量接管：扣尾防裂 → 检测代答（原始字节上）→
                     // 剥离。None = 整块剥离（残片/启动序列独占），不置
                     // drained，继续读；代答直写子进程 stdin。
-                    if let Some(out) = state
-                        .stream
-                        .strip_and_answer(&buf[..got], self.pty.writer())
-                    {
+                    if let Some(out) = state.stream.strip_and_answer(&buf[..got], &mut replies) {
                         stripped.extend_from_slice(&out);
+                    }
+                    if !replies.is_empty() {
+                        state.queue_reply(std::mem::take(&mut replies));
+                        replies_queued = true;
                     }
                 }
                 Err(err) => match err.kind() {
@@ -938,8 +1036,11 @@ where
                 },
             }
 
-            // 整块剥离后无字节可提交：继续读，不碰终端锁。
+            // 整块剥离后无字节可提交：有待写代答时先让出给写路径，否则继续读。
             if stripped.is_empty() {
+                if replies_queued {
+                    break;
+                }
                 continue;
             }
 
@@ -968,7 +1069,7 @@ where
             stripped.clear();
 
             // Assure we're not blocking the terminal too long unnecessarily.
-            if processed >= MAX_LOCKED_READ {
+            if processed >= MAX_LOCKED_READ || replies_queued {
                 break;
             }
         }
@@ -1042,6 +1143,7 @@ where
         let tx = self.channel();
         let join = thread::spawn_named("PTY reader", move || {
             let mut state = State::default();
+            state.stream.resize(self.initial_size);
             // DA1/DSR 接管门控由 PTY 后端注入（Windows ConPTY 按 OS build
             // 与宿主能力预计算；其他后端使用默认值）。
             state.stream.set_strip_dsr(self.pty.strip_dsr_queries());
@@ -1054,6 +1156,8 @@ where
             // Register TTY through EventedRW interface.
             if let Err(err) = unsafe { self.pty.register(&self.poll, interest, poll_opts) } {
                 error!("Event loop registration error: {err}");
+                self.input_open.store(false, Ordering::Release);
+                self.close_receiver();
                 return (self, state);
             }
             self.publish_frame(&mut state);
@@ -1066,9 +1170,10 @@ where
             let mut failure: Option<String> = None;
             // 子进程退出只停止 PTY I/O；worker 继续服务滚动、选区与复制帧，
             // 直到显式 Shutdown 才析构 PTY 和进程句柄。
-            let mut pty_active = true;
-
             'event_loop: loop {
+                if self.shutdown.load(Ordering::Acquire) {
+                    break 'event_loop;
+                }
                 // 重连接管后旧 worker 立即停手：不再读 PTY、改网格或发布事件。
                 if self.terminal.lock().display_epoch() != self.display_epoch {
                     break 'event_loop;
@@ -1110,7 +1215,8 @@ where
                 // 读取线程先于子进程事件失效（EOF/读取错误/BrokenPipe）：
                 // 先记下关闭时刻并继续轮询退出事件；宽限耗尽仍无退出事件
                 // 才把传输关闭转成故障，避免终端永久停留在运行态。
-                if pty_active && state.output_closed_at.is_none() && self.pty.output_closed() {
+                if state.pty_active && state.output_closed_at.is_none() && self.pty.output_closed()
+                {
                     state.output_closed_at = Some(Instant::now());
                 }
                 if let Some(closed_at) = state.output_closed_at
@@ -1129,8 +1235,11 @@ where
                         .next_sync_timeout()
                         .is_some_and(|st| Instant::now() >= st)
                     {
-                        state.stream.stop_sync(&mut *self.terminal.lock());
-                        self.publish_frame(&mut state);
+                        let flushed =
+                            self.with_current_term(|terminal| state.stream.stop_sync(terminal));
+                        if flushed.is_some() {
+                            self.publish_frame(&mut state);
+                        }
                     }
                     continue;
                 }
@@ -1157,7 +1266,7 @@ where
                     // Drain only chunks published at the request watermark while
                     // the grid still has the old geometry; later chunks retain
                     // FIFO order and are parsed after the resize lands.
-                    if pty_active {
+                    if state.pty_active {
                         loop {
                             match self.pty_read_until(&mut state, &mut buf, output_watermark) {
                                 Ok(processed) if processed >= MAX_LOCKED_READ => continue,
@@ -1177,6 +1286,14 @@ where
                     // the normal readable-event path below against this grid.
                     {
                         let mut terminal = self.terminal.lock();
+                        if terminal.display_epoch() != self.display_epoch {
+                            break 'event_loop;
+                        }
+                        // 已读入且属于旧几何的同步更新字节必须先提交，
+                        // 再改变网格宽度，避免旧宽度输出落入新网格。
+                        if state.stream.sync_bytes_count() > 0 {
+                            state.stream.stop_sync(&mut terminal);
+                        }
                         trace_terminal_state("before-resize", &terminal);
                         terminal.resize(window_size);
                         trace_terminal_state(
@@ -1194,7 +1311,7 @@ where
                     // ResizePseudoConsole and the align probe. The reflow above
                     // is what keeps the viewport on screen honest while a drag
                     // is still in flight.
-                    if notify_pty && pty_active {
+                    if notify_pty && state.pty_active {
                         self.pty.on_resize(window_size);
                         state.stream.resize(window_size);
                         // 对账的唯一可信时点就是这里：`ResizePseudoConsole` 是同步
@@ -1258,17 +1375,24 @@ where
                                 // 与 drain_on_exit 无关：残片是已读入的字节，
                                 // 不属于「排空管道」语义。
                                 let pending = state.stream.take_pending_query();
-                                if !pending.is_empty() {
-                                    let mut terminal = self.terminal.lock();
-                                    state
-                                        .stream
-                                        .feed(&mut *terminal, &self.event_proxy, &pending);
-                                    drop(terminal);
+                                if !pending.is_empty()
+                                    && self
+                                        .with_current_term(|terminal| {
+                                            state.stream.feed(terminal, &self.event_proxy, &pending)
+                                        })
+                                        .is_none()
+                                {
+                                    break 'event_loop;
+                                }
+                                if self.with_current_term(|_| ()).is_none() {
+                                    break 'event_loop;
                                 }
                                 self.notify_exit();
+                                self.input_open.store(false, Ordering::Release);
+                                state.pty_active = false;
+                                state.clear_pending_writes();
                                 self.publish_frame(&mut state);
                                 let _ = self.pty.deregister(&self.poll);
-                                pty_active = false;
                                 interest.writable = false;
                                 continue 'event_loop;
                             }
@@ -1288,12 +1412,15 @@ where
                                 break 'event_loop;
                             }
 
-                            if event.writable
-                                && let Err(err) = self.pty_write(&mut state)
-                            {
-                                error!("Error writing to PTY in event loop: {err}");
-                                failure = Some(format!("PTY write failed: {err}"));
-                                break 'event_loop;
+                            if event.writable {
+                                if let Err(err) = self.pty_write(&mut state) {
+                                    error!("Error writing to PTY in event loop: {err}");
+                                    failure = Some(format!("PTY write failed: {err}"));
+                                    break 'event_loop;
+                                }
+                                if self.rx.has_peeked() && state.has_peeked_input() {
+                                    let _ = self.poll.notify();
+                                }
                             }
                         }
                         _ => (),
@@ -1302,7 +1429,7 @@ where
 
                 // Register write interest if necessary.
                 let needs_write = state.needs_write();
-                if pty_active && needs_write != interest.writable {
+                if state.pty_active && needs_write != interest.writable {
                     interest.writable = needs_write;
 
                     // Re-register with new interest.
@@ -1315,16 +1442,20 @@ where
             // Announce a transport death exactly like a child exit so the
             // app's existing teardown runs (`exit()` triggers `Event::Exit`).
             // The child-exit and shutdown paths leave `failure` unset.
-            if let Some(reason) = failure {
+            if let Some(reason) = failure
+                && self.with_current_term(|_| ()).is_some()
+            {
                 self.event_proxy.send_event(Event::PtyFailure(reason));
                 self.notify_exit();
                 self.publish_frame(&mut state);
             }
 
             // The evented instances are not dropped here so deregister them explicitly.
-            if pty_active {
+            if state.pty_active {
                 let _ = self.pty.deregister(&self.poll);
             }
+            self.input_open.store(false, Ordering::Release);
+            self.close_receiver();
 
             (self, state)
         });
@@ -1355,7 +1486,7 @@ impl<T: tty::EventedPty, U: EventListener> EventLoopHandle<T, U> {
     /// abort。
     pub fn join(mut self) -> std::thread::Result<(EventLoop<T, U>, State)> {
         let join = self.join.take().expect("EventLoopHandle 二次 join");
-        let _ = self.tx.send(Msg::Shutdown);
+        self.tx.request_shutdown();
         join.join()
     }
 }
@@ -1363,9 +1494,9 @@ impl<T: tty::EventedPty, U: EventListener> EventLoopHandle<T, U> {
 impl<T: tty::EventedPty, U: EventListener> Drop for EventLoopHandle<T, U> {
     fn drop(&mut self) {
         if let Some(join) = self.join.take() {
-            // 未显式 join 的兜底：唤醒退出、join 取回并即弃——EventLoop
+            // 未显式 join 的兜底：置退出标志并唤醒、join 取回并即弃——EventLoop
             // (Pty) 在此析构，名额归还。线程 panic 时 unwind 已析构，Err 无害。
-            let _ = self.tx.send(Msg::Shutdown);
+            self.tx.request_shutdown();
             let _ = join.join();
         }
     }
@@ -1433,6 +1564,8 @@ impl std::error::Error for EventLoopSendError {
 pub struct EventLoopSender {
     sender: SyncSender<Msg>,
     poller: Arc<Poller>,
+    shutdown: Arc<AtomicBool>,
+    input_open: Arc<AtomicBool>,
 }
 
 impl EventLoopSender {
@@ -1443,6 +1576,8 @@ impl EventLoopSender {
             Self {
                 sender,
                 poller: Arc::new(Poller::new()?),
+                shutdown: Arc::new(AtomicBool::new(false)),
+                input_open: Arc::new(AtomicBool::new(true)),
             },
             receiver,
         ))
@@ -1454,6 +1589,7 @@ impl EventLoopSender {
         if is_empty_input(&msg) {
             return Ok(());
         }
+        self.reject_closed_input(&msg)?;
         self.sender
             .send(msg)
             .map_err(|_| EventLoopSendError::Disconnected)?;
@@ -1465,11 +1601,25 @@ impl EventLoopSender {
         if is_empty_input(&msg) {
             return Ok(());
         }
+        self.reject_closed_input(&msg)?;
         self.sender.try_send(msg).map_err(|error| match error {
             TrySendError::Full(_) => EventLoopSendError::QueueFull,
             TrySendError::Disconnected(_) => EventLoopSendError::Disconnected,
         })?;
         self.poller.notify().map_err(EventLoopSendError::Io)
+    }
+
+    fn reject_closed_input(&self, msg: &Msg) -> Result<(), EventLoopSendError> {
+        if matches!(msg, Msg::Input(_)) && !self.input_open.load(Ordering::Acquire) {
+            return Err(EventLoopSendError::Disconnected);
+        }
+        Ok(())
+    }
+
+    /// 请求 worker 退出：只置共享标志并唤醒，不依赖已满的命令通道。
+    fn request_shutdown(&self) {
+        self.shutdown.store(true, Ordering::Release);
+        let _ = self.poller.notify();
     }
 }
 
@@ -1483,21 +1633,39 @@ fn is_empty_input(msg: &Msg) -> bool {
 ///
 /// Contains list of items to write, current write state, etc. Anything that
 /// would otherwise be mutated on the `EventLoop` goes here.
-#[derive(Default)]
 pub struct State {
     write_list: VecDeque<Cow<'static, [u8]>>,
+    /// DA1/CPR 等协议代答队列；优先于用户输入写出且独立有界。
+    reply_queue: VecDeque<Cow<'static, [u8]>>,
     writing: Option<Writing>,
     stream: StreamProcessor,
     /// 显示命令已改变网格外观，下一边界必须发布新帧。
     display_dirty: bool,
     /// 当前 worker 内单调递增的不可变帧代次。
     frame_revision: u64,
-    /// ConPTY 光标对账的死线：resize 提交后 `ALIGN_DELAY` 触发，见
-    /// `conpty_cursor_probe`。
+    /// ConPTY 光标对账的死线：resize 提交后 `ALIGN_DELAY` 触发。
     align_at: Option<Instant>,
     /// 首次观察到输出传输关闭的时刻；`OUTPUT_CLOSED_GRACE` 内仍无子进程
     /// 退出事件则报告传输故障。
     output_closed_at: Option<Instant>,
+    /// 子进程仍在运行时才接受并写出输入。
+    pty_active: bool,
+}
+
+impl Default for State {
+    fn default() -> Self {
+        Self {
+            write_list: VecDeque::new(),
+            reply_queue: VecDeque::new(),
+            writing: None,
+            stream: StreamProcessor::default(),
+            display_dirty: false,
+            frame_revision: 0,
+            align_at: None,
+            output_closed_at: None,
+            pty_active: true,
+        }
+    }
 }
 
 impl State {
@@ -1513,7 +1681,11 @@ impl State {
         // 空项写不出任何字节：直接跳过，避免 `write(&[])` 的 `Ok(0)`
         // 被当作背压永久停在同一项。
         loop {
-            match self.write_list.pop_front() {
+            let item = self
+                .reply_queue
+                .pop_front()
+                .or_else(|| self.write_list.pop_front());
+            match item {
                 Some(item) if item.is_empty() => continue,
                 Some(item) => {
                     self.writing = Some(Writing::new(item));
@@ -1534,7 +1706,30 @@ impl State {
 
     #[inline]
     fn needs_write(&self) -> bool {
-        self.writing.is_some() || !self.write_list.is_empty()
+        self.writing.is_some() || !self.write_list.is_empty() || !self.reply_queue.is_empty()
+    }
+
+    #[inline]
+    fn pending_writes_full(&self) -> bool {
+        self.write_list.len() >= MAX_PENDING_WRITES
+    }
+
+    #[inline]
+    fn has_peeked_input(&self) -> bool {
+        self.write_list.len() < MAX_PENDING_WRITES
+    }
+
+    /// 协议代答整条进入独立队列，由 `pty_write` 负责完整写出与背压重试。
+    fn queue_reply(&mut self, reply: Vec<u8>) {
+        if !reply.is_empty() {
+            self.reply_queue.push_back(Cow::Owned(reply));
+        }
+    }
+
+    fn clear_pending_writes(&mut self) {
+        self.reply_queue.clear();
+        self.write_list.clear();
+        self.writing = None;
     }
 
     #[inline]
@@ -1596,6 +1791,12 @@ impl<T> PeekableReceiver<T> {
             }
         }
     }
+
+    fn has_peeked(&self) -> bool {
+        self.peeked.is_some()
+    }
 }
+#[cfg(test)]
+mod runtime_invariant_tests;
 #[cfg(test)]
 mod tests;

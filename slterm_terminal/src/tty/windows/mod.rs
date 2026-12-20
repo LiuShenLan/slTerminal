@@ -27,7 +27,7 @@ pub use conpty::{ConptyStatus, conpty_status};
 pub use environment::{Environment, refresh_environment};
 use miow::pipe::{AnonRead, AnonWrite};
 use polling::{Event, Poller};
-pub use process_tree::has_live_descendant_processes;
+pub use process_tree::{conpty_cursor_probe, has_live_descendant_processes};
 pub use shell::{
     ShellKind, resolve_explicit_command, resolve_shell, shell_from_program, shell_kind_of,
 };
@@ -278,17 +278,24 @@ fn push_escaped_arg(cmd: &mut String, arg: &str) {
 }
 
 /// 默认 shell：`shell::resolve_shell` 探测链（pwsh → powershell → cmd
-/// 存在性探测 + 白名单深检 + pwsh EncodedCommand 集成）。理论不可达 Err
-/// （cmd 回退经系统目录兜底恒可达）——防御性回退字面量 cmd.exe。
-fn resolved_default_shell() -> Shell {
+/// 存在性探测 + 白名单深检 + pwsh EncodedCommand 集成）。全部失败必须
+/// 向外报错，不得静默回退未经探测的字面量路径。
+fn resolved_default_shell() -> Result<Shell> {
     shell::resolve_shell(None)
-        .unwrap_or_else(|_| Shell::new(r"C:\Windows\System32\cmd.exe".to_owned(), Vec::new()))
 }
 
-fn cmdline(config: &Options) -> String {
-    let default_shell = resolved_default_shell();
+fn cmdline(config: &Options) -> Result<String> {
+    let default_shell = if config.shell.is_none() {
+        Some(resolved_default_shell()?)
+    } else {
+        None
+    };
     let using_default_shell = config.shell.is_none();
-    let shell = config.shell.as_ref().unwrap_or(&default_shell);
+    let shell = config
+        .shell
+        .as_ref()
+        .or(default_shell.as_ref())
+        .expect("shell is Some or resolved");
 
     let mut cmd = String::new();
     push_escaped_arg(&mut cmd, &shell.program);
@@ -301,7 +308,7 @@ fn cmdline(config: &Options) -> String {
             cmd.push_str(arg)
         }
     }
-    cmd
+    Ok(cmd)
 }
 
 /// Converts the string slice into a Windows-standard representation for "W"-
@@ -386,9 +393,9 @@ mod test {
             conpty_input_modes: Default::default(),
             explicit_command: false,
         };
-        assert_eq!(cmdline(&options), "echo hello world");
+        assert_eq!(cmdline(&options).unwrap(), "echo hello world");
 
         options.escape_args = true;
-        assert_eq!(cmdline(&options), "echo \"hello world\"");
+        assert_eq!(cmdline(&options).unwrap(), "echo \"hello world\"");
     }
 }

@@ -18,10 +18,10 @@ use windows_sys::core::{HRESULT, PWSTR};
 use windows_sys::s;
 
 use windows_sys::Win32::System::Threading::{
-    CREATE_UNICODE_ENVIRONMENT, CreateProcessW, DeleteProcThreadAttributeList,
+    CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, CreateProcessW, DeleteProcThreadAttributeList,
     EXTENDED_STARTUPINFO_PRESENT, InitializeProcThreadAttributeList, LPPROC_THREAD_ATTRIBUTE_LIST,
-    PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE, PROCESS_INFORMATION, STARTF_USESTDHANDLES, STARTUPINFOEXW,
-    STARTUPINFOW, TerminateProcess, UpdateProcThreadAttribute,
+    PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE, PROCESS_INFORMATION, ResumeThread, STARTF_USESTDHANDLES,
+    STARTUPINFOEXW, STARTUPINFOW, TerminateProcess, UpdateProcThreadAttribute,
 };
 
 use crate::event::{OnResize, WindowSize};
@@ -395,31 +395,14 @@ pub fn new(config: &Options, window_size: WindowSize) -> Result<Pty> {
         handle: pty_handle,
         api,
     };
-    let child_watcher = match spawn_shell(config, &conpty) {
-        Ok(watcher) => watcher,
+    let (child_watcher, job) = match spawn_shell(config, &conpty) {
+        Ok(spawned) => spawned,
         Err(error) => {
             conout.drain_detached();
             return Err(error);
         }
     };
     let conin = UnblockedWriter::new(conin, INPUT_PIPE_CAPACITY);
-
-    // Job Object 指派（KILL_ON_JOB_CLOSE 孤儿防护）——紧跟 spawn 之后、任何
-    // 提前返回之前。指派失败即致命：孤儿防护不能静默丢失，先杀已 spawn 的
-    // 子进程再走与 spawn 失败相同的 drain-before-close 收尾。
-    let job = match child_watcher.pid() {
-        Some(pid) => match spawn::add_to_job_object(pid.get()) {
-            Ok(job) => Some(job),
-            Err(error) => {
-                unsafe {
-                    TerminateProcess(child_watcher.raw_handle(), 0);
-                }
-                conout.drain_detached();
-                return Err(error);
-            }
-        },
-        None => None,
-    };
 
     let strip_dsr = conhost_input_corrupts_cpr(build_number);
     let suppress_bringup_da1 = conpty.api.sideloaded;
@@ -428,13 +411,13 @@ pub fn new(config: &Options, window_size: WindowSize) -> Result<Pty> {
         conout,
         conin,
         child_watcher,
-        job,
+        Some(job),
         strip_dsr,
         suppress_bringup_da1,
     ))
 }
 
-fn spawn_shell(config: &Options, conpty: &Conpty) -> Result<ChildExitWatcher> {
+fn spawn_shell(config: &Options, conpty: &Conpty) -> Result<(ChildExitWatcher, spawn::JobHandle)> {
     let mut attributes = ProcThreadAttributes::new()?;
     let mut startup_info_ex: STARTUPINFOEXW = unsafe { mem::zeroed() };
     startup_info_ex.StartupInfo.cb = mem::size_of::<STARTUPINFOEXW>() as u32;
@@ -460,9 +443,9 @@ fn spawn_shell(config: &Options, conpty: &Conpty) -> Result<ChildExitWatcher> {
     }
 
     // Prepare child process creation arguments.
-    let mut cmdline = win32_string(&cmdline(config));
+    let mut cmdline = win32_string(&cmdline(config)?);
     let cwd = config.working_directory.as_ref().map(win32_string);
-    let mut creation_flags = EXTENDED_STARTUPINFO_PRESENT;
+    let mut creation_flags = EXTENDED_STARTUPINFO_PRESENT | CREATE_SUSPENDED;
     let child_config = super::cmd_prompt::prepare(config);
     let custom_env_block = convert_custom_env(
         &child_config.env,
@@ -499,12 +482,30 @@ fn spawn_shell(config: &Options, conpty: &Conpty) -> Result<ChildExitWatcher> {
     }
     crate::pty_trace("CreateProcessW (shell attach) done");
 
-    // CreateProcess returns two caller-owned handles, even though the primary
-    // thread needs no further interaction. The watcher owns the process handle.
+    // CreateProcess returns two caller-owned handles. The process stays
+    // suspended until it belongs to the Job Object, so no descendant can be
+    // created outside KILL_ON_JOB_CLOSE while we still hold the handle.
     let process = unsafe { OwnedHandle::from_raw_handle(proc_info.hProcess) };
     let thread = unsafe { OwnedHandle::from_raw_handle(proc_info.hThread) };
+    let job = match spawn::add_to_job_object(proc_info.dwProcessId) {
+        Ok(job) => job,
+        Err(error) => {
+            unsafe {
+                TerminateProcess(process.as_raw_handle() as HANDLE, 1);
+            }
+            return Err(error);
+        }
+    };
+    if unsafe { ResumeThread(thread.as_raw_handle() as HANDLE) } == u32::MAX {
+        let error = Error::last_os_error();
+        unsafe {
+            TerminateProcess(process.as_raw_handle() as HANDLE, 1);
+        }
+        return Err(error);
+    }
     drop(thread);
-    ChildExitWatcher::new(process)
+    let watcher = ChildExitWatcher::new(process)?;
+    Ok((watcher, job))
 }
 
 struct ProcThreadAttributes {
@@ -622,9 +623,8 @@ where
             compare_environment_names(previous, &variable.key_wide) == Ordering::Equal
         }) {
             warn!(
-                "Omitting environment variable pair with duplicate key: '{}={}'",
-                variable.key.to_string_lossy(),
-                variable.value.to_string_lossy()
+                "Omitting duplicate environment variable key: '{}'",
+                variable.key.to_string_lossy()
             );
             continue;
         }
@@ -904,6 +904,61 @@ mod runtime_asset_tests {
             .collect();
 
         assert_eq!(matches, vec!["Path=C:/custom"]);
+    }
+
+    #[test]
+    fn duplicate_environment_warning_never_logs_values() {
+        use std::ffi::OsString;
+        use std::sync::Mutex;
+
+        struct Capture;
+        static CAPTURED: Mutex<Vec<String>> = Mutex::new(Vec::new());
+        static CAPTURE: Capture = Capture;
+        impl log::Log for Capture {
+            fn enabled(&self, _: &log::Metadata<'_>) -> bool {
+                true
+            }
+            fn log(&self, record: &log::Record<'_>) {
+                CAPTURED.lock().unwrap().push(record.args().to_string());
+            }
+            fn flush(&self) {}
+        }
+        let _ = log::set_logger(&CAPTURE);
+        log::set_max_level(log::LevelFilter::Warn);
+
+        let secret = "https://user:pass@proxy.invalid";
+        let custom = environment(&[("Path", secret)]);
+        let inherited = vec![(OsString::from("PATH"), OsString::from("C:/inherited"))];
+        CAPTURED.lock().unwrap().clear();
+        let _ = super::build_environment_block(&custom, false, &[], inherited)
+            .expect("environment block");
+        let logs = CAPTURED.lock().unwrap();
+        assert!(
+            logs.iter().any(|line| line.contains("duplicate")),
+            "必须记录重复键诊断"
+        );
+        assert!(
+            !logs
+                .iter()
+                .any(|line| line.contains(secret) || line.contains("pass@")),
+            "警告不得插值环境变量值: {logs:?}"
+        );
+    }
+
+    #[test]
+    fn shell_is_assigned_to_job_while_suspended() {
+        let source = include_str!("conpty.rs");
+        let production = source.split("#[cfg(test)]").next().unwrap();
+        let create = production
+            .find("EXTENDED_STARTUPINFO_PRESENT | CREATE_SUSPENDED")
+            .expect("CreateProcessW 必须带 CREATE_SUSPENDED");
+        let assign = production
+            .find("add_to_job_object(proc_info.dwProcessId)")
+            .expect("必须在恢复线程前指派 Job");
+        let resume = production[assign..]
+            .find("ResumeThread(")
+            .expect("指派后必须显式恢复线程");
+        assert!(create < assign && resume > 0);
     }
 
     #[test]

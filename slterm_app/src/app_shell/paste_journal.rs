@@ -277,9 +277,6 @@ fn needs_attention(
 }
 
 fn move_is_complete(target: &TargetDto) -> bool {
-    use std::os::windows::fs::MetadataExt as _;
-    use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
-
     use crate::platform::document_paths::{DocumentPathResolver as _, SystemDocumentPathResolver};
 
     if !matches!(
@@ -289,7 +286,7 @@ fn move_is_complete(target: &TargetDto) -> bool {
         return false;
     }
     if std::fs::symlink_metadata(target.destination.lexical.as_path())
-        .is_ok_and(|metadata| metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0)
+        .is_ok_and(|metadata| crate::platform::file_operations::is_reparse_point(&metadata))
     {
         return false;
     }
@@ -312,9 +309,7 @@ pub(crate) fn outcome_fingerprint(path: &std::path::Path) -> io::Result<[u8; 32]
 
 fn hash_outcome_entry(hasher: &mut Sha256, path: &std::path::Path, depth: usize) -> io::Result<()> {
     use std::os::windows::ffi::OsStrExt as _;
-    use std::os::windows::fs::MetadataExt as _;
     use std::time::UNIX_EPOCH;
-    use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
 
     const MAX_OUTCOME_DEPTH: usize = 256;
     if depth > MAX_OUTCOME_DEPTH {
@@ -331,7 +326,7 @@ fn hash_outcome_entry(hasher: &mut Sha256, path: &std::path::Path, depth: usize)
         }
         Err(error) => return Err(error),
     };
-    if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+    if crate::platform::file_operations::is_reparse_point(&metadata) {
         // 链接条目按目标文本记账；不跟随目标，也不把链接复制误判为失败。
         use std::os::windows::ffi::OsStrExt as _;
         hasher.update([2]);

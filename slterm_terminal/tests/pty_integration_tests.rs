@@ -217,8 +217,14 @@ impl DrivenTerm {
         )));
         let pty = tty::new(opts, SIZE).expect("spawn pty");
         let child_pid = pty.child_pid();
-        let event_loop =
-            EventLoop::new(term.clone(), recorder.clone(), pty, opts.drain_on_exit).unwrap();
+        let event_loop = EventLoop::new(
+            term.clone(),
+            recorder.clone(),
+            pty,
+            opts.drain_on_exit,
+            SIZE,
+        )
+        .unwrap();
         let tx = event_loop.channel();
         let join = event_loop.spawn();
         Self {
@@ -784,7 +790,7 @@ fn da1_child_drive(pty: tty::Pty) {
         &SIZE,
         VoidListener,
     )));
-    let event_loop = EventLoop::new(term.clone(), VoidListener, pty, false).unwrap();
+    let event_loop = EventLoop::new(term.clone(), VoidListener, pty, false, SIZE).unwrap();
     let tx = event_loop.channel();
     let join = event_loop.spawn();
 

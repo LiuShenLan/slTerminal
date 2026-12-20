@@ -584,6 +584,14 @@ mod shell_tests {
     }
 
     #[test]
+    fn all_default_shell_probe_failures_return_error() {
+        let error =
+            resolve_default_shell_with(|name| Some(format!(r"C:\shells\{name}")), |_| false)
+                .expect_err("全部候选探测失败必须报错");
+        assert!(error.to_string().contains("500"));
+    }
+
+    #[test]
     fn probe_process_detects_early_exit_and_reaps_stable_process() {
         let cmd = system32_exe_path("cmd.exe").expect("cmd 必须存在");
         let early = probe_process(

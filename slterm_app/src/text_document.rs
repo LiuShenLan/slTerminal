@@ -36,41 +36,7 @@ pub(crate) enum SaveError {
     Io(io::Error),
 }
 
-/// 保存 I/O 失败的封闭分类；只影响呈现文案，不改变失败语义。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum SaveIoFailure {
-    PermissionDenied,
-    Locked,
-    DiskFull,
-    PathMissing,
-    Other,
-}
-
-pub(crate) fn classify_save_io(error: &io::Error) -> SaveIoFailure {
-    use windows_sys::Win32::Foundation::{
-        ERROR_ACCESS_DENIED, ERROR_DISK_FULL, ERROR_FILE_NOT_FOUND, ERROR_LOCK_VIOLATION,
-        ERROR_PATH_NOT_FOUND, ERROR_SHARING_VIOLATION,
-    };
-
-    if error.kind() == io::ErrorKind::PermissionDenied {
-        return SaveIoFailure::PermissionDenied;
-    }
-    if error.kind() == io::ErrorKind::NotFound {
-        return SaveIoFailure::PathMissing;
-    }
-    match error.raw_os_error() {
-        Some(code) if code == ERROR_ACCESS_DENIED as i32 => SaveIoFailure::PermissionDenied,
-        Some(code) if code == ERROR_SHARING_VIOLATION as i32 => SaveIoFailure::Locked,
-        Some(code) if code == ERROR_LOCK_VIOLATION as i32 => SaveIoFailure::Locked,
-        Some(code) if code == ERROR_DISK_FULL as i32 => SaveIoFailure::DiskFull,
-        Some(code)
-            if code == ERROR_FILE_NOT_FOUND as i32 || code == ERROR_PATH_NOT_FOUND as i32 =>
-        {
-            SaveIoFailure::PathMissing
-        }
-        _ => SaveIoFailure::Other,
-    }
-}
+pub(crate) use crate::platform::save_io::{SaveIoFailure, classify_save_io};
 
 impl From<io::Error> for SaveError {
     fn from(error: io::Error) -> Self {

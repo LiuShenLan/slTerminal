@@ -161,6 +161,12 @@ fn stale_worker_after_reconnect_cannot_mutate_grid_or_reach_new_proxy() {
             writer: io::sink(),
         },
         false,
+        WindowSize {
+            num_lines: 24,
+            num_cols: 80,
+            cell_width: 8,
+            cell_height: 16,
+        },
     )
     .unwrap();
     let sender = event_loop.channel();
@@ -1213,7 +1219,19 @@ fn child_exit_drains_queued_output_before_final_frame() {
         reader: io::empty(),
         writer: io::sink(),
     };
-    let event_loop = EventLoop::new(terminal, listener.clone(), pty, true).unwrap();
+    let event_loop = EventLoop::new(
+        terminal,
+        listener.clone(),
+        pty,
+        true,
+        WindowSize {
+            num_lines: 24,
+            num_cols: 80,
+            cell_width: 8,
+            cell_height: 16,
+        },
+    )
+    .unwrap();
     let handle = event_loop.spawn();
     // 先等退出事实送达（Shutdown 会先于未处理事件被通道排空消费）。
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
@@ -1329,7 +1347,19 @@ fn output_closed_without_child_exit_reports_transport_failure() {
         reader: io::empty(),
         writer: io::sink(),
     };
-    let event_loop = EventLoop::new(terminal, listener.clone(), pty, false).unwrap();
+    let event_loop = EventLoop::new(
+        terminal,
+        listener.clone(),
+        pty,
+        false,
+        WindowSize {
+            num_lines: 24,
+            num_cols: 80,
+            cell_width: 8,
+            cell_height: 16,
+        },
+    )
+    .unwrap();
     let handle = event_loop.spawn();
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
     while listener.0.lock().unwrap().is_empty() {
@@ -1415,7 +1445,19 @@ fn handle_drop_without_join_reclaims_pty() {
         &size,
         VoidListener,
     )));
-    let event_loop = EventLoop::new(terminal, VoidListener, pty, false).unwrap();
+    let event_loop = EventLoop::new(
+        terminal,
+        VoidListener,
+        pty,
+        false,
+        WindowSize {
+            num_lines: 24,
+            num_cols: 80,
+            cell_width: 8,
+            cell_height: 16,
+        },
+    )
+    .unwrap();
 
     let handle = event_loop.spawn();
     drop(handle); // 不显式 join——Drop 兜底必须取回返回值。

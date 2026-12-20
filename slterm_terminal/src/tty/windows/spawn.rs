@@ -205,7 +205,7 @@ pub(super) fn add_to_job_object(pid: u32) -> Result<JobHandle, Error> {
 }
 
 /// 构造 Job Object 名称（纯函数）——`slterm_pty_{pid}`，按子进程 PID 唯一。
-fn job_name(pid: u32) -> String {
+pub(super) fn job_name(pid: u32) -> String {
     format!("slterm_pty_{pid}")
 }
 

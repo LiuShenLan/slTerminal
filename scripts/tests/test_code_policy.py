@@ -60,6 +60,27 @@ class CfgTests(unittest.TestCase):
         self.assertEqual(findings, [])
 
 
+    def test_unconditional_win32_outside_platform_boundary_is_rejected(self):
+        source = "use windows_sys::Win32::System::Console::GetConsoleCP;\n"
+        with TempRepository(
+            {
+                "slterm_app/src/foo.rs": source,
+                "slterm_app/src/tray.rs": source,
+                "slterm_terminal/src/tty/windows/foo.rs": source,
+            }
+        ):
+            findings = policy.check_win32_boundary(
+                [
+                    "slterm_app/src/foo.rs",
+                    "slterm_app/src/tray.rs",
+                    "slterm_terminal/src/tty/windows/foo.rs",
+                ]
+            )
+        self.assertEqual(len(findings), 1)
+        self.assertEqual(findings[0][0], "slterm_app/src/foo.rs")
+        self.assertEqual(findings[0][2], "win32-boundary")
+
+
 class ColorAndWriteTests(unittest.TestCase):
     def test_component_color_is_rejected_but_theme_is_allowed(self):
         color = "let c = gpui::hsla(0.1, 0.2, 0.3, 1.0);\n"

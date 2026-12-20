@@ -6,7 +6,7 @@ use std::os::windows::io::{AsRawHandle, OwnedHandle};
 use std::os::windows::process::ExitStatusExt;
 use std::process::ExitStatus;
 use std::ptr;
-use std::sync::atomic::{AtomicPtr, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicPtr, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 
 use polling::os::iocp::{CompletionPacket, PollerIocpExt};
@@ -29,6 +29,7 @@ struct ChildExitSender {
     sender: mpsc::Sender<ChildEvent>,
     interest: Mutex<Option<Interest>>,
     child_handle: OwnedHandle,
+    exited: AtomicBool,
 }
 
 /// WinAPI callback to run when child process exits.
@@ -52,6 +53,7 @@ extern "system" fn child_exit_callback(ctx: *mut c_void, timed_out: BOOLEAN) {
     event_tx.sender.send(ChildEvent::Exited(exit_status)).ok();
 
     let interest = event_tx.interest.lock().unwrap();
+    event_tx.exited.store(true, Ordering::Release);
     if let Some(interest) = interest.as_ref() {
         interest
             .poller
@@ -93,6 +95,7 @@ impl ChildExitWatcher {
             sender: event_tx,
             interest: Mutex::new(None),
             child_handle,
+            exited: AtomicBool::new(false),
         });
 
         let success = unsafe {
@@ -124,10 +127,20 @@ impl ChildExitWatcher {
     }
 
     pub fn register(&self, poller: &Arc<Poller>, event: Event) {
-        *self.context.interest.lock().unwrap() = Some(Interest {
+        let interest = Interest {
             poller: poller.clone(),
             event,
-        });
+        };
+        let mut slot = self.context.interest.lock().unwrap();
+        *slot = Some(interest);
+        if self.context.exited.load(Ordering::Acquire)
+            && let Some(interest) = slot.as_ref()
+        {
+            interest
+                .poller
+                .post(CompletionPacket::new(interest.event))
+                .ok();
+        }
     }
 
     pub fn deregister(&self) {
@@ -237,6 +250,32 @@ mod tests {
             Ok(ChildEvent::Exited(Some(expected_status)))
         );
         child.wait().unwrap();
+    }
+
+    #[test]
+    fn register_after_child_exit_still_wakes_poller() {
+        let mut child = waiting_child();
+        let watcher = watch(&child);
+        child.kill().unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            match watcher.event_rx().try_recv() {
+                Ok(ChildEvent::Exited(_)) => break,
+                _ if std::time::Instant::now() < deadline => {
+                    thread::sleep(Duration::from_millis(5));
+                }
+                other => panic!("child exit event not delivered: {other:?}"),
+            }
+        }
+        child.wait().unwrap();
+
+        let poller = Arc::new(Poller::new().unwrap());
+        watcher.register(&poller, Event::readable(PTY_CHILD_EVENT_TOKEN));
+        let mut events = polling::Events::new();
+        poller
+            .wait(&mut events, Some(Duration::from_secs(5)))
+            .unwrap();
+        assert_eq!(events.iter().next().unwrap().key, PTY_CHILD_EVENT_TOKEN);
     }
 
     #[test]
