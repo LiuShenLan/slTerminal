@@ -194,14 +194,7 @@ impl ViewState {
         key: &ViewKey,
         registry: &ViewStateRegistry,
     ) -> Result<Self, ViewStateError> {
-        let envelope: ViewStateEnvelope =
-            serde_json::from_str(text).map_err(|_| ViewStateError::InvalidStructure)?;
-        if envelope.version != VIEW_STATE_VERSION {
-            return Err(ViewStateError::UnsupportedVersion);
-        }
-        let kind = ViewKeyKind::parse(&envelope.kind).ok_or(ViewStateError::UnknownKind)?;
-        let dto: ViewStateDto =
-            serde_json::from_str(text).map_err(|_| ViewStateError::InvalidStructure)?;
+        let (kind, dto) = Self::parse_strict_envelope(text)?;
         if kind != key.kind() {
             return Err(ViewStateError::KeyMismatch);
         }
@@ -217,6 +210,18 @@ impl ViewState {
         })
     }
 
+    fn parse_strict_envelope(text: &str) -> Result<(ViewKeyKind, ViewStateDto), ViewStateError> {
+        let envelope: ViewStateEnvelope =
+            serde_json::from_str(text).map_err(|_| ViewStateError::InvalidStructure)?;
+        if envelope.version != VIEW_STATE_VERSION {
+            return Err(ViewStateError::UnsupportedVersion);
+        }
+        let kind = ViewKeyKind::parse(&envelope.kind).ok_or(ViewStateError::UnknownKind)?;
+        let dto: ViewStateDto =
+            serde_json::from_str(text).map_err(|_| ViewStateError::InvalidStructure)?;
+        Ok((kind, dto))
+    }
+
     /// 恢复并按 schema 修复器收敛最小可表达状态；版本分类不由修复器改写。
     pub fn recover_canonical_json(
         text: &str,
@@ -227,10 +232,8 @@ impl ViewState {
             Ok(state) => ViewStateRecovery::Valid(state),
             Err(ViewStateError::OutdatedVersion) => ViewStateRecovery::OutdatedVersion,
             Err(ViewStateError::UnsupportedVersion) => ViewStateRecovery::UnsupportedVersion,
-            Err(ViewStateError::InvalidStructure | ViewStateError::InvalidState) => {
-                Self::repair_canonical_json(text, key, registry)
-                    .map_or(ViewStateRecovery::Unrepairable, ViewStateRecovery::Repaired)
-            }
+            Err(ViewStateError::InvalidState) => Self::repair_canonical_json(text, key, registry)
+                .map_or(ViewStateRecovery::Unrepairable, ViewStateRecovery::Repaired),
             Err(_) => ViewStateRecovery::Unrepairable,
         }
     }
@@ -240,19 +243,17 @@ impl ViewState {
         key: &ViewKey,
         registry: &ViewStateRegistry,
     ) -> Option<Self> {
-        let envelope: Value = serde_json::from_str(text).ok()?;
-        let object = envelope.as_object()?;
-        if object.get("version")?.as_u64()? != VIEW_STATE_VERSION {
-            return None;
-        }
-        let kind = ViewKeyKind::parse(object.get("kind")?.as_str()?)?;
+        let (kind, dto) = Self::parse_strict_envelope(text).ok()?;
         if kind != key.kind() {
             return None;
         }
         let schema = registry.schema(kind).ok()?;
         let repair = schema.repair?;
-        let state_json = serde_json::to_string(object.get("state")?).ok()?;
-        let state = repair(key, &state_json).ok()?;
+        let raw_state = dto.state.get();
+        if has_duplicate_json_keys(raw_state) {
+            return None;
+        }
+        let state = repair(key, raw_state).ok()?;
         Self::new(key, state, registry).ok()
     }
 
@@ -292,6 +293,61 @@ impl ViewState {
                 ViewStateScope::Project(project_id)
             }))
     }
+}
+
+fn has_duplicate_json_keys(text: &str) -> bool {
+    use serde::de::{Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
+    use std::fmt;
+
+    struct DuplicateDetector;
+    impl<'de> Deserialize<'de> for DuplicateDetector {
+        fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+            deserializer.deserialize_any(DuplicateVisitor)
+        }
+    }
+    struct DuplicateVisitor;
+    impl<'de> Visitor<'de> for DuplicateVisitor {
+        type Value = DuplicateDetector;
+        fn expecting(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
+            formatter.write_str("any JSON value")
+        }
+        fn visit_bool<E>(self, _: bool) -> Result<Self::Value, E> {
+            Ok(DuplicateDetector)
+        }
+        fn visit_i64<E>(self, _: i64) -> Result<Self::Value, E> {
+            Ok(DuplicateDetector)
+        }
+        fn visit_u64<E>(self, _: u64) -> Result<Self::Value, E> {
+            Ok(DuplicateDetector)
+        }
+        fn visit_f64<E>(self, _: f64) -> Result<Self::Value, E> {
+            Ok(DuplicateDetector)
+        }
+        fn visit_str<E>(self, _: &str) -> Result<Self::Value, E> {
+            Ok(DuplicateDetector)
+        }
+        fn visit_unit<E>(self) -> Result<Self::Value, E> {
+            Ok(DuplicateDetector)
+        }
+        fn visit_none<E>(self) -> Result<Self::Value, E> {
+            Ok(DuplicateDetector)
+        }
+        fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+            while seq.next_element::<DuplicateDetector>()?.is_some() {}
+            Ok(DuplicateDetector)
+        }
+        fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+            let mut seen = std::collections::BTreeSet::new();
+            while let Some(key) = map.next_key::<String>()? {
+                if !seen.insert(key) {
+                    return Err(serde::de::Error::custom("duplicate key"));
+                }
+                let _: DuplicateDetector = map.next_value()?;
+            }
+            Ok(DuplicateDetector)
+        }
+    }
+    serde_json::from_str::<DuplicateDetector>(text).is_err()
 }
 
 #[derive(Deserialize)]
@@ -774,6 +830,71 @@ mod view_state_tests {
                 ViewState::from_canonical_json(&encoded, &editor_key(), &registry).unwrap();
             prop_assert_eq!(&restored, &state);
             prop_assert_eq!(restored.to_canonical_json().unwrap(), encoded);
+        }
+    }
+}
+
+#[cfg(test)]
+mod view_state_repair_tests {
+    use super::*;
+    use crate::SideViewId;
+    use serde::{Deserialize, Serialize};
+
+    #[derive(Deserialize, Serialize)]
+    #[serde(deny_unknown_fields)]
+    struct PositionState {
+        position: u64,
+    }
+
+    fn decode_position(_key: &ViewKey, text: &str) -> Result<Value, ViewStateDecodeError> {
+        let state: PositionState =
+            serde_json::from_str(text).map_err(|_| ViewStateDecodeError::Invalid)?;
+        Ok(serde_json::to_value(state).unwrap())
+    }
+
+    fn repair_position(_key: &ViewKey, text: &str) -> Result<Value, ViewStateDecodeError> {
+        let mut value: Value =
+            serde_json::from_str(text).map_err(|_| ViewStateDecodeError::Invalid)?;
+        if let Some(object) = value.as_object_mut() {
+            object.remove("future");
+        }
+        Ok(value)
+    }
+
+    fn registry() -> ViewStateRegistry {
+        ViewStateRegistry::new(
+            &[ViewStateSchema::new(ViewKeyKind::SideView, decode_position)
+                .with_repair(repair_position)],
+        )
+        .unwrap()
+    }
+
+    fn key() -> ViewKey {
+        ViewKey::SideView {
+            side_view_id: SideViewId::Nav,
+        }
+    }
+
+    #[test]
+    fn repair_only_accepts_strict_envelope_and_unique_state_fields() {
+        let registry = registry();
+        let key = key();
+        let valid_state =
+            r#"{"kind":"side_view","state":{"position":1,"future":true},"version":1}"#;
+        assert!(matches!(
+            ViewState::recover_canonical_json(valid_state, &key, &registry),
+            ViewStateRecovery::Repaired(_)
+        ));
+        for text in [
+            r#"{"kind":"side_view","state":{"position":1},"version":1,"extra":true}"#,
+            r#"{"kind":"side_view","kind":"side_view","state":{"position":1},"version":1}"#,
+            r#"{"kind":"side_view","state":{"position":1,"position":2},"version":1}"#,
+        ] {
+            assert_eq!(
+                ViewState::recover_canonical_json(text, &key, &registry),
+                ViewStateRecovery::Unrepairable,
+                "{text}"
+            );
         }
     }
 }
