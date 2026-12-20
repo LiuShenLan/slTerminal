@@ -35,9 +35,7 @@ pub(crate) use client::{HandoverError, handover};
 #[allow(unused_imports)]
 pub(crate) use credentials::rotate_runtime_at;
 #[allow(unused_imports)]
-pub(crate) use discovery::{
-    DiscoveryGuard, discover_json_at, publish, read_discovery, read_discovery_for,
-};
+pub(crate) use discovery::{DiscoveryGuard, discover_json_at, read_discovery_for};
 #[allow(unused_imports)]
 pub(crate) use mutations::{RuntimeMutation, RuntimeMutationRequest};
 #[allow(unused_imports)]

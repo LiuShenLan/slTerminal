@@ -47,14 +47,6 @@ fn resolve_agent_dirs(home: Option<&Path>) -> Vec<AgentGlobalDir> {
         .collect()
 }
 
-/// 沙箱放行用目录集。home 不可解析 → 空集(= 不放行)。
-pub(crate) fn agent_dir_paths() -> Vec<PathBuf> {
-    resolve_agent_dirs(crate::platform::dirs::home_dir().as_deref())
-        .into_iter()
-        .map(|directory| directory.path)
-        .collect()
-}
-
 /// 列出全部 agent 全局配置目录(含不存在项——前端据此展示占位)。
 pub fn agent_global_dirs() -> Vec<AgentGlobalDir> {
     resolve_agent_dirs(crate::platform::dirs::home_dir().as_deref())

@@ -279,12 +279,6 @@ pub(crate) fn installation_failure_unseen(prompt_state: &Path) -> bool {
         || cache::failure_unseen_at(root, prompt_state)
 }
 
-/// 消费点 = handoff prepare(安装授权步)与更新弹窗的「立即安装」按钮。
-#[allow(dead_code)]
-pub(crate) fn ready_path(asset: &UpdateAsset) -> Result<PathBuf, String> {
-    ready_path_at(crate::platform::dirs::local_dir(), asset)
-}
-
 /// `_at` 形态:handoff 事务与测试使用显式数据根。
 #[allow(dead_code)]
 pub(crate) fn ready_path_at(root: &Path, asset: &UpdateAsset) -> Result<PathBuf, String> {

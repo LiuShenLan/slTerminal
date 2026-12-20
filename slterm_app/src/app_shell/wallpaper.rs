@@ -16,10 +16,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use gpui::{
-    App, Bounds, Corners, IntoElement, ParentElement, Pixels, RenderImage, Styled, Window,
-    WindowBackgroundAppearance, div, point, px, size,
-};
+use gpui::{App, RenderImage, WindowBackgroundAppearance};
 use image::Frame;
 use slterm_settings::BlurMode;
 
@@ -275,24 +272,6 @@ pub(crate) fn chrome_surface_opacity(cx: &App) -> f32 {
     opacity
 }
 
-/// 拖不透明度滑块的快路径:只改视效全局,不读设置、不重建壁纸纹理。
-/// 调用方负责紧随其后的壳色重算与 `cx.refresh_windows()`。
-pub(crate) fn set_opacity_live(opacity: f32, cx: &mut App) {
-    if cx.has_global::<VisualEffects>() {
-        cx.global_mut::<VisualEffects>().opacity = opacity.clamp(0.0, 1.0);
-    }
-}
-
-/// 拖壁纸不透明度滑块的快路径:只改视效全局中的壁纸 alpha,不读设置、
-/// 不重载纹理。调用方负责 `cx.refresh_windows()`。
-pub(crate) fn set_wallpaper_opacity_live(opacity: f32, cx: &mut App) {
-    if cx.has_global::<VisualEffects>()
-        && let Some(wallpaper) = cx.global_mut::<VisualEffects>().wallpaper.as_mut()
-    {
-        wallpaper.opacity = opacity.clamp(0.0, 1.0);
-    }
-}
-
 /// 设置页壁纸预览结果:缩略纹理 + 原图布局尺寸(供 fit/alignment 落点)。
 pub(crate) struct WallpaperPreview {
     pub image: Arc<RenderImage>,
@@ -477,80 +456,6 @@ fn apply_window_effects(cx: &mut App) {
 
 /// 窗口材质落盘计划:把「平台 build / 材质档 / 系统 backdrop 是否可用」
 /// 折算成一组无副作用的动作,供真实 Win32 调用与纯函数测试共用。
-/// 壁纸层:整窗(含侧栏/标题栏)垫底,卡层(终端内容区)之上。
-/// 两者互斥:同一时刻只有一个与 `cover_chrome` 匹配的层真正绘制。
-pub(crate) fn card_layer(cx: &App) -> impl IntoElement {
-    layer(false, cx)
-}
-
-pub(crate) fn window_layer(cx: &App) -> impl IntoElement {
-    layer(true, cx)
-}
-
-fn layer(under_chrome: bool, cx: &App) -> impl IntoElement {
-    let opacity = cx
-        .try_global::<VisualEffects>()
-        .and_then(|effects| effects.wallpaper.as_ref())
-        .map_or(1.0, |wp| wp.opacity);
-    // Canvas 的 style.paint 不吃元素 opacity;Div 承载作用域,不把 alpha
-    // 烘进图片像素。
-    div().absolute().inset_0().opacity(opacity).child(
-        gpui::canvas(
-            |_, _, _| (),
-            move |bounds, _, window, cx| paint_wallpaper(bounds, under_chrome, window, cx),
-        )
-        .size_full(),
-    )
-}
-
-fn image_bounds(wp: &Wallpaper, anchor: Bounds<Pixels>, scale: f32) -> Bounds<Pixels> {
-    let (x, y, width, height) = wallpaper_rect(
-        f32::from(anchor.size.width) * scale,
-        f32::from(anchor.size.height) * scale,
-        wp.width as f32,
-        wp.height as f32,
-        wp.fit,
-        wp.alignment,
-    );
-    Bounds::new(
-        anchor.origin + point(px(x / scale), px(y / scale)),
-        size(px(width / scale), px(height / scale)),
-    )
-}
-
-fn paint_wallpaper(bounds: Bounds<Pixels>, under_chrome: bool, window: &mut Window, cx: &App) {
-    let Some(effects) = cx.try_global::<VisualEffects>() else {
-        return;
-    };
-    let Some(wp) = effects.wallpaper.as_ref() else {
-        return;
-    };
-    if wp.opacity <= 0.0 || under_chrome != wp.cover_chrome {
-        return;
-    }
-    let Some(image) = wp.image.as_ref() else {
-        return;
-    };
-    // 整窗模式锚定视口,卡模式锚定本层 bounds(终端内容区)。
-    let anchor = if wp.cover_chrome {
-        Bounds::new(point(px(0.0), px(0.0)), window.viewport_size())
-    } else {
-        bounds
-    };
-    let image_bounds = image_bounds(wp, anchor, window.scale_factor().max(0.5));
-    // 终端区尚无圆角卡几何(卡几何消费未接),四角恒零。
-    if let Err(error) = window.paint_image(
-        bounds,
-        image_bounds,
-        Corners::default(),
-        image.clone(),
-        0,
-        false,
-    ) {
-        log::warn!("background image paint failed: {error}");
-    }
-}
-
 /// 供测试构造视效全局(仅 native material 与壳色断言使用)。
 #[cfg(all(test, feature = "gpui-test-support"))]
 pub(crate) fn test_install_visual_effects(cx: &mut App, opacity: f32, blur: BlurMode) {

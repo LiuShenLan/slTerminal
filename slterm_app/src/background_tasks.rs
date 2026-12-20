@@ -212,13 +212,6 @@ impl Drop for TaskSubscription {
     }
 }
 
-/// 驱动循环退出时复位运行标志(覆盖禁用/实体销毁等非退订路径)。
-pub(crate) fn stop_loop(task_id: &str) {
-    if let Some(runtime) = runtime(task_id) {
-        runtime.running.store(false, Ordering::Release);
-    }
-}
-
 /// 单轮结局:供驱动方/测试区分跳过原因。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum TaskRunOutcome {

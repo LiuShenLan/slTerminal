@@ -1,6 +1,6 @@
 //! Read-only terminal viewport assembled for the renderer.
 
-use crate::grid::{Dimensions, GridIterator};
+use crate::grid::GridIterator;
 use crate::index::{Line, Point};
 use crate::selection::SelectionRange;
 use crate::term::cell::{Cell, Flags};
@@ -50,10 +50,6 @@ pub struct RenderableContent<'a> {
 }
 
 impl<'a> RenderableContent<'a> {
-    pub(super) fn new<T>(term: &'a Term<T>) -> Self {
-        Self::with_viewport(term, term.grid().screen_lines(), term.grid().columns())
-    }
-
     pub(super) fn with_viewport<T>(term: &'a Term<T>, lines: usize, columns: usize) -> Self {
         let grid = term.grid();
         let display_offset = grid.display_offset();

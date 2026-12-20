@@ -207,33 +207,6 @@ impl ThemeDocument {
         self.definition()
     }
 
-    /// 用新定义替换已知字段;未知厂商字段与文档身份/修订保持在信封里。
-    pub fn with_definition(&self, definition: &ThemeDefinition) -> Result<Self, DocumentError> {
-        let replacement = from_definition(definition)?;
-        let mut value = self.value.clone();
-        for key in ["name", "terminal", "ui"] {
-            if let Some(next) = replacement.value.get(key) {
-                if let Some(current) = value.get_mut(key) {
-                    merge_value(current, next);
-                } else {
-                    value[key] = next.clone();
-                }
-            }
-        }
-        if let Some(base) = replacement
-            .value
-            .get("metadata")
-            .and_then(Value::as_object)
-            .and_then(|metadata| metadata.get("base"))
-        {
-            if !value.get("metadata").is_some_and(Value::is_object) {
-                value["metadata"] = json!({});
-            }
-            value["metadata"]["base"] = base.clone();
-        }
-        Self::from_value(value)
-    }
-
     pub fn with_id_and_revision(&self, id: ThemeId, revision: u64) -> Self {
         let mut value = self.value.clone();
         if let Some(object) = value.as_object_mut() {
@@ -248,33 +221,6 @@ impl ThemeDocument {
         let mut value = self.value.clone();
         value["name"] = Value::String(name.into());
         Self::from_value(value)
-    }
-
-    /// 取某个区段的颜色文本值。`section` = `terminal` / `ui`。
-    #[allow(dead_code)] // 消费点 = 取色器/导出预览按区段读值(测试已用)。
-    pub fn color(&self, section: &str, key: &str) -> Option<Rgb8> {
-        self.value
-            .get(section)
-            .and_then(Value::as_object)
-            .and_then(|object| object.get(key))
-            .and_then(Value::as_str)
-            .and_then(|value| {
-                parse_hex_rgb(value).or_else(|| parse_hex_rgba(value).map(rgb_from_rgba))
-            })
-    }
-
-    /// ANSI 0..15 镜像(文档契约恰好 16 项)。
-    #[allow(dead_code)] // 消费点 = 主题选择器色块预览(测试已用)。
-    pub fn palette(&self) -> Option<[[u8; 3]; 16]> {
-        let array = self.value.get("terminal")?.get("palette")?.as_array()?;
-        if array.len() != 16 {
-            return None;
-        }
-        let mut output = [[0; 3]; 16];
-        for (index, value) in array.iter().enumerate() {
-            output[index] = parse_hex_rgb(value.as_str()?)?;
-        }
-        Some(output)
     }
 }
 
@@ -299,22 +245,7 @@ pub fn builtin_document(theme: ThemeName) -> Result<ThemeDocument, DocumentError
     Ok(document)
 }
 
-/// 外部终端色 → 完整文档种子:其余值取默认主题,背景/前景逐字节显式。
-/// 仅暗色定位:不推断亮暗外观。
-#[allow(dead_code)] // 消费点 = 外部终端配色导入入口(测试已用)。
-pub fn seed_document(
-    name: &str,
-    background: Rgb8,
-    foreground: Rgb8,
-) -> Result<ThemeDocument, DocumentError> {
-    let mut definition = ThemeDefinition::from_builtin(ThemeName::default());
-    definition.name = name.to_owned();
-    definition.terminal.background = background;
-    definition.terminal.foreground = foreground;
-    from_definition(&definition)
-}
-
-/// 运行时定义 → 完整信封(未知字段由调用方经 `with_definition` 保留)。
+/// 运行时定义 → 完整信封。
 pub fn from_definition(definition: &ThemeDefinition) -> Result<ThemeDocument, DocumentError> {
     let terminal = &definition.terminal;
     let ui = &definition.ui;
@@ -519,138 +450,6 @@ fn normalize_color_value(value: &mut Value, path: &str, alpha: bool) -> Result<(
     Ok(())
 }
 
-/// 对象递归合并:替换已知字段、保留替换侧未出现的未知字段。
-fn merge_value(current: &mut Value, replacement: &Value) {
-    match (current, replacement) {
-        (Value::Object(current), Value::Object(replacement)) => {
-            for (key, value) in replacement {
-                if let Some(current) = current.get_mut(key) {
-                    merge_value(current, value);
-                } else {
-                    current.insert(key.clone(), value.clone());
-                }
-            }
-        }
-        (current, replacement) => *current = replacement.clone(),
-    }
-}
-
-fn required_bool(object: &Map<String, Value>, key: &str) -> Result<bool, DocumentError> {
-    object
-        .get(key)
-        .and_then(Value::as_bool)
-        .ok_or_else(|| DocumentError::Invalid(format!("{key} must be boolean")))
-}
-
-fn required_string<'a>(
-    object: &'a Map<String, Value>,
-    key: &str,
-    max: usize,
-) -> Result<&'a str, DocumentError> {
-    let value = object
-        .get(key)
-        .and_then(Value::as_str)
-        .ok_or_else(|| DocumentError::Invalid(format!("{key} must be a string")))?;
-    if value.is_empty() || value.len() > max || value.chars().any(char::is_control) {
-        return Err(DocumentError::Invalid(format!(
-            "{key} must be 1..{max} characters without controls"
-        )));
-    }
-    Ok(value)
-}
-
-fn optional_string(
-    object: &Map<String, Value>,
-    key: &str,
-) -> Result<Option<String>, DocumentError> {
-    match object.get(key) {
-        None | Some(Value::Null) => Ok(None),
-        Some(_) => {
-            optional_string_with_limit(object, key, 256).map(|value| value.map(str::to_owned))
-        }
-    }
-}
-
-fn optional_string_with_limit<'a>(
-    object: &'a Map<String, Value>,
-    key: &str,
-    max: usize,
-) -> Result<Option<&'a str>, DocumentError> {
-    match object.get(key) {
-        None | Some(Value::Null) => Ok(None),
-        Some(value) => {
-            let value = value
-                .as_str()
-                .ok_or_else(|| DocumentError::Invalid(format!("{key} must be a string or null")))?;
-            if value.is_empty() || value.len() > max || value.chars().any(char::is_control) {
-                return Err(DocumentError::Invalid(format!(
-                    "{key} must be 1..{max} characters without controls"
-                )));
-            }
-            Ok(Some(value))
-        }
-    }
-}
-
-fn bounded_number(
-    object: &Map<String, Value>,
-    key: &str,
-    min: f64,
-    max: f64,
-) -> Result<(), DocumentError> {
-    let value = object
-        .get(key)
-        .and_then(Value::as_f64)
-        .ok_or_else(|| DocumentError::Invalid(format!("{key} must be a number")))?;
-    if !value.is_finite() || !(min..=max).contains(&value) {
-        return Err(DocumentError::Invalid(format!(
-            "{key} must be in {min}..={max}"
-        )));
-    }
-    Ok(())
-}
-
-fn optional_number(object: &Map<String, Value>, key: &str) -> Result<Option<f64>, DocumentError> {
-    match object.get(key) {
-        None | Some(Value::Null) => Ok(None),
-        Some(_) => number(object, key).map(Some),
-    }
-}
-
-fn optional_bounded_number(
-    object: &Map<String, Value>,
-    key: &str,
-    min: f64,
-    max: f64,
-) -> Result<(), DocumentError> {
-    match object.get(key) {
-        None | Some(Value::Null) => Ok(()),
-        Some(_) => bounded_number(object, key, min, max),
-    }
-}
-
-fn optional_bounded_integer(
-    object: &Map<String, Value>,
-    key: &str,
-    min: u64,
-    max: u64,
-) -> Result<(), DocumentError> {
-    match object.get(key) {
-        None | Some(Value::Null) => Ok(()),
-        Some(value) => {
-            let number = value.as_u64().ok_or_else(|| {
-                DocumentError::Invalid(format!("{key} must be an integer or null"))
-            })?;
-            if !(min..=max).contains(&number) {
-                return Err(DocumentError::Invalid(format!(
-                    "{key} must be in {min}..={max}"
-                )));
-            }
-            Ok(())
-        }
-    }
-}
-
 fn validate_name(name: &str) -> Result<(), DocumentError> {
     if name.is_empty() || name.len() > 128 || name.chars().any(char::is_control) {
         return Err(DocumentError::Invalid(
@@ -793,14 +592,6 @@ fn rgba(object: &Map<String, Value>, key: &str) -> Result<Rgba8, DocumentError> 
         })
 }
 
-fn number(object: &Map<String, Value>, key: &str) -> Result<f64, DocumentError> {
-    object
-        .get(key)
-        .and_then(Value::as_f64)
-        .filter(|value| value.is_finite())
-        .ok_or_else(|| DocumentError::Invalid(format!("{key} must be a finite number")))
-}
-
 fn rgb_from_rgba(value: Rgba8) -> Rgb8 {
     [value[0], value[1], value[2]]
 }
@@ -881,11 +672,11 @@ mod document_tests {
             "内置主题是可重建的目录种子，没有持久身份"
         );
         assert!(linear.is_builtin());
-        assert!(
-            documents
-                .iter()
-                .all(|document| document.palette().is_some())
-        );
+        assert!(documents.iter().all(|document| {
+            document.to_value()["terminal"]["palette"]
+                .as_array()
+                .is_some_and(|colors| colors.len() == 16)
+        }));
     }
 
     #[test]
@@ -939,18 +730,6 @@ mod document_tests {
         assert_eq!(decoded.base, source.base);
         assert_eq!(decoded.terminal, source.terminal);
         assert_eq!(decoded.ui, source.ui);
-        assert_eq!(
-            document.color("terminal", "background"),
-            Some(source.terminal.background)
-        );
-        // 未知字段在 with_definition 后仍在原位。
-        let mut value = document.to_value();
-        value["extensions"] = json!({"vendor": {"x": 1}});
-        let document = ThemeDocument::from_value(value).unwrap();
-        let edited = source.with_terminal_foreground([1, 2, 3]);
-        let updated = document.with_definition(&edited).unwrap();
-        assert_eq!(updated.definition().unwrap().terminal.foreground, [1, 2, 3]);
-        assert_eq!(updated.to_value()["extensions"]["vendor"]["x"], 1);
     }
 
     #[test]
@@ -974,14 +753,5 @@ mod document_tests {
             slterm_settings::ThemeId::from_str(id).unwrap().to_string(),
             id
         );
-    }
-
-    #[test]
-    fn seed_document_keeps_explicit_terminal_colors() {
-        let document = seed_document("Imported", [0x10, 0x20, 0x30], [0xf0, 0xe0, 0xd0]).unwrap();
-        let definition = document.definition().unwrap();
-        assert_eq!(definition.terminal.background, [0x10, 0x20, 0x30]);
-        assert_eq!(definition.terminal.foreground, [0xf0, 0xe0, 0xd0]);
-        assert_eq!(definition.base, ThemeName::default());
     }
 }

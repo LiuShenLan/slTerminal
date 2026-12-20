@@ -20,21 +20,6 @@ use super::document::{DocumentError, MAX_DOCUMENT_BYTES, ThemeDocument, builtin_
 /// 自定义主题文件数上限(契约数值):超限拒绝新建。
 pub const MAX_CUSTOM_THEMES: usize = 128;
 
-/// 删除当前启用主题的处置：必须先另选一个主题才能删除。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ThemeDeletion {
-    Delete,
-    RequiresReplacement,
-}
-
-/// 纯判定：删除目标正是当前启用主题时拒绝，须用户先另选。
-pub fn resolve_theme_deletion(active_theme: Option<&str>, deleting: &str) -> ThemeDeletion {
-    if active_theme == Some(deleting) {
-        ThemeDeletion::RequiresReplacement
-    } else {
-        ThemeDeletion::Delete
-    }
-}
 /// 自定义主题文件后缀。
 pub const THEME_FILE_SUFFIX: &str = ".slterm-theme.json";
 
@@ -895,20 +880,6 @@ mod store_tests {
         assert!(
             accepted.is_empty(),
             "缺项、未知字段与非法色值主题不得导入: {accepted:?}"
-        );
-        let imported_id = imported.theme_id().unwrap().to_string();
-        assert_eq!(
-            resolve_theme_deletion(Some(&imported_id), &imported_id),
-            ThemeDeletion::RequiresReplacement,
-            "删除当前使用中的主题必须先另选"
-        );
-        assert_eq!(
-            resolve_theme_deletion(Some(&imported_id), "other"),
-            ThemeDeletion::Delete
-        );
-        assert_eq!(
-            resolve_theme_deletion(None, &imported_id),
-            ThemeDeletion::Delete
         );
     }
 

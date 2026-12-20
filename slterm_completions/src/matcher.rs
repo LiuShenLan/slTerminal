@@ -7,7 +7,6 @@ use nucleo_matcher::{
 use unicode_segmentation::UnicodeSegmentation;
 
 use crate::options::{CompletionOptions, MatchAlgorithm};
-use crate::suggestion::SemanticSuggestion;
 
 // ---------------------------------------------------------------------------
 // IgnoreCaseExt —— 经 unicase 的大小写折叠
@@ -329,27 +328,6 @@ impl<T> CandidateMatcher<'_, T> {
                 .map(|m| (m.item, m.match_indices))
                 .collect(),
         }
-    }
-}
-
-// —— SemanticSuggestion 便捷辅助 -------------------------------------------
-
-impl CandidateMatcher<'_, SemanticSuggestion> {
-    /// 加入一个 `SemanticSuggestion`(按其展示值匹配)。
-    pub fn add_suggestion(&mut self, sugg: SemanticSuggestion) -> bool {
-        let value = sugg.suggestion.display_value().to_string();
-        self.add(value, sugg)
-    }
-
-    /// 返回排序后的全部命中候选,并写入命中索引。
-    pub fn suggestion_results(self) -> Vec<SemanticSuggestion> {
-        self.results()
-            .into_iter()
-            .map(|(mut sugg, indices)| {
-                sugg.suggestion.match_indices = Some(indices);
-                sugg
-            })
-            .collect()
     }
 }
 

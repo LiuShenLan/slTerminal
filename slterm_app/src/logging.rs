@@ -20,45 +20,12 @@ const LOG_PATH_ENV: &str = "SLTERM_LOG";
 /// 环境变量:额外放行的日志 target,分号分隔。
 const EXTRA_LOG_TARGETS_ENV: &str = "SLTERM_EXTRA_LOG_TARGETS";
 
-/// 环境变量:debug_log 的落盘开关(诊断辅助,非生产日志通道)。
-#[allow(dead_code)] // 随 debug_log 的调用点(runtime 诊断链)接线。
-const DEBUG_LOG_ENV: &str = "SLTERM_DEBUG_LOG";
-
 /// 常驻放行 target:自家两 crate + 安全审计通道。gpui/依赖树的 Error/Warn 在
 /// max_level=Trace 时放行(见 is_allowed_target),常态不刷屏。
 ///
 /// `audit` = 唯一通道(tracing target 经 log 桥接
 /// 落到本 logger);取证面不随常态档位静默。
 const ALLOWED_TARGETS: &[&str] = &["slterm_terminal", "slterm", "audit"];
-
-/// 诊断辅助:写本地数据根下的 debug 日志,`SLTERM_DEBUG_LOG` 显式开启才落盘。
-/// 给启动期/发布形态下没法走 log crate 的环节用(开关读取有 OnceLock 缓存)。
-#[allow(dead_code)] // 调用点(启动期文件/进程诊断)归启动与 runtime 接线。
-pub(crate) fn debug_log(message: impl AsRef<str>) {
-    static ENABLED: OnceLock<bool> = OnceLock::new();
-    if !*ENABLED.get_or_init(|| {
-        env::var(DEBUG_LOG_ENV).is_ok_and(|value| {
-            let value = value.trim();
-            !value.is_empty() && value != "0" && !value.eq_ignore_ascii_case("false")
-        })
-    }) {
-        return;
-    }
-
-    let timestamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|duration| format!("{}.{:03}", duration.as_secs(), duration.subsec_millis()))
-        .unwrap_or_else(|_| "0.000".to_owned());
-    let path = crate::platform::dirs::local_dir().join("slterm_debug.log");
-    if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(path) {
-        let _ = writeln!(
-            file,
-            "[{timestamp} pid={}] {}",
-            process::id(),
-            message.as_ref()
-        );
-    }
-}
 
 /// 用户配置的额外放行 target。
 fn extra_log_targets() -> &'static [String] {

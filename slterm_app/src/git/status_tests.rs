@@ -2,7 +2,7 @@ use std::path::Path;
 
 use slterm_path::{CanonicalPath, PathGrant};
 
-use super::{GitFacade, file_status_from_snapshot, parse_status, status};
+use super::{GitFacade, parse_status, status};
 
 fn git(repository: &Path, args: &[&str]) {
     let output = super::command(repository).args(args).output().unwrap();
@@ -38,10 +38,6 @@ fn status_parser_preserves_ignored_and_unknown_raw_facts() {
     assert!(!snapshot.entries[1].ignored);
     assert_eq!(snapshot.entries[1].index, 'Z');
     assert_eq!(snapshot.entries[1].worktree, '?');
-    assert_eq!(
-        file_status_from_snapshot(&snapshot, "generated/ignored.txt"),
-        None
-    );
 }
 
 fn repository_with_commit(repository: &Path) {

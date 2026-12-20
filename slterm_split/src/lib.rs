@@ -118,10 +118,6 @@ impl<T: Copy + Eq> SplitTree<T> {
         SplitTree::Leaf(id)
     }
 
-    pub fn is_leaf(&self) -> bool {
-        matches!(self, SplitTree::Leaf(_))
-    }
-
     /// 深度优先收集全部叶子。
     pub fn leaves(&self) -> Vec<T> {
         let mut out = Vec::new();

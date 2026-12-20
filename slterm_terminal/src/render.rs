@@ -93,11 +93,6 @@ impl TerminalViewport {
         u32::from(self.cols) * u32::from(self.cell_width_px)
     }
 
-    /// Exact text-area height: `rows × cell_height`.
-    pub fn text_area_height_px(&self) -> u32 {
-        u32::from(self.rows) * u32::from(self.cell_height_px)
-    }
-
     /// The size reported to the PTY and to text-area size queries.
     pub fn window_size(&self) -> WindowSize {
         WindowSize {

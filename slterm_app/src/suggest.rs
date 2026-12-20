@@ -52,10 +52,6 @@ pub(crate) enum SuggestEnv {
 }
 
 impl SuggestEnv {
-    pub(crate) fn is_this_machine(self) -> bool {
-        true
-    }
-
     pub(crate) fn history_scope(self) -> HistoryScope {
         HistoryScope::Local
     }

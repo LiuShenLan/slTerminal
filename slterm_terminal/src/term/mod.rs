@@ -20,7 +20,7 @@ use crate::index::{self, Boundary, Column, Direction, Line, Point, Side};
 use crate::selection::{Selection, SelectionRange, SelectionType};
 use crate::term::cell::{Cell, Flags, LineLength};
 use crate::term::color::Colors;
-use crate::vi_mode::{ViModeCursor, ViMotion};
+use crate::vi_mode::ViModeCursor;
 use vte::ansi::{
     self, Attr, CharsetIndex, Color, CursorShape, CursorStyle, Handler, Hyperlink, KeyboardModes,
     KeyboardModesApplyBehavior, NamedColor, NamedMode, NamedPrivateMode, PrivateMode, Rgb,
@@ -48,14 +48,6 @@ pub use damage::{LineDamageBounds, TermDamage, TermDamageIterator};
 pub use renderable::{RenderableContent, RenderableCursor};
 mod text_snapshot;
 pub use text_snapshot::TextSnapshot;
-
-/// Minimum number of columns.
-///
-/// A minimum of 2 is necessary to hold fullwidth unicode characters.
-pub const MIN_COLUMNS: usize = 2;
-
-/// Minimum number of visible lines.
-pub const MIN_SCREEN_LINES: usize = 1;
 
 /// Max size of the window title stack.
 const TITLE_STACK_MAX_DEPTH: usize = 4096;
@@ -124,12 +116,6 @@ impl Default for TermMode {
     }
 }
 
-/// Convert a terminal point to a viewport relative point.
-#[inline]
-pub fn point_to_viewport(display_offset: usize, point: Point) -> Option<Point<usize>> {
-    point_to_viewport_from(Line(-(display_offset as i32)), point)
-}
-
 /// 一个背景色算「暗」还是「亮」：Rec.709 感知加权亮度低于中点即为暗。
 ///
 /// 两个壳共用同一判据（DECSET 2031 的 `CSI ? 997;N n`、[`Term::set_color_scheme`]），
@@ -153,12 +139,6 @@ pub fn point_to_viewport_from(origin: Line, point: Point) -> Option<Point<usize>
     usize::try_from(viewport_line)
         .ok()
         .map(|line| Point::new(line, point.column))
-}
-
-/// Convert a viewport relative point to a terminal point.
-#[inline]
-pub fn viewport_to_point(display_offset: usize, point: Point<usize>) -> Point {
-    viewport_to_point_from(Line(-(display_offset as i32)), point)
 }
 
 /// Convert a point relative to an explicit viewport top row back to grid space.
@@ -472,30 +452,6 @@ impl<T> Term<T> {
         self.damage.full = true;
     }
 
-    /// Update the DEFAULT cursor style (shape + blinking) without touching
-    /// the rest of the config. [`Self::cursor_style`] falls back to this when
-    /// no DECSCUSR escape has overridden the style, so the runtime settings
-    /// page can restyle the cursor while vim-style overrides keep working.
-    pub fn set_default_cursor_style(&mut self, style: CursorStyle) {
-        if self.config.default_cursor_style != style {
-            self.config.default_cursor_style = style;
-            self.mark_fully_damaged();
-        }
-    }
-
-    /// Drop any DECSCUSR override so [`Self::cursor_style`] falls back to the
-    /// default again. The runtime settings page calls this when the user picks
-    /// a cursor shape or toggles blinking: shells that pin their own style at
-    /// startup (PSReadLine, starship) would otherwise keep the old look alive
-    /// and the new choice would only show up after a terminal reset.
-    pub fn reset_cursor_style_override(&mut self) {
-        if self.cursor_style.is_some() || self.cursor_blinking_override.is_some() {
-            self.cursor_style = None;
-            self.cursor_blinking_override = None;
-            self.mark_fully_damaged();
-        }
-    }
-
     /// Set new options for the [`Term`].
     pub fn set_options(&mut self, options: Config)
     where
@@ -658,15 +614,6 @@ impl<T> Term<T> {
         }
 
         text
-    }
-
-    /// Terminal content required for rendering.
-    #[inline]
-    pub fn renderable_content(&self) -> RenderableContent<'_>
-    where
-        T: EventListener,
-    {
-        RenderableContent::new(self)
     }
 
     /// Create renderable content clipped to a visual viewport.
@@ -1014,37 +961,6 @@ impl<T> Term<T> {
 
         // Update UI about cursor blinking state changes.
         self.event_proxy.send_event(Event::CursorBlinkingChange);
-    }
-
-    /// Move vi mode cursor.
-    #[inline]
-    pub fn vi_motion(&mut self, motion: ViMotion)
-    where
-        T: EventListener,
-    {
-        // Require vi mode to be active.
-        if !self.mode.contains(TermMode::VI) {
-            return;
-        }
-
-        // Move cursor.
-        self.vi_mode_cursor = self.vi_mode_cursor.motion(self, motion);
-        self.vi_mode_recompute_selection();
-    }
-
-    /// Move vi cursor to a point in the grid.
-    #[inline]
-    pub fn vi_goto_point(&mut self, point: Point)
-    where
-        T: EventListener,
-    {
-        // Move viewport to make point visible.
-        self.scroll_to_point(point);
-
-        // Move vi cursor to the point.
-        self.vi_mode_cursor.point = point;
-
-        self.vi_mode_recompute_selection();
     }
 
     /// Update the active selection to match the vi mode cursor position.

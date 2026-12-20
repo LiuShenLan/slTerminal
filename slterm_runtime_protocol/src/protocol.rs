@@ -527,21 +527,6 @@ impl GitStatusCode {
             _ => None,
         }
     }
-
-    pub const fn as_char(self) -> char {
-        match self {
-            Self::Unmodified => '.',
-            Self::Modified => 'M',
-            Self::TypeChanged => 'T',
-            Self::Added => 'A',
-            Self::Deleted => 'D',
-            Self::Renamed => 'R',
-            Self::Copied => 'C',
-            Self::Unmerged => 'U',
-            Self::Untracked => '?',
-            Self::Ignored => '!',
-        }
-    }
 }
 
 /// 项目仓库状态：分支、上游与完整条目集，不含正文。

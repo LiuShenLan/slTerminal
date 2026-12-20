@@ -2,7 +2,7 @@
 //!
 //! 旧栈 `src-tauri/src/git/` 是 git2(libgit2 vendored)封装;新世界不移植
 //! git2,操作面统一走 git CLI 子进程(上游子进程形态)。本模块提供只读面:
-//! 仓库根解析、HEAD 文件字节、status 与 hunks;单一构造口 [`command`]
+//! 仓库根解析、HEAD 文件字节与 status;单一构造口 [`command`]
 //! 保证每命令 `--no-optional-locks`(禁触发 index 锁与后台 gc),argv 不经
 //! shell,Windows 挂 CREATE_NO_WINDOW。
 //!
@@ -10,12 +10,12 @@
 //! [`GitError::NotInHead`],消息含「HEAD 中不存在」;权限/损坏经
 //! [`classify_git_failure`] 细分为 [`GitError::AccessDenied`]/
 //! [`GitError::Corrupt`]。UI 占位文案归 i18n,不解析具体错误内容。
-//! 只读消费面的短 TTL 缓存见 [`status_cached`]/[`repository_root_cached`]。
+//! 只读消费面的仓库根短 TTL 缓存见 [`repository_root_cached`]。
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use sha2::{Digest as _, Sha256};
@@ -129,23 +129,11 @@ pub(crate) fn command(cwd: &Path) -> Command {
     command
 }
 
-/// 只读 git 快照的短 TTL:同一 root 的连续/并发读取在窗口内共享一次子进程。
-///
-/// 500ms 只影响 gutter/文件树的最多半个窗口陈旧度。
-const STATUS_CACHE_TTL: Duration = Duration::from_millis(500);
-
-/// 仓库根解析缓存的 TTL(与状态快照同窗)。
+/// 仓库根解析缓存的 TTL。
 const REPOSITORY_ROOT_CACHE_TTL: Duration = Duration::from_millis(500);
 
 /// 仓库根解析缓存容量上限:超出时先清过期,仍超则淘汰最早捕获项。
 const REPOSITORY_ROOT_CACHE_CAPACITY: usize = 16;
-
-/// 状态快照缓存槽条目:单 root 槽,root 不匹配即视为未命中。
-struct StatusCacheEntry {
-    root: PathBuf,
-    captured: Instant,
-    snapshot: Arc<StatusSnapshot>,
-}
 
 /// 仓库根缓存条目(键为起始目录)。
 struct RootCacheEntry {
@@ -303,26 +291,6 @@ fn verify_head(root: &Path) -> Result<(), GitError> {
     }
 }
 
-/// 一条统一 diff hunk(git `@@ -a,b +c,d @@` 解析)。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct FileHunk {
-    pub old_start: u32,
-    pub old_lines: u32,
-    pub new_start: u32,
-    pub new_lines: u32,
-}
-
-/// 单文件状态(porcelain v2 XY 归一到 gutter/diff 六值)。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum FileStatus {
-    Untracked,
-    Added,
-    Modified,
-    Deleted,
-    Renamed,
-    Conflicted,
-}
-
 /// `git status --porcelain=v2 --branch -z` 解析结果；porcelain 解析只在本模块实现。
 #[derive(Clone, Debug, Default)]
 pub(crate) struct StatusSnapshot {
@@ -423,41 +391,6 @@ pub(crate) fn status(root: &Path) -> Result<StatusSnapshot, GitError> {
     parse_status(&raw).map_err(|code| GitError::Command(format!("status 解析失败: {code}")))
 }
 
-/// 只读消费面的状态快照:进程级单槽短 TTL 缓存。
-///
-/// 同 root 的连续/并发读取共享一次 `git status` 子进程;调用期间持锁,后到
-/// 者等待后直接命中新快照。缓存只准 gutter/文件树等只读面使用。
-pub(crate) fn status_cached(root: &Path) -> Result<Arc<StatusSnapshot>, GitError> {
-    status_cached_with(root, Instant::now(), status)
-}
-
-fn status_cached_with<R>(
-    root: &Path,
-    now: Instant,
-    reader: R,
-) -> Result<Arc<StatusSnapshot>, GitError>
-where
-    R: FnOnce(&Path) -> Result<StatusSnapshot, GitError>,
-{
-    static CACHE: Mutex<Option<StatusCacheEntry>> = Mutex::new(None);
-    let mut cache = CACHE
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    if let Some(entry) = cache.as_ref()
-        && entry.root == root
-        && now.saturating_duration_since(entry.captured) < STATUS_CACHE_TTL
-    {
-        return Ok(Arc::clone(&entry.snapshot));
-    }
-    let snapshot = Arc::new(reader(root)?);
-    *cache = Some(StatusCacheEntry {
-        root: root.to_path_buf(),
-        captured: now,
-        snapshot: Arc::clone(&snapshot),
-    });
-    Ok(snapshot)
-}
-
 /// porcelain v2 `--branch -z` 解析(纯函数;截断/坏记录整体拒绝)。
 pub(crate) fn parse_status(output: &str) -> Result<StatusSnapshot, &'static str> {
     if !output.ends_with('\0') {
@@ -554,181 +487,6 @@ pub(crate) fn parse_status(output: &str) -> Result<StatusSnapshot, &'static str>
     }
     result.revision = Sha256::digest(output.as_bytes()).into();
     Ok(result)
-}
-
-/// 单文件状态(只读消费面):从共享短 TTL 快照派生,不再单独 spawn
-/// `git status -- path`。无记录 = `Ok(None)`。
-pub(crate) fn file_status(root: &Path, relative: &str) -> Result<Option<FileStatus>, GitError> {
-    let snapshot = status_cached(root)?;
-    Ok(file_status_from_snapshot(&snapshot, relative))
-}
-
-/// 纯函数:从状态快照条目中查相对路径并归一为六值(无记录 = `None`)。
-pub(crate) fn file_status_from_snapshot(
-    snapshot: &StatusSnapshot,
-    relative: &str,
-) -> Option<FileStatus> {
-    snapshot
-        .entries
-        .iter()
-        .find(|entry| !entry.ignored && entry.path == relative)
-        .map(classify_entry)
-}
-
-/// 纯映射:porcelain 记录 → 六值状态(与 [`parse_status`] 同源语义)。
-///
-/// 生产单文件状态已改从快照派生(见 [`file_status_from_snapshot`]);本函数
-/// 保留为解析语义对照测试的唯一入口。
-#[cfg(test)]
-pub(crate) fn file_status_from_porcelain(output: &str, relative: &str) -> Option<FileStatus> {
-    if output.trim_matches('\0').is_empty() {
-        return None;
-    }
-    let mut records = output.split_terminator('\0');
-    while let Some(record) = records.next() {
-        if record.starts_with("# ") || record.starts_with("! ") || record.is_empty() {
-            continue;
-        }
-        let kind = record.as_bytes()[0];
-        let (path, xy, conflict) = if kind == b'?' {
-            (record.strip_prefix("? ")?, ['?', '?'], false)
-        } else {
-            let count = match kind {
-                b'1' => 9,
-                b'2' => 10,
-                b'u' => 11,
-                _ => return None,
-            };
-            let fields: Vec<_> = record.splitn(count, ' ').collect();
-            if fields.len() != count {
-                return None;
-            }
-            if kind == b'2' {
-                // rename 记录后随源路径 NUL 记录,消费掉保持记录对齐。
-                let _original = records.next()?;
-            }
-            (fields[count - 1], parse_xy(fields[1])?, kind == b'u')
-        };
-        if path != relative {
-            continue;
-        }
-        return Some(classify_status(kind, xy, conflict));
-    }
-    None
-}
-
-/// `XY` 两字符状态位(非两字符即坏记录;仅供测试专用解析入口)。
-#[cfg(test)]
-fn parse_xy(field: &str) -> Option<[char; 2]> {
-    let mut chars = field.chars();
-    let xy = [chars.next()?, chars.next()?];
-    if chars.next().is_some() {
-        return None;
-    }
-    Some(xy)
-}
-
-/// 快照条目 → 六值状态:按记录种类与 XY 复用 [`classify_status`] 语义。
-fn classify_entry(entry: &StatusEntry) -> FileStatus {
-    let kind = if entry.conflict {
-        b'u'
-    } else if entry.original.is_some() {
-        b'2'
-    } else if entry.index == '?' && entry.worktree == '?' {
-        b'?'
-    } else {
-        b'1'
-    };
-    classify_status(kind, [entry.index, entry.worktree], entry.conflict)
-}
-
-/// XY/记录类型 → 六值状态。重命名与冲突优先于普通修改。
-fn classify_status(kind: u8, xy: [char; 2], conflict: bool) -> FileStatus {
-    let contains = |needle: char| xy[0] == needle || xy[1] == needle;
-    if conflict || kind == b'u' || xy == ['A', 'A'] || xy == ['D', 'D'] {
-        return FileStatus::Conflicted;
-    }
-    if kind == b'2' || contains('R') {
-        return FileStatus::Renamed;
-    }
-    if kind == b'?' || xy == ['?', '?'] {
-        return FileStatus::Untracked;
-    }
-    if contains('A') {
-        return FileStatus::Added;
-    }
-    if contains('D') {
-        return FileStatus::Deleted;
-    }
-    FileStatus::Modified
-}
-
-/// 文件相对 HEAD 的 hunk 集(`--unified=0`;staged + unstaged 合并)。
-///
-/// HEAD 不存在(尚无提交)时返回空集:新文件的行级标记由文件级状态承接
-/// (gutter 值集不变),不伪造 hunk。
-pub(crate) fn file_hunks(root: &Path, relative: &str) -> Result<Vec<FileHunk>, GitError> {
-    if verify_head(root).is_err() {
-        return Ok(Vec::new());
-    }
-    let mut command = repository::repository_command(root);
-    command.args([
-        "diff",
-        "--unified=0",
-        "--no-color",
-        "--no-ext-diff",
-        "HEAD",
-        "--",
-        relative,
-    ]);
-    let output = repository::run_repository(command)?;
-    if !output.status.success() {
-        return Err(command_failure(root, "diff", &output.stderr));
-    }
-    Ok(parse_hunks(&String::from_utf8_lossy(&output.stdout)))
-}
-
-/// 解析 `@@ -old_start,old_lines +new_start,new_lines @@` 行(缺省行数 = 1)。
-pub(crate) fn parse_hunks(diff: &str) -> Vec<FileHunk> {
-    let mut hunks = Vec::new();
-    for line in diff.lines() {
-        let Some(rest) = line.strip_prefix("@@ ") else {
-            continue;
-        };
-        let Some(end) = rest.find(" @@") else {
-            continue;
-        };
-        let mut parts = rest[..end].split(' ');
-        let (Some(old), Some(new)) = (parts.next(), parts.next()) else {
-            continue;
-        };
-        let Some(old) = old.strip_prefix('-').and_then(parse_hunk_range) else {
-            continue;
-        };
-        let Some(new) = new.strip_prefix('+').and_then(parse_hunk_range) else {
-            continue;
-        };
-        hunks.push(FileHunk {
-            old_start: old.0,
-            old_lines: old.1,
-            new_start: new.0,
-            new_lines: new.1,
-        });
-    }
-    hunks
-}
-
-fn parse_hunk_range(value: &str) -> Option<(u32, u32)> {
-    let (start, lines) = match value.split_once(',') {
-        Some((start, lines)) => (start, lines),
-        None => (value, "1"),
-    };
-    Some((start.parse().ok()?, lines.parse().ok()?))
-}
-
-/// 路径 → 仓库根相对路径(gutter/diff 的 file-scoped 命令参数)。
-pub(crate) fn relative_path(root: &Path, path: &Path) -> Result<String, GitError> {
-    relative_to_root(root, path)
 }
 
 /// 纯函数:git stderr → 细分错误类别;识别不出返回 `None`。
@@ -839,33 +597,6 @@ mod git_tests {
         );
     }
 
-    /// 缓存命中/过期(注入时钟):TTL 内 reader 只跑一次,过期后重跑。
-    #[test]
-    fn status_cache_shares_reads_within_ttl_and_refreshes_after() {
-        let root = Path::new("D:/slterm-test/status-cache/root");
-        let start = Instant::now();
-        let calls = Cell::new(0u32);
-        let read = |_: &Path| {
-            calls.set(calls.get() + 1);
-            Ok(StatusSnapshot {
-                branch: "main".into(),
-                head: "abc".into(),
-                ..StatusSnapshot::default()
-            })
-        };
-
-        let first = status_cached_with(root, start, read).expect("首次读取");
-        let second =
-            status_cached_with(root, start + Duration::from_millis(400), read).expect("TTL 内");
-        assert_eq!(calls.get(), 1, "TTL 内必须共享一次子进程");
-        assert!(Arc::ptr_eq(&first, &second), "命中必须复用同一 Arc");
-
-        let third =
-            status_cached_with(root, start + Duration::from_millis(600), read).expect("过期");
-        assert_eq!(calls.get(), 2, "过期后必须重新读取");
-        assert!(!Arc::ptr_eq(&first, &third));
-    }
-
     /// 仓库根缓存(注入时钟):同一起始目录 TTL 内只解析一次。
     #[test]
     fn repository_root_cache_shares_reads_within_ttl_and_refreshes_after() {
@@ -961,30 +692,6 @@ mod git_tests {
         assert!(full.contains_key(Path::new("D:/slterm-test/root-cap/new")));
     }
 
-    /// 快照派生:已跟踪修改/未跟踪/无记录/rename 按既有分类语义。
-    #[test]
-    fn file_status_snapshot_lookup_covers_tracked_missing_untracked_and_rename() {
-        let snapshot = parse_status(
-            "# branch.oid abc\0# branch.head main\0\
-             1 .M N... 0 0 0 0 0 tracked.txt\0? new.txt\0\
-             2 R. N... 0 0 0 0 0 R100 renamed.txt\0old.txt\0",
-        )
-        .expect("合法快照");
-        assert_eq!(
-            file_status_from_snapshot(&snapshot, "tracked.txt"),
-            Some(FileStatus::Modified)
-        );
-        assert_eq!(
-            file_status_from_snapshot(&snapshot, "new.txt"),
-            Some(FileStatus::Untracked)
-        );
-        assert_eq!(
-            file_status_from_snapshot(&snapshot, "renamed.txt"),
-            Some(FileStatus::Renamed)
-        );
-        assert_eq!(file_status_from_snapshot(&snapshot, "clean.txt"), None);
-    }
-
     /// 共享 status 必须展开未跟踪目录:快照含目录内单文件条目。
     #[test]
     fn status_snapshot_expands_untracked_directories_to_files() {
@@ -1006,10 +713,6 @@ mod git_tests {
         assert!(
             !snapshot.entries.iter().any(|entry| entry.path == "nested/"),
             "不得折叠为目录条目"
-        );
-        assert_eq!(
-            file_status_from_snapshot(&snapshot, "nested/two.txt"),
-            Some(FileStatus::Untracked)
         );
     }
 
@@ -1143,57 +846,6 @@ mod git_tests {
         assert!(parse_status("# branch.oid abc\0# branch.head main\0? \0").is_err());
     }
 
-    /// 六值映射:未跟踪/新增/修改/删除/重命名/冲突各归其位。
-    #[test]
-    fn file_status_maps_porcelain_records_to_the_gutter_values() {
-        let cases = [
-            ("? new.txt\0", FileStatus::Untracked),
-            ("1 A. N... 0 0 0 0 0 added.txt\0", FileStatus::Added),
-            ("1 .M N... 0 0 0 0 0 tracked.txt\0", FileStatus::Modified),
-            ("1 .D N... 0 0 0 0 0 gone.txt\0", FileStatus::Deleted),
-            (
-                "2 R. N... 0 0 0 0 0 R100 new.txt\0old.txt\0",
-                FileStatus::Renamed,
-            ),
-            (
-                "u UU N... 100644 100644 100644 100644 0000 0000 0000 conflict.txt\0",
-                FileStatus::Conflicted,
-            ),
-        ];
-        for (record, expected) in cases {
-            assert_eq!(
-                file_status_from_porcelain(record, record_path(record)),
-                Some(expected),
-                "{record:?}"
-            );
-        }
-        assert_eq!(
-            file_status_from_porcelain("? other.txt\0", "tracked.txt"),
-            None,
-            "路径不匹配不得串台"
-        );
-    }
-
-    /// 真仓库：文件状态与 hunk 跟随工作区修改。
-    #[test]
-    fn repository_status_and_hunks_track_worktree_changes() {
-        let repository = test_repository();
-        let root = repository.path();
-        let path = root.join("tracked.txt");
-        let relative = relative_path(root, &path).expect("仓库相对路径");
-
-        std::fs::write(&path, "worktree edit\nmore\n").unwrap();
-        let snapshot = status(root).expect("status 快照");
-        assert_eq!(
-            file_status_from_snapshot(&snapshot, &relative),
-            Some(FileStatus::Modified)
-        );
-        let hunks = file_hunks(root, &relative).unwrap();
-        assert_eq!(hunks.len(), 1, "单处修改应解析出一条 hunk: {hunks:?}");
-        assert_eq!((hunks[0].old_start, hunks[0].old_lines), (1, 1));
-        assert_eq!((hunks[0].new_start, hunks[0].new_lines), (1, 2));
-    }
-
     /// stderr 分类:权限/损坏各自归位;普通失败与空 stderr 返回 None。
     #[test]
     fn git_failure_classification_separates_permission_corruption_and_unknown() {
@@ -1228,43 +880,6 @@ mod git_tests {
             "普通失败交给调用方默认臂"
         );
         assert!(classify_git_failure("").is_none(), "空 stderr 不得误分类");
-    }
-
-    /// hunk 解析:缺省行数与多 hunk 行号保持精确。
-    #[test]
-    fn hunk_parser_handles_omitted_counts_and_multiple_hunks() {
-        let diff = "@@ -1 +1 @@\n-a\n+b\n@@ -10,3 +11,0 @@\n-x\n";
-        let hunks = parse_hunks(diff);
-        assert_eq!(hunks.len(), 2);
-        assert_eq!(
-            hunks[0],
-            FileHunk {
-                old_start: 1,
-                old_lines: 1,
-                new_start: 1,
-                new_lines: 1
-            }
-        );
-        assert_eq!(
-            hunks[1],
-            FileHunk {
-                old_start: 10,
-                old_lines: 3,
-                new_start: 11,
-                new_lines: 0
-            }
-        );
-    }
-
-    fn record_path(record: &str) -> &str {
-        // rename 记录后随源路径 NUL 记录;取第一条记录本身。
-        let record = record.split('\0').next().unwrap_or(record);
-        match record.as_bytes().first() {
-            Some(b'?') => record.trim_start_matches("? "),
-            Some(b'2') => record.splitn(10, ' ').last().unwrap(),
-            Some(b'u') => record.splitn(11, ' ').last().unwrap(),
-            _ => record.splitn(9, ' ').last().unwrap(),
-        }
     }
 
     fn canonical(path: &Path) -> PathBuf {

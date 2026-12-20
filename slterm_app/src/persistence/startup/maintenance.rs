@@ -208,20 +208,6 @@ where
 pub(crate) type MaintenanceRequestRecovererRegistry<'a> =
     BTreeMap<&'a str, &'a dyn MaintenanceRequestRecoverer>;
 
-/// 原始存在性查询只允许使用这里的封闭表名与固定 SQL。
-#[derive(Clone, Copy)]
-enum MaintenanceTable {
-    RecoveryPoints,
-}
-
-impl MaintenanceTable {
-    const fn exists_query(self) -> &'static str {
-        match self {
-            Self::RecoveryPoints => "SELECT EXISTS(SELECT 1 FROM recovery_points)",
-        }
-    }
-}
-
 /// staged 根目录名；启动清理只处理其下 UUID 命名的请求目录。
 const STAGED_ROOT: &str = "maintenance";
 
@@ -394,21 +380,6 @@ impl<'a> MaintenanceRunner<'a> {
             }
         }
         Ok(report)
-    }
-
-    fn any_rows(&mut self, tables: &[MaintenanceTable]) -> Result<bool, MaintenanceError> {
-        for table in tables {
-            let exists = self
-                .store
-                .database
-                .connection
-                .query_row(table.exists_query(), [], |row| row.get::<_, bool>(0))
-                .map_err(DatabaseError::from)?;
-            if exists {
-                return Ok(true);
-            }
-        }
-        Ok(false)
     }
 
     /// 维护请求应用或回滚终结后才放行；恢复点表遗留视为未清理材料。

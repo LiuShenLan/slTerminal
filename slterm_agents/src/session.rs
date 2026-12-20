@@ -241,4 +241,47 @@ mod session_tests {
             "原生会话 ID 必须为 1–64 个 ASCII 字母、数字、点、连字符或下划线"
         );
     }
+
+    #[test]
+    fn native_session_file_accepts_absolute_jsonl_paths_only() {
+        for path in [
+            r"C:\Users\user\.codex\sessions\2026\09\21\rollout-x.jsonl",
+            "C:/Users/user/.claude/projects/p/x.jsonl",
+            "/home/user/.codex/sessions/rollout-x.jsonl",
+            r"\\wsl$\distro\home\user\x.jsonl",
+        ] {
+            assert!(valid_native_session_file(path), "{path}");
+        }
+        for path in [
+            "relative/rollout-x.jsonl",
+            "x.jsonl.txt",
+            r"C:\Users\user\x.json",
+            "",
+        ] {
+            assert!(!valid_native_session_file(path), "{path}");
+        }
+        assert!(
+            !valid_native_session_file("C:/x/evil\n.jsonl"),
+            "控制字符拒收"
+        );
+    }
+
+    #[test]
+    fn rollout_id_comes_only_from_a_well_shaped_filename_tail() {
+        const THREAD: &str = "0199a213-c2a4-7cf5-8f6b-d746fbb6e86c";
+        for root in [
+            r"C:\Users\user\.codex\sessions",
+            "/home/user/.codex/sessions",
+        ] {
+            let path = format!("{root}/2026/09/21/rollout-2026-09-21T10-00-00-{THREAD}.jsonl");
+            assert_eq!(codex_rollout_id(&path), Some(THREAD));
+        }
+        for path in [
+            format!("/sessions/rollout-{THREAD}.jsonl"),
+            format!("/sessions/rollout-2026-09-21-{THREAD}extra.jsonl"),
+            "/sessions/x.jsonl".to_owned(),
+        ] {
+            assert_eq!(codex_rollout_id(&path), None, "{path}");
+        }
+    }
 }

@@ -11,7 +11,7 @@ use regex_automata::util::syntax::Config as SyntaxConfig;
 use regex_automata::{Anchored, Input, MatchKind};
 
 use crate::grid::{BidirectionalIterator, Dimensions, GridIterator, Indexed};
-use crate::index::{Boundary, Column, Direction, Point, Side};
+use crate::index::{Boundary, Column, Direction, Point};
 use crate::term::Term;
 use crate::term::cell::{Cell, Flags};
 
@@ -163,25 +163,6 @@ impl LazyDfa {
 }
 
 impl<T> Term<T> {
-    /// Get next search match in the specified direction.
-    pub fn search_next(
-        &self,
-        regex: &mut RegexSearch,
-        mut origin: Point,
-        direction: Direction,
-        side: Side,
-        mut max_lines: Option<usize>,
-    ) -> Option<Match> {
-        origin = self.expand_wide(origin, direction);
-
-        max_lines = max_lines.filter(|max_lines| max_lines + 1 < self.total_lines());
-
-        match direction {
-            Direction::Right => self.next_match_right(regex, origin, side, max_lines),
-            Direction::Left => self.next_match_left(regex, origin, side, max_lines),
-        }
-    }
-
     /// 只读列出当前画面与回滚中的普通文本匹配。
     ///
     /// 匹配总数受 [`SEARCH_LITERAL_MATCH_LIMIT`] 约束，达到上限即停止扫描，
@@ -203,92 +184,6 @@ impl<T> Term<T> {
         RegexIter::new(start, end, Direction::Right, self, &mut regex)
             .take(limit)
             .collect()
-    }
-
-    /// Find the next match to the right of the origin.
-    fn next_match_right(
-        &self,
-        regex: &mut RegexSearch,
-        origin: Point,
-        side: Side,
-        max_lines: Option<usize>,
-    ) -> Option<Match> {
-        let start = self.line_search_left(origin);
-        let mut end = start;
-
-        // Limit maximum number of lines searched.
-        end = match max_lines {
-            Some(max_lines) => {
-                let line = (start.line + max_lines).grid_clamp(self, Boundary::None);
-                Point::new(line, self.last_column())
-            }
-            _ => end.sub(self, Boundary::None, 1),
-        };
-
-        let mut regex_iter = RegexIter::new(start, end, Direction::Right, self, regex).peekable();
-
-        // Check if there's any match at all.
-        let first_match = regex_iter.peek()?.clone();
-
-        let regex_match = regex_iter
-            .find(|regex_match| {
-                let match_point = Self::match_side(regex_match, side);
-
-                // If the match's point is beyond the origin, we're done.
-                match_point.line < start.line
-                    || match_point.line > origin.line
-                    || (match_point.line == origin.line && match_point.column >= origin.column)
-            })
-            .unwrap_or(first_match);
-
-        Some(regex_match)
-    }
-
-    /// Find the next match to the left of the origin.
-    fn next_match_left(
-        &self,
-        regex: &mut RegexSearch,
-        origin: Point,
-        side: Side,
-        max_lines: Option<usize>,
-    ) -> Option<Match> {
-        let start = self.line_search_right(origin);
-        let mut end = start;
-
-        // Limit maximum number of lines searched.
-        end = match max_lines {
-            Some(max_lines) => {
-                let line = (start.line - max_lines).grid_clamp(self, Boundary::None);
-                Point::new(line, Column(0))
-            }
-            _ => end.add(self, Boundary::None, 1),
-        };
-
-        let mut regex_iter = RegexIter::new(start, end, Direction::Left, self, regex).peekable();
-
-        // Check if there's any match at all.
-        let first_match = regex_iter.peek()?.clone();
-
-        let regex_match = regex_iter
-            .find(|regex_match| {
-                let match_point = Self::match_side(regex_match, side);
-
-                // If the match's point is beyond the origin, we're done.
-                match_point.line > start.line
-                    || match_point.line < origin.line
-                    || (match_point.line == origin.line && match_point.column <= origin.column)
-            })
-            .unwrap_or(first_match);
-
-        Some(regex_match)
-    }
-
-    /// Get the side of a match.
-    fn match_side(regex_match: &Match, side: Side) -> Point {
-        match side {
-            Side::Right => *regex_match.end(),
-            Side::Left => *regex_match.start(),
-        }
     }
 
     /// Find the next regex match to the left of the origin point.

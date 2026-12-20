@@ -74,10 +74,6 @@ pub(crate) fn inspect_with(claude: Option<ClaudeProbe<'_>>) -> Vec<AgentIntegrat
         .collect()
 }
 
-pub(crate) fn executable(agent: AgentHook) -> Option<PathBuf> {
-    find_executable(agent, &executable_directories())
-}
-
 /// 安装核对结果：命中审查门时必须先取得用户对原文的确认。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum ApplyOutcome {
@@ -139,31 +135,6 @@ pub(crate) fn apply_enabled_confirmed(
 /// 只重试提交后的材料清理，不重写配置。
 pub(crate) fn retry_cleanup(hook: AgentHook) -> bool {
     super::local::settings::retry_cleanup(hook)
-}
-
-/// 待确认的 statusLine 原文(无命中 → None)。
-pub(crate) fn statusline_confirmation(hook: AgentHook) -> Option<String> {
-    super::local::settings::statusline_confirmation(hook)
-}
-
-/// 显式配置目录的待确认原文(设置页联调/测试注入)。
-pub(crate) fn claude_statusline_confirmation_at(dir: &Path) -> Option<String> {
-    super::local::settings::statusline_confirmation_at(dir)
-}
-
-/// 显式目录的确认重试(设置页联调/测试注入)。
-pub(crate) fn apply_claude_confirmed_at(
-    dir: &Path,
-    helper: &str,
-    enabled: bool,
-) -> Result<(), String> {
-    super::local::settings::apply_claude_at_with(dir, helper, enabled, true)
-        .map_err(|error| error.to_string())
-}
-
-/// 显式 claude 配置目录的接入/卸载(设置页联调/测试注入)。
-pub(crate) fn apply_claude_at(dir: &Path, helper: &str, enabled: bool) -> Result<(), String> {
-    super::local::settings::apply_claude_at(dir, helper, enabled).map_err(|error| error.to_string())
 }
 
 fn executable_directories() -> Vec<PathBuf> {

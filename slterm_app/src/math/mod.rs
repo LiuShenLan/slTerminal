@@ -3,7 +3,6 @@
 //! 该模块不依赖窗口、OpenGL 或主题类型；Markdown 阅读器只消费后端无关布局与位图。
 
 pub(crate) mod bitmap;
-pub(crate) mod cache;
 mod compile;
 pub(crate) mod font;
 pub(crate) mod ir;
@@ -13,11 +12,7 @@ pub(crate) mod rasterizer;
 pub(crate) mod spacing;
 pub(crate) mod validate;
 
-#[allow(unused_imports)] // 消费点 = Markdown 阅读器。
-pub(crate) use compile::{compile_formula, compile_formula_source};
-#[allow(unused_imports)] // 消费点 = Markdown 阅读器。
-pub(crate) use parser::parse_formula;
-#[allow(unused_imports)] // 消费点 = Markdown 阅读器。
+pub(crate) use compile::compile_formula_source;
 pub(crate) use validate::validate;
 
 /// 低于该字号的公式已不可读：Markdown 阅读器应放弃位图渲染，回退到原始源码文本。
@@ -26,10 +21,10 @@ pub(crate) const MIN_READABLE_MATH_PX: f32 = 6.0;
 /// Latin Modern Math 在等宽字体旁边天生显小：它的 x-height 是 0.431 em，
 /// 而主流编程字体在 0.53–0.56 em。同样的名义字号下，公式里的 `x` 比正文的
 /// `x` 矮一圈。KaTeX 对同族字体给出的补偿是 1.21 em，这里沿用同一数值，
-/// 在 [`compile_formula`] 单点生效，Markdown 公式自动保持一致。
+/// 在 [`compile_formula_source`] 单点生效，Markdown 公式自动保持一致。
 pub(crate) const OPTICAL_SCALE: f32 = 1.21;
 
-/// 窗口 DPI scale → `compile_formula` 的 `pixels_per_point`。TeX 的 pt 是
+/// 窗口 DPI scale → `compile_formula_source` 的 `pixels_per_point`。TeX 的 pt 是
 /// 1/72.27 英寸，逻辑分辨率按 96 dpi 计；该参数只决定 `\kern`/`\\[6pt]`
 /// 这类显式长度的换算。所有编译调用共用这一个公式，显式行距/间距
 /// 才不会因调用方而异。
@@ -87,7 +82,6 @@ pub(crate) enum MathErrorKind {
     Parse,
     MissingGlyph,
     GlyphTooLarge,
-    AtlasFull,
     Font,
 }
 

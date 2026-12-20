@@ -202,9 +202,6 @@ fn layer_slug(layer: HooksDraftLayer) -> &'static str {
 
 fn diagnostic_text(language: crate::i18n::UiLanguage, error: &DraftParseError) -> String {
     match error {
-        DraftParseError::InvalidUtf8 => language
-            .text(Message::SettingsAgentsHooksInvalidUtf8)
-            .to_owned(),
         DraftParseError::InvalidJson(detail) => language.format(
             Message::SettingsAgentsHooksInvalidJson,
             &[("detail", detail)],

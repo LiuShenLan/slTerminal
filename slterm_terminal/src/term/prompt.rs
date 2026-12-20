@@ -1,7 +1,6 @@
 //! Semantic prompt marks and input boundaries owned by the terminal grid.
 use super::{Term, TermMode};
-use crate::event::EventListener;
-use crate::grid::{Dimensions, Scroll};
+use crate::grid::Dimensions;
 use crate::index::{Column, Line, Point};
 
 /// 一个完整提示符边界内的本地输入回显快照。
@@ -124,43 +123,5 @@ impl<T> Term<T> {
             epoch: self.slterm_prompt_epoch,
             echo: self.bounds_to_string(start, cursor),
         })
-    }
-
-    /// Scroll the viewport to the previous (`up`) or next shell prompt mark.
-    ///
-    /// Returns whether the viewport moved, so callers know to redraw.
-    pub fn slterm_prompt_jump(&mut self, up: bool) -> bool
-    where
-        T: EventListener,
-    {
-        if self.mode.contains(TermMode::ALT_SCREEN) || self.slterm_prompt_marks.is_empty() {
-            return false;
-        }
-
-        let scrolled_out = self.grid.scrolled_out();
-        let history = self.grid.history_size();
-        // Absolute line currently shown at the top of the viewport.
-        let top_abs = scrolled_out + history - self.grid.display_offset();
-
-        let target = if up {
-            self.slterm_prompt_marks
-                .iter()
-                .rev()
-                .find(|&&m| m < top_abs)
-        } else {
-            self.slterm_prompt_marks.iter().find(|&&m| m > top_abs)
-        };
-        let Some(&mark) = target else { return false };
-
-        // Put the mark's row at the viewport top: offset = history - relative
-        // row. Marks on the visible screen clamp to 0 (bottom), long-gone
-        // marks clamp to the scrollback top.
-        let offset = (scrolled_out + history).saturating_sub(mark).min(history);
-        let delta = offset as i32 - self.grid.display_offset() as i32;
-        if delta == 0 {
-            return false;
-        }
-        self.scroll_display(Scroll::Delta(delta));
-        true
     }
 }

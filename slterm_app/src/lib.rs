@@ -115,7 +115,6 @@ pub(crate) mod scientific_corpus;
 // 全量验收锚:单一权威通道、崩溃恢复、排除面、平台降级与敏感材料。
 #[cfg(test)]
 pub(crate) mod acceptance;
-#[allow(dead_code)] // 旧 schema 由更新与 Agent 域重写；生产启动不读取。
 pub(crate) mod session;
 // settings.json 写通道适配层:白名单校验/保存锁/原子写/.bak/
 // 损坏三态;`slterm-settings` 保持值权威与零生产依赖。

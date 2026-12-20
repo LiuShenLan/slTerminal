@@ -561,10 +561,7 @@ mod audit_tests {
                 "ai_hook/local/codex_notify.rs",
                 &["fn ensure_codex_notify(", "fn remove_codex_notify("][..],
             ),
-            (
-                "ai_hook/local/codex_hooks.rs",
-                &["fn write_changed(", "fn write_plan("][..],
-            ),
+            ("ai_hook/local/codex_hooks.rs", &["fn write_plan("][..]),
             ("ai_hook/local/managed_files.rs", &["fn install("][..]),
             ("ai_hook/local/cursor.rs", &["fn apply_at("][..]),
         ] {

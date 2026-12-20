@@ -35,14 +35,6 @@ fn read(path: &Path) -> io::Result<Option<String>> {
     Ok(Some(value))
 }
 
-fn write_changed(path: &Path, value: &str) -> io::Result<bool> {
-    if read(path)?.as_deref() == Some(value) {
-        return Ok(false);
-    }
-    crate::audit::write_cli_config(path, value.as_bytes(), "ai_hook::local::codex_hooks")?;
-    Ok(true)
-}
-
 /// 真跑 codex 取版本/feature 文本:3s 限时 + 64KB 输出上限,任一超限即
 /// 杀进程按「不支持」处理。探针是无控制台的一次性进程,绝不附着宿主
 /// 控制台(继承会共享 Ctrl 事件路由)。

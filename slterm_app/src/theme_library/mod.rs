@@ -10,5 +10,4 @@ mod store;
 pub(crate) use document::ThemeDocument;
 #[cfg(test)]
 pub(crate) use document::{builtin_documents, from_definition};
-#[allow(unused_imports)] // 消费点归主题设置页删除入口。
-pub(crate) use store::{StoreError, ThemeDeletion, ThemeLibraryStore, resolve_theme_deletion};
+pub(crate) use store::{StoreError, ThemeLibraryStore};

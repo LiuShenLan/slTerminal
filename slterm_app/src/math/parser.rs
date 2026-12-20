@@ -9,31 +9,12 @@ use pulldown_latex::event::{
 };
 use pulldown_latex::{Parser, Storage};
 
-use super::compile::normalize_formula_source;
 use super::ir::{
     AlignRange, AtomClass, ChildRange, ColumnAlign, DelimiterScale, FontVariant, MathArena,
     MathNode, MathStyle, MatrixRow, NodeId, ParsedFormula, RowRange, ScriptPlacement,
     StyleOverride,
 };
 use super::{MathError, MathErrorKind, MathLimits, validate};
-
-pub(crate) fn parse_formula(
-    source: &str,
-    display: bool,
-    limits: MathLimits,
-) -> Result<ParsedFormula, MathError> {
-    let source = normalize_formula_source(source, limits)?;
-    validate(source.as_ref(), limits)?;
-
-    let style = if display {
-        MathStyle::Display
-    } else {
-        MathStyle::Text
-    };
-    let arrows = normalize_ascii_math_arrows(source.as_ref());
-    let normalized_source = substitute_unsupported_presentation(arrows.as_ref());
-    parse_normalized_formula(normalized_source.as_ref(), display, style, limits)
-}
 
 pub(crate) fn parse_formula_source(
     source: &str,
@@ -152,16 +133,6 @@ fn parse_normalized_formula(
         style,
         event_count,
     })
-}
-
-/// 仅对已经由 Markdown dollar fence 确认的公式源码兼容常见 ASCII 箭头。
-/// 普通 Markdown 文本不会进入本函数，因此不会模糊 TeX 的识别边界。
-fn normalize_ascii_math_arrows(source: &str) -> Cow<'_, str> {
-    if source.contains("->") {
-        Cow::Owned(source.replace("->", r"\to "))
-    } else {
-        Cow::Borrowed(source)
-    }
 }
 
 /// 重写 `pulldown-latex` 未实现的纯呈现命令。
@@ -1129,7 +1100,7 @@ mod tests {
     use crate::math::{DEFAULT_LIMITS, MathErrorKind};
 
     fn parse(source: &str) -> ParsedFormula {
-        parse_formula(source, false, DEFAULT_LIMITS).unwrap()
+        parse_formula_source(source, false, DEFAULT_LIMITS).unwrap()
     }
 
     fn root_children(formula: &ParsedFormula) -> &[NodeId] {
@@ -1175,7 +1146,7 @@ mod tests {
             "\n",
             r"\tag{1}"
         );
-        assert!(parse_formula(numbered, true, DEFAULT_LIMITS).is_ok());
+        assert!(parse_formula_source(numbered, true, DEFAULT_LIMITS).is_ok());
     }
 
     #[test]
@@ -1202,7 +1173,7 @@ mod tests {
             r"\sqrt[\leftroot-2\uproot2 n]{x}",
         ] {
             assert!(
-                parse_formula(source, true, DEFAULT_LIMITS).is_ok(),
+                parse_formula_source(source, true, DEFAULT_LIMITS).is_ok(),
                 "兼容源码应可渲染：{source:?}"
             );
         }
@@ -1254,23 +1225,6 @@ mod tests {
                 ..
             }
         )));
-    }
-
-    #[test]
-    fn ascii_arrow_inside_formula_becomes_a_relation_glyph() {
-        let formula = parse("a -> b");
-        assert!(root_children(&formula).iter().any(|id| matches!(
-            formula.arena.node(*id),
-            MathNode::Glyph {
-                character: '→',
-                class: AtomClass::Rel,
-                ..
-            }
-        )));
-        assert!(matches!(
-            normalize_ascii_math_arrows(r"a \to b"),
-            Cow::Borrowed(_)
-        ));
     }
 
     #[test]
@@ -1346,7 +1300,7 @@ mod tests {
             MathNode::Accent { .. }
         ));
 
-        let display = parse_formula(r"\sum_{i=0}^{n}", true, DEFAULT_LIMITS).unwrap();
+        let display = parse_formula_source(r"\sum_{i=0}^{n}", true, DEFAULT_LIMITS).unwrap();
         let MathNode::Scripts { placement, .. } = display.arena.node(root_children(&display)[0])
         else {
             panic!()
@@ -1359,21 +1313,25 @@ mod tests {
         let mut event_limits = DEFAULT_LIMITS;
         event_limits.max_events = 2;
         assert_eq!(
-            parse_formula("abc", false, event_limits).unwrap_err().kind,
+            parse_formula_source("abc", false, event_limits)
+                .unwrap_err()
+                .kind,
             MathErrorKind::EventLimit
         );
 
         let mut node_limits = DEFAULT_LIMITS;
         node_limits.max_nodes = 2;
         assert_eq!(
-            parse_formula("abc", false, node_limits).unwrap_err().kind,
+            parse_formula_source("abc", false, node_limits)
+                .unwrap_err()
+                .kind,
             MathErrorKind::NodeLimit
         );
 
         let mut matrix_limits = DEFAULT_LIMITS;
         matrix_limits.max_matrix_cells = 1;
         assert_eq!(
-            parse_formula(r"\begin{matrix}a&b\end{matrix}", false, matrix_limits)
+            parse_formula_source(r"\begin{matrix}a&b\end{matrix}", false, matrix_limits)
                 .unwrap_err()
                 .kind,
             MathErrorKind::MatrixCellLimit
@@ -1383,7 +1341,7 @@ mod tests {
     #[test]
     fn validation_runs_before_pulldown_latex() {
         assert_eq!(
-            parse_formula(r"\def\x{1}\x", false, DEFAULT_LIMITS)
+            parse_formula_source(r"\def\x{1}\x", false, DEFAULT_LIMITS)
                 .unwrap_err()
                 .kind,
             MathErrorKind::ForbiddenCommand
@@ -1392,7 +1350,7 @@ mod tests {
 
     #[test]
     fn display_math_accepts_unscoped_line_breaks_without_rewriting_nested_matrices() {
-        let multiline = parse_formula(r"x=1\\y=2", true, DEFAULT_LIMITS).unwrap();
+        let multiline = parse_formula_source(r"x=1\\y=2", true, DEFAULT_LIMITS).unwrap();
         assert!(
             multiline
                 .arena

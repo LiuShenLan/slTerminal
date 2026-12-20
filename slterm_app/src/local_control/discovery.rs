@@ -17,12 +17,6 @@ pub(super) fn endpoint_path() -> PathBuf {
     dirs::local_dir().join(ENDPOINT_FILE_NAME)
 }
 
-/// 首实例发布本次运行记录；认证材料不经过此通道。
-#[allow(dead_code)] // 消费点 = LocalControlServer 启动接线。
-pub(crate) fn publish(record: DiscoveryRecord) -> io::Result<DiscoveryGuard> {
-    publish_at(&endpoint_path(), record)
-}
-
 pub(super) fn publish_at(path: &Path, record: DiscoveryRecord) -> io::Result<DiscoveryGuard> {
     record
         .validate()
@@ -42,12 +36,6 @@ pub(super) fn publish_at(path: &Path, record: DiscoveryRecord) -> io::Result<Dis
         identity,
         active: true,
     })
-}
-
-/// 客户端只读加载；缺失、损坏、超限与非法端点均明确失败。
-#[allow(dead_code)] // 消费点 = Runtime discover 与客户端接线。
-pub(crate) fn read_discovery() -> io::Result<DiscoveryRecord> {
-    read_discovery_at(&endpoint_path())
 }
 
 /// `slterm runtime discover --json` 的唯一 token 输出：端点元数据 + Runtime 凭据。

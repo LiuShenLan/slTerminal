@@ -1389,12 +1389,6 @@ impl Notifier {
     pub fn on_resize(&mut self, window_size: WindowSize) -> Result<(), EventLoopSendError> {
         self.0.try_send(Msg::Resize(window_size))
     }
-
-    /// Reflow the grid to `window_size` and leave the child on its old size.
-    /// See [`Msg::ResizeGrid`] for why the two halves are split.
-    pub fn on_resize_grid(&mut self, window_size: WindowSize) -> Result<(), EventLoopSendError> {
-        self.0.try_send(Msg::ResizeGrid(window_size))
-    }
 }
 
 #[derive(Debug)]

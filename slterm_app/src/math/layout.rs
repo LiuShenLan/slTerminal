@@ -57,15 +57,6 @@ pub(crate) struct MathLayout {
     pub(crate) text: Vec<MathTextOp>,
 }
 
-impl MathLayout {
-    pub(crate) fn allocated_bytes(&self) -> usize {
-        std::mem::size_of::<Self>()
-            + self.glyphs.capacity() * std::mem::size_of::<MathGlyphOp>()
-            + self.rules.capacity() * std::mem::size_of::<MathRuleOp>()
-            + self.text.capacity() * std::mem::size_of::<MathTextOp>()
-    }
-}
-
 #[derive(Clone, Copy, Debug, Default)]
 struct Segment {
     start: u32,
@@ -1445,10 +1436,11 @@ fn dimension_pixels(dimension: Dimension, em: f32, pixels_per_point: f32) -> f32
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::math::{DEFAULT_LIMITS, parse_formula};
+    use crate::math::DEFAULT_LIMITS;
+    use crate::math::parser::parse_formula_source;
 
     fn formula(source: &str, display: bool) -> ParsedFormula {
-        parse_formula(source, display, DEFAULT_LIMITS).unwrap()
+        parse_formula_source(source, display, DEFAULT_LIMITS).unwrap()
     }
 
     fn glyph_style(formula: &ParsedFormula, styles: &[MathStyle], character: char) -> MathStyle {

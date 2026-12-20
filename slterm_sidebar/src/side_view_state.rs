@@ -884,10 +884,6 @@ impl AgentFilesState {
         });
     }
 
-    pub fn clear_current_row(&mut self) {
-        self.current_row = None;
-    }
-
     pub fn scroll(&self) -> f64 {
         self.scroll
     }

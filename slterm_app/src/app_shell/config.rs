@@ -530,12 +530,6 @@ mod config_tests {
             crate::gpui_terminal::colors::from_rgb8(slterm_settings::xterm_indexed_color(16))
         );
 
-        // 使用中的自定义主题删除必须先另选。
-        assert_eq!(
-            crate::theme_library::resolve_theme_deletion(Some(id), id),
-            crate::theme_library::ThemeDeletion::RequiresReplacement
-        );
-
         // 缺失/损坏的自定义主题回退内置主题,不炸启动。
         let missing = runtime(r#"{"appearance": {"custom_theme": "nope"}}"#);
         let settings = Settings::from_runtime_with_theme_root(&missing, Some(&themes));

@@ -29,17 +29,6 @@ impl FileTreeEntryKind {
         matches!(self, Self::Directory | Self::LinkDirectory)
     }
 
-    pub const fn is_link(self) -> bool {
-        matches!(
-            self,
-            Self::LinkDirectory | Self::LinkFile | Self::BrokenLink
-        )
-    }
-
-    pub const fn is_broken(self) -> bool {
-        matches!(self, Self::BrokenLink)
-    }
-
     fn directory_rank(self) -> u8 {
         if self.is_directory() { 0 } else { 1 }
     }

@@ -68,18 +68,11 @@ fn loading_yields_and_layout_opacity_refreshes_reuse_the_same_image(cx: &mut Tes
         assert_eq!(wallpaper.opacity, 0.75);
         assert_eq!(wallpaper.fit, BackgroundImageFit::Uniform);
         assert_eq!(chrome_surface_opacity(cx), 0.78, "整窗壁纸 scrim 上限");
-        for width in 800..1000 {
-            let bounds = gpui::Bounds::new(
-                gpui::point(gpui::px(100.0), gpui::px(30.0)),
-                gpui::size(gpui::px(width as f32), gpui::px(600.0)),
-            );
-            let _ = image_bounds(wallpaper, bounds, 1.5);
-            assert!(Arc::ptr_eq(&original, wallpaper.image.as_ref().unwrap()));
-        }
+        assert!(Arc::ptr_eq(&original, wallpaper.image.as_ref().unwrap()));
         settings.background_image_opacity = 0.0;
         update_wallpaper(&settings, cx);
         assert_eq!(chrome_surface_opacity(cx), 0.78);
-        set_opacity_live(0.4, cx);
+        cx.global_mut::<VisualEffects>().opacity = 0.4;
         assert_eq!(chrome_surface_opacity(cx), 0.4);
         settings.background_image_cover_chrome = false;
         update_wallpaper(&settings, cx);
@@ -182,51 +175,6 @@ fn runtime_wallpaper_failure_surfaces_an_in_app_warning(cx: &mut TestAppContext)
             notice.severity == crate::notify::AlertSeverity::Warning && notice.text == expected
         }),
         "壁纸解码失败必须投递应用内警告: {notices:?}"
-    );
-}
-
-/// 卡层与整窗层共用同一锚点数学;native 尺寸按物理像素保持。
-#[test]
-fn card_and_chrome_share_the_window_anchor_and_preserve_native_physical_size() {
-    let mut wallpaper = Wallpaper {
-        path: PathBuf::new(),
-        image: None,
-        stamp: None,
-        width: 800,
-        height: 400,
-        fit: BackgroundImageFit::UniformToFill,
-        alignment: BackgroundImageAlignment::Center,
-        cover_chrome: true,
-        opacity: 0.38,
-    };
-    let anchor = gpui::Bounds::new(
-        gpui::point(gpui::px(0.0), gpui::px(0.0)),
-        gpui::size(gpui::px(600.0), gpui::px(600.0)),
-    );
-    assert_eq!(
-        image_bounds(&wallpaper, anchor, 1.0),
-        gpui::Bounds::new(
-            gpui::point(gpui::px(-300.0), gpui::px(0.0)),
-            gpui::size(gpui::px(1200.0), gpui::px(600.0)),
-        )
-    );
-    wallpaper.fit = BackgroundImageFit::Uniform;
-    assert_eq!(
-        image_bounds(&wallpaper, anchor, 1.0),
-        gpui::Bounds::new(
-            gpui::point(gpui::px(0.0), gpui::px(150.0)),
-            gpui::size(gpui::px(600.0), gpui::px(300.0)),
-        )
-    );
-    wallpaper.fit = BackgroundImageFit::None;
-    assert_eq!(
-        image_bounds(&wallpaper, anchor, 2.0).size,
-        gpui::size(gpui::px(400.0), gpui::px(200.0))
-    );
-    wallpaper.alignment = BackgroundImageAlignment::BottomRight;
-    assert_eq!(
-        image_bounds(&wallpaper, anchor, 2.0).origin,
-        gpui::point(gpui::px(200.0), gpui::px(400.0))
     );
 }
 

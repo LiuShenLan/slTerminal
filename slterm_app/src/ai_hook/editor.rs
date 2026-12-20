@@ -25,11 +25,6 @@ pub(crate) use slterm_hooks::{
     HookFieldKind as FieldKind, HookHandlerField as HandlerField, HookHandlerType,
 };
 
-/// 编辑器可选事件：完整 Claude 事件目录，含未安装订阅的合法事件。
-pub(crate) fn hook_events() -> &'static [&'static str] {
-    &CLAUDE_EVENT_CATALOG
-}
-
 /// 字段标签的 typed 文案映射：字段目录归 core，翻译归应用层。
 pub(crate) const fn field_message(field: HandlerField) -> Message {
     match field {
@@ -354,16 +349,6 @@ pub(crate) struct HooksDocument {
 }
 
 impl HooksDocument {
-    /// 生产路径:claude 用户层 settings.json。目录不存在(未装 Claude)时
-    /// 拒绝进入编辑,不为用户 scaffold 配置树。
-    pub(crate) fn load_user() -> Result<Self, HooksEditError> {
-        let dir = super::local::claude_config_dir().ok_or(HooksEditError::ConfigDirUnavailable)?;
-        if !dir.is_dir() {
-            return Err(HooksEditError::ConfigDirMissing);
-        }
-        Self::load_at(&dir.join("settings.json"), &dir)
-    }
-
     /// 显式路径加载(设置页注入端与测试 tempdir 假 home)。
     pub(crate) fn load_at(path: &Path, authorized_root: &Path) -> Result<Self, HooksEditError> {
         authorize_hook_read(path, authorized_root)?;
@@ -569,7 +554,6 @@ fn read_root_text(path: &Path) -> Result<RootRead, HooksEditError> {
             // 与草稿解析共用严格解析：重复键不得静默覆盖，否则加载结果
             // 与文件语义不一致，保存后旧组永久消失。
             let root = super::draft::parse_hooks_json(&text).map_err(|error| match error {
-                super::draft::DraftParseError::InvalidUtf8 => HooksEditError::InvalidUtf8,
                 super::draft::DraftParseError::InvalidJson(message) => {
                     HooksEditError::JsonSyntax(message)
                 }

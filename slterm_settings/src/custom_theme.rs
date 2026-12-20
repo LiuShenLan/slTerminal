@@ -6,7 +6,7 @@
 
 use core::fmt;
 
-use crate::{ExactTermColors, Rgb8, Rgba8, ThemeName, format_hex_rgb, parse_hex_rgb};
+use crate::{ExactTermColors, Rgb8, Rgba8, ThemeName};
 
 /// 完整用户主题。`base` 记录起点内置主题快照的元数据,不建运行时继承链;
 /// 克隆定义自含全部字符串与数组。
@@ -125,16 +125,6 @@ impl ThemeDefinition {
         let mut theme = self.clone();
         theme.terminal.ansi[index] = color;
         Some(theme)
-    }
-
-    /// 与设置文件同源的颜色文本解析。
-    pub fn parse_color(value: &str) -> Option<Rgb8> {
-        parse_hex_rgb(value)
-    }
-
-    /// 文本/JSON 适配器共用的颜色格式化。
-    pub fn format_color(color: Rgb8) -> String {
-        format_hex_rgb(color)
     }
 }
 
@@ -261,11 +251,6 @@ impl ThemeUiColors {
             warning: terminal.ansi[11],
             info: terminal.ansi[14],
         }
-    }
-
-    pub fn with_derive(mut self, derive: bool) -> Self {
-        self.derive = derive;
-        self
     }
 
     /// RGB 分量,供自行施加 alpha 的后端使用。

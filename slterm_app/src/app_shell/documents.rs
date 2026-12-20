@@ -131,15 +131,6 @@ impl Default for DocumentOpenService {
 }
 
 impl DocumentOpenService {
-    /// 只在后台解析与授权；Registry 查重由前台在读取前完成。
-    pub(crate) fn resolve(
-        &self,
-        project_root: &CanonicalPath,
-        lexical: &CanonicalPath,
-    ) -> Result<ResolvedDocument, DocumentOpenError> {
-        self.resolve_with_grants(project_root, lexical, &[])
-    }
-
     /// 项目根之外再叠加打开方的只读来源（如 Agent 根能力）。
     pub(crate) fn resolve_with_grants(
         &self,
@@ -270,14 +261,6 @@ impl DocumentOpenService {
         })
     }
 
-    /// 前台纯注册；读取后再次查重，绝不覆盖已存活正文。
-    pub(crate) fn register(
-        registry: &mut DocumentRegistry,
-        loaded: LoadedDocument,
-    ) -> io::Result<OpenedDocument> {
-        Self::register_with_preferred(registry, loaded, None)
-    }
-
     /// 恢复占位重开：优先复用布局记录的 DocumentId，保持视图与面板身份。
     pub(crate) fn register_with_preferred(
         registry: &mut DocumentRegistry,
@@ -345,9 +328,9 @@ impl DocumentOpenService {
         project_root: &CanonicalPath,
         lexical: &CanonicalPath,
     ) -> Result<OpenedDocument, DocumentOpenError> {
-        let resolved = self.resolve(project_root, lexical)?;
+        let resolved = self.resolve_with_grants(project_root, lexical, &[])?;
         let loaded = self.load(resolved, None)?;
-        Self::register(registry, loaded).map_err(DocumentOpenError::Io)
+        Self::register_with_preferred(registry, loaded, None).map_err(DocumentOpenError::Io)
     }
 }
 
@@ -968,11 +951,12 @@ mod documents_tests {
 
         let loaded = service
             .load(
-                service.resolve(&root, &gbk).unwrap(),
+                service.resolve_with_grants(&root, &gbk, &[]).unwrap(),
                 Some(slterm_document::DocumentEncoding::Gbk),
             )
             .unwrap();
-        let opened = DocumentOpenService::register(&mut registry, loaded).unwrap();
+        let opened =
+            DocumentOpenService::register_with_preferred(&mut registry, loaded, None).unwrap();
         let session = registry.session(opened.id).unwrap();
         assert_eq!(session.text().unwrap().to_string(), "中文");
         assert_eq!(
@@ -981,7 +965,7 @@ mod documents_tests {
         );
 
         let auto = service
-            .load(service.resolve(&root, &gbk).unwrap(), None)
+            .load(service.resolve_with_grants(&root, &gbk, &[]).unwrap(), None)
             .err()
             .expect("自动识别不得接受非 UTF-8 内容");
         assert_eq!(auto.kind(), io::ErrorKind::Unsupported);

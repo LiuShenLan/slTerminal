@@ -3,4 +3,3 @@
 //! 源码编辑归 `text_view`，Markdown 双态归 `markdown`；本模块不再持有第二份正文。
 
 pub(crate) mod document;
-pub(crate) mod gutter;

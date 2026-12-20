@@ -282,11 +282,6 @@ pub(crate) fn materials_present(dir: &Path) -> bool {
     marker_path(dir).exists() || script_path(dir).exists() || signal_path().exists()
 }
 
-/// 信号文件残留（退出卸载与设置页清理失败面共用）。
-pub(crate) fn signal_present() -> bool {
-    signal_path().exists()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

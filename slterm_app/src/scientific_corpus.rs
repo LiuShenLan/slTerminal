@@ -8,7 +8,6 @@ use std::path::PathBuf;
 use comrak::nodes::{AstNode, NodeValue};
 use comrak::{Arena, Options};
 
-use crate::math::cache::{FormulaCacheKey, LAYOUT_CACHE_BUDGET, MathLayoutCache};
 use crate::math::layout::MathLayout;
 use crate::math::{DEFAULT_LIMITS, compile_formula_source};
 
@@ -320,40 +319,4 @@ fn corpus_rendering_matches_the_upstream_baseline() {
         UPSTREAM_BASELINE_DIGEST,
         "corpus rendering diverged from the upstream baseline"
     );
-}
-
-#[test]
-fn repeated_corpus_resize_uses_bounded_lru_and_keeps_geometry_finite() {
-    let cases = cases(&read_document("scientific-rendering-acceptance-paper.md"));
-    let cases: Vec<_> = cases
-        .iter()
-        .filter(|case| !case.fallback)
-        .take(12)
-        .collect();
-    let mut cache = MathLayoutCache::default();
-    for width in [880.0_f32, 320.0, 640.0, 240.0, 880.0, 320.0] {
-        for (index, case) in cases.iter().enumerate() {
-            let base =
-                compile_formula_source(&case.source, case.display, 18.0, 1.0, DEFAULT_LIMITS)
-                    .unwrap();
-            let pixel_size =
-                (18.0 * (width / base.metrics.width.max(1.0)).min(1.0) * 0.98).max(6.0);
-            let key = FormulaCacheKey::new(index as u64, pixel_size, 1.0, case.display);
-            if cache.get(key).is_none() {
-                let layout = cache
-                    .get_or_insert_with(key, || {
-                        compile_formula_source(
-                            &case.source,
-                            case.display,
-                            pixel_size,
-                            1.0,
-                            DEFAULT_LIMITS,
-                        )
-                    })
-                    .unwrap();
-                assert_math_pixels(layout, 1.25);
-            }
-            assert!(cache.used_bytes() <= LAYOUT_CACHE_BUDGET);
-        }
-    }
 }

@@ -438,20 +438,6 @@ impl<T> Grid<T> {
         self.display_offset = 0;
     }
 
-    /// This is used only for initializing after loading ref-tests.
-    #[inline]
-    pub fn initialize_all(&mut self)
-    where
-        T: GridCell + Default,
-    {
-        // Remove all cached lines to clear them of any content.
-        self.truncate();
-
-        // Initialize everything with empty new lines.
-        self.raw
-            .initialize(self.max_scroll_limit - self.history_size(), self.columns);
-    }
-
     /// This is used only for truncating before saving ref-tests.
     #[inline]
     pub fn truncate(&mut self) {
