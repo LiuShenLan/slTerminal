@@ -63,11 +63,7 @@ fn reject_ambiguous_row_breaks(source: &str) -> Result<(), MathError> {
         {
             return Err(MathError::new(MathErrorKind::Parse, start));
         }
-        let end = at
-            + source[at..]
-                .bytes()
-                .take_while(u8::is_ascii_alphabetic)
-                .count();
+        let end = validate::command_end(source, at, false);
         match &source[at..end] {
             "begin" | "end" => {
                 if let Some(group) = brace_group(source, end) {
@@ -187,10 +183,7 @@ fn substitute_unsupported_presentation(
         }
         let command = special;
         let name_start = command + 1;
-        let name_end = name_start
-            + source[name_start..]
-                .find(|character: char| !character.is_ascii_alphabetic())
-                .unwrap_or(source.len() - name_start);
+        let name_end = validate::command_end(source, name_start, false);
         let name = &source[name_start..name_end];
         if matches!(name, "leftroot" | "uproot") {
             output.push_str(&source[cursor..command]);
@@ -288,7 +281,7 @@ fn root_adjustment_end(source: &str, command_end: usize) -> usize {
 ///
 /// 与校验器共用同一词法：被转义的花括号不开启/闭合组，`%` 注释内的
 /// 花括号与转义序列同样不参与分组计数。
-fn brace_group(source: &str, at: usize) -> Option<std::ops::Range<usize>> {
+pub(super) fn brace_group(source: &str, at: usize) -> Option<std::ops::Range<usize>> {
     let offset = source[at..].find(|character: char| !character.is_whitespace())?;
     let open = at + offset;
     if !source[open..].starts_with('{') {
@@ -350,11 +343,7 @@ fn has_unscoped_line_break(source: &str) -> bool {
             b'\\' => {
                 offset += 1;
                 let command_start = offset;
-                while offset < bytes.len()
-                    && (bytes[offset].is_ascii_alphabetic() || bytes[offset] == b'@')
-                {
-                    offset += 1;
-                }
+                offset = validate::command_end(source, offset, true);
                 let command = &source[command_start..offset];
                 if matches!(command, "begin" | "end") {
                     while offset < bytes.len() && bytes[offset].is_ascii_whitespace() {

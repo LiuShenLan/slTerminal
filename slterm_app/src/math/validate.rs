@@ -90,6 +90,19 @@ pub(super) fn skip_comment(source: &str, percent: usize) -> usize {
     }
 }
 
+/// TeX 控制词结尾：ASCII 字母；`at_allowed` 时兼容 `@` 控制字符。
+pub(super) fn command_end(source: &str, start: usize, at_allowed: bool) -> usize {
+    let mut end = start;
+    while source
+        .as_bytes()
+        .get(end)
+        .is_some_and(|byte| byte.is_ascii_alphabetic() || (at_allowed && *byte == b'@'))
+    {
+        end += 1;
+    }
+    end
+}
+
 pub(crate) fn validate(source: &str, limits: MathLimits) -> Result<ValidationStats, MathError> {
     if source.len() > limits.max_source_bytes {
         return Err(MathError::new(
@@ -133,9 +146,7 @@ fn scan_source(source: &str, limits: MathLimits) -> Result<ValidationStats, Math
 
                 if bytes[i].is_ascii_alphabetic() || bytes[i] == b'@' {
                     let command_start = i;
-                    while i < bytes.len() && (bytes[i].is_ascii_alphabetic() || bytes[i] == b'@') {
-                        i += 1;
-                    }
+                    i = command_end(source, i, true);
                     let command = &source[command_start..i];
                     stats.control_sequences += 1;
                     if FORBIDDEN_COMMANDS.contains(&command) {

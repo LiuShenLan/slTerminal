@@ -39,14 +39,7 @@ pub(super) fn brace_unbraced_fraction_arguments(source: &str) -> Option<String> 
         }
 
         let command_start = offset + 1;
-        let mut command_end = command_start;
-        while source
-            .as_bytes()
-            .get(command_end)
-            .is_some_and(u8::is_ascii_alphabetic)
-        {
-            command_end += 1;
-        }
+        let command_end = super::validate::command_end(source, command_start, false);
         if !matches!(
             &source[command_start..command_end],
             "frac" | "dfrac" | "tfrac"
@@ -119,61 +112,19 @@ fn tex_argument(source: &str, mut offset: usize) -> Option<(usize, usize, bool)>
     }
     let first = source[offset..].chars().next()?;
     if first == '{' {
-        return grouped_argument_end(source, offset).map(|end| (offset, end, true));
+        return super::parser::brace_group(source, offset)
+            .map(|group| (offset, group.end + 1, true));
     }
     if first != '\\' {
         return Some((offset, offset + first.len_utf8(), false));
     }
 
-    let mut end = offset + 1;
-    let command_start = end;
-    while source
-        .as_bytes()
-        .get(end)
-        .is_some_and(u8::is_ascii_alphabetic)
-    {
-        end += 1;
-    }
+    let command_start = offset + 1;
+    let mut end = super::validate::command_end(source, command_start, false);
     if end == command_start {
         end += source[end..].chars().next()?.len_utf8();
     }
     Some((offset, end, false))
-}
-
-fn grouped_argument_end(source: &str, start: usize) -> Option<usize> {
-    let mut depth = 0usize;
-    let mut escaped = false;
-    let mut index = start;
-    while index < source.len() {
-        let character = source[index..].chars().next()?;
-        if escaped {
-            escaped = false;
-            index += character.len_utf8();
-            continue;
-        }
-        match character {
-            '\\' => {
-                escaped = true;
-                index += 1;
-            }
-            '%' => {
-                index = super::validate::skip_comment(source, index);
-            }
-            '{' => {
-                depth += 1;
-                index += 1;
-            }
-            '}' => {
-                depth = depth.checked_sub(1)?;
-                if depth == 0 {
-                    return Some(index + 1);
-                }
-                index += 1;
-            }
-            _ => index += character.len_utf8(),
-        }
-    }
-    None
 }
 
 #[cfg(test)]
