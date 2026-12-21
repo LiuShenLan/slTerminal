@@ -539,6 +539,10 @@ mod settings_store_tests {
         (directory, path)
     }
 
+    fn save(path: &Path, updates: &[(&str, Value)]) -> io::Result<()> {
+        save_settings_blocking_at(path, updates)
+    }
+
     fn write_json(path: &Path, text: &str) {
         std::fs::write(path, text).unwrap();
     }
@@ -770,7 +774,7 @@ mod settings_store_tests {
         let loaded = load_settings_at(&path).unwrap();
         assert_eq!(loaded.unsupported_version, None);
         assert!(!loaded.corrupted);
-        save_settings_blocking_at(&path, &[("theme", Value::String("Nord".into()))]).unwrap();
+        save(&path, &[("theme", Value::String("Nord".into()))]).unwrap();
         assert_eq!(
             load_settings_at(&path).unwrap().data.value("theme"),
             Some("Nord")
@@ -810,8 +814,7 @@ mod settings_store_tests {
             "高版本文件不得被隔离"
         );
 
-        let error = save_settings_blocking_at(&path, &[("theme", Value::String("Linear".into()))])
-            .unwrap_err();
+        let error = save(&path, &[("theme", Value::String("Linear".into()))]).unwrap_err();
         assert!(error.to_string().contains("版本"), "{error}");
         assert!(
             std::fs::read_to_string(&path)
@@ -826,7 +829,7 @@ mod settings_store_tests {
     fn settings_writes_stamp_the_current_version() {
         let (_directory, path) = fixture();
         write_json(&path, r#"{"appearance":{"theme":"Nord"}}"#);
-        save_settings_blocking_at(&path, &[("theme", Value::String("Linear".into()))]).unwrap();
+        save(&path, &[("theme", Value::String("Linear".into()))]).unwrap();
         assert!(
             std::fs::read_to_string(&path)
                 .unwrap()
@@ -839,8 +842,7 @@ mod settings_store_tests {
     #[test]
     fn validation_rejects_unknown_keys_without_touching_disk() {
         let (directory, path) = fixture();
-        let error = save_settings_blocking_at(&path, &[("handmade_section", Value::Bool(true))])
-            .unwrap_err();
+        let error = save(&path, &[("handmade_section", Value::Bool(true))]).unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
         assert!(error.to_string().contains("不在白名单内"));
         assert!(!path.exists(), "校验失败不得落盘");
@@ -857,7 +859,7 @@ mod settings_store_tests {
             &path,
             "{\n  \"appearance\": {\n    \"theme\": \"Nord\",\n    \"font_size\": 18\n  },\n  \"handmade\": {\n    \"note\": \"keep\"\n  }\n}\n",
         );
-        save_settings_blocking_at(
+        save(
             &path,
             &[
                 ("font_size", Value::Number(16.0)),
@@ -887,8 +889,8 @@ mod settings_store_tests {
     #[test]
     fn atomic_write_leaves_only_the_document_and_its_backup() {
         let (directory, path) = fixture();
-        save_settings_blocking_at(&path, &[("font_size", Value::Number(14.0))]).unwrap();
-        save_settings_blocking_at(&path, &[("theme", Value::String("Nord".into()))]).unwrap();
+        save(&path, &[("font_size", Value::Number(14.0))]).unwrap();
+        save(&path, &[("theme", Value::String("Nord".into()))]).unwrap();
         let mut names: Vec<String> = std::fs::read_dir(directory.path())
             .unwrap()
             .map(|entry| entry.unwrap().file_name().to_string_lossy().to_string())
@@ -904,9 +906,9 @@ mod settings_store_tests {
     #[test]
     fn backup_copies_the_previous_document_before_replace() {
         let (_directory, path) = fixture();
-        save_settings_blocking_at(&path, &[("theme", Value::String("Nord".into()))]).unwrap();
+        save(&path, &[("theme", Value::String("Nord".into()))]).unwrap();
         let first = std::fs::read(&path).unwrap();
-        save_settings_blocking_at(&path, &[("font_size", Value::Number(16.0))]).unwrap();
+        save(&path, &[("font_size", Value::Number(16.0))]).unwrap();
         assert_eq!(
             std::fs::read(backup_path(&path)).unwrap(),
             first,
@@ -919,8 +921,7 @@ mod settings_store_tests {
         let (_directory, path) = fixture();
         let corrupt = "{ not json";
         write_json(&path, corrupt);
-        let error = save_settings_blocking_at(&path, &[("theme", Value::String("Nord".into()))])
-            .unwrap_err();
+        let error = save(&path, &[("theme", Value::String("Nord".into()))]).unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::InvalidData);
         assert!(error.to_string().contains("损坏"));
         assert_eq!(std::fs::read_to_string(&path).unwrap(), corrupt);
@@ -931,8 +932,7 @@ mod settings_store_tests {
     fn non_object_root_is_treated_as_corrupt_on_write() {
         let (_directory, path) = fixture();
         write_json(&path, "[1, 2, 3]");
-        let error = save_settings_blocking_at(&path, &[("theme", Value::String("Nord".into()))])
-            .unwrap_err();
+        let error = save(&path, &[("theme", Value::String("Nord".into()))]).unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::InvalidData);
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "[1, 2, 3]");
     }
@@ -941,8 +941,7 @@ mod settings_store_tests {
     fn oversized_documents_are_rejected_without_writing() {
         let (_directory, path) = fixture();
         let huge = "x".repeat(MAX_PERSIST_BYTES);
-        let error =
-            save_settings_blocking_at(&path, &[("font_family", Value::String(huge))]).unwrap_err();
+        let error = save(&path, &[("font_family", Value::String(huge))]).unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::FileTooLarge);
         assert!(!path.exists());
     }
@@ -959,8 +958,8 @@ mod settings_store_tests {
         let first = keybind("ctrl+shift+c", "copy");
         let second = keybind("ctrl+x", "cut");
         let modes = Value::Object(vec![("inherit_cursor".into(), Value::Bool(true))]);
-        save_settings_blocking_at(&path, &[(keys::KEYBIND_SEGMENT, first)]).unwrap();
-        save_settings_blocking_at(
+        save(&path, &[(keys::KEYBIND_SEGMENT, first)]).unwrap();
+        save(
             &path,
             &[
                 (keys::KEYBIND_SEGMENT, second.clone()),
@@ -991,7 +990,7 @@ mod settings_store_tests {
             let barrier = std::sync::Arc::clone(&barrier);
             std::thread::spawn(move || {
                 barrier.wait();
-                save_settings_blocking_at(&path, &[(key, value)])
+                save(&path, &[(key, value)])
             })
         })
         .collect();
@@ -1021,7 +1020,7 @@ mod settings_store_tests {
     #[test]
     fn saved_values_round_trip_through_runtime_settings() {
         let (_directory, path) = fixture();
-        save_settings_blocking_at(
+        save(
             &path,
             &[
                 ("theme", Value::String("Nord".into())),
@@ -1033,7 +1032,7 @@ mod settings_store_tests {
             ],
         )
         .unwrap();
-        save_settings_blocking_at(&path, &[("scroll_speed", Value::Number(2.0))]).unwrap();
+        save(&path, &[("scroll_speed", Value::Number(2.0))]).unwrap();
 
         let raw = RawSettings::from_json_bytes(&std::fs::read(&path).unwrap());
         let settings = RuntimeSettings::from_raw(&raw);
@@ -1060,7 +1059,7 @@ mod settings_store_tests {
     #[test]
     fn valid_file_reads_without_corruption_flag() {
         let (_directory, path) = fixture();
-        save_settings_blocking_at(
+        save(
             &path,
             &[
                 ("theme", Value::String("Nord".into())),
@@ -1213,9 +1212,7 @@ mod settings_store_tests {
         std::fs::create_dir(&path).unwrap();
         assert!(load_settings_at(&path).is_err());
         // 写通道同样拒绝:读失败不得吞成空树覆盖。
-        assert!(
-            save_settings_blocking_at(&path, &[("theme", Value::String("Nord".into()))]).is_err()
-        );
+        assert!(save(&path, &[("theme", Value::String("Nord".into()))]).is_err());
         assert!(directory.path().join("settings.json").is_dir());
     }
 
@@ -1235,7 +1232,7 @@ mod settings_store_tests {
             .unwrap();
         assert!(load_settings_at(&path).is_err(), "独占锁下读取必须显式失败");
         assert!(
-            save_settings_blocking_at(&path, &[("theme", Value::String("Linear".into()))]).is_err(),
+            save(&path, &[("theme", Value::String("Linear".into()))]).is_err(),
             "独占锁下写入必须显式失败"
         );
         drop(locked);
@@ -1262,7 +1259,7 @@ mod settings_store_tests {
         );
 
         // 新版写入只落数据目录,旧文件字节不变。
-        save_settings_blocking_at(&data_path, &[("font_size", Value::Number(16.0))]).unwrap();
+        save(&data_path, &[("font_size", Value::Number(16.0))]).unwrap();
         assert_eq!(std::fs::read_to_string(&legacy_path).unwrap(), legacy);
         assert_eq!(
             read_tree(&data_path)

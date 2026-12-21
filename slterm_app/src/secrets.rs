@@ -498,69 +498,15 @@ mod secrets_tests {
     }
 
     #[test]
-    fn secret_bytes_borrow_scan_catches_direct_single_instance_loader() {
-        let source = r#"
-let secret = load_credential_at(&root, &store)?;
-secret.as_bytes();
-"#;
-        assert_eq!(
-            detected_simple_borrows(source),
-            vec!["secret.as_bytes()".to_owned()]
-        );
-    }
-
-    #[test]
-    fn secret_bytes_borrow_scan_catches_multiline_single_instance_loader() {
-        let source = r#"
-let secret =
-    load_or_create_at(&root, &store)?;
-secret.as_bytes();
-"#;
-        assert_eq!(
-            detected_simple_borrows(source),
-            vec!["secret.as_bytes()".to_owned()]
-        );
-    }
-
-    #[test]
-    fn secret_bytes_borrow_scan_catches_loaders_inside_if_let_blocks() {
-        let direct = r#"
-if let Some(value) = value {
-    let secret = load_credential_at(&root, &store)?;
-    secret.as_bytes();
-}
-"#;
-        let multiline = r#"
-if let Some(value) = value {
-    let secret =
-        load_or_create_at(&root, &store)?;
-    secret.as_bytes();
-}
-"#;
-        for source in [direct, multiline] {
-            assert_eq!(
-                detected_simple_borrows(source),
-                vec!["secret.as_bytes()".to_owned()]
-            );
-        }
-    }
-
-    #[test]
-    fn secret_bytes_borrow_scan_catches_loaders_inside_while_let_blocks() {
-        let direct = r#"
-while let Some(value) = values.next() {
-    let secret = load_credential_at(&root, &store)?;
-    secret.as_bytes();
-}
-"#;
-        let multiline = r#"
-while let Some(value) = values.next() {
-    let secret =
-        load_or_create_at(&root, &store)?;
-    secret.as_bytes();
-}
-"#;
-        for source in [direct, multiline] {
+    fn secret_bytes_borrow_scan_catches_direct_multiline_and_block_loaders() {
+        for source in [
+            "\nlet secret = load_credential_at(&root, &store)?;\nsecret.as_bytes();\n",
+            "\nlet secret =\n    load_or_create_at(&root, &store)?;\nsecret.as_bytes();\n",
+            "\nif let Some(value) = value {\n    let secret = load_credential_at(&root, &store)?;\n    secret.as_bytes();\n}\n",
+            "\nif let Some(value) = value {\n    let secret =\n        load_or_create_at(&root, &store)?;\n    secret.as_bytes();\n}\n",
+            "\nwhile let Some(value) = values.next() {\n    let secret = load_credential_at(&root, &store)?;\n    secret.as_bytes();\n}\n",
+            "\nwhile let Some(value) = values.next() {\n    let secret =\n        load_or_create_at(&root, &store)?;\n    secret.as_bytes();\n}\n",
+        ] {
             assert_eq!(
                 detected_simple_borrows(source),
                 vec!["secret.as_bytes()".to_owned()]

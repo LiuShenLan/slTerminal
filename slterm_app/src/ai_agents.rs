@@ -732,6 +732,19 @@ mod agent_status_tests {
 mod screen_rules_tests {
     use super::*;
 
+    fn assert_detected(agent: &str, screen: &str, expected: AgentStatus, rule: Option<&str>) {
+        let detection =
+            detect(agent, screen).unwrap_or_else(|| panic!("{agent} produced no detection"));
+        assert_eq!(
+            detection.status, expected,
+            "agent={agent} rule={}",
+            detection.rule_id
+        );
+        if let Some(rule) = rule {
+            assert_eq!(detection.rule_id, rule);
+        }
+    }
+
     #[test]
     fn all_bundled_manifests_compile_and_declare_their_own_identity() {
         assert_eq!(BUNDLED.len(), 20, "20 厂商规则 + _shared.toml 兜底");
@@ -896,13 +909,7 @@ contains = ['Custom Banner']
                       ❯ \n\
                       ────────────────────────────────────────\n\
                       \x20 ⏵⏵ bypass permissions on (shift+tab to cycle) · esc to interrupt · ← for agents";
-        let detection = detect("claude", screen).unwrap();
-        assert_eq!(
-            detection.status,
-            AgentStatus::Working,
-            "rule={}",
-            detection.rule_id
-        );
+        assert_detected("claude", screen, AgentStatus::Working, None);
     }
 
     #[test]
@@ -914,13 +921,7 @@ contains = ['Custom Banner']
                       ❯ \n\
                       ────────────────────────────────────────\n\
                       \x20 ⏸ manual mode on · ? for shortcuts · ← for agents";
-        let detection = detect("claude", screen).unwrap();
-        assert_eq!(
-            detection.status,
-            AgentStatus::Idle,
-            "rule={}",
-            detection.rule_id
-        );
+        assert_detected("claude", screen, AgentStatus::Idle, None);
     }
 
     #[test]
@@ -934,13 +935,7 @@ contains = ['Custom Banner']
                       \x20  2. Yes, and don't ask again for: gh release *\n\
                       \x20  3. No\n\
                       \x20Esc to cancel · Tab to amend · ctrl+e to explain";
-        let detection = detect("claude", screen).unwrap();
-        assert_eq!(
-            detection.status,
-            AgentStatus::Blocked,
-            "rule={}",
-            detection.rule_id
-        );
+        assert_detected("claude", screen, AgentStatus::Blocked, None);
     }
 
     #[test]
@@ -971,13 +966,7 @@ contains = ['Custom Banner']
         let screen = "  代码级修复和带 gpui-shell 的编译、针对性测试已经通过。\n\
                       › Improve documentation in @filename\n\
                       \x20 gpt-5.6-sol xhigh · D:\\temp_build\\slTerminal";
-        let detection = detect("codex", screen).unwrap();
-        assert_eq!(
-            detection.status,
-            AgentStatus::Idle,
-            "rule={}",
-            detection.rule_id
-        );
+        assert_detected("codex", screen, AgentStatus::Idle, None);
     }
 
     /// 下面六段是 2026-09-17 用 runtime `pane.read` 从 kimi 0.43.1 真实窗口
@@ -995,14 +984,12 @@ contains = ['Custom Banner']
                       \x20╰─────────────────────────────────────╯\n\
                       \x20K3 thinking: high  D:\\slTerminal\\tmp  feat/kimi-hooks-20260917\n\
                       \x20                                       context: 4% (33.4k/1M)";
-        let detection = detect("kimi", screen).unwrap();
-        assert_eq!(
-            detection.status,
+        assert_detected(
+            "kimi",
+            screen,
             AgentStatus::Working,
-            "rule={}",
-            detection.rule_id
+            Some("moon_spinner_working"),
         );
-        assert_eq!(detection.rule_id, "moon_spinner_working");
     }
 
     #[test]
@@ -1019,14 +1006,7 @@ contains = ['Custom Banner']
                       \x20╰─────────────────────────────────────╯\n\
                       \x20K3 thinking: high  D:\\slTerminal\\tmp  feat/kimi-hooks-20260917\n\
                       \x20                                       context: 4% (33.6k/1M)";
-        let detection = detect("kimi", screen).unwrap();
-        assert_eq!(
-            detection.status,
-            AgentStatus::Idle,
-            "rule={}",
-            detection.rule_id
-        );
-        assert_eq!(detection.rule_id, "prompt_idle");
+        assert_detected("kimi", screen, AgentStatus::Idle, Some("prompt_idle"));
     }
 
     #[test]
@@ -1052,14 +1032,12 @@ contains = ['Custom Banner']
                       \x20──────────────────────────────────────\n\
                       \x20K3 thinking: high  D:\\slTerminal\\tmp  feat/kimi-hooks-20260917  ctrl+o expand\n\
                       \x20                                       context: 4% (33.7k/1M)";
-        let detection = detect("kimi", screen).unwrap();
-        assert_eq!(
-            detection.status,
+        assert_detected(
+            "kimi",
+            screen,
             AgentStatus::Blocked,
-            "rule={}",
-            detection.rule_id
+            Some("approval_panel_blocked"),
         );
-        assert_eq!(detection.rule_id, "approval_panel_blocked");
     }
 
     #[test]
@@ -1077,14 +1055,12 @@ contains = ['Custom Banner']
                       \x20╰─────────────────────────────────────╯\n\
                       \x20K3 thinking: high  D:\\slTerminal\\tmp  feat/kimi-hooks-20260917\n\
                       \x20                                       context: 4% (33.8k/1M)";
-        let detection = detect("kimi", screen).unwrap();
-        assert_eq!(
-            detection.status,
+        assert_detected(
+            "kimi",
+            screen,
             AgentStatus::Working,
-            "rule={}",
-            detection.rule_id
+            Some("braille_thinking_working"),
         );
-        assert_eq!(detection.rule_id, "braille_thinking_working");
     }
 
     #[test]
@@ -1103,14 +1079,7 @@ contains = ['Custom Banner']
                       \x20╰─────────────────────────────────────╯\n\
                       \x20K3 thinking: high  D:\\slTerminal\\tmp  feat/kimi-hooks-20260917\n\
                       \x20                                       context: 4% (33.8k/1M)";
-        let detection = detect("kimi", screen).unwrap();
-        assert_eq!(
-            detection.status,
-            AgentStatus::Idle,
-            "rule={}",
-            detection.rule_id
-        );
-        assert_eq!(detection.rule_id, "prompt_idle");
+        assert_detected("kimi", screen, AgentStatus::Idle, Some("prompt_idle"));
     }
 
     #[test]
@@ -1138,14 +1107,7 @@ contains = ['Custom Banner']
         // 不必从零再写一遍 spinner 正则(cline 至今就没有 working 规则)。
         let screen = "some output\n────────\n> \n  esc to interrupt · ? for shortcuts";
         for agent in ["grok", "pi", "opencode", "gemini", "cline", "kilo", "kimi"] {
-            let found =
-                detect(agent, screen).unwrap_or_else(|| panic!("{agent} produced no detection"));
-            assert_eq!(
-                found.status,
-                AgentStatus::Working,
-                "{agent} rule={}",
-                found.rule_id
-            );
+            assert_detected(agent, screen, AgentStatus::Working, None);
         }
     }
 
@@ -1156,14 +1118,7 @@ contains = ['Custom Banner']
         let screen = "Run rm -rf /tmp/x ?\n  Do you want to proceed?\n  1. Yes\n  2. No\n\
                       esc to cancel · enter to confirm";
         for agent in ["grok", "pi", "cline", "kilo", "kimi"] {
-            let found =
-                detect(agent, screen).unwrap_or_else(|| panic!("{agent} produced no detection"));
-            assert_eq!(
-                found.status,
-                AgentStatus::Blocked,
-                "{agent} rule={}",
-                found.rule_id
-            );
+            assert_detected(agent, screen, AgentStatus::Blocked, None);
         }
     }
 
@@ -1174,13 +1129,7 @@ contains = ['Custom Banner']
                       › \n\
                       ────────────────────────────────────────\n\
                       \x20 Plan mode: research & plan only (shift+tab to cycle) · Press esc to interrupt generation";
-        let detection = detect("antigravity", screen).unwrap();
-        assert_eq!(
-            detection.status,
-            AgentStatus::Working,
-            "rule={}",
-            detection.rule_id
-        );
+        assert_detected("antigravity", screen, AgentStatus::Working, None);
     }
 
     #[test]
@@ -1190,13 +1139,7 @@ contains = ['Custom Banner']
                       › \n\
                       ────────────────────────────────────────\n\
                       \x20 Plan mode: research & plan only (shift+tab to cycle) · ? for shortcuts";
-        let detection = detect("antigravity", screen).unwrap();
-        assert_eq!(
-            detection.status,
-            AgentStatus::Idle,
-            "rule={}",
-            detection.rule_id
-        );
+        assert_detected("antigravity", screen, AgentStatus::Idle, None);
     }
 
     #[test]
@@ -1219,13 +1162,7 @@ contains = ['Custom Banner']
                       › \n\
                       ────────────────────────────────────────\n\
                       \x20 Accept-edits mode: file edits auto-approved (shift+tab to cycle)";
-        let detection = detect("antigravity", screen).unwrap();
-        assert_eq!(
-            detection.status,
-            AgentStatus::Idle,
-            "rule={}",
-            detection.rule_id
-        );
+        assert_detected("antigravity", screen, AgentStatus::Idle, None);
     }
 
     #[test]
@@ -1236,13 +1173,7 @@ contains = ['Custom Banner']
                       \x20 › 1. Yes, allow\n\
                       \x20   2. No, deny access\n\
                       \x20 esc to cancel · tab amend";
-        let detection = detect("antigravity", screen).unwrap();
-        assert_eq!(
-            detection.status,
-            AgentStatus::Blocked,
-            "rule={}",
-            detection.rule_id
-        );
+        assert_detected("antigravity", screen, AgentStatus::Blocked, None);
     }
 
     #[test]
@@ -1441,13 +1372,7 @@ contains = ['Custom Banner']
     fn antigravity_active_confirmation_after_prompt_still_blocks() {
         let screen = "› \nrequesting permission for: cargo test\n› 1. Yes, allow\n\
                       2. No\nesc to cancel · enter to confirm";
-        let detection = detect("antigravity-cli", screen).unwrap();
-        assert_eq!(
-            detection.status,
-            AgentStatus::Blocked,
-            "rule={}",
-            detection.rule_id
-        );
+        assert_detected("antigravity-cli", screen, AgentStatus::Blocked, None);
     }
 
     #[test]
