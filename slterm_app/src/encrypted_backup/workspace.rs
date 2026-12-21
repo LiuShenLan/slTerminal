@@ -306,6 +306,7 @@ mod workspace_backup_tests {
     use slterm_workspace::{PanelGroup, PanelGroupId};
 
     use super::*;
+    use crate::persistence::test_support::project_snapshot_of;
     use crate::persistence::workspace::WorkspaceDatabase;
 
     const PROJECT: &str = "018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0e2a";
@@ -409,7 +410,7 @@ mod workspace_backup_tests {
         let mut store = WorkspaceDatabase::open(&paths).unwrap();
         let registry = ViewStateRegistry::new(&[]).unwrap();
         restore_workspace(&mut store, &payload, "machine-a", &registry).unwrap();
-        assert_eq!(store.load_project_snapshot().unwrap(), snapshot());
+        assert_eq!(project_snapshot_of(&mut store), snapshot());
         assert!(store.window_geometry("machine-a").unwrap().is_some());
         assert!(store.sidebar_state().unwrap().is_some());
 
@@ -418,7 +419,7 @@ mod workspace_backup_tests {
             AppPaths::new(temp_b.path().join("config"), temp_b.path().join("local")).unwrap();
         let mut store_b = WorkspaceDatabase::open(&paths_b).unwrap();
         restore_workspace(&mut store_b, &payload, "machine-b", &registry).unwrap();
-        assert_eq!(store_b.load_project_snapshot().unwrap(), snapshot());
+        assert_eq!(project_snapshot_of(&mut store_b), snapshot());
         assert!(
             store_b.window_geometry("machine-b").unwrap().is_none(),
             "跨机几何不得直接应用"
@@ -509,9 +510,7 @@ mod workspace_backup_tests {
         let registry = ViewStateRegistry::new(&[]).unwrap();
         assert!(restore_workspace(&mut store, &payload, "machine-a", &registry).is_err());
         assert!(
-            store
-                .load_project_snapshot()
-                .unwrap()
+            project_snapshot_of(&mut store)
                 .registry()
                 .projects()
                 .is_empty(),

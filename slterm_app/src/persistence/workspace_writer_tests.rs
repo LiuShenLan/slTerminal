@@ -14,6 +14,9 @@ use crate::persistence::close::{
     CloseCommitError, CloseCommitStatus, CloseStoreError, PersistedCloseIntent,
 };
 use crate::persistence::metadata::RunMarker;
+use crate::persistence::test_support::{
+    drop_trigger, inject_update_failure, inject_update_failure_when, project_snapshot_of,
+};
 use crate::persistence::workspace::WorkspaceDatabase;
 
 #[derive(Serialize, Deserialize)]
@@ -42,6 +45,46 @@ fn registry() -> ViewStateRegistry {
 
 pub(super) fn fixture(temp: &TempDir) -> AppPaths {
     AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap()
+}
+
+const WRITTEN: WorkspaceFlushReport = WorkspaceFlushReport {
+    written: 1,
+    failed: 0,
+};
+const FAILED: WorkspaceFlushReport = WorkspaceFlushReport {
+    written: 0,
+    failed: 1,
+};
+const MIXED: WorkspaceFlushReport = WorkspaceFlushReport {
+    written: 1,
+    failed: 1,
+};
+
+fn open_writer(temp: &TempDir) -> (AppPaths, WorkspaceDatabase, WorkspaceWriter) {
+    let paths = fixture(temp);
+    let observer = WorkspaceDatabase::open(&paths).unwrap();
+    let writer = WorkspaceWriter::start(paths.clone()).unwrap();
+    (paths, observer, writer)
+}
+
+fn open_closed_writer(temp: &TempDir) -> (AppPaths, WorkspaceDatabase, WorkspaceWriter) {
+    let paths = fixture(temp);
+    let mut observer = WorkspaceDatabase::open(&paths).unwrap();
+    begin_close_run(&mut observer);
+    let writer = WorkspaceWriter::start(paths.clone()).unwrap();
+    (paths, observer, writer)
+}
+
+fn observer_fixture(temp: &TempDir) -> (AppPaths, WorkspaceDatabase) {
+    let paths = fixture(temp);
+    let observer = WorkspaceDatabase::open(&paths).unwrap();
+    (paths, observer)
+}
+
+fn start_writer(paths: AppPaths) -> (WorkspaceWriter, WorkspaceWriterClient) {
+    let writer = WorkspaceWriter::start(paths).unwrap();
+    let client = writer.client();
+    (writer, client)
 }
 
 fn key_for(side_view_id: SideViewId) -> ViewKey {
@@ -125,23 +168,33 @@ fn terminal_project_snapshot() -> ProjectSnapshot {
     ProjectSnapshot::restore(registry, vec![record]).unwrap()
 }
 
-fn wait_for_project_name(store: &mut WorkspaceDatabase, name: &str) -> Option<ProjectSnapshot> {
-    let deadline = Instant::now() + Duration::from_secs(4);
+fn wait_until<T>(
+    timeout: Duration,
+    mut read: impl FnMut() -> Option<T>,
+    ready: impl Fn(&T) -> bool,
+) -> Option<T> {
+    let deadline = Instant::now() + timeout;
     loop {
-        if let Ok(snapshot) = store.load_project_snapshot()
-            && snapshot
+        let current = read();
+        if current.as_ref().is_some_and(&ready) || Instant::now() >= deadline {
+            return current;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+fn wait_for_project_name(store: &mut WorkspaceDatabase, name: &str) -> Option<ProjectSnapshot> {
+    wait_until(
+        Duration::from_secs(4),
+        || store.load_project_snapshot().ok(),
+        |snapshot| {
+            snapshot
                 .registry()
                 .projects()
                 .first()
                 .is_some_and(|project| project.display_name() == name)
-        {
-            return Some(snapshot);
-        }
-        if Instant::now() >= deadline {
-            return None;
-        }
-        std::thread::sleep(Duration::from_millis(10));
-    }
+        },
+    )
 }
 
 fn read_position_for(store: &WorkspaceDatabase, key: &ViewKey) -> Option<(u64, u64)> {
@@ -156,14 +209,11 @@ fn read_position(store: &WorkspaceDatabase) -> Option<(u64, u64)> {
 }
 
 fn wait_for_position_for(store: &WorkspaceDatabase, key: &ViewKey) -> Option<(u64, u64)> {
-    let deadline = Instant::now() + Duration::from_secs(3);
-    loop {
-        let current = read_position_for(store, key);
-        if current.is_some() || Instant::now() >= deadline {
-            return current;
-        }
-        std::thread::sleep(Duration::from_millis(10));
-    }
+    wait_until(
+        Duration::from_secs(3),
+        || read_position_for(store, key),
+        |_| true,
+    )
 }
 
 fn wait_for_position(store: &WorkspaceDatabase) -> Option<(u64, u64)> {
@@ -171,31 +221,24 @@ fn wait_for_position(store: &WorkspaceDatabase) -> Option<(u64, u64)> {
 }
 
 fn wait_for_position_value(store: &WorkspaceDatabase, position: u64) -> Option<(u64, u64)> {
-    let deadline = Instant::now() + Duration::from_secs(3);
-    loop {
-        let current = read_position(store);
-        if current.is_some_and(|(current, _)| current == position) {
-            return current;
-        }
-        if Instant::now() >= deadline {
-            return current;
-        }
-        std::thread::sleep(Duration::from_millis(10));
-    }
+    wait_until(
+        Duration::from_secs(3),
+        || read_position(store),
+        |(current, _)| *current == position,
+    )
 }
 
 fn wait_for_sidebar_state(store: &WorkspaceDatabase) -> Option<SidebarState> {
-    let deadline = Instant::now() + Duration::from_secs(3);
-    loop {
-        let current = store
-            .sidebar_state()
-            .unwrap()
-            .map(|recovery| recovery.state);
-        if current.is_some() || Instant::now() >= deadline {
-            return current;
-        }
-        std::thread::sleep(Duration::from_millis(10));
-    }
+    wait_until(
+        Duration::from_secs(3),
+        || {
+            store
+                .sidebar_state()
+                .unwrap()
+                .map(|recovery| recovery.state)
+        },
+        |_| true,
+    )
 }
 
 fn wait_for_failure(writer: &WorkspaceWriter) -> Option<ViewStateWriteFailure> {
@@ -233,9 +276,7 @@ fn workspace_writer_flush_failure_display_covers_workspace_state() {
 #[test]
 fn workspace_writer_debounces_view_state_to_latest() {
     let temp = tempfile::tempdir().unwrap();
-    let paths = fixture(&temp);
-    let observer = WorkspaceDatabase::open(&paths).unwrap();
-    let writer = WorkspaceWriter::start(paths).unwrap();
+    let (_paths, observer, writer) = open_writer(&temp);
 
     assert_eq!(VIEW_STATE_DEBOUNCE, Duration::from_millis(500));
     for position in 1..=3 {
@@ -252,9 +293,7 @@ fn workspace_writer_debounces_view_state_to_latest() {
 #[test]
 fn workspace_writer_debounces_sidebar_state_to_latest() {
     let temp = tempfile::tempdir().unwrap();
-    let paths = fixture(&temp);
-    let observer = WorkspaceDatabase::open(&paths).unwrap();
-    let writer = WorkspaceWriter::start(paths).unwrap();
+    let (_paths, observer, writer) = open_writer(&temp);
     let client = writer.client();
 
     assert_eq!(SIDEBAR_STATE_DEBOUNCE, Duration::from_millis(500));
@@ -278,32 +317,21 @@ fn workspace_writer_debounces_sidebar_state_to_latest() {
 #[test]
 fn sidebar_state_save_failure_retains_latest() {
     let temp = tempfile::tempdir().unwrap();
-    let paths = fixture(&temp);
-    let mut observer = WorkspaceDatabase::open(&paths).unwrap();
+    let (paths, mut observer) = observer_fixture(&temp);
     observer
         .save_sidebar_state(&SidebarState::default())
         .unwrap();
-    let writer = WorkspaceWriter::start(paths).unwrap();
-    let client = writer.client();
-    observer
-        .database
-        .connection
-        .execute_batch(
-            "CREATE TRIGGER reject_sidebar_write BEFORE UPDATE ON app_state \
-             BEGIN SELECT RAISE(ABORT, 'injected write failure'); END;",
-        )
-        .unwrap();
+    let (writer, client) = start_writer(paths);
+    inject_update_failure(
+        &observer.database.connection,
+        "reject_sidebar_write",
+        "app_state",
+    );
 
     let mut changed = SidebarState::default();
     changed.set_width(333);
     client.save_sidebar_state(&changed).unwrap();
-    assert_eq!(
-        writer.flush().unwrap(),
-        WorkspaceFlushReport {
-            written: 0,
-            failed: 1,
-        }
-    );
+    assert_eq!(writer.flush().unwrap(), FAILED);
     assert!(matches!(
         writer.try_recv_failure(),
         Some(WorkspaceWriteFailure::SidebarState(
@@ -318,25 +346,9 @@ fn sidebar_state_save_failure_retains_latest() {
     let mut latest = SidebarState::default();
     latest.set_width(344);
     client.save_sidebar_state(&latest).unwrap();
-    assert_eq!(
-        writer.flush().unwrap(),
-        WorkspaceFlushReport {
-            written: 0,
-            failed: 1,
-        }
-    );
-    observer
-        .database
-        .connection
-        .execute_batch("DROP TRIGGER reject_sidebar_write")
-        .unwrap();
-    assert_eq!(
-        writer.shutdown().unwrap(),
-        WorkspaceFlushReport {
-            written: 1,
-            failed: 0,
-        }
-    );
+    assert_eq!(writer.flush().unwrap(), FAILED);
+    drop_trigger(&observer.database.connection, "reject_sidebar_write");
+    assert_eq!(writer.shutdown().unwrap(), WRITTEN);
     assert_eq!(
         observer.sidebar_state().unwrap().unwrap().state.width(),
         344
@@ -345,33 +357,9 @@ fn sidebar_state_save_failure_retains_latest() {
 
 /// UI client 与外部生命周期 owner 共用同一有界命令队列。
 #[test]
-fn workspace_writer_client_shares_command_channel() {
-    let temp = tempfile::tempdir().unwrap();
-    let paths = fixture(&temp);
-    let observer = WorkspaceDatabase::open(&paths).unwrap();
-    let writer = WorkspaceWriter::start(paths).unwrap();
-    let client = writer.client();
-
-    client.save_view_state(&key(), &state(7)).unwrap();
-
-    assert_eq!(
-        writer.flush().unwrap(),
-        WorkspaceFlushReport {
-            written: 1,
-            failed: 0,
-        }
-    );
-    assert_eq!(read_position(&observer), Some((7, 0)));
-    writer.shutdown().unwrap();
-}
-
-#[test]
 fn workspace_writer_close_commit_returns_committed_receipt() {
     let temp = tempfile::tempdir().unwrap();
-    let paths = fixture(&temp);
-    let mut observer = WorkspaceDatabase::open(&paths).unwrap();
-    begin_close_run(&mut observer);
-    let writer = WorkspaceWriter::start(paths).unwrap();
+    let (_paths, mut observer, writer) = open_closed_writer(&temp);
     let client = writer.client();
     let snapshot = project_snapshot("close-committed");
     let collected = close_registration("close-writer");
@@ -383,7 +371,7 @@ fn workspace_writer_close_commit_returns_committed_receipt() {
         .unwrap();
 
     assert_eq!(committed.commit_status, CloseCommitStatus::StateCommitted);
-    assert_eq!(observer.load_project_snapshot().unwrap(), snapshot);
+    assert_eq!(project_snapshot_of(&mut observer), snapshot);
     assert_eq!(
         observer.load_close_intent("close-writer").unwrap(),
         Some(committed)
@@ -395,11 +383,9 @@ fn workspace_writer_close_commit_returns_committed_receipt() {
 #[test]
 fn workspace_writer_prepares_force_exit_archive_and_clear() {
     let temp = tempfile::tempdir().unwrap();
-    let paths = fixture(&temp);
-    let mut observer = WorkspaceDatabase::open(&paths).unwrap();
+    let (paths, mut observer) = observer_fixture(&temp);
     begin_close_run(&mut observer);
-    let writer = WorkspaceWriter::start(paths.clone()).unwrap();
-    let client = writer.client();
+    let (writer, client) = start_writer(paths.clone());
     let response = client
         .commit_close_intent(
             &project_snapshot("force-exit"),
@@ -430,125 +416,89 @@ fn workspace_writer_prepares_force_exit_archive_and_clear() {
 fn workspace_writer_shutdown_refreshes_the_disaster_copy() {
     let temp = tempfile::tempdir().unwrap();
     let paths = fixture(&temp);
-    let writer = WorkspaceWriter::start(paths.clone()).unwrap();
-    let client = writer.client();
+    let (writer, client) = start_writer(paths.clone());
     let expected = project_snapshot("disaster-copy-latest");
     client.save_project_snapshot(&expected).unwrap();
     writer.shutdown().unwrap();
 
     let mut copy = WorkspaceDatabase::open_path(&paths.workspace_disaster_copy_path()).unwrap();
-    assert_eq!(copy.load_project_snapshot().unwrap(), expected);
+    assert_eq!(project_snapshot_of(&mut copy), expected);
 }
 
 #[test]
-fn workspace_writer_close_commit_supersedes_pending_project_snapshot() {
-    let temp = tempfile::tempdir().unwrap();
-    let paths = fixture(&temp);
-    let mut observer = WorkspaceDatabase::open(&paths).unwrap();
-    begin_close_run(&mut observer);
-    let writer = WorkspaceWriter::start(paths).unwrap();
-    let client = writer.client();
-    let closed = project_snapshot("closed-after-pending");
-    client
-        .save_project_snapshot(&project_snapshot("old-pending"))
-        .unwrap();
-    let response = client
-        .commit_close_intent(&closed, &close_registration("close-pending"))
-        .unwrap();
-    response
-        .recv_timeout(Duration::from_secs(3))
-        .unwrap()
-        .unwrap();
+fn workspace_writer_close_commit_supersedes_queued_project_snapshot() {
+    for (final_snapshot, queued, close_id, closed_name) in [
+        (
+            false,
+            "old-pending",
+            "close-pending",
+            "closed-after-pending",
+        ),
+        (true, "old-final", "close-final", "closed-after-final"),
+    ] {
+        let temp = tempfile::tempdir().unwrap();
+        let (_paths, mut observer, writer) = open_closed_writer(&temp);
+        let client = writer.client();
+        let closed = project_snapshot(closed_name);
+        if final_snapshot {
+            client
+                .save_final_project_snapshot(&project_snapshot(queued))
+                .unwrap();
+        } else {
+            client
+                .save_project_snapshot(&project_snapshot(queued))
+                .unwrap();
+        }
+        let response = client
+            .commit_close_intent(&closed, &close_registration(close_id))
+            .unwrap();
+        response
+            .recv_timeout(Duration::from_secs(3))
+            .unwrap()
+            .unwrap();
 
-    writer.flush().unwrap();
+        writer.flush().unwrap();
 
-    assert_eq!(observer.load_project_snapshot().unwrap(), closed);
-    writer.shutdown().unwrap();
+        assert_eq!(project_snapshot_of(&mut observer), closed);
+        writer.shutdown().unwrap();
+    }
 }
 
 #[test]
-fn workspace_writer_close_commit_supersedes_final_project_snapshot() {
-    let temp = tempfile::tempdir().unwrap();
-    let paths = fixture(&temp);
-    let mut observer = WorkspaceDatabase::open(&paths).unwrap();
-    begin_close_run(&mut observer);
-    let writer = WorkspaceWriter::start(paths).unwrap();
-    let client = writer.client();
-    let closed = project_snapshot("closed-after-final");
-    client
-        .save_final_project_snapshot(&project_snapshot("old-final"))
-        .unwrap();
-    let response = client
-        .commit_close_intent(&closed, &close_registration("close-final"))
-        .unwrap();
-    response
-        .recv_timeout(Duration::from_secs(3))
-        .unwrap()
-        .unwrap();
+fn workspace_writer_failed_close_commit_preserves_queued_project_snapshot() {
+    for final_snapshot in [false, true] {
+        let temp = tempfile::tempdir().unwrap();
+        let paths = fixture(&temp);
+        let mut observer = WorkspaceDatabase::open(&paths).unwrap();
+        begin_close_run(&mut observer);
+        let conflicting = close_registration("close-conflict");
+        observer.register_close_intent(&conflicting).unwrap();
+        let writer = WorkspaceWriter::start(paths).unwrap();
+        let client = writer.client();
+        let queued = project_snapshot("queued-after-conflict");
+        if final_snapshot {
+            client.save_final_project_snapshot(&queued).unwrap();
+        } else {
+            client.save_project_snapshot(&queued).unwrap();
+        }
+        let response = client
+            .commit_close_intent(&project_snapshot("closed-conflict"), &conflicting)
+            .unwrap();
 
-    writer.flush().unwrap();
-
-    assert_eq!(observer.load_project_snapshot().unwrap(), closed);
-    writer.shutdown().unwrap();
-}
-
-#[test]
-fn workspace_writer_failed_close_commit_preserves_pending_project_snapshot() {
-    let temp = tempfile::tempdir().unwrap();
-    let paths = fixture(&temp);
-    let mut observer = WorkspaceDatabase::open(&paths).unwrap();
-    begin_close_run(&mut observer);
-    let conflicting = close_registration("close-conflict");
-    observer.register_close_intent(&conflicting).unwrap();
-    let writer = WorkspaceWriter::start(paths).unwrap();
-    let client = writer.client();
-    let pending = project_snapshot("pending-after-conflict");
-    client.save_project_snapshot(&pending).unwrap();
-    let response = client
-        .commit_close_intent(&project_snapshot("closed-conflict"), &conflicting)
-        .unwrap();
-
-    assert!(matches!(
-        response.recv_timeout(Duration::from_secs(3)).unwrap(),
-        Err(CloseCommitError::Close(CloseStoreError::CloseIdConflict))
-    ));
-    writer.flush().unwrap();
-    assert_eq!(observer.load_project_snapshot().unwrap(), pending);
-    writer.shutdown().unwrap();
-}
-
-#[test]
-fn workspace_writer_failed_close_commit_preserves_final_project_snapshot() {
-    let temp = tempfile::tempdir().unwrap();
-    let paths = fixture(&temp);
-    let mut observer = WorkspaceDatabase::open(&paths).unwrap();
-    begin_close_run(&mut observer);
-    let conflicting = close_registration("close-final-conflict");
-    observer.register_close_intent(&conflicting).unwrap();
-    let writer = WorkspaceWriter::start(paths).unwrap();
-    let client = writer.client();
-    let final_snapshot = project_snapshot("final-after-conflict");
-    client.save_final_project_snapshot(&final_snapshot).unwrap();
-    let response = client
-        .commit_close_intent(&project_snapshot("closed-final-conflict"), &conflicting)
-        .unwrap();
-
-    assert!(matches!(
-        response.recv_timeout(Duration::from_secs(3)).unwrap(),
-        Err(CloseCommitError::Close(CloseStoreError::CloseIdConflict))
-    ));
-    writer.flush().unwrap();
-    assert_eq!(observer.load_project_snapshot().unwrap(), final_snapshot);
-    writer.shutdown().unwrap();
+        assert!(matches!(
+            response.recv_timeout(Duration::from_secs(3)).unwrap(),
+            Err(CloseCommitError::Close(CloseStoreError::CloseIdConflict))
+        ));
+        writer.flush().unwrap();
+        assert_eq!(project_snapshot_of(&mut observer), queued);
+        writer.shutdown().unwrap();
+    }
 }
 
 #[test]
 fn workspace_writer_close_commit_queue_full_is_rejected() {
     let temp = tempfile::tempdir().unwrap();
-    let paths = fixture(&temp);
-    let mut observer = WorkspaceDatabase::open(&paths).unwrap();
-    begin_close_run(&mut observer);
-    let writer = WorkspaceWriter::start(paths).unwrap();
+    let (_paths, observer, writer) = open_closed_writer(&temp);
     let client = writer.client();
     observer
         .database
@@ -592,10 +542,7 @@ fn workspace_writer_close_commit_queue_full_is_rejected() {
 #[test]
 fn workspace_writer_close_commit_disconnect_is_rejected() {
     let temp = tempfile::tempdir().unwrap();
-    let paths = fixture(&temp);
-    let mut observer = WorkspaceDatabase::open(&paths).unwrap();
-    begin_close_run(&mut observer);
-    let writer = WorkspaceWriter::start(paths).unwrap();
+    let (_paths, _observer, writer) = open_closed_writer(&temp);
     let client = writer.client();
     writer.shutdown().unwrap();
 
@@ -611,20 +558,12 @@ fn workspace_writer_close_commit_disconnect_is_rejected() {
 #[test]
 fn workspace_writer_flushes_terminal_metadata_with_project_snapshot() {
     let temp = tempfile::tempdir().unwrap();
-    let paths = fixture(&temp);
-    let mut observer = WorkspaceDatabase::open(&paths).unwrap();
-    let writer = WorkspaceWriter::start(paths).unwrap();
+    let (_paths, mut observer, writer) = open_writer(&temp);
     let expected = terminal_project_snapshot();
 
     writer.client().save_project_snapshot(&expected).unwrap();
-    assert_eq!(
-        writer.flush().unwrap(),
-        WorkspaceFlushReport {
-            written: 1,
-            failed: 0,
-        }
-    );
-    assert_eq!(observer.load_project_snapshot().unwrap(), expected);
+    assert_eq!(writer.flush().unwrap(), WRITTEN);
+    assert_eq!(project_snapshot_of(&mut observer), expected);
     writer.shutdown().unwrap();
 }
 
@@ -632,9 +571,7 @@ fn workspace_writer_flushes_terminal_metadata_with_project_snapshot() {
 #[test]
 fn immediate_project_snapshot_commit_acknowledges_after_the_transaction() {
     let temp = tempfile::tempdir().unwrap();
-    let paths = fixture(&temp);
-    let mut observer = WorkspaceDatabase::open(&paths).unwrap();
-    let writer = WorkspaceWriter::start(paths).unwrap();
+    let (_paths, mut observer, writer) = open_writer(&temp);
     let client = writer.client();
 
     let expected = project_snapshot("immediate");
@@ -643,7 +580,7 @@ fn immediate_project_snapshot_commit_acknowledges_after_the_transaction() {
         .recv_timeout(Duration::from_secs(5))
         .expect("回执不得断连")
         .expect("回执必须携带真实事务结果");
-    assert_eq!(observer.load_project_snapshot().unwrap(), expected);
+    assert_eq!(project_snapshot_of(&mut observer), expected);
 
     client
         .save_project_snapshot(&project_snapshot("debounced"))
@@ -656,7 +593,7 @@ fn immediate_project_snapshot_commit_acknowledges_after_the_transaction() {
         .unwrap();
     assert_eq!(writer.flush().unwrap(), WorkspaceFlushReport::default());
     assert_eq!(
-        observer.load_project_snapshot().unwrap(),
+        project_snapshot_of(&mut observer),
         newer,
         "旧去抖副本不得在立即提交后反写"
     );
@@ -666,9 +603,7 @@ fn immediate_project_snapshot_commit_acknowledges_after_the_transaction() {
 #[test]
 fn workspace_writer_debounces_project_snapshot_to_latest() {
     let temp = tempfile::tempdir().unwrap();
-    let paths = fixture(&temp);
-    let mut observer = WorkspaceDatabase::open(&paths).unwrap();
-    let writer = WorkspaceWriter::start(paths).unwrap();
+    let (_paths, mut observer, writer) = open_writer(&temp);
     let client = writer.client();
 
     assert_eq!(PROJECT_SNAPSHOT_DEBOUNCE, Duration::from_secs(2));
@@ -678,7 +613,7 @@ fn workspace_writer_debounces_project_snapshot_to_latest() {
             .unwrap();
     }
     assert_eq!(
-        observer.load_project_snapshot().unwrap(),
+        project_snapshot_of(&mut observer),
         ProjectSnapshot::default(),
         "项目聚合去抖到期前不得写盘"
     );
@@ -695,31 +630,21 @@ fn workspace_writer_debounces_project_snapshot_to_latest() {
 #[test]
 fn project_snapshot_save_failure_retains_latest_snapshot() {
     let temp = tempfile::tempdir().unwrap();
-    let paths = fixture(&temp);
-    let mut observer = WorkspaceDatabase::open(&paths).unwrap();
+    let (paths, mut observer) = observer_fixture(&temp);
     observer
         .save_project_snapshot(&project_snapshot("original"))
         .unwrap();
     let writer = WorkspaceWriter::start(paths).unwrap();
-    observer
-        .database
-        .connection
-        .execute_batch(
-            "CREATE TRIGGER reject_project_write BEFORE UPDATE ON projects \
-             BEGIN SELECT RAISE(ABORT, 'injected write failure'); END;",
-        )
-        .unwrap();
+    inject_update_failure(
+        &observer.database.connection,
+        "reject_project_write",
+        "projects",
+    );
 
     writer
         .save_project_snapshot(&project_snapshot("changed"))
         .unwrap();
-    assert_eq!(
-        writer.flush().unwrap(),
-        WorkspaceFlushReport {
-            written: 0,
-            failed: 1,
-        }
-    );
+    assert_eq!(writer.flush().unwrap(), FAILED);
     assert!(matches!(
         writer.try_recv_failure(),
         Some(WorkspaceWriteFailure::ProjectSnapshot(
@@ -727,39 +652,23 @@ fn project_snapshot_save_failure_retains_latest_snapshot() {
         ))
     ));
     assert_eq!(
-        observer.load_project_snapshot().unwrap(),
+        project_snapshot_of(&mut observer),
         project_snapshot("original")
     );
 
     writer
         .save_project_snapshot(&project_snapshot("latest"))
         .unwrap();
+    assert_eq!(writer.flush().unwrap(), FAILED);
     assert_eq!(
-        writer.flush().unwrap(),
-        WorkspaceFlushReport {
-            written: 0,
-            failed: 1,
-        }
-    );
-    assert_eq!(
-        observer.load_project_snapshot().unwrap(),
+        project_snapshot_of(&mut observer),
         project_snapshot("original")
     );
 
-    observer
-        .database
-        .connection
-        .execute_batch("DROP TRIGGER reject_project_write")
-        .unwrap();
+    drop_trigger(&observer.database.connection, "reject_project_write");
+    assert_eq!(writer.shutdown().unwrap(), WRITTEN);
     assert_eq!(
-        writer.shutdown().unwrap(),
-        WorkspaceFlushReport {
-            written: 1,
-            failed: 0,
-        }
-    );
-    assert_eq!(
-        observer.load_project_snapshot().unwrap(),
+        project_snapshot_of(&mut observer),
         project_snapshot("latest")
     );
 }
@@ -768,13 +677,11 @@ fn project_snapshot_save_failure_retains_latest_snapshot() {
 #[test]
 fn project_snapshot_queue_full_allows_later_retry() {
     let temp = tempfile::tempdir().unwrap();
-    let paths = fixture(&temp);
-    let mut observer = WorkspaceDatabase::open(&paths).unwrap();
+    let (paths, mut observer) = observer_fixture(&temp);
     observer
         .save_project_snapshot(&project_snapshot("original"))
         .unwrap();
-    let writer = WorkspaceWriter::start(paths).unwrap();
-    let client = writer.client();
+    let (writer, client) = start_writer(paths);
     observer
         .database
         .connection
@@ -800,30 +707,18 @@ fn project_snapshot_queue_full_allows_later_retry() {
         .connection
         .execute_batch("ROLLBACK")
         .unwrap();
+    assert_eq!(writer.flush().unwrap(), WRITTEN);
     assert_eq!(
-        writer.flush().unwrap(),
-        WorkspaceFlushReport {
-            written: 1,
-            failed: 0,
-        }
-    );
-    assert_eq!(
-        observer.load_project_snapshot().unwrap(),
+        project_snapshot_of(&mut observer),
         project_snapshot(&format!("queued-{}", COMMAND_CAPACITY - 1))
     );
 
     client
         .save_project_snapshot(&project_snapshot("after-drain"))
         .unwrap();
+    assert_eq!(writer.shutdown().unwrap(), WRITTEN);
     assert_eq!(
-        writer.shutdown().unwrap(),
-        WorkspaceFlushReport {
-            written: 1,
-            failed: 0,
-        }
-    );
-    assert_eq!(
-        observer.load_project_snapshot().unwrap(),
+        project_snapshot_of(&mut observer),
         project_snapshot("after-drain")
     );
 }
@@ -832,13 +727,11 @@ fn project_snapshot_queue_full_allows_later_retry() {
 #[test]
 fn final_project_snapshot_is_submitted_at_shutdown() {
     let temp = tempfile::tempdir().unwrap();
-    let paths = fixture(&temp);
-    let mut observer = WorkspaceDatabase::open(&paths).unwrap();
+    let (paths, mut observer) = observer_fixture(&temp);
     observer
         .save_project_snapshot(&project_snapshot("original"))
         .unwrap();
-    let writer = WorkspaceWriter::start(paths).unwrap();
-    let client = writer.client();
+    let (writer, client) = start_writer(paths);
 
     client
         .save_final_project_snapshot(&project_snapshot("final"))
@@ -846,7 +739,7 @@ fn final_project_snapshot_is_submitted_at_shutdown() {
     writer.shutdown().unwrap();
 
     assert_eq!(
-        observer.load_project_snapshot().unwrap(),
+        project_snapshot_of(&mut observer),
         project_snapshot("final")
     );
 }
@@ -855,8 +748,7 @@ fn final_project_snapshot_is_submitted_at_shutdown() {
 #[test]
 fn project_snapshot_disconnect_flushes_pending_snapshot() {
     let temp = tempfile::tempdir().unwrap();
-    let paths = fixture(&temp);
-    let mut observer = WorkspaceDatabase::open(&paths).unwrap();
+    let (paths, mut observer) = observer_fixture(&temp);
     let (commands, receiver) = mpsc::sync_channel(COMMAND_CAPACITY);
     let (failures, _failure_receiver) = mpsc::sync_channel(1);
     let (startup, started) = mpsc::sync_channel(1);
@@ -887,7 +779,7 @@ fn project_snapshot_disconnect_flushes_pending_snapshot() {
     worker.join().unwrap();
 
     assert_eq!(
-        observer.load_project_snapshot().unwrap(),
+        project_snapshot_of(&mut observer),
         project_snapshot("disconnected")
     );
 }
@@ -896,36 +788,26 @@ fn project_snapshot_disconnect_flushes_pending_snapshot() {
 #[test]
 fn project_failure_preserves_view_state_schedule_and_mixed_report() {
     let temp = tempfile::tempdir().unwrap();
-    let paths = fixture(&temp);
-    let mut observer = WorkspaceDatabase::open(&paths).unwrap();
+    let (paths, mut observer) = observer_fixture(&temp);
     observer.save_view_state(&key(), &state(7)).unwrap();
     observer
         .save_project_snapshot(&project_snapshot("original"))
         .unwrap();
     let writer = WorkspaceWriter::start(paths).unwrap();
-    observer
-        .database
-        .connection
-        .execute_batch(
-            "CREATE TRIGGER reject_project_write BEFORE UPDATE ON projects \
-             BEGIN SELECT RAISE(ABORT, 'injected write failure'); END;",
-        )
-        .unwrap();
+    inject_update_failure(
+        &observer.database.connection,
+        "reject_project_write",
+        "projects",
+    );
     writer.save_view_state(&key(), &state(8)).unwrap();
     writer
         .save_project_snapshot(&project_snapshot("changed"))
         .unwrap();
 
-    assert_eq!(
-        writer.flush().unwrap(),
-        WorkspaceFlushReport {
-            written: 1,
-            failed: 1,
-        }
-    );
+    assert_eq!(writer.flush().unwrap(), MIXED);
     assert_eq!(read_position(&observer), Some((8, 1)));
     assert_eq!(
-        observer.load_project_snapshot().unwrap(),
+        project_snapshot_of(&mut observer),
         project_snapshot("original")
     );
     assert!(matches!(
@@ -939,25 +821,15 @@ fn project_failure_preserves_view_state_schedule_and_mixed_report() {
     assert_eq!(wait_for_position_value(&observer, 9), Some((9, 2)));
     assert!(writer.try_recv_failure().is_none());
     assert_eq!(
-        observer.load_project_snapshot().unwrap(),
+        project_snapshot_of(&mut observer),
         project_snapshot("original")
     );
 
-    observer
-        .database
-        .connection
-        .execute_batch("DROP TRIGGER reject_project_write")
-        .unwrap();
-    assert_eq!(
-        writer.shutdown().unwrap(),
-        WorkspaceFlushReport {
-            written: 1,
-            failed: 0,
-        }
-    );
+    drop_trigger(&observer.database.connection, "reject_project_write");
+    assert_eq!(writer.shutdown().unwrap(), WRITTEN);
     assert_eq!(read_position(&observer), Some((9, 2)));
     assert_eq!(
-        observer.load_project_snapshot().unwrap(),
+        project_snapshot_of(&mut observer),
         project_snapshot("changed")
     );
 }
@@ -993,18 +865,14 @@ fn workspace_failure_forwarder_relays_and_stops() {
 #[test]
 fn workspace_writer_failure_receiver_is_transferable() {
     let temp = tempfile::tempdir().unwrap();
-    let paths = fixture(&temp);
-    let mut observer = WorkspaceDatabase::open(&paths).unwrap();
+    let (paths, mut observer) = observer_fixture(&temp);
     observer.save_view_state(&key(), &state(7)).unwrap();
     let mut writer = WorkspaceWriter::start(paths).unwrap();
-    observer
-        .database
-        .connection
-        .execute_batch(
-            "CREATE TRIGGER reject_view_state_write BEFORE UPDATE ON view_states \
-             BEGIN SELECT RAISE(ABORT, 'injected write failure'); END;",
-        )
-        .unwrap();
+    inject_update_failure(
+        &observer.database.connection,
+        "reject_view_state_write",
+        "view_states",
+    );
     let failures = writer.take_failure_receiver().unwrap();
     assert!(writer.try_recv_failure().is_none());
 
@@ -1017,11 +885,7 @@ fn workspace_writer_failure_receiver_is_transferable() {
     assert_eq!(failure.key(), &key());
     assert!(matches!(failure.error(), ViewStateStoreError::Database(_)));
     drop(failures);
-    observer
-        .database
-        .connection
-        .execute_batch("DROP TRIGGER reject_view_state_write")
-        .unwrap();
+    drop_trigger(&observer.database.connection, "reject_view_state_write");
     writer.shutdown().unwrap();
     assert_eq!(read_position(&observer), Some((8, 1)));
 }
@@ -1030,18 +894,14 @@ fn workspace_writer_failure_receiver_is_transferable() {
 #[test]
 fn view_state_save_failure_retains_memory() {
     let temp = tempfile::tempdir().unwrap();
-    let paths = fixture(&temp);
-    let mut observer = WorkspaceDatabase::open(&paths).unwrap();
+    let (paths, mut observer) = observer_fixture(&temp);
     observer.save_view_state(&key(), &state(7)).unwrap();
     let writer = WorkspaceWriter::start(paths).unwrap();
-    observer
-        .database
-        .connection
-        .execute_batch(
-            "CREATE TRIGGER reject_view_state_write BEFORE UPDATE ON view_states \
-             BEGIN SELECT RAISE(ABORT, 'injected write failure'); END;",
-        )
-        .unwrap();
+    inject_update_failure(
+        &observer.database.connection,
+        "reject_view_state_write",
+        "view_states",
+    );
 
     writer.save_view_state(&key(), &state(8)).unwrap();
     let failure = wait_for_failure(&writer);
@@ -1057,27 +917,11 @@ fn view_state_save_failure_retains_memory() {
         "后续修改必须重试仍待写的最新状态"
     );
     assert_eq!(read_position(&observer), Some((7, 0)));
-    assert_eq!(
-        writer.flush().unwrap(),
-        WorkspaceFlushReport {
-            written: 0,
-            failed: 1,
-        }
-    );
+    assert_eq!(writer.flush().unwrap(), FAILED);
     assert_eq!(read_position(&observer), Some((7, 0)));
 
-    observer
-        .database
-        .connection
-        .execute_batch("DROP TRIGGER reject_view_state_write")
-        .unwrap();
-    assert_eq!(
-        writer.shutdown().unwrap(),
-        WorkspaceFlushReport {
-            written: 1,
-            failed: 0,
-        }
-    );
+    drop_trigger(&observer.database.connection, "reject_view_state_write");
+    assert_eq!(writer.shutdown().unwrap(), WRITTEN);
     assert_eq!(read_position(&observer), Some((9, 1)));
 }
 
@@ -1114,8 +958,7 @@ fn workspace_writer_start_reports_open_failure() {
 #[test]
 fn workspace_writer_queue_full_allows_later_retry() {
     let temp = tempfile::tempdir().unwrap();
-    let paths = fixture(&temp);
-    let mut observer = WorkspaceDatabase::open(&paths).unwrap();
+    let (paths, mut observer) = observer_fixture(&temp);
     observer.save_view_state(&key(), &state(1)).unwrap();
     let writer = WorkspaceWriter::start(paths).unwrap();
     observer
@@ -1139,24 +982,12 @@ fn workspace_writer_queue_full_allows_later_retry() {
         .connection
         .execute_batch("ROLLBACK")
         .unwrap();
-    assert_eq!(
-        writer.flush().unwrap(),
-        WorkspaceFlushReport {
-            written: 1,
-            failed: 0,
-        }
-    );
+    assert_eq!(writer.flush().unwrap(), WRITTEN);
     assert_eq!(read_position(&observer), Some((66, 2)));
     assert!(writer.try_recv_failure().is_none());
 
     writer.save_view_state(&key(), &state(999)).unwrap();
-    assert_eq!(
-        writer.shutdown().unwrap(),
-        WorkspaceFlushReport {
-            written: 1,
-            failed: 0,
-        }
-    );
+    assert_eq!(writer.shutdown().unwrap(), WRITTEN);
     assert_eq!(read_position(&observer), Some((999, 3)));
 }
 
@@ -1164,25 +995,19 @@ fn workspace_writer_queue_full_allows_later_retry() {
 #[test]
 fn workspace_writer_failure_isolated_to_one_view_key() {
     let temp = tempfile::tempdir().unwrap();
-    let paths = fixture(&temp);
-    let mut observer = WorkspaceDatabase::open(&paths).unwrap();
+    let (paths, mut observer) = observer_fixture(&temp);
     let explorer = key_for(SideViewId::Explorer);
     observer.save_view_state(&key(), &state(7)).unwrap();
     observer
         .save_view_state(&explorer, &state_for(&explorer, 20))
         .unwrap();
     let writer = WorkspaceWriter::start(paths).unwrap();
-    let trigger = format!(
-        "CREATE TRIGGER reject_nav_write BEFORE UPDATE ON view_states \
-         WHEN OLD.view_key = '{}' \
-         BEGIN SELECT RAISE(ABORT, 'injected write failure'); END;",
-        key().to_canonical_json().unwrap()
+    inject_update_failure_when(
+        &observer.database.connection,
+        "reject_nav_write",
+        "view_states",
+        &format!("OLD.view_key = '{}'", key().to_canonical_json().unwrap()),
     );
-    observer
-        .database
-        .connection
-        .execute_batch(&trigger)
-        .unwrap();
 
     writer.save_view_state(&key(), &state(8)).unwrap();
     writer
@@ -1194,18 +1019,8 @@ fn workspace_writer_failure_isolated_to_one_view_key() {
     assert_eq!(wait_for_position_for(&observer, &explorer), Some((21, 1)));
     assert_eq!(read_position(&observer), Some((7, 0)));
 
-    observer
-        .database
-        .connection
-        .execute_batch("DROP TRIGGER reject_nav_write")
-        .unwrap();
-    assert_eq!(
-        writer.shutdown().unwrap(),
-        WorkspaceFlushReport {
-            written: 1,
-            failed: 0,
-        }
-    );
+    drop_trigger(&observer.database.connection, "reject_nav_write");
+    assert_eq!(writer.shutdown().unwrap(), WRITTEN);
     assert_eq!(read_position(&observer), Some((8, 1)));
     assert_eq!(read_position_for(&observer, &explorer), Some((21, 1)));
 }
@@ -1225,23 +1040,18 @@ fn wait_for_window_geometry(
     store: &WorkspaceDatabase,
     machine_key: &str,
 ) -> Option<crate::windowing::geometry::WindowGeometry> {
-    let deadline = Instant::now() + Duration::from_secs(3);
-    loop {
-        let current = store.window_geometry(machine_key).unwrap();
-        if current.is_some() || Instant::now() >= deadline {
-            return current;
-        }
-        std::thread::sleep(Duration::from_millis(10));
-    }
+    wait_until(
+        Duration::from_secs(3),
+        || store.window_geometry(machine_key).unwrap(),
+        |_| true,
+    )
 }
 
 /// 窗口几何只写最新版本，且在 500 毫秒去抖到期前不落盘。
 #[test]
 fn workspace_writer_debounces_window_geometry_to_latest() {
     let temp = tempfile::tempdir().unwrap();
-    let paths = fixture(&temp);
-    let observer = WorkspaceDatabase::open(&paths).unwrap();
-    let writer = WorkspaceWriter::start(paths).unwrap();
+    let (_paths, observer, writer) = open_writer(&temp);
     let client = writer.client();
 
     assert_eq!(WINDOW_GEOMETRY_DEBOUNCE, Duration::from_millis(500));
@@ -1265,32 +1075,21 @@ fn workspace_writer_debounces_window_geometry_to_latest() {
 #[test]
 fn window_geometry_save_failure_retains_latest() {
     let temp = tempfile::tempdir().unwrap();
-    let paths = fixture(&temp);
-    let mut observer = WorkspaceDatabase::open(&paths).unwrap();
+    let (paths, mut observer) = observer_fixture(&temp);
     observer
         .save_window_geometry("machine-a", &geometry_at(50.0))
         .unwrap();
-    let writer = WorkspaceWriter::start(paths).unwrap();
-    let client = writer.client();
-    observer
-        .database
-        .connection
-        .execute_batch(
-            "CREATE TRIGGER reject_window_geometry_write BEFORE UPDATE ON window_geometry \
-             BEGIN SELECT RAISE(ABORT, 'injected write failure'); END;",
-        )
-        .unwrap();
+    let (writer, client) = start_writer(paths);
+    inject_update_failure(
+        &observer.database.connection,
+        "reject_window_geometry_write",
+        "window_geometry",
+    );
 
     client
         .save_window_geometry("machine-a", &geometry_at(400.0))
         .unwrap();
-    assert_eq!(
-        writer.flush().unwrap(),
-        WorkspaceFlushReport {
-            written: 0,
-            failed: 1,
-        }
-    );
+    assert_eq!(writer.flush().unwrap(), FAILED);
     assert!(matches!(
         writer.try_recv_failure(),
         Some(WorkspaceWriteFailure::WindowGeometry(_))
@@ -1300,18 +1099,11 @@ fn window_geometry_save_failure_retains_latest() {
         50.0
     );
 
-    observer
-        .database
-        .connection
-        .execute_batch("DROP TRIGGER reject_window_geometry_write")
-        .unwrap();
-    assert_eq!(
-        writer.shutdown().unwrap(),
-        WorkspaceFlushReport {
-            written: 1,
-            failed: 0,
-        }
+    drop_trigger(
+        &observer.database.connection,
+        "reject_window_geometry_write",
     );
+    assert_eq!(writer.shutdown().unwrap(), WRITTEN);
     assert_eq!(
         observer.window_geometry("machine-a").unwrap().unwrap().x,
         400.0
@@ -1322,9 +1114,7 @@ fn window_geometry_save_failure_retains_latest() {
 #[test]
 fn workspace_writer_drop_flushes_pending_state() {
     let temp = tempfile::tempdir().unwrap();
-    let paths = fixture(&temp);
-    let observer = WorkspaceDatabase::open(&paths).unwrap();
-    let writer = WorkspaceWriter::start(paths).unwrap();
+    let (_paths, observer, writer) = open_writer(&temp);
     writer.save_view_state(&key(), &state(11)).unwrap();
 
     drop(writer);
@@ -1335,8 +1125,6 @@ fn workspace_writer_drop_flushes_pending_state() {
 /// 运行期备份恢复登记经唯一写线程完成，材料与请求同批落定。
 #[test]
 fn writer_stages_backup_restore_request() {
-    use std::time::Duration;
-
     let temp = tempfile::tempdir().unwrap();
     let paths = fixture(&temp);
     {
@@ -1352,8 +1140,7 @@ fn writer_stages_backup_restore_request() {
             )
             .unwrap();
     }
-    let writer = WorkspaceWriter::start(paths.clone()).unwrap();
-    let client = writer.client();
+    let (writer, client) = start_writer(paths.clone());
     let archive = crate::encrypted_backup::BackupArchive {
         manifest: crate::encrypted_backup::BackupManifest {
             version: 1,
@@ -1391,12 +1178,9 @@ fn writer_stages_backup_restore_request() {
 /// 工作区备份收集：统一从写线程读取持久事实，几何按机器匹配。
 #[test]
 fn workspace_backup_collection_reads_persisted_facts_on_the_writer() {
-    use std::time::Duration;
-
     let temp = tempfile::tempdir().unwrap();
     let paths = fixture(&temp);
-    let writer = WorkspaceWriter::start(paths).unwrap();
-    let client = writer.client();
+    let (writer, client) = start_writer(paths);
     client
         .save_project_snapshot(&project_snapshot("collected"))
         .unwrap();
@@ -1443,21 +1227,16 @@ fn workspace_backup_collection_reads_persisted_facts_on_the_writer() {
 #[test]
 fn commit_project_snapshot_failure_preserves_debounced_copy() {
     let temp = tempfile::tempdir().unwrap();
-    let paths = fixture(&temp);
-    let mut observer = WorkspaceDatabase::open(&paths).unwrap();
+    let (paths, mut observer) = observer_fixture(&temp);
     observer
         .save_project_snapshot(&project_snapshot("seed"))
         .unwrap();
-    let writer = WorkspaceWriter::start(paths).unwrap();
-    let client = writer.client();
-    observer
-        .database
-        .connection
-        .execute_batch(
-            "CREATE TRIGGER reject_project_write BEFORE UPDATE ON projects \
-             BEGIN SELECT RAISE(ABORT, 'injected write failure'); END;",
-        )
-        .unwrap();
+    let (writer, client) = start_writer(paths);
+    inject_update_failure(
+        &observer.database.connection,
+        "reject_project_write",
+        "projects",
+    );
     client
         .save_project_snapshot(&project_snapshot("old"))
         .unwrap();
@@ -1467,14 +1246,10 @@ fn commit_project_snapshot_failure_preserves_debounced_copy() {
         .recv_timeout(Duration::from_secs(3))
         .unwrap();
     assert!(error.is_err());
-    observer
-        .database
-        .connection
-        .execute_batch("DROP TRIGGER reject_project_write")
-        .unwrap();
+    drop_trigger(&observer.database.connection, "reject_project_write");
     writer.flush().unwrap();
     assert_eq!(
-        observer.load_project_snapshot().unwrap(),
+        project_snapshot_of(&mut observer),
         project_snapshot("old"),
         "立即提交失败必须保留旧去抖副本"
     );
@@ -1484,9 +1259,7 @@ fn commit_project_snapshot_failure_preserves_debounced_copy() {
 #[test]
 fn flush_dependent_commands_propagate_failure() {
     let temp = tempfile::tempdir().unwrap();
-    let paths = fixture(&temp);
-    let observer = WorkspaceDatabase::open(&paths).unwrap();
-    let writer = WorkspaceWriter::start(paths).unwrap();
+    let (_paths, observer, writer) = open_writer(&temp);
     let client = writer.client();
     observer
         .database
@@ -1509,11 +1282,7 @@ fn flush_dependent_commands_propagate_failure() {
         .recv_timeout(Duration::from_secs(3))
         .unwrap();
     assert!(listed.is_err(), "冲刷失败不得列出恢复点");
-    observer
-        .database
-        .connection
-        .execute_batch("DROP TRIGGER reject_view_insert")
-        .unwrap();
+    drop_trigger(&observer.database.connection, "reject_view_insert");
     writer.shutdown().unwrap();
 }
 
@@ -1556,9 +1325,7 @@ fn discard_prepared_request_keeps_request_when_staged_material_remains() {
 #[test]
 fn workspace_writer_keys_window_geometry_by_machine() {
     let temp = tempfile::tempdir().unwrap();
-    let paths = fixture(&temp);
-    let observer = WorkspaceDatabase::open(&paths).unwrap();
-    let writer = WorkspaceWriter::start(paths).unwrap();
+    let (_paths, observer, writer) = open_writer(&temp);
     let client = writer.client();
     client
         .save_window_geometry("machine-a", &geometry_at(111.0))
@@ -1587,11 +1354,9 @@ fn workspace_writer_keys_window_geometry_by_machine() {
 #[test]
 fn delete_side_view_state_failure_keeps_pending_and_drains_final_states() {
     let temp = tempfile::tempdir().unwrap();
-    let paths = fixture(&temp);
-    let mut observer = WorkspaceDatabase::open(&paths).unwrap();
+    let (paths, mut observer) = observer_fixture(&temp);
     observer.save_view_state(&key(), &state(7)).unwrap();
-    let writer = WorkspaceWriter::start(paths).unwrap();
-    let client = writer.client();
+    let (writer, client) = start_writer(paths);
     observer
         .database
         .connection
@@ -1607,11 +1372,7 @@ fn delete_side_view_state_failure_keeps_pending_and_drains_final_states() {
         .recv_timeout(Duration::from_secs(3))
         .unwrap();
     assert!(result.is_err());
-    observer
-        .database
-        .connection
-        .execute_batch("DROP TRIGGER reject_view_delete")
-        .unwrap();
+    drop_trigger(&observer.database.connection, "reject_view_delete");
     writer.flush().unwrap();
     assert_eq!(
         read_position(&observer),
@@ -1621,11 +1382,9 @@ fn delete_side_view_state_failure_keeps_pending_and_drains_final_states() {
     writer.shutdown().unwrap();
 
     let temp = tempfile::tempdir().unwrap();
-    let paths = fixture(&temp);
-    let mut observer = WorkspaceDatabase::open(&paths).unwrap();
+    let (paths, mut observer) = observer_fixture(&temp);
     observer.save_view_state(&key(), &state(7)).unwrap();
-    let writer = WorkspaceWriter::start(paths).unwrap();
-    let client = writer.client();
+    let (writer, client) = start_writer(paths);
     client.save_final_view_state(&key(), &state(9)).unwrap();
     let deleted = client
         .delete_side_view_state(SideViewId::Nav)

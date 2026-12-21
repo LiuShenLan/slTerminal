@@ -577,21 +577,17 @@ fn decode_fingerprint(value: Option<Vec<u8>>) -> rusqlite::Result<Option<[u8; 32
 
 #[cfg(test)]
 mod maintenance_request_tests {
-    use slterm_path::AppPaths;
-    use tempfile::TempDir;
 
     use super::{
         MaintenanceRequest, MaintenanceRequestStatus, MaintenanceStoreError, RecoveryPointRecord,
         RecoveryPointStatus,
     };
     use crate::persistence::metadata::RunMarker;
+    use crate::persistence::test_support::app_paths;
     use crate::persistence::workspace::WorkspaceDatabase;
+    use MaintenanceRequestStatus::*;
 
     const EPOCH: &str = "epoch-maintenance";
-
-    fn fixture(temp: &TempDir) -> AppPaths {
-        AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap()
-    }
 
     fn begin_run(store: &mut WorkspaceDatabase) {
         store
@@ -617,6 +613,15 @@ mod maintenance_request_tests {
         }
     }
 
+    fn transition(
+        store: &mut WorkspaceDatabase,
+        request_id: &str,
+        from: MaintenanceRequestStatus,
+        to: MaintenanceRequestStatus,
+    ) -> Result<MaintenanceRequest, MaintenanceStoreError> {
+        store.transition_maintenance_request(request_id, from, to)
+    }
+
     fn recovery_point(object_key: &str) -> RecoveryPointRecord {
         RecoveryPointRecord {
             recovery_point_id: "request-a".into(),
@@ -631,18 +636,15 @@ mod maintenance_request_tests {
     #[test]
     fn maintenance_request_round_trips_and_requires_the_current_epoch() {
         let temp = tempfile::tempdir().unwrap();
-        let mut store = WorkspaceDatabase::open(&fixture(&temp)).unwrap();
+        let mut store = WorkspaceDatabase::open(&app_paths(&temp)).unwrap();
 
         // 无运行元数据时登记必须失败，且不留下半行。
         assert!(matches!(
-            store.register_maintenance_request(&request(
-                "request-a",
-                MaintenanceRequestStatus::Prepared
-            )),
+            store.register_maintenance_request(&request("request-a", Prepared)),
             Err(MaintenanceStoreError::EpochConflict)
         ));
         begin_run(&mut store);
-        let prepared = request("request-a", MaintenanceRequestStatus::Prepared);
+        let prepared = request("request-a", Prepared);
         store.register_maintenance_request(&prepared).unwrap();
         assert_eq!(
             store.maintenance_request("request-a").unwrap(),
@@ -650,7 +652,7 @@ mod maintenance_request_tests {
         );
 
         // 旧世代登记同样拒绝；错误分类不与「当前世代」混淆。
-        let mut stale = request("request-stale", MaintenanceRequestStatus::Prepared);
+        let mut stale = request("request-stale", Prepared);
         stale.store_epoch = "epoch-old".into();
         assert!(matches!(
             store.register_maintenance_request(&stale),
@@ -659,7 +661,7 @@ mod maintenance_request_tests {
         assert_eq!(store.maintenance_request("request-stale").unwrap(), None);
 
         // 同 id 重复登记冲突，已有事实不被改写。
-        let duplicate = request("request-a", MaintenanceRequestStatus::Prepared);
+        let duplicate = request("request-a", Prepared);
         assert!(matches!(
             store.register_maintenance_request(&duplicate),
             Err(MaintenanceStoreError::Conflict)
@@ -673,50 +675,26 @@ mod maintenance_request_tests {
     #[test]
     fn maintenance_request_transitions_follow_explicit_edges_and_freeze_terminal_states() {
         let temp = tempfile::tempdir().unwrap();
-        let mut store = WorkspaceDatabase::open(&fixture(&temp)).unwrap();
+        let mut store = WorkspaceDatabase::open(&app_paths(&temp)).unwrap();
         begin_run(&mut store);
         store
-            .register_maintenance_request(&request("request-a", MaintenanceRequestStatus::Prepared))
+            .register_maintenance_request(&request("request-a", Prepared))
             .unwrap();
 
         // 未经过 Applying 不得直接 Applied。
         assert!(matches!(
-            store.transition_maintenance_request(
-                "request-a",
-                MaintenanceRequestStatus::Prepared,
-                MaintenanceRequestStatus::Applied
-            ),
+            transition(&mut store, "request-a", Prepared, Applied),
             Err(MaintenanceStoreError::Conflict)
         ));
-        let applying = store
-            .transition_maintenance_request(
-                "request-a",
-                MaintenanceRequestStatus::Prepared,
-                MaintenanceRequestStatus::Applying,
-            )
-            .unwrap();
-        assert_eq!(applying.status, MaintenanceRequestStatus::Applying);
-        let applied = store
-            .transition_maintenance_request(
-                "request-a",
-                MaintenanceRequestStatus::Applying,
-                MaintenanceRequestStatus::Applied,
-            )
-            .unwrap();
-        assert_eq!(applied.status, MaintenanceRequestStatus::Applied);
+        let applying = transition(&mut store, "request-a", Prepared, Applying).unwrap();
+        assert_eq!(applying.status, Applying);
+        let applied = transition(&mut store, "request-a", Applying, Applied).unwrap();
+        assert_eq!(applied.status, Applied);
 
         // 终态冻结；预期旧状态不符同样冲突且不改写。
-        for next in [
-            MaintenanceRequestStatus::Applying,
-            MaintenanceRequestStatus::RolledBack,
-            MaintenanceRequestStatus::NeedsAttention,
-        ] {
+        for next in [Applying, RolledBack, NeedsAttention] {
             assert!(matches!(
-                store.transition_maintenance_request(
-                    "request-a",
-                    MaintenanceRequestStatus::Applied,
-                    next
-                ),
+                transition(&mut store, "request-a", Applied, next),
                 Err(MaintenanceStoreError::Conflict)
             ));
         }
@@ -726,33 +704,17 @@ mod maintenance_request_tests {
                 .unwrap()
                 .unwrap()
                 .status,
-            MaintenanceRequestStatus::Applied
+            Applied
         );
 
         // 人工确认后的清理路径：NeedsAttention 允许显式转 RolledBack。
         store
-            .register_maintenance_request(&request("request-b", MaintenanceRequestStatus::Prepared))
+            .register_maintenance_request(&request("request-b", Prepared))
             .unwrap();
-        store
-            .transition_maintenance_request(
-                "request-b",
-                MaintenanceRequestStatus::Prepared,
-                MaintenanceRequestStatus::NeedsAttention,
-            )
-            .unwrap();
-        store
-            .transition_maintenance_request(
-                "request-b",
-                MaintenanceRequestStatus::NeedsAttention,
-                MaintenanceRequestStatus::RolledBack,
-            )
-            .unwrap();
+        transition(&mut store, "request-b", Prepared, NeedsAttention).unwrap();
+        transition(&mut store, "request-b", NeedsAttention, RolledBack).unwrap();
         assert!(matches!(
-            store.transition_maintenance_request(
-                "missing",
-                MaintenanceRequestStatus::Prepared,
-                MaintenanceRequestStatus::Applying
-            ),
+            transition(&mut store, "missing", Prepared, Applying),
             Err(MaintenanceStoreError::NotFound)
         ));
     }
@@ -760,41 +722,17 @@ mod maintenance_request_tests {
     #[test]
     fn unfinished_maintenance_requests_exclude_terminal_states() {
         let temp = tempfile::tempdir().unwrap();
-        let mut store = WorkspaceDatabase::open(&fixture(&temp)).unwrap();
+        let mut store = WorkspaceDatabase::open(&app_paths(&temp)).unwrap();
         begin_run(&mut store);
         for id in ["request-a", "request-b", "request-c"] {
             store
-                .register_maintenance_request(&request(id, MaintenanceRequestStatus::Prepared))
+                .register_maintenance_request(&request(id, Prepared))
                 .unwrap();
         }
-        store
-            .transition_maintenance_request(
-                "request-a",
-                MaintenanceRequestStatus::Prepared,
-                MaintenanceRequestStatus::Applying,
-            )
-            .unwrap();
-        store
-            .transition_maintenance_request(
-                "request-a",
-                MaintenanceRequestStatus::Applying,
-                MaintenanceRequestStatus::Applied,
-            )
-            .unwrap();
-        store
-            .transition_maintenance_request(
-                "request-b",
-                MaintenanceRequestStatus::Prepared,
-                MaintenanceRequestStatus::Applying,
-            )
-            .unwrap();
-        store
-            .transition_maintenance_request(
-                "request-c",
-                MaintenanceRequestStatus::Prepared,
-                MaintenanceRequestStatus::RolledBack,
-            )
-            .unwrap();
+        transition(&mut store, "request-a", Prepared, Applying).unwrap();
+        transition(&mut store, "request-a", Applying, Applied).unwrap();
+        transition(&mut store, "request-b", Prepared, Applying).unwrap();
+        transition(&mut store, "request-c", Prepared, RolledBack).unwrap();
 
         let unfinished = store.unfinished_maintenance_requests().unwrap();
         assert_eq!(
@@ -809,56 +747,26 @@ mod maintenance_request_tests {
     #[test]
     fn cleanup_pending_states_are_nonterminal_and_transition_explicitly() {
         let temp = tempfile::tempdir().unwrap();
-        let mut store = WorkspaceDatabase::open(&fixture(&temp)).unwrap();
+        let mut store = WorkspaceDatabase::open(&app_paths(&temp)).unwrap();
         begin_run(&mut store);
         store
-            .register_maintenance_request(&request("request-a", MaintenanceRequestStatus::Prepared))
+            .register_maintenance_request(&request("request-a", Prepared))
             .unwrap();
         store
-            .register_maintenance_request(&request("request-b", MaintenanceRequestStatus::Prepared))
+            .register_maintenance_request(&request("request-b", Prepared))
             .unwrap();
-        store
-            .transition_maintenance_request(
-                "request-a",
-                MaintenanceRequestStatus::Prepared,
-                MaintenanceRequestStatus::Applying,
-            )
-            .unwrap();
-        store
-            .transition_maintenance_request(
-                "request-a",
-                MaintenanceRequestStatus::Applying,
-                MaintenanceRequestStatus::Applied,
-            )
-            .unwrap();
-        store
-            .transition_maintenance_request(
-                "request-a",
-                MaintenanceRequestStatus::Applied,
-                MaintenanceRequestStatus::CleanupPendingApplied,
-            )
-            .unwrap();
-        store
-            .transition_maintenance_request(
-                "request-b",
-                MaintenanceRequestStatus::Prepared,
-                MaintenanceRequestStatus::Applying,
-            )
-            .unwrap();
-        store
-            .transition_maintenance_request(
-                "request-b",
-                MaintenanceRequestStatus::Applying,
-                MaintenanceRequestStatus::RolledBack,
-            )
-            .unwrap();
-        store
-            .transition_maintenance_request(
-                "request-b",
-                MaintenanceRequestStatus::RolledBack,
-                MaintenanceRequestStatus::CleanupPendingRolledBack,
-            )
-            .unwrap();
+        transition(&mut store, "request-a", Prepared, Applying).unwrap();
+        transition(&mut store, "request-a", Applying, Applied).unwrap();
+        transition(&mut store, "request-a", Applied, CleanupPendingApplied).unwrap();
+        transition(&mut store, "request-b", Prepared, Applying).unwrap();
+        transition(&mut store, "request-b", Applying, RolledBack).unwrap();
+        transition(
+            &mut store,
+            "request-b",
+            RolledBack,
+            CleanupPendingRolledBack,
+        )
+        .unwrap();
 
         let unfinished = store.unfinished_maintenance_requests().unwrap();
         assert_eq!(
@@ -869,27 +777,17 @@ mod maintenance_request_tests {
             ["request-a", "request-b"],
             "清理待重试必须进入未完成枚举"
         );
-        store
-            .transition_maintenance_request(
-                "request-a",
-                MaintenanceRequestStatus::CleanupPendingApplied,
-                MaintenanceRequestStatus::Applied,
-            )
-            .unwrap();
-        store
-            .transition_maintenance_request(
-                "request-b",
-                MaintenanceRequestStatus::CleanupPendingRolledBack,
-                MaintenanceRequestStatus::RolledBack,
-            )
-            .unwrap();
+        transition(&mut store, "request-a", CleanupPendingApplied, Applied).unwrap();
+        transition(
+            &mut store,
+            "request-b",
+            CleanupPendingRolledBack,
+            RolledBack,
+        )
+        .unwrap();
         assert!(store.unfinished_maintenance_requests().unwrap().is_empty());
         assert!(matches!(
-            store.transition_maintenance_request(
-                "request-a",
-                MaintenanceRequestStatus::Applied,
-                MaintenanceRequestStatus::Applying
-            ),
+            transition(&mut store, "request-a", Applied, Applying),
             Err(MaintenanceStoreError::Conflict)
         ));
     }
@@ -897,7 +795,7 @@ mod maintenance_request_tests {
     #[test]
     fn recovery_points_are_scoped_to_their_request_and_cleared_explicitly() {
         let temp = tempfile::tempdir().unwrap();
-        let mut store = WorkspaceDatabase::open(&fixture(&temp)).unwrap();
+        let mut store = WorkspaceDatabase::open(&app_paths(&temp)).unwrap();
         begin_run(&mut store);
         store
             .record_recovery_point(&recovery_point("themes/b.json"))
@@ -925,7 +823,7 @@ mod maintenance_request_tests {
     #[test]
     fn corrupt_request_rows_block_instead_of_guessing() {
         let temp = tempfile::tempdir().unwrap();
-        let mut store = WorkspaceDatabase::open(&fixture(&temp)).unwrap();
+        let mut store = WorkspaceDatabase::open(&app_paths(&temp)).unwrap();
         begin_run(&mut store);
         store
             .database
@@ -952,12 +850,13 @@ mod maintenance_request_tests {
 mod maintenance_epoch_binding_tests {
     use super::*;
     use crate::persistence::metadata::RunMarker;
-    use slterm_path::AppPaths;
+    use crate::persistence::test_support::app_paths;
+    use MaintenanceRequestStatus::*;
 
     #[test]
     fn complete_apply_rejects_request_epoch_mismatch() {
         let temp = tempfile::tempdir().unwrap();
-        let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
+        let paths = app_paths(&temp);
         let mut store = WorkspaceDatabase::open(&paths).unwrap();
         store
             .begin_run(
@@ -972,18 +871,14 @@ mod maintenance_epoch_binding_tests {
         let request = MaintenanceRequest {
             request_id: "request-old".into(),
             kind: "backup.restore".into(),
-            status: MaintenanceRequestStatus::Prepared,
+            status: Prepared,
             staged_fingerprint: [1; 32],
             store_epoch: "epoch-current".into(),
             staged_path: "maintenance/staged.restore".into(),
         };
         store.register_maintenance_request(&request).unwrap();
         store
-            .transition_maintenance_request(
-                "request-old",
-                MaintenanceRequestStatus::Prepared,
-                MaintenanceRequestStatus::Applying,
-            )
+            .transition_maintenance_request("request-old", Prepared, Applying)
             .unwrap();
         store
             .database
@@ -1012,7 +907,7 @@ mod maintenance_epoch_binding_tests {
                 .unwrap()
                 .unwrap()
                 .status,
-            MaintenanceRequestStatus::Applying
+            Applying
         );
     }
 }

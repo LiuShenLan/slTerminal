@@ -20,11 +20,95 @@ fn raw_envelope(key: &ViewKey, state: &str) -> String {
     )
 }
 
+fn view_key(side_view_id: SideViewId) -> ViewKey {
+    ViewKey::SideView { side_view_id }
+}
+
+fn nav_key() -> ViewKey {
+    view_key(SideViewId::Nav)
+}
+
+fn seed_view_state(paths: &AppPaths, key: &ViewKey, state: &ViewState) {
+    let mut store = WorkspaceDatabase::open(paths).unwrap();
+    store.save_view_state(key, state).unwrap();
+}
+
+fn overwrite_view_state(paths: &AppPaths, key: &ViewKey, state_json: &str) {
+    let raw = raw_envelope(key, state_json);
+    rusqlite::Connection::open(paths.workspace_db_path())
+        .unwrap()
+        .execute(
+            "UPDATE view_states SET state_json = ?1 WHERE scope = 'application'",
+            [&raw],
+        )
+        .unwrap();
+}
+
+fn side_view(persistence: &AppRootPersistence, side_view_id: SideViewId) -> SideView {
+    SideView::with_persistence(
+        side_view_id,
+        Rc::clone(&persistence.cache),
+        Arc::clone(&persistence.registry),
+        persistence.writer.clone(),
+        Rc::clone(&persistence.write_barriers),
+        Rc::clone(&persistence.pending_final_states),
+    )
+}
+
+fn resettable_side_view(persistence: &AppRootPersistence, side_view_id: SideViewId) -> SideView {
+    SideView::with_persistence_and_resets(
+        side_view_id,
+        Rc::clone(&persistence.cache),
+        Arc::clone(&persistence.registry),
+        persistence.writer.clone(),
+        Rc::clone(&persistence.write_barriers),
+        Rc::clone(&persistence.pending_final_states),
+        Rc::clone(&persistence.reset_side_views),
+    )
+}
+
+fn start_writer(paths: &AppPaths) -> (WorkspaceWriter, WorkspaceWriterClient) {
+    let writer = WorkspaceWriter::start(paths.clone()).unwrap();
+    let client = writer.client();
+    (writer, client)
+}
+
+fn block_sidebar_queue(
+    paths: &AppPaths,
+    client: &WorkspaceWriterClient,
+    queued: &SidebarState,
+) -> rusqlite::Connection {
+    let fault = rusqlite::Connection::open(paths.workspace_db_path()).unwrap();
+    fault.execute_batch("BEGIN EXCLUSIVE").unwrap();
+    client.save_sidebar_state(queued).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(600));
+    for _ in 0..64 {
+        client.save_sidebar_state(queued).unwrap();
+    }
+    fault
+}
+
+fn block_view_state_queue(
+    paths: &AppPaths,
+    client: &WorkspaceWriterClient,
+    key: &ViewKey,
+    state: impl Fn(f64) -> ViewState,
+) -> rusqlite::Connection {
+    let fault = rusqlite::Connection::open(paths.workspace_db_path()).unwrap();
+    fault.execute_batch("BEGIN EXCLUSIVE").unwrap();
+    client.save_view_state(key, &state(1.0)).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(600));
+    for scroll in 2..66 {
+        client
+            .save_view_state(key, &state(f64::from(scroll)))
+            .unwrap();
+    }
+    fault
+}
+
 fn persisted_nav(registry: &ViewStateRegistry) -> ViewState {
     ViewState::new(
-        &ViewKey::SideView {
-            side_view_id: SideViewId::Nav,
-        },
+        &nav_key(),
         json!({"projects": [], "scroll": 42.0}),
         registry,
     )
@@ -46,14 +130,7 @@ fn side_view_explicit_edit_clears_write_barrier_and_persists() {
         .write_barriers
         .borrow_mut()
         .insert(SideViewId::Explorer);
-    let mut view = SideView::with_persistence(
-        SideViewId::Explorer,
-        Rc::clone(&persistence.cache),
-        Arc::clone(&persistence.registry),
-        Some(writer.client()),
-        Rc::clone(&persistence.write_barriers),
-        Rc::clone(&persistence.pending_final_states),
-    );
+    let mut view = side_view(&persistence, SideViewId::Explorer);
     let project = ProjectId::from_str("018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0e2a").unwrap();
 
     view.edit_state(|state| {
@@ -73,9 +150,7 @@ fn side_view_explicit_edit_clears_write_barrier_and_persists() {
     );
     writer.flush().unwrap();
     let store = WorkspaceDatabase::open(&paths).unwrap();
-    let key = ViewKey::SideView {
-        side_view_id: SideViewId::Explorer,
-    };
+    let key = view_key(SideViewId::Explorer);
     let stored = store
         .view_state(&key, &persistence.registry)
         .unwrap()
@@ -94,29 +169,12 @@ fn side_view_repair_is_queued_and_next_load_does_not_repair() {
     let paths = paths(&temp);
     let registry = workspace_view_state_registry();
     let persisted = persisted_nav(&registry);
-    let mut store = WorkspaceDatabase::open(&paths).unwrap();
-    store
-        .save_view_state(
-            &ViewKey::SideView {
-                side_view_id: SideViewId::Nav,
-            },
-            &persisted,
-        )
-        .unwrap();
-    drop(store);
-    let raw = raw_envelope(
-        &ViewKey::SideView {
-            side_view_id: SideViewId::Nav,
-        },
+    seed_view_state(&paths, &nav_key(), &persisted);
+    overwrite_view_state(
+        &paths,
+        &nav_key(),
         r#"{"projects":[],"scroll":42.0,"future":true}"#,
     );
-    rusqlite::Connection::open(paths.workspace_db_path())
-        .unwrap()
-        .execute(
-            "UPDATE view_states SET state_json = ?1 WHERE scope = 'application'",
-            [&raw],
-        )
-        .unwrap();
     let writer = WorkspaceWriter::start(paths.clone()).unwrap();
 
     let persistence = AppRootPersistence::load(&paths, Some(writer.client()));
@@ -133,12 +191,7 @@ fn side_view_repair_is_queued_and_next_load_does_not_repair() {
     assert_eq!(nav.scroll(), 42.0);
     let stored = WorkspaceDatabase::open(&paths)
         .unwrap()
-        .view_state(
-            &ViewKey::SideView {
-                side_view_id: SideViewId::Nav,
-            },
-            &reloaded.registry,
-        )
+        .view_state(&nav_key(), &reloaded.registry)
         .unwrap()
         .unwrap();
     assert_eq!(stored.revision, 1, "修复提交必须推进 revision");
@@ -151,9 +204,7 @@ fn project_cleanup_with_write_barrier_drops_stale_final_partition() {
     let project_a = ProjectId::from_str("018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0e2a").unwrap();
     let project_b = ProjectId::from_str("018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0e2b").unwrap();
     let state = ViewState::new(
-        &ViewKey::SideView {
-            side_view_id: SideViewId::Nav,
-        },
+        &nav_key(),
         json!({
             "projects": [
                 {"project_id": project_a.to_string(), "expanded": true},
@@ -232,16 +283,7 @@ fn side_view_load_restores_existing_private_state() {
     let paths = paths(&temp);
     let registry = workspace_view_state_registry();
     let persisted = persisted_nav(&registry);
-    let mut store = WorkspaceDatabase::open(&paths).unwrap();
-    store
-        .save_view_state(
-            &ViewKey::SideView {
-                side_view_id: SideViewId::Nav,
-            },
-            &persisted,
-        )
-        .unwrap();
-    drop(store);
+    seed_view_state(&paths, &nav_key(), &persisted);
 
     let persistence = AppRootPersistence::load(&paths, None);
     let restored = persistence.cache.borrow()[&SideViewId::Nav]
@@ -263,16 +305,7 @@ fn side_view_load_marks_corrupt_state_write_barrier() {
     let paths = paths(&temp);
     let registry = workspace_view_state_registry();
     let persisted = persisted_nav(&registry);
-    let mut store = WorkspaceDatabase::open(&paths).unwrap();
-    store
-        .save_view_state(
-            &ViewKey::SideView {
-                side_view_id: SideViewId::Nav,
-            },
-            &persisted,
-        )
-        .unwrap();
-    drop(store);
+    seed_view_state(&paths, &nav_key(), &persisted);
     let connection = rusqlite::Connection::open(paths.workspace_db_path()).unwrap();
     connection
         .execute("UPDATE view_states SET state_json = 'corrupt'", [])
@@ -302,29 +335,12 @@ fn side_view_load_repairs_minimum_state_without_write_barrier() {
     let paths = paths(&temp);
     let registry = workspace_view_state_registry();
     let persisted = persisted_nav(&registry);
-    let mut store = WorkspaceDatabase::open(&paths).unwrap();
-    store
-        .save_view_state(
-            &ViewKey::SideView {
-                side_view_id: SideViewId::Nav,
-            },
-            &persisted,
-        )
-        .unwrap();
-    drop(store);
-    let repaired = raw_envelope(
-        &ViewKey::SideView {
-            side_view_id: SideViewId::Nav,
-        },
+    seed_view_state(&paths, &nav_key(), &persisted);
+    overwrite_view_state(
+        &paths,
+        &nav_key(),
         r#"{"projects":[],"scroll":42.0,"future":true}"#,
     );
-    rusqlite::Connection::open(paths.workspace_db_path())
-        .unwrap()
-        .execute(
-            "UPDATE view_states SET state_json = ?1 WHERE scope = 'application'",
-            [&repaired],
-        )
-        .unwrap();
 
     let persistence = AppRootPersistence::load(&paths, None);
 
@@ -349,15 +365,11 @@ fn agent_files_outdated_state_resets_without_damage_barrier() {
     let temp = tempfile::tempdir().unwrap();
     let paths = paths(&temp);
     let registry = workspace_view_state_registry();
-    let key = ViewKey::SideView {
-        side_view_id: SideViewId::AgentFiles,
-    };
+    let key = view_key(SideViewId::AgentFiles);
     let current = SideViewState::new(SideViewId::AgentFiles)
         .to_view_state(&registry)
         .unwrap();
-    let mut store = WorkspaceDatabase::open(&paths).unwrap();
-    store.save_view_state(&key, &current).unwrap();
-    drop(store);
+    seed_view_state(&paths, &key, &current);
     let connection = rusqlite::Connection::open(paths.workspace_db_path()).unwrap();
     connection
         .execute(
@@ -513,16 +525,8 @@ fn sidebar_recovery_never_rewrites_without_edit() {
 fn sidebar_queue_full_edit_is_submitted_at_shutdown() {
     let temp = tempfile::tempdir().unwrap();
     let paths = paths(&temp);
-    let writer = WorkspaceWriter::start(paths.clone()).unwrap();
-    let client = writer.client();
-    let fault = rusqlite::Connection::open(paths.workspace_db_path()).unwrap();
-    fault.execute_batch("BEGIN EXCLUSIVE").unwrap();
-    let queued = SidebarState::default();
-    client.save_sidebar_state(&queued).unwrap();
-    std::thread::sleep(std::time::Duration::from_millis(600));
-    for _ in 0..64 {
-        client.save_sidebar_state(&queued).unwrap();
-    }
+    let (writer, client) = start_writer(&paths);
+    let fault = block_sidebar_queue(&paths, &client, &SidebarState::default());
 
     let mut persistence = AppRootPersistence::empty(Some(client));
     let mut latest = persistence.take_sidebar_state();
@@ -543,16 +547,8 @@ fn sidebar_queue_full_edit_is_submitted_at_shutdown() {
 fn sidebar_successful_edit_supersedes_deferred_final_state() {
     let temp = tempfile::tempdir().unwrap();
     let paths = paths(&temp);
-    let writer = WorkspaceWriter::start(paths.clone()).unwrap();
-    let client = writer.client();
-    let fault = rusqlite::Connection::open(paths.workspace_db_path()).unwrap();
-    fault.execute_batch("BEGIN EXCLUSIVE").unwrap();
-    let queued = SidebarState::default();
-    client.save_sidebar_state(&queued).unwrap();
-    std::thread::sleep(std::time::Duration::from_millis(600));
-    for _ in 0..64 {
-        client.save_sidebar_state(&queued).unwrap();
-    }
+    let (writer, client) = start_writer(&paths);
+    let fault = block_sidebar_queue(&paths, &client, &SidebarState::default());
 
     let mut persistence = AppRootPersistence::empty(Some(client));
     let mut rejected = persistence.take_sidebar_state();
@@ -580,33 +576,15 @@ fn side_view_queue_full_close_is_submitted_at_shutdown() {
     let temp = tempfile::tempdir().unwrap();
     let paths = paths(&temp);
     let registry = workspace_view_state_registry();
-    let key = ViewKey::SideView {
-        side_view_id: SideViewId::Nav,
-    };
+    let key = nav_key();
     let state = |scroll| {
         ViewState::new(&key, json!({"projects": [], "scroll": scroll}), &registry).unwrap()
     };
-    let writer = WorkspaceWriter::start(paths.clone()).unwrap();
-    let client = writer.client();
-    let fault = rusqlite::Connection::open(paths.workspace_db_path()).unwrap();
-    fault.execute_batch("BEGIN EXCLUSIVE").unwrap();
-    client.save_view_state(&key, &state(1.0)).unwrap();
-    std::thread::sleep(std::time::Duration::from_millis(600));
-    for scroll in 2..66 {
-        client
-            .save_view_state(&key, &state(f64::from(scroll)))
-            .unwrap();
-    }
+    let (writer, client) = start_writer(&paths);
+    let fault = block_view_state_queue(&paths, &client, &key, state);
 
     let persistence = AppRootPersistence::empty(Some(client));
-    let mut view = SideView::with_persistence(
-        SideViewId::Nav,
-        Rc::clone(&persistence.cache),
-        Arc::clone(&persistence.registry),
-        persistence.writer.clone(),
-        Rc::clone(&persistence.write_barriers),
-        Rc::clone(&persistence.pending_final_states),
-    );
+    let mut view = side_view(&persistence, SideViewId::Nav);
     view.state = SideViewState::from_view_state(SideViewId::Nav, state(99.0)).unwrap();
     view.checkpoint();
     drop(view);
@@ -625,47 +603,22 @@ fn side_view_successful_reopen_supersedes_deferred_final_state() {
     let temp = tempfile::tempdir().unwrap();
     let paths = paths(&temp);
     let registry = workspace_view_state_registry();
-    let key = ViewKey::SideView {
-        side_view_id: SideViewId::Nav,
-    };
+    let key = nav_key();
     let state = |scroll| {
         ViewState::new(&key, json!({"projects": [], "scroll": scroll}), &registry).unwrap()
     };
-    let writer = WorkspaceWriter::start(paths.clone()).unwrap();
-    let client = writer.client();
-    let fault = rusqlite::Connection::open(paths.workspace_db_path()).unwrap();
-    fault.execute_batch("BEGIN EXCLUSIVE").unwrap();
-    client.save_view_state(&key, &state(1.0)).unwrap();
-    std::thread::sleep(std::time::Duration::from_millis(600));
-    for scroll in 2..66 {
-        client
-            .save_view_state(&key, &state(f64::from(scroll)))
-            .unwrap();
-    }
+    let (writer, client) = start_writer(&paths);
+    let fault = block_view_state_queue(&paths, &client, &key, state);
 
     let persistence = AppRootPersistence::empty(Some(client));
-    let mut first = SideView::with_persistence(
-        SideViewId::Nav,
-        Rc::clone(&persistence.cache),
-        Arc::clone(&persistence.registry),
-        persistence.writer.clone(),
-        Rc::clone(&persistence.write_barriers),
-        Rc::clone(&persistence.pending_final_states),
-    );
+    let mut first = side_view(&persistence, SideViewId::Nav);
     first.state = SideViewState::from_view_state(SideViewId::Nav, state(99.0)).unwrap();
     first.checkpoint();
     drop(first);
     fault.execute_batch("ROLLBACK").unwrap();
     writer.flush().unwrap();
 
-    let mut reopened = SideView::with_persistence(
-        SideViewId::Nav,
-        Rc::clone(&persistence.cache),
-        Arc::clone(&persistence.registry),
-        persistence.writer.clone(),
-        Rc::clone(&persistence.write_barriers),
-        Rc::clone(&persistence.pending_final_states),
-    );
+    let mut reopened = side_view(&persistence, SideViewId::Nav);
     reopened.state = SideViewState::from_view_state(SideViewId::Nav, state(123.0)).unwrap();
     reopened.checkpoint();
     drop(reopened);
@@ -700,9 +653,7 @@ fn side_view_drop_saves_and_reopen_restores_persistent_state() {
     );
     assert_eq!(first.view_state().unwrap(), persisted);
     let updated = ViewState::new(
-        &ViewKey::SideView {
-            side_view_id: SideViewId::Nav,
-        },
+        &nav_key(),
         json!({"projects": [], "scroll": 84.0}),
         &registry,
     )
@@ -713,12 +664,7 @@ fn side_view_drop_saves_and_reopen_restores_persistent_state() {
 
     let observer = WorkspaceDatabase::open(&paths).unwrap();
     let stored = observer
-        .view_state(
-            &ViewKey::SideView {
-                side_view_id: SideViewId::Nav,
-            },
-            &registry,
-        )
+        .view_state(&nav_key(), &registry)
         .unwrap()
         .expect("实体析构必须经 writer 保存 ViewState");
     assert_eq!(stored.state, updated);
@@ -743,16 +689,7 @@ fn side_view_recovery_barrier_prevents_default_state_overwrite() {
     let paths = paths(&temp);
     let registry = workspace_view_state_registry();
     let persisted = persisted_nav(&registry);
-    let mut store = WorkspaceDatabase::open(&paths).unwrap();
-    store
-        .save_view_state(
-            &ViewKey::SideView {
-                side_view_id: SideViewId::Nav,
-            },
-            &persisted,
-        )
-        .unwrap();
-    drop(store);
+    seed_view_state(&paths, &nav_key(), &persisted);
     let cache = Rc::new(RefCell::new(BTreeMap::new()));
     let writer = WorkspaceWriter::start(paths.clone()).unwrap();
     let view = SideView::with_persistence(
@@ -769,12 +706,7 @@ fn side_view_recovery_barrier_prevents_default_state_overwrite() {
 
     let observer = WorkspaceDatabase::open(&paths).unwrap();
     let stored = observer
-        .view_state(
-            &ViewKey::SideView {
-                side_view_id: SideViewId::Nav,
-            },
-            &registry,
-        )
+        .view_state(&nav_key(), &registry)
         .unwrap()
         .expect("原有有效记录必须保留");
     assert_eq!(stored.state, persisted);
@@ -787,23 +719,15 @@ fn side_view_repair_submit_failure_counts_as_damaged_with_barrier() {
     let temp = tempfile::tempdir().unwrap();
     let paths = paths(&temp);
     let registry = workspace_view_state_registry();
-    let key = ViewKey::SideView {
-        side_view_id: SideViewId::Nav,
-    };
+    let key = nav_key();
     let persisted = persisted_nav(&registry);
-    let mut store = WorkspaceDatabase::open(&paths).unwrap();
-    store.save_view_state(&key, &persisted).unwrap();
-    drop(store);
-    let raw = raw_envelope(&key, r#"{"projects":[],"scroll":42.0,"future":true}"#);
-    rusqlite::Connection::open(paths.workspace_db_path())
-        .unwrap()
-        .execute(
-            "UPDATE view_states SET state_json = ?1 WHERE scope = 'application'",
-            [&raw],
-        )
-        .unwrap();
-    let writer = WorkspaceWriter::start(paths.clone()).unwrap();
-    let client = writer.client();
+    seed_view_state(&paths, &key, &persisted);
+    overwrite_view_state(
+        &paths,
+        &key,
+        r#"{"projects":[],"scroll":42.0,"future":true}"#,
+    );
+    let (writer, client) = start_writer(&paths);
     writer.shutdown_discard().unwrap();
     let persistence = AppRootPersistence::load(&paths, Some(client));
     assert_eq!(
@@ -828,35 +752,19 @@ fn reset_damaged_view_state_suppresses_stale_resurrection_until_explicit_edit() 
     let temp = tempfile::tempdir().unwrap();
     let paths = paths(&temp);
     let registry = workspace_view_state_registry();
-    let key = ViewKey::SideView {
-        side_view_id: SideViewId::Nav,
-    };
+    let key = nav_key();
     let persisted = persisted_nav(&registry);
-    let mut store = WorkspaceDatabase::open(&paths).unwrap();
-    store.save_view_state(&key, &persisted).unwrap();
-    drop(store);
-    let raw = raw_envelope(&key, r#"{"projects":[],"scroll":42.0,"future":true}"#);
-    rusqlite::Connection::open(paths.workspace_db_path())
-        .unwrap()
-        .execute(
-            "UPDATE view_states SET state_json = ?1 WHERE scope = 'application'",
-            [&raw],
-        )
-        .unwrap();
-    let writer = WorkspaceWriter::start(paths.clone()).unwrap();
-    let client = writer.client();
+    seed_view_state(&paths, &key, &persisted);
+    overwrite_view_state(
+        &paths,
+        &key,
+        r#"{"projects":[],"scroll":42.0,"future":true}"#,
+    );
+    let (writer, client) = start_writer(&paths);
     let persistence = AppRootPersistence::load(&paths, Some(client.clone()));
     assert_eq!(persistence.repaired_side_view_count(), 1);
     assert!(persistence.cache.borrow().contains_key(&SideViewId::Nav));
-    let mut stale = SideView::with_persistence_and_resets(
-        SideViewId::Nav,
-        Rc::clone(&persistence.cache),
-        Arc::clone(&persistence.registry),
-        Some(client.clone()),
-        Rc::clone(&persistence.write_barriers),
-        Rc::clone(&persistence.pending_final_states),
-        Rc::clone(&persistence.reset_side_views),
-    );
+    let mut stale = resettable_side_view(&persistence, SideViewId::Nav);
     persistence
         .pending_final_states
         .borrow_mut()
@@ -895,15 +803,7 @@ fn reset_damaged_view_state_suppresses_stale_resurrection_until_explicit_edit() 
     );
 
     // 新的显式编辑才允许重新创建记录。
-    let mut fresh = SideView::with_persistence_and_resets(
-        SideViewId::Nav,
-        Rc::clone(&persistence.cache),
-        Arc::clone(&persistence.registry),
-        Some(client),
-        Rc::clone(&persistence.write_barriers),
-        Rc::clone(&persistence.pending_final_states),
-        Rc::clone(&persistence.reset_side_views),
-    );
+    let mut fresh = resettable_side_view(&persistence, SideViewId::Nav);
     fresh
         .edit_state(|state| {
             if let SideViewState::Nav(nav) = state {

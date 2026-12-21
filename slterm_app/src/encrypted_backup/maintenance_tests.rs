@@ -7,6 +7,9 @@ use tempfile::TempDir;
 use super::super::recovery::{OriginalFile, RestoreTarget, write_point};
 use super::super::{BackupArchive, BackupCategory, BackupEntry, BackupManifest, BackupSelection};
 use super::{BACKUP_RESTORE_KIND, BackupRestoreRecoverer, stage_restore, write_backup_entry};
+use crate::encrypted_backup::test_support::{
+    archive, assert_current_user_only, create_junction, selection,
+};
 use crate::persistence::journal::{JournalError, JournalRegistration, JournalStepRegistration};
 use crate::persistence::maintenance_request::{
     MaintenanceRequestStatus, RecoveryPointRecord, RecoveryPointStatus,
@@ -16,7 +19,9 @@ use crate::persistence::startup::{
     JournalRecovererRegistry, MaintenanceError, MaintenanceOutcome, MaintenanceRequestRecoverer,
     MaintenanceRequestRecovererRegistry, MaintenanceRunner,
 };
+use crate::persistence::test_support::{inject_abort_trigger, project_snapshot_of};
 use crate::persistence::workspace::WorkspaceDatabase;
+use MaintenanceRequestStatus::*;
 use slterm_workspace::ViewStateRegistry;
 use std::sync::Arc;
 
@@ -25,17 +30,7 @@ const OLD_SETTINGS: &[u8] = br#"{"appearance":{"theme":"Linear"}}"#;
 const NEW_SETTINGS: &[u8] = br#"{"appearance":{"theme":"Nord"}}"#;
 
 fn fixture(temp: &TempDir) -> AppPaths {
-    AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap()
-}
-
-fn assert_current_user_only(path: &std::path::Path) {
-    let dacl = crate::atomic_file::dacl_sddl(path).expect("读取 DACL");
-    let (control, aces) = dacl.split_once('(').expect("SDDL 必须包含 ACE");
-    assert!(matches!(control, "D:P" | "D:PAI"), "必须禁止继承: {dacl}");
-    assert!(
-        aces.starts_with("A;") && !aces.contains(")("),
-        "唯一显式 ACE: {dacl}"
-    );
+    crate::persistence::test_support::app_paths(temp)
 }
 
 fn begin_run(store: &mut WorkspaceDatabase) {
@@ -49,24 +44,6 @@ fn begin_run(store: &mut WorkspaceDatabase) {
             },
         )
         .unwrap();
-}
-
-fn archive() -> BackupArchive {
-    BackupArchive {
-        manifest: BackupManifest {
-            version: super::super::ARCHIVE_VERSION,
-            categories: vec![BackupCategory::Settings],
-        },
-        entries: vec![BackupEntry {
-            category: BackupCategory::Settings,
-            name: "settings.json".into(),
-            bytes: NEW_SETTINGS.to_vec().into(),
-        }],
-    }
-}
-
-fn selection() -> BackupSelection {
-    BackupSelection::from_categories([BackupCategory::Settings])
 }
 
 fn maintenance(
@@ -97,12 +74,12 @@ fn undo_request(
     point_id: &str,
 ) -> crate::persistence::maintenance_request::MaintenanceRequest {
     use sha2::Digest as _;
-    let packet = fs::read(paths.local_root().join(point_relative(point_id))).unwrap();
+    let packet = fs::read(recovery_point_file(paths, point_id)).unwrap();
     let epoch = store.metadata().unwrap().unwrap().store_epoch;
     let request = crate::persistence::maintenance_request::MaintenanceRequest {
         request_id: uuid::Uuid::now_v7().to_string(),
         kind: crate::encrypted_backup::undo::BACKUP_UNDO_KIND.to_owned(),
-        status: MaintenanceRequestStatus::Prepared,
+        status: Prepared,
         staged_fingerprint: Sha256::digest(&packet).into(),
         store_epoch: epoch,
         staged_path: point_relative(point_id),
@@ -119,11 +96,7 @@ fn applied_restore(
     crate::persistence::maintenance_request::MaintenanceRequest,
 ) {
     let (paths, mut store) = setup(temp);
-    let request = stage_restore(&mut store, &paths, &archive(), selection()).unwrap();
-    assert_eq!(
-        maintenance(&mut store, &paths).unwrap(),
-        MaintenanceOutcome::Ready
-    );
+    let request = stage_and_apply(&mut store, &paths, &archive(), selection());
     (paths, store, request)
 }
 
@@ -198,6 +171,99 @@ fn point_relative(request_id: &str) -> String {
     format!("backup-recovery/{request_id}.slterm-recovery")
 }
 
+fn recovery_point_file(paths: &AppPaths, request_id: &str) -> std::path::PathBuf {
+    paths.local_root().join(point_relative(request_id))
+}
+
+fn request_status(store: &WorkspaceDatabase, request_id: &str) -> MaintenanceRequestStatus {
+    store
+        .maintenance_request(request_id)
+        .unwrap()
+        .unwrap()
+        .status
+}
+
+fn has_recovery_points(store: &WorkspaceDatabase, request_id: &str) -> bool {
+    !store.recovery_points(request_id).unwrap().is_empty()
+}
+
+fn assert_no_recovery_points(store: &WorkspaceDatabase, request_id: &str) {
+    assert!(!has_recovery_points(store, request_id));
+}
+
+fn settings_theme(paths: &AppPaths) -> Option<String> {
+    let raw =
+        slterm_settings::RawSettings::from_json_bytes(&fs::read(paths.settings_path()).unwrap());
+    raw.value("theme").map(str::to_owned)
+}
+
+fn assert_ready(store: &mut WorkspaceDatabase, paths: &AppPaths) {
+    assert_eq!(
+        maintenance(store, paths).unwrap(),
+        MaintenanceOutcome::Ready
+    );
+}
+
+fn stage_and_apply(
+    store: &mut WorkspaceDatabase,
+    paths: &AppPaths,
+    archive: &BackupArchive,
+    selection: BackupSelection,
+) -> crate::persistence::maintenance_request::MaintenanceRequest {
+    let request = stage_restore(store, paths, archive, selection).unwrap();
+    assert_ready(store, paths);
+    request
+}
+
+fn transition_request(
+    store: &mut WorkspaceDatabase,
+    request_id: &str,
+    from: MaintenanceRequestStatus,
+    to: MaintenanceRequestStatus,
+) {
+    store
+        .transition_maintenance_request(request_id, from, to)
+        .unwrap();
+}
+
+fn assert_rolled_back(
+    store: &WorkspaceDatabase,
+    paths: &AppPaths,
+    request: &crate::persistence::maintenance_request::MaintenanceRequest,
+) {
+    assert_eq!(
+        fs::read(paths.settings_path()).unwrap(),
+        OLD_SETTINGS,
+        "已应用的设置必须回滚"
+    );
+    assert_eq!(request_status(store, &request.request_id), RolledBack);
+    assert_no_recovery_points(store, &request.request_id);
+    assert!(!recovery_point_file(paths, &request.request_id).exists());
+    assert!(!paths.local_root().join(&request.staged_path).exists());
+    assert_eq!(store.metadata().unwrap().unwrap().store_epoch, EPOCH);
+}
+
+fn assert_undo_audit(text: &str) {
+    let undo_lines = text
+        .lines()
+        .filter(|line| {
+            line.contains("operation=\"backup_restore_undo\"")
+                || line.contains("operation=backup_restore_undo")
+        })
+        .collect::<Vec<_>>();
+    assert!(!undo_lines.is_empty(), "撤回必须产生审计事件: {text}");
+    for line in undo_lines {
+        assert!(
+            line.contains("path=") && !line.contains("path=None"),
+            "{line}"
+        );
+        assert!(
+            line.contains("source=") && line.contains("result="),
+            "{line}"
+        );
+    }
+}
+
 fn seed_interrupted_apply(
     store: &mut WorkspaceDatabase,
     paths: &AppPaths,
@@ -217,13 +283,7 @@ fn seed_interrupted_apply(
             })
             .unwrap();
     }
-    store
-        .transition_maintenance_request(
-            request_id,
-            MaintenanceRequestStatus::Prepared,
-            MaintenanceRequestStatus::Applying,
-        )
-        .unwrap();
+    transition_request(store, request_id, Prepared, Applying);
 }
 
 /// 恢复设置时退休键被丢弃，只写当前登记字段。
@@ -250,24 +310,14 @@ fn staged_restore_is_applied_at_startup_and_rotates_store_epoch() {
     let temp = tempfile::tempdir().unwrap();
     let (paths, mut store) = setup(&temp);
     let request = stage_restore(&mut store, &paths, &archive(), selection()).unwrap();
-    assert_eq!(request.status, MaintenanceRequestStatus::Prepared);
+    assert_eq!(request.status, Prepared);
     assert!(paths.local_root().join(&request.staged_path).is_file());
 
-    assert_eq!(
-        maintenance(&mut store, &paths).unwrap(),
-        MaintenanceOutcome::Ready
-    );
+    assert_ready(&mut store, &paths);
     let restored =
         slterm_settings::RawSettings::from_json_bytes(&fs::read(paths.settings_path()).unwrap());
     assert_eq!(restored.value("theme"), Some("Nord"));
-    assert_eq!(
-        store
-            .maintenance_request(&request.request_id)
-            .unwrap()
-            .unwrap()
-            .status,
-        MaintenanceRequestStatus::Applied
-    );
+    assert_eq!(request_status(&store, &request.request_id), Applied);
     let points = store.recovery_points(&request.request_id).unwrap();
     assert_eq!(points.len(), 1, "恢复点必须保留为可撤回材料");
     assert!(points.iter().all(|point| {
@@ -276,10 +326,7 @@ fn staged_restore_is_applied_at_startup_and_rotates_store_epoch() {
     assert_ne!(store.metadata().unwrap().unwrap().store_epoch, EPOCH);
     assert!(!paths.local_root().join(&request.staged_path).exists());
     assert!(
-        paths
-            .local_root()
-            .join(point_relative(&request.request_id))
-            .exists(),
+        recovery_point_file(&paths, &request.request_id).exists(),
         "DPAPI 恢复点跨重启保留"
     );
 
@@ -313,11 +360,7 @@ fn settings_restore_merges_exported_values_and_preserves_local_fields() {
         br#"{"appearance":{"theme":"Linear","font_family":"LocalFont"},"handmade":{"note":"keep"}}"#,
     )
     .unwrap();
-    let request = stage_restore(&mut store, &paths, &archive(), selection()).unwrap();
-    assert_eq!(
-        maintenance(&mut store, &paths).unwrap(),
-        MaintenanceOutcome::Ready
-    );
+    let request = stage_and_apply(&mut store, &paths, &archive(), selection());
     let restored = fs::read_to_string(paths.settings_path()).unwrap();
     assert!(restored.contains("Nord"), "导出字段必须覆盖: {restored}");
     assert!(
@@ -328,14 +371,7 @@ fn settings_restore_merges_exported_values_and_preserves_local_fields() {
         restored.contains("handmade") && restored.contains("keep"),
         "未知命名空间必须原位保留: {restored}"
     );
-    assert_eq!(
-        store
-            .maintenance_request(&request.request_id)
-            .unwrap()
-            .unwrap()
-            .status,
-        MaintenanceRequestStatus::Applied
-    );
+    assert_eq!(request_status(&store, &request.request_id), Applied);
 }
 
 /// 设置条目超过设置写通道 1 MiB 上限时整单拒绝。
@@ -358,11 +394,7 @@ fn backup_restore_emits_audit_events_for_each_security_write() {
     let temp = tempfile::tempdir().unwrap();
     let (paths, mut store) = setup(&temp);
     let captured = crate::audit::test_support::capture_events();
-    let request = stage_restore(&mut store, &paths, &archive(), selection()).unwrap();
-    assert_eq!(
-        maintenance(&mut store, &paths).unwrap(),
-        MaintenanceOutcome::Ready
-    );
+    let request = stage_and_apply(&mut store, &paths, &archive(), selection());
     let text = captured.text();
     for operation in [
         "backup_restore_stage",
@@ -391,14 +423,7 @@ fn backup_restore_emits_audit_events_for_each_security_write() {
         assert!(line.contains("result="), "审计事件缺少 result: {line}");
     }
     assert!(!text.contains("Nord"), "审计不得携带设置内容: {text}");
-    assert_eq!(
-        store
-            .maintenance_request(&request.request_id)
-            .unwrap()
-            .unwrap()
-            .status,
-        MaintenanceRequestStatus::Applied
-    );
+    assert_eq!(request_status(&store, &request.request_id), Applied);
 }
 
 /// 撤销 owner 只允许未开始的 Prepared 请求。
@@ -419,13 +444,7 @@ fn discard_prepared_request_never_removes_started_material() {
     );
 
     let second = stage_restore(&mut store, &paths, &archive(), selection()).unwrap();
-    store
-        .transition_maintenance_request(
-            &second.request_id,
-            MaintenanceRequestStatus::Prepared,
-            MaintenanceRequestStatus::Applying,
-        )
-        .unwrap();
+    transition_request(&mut store, &second.request_id, Prepared, Applying);
     assert!(
         store
             .discard_prepared_maintenance_request(&second.request_id)
@@ -482,13 +501,7 @@ fn apply_completion_rotates_and_transitions_atomically() {
     let temp = tempfile::tempdir().unwrap();
     let (paths, mut store) = setup(&temp);
     let request = stage_restore(&mut store, &paths, &archive(), selection()).unwrap();
-    store
-        .transition_maintenance_request(
-            &request.request_id,
-            MaintenanceRequestStatus::Prepared,
-            MaintenanceRequestStatus::Applying,
-        )
-        .unwrap();
+    transition_request(&mut store, &request.request_id, Prepared, Applying);
     let before = store.metadata().unwrap().unwrap();
     assert!(
         store
@@ -507,12 +520,8 @@ fn apply_completion_rotates_and_transitions_atomically() {
         "失败不得轮换世代"
     );
     assert_eq!(
-        store
-            .maintenance_request(&request.request_id)
-            .unwrap()
-            .unwrap()
-            .status,
-        MaintenanceRequestStatus::Applying,
+        request_status(&store, &request.request_id),
+        Applying,
         "失败不得推进终态"
     );
 
@@ -528,14 +537,7 @@ fn apply_completion_rotates_and_transitions_atomically() {
         store.metadata().unwrap().unwrap().store_epoch,
         "epoch-after"
     );
-    assert_eq!(
-        store
-            .maintenance_request(&request.request_id)
-            .unwrap()
-            .unwrap()
-            .status,
-        MaintenanceRequestStatus::Applied
-    );
+    assert_eq!(request_status(&store, &request.request_id), Applied);
 }
 
 #[test]
@@ -555,32 +557,8 @@ fn interrupted_apply_is_rolled_back_on_restart() {
     // 中断现场：第一项已写为新内容。
     fs::write(paths.settings_path(), NEW_SETTINGS).unwrap();
 
-    assert_eq!(
-        maintenance(&mut store, &paths).unwrap(),
-        MaintenanceOutcome::Ready
-    );
-    assert_eq!(fs::read(paths.settings_path()).unwrap(), OLD_SETTINGS);
-    assert_eq!(
-        store
-            .maintenance_request(&request.request_id)
-            .unwrap()
-            .unwrap()
-            .status,
-        MaintenanceRequestStatus::RolledBack
-    );
-    assert!(
-        store
-            .recovery_points(&request.request_id)
-            .unwrap()
-            .is_empty()
-    );
-    assert!(
-        !paths
-            .local_root()
-            .join(point_relative(&request.request_id))
-            .exists()
-    );
-    assert!(!paths.local_root().join(&request.staged_path).exists());
+    assert_ready(&mut store, &paths);
+    assert_rolled_back(&store, &paths, &request);
     assert_eq!(store.metadata().unwrap().unwrap().store_epoch, EPOCH);
 }
 
@@ -595,28 +573,7 @@ fn apply_failure_rolls_back_in_process() {
     *super::MAINTENANCE_APPLY_FAILPOINT.lock().unwrap() = None;
 
     assert!(matches!(result, Err(MaintenanceError::Request(_))));
-    assert_eq!(fs::read(paths.settings_path()).unwrap(), OLD_SETTINGS);
-    assert_eq!(
-        store
-            .maintenance_request(&request.request_id)
-            .unwrap()
-            .unwrap()
-            .status,
-        MaintenanceRequestStatus::RolledBack
-    );
-    assert!(
-        store
-            .recovery_points(&request.request_id)
-            .unwrap()
-            .is_empty()
-    );
-    assert!(
-        !paths
-            .local_root()
-            .join(point_relative(&request.request_id))
-            .exists()
-    );
-    assert!(!paths.local_root().join(&request.staged_path).exists());
+    assert_rolled_back(&store, &paths, &request);
 }
 
 /// 恢复后指纹回写失败：已写入目标必须全量回滚，不留下半应用状态。
@@ -628,13 +585,14 @@ fn fingerprint_writeback_failure_rolls_back_all_writes() {
 
     // 用真实 SQLite 触发器注入回填失败，覆盖恢复点状态写入这一提交边界。
     let connection = rusqlite::Connection::open(paths.workspace_db_path()).unwrap();
-    connection
-        .execute_batch(
-            "CREATE TRIGGER fail_recovery_point_backfill \
-             BEFORE UPDATE ON recovery_points \
-             BEGIN SELECT RAISE(ABORT, 'injected backfill failure'); END;",
-        )
-        .unwrap();
+    inject_abort_trigger(
+        &connection,
+        "fail_recovery_point_backfill",
+        "UPDATE",
+        "recovery_points",
+        None,
+        "injected backfill failure",
+    );
     drop(connection);
 
     let error = match maintenance(&mut store, &paths) {
@@ -646,33 +604,7 @@ fn fingerprint_writeback_failure_rolls_back_all_writes() {
         "必须命中指纹回填分支: {}",
         error.detail()
     );
-    assert_eq!(
-        fs::read(paths.settings_path()).unwrap(),
-        OLD_SETTINGS,
-        "已应用的设置必须回滚"
-    );
-    assert_eq!(
-        store
-            .maintenance_request(&request.request_id)
-            .unwrap()
-            .unwrap()
-            .status,
-        MaintenanceRequestStatus::RolledBack
-    );
-    assert!(
-        store
-            .recovery_points(&request.request_id)
-            .unwrap()
-            .is_empty()
-    );
-    assert!(
-        !paths
-            .local_root()
-            .join(point_relative(&request.request_id))
-            .exists()
-    );
-    assert!(!paths.local_root().join(&request.staged_path).exists());
-    assert_eq!(store.metadata().unwrap().unwrap().store_epoch, EPOCH);
+    assert_rolled_back(&store, &paths, &request);
 }
 
 #[test]
@@ -711,14 +643,7 @@ fn tampered_staged_material_blocks_and_marks_needs_attention() {
 
     assert!(maintenance(&mut store, &paths).is_err());
     assert_eq!(fs::read(paths.settings_path()).unwrap(), OLD_SETTINGS);
-    assert_eq!(
-        store
-            .maintenance_request(&request.request_id)
-            .unwrap()
-            .unwrap()
-            .status,
-        MaintenanceRequestStatus::NeedsAttention
-    );
+    assert_eq!(request_status(&store, &request.request_id), NeedsAttention);
     assert!(staged.exists(), "待人工处理的材料必须保留");
 }
 
@@ -727,24 +652,11 @@ fn interrupted_apply_without_recovery_point_blocks() {
     let temp = tempfile::tempdir().unwrap();
     let (paths, mut store) = setup(&temp);
     let request = stage_restore(&mut store, &paths, &archive(), selection()).unwrap();
-    store
-        .transition_maintenance_request(
-            &request.request_id,
-            MaintenanceRequestStatus::Prepared,
-            MaintenanceRequestStatus::Applying,
-        )
-        .unwrap();
+    transition_request(&mut store, &request.request_id, Prepared, Applying);
 
     assert!(maintenance(&mut store, &paths).is_err());
     assert_eq!(fs::read(paths.settings_path()).unwrap(), OLD_SETTINGS);
-    assert_eq!(
-        store
-            .maintenance_request(&request.request_id)
-            .unwrap()
-            .unwrap()
-            .status,
-        MaintenanceRequestStatus::NeedsAttention
-    );
+    assert_eq!(request_status(&store, &request.request_id), NeedsAttention);
 }
 
 #[test]
@@ -755,12 +667,7 @@ fn maintenance_restore_leaves_credentials_and_unlisted_files_untouched() {
     let sessions = paths.local_root().join("sessions.db");
     fs::write(&credentials, b"placeholder").unwrap();
     fs::write(&sessions, b"placeholder").unwrap();
-    let request = stage_restore(&mut store, &paths, &archive(), selection()).unwrap();
-
-    assert_eq!(
-        maintenance(&mut store, &paths).unwrap(),
-        MaintenanceOutcome::Ready
-    );
+    let request = stage_and_apply(&mut store, &paths, &archive(), selection());
     assert_eq!(fs::read(&credentials).unwrap(), b"placeholder");
     assert_eq!(fs::read(&sessions).unwrap(), b"placeholder");
     assert!(
@@ -768,14 +675,7 @@ fn maintenance_restore_leaves_credentials_and_unlisted_files_untouched() {
             .unwrap()
             .contains("api_key")
     );
-    assert_eq!(
-        store
-            .maintenance_request(&request.request_id)
-            .unwrap()
-            .unwrap()
-            .status,
-        MaintenanceRequestStatus::Applied
-    );
+    assert_eq!(request_status(&store, &request.request_id), Applied);
 }
 /// 工作区类别经维护期写入同一快照通道，失败回滚恢复原投影。
 #[test]
@@ -810,11 +710,11 @@ fn staged_workspace_restore_replaces_projects_sidebar_and_geometry() {
         .unwrap();
     let request =
         stage_restore(&mut target, &target_paths, &archive, workspace_selection()).unwrap();
-    assert_eq!(request.status, MaintenanceRequestStatus::Prepared);
+    assert_eq!(request.status, Prepared);
 
     let outcome = maintenance(&mut target, &target_paths).unwrap();
     assert_eq!(outcome, MaintenanceOutcome::Ready);
-    let restored = target.load_project_snapshot().unwrap();
+    let restored = project_snapshot_of(&mut target);
     assert_eq!(
         restored.registry().projects()[0].display_name(),
         "from-backup"
@@ -831,7 +731,7 @@ fn staged_workspace_restore_replaces_projects_sidebar_and_geometry() {
             .unwrap()
             .unwrap()
             .status,
-        MaintenanceRequestStatus::Applied
+        Applied
     );
     let _ = source_paths;
 }
@@ -840,64 +740,23 @@ fn staged_workspace_restore_replaces_projects_sidebar_and_geometry() {
 fn staged_undo_restores_originals_and_removes_recovery_point() {
     let temp = tempfile::tempdir().unwrap();
     let (paths, mut store, restore_request) = applied_restore(&temp);
-    assert_eq!(
-        slterm_settings::RawSettings::from_json_bytes(&fs::read(paths.settings_path()).unwrap())
-            .value("theme"),
-        Some("Nord")
-    );
+    assert_eq!(settings_theme(&paths).as_deref(), Some("Nord"));
 
     let captured = crate::audit::test_support::capture_events();
     let undo = undo_request(&mut store, &paths, &restore_request.request_id);
+    assert_ready(&mut store, &paths);
+    assert_undo_audit(&captured.text());
     assert_eq!(
-        maintenance(&mut store, &paths).unwrap(),
-        MaintenanceOutcome::Ready
-    );
-    let text = captured.text();
-    let undo_lines = text
-        .lines()
-        .filter(|line| {
-            line.contains("operation=\"backup_restore_undo\"")
-                || line.contains("operation=backup_restore_undo")
-        })
-        .collect::<Vec<_>>();
-    assert!(!undo_lines.is_empty(), "撤回必须产生审计事件: {text}");
-    for line in undo_lines {
-        assert!(
-            line.contains("path=") && !line.contains("path=None"),
-            "{line}"
-        );
-        assert!(
-            line.contains("source=") && line.contains("result="),
-            "{line}"
-        );
-    }
-    assert_eq!(
-        slterm_settings::RawSettings::from_json_bytes(&fs::read(paths.settings_path()).unwrap())
-            .value("theme"),
+        settings_theme(&paths).as_deref(),
         Some("Linear"),
         "撤回必须回到恢复前设置"
     );
     assert!(
-        store
-            .recovery_points(&restore_request.request_id)
-            .unwrap()
-            .is_empty(),
+        !has_recovery_points(&store, &restore_request.request_id),
         "完整撤回后恢复点行必须清理"
     );
-    assert!(
-        !paths
-            .local_root()
-            .join(point_relative(&restore_request.request_id))
-            .exists()
-    );
-    assert_eq!(
-        store
-            .maintenance_request(&undo.request_id)
-            .unwrap()
-            .unwrap()
-            .status,
-        MaintenanceRequestStatus::RolledBack
-    );
+    assert!(!recovery_point_file(&paths, &restore_request.request_id).exists());
+    assert_eq!(request_status(&store, &undo.request_id), RolledBack);
 }
 
 /// 撤回遇到指纹变化：保留当前内容与恢复点，供再次撤回或诊断。
@@ -908,65 +767,17 @@ fn staged_undo_keeps_conflicting_target_and_recovery_point() {
     fs::write(paths.settings_path(), OLD_SETTINGS).unwrap();
     let captured = crate::audit::test_support::capture_events();
     let undo = undo_request(&mut store, &paths, &restore_request.request_id);
+    assert_ready(&mut store, &paths);
+    assert_undo_audit(&captured.text());
     assert_eq!(
-        maintenance(&mut store, &paths).unwrap(),
-        MaintenanceOutcome::Ready
-    );
-    let text = captured.text();
-    let undo_lines = text
-        .lines()
-        .filter(|line| {
-            line.contains("operation=\"backup_restore_undo\"")
-                || line.contains("operation=backup_restore_undo")
-        })
-        .collect::<Vec<_>>();
-    assert!(!undo_lines.is_empty(), "撤回必须产生审计事件: {text}");
-    for line in undo_lines {
-        assert!(
-            line.contains("path=") && !line.contains("path=None"),
-            "{line}"
-        );
-        assert!(
-            line.contains("source=") && line.contains("result="),
-            "{line}"
-        );
-    }
-    assert_eq!(
-        slterm_settings::RawSettings::from_json_bytes(&fs::read(paths.settings_path()).unwrap())
-            .value("theme"),
+        settings_theme(&paths).as_deref(),
         Some("Linear"),
         "冲突目标保留当前内容"
     );
     let points = store.recovery_points(&restore_request.request_id).unwrap();
     assert!(!points.is_empty(), "冲突时恢复点必须保留");
-    assert!(
-        paths
-            .local_root()
-            .join(point_relative(&restore_request.request_id))
-            .exists()
-    );
-    assert_eq!(
-        store
-            .maintenance_request(&undo.request_id)
-            .unwrap()
-            .unwrap()
-            .status,
-        MaintenanceRequestStatus::RolledBack
-    );
-}
-
-fn create_junction(link: &std::path::Path, target: &std::path::Path) {
-    let status = std::process::Command::new("cmd")
-        .args([
-            "/C",
-            "mklink",
-            "/J",
-            link.to_str().unwrap(),
-            target.to_str().unwrap(),
-        ])
-        .status()
-        .unwrap();
-    assert!(status.success(), "Windows 必须能创建临时目录 junction");
+    assert!(recovery_point_file(&paths, &restore_request.request_id).exists());
+    assert_eq!(request_status(&store, &undo.request_id), RolledBack);
 }
 
 /// 应用目标最终分量为 junction 时整单拒绝且不跟随写入。
@@ -983,14 +794,7 @@ fn apply_rejects_reparsed_final_target_without_writing() {
 
     assert!(maintenance(&mut store, &paths).is_err());
     assert_eq!(fs::read(outside.join("settings.json")).unwrap(), b"outside");
-    assert_eq!(
-        store
-            .maintenance_request(&request.request_id)
-            .unwrap()
-            .unwrap()
-            .status,
-        MaintenanceRequestStatus::Prepared
-    );
+    assert_eq!(request_status(&store, &request.request_id), Prepared);
 }
 
 /// 中断应用回滚遇到最终 junction：阻断为人工处理，不写穿外部目标。
@@ -1016,20 +820,8 @@ fn rollback_rejects_reparsed_final_target_without_writing() {
 
     assert!(maintenance(&mut store, &paths).is_err());
     assert_eq!(fs::read(outside.join("settings.json")).unwrap(), b"outside");
-    assert_eq!(
-        store
-            .maintenance_request(&request.request_id)
-            .unwrap()
-            .unwrap()
-            .status,
-        MaintenanceRequestStatus::NeedsAttention
-    );
-    assert!(
-        paths
-            .local_root()
-            .join(point_relative(&request.request_id))
-            .exists()
-    );
+    assert_eq!(request_status(&store, &request.request_id), NeedsAttention);
+    assert!(recovery_point_file(&paths, &request.request_id).exists());
 }
 
 /// 撤回目标的最终分量为 junction：判冲突保点，不沿链接改写外部文件。
@@ -1044,29 +836,16 @@ fn undo_rejects_reparsed_final_target_without_following() {
     create_junction(&paths.settings_path(), &outside);
     let undo = undo_request(&mut store, &paths, &restore_request.request_id);
 
-    assert_eq!(
-        maintenance(&mut store, &paths).unwrap(),
-        MaintenanceOutcome::Ready
-    );
+    assert_ready(&mut store, &paths);
     assert_eq!(
         fs::read(outside.join("settings.json")).unwrap(),
         NEW_SETTINGS
     );
     assert!(
-        !store
-            .recovery_points(&restore_request.request_id)
-            .unwrap()
-            .is_empty(),
+        has_recovery_points(&store, &restore_request.request_id),
         "链接冲突必须保留恢复点"
     );
-    assert_eq!(
-        store
-            .maintenance_request(&undo.request_id)
-            .unwrap()
-            .unwrap()
-            .status,
-        MaintenanceRequestStatus::RolledBack
-    );
+    assert_eq!(request_status(&store, &undo.request_id), RolledBack);
 }
 
 /// 暂存父目录为 junction 时拒绝，不沿链接创建暂存材料。
@@ -1099,15 +878,8 @@ fn undo_partial_failure_keeps_failed_target_and_recovery_point() {
         .extend(workspace_archive(&mut store).entries);
     let restore_request =
         stage_restore(&mut store, &paths, &combined, BackupSelection::default()).unwrap();
-    assert_eq!(
-        maintenance(&mut store, &paths).unwrap(),
-        MaintenanceOutcome::Ready
-    );
-    assert_eq!(
-        slterm_settings::RawSettings::from_json_bytes(&fs::read(paths.settings_path()).unwrap())
-            .value("theme"),
-        Some("Nord")
-    );
+    assert_ready(&mut store, &paths);
+    assert_eq!(settings_theme(&paths).as_deref(), Some("Nord"));
     let settings_before_undo = fs::read(paths.settings_path()).unwrap();
     // 真实句柄拒绝删除共享：读取指纹仍可进行，替换设置目标必然失败。
     let locked = std::fs::OpenOptions::new()
@@ -1127,26 +899,11 @@ fn undo_partial_failure_keeps_failed_target_and_recovery_point() {
         "失败项保留当前内容"
     );
     assert!(
-        !store
-            .recovery_points(&restore_request.request_id)
-            .unwrap()
-            .is_empty(),
+        has_recovery_points(&store, &restore_request.request_id),
         "逐项失败必须保留恢复点"
     );
-    assert!(
-        paths
-            .local_root()
-            .join(point_relative(&restore_request.request_id))
-            .exists()
-    );
-    assert_eq!(
-        store
-            .maintenance_request(&undo.request_id)
-            .unwrap()
-            .unwrap()
-            .status,
-        MaintenanceRequestStatus::RolledBack
-    );
+    assert!(recovery_point_file(&paths, &restore_request.request_id).exists());
+    assert_eq!(request_status(&store, &undo.request_id), RolledBack);
 }
 
 /// 无效工作区 ViewState 与非法侧栏在暂存前被完整校验拒绝，零落盘。
@@ -1210,7 +967,7 @@ fn archive_validation_rejects_invalid_workspace_before_staging_or_apply() {
     let request = crate::persistence::maintenance_request::MaintenanceRequest {
         request_id: request_id.clone(),
         kind: BACKUP_RESTORE_KIND.to_owned(),
-        status: MaintenanceRequestStatus::Prepared,
+        status: Prepared,
         staged_fingerprint: Sha256::digest(&payload).into(),
         store_epoch: epoch,
         staged_path: relative,
@@ -1219,21 +976,12 @@ fn archive_validation_rejects_invalid_workspace_before_staging_or_apply() {
     assert!(maintenance(&mut store, &paths).is_err());
     assert_eq!(fs::read(paths.settings_path()).unwrap(), OLD_SETTINGS);
     assert!(
-        store
-            .load_project_snapshot()
-            .unwrap()
+        project_snapshot_of(&mut store)
             .registry()
             .projects()
             .is_empty()
     );
-    assert_eq!(
-        store
-            .maintenance_request(&request_id)
-            .unwrap()
-            .unwrap()
-            .status,
-        MaintenanceRequestStatus::NeedsAttention
-    );
+    assert_eq!(request_status(&store, &request_id), NeedsAttention);
 }
 
 /// 撤回请求登记后恢复点密文被重写：指纹不符阻断且零改写。
@@ -1258,25 +1006,9 @@ fn undo_rejects_rewritten_ciphertext_after_request_registered() {
     .unwrap();
 
     assert!(maintenance(&mut store, &paths).is_err());
-    assert_eq!(
-        slterm_settings::RawSettings::from_json_bytes(&fs::read(paths.settings_path()).unwrap())
-            .value("theme"),
-        Some("Nord")
-    );
-    assert_eq!(
-        store
-            .maintenance_request(&undo.request_id)
-            .unwrap()
-            .unwrap()
-            .status,
-        MaintenanceRequestStatus::NeedsAttention
-    );
-    assert!(
-        !store
-            .recovery_points(&restore_request.request_id)
-            .unwrap()
-            .is_empty()
-    );
+    assert_eq!(settings_theme(&paths).as_deref(), Some("Nord"));
+    assert_eq!(request_status(&store, &undo.request_id), NeedsAttention);
+    assert!(has_recovery_points(&store, &restore_request.request_id));
 }
 
 /// 撤回材料路径与恢复点登记路径不一致：拒绝从旁路读取。
@@ -1285,7 +1017,7 @@ fn undo_rejects_staged_path_or_row_dpapi_path_mismatch() {
     let temp = tempfile::tempdir().unwrap();
     let (paths, mut store, restore_request) = applied_restore(&temp);
     let point_id = restore_request.request_id.clone();
-    let packet = fs::read(paths.local_root().join(point_relative(&point_id))).unwrap();
+    let packet = fs::read(recovery_point_file(&paths, &point_id)).unwrap();
     let other_relative = format!("other/{point_id}.slterm-recovery");
     let other_path = paths.local_root().join(&other_relative);
     fs::create_dir_all(other_path.parent().unwrap()).unwrap();
@@ -1294,26 +1026,15 @@ fn undo_rejects_staged_path_or_row_dpapi_path_mismatch() {
     let request = crate::persistence::maintenance_request::MaintenanceRequest {
         request_id: uuid::Uuid::now_v7().to_string(),
         kind: crate::encrypted_backup::undo::BACKUP_UNDO_KIND.to_owned(),
-        status: MaintenanceRequestStatus::Prepared,
+        status: Prepared,
         staged_fingerprint: Sha256::digest(&packet).into(),
         store_epoch: epoch,
         staged_path: other_relative,
     };
     store.register_maintenance_request(&request).unwrap();
     assert!(maintenance(&mut store, &paths).is_err());
-    assert_eq!(
-        slterm_settings::RawSettings::from_json_bytes(&fs::read(paths.settings_path()).unwrap())
-            .value("theme"),
-        Some("Nord")
-    );
-    assert_eq!(
-        store
-            .maintenance_request(&request.request_id)
-            .unwrap()
-            .unwrap()
-            .status,
-        MaintenanceRequestStatus::NeedsAttention
-    );
+    assert_eq!(settings_theme(&paths).as_deref(), Some("Nord"));
+    assert_eq!(request_status(&store, &request.request_id), NeedsAttention);
     assert!(other_path.exists());
 
     let temp = tempfile::tempdir().unwrap();
@@ -1331,19 +1052,8 @@ fn undo_rejects_staged_path_or_row_dpapi_path_mismatch() {
     drop(connection);
     let undo = undo_request(&mut store, &paths, &restore_request.request_id);
     assert!(maintenance(&mut store, &paths).is_err());
-    assert_eq!(
-        slterm_settings::RawSettings::from_json_bytes(&fs::read(paths.settings_path()).unwrap())
-            .value("theme"),
-        Some("Nord")
-    );
-    assert_eq!(
-        store
-            .maintenance_request(&undo.request_id)
-            .unwrap()
-            .unwrap()
-            .status,
-        MaintenanceRequestStatus::NeedsAttention
-    );
+    assert_eq!(settings_theme(&paths).as_deref(), Some("Nord"));
+    assert_eq!(request_status(&store, &undo.request_id), NeedsAttention);
 }
 
 /// NeedsAttention 撤回请求即使材料恢复可读也不自动写盘。
@@ -1351,44 +1061,22 @@ fn undo_rejects_staged_path_or_row_dpapi_path_mismatch() {
 fn undo_needs_attention_never_replays_writes() {
     let temp = tempfile::tempdir().unwrap();
     let (paths, mut store, restore_request) = applied_restore(&temp);
-    let point_path = paths
-        .local_root()
-        .join(point_relative(&restore_request.request_id));
+    let point_path = recovery_point_file(&paths, &restore_request.request_id);
     let packet = fs::read(&point_path).unwrap();
     let undo = undo_request(&mut store, &paths, &restore_request.request_id);
     fs::remove_file(&point_path).unwrap();
     assert!(maintenance(&mut store, &paths).is_err());
-    assert_eq!(
-        store
-            .maintenance_request(&undo.request_id)
-            .unwrap()
-            .unwrap()
-            .status,
-        MaintenanceRequestStatus::NeedsAttention
-    );
+    assert_eq!(request_status(&store, &undo.request_id), NeedsAttention);
     fs::write(&point_path, &packet).unwrap();
 
     assert!(maintenance(&mut store, &paths).is_err());
     assert_eq!(
-        slterm_settings::RawSettings::from_json_bytes(&fs::read(paths.settings_path()).unwrap())
-            .value("theme"),
+        settings_theme(&paths).as_deref(),
         Some("Nord"),
         "NeedsAttention 不得自动执行撤回写入"
     );
-    assert_eq!(
-        store
-            .maintenance_request(&undo.request_id)
-            .unwrap()
-            .unwrap()
-            .status,
-        MaintenanceRequestStatus::NeedsAttention
-    );
-    assert!(
-        !store
-            .recovery_points(&restore_request.request_id)
-            .unwrap()
-            .is_empty()
-    );
+    assert_eq!(request_status(&store, &undo.request_id), NeedsAttention);
+    assert!(has_recovery_points(&store, &restore_request.request_id));
 }
 
 /// 工作区撤回中段失败整体回滚，不留下旧项目+新侧栏半撤回状态。
@@ -1411,11 +1099,8 @@ fn workspace_undo_failure_keeps_whole_previous_state() {
         .unwrap();
     let restore_request =
         stage_restore(&mut store, &paths, &archive, workspace_selection()).unwrap();
-    assert_eq!(
-        maintenance(&mut store, &paths).unwrap(),
-        MaintenanceOutcome::Ready
-    );
-    let before_snapshot = store.load_project_snapshot().unwrap();
+    assert_ready(&mut store, &paths);
+    let before_snapshot = project_snapshot_of(&mut store);
     let before_sidebar = store.sidebar_state().unwrap().unwrap().state;
     assert_eq!(
         before_snapshot.registry().projects()[0].display_name(),
@@ -1425,20 +1110,19 @@ fn workspace_undo_failure_keeps_whole_previous_state() {
     let undo = undo_request(&mut store, &paths, &restore_request.request_id);
 
     let connection = rusqlite::Connection::open(paths.workspace_db_path()).unwrap();
-    connection
-        .execute_batch(
-            "CREATE TRIGGER fail_sidebar_undo BEFORE UPDATE ON app_state \
-             BEGIN SELECT RAISE(ABORT, 'injected sidebar failure'); END;",
-        )
-        .unwrap();
+    inject_abort_trigger(
+        &connection,
+        "fail_sidebar_undo",
+        "UPDATE",
+        "app_state",
+        None,
+        "injected sidebar failure",
+    );
     drop(connection);
 
+    assert_ready(&mut store, &paths);
     assert_eq!(
-        maintenance(&mut store, &paths).unwrap(),
-        MaintenanceOutcome::Ready
-    );
-    assert_eq!(
-        store.load_project_snapshot().unwrap(),
+        project_snapshot_of(&mut store),
         before_snapshot,
         "项目快照写入必须随事务整体回滚"
     );
@@ -1448,20 +1132,10 @@ fn workspace_undo_failure_keeps_whole_previous_state() {
         "侧栏保持撤回前状态"
     );
     assert!(
-        !store
-            .recovery_points(&restore_request.request_id)
-            .unwrap()
-            .is_empty(),
+        has_recovery_points(&store, &restore_request.request_id),
         "失败项保留恢复点材料"
     );
-    assert_eq!(
-        store
-            .maintenance_request(&undo.request_id)
-            .unwrap()
-            .unwrap()
-            .status,
-        MaintenanceRequestStatus::RolledBack
-    );
+    assert_eq!(request_status(&store, &undo.request_id), RolledBack);
 }
 
 /// 提交阶段失败立即全回滚并标记 RolledBack，不把新内容留在 Applying。
@@ -1471,38 +1145,18 @@ fn commit_failure_rolls_back_targets_and_marks_rolled_back() {
     let (paths, mut store) = setup(&temp);
     let request = stage_restore(&mut store, &paths, &archive(), selection()).unwrap();
     let connection = rusqlite::Connection::open(paths.workspace_db_path()).unwrap();
-    connection
-        .execute_batch(
-            "CREATE TRIGGER fail_commit BEFORE UPDATE ON workspace_meta \
-             BEGIN SELECT RAISE(ABORT, 'injected commit failure'); END;",
-        )
-        .unwrap();
+    inject_abort_trigger(
+        &connection,
+        "fail_commit",
+        "UPDATE",
+        "workspace_meta",
+        None,
+        "injected commit failure",
+    );
     drop(connection);
 
     assert!(maintenance(&mut store, &paths).is_err());
-    assert_eq!(fs::read(paths.settings_path()).unwrap(), OLD_SETTINGS);
-    assert_eq!(
-        store
-            .maintenance_request(&request.request_id)
-            .unwrap()
-            .unwrap()
-            .status,
-        MaintenanceRequestStatus::RolledBack
-    );
-    assert_eq!(store.metadata().unwrap().unwrap().store_epoch, EPOCH);
-    assert!(
-        store
-            .recovery_points(&request.request_id)
-            .unwrap()
-            .is_empty()
-    );
-    assert!(
-        !paths
-            .local_root()
-            .join(point_relative(&request.request_id))
-            .exists()
-    );
-    assert!(!paths.local_root().join(&request.staged_path).exists());
+    assert_rolled_back(&store, &paths, &request);
 }
 
 /// 应用成功但暂存清理失败：保持待清理非终态，重启后重试并收敛。
@@ -1522,42 +1176,21 @@ fn apply_cleanup_failure_retries_after_restart() {
         .unwrap();
 
     assert!(maintenance(&mut store, &paths).is_err());
+    assert_eq!(settings_theme(&paths).as_deref(), Some("Nord"));
     assert_eq!(
-        slterm_settings::RawSettings::from_json_bytes(&fs::read(paths.settings_path()).unwrap())
-            .value("theme"),
-        Some("Nord")
-    );
-    assert_eq!(
-        store
-            .maintenance_request(&request.request_id)
-            .unwrap()
-            .unwrap()
-            .status,
-        MaintenanceRequestStatus::CleanupPendingApplied
+        request_status(&store, &request.request_id),
+        CleanupPendingApplied
     );
     assert!(staged.exists());
     drop(locked);
 
-    assert_eq!(
-        maintenance(&mut store, &paths).unwrap(),
-        MaintenanceOutcome::Ready
-    );
+    assert_ready(&mut store, &paths);
     assert!(!staged.exists());
     assert!(
-        paths
-            .local_root()
-            .join(point_relative(&request.request_id))
-            .exists(),
+        recovery_point_file(&paths, &request.request_id).exists(),
         "Applied 清理保留可撤回恢复点"
     );
-    assert_eq!(
-        store
-            .maintenance_request(&request.request_id)
-            .unwrap()
-            .unwrap()
-            .status,
-        MaintenanceRequestStatus::Applied
-    );
+    assert_eq!(request_status(&store, &request.request_id), Applied);
 }
 
 /// 回滚后清理失败：保持待清理非终态，重启后清掉残留材料并置 RolledBack。
@@ -1581,41 +1214,17 @@ fn rollback_cleanup_failure_retries_after_restart() {
     assert!(outcome.is_err());
     assert_eq!(fs::read(paths.settings_path()).unwrap(), OLD_SETTINGS);
     assert_eq!(
-        store
-            .maintenance_request(&request.request_id)
-            .unwrap()
-            .unwrap()
-            .status,
-        MaintenanceRequestStatus::CleanupPendingRolledBack
+        request_status(&store, &request.request_id),
+        CleanupPendingRolledBack
     );
     assert!(staged.exists());
     drop(locked);
 
-    assert_eq!(
-        maintenance(&mut store, &paths).unwrap(),
-        MaintenanceOutcome::Ready
-    );
+    assert_ready(&mut store, &paths);
     assert!(!staged.exists());
-    assert!(
-        store
-            .recovery_points(&request.request_id)
-            .unwrap()
-            .is_empty()
-    );
-    assert!(
-        !paths
-            .local_root()
-            .join(point_relative(&request.request_id))
-            .exists()
-    );
-    assert_eq!(
-        store
-            .maintenance_request(&request.request_id)
-            .unwrap()
-            .unwrap()
-            .status,
-        MaintenanceRequestStatus::RolledBack
-    );
+    assert_no_recovery_points(&store, &request.request_id);
+    assert!(!recovery_point_file(&paths, &request.request_id).exists());
+    assert_eq!(request_status(&store, &request.request_id), RolledBack);
 }
 
 /// 撤回完成但恢复点密文删除失败：不再静默 warn，进入待清理并在重启后收敛。
@@ -1627,9 +1236,7 @@ fn undo_cleanup_failure_retries_after_restart() {
     let temp = tempfile::tempdir().unwrap();
     let (paths, mut store, restore_request) = applied_restore(&temp);
     let undo = undo_request(&mut store, &paths, &restore_request.request_id);
-    let point = paths
-        .local_root()
-        .join(point_relative(&restore_request.request_id));
+    let point = recovery_point_file(&paths, &restore_request.request_id);
     let locked = std::fs::OpenOptions::new()
         .read(true)
         .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
@@ -1639,39 +1246,15 @@ fn undo_cleanup_failure_retries_after_restart() {
     assert!(maintenance(&mut store, &paths).is_err());
     assert_eq!(fs::read(paths.settings_path()).unwrap(), OLD_SETTINGS);
     assert_eq!(
-        store
-            .maintenance_request(&undo.request_id)
-            .unwrap()
-            .unwrap()
-            .status,
-        MaintenanceRequestStatus::CleanupPendingRolledBack
+        request_status(&store, &undo.request_id),
+        CleanupPendingRolledBack
     );
     assert!(point.exists());
-    assert!(
-        !store
-            .recovery_points(&restore_request.request_id)
-            .unwrap()
-            .is_empty()
-    );
+    assert!(has_recovery_points(&store, &restore_request.request_id));
     drop(locked);
 
-    assert_eq!(
-        maintenance(&mut store, &paths).unwrap(),
-        MaintenanceOutcome::Ready
-    );
+    assert_ready(&mut store, &paths);
     assert!(!point.exists());
-    assert!(
-        store
-            .recovery_points(&restore_request.request_id)
-            .unwrap()
-            .is_empty()
-    );
-    assert_eq!(
-        store
-            .maintenance_request(&undo.request_id)
-            .unwrap()
-            .unwrap()
-            .status,
-        MaintenanceRequestStatus::RolledBack
-    );
+    assert_no_recovery_points(&store, &restore_request.request_id);
+    assert_eq!(request_status(&store, &undo.request_id), RolledBack);
 }

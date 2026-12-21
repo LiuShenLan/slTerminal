@@ -452,7 +452,6 @@ impl<'a> MaintenanceRunner<'a> {
 mod tests {
     use rusqlite::types::Value;
     use serde_json::json;
-    use slterm_path::AppPaths;
     use slterm_workspace::{CloseIntent, CloseScope};
     use tempfile::TempDir;
 
@@ -470,13 +469,13 @@ mod tests {
         MaintenanceRequestStatus, MaintenanceStoreError,
     };
     use crate::persistence::metadata::RunMarker;
+    use crate::persistence::test_support::app_paths;
     use crate::persistence::workspace::WorkspaceDatabase;
+    use CloseCommitStatus::*;
+    use MaintenanceRequestStatus::*;
+    use MaintenanceStage::*;
 
     const EPOCH: &str = "epoch-startup";
-
-    fn fixture(temp: &TempDir) -> AppPaths {
-        AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap()
-    }
 
     fn begin_run(store: &mut WorkspaceDatabase) {
         store
@@ -524,18 +523,66 @@ mod tests {
             scope: CloseScope::ApplicationExit,
             store_epoch: EPOCH.into(),
             intent: CloseIntent::new(Vec::new(), [4; 32]).unwrap(),
-            commit_status: CloseCommitStatus::Collected,
+            commit_status: Collected,
         }
+    }
+
+    fn started_store() -> (TempDir, WorkspaceDatabase) {
+        let temp = tempfile::tempdir().unwrap();
+        let mut store = WorkspaceDatabase::open(&app_paths(&temp)).unwrap();
+        begin_run(&mut store);
+        (temp, store)
+    }
+
+    fn transition_request(
+        store: &mut WorkspaceDatabase,
+        request_id: &str,
+        from: MaintenanceRequestStatus,
+        to: MaintenanceRequestStatus,
+    ) {
+        store
+            .transition_maintenance_request(request_id, from, to)
+            .unwrap();
+    }
+
+    fn request_status(store: &WorkspaceDatabase, request_id: &str) -> MaintenanceRequestStatus {
+        store
+            .maintenance_request(request_id)
+            .unwrap()
+            .unwrap()
+            .status
+    }
+
+    fn journal_status(store: &WorkspaceDatabase, journal_id: &str) -> JournalStatus {
+        store.journal(journal_id).unwrap().unwrap().status
+    }
+
+    fn assert_attention(
+        store: &mut WorkspaceDatabase,
+        recoverers: &JournalRecovererRegistry<'_>,
+        stage: MaintenanceStage,
+    ) {
+        assert_eq!(
+            run(store, recoverers),
+            MaintenanceOutcome::NeedsAttention { stage }
+        );
+    }
+
+    fn assert_request_attention(
+        store: &mut WorkspaceDatabase,
+        recoverers: &MaintenanceRequestRecovererRegistry<'_>,
+    ) {
+        assert_eq!(
+            run_requests(store, recoverers),
+            MaintenanceOutcome::NeedsAttention {
+                stage: MaintenanceRequests
+            }
+        );
     }
 
     fn complete_close(store: &mut WorkspaceDatabase, close: &PersistedCloseIntent) {
         let mut current = close.clone();
-        for next in [
-            CloseCommitStatus::StateCommitted,
-            CloseCommitStatus::PtyStopped,
-            CloseCommitStatus::CleanupCommitted,
-            CloseCommitStatus::Completed,
-        ] {
+        for next in [StateCommitted, PtyStopped, CleanupCommitted, Completed] {
             current = store
                 .advance_close_intent(
                     &current.close_id,
@@ -576,20 +623,14 @@ mod tests {
     #[test]
     fn epoch_rotation_before_applied_blocks_and_preserves_facts() {
         let temp = tempfile::tempdir().unwrap();
-        let paths = fixture(&temp);
+        let paths = app_paths(&temp);
         let mut store = WorkspaceDatabase::open(&paths).unwrap();
         begin_run(&mut store);
         store
             .register_maintenance_request(&staged_request("request-a", "test.rotate", EPOCH))
             .unwrap();
         let recoverer = |store: &mut WorkspaceDatabase, request: &MaintenanceRequest| {
-            store
-                .transition_maintenance_request(
-                    &request.request_id,
-                    MaintenanceRequestStatus::Prepared,
-                    MaintenanceRequestStatus::Applying,
-                )
-                .unwrap();
+            transition_request(store, &request.request_id, Prepared, Applying);
             store
                 .rotate_store_epoch("run-startup", EPOCH, "epoch-next")
                 .unwrap();
@@ -607,25 +648,18 @@ mod tests {
         assert_eq!(
             outcome,
             MaintenanceOutcome::NeedsAttention {
-                stage: MaintenanceStage::MaintenanceRequests
+                stage: MaintenanceRequests
             }
         );
         let request = store.maintenance_request("request-a").unwrap().unwrap();
-        assert_eq!(request.status, MaintenanceRequestStatus::Applying);
+        assert_eq!(request.status, Applying);
         assert_eq!(request.store_epoch, EPOCH);
         assert_eq!(store.metadata().unwrap().unwrap().store_epoch, "epoch-next");
 
         // 重开同一库仍保留旧世代请求事实，不自动升级或删除。
         drop(store);
         let store = WorkspaceDatabase::open(&paths).unwrap();
-        assert_eq!(
-            store
-                .maintenance_request("request-a")
-                .unwrap()
-                .unwrap()
-                .status,
-            MaintenanceRequestStatus::Applying
-        );
+        assert_eq!(request_status(&store, "request-a"), Applying);
     }
 
     /// 无主 staged 目录按 UUID 形状清理；有请求行、非 UUID 与外部链接不得删除。
@@ -689,7 +723,7 @@ mod tests {
     #[test]
     fn maintenance_cleans_orphan_staged_directories_after_requests_settle() {
         let temp = tempfile::tempdir().unwrap();
-        let paths = fixture(&temp);
+        let paths = app_paths(&temp);
         let mut store = WorkspaceDatabase::open(&paths).unwrap();
         begin_run(&mut store);
         let root = paths.local_root().join("maintenance");
@@ -730,7 +764,7 @@ mod tests {
     #[test]
     fn empty_database_is_ready() {
         let temp = tempfile::tempdir().unwrap();
-        let mut store = WorkspaceDatabase::open(&fixture(&temp)).unwrap();
+        let mut store = WorkspaceDatabase::open(&app_paths(&temp)).unwrap();
         let recoverers = JournalRecovererRegistry::default();
 
         let requests = MaintenanceRequestRecovererRegistry::default();
@@ -744,7 +778,7 @@ mod tests {
     #[test]
     fn unknown_current_journal_becomes_needs_attention_idempotently() {
         let temp = tempfile::tempdir().unwrap();
-        let paths = fixture(&temp);
+        let paths = app_paths(&temp);
         let mut store = WorkspaceDatabase::open(&paths).unwrap();
         begin_run(&mut store);
         let _ = store
@@ -752,38 +786,26 @@ mod tests {
             .unwrap();
         let recoverers = JournalRecovererRegistry::default();
 
+        assert_attention(&mut store, &recoverers, Journal);
         assert_eq!(
-            run(&mut store, &recoverers),
-            MaintenanceOutcome::NeedsAttention {
-                stage: MaintenanceStage::Journal
-            }
-        );
-        assert_eq!(
-            store.journal("journal-current").unwrap().unwrap().status,
+            journal_status(&store, "journal-current"),
             JournalStatus::NeedsAttention
         );
         let changes = store.database.connection.total_changes();
-        assert_eq!(
-            run(&mut store, &recoverers),
-            MaintenanceOutcome::NeedsAttention {
-                stage: MaintenanceStage::Journal
-            }
-        );
+        assert_attention(&mut store, &recoverers, Journal);
         assert_eq!(store.database.connection.total_changes(), changes);
 
         drop(store);
         let store = WorkspaceDatabase::open(&paths).unwrap();
         assert_eq!(
-            store.journal("journal-current").unwrap().unwrap().status,
+            journal_status(&store, "journal-current"),
             JournalStatus::NeedsAttention
         );
     }
 
     #[test]
     fn old_epoch_journal_is_preserved_without_recovery_or_rewrite() {
-        let temp = tempfile::tempdir().unwrap();
-        let mut store = WorkspaceDatabase::open(&fixture(&temp)).unwrap();
-        begin_run(&mut store);
+        let (_temp, mut store) = started_store();
         let original = store
             .register_journal(registration("journal-old", "unknown.old", EPOCH))
             .unwrap();
@@ -800,9 +822,7 @@ mod tests {
 
         assert_eq!(
             outcome,
-            MaintenanceOutcome::NeedsAttention {
-                stage: MaintenanceStage::Journal
-            }
+            MaintenanceOutcome::NeedsAttention { stage: Journal }
         );
         assert_eq!(store.journal("journal-old").unwrap(), Some(original));
         assert_eq!(store.database.connection.total_changes(), changes);
@@ -811,7 +831,7 @@ mod tests {
     #[test]
     fn registered_recoverer_commits_after_reopen_then_reopened_store_is_ready() {
         let temp = tempfile::tempdir().unwrap();
-        let paths = fixture(&temp);
+        let paths = app_paths(&temp);
         let mut store = WorkspaceDatabase::open(&paths).unwrap();
         begin_run(&mut store);
         let _ = store
@@ -839,7 +859,7 @@ mod tests {
         recoverers.insert("test.commit", &recoverer);
         assert_eq!(run(&mut store, &recoverers), MaintenanceOutcome::Ready);
         assert_eq!(
-            store.journal("journal-recovery").unwrap().unwrap().status,
+            journal_status(&store, "journal-recovery"),
             JournalStatus::Committed
         );
 
@@ -851,9 +871,7 @@ mod tests {
 
     #[test]
     fn recoverer_ok_without_terminal_transition_is_not_ready() {
-        let temp = tempfile::tempdir().unwrap();
-        let mut store = WorkspaceDatabase::open(&fixture(&temp)).unwrap();
-        begin_run(&mut store);
+        let (_temp, mut store) = started_store();
         let _ = store
             .register_journal(registration("journal-fake", "test.fake", EPOCH))
             .unwrap();
@@ -866,23 +884,16 @@ mod tests {
         let mut recoverers = JournalRecovererRegistry::default();
         recoverers.insert("test.fake", &recoverer);
 
+        assert_attention(&mut store, &recoverers, Journal);
         assert_eq!(
-            run(&mut store, &recoverers),
-            MaintenanceOutcome::NeedsAttention {
-                stage: MaintenanceStage::Journal
-            }
-        );
-        assert_eq!(
-            store.journal("journal-fake").unwrap().unwrap().status,
+            journal_status(&store, "journal-fake"),
             JournalStatus::Prepared
         );
     }
 
     #[test]
     fn recoverer_error_is_propagated_without_continuing() {
-        let temp = tempfile::tempdir().unwrap();
-        let mut store = WorkspaceDatabase::open(&fixture(&temp)).unwrap();
-        begin_run(&mut store);
+        let (_temp, mut store) = started_store();
         let _ = store
             .register_journal(registration("journal-error", "test.error", EPOCH))
             .unwrap();
@@ -904,9 +915,35 @@ mod tests {
             Err(MaintenanceError::Journal(JournalError::CorruptRecord))
         ));
         assert_eq!(
-            store.journal("journal-error").unwrap().unwrap().status,
+            journal_status(&store, "journal-error"),
             JournalStatus::Prepared
         );
+    }
+
+    fn insert_project_rows(store: &WorkspaceDatabase, project: &str) {
+        store
+            .database
+            .connection
+            .execute_batch(&format!(
+                "INSERT INTO projects \
+                 (project_id, root, display_name, sort_order, root_status) \
+                 VALUES ('{project}', 'D:/work', 'work', 0, 'ready'); \
+                 INSERT INTO project_layouts (project_id, dto_version, layout_json, revision) \
+                 VALUES ('{project}', 1, '{{}}', 0);"
+            ))
+            .unwrap();
+    }
+
+    fn intent_report(
+        discard_before_commit: usize,
+        auto_advance: usize,
+        pending: usize,
+    ) -> CloseIntentReport {
+        CloseIntentReport {
+            discard_before_commit,
+            auto_advance,
+            pending,
+        }
     }
 
     fn run_with_report(
@@ -921,9 +958,7 @@ mod tests {
 
     #[test]
     fn unfinished_close_intent_is_classified_without_mutation() {
-        let temp = tempfile::tempdir().unwrap();
-        let mut store = WorkspaceDatabase::open(&fixture(&temp)).unwrap();
-        begin_run(&mut store);
+        let (_temp, mut store) = started_store();
         let close = close_registration();
         store.register_close_intent(&close).unwrap();
         let recoverers = JournalRecovererRegistry::default();
@@ -934,11 +969,7 @@ mod tests {
         assert_eq!(outcome, MaintenanceOutcome::Ready);
         assert_eq!(
             report,
-            CloseIntentReport {
-                discard_before_commit: 0,
-                auto_advance: 0,
-                pending: 1,
-            },
+            intent_report(0, 0, 1),
             "非项目关闭意图不得在维护期清理"
         );
         assert_eq!(store.database.connection.total_changes(), changes);
@@ -957,7 +988,7 @@ mod tests {
                 .unwrap()
                 .unwrap()
                 .commit_status,
-            CloseCommitStatus::Completed
+            Completed
         );
     }
 
@@ -969,20 +1000,8 @@ mod tests {
 
         let project = ProjectId::from_str("018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0e2a").unwrap();
         let (outcome, report) = {
-            let temp = tempfile::tempdir().unwrap();
-            let mut store = WorkspaceDatabase::open(&fixture(&temp)).unwrap();
-            begin_run(&mut store);
-            store
-                .database
-                .connection
-                .execute_batch(&format!(
-                    "INSERT INTO projects \
-                     (project_id, root, display_name, sort_order, root_status) \
-                     VALUES ('{project}', 'D:/work', 'work', 0, 'ready'); \
-                     INSERT INTO project_layouts (project_id, dto_version, layout_json, revision) \
-                     VALUES ('{project}', 1, '{{}}', 0);"
-                ))
-                .unwrap();
+            let (_temp, mut store) = started_store();
+            insert_project_rows(&store, &project.to_string());
             let close = PersistedCloseIntent {
                 save_completed: false,
                 close_id: "project-close".into(),
@@ -991,7 +1010,7 @@ mod tests {
                 },
                 store_epoch: EPOCH.into(),
                 intent: CloseIntent::new(Vec::new(), [5; 32]).unwrap(),
-                commit_status: CloseCommitStatus::Collected,
+                commit_status: Collected,
             };
             store.register_close_intent(&close).unwrap();
             let recoverers = JournalRecovererRegistry::default();
@@ -1004,14 +1023,7 @@ mod tests {
             result
         };
         assert_eq!(outcome, MaintenanceOutcome::Ready);
-        assert_eq!(
-            report,
-            CloseIntentReport {
-                discard_before_commit: 1,
-                auto_advance: 0,
-                pending: 0,
-            }
-        );
+        assert_eq!(report, intent_report(1, 0, 0));
     }
 
     #[test]
@@ -1022,58 +1034,14 @@ mod tests {
 
         let project = ProjectId::from_str("018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0e2b").unwrap();
         for (status, with_project, expected) in [
-            (
-                CloseCommitStatus::Collected,
-                false,
-                CloseIntentReport {
-                    discard_before_commit: 0,
-                    auto_advance: 0,
-                    pending: 1,
-                },
-            ),
-            (
-                CloseCommitStatus::StateCommitted,
-                true,
-                CloseIntentReport {
-                    discard_before_commit: 0,
-                    auto_advance: 1,
-                    pending: 0,
-                },
-            ),
-            (
-                CloseCommitStatus::PtyStopped,
-                true,
-                CloseIntentReport {
-                    discard_before_commit: 0,
-                    auto_advance: 1,
-                    pending: 0,
-                },
-            ),
-            (
-                CloseCommitStatus::CleanupCommitted,
-                false,
-                CloseIntentReport {
-                    discard_before_commit: 0,
-                    auto_advance: 1,
-                    pending: 0,
-                },
-            ),
+            (Collected, false, intent_report(0, 0, 1)),
+            (StateCommitted, true, intent_report(0, 1, 0)),
+            (PtyStopped, true, intent_report(0, 1, 0)),
+            (CleanupCommitted, false, intent_report(0, 1, 0)),
         ] {
-            let temp = tempfile::tempdir().unwrap();
-            let mut store = WorkspaceDatabase::open(&fixture(&temp)).unwrap();
-            begin_run(&mut store);
+            let (_temp, mut store) = started_store();
             if with_project {
-                store
-                    .database
-                    .connection
-                    .execute_batch(&format!(
-                        "INSERT INTO projects \
-                         (project_id, root, display_name, sort_order, root_status) \
-                         VALUES ('{project}', 'D:/work', 'work', 0, 'ready'); \
-                         INSERT INTO project_layouts (project_id, dto_version, layout_json, revision) \
-                         VALUES ('{project}', 1, '{{}}', 0);"
-                    ))
-                    .unwrap();
+                insert_project_rows(&store, &project.to_string());
             }
             store
                 .database
@@ -1096,11 +1064,11 @@ mod tests {
 
     fn status_name_for_test(status: CloseCommitStatus) -> &'static str {
         match status {
-            CloseCommitStatus::Collected => "collected",
-            CloseCommitStatus::StateCommitted => "state_committed",
-            CloseCommitStatus::PtyStopped => "pty_stopped",
-            CloseCommitStatus::CleanupCommitted => "cleanup_committed",
-            CloseCommitStatus::Completed => "completed",
+            Collected => "collected",
+            StateCommitted => "state_committed",
+            PtyStopped => "pty_stopped",
+            CleanupCommitted => "cleanup_committed",
+            Completed => "completed",
         }
     }
 
@@ -1109,7 +1077,7 @@ mod tests {
         let cases = [
             (
                 "maintenance_requests",
-                MaintenanceStage::MaintenanceRequests,
+                MaintenanceRequests,
                 "INSERT INTO maintenance_requests \
                  (request_id, kind, status, staged_fingerprint, store_epoch, staged_path) \
                  VALUES ('request-a', 'restore', 'NeedsAttention', \
@@ -1118,16 +1086,14 @@ mod tests {
             ),
             (
                 "recovery_points",
-                MaintenanceStage::MaintenanceRequests,
+                MaintenanceRequests,
                 "INSERT INTO recovery_points \
                  (recovery_point_id, object_key, status, dpapi_path) \
                  VALUES ('recovery-a', 'document:a', 'Prepared', 'dpapi')",
             ),
         ];
         for (name, stage, insert) in cases {
-            let temp = tempfile::tempdir().unwrap();
-            let mut store = WorkspaceDatabase::open(&fixture(&temp)).unwrap();
-            begin_run(&mut store);
+            let (_temp, mut store) = started_store();
             store.database.connection.execute_batch(insert).unwrap();
             let before = material_rows(&store);
             let recoverers = JournalRecovererRegistry::default();
@@ -1145,7 +1111,7 @@ mod tests {
         MaintenanceRequest {
             request_id: request_id.into(),
             kind: kind.into(),
-            status: MaintenanceRequestStatus::Prepared,
+            status: Prepared,
             staged_fingerprint: [7; 32],
             store_epoch: epoch.into(),
             staged_path: "maintenance/staged.restore".into(),
@@ -1164,27 +1130,13 @@ mod tests {
 
     #[test]
     fn registered_request_recoverer_completes_and_unblocks_startup() {
-        let temp = tempfile::tempdir().unwrap();
-        let mut store = WorkspaceDatabase::open(&fixture(&temp)).unwrap();
-        begin_run(&mut store);
+        let (_temp, mut store) = started_store();
         store
             .register_maintenance_request(&staged_request("request-a", "test.apply", EPOCH))
             .unwrap();
         let recoverer = |store: &mut WorkspaceDatabase, request: &MaintenanceRequest| {
-            store
-                .transition_maintenance_request(
-                    &request.request_id,
-                    MaintenanceRequestStatus::Prepared,
-                    MaintenanceRequestStatus::Applying,
-                )
-                .unwrap();
-            store
-                .transition_maintenance_request(
-                    &request.request_id,
-                    MaintenanceRequestStatus::Applying,
-                    MaintenanceRequestStatus::Applied,
-                )
-                .unwrap();
+            transition_request(store, &request.request_id, Prepared, Applying);
+            transition_request(store, &request.request_id, Applying, Applied);
             Ok(())
         };
         let mut requests = MaintenanceRequestRecovererRegistry::default();
@@ -1194,21 +1146,12 @@ mod tests {
             run_requests(&mut store, &requests),
             MaintenanceOutcome::Ready
         );
-        assert_eq!(
-            store
-                .maintenance_request("request-a")
-                .unwrap()
-                .unwrap()
-                .status,
-            MaintenanceRequestStatus::Applied
-        );
+        assert_eq!(request_status(&store, "request-a"), Applied);
     }
 
     #[test]
     fn request_recoverer_can_rotate_epoch_and_stale_epoch_requests_block() {
-        let temp = tempfile::tempdir().unwrap();
-        let mut store = WorkspaceDatabase::open(&fixture(&temp)).unwrap();
-        begin_run(&mut store);
+        let (_temp, mut store) = started_store();
         store
             .register_maintenance_request(&staged_request("request-a", "test.rotate", EPOCH))
             .unwrap();
@@ -1216,23 +1159,11 @@ mod tests {
             .register_maintenance_request(&staged_request("request-b", "test.apply", EPOCH))
             .unwrap();
         let recoverer = |store: &mut WorkspaceDatabase, request: &MaintenanceRequest| {
-            store
-                .transition_maintenance_request(
-                    &request.request_id,
-                    MaintenanceRequestStatus::Prepared,
-                    MaintenanceRequestStatus::Applying,
-                )
-                .unwrap();
+            transition_request(store, &request.request_id, Prepared, Applying);
             store
                 .rotate_store_epoch("run-startup", EPOCH, "epoch-after-restore")
                 .unwrap();
-            store
-                .transition_maintenance_request(
-                    &request.request_id,
-                    MaintenanceRequestStatus::Applying,
-                    MaintenanceRequestStatus::Applied,
-                )
-                .unwrap();
+            transition_request(store, &request.request_id, Applying, Applied);
             Ok(())
         };
         let mut requests = MaintenanceRequestRecovererRegistry::default();
@@ -1245,21 +1176,9 @@ mod tests {
         requests.insert("test.apply", &stale);
 
         // 轮换后 request-b 的世代已不是当前世代：保留原记录并阻断，恢复器不得被调用。
-        assert_eq!(
-            run_requests(&mut store, &requests),
-            MaintenanceOutcome::NeedsAttention {
-                stage: MaintenanceStage::MaintenanceRequests
-            }
-        );
+        assert_request_attention(&mut store, &requests);
         assert!(!apply_called.get(), "旧世代请求不得触发恢复器");
-        assert_eq!(
-            store
-                .maintenance_request("request-b")
-                .unwrap()
-                .unwrap()
-                .status,
-            MaintenanceRequestStatus::Prepared
-        );
+        assert_eq!(request_status(&store, "request-b"), Prepared);
         assert_eq!(
             store.metadata().unwrap().unwrap().store_epoch,
             "epoch-after-restore"
@@ -1268,43 +1187,22 @@ mod tests {
 
     #[test]
     fn unknown_request_kind_becomes_needs_attention_idempotently() {
-        let temp = tempfile::tempdir().unwrap();
-        let mut store = WorkspaceDatabase::open(&fixture(&temp)).unwrap();
-        begin_run(&mut store);
+        let (_temp, mut store) = started_store();
         store
             .register_maintenance_request(&staged_request("request-a", "unknown.kind", EPOCH))
             .unwrap();
         let requests = MaintenanceRequestRecovererRegistry::default();
 
-        assert_eq!(
-            run_requests(&mut store, &requests),
-            MaintenanceOutcome::NeedsAttention {
-                stage: MaintenanceStage::MaintenanceRequests
-            }
-        );
-        assert_eq!(
-            store
-                .maintenance_request("request-a")
-                .unwrap()
-                .unwrap()
-                .status,
-            MaintenanceRequestStatus::NeedsAttention
-        );
+        assert_request_attention(&mut store, &requests);
+        assert_eq!(request_status(&store, "request-a"), NeedsAttention);
         let changes = store.database.connection.total_changes();
-        assert_eq!(
-            run_requests(&mut store, &requests),
-            MaintenanceOutcome::NeedsAttention {
-                stage: MaintenanceStage::MaintenanceRequests
-            }
-        );
+        assert_request_attention(&mut store, &requests);
         assert_eq!(store.database.connection.total_changes(), changes);
     }
 
     #[test]
     fn recoverer_ok_without_terminal_request_state_is_not_ready() {
-        let temp = tempfile::tempdir().unwrap();
-        let mut store = WorkspaceDatabase::open(&fixture(&temp)).unwrap();
-        begin_run(&mut store);
+        let (_temp, mut store) = started_store();
         store
             .register_maintenance_request(&staged_request("request-a", "test.fake", EPOCH))
             .unwrap();
@@ -1312,27 +1210,13 @@ mod tests {
         let mut requests = MaintenanceRequestRecovererRegistry::default();
         requests.insert("test.fake", &recoverer);
 
-        assert_eq!(
-            run_requests(&mut store, &requests),
-            MaintenanceOutcome::NeedsAttention {
-                stage: MaintenanceStage::MaintenanceRequests
-            }
-        );
-        assert_eq!(
-            store
-                .maintenance_request("request-a")
-                .unwrap()
-                .unwrap()
-                .status,
-            MaintenanceRequestStatus::Prepared
-        );
+        assert_request_attention(&mut store, &requests);
+        assert_eq!(request_status(&store, "request-a"), Prepared);
     }
 
     #[test]
     fn leftover_recovery_point_blocks_after_requests_complete() {
-        let temp = tempfile::tempdir().unwrap();
-        let mut store = WorkspaceDatabase::open(&fixture(&temp)).unwrap();
-        begin_run(&mut store);
+        let (_temp, mut store) = started_store();
         store
             .database
             .connection
@@ -1345,19 +1229,12 @@ mod tests {
             .unwrap();
         let requests = MaintenanceRequestRecovererRegistry::default();
 
-        assert_eq!(
-            run_requests(&mut store, &requests),
-            MaintenanceOutcome::NeedsAttention {
-                stage: MaintenanceStage::MaintenanceRequests
-            }
-        );
+        assert_request_attention(&mut store, &requests);
     }
 
     #[test]
     fn request_recoverer_error_is_propagated_without_continuing() {
-        let temp = tempfile::tempdir().unwrap();
-        let mut store = WorkspaceDatabase::open(&fixture(&temp)).unwrap();
-        begin_run(&mut store);
+        let (_temp, mut store) = started_store();
         store
             .register_maintenance_request(&staged_request("request-a", "test.error", EPOCH))
             .unwrap();
@@ -1371,14 +1248,7 @@ mod tests {
         let result = MaintenanceRunner::new(&mut store, EPOCH, &journals, &requests).run();
 
         assert!(matches!(result, Err(MaintenanceError::Request(_))));
-        assert_eq!(
-            store
-                .maintenance_request("request-a")
-                .unwrap()
-                .unwrap()
-                .status,
-            MaintenanceRequestStatus::Prepared
-        );
+        assert_eq!(request_status(&store, "request-a"), Prepared);
     }
 
     #[test]
@@ -1387,7 +1257,7 @@ mod tests {
 
         // Journal 未安全时，维护请求表即使已不可查询也不得被触碰。
         let journal_temp = tempfile::tempdir().unwrap();
-        let mut journal_store = WorkspaceDatabase::open(&fixture(&journal_temp)).unwrap();
+        let mut journal_store = WorkspaceDatabase::open(&app_paths(&journal_temp)).unwrap();
         begin_run(&mut journal_store);
         let _ = journal_store
             .register_journal(registration("journal-block", "unknown.block", EPOCH))
@@ -1399,14 +1269,12 @@ mod tests {
             .unwrap();
         assert_eq!(
             run(&mut journal_store, &recoverers),
-            MaintenanceOutcome::NeedsAttention {
-                stage: MaintenanceStage::Journal
-            }
+            MaintenanceOutcome::NeedsAttention { stage: Journal }
         );
 
         // 维护材料未安全时，不得读取后续关闭意图。
         let maintenance_temp = tempfile::tempdir().unwrap();
-        let mut maintenance_store = WorkspaceDatabase::open(&fixture(&maintenance_temp)).unwrap();
+        let mut maintenance_store = WorkspaceDatabase::open(&app_paths(&maintenance_temp)).unwrap();
         begin_run(&mut maintenance_store);
         maintenance_store
             .database
@@ -1423,13 +1291,13 @@ mod tests {
         assert_eq!(
             run(&mut maintenance_store, &recoverers),
             MaintenanceOutcome::NeedsAttention {
-                stage: MaintenanceStage::MaintenanceRequests
+                stage: MaintenanceRequests
             }
         );
 
         // 关闭意图不再是硬阻断；分类后放行并由 writer 后续推进。
         let close_temp = tempfile::tempdir().unwrap();
-        let mut close_store = WorkspaceDatabase::open(&fixture(&close_temp)).unwrap();
+        let mut close_store = WorkspaceDatabase::open(&app_paths(&close_temp)).unwrap();
         begin_run(&mut close_store);
         close_store
             .register_close_intent(&close_registration())
@@ -1442,9 +1310,7 @@ mod tests {
 
     #[test]
     fn raw_query_errors_keep_database_classification_and_display_is_redacted() {
-        let temp = tempfile::tempdir().unwrap();
-        let mut store = WorkspaceDatabase::open(&fixture(&temp)).unwrap();
-        begin_run(&mut store);
+        let (_temp, mut store) = started_store();
         store
             .database
             .connection

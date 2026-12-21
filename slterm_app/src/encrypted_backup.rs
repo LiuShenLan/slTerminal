@@ -38,6 +38,8 @@ use zeroize::Zeroizing;
 
 pub(crate) mod maintenance;
 pub(crate) mod recovery;
+#[cfg(test)]
+mod test_support;
 pub(crate) mod undo;
 pub(crate) mod workspace;
 
@@ -579,35 +581,14 @@ fn validate_archive_with_registry(
 
 #[cfg(test)]
 mod encrypted_backup_tests {
+    use super::test_support::*;
     use super::*;
-    use std::collections::HashSet;
-
-    const PASSPHRASE: &str = "correct horse";
-    const SHORT_PASSPHRASE: &str = "short";
 
     fn single_root_paths(root: &Path) -> AppPaths {
         AppPaths::new(root, root).unwrap()
     }
 
-    fn split_paths(root: &Path) -> AppPaths {
-        AppPaths::new(root.join("config"), root.join("local")).unwrap()
-    }
-
-    fn create_junction(link: &Path, target: &Path) {
-        let status = std::process::Command::new("cmd")
-            .args([
-                "/C",
-                "mklink",
-                "/J",
-                link.to_str().unwrap(),
-                target.to_str().unwrap(),
-            ])
-            .status()
-            .unwrap();
-        assert!(status.success(), "Windows 必须能创建临时目录 junction");
-    }
-
-    fn archive() -> BackupArchive {
+    fn settings_entry(name: &str, bytes: &[u8]) -> BackupArchive {
         BackupArchive {
             manifest: BackupManifest {
                 version: ARCHIVE_VERSION,
@@ -615,10 +596,32 @@ mod encrypted_backup_tests {
             },
             entries: vec![BackupEntry {
                 category: BackupCategory::Settings,
-                name: "settings.json".into(),
-                bytes: br#"{"appearance":{"theme":"Nord"}}"#.to_vec().into(),
+                name: name.to_owned(),
+                bytes: bytes.to_vec().into(),
             }],
         }
+    }
+
+    fn collect_settings(paths: &AppPaths) -> Result<BackupArchive, String> {
+        collect_from(
+            paths,
+            BackupSelection::from_categories([BackupCategory::Settings]),
+            None,
+            None,
+        )
+    }
+
+    fn collect_settings_archive(paths: &AppPaths) -> BackupArchive {
+        collect_settings(paths).unwrap()
+    }
+
+    fn assert_single_settings_entry(archive: &BackupArchive) {
+        let names: HashSet<_> = archive
+            .entries
+            .iter()
+            .map(|entry| entry.name.as_str())
+            .collect();
+        assert_eq!(names, HashSet::from(["settings.json"]));
     }
 
     #[test]
@@ -660,9 +663,7 @@ mod encrypted_backup_tests {
     #[test]
     fn backup_tamper_rejected_zero_write() {
         let directory = tempfile::tempdir().unwrap();
-        let paths = split_paths(directory.path());
-        fs::create_dir_all(paths.config_root()).unwrap();
-        fs::create_dir_all(paths.local_root()).unwrap();
+        let paths = split_fixture(directory.path());
         let settings = br#"{"appearance":{"theme":"Nord"}}"#.to_vec();
         fs::write(paths.config_root().join("settings.json"), &settings).unwrap();
 
@@ -684,22 +685,14 @@ mod encrypted_backup_tests {
     #[test]
     fn backup_export_never_carries_credentials() {
         let directory = tempfile::tempdir().unwrap();
-        let paths = split_paths(directory.path());
-        fs::create_dir_all(paths.config_root()).unwrap();
-        fs::create_dir_all(paths.local_root()).unwrap();
+        let paths = split_fixture(directory.path());
         fs::write(
             paths.config_root().join("settings.json"),
             br#"{"appearance":{"theme":"Nord"},"token":"sk-test-secret","handmade":{"password":"sk-test-secret"}}"#,
         )
         .unwrap();
 
-        let archive = collect_from(
-            &paths,
-            BackupSelection::from_categories([BackupCategory::Settings]),
-            None,
-            None,
-        )
-        .unwrap();
+        let archive = collect_settings_archive(&paths);
         let settings = archive
             .entries
             .iter()
@@ -723,9 +716,7 @@ mod encrypted_backup_tests {
         let token = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
         assert_eq!(token.len(), 64);
         let directory = tempfile::tempdir().unwrap();
-        let paths = split_paths(directory.path());
-        fs::create_dir_all(paths.config_root()).unwrap();
-        fs::create_dir_all(paths.local_root()).unwrap();
+        let paths = split_fixture(directory.path());
         fs::write(
             paths.config_root().join("settings.json"),
             format!(
@@ -734,13 +725,7 @@ mod encrypted_backup_tests {
         )
         .unwrap();
 
-        let archive = collect_from(
-            &paths,
-            BackupSelection::from_categories([BackupCategory::Settings]),
-            None,
-            None,
-        )
-        .unwrap();
+        let archive = collect_settings_archive(&paths);
         assert!(
             !serde_json::to_string(&archive).unwrap().contains(token),
             "未登记字段携带的凭据值不得入包"
@@ -757,9 +742,7 @@ mod encrypted_backup_tests {
     #[test]
     fn backup_excludes_local_workspace_and_credentials() {
         let directory = tempfile::tempdir().unwrap();
-        let paths = split_paths(directory.path());
-        fs::create_dir_all(paths.config_root()).unwrap();
-        fs::create_dir_all(paths.local_root()).unwrap();
+        let paths = split_fixture(directory.path());
         fs::write(
             paths.config_root().join("settings.json"),
             br#"{"appearance":{"theme":"Nord"}}"#,
@@ -769,19 +752,8 @@ mod encrypted_backup_tests {
         fs::write(paths.local_root().join("workspace.db"), b"sqlite").unwrap();
         fs::write(paths.local_root().join("local-cache.bin"), b"cache").unwrap();
 
-        let archive = collect_from(
-            &paths,
-            BackupSelection::from_categories([BackupCategory::Settings]),
-            None,
-            None,
-        )
-        .unwrap();
-        let names: HashSet<_> = archive
-            .entries
-            .iter()
-            .map(|entry| entry.name.as_str())
-            .collect();
-        assert_eq!(names, HashSet::from(["settings.json"]));
+        let archive = collect_settings_archive(&paths);
+        assert_single_settings_entry(&archive);
     }
 
     #[test]
@@ -964,19 +936,8 @@ mod encrypted_backup_tests {
         fs::write(root.join("session.json"), r#"{"version":1}"#).unwrap();
         fs::write(root.join("local-cache.bin"), b"private-local-cache").unwrap();
 
-        let archive = collect_from(
-            &single_root_paths(root),
-            BackupSelection::from_categories([BackupCategory::Settings]),
-            None,
-            None,
-        )
-        .expect("收集");
-        let names: HashSet<_> = archive
-            .entries
-            .iter()
-            .map(|entry| entry.name.as_str())
-            .collect();
-        assert_eq!(names, HashSet::from(["settings.json"]));
+        let archive = collect_settings_archive(&single_root_paths(root));
+        assert_single_settings_entry(&archive);
 
         let settings = archive
             .entries
@@ -1011,9 +972,7 @@ mod encrypted_backup_tests {
     #[test]
     fn collection_reads_settings_only_from_config_root() {
         let directory = tempfile::tempdir().unwrap();
-        let paths = split_paths(directory.path());
-        fs::create_dir_all(paths.config_root()).unwrap();
-        fs::create_dir_all(paths.local_root()).unwrap();
+        let paths = split_fixture(directory.path());
         fs::write(paths.settings_path(), br#"{"appearance":{"theme":"Nord"}}"#).unwrap();
         fs::write(
             paths.local_root().join("settings.json"),
@@ -1022,19 +981,8 @@ mod encrypted_backup_tests {
         .unwrap();
         fs::write(paths.local_root().join("session.json"), br#"{"version":1}"#).unwrap();
 
-        let archive = collect_from(
-            &paths,
-            BackupSelection::from_categories([BackupCategory::Settings]),
-            None,
-            None,
-        )
-        .unwrap();
-        let names: HashSet<_> = archive
-            .entries
-            .iter()
-            .map(|entry| entry.name.as_str())
-            .collect();
-        assert_eq!(names, HashSet::from(["settings.json"]));
+        let archive = collect_settings_archive(&paths);
+        assert_single_settings_entry(&archive);
         let settings = archive
             .entries
             .iter()
@@ -1051,9 +999,7 @@ mod encrypted_backup_tests {
     #[test]
     fn restore_paths_reject_final_and_parent_reparse_points() {
         let directory = tempfile::tempdir().unwrap();
-        let paths = split_paths(directory.path());
-        fs::create_dir_all(paths.config_root()).unwrap();
-        fs::create_dir_all(paths.local_root()).unwrap();
+        let paths = split_fixture(directory.path());
         let outside = directory.path().join("outside");
         fs::create_dir_all(&outside).unwrap();
         create_junction(&paths.config_root().join("settings.json"), &outside);
@@ -1086,23 +1032,8 @@ mod encrypted_backup_tests {
         .unwrap();
         fs::create_dir_all(paths.config_root()).unwrap();
         let settings_link = paths.config_root().join("settings.json");
-        let status = std::process::Command::new("cmd")
-            .args([
-                "/C",
-                "mklink",
-                "/J",
-                settings_link.to_str().unwrap(),
-                outside.to_str().unwrap(),
-            ])
-            .status()
-            .unwrap();
-        assert!(status.success(), "Windows 必须能创建临时目录 junction");
-        let result = collect_from(
-            &paths,
-            BackupSelection::from_categories([BackupCategory::Settings]),
-            None,
-            None,
-        );
+        create_junction(&settings_link, &outside);
+        let result = collect_settings(&paths);
         assert!(result.is_err(), "设置目标为 junction 时收集必须整单拒绝");
     }
 
@@ -1148,58 +1079,32 @@ mod encrypted_backup_tests {
 
     #[test]
     fn import_validation_rejects_unknown_or_sensitive_settings() {
-        let unknown = BackupArchive {
-            manifest: BackupManifest {
-                version: ARCHIVE_VERSION,
-                categories: vec![BackupCategory::Settings],
-            },
-            entries: vec![BackupEntry {
-                category: BackupCategory::Settings,
-                name: "settings.json".into(),
-                bytes: br#"{"appearance":{"theme":"Nord"},"handmade":{"token":"sk-test-import"}}"#
-                    .to_vec()
-                    .into(),
-            }],
-        };
+        let unknown = settings_entry(
+            "settings.json",
+            br#"{"appearance":{"theme":"Nord"},"handmade":{"token":"sk-test-import"}}"#,
+        );
         assert!(validate_archive(&unknown).is_err(), "未知段必须拒绝");
 
-        let sensitive = BackupArchive {
-            entries: vec![BackupEntry {
-                category: BackupCategory::Settings,
-                name: "settings.json".into(),
-                bytes: br#"{"appearance":{"api_key":"sk-test-import"}}"#.to_vec().into(),
-            }],
-            ..unknown
-        };
+        let sensitive = settings_entry(
+            "settings.json",
+            br#"{"appearance":{"api_key":"sk-test-import"}}"#,
+        );
         assert!(validate_archive(&sensitive).is_err(), "未登记键必须拒绝");
         assert!(seal(&sensitive, PASSPHRASE).is_err(), "导出侧同样拒收");
 
-        let retired = BackupArchive {
-            manifest: BackupManifest {
-                version: ARCHIVE_VERSION,
-                categories: vec![BackupCategory::Settings],
-            },
-            entries: vec![BackupEntry {
-                category: BackupCategory::Settings,
-                name: "settings.json".into(),
-                bytes: br#"{"appearance":{"ui_font_size":18},"interaction":{"ctrl_wheel_font_zoom":false}}"#
-                    .to_vec()
-                    .into(),
-            }],
-        };
+        let retired = settings_entry(
+            "settings.json",
+            br#"{"appearance":{"ui_font_size":18},"interaction":{"ctrl_wheel_font_zoom":false}}"#,
+        );
         assert!(
             validate_archive(&retired).is_ok(),
             "退休键属于已知退役，导入复验必须放行"
         );
 
-        let retired_theme = BackupArchive {
-            entries: vec![BackupEntry {
-                category: BackupCategory::Settings,
-                name: "settings.json".into(),
-                bytes: br#"{"appearance":{"custom_theme":"acme"}}"#.to_vec().into(),
-            }],
-            ..archive()
-        };
+        let retired_theme = settings_entry(
+            "settings.json",
+            br#"{"appearance":{"custom_theme":"acme"}}"#,
+        );
         assert!(
             validate_archive(&retired_theme).is_ok(),
             "退休主题键属于已知退役，导入复验必须放行"
@@ -1210,38 +1115,20 @@ mod encrypted_backup_tests {
 
     #[test]
     fn archive_validation_rejects_path_traversal_duplicates_and_unknown_names() {
-        let traversal = BackupArchive {
-            entries: vec![BackupEntry {
-                category: BackupCategory::Settings,
-                name: "../outside.json".into(),
-                bytes: b"{}".to_vec().into(),
-            }],
-            ..archive()
-        };
+        let traversal = settings_entry("../outside.json", b"{}");
         assert!(validate_archive(&traversal).is_err());
 
-        let wrong_name = BackupArchive {
-            entries: vec![BackupEntry {
-                category: BackupCategory::Settings,
-                name: "session.json".into(),
-                bytes: b"{}".to_vec().into(),
-            }],
-            ..archive()
-        };
+        let wrong_name = settings_entry("session.json", b"{}");
         assert!(validate_archive(&wrong_name).is_err());
 
         let mut duplicate = archive();
         duplicate.entries.push(duplicate.entries[0].clone());
         assert!(validate_archive(&duplicate).is_err());
 
-        let legacy_theme = BackupArchive {
-            entries: vec![BackupEntry {
-                category: BackupCategory::Settings,
-                name: "themes/018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0e2b.slterm-theme.json".into(),
-                bytes: b"{}".to_vec().into(),
-            }],
-            ..archive()
-        };
+        let legacy_theme = settings_entry(
+            "themes/018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0e2b.slterm-theme.json",
+            b"{}",
+        );
         assert!(
             validate_archive(&legacy_theme).is_err(),
             "旧备份中的主题条目必须被严格白名单拒绝"

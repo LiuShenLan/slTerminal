@@ -17,11 +17,13 @@ use slterm_workspace::{
 };
 
 use super::envelope::{DocumentSnapshot, SnapshotCaptureError, SnapshotStoreError};
+use super::recovery::DocumentSnapshotRecoverer;
 use super::store::DocumentSnapshotStore;
-use super::writer::DocumentSnapshotWriter;
+use super::writer::{DocumentSnapshotClient, DocumentSnapshotWriter, SnapshotFlushReport};
 use crate::persistence::close::{CloseCommitStatus, PersistedCloseIntent};
 use crate::persistence::metadata::RunMarker;
 use crate::persistence::startup::recovery::SnapshotRecoverer;
+use crate::persistence::test_support::app_paths;
 use crate::persistence::workspace::WorkspaceDatabase;
 use crate::platform::document_paths::DocumentPathResolver;
 
@@ -83,14 +85,100 @@ fn snapshot(document: char, text: &str) -> (DocumentRegistry, DocumentSnapshot) 
 }
 
 fn store(temp: &tempfile::TempDir, quota: u64) -> DocumentSnapshotStore {
-    let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
-    let mut store = DocumentSnapshotStore::new(&paths);
+    let mut store = DocumentSnapshotStore::new(&app_paths(temp));
     store.total_quota = quota;
     store
 }
 
 fn protected(documents: &[DocumentId]) -> BTreeSet<DocumentId> {
     documents.iter().copied().collect()
+}
+
+fn project_file(temp: &tempfile::TempDir) -> (std::path::PathBuf, std::path::PathBuf) {
+    let root = temp.path().join("project");
+    std::fs::create_dir(&root).unwrap();
+    let file = root.join("file.txt");
+    (root, file)
+}
+
+fn lexical_location(path: &std::path::Path) -> ResolvedPath {
+    ResolvedPath::new(
+        CanonicalPath::new(dunce::canonicalize(path).unwrap()).unwrap(),
+        None,
+    )
+}
+
+fn snapshot_text(store: &DocumentSnapshotStore, id: DocumentId) -> String {
+    store.read(id).unwrap().unwrap().text().to_owned()
+}
+
+fn write_snapshot(store: &mut DocumentSnapshotStore, snapshot: &DocumentSnapshot) {
+    store
+        .write(snapshot, &protected(&[snapshot.document_id()]))
+        .unwrap();
+}
+
+fn write_snapshot_protected(
+    store: &mut DocumentSnapshotStore,
+    snapshot: &DocumentSnapshot,
+    documents: &[DocumentId],
+) {
+    store.write(snapshot, &protected(documents)).unwrap();
+}
+
+fn flush(client: &DocumentSnapshotClient) -> SnapshotFlushReport {
+    client
+        .flush()
+        .unwrap()
+        .recv_timeout(std::time::Duration::from_secs(5))
+        .unwrap()
+}
+
+fn recover_fixture(
+    temp: &tempfile::TempDir,
+    layout: &ProjectSnapshot,
+    snapshots: &[&DocumentSnapshot],
+) -> (DocumentSnapshotStore, DocumentSnapshotRecoverer) {
+    let paths = app_paths(temp);
+    let mut store = DocumentSnapshotStore::new(&paths);
+    for snapshot in snapshots {
+        write_snapshot(&mut store, snapshot);
+    }
+    let mut recoverer = super::recovery::DocumentSnapshotRecoverer::new(&paths);
+    SnapshotRecoverer::recover(&mut recoverer, layout).unwrap();
+    (store, recoverer)
+}
+
+fn registry_session_text(registry: &DocumentRegistry, document: DocumentId) -> String {
+    registry
+        .session(document)
+        .unwrap()
+        .text()
+        .unwrap()
+        .to_string()
+}
+
+fn session_text(recoverer: &DocumentSnapshotRecoverer, document: DocumentId) -> String {
+    recoverer
+        .registry()
+        .session(document)
+        .unwrap()
+        .text()
+        .unwrap()
+        .to_string()
+}
+
+fn reauthorize(
+    recoverer: &mut DocumentSnapshotRecoverer,
+    document: DocumentId,
+) -> (ResolvedPath, DocumentRegistry) {
+    let (location, grant) = recoverer.prepare_reauthorize(document).unwrap();
+    let prepared = super::recovery::read_reauthorized_document(&location, grant).unwrap();
+    let mut registry = recoverer.take_registry();
+    recoverer
+        .finish_reauthorize(&mut registry, document, prepared)
+        .unwrap();
+    (location, registry)
 }
 
 fn close(id: DocumentId, status: CloseCommitStatus) -> PersistedCloseIntent {
@@ -168,10 +256,8 @@ fn snapshot_quota_does_not_evict_dirty() {
     let (_registry_a, a) = snapshot('a', "aaaaaa");
     let (_registry_b, b) = snapshot('b', "bbbbbb");
     let (_registry_c, c) = snapshot('c', "cccccc");
-    store.write(&a, &protected(&[a.document_id()])).unwrap();
-    store
-        .write(&b, &protected(&[a.document_id(), b.document_id()]))
-        .unwrap();
+    write_snapshot(&mut store, &a);
+    write_snapshot_protected(&mut store, &b, &[a.document_id(), b.document_id()]);
 
     assert_eq!(
         store.write(
@@ -184,9 +270,7 @@ fn snapshot_quota_does_not_evict_dirty() {
     assert!(store.read(b.document_id()).unwrap().is_some());
     assert!(store.read(c.document_id()).unwrap().is_none());
 
-    store
-        .write(&c, &protected(&[a.document_id(), c.document_id()]))
-        .unwrap();
+    write_snapshot_protected(&mut store, &c, &[a.document_id(), c.document_id()]);
     assert!(store.read(a.document_id()).unwrap().is_some());
     assert!(store.read(b.document_id()).unwrap().is_none());
     assert!(store.read(c.document_id()).unwrap().is_some());
@@ -198,17 +282,12 @@ fn integration_snapshot_quota() {
     let mut store = store(&temp, 12);
     let (_registry_a, a) = snapshot('a', "12345678");
     let (_registry_b, b) = snapshot('b', "abcd");
-    store.write(&a, &protected(&[a.document_id()])).unwrap();
+    write_snapshot(&mut store, &a);
 
     // 总配额恰好容纳两个打开脏 Document；超额候选不得替换任一现场。
-    store
-        .write(&b, &protected(&[a.document_id(), b.document_id()]))
-        .unwrap();
-    assert_eq!(
-        store.read(a.document_id()).unwrap().unwrap().text(),
-        "12345678"
-    );
-    assert_eq!(store.read(b.document_id()).unwrap().unwrap().text(), "abcd");
+    write_snapshot_protected(&mut store, &b, &[a.document_id(), b.document_id()]);
+    assert_eq!(snapshot_text(&store, a.document_id()), "12345678");
+    assert_eq!(snapshot_text(&store, b.document_id()), "abcd");
 
     let (_registry_c, oversized) = snapshot('c', &"x".repeat(13));
     assert_eq!(
@@ -218,11 +297,8 @@ fn integration_snapshot_quota() {
         ),
         Err(SnapshotStoreError::QuotaExceeded)
     );
-    assert_eq!(
-        store.read(a.document_id()).unwrap().unwrap().text(),
-        "12345678"
-    );
-    assert_eq!(store.read(b.document_id()).unwrap().unwrap().text(), "abcd");
+    assert_eq!(snapshot_text(&store, a.document_id()), "12345678");
+    assert_eq!(snapshot_text(&store, b.document_id()), "abcd");
 }
 
 #[test]
@@ -295,7 +371,7 @@ fn corrupt_snapshot_is_preserved_for_quarantine() {
 #[test]
 fn snapshot_writer_flushes_latest_and_retries_failed_quota() {
     let temp = tempfile::tempdir().unwrap();
-    let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
+    let paths = app_paths(&temp);
     let mut writer = DocumentSnapshotWriter::start_with_store(store(&temp, 12)).unwrap();
     let client = writer.client();
     let (_registry_a, a) = snapshot('a', "aaaaaa");
@@ -314,21 +390,11 @@ fn snapshot_writer_flushes_latest_and_retries_failed_quota() {
         .write(&a, &protected(&[a.document_id(), new_b.document_id()]))
         .unwrap();
 
-    let report = client
-        .flush()
-        .unwrap()
-        .recv_timeout(std::time::Duration::from_secs(5))
-        .unwrap();
+    let report = flush(&client);
     assert!(report.failures().is_empty(), "{report:?}");
     let store = DocumentSnapshotStore::new(&paths);
-    assert_eq!(
-        store.read(new_b.document_id()).unwrap().unwrap().text(),
-        "bbbbbb"
-    );
-    assert_eq!(
-        store.read(a.document_id()).unwrap().unwrap().text(),
-        "aaaaaa"
-    );
+    assert_eq!(snapshot_text(&store, new_b.document_id()), "bbbbbb");
+    assert_eq!(snapshot_text(&store, a.document_id()), "aaaaaa");
 
     let (_registry_c, c) = snapshot('c', "cccccc");
     client
@@ -337,11 +403,7 @@ fn snapshot_writer_flushes_latest_and_retries_failed_quota() {
             &protected(&[a.document_id(), new_b.document_id(), c.document_id()]),
         )
         .unwrap();
-    let report = client
-        .flush()
-        .unwrap()
-        .recv_timeout(std::time::Duration::from_secs(5))
-        .unwrap();
+    let report = flush(&client);
     assert_eq!(report.failures().len(), 1);
     assert_eq!(report.failures()[0].1, SnapshotStoreError::QuotaExceeded);
     assert!(store.read(c.document_id()).unwrap().is_none());
@@ -353,11 +415,7 @@ fn snapshot_writer_flushes_latest_and_retries_failed_quota() {
             &close(new_b.document_id(), CloseCommitStatus::StateCommitted),
         )
         .unwrap();
-    let report = client
-        .flush()
-        .unwrap()
-        .recv_timeout(std::time::Duration::from_secs(5))
-        .unwrap();
+    let report = flush(&client);
     assert!(report.failures().is_empty(), "{report:?}");
     assert!(store.read(new_b.document_id()).unwrap().is_none());
     assert!(store.read(c.document_id()).unwrap().is_some());
@@ -368,7 +426,7 @@ fn snapshot_writer_flushes_latest_and_retries_failed_quota() {
 #[test]
 fn snapshot_delete_runs_at_its_due_without_flush_or_new_command() {
     let temp = tempfile::tempdir().unwrap();
-    let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
+    let paths = app_paths(&temp);
     let mut writer = DocumentSnapshotWriter::start_with_store(store(&temp, 6)).unwrap();
     let client = writer.client();
     let (_registry_a, a) = snapshot('a', "aaaaaa");
@@ -400,7 +458,7 @@ fn snapshot_delete_runs_at_its_due_without_flush_or_new_command() {
 #[test]
 fn snapshot_shutdown_failure_retains_pending_for_retry() {
     let temp = tempfile::tempdir().unwrap();
-    let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
+    let paths = app_paths(&temp);
     let mut writer = DocumentSnapshotWriter::start_with_store(store(&temp, 6)).unwrap();
     let client = writer.client();
     let (_registry_a, a) = snapshot('a', "aaaaaa");
@@ -455,7 +513,7 @@ fn snapshot_debounce_failure_is_reported_without_flush() {
 #[test]
 fn snapshot_writer_drop_flushes_pending() {
     let temp = tempfile::tempdir().unwrap();
-    let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
+    let paths = app_paths(&temp);
     let writer = DocumentSnapshotWriter::start(&paths).unwrap();
     let (_registry, snapshot) = snapshot('a', "disconnect");
     writer
@@ -465,10 +523,7 @@ fn snapshot_writer_drop_flushes_pending() {
     drop(writer);
 
     let store = DocumentSnapshotStore::new(&paths);
-    assert_eq!(
-        store.read(snapshot.document_id()).unwrap().unwrap().text(),
-        "disconnect"
-    );
+    assert_eq!(snapshot_text(&store, snapshot.document_id()), "disconnect");
 }
 
 #[test]
@@ -520,7 +575,7 @@ fn snapshot_delete_commit_boundary_crash() {
             .status()
             .unwrap();
         assert!(status.success());
-        let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
+        let paths = app_paths(&temp);
         let snapshots = DocumentSnapshotStore::new(&paths);
         let id = id('a');
         assert_eq!(snapshots.read(id).unwrap().is_some(), phase == "before");
@@ -606,9 +661,7 @@ fn snapshot_at_encoding(
         },
     );
     std::fs::write(path, &bytes).unwrap();
-    let canonical = CanonicalPath::new(dunce::canonicalize(path).unwrap()).unwrap();
-    let identity = crate::atomic_file::file_identity(&std::fs::File::open(path).unwrap()).unwrap();
-    let location = ResolvedPath::new(canonical, Some(identity));
+    let location = location_of(path);
     let total_bytes = bytes.len() as u64;
     let slterm_document::DocumentContent::Editable(decoded) =
         slterm_document::DocumentContent::decode(bytes, total_bytes, requested)
@@ -637,20 +690,13 @@ fn snapshot_at_encoding(
 #[test]
 fn snapshot_recovery_runs_after_layout_reconciliation() {
     let temp = tempfile::tempdir().unwrap();
-    let root = temp.path().join("project");
-    std::fs::create_dir(&root).unwrap();
-    let file = root.join("file.txt");
+    let (root, file) = project_file(&temp);
     let snapshot = snapshot_at('a', &file, "disk\n", "draft\n");
-    let location = ResolvedPath::new(
-        CanonicalPath::new(dunce::canonicalize(&file).unwrap()).unwrap(),
-        Some(crate::atomic_file::file_identity(&std::fs::File::open(&file).unwrap()).unwrap()),
-    );
+    let location = location_of(&file);
     let layout = recovered_layout(&root, snapshot.document_id(), location);
-    let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
+    let paths = app_paths(&temp);
     let mut store = DocumentSnapshotStore::new(&paths);
-    store
-        .write(&snapshot, &protected(&[snapshot.document_id()]))
-        .unwrap();
+    write_snapshot(&mut store, &snapshot);
     let mut database = WorkspaceDatabase::open(&paths).unwrap();
     database.save_project_snapshot(&layout).unwrap();
     let mut recoverer = super::recovery::DocumentSnapshotRecoverer::new(&paths);
@@ -682,9 +728,7 @@ fn snapshot_recovery_runs_after_layout_reconciliation() {
 #[test]
 fn unrepresentable_snapshot_draft_still_restores() {
     let temp = tempfile::tempdir().unwrap();
-    let root = temp.path().join("project");
-    std::fs::create_dir(&root).unwrap();
-    let file = root.join("file.txt");
+    let (root, file) = project_file(&temp);
     let snapshot = snapshot_at_encoding(
         'a',
         &file,
@@ -693,14 +737,7 @@ fn unrepresentable_snapshot_draft_still_restores() {
         Some(slterm_document::DocumentEncoding::Gbk),
     );
     let layout = recovered_layout(&root, snapshot.document_id(), snapshot.location().clone());
-    let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
-    let mut store = DocumentSnapshotStore::new(&paths);
-    store
-        .write(&snapshot, &protected(&[snapshot.document_id()]))
-        .unwrap();
-    let mut recoverer = super::recovery::DocumentSnapshotRecoverer::new(&paths);
-
-    SnapshotRecoverer::recover(&mut recoverer, &layout).unwrap();
+    let (_store, recoverer) = recover_fixture(&temp, &layout, &[&snapshot]);
 
     let session = recoverer
         .registry()
@@ -714,20 +751,11 @@ fn unrepresentable_snapshot_draft_still_restores() {
 #[test]
 fn binary_external_change_preserves_snapshot_conflict() {
     let temp = tempfile::tempdir().unwrap();
-    let root = temp.path().join("project");
-    std::fs::create_dir(&root).unwrap();
-    let file = root.join("file.txt");
+    let (root, file) = project_file(&temp);
     let snapshot = snapshot_at('a', &file, "disk", "draft");
     std::fs::write(&file, [0, 1, 2]).unwrap();
     let layout = recovered_layout(&root, snapshot.document_id(), snapshot.location().clone());
-    let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
-    let mut store = DocumentSnapshotStore::new(&paths);
-    store
-        .write(&snapshot, &protected(&[snapshot.document_id()]))
-        .unwrap();
-    let mut recoverer = super::recovery::DocumentSnapshotRecoverer::new(&paths);
-
-    SnapshotRecoverer::recover(&mut recoverer, &layout).unwrap();
+    let (_store, recoverer) = recover_fixture(&temp, &layout, &[&snapshot]);
 
     let session = recoverer
         .registry()
@@ -750,9 +778,7 @@ fn location_of(path: &std::path::Path) -> ResolvedPath {
 #[test]
 fn replaced_clean_document_does_not_consume_new_dirty_document() {
     let temp = tempfile::tempdir().unwrap();
-    let root = temp.path().join("project");
-    std::fs::create_dir(&root).unwrap();
-    let file = root.join("file.txt");
+    let (root, file) = project_file(&temp);
     std::fs::write(&file, "old clean").unwrap();
     let old_location = location_of(&file);
     crate::atomic_file::write(&file, b"replacement").unwrap();
@@ -764,32 +790,16 @@ fn replaced_clean_document_does_not_consume_new_dirty_document() {
         new.document_id(),
         new.location().clone(),
     );
-    let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
-    let mut store = DocumentSnapshotStore::new(&paths);
-    store.write(&new, &protected(&[new.document_id()])).unwrap();
-    let mut recoverer = super::recovery::DocumentSnapshotRecoverer::new(&paths);
-
-    SnapshotRecoverer::recover(&mut recoverer, &layout).unwrap();
+    let (_store, recoverer) = recover_fixture(&temp, &layout, &[&new]);
 
     assert!(recoverer.registry().session(id('a')).is_none());
-    assert_eq!(
-        recoverer
-            .registry()
-            .session(new.document_id())
-            .unwrap()
-            .text()
-            .unwrap()
-            .to_string(),
-        "new draft"
-    );
+    assert_eq!(session_text(&recoverer, new.document_id()), "new draft");
 }
 
 #[test]
 fn redundant_old_identity_does_not_consume_new_dirty_document() {
     let temp = tempfile::tempdir().unwrap();
-    let root = temp.path().join("project");
-    std::fs::create_dir(&root).unwrap();
-    let file = root.join("file.txt");
+    let (root, file) = project_file(&temp);
     let old = snapshot_at('a', &file, "old clean", "replacement");
     crate::atomic_file::write(&file, b"replacement").unwrap();
     let new = snapshot_at('b', &file, "replacement", "new draft");
@@ -800,12 +810,10 @@ fn redundant_old_identity_does_not_consume_new_dirty_document() {
         new.document_id(),
         new.location().clone(),
     );
-    let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
+    let paths = app_paths(&temp);
     let mut store = DocumentSnapshotStore::new(&paths);
-    store.write(&old, &protected(&[old.document_id()])).unwrap();
-    store
-        .write(&new, &protected(&[old.document_id(), new.document_id()]))
-        .unwrap();
+    write_snapshot(&mut store, &old);
+    write_snapshot_protected(&mut store, &new, &[old.document_id(), new.document_id()]);
     let mut recoverer = super::recovery::DocumentSnapshotRecoverer::new(&paths);
 
     SnapshotRecoverer::recover(&mut recoverer, &layout).unwrap();
@@ -816,45 +824,22 @@ fn redundant_old_identity_does_not_consume_new_dirty_document() {
         old_session.location().file_identity(),
         old.location().file_identity()
     );
-    assert_eq!(
-        recoverer
-            .registry()
-            .session(new.document_id())
-            .unwrap()
-            .text()
-            .unwrap()
-            .to_string(),
-        "new draft"
-    );
+    assert_eq!(session_text(&recoverer, new.document_id()), "new draft");
 }
 
 #[test]
 fn replaced_clean_documents_do_not_merge_or_abort_startup() {
     let temp = tempfile::tempdir().unwrap();
-    let root = temp.path().join("project");
-    std::fs::create_dir(&root).unwrap();
-    let file = root.join("file.txt");
+    let (root, file) = project_file(&temp);
     std::fs::write(&file, "old clean").unwrap();
     let old_location = location_of(&file);
     crate::atomic_file::write(&file, b"new clean").unwrap();
     let new_location = location_of(&file);
     let layout = recovered_pair_layout(&root, id('a'), old_location, id('b'), new_location.clone());
-    let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
-    let mut recoverer = super::recovery::DocumentSnapshotRecoverer::new(&paths);
-
-    SnapshotRecoverer::recover(&mut recoverer, &layout).unwrap();
+    let (_store, recoverer) = recover_fixture(&temp, &layout, &[]);
 
     assert!(recoverer.registry().session(id('a')).is_none());
-    assert_eq!(
-        recoverer
-            .registry()
-            .session(id('b'))
-            .unwrap()
-            .text()
-            .unwrap()
-            .to_string(),
-        "new clean"
-    );
+    assert_eq!(session_text(&recoverer, id('b')), "new clean");
     assert_eq!(
         recoverer
             .registry()
@@ -869,9 +854,7 @@ fn replaced_clean_documents_do_not_merge_or_abort_startup() {
 #[test]
 fn binary_new_source_still_marks_clean_old_identity_replaced() {
     let temp = tempfile::tempdir().unwrap();
-    let root = temp.path().join("project");
-    std::fs::create_dir(&root).unwrap();
-    let file = root.join("file.txt");
+    let (root, file) = project_file(&temp);
     std::fs::write(&file, "old clean").unwrap();
     let old_location = location_of(&file);
     crate::atomic_file::write(&file, b"replacement").unwrap();
@@ -884,33 +867,17 @@ fn binary_new_source_still_marks_clean_old_identity_replaced() {
         new.document_id(),
         new.location().clone(),
     );
-    let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
-    let mut store = DocumentSnapshotStore::new(&paths);
-    store.write(&new, &protected(&[new.document_id()])).unwrap();
-    let mut recoverer = super::recovery::DocumentSnapshotRecoverer::new(&paths);
-
-    SnapshotRecoverer::recover(&mut recoverer, &layout).unwrap();
+    let (_store, recoverer) = recover_fixture(&temp, &layout, &[&new]);
 
     assert!(recoverer.identity_was_replaced(id('a')));
     assert!(recoverer.registry().session(id('a')).is_none());
-    assert_eq!(
-        recoverer
-            .registry()
-            .session(new.document_id())
-            .unwrap()
-            .text()
-            .unwrap()
-            .to_string(),
-        "new draft"
-    );
+    assert_eq!(session_text(&recoverer, new.document_id()), "new draft");
 }
 
 #[test]
 fn replaced_file_and_previous_identity_restore_as_distinct_documents() {
     let temp = tempfile::tempdir().unwrap();
-    let root = temp.path().join("project");
-    std::fs::create_dir(&root).unwrap();
-    let file = root.join("file.txt");
+    let (root, file) = project_file(&temp);
     let old = snapshot_at('a', &file, "disk", "old draft");
     crate::atomic_file::write(&file, b"replacement").unwrap();
     let new = snapshot_at('b', &file, "replacement", "new draft");
@@ -918,54 +885,23 @@ fn replaced_file_and_previous_identity_restore_as_distinct_documents() {
         old.location().file_identity(),
         new.location().file_identity()
     );
-    let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
+    let paths = app_paths(&temp);
     let mut store = DocumentSnapshotStore::new(&paths);
-    store.write(&old, &protected(&[old.document_id()])).unwrap();
-    store
-        .write(&new, &protected(&[old.document_id(), new.document_id()]))
-        .unwrap();
-    let mut projects = ProjectRegistry::new();
-    let project =
-        slterm_workspace::ProjectId::from_str("018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0a2a").unwrap();
-    let group =
-        slterm_workspace::PanelGroupId::from_str("018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0b2a").unwrap();
-    projects
-        .add_project(
-            project,
-            CanonicalPath::new(dunce::canonicalize(&root).unwrap()).unwrap(),
-        )
-        .unwrap();
-    let (layout, _) = ProjectSnapshot::restore(projects, Vec::new())
-        .unwrap()
-        .with_opened_document(project, group, old.document_id(), old.location().clone())
-        .unwrap();
-    let (layout, _) = layout
-        .with_opened_document(project, group, new.document_id(), new.location().clone())
-        .unwrap();
+    write_snapshot(&mut store, &old);
+    write_snapshot_protected(&mut store, &new, &[old.document_id(), new.document_id()]);
+    let layout = recovered_pair_layout(
+        &root,
+        old.document_id(),
+        old.location().clone(),
+        new.document_id(),
+        new.location().clone(),
+    );
     let mut recoverer = super::recovery::DocumentSnapshotRecoverer::new(&paths);
 
     SnapshotRecoverer::recover(&mut recoverer, &layout).unwrap();
 
-    assert_eq!(
-        recoverer
-            .registry()
-            .session(old.document_id())
-            .unwrap()
-            .text()
-            .unwrap()
-            .to_string(),
-        "old draft"
-    );
-    assert_eq!(
-        recoverer
-            .registry()
-            .session(new.document_id())
-            .unwrap()
-            .text()
-            .unwrap()
-            .to_string(),
-        "new draft"
-    );
+    assert_eq!(session_text(&recoverer, old.document_id()), "old draft");
+    assert_eq!(session_text(&recoverer, new.document_id()), "new draft");
     assert_eq!(
         recoverer
             .registry()
@@ -989,24 +925,12 @@ fn replaced_file_and_previous_identity_restore_as_distinct_documents() {
 #[test]
 fn redundant_snapshot_reconciles_clean_without_disk_rewrite() {
     let temp = tempfile::tempdir().unwrap();
-    let root = temp.path().join("project");
-    std::fs::create_dir(&root).unwrap();
-    let file = root.join("file.txt");
+    let (root, file) = project_file(&temp);
     let snapshot = snapshot_at('a', &file, "disk\n", "draft\n");
     std::fs::write(&file, "draft\n").unwrap();
-    let location = ResolvedPath::new(
-        CanonicalPath::new(dunce::canonicalize(&file).unwrap()).unwrap(),
-        None,
-    );
+    let location = lexical_location(&file);
     let layout = recovered_layout(&root, snapshot.document_id(), location);
-    let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
-    let mut store = DocumentSnapshotStore::new(&paths);
-    store
-        .write(&snapshot, &protected(&[snapshot.document_id()]))
-        .unwrap();
-    let mut recoverer = super::recovery::DocumentSnapshotRecoverer::new(&paths);
-
-    SnapshotRecoverer::recover(&mut recoverer, &layout).unwrap();
+    let (store, recoverer) = recover_fixture(&temp, &layout, &[&snapshot]);
 
     let session = recoverer
         .registry()
@@ -1020,24 +944,12 @@ fn redundant_snapshot_reconciles_clean_without_disk_rewrite() {
 #[test]
 fn snapshot_disk_change_preserves_draft_and_conflict() {
     let temp = tempfile::tempdir().unwrap();
-    let root = temp.path().join("project");
-    std::fs::create_dir(&root).unwrap();
-    let file = root.join("file.txt");
+    let (root, file) = project_file(&temp);
     let snapshot = snapshot_at('a', &file, "disk\n", "draft\n");
     std::fs::write(&file, "external\n").unwrap();
-    let location = ResolvedPath::new(
-        CanonicalPath::new(dunce::canonicalize(&file).unwrap()).unwrap(),
-        None,
-    );
+    let location = lexical_location(&file);
     let layout = recovered_layout(&root, snapshot.document_id(), location);
-    let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
-    let mut store = DocumentSnapshotStore::new(&paths);
-    store
-        .write(&snapshot, &protected(&[snapshot.document_id()]))
-        .unwrap();
-    let mut recoverer = super::recovery::DocumentSnapshotRecoverer::new(&paths);
-
-    SnapshotRecoverer::recover(&mut recoverer, &layout).unwrap();
+    let (store, recoverer) = recover_fixture(&temp, &layout, &[&snapshot]);
 
     let session = recoverer
         .registry()
@@ -1060,16 +972,11 @@ fn outside_snapshot_restores_without_disk_read() {
     std::fs::create_dir(&root).unwrap();
     let file = temp.path().join("outside.txt");
     let snapshot = snapshot_at('a', &file, "disk", "draft");
-    let location = ResolvedPath::new(
-        CanonicalPath::new(dunce::canonicalize(&file).unwrap()).unwrap(),
-        None,
-    );
+    let location = lexical_location(&file);
     let layout = recovered_layout(&root, snapshot.document_id(), location);
-    let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
+    let paths = app_paths(&temp);
     let mut store = DocumentSnapshotStore::new(&paths);
-    store
-        .write(&snapshot, &protected(&[snapshot.document_id()]))
-        .unwrap();
+    write_snapshot(&mut store, &snapshot);
     std::fs::remove_file(&file).unwrap();
     let mut recoverer = super::recovery::DocumentSnapshotRecoverer::new(&paths);
 
@@ -1095,10 +1002,7 @@ fn outside_snapshot_recovery_marks_requires_authorization() {
     );
     let document = id('a');
     let layout = recovered_layout(&root, document, location);
-    let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
-    let mut recoverer = super::recovery::DocumentSnapshotRecoverer::new(&paths);
-
-    SnapshotRecoverer::recover(&mut recoverer, &layout).unwrap();
+    let (_store, recoverer) = recover_fixture(&temp, &layout, &[]);
 
     assert!(recoverer.registry().session(document).is_none());
     assert!(recoverer.requires_authorization(document));
@@ -1108,12 +1012,10 @@ fn outside_snapshot_recovery_marks_requires_authorization() {
 #[test]
 fn orphan_snapshot_requires_explicit_target() {
     let temp = tempfile::tempdir().unwrap();
-    let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
+    let paths = app_paths(&temp);
     let (_registry, snapshot) = snapshot('a', "orphan");
     let mut store = DocumentSnapshotStore::new(&paths);
-    store
-        .write(&snapshot, &protected(&[snapshot.document_id()]))
-        .unwrap();
+    write_snapshot(&mut store, &snapshot);
     let layout = ProjectSnapshot::restore(ProjectRegistry::new(), Vec::new()).unwrap();
     let mut recoverer = super::recovery::DocumentSnapshotRecoverer::new(&paths);
 
@@ -1133,12 +1035,10 @@ fn orphan_snapshot_requires_explicit_target() {
 #[test]
 fn corrupt_snapshot_is_quarantined_without_blocking_recovery() {
     let temp = tempfile::tempdir().unwrap();
-    let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
+    let paths = app_paths(&temp);
     let (_registry, snapshot) = snapshot('a', "damaged");
     let mut store = DocumentSnapshotStore::new(&paths);
-    store
-        .write(&snapshot, &protected(&[snapshot.document_id()]))
-        .unwrap();
+    write_snapshot(&mut store, &snapshot);
     let path = temp
         .path()
         .join("local/snapshots")
@@ -1172,14 +1072,7 @@ fn snapshot_location_drift_restores_draft_with_conflict_instead_of_failing() {
         Some(crate::atomic_file::file_identity(&std::fs::File::open(&new).unwrap()).unwrap()),
     );
     let layout = recovered_layout(&root, snapshot.document_id(), new_location.clone());
-    let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
-    let mut store = DocumentSnapshotStore::new(&paths);
-    store
-        .write(&snapshot, &protected(&[snapshot.document_id()]))
-        .unwrap();
-    let mut recoverer = super::recovery::DocumentSnapshotRecoverer::new(&paths);
-
-    SnapshotRecoverer::recover(&mut recoverer, &layout).unwrap();
+    let (_store, mut recoverer) = recover_fixture(&temp, &layout, &[&snapshot]);
 
     let registry = recoverer.take_registry();
     let session = registry.session(snapshot.document_id()).unwrap();
@@ -1208,16 +1101,11 @@ fn integration_session_grant_restore() {
     std::fs::create_dir(&root).unwrap();
     let file = temp.path().join("outside.txt");
     let snapshot = snapshot_at('a', &file, "disk", "draft");
-    let location = ResolvedPath::new(
-        CanonicalPath::new(dunce::canonicalize(&file).unwrap()).unwrap(),
-        None,
-    );
+    let location = lexical_location(&file);
     let layout = recovered_layout(&root, snapshot.document_id(), location);
-    let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
+    let paths = app_paths(&temp);
     let mut store = DocumentSnapshotStore::new(&paths);
-    store
-        .write(&snapshot, &protected(&[snapshot.document_id()]))
-        .unwrap();
+    write_snapshot(&mut store, &snapshot);
     std::fs::remove_file(&file).unwrap();
     let mut recoverer = super::recovery::DocumentSnapshotRecoverer::new(&paths);
     SnapshotRecoverer::recover(&mut recoverer, &layout).unwrap();
@@ -1293,7 +1181,7 @@ fn clean_paged_and_oversized_documents_have_no_snapshot() {
 #[test]
 fn stale_snapshot_candidates_skip_referenced_and_fresh_files() {
     let temp = tempfile::tempdir().unwrap();
-    let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
+    let paths = app_paths(&temp);
     let directory = paths.local_root().join("snapshots");
     std::fs::create_dir_all(&directory).unwrap();
     let old = id('a');
@@ -1337,7 +1225,7 @@ fn stale_snapshot_candidates_skip_referenced_and_fresh_files() {
 #[test]
 fn stale_snapshot_candidates_use_header_identity_not_file_name() {
     let temp = tempfile::tempdir().unwrap();
-    let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
+    let paths = app_paths(&temp);
     let directory = paths.local_root().join("snapshots");
     std::fs::create_dir_all(&directory).unwrap();
     let referenced = id('a');
@@ -1393,9 +1281,7 @@ fn close_delete_rejects_shared_document_not_required_decision() {
     let temp = tempfile::tempdir().unwrap();
     let mut store = store(&temp, 1024 * 1024);
     let (_registry, snapshot) = snapshot('a', "draft");
-    store
-        .write(&snapshot, &protected(&[snapshot.document_id()]))
-        .unwrap();
+    write_snapshot(&mut store, &snapshot);
     let mut close = close(snapshot.document_id(), CloseCommitStatus::StateCommitted);
     close.intent = CloseIntent::new(
         vec![CloseObject {
@@ -1417,7 +1303,7 @@ fn close_delete_rejects_shared_document_not_required_decision() {
 #[test]
 fn duplicate_snapshot_identity_keeps_deterministic_winner_and_quarantines_rest() {
     let temp = tempfile::tempdir().unwrap();
-    let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
+    let paths = app_paths(&temp);
     let directory = paths.local_root().join("snapshots");
     std::fs::create_dir_all(&directory).unwrap();
     let (mut registry, id) = registry('a', "disk");
@@ -1458,7 +1344,7 @@ fn noncanonical_snapshot_is_deleted_by_header_identity() {
     std::fs::write(&wrong, snapshot.encode().unwrap()).unwrap();
 
     assert_eq!(
-        store.read(id).unwrap().unwrap().text(),
+        snapshot_text(&store, id),
         "draft",
         "规范名缺失时须按头身份读取"
     );
@@ -1474,17 +1360,12 @@ fn noncanonical_snapshot_is_deleted_by_header_identity() {
 #[test]
 fn noncanonical_redundant_snapshot_is_deleted_on_recovery() {
     let temp = tempfile::tempdir().unwrap();
-    let root = temp.path().join("project");
-    std::fs::create_dir(&root).unwrap();
-    let file = root.join("file.txt");
+    let (root, file) = project_file(&temp);
     let snapshot = snapshot_at('a', &file, "disk\n", "draft\n");
     std::fs::write(&file, "draft\n").unwrap();
-    let location = ResolvedPath::new(
-        CanonicalPath::new(dunce::canonicalize(&file).unwrap()).unwrap(),
-        None,
-    );
+    let location = lexical_location(&file);
     let layout = recovered_layout(&root, snapshot.document_id(), location);
-    let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
+    let paths = app_paths(&temp);
     let directory = paths.local_root().join("snapshots");
     std::fs::create_dir_all(&directory).unwrap();
     let wrong = directory.join(format!("{}.snap", id('b')));
@@ -1513,14 +1394,7 @@ fn drifted_outside_snapshot_requires_authorization_and_detects_changes() {
         None,
     );
     let layout = recovered_layout(&root, snapshot.document_id(), new_location.clone());
-    let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
-    let mut store = DocumentSnapshotStore::new(&paths);
-    store
-        .write(&snapshot, &protected(&[snapshot.document_id()]))
-        .unwrap();
-    let mut recoverer = super::recovery::DocumentSnapshotRecoverer::new(&paths);
-
-    SnapshotRecoverer::recover(&mut recoverer, &layout).unwrap();
+    let (_store, mut recoverer) = recover_fixture(&temp, &layout, &[&snapshot]);
 
     let session = recoverer
         .registry()
@@ -1537,14 +1411,7 @@ fn drifted_outside_snapshot_requires_authorization_and_detects_changes() {
     );
     assert!(recoverer.requires_authorization(snapshot.document_id()));
     std::fs::write(&new, "changed").unwrap();
-    let (location, grant) = recoverer
-        .prepare_reauthorize(snapshot.document_id())
-        .unwrap();
-    let prepared = super::recovery::read_reauthorized_document(&location, grant).unwrap();
-    let mut registry = recoverer.take_registry();
-    recoverer
-        .finish_reauthorize(&mut registry, snapshot.document_id(), prepared)
-        .unwrap();
+    let (_, registry) = reauthorize(&mut recoverer, snapshot.document_id());
     assert_eq!(
         registry
             .session(snapshot.document_id())
@@ -1572,17 +1439,13 @@ impl DocumentPathResolver for DeniedResolver {
 #[test]
 fn permission_denied_snapshot_authorization_detects_disk_changes() {
     let temp = tempfile::tempdir().unwrap();
-    let root = temp.path().join("project");
-    std::fs::create_dir(&root).unwrap();
-    let file = root.join("file.txt");
+    let (root, file) = project_file(&temp);
     let snapshot = snapshot_at('a', &file, "disk", "draft");
     let location = location_of(&file);
     let layout = recovered_layout(&root, snapshot.document_id(), location);
-    let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
+    let paths = app_paths(&temp);
     let mut store = DocumentSnapshotStore::new(&paths);
-    store
-        .write(&snapshot, &protected(&[snapshot.document_id()]))
-        .unwrap();
+    write_snapshot(&mut store, &snapshot);
     let mut recoverer = super::recovery::DocumentSnapshotRecoverer::new_with_resolver(
         &paths,
         Arc::new(DeniedResolver),
@@ -1598,14 +1461,7 @@ fn permission_denied_snapshot_authorization_detects_disk_changes() {
     assert!(session.is_read_revoked());
     assert!(recoverer.requires_authorization(snapshot.document_id()));
     std::fs::write(&file, "changed").unwrap();
-    let (recorded, grant) = recoverer
-        .prepare_reauthorize(snapshot.document_id())
-        .unwrap();
-    let prepared = super::recovery::read_reauthorized_document(&recorded, grant).unwrap();
-    let mut registry = recoverer.take_registry();
-    recoverer
-        .finish_reauthorize(&mut registry, snapshot.document_id(), prepared)
-        .unwrap();
+    let (_, registry) = reauthorize(&mut recoverer, snapshot.document_id());
     assert_eq!(
         registry
             .session(snapshot.document_id())
@@ -1622,7 +1478,7 @@ fn permission_denied_snapshot_authorization_detects_disk_changes() {
 #[test]
 fn snapshot_writer_retains_all_updates_beyond_command_capacity() {
     let temp = tempfile::tempdir().unwrap();
-    let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
+    let paths = app_paths(&temp);
     let mut writer = DocumentSnapshotWriter::start(&paths).unwrap();
     let client = writer.client();
     let mut snapshots = Vec::new();
@@ -1662,16 +1518,12 @@ fn snapshot_writer_retains_all_updates_beyond_command_capacity() {
         client.write(&snapshot, &protected(&[id])).unwrap();
         snapshots.push(snapshot);
     }
-    let report = client
-        .flush()
-        .unwrap()
-        .recv_timeout(std::time::Duration::from_secs(5))
-        .unwrap();
+    let report = flush(&client);
     assert!(report.failures().is_empty(), "{report:?}");
     let store = DocumentSnapshotStore::new(&paths);
     for snapshot in &snapshots {
         assert_eq!(
-            store.read(snapshot.document_id()).unwrap().unwrap().text(),
+            snapshot_text(&store, snapshot.document_id()),
             snapshot.text()
         );
     }
@@ -1683,11 +1535,7 @@ fn snapshot_writer_retains_all_updates_beyond_command_capacity() {
             )
             .unwrap();
     }
-    let report = client
-        .flush()
-        .unwrap()
-        .recv_timeout(std::time::Duration::from_secs(5))
-        .unwrap();
+    let report = flush(&client);
     assert!(report.failures().is_empty(), "{report:?}");
     for snapshot in &snapshots {
         assert!(store.read(snapshot.document_id()).unwrap().is_none());

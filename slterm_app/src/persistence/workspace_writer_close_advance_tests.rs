@@ -14,6 +14,7 @@ use super::workspace_writer_tests::{
 };
 use super::*;
 use crate::persistence::close::ProjectCleanupError;
+use crate::persistence::test_support::project_snapshot_of;
 
 fn cleanup_project(
     client: &WorkspaceWriterClient,
@@ -55,6 +56,45 @@ fn advance(
         .unwrap()
         .recv_timeout(Duration::from_secs(3))
         .unwrap()
+}
+
+fn start_writer(temp: &tempfile::TempDir) -> (WorkspaceDatabase, WorkspaceWriter) {
+    let paths = fixture(temp);
+    let mut observer = WorkspaceDatabase::open(&paths).unwrap();
+    begin_close_run(&mut observer);
+    let writer = WorkspaceWriter::start(paths).unwrap();
+    (observer, writer)
+}
+
+struct DetachedChannels {
+    _commands: mpsc::Receiver<Command>,
+    _final_states: mpsc::Receiver<(ViewKey, ViewState)>,
+    _final_sidebar_state: mpsc::Receiver<SidebarState>,
+    _final_project_snapshot: mpsc::Receiver<ProjectSnapshot>,
+}
+
+fn detached_client() -> (WorkspaceWriterClient, DetachedChannels) {
+    let (commands, command_receiver) = mpsc::sync_channel(COMMAND_CAPACITY);
+    let (final_states, final_state_receiver) = mpsc::sync_channel(COMMAND_CAPACITY);
+    let (final_sidebar_state, final_sidebar_receiver) = mpsc::sync_channel(1);
+    let (final_project_snapshot, final_project_receiver) = mpsc::sync_channel(1);
+    let channels = DetachedChannels {
+        _commands: command_receiver,
+        _final_states: final_state_receiver,
+        _final_sidebar_state: final_sidebar_receiver,
+        _final_project_snapshot: final_project_receiver,
+    };
+    let client = WorkspaceWriterClient {
+        commands,
+        final_states,
+        final_sidebar_state,
+        final_project_snapshot,
+    };
+    (client, channels)
+}
+
+fn stored_close(observer: &mut WorkspaceDatabase, close_id: &str) -> Option<PersistedCloseIntent> {
+    observer.load_close_intent(close_id).unwrap()
 }
 
 const PROJECT_A: &str = "018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0e2a";
@@ -281,10 +321,7 @@ fn stopped_project_registration(close_id: &str) -> PersistedCloseIntent {
 #[test]
 fn workspace_writer_close_advance_returns_each_committed_receipt() {
     let temp = tempfile::tempdir().unwrap();
-    let paths = fixture(&temp);
-    let mut observer = WorkspaceDatabase::open(&paths).unwrap();
-    begin_close_run(&mut observer);
-    let writer = WorkspaceWriter::start(paths).unwrap();
+    let (mut observer, writer) = start_writer(&temp);
     let client = writer.client();
     let mut current = committed(&client, "close-advance", "close-advance");
 
@@ -306,10 +343,7 @@ fn workspace_writer_close_advance_returns_each_committed_receipt() {
 #[test]
 fn workspace_writer_close_advance_rejects_conflicts_without_disk_changes() {
     let temp = tempfile::tempdir().unwrap();
-    let paths = fixture(&temp);
-    let mut observer = WorkspaceDatabase::open(&paths).unwrap();
-    begin_close_run(&mut observer);
-    let writer = WorkspaceWriter::start(paths).unwrap();
+    let (mut observer, writer) = start_writer(&temp);
     let client = writer.client();
     let committed = committed(&client, "close-advance-conflicts", "close-conflicts");
 
@@ -318,9 +352,7 @@ fn workspace_writer_close_advance_rejects_conflicts_without_disk_changes() {
         Err(CloseStoreError::InvalidTransition)
     ));
     assert_eq!(
-        observer
-            .load_close_intent("close-advance-conflicts")
-            .unwrap(),
+        stored_close(&mut observer, "close-advance-conflicts"),
         Some(committed.clone())
     );
 
@@ -331,9 +363,7 @@ fn workspace_writer_close_advance_rejects_conflicts_without_disk_changes() {
         Err(CloseStoreError::CloseConflict)
     ));
     assert_eq!(
-        observer
-            .load_close_intent("close-advance-conflicts")
-            .unwrap(),
+        stored_close(&mut observer, "close-advance-conflicts"),
         Some(committed.clone())
     );
 
@@ -344,9 +374,7 @@ fn workspace_writer_close_advance_rejects_conflicts_without_disk_changes() {
         Err(CloseStoreError::CloseConflict)
     ));
     assert_eq!(
-        observer
-            .load_close_intent("close-advance-conflicts")
-            .unwrap(),
+        stored_close(&mut observer, "close-advance-conflicts"),
         Some(committed.clone())
     );
 
@@ -362,9 +390,7 @@ fn workspace_writer_close_advance_rejects_conflicts_without_disk_changes() {
         Err(CloseStoreError::StoreEpochConflict)
     ));
     assert_eq!(
-        observer
-            .load_close_intent("close-advance-conflicts")
-            .unwrap(),
+        stored_close(&mut observer, "close-advance-conflicts"),
         Some(committed)
     );
     writer.shutdown().unwrap();
@@ -373,10 +399,7 @@ fn workspace_writer_close_advance_rejects_conflicts_without_disk_changes() {
 #[test]
 fn workspace_writer_close_advance_preserves_pending_project_snapshot() {
     let temp = tempfile::tempdir().unwrap();
-    let paths = fixture(&temp);
-    let mut observer = WorkspaceDatabase::open(&paths).unwrap();
-    begin_close_run(&mut observer);
-    let writer = WorkspaceWriter::start(paths).unwrap();
+    let (mut observer, writer) = start_writer(&temp);
     let client = writer.client();
     let committed_snapshot = project_snapshot("close-before-advance");
     let response = client
@@ -395,7 +418,7 @@ fn workspace_writer_close_advance_preserves_pending_project_snapshot() {
     advance(&client, &committed, CloseCommitStatus::PtyStopped).unwrap();
 
     assert_eq!(
-        observer.load_project_snapshot().unwrap(),
+        project_snapshot_of(&mut observer),
         committed_snapshot,
         "关闭头推进不得提前冲刷未到期的普通项目待写快照"
     );
@@ -407,22 +430,13 @@ fn workspace_writer_close_advance_preserves_pending_project_snapshot() {
         },
         "关闭头推进不得清除普通项目待写快照"
     );
-    assert_eq!(observer.load_project_snapshot().unwrap(), pending);
+    assert_eq!(project_snapshot_of(&mut observer), pending);
     writer.shutdown().unwrap();
 }
 
 #[test]
 fn workspace_writer_close_advance_queue_full_channel_is_rejected() {
-    let (commands, _command_receiver) = mpsc::sync_channel(COMMAND_CAPACITY);
-    let (final_states, _final_state_receiver) = mpsc::sync_channel(COMMAND_CAPACITY);
-    let (final_sidebar_state, _final_sidebar_receiver) = mpsc::sync_channel(1);
-    let (final_project_snapshot, _final_project_receiver) = mpsc::sync_channel(1);
-    let client = WorkspaceWriterClient {
-        commands,
-        final_states,
-        final_sidebar_state,
-        final_project_snapshot,
-    };
+    let (client, _channels) = detached_client();
     for position in 0..COMMAND_CAPACITY as u64 {
         client.save_view_state(&key(), &state(position)).unwrap();
     }
@@ -437,10 +451,7 @@ fn workspace_writer_close_advance_queue_full_channel_is_rejected() {
 #[test]
 fn workspace_writer_close_advance_disconnect_is_rejected() {
     let temp = tempfile::tempdir().unwrap();
-    let paths = fixture(&temp);
-    let mut observer = WorkspaceDatabase::open(&paths).unwrap();
-    begin_close_run(&mut observer);
-    let writer = WorkspaceWriter::start(paths).unwrap();
+    let (_observer, writer) = start_writer(&temp);
     let client = writer.client();
     let committed = committed(
         &client,
@@ -458,10 +469,7 @@ fn workspace_writer_close_advance_disconnect_is_rejected() {
 #[test]
 fn workspace_writer_close_advance_dropped_receipt_keeps_writer_alive() {
     let temp = tempfile::tempdir().unwrap();
-    let paths = fixture(&temp);
-    let mut observer = WorkspaceDatabase::open(&paths).unwrap();
-    begin_close_run(&mut observer);
-    let writer = WorkspaceWriter::start(paths).unwrap();
+    let (mut observer, writer) = start_writer(&temp);
     let client = writer.client();
     let committed = committed(
         &client,
@@ -474,10 +482,7 @@ fn workspace_writer_close_advance_dropped_receipt_keeps_writer_alive() {
         .unwrap();
     drop(response);
     writer.flush().unwrap();
-    let stopped = observer
-        .load_close_intent("close-advance-dropped-receipt")
-        .unwrap()
-        .unwrap();
+    let stopped = stored_close(&mut observer, "close-advance-dropped-receipt").unwrap();
     assert_eq!(stopped.commit_status, CloseCommitStatus::PtyStopped);
 
     assert_eq!(
@@ -619,16 +624,7 @@ fn workspace_writer_project_close_reconciles_all_pending_writes_with_cleanup() {
 
 #[test]
 fn workspace_writer_project_close_queue_full_is_rejected() {
-    let (commands, _command_receiver) = mpsc::sync_channel(COMMAND_CAPACITY);
-    let (final_states, _final_state_receiver) = mpsc::sync_channel(COMMAND_CAPACITY);
-    let (final_sidebar_state, _final_sidebar_receiver) = mpsc::sync_channel(1);
-    let (final_project_snapshot, _final_project_receiver) = mpsc::sync_channel(1);
-    let client = WorkspaceWriterClient {
-        commands,
-        final_states,
-        final_sidebar_state,
-        final_project_snapshot,
-    };
+    let (client, _channels) = detached_client();
     for position in 0..COMMAND_CAPACITY as u64 {
         client.save_view_state(&key(), &state(position)).unwrap();
     }

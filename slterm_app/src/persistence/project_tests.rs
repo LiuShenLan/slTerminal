@@ -1,7 +1,7 @@
 use std::str::FromStr;
 
 use rusqlite::params;
-use slterm_path::{AppPaths, CanonicalPath};
+use slterm_path::CanonicalPath;
 use slterm_workspace::{
     PROJECT_LAYOUT_DTO_VERSION, PanelGroup, PanelGroupId, Project, ProjectId, ProjectLayout,
     ProjectRegistry, ProjectRootStatus, ProjectSnapshot, RunIntent, TerminalId, TerminalRecord,
@@ -10,6 +10,8 @@ use slterm_workspace::{
 use tempfile::TempDir;
 
 use super::*;
+use crate::persistence::test_support::{app_paths, inject_update_failure, project_snapshot_of};
+use ProjectStoreError::*;
 
 const PROJECT_A: &str = "018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0e2a";
 const PROJECT_B: &str = "018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0e2b";
@@ -19,12 +21,50 @@ const TERMINAL_A: &str = "018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0b2a";
 const TERMINAL_A_SECOND: &str = "018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0b2b";
 const TERMINAL_B: &str = "018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0b2c";
 
-fn fixture(temp: &TempDir) -> AppPaths {
-    AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap()
+fn open_store(temp: &TempDir) -> WorkspaceDatabase {
+    WorkspaceDatabase::open(&app_paths(temp)).unwrap()
+}
+
+fn query_one<T: rusqlite::types::FromSql>(
+    store: &WorkspaceDatabase,
+    sql: &str,
+    params: impl rusqlite::Params,
+) -> T {
+    store
+        .database
+        .connection
+        .query_row(sql, params, |row| row.get(0))
+        .unwrap()
+}
+
+fn project_name(store: &WorkspaceDatabase, project_id: &str) -> String {
+    query_one(
+        store,
+        "SELECT display_name FROM projects WHERE project_id = ?1",
+        [project_id],
+    )
+}
+
+fn terminal_count(store: &WorkspaceDatabase, terminal_id: &str) -> i64 {
+    query_one(
+        store,
+        "SELECT COUNT(*) FROM terminals WHERE terminal_id = ?1",
+        [terminal_id],
+    )
+}
+
+fn non_unicode_path() -> CanonicalPath {
+    use std::ffi::OsString;
+    use std::os::windows::ffi::OsStringExt;
+    use std::path::PathBuf;
+
+    let mut path = OsString::from("D:/");
+    path.push(OsString::from_wide(&[0xd800]));
+    CanonicalPath::new(PathBuf::from(path)).unwrap()
 }
 
 fn populated_store(temp: &TempDir) -> WorkspaceDatabase {
-    let mut store = WorkspaceDatabase::open(&fixture(temp)).unwrap();
+    let mut store = WorkspaceDatabase::open(&app_paths(temp)).unwrap();
     save_registry(&mut store, &sample_registry()).unwrap();
     store
 }
@@ -243,33 +283,25 @@ fn startup_filters_unknown_and_duplicate_views() {
 }
 
 fn revision(store: &WorkspaceDatabase, project_id: &str) -> i64 {
-    store
-        .database
-        .connection
-        .query_row(
-            "SELECT revision FROM project_layouts WHERE project_id = ?1",
-            [project_id],
-            |row| row.get(0),
-        )
-        .unwrap()
+    query_one(
+        store,
+        "SELECT revision FROM project_layouts WHERE project_id = ?1",
+        [project_id],
+    )
 }
 
 fn terminal_rowid(store: &WorkspaceDatabase, terminal_id: &str) -> i64 {
-    store
-        .database
-        .connection
-        .query_row(
-            "SELECT rowid FROM terminals WHERE terminal_id = ?1",
-            [terminal_id],
-            |row| row.get(0),
-        )
-        .unwrap()
+    query_one(
+        store,
+        "SELECT rowid FROM terminals WHERE terminal_id = ?1",
+        [terminal_id],
+    )
 }
 
 #[test]
 fn project_snapshot_store_round_trips_terminal_metadata() {
     let temp = tempfile::tempdir().unwrap();
-    let paths = fixture(&temp);
+    let paths = app_paths(&temp);
     let mut store = WorkspaceDatabase::open(&paths).unwrap();
     let record = TerminalRecord::new(
         TerminalId::from_str(TERMINAL_A).unwrap(),
@@ -293,7 +325,7 @@ fn project_snapshot_store_round_trips_terminal_metadata() {
     drop(store);
 
     let mut reopened = WorkspaceDatabase::open(&paths).unwrap();
-    assert_eq!(reopened.load_project_snapshot().unwrap(), expected);
+    assert_eq!(project_snapshot_of(&mut reopened), expected);
     assert!(
         reopened
             .database
@@ -323,7 +355,7 @@ fn explicit_save_can_commit_the_deterministically_recovered_baseline() {
 
     store.save_project_snapshot(&recovered).unwrap();
 
-    assert_eq!(store.load_project_snapshot().unwrap(), recovered);
+    assert_eq!(project_snapshot_of(&mut store), recovered);
 }
 
 #[test]
@@ -336,7 +368,7 @@ fn project_snapshot_store_load_returns_only_committed_generations() {
     }
 
     let temp = tempfile::tempdir().unwrap();
-    let paths = fixture(&temp);
+    let paths = app_paths(&temp);
     let first = versioned_snapshot("first");
     let second = versioned_snapshot("second");
     let mut writer = WorkspaceDatabase::open(&paths).unwrap();
@@ -362,7 +394,7 @@ fn project_snapshot_store_load_returns_only_committed_generations() {
                 }),
             )
             .unwrap();
-        store.load_project_snapshot().unwrap()
+        project_snapshot_of(&mut store)
     });
     paused_receiver.recv().unwrap();
 
@@ -399,7 +431,7 @@ fn project_snapshot_store_load_returns_only_committed_generations() {
                 .unwrap();
             writer.save_project_snapshot(&second).unwrap();
             let mut reopened = WorkspaceDatabase::open(&paths).unwrap();
-            assert_eq!(reopened.load_project_snapshot().unwrap(), second);
+            assert_eq!(project_snapshot_of(&mut reopened), second);
         }
         WriteEvent::Finished => {
             first_write.unwrap();
@@ -414,7 +446,7 @@ fn project_snapshot_store_load_returns_only_committed_generations() {
 #[test]
 fn project_snapshot_store_rejects_terminal_identity_reassignment() {
     let temp = tempfile::tempdir().unwrap();
-    let mut store = WorkspaceDatabase::open(&fixture(&temp)).unwrap();
+    let mut store = open_store(&temp);
     let original = snapshot(sample_registry());
     store.save_project_snapshot(&original).unwrap();
 
@@ -450,15 +482,15 @@ fn project_snapshot_store_rejects_terminal_identity_reassignment() {
     .unwrap();
     assert!(matches!(
         store.save_project_snapshot(&moved),
-        Err(ProjectStoreError::CorruptRecord)
+        Err(CorruptRecord)
     ));
-    assert_eq!(store.load_project_snapshot().unwrap(), original);
+    assert_eq!(project_snapshot_of(&mut store), original);
 }
 
 #[test]
 fn project_snapshot_store_save_rejects_corrupt_retained_terminal() {
     let temp = tempfile::tempdir().unwrap();
-    let mut store = WorkspaceDatabase::open(&fixture(&temp)).unwrap();
+    let mut store = open_store(&temp);
     let original = snapshot(sample_registry());
     store.save_project_snapshot(&original).unwrap();
     store
@@ -476,22 +508,15 @@ fn project_snapshot_store_save_rejects_corrupt_retained_terminal() {
 
     assert!(matches!(
         store.save_project_snapshot(&changed),
-        Err(ProjectStoreError::CorruptRecord)
+        Err(CorruptRecord)
     ));
-    assert_eq!(
-        store.database.connection.query_row(
-            "SELECT display_name FROM projects WHERE project_id = ?1",
-            [PROJECT_A],
-            |row| row.get::<_, String>(0),
-        ),
-        Ok("same".to_owned())
-    );
+    assert_eq!(project_name(&store, PROJECT_A), "same");
 }
 
 #[test]
 fn project_snapshot_store_save_discards_normalized_orphan_terminal() {
     let temp = tempfile::tempdir().unwrap();
-    let mut store = WorkspaceDatabase::open(&fixture(&temp)).unwrap();
+    let mut store = open_store(&temp);
     let original = snapshot(sample_registry());
     store.save_project_snapshot(&original).unwrap();
     store
@@ -510,37 +535,18 @@ fn project_snapshot_store_save_discards_normalized_orphan_terminal() {
         .unwrap();
 
     store.save_project_snapshot(&changed).unwrap();
-    assert_eq!(
-        store.database.connection.query_row(
-            "SELECT display_name FROM projects WHERE project_id = ?1",
-            [PROJECT_A],
-            |row| row.get::<_, String>(0),
-        ),
-        Ok("changed".to_owned())
-    );
-    assert_eq!(
-        store.database.connection.query_row(
-            "SELECT COUNT(*) FROM terminals WHERE terminal_id = ?1",
-            [TERMINAL_A_SECOND],
-            |row| row.get::<_, i64>(0),
-        ),
-        Ok(0)
-    );
+    assert_eq!(project_name(&store, PROJECT_A), "changed");
+    assert_eq!(terminal_count(&store, TERMINAL_A_SECOND), 0);
 }
 
 #[test]
 fn project_snapshot_store_terminal_failure_rolls_back_project_changes() {
     let temp = tempfile::tempdir().unwrap();
-    let mut store = WorkspaceDatabase::open(&fixture(&temp)).unwrap();
+    let mut store = open_store(&temp);
     let original = snapshot(sample_registry());
     store.save_project_snapshot(&original).unwrap();
     let fault = rusqlite::Connection::open(store.database.connection.path().unwrap()).unwrap();
-    fault
-        .execute_batch(
-            "CREATE TRIGGER reject_terminal_write BEFORE UPDATE ON terminals \
-                 BEGIN SELECT RAISE(ABORT, 'injected write failure'); END;",
-        )
-        .unwrap();
+    inject_update_failure(&fault, "reject_terminal_write", "terminals");
     let changed_record = TerminalRecord::new(
         TerminalId::from_str(TERMINAL_A).unwrap(),
         id(PROJECT_A),
@@ -558,15 +564,15 @@ fn project_snapshot_store_terminal_failure_rolls_back_project_changes() {
 
     assert!(matches!(
         store.save_project_snapshot(&changed),
-        Err(ProjectStoreError::Database(_))
+        Err(Database(_))
     ));
-    assert_eq!(store.load_project_snapshot().unwrap(), original);
+    assert_eq!(project_snapshot_of(&mut store), original);
 }
 
 #[test]
 fn project_registry_store_round_trips_ordered_projects_and_layout() {
     let temp = tempfile::tempdir().unwrap();
-    let paths = fixture(&temp);
+    let paths = app_paths(&temp);
     let mut store = WorkspaceDatabase::open(&paths).unwrap();
     let expected = sample_registry();
 
@@ -583,7 +589,7 @@ fn project_registry_store_round_trips_ordered_projects_and_layout() {
 #[test]
 fn project_registry_store_updates_revision_without_recreating_retained_terminals() {
     let temp = tempfile::tempdir().unwrap();
-    let paths = fixture(&temp);
+    let paths = app_paths(&temp);
     let mut store = WorkspaceDatabase::open(&paths).unwrap();
     let mut registry = registry_with_two_terminals();
     save_registry(&mut store, &registry).unwrap();
@@ -606,14 +612,7 @@ fn project_registry_store_updates_revision_without_recreating_retained_terminals
 
     assert_eq!(revision(&store, PROJECT_A), 1);
     assert_eq!(terminal_rowid(&store, TERMINAL_A), terminal_a_rowid);
-    assert_eq!(
-        store.database.connection.query_row(
-            "SELECT COUNT(*) FROM terminals WHERE terminal_id = ?1",
-            [TERMINAL_B],
-            |row| row.get::<_, i64>(0),
-        ),
-        Ok(0)
-    );
+    assert_eq!(terminal_count(&store, TERMINAL_B), 0);
     assert_eq!(load_registry(&mut store).unwrap(), registry);
     assert_eq!(PROJECT_LAYOUT_DTO_VERSION, 1);
 }
@@ -621,7 +620,7 @@ fn project_registry_store_updates_revision_without_recreating_retained_terminals
 #[test]
 fn project_registry_store_rejects_missing_layout_instead_of_dropping_project() {
     let temp = tempfile::tempdir().unwrap();
-    let paths = fixture(&temp);
+    let paths = app_paths(&temp);
     let mut store = WorkspaceDatabase::open(&paths).unwrap();
     save_registry(&mut store, &sample_registry()).unwrap();
     store
@@ -633,75 +632,51 @@ fn project_registry_store_rejects_missing_layout_instead_of_dropping_project() {
         )
         .unwrap();
 
-    assert!(matches!(
-        load_registry(&mut store),
-        Err(ProjectStoreError::CorruptRecord)
-    ));
+    assert!(matches!(load_registry(&mut store), Err(CorruptRecord)));
 }
 
 #[test]
 fn project_registry_store_distinguishes_corruption_and_unsupported_layout() {
-    let status_temp = tempfile::tempdir().unwrap();
-    let mut status_store = populated_store(&status_temp);
-    status_store
-        .database
-        .connection
-        .execute(
+    enum Expected {
+        Corrupt,
+        UnsupportedVersion,
+        InvalidStructure,
+    }
+    let cases = [
+        (
             "UPDATE projects SET root_status = 'unknown' WHERE project_id = ?1",
-            [PROJECT_A],
-        )
-        .unwrap();
-    assert!(matches!(
-        load_registry(&mut status_store),
-        Err(ProjectStoreError::CorruptRecord)
-    ));
-
-    let group_temp = tempfile::tempdir().unwrap();
-    let mut group_store = populated_store(&group_temp);
-    group_store
-        .database
-        .connection
-        .execute(
+            Expected::Corrupt,
+        ),
+        (
             "DELETE FROM panel_groups WHERE project_id = ?1",
-            [PROJECT_A],
-        )
-        .unwrap();
-    assert!(matches!(
-        load_registry(&mut group_store),
-        Err(ProjectStoreError::CorruptRecord)
-    ));
-
-    let version_temp = tempfile::tempdir().unwrap();
-    let mut version_store = populated_store(&version_temp);
-    version_store
-        .database
-        .connection
-        .execute(
+            Expected::Corrupt,
+        ),
+        (
             "UPDATE project_layouts SET dto_version = 2 WHERE project_id = ?1",
-            [PROJECT_A],
-        )
-        .unwrap();
-    assert!(matches!(
-        load_registry(&mut version_store),
-        Err(ProjectStoreError::Layout(
-            LayoutDtoError::UnsupportedVersion
-        ))
-    ));
-
-    let json_temp = tempfile::tempdir().unwrap();
-    let mut json_store = populated_store(&json_temp);
-    json_store
-        .database
-        .connection
-        .execute(
+            Expected::UnsupportedVersion,
+        ),
+        (
             "UPDATE project_layouts SET layout_json = '{}' WHERE project_id = ?1",
-            [PROJECT_A],
-        )
-        .unwrap();
-    assert!(matches!(
-        load_registry(&mut json_store),
-        Err(ProjectStoreError::Layout(LayoutDtoError::InvalidStructure))
-    ));
+            Expected::InvalidStructure,
+        ),
+    ];
+    for (sql, expected) in cases {
+        let temp = tempfile::tempdir().unwrap();
+        let mut store = populated_store(&temp);
+        store.database.connection.execute(sql, [PROJECT_A]).unwrap();
+        let result = load_registry(&mut store);
+        match expected {
+            Expected::Corrupt => assert!(matches!(result, Err(CorruptRecord)), "{sql}"),
+            Expected::UnsupportedVersion => assert!(
+                matches!(result, Err(Layout(LayoutDtoError::UnsupportedVersion))),
+                "{sql}"
+            ),
+            Expected::InvalidStructure => assert!(
+                matches!(result, Err(Layout(LayoutDtoError::InvalidStructure))),
+                "{sql}"
+            ),
+        }
+    }
 }
 
 #[test]
@@ -724,7 +699,7 @@ fn project_registry_store_save_failures_preserve_committed_snapshot() {
         ProjectSnapshot::restore(changed, vec![record(PROJECT_A, TERMINAL_A), second]).unwrap();
     assert!(matches!(
         revision_store.save_project_snapshot(&changed),
-        Err(ProjectStoreError::RevisionExhausted)
+        Err(RevisionExhausted)
     ));
     assert_eq!(load_registry(&mut revision_store).unwrap(), original);
 
@@ -741,24 +716,15 @@ fn project_registry_store_save_failures_preserve_committed_snapshot() {
     let changed = sample_registry();
     assert!(matches!(
         save_registry(&mut version_store, &changed),
-        Err(ProjectStoreError::Layout(
-            LayoutDtoError::UnsupportedVersion
-        ))
+        Err(Layout(LayoutDtoError::UnsupportedVersion))
     ));
-    assert_eq!(
-        version_store.database.connection.query_row(
-            "SELECT display_name FROM projects WHERE project_id = ?1",
-            [PROJECT_A],
-            |row| row.get::<_, String>(0),
-        ),
-        Ok("same".to_owned())
-    );
+    assert_eq!(project_name(&version_store, PROJECT_A), "same");
 }
 
 #[test]
 fn project_registry_store_empty_and_missing_active_use_deterministic_state() {
     let temp = tempfile::tempdir().unwrap();
-    let mut store = WorkspaceDatabase::open(&fixture(&temp)).unwrap();
+    let mut store = open_store(&temp);
     assert_eq!(load_registry(&mut store).unwrap(), ProjectRegistry::new());
 
     save_registry(&mut store, &sample_registry()).unwrap();
@@ -796,17 +762,11 @@ fn project_registry_store_empty_and_missing_active_use_deterministic_state() {
 /// 非 Unicode 项目根不得经替换字符进入持久库。
 #[test]
 fn project_registry_store_rejects_non_unicode_root_without_writing() {
-    use std::ffi::OsString;
-    use std::os::windows::ffi::OsStringExt;
-    use std::path::PathBuf;
-
     let temp = tempfile::tempdir().unwrap();
-    let mut store = WorkspaceDatabase::open(&fixture(&temp)).unwrap();
-    let mut path = OsString::from("D:/");
-    path.push(OsString::from_wide(&[0xd800]));
+    let mut store = open_store(&temp);
     let project = Project::restore(
         id(PROJECT_A),
-        CanonicalPath::new(PathBuf::from(path)).unwrap(),
+        non_unicode_path(),
         "project".to_owned(),
         ProjectLayout::empty(id(PROJECT_A)),
         ProjectRootStatus::Ready,
@@ -816,7 +776,7 @@ fn project_registry_store_rejects_non_unicode_root_without_writing() {
 
     assert!(matches!(
         save_registry(&mut store, &registry),
-        Err(ProjectStoreError::CorruptRecord)
+        Err(CorruptRecord)
     ));
     assert_eq!(load_registry(&mut store).unwrap(), ProjectRegistry::new());
 }
@@ -824,16 +784,10 @@ fn project_registry_store_rejects_non_unicode_root_without_writing() {
 /// 非 Unicode 终端路径不得经替换字符进入持久库或留下项目半快照。
 #[test]
 fn project_snapshot_store_rejects_non_unicode_terminal_paths_without_writing() {
-    use std::ffi::OsString;
-    use std::os::windows::ffi::OsStringExt;
-    use std::path::PathBuf;
-
     let temp = tempfile::tempdir().unwrap();
-    let mut store = WorkspaceDatabase::open(&fixture(&temp)).unwrap();
+    let mut store = open_store(&temp);
     for invalid_cwd in [true, false] {
-        let mut path = OsString::from("D:/");
-        path.push(OsString::from_wide(&[0xd800]));
-        let invalid = CanonicalPath::new(PathBuf::from(path)).unwrap();
+        let invalid = non_unicode_path();
         let record = TerminalRecord::new(
             TerminalId::from_str(TERMINAL_A).unwrap(),
             id(PROJECT_A),
@@ -855,19 +809,16 @@ fn project_snapshot_store_rejects_non_unicode_terminal_paths_without_writing() {
 
         assert!(matches!(
             store.save_project_snapshot(&snapshot),
-            Err(ProjectStoreError::CorruptRecord)
+            Err(CorruptRecord)
         ));
-        assert_eq!(
-            store.load_project_snapshot().unwrap(),
-            ProjectSnapshot::default()
-        );
+        assert_eq!(project_snapshot_of(&mut store), ProjectSnapshot::default());
     }
 }
 
 #[test]
 fn project_registry_store_round_trips_long_default_names_and_suffixes() {
     let temp = tempfile::tempdir().unwrap();
-    let paths = fixture(&temp);
+    let paths = app_paths(&temp);
     let mut store = WorkspaceDatabase::open(&paths).unwrap();
     let directory = "界".repeat(81);
     let mut registry = ProjectRegistry::new();
@@ -890,7 +841,7 @@ fn project_registry_store_round_trips_long_default_names_and_suffixes() {
 #[test]
 fn project_registry_store_swaps_roots_without_recreating_terminals() {
     let temp = tempfile::tempdir().unwrap();
-    let mut store = WorkspaceDatabase::open(&fixture(&temp)).unwrap();
+    let mut store = open_store(&temp);
     let original = registry_with_two_terminals();
     save_registry(&mut store, &original).unwrap();
     let terminal_a_rowid = terminal_rowid(&store, TERMINAL_A);
@@ -969,24 +920,17 @@ fn project_registry_store_save_rejects_missing_retained_layout() {
 
     assert!(matches!(
         store.save_project_snapshot(&changed_snapshot),
-        Err(ProjectStoreError::CorruptRecord)
+        Err(CorruptRecord)
     ));
     assert_eq!(
-        store.database.connection.query_row(
+        query_one::<i64>(
+            &store,
             "SELECT COUNT(*) FROM project_layouts WHERE project_id = ?1",
-            [PROJECT_A],
-            |row| row.get::<_, i64>(0),
+            [PROJECT_A]
         ),
-        Ok(0)
+        0
     );
-    assert_eq!(
-        store.database.connection.query_row(
-            "SELECT display_name FROM projects WHERE project_id = ?1",
-            [PROJECT_B],
-            |row| row.get::<_, String>(0),
-        ),
-        Ok("same-b".to_owned())
-    );
+    assert_eq!(project_name(&store, PROJECT_B), "same-b");
 }
 
 #[test]
@@ -1006,16 +950,9 @@ fn project_registry_store_save_rejects_retained_group_mismatch() {
 
     assert!(matches!(
         save_registry(&mut store, &changed),
-        Err(ProjectStoreError::CorruptRecord)
+        Err(CorruptRecord)
     ));
-    assert_eq!(
-        store.database.connection.query_row(
-            "SELECT display_name FROM projects WHERE project_id = ?1",
-            [PROJECT_B],
-            |row| row.get::<_, String>(0),
-        ),
-        Ok("same-b".to_owned())
-    );
+    assert_eq!(project_name(&store, PROJECT_B), "same-b");
 }
 
 #[test]
@@ -1033,7 +970,7 @@ fn project_registry_store_save_rejects_malformed_retained_layout() {
 
     assert!(matches!(
         save_registry(&mut store, &sample_registry()),
-        Err(ProjectStoreError::Layout(LayoutDtoError::InvalidStructure))
+        Err(Layout(LayoutDtoError::InvalidStructure))
     ));
     assert_eq!(
         store.database.connection.query_row(
@@ -1072,7 +1009,7 @@ fn project_registry_transaction_rejects_cross_project_group_duplicates() {
 #[test]
 fn project_registry_store_late_failure_rolls_back_prior_project_writes() {
     let temp = tempfile::tempdir().unwrap();
-    let mut store = WorkspaceDatabase::open(&fixture(&temp)).unwrap();
+    let mut store = open_store(&temp);
     save_registry(&mut store, &registry_with_two_terminals()).unwrap();
     store
         .database
@@ -1097,7 +1034,7 @@ fn project_registry_store_late_failure_rolls_back_prior_project_writes() {
 
     assert!(matches!(
         store.save_project_snapshot(&changed),
-        Err(ProjectStoreError::RevisionExhausted)
+        Err(RevisionExhausted)
     ));
     assert_eq!(load_registry(&mut store).unwrap(), original);
     assert_eq!(
@@ -1131,7 +1068,7 @@ fn project_snapshot_save_cleans_orphan_document_rows() {
         .query_row("SELECT COUNT(*) FROM documents", [], |row| row.get(0))
         .unwrap();
     assert_eq!(count, 0, "孤儿 Document 行必须随保存清理");
-    assert_eq!(store.load_project_snapshot().unwrap(), recovered);
+    assert_eq!(project_snapshot_of(&mut store), recovered);
 }
 
 #[test]
@@ -1159,7 +1096,7 @@ fn project_snapshot_save_rejects_orphan_terminal_reassignment() {
     let moved = snapshot(registry);
     assert!(matches!(
         store.save_project_snapshot(&moved),
-        Err(ProjectStoreError::CorruptRecord)
+        Err(CorruptRecord)
     ));
     let owner: String = store
         .database

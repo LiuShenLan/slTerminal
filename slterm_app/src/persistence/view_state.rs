@@ -491,12 +491,12 @@ mod view_state_store_tests {
     use rusqlite::params;
     use serde::{Deserialize, Serialize};
     use serde_json::{Value, json};
-    use slterm_path::AppPaths;
     use slterm_sidebar::side_view_state_schema;
     use slterm_workspace::{SideViewId, ViewKeyKind, ViewStateSchema};
     use tempfile::TempDir;
 
     use super::*;
+    use crate::persistence::test_support::{app_paths, drop_trigger, inject_update_failure_when};
 
     const PROJECT_A: &str = "018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0e2a";
     const PROJECT_B: &str = "018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0e2b";
@@ -591,8 +591,8 @@ mod view_state_store_tests {
         })
     }
 
-    fn fixture(temp: &TempDir) -> AppPaths {
-        AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap()
+    fn new_store(temp: &TempDir) -> WorkspaceDatabase {
+        WorkspaceDatabase::open(&app_paths(temp)).unwrap()
     }
 
     fn project_id(text: &str) -> ProjectId {
@@ -600,11 +600,12 @@ mod view_state_store_tests {
     }
 
     fn side_view_key() -> ViewKey {
-        ViewKey::SideView {
-            side_view_id: SideViewId::Nav,
-        }
+        view_key(SideViewId::Nav)
     }
 
+    fn view_key(side_view_id: SideViewId) -> ViewKey {
+        ViewKey::SideView { side_view_id }
+    }
     fn settings_key(project: &str) -> ViewKey {
         ViewKey::Settings {
             project_id: project_id(project),
@@ -622,6 +623,18 @@ mod view_state_store_tests {
 
     fn stored(state: ViewState, revision: u64) -> Option<StoredViewState> {
         Some(StoredViewState { state, revision })
+    }
+
+    fn persisted_row(store: &WorkspaceDatabase, key: &ViewKey) -> (i64, String) {
+        store
+            .database
+            .connection
+            .query_row(
+                "SELECT dto_version, state_json FROM view_states WHERE view_key = ?1",
+                [key.to_canonical_json().unwrap()],
+                |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?)),
+            )
+            .unwrap()
     }
 
     fn insert_raw(
@@ -653,8 +666,7 @@ mod view_state_store_tests {
     #[test]
     fn view_state_store_round_trips_canonical_record_and_revisions() {
         let temp = tempfile::tempdir().unwrap();
-        let paths = fixture(&temp);
-        let mut store = WorkspaceDatabase::open(&paths).unwrap();
+        let mut store = new_store(&temp);
         let key = side_view_key();
         let initial = state(&side_view_key(), 7);
 
@@ -690,7 +702,7 @@ mod view_state_store_tests {
         let updated = state(&side_view_key(), 8);
         assert_eq!(store.save_view_state(&key, &updated).unwrap(), 1);
         drop(store);
-        let store = WorkspaceDatabase::open(&paths).unwrap();
+        let store = WorkspaceDatabase::open(&app_paths(&temp)).unwrap();
         assert_eq!(
             store.view_state(&key, &registry()).unwrap(),
             stored(updated, 1)
@@ -701,8 +713,7 @@ mod view_state_store_tests {
     #[test]
     fn view_state_store_rejects_key_mismatch_without_writing() {
         let temp = tempfile::tempdir().unwrap();
-        let paths = fixture(&temp);
-        let mut store = WorkspaceDatabase::open(&paths).unwrap();
+        let mut store = new_store(&temp);
         let key = side_view_key();
         let mismatched = state(&ViewKey::AppSettingsOverlay, 7);
 
@@ -717,8 +728,7 @@ mod view_state_store_tests {
     #[test]
     fn view_state_store_load_distinguishes_corruption_and_unsupported_version() {
         let temp = tempfile::tempdir().unwrap();
-        let paths = fixture(&temp);
-        let mut store = WorkspaceDatabase::open(&paths).unwrap();
+        let mut store = new_store(&temp);
         let key = side_view_key();
         let valid = state(&side_view_key(), 7).to_canonical_json().unwrap();
         let mismatched = state(&ViewKey::AppSettingsOverlay, 7)
@@ -769,15 +779,7 @@ mod view_state_store_tests {
                 ViewStateError::UnsupportedVersion
             ))
         ));
-        let persisted = store
-            .database
-            .connection
-            .query_row(
-                "SELECT dto_version, state_json FROM view_states WHERE view_key = ?1",
-                [key.to_canonical_json().unwrap()],
-                |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?)),
-            )
-            .unwrap();
+        let persisted = persisted_row(&store, &key);
         assert_eq!(persisted, (2, future.to_owned()));
         for (version, state_json) in [(2, future), (1, future), (2, valid.as_str())] {
             store
@@ -794,15 +796,7 @@ mod view_state_store_tests {
                     ViewStateError::UnsupportedVersion
                 ))
             ));
-            let after_rejected_save = store
-                .database
-                .connection
-                .query_row(
-                    "SELECT dto_version, state_json FROM view_states WHERE view_key = ?1",
-                    [key.to_canonical_json().unwrap()],
-                    |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?)),
-                )
-                .unwrap();
+            let after_rejected_save = persisted_row(&store, &key);
             assert_eq!(after_rejected_save, (version, state_json.to_owned()));
         }
     }
@@ -811,8 +805,7 @@ mod view_state_store_tests {
     #[test]
     fn view_state_store_scope_deletion_preserves_unrelated_records() {
         let temp = tempfile::tempdir().unwrap();
-        let paths = fixture(&temp);
-        let mut store = WorkspaceDatabase::open(&paths).unwrap();
+        let mut store = new_store(&temp);
         let project_a = settings_key(PROJECT_A);
         let project_b = settings_key(PROJECT_B);
         let application = side_view_key();
@@ -850,8 +843,7 @@ mod view_state_store_tests {
     #[test]
     fn view_state_project_cleanup_preserves_other_side_view_partitions() {
         let temp = tempfile::tempdir().unwrap();
-        let paths = fixture(&temp);
-        let mut store = WorkspaceDatabase::open(&paths).unwrap();
+        let mut store = new_store(&temp);
         let registry = cleanup_registry();
         let project_a = settings_key(PROJECT_A);
         let project_b = settings_key(PROJECT_B);
@@ -861,9 +853,7 @@ mod view_state_store_tests {
         store
             .save_view_state(&project_b, &state(&project_b, 2))
             .unwrap();
-        let commit_key = ViewKey::SideView {
-            side_view_id: SideViewId::Commit,
-        };
+        let commit_key = view_key(SideViewId::Commit);
         let commit = cleanup_side_state(
             SideViewId::Commit,
             json!({
@@ -880,15 +870,11 @@ mod view_state_store_tests {
                 cleanup_side_state(SideViewId::Nav, nav_partitions()),
             ),
             (
-                ViewKey::SideView {
-                    side_view_id: SideViewId::Explorer,
-                },
+                view_key(SideViewId::Explorer),
                 cleanup_side_state(SideViewId::Explorer, explorer_partitions()),
             ),
             (
-                ViewKey::SideView {
-                    side_view_id: SideViewId::AgentHistory,
-                },
+                view_key(SideViewId::AgentHistory),
                 cleanup_side_state(
                     SideViewId::AgentHistory,
                     json!({
@@ -964,12 +950,9 @@ mod view_state_store_tests {
     #[test]
     fn view_state_agent_root_cleanup_is_precise_and_idempotent() {
         let temp = tempfile::tempdir().unwrap();
-        let paths = fixture(&temp);
-        let mut store = WorkspaceDatabase::open(&paths).unwrap();
+        let mut store = new_store(&temp);
         let registry = cleanup_registry();
-        let key = ViewKey::SideView {
-            side_view_id: SideViewId::AgentFiles,
-        };
+        let key = view_key(SideViewId::AgentFiles);
         store
             .save_view_state(
                 &key,
@@ -1005,12 +988,9 @@ mod view_state_store_tests {
     #[test]
     fn view_state_agent_root_cleanup_ignores_outdated_root_identity() {
         let temp = tempfile::tempdir().unwrap();
-        let paths = fixture(&temp);
-        let mut store = WorkspaceDatabase::open(&paths).unwrap();
+        let mut store = new_store(&temp);
         let registry = cleanup_registry();
-        let key = ViewKey::SideView {
-            side_view_id: SideViewId::AgentFiles,
-        };
+        let key = view_key(SideViewId::AgentFiles);
         let envelope = format!(
             r#"{{"key":{},"kind":"side_view","state":{{"roots":[],"current_row":null,"scroll":0.0}},"version":1}}"#,
             key.to_canonical_json().unwrap()
@@ -1023,15 +1003,7 @@ mod view_state_store_tests {
                 .delete_agent_root_view_states(root_a, &registry)
                 .unwrap()
         );
-        let persisted = store
-            .database
-            .connection
-            .query_row(
-                "SELECT dto_version, state_json FROM view_states WHERE view_key = ?1",
-                [key.to_canonical_json().unwrap()],
-                |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?)),
-            )
-            .unwrap();
+        let persisted = persisted_row(&store, &key);
         assert_eq!(persisted, (1, envelope.to_owned()));
     }
 
@@ -1039,30 +1011,24 @@ mod view_state_store_tests {
     #[test]
     fn view_state_project_cleanup_rolls_back_every_change_on_failure() {
         let temp = tempfile::tempdir().unwrap();
-        let paths = fixture(&temp);
-        let mut store = WorkspaceDatabase::open(&paths).unwrap();
+        let mut store = new_store(&temp);
         let registry = cleanup_registry();
         let project_a = settings_key(PROJECT_A);
         let nav_key = side_view_key();
         let nav = cleanup_side_state(SideViewId::Nav, nav_partitions());
-        let explorer_key = ViewKey::SideView {
-            side_view_id: SideViewId::Explorer,
-        };
+        let explorer_key = view_key(SideViewId::Explorer);
         let explorer = cleanup_side_state(SideViewId::Explorer, explorer_partitions());
         store
             .save_view_state(&project_a, &state(&project_a, 1))
             .unwrap();
         store.save_view_state(&nav_key, &nav).unwrap();
         store.save_view_state(&explorer_key, &explorer).unwrap();
-        store
-            .database
-            .connection
-            .execute_batch(
-                "CREATE TRIGGER reject_cleanup_update BEFORE UPDATE ON view_states \
-                 WHEN NEW.view_key LIKE '%explorer%' \
-                 BEGIN SELECT RAISE(ABORT, 'injected cleanup failure'); END;",
-            )
-            .unwrap();
+        inject_update_failure_when(
+            &store.database.connection,
+            "reject_cleanup_update",
+            "view_states",
+            "NEW.view_key LIKE '%explorer%'",
+        );
 
         assert!(
             store
@@ -1079,11 +1045,7 @@ mod view_state_store_tests {
             stored(explorer, 0)
         );
 
-        store
-            .database
-            .connection
-            .execute_batch("DROP TRIGGER reject_cleanup_update")
-            .unwrap();
+        drop_trigger(&store.database.connection, "reject_cleanup_update");
         assert_eq!(
             store
                 .delete_project_view_states(project_id(PROJECT_A), &registry)
@@ -1115,8 +1077,7 @@ mod view_state_store_tests {
     #[test]
     fn view_state_store_revision_exhaustion_preserves_last_state() {
         let temp = tempfile::tempdir().unwrap();
-        let paths = fixture(&temp);
-        let mut store = WorkspaceDatabase::open(&paths).unwrap();
+        let mut store = new_store(&temp);
         let key = side_view_key();
         let initial = state(&side_view_key(), 7);
         store.save_view_state(&key, &initial).unwrap();
@@ -1143,8 +1104,7 @@ mod view_state_store_tests {
     #[test]
     fn view_state_store_rejects_invalid_sqlite_storage_classes() {
         let temp = tempfile::tempdir().unwrap();
-        let paths = fixture(&temp);
-        let mut store = WorkspaceDatabase::open(&paths).unwrap();
+        let mut store = new_store(&temp);
         let key = side_view_key();
         let initial = state(&side_view_key(), 7);
         let key_json = key.to_canonical_json().unwrap();
@@ -1224,20 +1184,16 @@ mod view_state_store_tests {
     #[test]
     fn view_state_store_failed_save_preserves_record_and_allows_retry() {
         let temp = tempfile::tempdir().unwrap();
-        let paths = fixture(&temp);
-        let mut store = WorkspaceDatabase::open(&paths).unwrap();
+        let mut store = new_store(&temp);
         let key = side_view_key();
         let initial = state(&side_view_key(), 7);
         let pending = state(&side_view_key(), 8);
         store.save_view_state(&key, &initial).unwrap();
-        store
-            .database
-            .connection
-            .execute_batch(
-                "CREATE TRIGGER reject_view_state_write BEFORE UPDATE ON view_states \
-             BEGIN SELECT RAISE(ABORT, 'injected write failure'); END;",
-            )
-            .unwrap();
+        crate::persistence::test_support::inject_update_failure(
+            &store.database.connection,
+            "reject_view_state_write",
+            "view_states",
+        );
 
         let result = store.save_view_state(&key, &pending);
         assert!(matches!(result, Err(ViewStateStoreError::Database(_))));
@@ -1248,11 +1204,7 @@ mod view_state_store_tests {
             stored(initial, 0)
         );
 
-        store
-            .database
-            .connection
-            .execute_batch("DROP TRIGGER reject_view_state_write")
-            .unwrap();
+        drop_trigger(&store.database.connection, "reject_view_state_write");
         assert_eq!(store.save_view_state(&key, &pending).unwrap(), 1);
         assert_eq!(
             store.view_state(&key, &registry()).unwrap(),
@@ -1266,13 +1218,13 @@ mod view_state_repair_guard_tests {
     use std::str::FromStr;
 
     use rusqlite::params;
-    use slterm_path::AppPaths;
     use slterm_sidebar::side_view_state_schema;
     use slterm_workspace::{
         ProjectId, SideViewId, ViewKey, ViewKeyKind, ViewStateRegistry, ViewStateSchema,
     };
 
     use super::*;
+    use crate::persistence::test_support::app_paths;
 
     fn registry() -> ViewStateRegistry {
         fn decode(
@@ -1306,8 +1258,7 @@ mod view_state_repair_guard_tests {
             (0_i64, "application".to_owned()),
         ] {
             let temp = tempfile::tempdir().unwrap();
-            let paths =
-                AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
+            let paths = app_paths(&temp);
             let mut store = WorkspaceDatabase::open(&paths).unwrap();
             store
                 .database

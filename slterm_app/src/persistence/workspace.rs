@@ -238,7 +238,7 @@ mod workspace_tests {
     const INSERT_PROJECT: &str = "INSERT INTO projects (project_id, root, display_name, sort_order, root_status) VALUES ('project-test', 'D:/repo', 'Repo', 0, 'ready')";
 
     fn fixture(temp: &TempDir) -> AppPaths {
-        AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap()
+        crate::persistence::test_support::app_paths(temp)
     }
 
     fn raw_connection(paths: &AppPaths) -> Connection {
@@ -308,39 +308,61 @@ mod workspace_tests {
     }
 
     #[test]
-    fn workspace_rejects_wrong_application_without_overwrite() {
-        let temp = tempfile::tempdir().unwrap();
-        let paths = fixture(&temp);
-        drop(WorkspaceDatabase::open(&paths).unwrap());
-        let connection = raw_connection(&paths);
-        connection
-            .pragma_update(None, "application_id", 7_i32)
-            .unwrap();
-        drop(connection);
-        let before = database_bytes(&paths);
+    fn workspace_rejects_incompatible_database_without_overwrite() {
+        enum Incompatible {
+            WrongApplication,
+            LowerVersion,
+            NonWal,
+        }
+        for kind in [
+            Incompatible::WrongApplication,
+            Incompatible::LowerVersion,
+            Incompatible::NonWal,
+        ] {
+            let temp = tempfile::tempdir().unwrap();
+            let paths = fixture(&temp);
+            drop(WorkspaceDatabase::open(&paths).unwrap());
+            let connection = raw_connection(&paths);
+            match kind {
+                Incompatible::WrongApplication => {
+                    connection
+                        .pragma_update(None, "application_id", 7_i32)
+                        .unwrap();
+                }
+                Incompatible::LowerVersion => {
+                    connection
+                        .pragma_update(None, "user_version", 0_u32)
+                        .unwrap();
+                }
+                Incompatible::NonWal => {
+                    assert_eq!(
+                        connection
+                            .query_row("PRAGMA journal_mode = DELETE", [], |row| row
+                                .get::<_, String>(0))
+                            .unwrap()
+                            .to_ascii_lowercase(),
+                        "delete"
+                    );
+                }
+            }
+            drop(connection);
+            let before = database_bytes(&paths);
 
-        let result = WorkspaceDatabase::open(&paths);
+            let result = WorkspaceDatabase::open(&paths);
 
-        assert!(matches!(result, Err(DatabaseError::WrongApplication)));
-        assert_eq!(database_bytes(&paths), before);
-    }
-
-    #[test]
-    fn workspace_rejects_lower_version_without_overwrite() {
-        let temp = tempfile::tempdir().unwrap();
-        let paths = fixture(&temp);
-        drop(WorkspaceDatabase::open(&paths).unwrap());
-        let connection = raw_connection(&paths);
-        connection
-            .pragma_update(None, "user_version", 0_u32)
-            .unwrap();
-        drop(connection);
-        let before = database_bytes(&paths);
-
-        let result = WorkspaceDatabase::open(&paths);
-
-        assert!(matches!(result, Err(DatabaseError::IncompatibleSchema)));
-        assert_eq!(database_bytes(&paths), before);
+            match kind {
+                Incompatible::WrongApplication => {
+                    assert!(matches!(result, Err(DatabaseError::WrongApplication)))
+                }
+                Incompatible::LowerVersion => {
+                    assert!(matches!(result, Err(DatabaseError::IncompatibleSchema)));
+                }
+                Incompatible::NonWal => {
+                    assert!(matches!(result, Err(DatabaseError::StorageContract)));
+                }
+            }
+            assert_eq!(database_bytes(&paths), before);
+        }
     }
 
     #[test]
@@ -466,29 +488,6 @@ mod workspace_tests {
         let result = WorkspaceDatabase::open(&damaged_paths);
         assert!(matches!(result, Err(DatabaseError::IncompatibleSchema)));
         assert_eq!(database_bytes(&damaged_paths), before);
-    }
-
-    #[test]
-    fn workspace_rejects_non_wal_current_database() {
-        let temp = tempfile::tempdir().unwrap();
-        let paths = fixture(&temp);
-        drop(WorkspaceDatabase::open(&paths).unwrap());
-        let connection = raw_connection(&paths);
-        assert_eq!(
-            connection
-                .query_row("PRAGMA journal_mode = DELETE", [], |row| row
-                    .get::<_, String>(0))
-                .unwrap()
-                .to_ascii_lowercase(),
-            "delete"
-        );
-        drop(connection);
-        let before = database_bytes(&paths);
-
-        let result = WorkspaceDatabase::open(&paths);
-
-        assert!(matches!(result, Err(DatabaseError::StorageContract)));
-        assert_eq!(database_bytes(&paths), before);
     }
 
     #[test]

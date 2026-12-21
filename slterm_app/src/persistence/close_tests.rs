@@ -16,6 +16,11 @@ use tempfile::TempDir;
 use super::*;
 use crate::persistence::metadata::RunMarker;
 use crate::persistence::project::ProjectStoreError;
+use crate::persistence::test_support::{
+    abort_trigger_sql, drop_trigger, inject_abort_trigger, project_snapshot_of,
+};
+use CloseCommitStatus::*;
+use CloseStoreError::*;
 
 #[path = "close_tests_startup.rs"]
 mod close_tests_startup;
@@ -105,7 +110,7 @@ fn registration(
         scope,
         store_epoch: EPOCH.to_owned(),
         intent,
-        commit_status: CloseCommitStatus::Collected,
+        commit_status: Collected,
     }
 }
 
@@ -373,7 +378,7 @@ fn project_cleanup_fixture(temp: &TempDir, close_id: &str) -> ProjectCleanupFixt
     let committed = store
         .commit_project_close_intent(&candidate, &collected)
         .unwrap();
-    let current = advance(&mut store, &committed, CloseCommitStatus::PtyStopped);
+    let current = advance(&mut store, &committed, PtyStopped);
     let registry = cleanup_view_registry();
     for (project, position) in [(PROJECT_A, 1), (PROJECT_B, 2)] {
         let key = settings_key(project);
@@ -402,25 +407,20 @@ fn advance(
     current: &PersistedCloseIntent,
     next: CloseCommitStatus,
 ) -> PersistedCloseIntent {
-    store
-        .advance_close_intent(
-            &current.close_id,
-            current.commit_status,
-            next,
-            current.intent.fingerprint(),
-            EPOCH,
-        )
-        .unwrap()
+    advance_result(
+        store,
+        &current.close_id,
+        current.commit_status,
+        next,
+        current.intent.fingerprint(),
+        EPOCH,
+    )
+    .unwrap()
 }
 
 fn complete(store: &mut WorkspaceDatabase, current: &PersistedCloseIntent) {
     let mut current = current.clone();
-    for next in [
-        CloseCommitStatus::StateCommitted,
-        CloseCommitStatus::PtyStopped,
-        CloseCommitStatus::CleanupCommitted,
-        CloseCommitStatus::Completed,
-    ] {
+    for next in [StateCommitted, PtyStopped, CleanupCommitted, Completed] {
         current = advance(store, &current, next);
     }
 }
@@ -442,6 +442,45 @@ fn assert_preflight_did_not_wait(elapsed: Duration) {
     );
 }
 
+fn advance_result(
+    store: &mut WorkspaceDatabase,
+    close_id: &str,
+    from: CloseCommitStatus,
+    to: CloseCommitStatus,
+    fingerprint: &[u8; 32],
+    epoch: &str,
+) -> Result<PersistedCloseIntent, CloseStoreError> {
+    store.advance_close_intent(close_id, from, to, fingerprint, epoch)
+}
+
+fn load_close(store: &mut WorkspaceDatabase, close_id: &str) -> Option<PersistedCloseIntent> {
+    store.load_close_intent(close_id).unwrap()
+}
+
+fn sqlite_error_containing(marker: &str) -> DatabaseError {
+    let connection = Connection::open_in_memory().unwrap();
+    let error = connection
+        .execute_batch(&format!("SELECT * FROM {marker}"))
+        .unwrap_err();
+    DatabaseError::from(error)
+}
+
+fn corrupt_close_store(
+    temp: &TempDir,
+    registration: &PersistedCloseIntent,
+    corruption: &str,
+) -> WorkspaceDatabase {
+    let mut store = store(temp);
+    store.register_close_intent(registration).unwrap();
+    store
+        .database
+        .connection
+        .pragma_update(None, "ignore_check_constraints", true)
+        .unwrap();
+    store.database.connection.execute_batch(corruption).unwrap();
+    store
+}
+
 #[test]
 fn close_intent_empty_and_multi_object_records_round_trip() {
     let empty_temp = tempfile::tempdir().unwrap();
@@ -453,8 +492,8 @@ fn close_intent_empty_and_multi_object_records_round_trip() {
     assert_eq!(count(&empty_store, "close_objects"), 0);
     drop(empty_store);
     let mut reopened = WorkspaceDatabase::open(&paths).unwrap();
-    assert_eq!(reopened.load_close_intent(CLOSE_ID).unwrap(), Some(empty));
-    assert_eq!(reopened.load_close_intent("close-missing").unwrap(), None);
+    assert_eq!(load_close(&mut reopened, CLOSE_ID), Some(empty));
+    assert_eq!(load_close(&mut reopened, "close-missing"), None);
 
     let object_temp = tempfile::tempdir().unwrap();
     let mut store = store(&object_temp);
@@ -470,7 +509,7 @@ fn close_intent_empty_and_multi_object_records_round_trip() {
         ],
     );
     store.register_close_intent(&expected).unwrap();
-    let loaded = store.load_close_intent(CLOSE_ID).unwrap().unwrap();
+    let loaded = load_close(&mut store, CLOSE_ID).unwrap();
     assert_eq!(loaded, expected);
     assert_eq!(
         loaded
@@ -500,9 +539,9 @@ fn close_id_conflict_preserves_original_header_and_objects() {
 
     assert!(matches!(
         store.register_close_intent(&replacement),
-        Err(CloseStoreError::CloseIdConflict)
+        Err(CloseIdConflict)
     ));
-    assert_eq!(store.load_close_intent(CLOSE_ID).unwrap(), Some(original));
+    assert_eq!(load_close(&mut store, CLOSE_ID), Some(original));
     assert_eq!(count(&store, "close_intents"), 1);
     assert_eq!(count(&store, "close_objects"), 1);
 }
@@ -545,12 +584,8 @@ fn unfinished_close_intents_are_ordered_and_exclude_only_completed() {
         );
     }
     assert_eq!(
-        store
-            .load_close_intent("close-c")
-            .unwrap()
-            .unwrap()
-            .commit_status,
-        CloseCommitStatus::Completed
+        load_close(&mut store, "close-c").unwrap().commit_status,
+        Completed
     );
     assert_eq!(count(&store, "close_intents"), 3);
 }
@@ -571,7 +606,7 @@ fn close_registration_preflight_precedes_write_lock() {
     let elapsed = started.elapsed();
 
     lock.database.connection.execute_batch("ROLLBACK").unwrap();
-    assert!(matches!(result, Err(CloseStoreError::InvalidRegistration)));
+    assert!(matches!(result, Err(InvalidRegistration)));
     assert_preflight_did_not_wait(elapsed);
 }
 
@@ -590,13 +625,13 @@ fn invalid_registrations_write_no_partial_records() {
         vec![object("terminal:a", u64::MAX, CloseDecision::Save)],
     ));
     let mut non_initial = empty_registration(CLOSE_ID);
-    non_initial.commit_status = CloseCommitStatus::StateCommitted;
+    non_initial.commit_status = StateCommitted;
     invalid.push(non_initial);
 
     for candidate in invalid {
         assert!(matches!(
             store.register_close_intent(&candidate),
-            Err(CloseStoreError::InvalidRegistration)
+            Err(InvalidRegistration)
         ));
     }
     assert_eq!(count(&store, "close_intents"), 0);
@@ -608,7 +643,7 @@ fn invalid_registrations_write_no_partial_records() {
     };
     assert!(matches!(
         store.register_close_intent(&stale),
-        Err(CloseStoreError::StoreEpochConflict)
+        Err(StoreEpochConflict)
     ));
     assert_eq!(count(&store, "close_intents"), 0);
 }
@@ -617,16 +652,17 @@ fn invalid_registrations_write_no_partial_records() {
 fn close_object_failure_rolls_back_header_and_prior_objects() {
     let temp = tempfile::tempdir().unwrap();
     let mut store = store(&temp);
-    store
-        .database
-        .connection
-        .execute_batch(&format!(
-            "CREATE TRIGGER reject_close_object BEFORE INSERT ON close_objects \
-             WHEN NEW.object_key = '{}' \
-             BEGIN SELECT RAISE(ABORT, 'injected close object failure'); END;",
+    inject_abort_trigger(
+        &store.database.connection,
+        "reject_close_object",
+        "INSERT",
+        "close_objects",
+        Some(&format!(
+            "NEW.object_key = '{}'",
             encode_close_target(target("terminal:b"))
-        ))
-        .unwrap();
+        )),
+        "injected close object failure",
+    );
     let candidate = registration(
         CLOSE_ID,
         CloseScope::ApplicationExit,
@@ -638,7 +674,7 @@ fn close_object_failure_rolls_back_header_and_prior_objects() {
 
     assert!(matches!(
         store.register_close_intent(&candidate),
-        Err(CloseStoreError::Database(_))
+        Err(Database(_))
     ));
     assert_eq!(count(&store, "close_intents"), 0);
     assert_eq!(count(&store, "close_objects"), 0);
@@ -653,9 +689,9 @@ fn close_commit_saves_snapshot_and_advances_intent_atomically() {
 
     let committed = store.commit_close_intent(&snapshot, &collected).unwrap();
 
-    assert_eq!(committed.commit_status, CloseCommitStatus::StateCommitted);
-    assert_eq!(store.load_project_snapshot().unwrap(), snapshot);
-    assert_eq!(store.load_close_intent(CLOSE_ID).unwrap(), Some(committed));
+    assert_eq!(committed.commit_status, StateCommitted);
+    assert_eq!(project_snapshot_of(&mut store), snapshot);
+    assert_eq!(load_close(&mut store, CLOSE_ID), Some(committed));
 }
 
 #[test]
@@ -676,9 +712,7 @@ fn close_commit_registration_preflight_precedes_write_lock() {
     lock.database.connection.execute_batch("ROLLBACK").unwrap();
     assert!(matches!(
         result,
-        Err(CloseCommitError::Close(
-            CloseStoreError::InvalidRegistration
-        ))
+        Err(CloseCommitError::Close(InvalidRegistration))
     ));
     assert_preflight_did_not_wait(elapsed);
 }
@@ -699,29 +733,27 @@ fn close_commit_close_id_conflict_rolls_back_snapshot() {
 
     assert!(matches!(
         store.commit_close_intent(&close_snapshot("replacement"), &replacement),
-        Err(CloseCommitError::Close(CloseStoreError::CloseIdConflict))
+        Err(CloseCommitError::Close(CloseIdConflict))
     ));
-    assert_eq!(store.load_project_snapshot().unwrap(), original_snapshot);
-    assert_eq!(
-        store.load_close_intent(CLOSE_ID).unwrap(),
-        Some(original_intent)
-    );
+    assert_eq!(project_snapshot_of(&mut store), original_snapshot);
+    assert_eq!(load_close(&mut store, CLOSE_ID), Some(original_intent));
 }
 
 #[test]
 fn close_commit_object_failure_rolls_back_snapshot_and_records() {
     let temp = tempfile::tempdir().unwrap();
     let mut store = store(&temp);
-    store
-        .database
-        .connection
-        .execute_batch(&format!(
-            "CREATE TRIGGER reject_commit_close_object BEFORE INSERT ON close_objects \
-             WHEN NEW.object_key = '{}' \
-             BEGIN SELECT RAISE(ABORT, 'injected close commit failure'); END;",
+    inject_abort_trigger(
+        &store.database.connection,
+        "reject_commit_close_object",
+        "INSERT",
+        "close_objects",
+        Some(&format!(
+            "NEW.object_key = '{}'",
             encode_close_target(target("terminal:b"))
-        ))
-        .unwrap();
+        )),
+        "injected close commit failure",
+    );
     let collected = registration(
         CLOSE_ID,
         CloseScope::ApplicationExit,
@@ -733,12 +765,9 @@ fn close_commit_object_failure_rolls_back_snapshot_and_records() {
 
     assert!(matches!(
         store.commit_close_intent(&close_snapshot("rolled-back"), &collected),
-        Err(CloseCommitError::Close(CloseStoreError::Database(_)))
+        Err(CloseCommitError::Close(Database(_)))
     ));
-    assert_eq!(
-        store.load_project_snapshot().unwrap(),
-        ProjectSnapshot::default()
-    );
+    assert_eq!(project_snapshot_of(&mut store), ProjectSnapshot::default());
     assert_eq!(count(&store, "close_intents"), 0);
     assert_eq!(count(&store, "close_objects"), 0);
 }
@@ -749,15 +778,14 @@ fn close_commit_state_failure_rolls_back_snapshot_header_and_objects() {
     let mut store = store(&temp);
     let original = close_snapshot("original");
     store.save_project_snapshot(&original).unwrap();
-    store
-        .database
-        .connection
-        .execute_batch(
-            "CREATE TRIGGER reject_state_commit BEFORE UPDATE ON close_intents \
-             WHEN NEW.commit_status = 'state_committed' \
-             BEGIN SELECT RAISE(ABORT, 'injected state commit failure'); END;",
-        )
-        .unwrap();
+    inject_abort_trigger(
+        &store.database.connection,
+        "reject_state_commit",
+        "UPDATE",
+        "close_intents",
+        Some("NEW.commit_status = 'state_committed'"),
+        "injected state commit failure",
+    );
     let collected = registration(
         CLOSE_ID,
         CloseScope::ApplicationExit,
@@ -769,9 +797,9 @@ fn close_commit_state_failure_rolls_back_snapshot_header_and_objects() {
 
     assert!(matches!(
         store.commit_close_intent(&close_snapshot("rolled-back"), &collected),
-        Err(CloseCommitError::Close(CloseStoreError::Database(_)))
+        Err(CloseCommitError::Close(Database(_)))
     ));
-    assert_eq!(store.load_project_snapshot().unwrap(), original);
+    assert_eq!(project_snapshot_of(&mut store), original);
     assert_eq!(count(&store, "close_intents"), 0);
     assert_eq!(count(&store, "close_objects"), 0);
 }
@@ -795,20 +823,17 @@ fn project_close_commit_retains_target_until_cleanup_and_persists_next_active() 
             .commit_project_close_intent(&candidate, &collected)
             .unwrap();
 
-        assert_eq!(committed.commit_status, CloseCommitStatus::StateCommitted);
+        assert_eq!(committed.commit_status, StateCommitted);
         assert_eq!(committed.intent.objects().count(), 2);
         assert_eq!(count(&store, "close_objects"), 2);
-        assert_eq!(
-            store.load_close_intent(CLOSE_ID).unwrap(),
-            Some(committed.clone())
-        );
+        assert_eq!(load_close(&mut store, CLOSE_ID), Some(committed.clone()));
         for table in ["projects", "project_layouts", "panel_groups"] {
             assert_eq!(project_rows(&store, table, target), 1, "{table} 必须保留");
         }
         assert_eq!(project_rows(&store, "terminals", target), 2);
         assert_eq!(project_rows(&store, "terminals", other), 2);
         assert_eq!(active_project(&store).as_deref(), Some(other));
-        let restored = store.load_project_snapshot().unwrap();
+        let restored = project_snapshot_of(&mut store);
         assert!(
             restored.registry().project(target_id).is_none(),
             "未完成关闭项目不得进入启动快照"
@@ -822,11 +847,11 @@ fn project_close_commit_retains_target_until_cleanup_and_persists_next_active() 
             "其他项目已更新"
         );
 
-        let stopped = advance(&mut store, &committed, CloseCommitStatus::PtyStopped);
+        let stopped = advance(&mut store, &committed, PtyStopped);
         let cleaned = store
             .cleanup_project_close(&stopped, &cleanup_view_registry())
             .unwrap();
-        assert_eq!(cleaned.commit_status, CloseCommitStatus::CleanupCommitted);
+        assert_eq!(cleaned.commit_status, CleanupCommitted);
         for table in ["projects", "project_layouts", "panel_groups", "terminals"] {
             assert_eq!(
                 project_rows(&store, table, target),
@@ -836,8 +861,8 @@ fn project_close_commit_retains_target_until_cleanup_and_persists_next_active() 
         }
         assert_eq!(project_rows(&store, "projects", other), 1);
         assert_eq!(project_rows(&store, "terminals", other), 2);
-        let completed = advance(&mut store, &cleaned, CloseCommitStatus::Completed);
-        assert_eq!(completed.commit_status, CloseCommitStatus::Completed);
+        let completed = advance(&mut store, &cleaned, Completed);
+        assert_eq!(completed.commit_status, Completed);
     }
 }
 
@@ -873,7 +898,7 @@ fn ordinary_snapshot_save_preserves_unfinished_project_close_facts() {
         2,
         "目标项目独占与共享 Document 都不得被普通保存删除"
     );
-    let live = store.load_project_snapshot().unwrap();
+    let live = project_snapshot_of(&mut store);
     assert!(live.registry().project(project_id(PROJECT_A)).is_none());
     assert_eq!(
         live.registry()
@@ -883,7 +908,7 @@ fn ordinary_snapshot_save_preserves_unfinished_project_close_facts() {
         "其他项目保存后"
     );
 
-    let stopped = advance(&mut store, &committed, CloseCommitStatus::PtyStopped);
+    let stopped = advance(&mut store, &committed, PtyStopped);
     store
         .cleanup_project_close(&stopped, &cleanup_view_registry())
         .unwrap();
@@ -924,7 +949,7 @@ fn project_cleanup_repairs_repairable_side_view_and_preserves_other_partitions()
         .cleanup_project_close(&fixture.current, &fixture.registry)
         .unwrap();
 
-    assert_eq!(cleaned.commit_status, CloseCommitStatus::CleanupCommitted);
+    assert_eq!(cleaned.commit_status, CleanupCommitted);
     let nav = fixture
         .store
         .view_state(&nav_key, &fixture.registry)
@@ -962,7 +987,7 @@ fn project_cleanup_archives_unrepairable_side_view_and_continues() {
         .cleanup_project_close_with_archive(&fixture.current, &fixture.registry, Some(&archive))
         .unwrap();
 
-    assert_eq!(cleaned.commit_status, CloseCommitStatus::CleanupCommitted);
+    assert_eq!(cleaned.commit_status, CleanupCommitted);
     assert_eq!(
         fixture
             .store
@@ -1000,7 +1025,7 @@ fn project_cleanup_converges_when_target_project_is_already_deleted() {
         .cleanup_project_close(&fixture.current, &fixture.registry)
         .unwrap();
 
-    assert_eq!(cleaned.commit_status, CloseCommitStatus::CleanupCommitted);
+    assert_eq!(cleaned.commit_status, CleanupCommitted);
     assert_eq!(project_rows(&fixture.store, "projects", PROJECT_A), 0);
     assert_eq!(project_rows(&fixture.store, "projects", PROJECT_B), 1);
 }
@@ -1016,17 +1041,17 @@ fn project_cleanup_deletes_exclusive_documents_and_retains_shared_documents() {
     let committed = store
         .commit_project_close_intent(&candidate, &collected)
         .unwrap();
-    let current = advance(&mut store, &committed, CloseCommitStatus::PtyStopped);
+    let current = advance(&mut store, &committed, PtyStopped);
     assert_eq!(count(&store, "documents"), 2);
 
     let cleaned = store
         .cleanup_project_close(&current, &cleanup_view_registry())
         .unwrap();
 
-    assert_eq!(cleaned.commit_status, CloseCommitStatus::CleanupCommitted);
-    assert_eq!(store.load_project_snapshot().unwrap(), candidate);
+    assert_eq!(cleaned.commit_status, CleanupCommitted);
+    assert_eq!(project_snapshot_of(&mut store), candidate);
     assert_eq!(count(&store, "documents"), 1);
-    let remaining = store.load_project_snapshot().unwrap();
+    let remaining = project_snapshot_of(&mut store);
     assert!(
         remaining
             .document(DOCUMENT_SHARED.parse().unwrap())
@@ -1050,39 +1075,31 @@ fn project_cleanup_document_delete_failure_rolls_back_and_allows_retry() {
     let committed = store
         .commit_project_close_intent(&candidate, &collected)
         .unwrap();
-    let current = advance(&mut store, &committed, CloseCommitStatus::PtyStopped);
-    let before_cleanup = store.load_project_snapshot().unwrap();
-    store
-        .database
-        .connection
-        .execute_batch(&format!(
-            "CREATE TRIGGER reject_project_cleanup BEFORE DELETE ON documents \
-             WHEN OLD.document_id = '{DOCUMENT_EXCLUSIVE}' \
-             BEGIN SELECT RAISE(ABORT, 'injected document delete failure'); END;"
-        ))
-        .unwrap();
+    let current = advance(&mut store, &committed, PtyStopped);
+    let before_cleanup = project_snapshot_of(&mut store);
+    inject_abort_trigger(
+        &store.database.connection,
+        "reject_project_cleanup",
+        "DELETE",
+        "documents",
+        Some(&format!("OLD.document_id = '{DOCUMENT_EXCLUSIVE}'")),
+        "injected document delete failure",
+    );
 
     assert!(
         store
             .cleanup_project_close(&current, &cleanup_view_registry())
             .is_err()
     );
-    assert_eq!(store.load_project_snapshot().unwrap(), before_cleanup);
+    assert_eq!(project_snapshot_of(&mut store), before_cleanup);
     assert_eq!(count(&store, "documents"), 2);
-    assert_eq!(
-        store.load_close_intent(CLOSE_ID).unwrap(),
-        Some(current.clone())
-    );
+    assert_eq!(load_close(&mut store, CLOSE_ID), Some(current.clone()));
 
-    store
-        .database
-        .connection
-        .execute_batch("DROP TRIGGER reject_project_cleanup")
-        .unwrap();
+    drop_trigger(&store.database.connection, "reject_project_cleanup");
     store
         .cleanup_project_close(&current, &cleanup_view_registry())
         .unwrap();
-    assert_eq!(store.load_project_snapshot().unwrap(), candidate);
+    assert_eq!(project_snapshot_of(&mut store), candidate);
 }
 
 #[test]
@@ -1097,7 +1114,7 @@ fn project_cleanup_removes_only_target_view_states_and_side_view_partitions() {
         .cleanup_project_close(&current, &fixture.registry)
         .unwrap();
 
-    assert_eq!(cleaned.commit_status, CloseCommitStatus::CleanupCommitted);
+    assert_eq!(cleaned.commit_status, CleanupCommitted);
     assert_eq!(
         fixture
             .store
@@ -1146,11 +1163,11 @@ fn project_cleanup_removes_only_target_view_states_and_side_view_partitions() {
     );
     assert_eq!(project_rows(&fixture.store, "terminals", PROJECT_B), 2);
     assert_eq!(
-        fixture.store.load_project_snapshot().unwrap(),
+        project_snapshot_of(&mut fixture.store),
         original.without_project(project_id(PROJECT_A)).unwrap().0
     );
-    let completed = advance(&mut fixture.store, &cleaned, CloseCommitStatus::Completed);
-    assert_eq!(completed.commit_status, CloseCommitStatus::Completed);
+    let completed = advance(&mut fixture.store, &cleaned, Completed);
+    assert_eq!(completed.commit_status, Completed);
 }
 
 #[test]
@@ -1175,13 +1192,13 @@ fn empty_project_close_commits_and_cleans_up_without_close_objects() {
         .unwrap();
     assert_eq!(count(&store, "close_objects"), 0);
     assert_eq!(project_rows(&store, "projects", PROJECT_A), 1);
-    let stopped = advance(&mut store, &committed, CloseCommitStatus::PtyStopped);
+    let stopped = advance(&mut store, &committed, PtyStopped);
     let cleaned = store
         .cleanup_project_close(&stopped, &cleanup_view_registry())
         .unwrap();
     assert_eq!(project_rows(&store, "projects", PROJECT_A), 0);
-    let completed = advance(&mut store, &cleaned, CloseCommitStatus::Completed);
-    assert_eq!(completed.commit_status, CloseCommitStatus::Completed);
+    let completed = advance(&mut store, &cleaned, Completed);
+    assert_eq!(completed.commit_status, Completed);
     assert!(store.unfinished_close_intents().unwrap().is_empty());
 }
 
@@ -1199,16 +1216,14 @@ fn project_close_rejects_invalid_scope_candidate_and_cleanup_preconditions() {
             &candidate,
             &registration(CLOSE_ID, CloseScope::ApplicationExit, Vec::new()),
         ),
-        Err(CloseCommitError::Close(
-            CloseStoreError::InvalidRegistration
-        ))
+        Err(CloseCommitError::Close(InvalidRegistration))
     ));
     assert!(matches!(
         store.commit_project_close_intent(
             &original,
             &project_registration(CLOSE_ID, target, &original),
         ),
-        Err(CloseCommitError::Close(CloseStoreError::CloseConflict))
+        Err(CloseCommitError::Close(CloseConflict))
     ));
     assert!(
         matches!(
@@ -1216,77 +1231,86 @@ fn project_close_rejects_invalid_scope_candidate_and_cleanup_preconditions() {
                 &candidate,
                 &project_registration("close-generic-project", target, &original),
             ),
-            Err(CloseCommitError::Close(
-                CloseStoreError::InvalidRegistration
-            ))
+            Err(CloseCommitError::Close(InvalidRegistration))
         ),
         "项目关闭不得经通用组合提交提前删除记录"
     );
     assert_eq!(count(&store, "close_intents"), 0);
-    assert_eq!(store.load_project_snapshot().unwrap(), original);
+    assert_eq!(project_snapshot_of(&mut store), original);
 
     let collected = project_registration(CLOSE_ID, target, &original);
     let committed = store
         .commit_project_close_intent(&candidate, &collected)
         .unwrap();
-    let stopped = advance(&mut store, &committed, CloseCommitStatus::PtyStopped);
+    let stopped = advance(&mut store, &committed, PtyStopped);
     let registry = cleanup_view_registry();
     assert!(
         matches!(
-            store.advance_close_intent(
+            advance_result(
+                &mut store,
                 CLOSE_ID,
-                CloseCommitStatus::PtyStopped,
-                CloseCommitStatus::CleanupCommitted,
+                PtyStopped,
+                CleanupCommitted,
                 stopped.intent.fingerprint(),
-                &stopped.store_epoch,
+                &stopped.store_epoch
             ),
-            Err(CloseStoreError::InvalidTransition)
+            Err(InvalidTransition)
         ),
         "通用状态推进不得跳过项目清理"
     );
-    let before = store.load_project_snapshot().unwrap();
+    let before = project_snapshot_of(&mut store);
 
-    let wrong_status = store.cleanup_project_close(&committed, &registry);
-    assert!(
-        matches!(
-            &wrong_status,
-            Err(ProjectCleanupError::Close(CloseStoreError::CloseConflict))
-        ),
-        "错前序必须拒绝且不改写：{wrong_status:?}"
-    );
-    let mut wrong_id = stopped.clone();
-    wrong_id.close_id = "close-missing".to_owned();
-    assert!(matches!(
-        store.cleanup_project_close(&wrong_id, &registry),
-        Err(ProjectCleanupError::Close(
-            CloseStoreError::UnknownCloseIntent
-        ))
-    ));
-    let mut wrong_fingerprint = stopped.clone();
-    wrong_fingerprint.intent =
-        CloseIntent::new(stopped.intent.objects().cloned().collect(), [8; 32]).unwrap();
-    assert!(matches!(
-        store.cleanup_project_close(&wrong_fingerprint, &registry),
-        Err(ProjectCleanupError::Close(CloseStoreError::CloseConflict))
-    ));
-    let mut wrong_epoch = stopped.clone();
-    wrong_epoch.store_epoch = OTHER_EPOCH.to_owned();
-    assert!(matches!(
-        store.cleanup_project_close(&wrong_epoch, &registry),
-        Err(ProjectCleanupError::Close(
-            CloseStoreError::StoreEpochConflict
-        ))
-    ));
-    let mut wrong_scope = stopped.clone();
-    wrong_scope.scope = CloseScope::ApplicationExit;
-    assert!(matches!(
-        store.cleanup_project_close(&wrong_scope, &registry),
-        Err(ProjectCleanupError::Close(
-            CloseStoreError::InvalidRegistration
-        ))
-    ));
-    assert_eq!(store.load_project_snapshot().unwrap(), before);
-    assert_eq!(store.load_close_intent(CLOSE_ID).unwrap(), Some(stopped));
+    enum Wrong {
+        Status,
+        Id,
+        Fingerprint,
+        Epoch,
+        Scope,
+    }
+    for wrong in [
+        Wrong::Status,
+        Wrong::Id,
+        Wrong::Fingerprint,
+        Wrong::Epoch,
+        Wrong::Scope,
+    ] {
+        let mut current = stopped.clone();
+        match wrong {
+            Wrong::Status => current = committed.clone(),
+            Wrong::Id => current.close_id = "close-missing".to_owned(),
+            Wrong::Fingerprint => {
+                current.intent =
+                    CloseIntent::new(stopped.intent.objects().cloned().collect(), [8; 32]).unwrap();
+            }
+            Wrong::Epoch => current.store_epoch = OTHER_EPOCH.to_owned(),
+            Wrong::Scope => current.scope = CloseScope::ApplicationExit,
+        }
+        let result = store.cleanup_project_close(&current, &registry);
+        match wrong {
+            Wrong::Status => assert!(
+                matches!(&result, Err(ProjectCleanupError::Close(CloseConflict))),
+                "错前序必须拒绝且不改写：{result:?}"
+            ),
+            Wrong::Id => assert!(matches!(
+                result,
+                Err(ProjectCleanupError::Close(UnknownCloseIntent))
+            )),
+            Wrong::Fingerprint => assert!(matches!(
+                result,
+                Err(ProjectCleanupError::Close(CloseConflict))
+            )),
+            Wrong::Epoch => assert!(matches!(
+                result,
+                Err(ProjectCleanupError::Close(StoreEpochConflict))
+            )),
+            Wrong::Scope => assert!(matches!(
+                result,
+                Err(ProjectCleanupError::Close(InvalidRegistration))
+            )),
+        }
+    }
+    assert_eq!(project_snapshot_of(&mut store), before);
+    assert_eq!(load_close(&mut store, CLOSE_ID), Some(stopped));
     assert_eq!(project_rows(&store, "terminals", PROJECT_A), 2);
 }
 
@@ -1312,30 +1336,40 @@ fn ordinary_snapshot_and_close_commit_keep_eager_project_deletion() {
 #[test]
 fn project_cleanup_faults_roll_back_every_fact_and_allow_same_current_retry() {
     let faults = [
-        format!(
-            "CREATE TRIGGER reject_project_cleanup BEFORE DELETE ON projects \
-             WHEN OLD.project_id = '{PROJECT_A}' \
-             BEGIN SELECT RAISE(ABORT, 'injected project delete failure'); END;"
+        abort_trigger_sql(
+            "reject_project_cleanup",
+            "DELETE",
+            "projects",
+            Some(&format!("OLD.project_id = '{PROJECT_A}'")),
+            "injected project delete failure",
         ),
-        format!(
-            "CREATE TRIGGER reject_project_cleanup BEFORE DELETE ON view_states \
-             WHEN OLD.scope = 'project:{PROJECT_A}' \
-             BEGIN SELECT RAISE(ABORT, 'injected view delete failure'); END;"
+        abort_trigger_sql(
+            "reject_project_cleanup",
+            "DELETE",
+            "view_states",
+            Some(&format!("OLD.scope = 'project:{PROJECT_A}'")),
+            "injected view delete failure",
         ),
-        "CREATE TRIGGER reject_project_cleanup BEFORE UPDATE ON view_states \
-         WHEN OLD.view_key LIKE '%nav%' \
-         BEGIN SELECT RAISE(ABORT, 'injected nav update failure'); END;"
-            .to_owned(),
-        "CREATE TRIGGER reject_project_cleanup BEFORE UPDATE ON close_intents \
-         WHEN NEW.commit_status = 'cleanup_committed' \
-         BEGIN SELECT RAISE(ABORT, 'injected state advance failure'); END;"
-            .to_owned(),
+        abort_trigger_sql(
+            "reject_project_cleanup",
+            "UPDATE",
+            "view_states",
+            Some("OLD.view_key LIKE '%nav%'"),
+            "injected nav update failure",
+        ),
+        abort_trigger_sql(
+            "reject_project_cleanup",
+            "UPDATE",
+            "close_intents",
+            Some("NEW.commit_status = 'cleanup_committed'"),
+            "injected state advance failure",
+        ),
     ];
     for fault in faults {
         let temp = tempfile::tempdir().unwrap();
         let fixture = &mut project_cleanup_fixture(&temp, CLOSE_ID);
         let current = fixture.current.clone();
-        let before = fixture.store.load_project_snapshot().unwrap();
+        let before = project_snapshot_of(&mut fixture.store);
         let nav_key = ViewKey::SideView {
             side_view_id: SideViewId::Nav,
         };
@@ -1356,7 +1390,7 @@ fn project_cleanup_faults_roll_back_every_fact_and_allow_same_current_retry() {
                 .cleanup_project_close(&current, &fixture.registry)
                 .is_err()
         );
-        assert_eq!(fixture.store.load_project_snapshot().unwrap(), before);
+        assert_eq!(project_snapshot_of(&mut fixture.store), before);
         assert_eq!(project_rows(&fixture.store, "terminals", PROJECT_A), 2);
         assert!(
             fixture
@@ -1373,21 +1407,16 @@ fn project_cleanup_faults_roll_back_every_fact_and_allow_same_current_retry() {
             before_nav
         );
         assert_eq!(
-            fixture.store.load_close_intent(CLOSE_ID).unwrap(),
+            load_close(&mut fixture.store, CLOSE_ID),
             Some(current.clone())
         );
 
-        fixture
-            .store
-            .database
-            .connection
-            .execute_batch("DROP TRIGGER reject_project_cleanup")
-            .unwrap();
+        drop_trigger(&fixture.store.database.connection, "reject_project_cleanup");
         let cleaned = fixture
             .store
             .cleanup_project_close(&current, &fixture.registry)
             .unwrap();
-        assert_eq!(cleaned.commit_status, CloseCommitStatus::CleanupCommitted);
+        assert_eq!(cleaned.commit_status, CleanupCommitted);
         assert_eq!(project_rows(&fixture.store, "projects", PROJECT_A), 0);
         assert!(
             fixture
@@ -1396,44 +1425,6 @@ fn project_cleanup_faults_roll_back_every_fact_and_allow_same_current_retry() {
                 .unwrap()
                 .is_none()
         );
-    }
-}
-
-#[test]
-fn project_cleanup_errors_do_not_echo_persisted_details() {
-    let marker = "sensitive-project-cleanup-path-sql-state";
-    let connection = Connection::open_in_memory().unwrap();
-    let sqlite = connection
-        .execute_batch(&format!("SELECT * FROM {marker}"))
-        .unwrap_err();
-    let errors = [
-        ProjectCleanupError::ViewState(
-            crate::persistence::view_state::ViewStateStoreError::CorruptRecord,
-        ),
-        ProjectCleanupError::Project(ProjectStoreError::CorruptRecord),
-        ProjectCleanupError::Close(CloseStoreError::CloseConflict),
-        ProjectCleanupError::Database(DatabaseError::from(sqlite)),
-    ];
-    for error in errors {
-        assert!(!error.to_string().contains(marker));
-    }
-}
-
-#[test]
-fn close_commit_errors_do_not_echo_persisted_details() {
-    let marker = "sensitive-close-commit-path-sql-fingerprint";
-    let connection = Connection::open_in_memory().unwrap();
-    let sqlite = connection
-        .execute_batch(&format!("SELECT * FROM {marker}"))
-        .unwrap_err();
-    let database = DatabaseError::from(sqlite);
-    let errors = [
-        CloseCommitError::Project(ProjectStoreError::Database(database)),
-        CloseCommitError::Close(CloseStoreError::CloseIdConflict),
-    ];
-
-    for error in errors {
-        assert!(!error.to_string().contains(marker));
     }
 }
 
@@ -1461,29 +1452,14 @@ fn corrupt_close_headers_are_reported_without_repair() {
     ];
     for (name, corruption) in cases {
         let temp = tempfile::tempdir().unwrap();
-        let mut store = store(&temp);
-        store
-            .register_close_intent(&empty_registration(CLOSE_ID))
-            .unwrap();
-        store
-            .database
-            .connection
-            .pragma_update(None, "ignore_check_constraints", true)
-            .unwrap();
-        store.database.connection.execute(corruption, []).unwrap();
+        let mut store = corrupt_close_store(&temp, &empty_registration(CLOSE_ID), corruption);
 
         assert!(
-            matches!(
-                store.load_close_intent(CLOSE_ID),
-                Err(CloseStoreError::CorruptRecord)
-            ),
+            matches!(store.load_close_intent(CLOSE_ID), Err(CorruptRecord)),
             "{name} 必须报告损坏"
         );
         assert!(
-            matches!(
-                store.unfinished_close_intents(),
-                Err(CloseStoreError::CorruptRecord)
-            ),
+            matches!(store.unfinished_close_intents(), Err(CorruptRecord)),
             "{name} 不得在未完成枚举中被跳过"
         );
         assert_eq!(count(&store, "close_intents"), 1);
@@ -1512,21 +1488,9 @@ fn corrupt_close_objects_and_project_scopes_are_reported() {
     ];
     for (name, corruption) in object_cases {
         let temp = tempfile::tempdir().unwrap();
-        let mut store = store(&temp);
-        store
-            .register_close_intent(&object_registration(CLOSE_ID))
-            .unwrap();
-        store
-            .database
-            .connection
-            .pragma_update(None, "ignore_check_constraints", true)
-            .unwrap();
-        store.database.connection.execute(corruption, []).unwrap();
+        let mut store = corrupt_close_store(&temp, &object_registration(CLOSE_ID), corruption);
         assert!(
-            matches!(
-                store.load_close_intent(CLOSE_ID),
-                Err(CloseStoreError::CorruptRecord)
-            ),
+            matches!(store.load_close_intent(CLOSE_ID), Err(CorruptRecord)),
             "{name} 必须报告损坏"
         );
     }
@@ -1537,26 +1501,23 @@ fn corrupt_close_objects_and_project_scopes_are_reported() {
     ];
     for (name, project) in project_cases {
         let temp = tempfile::tempdir().unwrap();
-        let mut store = store(&temp);
-        store
-            .register_close_intent(&registration(
+        let corruption = match project {
+            None => "UPDATE close_intents SET project_id = NULL".to_owned(),
+            Some(project) => format!("UPDATE close_intents SET project_id = '{project}'"),
+        };
+        let mut store = corrupt_close_store(
+            &temp,
+            &registration(
                 CLOSE_ID,
                 CloseScope::Project {
                     project_id: project_id(PROJECT_A),
                 },
                 Vec::new(),
-            ))
-            .unwrap();
-        store
-            .database
-            .connection
-            .execute("UPDATE close_intents SET project_id = ?1", [project])
-            .unwrap();
-        assert!(
-            matches!(
-                store.load_close_intent(CLOSE_ID),
-                Err(CloseStoreError::CorruptRecord)
             ),
+            &corruption,
+        );
+        assert!(
+            matches!(store.load_close_intent(CLOSE_ID), Err(CorruptRecord)),
             "{name} 必须报告损坏"
         );
     }
@@ -1577,11 +1538,11 @@ fn empty_persisted_close_id_is_corrupt_and_input_id_is_validated() {
 
     assert!(matches!(
         store.unfinished_close_intents(),
-        Err(CloseStoreError::CorruptRecord)
+        Err(CorruptRecord)
     ));
     assert!(matches!(
         store.load_close_intent(""),
-        Err(CloseStoreError::InvalidRegistration)
+        Err(InvalidRegistration)
     ));
 }
 
@@ -1592,11 +1553,11 @@ fn close_status_advances_in_fixed_order_and_retains_history() {
     assert_eq!(
         CloseCommitStatus::ALL,
         [
-            CloseCommitStatus::Collected,
-            CloseCommitStatus::StateCommitted,
-            CloseCommitStatus::PtyStopped,
-            CloseCommitStatus::CleanupCommitted,
-            CloseCommitStatus::Completed,
+            Collected,
+            StateCommitted,
+            PtyStopped,
+            CleanupCommitted,
+            Completed,
         ]
     );
     let registered = object_registration(CLOSE_ID);
@@ -1607,10 +1568,7 @@ fn close_status_advances_in_fixed_order_and_retains_history() {
         current = advance(&mut store, &current, next);
         assert_eq!(current.commit_status, next);
         assert_ne!(current.commit_status, expected);
-        assert_eq!(
-            store.load_close_intent(CLOSE_ID).unwrap(),
-            Some(current.clone())
-        );
+        assert_eq!(load_close(&mut store, CLOSE_ID), Some(current.clone()));
     }
     assert!(store.unfinished_close_intents().unwrap().is_empty());
     assert_eq!(count(&store, "close_intents"), 1);
@@ -1626,88 +1584,134 @@ fn rejected_close_transitions_never_modify_records() {
     let fingerprint = original.intent.fingerprint();
 
     assert!(matches!(
-        store.advance_close_intent(
+        advance_result(
+            &mut store,
             CLOSE_ID,
-            CloseCommitStatus::Collected,
-            CloseCommitStatus::PtyStopped,
+            Collected,
+            PtyStopped,
             fingerprint,
-            EPOCH,
+            EPOCH
         ),
-        Err(CloseStoreError::InvalidTransition)
+        Err(InvalidTransition)
     ));
     assert!(matches!(
-        store.advance_close_intent(
+        advance_result(
+            &mut store,
             CLOSE_ID,
-            CloseCommitStatus::Collected,
-            CloseCommitStatus::Collected,
+            Collected,
+            Collected,
             fingerprint,
-            EPOCH,
+            EPOCH
         ),
-        Err(CloseStoreError::InvalidTransition)
+        Err(InvalidTransition)
     ));
     assert!(matches!(
-        store.advance_close_intent(
+        advance_result(
+            &mut store,
             CLOSE_ID,
-            CloseCommitStatus::StateCommitted,
-            CloseCommitStatus::PtyStopped,
+            StateCommitted,
+            PtyStopped,
             fingerprint,
-            EPOCH,
+            EPOCH
         ),
-        Err(CloseStoreError::CloseConflict)
+        Err(CloseConflict)
     ));
     assert!(matches!(
-        store.advance_close_intent(
+        advance_result(
+            &mut store,
             CLOSE_ID,
-            CloseCommitStatus::Collected,
-            CloseCommitStatus::StateCommitted,
+            Collected,
+            StateCommitted,
             &[8; 32],
-            EPOCH,
+            EPOCH
         ),
-        Err(CloseStoreError::CloseConflict)
+        Err(CloseConflict)
     ));
     store
         .rotate_store_epoch("run-close", EPOCH, OTHER_EPOCH)
         .unwrap();
     assert!(matches!(
-        store.advance_close_intent(
+        advance_result(
+            &mut store,
             CLOSE_ID,
-            CloseCommitStatus::Collected,
-            CloseCommitStatus::StateCommitted,
+            Collected,
+            StateCommitted,
             fingerprint,
-            EPOCH,
+            EPOCH
         ),
-        Err(CloseStoreError::StoreEpochConflict)
+        Err(StoreEpochConflict)
     ));
     store
         .rotate_store_epoch("run-close", OTHER_EPOCH, EPOCH)
         .unwrap();
     assert!(matches!(
-        store.advance_close_intent(
+        advance_result(
+            &mut store,
             "close-missing",
-            CloseCommitStatus::Collected,
-            CloseCommitStatus::StateCommitted,
+            Collected,
+            StateCommitted,
             fingerprint,
-            EPOCH,
+            EPOCH
         ),
-        Err(CloseStoreError::UnknownCloseIntent)
+        Err(UnknownCloseIntent)
     ));
-    assert_eq!(
-        store.load_close_intent(CLOSE_ID).unwrap(),
-        Some(original.clone())
-    );
+    assert_eq!(load_close(&mut store, CLOSE_ID), Some(original.clone()));
 
-    let committed = advance(&mut store, &original, CloseCommitStatus::StateCommitted);
+    let committed = advance(&mut store, &original, StateCommitted);
     assert!(matches!(
-        store.advance_close_intent(
+        advance_result(
+            &mut store,
             CLOSE_ID,
-            CloseCommitStatus::StateCommitted,
-            CloseCommitStatus::Collected,
+            StateCommitted,
+            Collected,
             fingerprint,
-            EPOCH,
+            EPOCH
         ),
-        Err(CloseStoreError::InvalidTransition)
+        Err(InvalidTransition)
     ));
-    assert_eq!(store.load_close_intent(CLOSE_ID).unwrap(), Some(committed));
+    assert_eq!(load_close(&mut store, CLOSE_ID), Some(committed));
+}
+
+#[test]
+fn persistence_errors_do_not_echo_persisted_details() {
+    let cleanup_marker = "sensitive-project-cleanup-path-sql-state";
+    let cleanup_errors = [
+        ProjectCleanupError::ViewState(
+            crate::persistence::view_state::ViewStateStoreError::CorruptRecord,
+        ),
+        ProjectCleanupError::Project(ProjectStoreError::CorruptRecord),
+        ProjectCleanupError::Close(CloseConflict),
+        ProjectCleanupError::Database(sqlite_error_containing(cleanup_marker)),
+    ];
+    for error in cleanup_errors {
+        assert!(!error.to_string().contains(cleanup_marker));
+    }
+
+    let commit_marker = "sensitive-close-commit-path-sql-fingerprint";
+    let commit_errors = [
+        CloseCommitError::Project(ProjectStoreError::Database(sqlite_error_containing(
+            commit_marker,
+        ))),
+        CloseCommitError::Close(CloseIdConflict),
+    ];
+    for error in commit_errors {
+        assert!(!error.to_string().contains(commit_marker));
+    }
+
+    let store_marker = "sensitive-object-path-sql-fingerprint";
+    let store_errors = [
+        InvalidRegistration,
+        CloseIdConflict,
+        UnknownCloseIntent,
+        CloseConflict,
+        InvalidTransition,
+        StoreEpochConflict,
+        CorruptRecord,
+        Database(sqlite_error_containing(store_marker)),
+    ];
+    for error in store_errors {
+        assert!(!error.to_string().contains(store_marker));
+    }
 }
 
 #[test]
@@ -1715,14 +1719,16 @@ fn close_schema_enforces_foreign_keys_nulls_and_value_constraints() {
     let temp = tempfile::tempdir().unwrap();
     let store = store(&temp);
     let connection = &store.database.connection;
+    let object_insert = |close_id: &str, object_key: &str, generation: i64, decision: &str| {
+        format!(
+            "INSERT INTO close_objects \
+             (close_id, object_key, object_generation, decision) \
+             VALUES ('{close_id}', '{object_key}', {generation}, '{decision}')"
+        )
+    };
     assert!(
         connection
-            .execute(
-                "INSERT INTO close_objects \
-                 (close_id, object_key, object_generation, decision) \
-                 VALUES ('close-missing', 'terminal:a', 0, 'save')",
-                [],
-            )
+            .execute_batch(&object_insert("close-missing", "terminal:a", 0, "save"))
             .is_err()
     );
     connection
@@ -1733,96 +1739,39 @@ fn close_schema_enforces_foreign_keys_nulls_and_value_constraints() {
             params![CLOSE_ID, EPOCH],
         )
         .unwrap();
-    assert!(
-        connection
-            .execute(
-                "INSERT INTO close_objects \
-                 (close_id, object_key, object_generation, decision) \
-                 VALUES (?1, NULL, 0, 'save')",
-                [CLOSE_ID],
-            )
-            .is_err()
-    );
-    assert!(
-        connection
-            .execute(
-                "INSERT INTO close_objects \
-                 (close_id, object_key, object_generation, decision) \
-                 VALUES (NULL, 'terminal:a', 0, 'save')",
-                [],
-            )
-            .is_err()
-    );
-    assert!(
-        connection
-            .execute(
-                "INSERT INTO close_objects \
-                 (close_id, object_key, object_generation, decision) \
-                 VALUES (?1, 'terminal:a', -1, 'save')",
-                [CLOSE_ID],
-            )
-            .is_err()
-    );
-    assert!(
-        connection
-            .execute(
-                "INSERT INTO close_intents \
-                 (close_id, scope, store_epoch, commit_fingerprint, commit_status) \
-                 VALUES ('close-short', 'application_exit', ?1, zeroblob(31), 'collected')",
-                [EPOCH],
-            )
-            .is_err()
-    );
-    assert!(
-        connection
-            .execute(
-                "INSERT INTO close_intents \
-                 (close_id, scope, store_epoch, commit_fingerprint, commit_status) \
-                 VALUES (NULL, 'application_exit', ?1, zeroblob(32), 'collected')",
-                [EPOCH],
-            )
-            .is_err()
-    );
-    connection
-        .execute(
+    let invalid = [
+        format!(
             "INSERT INTO close_objects \
              (close_id, object_key, object_generation, decision) \
-             VALUES (?1, 'terminal:a', 0, 'save')",
-            [CLOSE_ID],
-        )
+             VALUES ('{CLOSE_ID}', NULL, 0, 'save')"
+        ),
+        "INSERT INTO close_objects \
+         (close_id, object_key, object_generation, decision) \
+         VALUES (NULL, 'terminal:a', 0, 'save')"
+            .to_owned(),
+        object_insert(CLOSE_ID, "terminal:a", -1, "save"),
+        format!(
+            "INSERT INTO close_intents \
+             (close_id, scope, store_epoch, commit_fingerprint, commit_status) \
+             VALUES ('close-short', 'application_exit', '{EPOCH}', zeroblob(31), 'collected')"
+        ),
+        format!(
+            "INSERT INTO close_intents \
+             (close_id, scope, store_epoch, commit_fingerprint, commit_status) \
+             VALUES (NULL, 'application_exit', '{EPOCH}', zeroblob(32), 'collected')"
+        ),
+    ];
+    for sql in invalid {
+        assert!(connection.execute_batch(&sql).is_err(), "{sql}");
+    }
+    connection
+        .execute_batch(&object_insert(CLOSE_ID, "terminal:a", 0, "save"))
         .unwrap();
     assert!(
         connection
-            .execute(
-                "INSERT INTO close_objects \
-                 (close_id, object_key, object_generation, decision) \
-                 VALUES (?1, 'terminal:a', 1, 'discard')",
-                [CLOSE_ID],
-            )
+            .execute_batch(&object_insert(CLOSE_ID, "terminal:a", 1, "discard"))
             .is_err()
     );
-}
-
-#[test]
-fn close_store_errors_do_not_echo_persisted_details() {
-    let marker = "sensitive-object-path-sql-fingerprint";
-    let connection = Connection::open_in_memory().unwrap();
-    let sqlite = connection
-        .execute_batch(&format!("SELECT * FROM {marker}"))
-        .unwrap_err();
-    let errors = [
-        CloseStoreError::InvalidRegistration,
-        CloseStoreError::CloseIdConflict,
-        CloseStoreError::UnknownCloseIntent,
-        CloseStoreError::CloseConflict,
-        CloseStoreError::InvalidTransition,
-        CloseStoreError::StoreEpochConflict,
-        CloseStoreError::CorruptRecord,
-        CloseStoreError::Database(DatabaseError::from(sqlite)),
-    ];
-    for error in errors {
-        assert!(!error.to_string().contains(marker));
-    }
 }
 
 #[test]
@@ -1831,7 +1780,7 @@ fn close_scope_round_trips_update_handoff_without_project() {
     let mut store = store(&temp);
     let expected = registration(CLOSE_ID, CloseScope::UpdateHandoff, Vec::new());
     store.register_close_intent(&expected).unwrap();
-    assert_eq!(store.load_close_intent(CLOSE_ID).unwrap(), Some(expected));
+    assert_eq!(load_close(&mut store, CLOSE_ID), Some(expected));
     assert_eq!(
         store
             .database
@@ -1854,7 +1803,7 @@ fn save_decision_requires_completion_evidence() {
     unproven.save_completed = false;
     assert!(matches!(
         store.register_close_intent(&unproven),
-        Err(CloseStoreError::InvalidRegistration)
+        Err(InvalidRegistration)
     ));
     assert_eq!(count(&store, "close_intents"), 0);
     let archive = tempfile::tempdir().unwrap();
@@ -1870,7 +1819,7 @@ fn save_decision_requires_completion_evidence() {
             [3; 32],
         )
         .unwrap(),
-        commit_status: CloseCommitStatus::StateCommitted,
+        commit_status: StateCommitted,
     };
     assert_eq!(
         store
@@ -1896,7 +1845,7 @@ fn persisted_scope_mismatch_is_corrupt_on_load() {
     store.register_close_intent(&mismatched).unwrap();
     assert!(matches!(
         store.load_close_intent(CLOSE_ID),
-        Err(CloseStoreError::CorruptRecord)
+        Err(CorruptRecord)
     ));
 }
 

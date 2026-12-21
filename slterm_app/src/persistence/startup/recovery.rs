@@ -375,6 +375,7 @@ mod tests {
     use super::{
         SnapshotRecoverer, StartupRecovery, WorkspaceOpenDisposition, open_workspace_with_recovery,
     };
+    use crate::persistence::test_support::project_snapshot_of;
     use crate::persistence::workspace::WorkspaceDatabase;
 
     const PROJECT: &str = "018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0e2a";
@@ -383,7 +384,7 @@ mod tests {
     const TERMINAL_B: &str = "018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0b2b";
 
     fn paths(temp: &tempfile::TempDir) -> AppPaths {
-        AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap()
+        crate::persistence::test_support::app_paths(temp)
     }
 
     fn terminal_id(text: &str) -> TerminalId {
@@ -526,7 +527,7 @@ mod tests {
             opened.notice(),
             Some(super::WorkspaceRecoveryNotice::RestoredFromBackup)
         ));
-        assert_eq!(opened.store.load_project_snapshot().unwrap(), expected);
+        assert_eq!(project_snapshot_of(&mut opened.store), expected);
         assert!(opened.quarantine_path().is_some());
         assert_eq!(
             std::fs::read(opened.quarantine_path().unwrap().join("workspace.db")).unwrap(),
@@ -623,7 +624,7 @@ mod tests {
             main
         );
         assert_eq!(
-            opened.store.load_project_snapshot().unwrap(),
+            project_snapshot_of(&mut opened.store),
             ProjectSnapshot::default()
         );
     }
@@ -667,7 +668,7 @@ mod tests {
             backup
         );
         assert_eq!(
-            opened.store.load_project_snapshot().unwrap(),
+            project_snapshot_of(&mut opened.store),
             ProjectSnapshot::default()
         );
     }
@@ -722,7 +723,7 @@ mod tests {
             Some(super::WorkspaceRecoveryNotice::Isolated)
         ));
         assert_eq!(
-            opened.store.load_project_snapshot().unwrap(),
+            project_snapshot_of(&mut opened.store),
             ProjectSnapshot::default()
         );
         assert_eq!(
@@ -742,111 +743,86 @@ mod tests {
         drop(opened);
         let mut reopened = WorkspaceDatabase::open(&paths).unwrap();
         assert_eq!(
-            reopened.load_project_snapshot().unwrap(),
+            project_snapshot_of(&mut reopened),
             ProjectSnapshot::default()
         );
     }
 
     #[test]
-    fn high_version_disaster_copy_is_not_isolated_or_downgraded() {
-        let temp = tempfile::tempdir().unwrap();
-        let paths = paths(&temp);
-        let store = WorkspaceDatabase::open(&paths).unwrap();
-        store
-            .backup_to_new(&paths.workspace_disaster_copy_path())
-            .unwrap();
-        drop(store);
-        let backup = paths.workspace_disaster_copy_path();
-        let connection = rusqlite::Connection::open(&backup).unwrap();
-        connection
-            .pragma_update(None, "user_version", 6i64)
-            .unwrap();
-        drop(connection);
-        let main = b"corrupt-main-workspace";
-        std::fs::write(paths.workspace_db_path(), main).unwrap();
+    fn special_disaster_copy_errors_are_not_isolated_or_downgraded() {
+        enum CopyDamage {
+            HighVersion,
+            ForeignApplication,
+            NonWal,
+        }
+        for damage in [
+            CopyDamage::HighVersion,
+            CopyDamage::ForeignApplication,
+            CopyDamage::NonWal,
+        ] {
+            let temp = tempfile::tempdir().unwrap();
+            let paths = paths(&temp);
+            let store = WorkspaceDatabase::open(&paths).unwrap();
+            store
+                .backup_to_new(&paths.workspace_disaster_copy_path())
+                .unwrap();
+            drop(store);
+            let backup = paths.workspace_disaster_copy_path();
+            let connection = rusqlite::Connection::open(&backup).unwrap();
+            match damage {
+                CopyDamage::HighVersion => {
+                    connection
+                        .pragma_update(None, "user_version", 6i64)
+                        .unwrap();
+                }
+                CopyDamage::ForeignApplication => {
+                    connection
+                        .execute_batch("PRAGMA application_id = 12345;")
+                        .unwrap();
+                }
+                CopyDamage::NonWal => {
+                    connection
+                        .execute_batch("PRAGMA journal_mode = DELETE;")
+                        .unwrap();
+                }
+            }
+            drop(connection);
+            let main = b"corrupt-main-workspace";
+            std::fs::write(paths.workspace_db_path(), main).unwrap();
 
-        let result = open_workspace_with_recovery(&paths);
+            let result = open_workspace_with_recovery(&paths);
 
-        assert!(
-            matches!(
-                result,
-                Err(super::WorkspaceOpenError::Database(
-                    crate::persistence::database::DatabaseError::IncompatibleSchema
-                ))
-            ),
-            "高版本副本必须明确上抛且不得隔离降级"
-        );
-        assert_eq!(std::fs::read(paths.workspace_db_path()).unwrap(), main);
-        assert!(backup.exists());
-        let quarantine = paths.local_root().join("quarantine");
-        assert!(
-            !quarantine.exists() || std::fs::read_dir(&quarantine).unwrap().next().is_none(),
-            "高版本副本不得触发隔离"
-        );
-    }
-
-    #[test]
-    fn foreign_application_disaster_copy_is_not_isolated() {
-        let temp = tempfile::tempdir().unwrap();
-        let paths = paths(&temp);
-        let store = WorkspaceDatabase::open(&paths).unwrap();
-        store
-            .backup_to_new(&paths.workspace_disaster_copy_path())
-            .unwrap();
-        drop(store);
-        let backup = paths.workspace_disaster_copy_path();
-        let connection = rusqlite::Connection::open(&backup).unwrap();
-        connection
-            .execute_batch("PRAGMA application_id = 12345;")
-            .unwrap();
-        drop(connection);
-        let main = b"corrupt-main-workspace";
-        std::fs::write(paths.workspace_db_path(), main).unwrap();
-
-        let result = open_workspace_with_recovery(&paths);
-
-        assert!(matches!(
-            result,
-            Err(super::WorkspaceOpenError::Database(
-                crate::persistence::database::DatabaseError::WrongApplication
-            ))
-        ));
-        assert_eq!(std::fs::read(paths.workspace_db_path()).unwrap(), main);
-        assert!(backup.exists());
-        let quarantine = paths.local_root().join("quarantine");
-        assert!(!quarantine.exists() || std::fs::read_dir(&quarantine).unwrap().next().is_none());
-    }
-
-    #[test]
-    fn storage_contract_error_disaster_copy_is_not_isolated() {
-        let temp = tempfile::tempdir().unwrap();
-        let paths = paths(&temp);
-        let store = WorkspaceDatabase::open(&paths).unwrap();
-        store
-            .backup_to_new(&paths.workspace_disaster_copy_path())
-            .unwrap();
-        drop(store);
-        let backup = paths.workspace_disaster_copy_path();
-        let connection = rusqlite::Connection::open(&backup).unwrap();
-        connection
-            .execute_batch("PRAGMA journal_mode = DELETE;")
-            .unwrap();
-        drop(connection);
-        let main = b"corrupt-main-workspace";
-        std::fs::write(paths.workspace_db_path(), main).unwrap();
-
-        let result = open_workspace_with_recovery(&paths);
-
-        assert!(matches!(
-            result,
-            Err(super::WorkspaceOpenError::Database(
-                crate::persistence::database::DatabaseError::StorageContract
-            ))
-        ));
-        assert_eq!(std::fs::read(paths.workspace_db_path()).unwrap(), main);
-        assert!(backup.exists());
-        let quarantine = paths.local_root().join("quarantine");
-        assert!(!quarantine.exists() || std::fs::read_dir(&quarantine).unwrap().next().is_none());
+            match damage {
+                CopyDamage::HighVersion => assert!(
+                    matches!(
+                        result,
+                        Err(super::WorkspaceOpenError::Database(
+                            crate::persistence::database::DatabaseError::IncompatibleSchema
+                        ))
+                    ),
+                    "高版本副本必须明确上抛且不得隔离降级"
+                ),
+                CopyDamage::ForeignApplication => assert!(matches!(
+                    result,
+                    Err(super::WorkspaceOpenError::Database(
+                        crate::persistence::database::DatabaseError::WrongApplication
+                    ))
+                )),
+                CopyDamage::NonWal => assert!(matches!(
+                    result,
+                    Err(super::WorkspaceOpenError::Database(
+                        crate::persistence::database::DatabaseError::StorageContract
+                    ))
+                )),
+            }
+            assert_eq!(std::fs::read(paths.workspace_db_path()).unwrap(), main);
+            assert!(backup.exists());
+            let quarantine = paths.local_root().join("quarantine");
+            assert!(
+                !quarantine.exists() || std::fs::read_dir(&quarantine).unwrap().next().is_none(),
+                "特殊错误副本不得触发隔离"
+            );
+        }
     }
 
     #[test]

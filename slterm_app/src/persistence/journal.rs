@@ -527,9 +527,10 @@ mod journal_tests {
 
     use super::*;
     use crate::persistence::metadata::RunMarker;
+    use JournalStatus::*;
 
     fn fixture(temp: &TempDir) -> AppPaths {
-        AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap()
+        crate::persistence::test_support::app_paths(temp)
     }
 
     fn begin_run(store: &mut WorkspaceDatabase, store_epoch: &str) {
@@ -604,74 +605,69 @@ mod journal_tests {
     }
 
     #[test]
-    fn journal_registration_rejects_stale_store_epoch() {
-        let temp = tempfile::tempdir().unwrap();
-        let paths = fixture(&temp);
-        let mut store = WorkspaceDatabase::open(&paths).unwrap();
-        begin_run(&mut store, "epoch-old");
-        let old_plan = registration("journal-old", "epoch-old");
-        let _ = store.register_journal(old_plan.clone()).unwrap();
-        rotate_epoch(&mut store, "epoch-old", "epoch-new");
+    fn journal_writes_reject_stale_store_epoch() {
+        enum StaleWrite {
+            Register,
+            Transition,
+            StepFacts,
+        }
+        for kind in [
+            StaleWrite::Register,
+            StaleWrite::Transition,
+            StaleWrite::StepFacts,
+        ] {
+            let temp = tempfile::tempdir().unwrap();
+            let paths = fixture(&temp);
+            let mut store = WorkspaceDatabase::open(&paths).unwrap();
+            begin_run(&mut store, "epoch-old");
+            let old_plan = registration("journal-old", "epoch-old");
+            let _ = store.register_journal(old_plan.clone()).unwrap();
+            if matches!(kind, StaleWrite::StepFacts) {
+                let _ = store
+                    .transition_journal("journal-old", Applying, None)
+                    .unwrap();
+            }
+            rotate_epoch(&mut store, "epoch-old", "epoch-new");
 
-        assert!(matches!(
-            store.register_journal(old_plan),
-            Err(JournalError::StoreEpochConflict)
-        ));
-        assert_eq!(journal_count(&store), 1);
-        assert_eq!(step_count(&store), 2);
+            match kind {
+                StaleWrite::Register => {
+                    assert!(matches!(
+                        store.register_journal(old_plan),
+                        Err(JournalError::StoreEpochConflict)
+                    ));
+                    assert_eq!(journal_count(&store), 1);
+                    assert_eq!(step_count(&store), 2);
 
-        let current = store
-            .register_journal(registration("journal-current", "epoch-new"))
-            .unwrap();
-        assert_eq!(current.status, JournalStatus::Prepared);
-        assert_eq!(journal_count(&store), 2);
-        assert_eq!(step_count(&store), 4);
-    }
-
-    #[test]
-    fn journal_transition_rejects_stale_store_epoch() {
-        let temp = tempfile::tempdir().unwrap();
-        let paths = fixture(&temp);
-        let mut store = WorkspaceDatabase::open(&paths).unwrap();
-        begin_run(&mut store, "epoch-old");
-        let _ = store
-            .register_journal(registration("journal-old", "epoch-old"))
-            .unwrap();
-        rotate_epoch(&mut store, "epoch-old", "epoch-new");
-
-        assert!(matches!(
-            store.transition_journal("journal-old", JournalStatus::Applying, None),
-            Err(JournalError::StoreEpochConflict)
-        ));
-        assert_eq!(
-            store.journal("journal-old").unwrap().unwrap().status,
-            JournalStatus::Prepared
-        );
-        assert_eq!(store.unfinished_journals().unwrap().len(), 1);
-    }
-
-    #[test]
-    fn journal_step_facts_reject_stale_store_epoch() {
-        let temp = tempfile::tempdir().unwrap();
-        let paths = fixture(&temp);
-        let mut store = WorkspaceDatabase::open(&paths).unwrap();
-        begin_run(&mut store, "epoch-old");
-        let _ = store
-            .register_journal(registration("journal-old", "epoch-old"))
-            .unwrap();
-        let _ = store
-            .transition_journal("journal-old", JournalStatus::Applying, None)
-            .unwrap();
-        rotate_epoch(&mut store, "epoch-old", "epoch-new");
-
-        assert!(matches!(
-            store.record_step_after("journal-old", "step-a", [3; 32]),
-            Err(JournalError::StoreEpochConflict)
-        ));
-        assert_eq!(
-            store.journal("journal-old").unwrap().unwrap().steps[0].after_fingerprint,
-            None
-        );
+                    let current = store
+                        .register_journal(registration("journal-current", "epoch-new"))
+                        .unwrap();
+                    assert_eq!(current.status, Prepared);
+                    assert_eq!(journal_count(&store), 2);
+                    assert_eq!(step_count(&store), 4);
+                }
+                StaleWrite::Transition => {
+                    assert!(matches!(
+                        store.transition_journal("journal-old", Applying, None),
+                        Err(JournalError::StoreEpochConflict)
+                    ));
+                    assert_eq!(
+                        store.journal("journal-old").unwrap().unwrap().status,
+                        Prepared
+                    );
+                    assert_eq!(store.unfinished_journals().unwrap().len(), 1);
+                }
+                StaleWrite::StepFacts => {
+                    assert!(matches!(
+                        store.record_step_after("journal-old", "step-a", [3; 32]),
+                        Err(JournalError::StoreEpochConflict)
+                    ));
+                    assert_eq!(
+                        store.journal("journal-old").unwrap().unwrap().steps[0].after_fingerprint,
+                        None
+                    );
+                }
+            }
+        }
     }
 
     #[test]
@@ -679,33 +675,30 @@ mod journal_tests {
         for from in JournalStatus::ALL {
             assert_eq!(
                 from.is_terminal(),
-                matches!(
-                    from,
-                    JournalStatus::Committed | JournalStatus::RolledBack | JournalStatus::Failed
-                ),
+                matches!(from, Committed | RolledBack | Failed),
                 "{from:?}"
             );
             for to in JournalStatus::ALL {
                 let allowed = matches!(
                     (from, to),
-                    (JournalStatus::Prepared, JournalStatus::Applying)
-                        | (JournalStatus::Prepared, JournalStatus::RollingBack)
-                        | (JournalStatus::Prepared, JournalStatus::Failed)
-                        | (JournalStatus::Prepared, JournalStatus::NeedsAttention)
-                        | (JournalStatus::Applying, JournalStatus::Committing)
-                        | (JournalStatus::Applying, JournalStatus::RollingBack)
-                        | (JournalStatus::Applying, JournalStatus::NeedsAttention)
-                        | (JournalStatus::Committing, JournalStatus::Committed)
-                        | (JournalStatus::Committing, JournalStatus::RollingBack)
-                        | (JournalStatus::Committing, JournalStatus::NeedsAttention)
-                        | (JournalStatus::RollingBack, JournalStatus::RolledBack)
-                        | (JournalStatus::RollingBack, JournalStatus::NeedsAttention)
-                        | (JournalStatus::NeedsAttention, JournalStatus::Applying)
-                        | (JournalStatus::NeedsAttention, JournalStatus::Committing)
-                        | (JournalStatus::NeedsAttention, JournalStatus::RollingBack)
-                        | (JournalStatus::NeedsAttention, JournalStatus::Committed)
-                        | (JournalStatus::NeedsAttention, JournalStatus::RolledBack)
-                        | (JournalStatus::NeedsAttention, JournalStatus::Failed)
+                    (Prepared, Applying)
+                        | (Prepared, RollingBack)
+                        | (Prepared, Failed)
+                        | (Prepared, NeedsAttention)
+                        | (Applying, Committing)
+                        | (Applying, RollingBack)
+                        | (Applying, NeedsAttention)
+                        | (Committing, Committed)
+                        | (Committing, RollingBack)
+                        | (Committing, NeedsAttention)
+                        | (RollingBack, RolledBack)
+                        | (RollingBack, NeedsAttention)
+                        | (NeedsAttention, Applying)
+                        | (NeedsAttention, Committing)
+                        | (NeedsAttention, RollingBack)
+                        | (NeedsAttention, Committed)
+                        | (NeedsAttention, RolledBack)
+                        | (NeedsAttention, Failed)
                 );
                 assert_eq!(
                     from.transition(to).ok(),
@@ -723,30 +716,14 @@ mod journal_tests {
         let mut store = WorkspaceDatabase::open(&paths).unwrap();
         begin_run(&mut store, "epoch-a");
         let cases: [(JournalStatus, &[JournalStatus]); 8] = [
-            (JournalStatus::Prepared, &[]),
-            (JournalStatus::Applying, &[JournalStatus::Applying]),
-            (
-                JournalStatus::Committing,
-                &[JournalStatus::Applying, JournalStatus::Committing],
-            ),
-            (
-                JournalStatus::Committed,
-                &[
-                    JournalStatus::Applying,
-                    JournalStatus::Committing,
-                    JournalStatus::Committed,
-                ],
-            ),
-            (JournalStatus::RollingBack, &[JournalStatus::RollingBack]),
-            (
-                JournalStatus::RolledBack,
-                &[JournalStatus::RollingBack, JournalStatus::RolledBack],
-            ),
-            (JournalStatus::Failed, &[JournalStatus::Failed]),
-            (
-                JournalStatus::NeedsAttention,
-                &[JournalStatus::NeedsAttention],
-            ),
+            (Prepared, &[]),
+            (Applying, &[Applying]),
+            (Committing, &[Applying, Committing]),
+            (Committed, &[Applying, Committing, Committed]),
+            (RollingBack, &[RollingBack]),
+            (RolledBack, &[RollingBack, RolledBack]),
+            (Failed, &[Failed]),
+            (NeedsAttention, &[NeedsAttention]),
         ];
         for (expected, transitions) in &cases {
             let journal_id = format!("journal-{expected:?}");
@@ -775,13 +752,7 @@ mod journal_tests {
                 .iter()
                 .all(|journal| !journal.status.is_terminal())
         );
-        for status in [
-            JournalStatus::Prepared,
-            JournalStatus::Applying,
-            JournalStatus::Committing,
-            JournalStatus::RollingBack,
-            JournalStatus::NeedsAttention,
-        ] {
+        for status in [Prepared, Applying, Committing, RollingBack, NeedsAttention] {
             let journal_id = format!("journal-{status:?}");
             assert!(
                 unfinished
@@ -801,24 +772,24 @@ mod journal_tests {
             .register_journal(registration("journal-a", "epoch-a"))
             .unwrap();
         assert!(matches!(
-            store.transition_journal("missing", JournalStatus::Applying, None),
+            store.transition_journal("missing", Applying, None),
             Err(JournalError::UnknownJournal)
         ));
         assert!(matches!(
-            store.transition_journal("journal-a", JournalStatus::Committed, Some([8; 32])),
+            store.transition_journal("journal-a", Committed, Some([8; 32])),
             Err(JournalError::InvalidTransition(_))
         ));
         assert!(matches!(
-            store.transition_journal("journal-a", JournalStatus::Applying, Some([8; 32])),
+            store.transition_journal("journal-a", Applying, Some([8; 32])),
             Err(JournalError::InvalidTransitionFacts)
         ));
         assert_eq!(
             store.journal("journal-a").unwrap().unwrap().status,
-            JournalStatus::Prepared
+            Prepared
         );
 
         let _ = store
-            .transition_journal("journal-a", JournalStatus::Applying, None)
+            .transition_journal("journal-a", Applying, None)
             .unwrap();
         let completed = store
             .record_step_after("journal-a", "step-a", [3; 32])
@@ -839,23 +810,23 @@ mod journal_tests {
             Err(JournalError::UnknownStep)
         ));
         let _ = store
-            .transition_journal("journal-a", JournalStatus::Committing, None)
+            .transition_journal("journal-a", Committing, None)
             .unwrap();
         let committed = store
-            .transition_journal("journal-a", JournalStatus::Committed, Some([4; 32]))
+            .transition_journal("journal-a", Committed, Some([4; 32]))
             .unwrap();
         assert_eq!(committed.after_fingerprint, Some([4; 32]));
 
         drop(store);
         let mut store = WorkspaceDatabase::open(&paths).unwrap();
         let loaded = store.journal("journal-a").unwrap().unwrap();
-        assert_eq!(loaded.status, JournalStatus::Committed);
+        assert_eq!(loaded.status, Committed);
         assert_eq!(loaded.before_fingerprint, Some([2; 32]));
         assert_eq!(loaded.after_fingerprint, Some([4; 32]));
         assert_eq!(loaded.steps[0].after_fingerprint, Some([3; 32]));
         assert_eq!(loaded.steps[1].after_fingerprint, None);
         assert!(matches!(
-            store.transition_journal("journal-a", JournalStatus::RollingBack, None),
+            store.transition_journal("journal-a", RollingBack, None),
             Err(JournalError::InvalidTransition(_))
         ));
         assert!(matches!(
@@ -874,19 +845,19 @@ mod journal_tests {
             .register_journal(registration("journal-a", "epoch-a"))
             .unwrap();
         let _ = store
-            .transition_journal("journal-a", JournalStatus::Applying, None)
+            .transition_journal("journal-a", Applying, None)
             .unwrap();
         let _ = store
             .record_step_after("journal-a", "step-a", [3; 32])
             .unwrap();
         let _ = store
-            .transition_journal("journal-a", JournalStatus::NeedsAttention, None)
+            .transition_journal("journal-a", NeedsAttention, None)
             .unwrap();
 
         drop(store);
         let mut store = WorkspaceDatabase::open(&paths).unwrap();
         let loaded = store.journal("journal-a").unwrap().unwrap();
-        assert_eq!(loaded.status, JournalStatus::NeedsAttention);
+        assert_eq!(loaded.status, NeedsAttention);
         assert_eq!(loaded.journal_id, registered.journal_id);
         assert_eq!(loaded.before_fingerprint, registered.before_fingerprint);
         assert_eq!(loaded.steps[0].after_fingerprint, Some([3; 32]));
@@ -895,15 +866,15 @@ mod journal_tests {
         assert_eq!(store.journal("journal-a").unwrap(), Some(loaded));
 
         let _ = store
-            .transition_journal("journal-a", JournalStatus::RollingBack, None)
+            .transition_journal("journal-a", RollingBack, None)
             .unwrap();
         let _ = store
-            .transition_journal("journal-a", JournalStatus::RolledBack, Some([5; 32]))
+            .transition_journal("journal-a", RolledBack, Some([5; 32]))
             .unwrap();
         assert!(store.unfinished_journals().unwrap().is_empty());
         assert_eq!(
             store.journal("journal-a").unwrap().unwrap().status,
-            JournalStatus::RolledBack
+            RolledBack
         );
     }
 

@@ -150,11 +150,10 @@ pub(in crate::persistence) fn delete_project_documents_in_transaction(
 #[cfg(test)]
 mod document_tests {
     use rusqlite::params;
-    use slterm_path::AppPaths;
     use slterm_workspace::{PanelGroupId, ProjectRegistry, ProjectSnapshot};
-    use tempfile::TempDir;
 
     use super::*;
+    use crate::persistence::test_support::{app_paths, inject_abort_trigger};
     use crate::persistence::workspace::WorkspaceDatabase;
 
     const PROJECT_A: &str = "018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0e2a";
@@ -162,10 +161,6 @@ mod document_tests {
     const GROUP_A: &str = "018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0a2a";
     const GROUP_B: &str = "018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0a2b";
     const DOCUMENT_A: &str = "018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0f2a";
-
-    fn fixture(temp: &TempDir) -> AppPaths {
-        AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap()
-    }
 
     fn empty_projects() -> ProjectSnapshot {
         let mut registry = ProjectRegistry::new();
@@ -183,7 +178,7 @@ mod document_tests {
     #[test]
     fn project_snapshot_store_round_trips_shared_document_metadata() {
         let temp = tempfile::tempdir().unwrap();
-        let paths = fixture(&temp);
+        let paths = app_paths(&temp);
         let mut store = WorkspaceDatabase::open(&paths).unwrap();
         let document_id = DocumentId::from_str(DOCUMENT_A).unwrap();
         let location = ResolvedPath::new(
@@ -228,7 +223,7 @@ mod document_tests {
     #[test]
     fn project_snapshot_store_document_write_failure_rolls_back_layout() {
         let temp = tempfile::tempdir().unwrap();
-        let mut store = WorkspaceDatabase::open(&fixture(&temp)).unwrap();
+        let mut store = WorkspaceDatabase::open(&app_paths(&temp)).unwrap();
         let original = empty_projects();
         store.save_project_snapshot(&original).unwrap();
         let (opened, _) = original
@@ -239,14 +234,14 @@ mod document_tests {
                 ResolvedPath::new(CanonicalPath::new("D:/work/shared.txt").unwrap(), None),
             )
             .unwrap();
-        store
-            .database
-            .connection
-            .execute_batch(
-                "CREATE TRIGGER reject_document_write BEFORE INSERT ON documents \
-                 BEGIN SELECT RAISE(ABORT, 'injected document write failure'); END;",
-            )
-            .unwrap();
+        inject_abort_trigger(
+            &store.database.connection,
+            "reject_document_write",
+            "INSERT",
+            "documents",
+            None,
+            "injected document write failure",
+        );
 
         assert!(matches!(
             store.save_project_snapshot(&opened),
@@ -258,7 +253,7 @@ mod document_tests {
     #[test]
     fn project_snapshot_store_rejects_corrupt_document_dtos() {
         let temp = tempfile::tempdir().unwrap();
-        let mut store = WorkspaceDatabase::open(&fixture(&temp)).unwrap();
+        let mut store = WorkspaceDatabase::open(&app_paths(&temp)).unwrap();
         let valid_location = r#"{"path":"D:/work/shared.txt","version":1}"#;
         let cases = [
             ("{", None),
@@ -313,7 +308,7 @@ mod document_tests {
         use std::path::PathBuf;
 
         let temp = tempfile::tempdir().unwrap();
-        let mut store = WorkspaceDatabase::open(&fixture(&temp)).unwrap();
+        let mut store = WorkspaceDatabase::open(&app_paths(&temp)).unwrap();
         let mut path = OsString::from("D:/");
         path.push(OsString::from_wide(&[0xd800]));
         let location = ResolvedPath::new(CanonicalPath::new(PathBuf::from(path)).unwrap(), None);

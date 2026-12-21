@@ -9,6 +9,8 @@ pub(crate) mod metadata;
 pub(crate) mod project;
 pub(crate) mod sidebar;
 pub(crate) mod startup;
+#[cfg(test)]
+pub(crate) mod test_support;
 pub(crate) mod view_state;
 pub(crate) mod window_geometry;
 pub(crate) mod workspace;

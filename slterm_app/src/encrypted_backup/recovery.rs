@@ -181,50 +181,15 @@ pub(super) fn write_originals(paths: &AppPaths, originals: &[OriginalFile]) -> R
 
 #[cfg(test)]
 mod recovery_tests {
+    use super::super::test_support::*;
     use super::*;
     use zeroize::Zeroizing;
-
-    const PASSPHRASE: &str = "correct horse";
-
-    fn assert_current_user_only(path: &Path) {
-        let dacl = crate::atomic_file::dacl_sddl(path).expect("读取 DACL");
-        let (control, aces) = dacl.split_once('(').expect("SDDL 必须包含 ACE");
-        assert!(matches!(control, "D:P" | "D:PAI"), "必须禁止继承: {dacl}");
-        assert!(
-            aces.starts_with("A;") && !aces.contains(")("),
-            "唯一显式 ACE: {dacl}"
-        );
-    }
-
-    fn split_paths(root: &Path) -> AppPaths {
-        AppPaths::new(root.join("config"), root.join("local")).unwrap()
-    }
-
-    fn selection() -> BackupSelection {
-        BackupSelection::from_categories([BackupCategory::Settings])
-    }
-
-    fn archive() -> BackupArchive {
-        BackupArchive {
-            manifest: BackupManifest {
-                version: ARCHIVE_VERSION,
-                categories: vec![BackupCategory::Settings],
-            },
-            entries: vec![BackupEntry {
-                category: BackupCategory::Settings,
-                name: "settings.json".into(),
-                bytes: br#"{"appearance":{"theme":"Nord"}}"#.to_vec().into(),
-            }],
-        }
-    }
 
     /// 端到端只覆盖收集 → 密封 → 打开；落盘由维护期执行器独占。
     #[test]
     fn integration_encrypted_backup_round_trips_without_touching_disk() {
         let directory = tempfile::tempdir().unwrap();
-        let paths = split_paths(directory.path());
-        fs::create_dir_all(paths.config_root()).unwrap();
-        fs::create_dir_all(paths.local_root()).unwrap();
+        let paths = split_fixture(directory.path());
         fs::write(
             paths.config_root().join("settings.json"),
             br#"{"appearance":{"theme":"Linear"}}"#,
@@ -260,9 +225,7 @@ mod recovery_tests {
     #[test]
     fn recovery_point_is_encrypted_and_round_trips() {
         let directory = tempfile::tempdir().unwrap();
-        let paths = split_paths(directory.path());
-        fs::create_dir_all(paths.config_root()).unwrap();
-        fs::create_dir_all(paths.local_root()).unwrap();
+        let paths = split_fixture(directory.path());
         fs::write(
             paths.settings_path(),
             br#"{"appearance":{"theme":"Linear-SECRET-MARKER"}}"#,
@@ -300,9 +263,7 @@ mod recovery_tests {
     #[test]
     fn write_originals_restores_existing_and_removes_absent_targets() {
         let directory = tempfile::tempdir().unwrap();
-        let paths = split_paths(directory.path());
-        fs::create_dir_all(paths.config_root()).unwrap();
-        fs::create_dir_all(paths.local_root()).unwrap();
+        let paths = split_fixture(directory.path());
         fs::write(paths.settings_path(), b"current").unwrap();
         let originals = vec![OriginalFile {
             target: RestoreTarget {

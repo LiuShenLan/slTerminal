@@ -321,7 +321,7 @@ mod tests {
     const EPOCH: &str = "epoch-abandon";
 
     fn fixture(temp: &TempDir) -> AppPaths {
-        AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap()
+        crate::persistence::test_support::app_paths(temp)
     }
 
     fn store(paths: &AppPaths) -> WorkspaceDatabase {
@@ -350,6 +350,36 @@ mod tests {
         }
     }
 
+    fn scalar_i64(store: &WorkspaceDatabase, sql: &str) -> i64 {
+        store
+            .database
+            .connection
+            .query_row(sql, [], |row| row.get(0))
+            .unwrap()
+    }
+
+    fn maintenance_request(request_id: &str) -> MaintenanceRequest {
+        MaintenanceRequest {
+            request_id: request_id.into(),
+            kind: "backup.restore".into(),
+            status: MaintenanceRequestStatus::Prepared,
+            staged_fingerprint: [1; 32],
+            store_epoch: EPOCH.into(),
+            staged_path: format!("maintenance/{request_id}/staged.bin"),
+        }
+    }
+
+    fn recovery_point(request_id: &str) -> RecoveryPointRecord {
+        RecoveryPointRecord {
+            recovery_point_id: request_id.into(),
+            object_key: "settings/settings.json".into(),
+            status: RecoveryPointStatus::Prepared,
+            before_fingerprint: None,
+            after_fingerprint: None,
+            dpapi_path: format!("maintenance/{request_id}.point"),
+        }
+    }
+
     #[test]
     fn project_recovery_abandon_archives_and_clears_project_aggregates() {
         let temp = tempfile::tempdir().unwrap();
@@ -369,11 +399,7 @@ mod tests {
         let outcome = abandon_project_recovery(&paths, &registry).unwrap();
 
         let store = WorkspaceDatabase::open(&paths).unwrap();
-        let remaining: i64 = store
-            .database
-            .connection
-            .query_row("SELECT COUNT(*) FROM projects", [], |row| row.get(0))
-            .unwrap();
+        let remaining = scalar_i64(&store, "SELECT COUNT(*) FROM projects");
         assert_eq!(remaining, 0, "放弃后必须得到空工作区");
         let archived = rusqlite::Connection::open(&outcome.archive_path).unwrap();
         let archived_count: i64 = archived
@@ -440,11 +466,7 @@ mod tests {
 
         let mut store = WorkspaceDatabase::open(&paths).unwrap();
         assert!(store.unfinished_close_intents().unwrap().is_empty());
-        let remaining: i64 = store
-            .database
-            .connection
-            .query_row("SELECT COUNT(*) FROM close_intents", [], |row| row.get(0))
-            .unwrap();
+        let remaining = scalar_i64(&store, "SELECT COUNT(*) FROM close_intents");
         assert_eq!(remaining, 1, "Completed 关闭历史不得删除");
         let archived = rusqlite::Connection::open(&outcome.archive_path).unwrap();
         let archived_count: i64 = archived
@@ -459,24 +481,10 @@ mod tests {
         let paths = fixture(&temp);
         let mut store = store(&paths);
         store
-            .register_maintenance_request(&MaintenanceRequest {
-                request_id: "request-a".into(),
-                kind: "backup.restore".into(),
-                status: MaintenanceRequestStatus::Prepared,
-                staged_fingerprint: [1; 32],
-                store_epoch: EPOCH.into(),
-                staged_path: "maintenance/request-a/staged.bin".into(),
-            })
+            .register_maintenance_request(&maintenance_request("request-a"))
             .unwrap();
         store
-            .record_recovery_point(&RecoveryPointRecord {
-                recovery_point_id: "request-a".into(),
-                object_key: "settings/settings.json".into(),
-                status: RecoveryPointStatus::Prepared,
-                before_fingerprint: None,
-                after_fingerprint: None,
-                dpapi_path: "maintenance/request-a.point".into(),
-            })
+            .record_recovery_point(&recovery_point("request-a"))
             .unwrap();
         drop(store);
 
@@ -513,11 +521,7 @@ mod tests {
 
         let store = WorkspaceDatabase::open(&paths).unwrap();
         assert!(store.unfinished_journals().unwrap().is_empty());
-        let steps: i64 = store
-            .database
-            .connection
-            .query_row("SELECT COUNT(*) FROM journal_steps", [], |row| row.get(0))
-            .unwrap();
+        let steps = scalar_i64(&store, "SELECT COUNT(*) FROM journal_steps");
         assert_eq!(steps, 0);
     }
 
@@ -539,13 +543,7 @@ mod tests {
             "强制退出必须先留下整库归档"
         );
         assert!(store.unfinished_close_intents().unwrap().is_empty());
-        let clean: i64 = store
-            .database
-            .connection
-            .query_row("SELECT clean_shutdown FROM workspace_meta", [], |row| {
-                row.get(0)
-            })
-            .unwrap();
+        let clean = scalar_i64(&store, "SELECT clean_shutdown FROM workspace_meta");
         assert_eq!(clean, 0);
     }
 
@@ -555,14 +553,7 @@ mod tests {
         let paths = fixture(&temp);
         let mut store = store(&paths);
         store
-            .register_maintenance_request(&MaintenanceRequest {
-                request_id: "request-done".into(),
-                kind: "backup.restore".into(),
-                status: MaintenanceRequestStatus::Prepared,
-                staged_fingerprint: [1; 32],
-                store_epoch: EPOCH.into(),
-                staged_path: "maintenance/request-done/staged.bin".into(),
-            })
+            .register_maintenance_request(&maintenance_request("request-done"))
             .unwrap();
         store
             .transition_maintenance_request(
@@ -580,46 +571,21 @@ mod tests {
             .unwrap();
         store
             .record_recovery_point(&RecoveryPointRecord {
-                recovery_point_id: "request-done".into(),
-                object_key: "settings/settings.json".into(),
-                status: RecoveryPointStatus::Prepared,
                 before_fingerprint: Some([2; 32]),
-                after_fingerprint: None,
-                dpapi_path: "maintenance/request-done.point".into(),
+                ..recovery_point("request-done")
             })
             .unwrap();
         store
             .mark_recovery_point_applied("request-done", "settings/settings.json", Some([3; 32]))
             .unwrap();
         store
-            .register_maintenance_request(&MaintenanceRequest {
-                request_id: "request-pending".into(),
-                kind: "backup.restore".into(),
-                status: MaintenanceRequestStatus::Prepared,
-                staged_fingerprint: [4; 32],
-                store_epoch: EPOCH.into(),
-                staged_path: "maintenance/request-pending/staged.bin".into(),
-            })
+            .register_maintenance_request(&maintenance_request("request-pending"))
             .unwrap();
         store
-            .record_recovery_point(&RecoveryPointRecord {
-                recovery_point_id: "request-pending".into(),
-                object_key: "settings/settings.json".into(),
-                status: RecoveryPointStatus::Prepared,
-                before_fingerprint: None,
-                after_fingerprint: None,
-                dpapi_path: "maintenance/request-pending.point".into(),
-            })
+            .record_recovery_point(&recovery_point("request-pending"))
             .unwrap();
         store
-            .record_recovery_point(&RecoveryPointRecord {
-                recovery_point_id: "orphan-point".into(),
-                object_key: "settings/settings.json".into(),
-                status: RecoveryPointStatus::Prepared,
-                before_fingerprint: None,
-                after_fingerprint: None,
-                dpapi_path: "maintenance/orphan.point".into(),
-            })
+            .record_recovery_point(&recovery_point("orphan-point"))
             .unwrap();
         let staged = paths
             .local_root()

@@ -275,7 +275,7 @@ mod metadata_tests {
     const CRASH_TEST: &str = "persistence::metadata::metadata_tests::workspace_wal_recovers_committed_run_after_process_exit";
 
     fn fixture(temp: &TempDir) -> AppPaths {
-        AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap()
+        crate::persistence::test_support::app_paths(temp)
     }
 
     fn run(run_id: &str, process_id: u32) -> RunMarker {
