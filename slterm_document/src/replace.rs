@@ -5,9 +5,7 @@ use std::ops::Range;
 
 use ropey::Rope;
 
-use crate::{
-    DocumentId, DocumentRegistry, EditOrigin, EditTransaction, MergePolicy, SearchOptions, TextEdit,
-};
+use crate::{DocumentId, EditOrigin, EditTransaction, MergePolicy, SearchOptions, TextEdit};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ReplacePlanError {
@@ -186,82 +184,6 @@ impl DocumentReplacement {
     }
 }
 
-impl DocumentRegistry {
-    /// 兼容入口：区分大小写的正则全量替换。
-    pub fn replace_request(
-        &self,
-        id: DocumentId,
-        pattern: impl Into<String>,
-        replacement: impl Into<String>,
-    ) -> Result<DocumentReplaceRequest, ReplacePlanError> {
-        self.replace_request_with_options(
-            id,
-            pattern,
-            replacement,
-            SearchOptions {
-                case_sensitive: true,
-                regex: true,
-                ..SearchOptions::default()
-            },
-        )
-    }
-
-    /// 按查找选项替换全部；字面量替换不展开捕获组。
-    pub fn replace_request_with_options(
-        &self,
-        id: DocumentId,
-        pattern: impl Into<String>,
-        replacement: impl Into<String>,
-        options: SearchOptions,
-    ) -> Result<DocumentReplaceRequest, ReplacePlanError> {
-        self.replace_request_for(id, pattern, replacement, options, ReplaceTarget::All)
-    }
-
-    /// 只替换当前匹配；后台仍按选项与原文重新验证该范围。
-    pub fn replace_current_request(
-        &self,
-        id: DocumentId,
-        pattern: impl Into<String>,
-        replacement: impl Into<String>,
-        options: SearchOptions,
-        range: Range<usize>,
-    ) -> Result<DocumentReplaceRequest, ReplacePlanError> {
-        self.replace_request_for(
-            id,
-            pattern,
-            replacement,
-            options,
-            ReplaceTarget::Current(range),
-        )
-    }
-
-    fn replace_request_for(
-        &self,
-        id: DocumentId,
-        pattern: impl Into<String>,
-        replacement: impl Into<String>,
-        options: SearchOptions,
-        target: ReplaceTarget,
-    ) -> Result<DocumentReplaceRequest, ReplacePlanError> {
-        let session = self
-            .session(id)
-            .ok_or(ReplacePlanError::DocumentNotFound(id))?;
-        if session.is_read_only() {
-            return Err(ReplacePlanError::ReadOnly);
-        }
-        let text = session.text().cloned().ok_or(ReplacePlanError::ReadOnly)?;
-        Ok(DocumentReplaceRequest {
-            document_id: id,
-            text_revision: session.text_revision(),
-            text,
-            pattern: pattern.into(),
-            replacement: replacement.into(),
-            options,
-            target,
-        })
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use std::str::FromStr;
@@ -296,10 +218,79 @@ mod tests {
         TextStateId::from_str(text).unwrap()
     }
 
+    fn replace_request(
+        registry: &DocumentRegistry,
+        id: DocumentId,
+        pattern: impl Into<String>,
+        replacement: impl Into<String>,
+    ) -> Result<DocumentReplaceRequest, ReplacePlanError> {
+        replace_request_with_options(
+            registry,
+            id,
+            pattern,
+            replacement,
+            SearchOptions {
+                case_sensitive: true,
+                regex: true,
+                ..SearchOptions::default()
+            },
+        )
+    }
+
+    fn replace_request_with_options(
+        registry: &DocumentRegistry,
+        id: DocumentId,
+        pattern: impl Into<String>,
+        replacement: impl Into<String>,
+        options: SearchOptions,
+    ) -> Result<DocumentReplaceRequest, ReplacePlanError> {
+        let session = registry
+            .session(id)
+            .ok_or(ReplacePlanError::DocumentNotFound(id))?;
+        if session.is_read_only() {
+            return Err(ReplacePlanError::ReadOnly);
+        }
+        let text = session.text().cloned().ok_or(ReplacePlanError::ReadOnly)?;
+        Ok(DocumentReplaceRequest::for_editable_snapshot(
+            id,
+            session.text_revision(),
+            text,
+            pattern,
+            replacement,
+            options,
+        ))
+    }
+
+    fn replace_current_request(
+        registry: &DocumentRegistry,
+        id: DocumentId,
+        pattern: impl Into<String>,
+        replacement: impl Into<String>,
+        options: SearchOptions,
+        range: std::ops::Range<usize>,
+    ) -> Result<DocumentReplaceRequest, ReplacePlanError> {
+        let session = registry
+            .session(id)
+            .ok_or(ReplacePlanError::DocumentNotFound(id))?;
+        if session.is_read_only() {
+            return Err(ReplacePlanError::ReadOnly);
+        }
+        let text = session.text().cloned().ok_or(ReplacePlanError::ReadOnly)?;
+        Ok(DocumentReplaceRequest::for_editable_match(
+            id,
+            session.text_revision(),
+            text,
+            pattern,
+            replacement,
+            options,
+            range,
+        ))
+    }
+
     #[test]
     fn editor_replace_all_single_undo() {
         let (mut registry, id) = registry();
-        let request = registry.replace_request(id, r"a(\d+)", "x$1").unwrap();
+        let request = replace_request(&registry, id, r"a(\d+)", "x$1").unwrap();
         let replacement = request.plan().unwrap();
 
         registry
@@ -334,8 +325,7 @@ mod tests {
             regex: false,
             whole_word: true,
         };
-        let replacement = registry
-            .replace_request_with_options(id, "A1", "$1", options)
+        let replacement = replace_request_with_options(&registry, id, "A1", "$1", options)
             .unwrap()
             .plan()
             .unwrap();
@@ -352,11 +342,11 @@ mod tests {
             "字面量替换不展开捕获组，整词与大小写选项生效"
         );
 
-        let current = registry
-            .replace_current_request(id, "A22", "tail", SearchOptions::default(), 3..6)
-            .unwrap()
-            .plan()
-            .unwrap();
+        let current =
+            replace_current_request(&registry, id, "A22", "tail", SearchOptions::default(), 3..6)
+                .unwrap()
+                .plan()
+                .unwrap();
         registry
             .apply(
                 current.into_transaction(),
@@ -369,23 +359,23 @@ mod tests {
             "$1\ntail"
         );
 
-        let stale = registry
-            .replace_current_request(id, "tail", "x", SearchOptions::default(), 0..3)
-            .unwrap();
+        let stale =
+            replace_current_request(&registry, id, "tail", "x", SearchOptions::default(), 0..3)
+                .unwrap();
         assert_eq!(stale.plan(), Err(ReplacePlanError::StaleMatch));
     }
 
     #[test]
     fn invalid_or_stale_replacement_preserves_document() {
         let (mut registry, id) = registry();
-        let invalid = registry.replace_request(id, "(", "x").unwrap();
+        let invalid = replace_request(&registry, id, "(", "x").unwrap();
         assert_eq!(invalid.plan(), Err(ReplacePlanError::InvalidRegex));
         assert_eq!(
             registry.session(id).unwrap().text().unwrap().to_string(),
             "a1\na22"
         );
 
-        let request = registry.replace_request(id, "a", "x").unwrap();
+        let request = replace_request(&registry, id, "a", "x").unwrap();
         let replacement = request.plan().unwrap();
         registry
             .apply(
@@ -394,7 +384,7 @@ mod tests {
                 Instant::now(),
             )
             .unwrap();
-        let stale = registry.replace_request(id, "x", "stale").unwrap();
+        let stale = replace_request(&registry, id, "x", "stale").unwrap();
         let mut current = stale.plan().unwrap().into_transaction();
         current.expected_text_revision -= 1;
         assert_eq!(
@@ -414,7 +404,7 @@ mod tests {
     #[test]
     fn replacement_plan_observes_cancellation() {
         let (registry, id) = registry();
-        let request = registry.replace_request(id, "a", "x").unwrap();
+        let request = replace_request(&registry, id, "a", "x").unwrap();
         let (cancel, cancellation) = std::sync::mpsc::sync_channel(1);
         cancel.send(()).unwrap();
 
@@ -448,7 +438,7 @@ mod tests {
             .unwrap();
 
         assert_eq!(
-            registry.replace_request(id, "a", "x"),
+            replace_request(&registry, id, "a", "x"),
             Err(ReplacePlanError::ReadOnly)
         );
         assert_eq!(

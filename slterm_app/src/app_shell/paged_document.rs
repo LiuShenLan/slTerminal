@@ -524,8 +524,12 @@ mod tests {
         let (_cancel, cancellation) = std::sync::mpsc::sync_channel(1);
 
         let result = request
-            .search(
+            .search_with_options(
                 "END\nstart",
+                slterm_document::SearchOptions {
+                    case_sensitive: true,
+                    ..slterm_document::SearchOptions::default()
+                },
                 document.chunks_for(&request).unwrap(),
                 &cancellation,
             )

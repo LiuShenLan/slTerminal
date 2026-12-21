@@ -18,7 +18,6 @@ use similar::{
 use crate::{BINARY_PROBE_BYTES, CommitId, TextStateId};
 
 const DIFF_BUDGET: Duration = Duration::from_secs(2);
-const PAGED_SIDE_BYTES: usize = 10_000_000;
 const MAX_DIFF_SIDE_BYTES: usize = 50_000_000;
 const MAX_DIFF_SIDE_LINES: usize = 200_000;
 
@@ -110,11 +109,6 @@ impl DiffSideContent {
             Self::Text { text } => Some(text),
             Self::Binary | Self::TooLarge | Self::TooManyLines | Self::InvalidUtf8 => None,
         }
-    }
-
-    pub fn is_paged(&self) -> bool {
-        self.text()
-            .is_some_and(|text| text.len() > PAGED_SIDE_BYTES)
     }
 }
 

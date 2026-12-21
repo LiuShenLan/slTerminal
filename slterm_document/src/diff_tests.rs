@@ -179,7 +179,6 @@ fn diff_large_and_binary_side_degradation() {
         Instant::now() + Duration::from_secs(60),
     )
     .unwrap();
-    assert!(paged.worktree().is_paged());
     assert!(paged.pairs().is_some());
     let invalid = compute_diff(&input(b"\xff", b"text", DiffWhitespaceMode::Exact)).unwrap();
     assert_eq!(invalid.head(), &DiffSideContent::InvalidUtf8);

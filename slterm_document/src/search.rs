@@ -142,24 +142,6 @@ impl DocumentTextRequest {
         }
     }
 
-    /// 兼容入口：区分大小写的纯字面量查找。
-    pub fn search(
-        &self,
-        pattern: &str,
-        chunks: impl IntoIterator<Item = Result<TextChunk, SearchError>>,
-        cancellation: &Receiver<()>,
-    ) -> Result<DocumentSearchResult, SearchError> {
-        self.search_with_options(
-            pattern,
-            SearchOptions {
-                case_sensitive: true,
-                ..SearchOptions::default()
-            },
-            chunks,
-            cancellation,
-        )
-    }
-
     /// 按选项查找；大小写、整词与正则路径共享同一请求身份。
     pub fn search_with_options(
         &self,
@@ -428,6 +410,23 @@ mod tests {
         registry.text_request(id, 41).unwrap()
     }
 
+    pub(super) fn literal_search(
+        request: &crate::DocumentTextRequest,
+        pattern: &str,
+        chunks: impl IntoIterator<Item = Result<TextChunk, SearchError>>,
+        cancellation: &std::sync::mpsc::Receiver<()>,
+    ) -> Result<crate::DocumentSearchResult, SearchError> {
+        request.search_with_options(
+            pattern,
+            SearchOptions {
+                case_sensitive: true,
+                ..SearchOptions::default()
+            },
+            chunks,
+            cancellation,
+        )
+    }
+
     #[test]
     fn literal_search_streams_across_chunk_boundaries() {
         let request = request();
@@ -438,15 +437,14 @@ mod tests {
             Ok(TextChunk::new(4, "ab".to_owned())),
         ];
 
-        let result = request.search("cda", chunks, &cancellation).unwrap();
+        let result = literal_search(&request, "cda", chunks, &cancellation).unwrap();
 
         assert_eq!(result.document_id(), request.document_id());
         assert_eq!(result.text_revision(), 0);
         assert_eq!(result.request_generation(), 41);
         assert_eq!(result.matches()[0].range(), 2..5);
         assert!(
-            request
-                .search("", request.chunks().unwrap(), &cancellation)
+            literal_search(&request, "", request.chunks().unwrap(), &cancellation)
                 .unwrap()
                 .matches()
                 .is_empty()
@@ -481,8 +479,7 @@ mod tests {
                     .filter(|(_, chunk)| !chunk.is_empty())
                     .map(|(offset, chunk)| Ok(TextChunk::new(offset, chunk.to_owned())))
                     .collect::<Vec<_>>();
-                let actual = request
-                    .search(pattern, chunks, &cancellation)
+                let actual = literal_search(&request, pattern, chunks, &cancellation)
                     .unwrap()
                     .matches()
                     .iter()
@@ -500,8 +497,7 @@ mod tests {
                     Ok(TextChunk::new(start, text[range[0]..range[1]].to_owned()))
                 })
                 .collect::<Vec<_>>();
-            let actual = request
-                .search(pattern, chunks, &cancellation)
+            let actual = literal_search(&request, pattern, chunks, &cancellation)
                 .unwrap()
                 .matches()
                 .iter()
@@ -608,7 +604,7 @@ mod tests {
         );
         cancel.send(()).unwrap();
         assert_eq!(
-            request.search("a", request.chunks().unwrap(), &cancellation),
+            literal_search(&request, "a", request.chunks().unwrap(), &cancellation),
             Err(SearchError::Cancelled)
         );
     }
@@ -679,6 +675,7 @@ mod search_invariant_tests {
     use std::str::FromStr;
     use std::sync::mpsc::sync_channel;
 
+    use super::tests::literal_search;
     use ropey::Rope;
     use slterm_path::{CanonicalPath, ResolvedPath};
 
@@ -739,11 +736,17 @@ mod search_invariant_tests {
         let request = request();
         let (_cancel, cancellation) = sync_channel(1);
         assert_eq!(
-            request.search("a", [Ok(TextChunk::new(5, "ab".to_owned()))], &cancellation),
+            literal_search(
+                &request,
+                "a",
+                [Ok(TextChunk::new(5, "ab".to_owned()))],
+                &cancellation
+            ),
             Err(SearchError::ChunkOffsetMismatch)
         );
         assert_eq!(
-            request.search(
+            literal_search(
+                &request,
                 "a",
                 [
                     Ok(TextChunk::new(0, "ab".to_owned())),
