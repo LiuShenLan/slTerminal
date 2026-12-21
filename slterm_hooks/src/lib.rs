@@ -366,14 +366,6 @@ impl HookHandlerType {
     }
 }
 
-/// 托管标识值：版本化，只由注入器写入 marker 字段。
-pub const MANAGED_MARKER_VALUE: &str = "slterm-hook/1";
-
-/// 托管识别只认精确 marker 值；命令里出现产品名不构成归属。
-pub fn is_managed_marker(value: Option<&str>) -> bool {
-    value == Some(MANAGED_MARKER_VALUE)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -533,17 +525,5 @@ mod tests {
         }
         assert!(HookEvent::PreToolUse.fields().contains(&"tool_name"));
         assert!(!HookEvent::Stop.fields().contains(&"tool_name"));
-    }
-
-    /// 托管识别只认精确 marker；普通命令含产品名不得被认领。
-    #[test]
-    fn managed_identification_requires_exact_marker() {
-        assert!(is_managed_marker(Some(MANAGED_MARKER_VALUE)));
-        assert!(!is_managed_marker(None));
-        assert!(!is_managed_marker(Some("slterm-hook/2")));
-        assert!(
-            !is_managed_marker(Some("C:/Tools/slterm-hook.exe --hooks=turns")),
-            "命令文本不构成托管归属"
-        );
     }
 }
