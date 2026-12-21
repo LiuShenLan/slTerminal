@@ -41,16 +41,6 @@ pub(crate) enum AgentRootLoadError {
     Invalid,
 }
 
-/// 自定义根读取（生产设置路径）。
-pub(crate) fn load_agent_roots() -> Result<Vec<AgentRoot>, AgentRootLoadError> {
-    let loaded = crate::settings_store::load_settings().map_err(|_| AgentRootLoadError::Io)?;
-    decode_agent_roots(
-        loaded
-            .data
-            .external_segment(slterm_settings::AGENT_ROOTS_SEGMENT),
-    )
-}
-
 /// 显式路径读取（测试注入与启动恢复共用）。
 pub(crate) fn load_agent_roots_at(path: &Path) -> Result<Vec<AgentRoot>, AgentRootLoadError> {
     let loaded =
@@ -66,16 +56,6 @@ fn decode_agent_roots(
     segment: Option<&slterm_settings::json::Value>,
 ) -> Result<Vec<AgentRoot>, AgentRootLoadError> {
     slterm_settings::agent_roots_from_segment(segment).map_err(|_| AgentRootLoadError::Invalid)
-}
-
-/// 自定义根宽容读取（生产设置路径）：单条非法保留为未解析项。
-pub(crate) fn load_agent_roots_lenient() -> Result<AgentRootsDecoded, AgentRootLoadError> {
-    let loaded = crate::settings_store::load_settings().map_err(|_| AgentRootLoadError::Io)?;
-    decode_agent_roots_lenient(
-        loaded
-            .data
-            .external_segment(slterm_settings::AGENT_ROOTS_SEGMENT),
-    )
 }
 
 /// 显式路径宽容读取（测试注入）。
@@ -170,11 +150,6 @@ fn scan_agent_roots_with_dirs(
     }
 }
 
-/// 自定义根保存（生产设置路径）：经统一设置写通道。
-pub(crate) fn save_agent_roots(roots: &[AgentRoot]) -> std::io::Result<()> {
-    save_agent_roots_preserving(roots, &[])
-}
-
 /// 保存有效根并保留无法解析的持久原始条目，编辑无关根不得丢弃它们。
 pub(crate) fn save_agent_roots_preserving(
     roots: &[AgentRoot],
@@ -195,18 +170,6 @@ pub(crate) fn save_agent_roots_at(path: &Path, roots: &[AgentRoot]) -> std::io::
             slterm_settings::agent_roots_to_segment(roots),
         )],
     )
-}
-
-/// 内置根写能力读取（生产设置路径）；缺失或非法条目按全关/跳过。
-pub(crate) fn load_builtin_agent_root_writes() -> std::collections::BTreeMap<AgentRootId, bool> {
-    match crate::settings_store::load_settings() {
-        Ok(loaded) => slterm_settings::builtin_agent_root_writes_from_segment(
-            loaded
-                .data
-                .external_segment(slterm_settings::BUILTIN_AGENT_ROOT_CAPABILITIES_SEGMENT),
-        ),
-        Err(_) => std::collections::BTreeMap::new(),
-    }
 }
 
 /// 显式路径读取（测试注入与启动恢复共用）。
@@ -671,32 +634,19 @@ impl AgentRootRegistry {
     ) -> std::collections::BTreeMap<(AgentRootId, String), (String, bool, bool)> {
         let mut signature = std::collections::BTreeMap::new();
         for (id, _, real) in &self.builtin {
+            let path = real.as_path().to_string_lossy().into_owned();
             let caps = self.builtin_capabilities(*id);
-            signature.insert(
-                (*id, real.as_path().to_string_lossy().into_owned()),
-                (
-                    real.as_path().to_string_lossy().into_owned(),
-                    caps.write,
-                    false,
-                ),
-            );
+            signature.insert((*id, path.clone()), (path, caps.write, false));
         }
         for (id, write) in &self.builtin_writes {
-            if self.builtin.iter().any(|(root_id, _, _)| root_id == id) {
-                continue;
+            if self.builtin.iter().all(|(root_id, _, _)| root_id != id) {
+                signature.insert((*id, String::new()), (String::new(), *write, false));
             }
-            signature.insert((*id, String::new()), (String::new(), *write, false));
         }
         for (root, real) in &self.roots {
+            let path = real.as_path().to_string_lossy().into_owned();
             let caps = root.capabilities();
-            signature.insert(
-                (root.id(), real.as_path().to_string_lossy().into_owned()),
-                (
-                    real.as_path().to_string_lossy().into_owned(),
-                    caps.write,
-                    caps.terminal,
-                ),
-            );
+            signature.insert((root.id(), path.clone()), (path, caps.write, caps.terminal));
         }
         signature
     }

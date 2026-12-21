@@ -62,28 +62,6 @@ impl AiSession {
         &self.path
     }
 
-    /// 从这条历史会话创建独立分叉,不改变原会话。
-    pub fn fork_command(&self) -> Option<String> {
-        self.source.fork_command(&self.id)
-    }
-
-    /// hint 里的位置词。codex 有真实 cwd,取末段目录名;claude 只有编码过的
-    /// 项目目录名(`D--temp-build-slTerminal`,分隔符和 `_` 都压成了 `-`,
-    /// 不可逆),取最后一个 `-` 后的尾段——不完整但足够认出「是哪个项目」。
-    pub fn place_label(&self) -> String {
-        match self.source {
-            AgentKind::Codex => Path::new(&self.project)
-                .file_name()
-                .map(|name| name.to_string_lossy().into_owned())
-                .unwrap_or_default(),
-            AgentKind::Claude => self.project.rsplit('-').next().unwrap_or("").to_owned(),
-            _ => Path::new(&self.project)
-                .file_name()
-                .map(|name| name.to_string_lossy().into_owned())
-                .unwrap_or_else(|| self.project.clone()),
-        }
-    }
-
     fn fill_details(&mut self) {
         // claude 的项目目录就是 jsonl 的父目录名。
         if self.source == AgentKind::Claude && self.project.is_empty() {
@@ -663,23 +641,6 @@ mod session_scan_tests {
     }
 
     #[test]
-    fn place_labels_shorten_to_something_recognizable() {
-        let codex = session(
-            AgentKind::Codex,
-            "x",
-            &Path::new("projects").join("slTerminal").to_string_lossy(),
-            0,
-        );
-        assert_eq!(codex.place_label(), "slTerminal");
-        let claude = AiSession {
-            source: AgentKind::Claude,
-            project: "D--temp-build-slTerminal".into(),
-            ..codex
-        };
-        assert_eq!(claude.place_label(), "slTerminal");
-    }
-
-    #[test]
     fn a_truncated_trailing_line_is_ignored_not_fatal() {
         let head = "{\"type\":\"summary\",\"summary\":\"标题\"}\n{\"type\":\"user\",\"mess";
         assert_eq!(claude_title(head), Some("标题".to_owned()));
@@ -718,10 +679,6 @@ mod session_scan_tests {
             claude.resume_command().as_deref(),
             Some("claude --resume abc-123")
         );
-        assert_eq!(
-            claude.fork_command().as_deref(),
-            Some("claude --resume abc-123 --fork-session")
-        );
         let codex = AiSession {
             source: AgentKind::Codex,
             ..claude
@@ -730,7 +687,6 @@ mod session_scan_tests {
             codex.resume_command().as_deref(),
             Some("codex resume abc-123")
         );
-        assert_eq!(codex.fork_command().as_deref(), Some("codex fork abc-123"));
     }
 
     /// 扫描分派必须与 catalog 的历史适配器集合一致，且真实产出对应来源。
