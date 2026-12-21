@@ -47,6 +47,7 @@
 - **布局单点**：项目布局只经 `slterm_workspace` 的 `ProjectLayout` 规范 DTO 转换存取；禁第二套序列化或绕过 `ProjectSnapshot`。
 - **面板封闭**：面板内容与侧栏视图为封闭枚举（`PanelContent`/`SideViewId`），持久视图类型为封闭 `ViewKeyKind`；新增类型须在单一注册点登记，恢复时过滤未知类型。
 - **测试覆盖**：改动的代码可自动化部分必须添加全量自动化测试用例覆盖；不可自动化部分须在 `.claude/docs/testing/exemptions.md` 登记豁免原因与兜底层级，禁止未登记豁免。
+- **隐式不变量**：设计、实现、重构与缺陷修复必须显式处理改动涉及的隐式前提：能证明则保留可靠依据，发现反例则按根因修复并补自动化测试或登记豁免；不得把症状当原因，也不得让假设沉默依赖调用方。原因：未写出的正确性前提会随重构与边界变化静默失效。边界：处理规范、批量审计流程与记录规则见 `.claude/docs/architecture/invariants.md`；具体不变量证据落在测试、断言、门禁或就近文档，不维护集中清单。
 - **门禁常挂**：提交前全部门禁全绿；禁名词表只允许 `slTerminal`/`slterm`，旧品牌名不得回流。完整矩阵见 `.claude/docs/operations/commands.md`。
 
 ## 文档规范
@@ -84,6 +85,7 @@ workspace 成员、ownership、类型锚点、错误信封、数据目录与命�
 
 - `GLOSSARY.md` — 领域术语表。
 - `.claude/docs/architecture/overview.md` — 架构总览、workspace ownership、类型锚点、错误信封、数据目录。
+- `.claude/docs/architecture/invariants.md` — 隐式不变量的识别、证明与反例修复、机械化与批量审计规范。
 - `.claude/docs/architecture/provenance.md` — 上游基线、fork 与旧栈删除沿革。
 - `.claude/docs/testing/strategy.md` — 测试分层、隔离、串行、命名与防复发。
 - `.claude/docs/testing/exemptions.md` — 不可自动化测试面与条件跳过登记。
