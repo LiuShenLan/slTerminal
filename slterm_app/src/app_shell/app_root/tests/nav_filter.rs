@@ -182,10 +182,8 @@ fn activating_and_filtering_scroll_the_active_nav_row_into_view(cx: &mut TestApp
     super::nav::open_nav(&root, &mut window, cx);
 
     let last_id = slterm_workspace::ProjectId::from_str(&last.0).unwrap();
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.activate_project(last_id, window, cx).unwrap();
-        });
+    root_update(&mut window, &root, |root, window, cx| {
+        root.activate_project(last_id, window, cx).unwrap();
     });
     draw_frame(&mut window);
     draw_frame(&mut window);

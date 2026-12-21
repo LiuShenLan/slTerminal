@@ -7,11 +7,7 @@ fn terminal_reconnect_retries_without_replacing_the_panel(cx: &mut TestAppContex
     let (root, mut window, state) = open_root(cx);
     add_project(&root, &mut window, PROJECT_A, "D:/work/a");
     let panel_id = new_terminal(&root, &mut window, PROJECT_A, GROUP_A, TERMINAL_A);
-    let terminal = root.read_with(cx, |root, cx| {
-        root.terminal_panel(project_id(PROJECT_A), terminal_id(TERMINAL_A), cx)
-            .unwrap()
-            .1
-    });
+    let terminal = terminal_entity(&root, cx, PROJECT_A, TERMINAL_A);
     window.update(|_, cx| {
         terminal.update(cx, |view, cx| view.mark_test_exited(cx));
     });
@@ -29,17 +25,15 @@ fn terminal_reconnect_retries_without_replacing_the_panel(cx: &mut TestAppContex
         .unwrap();
 
     state.borrow_mut().fail_next = true;
-    let failed = window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.execute_command(
-                CommandId::ReconnectTerminal,
-                CommandSource::Application,
-                CommandTarget::Focused,
-                None,
-                window,
-                cx,
-            )
-        })
+    let failed = root_update(&mut window, &root, |root, window, cx| {
+        root.execute_command(
+            CommandId::ReconnectTerminal,
+            CommandSource::Application,
+            CommandTarget::Focused,
+            None,
+            window,
+            cx,
+        )
     });
     assert!(failed.is_err());
     root.read_with(cx, |root, _| {
@@ -57,17 +51,15 @@ fn terminal_reconnect_retries_without_replacing_the_panel(cx: &mut TestAppContex
     });
     terminal.read_with(cx, |view, _| assert!(view.has_error()));
 
-    let reconnected = window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.execute_command(
-                CommandId::ReconnectTerminal,
-                CommandSource::Application,
-                CommandTarget::Focused,
-                None,
-                window,
-                cx,
-            )
-        })
+    let reconnected = root_update(&mut window, &root, |root, window, cx| {
+        root.execute_command(
+            CommandId::ReconnectTerminal,
+            CommandSource::Application,
+            CommandTarget::Focused,
+            None,
+            window,
+            cx,
+        )
     });
     assert!(reconnected.is_ok());
     window.run_until_parked();

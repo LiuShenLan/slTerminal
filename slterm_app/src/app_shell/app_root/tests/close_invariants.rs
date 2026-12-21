@@ -35,7 +35,7 @@ fn wait_until(
     }
 }
 
-fn mark_agent_working(
+pub(super) fn mark_agent_working(
     root: &Entity<AppRoot>,
     window: &mut VisualTestContext,
     cx: &TestAppContext,
@@ -43,25 +43,19 @@ fn mark_agent_working(
     terminal: &str,
 ) {
     let (panel, _, _) = panel_entity(root, cx, project, terminal);
-    let entity = root.read_with(cx, |root, cx| {
-        root.terminal_panel(project_id(project), terminal_id(terminal), cx)
-            .unwrap()
-            .1
-    });
+    let entity = terminal_entity(root, cx, project, terminal);
     window.update(|_, cx| {
         entity.update(cx, |view, cx| {
             view.feed_event_for_test(TermEvent::Title("work-a".to_owned()), cx);
             view.feed_event_for_test(TermEvent::Title("Claude Code".to_owned()), cx);
         });
     });
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.agents.observe_process_identity(
-                crate::gpui_terminal::PaneId(panel.sequence()),
-                Some("claude"),
-            );
-            root.on_terminal_event(panel, &TerminalViewEvent::CommandStarted, window, cx);
-        });
+    root_update(window, root, |root, window, cx| {
+        root.agents.observe_process_identity(
+            crate::gpui_terminal::PaneId(panel.sequence()),
+            Some("claude"),
+        );
+        root.on_terminal_event(panel, &TerminalViewEvent::CommandStarted, window, cx);
     });
 }
 
@@ -84,9 +78,9 @@ fn closed_document_snapshot_respects_remaining_layout_references(cx: &mut TestAp
     root.update(cx, |root, _| {
         root.install_snapshot_client(Some(client.clone()), "run-shared-snapshot".to_owned());
     });
-    add_project(&root, &mut window, PROJECT_A, project_a.to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_A, &project_a);
     open_document(&root, &mut window, PROJECT_A, GROUP_A, file.clone());
-    add_project(&root, &mut window, PROJECT_B, project_b.to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_B, &project_b);
     activate_project(&root, &mut window, PROJECT_B);
     open_document(&root, &mut window, PROJECT_B, GROUP_B, file.clone());
     let (document, editor) = root.read_with(cx, |root, cx| {
@@ -95,19 +89,10 @@ fn closed_document_snapshot_respects_remaining_layout_references(cx: &mut TestAp
             .documents()
             .find_map(|(id, location)| (location.canonical_path() == &file).then_some(id))
             .unwrap();
-        let editor = root.projects[&project_id(PROJECT_A)]
-            .read(cx)
-            .panels
-            .values()
-            .find_map(|panel| panel.editor().cloned())
-            .unwrap();
+        let editor = project_editor_in(root, PROJECT_A, cx);
         (document, editor)
     });
-    window.update(|window, cx| {
-        editor.update(cx, |view, cx| {
-            gpui::EntityInputHandler::replace_text_in_range(view, None, "draft ", window, cx);
-        });
-    });
+    insert_editor_text(&editor, &mut window, "draft ");
     window.run_until_parked();
     let report = client
         .flush()
@@ -218,11 +203,9 @@ fn hooks_discard_waits_for_terminal_confirm_acceptance(cx: &mut TestAppContext) 
 
     request_close(&mut window);
     assert!(root.read_with(cx, |root, _| root.close_decision.is_some()));
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.resolve_close_decision(CloseDecisionChoice::Discard, window, cx)
-                .unwrap();
-        });
+    root_update(&mut window, &root, |root, window, cx| {
+        root.resolve_close_decision(CloseDecisionChoice::Discard, window, cx)
+            .unwrap();
     });
     root.read_with(cx, |root, _| {
         assert!(root.terminal_close_confirm.is_some());
@@ -231,10 +214,8 @@ fn hooks_discard_waits_for_terminal_confirm_acceptance(cx: &mut TestAppContext) 
             "运行中确认接受前不得清除 Hooks 草稿"
         );
     });
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.cancel_terminal_close_confirm(window, cx).unwrap();
-        });
+    root_update(&mut window, &root, |root, window, cx| {
+        root.cancel_terminal_close_confirm(window, cx).unwrap();
     });
     root.read_with(cx, |root, cx| {
         assert!(root.hook_drafts.get(key).is_some());
@@ -242,16 +223,12 @@ fn hooks_discard_waits_for_terminal_confirm_acceptance(cx: &mut TestAppContext) 
     });
 
     request_close(&mut window);
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.resolve_close_decision(CloseDecisionChoice::Discard, window, cx)
-                .unwrap();
-        });
+    root_update(&mut window, &root, |root, window, cx| {
+        root.resolve_close_decision(CloseDecisionChoice::Discard, window, cx)
+            .unwrap();
     });
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.accept_terminal_close_confirm(window, cx).unwrap();
-        });
+    root_update(&mut window, &root, |root, window, cx| {
+        root.accept_terminal_close_confirm(window, cx).unwrap();
     });
     wait_until(&mut window, cx, |_, cx| {
         root.read_with(cx, |root, _| root.hook_drafts.get(key).is_none())
@@ -284,22 +261,17 @@ fn deferred_application_close_keeps_hooks_discard_decision(cx: &mut TestAppConte
             .root
             .read_with(cx, |root, _| root.close_decision.is_some())
     );
-    fixture.window.update(|window, cx| {
-        fixture
-            .root
-            .update(cx, |root, cx| root.cancel_close_decision(window, cx))
-            .unwrap();
-    });
+    fixture
+        .update_root(|root, window, cx| root.cancel_close_decision(window, cx))
+        .unwrap();
     fixture.root.read_with(cx, |root, _| {
         assert!(root.hook_drafts.get(key).is_some(), "取消决定必须保留草稿");
     });
 
     assert!(!fixture.window.simulate_close());
-    fixture.window.update(|window, cx| {
-        fixture.root.update(cx, |root, cx| {
-            root.resolve_close_decision(CloseDecisionChoice::Discard, window, cx)
-                .unwrap();
-        });
+    entity_update(&mut fixture.window, &fixture.root, |root, window, cx| {
+        root.resolve_close_decision(CloseDecisionChoice::Discard, window, cx)
+            .unwrap();
     });
     fixture.root.read_with(cx, |root, _| {
         assert!(root.pending_application_close.is_some());
@@ -323,12 +295,7 @@ fn deferred_application_close_keeps_hooks_discard_decision(cx: &mut TestAppConte
     fixture.root.read_with(cx, |root, _| {
         assert!(root.hook_drafts.get(key).is_none());
     });
-    drop(fixture.root);
-    cx.update(|_| {});
-    fixture
-        .runtime
-        .shutdown(SingleInstanceCleanup::Succeeded)
-        .unwrap();
+    fixture.shutdown(cx);
 }
 
 /// RC05：取消强制退出决定复位全部 force-exit 状态，下一次普通关闭走正常链。
@@ -336,29 +303,21 @@ fn deferred_application_close_keeps_hooks_discard_decision(cx: &mut TestAppConte
 fn cancelling_force_exit_decision_resets_all_intent_state(cx: &mut TestAppContext) {
     let mut fixture = application_markdown_fixture(cx, false);
     fixture
-        .window
-        .update(|window, cx| {
-            fixture.root.update(cx, |root, cx| {
-                root.open_close_failure(CloseFailureMode::Application, window, cx)
-            })
+        .update_root(|root, window, cx| {
+            root.open_close_failure(CloseFailureMode::Application, window, cx)
         })
         .unwrap();
-    fixture.window.update(|window, cx| {
-        fixture
-            .root
-            .update(cx, |root, cx| root.request_force_exit(window, cx));
+    entity_update(&mut fixture.window, &fixture.root, |root, window, cx| {
+        root.request_force_exit(window, cx)
     });
     fixture.root.read_with(cx, |root, _| {
         assert!(root.force_exit_after_decisions);
         assert!(root.force_exit_window.is_some());
         assert!(root.close_decision.is_some());
     });
-    fixture.window.update(|window, cx| {
-        fixture
-            .root
-            .update(cx, |root, cx| root.cancel_close_decision(window, cx))
-            .unwrap();
-    });
+    fixture
+        .update_root(|root, window, cx| root.cancel_close_decision(window, cx))
+        .unwrap();
     fixture.root.read_with(cx, |root, _| {
         assert!(!root.force_exit_after_decisions);
         assert!(root.force_exit_window.is_none());
@@ -370,22 +329,15 @@ fn cancelling_force_exit_decision_resets_all_intent_state(cx: &mut TestAppContex
         assert!(root.close_decision.is_some());
         assert!(!root.force_exit_after_decisions);
     });
-    fixture.window.update(|window, cx| {
-        fixture.root.update(cx, |root, cx| {
-            root.resolve_close_decision(CloseDecisionChoice::Discard, window, cx)
-                .unwrap();
-        });
+    entity_update(&mut fixture.window, &fixture.root, |root, window, cx| {
+        root.resolve_close_decision(CloseDecisionChoice::Discard, window, cx)
+            .unwrap();
     });
     wait_until(&mut fixture.window, cx, |_, cx| {
         fixture.root.read_with(cx, |root, _| root.close_completed)
     });
     assert!(!fixture.paths.local_root().join("recovery-abandon").exists());
-    drop(fixture.root);
-    cx.update(|_| {});
-    fixture
-        .runtime
-        .shutdown(SingleInstanceCleanup::Succeeded)
-        .unwrap();
+    fixture.shutdown(cx);
 }
 
 /// RC06：归档中取消必须中止退出卸载与 PTY 停止；窗口句柄缺失不得继续退出链。
@@ -403,13 +355,8 @@ fn cancelling_force_exit_during_archiving_aborts_side_effects(cx: &mut TestAppCo
         }
     }
 
-    let temp = tempfile::tempdir().unwrap();
-    let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
-    let (events, _event_rx) = std::sync::mpsc::sync_channel(64);
-    let runtime = WorkspaceWriterRuntime::start_at(&paths, events).unwrap();
-    let persistence =
-        AppRootPersistence::load_with_previous_run(&paths, Some(runtime.client()), None);
-    let (root, mut window, state) = open_root_with_persistence(cx, persistence);
+    let (_temp, paths) = temp_paths();
+    let (root, mut window, state, runtime) = load_persistent_root(cx, &paths);
     add_project(&root, &mut window, PROJECT_A, "D:/work/a");
     let panel = new_terminal(&root, &mut window, PROJECT_A, GROUP_A, TERMINAL_A);
     flush_when_ready(&runtime.client());
@@ -424,8 +371,8 @@ fn cancelling_force_exit_during_archiving_aborts_side_effects(cx: &mut TestAppCo
             })
         })
         .unwrap();
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| root.request_force_exit(window, cx));
+    root_update(&mut window, &root, |root, window, cx| {
+        root.request_force_exit(window, cx)
     });
     root.update(cx, |root, _| {
         assert_eq!(root.force_exit_prompt, ForceExitPrompt::Archiving);
@@ -480,36 +427,28 @@ fn force_exit_save_starts_real_save_despite_failed_application_close(cx: &mut Te
         )
         .unwrap();
     assert!(!fixture.window.simulate_close());
-    fixture.window.update(|window, cx| {
-        fixture.root.update(cx, |root, cx| {
-            root.resolve_close_decision(CloseDecisionChoice::Discard, window, cx)
-                .unwrap();
-        });
+    entity_update(&mut fixture.window, &fixture.root, |root, window, cx| {
+        root.resolve_close_decision(CloseDecisionChoice::Discard, window, cx)
+            .unwrap();
     });
     wait_until(&mut fixture.window, cx, |_, cx| {
         fixture
             .root
             .read_with(cx, |root, _| root.close_failure_key().is_some())
     });
-    fixture.window.update(|window, cx| {
-        fixture
-            .root
-            .update(cx, |root, cx| root.poll_close_failure(window, cx));
+    entity_update(&mut fixture.window, &fixture.root, |root, window, cx| {
+        root.poll_close_failure(window, cx)
     });
     fixture.root.read_with(cx, |root, _| {
         assert!(root.close_failure.is_some());
         assert!(root.application_close.is_some());
     });
-    fixture.window.update(|window, cx| {
-        fixture
-            .root
-            .update(cx, |root, cx| root.request_force_exit(window, cx));
+    entity_update(&mut fixture.window, &fixture.root, |root, window, cx| {
+        root.request_force_exit(window, cx)
     });
-    fixture.window.update(|window, cx| {
-        fixture.root.update(cx, |root, cx| {
-            root.resolve_close_decision(CloseDecisionChoice::Save, window, cx)
-                .unwrap();
-        });
+    entity_update(&mut fixture.window, &fixture.root, |root, window, cx| {
+        root.resolve_close_decision(CloseDecisionChoice::Save, window, cx)
+            .unwrap();
     });
     wait_until(&mut fixture.window, cx, |_, _| {
         std::fs::read_to_string(&fixture.source).unwrap() == "local old\n"
@@ -530,12 +469,7 @@ fn force_exit_save_starts_real_save_despite_failed_application_close(cx: &mut Te
     fault
         .execute_batch("DROP TRIGGER reject_close_insert")
         .unwrap();
-    drop(fixture.root);
-    cx.update(|_| {});
-    fixture
-        .runtime
-        .shutdown(SingleInstanceCleanup::Succeeded)
-        .unwrap();
+    fixture.shutdown(cx);
 }
 
 /// RC08：强制退出进行中冻结关闭、移交、命令与编辑，并显示进度遮罩。
@@ -547,12 +481,8 @@ fn force_exit_freezes_commands_handover_close_and_edits(cx: &mut TestAppContext)
     let file = project.join("note.md");
     std::fs::write(&file, "old\n").unwrap();
     let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
-    let (events, _event_rx) = std::sync::mpsc::sync_channel(64);
-    let runtime = WorkspaceWriterRuntime::start_at(&paths, events).unwrap();
-    let persistence =
-        AppRootPersistence::load_with_previous_run(&paths, Some(runtime.client()), None);
-    let (root, mut window, _) = open_root_with_persistence(cx, persistence);
-    add_project(&root, &mut window, PROJECT_A, project.to_str().unwrap());
+    let (root, mut window, _, runtime) = load_persistent_root(cx, &paths);
+    add_project(&root, &mut window, PROJECT_A, &project);
     let canonical_file = CanonicalPath::new(dunce::canonicalize(&file).unwrap()).unwrap();
     open_document(
         &root,
@@ -576,11 +506,9 @@ fn force_exit_freezes_commands_handover_close_and_edits(cx: &mut TestAppContext)
         (document, view)
     });
     let before = markdown.read_with(cx, |view, cx| view.input_text_for_test(cx));
-    window.update(|window, cx| {
-        root.update(cx, |root, _cx| {
-            root.force_exit_prompt = ForceExitPrompt::Saving;
-            root.force_exit_window = Some(window.window_handle());
-        });
+    root_update(&mut window, &root, |root, window, _cx| {
+        root.force_exit_prompt = ForceExitPrompt::Saving;
+        root.force_exit_window = Some(window.window_handle());
     });
     draw_frame(&mut window);
     assert!(window.debug_bounds("close-progress").is_some());
@@ -591,49 +519,33 @@ fn force_exit_freezes_commands_handover_close_and_edits(cx: &mut TestAppContext)
         close_result,
         CloseRequestResult::Rejected(CloseRejectReason::InProgress)
     ));
-    let command = window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.execute_command(
-                CommandId::FocusNextPanel,
-                CommandSource::Keyboard,
-                CommandTarget::Focused,
-                None,
-                window,
-                cx,
-            )
-        })
+    let command = root_update(&mut window, &root, |root, window, cx| {
+        root.execute_command(
+            CommandId::FocusNextPanel,
+            CommandSource::Keyboard,
+            CommandTarget::Focused,
+            None,
+            window,
+            cx,
+        )
     });
     assert!(matches!(command, Err(AppRootError::Closing)));
     let (completion, response) = std::sync::mpsc::sync_channel(1);
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.handle_shell_event(
-                SltermShellEvent::Handover {
-                    intent: crate::single_instance::HandoverIntent::Focus,
-                    completion,
-                },
-                window,
-                cx,
-            );
-        });
+    root_update(&mut window, &root, |root, window, cx| {
+        root.handle_shell_event(
+            SltermShellEvent::Handover {
+                intent: crate::single_instance::HandoverIntent::Focus,
+                completion,
+            },
+            window,
+            cx,
+        );
     });
     assert_eq!(
         response.try_recv().unwrap().unwrap_err(),
         crate::single_instance::HandoverFailure::Closing
     );
-    window.update(|window, cx| {
-        markdown
-            .update(cx, |view, _| view.source_for_test())
-            .update(cx, |source, cx| {
-                gpui::EntityInputHandler::replace_text_in_range(
-                    source,
-                    Some(0..0),
-                    "blocked ",
-                    window,
-                    cx,
-                );
-            });
-    });
+    replace_markdown_source(&markdown, &mut window, Some(0..0), "blocked ");
     let after = markdown.read_with(cx, |view, cx| view.input_text_for_test(cx));
     assert_eq!(after, before, "强制退出期间普通编辑必须冻结");
     let text = root.read_with(cx, |root, _| {
@@ -657,13 +569,8 @@ fn retrying_close_failures_resumes_exit_and_clears_taskbar(cx: &mut TestAppConte
     use crate::taskbar::TaskProgress;
 
     crate::notify::reset_windows_integration_for_test();
-    let temp = tempfile::tempdir().unwrap();
-    let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
-    let (events, _event_rx) = std::sync::mpsc::sync_channel(64);
-    let runtime = WorkspaceWriterRuntime::start_at(&paths, events).unwrap();
-    let persistence =
-        AppRootPersistence::load_with_previous_run(&paths, Some(runtime.client()), None);
-    let (root, mut window, _state) = open_root_with_persistence(cx, persistence);
+    let (_temp, paths) = temp_paths();
+    let (root, mut window, _state, runtime) = load_persistent_root(cx, &paths);
     add_project(&root, &mut window, PROJECT_A, "D:/work/a");
     add_project(&root, &mut window, PROJECT_B, "D:/work/b");
     new_terminal(&root, &mut window, PROJECT_B, GROUP_B, TERMINAL_B);
@@ -680,8 +587,8 @@ fn retrying_close_failures_resumes_exit_and_clears_taskbar(cx: &mut TestAppConte
     wait_until(&mut window, cx, |_, cx| {
         root.read_with(cx, |root, _| root.close_failure_key().is_some())
     });
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| root.poll_close_failure(window, cx));
+    root_update(&mut window, &root, |root, window, cx| {
+        root.poll_close_failure(window, cx)
     });
     let closed =
         window.update(|window, cx| root.update(cx, |root, cx| root.request_close(window, cx)));
@@ -704,8 +611,8 @@ fn retrying_close_failures_resumes_exit_and_clears_taskbar(cx: &mut TestAppConte
     fault
         .execute_batch("DROP TRIGGER reject_project_cleanup")
         .unwrap();
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| root.retry_close_failures(window, cx));
+    root_update(&mut window, &root, |root, window, cx| {
+        root.retry_close_failures(window, cx)
     });
     wait_until(&mut window, cx, |win, cx| {
         if root.read_with(cx, |root, _| root.close_completed) {
@@ -855,12 +762,9 @@ fn update_install_guard_is_cancelled_when_close_commit_fails(cx: &mut TestAppCon
             digest: Some("a".repeat(64)),
         }),
     };
-    let started = fixture.window.update(|window, cx| {
-        fixture
-            .root
-            .update(cx, |root, cx| root.begin_update_install(result, window, cx))
-            .unwrap()
-    });
+    let started = fixture
+        .update_root(|root, window, cx| root.begin_update_install(result, window, cx))
+        .unwrap();
     assert_eq!(
         started,
         crate::app_shell::app_root::update_install::UpdateInstallStart::NeedsDecision
@@ -873,11 +777,9 @@ fn update_install_guard_is_cancelled_when_close_commit_fails(cx: &mut TestAppCon
              BEGIN SELECT RAISE(ABORT, 'injected commit failure'); END;",
         )
         .unwrap();
-    fixture.window.update(|window, cx| {
-        fixture.root.update(cx, |root, cx| {
-            root.resolve_close_decision(CloseDecisionChoice::Discard, window, cx)
-                .unwrap();
-        });
+    entity_update(&mut fixture.window, &fixture.root, |root, window, cx| {
+        root.resolve_close_decision(CloseDecisionChoice::Discard, window, cx)
+            .unwrap();
     });
     wait_until(&mut fixture.window, cx, |_, cx| {
         fixture
@@ -895,12 +797,7 @@ fn update_install_guard_is_cancelled_when_close_commit_fails(cx: &mut TestAppCon
     fault
         .execute_batch("DROP TRIGGER reject_close_insert")
         .unwrap();
-    drop(fixture.root);
-    cx.update(|_| {});
-    fixture
-        .runtime
-        .shutdown(SingleInstanceCleanup::Succeeded)
-        .unwrap();
+    fixture.shutdown(cx);
 }
 
 /// RC15：授权代次失配后设置浮层与项目重定位都必须重新取得决定。
@@ -919,28 +816,22 @@ fn stale_close_decision_reissues_overlay_and_relocation_decisions(cx: &mut TestA
         root.hook_drafts
             .insert(key, dirty_hooks_draft(r#"{"Stop":[]}"#));
     });
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.close_settings_overlay(false, window, cx).unwrap();
-        });
+    root_update(&mut window, &root, |root, window, cx| {
+        root.close_settings_overlay(false, window, cx).unwrap();
     });
     assert!(root.read_with(cx, |root, _| root.close_decision.is_some()));
     crate::app_shell::authorization::advance_generation();
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.resolve_close_decision(CloseDecisionChoice::Discard, window, cx)
-                .unwrap();
-        });
+    root_update(&mut window, &root, |root, window, cx| {
+        root.resolve_close_decision(CloseDecisionChoice::Discard, window, cx)
+            .unwrap();
     });
     root.read_with(cx, |root, _| {
         assert!(root.settings_overlay.is_some());
         assert!(root.close_decision.is_some(), "失配后必须重开浮层关闭决定");
         assert!(root.hook_drafts.get(key).is_some());
     });
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.cancel_close_decision(window, cx).unwrap();
-        });
+    root_update(&mut window, &root, |root, window, cx| {
+        root.cancel_close_decision(window, cx).unwrap();
     });
     assert!(root.read_with(cx, |root, _| root.hook_drafts.get(key).is_some()));
 

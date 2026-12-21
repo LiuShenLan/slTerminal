@@ -8,17 +8,10 @@ fn editor_line_ending_and_manual_read_only_are_live(cx: &mut TestAppContext) {
     std::fs::write(&file, "old").unwrap();
     let file = CanonicalPath::new(dunce::canonicalize(&file).unwrap()).unwrap();
     let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, project.to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_A, &project);
     open_document(&root, &mut window, PROJECT_A, GROUP_A, file);
     let document = root.read_with(cx, |root, _| root.snapshot().documents().next().unwrap().0);
-    let editor = root.read_with(cx, |root, cx| {
-        root.projects[&project_id(PROJECT_A)]
-            .read(cx)
-            .panels
-            .values()
-            .find_map(|panel| panel.editor().cloned())
-            .unwrap()
-    });
+    let editor = project_editor(&root, cx, PROJECT_A);
     draw_frame(&mut window);
     let entity = editor.entity_id();
     for selector in [
@@ -51,11 +44,7 @@ fn editor_line_ending_and_manual_read_only_are_live(cx: &mut TestAppContext) {
         assert!(session.is_manually_read_only());
         assert!(session.is_read_only());
     });
-    window.update(|window, cx| {
-        editor.update(cx, |view, cx| {
-            gpui::EntityInputHandler::replace_text_in_range(view, Some(0..0), "x", window, cx);
-        });
-    });
+    replace_editor_range(&editor, &mut window, Some(0..0), "x");
     root.read_with(cx, |root, _| {
         assert_eq!(
             root.documents
@@ -71,11 +60,7 @@ fn editor_line_ending_and_manual_read_only_are_live(cx: &mut TestAppContext) {
     root.update(cx, |root, cx| {
         root.toggle_document_manual_read_only(document, cx)
     });
-    window.update(|window, cx| {
-        editor.update(cx, |view, cx| {
-            gpui::EntityInputHandler::replace_text_in_range(view, Some(0..0), "x", window, cx);
-        });
-    });
+    replace_editor_range(&editor, &mut window, Some(0..0), "x");
     root.read_with(cx, |root, _| {
         assert!(
             root.documents

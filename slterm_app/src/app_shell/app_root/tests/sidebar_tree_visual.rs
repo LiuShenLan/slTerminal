@@ -30,7 +30,7 @@ fn explorer_tree_rows_align_columns_and_render_indent_guides(cx: &mut TestAppCon
     std::fs::write(project.join("note.txt"), "body\n").unwrap();
     std::fs::write(project.join("docs").join("deep.txt"), "deep\n").unwrap();
     let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, project.to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_A, &project);
     let explorer = open_explorer(&root, &mut window, cx);
     wait_explorer(&mut window);
     click_visible(&mut window, "explorer-row-docs");
@@ -246,7 +246,7 @@ fn inline_create_rows_align_with_target_directory_depth(cx: &mut TestAppContext)
     std::fs::write(agent_dir.join("box").join("keep.txt"), "x\n").unwrap();
     let custom = custom_root(12, "Inline", &agent_dir, true, false);
     let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, project.to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_A, &project);
     root.update(cx, |root, _| {
         root.replace_agent_global_dirs_for_test(Vec::new());
         root.replace_custom_agent_roots_for_test(vec![custom]);

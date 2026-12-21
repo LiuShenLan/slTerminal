@@ -293,8 +293,7 @@ fn settings_panel_restores_from_snapshot(cx: &mut TestAppContext) {
         .unwrap();
     let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
     save_terminal_recovery_snapshot(&paths, &snapshot);
-    let persistence = AppRootPersistence::load(&paths, None);
-    let (root, window, state) = open_root_with_persistence(cx, persistence);
+    let (root, window, state) = open_persisted_root(cx, &paths);
     window.run_until_parked();
     assert_eq!(state.borrow().attempts, 0);
     assert!(
@@ -837,7 +836,7 @@ fn hooks_project_root_loss_disables_layers_and_never_recreates_config(cx: &mut T
     root.update(cx, |root, _| {
         root.replace_hooks_claude_dir_for_test(claude_dir)
     });
-    add_project(&root, &mut window, PROJECT_A, project_dir.to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_A, &project_dir);
     focus_workspace(&root, &mut window);
     open_settings(&mut window);
     draw_frame(&mut window);
@@ -895,7 +894,7 @@ fn hooks_missing_user_config_dir_is_reported_without_creating_it(cx: &mut TestAp
     root.update(cx, |root, _| {
         root.replace_hooks_claude_dir_for_test(missing.clone())
     });
-    add_project(&root, &mut window, PROJECT_A, project_dir.to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_A, &project_dir);
     focus_workspace(&root, &mut window);
     open_settings(&mut window);
     draw_frame(&mut window);
@@ -1241,7 +1240,7 @@ fn dirty_hooks_drafts_block_panel_close(cx: &mut TestAppContext) {
     root.update(cx, |root, _| {
         root.replace_hooks_claude_dir_for_test(claude_dir)
     });
-    add_project(&root, &mut window, PROJECT_A, project_dir.to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_A, &project_dir);
     focus_workspace(&root, &mut window);
     open_settings(&mut window);
     draw_frame(&mut window);
@@ -1265,18 +1264,16 @@ fn dirty_hooks_drafts_block_panel_close(cx: &mut TestAppContext) {
             .set_text(r#"{"Stop":[{"hooks":[{"type":"command","command":"edited"}]}]}"#);
         key
     });
-    let result = window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.close_view_from_request(
-                ViewKey::Settings {
-                    project_id: project_id(PROJECT_A),
-                },
-                BTreeMap::new(),
-                false,
-                window,
-                cx,
-            )
-        })
+    let result = root_update(&mut window, &root, |root, window, cx| {
+        root.close_view_from_request(
+            ViewKey::Settings {
+                project_id: project_id(PROJECT_A),
+            },
+            BTreeMap::new(),
+            false,
+            window,
+            cx,
+        )
     });
     assert!(result.is_ok(), "脏草稿必须先进入统一决定面");
     assert!(root.read_with(cx, |root, _| root.close_decision.is_some()));
@@ -1285,15 +1282,13 @@ fn dirty_hooks_drafts_block_panel_close(cx: &mut TestAppContext) {
         assert!(root.hook_drafts.get(panel_key).is_some());
     });
 
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.resolve_close_decision(
-                crate::app_shell::app_root::close_decision::CloseDecisionChoice::Discard,
-                window,
-                cx,
-            )
-            .expect("丢弃草稿后面板必须可关闭");
-        });
+    root_update(&mut window, &root, |root, window, cx| {
+        root.resolve_close_decision(
+            crate::app_shell::app_root::close_decision::CloseDecisionChoice::Discard,
+            window,
+            cx,
+        )
+        .expect("丢弃草稿后面板必须可关闭");
     });
     window.run_until_parked();
     assert!(settings_panel(&root, cx, project_id(PROJECT_A)).is_none());
@@ -1326,15 +1321,13 @@ fn dirty_hooks_drafts_block_overlay_close(cx: &mut TestAppContext) {
         "脏 Hooks 草稿不得被浮层关闭静默丢弃"
     );
     assert!(root.read_with(cx, |root, _| root.close_decision.is_some()));
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.resolve_close_decision(
-                crate::app_shell::app_root::close_decision::CloseDecisionChoice::Discard,
-                window,
-                cx,
-            )
-            .unwrap();
-        });
+    root_update(&mut window, &root, |root, window, cx| {
+        root.resolve_close_decision(
+            crate::app_shell::app_root::close_decision::CloseDecisionChoice::Discard,
+            window,
+            cx,
+        )
+        .unwrap();
     });
     window.run_until_parked();
     assert!(root.read_with(cx, |root, _| root.settings_overlay.is_none()));
@@ -1500,14 +1493,12 @@ fn settings_text_inputs_follow_runtime_and_page_switch_clears_invalid_text(
             .is_some(),
         "颜色输入框必须渲染"
     );
-    window.update(|window, cx| {
-        view.update(cx, |view, cx| {
-            view.focus_input_for_test("background", window, cx);
-            assert!(
-                view.input_is_focused_for_test("background", window, cx),
-                "字段输入框必须获得键盘焦点"
-            );
-        });
+    entity_update(&mut window, &view, |view, window, cx| {
+        view.focus_input_for_test("background", window, cx);
+        assert!(
+            view.input_is_focused_for_test("background", window, cx),
+            "字段输入框必须获得键盘焦点"
+        );
     });
     draw_frame(&mut window);
     assert!(
@@ -1858,8 +1849,8 @@ fn settings_dialog_close_failure_keeps_dialog_and_registration(cx: &mut TestAppC
     root.update(cx, |root, _| {
         root.focus_manager.fail_next_request_focus_for_test();
     });
-    let failed = window.update(|window, cx| {
-        root.update(cx, |root, cx| root.close_plan_balance_dialog(window, cx))
+    let failed = root_update(&mut window, &root, |root, window, cx| {
+        root.close_plan_balance_dialog(window, cx)
     });
     assert!(failed.is_err());
     root.read_with(cx, |root, _| assert!(root.plan_balance_dialog.is_some()));
@@ -1891,10 +1882,8 @@ fn stale_backup_dialog_callback_is_ignored_after_reopen(cx: &mut TestAppContext)
     });
     assert_ne!(old_generation, new_generation);
 
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.finish_restore_pick_for_test(old_generation, window, cx);
-        });
+    root_update(&mut window, &root, |root, window, cx| {
+        root.finish_restore_pick_for_test(old_generation, window, cx);
     });
     root.read_with(cx, |root, _| {
         assert!(
@@ -1902,10 +1891,8 @@ fn stale_backup_dialog_callback_is_ignored_after_reopen(cx: &mut TestAppContext)
             "旧实例回执不得写入新对话框"
         );
     });
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.finish_restore_pick_for_test(new_generation, window, cx);
-        });
+    root_update(&mut window, &root, |root, window, cx| {
+        root.finish_restore_pick_for_test(new_generation, window, cx);
     });
     root.read_with(cx, |root, _| {
         assert!(

@@ -9,7 +9,7 @@ fn unknown_encoding_prompts_for_explicit_reopen(cx: &mut TestAppContext) {
     std::fs::write(&file, [0xd6, 0xd0, 0xce, 0xc4, b'\n']).unwrap();
     let file = CanonicalPath::new(dunce::canonicalize(&file).unwrap()).unwrap();
     let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, project.to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_A, &project);
 
     open_document(&root, &mut window, PROJECT_A, GROUP_A, file);
 
@@ -29,11 +29,9 @@ fn unknown_encoding_prompts_for_explicit_reopen(cx: &mut TestAppContext) {
     );
     assert!(window.debug_bounds("encoding-prompt-dialog").is_some());
 
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.resolve_encoding_prompt(slterm_document::DocumentEncoding::Gbk, window, cx)
-                .unwrap();
-        });
+    root_update(&mut window, &root, |root, window, cx| {
+        root.resolve_encoding_prompt(slterm_document::DocumentEncoding::Gbk, window, cx)
+            .unwrap();
     });
     window.run_until_parked();
     draw_frame(&mut window);
@@ -67,21 +65,19 @@ fn wrong_encoding_keeps_prompt_and_cancel_leaves_layout_unchanged(cx: &mut TestA
     std::fs::write(&file, [0xd6, 0xd0, 0xce, 0xc4, b'\n']).unwrap();
     let file = CanonicalPath::new(dunce::canonicalize(&file).unwrap()).unwrap();
     let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, project.to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_A, &project);
     let before = root.read_with(cx, |root, _| root.snapshot().clone());
 
     open_document(&root, &mut window, PROJECT_A, GROUP_A, file);
     draw_frame(&mut window);
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            // 奇数长度字节流不是合法 UTF-16 LE，重开必然失败。
-            root.resolve_encoding_prompt(
-                slterm_document::DocumentEncoding::Utf16Le,
-                window,
-                cx,
-            )
-            .unwrap();
-        });
+    root_update(&mut window, &root, |root, window, cx| {
+        // 奇数长度字节流不是合法 UTF-16 LE，重开必然失败。
+        root.resolve_encoding_prompt(
+            slterm_document::DocumentEncoding::Utf16Le,
+            window,
+            cx,
+        )
+        .unwrap();
     });
     window.run_until_parked();
 
@@ -96,9 +92,7 @@ fn wrong_encoding_keeps_prompt_and_cancel_leaves_layout_unchanged(cx: &mut TestA
     );
     assert_eq!(root.read_with(cx, |root, _| root.snapshot().clone()), before);
 
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| root.cancel_encoding_prompt(window, cx).unwrap());
-    });
+        root_update(&mut window, &root, |root, window, cx| root.cancel_encoding_prompt(window, cx).unwrap());
     window.run_until_parked();
     assert!(root.read_with(cx, |root, _| root.encoding_prompt.is_none()));
     assert_eq!(root.read_with(cx, |root, _| root.snapshot().clone()), before);
@@ -114,7 +108,7 @@ fn binary_content_is_rejected_without_encoding_prompt(cx: &mut TestAppContext) {
     std::fs::write(&file, b"text\0binary").unwrap();
     let file = CanonicalPath::new(dunce::canonicalize(&file).unwrap()).unwrap();
     let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, project.to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_A, &project);
 
     open_document(&root, &mut window, PROJECT_A, GROUP_A, file);
 
@@ -141,17 +135,15 @@ fn oversized_gbk_file_reopens_as_paged_through_explicit_encoding(cx: &mut TestAp
     std::fs::write(&file, bytes).unwrap();
     let file = CanonicalPath::new(dunce::canonicalize(&file).unwrap()).unwrap();
     let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, project.to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_A, &project);
 
     open_document(&root, &mut window, PROJECT_A, GROUP_A, file);
     window.run_until_parked();
     assert!(root.read_with(cx, |root, _| root.encoding_prompt.is_some()));
 
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.resolve_encoding_prompt(slterm_document::DocumentEncoding::Gbk, window, cx)
-                .unwrap();
-        });
+    root_update(&mut window, &root, |root, window, cx| {
+        root.resolve_encoding_prompt(slterm_document::DocumentEncoding::Gbk, window, cx)
+            .unwrap();
     });
     window.run_until_parked();
 
@@ -183,7 +175,7 @@ fn explorer_interactive_open_prompts_for_unknown_encoding(cx: &mut TestAppContex
     std::fs::write(&file, [0xd6, 0xd0, 0xce, 0xc4, b'\n']).unwrap();
     let file = CanonicalPath::new(dunce::canonicalize(&file).unwrap()).unwrap();
     let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, project.to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_A, &project);
     window.simulate_keystrokes("ctrl-shift-e");
     window.run_until_parked();
     draw_frame(&mut window);
@@ -193,9 +185,7 @@ fn explorer_interactive_open_prompts_for_unknown_encoding(cx: &mut TestAppContex
             .expect("Explorer 必须已打开")
             .clone()
     });
-    window.update(|window, cx| {
-        explorer.update(cx, |view, cx| view.explorer_activate_at(&file, window, cx));
-    });
+    entity_update(&mut window, &explorer, |view, window, cx| view.explorer_activate_at(&file, window, cx));
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
     loop {
         window.run_until_parked();
@@ -214,11 +204,9 @@ fn explorer_interactive_open_prompts_for_unknown_encoding(cx: &mut TestAppContex
         root.read_with(cx, |root, cx| root.panel_count(project_id(PROJECT_A), cx)),
         0
     );
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.resolve_encoding_prompt(slterm_document::DocumentEncoding::Gbk, window, cx)
-                .unwrap();
-        });
+    root_update(&mut window, &root, |root, window, cx| {
+        root.resolve_encoding_prompt(slterm_document::DocumentEncoding::Gbk, window, cx)
+            .unwrap();
     });
     window.run_until_parked();
     draw_frame(&mut window);
@@ -240,11 +228,9 @@ fn agent_files_interactive_open_prompts_for_unknown_encoding(cx: &mut TestAppCon
     std::fs::write(&file, [0xd6, 0xd0, 0xce, 0xc4, b'\n']).unwrap();
     let file = CanonicalPath::new(dunce::canonicalize(&file).unwrap()).unwrap();
     let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, project.to_str().unwrap());
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.handle_agent_files_open(file.clone(), window, cx);
-        });
+    add_project(&root, &mut window, PROJECT_A, &project);
+    root_update(&mut window, &root, |root, window, cx| {
+        root.handle_agent_files_open(file.clone(), window, cx);
     });
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
     loop {
@@ -264,11 +250,9 @@ fn agent_files_interactive_open_prompts_for_unknown_encoding(cx: &mut TestAppCon
         root.read_with(cx, |root, cx| root.panel_count(project_id(PROJECT_A), cx)),
         0
     );
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.resolve_encoding_prompt(slterm_document::DocumentEncoding::Gbk, window, cx)
-                .unwrap();
-        });
+    root_update(&mut window, &root, |root, window, cx| {
+        root.resolve_encoding_prompt(slterm_document::DocumentEncoding::Gbk, window, cx)
+            .unwrap();
     });
     window.run_until_parked();
     draw_frame(&mut window);
@@ -290,7 +274,7 @@ fn handover_open_does_not_prompt_for_unknown_encoding(cx: &mut TestAppContext) {
     std::fs::write(&file, [0xd6, 0xd0, 0xce, 0xc4, b'\n']).unwrap();
     let file = CanonicalPath::new(dunce::canonicalize(&file).unwrap()).unwrap();
     let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, project.to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_A, &project);
     let mut request = window.update(|_, cx| {
         root.update(cx, |root, _| {
             root.prepare_document_open(project_id(PROJECT_A), None, file.clone(), true)
@@ -301,17 +285,15 @@ fn handover_open_does_not_prompt_for_unknown_encoding(cx: &mut TestAppContext) {
     assert!(!request.interactive, "非交互打开必须标记为不弹出选择面");
     let settled = std::sync::Arc::new(std::sync::Mutex::new(false));
     let slot = settled.clone();
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.queue_document_open(
-                request,
-                Some(Box::new(move |result, _, _| {
-                    *slot.lock().unwrap() = result.is_err();
-                })),
-                window,
-                cx,
-            );
-        });
+    root_update(&mut window, &root, |root, window, cx| {
+        root.queue_document_open(
+            request,
+            Some(Box::new(move |result, _, _| {
+                *slot.lock().unwrap() = result.is_err();
+            })),
+            window,
+            cx,
+        );
     });
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
     loop {

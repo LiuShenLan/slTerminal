@@ -3,30 +3,8 @@
 use super::explorer::{click_visible, open_explorer, open_row_menu, wait_explorer};
 use super::*;
 
-fn clear_notices(root: &Entity<AppRoot>, cx: &mut TestAppContext) {
-    crate::notify::reset_in_app_notices_for_test();
-    root.update(cx, |root, cx| {
-        root.in_app_notices.clear();
-        cx.notify();
-    });
-}
-
 fn poll_notices(root: &Entity<AppRoot>, cx: &mut TestAppContext) {
     root.update(cx, |root, cx| root.poll_in_app_notices(cx));
-}
-
-fn has_notice(root: &Entity<AppRoot>, cx: &TestAppContext, message: crate::i18n::Message) -> bool {
-    let expected = cx.update(|cx| {
-        cx.global::<crate::app_shell::config::Settings>()
-            .language
-            .text(message)
-            .to_owned()
-    });
-    root.read_with(cx, |root, _| {
-        root.in_app_notices
-            .iter()
-            .any(|notice| notice.text == expected)
-    })
 }
 
 fn wait_for_opened_document(
@@ -61,12 +39,7 @@ fn explorer_ctrl_single_selection_uses_single_target_semantics(cx: &mut TestAppC
     std::fs::write(project_root.join("b.txt"), "b\n").unwrap();
     let b = CanonicalPath::new(dunce::canonicalize(project_root.join("b.txt")).unwrap()).unwrap();
     let (root, mut window, _) = open_root(cx);
-    add_project(
-        &root,
-        &mut window,
-        PROJECT_A,
-        project_root.to_str().unwrap(),
-    );
+    add_project(&root, &mut window, PROJECT_A, &project_root);
     let explorer = open_explorer(&root, &mut window, cx);
     wait_explorer(&mut window);
 
@@ -125,12 +98,7 @@ fn explorer_select_all_with_single_visible_row_stays_single(cx: &mut TestAppCont
     let solo =
         CanonicalPath::new(dunce::canonicalize(project_root.join("solo.txt")).unwrap()).unwrap();
     let (root, mut window, _) = open_root(cx);
-    add_project(
-        &root,
-        &mut window,
-        PROJECT_A,
-        project_root.to_str().unwrap(),
-    );
+    add_project(&root, &mut window, PROJECT_A, &project_root);
     let explorer = open_explorer(&root, &mut window, cx);
     wait_explorer(&mut window);
 
@@ -162,12 +130,7 @@ fn explorer_multi_selection_invariants_and_keyboard_guards(cx: &mut TestAppConte
     let b = canonical(docs.join("b.txt"));
     let c = canonical(docs.join("c.txt"));
     let (root, mut window, _) = open_root(cx);
-    add_project(
-        &root,
-        &mut window,
-        PROJECT_A,
-        project_root.to_str().unwrap(),
-    );
+    add_project(&root, &mut window, PROJECT_A, &project_root);
     let explorer = open_explorer(&root, &mut window, cx);
     wait_explorer(&mut window);
     click_visible(&mut window, "explorer-row-docs");
@@ -411,12 +374,7 @@ fn explorer_busy_keyboard_actions_notify_and_do_nothing(cx: &mut TestAppContext)
     std::fs::create_dir_all(&project_root).unwrap();
     std::fs::write(project_root.join("a.txt"), "a\n").unwrap();
     let (root, mut window, _) = open_root(cx);
-    add_project(
-        &root,
-        &mut window,
-        PROJECT_A,
-        project_root.to_str().unwrap(),
-    );
+    add_project(&root, &mut window, PROJECT_A, &project_root);
     let explorer = open_explorer(&root, &mut window, cx);
     wait_explorer(&mut window);
     click_visible(&mut window, "explorer-row-a.txt");
@@ -486,12 +444,7 @@ fn explorer_pruned_multi_selection_syncs_current_row(cx: &mut TestAppContext) {
     let a = canonical(docs.join("a.txt"));
     let other = canonical(project_root.join("other.txt"));
     let (root, mut window, _) = open_root(cx);
-    add_project(
-        &root,
-        &mut window,
-        PROJECT_A,
-        project_root.to_str().unwrap(),
-    );
+    add_project(&root, &mut window, PROJECT_A, &project_root);
     let explorer = open_explorer(&root, &mut window, cx);
     wait_explorer(&mut window);
     click_visible(&mut window, "explorer-row-docs");
@@ -584,12 +537,7 @@ fn explorer_inline_create_in_subdirectory_clears_multi_selection_and_selects_dir
     std::fs::write(project_root.join("a.txt"), "a\n").unwrap();
     std::fs::write(project_root.join("b.txt"), "b\n").unwrap();
     let (root, mut window, _) = open_root(cx);
-    add_project(
-        &root,
-        &mut window,
-        PROJECT_A,
-        project_root.to_str().unwrap(),
-    );
+    add_project(&root, &mut window, PROJECT_A, &project_root);
     let explorer = open_explorer(&root, &mut window, cx);
     wait_explorer(&mut window);
 
@@ -618,10 +566,8 @@ fn explorer_inline_create_in_subdirectory_clears_multi_selection_and_selects_dir
     });
 
     let sub_canonical = CanonicalPath::new(dunce::canonicalize(&sub).unwrap()).unwrap();
-    window.update(|window, cx| {
-        explorer.update(cx, |view, cx| {
-            view.explorer_begin_inline_create(sub_canonical.clone(), false, window, cx);
-        });
+    entity_update(&mut window, &explorer, |view, window, cx| {
+        view.explorer_begin_inline_create(sub_canonical.clone(), false, window, cx);
     });
     draw_frame(&mut window);
     explorer.read_with(cx, |view, _| {

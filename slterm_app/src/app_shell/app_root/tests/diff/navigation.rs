@@ -2,7 +2,7 @@
 fn diff_uses_shared_document_from_commit(cx: &mut TestAppContext) {
     let (_temp, repository, binding) = super::gitshow::repository();
     let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, repository.to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_A, &repository);
     let file =
         CanonicalPath::new(dunce::canonicalize(repository.join("first.txt")).unwrap()).unwrap();
     super::documents::open_document(&root, &mut window, PROJECT_A, GROUP_A, file);
@@ -19,26 +19,8 @@ fn diff_uses_shared_document_from_commit(cx: &mut TestAppContext) {
             })
             .unwrap()
     });
-    let editor = root.read_with(cx, |root, cx| {
-        root.projects[&project_id(PROJECT_A)]
-            .read(cx)
-            .panels
-            .values()
-            .find_map(|panel| panel.editor().cloned())
-            .unwrap()
-    });
-    window.update(|window, cx| {
-        editor.update(cx, |view, cx| {
-            let length = view.input_text_for_test().len();
-            gpui::EntityInputHandler::replace_text_in_range(
-                view,
-                Some(0..length),
-                "shared draft\n",
-                window,
-                cx,
-            );
-        });
-    });
+    let editor = project_editor(&root, cx, PROJECT_A);
+    replace_editor_text(&editor, &mut window, "shared draft\n");
 
     let panel = open_diff(&root, &mut window, document, &binding, "first.txt");
     draw_frame(&mut window);
@@ -67,7 +49,7 @@ fn diff_change_navigation_cycles_through_latest_diff(cx: &mut TestAppContext) {
     super::gitshow::git(&repository, &["commit", "--quiet", "-m", "navigation"]);
     let binding = current_binding(&repository);
     let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, repository.to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_A, &repository);
     let file =
         CanonicalPath::new(dunce::canonicalize(repository.join("nav.txt")).unwrap()).unwrap();
     super::documents::open_document(&root, &mut window, PROJECT_A, GROUP_A, file);
@@ -86,18 +68,7 @@ fn diff_change_navigation_cycles_through_latest_diff(cx: &mut TestAppContext) {
             })
             .unwrap()
     });
-    window.update(|window, cx| {
-        editor.update(cx, |view, cx| {
-            let length = view.input_text_for_test().len();
-            gpui::EntityInputHandler::replace_text_in_range(
-                view,
-                Some(0..length),
-                "ONE\ntwo\nthree\nfour\nFIVE\n",
-                window,
-                cx,
-            );
-        });
-    });
+    replace_editor_text(&editor, &mut window, "ONE\ntwo\nthree\nfour\nFIVE\n");
     let panel = open_diff(&root, &mut window, document, &binding, "nav.txt");
     draw_frame(&mut window);
     draw_frame(&mut window);
@@ -132,7 +103,7 @@ fn diff_bom_matches_decoded_document(cx: &mut TestAppContext) {
     super::gitshow::git(&repository, &["commit", "--quiet", "-m", "bom"]);
     let binding = current_binding(&repository);
     let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, repository.to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_A, &repository);
     let file =
         CanonicalPath::new(dunce::canonicalize(repository.join("bom.txt")).unwrap()).unwrap();
     super::documents::open_document(&root, &mut window, PROJECT_A, GROUP_A, file);
@@ -164,7 +135,7 @@ fn diff_head_failure_still_reveals_requested_worktree_line(cx: &mut TestAppConte
     )
     .unwrap();
     let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, repository.to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_A, &repository);
     let file =
         CanonicalPath::new(dunce::canonicalize(repository.join("broken.txt")).unwrap()).unwrap();
     super::documents::open_document(&root, &mut window, PROJECT_A, GROUP_A, file);
@@ -190,13 +161,12 @@ fn diff_head_failure_still_reveals_requested_worktree_line(cx: &mut TestAppConte
 fn failed_diff_open_does_not_capture_binding(cx: &mut TestAppContext) {
     let (_temp, repository, first_binding) = super::gitshow::repository();
     let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, repository.to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_A, &repository);
     let file =
         CanonicalPath::new(dunce::canonicalize(repository.join("first.txt")).unwrap()).unwrap();
     super::documents::open_document(&root, &mut window, PROJECT_A, GROUP_A, file);
     let document = root.read_with(cx, |root, _| root.snapshot().documents().next().unwrap().0);
-    let rejected = window.update(|window, cx| {
-        root.update(cx, |root, cx| {
+    let rejected = root_update(&mut window, &root, |root, window, cx| {
             root.open_diff(
                 DiffOpenRequest {
                     project_id: project_id(PROJECT_A),
@@ -210,8 +180,7 @@ fn failed_diff_open_does_not_capture_binding(cx: &mut TestAppContext) {
                 window,
                 cx,
             )
-        })
-    });
+        });
     assert!(rejected.is_err());
 
     std::fs::write(repository.join("first.txt"), b"second head\n").unwrap();

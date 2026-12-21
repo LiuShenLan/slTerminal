@@ -49,7 +49,7 @@ fn commit_status_receipt_requires_matching_root_and_generation(cx: &mut TestAppC
     let (_temp, repository, _binding) = super::gitshow::repository();
     std::fs::write(repository.join("first.txt"), "changed\n").unwrap();
     let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, repository.to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_A, &repository);
     let commit = open_commit(&root, &mut window, cx);
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
     loop {
@@ -69,17 +69,15 @@ fn commit_status_receipt_requires_matching_root_and_generation(cx: &mut TestAppC
     let stale = status_snapshot_with_entry("stale.txt", 'M');
 
     // 代次失配：旧回执不得写入当前 rows。
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.finish_commit_status(
-                project,
-                root_path.clone(),
-                generation.wrapping_add(100),
-                Ok(stale.clone()),
-                window,
-                cx,
-            );
-        });
+    root_update(&mut window, &root, |root, window, cx| {
+        root.finish_commit_status(
+            project,
+            root_path.clone(),
+            generation.wrapping_add(100),
+            Ok(stale.clone()),
+            window,
+            cx,
+        );
     });
     draw_frame(&mut window);
     assert!(
@@ -89,17 +87,15 @@ fn commit_status_receipt_requires_matching_root_and_generation(cx: &mut TestAppC
     assert!(window.debug_bounds("commit-row-first.txt").is_some());
 
     // 根失配：即使项目与代次一致，旧根回执也不得写入。
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.finish_commit_status(
-                project,
-                other_root.clone(),
-                generation,
-                Ok(stale.clone()),
-                window,
-                cx,
-            );
-        });
+    root_update(&mut window, &root, |root, window, cx| {
+        root.finish_commit_status(
+            project,
+            other_root.clone(),
+            generation,
+            Ok(stale.clone()),
+            window,
+            cx,
+        );
     });
     draw_frame(&mut window);
     assert!(
@@ -112,17 +108,15 @@ fn commit_status_receipt_requires_matching_root_and_generation(cx: &mut TestAppC
     window.update(|_, cx| {
         commit.update(cx, |view, _| view.commit_defer_status(generation));
     });
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.finish_commit_status(
-                project,
-                other_root.clone(),
-                generation.wrapping_add(100),
-                Ok(stale.clone()),
-                window,
-                cx,
-            );
-        });
+    root_update(&mut window, &root, |root, window, cx| {
+        root.finish_commit_status(
+            project,
+            other_root.clone(),
+            generation.wrapping_add(100),
+            Ok(stale.clone()),
+            window,
+            cx,
+        );
     });
     wait_for_commit_status_idle(&root, &mut window, cx);
     draw_frame(&mut window);
@@ -136,11 +130,9 @@ fn commit_status_receipt_requires_matching_root_and_generation(cx: &mut TestAppC
     );
 
     // 清空并重建同一根：代次必须单调递增，不得复位为 1。
-    window.update(|window, cx| {
-        commit.update(cx, |view, cx| {
-            view.clear_commit_root(cx);
-            view.sync_commit_root(project, root_path.clone(), window, cx);
-        });
+    entity_update(&mut window, &commit, |view, window, cx| {
+        view.clear_commit_root(cx);
+        view.sync_commit_root(project, root_path.clone(), window, cx);
     });
     let next_generation =
         commit.read_with(cx, |view, _| view.commit_generation_for_refresh().unwrap());
@@ -160,7 +152,7 @@ fn commit_write_refresh_bypasses_previous_status_cache(cx: &mut TestAppContext) 
     let file = repository.join("first.txt");
     std::fs::write(&file, "changed\n").unwrap();
     let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, repository.to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_A, &repository);
     let commit = open_commit(&root, &mut window, cx);
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
     loop {
@@ -175,8 +167,8 @@ fn commit_write_refresh_bypasses_previous_status_cache(cx: &mut TestAppContext) 
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
     let canonical = CanonicalPath::new(dunce::canonicalize(&file).unwrap()).unwrap();
-    window.update(|window, cx| {
-        commit.update(cx, |view, cx| view.commit_rollback(&canonical, window, cx));
+    entity_update(&mut window, &commit, |view, window, cx| {
+        view.commit_rollback(&canonical, window, cx)
     });
     click_commit_confirmation(&mut window, "commit-confirm-execute");
     loop {
@@ -222,7 +214,7 @@ fn commit_sibling_rows_disable_actions_with_typed_reason(cx: &mut TestAppContext
     let outside =
         CanonicalPath::new(dunce::canonicalize(repository.join("first.txt")).unwrap()).unwrap();
     let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, project.to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_A, &project);
     let commit = open_commit(&root, &mut window, cx);
     wait_for_commit_status_idle(&root, &mut window, cx);
     draw_frame(&mut window);
@@ -260,8 +252,8 @@ fn commit_sibling_rows_disable_actions_with_typed_reason(cx: &mut TestAppContext
         );
     }
     clear_commit_notices(&root, cx);
-    window.update(|window, cx| {
-        commit.update(cx, |view, cx| view.commit_delete_row(&outside, window, cx));
+    entity_update(&mut window, &commit, |view, window, cx| {
+        view.commit_delete_row(&outside, window, cx)
     });
     draw_frame(&mut window);
     assert!(window.debug_bounds("commit-confirm-dialog").is_none());
@@ -281,13 +273,13 @@ fn commit_rollback_background_failure_notifies(cx: &mut TestAppContext) {
     std::fs::write(&file, "changed\n").unwrap();
     let canonical = CanonicalPath::new(dunce::canonicalize(&file).unwrap()).unwrap();
     let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, repository.to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_A, &repository);
     let commit = open_commit(&root, &mut window, cx);
     wait_for_commit_status_idle(&root, &mut window, cx);
     draw_frame(&mut window);
     clear_commit_notices(&root, cx);
-    window.update(|window, cx| {
-        commit.update(cx, |view, cx| view.commit_rollback(&canonical, window, cx));
+    entity_update(&mut window, &commit, |view, window, cx| {
+        view.commit_rollback(&canonical, window, cx)
     });
     draw_frame(&mut window);
     assert!(window.debug_bounds("commit-confirm-execute").is_some());
@@ -321,15 +313,13 @@ fn commit_delete_background_failure_notifies(cx: &mut TestAppContext) {
     std::fs::write(&file, "loose\n").unwrap();
     let canonical = CanonicalPath::new(dunce::canonicalize(&file).unwrap()).unwrap();
     let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, repository.to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_A, &repository);
     let commit = open_commit(&root, &mut window, cx);
     wait_for_commit_status_idle(&root, &mut window, cx);
     draw_frame(&mut window);
     clear_commit_notices(&root, cx);
-    window.update(|window, cx| {
-        commit.update(cx, |view, cx| {
-            view.commit_delete_row(&canonical, window, cx)
-        });
+    entity_update(&mut window, &commit, |view, window, cx| {
+        view.commit_delete_row(&canonical, window, cx)
     });
     draw_frame(&mut window);
     assert!(window.debug_bounds("commit-confirm-execute").is_some());
@@ -374,14 +364,12 @@ fn commit_staged_added_delete_failure_preserves_index(cx: &mut TestAppContext) {
             ),
         );
     });
-    add_project(&root, &mut window, PROJECT_A, repository.to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_A, &repository);
     let commit = open_commit(&root, &mut window, cx);
     wait_for_commit_status_idle(&root, &mut window, cx);
     draw_frame(&mut window);
-    window.update(|window, cx| {
-        commit.update(cx, |view, cx| {
-            view.commit_delete_row(&canonical, window, cx)
-        });
+    entity_update(&mut window, &commit, |view, window, cx| {
+        view.commit_delete_row(&canonical, window, cx)
     });
     click_commit_confirmation(&mut window, "commit-confirm-execute");
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);

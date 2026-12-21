@@ -9,27 +9,22 @@ fn execute_project(
     project: &str,
     parameters: CommandParameters,
 ) -> Result<CommandOutcome, AppRootError> {
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.execute_command(
-                id,
-                CommandSource::Application,
-                CommandTarget::Project(project_id(project)),
-                Some(parameters),
-                window,
-                cx,
-            )
-        })
+    root_update(window, root, |root, window, cx| {
+        root.execute_command(
+            id,
+            CommandSource::Application,
+            CommandTarget::Project(project_id(project)),
+            Some(parameters),
+            window,
+            cx,
+        )
     })
 }
 
 #[gpui::test]
 fn project_rename_and_reorder_preserve_identity_layout_and_instances(cx: &mut TestAppContext) {
-    let temp = tempfile::tempdir().unwrap();
-    let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
-    let writer = WorkspaceWriter::start(paths.clone()).unwrap();
-    let persistence = AppRootPersistence::load(&paths, Some(writer.client()));
-    let (root, mut window, _) = open_root_with_persistence(cx, persistence);
+    let (_temp, paths) = temp_paths();
+    let (root, mut window, _, writer) = open_root_with_writer(cx, &paths);
     for (project, root_path) in [
         (PROJECT_A, "D:/work/a"),
         (PROJECT_B, "D:/work/b"),
@@ -152,19 +147,17 @@ fn project_rename_and_reorder_preserve_identity_layout_and_instances(cx: &mut Te
     );
     root.read_with(cx, |root, _| assert_eq!(root.snapshot(), &before_invalid));
 
-    let wrong_target = window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.execute_command(
-                CommandId::RenameProject,
-                CommandSource::Application,
-                CommandTarget::SideView(SideViewId::Nav),
-                Some(CommandParameters::RenameProject {
-                    name: "wrong-target".to_owned(),
-                }),
-                window,
-                cx,
-            )
-        })
+    let wrong_target = root_update(&mut window, &root, |root, window, cx| {
+        root.execute_command(
+            CommandId::RenameProject,
+            CommandSource::Application,
+            CommandTarget::SideView(SideViewId::Nav),
+            Some(CommandParameters::RenameProject {
+                name: "wrong-target".to_owned(),
+            }),
+            window,
+            cx,
+        )
     });
     assert!(matches!(
         wrong_target,

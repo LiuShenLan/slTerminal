@@ -24,6 +24,20 @@ fn open_hooks_page(root: &Entity<AppRoot>, window: &mut VisualTestContext) {
     draw_frame(window);
 }
 
+fn open_hooks_fixture(
+    cx: &mut TestAppContext,
+    project: &std::path::Path,
+    claude_dir: std::path::PathBuf,
+) -> (Entity<AppRoot>, VisualTestContext) {
+    let (root, mut window, _state) = open_root(cx);
+    root.update(cx, |root, _| {
+        root.replace_hooks_claude_dir_for_test(claude_dir)
+    });
+    add_project(&root, &mut window, PROJECT_A, project);
+    open_hooks_page(&root, &mut window);
+    (root, window)
+}
+
 fn user_hooks_key(root: &Entity<AppRoot>, cx: &TestAppContext) -> HooksDraftKey {
     let panel = settings_panel(root, cx, project_id(PROJECT_A)).expect("设置面板必须存在");
     HooksDraftKey {
@@ -59,20 +73,18 @@ fn focus_form_field(
 ) {
     let view = settings_view(root, cx);
     let selector = selector.to_owned();
-    window.update(|window, cx| {
-        view.update(cx, |view, cx| {
-            assert!(
-                view.focus_form_input_for_test(&selector, window, cx),
-                "表单输入 {selector} 必须存在"
-            );
-        });
+    entity_update(window, &view, |view, window, cx| {
+        assert!(
+            view.focus_form_input_for_test(&selector, window, cx),
+            "表单输入 {selector} 必须存在"
+        );
     });
 }
 
 fn focus_json_editor(root: &Entity<AppRoot>, window: &mut VisualTestContext, cx: &TestAppContext) {
     let view = settings_view(root, cx);
-    window.update(|window, cx| {
-        view.update(cx, |view, cx| view.focus_hooks_input_for_test(window, cx));
+    entity_update(window, &view, |view, window, cx| {
+        view.focus_hooks_input_for_test(window, cx)
     });
 }
 
@@ -100,12 +112,7 @@ fn hooks_page_json_and_form_share_draft_and_event_tree(cx: &mut TestAppContext) 
     let project_dir = temp.path().join("project");
     std::fs::create_dir_all(&project_dir).unwrap();
 
-    let (root, mut window, _state) = open_root(cx);
-    root.update(cx, |root, _| {
-        root.replace_hooks_claude_dir_for_test(claude_dir)
-    });
-    add_project(&root, &mut window, PROJECT_A, project_dir.to_str().unwrap());
-    open_hooks_page(&root, &mut window);
+    let (root, mut window) = open_hooks_fixture(cx, &project_dir, claude_dir);
 
     let key = user_hooks_key(&root, cx);
     let before = root.read_with(cx, |root, _| {
@@ -239,12 +246,7 @@ fn hooks_page_form_renders_type_specific_fields(cx: &mut TestAppContext) {
     let project_dir = temp.path().join("project");
     std::fs::create_dir_all(&project_dir).unwrap();
 
-    let (root, mut window, _state) = open_root(cx);
-    root.update(cx, |root, _| {
-        root.replace_hooks_claude_dir_for_test(claude_dir)
-    });
-    add_project(&root, &mut window, PROJECT_A, project_dir.to_str().unwrap());
-    open_hooks_page(&root, &mut window);
+    let (_root, mut window) = open_hooks_fixture(cx, &project_dir, claude_dir);
     switch_to_form(&mut window);
 
     for selector in [
@@ -292,12 +294,7 @@ fn hooks_page_form_save_updates_json_and_file(cx: &mut TestAppContext) {
     let project_dir = temp.path().join("project");
     std::fs::create_dir_all(&project_dir).unwrap();
 
-    let (root, mut window, _state) = open_root(cx);
-    root.update(cx, |root, _| {
-        root.replace_hooks_claude_dir_for_test(claude_dir.clone())
-    });
-    add_project(&root, &mut window, PROJECT_A, project_dir.to_str().unwrap());
-    open_hooks_page(&root, &mut window);
+    let (root, mut window) = open_hooks_fixture(cx, &project_dir, claude_dir.clone());
     switch_to_form(&mut window);
 
     click_selector(&mut window, "settings-hooks-field-Stop-0-0-command-input");
@@ -388,12 +385,7 @@ fn hooks_page_form_reports_invalid_field_inline(cx: &mut TestAppContext) {
     let project_dir = temp.path().join("project");
     std::fs::create_dir_all(&project_dir).unwrap();
 
-    let (root, mut window, _state) = open_root(cx);
-    root.update(cx, |root, _| {
-        root.replace_hooks_claude_dir_for_test(claude_dir)
-    });
-    add_project(&root, &mut window, PROJECT_A, project_dir.to_str().unwrap());
-    open_hooks_page(&root, &mut window);
+    let (root, mut window) = open_hooks_fixture(cx, &project_dir, claude_dir);
     switch_to_form(&mut window);
     let key = user_hooks_key(&root, cx);
     let before = root.read_with(cx, |root, _| {
@@ -457,12 +449,7 @@ fn hooks_page_shows_complete_diagnostics_and_disables_form(cx: &mut TestAppConte
     let project_dir = temp.path().join("project");
     std::fs::create_dir_all(&project_dir).unwrap();
 
-    let (root, mut window, _state) = open_root(cx);
-    root.update(cx, |root, _| {
-        root.replace_hooks_claude_dir_for_test(claude_dir.clone())
-    });
-    add_project(&root, &mut window, PROJECT_A, project_dir.to_str().unwrap());
-    open_hooks_page(&root, &mut window);
+    let (root, mut window) = open_hooks_fixture(cx, &project_dir, claude_dir.clone());
 
     let key = user_hooks_key(&root, cx);
     root.read_with(cx, |root, _| {
@@ -570,12 +557,7 @@ fn hooks_page_duplicate_json_diagnostic_keeps_gui_disabled(cx: &mut TestAppConte
     let project_dir = temp.path().join("project");
     std::fs::create_dir_all(&project_dir).unwrap();
 
-    let (root, mut window, _state) = open_root(cx);
-    root.update(cx, |root, _| {
-        root.replace_hooks_claude_dir_for_test(claude_dir)
-    });
-    add_project(&root, &mut window, PROJECT_A, project_dir.to_str().unwrap());
-    open_hooks_page(&root, &mut window);
+    let (root, mut window) = open_hooks_fixture(cx, &project_dir, claude_dir);
 
     click_selector(&mut window, "settings-hooks-editor");
     focus_json_editor(&root, &mut window, cx);
@@ -614,12 +596,7 @@ fn hooks_page_form_preserves_missing_root(cx: &mut TestAppContext) {
     let project_dir = temp.path().join("project");
     std::fs::create_dir_all(&project_dir).unwrap();
 
-    let (root, mut window, _state) = open_root(cx);
-    root.update(cx, |root, _| {
-        root.replace_hooks_claude_dir_for_test(missing.clone())
-    });
-    add_project(&root, &mut window, PROJECT_A, project_dir.to_str().unwrap());
-    open_hooks_page(&root, &mut window);
+    let (root, mut window) = open_hooks_fixture(cx, &project_dir, missing.clone());
     assert!(
         window.debug_bounds("settings-hooks-error").is_some(),
         "缺失配置目录必须给出可见错误"
@@ -651,12 +628,7 @@ fn hooks_page_form_adds_complete_handler_and_rejects_missing_required(cx: &mut T
     let project_dir = temp.path().join("project");
     std::fs::create_dir_all(&project_dir).unwrap();
 
-    let (root, mut window, _state) = open_root(cx);
-    root.update(cx, |root, _| {
-        root.replace_hooks_claude_dir_for_test(claude_dir)
-    });
-    add_project(&root, &mut window, PROJECT_A, project_dir.to_str().unwrap());
-    open_hooks_page(&root, &mut window);
+    let (root, mut window) = open_hooks_fixture(cx, &project_dir, claude_dir);
     switch_to_form(&mut window);
 
     click_selector(&mut window, "settings-hooks-add-event-Stop");
@@ -736,12 +708,7 @@ fn hooks_page_form_keeps_managed_groups_read_only(cx: &mut TestAppContext) {
     let project_dir = temp.path().join("project");
     std::fs::create_dir_all(&project_dir).unwrap();
 
-    let (root, mut window, _state) = open_root(cx);
-    root.update(cx, |root, _| {
-        root.replace_hooks_claude_dir_for_test(claude_dir)
-    });
-    add_project(&root, &mut window, PROJECT_A, project_dir.to_str().unwrap());
-    open_hooks_page(&root, &mut window);
+    let (_root, mut window) = open_hooks_fixture(cx, &project_dir, claude_dir);
     assert!(
         window.debug_bounds("settings-hooks-owned").is_some(),
         "托管只读摘要必须保留"
@@ -795,7 +762,7 @@ fn hooks_page_loads_saves_external_guard_and_discards(cx: &mut TestAppContext) {
     root.update(cx, |root, _| {
         root.replace_hooks_claude_dir_for_test(claude_dir)
     });
-    add_project(&root, &mut window, PROJECT_A, project_dir.to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_A, &project_dir);
     focus_workspace(&root, &mut window);
     open_settings(&mut window);
     draw_frame(&mut window);
@@ -930,14 +897,12 @@ fn hooks_page_loads_saves_external_guard_and_discards(cx: &mut TestAppContext) {
         root.update_hooks_draft_text(key, r#"{"Stop":[]}"#, cx)
     });
     std::fs::write(&project_settings, br#"{"keep":false,"hooks":{}}"#).unwrap();
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.fs_watch
-                .as_ref()
-                .expect("fs watcher")
-                .inject_file_event_for_test(project_settings.clone());
-            root.poll_fs_watch(window, cx);
-        });
+    root_update(&mut window, &root, |root, window, cx| {
+        root.fs_watch
+            .as_ref()
+            .expect("fs watcher")
+            .inject_file_event_for_test(project_settings.clone());
+        root.poll_fs_watch(window, cx);
     });
     window.run_until_parked();
     draw_frame(&mut window);
@@ -1039,14 +1004,12 @@ fn hooks_page_loads_saves_external_guard_and_discards(cx: &mut TestAppContext) {
         br#"{"keep":true,"hooks":{"Stop":[{"hooks":[{"type":"command","command":"echo reload"}]}]}}"#,
     )
     .unwrap();
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.fs_watch
-                .as_ref()
-                .expect("fs watcher")
-                .inject_file_event_for_test(project_settings.clone());
-            root.poll_fs_watch(window, cx);
-        });
+    root_update(&mut window, &root, |root, window, cx| {
+        root.fs_watch
+            .as_ref()
+            .expect("fs watcher")
+            .inject_file_event_for_test(project_settings.clone());
+        root.poll_fs_watch(window, cx);
     });
     window.run_until_parked();
     draw_frame(&mut window);
@@ -1086,7 +1049,7 @@ fn closing_settings_panel_releases_hooks_drafts(cx: &mut TestAppContext) {
     root.update(cx, |root, _| {
         root.replace_hooks_claude_dir_for_test(claude_dir)
     });
-    add_project(&root, &mut window, PROJECT_A, project_dir.to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_A, &project_dir);
     focus_workspace(&root, &mut window);
     open_settings(&mut window);
     draw_frame(&mut window);
@@ -1107,19 +1070,17 @@ fn closing_settings_panel_releases_hooks_drafts(cx: &mut TestAppContext) {
         );
     });
 
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.close_view_from_request(
-                ViewKey::Settings {
-                    project_id: project_id(PROJECT_A),
-                },
-                BTreeMap::new(),
-                false,
-                window,
-                cx,
-            )
-            .expect("设置面板必须可关闭");
-        });
+    root_update(&mut window, &root, |root, window, cx| {
+        root.close_view_from_request(
+            ViewKey::Settings {
+                project_id: project_id(PROJECT_A),
+            },
+            BTreeMap::new(),
+            false,
+            window,
+            cx,
+        )
+        .expect("设置面板必须可关闭");
     });
     let deadline = Instant::now() + std::time::Duration::from_secs(10);
     while settings_panel(&root, cx, project_id(PROJECT_A)).is_some() {
@@ -1154,12 +1115,7 @@ fn hooks_event_nodes_collapse_and_expand(cx: &mut TestAppContext) {
     let project_dir = temp.path().join("project");
     std::fs::create_dir_all(&project_dir).unwrap();
 
-    let (root, mut window, _state) = open_root(cx);
-    root.update(cx, |root, _| {
-        root.replace_hooks_claude_dir_for_test(claude_dir)
-    });
-    add_project(&root, &mut window, PROJECT_A, project_dir.to_str().unwrap());
-    open_hooks_page(&root, &mut window);
+    let (_root, mut window) = open_hooks_fixture(cx, &project_dir, claude_dir);
     switch_to_form(&mut window);
     assert!(
         window
@@ -1204,12 +1160,7 @@ fn application_close_discard_clears_hooks_only_after_acceptance(cx: &mut TestApp
     );
     let project_dir = temp.path().join("project");
     std::fs::create_dir_all(&project_dir).unwrap();
-    let (root, mut window, _state) = open_root(cx);
-    root.update(cx, |root, _| {
-        root.replace_hooks_claude_dir_for_test(claude_dir)
-    });
-    add_project(&root, &mut window, PROJECT_A, project_dir.to_str().unwrap());
-    open_hooks_page(&root, &mut window);
+    let (root, mut window) = open_hooks_fixture(cx, &project_dir, claude_dir);
     switch_to_form(&mut window);
     click_selector(&mut window, "settings-hooks-field-Stop-0-0-command-input");
     focus_form_field(
@@ -1232,11 +1183,9 @@ fn application_close_discard_clears_hooks_only_after_acceptance(cx: &mut TestApp
     draw_frame(&mut window);
     assert!(root.read_with(cx, |root, _| root.close_decision.is_some()));
 
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.resolve_close_decision(CloseDecisionChoice::Discard, window, cx)
-                .unwrap();
-        });
+    root_update(&mut window, &root, |root, window, cx| {
+        root.resolve_close_decision(CloseDecisionChoice::Discard, window, cx)
+            .unwrap();
     });
     assert!(
         root.read_with(cx, |root, _| root.hook_drafts.get(key).is_none()),
@@ -1259,15 +1208,11 @@ fn deferred_application_close_keeps_hooks_draft(cx: &mut TestAppContext) {
     let project_dir = temp.path().join("project");
     std::fs::create_dir_all(&project_dir).unwrap();
     let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
-    let (events, _event_rx) = std::sync::mpsc::sync_channel(64);
-    let runtime = WorkspaceWriterRuntime::start_at(&paths, events).unwrap();
-    let persistence =
-        AppRootPersistence::load_with_previous_run(&paths, Some(runtime.client()), None);
-    let (root, mut window, _state) = open_root_with_persistence(cx, persistence);
+    let (root, mut window, _state, runtime) = load_persistent_root(cx, &paths);
     root.update(cx, |root, _| {
         root.replace_hooks_claude_dir_for_test(claude_dir)
     });
-    add_project(&root, &mut window, PROJECT_A, project_dir.to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_A, &project_dir);
     open_hooks_page(&root, &mut window);
     switch_to_form(&mut window);
     click_selector(&mut window, "settings-hooks-field-Stop-0-0-command-input");
@@ -1295,11 +1240,9 @@ fn deferred_application_close_keeps_hooks_draft(cx: &mut TestAppContext) {
         window.update(|window, cx| root.update(cx, |root, cx| root.request_close(window, cx)));
     assert!(matches!(closed, CloseRequestResult::Rejected(_)));
     draw_frame(&mut window);
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.resolve_close_decision(CloseDecisionChoice::Discard, window, cx)
-                .unwrap();
-        });
+    root_update(&mut window, &root, |root, window, cx| {
+        root.resolve_close_decision(CloseDecisionChoice::Discard, window, cx)
+            .unwrap();
     });
     root.read_with(cx, |root, _| {
         assert!(root.pending_application_close.is_some(), "关闭必须延后");
@@ -1325,12 +1268,7 @@ fn hooks_forget_cancels_same_key_tasks_and_allows_reload(cx: &mut TestAppContext
     );
     let project_dir = temp.path().join("project");
     std::fs::create_dir_all(&project_dir).unwrap();
-    let (root, mut window, _state) = open_root(cx);
-    root.update(cx, |root, _| {
-        root.replace_hooks_claude_dir_for_test(claude_dir)
-    });
-    add_project(&root, &mut window, PROJECT_A, project_dir.to_str().unwrap());
-    open_hooks_page(&root, &mut window);
+    let (root, window) = open_hooks_fixture(cx, &project_dir, claude_dir);
     let key = user_hooks_key(&root, cx);
     root.read_with(cx, |root, _| {
         assert!(root.hooks_editor_has_document_for_test(key));
@@ -1409,7 +1347,7 @@ fn hooks_relocation_rebinds_documents_to_new_root_and_reloads(cx: &mut TestAppCo
     root.update(cx, |root, _| {
         root.replace_hooks_claude_dir_for_test(claude_dir)
     });
-    add_project(&root, &mut window, PROJECT_A, old_root.to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_A, &old_root);
     open_hooks_page(&root, &mut window);
     click_selector(&mut window, "settings-hooks-layer-project");
     window.run_until_parked();
@@ -1465,12 +1403,7 @@ fn hooks_unavailable_root_clears_after_root_restored_and_reloaded(cx: &mut TestA
     write_claude_settings(&claude_dir, r#"{"hooks":{}}"#);
     let project_dir = temp.path().join("project");
     std::fs::create_dir_all(&project_dir).unwrap();
-    let (root, mut window, _state) = open_root(cx);
-    root.update(cx, |root, _| {
-        root.replace_hooks_claude_dir_for_test(claude_dir)
-    });
-    add_project(&root, &mut window, PROJECT_A, project_dir.to_str().unwrap());
-    open_hooks_page(&root, &mut window);
+    let (root, mut window) = open_hooks_fixture(cx, &project_dir, claude_dir);
     let panel = settings_panel(&root, cx, project_id(PROJECT_A)).expect("设置面板必须存在");
     let key = HooksDraftKey {
         owner: HooksDraftOwner::Panel(panel),
@@ -1514,12 +1447,7 @@ fn hooks_save_registration_failure_is_visible_and_saving_disables_button(cx: &mu
     write_claude_settings(&claude_dir, r#"{"hooks":{}}"#);
     let project_dir = temp.path().join("project");
     std::fs::create_dir_all(&project_dir).unwrap();
-    let (root, mut window, _state) = open_root(cx);
-    root.update(cx, |root, _| {
-        root.replace_hooks_claude_dir_for_test(claude_dir.clone())
-    });
-    add_project(&root, &mut window, PROJECT_A, project_dir.to_str().unwrap());
-    open_hooks_page(&root, &mut window);
+    let (root, mut window) = open_hooks_fixture(cx, &project_dir, claude_dir.clone());
     let key = user_hooks_key(&root, cx);
     let dirty = r#"{"Stop":[{"hooks":[{"type":"command","command":"echo saved"}]}]}"#;
     root.update(cx, |root, cx| root.update_hooks_draft_text(key, dirty, cx));
@@ -1593,12 +1521,7 @@ fn hooks_pending_handler_clears_when_switching_editor_mode(cx: &mut TestAppConte
     write_claude_settings(&claude_dir, r#"{"hooks":{}}"#);
     let project_dir = temp.path().join("project");
     std::fs::create_dir_all(&project_dir).unwrap();
-    let (root, mut window, _state) = open_root(cx);
-    root.update(cx, |root, _| {
-        root.replace_hooks_claude_dir_for_test(claude_dir)
-    });
-    add_project(&root, &mut window, PROJECT_A, project_dir.to_str().unwrap());
-    open_hooks_page(&root, &mut window);
+    let (_root, mut window) = open_hooks_fixture(cx, &project_dir, claude_dir);
     switch_to_form(&mut window);
     click_selector(&mut window, "settings-hooks-add-event-Stop");
     click_selector(&mut window, "settings-hooks-add-group-Stop");
@@ -1629,12 +1552,7 @@ fn discard_all_hooks_drafts_cancels_inflight_and_blocks_late_resurrection(cx: &m
     write_claude_settings(&claude_dir, r#"{"hooks":{"Stop":[]}}"#);
     let project_dir = temp.path().join("project");
     std::fs::create_dir_all(&project_dir).unwrap();
-    let (root, mut window, _state) = open_root(cx);
-    root.update(cx, |root, _| {
-        root.replace_hooks_claude_dir_for_test(claude_dir)
-    });
-    add_project(&root, &mut window, PROJECT_A, project_dir.to_str().unwrap());
-    open_hooks_page(&root, &mut window);
+    let (root, mut window) = open_hooks_fixture(cx, &project_dir, claude_dir);
     let key = user_hooks_key(&root, cx);
     root.update(cx, |root, cx| {
         root.hook_drafts.discard(key);

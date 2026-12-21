@@ -41,7 +41,7 @@ fn hidden_markdown_defers_shared_edits_until_visible(cx: &mut TestAppContext) {
     let markdown_file = CanonicalPath::new(dunce::canonicalize(&markdown_file).unwrap()).unwrap();
     let other_file = CanonicalPath::new(dunce::canonicalize(&other_file).unwrap()).unwrap();
     let (root, mut window, _state) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, root_dir.to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_A, &root_dir);
     open_document(&root, &mut window, PROJECT_A, GROUP_A, markdown_file);
     draw_frame(&mut window);
     let view = markdown_view(&root, cx, project_id(PROJECT_A));
@@ -58,18 +58,16 @@ fn hidden_markdown_defers_shared_edits_until_visible(cx: &mut TestAppContext) {
     draw_frame(&mut window);
     let revision_before = view.read_with(cx, |view, _| view.revision_for_test());
     let source = view.read_with(cx, |view, _| view.source_for_test());
-    window.update(|window, cx| {
-        source.update(cx, |source, cx| {
-            let length = source.input_text_for_test().len();
-            gpui::EntityInputHandler::replace_text_in_range(
-                source,
-                Some(0..length),
-                "# after
+    entity_update(&mut window, &source, |source, window, cx| {
+        let length = source.input_text_for_test().len();
+        gpui::EntityInputHandler::replace_text_in_range(
+            source,
+            Some(0..length),
+            "# after
 ",
-                window,
-                cx,
-            );
-        });
+            window,
+            cx,
+        );
     });
     draw_frame(&mut window);
     assert_eq!(
@@ -84,11 +82,9 @@ fn hidden_markdown_defers_shared_edits_until_visible(cx: &mut TestAppContext) {
         "非激活 Markdown 保持最后可见正文"
     );
 
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.activate_view(markdown_key.clone(), window, cx)
-                .expect("激活 Markdown 面板必须成功")
-        });
+    root_update(&mut window, &root, |root, window, cx| {
+        root.activate_view(markdown_key.clone(), window, cx)
+            .expect("激活 Markdown 面板必须成功")
     });
     draw_frame(&mut window);
     assert_ne!(

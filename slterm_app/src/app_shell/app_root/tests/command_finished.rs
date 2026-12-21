@@ -21,15 +21,13 @@ fn emit_completion(
         duration,
         program: Some(program.to_owned()),
     };
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.on_terminal_event(
-                panel,
-                &TerminalViewEvent::CommandFinished(completion.clone()),
-                window,
-                cx,
-            );
-        });
+    root_update(window, root, |root, window, cx| {
+        root.on_terminal_event(
+            panel,
+            &TerminalViewEvent::CommandFinished(completion.clone()),
+            window,
+            cx,
+        );
     });
 }
 

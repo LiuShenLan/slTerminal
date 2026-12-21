@@ -9,15 +9,13 @@ fn application_directory_project_notice_opens_and_keep_preserves_project(cx: &mu
     let release = temp.path().join("target/release");
     std::fs::create_dir_all(&release).unwrap();
     let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, release.to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_A, &release);
     let release = dunce::canonicalize(&release).unwrap();
 
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.open_build_directory_notice_at(&release, window, cx)
-        })
-        .unwrap();
-    });
+    root_update(&mut window, &root, |root, window, cx| {
+        root.open_build_directory_notice_at(&release, window, cx)
+    })
+    .unwrap();
     draw_frame(&mut window);
 
     assert!(window.debug_bounds("build-directory-notice").is_some());
@@ -47,15 +45,13 @@ fn application_directory_project_notice_remove_uses_project_close_chain(cx: &mut
     let persistence =
         AppRootPersistence::load_with_previous_run(&paths, Some(_runtime.client()), None);
     let (root, mut window, _) = open_root_with_persistence(cx, persistence);
-    add_project(&root, &mut window, PROJECT_A, release.to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_A, &release);
     let release = dunce::canonicalize(&release).unwrap();
 
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.open_build_directory_notice_at(&release, window, cx)
-        })
-        .unwrap();
-    });
+    root_update(&mut window, &root, |root, window, cx| {
+        root.open_build_directory_notice_at(&release, window, cx)
+    })
+    .unwrap();
     draw_frame(&mut window);
     let remove = window
         .debug_bounds("build-directory-remove")

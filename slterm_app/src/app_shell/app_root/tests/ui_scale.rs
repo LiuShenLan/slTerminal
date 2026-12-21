@@ -168,17 +168,15 @@ fn execute_zoom(
     window: &mut VisualTestContext,
     id: CommandId,
 ) -> Result<CommandOutcome, AppRootError> {
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.execute_command(
-                id,
-                CommandSource::Application,
-                CommandTarget::Focused,
-                None,
-                window,
-                cx,
-            )
-        })
+    root_update(window, root, |root, window, cx| {
+        root.execute_command(
+            id,
+            CommandSource::Application,
+            CommandTarget::Focused,
+            None,
+            window,
+            cx,
+        )
     })
 }
 
@@ -281,17 +279,15 @@ fn split_validation_uses_the_scaled_minimum_group_size(cx: &mut TestAppContext) 
     open_generated_project(&root, &mut window, "D:/work/split");
     new_generated_terminal(&root, &mut window);
     crate::app_shell::ui_scale::set_ui_scale(1.5);
-    let result = window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.split_terminal_from_request(
-                slterm_split::SplitDirection::LeftRight,
-                0.5,
-                slterm_workspace::LogicalSize::new(300.0, 400.0),
-                path("C:/Program Files/PowerShell/7/pwsh.exe"),
-                window,
-                cx,
-            )
-        })
+    let result = root_update(&mut window, &root, |root, window, cx| {
+        root.split_terminal_from_request(
+            slterm_split::SplitDirection::LeftRight,
+            0.5,
+            slterm_workspace::LogicalSize::new(300.0, 400.0),
+            path("C:/Program Files/PowerShell/7/pwsh.exe"),
+            window,
+            cx,
+        )
     });
     assert!(
         matches!(
@@ -314,10 +310,8 @@ fn sidebar_width_adjustment_stays_in_logical_units(cx: &mut TestAppContext) {
     crate::app_shell::ui_scale::set_ui_scale(1.5);
     draw_frame(&mut window);
     let before = root.read_with(cx, |root, _| root.side_views.state().width());
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.adjust_sidebar_width(10.0, window, cx).unwrap();
-        });
+    root_update(&mut window, &root, |root, window, cx| {
+        root.adjust_sidebar_width(10.0, window, cx).unwrap();
     });
     root.read_with(cx, |root, _| {
         assert_eq!(root.side_views.state().width(), before + 10);

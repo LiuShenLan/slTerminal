@@ -9,8 +9,7 @@ fn diff_restore_uses_authorization_placeholder(cx: &mut TestAppContext) {
     );
     persist_diff_layout(&paths, &repository, document, location, &binding);
 
-    let persistence = AppRootPersistence::load(&paths, None);
-    let (root, mut window, _) = open_root_with_persistence(cx, persistence);
+    let (root, mut window, _) = open_persisted_root(cx, &paths);
     draw_frame(&mut window);
 
     assert!(root.read_with(cx, |root, _| root.documents.session(document).is_none()));
@@ -31,8 +30,7 @@ fn diff_authorization_placeholder_reauthorizes_into_real_views(cx: &mut TestAppC
     let document = DocumentId::from_str("018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0e2a").unwrap();
     persist_diff_layout(&paths, &repository, document, location, &binding);
 
-    let persistence = AppRootPersistence::load(&paths, None);
-    let (root, mut window, _) = open_root_with_persistence(cx, persistence);
+    let (root, mut window, _) = open_persisted_root(cx, &paths);
     draw_frame(&mut window);
 
     // 布局同时含 Editor 与 Diff 两个占位；两个按钮共用重授权入口。
@@ -95,8 +93,7 @@ fn diff_restore_uses_replaced_placeholder(cx: &mut TestAppContext) {
     let document = DocumentId::from_str("018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0e2a").unwrap();
     persist_diff_layout(&paths, &repository, document, location, &binding);
 
-    let persistence = AppRootPersistence::load(&paths, None);
-    let (root, mut window, _) = open_root_with_persistence(cx, persistence);
+    let (root, mut window, _) = open_persisted_root(cx, &paths);
     draw_frame(&mut window);
 
     assert!(root.read_with(cx, |root, _| root.documents.session(document).is_none()));
@@ -120,8 +117,7 @@ fn diff_restore_uses_paged_placeholder(cx: &mut TestAppContext) {
     let document = DocumentId::from_str("018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0e2a").unwrap();
     persist_diff_layout(&paths, &repository, document, location, &binding);
 
-    let persistence = AppRootPersistence::load(&paths, None);
-    let (root, mut window, _) = open_root_with_persistence(cx, persistence);
+    let (root, mut window, _) = open_persisted_root(cx, &paths);
     draw_frame(&mut window);
 
     assert!(root.read_with(cx, |root, _| {
@@ -134,12 +130,8 @@ fn diff_restore_uses_paged_placeholder(cx: &mut TestAppContext) {
 fn diff_view_state_restore_clears_transients(cx: &mut TestAppContext) {
     let (temp, repository, binding) = super::gitshow::repository();
     let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
-    let (events, _event_rx) = std::sync::mpsc::sync_channel(64);
-    let runtime = WorkspaceWriterRuntime::start_at(&paths, events).unwrap();
-    let persistence =
-        AppRootPersistence::load_with_previous_run(&paths, Some(runtime.client()), None);
-    let (root, mut window, _) = open_root_with_persistence(cx, persistence);
-    add_project(&root, &mut window, PROJECT_A, repository.to_str().unwrap());
+    let (root, mut window, _, runtime) = load_persistent_root(cx, &paths);
+    add_project(&root, &mut window, PROJECT_A, &repository);
     let file =
         CanonicalPath::new(dunce::canonicalize(repository.join("first.txt")).unwrap()).unwrap();
     super::documents::open_document(&root, &mut window, PROJECT_A, GROUP_A, file);
@@ -161,11 +153,9 @@ fn diff_view_state_restore_clears_transients(cx: &mut TestAppContext) {
         crate::app_shell::text_view::EditorViewState::default()
             .with_language_override(Some(slterm_document::LanguageId::Rust)),
     );
-    window.update(|window, cx| {
-        diff.update(cx, |view, cx| {
+    entity_update(&mut window, &diff, |view, window, cx| {
             view.set_view_state_for_test(expected.clone(), window, cx)
         });
-    });
     let key = ViewKey::Diff {
         project_id: project_id(PROJECT_A),
         document_id: document,
@@ -255,8 +245,7 @@ fn reauthorize_diff_without_valid_view_state(cx: &mut TestAppContext, corrupt: b
             .unwrap();
     }
 
-    let persistence = AppRootPersistence::load(&paths, None);
-    let (root, mut window, _) = open_root_with_persistence(cx, persistence);
+    let (root, mut window, _) = open_persisted_root(cx, &paths);
     draw_frame(&mut window);
     assert!(root.read_with(cx, |root, _| root.documents.session(document).is_none()));
     let button = window

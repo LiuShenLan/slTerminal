@@ -41,8 +41,8 @@ fn activate_commit_row(
     path: &CanonicalPath,
     window: &mut VisualTestContext,
 ) {
-    window.update(|window, cx| {
-        commit.update(cx, |view, cx| view.commit_activate_row(path, window, cx));
+    entity_update(window, commit, |view, window, cx| {
+        view.commit_activate_row(path, window, cx)
     });
     window.run_until_parked();
     draw_frame(window);
@@ -61,7 +61,7 @@ fn commit_long_filename_stays_within_row(cx: &mut TestAppContext) {
     std::fs::write(repository.join("first.txt"), "changed first\n").unwrap();
 
     let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, repository.to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_A, &repository);
     let _commit = open_commit(&root, &mut window, cx);
     draw_frame(&mut window);
 
@@ -86,31 +86,13 @@ fn commit_opens_shared_document_diff(cx: &mut TestAppContext) {
     let (_temp, repository, _binding) = super::gitshow::repository();
     std::fs::write(repository.join("first.txt"), "changed\n").unwrap();
     let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, repository.to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_A, &repository);
     let file =
         CanonicalPath::new(dunce::canonicalize(repository.join("first.txt")).unwrap()).unwrap();
     super::documents::open_document(&root, &mut window, PROJECT_A, GROUP_A, file.clone());
     let document = root.read_with(cx, |root, _| root.snapshot().documents().next().unwrap().0);
-    let editor = root.read_with(cx, |root, cx| {
-        root.projects[&project_id(PROJECT_A)]
-            .read(cx)
-            .panels
-            .values()
-            .find_map(|panel| panel.editor().cloned())
-            .unwrap()
-    });
-    window.update(|window, cx| {
-        editor.update(cx, |view, cx| {
-            let length = view.input_text_for_test().len();
-            gpui::EntityInputHandler::replace_text_in_range(
-                view,
-                Some(0..length),
-                "dirty draft\n",
-                window,
-                cx,
-            );
-        });
-    });
+    let editor = project_editor(&root, cx, PROJECT_A);
+    replace_editor_text(&editor, &mut window, "dirty draft\n");
 
     let commit = open_commit(&root, &mut window, cx);
     activate_commit_row(&commit, &file, &mut window);
@@ -147,7 +129,7 @@ fn commit_gitshow_fixed_version(cx: &mut TestAppContext) {
     let (_temp, repository, _binding) = super::gitshow::repository();
     std::fs::remove_file(repository.join("first.txt")).unwrap();
     let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, repository.to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_A, &repository);
     let repo_root = CanonicalPath::new(dunce::canonicalize(&repository).unwrap()).unwrap();
     let file = CanonicalPath::new(repo_root.as_path().join("first.txt")).unwrap();
     let commit = open_commit(&root, &mut window, cx);
@@ -207,12 +189,8 @@ fn commit_view_state_restore(cx: &mut TestAppContext) {
     }
     std::fs::write(repository.join("first.txt"), "changed\n").unwrap();
     let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
-    let (events, _event_rx) = std::sync::mpsc::sync_channel(64);
-    let runtime = WorkspaceWriterRuntime::start_at(&paths, events).unwrap();
-    let persistence =
-        AppRootPersistence::load_with_previous_run(&paths, Some(runtime.client()), None);
-    let (root, mut window, _) = open_root_with_persistence(cx, persistence);
-    add_project(&root, &mut window, PROJECT_A, repository.to_str().unwrap());
+    let (root, mut window, _, runtime) = load_persistent_root(cx, &paths);
+    add_project(&root, &mut window, PROJECT_A, &repository);
     let commit = open_commit(&root, &mut window, cx);
     window.update(|_, cx| {
         commit.update(cx, |view, cx| {
@@ -321,10 +299,10 @@ fn integration_commit_rollback(cx: &mut TestAppContext) {
     let (repository, file) = staged_and_unstaged_repository(&temp);
     let index_before = super::gitshow::git(&repository, &["ls-files", "-s", "--", "tracked.txt"]);
     let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, repository.to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_A, &repository);
     let commit = open_commit(&root, &mut window, cx);
-    window.update(|window, cx| {
-        commit.update(cx, |view, cx| view.commit_rollback(&file, window, cx));
+    entity_update(&mut window, &commit, |view, window, cx| {
+        view.commit_rollback(&file, window, cx)
     });
     click_commit_confirmation(&mut window, "commit-confirm-execute");
 
@@ -349,32 +327,14 @@ fn commit_rollback_document_guard(cx: &mut TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
     let (repository, file) = staged_and_unstaged_repository(&temp);
     let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, repository.to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_A, &repository);
     super::documents::open_document(&root, &mut window, PROJECT_A, GROUP_A, file.clone());
     let document = root.read_with(cx, |root, _| root.snapshot().documents().next().unwrap().0);
-    let editor = root.read_with(cx, |root, cx| {
-        root.projects[&project_id(PROJECT_A)]
-            .read(cx)
-            .panels
-            .values()
-            .find_map(|panel| panel.editor().cloned())
-            .unwrap()
-    });
-    window.update(|window, cx| {
-        editor.update(cx, |view, cx| {
-            let length = view.input_text_for_test().len();
-            gpui::EntityInputHandler::replace_text_in_range(
-                view,
-                Some(0..length),
-                "dirty draft\n",
-                window,
-                cx,
-            );
-        });
-    });
+    let editor = project_editor(&root, cx, PROJECT_A);
+    replace_editor_text(&editor, &mut window, "dirty draft\n");
     let commit = open_commit(&root, &mut window, cx);
-    window.update(|window, cx| {
-        commit.update(cx, |view, cx| view.commit_rollback(&file, window, cx));
+    entity_update(&mut window, &commit, |view, window, cx| {
+        view.commit_rollback(&file, window, cx)
     });
     draw_frame(&mut window);
     assert!(
@@ -412,11 +372,11 @@ fn commit_rechecks_state_before_rollback(cx: &mut TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
     let (repository, file) = staged_and_unstaged_repository(&temp);
     let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, repository.to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_A, &repository);
     let commit = open_commit(&root, &mut window, cx);
     // 列表快照仍显示未暂存修改；执行前外部把文件删除，形态不再是 modified。
-    window.update(|window, cx| {
-        commit.update(cx, |view, cx| view.commit_rollback(&file, window, cx));
+    entity_update(&mut window, &commit, |view, window, cx| {
+        view.commit_rollback(&file, window, cx)
     });
     std::fs::remove_file(repository.join("tracked.txt")).unwrap();
     click_commit_confirmation(&mut window, "commit-confirm-execute");
@@ -446,10 +406,10 @@ fn commit_deleted_restores_index_version(cx: &mut TestAppContext) {
     let repo_root = CanonicalPath::new(dunce::canonicalize(&repository).unwrap()).unwrap();
     let file = CanonicalPath::new(repo_root.as_path().join("gone.txt")).unwrap();
     let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, repository.to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_A, &repository);
     let commit = open_commit(&root, &mut window, cx);
-    window.update(|window, cx| {
-        commit.update(cx, |view, cx| view.commit_rollback(&file, window, cx));
+    entity_update(&mut window, &commit, |view, window, cx| {
+        view.commit_rollback(&file, window, cx)
     });
     click_commit_confirmation(&mut window, "commit-confirm-execute");
 
@@ -470,11 +430,11 @@ fn commit_rollback_capability_union(cx: &mut TestAppContext) {
     let outside =
         CanonicalPath::new(dunce::canonicalize(repository.join("tracked.txt")).unwrap()).unwrap();
     let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, project.to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_A, &project);
     let commit = open_commit(&root, &mut window, cx);
     clear_commit_notices(&root, cx);
-    window.update(|window, cx| {
-        commit.update(cx, |view, cx| view.commit_rollback(&outside, window, cx));
+    entity_update(&mut window, &commit, |view, window, cx| {
+        view.commit_rollback(&outside, window, cx)
     });
     draw_frame(&mut window);
     assert!(
@@ -514,10 +474,10 @@ fn commit_unstaged_rename_rollback(cx: &mut TestAppContext) {
     let repo_root = CanonicalPath::new(dunce::canonicalize(&repository).unwrap()).unwrap();
     let old = CanonicalPath::new(repo_root.as_path().join("old.txt")).unwrap();
     let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, repository.to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_A, &repository);
     let commit = open_commit(&root, &mut window, cx);
-    window.update(|window, cx| {
-        commit.update(cx, |view, cx| view.commit_rollback(&old, window, cx));
+    entity_update(&mut window, &commit, |view, window, cx| {
+        view.commit_rollback(&old, window, cx)
     });
     click_commit_confirmation(&mut window, "commit-confirm-execute");
 
@@ -571,10 +531,10 @@ fn unstaged_delete_rollback_never_removes_same_content_files_outside_the_parent(
     let repo_root = CanonicalPath::new(dunce::canonicalize(&repository).unwrap()).unwrap();
     let old = CanonicalPath::new(repo_root.as_path().join("old.txt")).unwrap();
     let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, repository.to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_A, &repository);
     let commit = open_commit(&root, &mut window, cx);
-    window.update(|window, cx| {
-        commit.update(cx, |view, cx| view.commit_rollback(&old, window, cx));
+    entity_update(&mut window, &commit, |view, window, cx| {
+        view.commit_rollback(&old, window, cx)
     });
     click_commit_confirmation(&mut window, "commit-confirm-execute");
 
@@ -602,11 +562,11 @@ fn unstaged_delete_rollback_keeps_mirrors_outside_the_write_root(cx: &mut TestAp
     let project = repository.join("project");
     std::fs::create_dir(&project).unwrap();
     let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, project.to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_A, &project);
     let commit = open_commit(&root, &mut window, cx);
     clear_commit_notices(&root, cx);
-    window.update(|window, cx| {
-        commit.update(cx, |view, cx| view.commit_rollback(&base, window, cx));
+    entity_update(&mut window, &commit, |view, window, cx| {
+        view.commit_rollback(&base, window, cx)
     });
     draw_frame(&mut window);
     assert!(
@@ -677,10 +637,10 @@ fn commit_staged_added_delete_sequence(cx: &mut TestAppContext) {
             ),
         );
     });
-    add_project(&root, &mut window, PROJECT_A, repository.to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_A, &repository);
     let commit = open_commit(&root, &mut window, cx);
-    window.update(|window, cx| {
-        commit.update(cx, |view, cx| view.commit_delete_row(&file, window, cx));
+    entity_update(&mut window, &commit, |view, window, cx| {
+        view.commit_delete_row(&file, window, cx)
     });
     click_commit_confirmation(&mut window, "commit-confirm-execute");
 
@@ -701,10 +661,10 @@ fn commit_delete_requires_confirmation_and_cancel_keeps_file(cx: &mut TestAppCon
     let file =
         CanonicalPath::new(dunce::canonicalize(repository.join("untracked.txt")).unwrap()).unwrap();
     let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, repository.to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_A, &repository);
     let commit = open_commit(&root, &mut window, cx);
-    window.update(|window, cx| {
-        commit.update(cx, |view, cx| view.commit_delete_row(&file, window, cx));
+    entity_update(&mut window, &commit, |view, window, cx| {
+        view.commit_delete_row(&file, window, cx)
     });
     draw_frame(&mut window);
     assert!(
@@ -732,31 +692,13 @@ fn commit_rollback_dirty_document_can_continue_without_saving(cx: &mut TestAppCo
     let temp = tempfile::tempdir().unwrap();
     let (repository, file) = staged_and_unstaged_repository(&temp);
     let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, repository.to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_A, &repository);
     super::documents::open_document(&root, &mut window, PROJECT_A, GROUP_A, file.clone());
-    let editor = root.read_with(cx, |root, cx| {
-        root.projects[&project_id(PROJECT_A)]
-            .read(cx)
-            .panels
-            .values()
-            .find_map(|panel| panel.editor().cloned())
-            .unwrap()
-    });
-    window.update(|window, cx| {
-        editor.update(cx, |view, cx| {
-            let length = view.input_text_for_test().len();
-            gpui::EntityInputHandler::replace_text_in_range(
-                view,
-                Some(0..length),
-                "dirty draft\n",
-                window,
-                cx,
-            );
-        });
-    });
+    let editor = project_editor(&root, cx, PROJECT_A);
+    replace_editor_text(&editor, &mut window, "dirty draft\n");
     let commit = open_commit(&root, &mut window, cx);
-    window.update(|window, cx| {
-        commit.update(cx, |view, cx| view.commit_rollback(&file, window, cx));
+    entity_update(&mut window, &commit, |view, window, cx| {
+        view.commit_rollback(&file, window, cx)
     });
     draw_frame(&mut window);
     click_commit_confirmation(&mut window, "commit-confirm-discard");
@@ -782,32 +724,14 @@ fn commit_rollback_dirty_document_saves_before_execution(cx: &mut TestAppContext
     let temp = tempfile::tempdir().unwrap();
     let (repository, file) = staged_and_unstaged_repository(&temp);
     let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, repository.to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_A, &repository);
     super::documents::open_document(&root, &mut window, PROJECT_A, GROUP_A, file.clone());
     let document = root.read_with(cx, |root, _| root.snapshot().documents().next().unwrap().0);
-    let editor = root.read_with(cx, |root, cx| {
-        root.projects[&project_id(PROJECT_A)]
-            .read(cx)
-            .panels
-            .values()
-            .find_map(|panel| panel.editor().cloned())
-            .unwrap()
-    });
-    window.update(|window, cx| {
-        editor.update(cx, |view, cx| {
-            let length = view.input_text_for_test().len();
-            gpui::EntityInputHandler::replace_text_in_range(
-                view,
-                Some(0..length),
-                "dirty draft\n",
-                window,
-                cx,
-            );
-        });
-    });
+    let editor = project_editor(&root, cx, PROJECT_A);
+    replace_editor_text(&editor, &mut window, "dirty draft\n");
     let commit = open_commit(&root, &mut window, cx);
-    window.update(|window, cx| {
-        commit.update(cx, |view, cx| view.commit_rollback(&file, window, cx));
+    entity_update(&mut window, &commit, |view, window, cx| {
+        view.commit_rollback(&file, window, cx)
     });
     draw_frame(&mut window);
     click_commit_confirmation(&mut window, "commit-confirm-save");
@@ -965,10 +889,10 @@ fn commit_untracked_permanent_delete_requires_confirmation(cx: &mut TestAppConte
             ),
         );
     });
-    add_project(&root, &mut window, PROJECT_A, repository.to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_A, &repository);
     let commit = open_commit(&root, &mut window, cx);
-    window.update(|window, cx| {
-        commit.update(cx, |view, cx| view.commit_delete_row(&file, window, cx));
+    entity_update(&mut window, &commit, |view, window, cx| {
+        view.commit_delete_row(&file, window, cx)
     });
     click_commit_confirmation(&mut window, "commit-confirm-execute");
     assert!(
@@ -987,10 +911,8 @@ fn commit_untracked_permanent_delete_requires_confirmation(cx: &mut TestAppConte
         "回收站失败必须记录待永久确认目标"
     );
 
-    window.update(|window, cx| {
-        commit.update(cx, |view, cx| {
-            view.commit_force_delete_row(&file, window, cx);
-        });
+    entity_update(&mut window, &commit, |view, window, cx| {
+        view.commit_force_delete_row(&file, window, cx);
     });
     click_commit_confirmation(&mut window, "commit-confirm-execute");
     assert!(
@@ -1005,7 +927,7 @@ fn commit_selected_row_is_visible_and_enter_opens(cx: &mut TestAppContext) {
     let (_temp, repository, _binding) = super::gitshow::repository();
     std::fs::write(repository.join("first.txt"), "changed\n").unwrap();
     let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, repository.to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_A, &repository);
     open_commit(&root, &mut window, cx);
     window.run_until_parked();
     draw_frame(&mut window);
@@ -1055,7 +977,7 @@ fn commit_row_menu_exposes_actions_with_reasons(cx: &mut TestAppContext) {
     )
     .unwrap();
     let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, repository.to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_A, &repository);
     open_commit(&root, &mut window, cx);
     window.run_until_parked();
     draw_frame(&mut window);
@@ -1097,7 +1019,7 @@ fn commit_menu_renders_reasons_only_for_disabled_items(cx: &mut TestAppContext) 
     std::fs::write(repository.join("first.txt"), "changed\n").unwrap();
     std::fs::write(repository.join("untracked.txt"), "new\n").unwrap();
     let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, repository.to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_A, &repository);
     open_commit(&root, &mut window, cx);
     window.run_until_parked();
     draw_frame(&mut window);
@@ -1193,7 +1115,7 @@ fn commit_keyboard_blocked_actions_notify_and_do_nothing(cx: &mut TestAppContext
     std::fs::write(repository.join("ignored.txt"), "ignored\n").unwrap();
     std::fs::write(repository.join("untracked.txt"), "untracked\n").unwrap();
     let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, repository.to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_A, &repository);
     let _commit = open_commit(&root, &mut window, cx);
     window.run_until_parked();
     draw_frame(&mut window);
@@ -1299,7 +1221,7 @@ fn commit_arrow_keys_move_selection(cx: &mut TestAppContext) {
     std::fs::write(repository.join("first.txt"), "changed\n").unwrap();
     std::fs::write(repository.join("second.txt"), "changed\n").unwrap();
     let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, repository.to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_A, &repository);
     open_commit(&root, &mut window, cx);
     draw_frame(&mut window);
 
@@ -1339,7 +1261,7 @@ fn commit_arrow_keys_move_selection(cx: &mut TestAppContext) {
 fn commit_empty_project_renders_typed_empty_state(cx: &mut TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
     let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, temp.path().to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_A, temp.path());
     open_commit(&root, &mut window, cx);
     for _ in 0..20 {
         window.run_until_parked();
@@ -1361,7 +1283,7 @@ fn commit_initial_failure_shows_error_and_retry(cx: &mut TestAppContext) {
     let (_temp, repository, _binding) = super::gitshow::repository();
     std::fs::write(repository.join("first.txt"), "changed\n").unwrap();
     let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, repository.to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_A, &repository);
     let commit = open_commit(&root, &mut window, cx);
     window.run_until_parked();
     draw_frame(&mut window);
@@ -1412,7 +1334,7 @@ fn commit_stale_status_exposes_refresh_entry(cx: &mut TestAppContext) {
     let (_temp, repository, _binding) = super::gitshow::repository();
     std::fs::write(repository.join("first.txt"), "changed\n").unwrap();
     let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, repository.to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_A, &repository);
     let commit = open_commit(&root, &mut window, cx);
     window.run_until_parked();
     draw_frame(&mut window);
@@ -1459,7 +1381,7 @@ fn commit_filter_no_match_shows_typed_empty_state(cx: &mut TestAppContext) {
     let (_temp, repository, _binding) = super::gitshow::repository();
     std::fs::write(repository.join("first.txt"), "changed\n").unwrap();
     let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, repository.to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_A, &repository);
     let commit = open_commit(&root, &mut window, cx);
     window.run_until_parked();
     draw_frame(&mut window);
@@ -1509,7 +1431,7 @@ fn commit_home_end_and_page_keys_move_selection(cx: &mut TestAppContext) {
     std::fs::write(repository.join("second.txt"), "changed\n").unwrap();
     std::fs::write(repository.join("third.txt"), "changed\n").unwrap();
     let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, repository.to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_A, &repository);
     open_commit(&root, &mut window, cx);
     window.run_until_parked();
     draw_frame(&mut window);
@@ -1561,7 +1483,7 @@ fn commit_f5_refreshes_status_and_bypasses_cache(cx: &mut TestAppContext) {
     let (_temp, repository, _binding) = super::gitshow::repository();
     std::fs::write(repository.join("first.txt"), "changed\n").unwrap();
     let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, repository.to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_A, &repository);
     open_commit(&root, &mut window, cx);
     window.run_until_parked();
     draw_frame(&mut window);
@@ -1594,14 +1516,14 @@ fn commit_no_ready_root_offers_navigation_and_refresh(cx: &mut TestAppContext) {
     let project = temp.path().join("commit-root-probe");
     std::fs::create_dir_all(&project).unwrap();
     let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, project.to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_A, &project);
     open_commit(&root, &mut window, cx);
     window.run_until_parked();
     draw_frame(&mut window);
 
     std::fs::remove_dir_all(&project).unwrap();
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| root.refresh_navigation_runtime(window, cx));
+    root_update(&mut window, &root, |root, window, cx| {
+        root.refresh_navigation_runtime(window, cx)
     });
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
     loop {
@@ -1636,7 +1558,7 @@ fn commit_copy_paths_use_native_absolute_and_repository_relative(cx: &mut TestAp
             .to_string_lossy()
             .into_owned();
     let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, repository.to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_A, &repository);
     open_commit(&root, &mut window, cx);
     window.run_until_parked();
     draw_frame(&mut window);
@@ -1695,7 +1617,7 @@ fn commit_rows_and_group_headers_use_shared_visual_layout(cx: &mut TestAppContex
     let (_temp, repository, _binding) = super::gitshow::repository();
     std::fs::write(repository.join("first.txt"), "changed\n").unwrap();
     let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, repository.to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_A, &repository);
     open_commit(&root, &mut window, cx);
     window.run_until_parked();
     draw_frame(&mut window);

@@ -114,7 +114,7 @@ fn rejected_markdown_link_shows_a_closed_reason(cx: &mut TestAppContext) {
     let source = temp.path().join("note.md");
     std::fs::write(&source, "[bad](javascript:alert(1))").unwrap();
     let (root, mut window, _state) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, temp.path().to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_A, temp.path());
     super::documents::open_document(
         &root,
         &mut window,
@@ -138,10 +138,8 @@ fn rejected_markdown_link_shows_a_closed_reason(cx: &mut TestAppContext) {
         .first()
         .expect("危险协议必须被投影为链接")
         .clone();
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.open_markdown_link(document_id, project_id(PROJECT_A), link, window, cx);
-        });
+    root_update(&mut window, &root, |root, window, cx| {
+        root.open_markdown_link(document_id, project_id(PROJECT_A), link, window, cx);
     });
 
     let language = cx.update(|cx| cx.global::<crate::app_shell::config::Settings>().language);

@@ -28,16 +28,14 @@ fn missing_close_receipts_never_touch_same_terminal_task(cx: &mut TestAppContext
     let original = root.read_with(cx, |root, _| root.tasks.task_identity(id).unwrap());
     let attempt = CloseAttempt::new(CloseStage::Collect, 0);
 
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.finish_terminal_commit(
-                terminal_id(TERMINAL_A),
-                attempt,
-                Err(std::sync::mpsc::RecvError),
-                window.window_handle(),
-                cx,
-            );
-        });
+    root_update(&mut window, &root, |root, window, cx| {
+        root.finish_terminal_commit(
+            terminal_id(TERMINAL_A),
+            attempt,
+            Err(std::sync::mpsc::RecvError),
+            window.window_handle(),
+            cx,
+        );
     });
     root.read_with(cx, |root, _| {
         assert_eq!(root.tasks.task_identity(id), Some(original));
@@ -75,19 +73,12 @@ fn missing_close_receipts_never_touch_same_terminal_task(cx: &mut TestAppContext
 fn duplicate_commit_registration_preserves_original_task_and_write_barrier(
     cx: &mut TestAppContext,
 ) {
-    let temp = tempfile::tempdir().unwrap();
-    let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
-    let (events, _event_rx) = std::sync::mpsc::sync_channel(64);
-    let runtime = WorkspaceWriterRuntime::start_at(&paths, events).unwrap();
-    let persistence =
-        AppRootPersistence::load_with_previous_run(&paths, Some(runtime.client()), None);
-    let (root, mut window, _) = open_root_with_persistence(cx, persistence);
+    let (_temp, paths) = temp_paths();
+    let (root, mut window, _, _runtime) = load_persistent_root(cx, &paths);
     add_project(&root, &mut window, PROJECT_A, "D:/work/a");
     new_terminal(&root, &mut window, PROJECT_A, GROUP_A, TERMINAL_A);
-    let accepted = window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.close_terminal(terminal_id(TERMINAL_A), window, cx)
-        })
+    let accepted = root_update(&mut window, &root, |root, window, cx| {
+        root.close_terminal(terminal_id(TERMINAL_A), window, cx)
     });
     assert!(accepted.is_ok());
     let task_id = TaskId::TerminalClose(terminal_id(TERMINAL_A));
@@ -99,10 +90,8 @@ fn duplicate_commit_registration_preserves_original_task_and_write_barrier(
             .0
     });
 
-    let duplicate = window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.start_terminal_commit(terminal_id(TERMINAL_A), candidate, window, cx)
-        })
+    let duplicate = root_update(&mut window, &root, |root, window, cx| {
+        root.start_terminal_commit(terminal_id(TERMINAL_A), candidate, window, cx)
     });
     assert!(duplicate.is_ok());
 
@@ -116,22 +105,10 @@ fn duplicate_commit_registration_preserves_original_task_and_write_barrier(
         );
         assert_eq!(root.panel_count(project_id(PROJECT_A), cx), 1);
         assert!(root.snapshot().terminal(terminal_id(TERMINAL_A)).is_some());
-        assert!(
-            root.terminal_panel(project_id(PROJECT_A), terminal_id(TERMINAL_A), cx)
-                .unwrap()
-                .1
-                .read(cx)
-                .has_live_worker()
-        );
+        assert!(terminal_has_live_worker_in(root, cx, PROJECT_A, TERMINAL_A));
     });
-    let rejected = window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.new_terminal_with_identity(
-                terminal_spec(PROJECT_A, GROUP_A, TERMINAL_B),
-                window,
-                cx,
-            )
-        })
+    let rejected = root_update(&mut window, &root, |root, window, cx| {
+        root.new_terminal_with_identity(terminal_spec(PROJECT_A, GROUP_A, TERMINAL_B), window, cx)
     });
     assert!(matches!(
         rejected,
@@ -141,13 +118,8 @@ fn duplicate_commit_registration_preserves_original_task_and_write_barrier(
 
 #[gpui::test]
 fn duplicate_advance_registration_preserves_original_task_and_stage(cx: &mut TestAppContext) {
-    let temp = tempfile::tempdir().unwrap();
-    let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
-    let (events, _event_rx) = std::sync::mpsc::sync_channel(64);
-    let runtime = WorkspaceWriterRuntime::start_at(&paths, events).unwrap();
-    let persistence =
-        AppRootPersistence::load_with_previous_run(&paths, Some(runtime.client()), None);
-    let (root, mut window, _) = open_root_with_persistence(cx, persistence);
+    let (_temp, paths) = temp_paths();
+    let (root, mut window, _, _runtime) = load_persistent_root(cx, &paths);
     add_project(&root, &mut window, PROJECT_A, "D:/work/a");
     new_terminal(&root, &mut window, PROJECT_A, GROUP_A, TERMINAL_A);
     let fault = rusqlite::Connection::open(paths.workspace_db_path()).unwrap();
@@ -158,20 +130,16 @@ fn duplicate_advance_registration_preserves_original_task_and_stage(cx: &mut Tes
              BEGIN SELECT RAISE(ABORT, 'injected pty status failure'); END;",
         )
         .unwrap();
-    let accepted = window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.close_terminal(terminal_id(TERMINAL_A), window, cx)
-        })
+    let accepted = root_update(&mut window, &root, |root, window, cx| {
+        root.close_terminal(terminal_id(TERMINAL_A), window, cx)
     });
     assert!(accepted.is_ok());
     window.run_until_parked();
     fault
         .execute_batch("DROP TRIGGER reject_pty_stopped")
         .unwrap();
-    let retry = window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.close_terminal(terminal_id(TERMINAL_A), window, cx)
-        })
+    let retry = root_update(&mut window, &root, |root, window, cx| {
+        root.close_terminal(terminal_id(TERMINAL_A), window, cx)
     });
     assert!(retry.is_ok());
     let task_id = TaskId::TerminalClose(terminal_id(TERMINAL_A));
@@ -201,19 +169,12 @@ fn duplicate_advance_registration_preserves_original_task_and_stage(cx: &mut Tes
 
 #[gpui::test]
 fn commit_receipt_with_wrong_identity_or_status_is_ignored(cx: &mut TestAppContext) {
-    let temp = tempfile::tempdir().unwrap();
-    let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
-    let (events, _event_rx) = std::sync::mpsc::sync_channel(64);
-    let runtime = WorkspaceWriterRuntime::start_at(&paths, events).unwrap();
-    let persistence =
-        AppRootPersistence::load_with_previous_run(&paths, Some(runtime.client()), None);
-    let (root, mut window, _) = open_root_with_persistence(cx, persistence);
+    let (_temp, paths) = temp_paths();
+    let (root, mut window, _, _runtime) = load_persistent_root(cx, &paths);
     add_project(&root, &mut window, PROJECT_A, "D:/work/a");
     new_terminal(&root, &mut window, PROJECT_A, GROUP_A, TERMINAL_A);
-    let accepted = window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.close_terminal(terminal_id(TERMINAL_A), window, cx)
-        })
+    let accepted = root_update(&mut window, &root, |root, window, cx| {
+        root.close_terminal(terminal_id(TERMINAL_A), window, cx)
     });
     assert!(accepted.is_ok());
     let task_id = TaskId::TerminalClose(terminal_id(TERMINAL_A));
@@ -242,16 +203,14 @@ fn commit_receipt_with_wrong_identity_or_status_is_ignored(cx: &mut TestAppConte
     wrong_status.commit_status = CloseCommitStatus::PtyStopped;
 
     for invalid in [wrong_id, wrong_epoch, wrong_intent, wrong_status] {
-        window.update(|window, cx| {
-            root.update(cx, |root, cx| {
-                root.finish_terminal_commit(
-                    terminal_id(TERMINAL_A),
-                    attempt,
-                    Ok(Ok(invalid)),
-                    window.window_handle(),
-                    cx,
-                );
-            });
+        root_update(&mut window, &root, |root, window, cx| {
+            root.finish_terminal_commit(
+                terminal_id(TERMINAL_A),
+                attempt,
+                Ok(Ok(invalid)),
+                window.window_handle(),
+                cx,
+            );
         });
         root.read_with(cx, |root, cx| {
             assert_eq!(root.tasks.task_identity(task_id), Some(original));
@@ -273,13 +232,8 @@ fn commit_receipt_with_wrong_identity_or_status_is_ignored(cx: &mut TestAppConte
 
 #[gpui::test]
 fn advance_receipt_with_wrong_identity_next_or_status_is_ignored(cx: &mut TestAppContext) {
-    let temp = tempfile::tempdir().unwrap();
-    let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
-    let (events, _event_rx) = std::sync::mpsc::sync_channel(64);
-    let runtime = WorkspaceWriterRuntime::start_at(&paths, events).unwrap();
-    let persistence =
-        AppRootPersistence::load_with_previous_run(&paths, Some(runtime.client()), None);
-    let (root, mut window, _) = open_root_with_persistence(cx, persistence);
+    let (_temp, paths) = temp_paths();
+    let (root, mut window, _, _runtime) = load_persistent_root(cx, &paths);
     add_project(&root, &mut window, PROJECT_A, "D:/work/a");
     new_terminal(&root, &mut window, PROJECT_A, GROUP_A, TERMINAL_A);
     let fault = rusqlite::Connection::open(paths.workspace_db_path()).unwrap();
@@ -290,20 +244,16 @@ fn advance_receipt_with_wrong_identity_next_or_status_is_ignored(cx: &mut TestAp
              BEGIN SELECT RAISE(ABORT, 'injected pty status failure'); END;",
         )
         .unwrap();
-    let accepted = window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.close_terminal(terminal_id(TERMINAL_A), window, cx)
-        })
+    let accepted = root_update(&mut window, &root, |root, window, cx| {
+        root.close_terminal(terminal_id(TERMINAL_A), window, cx)
     });
     assert!(accepted.is_ok());
     window.run_until_parked();
     fault
         .execute_batch("DROP TRIGGER reject_pty_stopped")
         .unwrap();
-    let retry = window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.close_terminal(terminal_id(TERMINAL_A), window, cx)
-        })
+    let retry = root_update(&mut window, &root, |root, window, cx| {
+        root.close_terminal(terminal_id(TERMINAL_A), window, cx)
     });
     assert!(retry.is_ok());
     let task_id = TaskId::TerminalClose(terminal_id(TERMINAL_A));
@@ -383,13 +333,8 @@ fn late_cleanup_receipt_preserves_current_task(
         CloseCommitStatus::Completed => ("completed", CloseCommitStatus::CleanupCommitted),
         _ => unreachable!("测试只覆盖清理回执"),
     };
-    let temp = tempfile::tempdir().unwrap();
-    let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
-    let (events, _event_rx) = std::sync::mpsc::sync_channel(64);
-    let runtime = WorkspaceWriterRuntime::start_at(&paths, events).unwrap();
-    let persistence =
-        AppRootPersistence::load_with_previous_run(&paths, Some(runtime.client()), None);
-    let (root, mut window, _) = open_root_with_persistence(cx, persistence);
+    let (_temp, paths) = temp_paths();
+    let (root, mut window, _, _runtime) = load_persistent_root(cx, &paths);
     add_project(&root, &mut window, PROJECT_A, "D:/work/a");
     new_terminal(&root, &mut window, PROJECT_A, GROUP_A, TERMINAL_A);
     let fault = rusqlite::Connection::open(paths.workspace_db_path()).unwrap();
@@ -400,20 +345,16 @@ fn late_cleanup_receipt_preserves_current_task(
              BEGIN SELECT RAISE(ABORT, 'injected cleanup failure'); END;"
         ))
         .unwrap();
-    let accepted = window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.close_terminal(terminal_id(TERMINAL_A), window, cx)
-        })
+    let accepted = root_update(&mut window, &root, |root, window, cx| {
+        root.close_terminal(terminal_id(TERMINAL_A), window, cx)
     });
     assert!(accepted.is_ok());
     window.run_until_parked();
     fault
         .execute_batch("DROP TRIGGER reject_cleanup_stage")
         .unwrap();
-    let retry = window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.close_terminal(terminal_id(TERMINAL_A), window, cx)
-        })
+    let retry = root_update(&mut window, &root, |root, window, cx| {
+        root.close_terminal(terminal_id(TERMINAL_A), window, cx)
     });
     assert!(retry.is_ok());
     let task_id = TaskId::TerminalClose(terminal_id(TERMINAL_A));
@@ -472,20 +413,13 @@ fn late_cleanup_committed_cannot_replace_completed_task(cx: &mut TestAppContext)
 
 #[gpui::test]
 fn disconnected_advance_receipt_is_fail_closed_without_reregistration(cx: &mut TestAppContext) {
-    let temp = tempfile::tempdir().unwrap();
-    let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
-    let (events, _event_rx) = std::sync::mpsc::sync_channel(64);
-    let runtime = WorkspaceWriterRuntime::start_at(&paths, events).unwrap();
-    let persistence =
-        AppRootPersistence::load_with_previous_run(&paths, Some(runtime.client()), None);
-    let (root, mut window, state) = open_root_with_persistence(cx, persistence);
+    let (_temp, paths) = temp_paths();
+    let (root, mut window, state, _runtime) = load_persistent_root(cx, &paths);
     add_project(&root, &mut window, PROJECT_A, "D:/work/a");
     new_terminal(&root, &mut window, PROJECT_A, GROUP_A, TERMINAL_A);
     let second_panel = new_terminal(&root, &mut window, PROJECT_A, GROUP_A, TERMINAL_B);
-    let activated = window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.activate_terminal(terminal_id(TERMINAL_A), window, cx)
-        })
+    let activated = root_update(&mut window, &root, |root, window, cx| {
+        root.activate_terminal(terminal_id(TERMINAL_A), window, cx)
     });
     assert!(activated.is_ok());
     let fault = rusqlite::Connection::open(paths.workspace_db_path()).unwrap();
@@ -496,20 +430,16 @@ fn disconnected_advance_receipt_is_fail_closed_without_reregistration(cx: &mut T
              BEGIN SELECT RAISE(ABORT, 'injected pty status failure'); END;",
         )
         .unwrap();
-    let accepted = window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.close_terminal(terminal_id(TERMINAL_A), window, cx)
-        })
+    let accepted = root_update(&mut window, &root, |root, window, cx| {
+        root.close_terminal(terminal_id(TERMINAL_A), window, cx)
     });
     assert!(accepted.is_ok());
     window.run_until_parked();
     fault
         .execute_batch("DROP TRIGGER reject_pty_stopped")
         .unwrap();
-    let retry = window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.close_terminal(terminal_id(TERMINAL_A), window, cx)
-        })
+    let retry = root_update(&mut window, &root, |root, window, cx| {
+        root.close_terminal(terminal_id(TERMINAL_A), window, cx)
     });
     assert!(retry.is_ok());
     let attempt = root.read_with(cx, |root, _| {
@@ -543,17 +473,15 @@ fn disconnected_advance_receipt_is_fail_closed_without_reregistration(cx: &mut T
         );
         assert_eq!(root.panel_count(project_id(PROJECT_A), cx), 2);
     });
-    let retry = window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.execute_command(
-                CommandId::CloseActiveTerminal,
-                CommandSource::Keyboard,
-                CommandTarget::Focused,
-                None,
-                window,
-                cx,
-            )
-        })
+    let retry = root_update(&mut window, &root, |root, window, cx| {
+        root.execute_command(
+            CommandId::CloseActiveTerminal,
+            CommandSource::Keyboard,
+            CommandTarget::Focused,
+            None,
+            window,
+            cx,
+        )
     });
     assert!(matches!(
         retry,
@@ -607,27 +535,18 @@ fn closing_focus_fallback_cannot_bypass_modal_scope() {
 
 #[gpui::test]
 fn modal_opened_during_async_commit_retains_focus_scope(cx: &mut TestAppContext) {
-    let temp = tempfile::tempdir().unwrap();
-    let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
-    let (events, _event_rx) = std::sync::mpsc::sync_channel(64);
-    let runtime = WorkspaceWriterRuntime::start_at(&paths, events).unwrap();
-    let persistence =
-        AppRootPersistence::load_with_previous_run(&paths, Some(runtime.client()), None);
-    let (root, mut window, _) = open_root_with_persistence(cx, persistence);
+    let (_temp, paths) = temp_paths();
+    let (root, mut window, _, _runtime) = load_persistent_root(cx, &paths);
     add_project(&root, &mut window, PROJECT_A, "D:/work/a");
     new_terminal(&root, &mut window, PROJECT_A, GROUP_A, TERMINAL_A);
     let closing_panel = panel_entity(&root, cx, PROJECT_A, TERMINAL_A).0;
-    let accepted = window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.close_terminal(terminal_id(TERMINAL_A), window, cx)
-        })
+    let accepted = root_update(&mut window, &root, |root, window, cx| {
+        root.close_terminal(terminal_id(TERMINAL_A), window, cx)
     });
     assert!(accepted.is_ok());
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.open_side_button_menu(SideViewId::Nav, None, window, cx)
-                .unwrap();
-        });
+    root_update(&mut window, &root, |root, window, cx| {
+        root.open_side_button_menu(SideViewId::Nav, None, window, cx)
+            .unwrap();
     });
     let terminal_focus = root.read_with(cx, |root, cx| {
         root.terminal_panel(project_id(PROJECT_A), terminal_id(TERMINAL_A), cx)
@@ -659,19 +578,12 @@ fn modal_opened_during_async_commit_retains_focus_scope(cx: &mut TestAppContext)
 
 #[gpui::test]
 fn duplicate_stop_scheduling_waits_for_original_receipt(cx: &mut TestAppContext) {
-    let temp = tempfile::tempdir().unwrap();
-    let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
-    let (events, _event_rx) = std::sync::mpsc::sync_channel(64);
-    let runtime = WorkspaceWriterRuntime::start_at(&paths, events).unwrap();
-    let persistence =
-        AppRootPersistence::load_with_previous_run(&paths, Some(runtime.client()), None);
-    let (root, mut window, _) = open_root_with_persistence(cx, persistence);
+    let (_temp, paths) = temp_paths();
+    let (root, mut window, _, _runtime) = load_persistent_root(cx, &paths);
     add_project(&root, &mut window, PROJECT_A, "D:/work/a");
     new_terminal(&root, &mut window, PROJECT_A, GROUP_A, TERMINAL_A);
-    let accepted = window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.close_terminal(terminal_id(TERMINAL_A), window, cx)
-        })
+    let accepted = root_update(&mut window, &root, |root, window, cx| {
+        root.close_terminal(terminal_id(TERMINAL_A), window, cx)
     });
     assert!(accepted.is_ok());
     let (close_id, commit_attempt) = root.read_with(cx, |root, _| {

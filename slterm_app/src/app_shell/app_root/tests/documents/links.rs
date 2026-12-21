@@ -92,9 +92,7 @@ impl DocumentReadGate {
     }
 
     fn release(self, root: &Entity<AppRoot>, window: &mut VisualTestContext) {
-        window.update(|window, cx| {
-            root.update(cx, |root, cx| root.release_held_document_read(window, cx));
-        });
+                root_update(window, root, |root, window, cx| root.release_held_document_read(window, cx));
     }
 }
 
@@ -165,18 +163,16 @@ fn resolved_markdown_link_waits_behind_inflight_document_open(cx: &mut TestAppCo
     std::fs::write(&linked, "# Linked\n").unwrap();
     let gate = DocumentReadGate::install(&root, cx, &ordinary);
 
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            let request = root
-                .prepare_document_open(
-                    project_id(PROJECT_A),
-                    Some(group_id(GROUP_A)),
-                    CanonicalPath::new(&ordinary).unwrap(),
-                    false,
-                )
-                .unwrap();
-            root.queue_document_open(request, None, window, cx);
-        });
+    root_update(&mut window, &root, |root, window, cx| {
+        let request = root
+            .prepare_document_open(
+                project_id(PROJECT_A),
+                Some(group_id(GROUP_A)),
+                CanonicalPath::new(&ordinary).unwrap(),
+                false,
+            )
+            .unwrap();
+        root.queue_document_open(request, None, window, cx);
     });
     window.run_until_parked();
     gate.wait_entered(&root, cx);
@@ -436,11 +432,9 @@ fn outside_markdown_link_retains_session_read_for_watcher_reload(cx: &mut TestAp
         dunce::canonicalize(&target).unwrap()
     );
 
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.close_all_views_from_request(group_id(GROUP_A), BTreeMap::new(), window, cx)
-                .unwrap();
-        });
+    root_update(&mut window, &root, |root, window, cx| {
+        root.close_all_views_from_request(group_id(GROUP_A), BTreeMap::new(), window, cx)
+            .unwrap();
     });
     window.run_until_parked();
     assert!(root.read_with(cx, |root, _| {
@@ -461,7 +455,7 @@ fn markdown_link_keeps_source_project_after_active_project_switch(cx: &mut TestA
     std::fs::write(&note, "# Note\n").unwrap();
     std::fs::write(&target, "# Target\n").unwrap();
     let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, project_a.to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_A, &project_a);
     open_document(
         &root,
         &mut window,
@@ -477,7 +471,7 @@ fn markdown_link_keeps_source_project_after_active_project_switch(cx: &mut TestA
             .find_map(|panel| panel.markdown().cloned())
             .expect("Markdown 文档必须安装 Markdown 视图")
     });
-    add_project(&root, &mut window, PROJECT_B, project_b.to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_B, &project_b);
     activate_project(&root, &mut window, PROJECT_A);
 
     emit_markdown_link(&view, &mut window, "target.md");

@@ -7,10 +7,8 @@ pub(super) fn open_nav(
     window: &mut VisualTestContext,
     cx: &TestAppContext,
 ) -> Entity<super::super::side_view::SideView> {
-    window.update(|window, cx| {
-        let _ = root.update(cx, |root, cx| {
-            root.activate_side_view(SideViewId::Nav, window, cx)
-        });
+    let _ = root_update(window, root, |root, window, cx| {
+        root.activate_side_view(SideViewId::Nav, window, cx)
     });
     window.run_until_parked();
     draw_frame(window);
@@ -28,13 +26,9 @@ fn navigation_project_remove_uses_workspace_guard(cx: &mut TestAppContext) {
     std::fs::create_dir_all(&project_a).unwrap();
     std::fs::create_dir_all(&project_b).unwrap();
     let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
-    let (events, _event_rx) = std::sync::mpsc::sync_channel(64);
-    let runtime = WorkspaceWriterRuntime::start_at(&paths, events).unwrap();
-    let persistence =
-        AppRootPersistence::load_with_previous_run(&paths, Some(runtime.client()), None);
-    let (root, mut window, _) = open_root_with_persistence(cx, persistence);
-    add_project(&root, &mut window, PROJECT_A, project_a.to_str().unwrap());
-    add_project(&root, &mut window, PROJECT_B, project_b.to_str().unwrap());
+    let (root, mut window, _, _runtime) = load_persistent_root(cx, &paths);
+    add_project(&root, &mut window, PROJECT_A, &project_a);
+    add_project(&root, &mut window, PROJECT_B, &project_b);
     let view = open_nav(&root, &mut window, cx);
     assert!(
         window.debug_bounds("nav-panel").is_some(),
@@ -48,12 +42,10 @@ fn navigation_project_remove_uses_workspace_guard(cx: &mut TestAppContext) {
         );
     });
 
-    let (first, second) = window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            let first = root.handle_nav_remove(project_id(PROJECT_A), window, cx);
-            let second = root.handle_nav_remove(project_id(PROJECT_A), window, cx);
-            (first, second)
-        })
+    let (first, second) = root_update(&mut window, &root, |root, window, cx| {
+        let first = root.handle_nav_remove(project_id(PROJECT_A), window, cx);
+        let second = root.handle_nav_remove(project_id(PROJECT_A), window, cx);
+        (first, second)
     });
     assert!(first.is_ok(), "首次导航移除必须打开二次确认: {first:?}");
     assert!(second.is_ok(), "重复移除只聚焦既有确认面: {second:?}");
@@ -89,7 +81,7 @@ fn nav_project_menu_relocates_to_picked_real_directory(cx: &mut TestAppContext) 
     let windows = Arc::new(FakeWindowsIntegration::default());
     windows.set_folder_target(Some(new.clone()));
     let (root, mut window) = open_root_with_windows(cx, AppRootPersistence::empty(None), windows);
-    add_project(&root, &mut window, PROJECT_A, old.to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_A, &old);
     let _view = open_nav(&root, &mut window, cx);
 
     let bounds = window.debug_bounds("nav-project-0").unwrap();
@@ -127,17 +119,6 @@ fn nav_project_menu_relocates_to_picked_real_directory(cx: &mut TestAppContext) 
     );
 }
 
-fn project_root(root: &Entity<AppRoot>, cx: &TestAppContext, id: ProjectId) -> CanonicalPath {
-    root.read_with(cx, |root, _| {
-        root.snapshot()
-            .registry()
-            .project(id)
-            .expect("项目必须存在")
-            .root()
-            .clone()
-    })
-}
-
 /// 目录选择取消：项目根与状态不变。
 #[gpui::test]
 fn nav_project_menu_relocation_cancel_keeps_root(cx: &mut TestAppContext) {
@@ -150,13 +131,11 @@ fn nav_project_menu_relocation_cancel_keeps_root(cx: &mut TestAppContext) {
     let windows = Arc::new(FakeWindowsIntegration::default());
     windows.set_folder_target(None);
     let (root, mut window) = open_root_with_windows(cx, AppRootPersistence::empty(None), windows);
-    add_project(&root, &mut window, PROJECT_A, old.to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_A, &old);
     let before = project_root(&root, cx, project_id(PROJECT_A));
 
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.start_project_relocation(project_id(PROJECT_A), window, cx);
-        });
+    root_update(&mut window, &root, |root, window, cx| {
+        root.start_project_relocation(project_id(PROJECT_A), window, cx);
     });
     for _ in 0..3 {
         window.run_until_parked();
@@ -196,7 +175,7 @@ fn nav_history_scan_attributes_sessions_to_projects(cx: &mut TestAppContext) {
     let windows = Arc::new(FakeWindowsIntegration::default());
     let (root, mut window) = open_root_with_windows(cx, AppRootPersistence::empty(None), windows);
     root.update(cx, |root, _| root.set_session_home_for_test(home.clone()));
-    add_project(&root, &mut window, PROJECT_A, project_dir.to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_A, &project_dir);
     for _ in 0..6 {
         window.run_until_parked();
         cx.run_until_parked();
@@ -259,7 +238,7 @@ fn nav_history_restore_opens_terminal_with_resume_command(cx: &mut TestAppContex
     let windows = Arc::new(FakeWindowsIntegration::default());
     let (root, mut window) = open_root_with_windows(cx, AppRootPersistence::empty(None), windows);
     root.update(cx, |root, _| root.set_session_home_for_test(home.clone()));
-    add_project(&root, &mut window, PROJECT_A, project_dir.to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_A, &project_dir);
     for _ in 0..6 {
         window.run_until_parked();
         cx.run_until_parked();
@@ -350,7 +329,7 @@ fn scan_unowned_session(
     let windows = Arc::new(FakeWindowsIntegration::default());
     let (root, mut window) = open_root_with_windows(cx, AppRootPersistence::empty(None), windows);
     root.update(cx, |root, _| root.set_session_home_for_test(home.clone()));
-    add_project(&root, &mut window, PROJECT_A, project_dir.to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_A, &project_dir);
     for _ in 0..6 {
         window.run_until_parked();
         cx.run_until_parked();
@@ -464,13 +443,8 @@ pub(super) fn history_delete_fixture(
     std::path::PathBuf,
     WorkspaceWriterRuntime,
 ) {
-    let temp = tempfile::tempdir().unwrap();
-    let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
-    let (events, _event_rx) = std::sync::mpsc::sync_channel(64);
-    let runtime = WorkspaceWriterRuntime::start_at(&paths, events).unwrap();
-    let persistence =
-        AppRootPersistence::load_with_previous_run(&paths, Some(runtime.client()), None);
-    let (root, mut window, _launcher) = open_root_with_persistence(cx, persistence);
+    let (temp, paths) = temp_paths();
+    let (root, mut window, _launcher, runtime) = load_persistent_root(cx, &paths);
     let recycle_dir = temp.path().join("recycle-bin");
     let recycle = recycle_dir.clone();
     root.update(cx, |root, _| {
@@ -498,7 +472,7 @@ pub(super) fn history_delete_fixture(
     )
     .unwrap();
     root.update(cx, |root, _| root.set_session_home_for_test(home.clone()));
-    add_project(&root, &mut window, PROJECT_A, project_dir.to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_A, &project_dir);
     settle(&root, &mut window, cx);
     (root, window, temp, source, recycle_dir, runtime)
 }
@@ -575,15 +549,6 @@ fn wait_until_history_delete_finished(
     }
 }
 
-fn language_text(cx: &TestAppContext, message: crate::i18n::Message) -> String {
-    cx.update(|cx| {
-        cx.global::<crate::app_shell::config::Settings>()
-            .language
-            .text(message)
-            .to_owned()
-    })
-}
-
 fn settle(root: &Entity<AppRoot>, window: &mut VisualTestContext, cx: &TestAppContext) {
     for _ in 0..10 {
         window.run_until_parked();
@@ -606,10 +571,8 @@ fn unowned_history_requires_explicit_confirmation(cx: &mut TestAppContext) {
     let projects_before = root.read_with(cx, |root, _| root.snapshot().registry().projects().len());
     let terminals_before = root.read_with(cx, |root, _| root.snapshot().terminals().count());
 
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.handle_nav_restore_history(index, window, cx).unwrap();
-        });
+    root_update(&mut window, &root, |root, window, cx| {
+        root.handle_nav_restore_history(index, window, cx).unwrap();
     });
     draw_frame(&mut window);
     assert!(
@@ -631,10 +594,8 @@ fn unowned_history_requires_explicit_confirmation(cx: &mut TestAppContext) {
         "确认前不得创建终端"
     );
 
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.cancel_nav_restore_confirm(window, cx).unwrap();
-        });
+    root_update(&mut window, &root, |root, window, cx| {
+        root.cancel_nav_restore_confirm(window, cx).unwrap();
     });
     assert!(root.read_with(cx, |root, _| root.nav_restore_confirm.is_none()));
     assert_eq!(
@@ -655,15 +616,11 @@ fn unowned_history_confirm_creates_project_and_terminal(cx: &mut TestAppContext)
             .position(|row| row.title == "未归属任务")
             .expect("扫描必须发现未归属会话")
     });
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.handle_nav_restore_history(index, window, cx).unwrap();
-        });
+    root_update(&mut window, &root, |root, window, cx| {
+        root.handle_nav_restore_history(index, window, cx).unwrap();
     });
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.accept_nav_restore_confirm(window, cx).unwrap();
-        });
+    root_update(&mut window, &root, |root, window, cx| {
+        root.accept_nav_restore_confirm(window, cx).unwrap();
     });
     for _ in 0..8 {
         window.run_until_parked();
@@ -705,13 +662,9 @@ fn nav_remove_does_not_activate_project(cx: &mut TestAppContext) {
     std::fs::create_dir_all(&project_a).unwrap();
     std::fs::create_dir_all(&project_b).unwrap();
     let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
-    let (events, _event_rx) = std::sync::mpsc::sync_channel(64);
-    let runtime = WorkspaceWriterRuntime::start_at(&paths, events).unwrap();
-    let persistence =
-        AppRootPersistence::load_with_previous_run(&paths, Some(runtime.client()), None);
-    let (root, mut window, _) = open_root_with_persistence(cx, persistence);
-    add_project(&root, &mut window, PROJECT_A, project_a.to_str().unwrap());
-    add_project(&root, &mut window, PROJECT_B, project_b.to_str().unwrap());
+    let (root, mut window, _, runtime) = load_persistent_root(cx, &paths);
+    add_project(&root, &mut window, PROJECT_A, &project_a);
+    add_project(&root, &mut window, PROJECT_B, &project_b);
     let _view = open_nav(&root, &mut window, cx);
     draw_frame(&mut window);
     assert_eq!(
@@ -782,7 +735,7 @@ fn agent_history_groups_by_project_with_unassigned_node(cx: &mut TestAppContext)
     let windows = Arc::new(FakeWindowsIntegration::default());
     let (root, mut window) = open_root_with_windows(cx, AppRootPersistence::empty(None), windows);
     root.update(cx, |root, _| root.set_session_home_for_test(home.clone()));
-    add_project(&root, &mut window, PROJECT_A, project_dir.to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_A, &project_dir);
     for _ in 0..6 {
         window.run_until_parked();
         cx.run_until_parked();
@@ -927,7 +880,7 @@ fn agent_history_double_click_restores_row(cx: &mut TestAppContext) {
     let windows = Arc::new(FakeWindowsIntegration::default());
     let (root, mut window) = open_root_with_windows(cx, AppRootPersistence::empty(None), windows);
     root.update(cx, |root, _| root.set_session_home_for_test(home.clone()));
-    add_project(&root, &mut window, PROJECT_A, project_dir.to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_A, &project_dir);
     for _ in 0..6 {
         window.run_until_parked();
         cx.run_until_parked();
@@ -1111,12 +1064,10 @@ fn add_project_ignores_duplicate_requests_while_in_flight(cx: &mut TestAppContex
         open_root_with_windows(cx, AppRootPersistence::empty(None), windows.clone());
     draw_frame(&mut window);
 
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.start_add_project(window, cx);
-            assert!(root.project_add_in_flight);
-            root.start_add_project(window, cx);
-        });
+    root_update(&mut window, &root, |root, window, cx| {
+        root.start_add_project(window, cx);
+        assert!(root.project_add_in_flight);
+        root.start_add_project(window, cx);
     });
     for _ in 0..8 {
         window.run_until_parked();
@@ -1137,7 +1088,7 @@ fn nav_inline_rename_commits_on_enter_and_cancels_on_escape(cx: &mut TestAppCont
     let dir = temp.path().join("project");
     std::fs::create_dir_all(&dir).unwrap();
     let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, dir.to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_A, &dir);
     let view = open_nav(&root, &mut window, cx);
     draw_frame(&mut window);
 
@@ -1159,10 +1110,8 @@ fn nav_inline_rename_commits_on_enter_and_cancels_on_escape(cx: &mut TestAppCont
         window.focused(cx) == Some(handle)
     });
     assert!(focused, "行内编辑输入框必须持有焦点");
-    window.update(|window, cx| {
-        input.update(cx, |state, cx| {
-            state.set_value("Renamed".to_owned(), window, cx)
-        });
+    entity_update(&mut window, &input, |state, window, cx| {
+        state.set_value("Renamed".to_owned(), window, cx)
     });
     window.simulate_keystrokes("enter");
     for _ in 0..4 {
@@ -1201,10 +1150,8 @@ fn nav_inline_rename_commits_on_enter_and_cancels_on_escape(cx: &mut TestAppCont
     let input = view
         .read_with(cx, |view, _| view.nav_rename_input())
         .expect("必须再次进入行内重命名");
-    window.update(|window, cx| {
-        input.update(cx, |state, cx| {
-            state.set_value("Discarded".to_owned(), window, cx)
-        });
+    entity_update(&mut window, &input, |state, window, cx| {
+        state.set_value("Discarded".to_owned(), window, cx)
     });
     window.simulate_keystrokes("escape");
     draw_frame(&mut window);
@@ -1231,12 +1178,8 @@ fn project_remove_requires_confirmation_with_terminal_count(cx: &mut TestAppCont
     let dir = temp.path().join("project");
     std::fs::create_dir_all(&dir).unwrap();
     let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
-    let (events, _event_rx) = std::sync::mpsc::sync_channel(64);
-    let runtime = WorkspaceWriterRuntime::start_at(&paths, events).unwrap();
-    let persistence =
-        AppRootPersistence::load_with_previous_run(&paths, Some(runtime.client()), None);
-    let (root, mut window, _) = open_root_with_persistence(cx, persistence);
-    add_project(&root, &mut window, PROJECT_A, dir.to_str().unwrap());
+    let (root, mut window, _, runtime) = load_persistent_root(cx, &paths);
+    add_project(&root, &mut window, PROJECT_A, &dir);
     new_terminal(&root, &mut window, PROJECT_A, GROUP_A, TERMINAL_A);
     open_nav(&root, &mut window, cx);
     draw_frame(&mut window);
@@ -1275,8 +1218,8 @@ fn project_remove_requires_confirmation_with_terminal_count(cx: &mut TestAppCont
     window.simulate_click(remove.center(), Modifiers::default());
     draw_frame(&mut window);
     assert!(window.debug_bounds("nav-remove-accept").is_some());
-    let confirmation = window.update(|window, cx| {
-        root.update(cx, |root, cx| root.accept_nav_remove_confirm(window, cx))
+    let confirmation = root_update(&mut window, &root, |root, window, cx| {
+        root.accept_nav_remove_confirm(window, cx)
     });
     assert!(confirmation.is_ok(), "确认必须进入关闭链: {confirmation:?}");
     for _ in 0..6 {
@@ -1310,7 +1253,7 @@ fn nav_project_menu_shows_root_in_explorer_via_port(cx: &mut TestAppContext) {
     let windows = Arc::new(FakeWindowsIntegration::default());
     let (root, mut window) =
         open_root_with_windows(cx, AppRootPersistence::empty(None), windows.clone());
-    add_project(&root, &mut window, PROJECT_A, dir.to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_A, &dir);
     open_nav(&root, &mut window, cx);
     draw_frame(&mut window);
 
@@ -1344,8 +1287,8 @@ fn nav_project_menu_moves_project_between_neighbors(cx: &mut TestAppContext) {
     std::fs::create_dir_all(&a).unwrap();
     std::fs::create_dir_all(&b).unwrap();
     let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, a.to_str().unwrap());
-    add_project(&root, &mut window, PROJECT_B, b.to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_A, &a);
+    add_project(&root, &mut window, PROJECT_B, &b);
     open_nav(&root, &mut window, cx);
     draw_frame(&mut window);
 
@@ -1389,8 +1332,8 @@ fn nav_project_menu_boundary_moves_show_reasons_only_when_disabled(cx: &mut Test
     std::fs::create_dir_all(&a).unwrap();
     std::fs::create_dir_all(&b).unwrap();
     let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, a.to_str().unwrap());
-    add_project(&root, &mut window, PROJECT_B, b.to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_A, &a);
+    add_project(&root, &mut window, PROJECT_B, &b);
     open_nav(&root, &mut window, cx);
     draw_frame(&mut window);
 
@@ -1541,16 +1484,12 @@ fn agent_history_restore_reports_path_unavailable(cx: &mut TestAppContext) {
             .position(|row| row.title == "未归属任务")
             .expect("扫描必须发现未归属会话")
     });
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.handle_nav_restore_history(index, window, cx).unwrap();
-        });
+    root_update(&mut window, &root, |root, window, cx| {
+        root.handle_nav_restore_history(index, window, cx).unwrap();
     });
     draw_frame(&mut window);
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.accept_nav_restore_confirm(window, cx).unwrap();
-        });
+    root_update(&mut window, &root, |root, window, cx| {
+        root.accept_nav_restore_confirm(window, cx).unwrap();
     });
     for _ in 0..6 {
         window.run_until_parked();
@@ -1625,7 +1564,7 @@ fn agent_history_attribution_follows_project_rename(cx: &mut TestAppContext) {
     let windows = Arc::new(FakeWindowsIntegration::default());
     let (root, mut window) = open_root_with_windows(cx, AppRootPersistence::empty(None), windows);
     root.update(cx, |root, _| root.set_session_home_for_test(home));
-    add_project(&root, &mut window, PROJECT_A, project_dir.to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_A, &project_dir);
     for _ in 0..6 {
         window.run_until_parked();
         cx.run_until_parked();
@@ -1675,7 +1614,7 @@ fn agent_history_restore_without_resume_succeeds_on_terminal_creation(cx: &mut T
     let project_dir = temp.path().join("no-resume-project");
     std::fs::create_dir_all(&project_dir).unwrap();
     let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, project_dir.to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_A, &project_dir);
     root.update(cx, |root, _| {
         root.agent_history = vec![super::super::agent_history::AgentHistoryRow {
             title: "无恢复命令".to_owned(),
@@ -1688,10 +1627,8 @@ fn agent_history_restore_without_resume_succeeds_on_terminal_creation(cx: &mut T
             source_path: project_dir.join("session.jsonl"),
         }];
     });
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.handle_nav_restore_history(0, window, cx).unwrap();
-        });
+    root_update(&mut window, &root, |root, window, cx| {
+        root.handle_nav_restore_history(0, window, cx).unwrap();
     });
     for _ in 0..6 {
         window.run_until_parked();
@@ -1726,7 +1663,7 @@ fn agent_history_rows_use_two_line_layout_without_status_dot(cx: &mut TestAppCon
     let project_dir = temp.path().join("layout-project");
     std::fs::create_dir_all(&project_dir).unwrap();
     let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, project_dir.to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_A, &project_dir);
     let _view = open_agent_history(&root, &mut window, cx);
     window.run_until_parked();
     root.update(cx, |root, cx| {
@@ -1879,7 +1816,7 @@ fn nav_root_status_recheck_is_runtime_projection(cx: &mut TestAppContext) {
     let project_dir = temp.path().join("probe-project");
     std::fs::create_dir_all(&project_dir).unwrap();
     let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, project_dir.to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_A, &project_dir);
     let _view = open_nav(&root, &mut window, cx);
     draw_frame(&mut window);
     window.run_until_parked();
@@ -1889,8 +1826,8 @@ fn nav_root_status_recheck_is_runtime_projection(cx: &mut TestAppContext) {
     );
 
     std::fs::remove_dir_all(&project_dir).unwrap();
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| root.refresh_navigation_runtime(window, cx));
+    root_update(&mut window, &root, |root, window, cx| {
+        root.refresh_navigation_runtime(window, cx)
     });
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
     loop {
@@ -1924,8 +1861,8 @@ fn nav_root_status_recheck_is_runtime_projection(cx: &mut TestAppContext) {
     });
 
     std::fs::create_dir_all(&project_dir).unwrap();
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| root.refresh_navigation_runtime(window, cx));
+    root_update(&mut window, &root, |root, window, cx| {
+        root.refresh_navigation_runtime(window, cx)
     });
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
     loop {

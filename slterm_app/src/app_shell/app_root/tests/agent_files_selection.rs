@@ -1,23 +1,10 @@
 //! Agent 文件树多选裁剪与当前行同步测试。
 
 use super::agent_files_ops::{
-    click, custom_root, open_agent_files_view, right_click, wait_for_bounds, wait_for_row,
+    click, ctrl_click, custom_root, open_agent_files_view, right_click, wait_for_bounds,
+    wait_for_row,
 };
 use super::*;
-
-fn ctrl_click(window: &mut VisualTestContext, selector: &'static str) {
-    let bounds = window
-        .debug_bounds(selector)
-        .unwrap_or_else(|| panic!("缺少 Ctrl 点击目标: {selector}"));
-    window.simulate_click(
-        bounds.center(),
-        Modifiers {
-            control: true,
-            ..Default::default()
-        },
-    );
-    draw_frame(window);
-}
 
 /// 过滤隐藏根后裁剪多选，并把当前行同步到剩余可见成员。
 #[gpui::test]
@@ -38,12 +25,7 @@ fn agent_files_filter_prunes_multi_selection_and_syncs_current_row(cx: &mut Test
     let a = canonical(alpha_dir.join("a.txt"));
     let b = canonical(beta_dir.join("b.txt"));
     let (root, mut window, _) = open_root(cx);
-    add_project(
-        &root,
-        &mut window,
-        PROJECT_A,
-        project_root.to_str().unwrap(),
-    );
+    add_project(&root, &mut window, PROJECT_A, &project_root);
     root.update(cx, |root, _| {
         root.replace_agent_global_dirs_for_test(Vec::new());
         root.replace_custom_agent_roots_for_test(vec![alpha, beta]);

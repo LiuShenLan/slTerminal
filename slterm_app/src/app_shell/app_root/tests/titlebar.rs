@@ -36,7 +36,7 @@ fn titlebar_renders_project_title_and_window_controls(cx: &mut TestAppContext) {
     let project = temp.path().join("alpha");
     std::fs::create_dir_all(&project).unwrap();
     let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, project.to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_A, &project);
     draw_frame(&mut window);
 
     assert!(window.debug_bounds("titlebar").is_some());

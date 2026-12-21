@@ -5,23 +5,19 @@ use super::*;
 use crate::agent_dirs::AgentGlobalDir;
 use slterm_settings::AgentRootId;
 
-fn agent_root_id() -> AgentRootId {
+pub(super) fn agent_root_id() -> AgentRootId {
     AgentRootId::from_str("018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0e2c").unwrap()
 }
 
-fn second_agent_root_id() -> AgentRootId {
+pub(super) fn second_agent_root_id() -> AgentRootId {
     AgentRootId::from_str("018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0e2d").unwrap()
-}
-
-fn canonical(path: std::path::PathBuf) -> CanonicalPath {
-    CanonicalPath::new(dunce::canonicalize(path).unwrap()).unwrap()
 }
 
 fn agent_identity(
     root_id: AgentRootId,
     directory: &std::path::Path,
 ) -> slterm_sidebar::AgentRootIdentity {
-    let path = canonical(directory.to_path_buf());
+    let path = canonical(directory);
     slterm_sidebar::AgentRootIdentity::new(
         root_id,
         slterm_sidebar::AgentRootPath::new(path.as_path().to_str().unwrap().to_owned()).unwrap(),
@@ -47,15 +43,13 @@ fn agent_dirs(path: &std::path::Path, second: &std::path::Path) -> Vec<AgentGlob
     ]
 }
 
-fn toggle_agent_files(
+pub(super) fn toggle_agent_files(
     root: &Entity<AppRoot>,
     window: &mut VisualTestContext,
     cx: &TestAppContext,
 ) -> Option<Entity<super::super::side_view::SideView>> {
-    window.update(|window, cx| {
-        let _ = root.update(cx, |root, cx| {
-            root.activate_side_view(SideViewId::AgentFiles, window, cx)
-        });
+    let _ = root_update(window, root, |root, window, cx| {
+        root.activate_side_view(SideViewId::AgentFiles, window, cx)
     });
     window.run_until_parked();
     draw_frame(window);
@@ -65,7 +59,7 @@ fn toggle_agent_files(
     })
 }
 
-fn open_agent_files(
+pub(super) fn open_agent_files(
     root: &Entity<AppRoot>,
     window: &mut VisualTestContext,
     cx: &TestAppContext,
@@ -75,13 +69,8 @@ fn open_agent_files(
 
 #[gpui::test]
 fn agent_files_view_state_restore(cx: &mut TestAppContext) {
-    let temp = tempfile::tempdir().unwrap();
-    let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
-    let (events, _event_rx) = std::sync::mpsc::sync_channel(64);
-    let runtime = WorkspaceWriterRuntime::start_at(&paths, events).unwrap();
-    let persistence =
-        AppRootPersistence::load_with_previous_run(&paths, Some(runtime.client()), None);
-    let (root, mut window, _) = open_root_with_persistence(cx, persistence);
+    let (temp, paths) = temp_paths();
+    let (root, mut window, _, runtime) = load_persistent_root(cx, &paths);
 
     let agent_work = temp.path().join("agent-work");
     let agent_work_b = temp.path().join("agent-work-b");
@@ -111,12 +100,7 @@ fn agent_files_view_state_restore(cx: &mut TestAppContext) {
     root.update(cx, |root, _| {
         root.replace_agent_global_dirs_for_test(agent_dirs(&agent_work, &agent_work_b));
     });
-    add_project(
-        &root,
-        &mut window,
-        PROJECT_A,
-        project_root.to_str().unwrap(),
-    );
+    add_project(&root, &mut window, PROJECT_A, &project_root);
 
     let view = open_agent_files(&root, &mut window, cx);
     window.update(|_, cx| {
@@ -223,12 +207,7 @@ fn agent_files_open_reuses_document(cx: &mut TestAppContext) {
     std::fs::write(project_root.join("note.txt"), "one\ntwo\n").unwrap();
     std::fs::write(project_root.join("other.txt"), "other\n").unwrap();
     let (root, mut window, _) = open_root(cx);
-    add_project(
-        &root,
-        &mut window,
-        PROJECT_A,
-        project_root.to_str().unwrap(),
-    );
+    add_project(&root, &mut window, PROJECT_A, &project_root);
     let file =
         CanonicalPath::new(dunce::canonicalize(project_root.join("note.txt")).unwrap()).unwrap();
     super::documents::open_document(&root, &mut window, PROJECT_A, GROUP_A, file.clone());
@@ -242,10 +221,8 @@ fn agent_files_open_reuses_document(cx: &mut TestAppContext) {
     window.run_until_parked();
     let other =
         CanonicalPath::new(dunce::canonicalize(project_root.join("other.txt")).unwrap()).unwrap();
-    window.update(|window, cx| {
-        view.update(cx, |view, cx| {
-            view.agent_files_open_at(&other, window, cx);
-        });
+    entity_update(&mut window, &view, |view, window, cx| {
+        view.agent_files_open_at(&other, window, cx);
     });
     window.run_until_parked();
     draw_frame(&mut window);
@@ -258,10 +235,8 @@ fn agent_files_open_reuses_document(cx: &mut TestAppContext) {
         );
     });
 
-    window.update(|window, cx| {
-        view.update(cx, |view, cx| {
-            view.agent_files_open_at(&file, window, cx);
-        });
+    entity_update(&mut window, &view, |view, window, cx| {
+        view.agent_files_open_at(&file, window, cx);
     });
     window.run_until_parked();
     draw_frame(&mut window);
@@ -295,12 +270,7 @@ fn agent_root_capability_union_and_revoke(cx: &mut TestAppContext) {
     std::fs::write(agent_dir.join("note.txt"), "one\n").unwrap();
     let note = canonical(agent_dir.join("note.txt"));
     let (root, mut window, _) = open_root(cx);
-    add_project(
-        &root,
-        &mut window,
-        PROJECT_A,
-        project_root.to_str().unwrap(),
-    );
+    add_project(&root, &mut window, PROJECT_A, &project_root);
     let writable = slterm_settings::AgentRoot::custom(
         agent_root_id(),
         "Agent".to_owned(),
@@ -320,10 +290,8 @@ fn agent_root_capability_union_and_revoke(cx: &mut TestAppContext) {
     window.run_until_parked();
     draw_frame(&mut window);
     window.run_until_parked();
-    window.update(|window, cx| {
-        view.update(cx, |view, cx| {
-            view.agent_files_open_at(&note, window, cx);
-        });
+    entity_update(&mut window, &view, |view, window, cx| {
+        view.agent_files_open_at(&note, window, cx);
     });
     window.run_until_parked();
     draw_frame(&mut window);
@@ -407,12 +375,7 @@ fn agent_root_path_change_resets_state_and_authorization(cx: &mut TestAppContext
     let skills_dir = canonical(root_a_dir.join("skills"));
     let skill = canonical(root_a_dir.join("skills/run.md"));
     let (root, mut window, _) = open_root(cx);
-    add_project(
-        &root,
-        &mut window,
-        PROJECT_A,
-        project_root.to_str().unwrap(),
-    );
+    add_project(&root, &mut window, PROJECT_A, &project_root);
     let custom_a = slterm_settings::AgentRoot::custom(
         agent_root_id(),
         "A".to_owned(),
@@ -475,11 +438,9 @@ fn agent_root_path_change_resets_state_and_authorization(cx: &mut TestAppContext
         root_b_dir.to_string_lossy().into_owned(),
     )
     .unwrap();
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.replace_custom_agent_roots_for_test(vec![moved, custom_b.clone()]);
-            root.sync_agent_files_roots(window, cx);
-        });
+    root_update(&mut window, &root, |root, window, cx| {
+        root.replace_custom_agent_roots_for_test(vec![moved, custom_b.clone()]);
+        root.sync_agent_files_roots(window, cx);
     });
     window.run_until_parked();
     let generation_after = root.read_with(cx, |root, _| root.current_authorization_generation());
@@ -534,12 +495,7 @@ fn agent_root_delete_preserves_document_and_pty(cx: &mut TestAppContext) {
     std::fs::write(agent_dir.join("note.txt"), "one\n").unwrap();
     let note = canonical(agent_dir.join("note.txt"));
     let (root, mut window, _) = open_root(cx);
-    add_project(
-        &root,
-        &mut window,
-        PROJECT_A,
-        project_root.to_str().unwrap(),
-    );
+    add_project(&root, &mut window, PROJECT_A, &project_root);
     new_terminal(&root, &mut window, PROJECT_A, GROUP_A, TERMINAL_A);
     let custom = slterm_settings::AgentRoot::custom(
         agent_root_id(),
@@ -555,10 +511,8 @@ fn agent_root_delete_preserves_document_and_pty(cx: &mut TestAppContext) {
     window.run_until_parked();
     draw_frame(&mut window);
     window.run_until_parked();
-    window.update(|window, cx| {
-        view.update(cx, |view, cx| {
-            view.agent_files_open_at(&note, window, cx);
-        });
+    entity_update(&mut window, &view, |view, window, cx| {
+        view.agent_files_open_at(&note, window, cx);
     });
     window.run_until_parked();
     draw_frame(&mut window);
@@ -628,12 +582,7 @@ fn agent_files_filter_is_not_authorization(cx: &mut TestAppContext) {
     std::fs::write(gamma_dir.join("c.txt"), "c\n").unwrap();
     let beta_file = canonical(beta_dir.join("b.txt"));
     let (root, mut window, _) = open_root(cx);
-    add_project(
-        &root,
-        &mut window,
-        PROJECT_A,
-        project_root.to_str().unwrap(),
-    );
+    add_project(&root, &mut window, PROJECT_A, &project_root);
     let alpha = slterm_settings::AgentRoot::custom(
         agent_root_id(),
         "Alpha".to_owned(),
@@ -720,12 +669,7 @@ fn integration_path_capability_union(cx: &mut TestAppContext) {
     std::fs::write(agent_dir.join("note.txt"), "one\n").unwrap();
     let note = canonical(agent_dir.join("note.txt"));
     let (root, mut window, _) = open_root(cx);
-    add_project(
-        &root,
-        &mut window,
-        PROJECT_A,
-        project_root.to_str().unwrap(),
-    );
+    add_project(&root, &mut window, PROJECT_A, &project_root);
     let writable = slterm_settings::AgentRoot::custom(
         agent_root_id(),
         "Agent".to_owned(),
@@ -744,10 +688,8 @@ fn integration_path_capability_union(cx: &mut TestAppContext) {
     window.run_until_parked();
     draw_frame(&mut window);
     window.run_until_parked();
-    window.update(|window, cx| {
-        view.update(cx, |view, cx| {
-            view.agent_files_open_at(&note, window, cx);
-        });
+    entity_update(&mut window, &view, |view, window, cx| {
+        view.agent_files_open_at(&note, window, cx);
     });
     window.run_until_parked();
     draw_frame(&mut window);
@@ -821,12 +763,7 @@ fn agent_files_directory_arrow_tracks_expansion(cx: &mut TestAppContext) {
     root.update(cx, |root, _| {
         root.replace_agent_global_dirs_for_test(agent_dirs(&agent_work, &agent_work));
     });
-    add_project(
-        &root,
-        &mut window,
-        PROJECT_A,
-        project_root.to_str().unwrap(),
-    );
+    add_project(&root, &mut window, PROJECT_A, &project_root);
     let _view = open_agent_files(&root, &mut window, cx);
     draw_frame(&mut window);
     window.run_until_parked();
@@ -909,10 +846,8 @@ fn builtin_write_capability_controls_open_document_read_only(cx: &mut TestAppCon
         }]);
         root.set_builtin_agent_root_writes_save_for_test(std::sync::Arc::new(|_| Ok(())));
     });
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.handle_agent_files_open(file.clone(), window, cx);
-        });
+    root_update(&mut window, &root, |root, window, cx| {
+        root.handle_agent_files_open(file.clone(), window, cx);
     });
     let document = {
         let deadline = Instant::now() + Duration::from_secs(8);
@@ -938,10 +873,8 @@ fn builtin_write_capability_controls_open_document_read_only(cx: &mut TestAppCon
         );
     });
 
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.set_builtin_agent_root_write(root_id, true, window, cx);
-        });
+    root_update(&mut window, &root, |root, window, cx| {
+        root.set_builtin_agent_root_write(root_id, true, window, cx);
     });
     let deadline = Instant::now() + Duration::from_secs(8);
     loop {
@@ -984,10 +917,8 @@ fn builtin_write_capability_controls_open_document_read_only(cx: &mut TestAppCon
     assert!(audit.contains("notes.txt"), "{audit}");
     assert!(!audit.contains("edit "), "审计不得携带正文: {audit}");
 
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.set_builtin_agent_root_write(root_id, false, window, cx);
-        });
+    root_update(&mut window, &root, |root, window, cx| {
+        root.set_builtin_agent_root_write(root_id, false, window, cx);
     });
     let deadline = Instant::now() + Duration::from_secs(8);
     loop {
@@ -1013,10 +944,8 @@ fn agent_file_open_without_active_project_notifies(cx: &mut TestAppContext) {
             .to_owned()
     });
     let path = slterm_path::CanonicalPath::new("C:/agent/sk-test.txt".to_owned()).unwrap();
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.handle_agent_files_open(path.clone(), window, cx);
-        });
+    root_update(&mut window, &root, |root, window, cx| {
+        root.handle_agent_files_open(path.clone(), window, cx);
     });
     root.update(cx, |root, cx| root.poll_in_app_notices(cx));
     assert!(
@@ -1042,10 +971,8 @@ fn agent_file_open_prepare_failure_notifies(cx: &mut TestAppContext) {
     open_generated_project(&root, &mut window, "D:/work/agent-notify");
     new_generated_terminal(&root, &mut window);
     let path = slterm_path::CanonicalPath::new("C:/agent/sk-test.png".to_owned()).unwrap();
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.handle_agent_files_open(path.clone(), window, cx);
-        });
+    root_update(&mut window, &root, |root, window, cx| {
+        root.handle_agent_files_open(path.clone(), window, cx);
     });
     root.update(cx, |root, cx| root.poll_in_app_notices(cx));
     assert!(

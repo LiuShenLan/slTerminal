@@ -2,8 +2,23 @@
 
 use super::super::SidebarDivider;
 use super::*;
-use gpui::{MouseDownEvent, MouseUpEvent};
 use slterm_sidebar::SidebarState;
+
+fn persisted_lower_slot_sidebar() -> (tempfile::TempDir, AppPaths) {
+    let (temp, paths) = temp_paths();
+    let mut store = WorkspaceDatabase::open(&paths).unwrap();
+    let mut sidebar = slterm_sidebar::SidebarState::default();
+    sidebar
+        .move_button_to_slot(
+            SideViewId::Explorer,
+            slterm_sidebar::SideSlot::Lower,
+            slterm_sidebar::ButtonPlacement::Start,
+        )
+        .unwrap();
+    sidebar.click_button(SideViewId::Explorer).unwrap();
+    store.save_sidebar_state(&sidebar).unwrap();
+    (temp, paths)
+}
 
 fn assert_side_button_focused(
     root: &Entity<AppRoot>,
@@ -47,22 +62,6 @@ fn focus_sidebar_divider(
     );
 }
 
-fn double_click(window: &mut VisualTestContext, position: gpui::Point<gpui::Pixels>) {
-    window.simulate_event(MouseDownEvent {
-        position,
-        modifiers: Modifiers::default(),
-        button: MouseButton::Left,
-        click_count: 2,
-        first_mouse: false,
-    });
-    window.simulate_event(MouseUpEvent {
-        position,
-        modifiers: Modifiers::default(),
-        button: MouseButton::Left,
-        click_count: 2,
-    });
-}
-
 pub(super) fn open_side_button_menu(
     root: &Entity<AppRoot>,
     window: &mut VisualTestContext,
@@ -87,11 +86,8 @@ fn choose_side_button_menu_item(window: &mut VisualTestContext, selector: &'stat
 
 #[gpui::test]
 fn toggle_sidebar_shortcut_preserves_visible_view_lifecycle(cx: &mut TestAppContext) {
-    let temp = tempfile::tempdir().unwrap();
-    let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
-    let writer = WorkspaceWriter::start(paths.clone()).unwrap();
-    let persistence = AppRootPersistence::load(&paths, Some(writer.client()));
-    let (root, mut window, _) = open_root_with_persistence(cx, persistence);
+    let (_temp, paths) = temp_paths();
+    let (root, mut window, _, writer) = open_root_with_writer(cx, &paths);
     add_project(&root, &mut window, PROJECT_A, "D:/work/a");
     new_terminal(&root, &mut window, PROJECT_A, GROUP_A, TERMINAL_A);
     draw_frame(&mut window);
@@ -127,8 +123,7 @@ fn toggle_sidebar_shortcut_preserves_visible_view_lifecycle(cx: &mut TestAppCont
 
 #[gpui::test]
 fn production_sidebar_restores_organization_before_first_frame(cx: &mut TestAppContext) {
-    let temp = tempfile::tempdir().unwrap();
-    let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
+    let (_temp, paths) = temp_paths();
     let mut store = WorkspaceDatabase::open(&paths).unwrap();
     let mut sidebar = slterm_sidebar::SidebarState::default();
     sidebar.set_width(333);
@@ -136,8 +131,7 @@ fn production_sidebar_restores_organization_before_first_frame(cx: &mut TestAppC
     store.save_sidebar_state(&sidebar).unwrap();
     drop(store);
 
-    let persistence = AppRootPersistence::load(&paths, None);
-    let (root, mut window, _) = open_root_with_persistence(cx, persistence);
+    let (root, mut window, _) = open_persisted_root(cx, &paths);
     draw_frame(&mut window);
 
     assert!(window.update(|window, cx| window.focused(cx)).is_none());
@@ -149,11 +143,8 @@ fn production_sidebar_restores_organization_before_first_frame(cx: &mut TestAppC
 
 #[gpui::test]
 fn sidebar_width_divider_keyboard_adjusts_resets_and_persists(cx: &mut TestAppContext) {
-    let temp = tempfile::tempdir().unwrap();
-    let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
-    let writer = WorkspaceWriter::start(paths.clone()).unwrap();
-    let persistence = AppRootPersistence::load(&paths, Some(writer.client()));
-    let (root, mut window, _) = open_root_with_persistence(cx, persistence);
+    let (_temp, paths) = temp_paths();
+    let (root, mut window, _, writer) = open_root_with_writer(cx, &paths);
     draw_frame(&mut window);
     focus_sidebar_divider(&root, &mut window, cx, SidebarDivider::Width);
 
@@ -184,23 +175,8 @@ fn sidebar_width_divider_keyboard_adjusts_resets_and_persists(cx: &mut TestAppCo
 
 #[gpui::test]
 fn sidebar_ratio_divider_keyboard_adjusts_resets_and_persists(cx: &mut TestAppContext) {
-    let temp = tempfile::tempdir().unwrap();
-    let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
-    let mut store = WorkspaceDatabase::open(&paths).unwrap();
-    let mut sidebar = slterm_sidebar::SidebarState::default();
-    sidebar
-        .move_button_to_slot(
-            SideViewId::Explorer,
-            slterm_sidebar::SideSlot::Lower,
-            slterm_sidebar::ButtonPlacement::Start,
-        )
-        .unwrap();
-    sidebar.click_button(SideViewId::Explorer).unwrap();
-    store.save_sidebar_state(&sidebar).unwrap();
-    drop(store);
-    let writer = WorkspaceWriter::start(paths.clone()).unwrap();
-    let persistence = AppRootPersistence::load(&paths, Some(writer.client()));
-    let (root, mut window, _) = open_root_with_persistence(cx, persistence);
+    let (_temp, paths) = persisted_lower_slot_sidebar();
+    let (root, mut window, _, writer) = open_root_with_writer(cx, &paths);
     draw_frame(&mut window);
     focus_sidebar_divider(&root, &mut window, cx, SidebarDivider::Ratio);
 
@@ -231,11 +207,8 @@ fn sidebar_ratio_divider_keyboard_adjusts_resets_and_persists(cx: &mut TestAppCo
 
 #[gpui::test]
 fn sidebar_width_divider_drag_and_double_click_reset(cx: &mut TestAppContext) {
-    let temp = tempfile::tempdir().unwrap();
-    let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
-    let writer = WorkspaceWriter::start(paths.clone()).unwrap();
-    let persistence = AppRootPersistence::load(&paths, Some(writer.client()));
-    let (root, mut window, _) = open_root_with_persistence(cx, persistence);
+    let (_temp, paths) = temp_paths();
+    let (root, mut window, _, writer) = open_root_with_writer(cx, &paths);
     draw_frame(&mut window);
     let divider = window
         .debug_bounds("app-root-sidebar-width-divider")
@@ -282,22 +255,8 @@ fn sidebar_width_divider_drag_and_double_click_reset(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn sidebar_ratio_divider_drag_and_double_click_reset(cx: &mut TestAppContext) {
-    let temp = tempfile::tempdir().unwrap();
-    let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
-    let mut store = WorkspaceDatabase::open(&paths).unwrap();
-    let mut sidebar = slterm_sidebar::SidebarState::default();
-    sidebar
-        .move_button_to_slot(
-            SideViewId::Explorer,
-            slterm_sidebar::SideSlot::Lower,
-            slterm_sidebar::ButtonPlacement::Start,
-        )
-        .unwrap();
-    sidebar.click_button(SideViewId::Explorer).unwrap();
-    store.save_sidebar_state(&sidebar).unwrap();
-    drop(store);
-    let persistence = AppRootPersistence::load(&paths, None);
-    let (root, mut window, _) = open_root_with_persistence(cx, persistence);
+    let (_temp, paths) = persisted_lower_slot_sidebar();
+    let (root, mut window, _) = open_persisted_root(cx, &paths);
     draw_frame(&mut window);
     let divider = window
         .debug_bounds("app-root-sidebar-ratio-divider")
@@ -352,8 +311,7 @@ fn sidebar_layout_change_cancels_active_drag(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn sidebar_temporary_compression_does_not_overwrite(cx: &mut TestAppContext) {
-    let temp = tempfile::tempdir().unwrap();
-    let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
+    let (_temp, paths) = temp_paths();
     let mut store = WorkspaceDatabase::open(&paths).unwrap();
     let mut sidebar = slterm_sidebar::SidebarState::default();
     sidebar.set_width(333);
@@ -386,8 +344,7 @@ fn sidebar_temporary_compression_does_not_overwrite(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn sidebar_dual_slots_keep_minimum_height_without_overwriting_ratio(cx: &mut TestAppContext) {
-    let temp = tempfile::tempdir().unwrap();
-    let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
+    let (_temp, paths) = temp_paths();
     let mut store = WorkspaceDatabase::open(&paths).unwrap();
     let mut sidebar = slterm_sidebar::SidebarState::default();
     sidebar
@@ -426,8 +383,7 @@ fn sidebar_dual_slots_keep_minimum_height_without_overwriting_ratio(cx: &mut Tes
 
 #[gpui::test]
 fn sidebar_compressed_width_keyboard_uses_visible_width(cx: &mut TestAppContext) {
-    let temp = tempfile::tempdir().unwrap();
-    let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
+    let (_temp, paths) = temp_paths();
     let mut store = WorkspaceDatabase::open(&paths).unwrap();
     let mut sidebar = slterm_sidebar::SidebarState::default();
     sidebar.set_width(333);
@@ -454,8 +410,7 @@ fn sidebar_compressed_width_keyboard_uses_visible_width(cx: &mut TestAppContext)
 
 #[gpui::test]
 fn sidebar_clamped_ratio_keyboard_uses_visible_ratio(cx: &mut TestAppContext) {
-    let temp = tempfile::tempdir().unwrap();
-    let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
+    let (_temp, paths) = temp_paths();
     let mut store = WorkspaceDatabase::open(&paths).unwrap();
     let mut sidebar = slterm_sidebar::SidebarState::default();
     sidebar
@@ -491,8 +446,7 @@ fn sidebar_clamped_ratio_keyboard_uses_visible_ratio(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn sidebar_compressed_width_drag_uses_visible_width(cx: &mut TestAppContext) {
-    let temp = tempfile::tempdir().unwrap();
-    let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
+    let (_temp, paths) = temp_paths();
     let mut store = WorkspaceDatabase::open(&paths).unwrap();
     let mut sidebar = slterm_sidebar::SidebarState::default();
     sidebar.set_width(333);
@@ -531,8 +485,7 @@ fn sidebar_compressed_width_drag_uses_visible_width(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn sidebar_clamped_ratio_drag_uses_visible_ratio(cx: &mut TestAppContext) {
-    let temp = tempfile::tempdir().unwrap();
-    let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
+    let (_temp, paths) = temp_paths();
     let mut store = WorkspaceDatabase::open(&paths).unwrap();
     let mut sidebar = slterm_sidebar::SidebarState::default();
     sidebar
@@ -581,20 +534,7 @@ fn sidebar_clamped_ratio_drag_uses_visible_ratio(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn sidebar_dual_slots_scroll_when_window_is_short(cx: &mut TestAppContext) {
-    let temp = tempfile::tempdir().unwrap();
-    let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
-    let mut store = WorkspaceDatabase::open(&paths).unwrap();
-    let mut sidebar = slterm_sidebar::SidebarState::default();
-    sidebar
-        .move_button_to_slot(
-            SideViewId::Explorer,
-            slterm_sidebar::SideSlot::Lower,
-            slterm_sidebar::ButtonPlacement::Start,
-        )
-        .unwrap();
-    sidebar.click_button(SideViewId::Explorer).unwrap();
-    store.save_sidebar_state(&sidebar).unwrap();
-    drop(store);
+    let (_temp, paths) = persisted_lower_slot_sidebar();
     let persistence = AppRootPersistence::load(&paths, None);
     let (_root, mut window, _) = open_root_with_persistence_and_size(
         cx,
@@ -628,10 +568,10 @@ fn hidden_width_divider_returns_focus_to_open_view_button(cx: &mut TestAppContex
     draw_frame(&mut window);
     focus_sidebar_divider(&root, &mut window, cx, SidebarDivider::Width);
 
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| root.toggle_sidebar(window, cx))
-            .unwrap();
-    });
+    root_update(&mut window, &root, |root, window, cx| {
+        root.toggle_sidebar(window, cx)
+    })
+    .unwrap();
     draw_frame(&mut window);
 
     assert_side_button_focused(&root, &mut window, cx, SideViewId::Nav);
@@ -639,22 +579,8 @@ fn hidden_width_divider_returns_focus_to_open_view_button(cx: &mut TestAppContex
 
 #[gpui::test]
 fn removed_ratio_divider_returns_focus_to_closed_view_button(cx: &mut TestAppContext) {
-    let temp = tempfile::tempdir().unwrap();
-    let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
-    let mut store = WorkspaceDatabase::open(&paths).unwrap();
-    let mut sidebar = slterm_sidebar::SidebarState::default();
-    sidebar
-        .move_button_to_slot(
-            SideViewId::Explorer,
-            slterm_sidebar::SideSlot::Lower,
-            slterm_sidebar::ButtonPlacement::Start,
-        )
-        .unwrap();
-    sidebar.click_button(SideViewId::Explorer).unwrap();
-    store.save_sidebar_state(&sidebar).unwrap();
-    drop(store);
-    let persistence = AppRootPersistence::load(&paths, None);
-    let (root, mut window, _) = open_root_with_persistence(cx, persistence);
+    let (_temp, paths) = persisted_lower_slot_sidebar();
+    let (root, mut window, _) = open_persisted_root(cx, &paths);
     draw_frame(&mut window);
     focus_sidebar_divider(&root, &mut window, cx, SidebarDivider::Ratio);
 
@@ -679,8 +605,7 @@ fn activity_bar_focus_indicator_uses_accent_border() {
 
 #[gpui::test]
 fn activity_bar_lower_group_is_anchored_to_bottom(cx: &mut TestAppContext) {
-    let temp = tempfile::tempdir().unwrap();
-    let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
+    let (_temp, paths) = temp_paths();
     let mut store = WorkspaceDatabase::open(&paths).unwrap();
     let mut sidebar = slterm_sidebar::SidebarState::default();
     sidebar
@@ -692,8 +617,7 @@ fn activity_bar_lower_group_is_anchored_to_bottom(cx: &mut TestAppContext) {
         .unwrap();
     store.save_sidebar_state(&sidebar).unwrap();
     drop(store);
-    let persistence = AppRootPersistence::load(&paths, None);
-    let (root, mut window, _) = open_root_with_persistence(cx, persistence);
+    let (root, mut window, _) = open_persisted_root(cx, &paths);
     draw_frame(&mut window);
 
     let upper = window.debug_bounds("app-root-side-button-nav").unwrap();
@@ -878,22 +802,8 @@ fn side_button_menu_reorders_within_group(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn side_button_menu_moves_open_view_closing_source_when_target_occupied(cx: &mut TestAppContext) {
-    let temp = tempfile::tempdir().unwrap();
-    let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
-    let mut store = WorkspaceDatabase::open(&paths).unwrap();
-    let mut sidebar = slterm_sidebar::SidebarState::default();
-    sidebar
-        .move_button_to_slot(
-            SideViewId::Explorer,
-            slterm_sidebar::SideSlot::Lower,
-            slterm_sidebar::ButtonPlacement::Start,
-        )
-        .unwrap();
-    sidebar.click_button(SideViewId::Explorer).unwrap();
-    store.save_sidebar_state(&sidebar).unwrap();
-    drop(store);
-    let persistence = AppRootPersistence::load(&paths, None);
-    let (root, mut window, _) = open_root_with_persistence(cx, persistence);
+    let (_temp, paths) = persisted_lower_slot_sidebar();
+    let (root, mut window, _) = open_persisted_root(cx, &paths);
     draw_frame(&mut window);
     let explorer = root.read_with(cx, |root, _| {
         root.side_views
@@ -1067,8 +977,7 @@ fn side_button_menu_hiding_last_button_focuses_previous(cx: &mut TestAppContext)
 
 #[gpui::test]
 fn side_button_menu_hiding_only_button_focuses_workspace(cx: &mut TestAppContext) {
-    let temp = tempfile::tempdir().unwrap();
-    let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
+    let (_temp, paths) = temp_paths();
     let mut store = WorkspaceDatabase::open(&paths).unwrap();
     let mut sidebar = slterm_sidebar::SidebarState::default();
     for view in [
@@ -1081,8 +990,7 @@ fn side_button_menu_hiding_only_button_focuses_workspace(cx: &mut TestAppContext
     }
     store.save_sidebar_state(&sidebar).unwrap();
     drop(store);
-    let persistence = AppRootPersistence::load(&paths, None);
-    let (root, mut window, _) = open_root_with_persistence(cx, persistence);
+    let (root, mut window, _) = open_persisted_root(cx, &paths);
     draw_frame(&mut window);
     let workspace = root.read_with(cx, |root, _| root.workspace_focus.clone());
 
@@ -1101,8 +1009,7 @@ fn side_button_menu_hiding_only_button_focuses_workspace(cx: &mut TestAppContext
 
 #[gpui::test]
 fn side_button_menu_reset_order_preserves_other_organization(cx: &mut TestAppContext) {
-    let temp = tempfile::tempdir().unwrap();
-    let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
+    let (_temp, paths) = temp_paths();
     let mut store = WorkspaceDatabase::open(&paths).unwrap();
     let mut sidebar = slterm_sidebar::SidebarState::default();
     sidebar.reorder_button(SideViewId::Nav, slterm_sidebar::ButtonMovement::Bottom);
@@ -1120,8 +1027,7 @@ fn side_button_menu_reset_order_preserves_other_organization(cx: &mut TestAppCon
     sidebar.toggle_sidebar();
     store.save_sidebar_state(&sidebar).unwrap();
     drop(store);
-    let persistence = AppRootPersistence::load(&paths, None);
-    let (root, mut window, _) = open_root_with_persistence(cx, persistence);
+    let (root, mut window, _) = open_persisted_root(cx, &paths);
     draw_frame(&mut window);
 
     open_side_button_menu(&root, &mut window, cx, SideViewId::Nav);
@@ -1159,11 +1065,8 @@ fn side_button_menu_reset_order_preserves_other_organization(cx: &mut TestAppCon
 
 #[gpui::test]
 fn side_button_menu_organization_edit_persists(cx: &mut TestAppContext) {
-    let temp = tempfile::tempdir().unwrap();
-    let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
-    let writer = WorkspaceWriter::start(paths.clone()).unwrap();
-    let persistence = AppRootPersistence::load(&paths, Some(writer.client()));
-    let (root, mut window, _) = open_root_with_persistence(cx, persistence);
+    let (_temp, paths) = temp_paths();
+    let (root, mut window, _, writer) = open_root_with_writer(cx, &paths);
     draw_frame(&mut window);
 
     open_side_button_menu(&root, &mut window, cx, SideViewId::Explorer);
@@ -1187,8 +1090,7 @@ fn side_button_menu_organization_edit_persists(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn side_button_menu_noop_preserves_recovered_record(cx: &mut TestAppContext) {
-    let temp = tempfile::tempdir().unwrap();
-    let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
+    let (_temp, paths) = temp_paths();
     let mut store = WorkspaceDatabase::open(&paths).unwrap();
     store
         .save_sidebar_state(&slterm_sidebar::SidebarState::default())
@@ -1201,9 +1103,7 @@ fn side_button_menu_noop_preserves_recovered_record(cx: &mut TestAppContext) {
             [],
         )
         .unwrap();
-    let writer = WorkspaceWriter::start(paths.clone()).unwrap();
-    let persistence = AppRootPersistence::load(&paths, Some(writer.client()));
-    let (root, mut window, _) = open_root_with_persistence(cx, persistence);
+    let (root, mut window, _, writer) = open_root_with_writer(cx, &paths);
     draw_frame(&mut window);
 
     open_side_button_menu(&root, &mut window, cx, SideViewId::Nav);
@@ -1223,8 +1123,7 @@ fn side_button_menu_noop_preserves_recovered_record(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn sidebar_geometry_noop_preserves_recovered_record(cx: &mut TestAppContext) {
-    let temp = tempfile::tempdir().unwrap();
-    let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
+    let (_temp, paths) = temp_paths();
     let mut store = WorkspaceDatabase::open(&paths).unwrap();
     store
         .save_sidebar_state(&slterm_sidebar::SidebarState::default())
@@ -1237,9 +1136,7 @@ fn sidebar_geometry_noop_preserves_recovered_record(cx: &mut TestAppContext) {
             [],
         )
         .unwrap();
-    let writer = WorkspaceWriter::start(paths.clone()).unwrap();
-    let persistence = AppRootPersistence::load(&paths, Some(writer.client()));
-    let (root, mut window, _) = open_root_with_persistence(cx, persistence);
+    let (root, mut window, _, writer) = open_root_with_writer(cx, &paths);
     draw_frame(&mut window);
     focus_sidebar_divider(&root, &mut window, cx, SidebarDivider::Width);
 
@@ -1289,16 +1186,14 @@ fn focus_activity_bar_prefers_open_view_then_first_visible(cx: &mut TestAppConte
 
 #[gpui::test]
 fn focus_activity_bar_skips_hidden_buttons(cx: &mut TestAppContext) {
-    let temp = tempfile::tempdir().unwrap();
-    let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
+    let (_temp, paths) = temp_paths();
     let mut store = WorkspaceDatabase::open(&paths).unwrap();
     let mut sidebar = slterm_sidebar::SidebarState::default();
     sidebar.set_button_hidden(SideViewId::Nav, true);
     sidebar.close_view(SideViewId::Nav);
     store.save_sidebar_state(&sidebar).unwrap();
     drop(store);
-    let persistence = AppRootPersistence::load(&paths, None);
-    let (root, mut window, _) = open_root_with_persistence(cx, persistence);
+    let (root, mut window, _) = open_persisted_root(cx, &paths);
     draw_frame(&mut window);
     let workspace = root.read_with(cx, |root, _| root.workspace_focus.clone());
     window.update(|window, cx| workspace.focus(window, cx));
@@ -1520,17 +1415,14 @@ fn clicking_side_view_focuses_and_shortcut_recognizes_it(cx: &mut TestAppContext
 
 #[gpui::test]
 fn side_view_shortcut_restores_hidden_button_and_persists(cx: &mut TestAppContext) {
-    let temp = tempfile::tempdir().unwrap();
-    let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
+    let (_temp, paths) = temp_paths();
     let mut store = WorkspaceDatabase::open(&paths).unwrap();
     let mut initial = slterm_sidebar::SidebarState::default();
     initial.set_button_hidden(SideViewId::Nav, true);
     initial.close_view(SideViewId::Nav);
     store.save_sidebar_state(&initial).unwrap();
     drop(store);
-    let writer = WorkspaceWriter::start(paths.clone()).unwrap();
-    let persistence = AppRootPersistence::load(&paths, Some(writer.client()));
-    let (root, mut window, _) = open_root_with_persistence(cx, persistence);
+    let (root, mut window, _, writer) = open_root_with_writer(cx, &paths);
     draw_frame(&mut window);
     let workspace = root.read_with(cx, |root, _| root.workspace_focus.clone());
     window.update(|window, cx| workspace.focus(window, cx));
@@ -1554,8 +1446,7 @@ fn side_view_shortcut_restores_hidden_button_and_persists(cx: &mut TestAppContex
 }
 
 fn assert_focus_shortcut_preserves_recovered_sidebar(cx: &mut TestAppContext, raw: String) {
-    let temp = tempfile::tempdir().unwrap();
-    let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
+    let (_temp, paths) = temp_paths();
     let mut store = WorkspaceDatabase::open(&paths).unwrap();
     store
         .save_sidebar_state(&slterm_sidebar::SidebarState::default())
@@ -1568,9 +1459,7 @@ fn assert_focus_shortcut_preserves_recovered_sidebar(cx: &mut TestAppContext, ra
         )
         .unwrap();
     drop(store);
-    let writer = WorkspaceWriter::start(paths.clone()).unwrap();
-    let persistence = AppRootPersistence::load(&paths, Some(writer.client()));
-    let (root, mut window, _) = open_root_with_persistence(cx, persistence);
+    let (root, mut window, _, writer) = open_root_with_writer(cx, &paths);
     draw_frame(&mut window);
     let workspace = root.read_with(cx, |root, _| root.workspace_focus.clone());
     window.update(|window, cx| workspace.focus(window, cx));
@@ -1614,22 +1503,8 @@ fn side_view_shortcut_focus_preserves_field_repair(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn production_sidebar_dual_slots_preserve_instances_across_hide(cx: &mut TestAppContext) {
-    let temp = tempfile::tempdir().unwrap();
-    let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
-    let mut store = WorkspaceDatabase::open(&paths).unwrap();
-    let mut sidebar = slterm_sidebar::SidebarState::default();
-    sidebar
-        .move_button_to_slot(
-            SideViewId::Explorer,
-            slterm_sidebar::SideSlot::Lower,
-            slterm_sidebar::ButtonPlacement::Start,
-        )
-        .unwrap();
-    sidebar.click_button(SideViewId::Explorer).unwrap();
-    store.save_sidebar_state(&sidebar).unwrap();
-    drop(store);
-    let persistence = AppRootPersistence::load(&paths, None);
-    let (root, mut window, _) = open_root_with_persistence(cx, persistence);
+    let (_temp, paths) = persisted_lower_slot_sidebar();
+    let (root, mut window, _) = open_persisted_root(cx, &paths);
     add_project(&root, &mut window, PROJECT_A, "D:/work/a");
     new_terminal(&root, &mut window, PROJECT_A, GROUP_A, TERMINAL_A);
     let original = root.read_with(cx, |root, _| {
@@ -1696,17 +1571,15 @@ fn modal_activity_bar_command_returns_focus_error(cx: &mut TestAppContext) {
     draw_frame(&mut window);
     assert!(window.debug_bounds("app-root-side-button-menu").is_some());
 
-    let result = window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.execute_command(
-                super::super::command_registry::CommandId::FocusActivityBar,
-                super::super::command_registry::CommandSource::Keyboard,
-                super::super::command_registry::CommandTarget::Focused,
-                None,
-                window,
-                cx,
-            )
-        })
+    let result = root_update(&mut window, &root, |root, window, cx| {
+        root.execute_command(
+            super::super::command_registry::CommandId::FocusActivityBar,
+            super::super::command_registry::CommandSource::Keyboard,
+            super::super::command_registry::CommandTarget::Focused,
+            None,
+            window,
+            cx,
+        )
     });
 
     assert!(matches!(
@@ -1719,28 +1592,24 @@ fn modal_activity_bar_command_returns_focus_error(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn opening_hidden_side_button_menu_returns_focus_error(cx: &mut TestAppContext) {
-    let temp = tempfile::tempdir().unwrap();
-    let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
+    let (_temp, paths) = temp_paths();
     let mut store = WorkspaceDatabase::open(&paths).unwrap();
     let mut sidebar = slterm_sidebar::SidebarState::default();
     sidebar.set_button_hidden(SideViewId::Nav, true);
     store.save_sidebar_state(&sidebar).unwrap();
     drop(store);
-    let persistence = AppRootPersistence::load(&paths, None);
-    let (root, mut window, _) = open_root_with_persistence(cx, persistence);
+    let (root, mut window, _) = open_persisted_root(cx, &paths);
     draw_frame(&mut window);
 
-    let result = window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.execute_command(
-                super::super::command_registry::CommandId::OpenSideButtonMenu,
-                super::super::command_registry::CommandSource::Pointer,
-                super::super::command_registry::CommandTarget::SideButton(SideViewId::Nav),
-                None,
-                window,
-                cx,
-            )
-        })
+    let result = root_update(&mut window, &root, |root, window, cx| {
+        root.execute_command(
+            super::super::command_registry::CommandId::OpenSideButtonMenu,
+            super::super::command_registry::CommandSource::Pointer,
+            super::super::command_registry::CommandTarget::SideButton(SideViewId::Nav),
+            None,
+            window,
+            cx,
+        )
     });
 
     assert!(matches!(
@@ -1777,8 +1646,7 @@ fn pointer_click_open_side_button_closes_view(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn production_sidebar_button_replaces_visible_view(cx: &mut TestAppContext) {
-    let temp = tempfile::tempdir().unwrap();
-    let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
+    let (_temp, paths) = temp_paths();
     let writer = WorkspaceWriter::start(paths.clone()).unwrap();
     let registry = super::super::side_view::workspace_view_state_registry();
     let persistence = AppRootPersistence::load(&paths, Some(writer.client()));

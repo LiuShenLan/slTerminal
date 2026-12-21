@@ -28,17 +28,13 @@ fn editor_fixture(cx: &mut TestAppContext, with_writer: bool) -> EditorFixture {
     let file = CanonicalPath::new(dunce::canonicalize(&file).unwrap()).unwrap();
     let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
     let (root, mut window, runtime) = if with_writer {
-        let (events, _event_rx) = std::sync::mpsc::sync_channel(64);
-        let runtime = WorkspaceWriterRuntime::start_at(&paths, events).unwrap();
-        let persistence =
-            AppRootPersistence::load_with_previous_run(&paths, Some(runtime.client()), None);
-        let (root, window, _) = open_root_with_persistence(cx, persistence);
+        let (root, window, _, runtime) = load_persistent_root(cx, &paths);
         (root, window, Some(runtime))
     } else {
         let (root, window, _) = open_root(cx);
         (root, window, None)
     };
-    add_project(&root, &mut window, PROJECT_A, project.to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_A, &project);
     super::documents::open_document(&root, &mut window, PROJECT_A, GROUP_A, file.clone());
     let (document, editor) = root.read_with(cx, |root, cx| {
         let document = root
@@ -75,11 +71,7 @@ fn editor_fixture(cx: &mut TestAppContext, with_writer: bool) -> EditorFixture {
 impl EditorFixture {
     fn edit(&mut self, text: &str) {
         let editor = self.editor.clone();
-        self.window.update(|window, cx| {
-            editor.update(cx, |view, cx| {
-                gpui::EntityInputHandler::replace_text_in_range(view, Some(0..0), text, window, cx);
-            });
-        });
+        replace_editor_range(&editor, &mut self.window, Some(0..0), text);
     }
 }
 
@@ -134,23 +126,14 @@ fn conflict_reload_deletes_crashed_draft_snapshot(cx: &mut TestAppContext) {
     root.update(cx, |root, _| {
         root.install_snapshot_client(Some(client.clone()), "run-conflict-snapshot".to_owned());
     });
-    add_project(&root, &mut window, PROJECT_A, project.to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_A, &project);
     super::documents::open_document(&root, &mut window, PROJECT_A, GROUP_A, file.clone());
     let (document, editor) = root.read_with(cx, |root, cx| {
         let document = root.snapshot().documents().next().unwrap().0;
-        let editor = root.projects[&project_id(PROJECT_A)]
-            .read(cx)
-            .panels
-            .values()
-            .find_map(|panel| panel.editor().cloned())
-            .unwrap();
+        let editor = project_editor_in(root, PROJECT_A, cx);
         (document, editor)
     });
-    window.update(|window, cx| {
-        editor.update(cx, |view, cx| {
-            gpui::EntityInputHandler::replace_text_in_range(view, Some(0..0), "draft ", window, cx);
-        });
-    });
+    replace_editor_range(&editor, &mut window, Some(0..0), "draft ");
     window.run_until_parked();
     let report = client
         .flush()
@@ -162,19 +145,15 @@ fn conflict_reload_deletes_crashed_draft_snapshot(cx: &mut TestAppContext) {
     assert!(snapshot.exists(), "脏草稿必须写出崩溃快照");
 
     std::fs::write(file.as_path(), "outside").unwrap();
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.save_document_explicit(document, window, cx);
-        });
+    root_update(&mut window, &root, |root, window, cx| {
+        root.save_document_explicit(document, window, cx);
     });
     window.run_until_parked();
     draw_frame(&mut window);
     assert!(root.read_with(cx, |root, _| root.save_conflict.is_some()));
 
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.reload_conflicted_document(window, cx);
-        });
+    root_update(&mut window, &root, |root, window, cx| {
+        root.reload_conflicted_document(window, cx);
     });
     window.run_until_parked();
     root.read_with(cx, |root, _| {
@@ -251,10 +230,8 @@ fn line_ending_toggle_triggers_idle_autosave(cx: &mut TestAppContext) {
     let mut fixture = editor_fixture(cx, false);
     set_autosave(cx, true);
     let (_sender, receiver) = std::sync::mpsc::sync_channel(64);
-    fixture.window.update(|window, cx| {
-        fixture.root.update(cx, |root, cx| {
-            root.start_shell_event_pump(receiver, window.window_handle(), cx);
-        });
+    entity_update(&mut fixture.window, &fixture.root, |root, window, cx| {
+        root.start_shell_event_pump(receiver, window.window_handle(), cx);
     });
     fixture.root.update(cx, |root, cx| {
         root.toggle_document_line_ending(fixture.document, cx)
@@ -282,11 +259,9 @@ fn line_ending_toggle_invalidates_open_close_decision(cx: &mut TestAppContext) {
         project_id: project_id(PROJECT_A),
         document_id: fixture.document,
     };
-    fixture.window.update(|window, cx| {
-        fixture.root.update(cx, |root, cx| {
-            root.close_view_from_request(view.clone(), BTreeMap::new(), false, window, cx)
-                .unwrap();
-        });
+    entity_update(&mut fixture.window, &fixture.root, |root, window, cx| {
+        root.close_view_from_request(view.clone(), BTreeMap::new(), false, window, cx)
+            .unwrap();
     });
     assert!(
         fixture
@@ -296,11 +271,9 @@ fn line_ending_toggle_invalidates_open_close_decision(cx: &mut TestAppContext) {
     fixture.root.update(cx, |root, cx| {
         root.toggle_document_line_ending(fixture.document, cx)
     });
-    fixture.window.update(|window, cx| {
-        fixture.root.update(cx, |root, cx| {
-            root.resolve_close_decision(CloseDecisionChoice::Discard, window, cx)
-                .unwrap();
-        });
+    entity_update(&mut fixture.window, &fixture.root, |root, window, cx| {
+        root.resolve_close_decision(CloseDecisionChoice::Discard, window, cx)
+            .unwrap();
     });
     assert!(
         fixture
@@ -313,10 +286,8 @@ fn line_ending_toggle_invalidates_open_close_decision(cx: &mut TestAppContext) {
             .documents()
             .any(|(id, _)| id == fixture.document)
     }));
-    fixture.window.update(|window, cx| {
-        fixture.root.update(cx, |root, cx| {
-            root.cancel_close_decision(window, cx).unwrap();
-        });
+    entity_update(&mut fixture.window, &fixture.root, |root, window, cx| {
+        root.cancel_close_decision(window, cx).unwrap();
     });
 }
 
@@ -329,17 +300,15 @@ fn line_ending_toggle_during_close_save_recollects(cx: &mut TestAppContext) {
         project_id: project_id(PROJECT_A),
         document_id: fixture.document,
     };
-    fixture.window.update(|window, cx| {
-        fixture.root.update(cx, |root, cx| {
-            root.close_view_from_request(
-                view,
-                BTreeMap::from([(fixture.document, CloseDecision::Save)]),
-                false,
-                window,
-                cx,
-            )
-            .unwrap();
-        });
+    entity_update(&mut fixture.window, &fixture.root, |root, window, cx| {
+        root.close_view_from_request(
+            view,
+            BTreeMap::from([(fixture.document, CloseDecision::Save)]),
+            false,
+            window,
+            cx,
+        )
+        .unwrap();
     });
     fixture.root.update(cx, |root, cx| {
         root.toggle_document_line_ending(fixture.document, cx)
@@ -372,11 +341,9 @@ fn close_decision_blocks_autosave_until_cancelled(cx: &mut TestAppContext) {
         project_id: project_id(PROJECT_A),
         document_id: fixture.document,
     };
-    fixture.window.update(|window, cx| {
-        fixture.root.update(cx, |root, cx| {
-            root.close_view_from_request(view, BTreeMap::new(), false, window, cx)
-                .unwrap();
-        });
+    entity_update(&mut fixture.window, &fixture.root, |root, window, cx| {
+        root.close_view_from_request(view, BTreeMap::new(), false, window, cx)
+            .unwrap();
     });
     assert!(
         fixture
@@ -399,13 +366,11 @@ fn close_decision_blocks_autosave_until_cancelled(cx: &mut TestAppContext) {
         root.documents.session(fixture.document).unwrap().is_dirty()
     }));
 
-    fixture.window.update(|window, cx| {
-        fixture.root.update(cx, |root, cx| {
-            root.cancel_close_decision(window, cx).unwrap();
-            root.document_autosave
-                .on_edit(fixture.document, Instant::now() - Duration::from_secs(2));
-            root.poll_document_autosave(cx);
-        });
+    entity_update(&mut fixture.window, &fixture.root, |root, window, cx| {
+        root.cancel_close_decision(window, cx).unwrap();
+        root.document_autosave
+            .on_edit(fixture.document, Instant::now() - Duration::from_secs(2));
+        root.poll_document_autosave(cx);
     });
     fixture.window.run_until_parked();
     assert_eq!(
@@ -429,17 +394,15 @@ fn discard_close_intent_blocks_autosave_before_commit(cx: &mut TestAppContext) {
         project_id: project_id(PROJECT_A),
         document_id: fixture.document,
     };
-    fixture.window.update(|window, cx| {
-        fixture.root.update(cx, |root, cx| {
-            root.close_view_from_request(
-                view,
-                BTreeMap::from([(fixture.document, CloseDecision::Discard)]),
-                false,
-                window,
-                cx,
-            )
-            .unwrap();
-        });
+    entity_update(&mut fixture.window, &fixture.root, |root, window, cx| {
+        root.close_view_from_request(
+            view,
+            BTreeMap::from([(fixture.document, CloseDecision::Discard)]),
+            false,
+            window,
+            cx,
+        )
+        .unwrap();
     });
     fixture.root.read_with(cx, |root, _| {
         let (batch_id, close) = root.terminal_close_batches.iter().next().unwrap();
@@ -529,17 +492,15 @@ fn discard_close_commit_freezes_edits(cx: &mut TestAppContext) {
         project_id: project_id(PROJECT_A),
         document_id: fixture.document,
     };
-    fixture.window.update(|window, cx| {
-        fixture.root.update(cx, |root, cx| {
-            root.close_view_from_request(
-                view,
-                BTreeMap::from([(fixture.document, CloseDecision::Discard)]),
-                false,
-                window,
-                cx,
-            )
-            .unwrap();
-        });
+    entity_update(&mut fixture.window, &fixture.root, |root, window, cx| {
+        root.close_view_from_request(
+            view,
+            BTreeMap::from([(fixture.document, CloseDecision::Discard)]),
+            false,
+            window,
+            cx,
+        )
+        .unwrap();
     });
     fixture.root.read_with(cx, |root, _| {
         let close = root.terminal_close_batches.values().next().unwrap();
@@ -589,17 +550,15 @@ fn discard_close_commit_rejects_generation_change_after_receipt(cx: &mut TestApp
         project_id: project_id(PROJECT_A),
         document_id: fixture.document,
     };
-    fixture.window.update(|window, cx| {
-        fixture.root.update(cx, |root, cx| {
-            root.close_view_from_request(
-                view,
-                BTreeMap::from([(fixture.document, CloseDecision::Discard)]),
-                false,
-                window,
-                cx,
-            )
-            .unwrap();
-        });
+    entity_update(&mut fixture.window, &fixture.root, |root, window, cx| {
+        root.close_view_from_request(
+            view,
+            BTreeMap::from([(fixture.document, CloseDecision::Discard)]),
+            false,
+            window,
+            cx,
+        )
+        .unwrap();
     });
     fixture.root.update(cx, |root, _| {
         let revision = root
@@ -654,17 +613,15 @@ fn project_discard_close_freezes_edits_during_commit(cx: &mut TestAppContext) {
     fixture.edit("draft ");
     let runtime_client = fixture.runtime.as_ref().unwrap().client();
     flush_when_ready(&runtime_client);
-    fixture.window.update(|window, cx| {
-        fixture.root.update(cx, |root, cx| {
-            root.remove_project_with_decisions(
-                project_id(PROJECT_A),
-                BTreeMap::from([(fixture.document, CloseDecision::Discard)]),
-                false,
-                window,
-                cx,
-            )
-            .unwrap();
-        });
+    entity_update(&mut fixture.window, &fixture.root, |root, window, cx| {
+        root.remove_project_with_decisions(
+            project_id(PROJECT_A),
+            BTreeMap::from([(fixture.document, CloseDecision::Discard)]),
+            false,
+            window,
+            cx,
+        )
+        .unwrap();
     });
     fixture.root.read_with(cx, |root, _| {
         let close = &root.project_closes[&project_id(PROJECT_A)];
@@ -711,16 +668,14 @@ fn application_discard_close_freezes_edits_during_commit(cx: &mut TestAppContext
     fixture.edit("draft ");
     let runtime_client = fixture.runtime.as_ref().unwrap().client();
     flush_when_ready(&runtime_client);
-    fixture.window.update(|window, cx| {
-        fixture.root.update(cx, |root, cx| {
-            root.start_application_close_with_decisions(
-                BTreeMap::from([(fixture.document, CloseDecision::Discard)]),
-                true,
-                window,
-                cx,
-            )
-            .unwrap();
-        });
+    entity_update(&mut fixture.window, &fixture.root, |root, window, cx| {
+        root.start_application_close_with_decisions(
+            BTreeMap::from([(fixture.document, CloseDecision::Discard)]),
+            true,
+            window,
+            cx,
+        )
+        .unwrap();
     });
     fixture.root.read_with(cx, |root, _| {
         let close = root.application_close.as_ref().unwrap();
@@ -761,18 +716,11 @@ fn application_discard_close_freezes_edits_during_commit(cx: &mut TestAppContext
 #[gpui::test]
 fn restart_after_close_sets_request_only_on_completion(cx: &mut TestAppContext) {
     crate::app_shell::clear_restart_request();
-    let temp = tempfile::tempdir().unwrap();
-    let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
-    let (events, _event_rx) = std::sync::mpsc::sync_channel(64);
-    let runtime = WorkspaceWriterRuntime::start_at(&paths, events).unwrap();
-    let persistence =
-        AppRootPersistence::load_with_previous_run(&paths, Some(runtime.client()), None);
-    let (root, mut window, _) = open_root_with_persistence(cx, persistence);
-    let result = window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.restart_after_close = true;
-            root.request_close(window, cx)
-        })
+    let (_temp, paths) = temp_paths();
+    let (root, mut window, _, runtime) = load_persistent_root(cx, &paths);
+    let result = root_update(&mut window, &root, |root, window, cx| {
+        root.restart_after_close = true;
+        root.request_close(window, cx)
     });
     assert_eq!(result, CloseRequestResult::Started);
     assert!(
@@ -809,10 +757,8 @@ fn deferred_restart_after_close_is_cleared_when_decision_cancelled(cx: &mut Test
             .insert(fixture.document, fixture.file.clone());
     });
     let mut window = fixture.window.clone();
-    window.update(|window, cx| {
-        fixture.root.update(cx, |root, cx| {
-            root.restart_after_backup_stage(window, cx);
-        });
+    entity_update(&mut window, &fixture.root, |root, window, cx| {
+        root.restart_after_backup_stage(window, cx);
     });
     fixture.root.read_with(cx, |root, _| {
         assert!(root.pending_application_close.is_some());
@@ -830,10 +776,8 @@ fn deferred_restart_after_close_is_cleared_when_decision_cancelled(cx: &mut Test
             .read_with(cx, |root, _| root.close_decision.is_some()),
         "恢复 Deferred 关闭时缺少脏文档决定必须打开决定面"
     );
-    window.update(|window, cx| {
-        fixture.root.update(cx, |root, cx| {
-            root.cancel_close_decision(window, cx).unwrap();
-        });
+    entity_update(&mut window, &fixture.root, |root, window, cx| {
+        root.cancel_close_decision(window, cx).unwrap();
     });
     fixture.root.read_with(cx, |root, _| {
         assert!(!root.restart_after_close);
@@ -844,11 +788,9 @@ fn deferred_restart_after_close_is_cleared_when_decision_cancelled(cx: &mut Test
     // 普通关闭继续：选择丢弃并完成，不得重启。
     assert!(!window.simulate_close());
     window.run_until_parked();
-    window.update(|window, cx| {
-        fixture.root.update(cx, |root, cx| {
-            root.resolve_close_decision(CloseDecisionChoice::Discard, window, cx)
-                .unwrap();
-        });
+    entity_update(&mut window, &fixture.root, |root, window, cx| {
+        root.resolve_close_decision(CloseDecisionChoice::Discard, window, cx)
+            .unwrap();
     });
     window.run_until_parked();
     fixture.root.read_with(cx, |root, _| {
@@ -891,12 +833,7 @@ fn custom_agent_root_change_and_removal_refresh_open_document_read_only(cx: &mut
     std::fs::write(&file, "notes\n").unwrap();
     let file = CanonicalPath::new(dunce::canonicalize(&file).unwrap()).unwrap();
     let (root, mut window, _) = open_root(cx);
-    add_project(
-        &root,
-        &mut window,
-        PROJECT_A,
-        project_root.to_str().unwrap(),
-    );
+    add_project(&root, &mut window, PROJECT_A, &project_root);
     let root_id =
         slterm_settings::AgentRootId::from_bytes(*uuid::Uuid::now_v7().as_bytes()).unwrap();
     let original = slterm_settings::AgentRoot::custom(
@@ -923,10 +860,8 @@ fn custom_agent_root_change_and_removal_refresh_open_document_read_only(cx: &mut
         root.replace_agent_global_dirs_for_test(Vec::new());
         root.replace_custom_agent_roots_for_test(vec![original.clone()]);
     });
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.handle_agent_files_open(file.clone(), window, cx);
-        });
+    root_update(&mut window, &root, |root, window, cx| {
+        root.handle_agent_files_open(file.clone(), window, cx);
     });
     let deadline = Instant::now() + Duration::from_secs(8);
     let document = loop {

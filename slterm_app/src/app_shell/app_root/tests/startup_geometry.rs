@@ -7,8 +7,7 @@ use super::*;
 fn startup_persistence_reads_the_machine_window_geometry() {
     use crate::windowing::geometry::WindowGeometry;
 
-    let temp = tempfile::tempdir().unwrap();
-    let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
+    let (_temp, paths) = temp_paths();
     let geometry = WindowGeometry {
         x: 123.0,
         y: 45.0,

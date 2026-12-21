@@ -5,31 +5,13 @@ fn editor_git_marker_opens_shared_diff(cx: &mut TestAppContext) {
     super::gitshow::git(&repository, &["add", "--", "marker.txt"]);
     super::gitshow::git(&repository, &["commit", "--quiet", "-m", "marker"]);
     let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, repository.to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_A, &repository);
     let file =
         CanonicalPath::new(dunce::canonicalize(repository.join("marker.txt")).unwrap()).unwrap();
     super::documents::open_document(&root, &mut window, PROJECT_A, GROUP_A, file);
-    let editor = root.read_with(cx, |root, cx| {
-        root.projects[&project_id(PROJECT_A)]
-            .read(cx)
-            .panels
-            .values()
-            .find_map(|panel| panel.editor().cloned())
-            .unwrap()
-    });
+    let editor = project_editor(&root, cx, PROJECT_A);
     let document = root.read_with(cx, |root, _| root.snapshot().documents().next().unwrap().0);
-    window.update(|window, cx| {
-        editor.update(cx, |view, cx| {
-            let length = view.input_text_for_test().len();
-            gpui::EntityInputHandler::replace_text_in_range(
-                view,
-                Some(0..length),
-                "one\nchanged\nthree\nfour\n",
-                window,
-                cx,
-            );
-        });
-    });
+    replace_editor_text(&editor, &mut window, "one\nchanged\nthree\nfour\n");
     draw_frame(&mut window);
     draw_frame(&mut window);
 
@@ -68,18 +50,11 @@ fn editor_git_marker_opens_shared_diff(cx: &mut TestAppContext) {
 fn editor_git_marks_reset_with_text_state(cx: &mut TestAppContext) {
     let (_temp, repository, _binding) = super::gitshow::repository();
     let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, repository.to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_A, &repository);
     let file =
         CanonicalPath::new(dunce::canonicalize(repository.join("first.txt")).unwrap()).unwrap();
     super::documents::open_document(&root, &mut window, PROJECT_A, GROUP_A, file);
-    let editor = root.read_with(cx, |root, cx| {
-        root.projects[&project_id(PROJECT_A)]
-            .read(cx)
-            .panels
-            .values()
-            .find_map(|panel| panel.editor().cloned())
-            .unwrap()
-    });
+    let editor = project_editor(&root, cx, PROJECT_A);
     window.update(|_, cx| {
         editor.update(cx, |view, cx| view.set_git_marks(
                 vec![
@@ -89,11 +64,7 @@ fn editor_git_marks_reset_with_text_state(cx: &mut TestAppContext) {
                 cx,
             ));
     });
-    window.update(|window, cx| {
-        editor.update(cx, |view, cx| {
-            gpui::EntityInputHandler::replace_text_in_range(view, None, "x", window, cx);
-        });
-    });
+    insert_editor_text(&editor, &mut window, "x");
 
     assert!(
         editor
@@ -110,35 +81,17 @@ fn editor_git_marks_coalesce_latest_text(cx: &mut TestAppContext) {
     super::gitshow::git(&repository, &["add", "--", "marker.txt"]);
     super::gitshow::git(&repository, &["commit", "--quiet", "-m", "marker"]);
     let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, repository.to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_A, &repository);
     let file =
         CanonicalPath::new(dunce::canonicalize(repository.join("marker.txt")).unwrap()).unwrap();
     super::documents::open_document(&root, &mut window, PROJECT_A, GROUP_A, file);
-    let editor = root.read_with(cx, |root, cx| {
-        root.projects[&project_id(PROJECT_A)]
-            .read(cx)
-            .panels
-            .values()
-            .find_map(|panel| panel.editor().cloned())
-            .unwrap()
-    });
+    let editor = project_editor(&root, cx, PROJECT_A);
     for text in [
         "one\nfirst\nthree\n",
         "one\nsecond\nthree\n",
         "one\ntwo\nchanged\n",
     ] {
-        window.update(|window, cx| {
-            editor.update(cx, |view, cx| {
-                let length = view.input_text_for_test().len();
-                gpui::EntityInputHandler::replace_text_in_range(
-                    view,
-                    Some(0..length),
-                    text,
-                    window,
-                    cx,
-                );
-            });
-        });
+        replace_editor_text(&editor, &mut window, text);
     }
     draw_frame(&mut window);
     draw_frame(&mut window);
@@ -154,7 +107,7 @@ fn editor_git_marks_coalesce_latest_text(cx: &mut TestAppContext) {
 fn diff_edit_shared_document(cx: &mut TestAppContext) {
     let (_temp, repository, binding) = super::gitshow::repository();
     let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, repository.to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_A, &repository);
     let file =
         CanonicalPath::new(dunce::canonicalize(repository.join("shared.md")).unwrap()).unwrap();
     super::documents::open_document(&root, &mut window, PROJECT_A, GROUP_A, file);
@@ -173,45 +126,25 @@ fn diff_edit_shared_document(cx: &mut TestAppContext) {
             })
             .unwrap()
     });
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            let editor = ViewKey::Editor {
-                project_id: project_id(PROJECT_A),
-                document_id: document,
-            };
-            let candidate = root
-                .snapshot
-                .with_opened_view(project_id(PROJECT_A), group_id(GROUP_A), editor)
-                .unwrap();
-            root.commit_project_snapshot(candidate, cx);
-            root.restore_project_panels(project_id(PROJECT_A), window, cx);
-        });
+    root_update(&mut window, &root, |root, window, cx| {
+        let editor = ViewKey::Editor {
+            project_id: project_id(PROJECT_A),
+            document_id: document,
+        };
+        let candidate = root
+            .snapshot
+            .with_opened_view(project_id(PROJECT_A), group_id(GROUP_A), editor)
+            .unwrap();
+        root.commit_project_snapshot(candidate, cx);
+        root.restore_project_panels(project_id(PROJECT_A), window, cx);
     });
-    let editor = root.read_with(cx, |root, cx| {
-        root.projects[&project_id(PROJECT_A)]
-            .read(cx)
-            .panels
-            .values()
-            .find_map(|panel| panel.editor().cloned())
-            .unwrap()
-    });
+    let editor = project_editor(&root, cx, PROJECT_A);
     let panel = open_diff(&root, &mut window, document, &binding, "shared.md");
     draw_frame(&mut window);
 
     let diff = diff_view(&root, panel, cx);
     let right = diff.read_with(cx, |view, _| view.right_view().clone());
-    window.update(|window, cx| {
-        right.update(cx, |view, cx| {
-            let length = view.input_text_for_test().len();
-            gpui::EntityInputHandler::replace_text_in_range(
-                view,
-                Some(0..length),
-                "from diff\n",
-                window,
-                cx,
-            );
-        });
-    });
+    replace_editor_text(&right, &mut window, "from diff\n");
 
     assert_eq!(
         root.read_with(cx, |root, _| {
@@ -233,10 +166,8 @@ fn diff_edit_shared_document(cx: &mut TestAppContext) {
         project_id: project_id(PROJECT_A),
         document_id: document,
     };
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.activate_view(markdown_key, window, cx).unwrap();
-        });
+    root_update(&mut window, &root, |root, window, cx| {
+        root.activate_view(markdown_key, window, cx).unwrap();
     });
     draw_frame(&mut window);
     assert_eq!(
@@ -249,34 +180,16 @@ fn diff_edit_shared_document(cx: &mut TestAppContext) {
 fn editor_diff_share_document(cx: &mut TestAppContext) {
     let (_temp, repository, binding) = super::gitshow::repository();
     let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, repository.to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_A, &repository);
     let file =
         CanonicalPath::new(dunce::canonicalize(repository.join("first.txt")).unwrap()).unwrap();
     super::documents::open_document(&root, &mut window, PROJECT_A, GROUP_A, file);
     let document = root.read_with(cx, |root, _| root.snapshot().documents().next().unwrap().0);
-    let editor = root.read_with(cx, |root, cx| {
-        root.projects[&project_id(PROJECT_A)]
-            .read(cx)
-            .panels
-            .values()
-            .find_map(|panel| panel.editor().cloned())
-            .unwrap()
-    });
+    let editor = project_editor(&root, cx, PROJECT_A);
     let panel = open_diff(&root, &mut window, document, &binding, "first.txt");
     let diff = diff_view(&root, panel, cx);
     let right = diff.read_with(cx, |view, _| view.right_view().clone());
-    window.update(|window, cx| {
-        right.update(cx, |view, cx| {
-            let length = view.input_text_for_test().len();
-            gpui::EntityInputHandler::replace_text_in_range(
-                view,
-                Some(0..length),
-                "from diff\n",
-                window,
-                cx,
-            );
-        });
-    });
+    replace_editor_text(&right, &mut window, "from diff\n");
     assert_eq!(
         editor.read_with(cx, |view, _| view.input_text_for_test()),
         "from diff\n"
@@ -293,18 +206,7 @@ fn editor_diff_share_document(cx: &mut TestAppContext) {
         root.documents.session(document).unwrap().is_dirty()
     }));
 
-    window.update(|window, cx| {
-        editor.update(cx, |view, cx| {
-            let length = view.input_text_for_test().len();
-            gpui::EntityInputHandler::replace_text_in_range(
-                view,
-                Some(0..length),
-                "from editor\n",
-                window,
-                cx,
-            );
-        });
-    });
+    replace_editor_text(&editor, &mut window, "from editor\n");
     assert_eq!(
         diff.read_with(cx, |view, app| view.shared_text_for_test(app)),
         "from editor\n"
@@ -334,20 +236,13 @@ fn document_shared_across_projects(cx: &mut TestAppContext) {
     let outside = temp.path().join("outside");
     std::fs::create_dir(&outside).unwrap();
     let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, repository.to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_A, &repository);
     let file =
         CanonicalPath::new(dunce::canonicalize(repository.join("first.txt")).unwrap()).unwrap();
     super::documents::open_document(&root, &mut window, PROJECT_A, GROUP_A, file.clone());
     let document = root.read_with(cx, |root, _| root.snapshot().documents().next().unwrap().0);
-    let editor = root.read_with(cx, |root, cx| {
-        root.projects[&project_id(PROJECT_A)]
-            .read(cx)
-            .panels
-            .values()
-            .find_map(|panel| panel.editor().cloned())
-            .unwrap()
-    });
-    add_project(&root, &mut window, PROJECT_B, outside.to_str().unwrap());
+    let editor = project_editor(&root, cx, PROJECT_A);
+    add_project(&root, &mut window, PROJECT_B, &outside);
     let panel = open_diff_in(
         &root,
         &mut window,
@@ -363,18 +258,7 @@ fn document_shared_across_projects(cx: &mut TestAppContext) {
     );
     let diff = diff_view_in(&root, panel, PROJECT_B, cx);
     let right = diff.read_with(cx, |view, _| view.right_view().clone());
-    window.update(|window, cx| {
-        right.update(cx, |view, cx| {
-            let length = view.input_text_for_test().len();
-            gpui::EntityInputHandler::replace_text_in_range(
-                view,
-                Some(0..length),
-                "shared draft\n",
-                window,
-                cx,
-            );
-        });
-    });
+    replace_editor_text(&right, &mut window, "shared draft\n");
     assert_eq!(
         editor.read_with(cx, |view, _| view.input_text_for_test()),
         "shared draft\n"
@@ -415,17 +299,15 @@ fn document_shared_across_projects(cx: &mut TestAppContext) {
         request.location().clone(),
         std::sync::Arc::from(b"outside\n".as_slice()),
     );
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.apply_document_external_result(
-                document,
-                target,
-                true,
-                slterm_document::DocumentExternalChange::Conflict { request, conflict }.into(),
-                window,
-                cx,
-            );
-        });
+    root_update(&mut window, &root, |root, window, cx| {
+        root.apply_document_external_result(
+            document,
+            target,
+            true,
+            slterm_document::DocumentExternalChange::Conflict { request, conflict }.into(),
+            window,
+            cx,
+        );
     });
 
     assert_eq!(
@@ -463,31 +345,13 @@ fn integration_git_document(cx: &mut TestAppContext) {
     let outside = temp.path().join("outside");
     std::fs::create_dir(&outside).unwrap();
     let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, repository.to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_A, &repository);
     let file =
         CanonicalPath::new(dunce::canonicalize(repository.join("marker.txt")).unwrap()).unwrap();
     super::documents::open_document(&root, &mut window, PROJECT_A, GROUP_A, file.clone());
     let document = root.read_with(cx, |root, _| root.snapshot().documents().next().unwrap().0);
-    let editor = root.read_with(cx, |root, cx| {
-        root.projects[&project_id(PROJECT_A)]
-            .read(cx)
-            .panels
-            .values()
-            .find_map(|panel| panel.editor().cloned())
-            .unwrap()
-    });
-    window.update(|window, cx| {
-        editor.update(cx, |view, cx| {
-            let length = view.input_text_for_test().len();
-            gpui::EntityInputHandler::replace_text_in_range(
-                view,
-                Some(0..length),
-                "one\nchanged\nthree\nfour\n",
-                window,
-                cx,
-            );
-        });
-    });
+    let editor = project_editor(&root, cx, PROJECT_A);
+    replace_editor_text(&editor, &mut window, "one\nchanged\nthree\nfour\n");
     draw_frame(&mut window);
     draw_frame(&mut window);
     let selector =
@@ -497,7 +361,7 @@ fn integration_git_document(cx: &mut TestAppContext) {
     draw_frame(&mut window);
     let binding = current_binding(&repository);
 
-    add_project(&root, &mut window, PROJECT_B, outside.to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_B, &outside);
     let panel = open_diff_in(
         &root,
         &mut window,
@@ -513,18 +377,7 @@ fn integration_git_document(cx: &mut TestAppContext) {
     );
     let diff = diff_view_in(&root, panel, PROJECT_B, cx);
     let right = diff.read_with(cx, |view, _| view.right_view().clone());
-    window.update(|window, cx| {
-        right.update(cx, |view, cx| {
-            let length = view.input_text_for_test().len();
-            gpui::EntityInputHandler::replace_text_in_range(
-                view,
-                Some(0..length),
-                "integration save\n",
-                window,
-                cx,
-            );
-        });
-    });
+    replace_editor_text(&right, &mut window, "integration save\n");
     window.update(|_, cx| {
         root.update(cx, |root, cx| root.save_document(document, cx));
     });
@@ -543,10 +396,8 @@ fn integration_git_document(cx: &mut TestAppContext) {
         project_id: project_id(PROJECT_A),
         document_id: document,
     };
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.activate_view(editor_key, window, cx).unwrap();
-        });
+    root_update(&mut window, &root, |root, window, cx| {
+        root.activate_view(editor_key, window, cx).unwrap();
     });
     window.simulate_keystrokes("ctrl-z");
     assert_eq!(
@@ -581,17 +432,15 @@ fn integration_git_document(cx: &mut TestAppContext) {
         request.location().clone(),
         std::sync::Arc::from(b"outside\n".as_slice()),
     );
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.apply_document_external_result(
-                document,
-                target,
-                true,
-                slterm_document::DocumentExternalChange::Conflict { request, conflict }.into(),
-                window,
-                cx,
-            );
-        });
+    root_update(&mut window, &root, |root, window, cx| {
+        root.apply_document_external_result(
+            document,
+            target,
+            true,
+            slterm_document::DocumentExternalChange::Conflict { request, conflict }.into(),
+            window,
+            cx,
+        );
     });
     assert!(root.read_with(cx, |root, _| {
         root.documents
@@ -620,7 +469,7 @@ fn diff_save_uses_capability_union(cx: &mut TestAppContext) {
     std::fs::create_dir(&outside).unwrap();
     let (root, mut window, _) = open_root(cx);
     // 项目写能力只覆盖仓库子目录；HEAD 只能经只读 RepoRoot 授权读取。
-    add_project(&root, &mut window, PROJECT_B, work.to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_B, &work);
     let file =
         CanonicalPath::new(dunce::canonicalize(work.join("first.txt")).unwrap()).unwrap();
     super::documents::open_document(&root, &mut window, PROJECT_B, GROUP_B, file);
@@ -638,14 +487,12 @@ fn diff_save_uses_capability_union(cx: &mut TestAppContext) {
             target_line: None,
         },
     );
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.close_other_views_from_request(group_id(GROUP_B), BTreeMap::new(), window, cx)
-                .unwrap();
-        });
+    root_update(&mut window, &root, |root, window, cx| {
+        root.close_other_views_from_request(group_id(GROUP_B), BTreeMap::new(), window, cx)
+            .unwrap();
     });
     window.run_until_parked();
-    add_project(&root, &mut window, PROJECT_A, outside.to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_A, &outside);
     let panel = open_diff_in(
         &root,
         &mut window,
@@ -671,18 +518,7 @@ fn diff_save_uses_capability_union(cx: &mut TestAppContext) {
 
     let diff = diff_view(&root, panel, cx);
     let right = diff.read_with(cx, |view, _| view.right_view().clone());
-    window.update(|window, cx| {
-        right.update(cx, |view, cx| {
-            let length = view.input_text_for_test().len();
-            gpui::EntityInputHandler::replace_text_in_range(
-                view,
-                Some(0..length),
-                "union save\n",
-                window,
-                cx,
-            );
-        });
-    });
+    replace_editor_text(&right, &mut window, "union save\n");
     window.update(|_, cx| {
         root.update(cx, |root, cx| root.save_document(document, cx));
     });
@@ -735,18 +571,11 @@ fn diff_marks_classify_insert_replace_and_delete(cx: &mut TestAppContext) {
 fn out_of_range_git_marks_are_ignored_during_painting(cx: &mut TestAppContext) {
     let (_temp, repository, _binding) = super::gitshow::repository();
     let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, repository.to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_A, &repository);
     let file =
         CanonicalPath::new(dunce::canonicalize(repository.join("first.txt")).unwrap()).unwrap();
     super::documents::open_document(&root, &mut window, PROJECT_A, GROUP_A, file);
-    let editor = root.read_with(cx, |root, cx| {
-        root.projects[&project_id(PROJECT_A)]
-            .read(cx)
-            .panels
-            .values()
-            .find_map(|panel| panel.editor().cloned())
-            .unwrap()
-    });
+    let editor = project_editor(&root, cx, PROJECT_A);
     editor.update(cx, |view, cx| {
         view.set_git_marks(
             vec![crate::app_shell::text_view::GitMark {
@@ -764,18 +593,11 @@ fn out_of_range_git_marks_are_ignored_during_painting(cx: &mut TestAppContext) {
 fn git_gutter_keeps_text_width_stable_when_marks_change(cx: &mut TestAppContext) {
     let (_temp, repository, _binding) = super::gitshow::repository();
     let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, repository.to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_A, &repository);
     let file =
         CanonicalPath::new(dunce::canonicalize(repository.join("first.txt")).unwrap()).unwrap();
     super::documents::open_document(&root, &mut window, PROJECT_A, GROUP_A, file);
-    let editor = root.read_with(cx, |root, cx| {
-        root.projects[&project_id(PROJECT_A)]
-            .read(cx)
-            .panels
-            .values()
-            .find_map(|panel| panel.editor().cloned())
-            .unwrap()
-    });
+    let editor = project_editor(&root, cx, PROJECT_A);
     draw_frame(&mut window);
     let without_marks = editor.read_with(cx, |view, _| view.content_mask_width_for_test());
 
@@ -840,25 +662,6 @@ fn wait_for_editor_git_marks(
     }
 }
 
-fn replace_editor_text(
-    editor: &Entity<crate::app_shell::text_view::DocumentTextView>,
-    window: &mut VisualTestContext,
-    text: &str,
-) {
-    window.update(|window, cx| {
-        editor.update(cx, |view, cx| {
-            let length = view.input_text_for_test().len();
-            gpui::EntityInputHandler::replace_text_in_range(
-                view,
-                Some(0..length),
-                text,
-                window,
-                cx,
-            );
-        });
-    });
-}
-
 fn diff_binding_head_path(
     root: &Entity<AppRoot>,
     cx: &TestAppContext,
@@ -892,17 +695,10 @@ fn editor_git_marks_work_when_project_root_is_repository_subdirectory(cx: &mut T
     git_init_repository(&repository, &[("src/app.rs", "line1\nline2\nline3\n")]);
     let project = repository.join("src");
     let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, project.to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_A, &project);
     let file = CanonicalPath::new(dunce::canonicalize(project.join("app.rs")).unwrap()).unwrap();
     super::documents::open_document(&root, &mut window, PROJECT_A, GROUP_A, file);
-    let editor = root.read_with(cx, |root, cx| {
-        root.projects[&project_id(PROJECT_A)]
-            .read(cx)
-            .panels
-            .values()
-            .find_map(|panel| panel.editor().cloned())
-            .unwrap()
-    });
+    let editor = project_editor(&root, cx, PROJECT_A);
 
     replace_editor_text(&editor, &mut window, "line1\nchanged\nline3\n");
     let line = wait_for_editor_git_marks(&editor, &mut window, cx);
@@ -926,7 +722,7 @@ fn editor_git_binding_follows_external_rename(cx: &mut TestAppContext) {
     let old = repository.join("old.txt");
     let target = repository.join("target.txt");
     let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, repository.to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_A, &repository);
     super::documents::open_document(
         &root,
         &mut window,
@@ -947,10 +743,8 @@ fn editor_git_binding_follows_external_rename(cx: &mut TestAppContext) {
             .unwrap()
     });
     let (_sender, receiver) = std::sync::mpsc::sync_channel(64);
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.start_shell_event_pump(receiver, window.window_handle(), cx);
-        });
+    root_update(&mut window, &root, |root, window, cx| {
+        root.start_shell_event_pump(receiver, window.window_handle(), cx);
     });
     super::documents::wait_for_document_watch(&root, cx, &old);
     std::fs::remove_file(&target).unwrap();
@@ -994,7 +788,7 @@ fn editor_git_binding_follows_save_as_location(cx: &mut TestAppContext) {
     let old = repository.join("old.txt");
     let target = repository.join("target.txt");
     let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, repository.to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_A, &repository);
     let windows = Arc::new(crate::platform::windows_integration::FakeWindowsIntegration::default());
     windows.set_save_target(Some(target.clone()));
     root.update(cx, |root, _| root.replace_windows_for_test(windows));
@@ -1018,10 +812,8 @@ fn editor_git_binding_follows_save_as_location(cx: &mut TestAppContext) {
             .unwrap()
     });
     replace_editor_text(&editor, &mut window, "old head\nlocal\n");
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.start_save_document_as(document, window, cx);
-        });
+    root_update(&mut window, &root, |root, window, cx| {
+        root.start_save_document_as(document, window, cx);
     });
     let target_canonical = dunce::canonicalize(&target).unwrap();
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);

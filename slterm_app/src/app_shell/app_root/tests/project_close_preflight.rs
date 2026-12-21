@@ -8,13 +8,8 @@ use slterm_workspace::ProjectRegistry;
 
 #[gpui::test]
 fn project_close_rejects_concurrent_removal_without_side_effects(cx: &mut TestAppContext) {
-    let temp = tempfile::tempdir().unwrap();
-    let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
-    let (events, _event_rx) = std::sync::mpsc::sync_channel(64);
-    let runtime = WorkspaceWriterRuntime::start_at(&paths, events).unwrap();
-    let persistence =
-        AppRootPersistence::load_with_previous_run(&paths, Some(runtime.client()), None);
-    let (root, mut window, state) = open_root_with_persistence(cx, persistence);
+    let (_temp, paths) = temp_paths();
+    let (root, mut window, state, runtime) = load_persistent_root(cx, &paths);
     add_project(&root, &mut window, PROJECT_A, "D:/work/a");
     add_project(&root, &mut window, PROJECT_B, "D:/work/b");
     let panel_b = new_terminal(&root, &mut window, PROJECT_B, GROUP_B, TERMINAL_B);
@@ -52,13 +47,8 @@ fn project_close_rejects_concurrent_removal_without_side_effects(cx: &mut TestAp
 
 #[gpui::test]
 fn empty_project_close_completes_without_close_objects(cx: &mut TestAppContext) {
-    let temp = tempfile::tempdir().unwrap();
-    let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
-    let (events, _event_rx) = std::sync::mpsc::sync_channel(64);
-    let runtime = WorkspaceWriterRuntime::start_at(&paths, events).unwrap();
-    let persistence =
-        AppRootPersistence::load_with_previous_run(&paths, Some(runtime.client()), None);
-    let (root, mut window, _state) = open_root_with_persistence(cx, persistence);
+    let (_temp, paths) = temp_paths();
+    let (root, mut window, _state, runtime) = load_persistent_root(cx, &paths);
     add_project(&root, &mut window, PROJECT_A, "D:/work/a");
     flush_when_ready(&runtime.client());
 
@@ -94,8 +84,7 @@ fn empty_project_close_completes_without_close_objects(cx: &mut TestAppContext) 
 
 #[gpui::test]
 fn removing_active_project_restores_next_hidden_launch(cx: &mut TestAppContext) {
-    let temp = tempfile::tempdir().unwrap();
-    let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
+    let (_temp, paths) = temp_paths();
     let (events, _event_rx) = std::sync::mpsc::sync_channel(64);
     let runtime = WorkspaceWriterRuntime::start_at(&paths, events).unwrap();
     let mut registry = ProjectRegistry::new();
@@ -145,13 +134,8 @@ fn removing_active_project_restores_next_hidden_launch(cx: &mut TestAppContext) 
 
 #[gpui::test]
 fn integration_project_remove_and_exit(cx: &mut TestAppContext) {
-    let temp = tempfile::tempdir().unwrap();
-    let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
-    let (events, _event_rx) = std::sync::mpsc::sync_channel(64);
-    let runtime = WorkspaceWriterRuntime::start_at(&paths, events).unwrap();
-    let persistence =
-        AppRootPersistence::load_with_previous_run(&paths, Some(runtime.client()), None);
-    let (root, mut window, _state) = open_root_with_persistence(cx, persistence);
+    let (_temp, paths) = temp_paths();
+    let (root, mut window, _state, runtime) = load_persistent_root(cx, &paths);
     add_project(&root, &mut window, PROJECT_A, "D:/work/a");
     add_project(&root, &mut window, PROJECT_B, "D:/work/b");
     flush_when_ready(&runtime.client());

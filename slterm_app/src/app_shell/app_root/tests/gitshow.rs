@@ -16,10 +16,6 @@ pub(super) fn git(repository: &Path, args: &[&str]) -> std::process::Output {
     output
 }
 
-fn canonical(path: &Path) -> CanonicalPath {
-    CanonicalPath::new(dunce::canonicalize(path).unwrap()).unwrap()
-}
-
 pub(super) fn repository() -> (tempfile::TempDir, PathBuf, RepositoryBinding) {
     let temp = tempfile::tempdir().unwrap();
     let repository = temp.path().join("repo");
@@ -56,21 +52,19 @@ fn open(
     binding: &RepositoryBinding,
     path: &str,
 ) -> PanelId {
-    let result = window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.open_gitshow(
-                GitShowOpenRequest {
-                    project_id: project_id(PROJECT_A),
-                    target_group: Some(group_id(GROUP_A)),
-                    binding: binding.clone(),
-                    path: RepoPath::from_str(path).unwrap(),
-                    focus: true,
-                    activate_project: false,
-                },
-                window,
-                cx,
-            )
-        })
+    let result = root_update(window, root, |root, window, cx| {
+        root.open_gitshow(
+            GitShowOpenRequest {
+                project_id: project_id(PROJECT_A),
+                target_group: Some(group_id(GROUP_A)),
+                binding: binding.clone(),
+                path: RepoPath::from_str(path).unwrap(),
+                focus: true,
+                activate_project: false,
+            },
+            window,
+            cx,
+        )
     });
     result.unwrap()
 }
@@ -93,7 +87,7 @@ fn view(root: &Entity<AppRoot>, panel: PanelId, cx: &TestAppContext) -> Entity<G
 fn gitshow_duplicate_view_focuses(cx: &mut TestAppContext) {
     let (_temp, repository, binding) = repository();
     let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, repository.to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_A, &repository);
     let first = open(&root, &mut window, &binding, "first.txt");
     draw_frame(&mut window);
     let first_view = view(&root, first, cx);
@@ -144,7 +138,7 @@ fn gitshow_duplicate_view_focuses(cx: &mut TestAppContext) {
 fn ordinary_open_keeps_diff_and_gitshow_panels(cx: &mut TestAppContext) {
     let (_temp, repository, binding) = repository();
     let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, repository.to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_A, &repository);
     let shared =
         CanonicalPath::new(dunce::canonicalize(repository.join("shared.md")).unwrap()).unwrap();
     super::documents::open_document(&root, &mut window, PROJECT_A, GROUP_A, shared.clone());
@@ -251,7 +245,7 @@ fn gitshow_initial_error_retries_the_same_fixed_version(cx: &mut TestAppContext)
     let preserved = object.with_extension("preserved");
     std::fs::rename(&object, &preserved).unwrap();
     let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, repository.to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_A, &repository);
     let panel = open(&root, &mut window, &binding, "first.txt");
     draw_frame(&mut window);
     window.run_until_parked();
@@ -287,7 +281,7 @@ fn gitshow_initial_error_retries_the_same_fixed_version(cx: &mut TestAppContext)
 fn gitshow_refresh_failure_keeps_loaded_content_and_retries(cx: &mut TestAppContext) {
     let (_temp, repository, binding) = repository();
     let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, repository.to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_A, &repository);
     let panel = open(&root, &mut window, &binding, "first.txt");
     draw_frame(&mut window);
     window.run_until_parked();
@@ -345,7 +339,7 @@ fn gitshow_refresh_failure_keeps_loaded_content_and_retries(cx: &mut TestAppCont
 fn gitshow_refresh_reads_the_same_fixed_version(cx: &mut TestAppContext) {
     let (_temp, repository, binding) = repository();
     let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, repository.to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_A, &repository);
     let panel = open(&root, &mut window, &binding, "first.txt");
     draw_frame(&mut window);
     window.run_until_parked();
@@ -376,17 +370,13 @@ fn gitshow_refresh_reads_the_same_fixed_version(cx: &mut TestAppContext) {
 fn gitshow_view_state_restore(cx: &mut TestAppContext) {
     let (temp, repository, binding) = repository();
     let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
-    let (events, _event_rx) = std::sync::mpsc::sync_channel(64);
-    let runtime = WorkspaceWriterRuntime::start_at(&paths, events).unwrap();
-    let persistence =
-        AppRootPersistence::load_with_previous_run(&paths, Some(runtime.client()), None);
-    let (root, mut window, _) = open_root_with_persistence(cx, persistence);
-    add_project(&root, &mut window, PROJECT_A, repository.to_str().unwrap());
+    let (root, mut window, _, runtime) = load_persistent_root(cx, &paths);
+    add_project(&root, &mut window, PROJECT_A, &repository);
     let panel = open(&root, &mut window, &binding, "first.txt");
     draw_frame(&mut window);
     let original = view(&root, panel, cx);
-    window.update(|window, cx| {
-        original.update(cx, |view, cx| view.set_transients_for_test(window, cx));
+    entity_update(&mut window, &original, |view, window, cx| {
+        view.set_transients_for_test(window, cx)
     });
     let key = ViewKey::GitShow {
         project_id: project_id(PROJECT_A),

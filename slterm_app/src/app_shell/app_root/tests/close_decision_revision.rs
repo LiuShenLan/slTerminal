@@ -23,20 +23,7 @@ fn close_decision_repeats_when_document_changes_while_open(cx: &mut TestAppConte
             .text_revision()
     });
     let _ = crate::notify::drain_in_app_notices();
-    fixture.window.update(|window, cx| {
-        fixture
-            .markdown
-            .update(cx, |view, _| view.source_for_test())
-            .update(cx, |source, cx| {
-                gpui::EntityInputHandler::replace_text_in_range(
-                    source,
-                    Some(0..0),
-                    "more ",
-                    window,
-                    cx,
-                );
-            });
-    });
+    fixture.edit_source(Some(0..0), "more ");
     let after = fixture.root.read_with(cx, |root, _| {
         root.documents
             .session(fixture.document)
@@ -45,14 +32,11 @@ fn close_decision_repeats_when_document_changes_while_open(cx: &mut TestAppConte
     });
     assert_ne!(before, after, "测试必须先制造正文代次变化");
 
-    fixture.window.update(|window, cx| {
-        fixture
-            .root
-            .update(cx, |root, cx| {
-                root.resolve_close_decision(CloseDecisionChoice::Discard, window, cx)
-            })
-            .unwrap();
-    });
+    fixture
+        .update_root(|root, window, cx| {
+            root.resolve_close_decision(CloseDecisionChoice::Discard, window, cx)
+        })
+        .unwrap();
     assert!(
         fixture
             .root
@@ -70,14 +54,11 @@ fn close_decision_repeats_when_document_changes_while_open(cx: &mut TestAppConte
     );
 
     // 新决定取得后按正常关闭链完成。
-    fixture.window.update(|window, cx| {
-        fixture
-            .root
-            .update(cx, |root, cx| {
-                root.resolve_close_decision(CloseDecisionChoice::Discard, window, cx)
-            })
-            .unwrap();
-    });
+    fixture
+        .update_root(|root, window, cx| {
+            root.resolve_close_decision(CloseDecisionChoice::Discard, window, cx)
+        })
+        .unwrap();
     fixture.window.run_until_parked();
     assert!(
         fixture
@@ -85,12 +66,7 @@ fn close_decision_repeats_when_document_changes_while_open(cx: &mut TestAppConte
             .read_with(cx, |root, _| root.close_decision.is_none()),
         "重新取得的决定必须收合决定面"
     );
-    drop(fixture.root);
-    cx.update(|_| {});
-    fixture
-        .runtime
-        .shutdown(SingleInstanceCleanup::Succeeded)
-        .unwrap();
+    fixture.shutdown(cx);
 }
 
 /// 单视图关闭同样绑定正文代次：对话框期间编辑必须重新取得决定。
@@ -103,41 +79,22 @@ fn view_close_decision_repeats_when_document_changes_while_open(cx: &mut TestApp
         project_id: project_id(PROJECT_A),
         document_id: fixture.document,
     };
-    fixture.window.update(|window, cx| {
-        fixture
-            .root
-            .update(cx, |root, cx| {
-                root.close_view_from_request(view.clone(), BTreeMap::new(), false, window, cx)
-            })
-            .unwrap();
-    });
+    fixture
+        .update_root(|root, window, cx| {
+            root.close_view_from_request(view.clone(), BTreeMap::new(), false, window, cx)
+        })
+        .unwrap();
     assert!(
         fixture
             .root
             .read_with(cx, |root, _| root.close_decision.is_some())
     );
-    fixture.window.update(|window, cx| {
-        fixture
-            .markdown
-            .update(cx, |view, _| view.source_for_test())
-            .update(cx, |source, cx| {
-                gpui::EntityInputHandler::replace_text_in_range(
-                    source,
-                    Some(0..0),
-                    "view ",
-                    window,
-                    cx,
-                );
-            });
-    });
-    fixture.window.update(|window, cx| {
-        fixture
-            .root
-            .update(cx, |root, cx| {
-                root.resolve_close_decision(CloseDecisionChoice::Discard, window, cx)
-            })
-            .unwrap();
-    });
+    fixture.edit_source(Some(0..0), "view ");
+    fixture
+        .update_root(|root, window, cx| {
+            root.resolve_close_decision(CloseDecisionChoice::Discard, window, cx)
+        })
+        .unwrap();
     assert!(
         fixture
             .root
@@ -156,12 +113,7 @@ fn view_close_decision_repeats_when_document_changes_while_open(cx: &mut TestApp
         }),
         "旧决定不得关闭面板"
     );
-    drop(fixture.root);
-    cx.update(|_| {});
-    fixture
-        .runtime
-        .shutdown(SingleInstanceCleanup::Succeeded)
-        .unwrap();
+    fixture.shutdown(cx);
 }
 
 /// 强制退出决定同样绑定正文代次：对话框期间编辑必须重新取得强制退出决定。
@@ -172,17 +124,12 @@ fn force_exit_decision_repeats_instead_of_falling_back_to_normal_close(cx: &mut 
 
     let mut fixture = application_markdown_fixture(cx, false);
     fixture
-        .window
-        .update(|window, cx| {
-            fixture.root.update(cx, |root, cx| {
-                root.open_close_failure(CloseFailureMode::Application, window, cx)
-            })
+        .update_root(|root, window, cx| {
+            root.open_close_failure(CloseFailureMode::Application, window, cx)
         })
         .unwrap();
-    fixture.window.update(|window, cx| {
-        fixture
-            .root
-            .update(cx, |root, cx| root.request_force_exit(window, cx));
+    entity_update(&mut fixture.window, &fixture.root, |root, window, cx| {
+        root.request_force_exit(window, cx)
     });
     assert!(
         fixture
@@ -190,28 +137,12 @@ fn force_exit_decision_repeats_instead_of_falling_back_to_normal_close(cx: &mut 
             .read_with(cx, |root, _| root.close_decision.is_some()),
         "脏正文必须先取得强制退出决定"
     );
-    fixture.window.update(|window, cx| {
-        fixture
-            .markdown
-            .update(cx, |view, _| view.source_for_test())
-            .update(cx, |source, cx| {
-                gpui::EntityInputHandler::replace_text_in_range(
-                    source,
-                    Some(0..0),
-                    "force ",
-                    window,
-                    cx,
-                );
-            });
-    });
-    fixture.window.update(|window, cx| {
-        fixture
-            .root
-            .update(cx, |root, cx| {
-                root.resolve_close_decision(CloseDecisionChoice::Discard, window, cx)
-            })
-            .unwrap();
-    });
+    fixture.edit_source(Some(0..0), "force ");
+    fixture
+        .update_root(|root, window, cx| {
+            root.resolve_close_decision(CloseDecisionChoice::Discard, window, cx)
+        })
+        .unwrap();
     fixture.root.read_with(cx, |root, _| {
         assert!(
             root.close_decision.is_some(),
@@ -228,18 +159,10 @@ fn force_exit_decision_repeats_instead_of_falling_back_to_normal_close(cx: &mut 
         !fixture.paths.local_root().join("recovery-abandon").exists(),
         "失配决定不得触发强制退出归档"
     );
-    fixture.window.update(|window, cx| {
-        fixture
-            .root
-            .update(cx, |root, cx| root.cancel_close_decision(window, cx))
-            .unwrap();
-    });
-    drop(fixture.root);
-    cx.update(|_| {});
     fixture
-        .runtime
-        .shutdown(SingleInstanceCleanup::Succeeded)
+        .update_root(|root, window, cx| root.cancel_close_decision(window, cx))
         .unwrap();
+    fixture.shutdown(cx);
 }
 
 /// 授权代次推进同样使旧决定失配：必须重新取得决定。
@@ -255,14 +178,11 @@ fn close_decision_repeats_when_authorization_generation_changes(cx: &mut TestApp
             .read_with(cx, |root, _| root.close_decision.is_some())
     );
     crate::app_shell::authorization::advance_generation();
-    fixture.window.update(|window, cx| {
-        fixture
-            .root
-            .update(cx, |root, cx| {
-                root.resolve_close_decision(CloseDecisionChoice::Discard, window, cx)
-            })
-            .unwrap();
-    });
+    fixture
+        .update_root(|root, window, cx| {
+            root.resolve_close_decision(CloseDecisionChoice::Discard, window, cx)
+        })
+        .unwrap();
     fixture.root.read_with(cx, |root, _| {
         assert!(
             root.close_decision.is_some(),
@@ -270,16 +190,8 @@ fn close_decision_repeats_when_authorization_generation_changes(cx: &mut TestApp
         );
         assert!(root.application_close.is_none());
     });
-    fixture.window.update(|window, cx| {
-        fixture
-            .root
-            .update(cx, |root, cx| root.cancel_close_decision(window, cx))
-            .unwrap();
-    });
-    drop(fixture.root);
-    cx.update(|_| {});
     fixture
-        .runtime
-        .shutdown(SingleInstanceCleanup::Succeeded)
+        .update_root(|root, window, cx| root.cancel_close_decision(window, cx))
         .unwrap();
+    fixture.shutdown(cx);
 }

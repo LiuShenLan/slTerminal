@@ -119,10 +119,8 @@ fn right_click_opens_the_menu_without_copying_or_pasting(cx: &mut TestAppContext
     let clipboard = window.update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text()));
     assert_eq!(clipboard.as_deref(), Some("keep"), "右键本身不得复制");
 
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.terminal_context_menu_paste(window, cx).unwrap();
-        });
+    root_update(&mut window, &root, |root, window, cx| {
+        root.terminal_context_menu_paste(window, cx).unwrap();
     });
     window.run_until_parked();
     let bytes = loop {
@@ -144,10 +142,8 @@ fn menu_multiline_paste_confirms_with_the_line_count(cx: &mut TestAppContext) {
         cx.write_to_clipboard(gpui::ClipboardItem::new_string("one\ntwo".to_owned()));
     });
     open_terminal_menu(&mut window);
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.terminal_context_menu_paste(window, cx).unwrap();
-        });
+    root_update(&mut window, &root, |root, window, cx| {
+        root.terminal_context_menu_paste(window, cx).unwrap();
     });
     assert!(cx.has_pending_prompt(), "菜单的多行粘贴同样必须确认");
     let (_, detail) = cx.pending_prompt().unwrap();
@@ -175,10 +171,8 @@ fn menu_search_opens_the_same_terminal_search(cx: &mut TestAppContext) {
     add_project(&root, &mut window, PROJECT_A, "D:/work/a");
     new_terminal(&root, &mut window, PROJECT_A, GROUP_A, TERMINAL_A);
     open_terminal_menu(&mut window);
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.terminal_context_menu_search(window, cx).unwrap();
-        });
+    root_update(&mut window, &root, |root, window, cx| {
+        root.terminal_context_menu_search(window, cx).unwrap();
     });
     window.run_until_parked();
     root.read_with(cx, |root, cx| {
@@ -205,18 +199,14 @@ fn stale_terminal_menu_closes_when_target_is_closed(cx: &mut TestAppContext) {
     });
     open_terminal_menu(&mut window);
     assert!(window.debug_bounds("terminal-context-menu").is_some());
-    let closed = window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.close_terminal(terminal_id(TERMINAL_A), window, cx)
-        })
+    let closed = root_update(&mut window, &root, |root, window, cx| {
+        root.close_terminal(terminal_id(TERMINAL_A), window, cx)
     });
     assert!(closed.is_ok(), "关闭终端必须被接受: {closed:?}");
     window.run_until_parked();
     // 目标已不在快照后，陈旧菜单动作必须收合且不写 PTY。
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.terminal_context_menu_paste(window, cx).unwrap();
-        });
+    root_update(&mut window, &root, |root, window, cx| {
+        root.terminal_context_menu_paste(window, cx).unwrap();
     });
     assert!(
         root.read_with(cx, |root, _| root.terminal_context_menu.is_none()),

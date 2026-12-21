@@ -47,18 +47,9 @@ fn wait_until(
     root: &Entity<AppRoot>,
     window: &mut VisualTestContext,
     cx: &TestAppContext,
-    mut predicate: impl FnMut(&AppRoot) -> bool,
+    predicate: impl FnMut(&AppRoot) -> bool,
 ) {
-    let deadline = Instant::now() + Duration::from_secs(8);
-    loop {
-        window.run_until_parked();
-        cx.run_until_parked();
-        if root.read_with(cx, |root, _| predicate(root)) {
-            return;
-        }
-        assert!(Instant::now() < deadline, "等待套餐余量状态超时");
-        std::thread::sleep(Duration::from_millis(25));
-    }
+    super::agent_files_ops::wait_until(root, window, cx, "套餐余量状态", predicate);
 }
 
 fn open_plan_balance(root: &Entity<AppRoot>, window: &mut VisualTestContext) {
@@ -132,10 +123,8 @@ fn plan_balance_token_save_and_delete_round_trip(cx: &mut TestAppContext) {
     });
     open_plan_balance(&root, &mut window);
 
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.set_plan_balance_token_for_test("sk-test-plan-token", window, cx);
-        });
+    root_update(&mut window, &root, |root, window, cx| {
+        root.set_plan_balance_token_for_test("sk-test-plan-token", window, cx);
     });
     let save = window.debug_bounds("plan-balance-save-token").unwrap();
     window.simulate_click(save.center(), Modifiers::default());
@@ -257,10 +246,8 @@ fn saving_token_queries_immediately(cx: &mut TestAppContext) {
         root.restart_plan_balance_runtime_for_test(cx)
     });
     open_plan_balance(&root, &mut window);
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.set_plan_balance_token_for_test("sk-test-plan-token", window, cx);
-        });
+    root_update(&mut window, &root, |root, window, cx| {
+        root.set_plan_balance_token_for_test("sk-test-plan-token", window, cx);
     });
     let save = window.debug_bounds("plan-balance-save-token").unwrap();
     window.simulate_click(save.center(), Modifiers::default());
@@ -764,10 +751,8 @@ fn saving_token_while_fetch_in_flight_runs_new_generation(cx: &mut TestAppContex
     });
 
     // 旧 fetch 在途时保存新凭据：新代次令牌被保留等待旧任务结束补投。
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.set_plan_balance_token_for_test("sk-test-plan-token-2", window, cx);
-        });
+    root_update(&mut window, &root, |root, window, cx| {
+        root.set_plan_balance_token_for_test("sk-test-plan-token-2", window, cx);
     });
     let save = window.debug_bounds("plan-balance-save-token").unwrap();
     window.simulate_click(save.center(), Modifiers::default());

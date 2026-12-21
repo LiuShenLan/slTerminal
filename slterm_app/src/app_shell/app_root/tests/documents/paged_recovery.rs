@@ -14,24 +14,8 @@ fn reopening_changed_paged_recovery_placeholder_reloads_session_source(cx: &mut 
         CanonicalPath::new(dunce::canonicalize(&file).unwrap()).unwrap(),
         Some(crate::atomic_file::file_identity(&std::fs::File::open(&file).unwrap()).unwrap()),
     );
-    let mut projects = slterm_workspace::ProjectRegistry::new();
-    projects
-        .add_project(
-            project_id(PROJECT_A),
-            CanonicalPath::new(dunce::canonicalize(&project_root).unwrap()).unwrap(),
-        )
-        .unwrap();
-    let layout = ProjectSnapshot::restore(projects, Vec::new())
-        .unwrap()
-        .with_opened_document(project_id(PROJECT_A), group_id(GROUP_A), document, location)
-        .unwrap()
-        .0;
-    WorkspaceDatabase::open(&paths)
-        .unwrap()
-        .save_project_snapshot(&layout)
-        .unwrap();
-    let persistence = AppRootPersistence::load(&paths, None);
-    let (root, mut window, _) = open_root_with_persistence(cx, persistence);
+persist_single_document_snapshot(&paths, &project_root, document, location);
+    let (root, mut window, _) = open_persisted_root(cx, &paths);
     draw_frame(&mut window);
     let (old_fingerprint, old_generation) = root.read_with(cx, |root, _| {
         let source = root.documents.session(document).unwrap().paged().unwrap();
@@ -85,24 +69,8 @@ fn reopening_shrunk_paged_recovery_placeholder_restores_editor(cx: &mut TestAppC
         CanonicalPath::new(dunce::canonicalize(&file).unwrap()).unwrap(),
         Some(crate::atomic_file::file_identity(&std::fs::File::open(&file).unwrap()).unwrap()),
     );
-    let mut projects = slterm_workspace::ProjectRegistry::new();
-    projects
-        .add_project(
-            project_id(PROJECT_A),
-            CanonicalPath::new(dunce::canonicalize(&project_root).unwrap()).unwrap(),
-        )
-        .unwrap();
-    let layout = ProjectSnapshot::restore(projects, Vec::new())
-        .unwrap()
-        .with_opened_document(project_id(PROJECT_A), group_id(GROUP_A), document, location)
-        .unwrap()
-        .0;
-    WorkspaceDatabase::open(&paths)
-        .unwrap()
-        .save_project_snapshot(&layout)
-        .unwrap();
-    let persistence = AppRootPersistence::load(&paths, None);
-    let (root, mut window, _) = open_root_with_persistence(cx, persistence);
+persist_single_document_snapshot(&paths, &project_root, document, location);
+    let (root, mut window, _) = open_persisted_root(cx, &paths);
     draw_frame(&mut window);
     assert!(root.read_with(cx, |root, _| {
         root.documents.session(document).unwrap().paged().is_some()

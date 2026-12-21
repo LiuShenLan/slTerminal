@@ -5,15 +5,6 @@ use super::nav::open_nav;
 use super::*;
 use gpui::Focusable as _;
 
-fn language_text(cx: &TestAppContext, message: crate::i18n::Message) -> String {
-    cx.update(|cx| {
-        cx.global::<crate::app_shell::config::Settings>()
-            .language
-            .text(message)
-            .to_owned()
-    })
-}
-
 fn write_claude_session(home: &std::path::Path, name: &str, title: &str, cwd: &std::path::Path) {
     let directory = home.join(".claude").join("projects").join("D--project");
     std::fs::create_dir_all(&directory).unwrap();
@@ -95,15 +86,6 @@ fn poll_notices(root: &Entity<AppRoot>, window: &mut VisualTestContext, cx: &Tes
     }
 }
 
-fn has_notice(root: &Entity<AppRoot>, cx: &TestAppContext, message: crate::i18n::Message) -> bool {
-    let expected = language_text(cx, message);
-    root.read_with(cx, |root, _| {
-        root.in_app_notices
-            .iter()
-            .any(|notice| notice.text == expected)
-    })
-}
-
 /// cwd 失效时回退项目根并明确提示，不得伪装成功或重定位文案。
 #[gpui::test]
 fn history_restore_missing_cwd_falls_back_to_project_root_with_warning(cx: &mut TestAppContext) {
@@ -119,7 +101,7 @@ fn history_restore_missing_cwd_falls_back_to_project_root_with_warning(cx: &mut 
     let windows = Arc::new(FakeWindowsIntegration::default());
     let (root, mut window) = open_root_with_windows(cx, AppRootPersistence::empty(None), windows);
     root.update(cx, |root, _| root.set_session_home_for_test(home));
-    add_project(&root, &mut window, PROJECT_A, project_dir.to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_A, &project_dir);
     let project_root = root.read_with(cx, |root, _| {
         root.snapshot()
             .registry()
@@ -191,7 +173,7 @@ fn history_restore_rejects_junction_escape_from_project_root(cx: &mut TestAppCon
     let windows = Arc::new(FakeWindowsIntegration::default());
     let (root, mut window) = open_root_with_windows(cx, AppRootPersistence::empty(None), windows);
     root.update(cx, |root, _| root.set_session_home_for_test(home));
-    add_project(&root, &mut window, PROJECT_A, project_dir.to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_A, &project_dir);
     let project_root = root.read_with(cx, |root, _| {
         root.snapshot()
             .registry()
@@ -245,23 +227,21 @@ fn history_restore_duplicate_reports_busy_and_stale_receipt_is_rejected(cx: &mut
     let windows = Arc::new(FakeWindowsIntegration::default());
     let (root, mut window) = open_root_with_windows(cx, AppRootPersistence::empty(None), windows);
     root.update(cx, |root, _| root.set_session_home_for_test(home));
-    add_project(&root, &mut window, PROJECT_B, project_b.to_str().unwrap());
-    add_project(&root, &mut window, PROJECT_A, project_a.to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_B, &project_b);
+    add_project(&root, &mut window, PROJECT_A, &project_a);
     let _view = open_agent_history(&root, &mut window, cx);
     let index = wait_history_row(&root, &mut window, cx, "忙碌会话");
     let new_root = CanonicalPath::new(dunce::canonicalize(&project_b_new).unwrap()).unwrap();
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.handle_nav_restore_history(index, window, cx).unwrap();
-            assert_eq!(
-                root.snapshot().registry().active(),
-                Some(project_id(PROJECT_B)),
-                "首次恢复必须激活目标项目"
-            );
-            root.handle_nav_restore_history(index, window, cx).unwrap();
-            root.relocate_project_from_request(project_id(PROJECT_B), new_root.clone(), false, cx)
-                .unwrap();
-        });
+    root_update(&mut window, &root, |root, window, cx| {
+        root.handle_nav_restore_history(index, window, cx).unwrap();
+        assert_eq!(
+            root.snapshot().registry().active(),
+            Some(project_id(PROJECT_B)),
+            "首次恢复必须激活目标项目"
+        );
+        root.handle_nav_restore_history(index, window, cx).unwrap();
+        root.relocate_project_from_request(project_id(PROJECT_B), new_root.clone(), false, cx)
+            .unwrap();
     });
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
     loop {
@@ -388,11 +368,9 @@ fn nav_input_focus_blocks_shortcuts_and_row_navigation(cx: &mut TestAppContext) 
     });
 
     // 重命名输入聚焦时不抢占行导航与菜单。
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.begin_nav_rename(project_id(PROJECT_A), window, cx)
-                .unwrap();
-        });
+    root_update(&mut window, &root, |root, window, cx| {
+        root.begin_nav_rename(project_id(PROJECT_A), window, cx)
+            .unwrap();
     });
     window.simulate_keystrokes("down");
     window.simulate_keystrokes("shift-f10");
@@ -426,11 +404,9 @@ fn nav_rename_draft_and_focus_registration_share_lifecycle(cx: &mut TestAppConte
     add_project(&root, &mut window, PROJECT_A, "D:/work/Alpha");
     add_project(&root, &mut window, PROJECT_B, "D:/work/Beta");
     let view = open_nav(&root, &mut window, cx);
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.begin_nav_rename(project_id(PROJECT_A), window, cx)
-                .unwrap();
-        });
+    root_update(&mut window, &root, |root, window, cx| {
+        root.begin_nav_rename(project_id(PROJECT_A), window, cx)
+            .unwrap();
     });
     assert!(
         root.read_with(cx, |root, _| root.nav_rename_focus.is_some()),
@@ -441,11 +417,9 @@ fn nav_rename_draft_and_focus_registration_share_lifecycle(cx: &mut TestAppConte
         "进入重命名必须创建草稿"
     );
     // 重复进入不得覆盖旧注册：先清理旧注册再建立新注册。
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.begin_nav_rename(project_id(PROJECT_B), window, cx)
-                .unwrap();
-        });
+    root_update(&mut window, &root, |root, window, cx| {
+        root.begin_nav_rename(project_id(PROJECT_B), window, cx)
+            .unwrap();
     });
     assert!(
         root.read_with(cx, |root, _| root.nav_rename_focus.is_some()),
@@ -471,11 +445,9 @@ fn nav_rename_draft_and_focus_registration_share_lifecycle(cx: &mut TestAppConte
         view.update(cx, |view, cx| view.nav_set_filter(String::new(), cx));
     });
     draw_frame(&mut window);
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.begin_nav_rename(project_id(PROJECT_A), window, cx)
-                .unwrap();
-        });
+    root_update(&mut window, &root, |root, window, cx| {
+        root.begin_nav_rename(project_id(PROJECT_A), window, cx)
+            .unwrap();
     });
     assert!(root.read_with(cx, |root, _| root.nav_rename_focus.is_some()));
     window.update(|_, cx| {

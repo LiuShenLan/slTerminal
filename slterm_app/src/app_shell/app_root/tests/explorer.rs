@@ -25,8 +25,8 @@ fn activate_explorer_row(
     path: &CanonicalPath,
     window: &mut VisualTestContext,
 ) {
-    window.update(|window, cx| {
-        explorer.update(cx, |view, cx| view.explorer_activate_at(path, window, cx));
+    entity_update(window, explorer, |view, window, cx| {
+        view.explorer_activate_at(path, window, cx)
     });
     window.run_until_parked();
     draw_frame(window);
@@ -40,12 +40,7 @@ fn explorer_header_exposes_filter_input(cx: &mut TestAppContext) {
     std::fs::write(project_root.join("note.txt"), "body\n").unwrap();
 
     let (root, mut window, _) = open_root(cx);
-    add_project(
-        &root,
-        &mut window,
-        PROJECT_A,
-        project_root.to_str().unwrap(),
-    );
+    add_project(&root, &mut window, PROJECT_A, &project_root);
     open_explorer(&root, &mut window, cx);
     draw_frame(&mut window);
 
@@ -70,12 +65,7 @@ fn explorer_long_filename_stays_within_row(cx: &mut TestAppContext) {
     std::fs::write(project_root.join("short.txt"), "body\n").unwrap();
 
     let (root, mut window, _) = open_root(cx);
-    add_project(
-        &root,
-        &mut window,
-        PROJECT_A,
-        project_root.to_str().unwrap(),
-    );
+    add_project(&root, &mut window, PROJECT_A, &project_root);
     open_explorer(&root, &mut window, cx);
     draw_frame(&mut window);
 
@@ -105,38 +95,15 @@ fn explorer_open_reuses_document(cx: &mut TestAppContext) {
     std::fs::create_dir_all(&docs_root).unwrap();
     std::fs::write(docs_root.join("note.txt"), "one\ntwo\n").unwrap();
     let (root, mut window, _) = open_root(cx);
-    add_project(
-        &root,
-        &mut window,
-        PROJECT_A,
-        project_root.to_str().unwrap(),
-    );
+    add_project(&root, &mut window, PROJECT_A, &project_root);
     let file =
         CanonicalPath::new(dunce::canonicalize(docs_root.join("note.txt")).unwrap()).unwrap();
     super::documents::open_document(&root, &mut window, PROJECT_A, GROUP_A, file.clone());
     let document = root.read_with(cx, |root, _| root.snapshot().documents().next().unwrap().0);
-    let editor = root.read_with(cx, |root, cx| {
-        root.projects[&project_id(PROJECT_A)]
-            .read(cx)
-            .panels
-            .values()
-            .find_map(|panel| panel.editor().cloned())
-            .unwrap()
-    });
-    window.update(|window, cx| {
-        editor.update(cx, |view, cx| {
-            let length = view.input_text_for_test().len();
-            gpui::EntityInputHandler::replace_text_in_range(
-                view,
-                Some(0..length),
-                "draft\n",
-                window,
-                cx,
-            );
-        });
-    });
+    let editor = project_editor(&root, cx, PROJECT_A);
+    replace_editor_text(&editor, &mut window, "draft\n");
 
-    add_project(&root, &mut window, PROJECT_B, docs_root.to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_B, &docs_root);
     activate_project(&root, &mut window, PROJECT_B);
     let explorer = open_explorer(&root, &mut window, cx);
     activate_explorer_row(&explorer, &file, &mut window);
@@ -184,22 +151,15 @@ fn explorer_terminal_open_rejects_invalid_cwd(cx: &mut TestAppContext) {
     std::fs::create_dir(&gone).unwrap();
     std::fs::write(project_root.join("note.txt"), "x\n").unwrap();
     let (root, mut window, state) = open_root(cx);
-    add_project(
-        &root,
-        &mut window,
-        PROJECT_A,
-        project_root.to_str().unwrap(),
-    );
+    add_project(&root, &mut window, PROJECT_A, &project_root);
     let explorer = open_explorer(&root, &mut window, cx);
 
     let gone_path = CanonicalPath::new(dunce::canonicalize(&gone).unwrap()).unwrap();
     std::fs::remove_dir(&gone).unwrap();
     let before = root.read_with(cx, |root, _| root.snapshot().clone());
     let attempts = state.borrow().attempts;
-    window.update(|window, cx| {
-        explorer.update(cx, |view, cx| {
-            view.explorer_open_terminal_at(&gone_path, window, cx);
-        });
+    entity_update(&mut window, &explorer, |view, window, cx| {
+        view.explorer_open_terminal_at(&gone_path, window, cx);
     });
     window.run_until_parked();
     assert_eq!(
@@ -214,10 +174,8 @@ fn explorer_terminal_open_rejects_invalid_cwd(cx: &mut TestAppContext) {
     );
 
     let live_path = CanonicalPath::new(dunce::canonicalize(&live).unwrap()).unwrap();
-    window.update(|window, cx| {
-        explorer.update(cx, |view, cx| {
-            view.explorer_open_terminal_at(&live_path, window, cx);
-        });
+    entity_update(&mut window, &explorer, |view, window, cx| {
+        view.explorer_open_terminal_at(&live_path, window, cx);
     });
     window.run_until_parked();
     assert_eq!(state.borrow().attempts, attempts + 1);
@@ -234,26 +192,19 @@ fn explorer_inline_edit_not_committed_on_destroy(cx: &mut TestAppContext) {
     std::fs::create_dir_all(&project_root).unwrap();
     std::fs::write(project_root.join("old.txt"), "x\n").unwrap();
     let (root, mut window, _) = open_root(cx);
-    add_project(
-        &root,
-        &mut window,
-        PROJECT_A,
-        project_root.to_str().unwrap(),
-    );
+    add_project(&root, &mut window, PROJECT_A, &project_root);
     let explorer = open_explorer(&root, &mut window, cx);
     let old_path =
         CanonicalPath::new(dunce::canonicalize(project_root.join("old.txt")).unwrap()).unwrap();
 
-    window.update(|window, cx| {
-        explorer.update(cx, |view, cx| {
-            view.explorer_begin_inline_edit(&old_path, window, cx);
-        });
+    entity_update(&mut window, &explorer, |view, window, cx| {
+        view.explorer_begin_inline_edit(&old_path, window, cx);
     });
     let input = explorer
         .read_with(cx, |view, _| view.explorer_inline_edit_input())
         .expect("内联编辑必须有真实输入实体");
-    window.update(|window, cx| {
-        input.update(cx, |state, cx| state.set_value("renamed.txt", window, cx));
+    entity_update(&mut window, &input, |state, window, cx| {
+        state.set_value("renamed.txt", window, cx)
     });
     window.simulate_keystrokes("ctrl-shift-n");
     window.run_until_parked();
@@ -273,19 +224,17 @@ fn explorer_inline_edit_not_committed_on_destroy(cx: &mut TestAppContext) {
         "重开 Explorer 不得恢复已丢弃草稿"
     );
 
-    window.update(|window, cx| {
-        explorer.update(cx, |view, cx| {
-            view.explorer_begin_inline_edit(&old_path, window, cx);
-        });
+    entity_update(&mut window, &explorer, |view, window, cx| {
+        view.explorer_begin_inline_edit(&old_path, window, cx);
     });
     let input = explorer
         .read_with(cx, |view, _| view.explorer_inline_edit_input())
         .unwrap();
-    window.update(|window, cx| {
-        input.update(cx, |state, cx| state.set_value("renamed.txt", window, cx));
+    entity_update(&mut window, &input, |state, window, cx| {
+        state.set_value("renamed.txt", window, cx)
     });
-    window.update(|window, cx| {
-        explorer.update(cx, |view, cx| view.explorer_commit_inline_edit(window, cx));
+    entity_update(&mut window, &explorer, |view, window, cx| {
+        view.explorer_commit_inline_edit(window, cx)
     });
     window.run_until_parked();
     assert!(!project_root.join("old.txt").exists());
@@ -328,24 +277,14 @@ fn explorer_project(temp: &tempfile::TempDir) -> (std::path::PathBuf, CanonicalP
 
 #[gpui::test]
 fn explorer_view_state_restore(cx: &mut TestAppContext) {
-    let temp = tempfile::tempdir().unwrap();
-    let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
-    let (events, _event_rx) = std::sync::mpsc::sync_channel(64);
-    let runtime = WorkspaceWriterRuntime::start_at(&paths, events).unwrap();
-    let persistence =
-        AppRootPersistence::load_with_previous_run(&paths, Some(runtime.client()), None);
-    let (root, mut window, _) = open_root_with_persistence(cx, persistence);
+    let (temp, paths) = temp_paths();
+    let (root, mut window, _, runtime) = load_persistent_root(cx, &paths);
     let (project_root, _root_path) = explorer_project(&temp);
     let canonical =
         |path: std::path::PathBuf| CanonicalPath::new(dunce::canonicalize(path).unwrap()).unwrap();
     let docs = canonical(project_root.join("docs"));
     let note = canonical(project_root.join("docs/note.txt"));
-    add_project(
-        &root,
-        &mut window,
-        PROJECT_A,
-        project_root.to_str().unwrap(),
-    );
+    add_project(&root, &mut window, PROJECT_A, &project_root);
     let explorer = open_explorer(&root, &mut window, cx);
     activate_explorer_row(&explorer, &docs, &mut window);
     window.update(|_, cx| {
@@ -459,7 +398,7 @@ fn explorer_repo_root_does_not_expand_tree_root(cx: &mut TestAppContext) {
     let project_root = CanonicalPath::new(dunce::canonicalize(&project).unwrap()).unwrap();
     let repo_root = CanonicalPath::new(dunce::canonicalize(&repository).unwrap()).unwrap();
     let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, project.to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_A, &project);
     let explorer = open_explorer(&root, &mut window, cx);
     window.run_until_parked();
     draw_frame(&mut window);
@@ -499,12 +438,7 @@ fn explorer_directory_events_refresh_the_visible_tree(cx: &mut TestAppContext) {
     let project_root = temp.path().join("project");
     std::fs::create_dir(&project_root).unwrap();
     let (root, mut window, _) = open_root(cx);
-    add_project(
-        &root,
-        &mut window,
-        PROJECT_A,
-        project_root.to_str().unwrap(),
-    );
+    add_project(&root, &mut window, PROJECT_A, &project_root);
     open_explorer(&root, &mut window, cx);
     draw_frame(&mut window);
     let project_root = CanonicalPath::new(dunce::canonicalize(&project_root).unwrap()).unwrap();
@@ -522,12 +456,12 @@ fn explorer_directory_events_refresh_the_visible_tree(cx: &mut TestAppContext) {
         let watch = root.fs_watch.as_ref().expect("文件监听必须存在");
         watch.inject_dir_event_for_test(project_root.as_path().to_path_buf());
     });
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| root.poll_fs_watch(window, cx));
+    root_update(&mut window, &root, |root, window, cx| {
+        root.poll_fs_watch(window, cx)
     });
     std::thread::sleep(std::time::Duration::from_millis(210));
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| root.poll_fs_watch(window, cx));
+    root_update(&mut window, &root, |root, window, cx| {
+        root.poll_fs_watch(window, cx)
     });
     window.run_until_parked();
     draw_frame(&mut window);
@@ -545,12 +479,7 @@ fn explorer_watcher_follows_sidebar_visibility(cx: &mut TestAppContext) {
     std::fs::create_dir(&project_root).unwrap();
     let canonical = CanonicalPath::new(dunce::canonicalize(&project_root).unwrap()).unwrap();
     let (root, mut window, _) = open_root(cx);
-    add_project(
-        &root,
-        &mut window,
-        PROJECT_A,
-        project_root.to_str().unwrap(),
-    );
+    add_project(&root, &mut window, PROJECT_A, &project_root);
     open_explorer(&root, &mut window, cx);
     draw_frame(&mut window);
     root.read_with(cx, |root, _| {
@@ -595,12 +524,7 @@ fn explorer_single_click_directory_toggles_and_selects(cx: &mut TestAppContext) 
         |path: std::path::PathBuf| CanonicalPath::new(dunce::canonicalize(path).unwrap()).unwrap();
     let docs = canonical(docs);
     let (root, mut window, state) = open_root(cx);
-    add_project(
-        &root,
-        &mut window,
-        PROJECT_A,
-        project_root.to_str().unwrap(),
-    );
+    add_project(&root, &mut window, PROJECT_A, &project_root);
     let explorer = open_explorer(&root, &mut window, cx);
     draw_frame(&mut window);
 
@@ -701,12 +625,7 @@ fn explorer_directory_double_click_does_not_open_terminal(cx: &mut TestAppContex
     let docs = project_root.join("docs");
     std::fs::create_dir_all(&docs).unwrap();
     let (root, mut window, state) = open_root(cx);
-    add_project(
-        &root,
-        &mut window,
-        PROJECT_A,
-        project_root.to_str().unwrap(),
-    );
+    add_project(&root, &mut window, PROJECT_A, &project_root);
     let explorer = open_explorer(&root, &mut window, cx);
     draw_frame(&mut window);
     let bounds = window
@@ -798,20 +717,13 @@ fn explorer_inline_rename_rejects_reserved_and_overlong_names_without_closing(
     std::fs::create_dir_all(&project_root).unwrap();
     std::fs::write(project_root.join("old.txt"), "x\n").unwrap();
     let (root, mut window, _) = open_root(cx);
-    add_project(
-        &root,
-        &mut window,
-        PROJECT_A,
-        project_root.to_str().unwrap(),
-    );
+    add_project(&root, &mut window, PROJECT_A, &project_root);
     let explorer = open_explorer(&root, &mut window, cx);
     wait_explorer(&mut window);
     let old_path =
         CanonicalPath::new(dunce::canonicalize(project_root.join("old.txt")).unwrap()).unwrap();
-    window.update(|window, cx| {
-        explorer.update(cx, |view, cx| {
-            view.explorer_begin_inline_edit(&old_path, window, cx);
-        });
+    entity_update(&mut window, &explorer, |view, window, cx| {
+        view.explorer_begin_inline_edit(&old_path, window, cx);
     });
     let input = explorer
         .read_with(cx, |view, _| view.explorer_inline_edit_input())
@@ -857,12 +769,7 @@ fn explorer_menu_rename_rejects_invalid_names_without_closing(cx: &mut TestAppCo
     std::fs::create_dir_all(&project_root).unwrap();
     std::fs::write(project_root.join("old.txt"), "x\n").unwrap();
     let (root, mut window, _) = open_root(cx);
-    add_project(
-        &root,
-        &mut window,
-        PROJECT_A,
-        project_root.to_str().unwrap(),
-    );
+    add_project(&root, &mut window, PROJECT_A, &project_root);
     let explorer = open_explorer(&root, &mut window, cx);
     wait_explorer(&mut window);
 
@@ -897,12 +804,7 @@ fn explorer_menu_anchors_at_pointer_and_avoids_clip(cx: &mut TestAppContext) {
     std::fs::create_dir_all(&project_root).unwrap();
     std::fs::write(project_root.join("old.txt"), "x\n").unwrap();
     let (root, mut window, _) = open_root(cx);
-    add_project(
-        &root,
-        &mut window,
-        PROJECT_A,
-        project_root.to_str().unwrap(),
-    );
+    add_project(&root, &mut window, PROJECT_A, &project_root);
     open_explorer(&root, &mut window, cx);
     wait_explorer(&mut window);
 
@@ -940,12 +842,7 @@ fn explorer_menu_renders_reasons_only_for_disabled_items(cx: &mut TestAppContext
     std::fs::create_dir_all(&docs).unwrap();
     std::fs::write(project_root.join("old.txt"), "x\n").unwrap();
     let (root, mut window, _) = open_root(cx);
-    add_project(
-        &root,
-        &mut window,
-        PROJECT_A,
-        project_root.to_str().unwrap(),
-    );
+    add_project(&root, &mut window, PROJECT_A, &project_root);
     open_explorer(&root, &mut window, cx);
     wait_explorer(&mut window);
 
@@ -1027,12 +924,7 @@ fn explorer_menu_blocks_tree_keys_on_escape(cx: &mut TestAppContext) {
     let a = CanonicalPath::new(dunce::canonicalize(project_root.join("a.txt")).unwrap()).unwrap();
     let b = CanonicalPath::new(dunce::canonicalize(project_root.join("b.txt")).unwrap()).unwrap();
     let (root, mut window, _) = open_root(cx);
-    add_project(
-        &root,
-        &mut window,
-        PROJECT_A,
-        project_root.to_str().unwrap(),
-    );
+    add_project(&root, &mut window, PROJECT_A, &project_root);
     let explorer = open_explorer(&root, &mut window, cx);
     wait_explorer(&mut window);
 
@@ -1079,12 +971,7 @@ fn explorer_keyboard_navigation_moves_selection_and_expands(cx: &mut TestAppCont
     let note = canonical(project_root.join("docs/note.txt"));
     let other = canonical(project_root.join("other.txt"));
     let (root, mut window, _) = open_root(cx);
-    add_project(
-        &root,
-        &mut window,
-        PROJECT_A,
-        project_root.to_str().unwrap(),
-    );
+    add_project(&root, &mut window, PROJECT_A, &project_root);
     let explorer = open_explorer(&root, &mut window, cx);
     wait_explorer(&mut window);
 
@@ -1216,12 +1103,7 @@ fn empty_root_header_and_blank_context_menu_create_first_file(cx: &mut TestAppCo
     let project_root = temp.path().join("empty-project");
     std::fs::create_dir_all(&project_root).unwrap();
     let (root, mut window, _) = open_root(cx);
-    add_project(
-        &root,
-        &mut window,
-        PROJECT_A,
-        project_root.to_str().unwrap(),
-    );
+    add_project(&root, &mut window, PROJECT_A, &project_root);
     let explorer = open_explorer(&root, &mut window, cx);
     wait_explorer(&mut window);
     assert!(
@@ -1281,12 +1163,7 @@ fn explorer_inline_create_focuses_input_and_commits_on_enter(cx: &mut TestAppCon
     let docs = project_root.join("docs");
     std::fs::create_dir_all(&docs).unwrap();
     let (root, mut window, _) = open_root(cx);
-    add_project(
-        &root,
-        &mut window,
-        PROJECT_A,
-        project_root.to_str().unwrap(),
-    );
+    add_project(&root, &mut window, PROJECT_A, &project_root);
     let explorer = open_explorer(&root, &mut window, cx);
     wait_explorer(&mut window);
 
@@ -1337,7 +1214,7 @@ fn explorer_git_status_refreshes_on_watcher_and_file_ops(cx: &mut TestAppContext
     let first =
         CanonicalPath::new(dunce::canonicalize(repository.join("first.txt")).unwrap()).unwrap();
     let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, repository.to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_A, &repository);
     let explorer = open_explorer(&root, &mut window, cx);
     wait_explorer(&mut window);
 
@@ -1363,8 +1240,8 @@ fn explorer_git_status_refreshes_on_watcher_and_file_ops(cx: &mut TestAppContext
     std::thread::sleep(std::time::Duration::from_millis(220));
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
     loop {
-        window.update(|window, cx| {
-            root.update(cx, |root, cx| root.poll_fs_watch(window, cx));
+        root_update(&mut window, &root, |root, window, cx| {
+            root.poll_fs_watch(window, cx)
         });
         window.run_until_parked();
         draw_frame(&mut window);
@@ -1403,8 +1280,8 @@ fn explorer_git_status_refreshes_on_watcher_and_file_ops(cx: &mut TestAppContext
     let created = CanonicalPath::new(dunce::canonicalize(&created_path).unwrap()).unwrap();
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
     loop {
-        window.update(|window, cx| {
-            root.update(cx, |root, cx| root.poll_explorer_status_refresh(window, cx));
+        root_update(&mut window, &root, |root, window, cx| {
+            root.poll_explorer_status_refresh(window, cx)
         });
         window.run_until_parked();
         draw_frame(&mut window);
@@ -1426,13 +1303,11 @@ fn explorer_git_status_refreshes_on_watcher_and_file_ops(cx: &mut TestAppContext
 fn explorer_git_status_failure_shows_stale_retry(cx: &mut TestAppContext) {
     let (_temp, repository, _binding) = super::gitshow::repository();
     let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, repository.to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_A, &repository);
     let explorer = open_explorer(&root, &mut window, cx);
     wait_explorer(&mut window);
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.inject_explorer_status_failure_for_test(window, cx)
-        });
+    root_update(&mut window, &root, |root, window, cx| {
+        root.inject_explorer_status_failure_for_test(window, cx)
     });
     draw_frame(&mut window);
     assert!(
@@ -1470,12 +1345,7 @@ fn file_tree_multi_selection_double_click_opens_clicked_file(cx: &mut TestAppCon
     .unwrap();
     let b = CanonicalPath::new(dunce::canonicalize(project_root.join("b.txt")).unwrap()).unwrap();
     let (root, mut window, _) = open_root(cx);
-    add_project(
-        &root,
-        &mut window,
-        PROJECT_A,
-        project_root.to_str().unwrap(),
-    );
+    add_project(&root, &mut window, PROJECT_A, &project_root);
     let explorer = open_explorer(&root, &mut window, cx);
     wait_explorer(&mut window);
 
@@ -1553,12 +1423,7 @@ fn explorer_menu_creates_renames_and_deletes_through_shared_executor(cx: &mut Te
     let recycle = temp.path().join("recycle");
     let (root, mut window, _) = open_root(cx);
     execute_file_operations_directly(&root, cx, recycle.clone());
-    add_project(
-        &root,
-        &mut window,
-        PROJECT_A,
-        project_root.to_str().unwrap(),
-    );
+    add_project(&root, &mut window, PROJECT_A, &project_root);
     let explorer = open_explorer(&root, &mut window, cx);
     wait_explorer(&mut window);
 
@@ -1612,12 +1477,7 @@ fn explorer_menu_copy_paste_uses_the_shared_service(cx: &mut TestAppContext) {
     std::fs::create_dir_all(&docs).unwrap();
     std::fs::write(project_root.join("source.txt"), "copy me\n").unwrap();
     let (root, mut window, _) = open_root(cx);
-    add_project(
-        &root,
-        &mut window,
-        PROJECT_A,
-        project_root.to_str().unwrap(),
-    );
+    add_project(&root, &mut window, PROJECT_A, &project_root);
     let _explorer = open_explorer(&root, &mut window, cx);
     wait_explorer(&mut window);
 
@@ -1655,7 +1515,7 @@ fn explorer_git_status_and_ignored_entries_are_rendered(cx: &mut TestAppContext)
     let ignored_dir = canonical(repository.join("build"));
     let nested = canonical(repository.join("build").join("nested.txt"));
     let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, repository.to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_A, &repository);
     let explorer = open_explorer(&root, &mut window, cx);
     wait_explorer(&mut window);
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
@@ -1730,12 +1590,7 @@ fn explorer_f2_action_starts_inline_rename(cx: &mut TestAppContext) {
     std::fs::create_dir_all(&project_root).unwrap();
     std::fs::write(project_root.join("old.txt"), "x\n").unwrap();
     let (root, mut window, _) = open_root(cx);
-    add_project(
-        &root,
-        &mut window,
-        PROJECT_A,
-        project_root.to_str().unwrap(),
-    );
+    add_project(&root, &mut window, PROJECT_A, &project_root);
     let explorer = open_explorer(&root, &mut window, cx);
     let row = window
         .debug_bounds("explorer-row-old.txt")
@@ -1757,7 +1612,7 @@ fn explorer_f2_action_starts_inline_rename(cx: &mut TestAppContext) {
 fn explorer_reading_shows_loading_placeholder(cx: &mut TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
     let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, temp.path().to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_A, temp.path());
     let explorer = open_explorer(&root, &mut window, cx);
     wait_explorer(&mut window);
     assert!(
@@ -1788,7 +1643,7 @@ fn explorer_copy_path_shows_and_expires_confirmation(cx: &mut TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
     std::fs::write(temp.path().join("note.txt"), "body\n").unwrap();
     let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, temp.path().to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_A, temp.path());
     open_explorer(&root, &mut window, cx);
     wait_explorer(&mut window);
     let row = window
@@ -1839,7 +1694,7 @@ fn explorer_copy_paths_use_native_absolute_and_slash_relative(cx: &mut TestAppCo
         .to_string_lossy()
         .into_owned();
     let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, temp.path().to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_A, temp.path());
     open_explorer(&root, &mut window, cx);
     wait_explorer(&mut window);
     click_visible(&mut window, "explorer-row-docs");
@@ -1881,7 +1736,7 @@ fn explorer_copy_paths_use_native_absolute_and_slash_relative(cx: &mut TestAppCo
 fn explorer_empty_directory_renders_typed_empty_state(cx: &mut TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
     let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, temp.path().to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_A, temp.path());
     open_explorer(&root, &mut window, cx);
     wait_explorer(&mut window);
 
@@ -1898,13 +1753,13 @@ fn explorer_no_ready_root_offers_navigation_and_refresh(cx: &mut TestAppContext)
     let project = temp.path().join("root-probe");
     std::fs::create_dir_all(&project).unwrap();
     let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, project.to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_A, &project);
     open_explorer(&root, &mut window, cx);
     wait_explorer(&mut window);
 
     std::fs::remove_dir_all(&project).unwrap();
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| root.refresh_navigation_runtime(window, cx));
+    root_update(&mut window, &root, |root, window, cx| {
+        root.refresh_navigation_runtime(window, cx)
     });
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
     loop {
@@ -1948,13 +1803,13 @@ fn explorer_root_read_failure_renders_actionable_empty_state(cx: &mut TestAppCon
     std::fs::create_dir_all(&project).unwrap();
     std::fs::write(project.join("note.txt"), "body").unwrap();
     let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, project.to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_A, &project);
     let explorer = open_explorer(&root, &mut window, cx);
     wait_explorer(&mut window);
 
     std::fs::remove_dir_all(&project).unwrap();
-    window.update(|window, cx| {
-        explorer.update(cx, |view, cx| view.explorer_refresh_selected(window, cx));
+    entity_update(&mut window, &explorer, |view, window, cx| {
+        view.explorer_refresh_selected(window, cx)
     });
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
     loop {

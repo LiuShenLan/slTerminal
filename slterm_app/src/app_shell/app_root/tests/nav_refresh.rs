@@ -26,14 +26,6 @@ fn write_session(home: &Path, name: &str, title: &str, cwd: Option<&Path>) {
     .unwrap();
 }
 
-fn pump(window: &mut VisualTestContext, cx: &TestAppContext) {
-    for _ in 0..8 {
-        window.run_until_parked();
-        cx.run_until_parked();
-    }
-    draw_frame(window);
-}
-
 fn history_state(
     view: &Entity<super::super::side_view::SideView>,
     cx: &TestAppContext,
@@ -176,12 +168,12 @@ fn history_watcher_refreshes_on_session_directory_events(cx: &mut TestAppContext
         let watch = root.fs_watch.as_ref().expect("文件监听必须存在");
         watch.inject_dir_event_for_test(claude_projects.as_path().to_path_buf());
     });
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| root.poll_fs_watch(window, cx));
+    root_update(&mut window, &root, |root, window, cx| {
+        root.poll_fs_watch(window, cx)
     });
     std::thread::sleep(std::time::Duration::from_millis(210));
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| root.poll_fs_watch(window, cx));
+    root_update(&mut window, &root, |root, window, cx| {
+        root.poll_fs_watch(window, cx)
     });
     pump(&mut window, cx);
     let after = root.read_with(cx, |root, _| root.nav_history_generation);
@@ -249,12 +241,12 @@ fn history_project_changes_rebuild_projection_without_rescan(cx: &mut TestAppCon
 
     let (root, mut window, _) = open_root(cx);
     root.update(cx, |root, _| root.set_session_home_for_test(home));
-    add_project(&root, &mut window, PROJECT_A, project_a.to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_A, &project_a);
     let _view = open_agent_history(&root, &mut window, cx);
     pump(&mut window, cx);
     let before = root.read_with(cx, |root, _| root.nav_history_generation);
 
-    add_project(&root, &mut window, PROJECT_B, project_b.to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_B, &project_b);
     pump(&mut window, cx);
     let after = root.read_with(cx, |root, _| root.nav_history_generation);
     assert_eq!(
@@ -335,10 +327,8 @@ fn history_relative_time_tick_follows_visibility(cx: &mut TestAppContext) {
         "历史可见时节拍必须生效"
     );
 
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.toggle_sidebar(window, cx).unwrap();
-        });
+    root_update(&mut window, &root, |root, window, cx| {
+        root.toggle_sidebar(window, cx).unwrap();
     });
     draw_frame(&mut window);
     assert!(

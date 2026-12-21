@@ -15,10 +15,6 @@ fn persist_snapshot(paths: &AppPaths, snapshot: &ProjectSnapshot) {
     database.save_project_snapshot(snapshot).unwrap();
 }
 
-fn canonical(path: &std::path::Path) -> CanonicalPath {
-    CanonicalPath::new(dunce::canonicalize(path).unwrap()).unwrap()
-}
-
 /// Settings-only 项目重启后默认焦点落点存在，且投影缺失时仍可新建终端。
 #[gpui::test]
 fn settings_only_project_restart_restores_focus_and_allows_new_terminal(cx: &mut TestAppContext) {
@@ -43,8 +39,7 @@ fn settings_only_project_restart_restores_focus_and_allows_new_terminal(cx: &mut
     let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
     persist_snapshot(&paths, &snapshot);
 
-    let persistence = AppRootPersistence::load(&paths, None);
-    let (root, mut window, state) = open_root_with_persistence(cx, persistence);
+    let (root, mut window, state) = open_persisted_root(cx, &paths);
     draw_frame(&mut window);
 
     let restored = root.read_with(cx, |root, cx| {
@@ -64,21 +59,19 @@ fn settings_only_project_restart_restores_focus_and_allows_new_terminal(cx: &mut
     root.update(cx, |root, cx| {
         root.projects[&project_id(PROJECT_A)].update(cx, |project, _| project.focused_panel = None);
     });
-    let created = window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.execute_command(
-                CommandId::NewTerminal,
-                CommandSource::Keyboard,
-                CommandTarget::Focused,
-                Some(CommandParameters::NewTerminal {
-                    shell: path("C:/Program Files/PowerShell/7/pwsh.exe"),
-                    project_root: None,
-                    cwd: None,
-                }),
-                window,
-                cx,
-            )
-        })
+    let created = root_update(&mut window, &root, |root, window, cx| {
+        root.execute_command(
+            CommandId::NewTerminal,
+            CommandSource::Keyboard,
+            CommandTarget::Focused,
+            Some(CommandParameters::NewTerminal {
+                shell: path("C:/Program Files/PowerShell/7/pwsh.exe"),
+                project_root: None,
+                cwd: None,
+            }),
+            window,
+            cx,
+        )
     });
     assert!(
         matches!(created, Ok(CommandOutcome::TerminalPanel(_))),
@@ -156,8 +149,7 @@ fn restored_layout_keeps_panel_host_closure_without_view_states(cx: &mut TestApp
     let raw = rusqlite::Connection::open(paths.workspace_db_path()).unwrap();
     raw.execute("DELETE FROM view_states", []).unwrap();
 
-    let persistence = AppRootPersistence::load(&paths, None);
-    let (root, mut window, _) = open_root_with_persistence(cx, persistence);
+    let (root, mut window, _) = open_persisted_root(cx, &paths);
     draw_frame(&mut window);
 
     root.read_with(cx, |root, cx| {
@@ -271,21 +263,19 @@ fn command_callback_panic_is_isolated_and_shell_continues(cx: &mut TestAppContex
     root.update(cx, |root, _| {
         root.panic_next_command_for_test = Some(CommandId::NewTerminal);
     });
-    let failed = window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.execute_command(
-                CommandId::NewTerminal,
-                CommandSource::Keyboard,
-                CommandTarget::Focused,
-                Some(CommandParameters::NewTerminal {
-                    shell: path("C:/Program Files/PowerShell/7/pwsh.exe"),
-                    project_root: None,
-                    cwd: None,
-                }),
-                window,
-                cx,
-            )
-        })
+    let failed = root_update(&mut window, &root, |root, window, cx| {
+        root.execute_command(
+            CommandId::NewTerminal,
+            CommandSource::Keyboard,
+            CommandTarget::Focused,
+            Some(CommandParameters::NewTerminal {
+                shell: path("C:/Program Files/PowerShell/7/pwsh.exe"),
+                project_root: None,
+                cwd: None,
+            }),
+            window,
+            cx,
+        )
     });
     assert!(
         matches!(failed, Err(AppRootError::CallbackPanicked)),

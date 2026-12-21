@@ -8,32 +8,11 @@ use slterm_sidebar::DirectoryStatus;
 use slterm_workspace::SideViewId;
 
 use super::agent_files_ops::{
-    click, custom_root, draw, open_agent_files_view, right_click, wait_for_bounds, wait_for_row,
+    click, ctrl_click, custom_root, draw, open_agent_files_root, open_agent_files_root_view,
+    open_agent_files_view, right_click, selector, wait_for_bounds, wait_for_row,
 };
 use super::*;
 use crate::app_shell::app_root::agent_files::AgentFilesInputKind;
-
-fn selector(text: String) -> &'static str {
-    Box::leak(text.into_boxed_str())
-}
-
-fn canonical(path: std::path::PathBuf) -> CanonicalPath {
-    CanonicalPath::new(dunce::canonicalize(path).unwrap()).unwrap()
-}
-
-fn ctrl_click(window: &mut VisualTestContext, selector: &'static str) {
-    let bounds = window
-        .debug_bounds(selector)
-        .unwrap_or_else(|| panic!("缺少 Ctrl 点击目标: {selector}"));
-    window.simulate_click(
-        bounds.center(),
-        Modifiers {
-            control: true,
-            ..Default::default()
-        },
-    );
-    draw(window);
-}
 
 fn poll_notice(
     root: &Entity<AppRoot>,
@@ -80,13 +59,7 @@ fn agent_files_invalid_inline_name_preserves_draft_and_notice(cx: &mut TestAppCo
     let agent_dir = temp.path().join("invalid-name-root");
     std::fs::create_dir_all(agent_dir.join("box")).unwrap();
     let custom = custom_root(41, "InvalidName", &agent_dir, true, false);
-    let (root, mut window, _) = open_root(cx);
-    root.update(cx, |root, _| {
-        root.replace_agent_global_dirs_for_test(Vec::new());
-        root.replace_custom_agent_roots_for_test(vec![custom]);
-    });
-    let view = open_agent_files_view(&root, &mut window, cx);
-    wait_for_bounds(&mut window, "agent-files-root-0");
+    let (_root, mut window, view) = open_agent_files_root_view(cx, vec![custom]);
     wait_for_row(&mut window, 0, "box");
     right_click(&mut window, "agent-files-row-0-0-box");
     click(&mut window, "agent-files-menu-new-file");
@@ -95,8 +68,8 @@ fn agent_files_invalid_inline_name_preserves_draft_and_notice(cx: &mut TestAppCo
         .expect("新建必须进入行内输入");
 
     for invalid in ["bad:name", "CON", "trail.", "a?"] {
-        window.update(|window, cx| {
-            input.update(cx, |state, cx| state.set_value(invalid, window, cx));
+        entity_update(&mut window, &input, |state, window, cx| {
+            state.set_value(invalid, window, cx)
         });
         window.simulate_keystrokes("enter");
         draw(&mut window);
@@ -123,8 +96,8 @@ fn agent_files_invalid_inline_name_preserves_draft_and_notice(cx: &mut TestAppCo
         );
     }
 
-    window.update(|window, cx| {
-        input.update(cx, |state, cx| state.set_value("good.txt", window, cx));
+    entity_update(&mut window, &input, |state, window, cx| {
+        state.set_value("good.txt", window, cx)
     });
     window.simulate_keystrokes("enter");
     wait_for_row(&mut window, 0, "good.txt");
@@ -149,11 +122,7 @@ fn agent_files_cross_root_multi_copy_paths_cover_all_targets(cx: &mut TestAppCon
     std::fs::write(beta_dir.join("b.txt"), "b\n").unwrap();
     let alpha = custom_root(42, "Alpha", &alpha_dir, true, false);
     let beta = custom_root(43, "Beta", &beta_dir, true, false);
-    let (root, mut window, _) = open_root(cx);
-    root.update(cx, |root, _| {
-        root.replace_agent_global_dirs_for_test(Vec::new());
-        root.replace_custom_agent_roots_for_test(vec![alpha, beta]);
-    });
+    let (root, mut window) = open_agent_files_root(cx, vec![alpha, beta]);
     open_agent_files_view(&root, &mut window, cx);
     wait_for_bounds(&mut window, "agent-files-root-0");
     let row_a = wait_for_row(&mut window, 0, "a.txt");
@@ -217,13 +186,7 @@ fn agent_files_root_health_is_isolated_per_root(cx: &mut TestAppContext) {
     let beta_id = beta.id();
     let alpha_path = canonical(alpha_dir.clone());
     let beta_path = canonical(beta_dir.clone());
-    let (root, mut window, _) = open_root(cx);
-    root.update(cx, |root, _| {
-        root.replace_agent_global_dirs_for_test(Vec::new());
-        root.replace_custom_agent_roots_for_test(vec![alpha, beta]);
-    });
-    let view = open_agent_files_view(&root, &mut window, cx);
-    wait_for_bounds(&mut window, "agent-files-root-0");
+    let (root, mut window, view) = open_agent_files_root_view(cx, vec![alpha, beta]);
     wait_for_row(&mut window, 1, "b.txt");
 
     // 根 A 目录被移除后刷新失败；根 B 正常。
@@ -323,13 +286,7 @@ fn agent_files_filtered_blank_menu_targets_visible_root_and_disables_create(
     let alpha = custom_root(46, "Alpha", &alpha_dir, true, false);
     let beta = custom_root(47, "Beta", &beta_dir, true, false);
     let alpha_id = alpha.id();
-    let (root, mut window, _) = open_root(cx);
-    root.update(cx, |root, _| {
-        root.replace_agent_global_dirs_for_test(Vec::new());
-        root.replace_custom_agent_roots_for_test(vec![alpha, beta]);
-    });
-    let view = open_agent_files_view(&root, &mut window, cx);
-    wait_for_bounds(&mut window, "agent-files-root-0");
+    let (_root, mut window, view) = open_agent_files_root_view(cx, vec![alpha, beta]);
     let alpha_path = canonical(alpha_dir.clone());
     let beta_path = canonical(beta_dir.clone());
 
@@ -337,10 +294,8 @@ fn agent_files_filtered_blank_menu_targets_visible_root_and_disables_create(
         view.update(cx, |view, cx| view.agent_files_set_filter("Beta", cx));
     });
     draw(&mut window);
-    window.update(|window, cx| {
-        view.update(cx, |view, cx| {
-            view.agent_files_open_blank_menu(gpui::point(gpui::px(8.0), gpui::px(8.0)), window, cx);
-        });
+    entity_update(&mut window, &view, |view, window, cx| {
+        view.agent_files_open_blank_menu(gpui::point(gpui::px(8.0), gpui::px(8.0)), window, cx);
     });
     draw(&mut window);
     assert_eq!(
@@ -365,17 +320,15 @@ fn agent_files_filtered_blank_menu_targets_visible_root_and_disables_create(
         "根目标不得进入新建输入态"
     );
 
-    window.update(|window, cx| {
-        view.update(cx, |view, cx| {
-            view.agent_files_begin_inline_input(
-                AgentFilesInputKind::NewFile,
-                alpha_id,
-                alpha_path,
-                None,
-                window,
-                cx,
-            );
-        });
+    entity_update(&mut window, &view, |view, window, cx| {
+        view.agent_files_begin_inline_input(
+            AgentFilesInputKind::NewFile,
+            alpha_id,
+            alpha_path,
+            None,
+            window,
+            cx,
+        );
     });
     draw(&mut window);
     assert!(
@@ -398,13 +351,7 @@ fn nested_agent_root_paths_belong_to_deepest_root_without_duplicates(cx: &mut Te
     let outer = custom_root(48, "Outer", &outer_dir, true, false);
     let inner = custom_root(49, "Inner", &inner_dir, true, false);
     let inner_id = inner.id();
-    let (root, mut window, _) = open_root(cx);
-    root.update(cx, |root, _| {
-        root.replace_agent_global_dirs_for_test(Vec::new());
-        root.replace_custom_agent_roots_for_test(vec![outer, inner]);
-    });
-    let view = open_agent_files_view(&root, &mut window, cx);
-    wait_for_bounds(&mut window, "agent-files-root-0");
+    let (_root, mut window, view) = open_agent_files_root_view(cx, vec![outer, inner]);
     let inner_index = wait_for_bounds_root_index(&view, &mut window, cx, inner_id);
     let row = wait_for_row(&mut window, inner_index, "nested.txt");
     draw(&mut window);
@@ -479,13 +426,7 @@ fn agent_files_menu_selection_marks_dirty_and_checkpoints(cx: &mut TestAppContex
     std::fs::write(agent_dir.join("a.txt"), "a\n").unwrap();
     std::fs::write(agent_dir.join("b.txt"), "b\n").unwrap();
     let custom = custom_root(50, "Dirty", &agent_dir, true, false);
-    let (root, mut window, _) = open_root(cx);
-    root.update(cx, |root, _| {
-        root.replace_agent_global_dirs_for_test(Vec::new());
-        root.replace_custom_agent_roots_for_test(vec![custom]);
-    });
-    let view = open_agent_files_view(&root, &mut window, cx);
-    wait_for_bounds(&mut window, "agent-files-root-0");
+    let (_root, mut window, view) = open_agent_files_root_view(cx, vec![custom]);
     let row_a = wait_for_row(&mut window, 0, "a.txt");
     let row_b = wait_for_row(&mut window, 0, "b.txt");
     click(
@@ -544,12 +485,7 @@ fn agent_root_removal_and_path_change_hot_refresh_open_document_read_only(cx: &m
     let first_file = canonical(first_dir.join("one.txt"));
     let second_file = canonical(second_dir.join("two.txt"));
     let (root, mut window, _) = open_root(cx);
-    add_project(
-        &root,
-        &mut window,
-        PROJECT_A,
-        project_root.to_str().unwrap(),
-    );
+    add_project(&root, &mut window, PROJECT_A, &project_root);
     new_terminal(&root, &mut window, PROJECT_A, GROUP_A, TERMINAL_A);
     let custom = custom_root(51, "Hot", &first_dir, true, false);
     let root_id = custom.id();
@@ -557,10 +493,8 @@ fn agent_root_removal_and_path_change_hot_refresh_open_document_read_only(cx: &m
         root.replace_agent_global_dirs_for_test(Vec::new());
         root.replace_custom_agent_roots_for_test(vec![custom.clone()]);
     });
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.handle_agent_files_open(first_file.clone(), window, cx);
-        });
+    root_update(&mut window, &root, |root, window, cx| {
+        root.handle_agent_files_open(first_file.clone(), window, cx);
     });
     let doc_one = wait_for_document(&root, &mut window, cx, &first_file);
     assert!(!root.read_with(cx, |root, _| {
@@ -586,10 +520,8 @@ fn agent_root_removal_and_path_change_hot_refresh_open_document_read_only(cx: &m
     );
 
     // 新路径下文档可写；删除根后立即只读。
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.handle_agent_files_open(second_file.clone(), window, cx);
-        });
+    root_update(&mut window, &root, |root, window, cx| {
+        root.handle_agent_files_open(second_file.clone(), window, cx);
     });
     let doc_two = wait_for_document(&root, &mut window, cx, &second_file);
     assert!(
@@ -675,13 +607,7 @@ fn agent_files_filter_and_collapse_prune_pending_reads_and_requeue(cx: &mut Test
     let beta = custom_root(53, "Beta", &beta_dir, true, false);
     let beta_id = beta.id();
     let alpha_id = alpha.id();
-    let (root, mut window, _) = open_root(cx);
-    root.update(cx, |root, _| {
-        root.replace_agent_global_dirs_for_test(Vec::new());
-        root.replace_custom_agent_roots_for_test(vec![alpha, beta]);
-    });
-    let view = open_agent_files_view(&root, &mut window, cx);
-    wait_for_bounds(&mut window, "agent-files-root-0");
+    let (_root, mut window, view) = open_agent_files_root_view(cx, vec![alpha, beta]);
     wait_for_row(&mut window, 1, "sub");
 
     let sub_path = canonical(beta_dir.join("sub"));
@@ -781,13 +707,7 @@ fn agent_files_root_activation_keeps_tree_root_requestable(cx: &mut TestAppConte
     let custom = custom_root(54, "Activate", &agent_dir, true, false);
     let root_id = custom.id();
     let root_path = canonical(agent_dir.clone());
-    let (root, mut window, _) = open_root(cx);
-    root.update(cx, |root, _| {
-        root.replace_agent_global_dirs_for_test(Vec::new());
-        root.replace_custom_agent_roots_for_test(vec![custom]);
-    });
-    let view = open_agent_files_view(&root, &mut window, cx);
-    wait_for_bounds(&mut window, "agent-files-root-0");
+    let (_root, mut window, view) = open_agent_files_root_view(cx, vec![custom]);
     wait_for_row(&mut window, 0, "a.txt");
 
     window.update(|_, cx| {
@@ -830,11 +750,7 @@ fn agent_files_stale_paste_pending_rejected_after_revocation(cx: &mut TestAppCon
     std::fs::write(target_dir.join("inbox/one.txt"), "old\n").unwrap();
     let source = custom_root(55, "Source", &source_dir, true, false);
     let target = custom_root(56, "Target", &target_dir, true, false);
-    let (root, mut window, _) = open_root(cx);
-    root.update(cx, |root, _| {
-        root.replace_agent_global_dirs_for_test(Vec::new());
-        root.replace_custom_agent_roots_for_test(vec![source, target]);
-    });
+    let (root, mut window) = open_agent_files_root(cx, vec![source, target]);
     open_agent_files_view(&root, &mut window, cx);
     wait_for_bounds(&mut window, "agent-files-root-0");
     wait_for_row(&mut window, 0, "one.txt");
@@ -883,11 +799,7 @@ fn agent_files_terminal_duplicate_request_is_busy_and_visible(cx: &mut TestAppCo
     std::fs::create_dir_all(agent_dir.join("box")).unwrap();
     let custom = custom_root(57, "TerminalBusy", &agent_dir, false, true);
     let root_id = custom.id();
-    let (root, mut window, _) = open_root(cx);
-    root.update(cx, |root, _| {
-        root.replace_agent_global_dirs_for_test(Vec::new());
-        root.replace_custom_agent_roots_for_test(vec![custom]);
-    });
+    let (root, mut window) = open_agent_files_root(cx, vec![custom]);
     open_agent_files_view(&root, &mut window, cx);
     wait_for_bounds(&mut window, "agent-files-root-0");
     wait_for_row(&mut window, 0, "box");
@@ -906,17 +818,15 @@ fn agent_files_terminal_duplicate_request_is_busy_and_visible(cx: &mut TestAppCo
         cx.notify();
     });
 
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.handle_agent_files_intent(
-                crate::app_shell::app_root::agent_files::AgentFilesIntent::OpenTerminal {
-                    root_id,
-                    cwd: box_path,
-                },
-                window,
-                cx,
-            );
-        });
+    root_update(&mut window, &root, |root, window, cx| {
+        root.handle_agent_files_intent(
+            crate::app_shell::app_root::agent_files::AgentFilesIntent::OpenTerminal {
+                root_id,
+                cwd: box_path,
+            },
+            window,
+            cx,
+        );
     });
     draw(&mut window);
     assert!(
@@ -941,13 +851,7 @@ fn agent_files_restored_row_does_not_override_active_multi_selection(cx: &mut Te
     let alpha = custom_root(58, "Alpha", &alpha_dir, true, false);
     let beta = custom_root(59, "Beta", &beta_dir, true, false);
     let alpha_id = alpha.id();
-    let (root, mut window, _) = open_root(cx);
-    root.update(cx, |root, _| {
-        root.replace_agent_global_dirs_for_test(Vec::new());
-        root.replace_custom_agent_roots_for_test(vec![alpha, beta]);
-    });
-    let view = open_agent_files_view(&root, &mut window, cx);
-    wait_for_bounds(&mut window, "agent-files-root-0");
+    let (_root, mut window, view) = open_agent_files_root_view(cx, vec![alpha, beta]);
     wait_for_row(&mut window, 1, "b.txt");
     let a = canonical(alpha_dir.join("box/a.txt"));
     let b = canonical(beta_dir.join("b.txt"));
@@ -1081,23 +985,15 @@ fn agent_files_unloaded_roots_snapshot_preserves_restored_partitions(cx: &mut Te
         custom.id(),
         slterm_sidebar::AgentRootPath::new(agent_dir.to_string_lossy().into_owned()).unwrap(),
     );
-    let (root, mut window, _) = open_root(cx);
-    root.update(cx, |root, _| {
-        root.replace_agent_global_dirs_for_test(Vec::new());
-        root.replace_custom_agent_roots_for_test(vec![custom]);
-    });
-    let view = open_agent_files_view(&root, &mut window, cx);
-    wait_for_bounds(&mut window, "agent-files-root-0");
+    let (root, mut window, view) = open_agent_files_root_view(cx, vec![custom]);
     wait_for_row(&mut window, 0, "note.txt");
     click(&mut window, "agent-files-row-0-0-note.txt");
     window.update(|_, cx| {
         view.update(cx, |view, _| view.checkpoint_agent_files_state());
     });
     // 关闭视图并从缓存分区重启实例，模拟首帧扫描尚未完成时的恢复竞态。
-    window.update(|window, cx| {
-        let _ = root.update(cx, |root, cx| {
-            root.activate_side_view(SideViewId::AgentFiles, window, cx)
-        });
+    let _ = root_update(&mut window, &root, |root, window, cx| {
+        root.activate_side_view(SideViewId::AgentFiles, window, cx)
     });
     draw(&mut window);
     root.update(cx, |root, _| {
@@ -1144,13 +1040,7 @@ fn agent_files_dormant_root_retargeted_to_new_real_path_rebuilds_tree(cx: &mut T
     create_junction(&link, &first_dir);
     let custom = custom_root(61, "Junction", &link, true, false);
     let root_id = custom.id();
-    let (root, mut window, _) = open_root(cx);
-    root.update(cx, |root, _| {
-        root.replace_agent_global_dirs_for_test(Vec::new());
-        root.replace_custom_agent_roots_for_test(vec![custom.clone()]);
-    });
-    let view = open_agent_files_view(&root, &mut window, cx);
-    wait_for_bounds(&mut window, "agent-files-root-0");
+    let (root, mut window, view) = open_agent_files_root_view(cx, vec![custom.clone()]);
     wait_for_row(&mut window, 0, "from-p1.txt");
     click(&mut window, "agent-files-row-0-0-from-p1.txt");
 

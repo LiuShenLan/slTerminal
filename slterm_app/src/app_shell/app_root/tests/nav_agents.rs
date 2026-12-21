@@ -30,14 +30,10 @@ fn nav_agent_rows(root: &Entity<AppRoot>, cx: &TestAppContext) -> Vec<Vec<(Strin
 fn nav_lists_running_agents_and_updates_on_command_boundaries(cx: &mut TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
     let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, temp.path().to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_A, temp.path());
     let panel = new_terminal(&root, &mut window, PROJECT_A, GROUP_A, TERMINAL_A);
     let pane = PaneId(panel.sequence());
-    let terminal = root.read_with(cx, |root, cx| {
-        root.terminal_panel(project_id(PROJECT_A), terminal_id(TERMINAL_A), cx)
-            .unwrap()
-            .1
-    });
+    let terminal = terminal_entity(&root, cx, PROJECT_A, TERMINAL_A);
     window.update(|_, cx| {
         terminal.update(cx, |view, cx| {
             view.feed_event_for_test(TermEvent::Title("Claude Code".to_owned()), cx);
@@ -94,7 +90,7 @@ fn nav_lists_running_agents_and_updates_on_command_boundaries(cx: &mut TestAppCo
 fn nav_refresh_on_open_uses_current_agent_state(cx: &mut TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
     let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, temp.path().to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_A, temp.path());
     let panel = new_terminal(&root, &mut window, PROJECT_A, GROUP_A, TERMINAL_A);
     let pane = PaneId(panel.sequence());
     root.update(cx, |root, _| {
@@ -113,16 +109,14 @@ fn nav_refresh_on_open_uses_current_agent_state(cx: &mut TestAppContext) {
 fn nav_shows_agent_after_first_prompt_without_screen_banner(cx: &mut TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
     let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, temp.path().to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_A, temp.path());
     let panel = new_terminal(&root, &mut window, PROJECT_A, GROUP_A, TERMINAL_A);
     let pane = PaneId(panel.sequence());
     root.update(cx, |root, _| {
         root.agents.observe_process_identity(pane, Some("claude"));
     });
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.on_terminal_event(panel, &TerminalViewEvent::CommandStarted, window, cx);
-        });
+    root_update(&mut window, &root, |root, window, cx| {
+        root.on_terminal_event(panel, &TerminalViewEvent::CommandStarted, window, cx);
     });
     let _view = super::nav::open_nav(&root, &mut window, cx);
     draw_frame(&mut window);
@@ -137,7 +131,7 @@ fn nav_shows_agent_after_first_prompt_without_screen_banner(cx: &mut TestAppCont
 fn nav_shows_injected_resume_agent_without_hook(cx: &mut TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
     let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, temp.path().to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_A, temp.path());
     let panel = new_terminal(&root, &mut window, PROJECT_A, GROUP_A, TERMINAL_A);
     let pane = PaneId(panel.sequence());
     root.update(cx, |root, _| {
@@ -164,7 +158,7 @@ fn nav_shows_injected_resume_agent_without_hook(cx: &mut TestAppContext) {
 fn nav_removes_agent_only_after_successful_process_scan(cx: &mut TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
     let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, temp.path().to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_A, temp.path());
     let panel = new_terminal(&root, &mut window, PROJECT_A, GROUP_A, TERMINAL_A);
     let pane = PaneId(panel.sequence());
     root.update(cx, |root, cx| {
@@ -193,14 +187,14 @@ fn hidden_project_agent_row_activates_lazily(cx: &mut TestAppContext) {
     std::fs::create_dir_all(&project_a).unwrap();
     std::fs::create_dir_all(&project_b).unwrap();
     let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, project_a.to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_A, &project_a);
     let panel = new_terminal(&root, &mut window, PROJECT_A, GROUP_A, TERMINAL_A);
     let pane = PaneId(panel.sequence());
     root.update(cx, |root, _| {
         root.agents.command_started(pane, Some("claude"));
     });
     // 后加入的项目成为活跃项目，A 转为隐藏但继续保活。
-    add_project(&root, &mut window, PROJECT_B, project_b.to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_B, &project_b);
     assert_eq!(
         root.read_with(cx, |root, _| root.snapshot().registry().active()),
         Some(project_id(PROJECT_B))
@@ -245,7 +239,7 @@ fn hidden_project_agent_row_activates_lazily(cx: &mut TestAppContext) {
 fn nav_gate_diagnostics_count_skips(cx: &mut TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
     let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, temp.path().to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_A, temp.path());
     let panel = new_terminal(&root, &mut window, PROJECT_A, GROUP_A, TERMINAL_A);
     let pane = PaneId(panel.sequence());
     root.update(cx, |root, cx| {
@@ -277,14 +271,10 @@ fn nav_gate_diagnostics_count_skips(cx: &mut TestAppContext) {
 fn nav_agent_rows_filter_by_agent_title(cx: &mut TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
     let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, temp.path().to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_A, temp.path());
     let panel = new_terminal(&root, &mut window, PROJECT_A, GROUP_A, TERMINAL_A);
     let pane = PaneId(panel.sequence());
-    let terminal = root.read_with(cx, |root, cx| {
-        root.terminal_panel(project_id(PROJECT_A), terminal_id(TERMINAL_A), cx)
-            .unwrap()
-            .1
-    });
+    let terminal = terminal_entity(&root, cx, PROJECT_A, TERMINAL_A);
     window.update(|_, cx| {
         terminal.update(cx, |view, cx| {
             view.feed_event_for_test(TermEvent::Title("Claude Code".to_owned()), cx);
@@ -314,15 +304,11 @@ fn nav_agent_rows_filter_by_agent_title(cx: &mut TestAppContext) {
 fn nav_lists_agents_of_hidden_projects(cx: &mut TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
     let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, temp.path().to_str().unwrap());
-    add_project(&root, &mut window, PROJECT_B, temp.path().to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_A, temp.path());
+    add_project(&root, &mut window, PROJECT_B, temp.path());
     let panel = new_terminal(&root, &mut window, PROJECT_A, GROUP_A, TERMINAL_A);
     let pane = PaneId(panel.sequence());
-    let terminal = root.read_with(cx, |root, cx| {
-        root.terminal_panel(project_id(PROJECT_A), terminal_id(TERMINAL_A), cx)
-            .unwrap()
-            .1
-    });
+    let terminal = terminal_entity(&root, cx, PROJECT_A, TERMINAL_A);
     window.update(|_, cx| {
         terminal.update(cx, |view, cx| {
             view.feed_event_for_test(TermEvent::Title("Claude Code".to_owned()), cx);
@@ -344,14 +330,10 @@ fn nav_lists_agents_of_hidden_projects(cx: &mut TestAppContext) {
 fn nav_agent_row_click_activates_project_tab(cx: &mut TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
     let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, temp.path().to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_A, temp.path());
     let panel = new_terminal(&root, &mut window, PROJECT_A, GROUP_A, TERMINAL_A);
     let pane = PaneId(panel.sequence());
-    let terminal = root.read_with(cx, |root, cx| {
-        root.terminal_panel(project_id(PROJECT_A), terminal_id(TERMINAL_A), cx)
-            .unwrap()
-            .1
-    });
+    let terminal = terminal_entity(&root, cx, PROJECT_A, TERMINAL_A);
     window.update(|_, cx| {
         terminal.update(cx, |view, cx| {
             view.feed_event_for_test(TermEvent::Title("Claude Code".to_owned()), cx);
@@ -404,26 +386,12 @@ fn nav_keyboard_navigation_spans_projects_and_agents(cx: &mut TestAppContext) {
     let temp_a = tempfile::tempdir().unwrap();
     let temp_b = tempfile::tempdir().unwrap();
     let (root, mut window, _) = open_root(cx);
-    add_project(
-        &root,
-        &mut window,
-        PROJECT_A,
-        temp_a.path().to_str().unwrap(),
-    );
-    add_project(
-        &root,
-        &mut window,
-        PROJECT_B,
-        temp_b.path().to_str().unwrap(),
-    );
+    add_project(&root, &mut window, PROJECT_A, temp_a.path());
+    add_project(&root, &mut window, PROJECT_B, temp_b.path());
     activate_project(&root, &mut window, PROJECT_A);
     let panel = new_terminal(&root, &mut window, PROJECT_A, GROUP_A, TERMINAL_A);
     let pane = PaneId(panel.sequence());
-    let terminal = root.read_with(cx, |root, cx| {
-        root.terminal_panel(project_id(PROJECT_A), terminal_id(TERMINAL_A), cx)
-            .unwrap()
-            .1
-    });
+    let terminal = terminal_entity(&root, cx, PROJECT_A, TERMINAL_A);
     window.update(|_, cx| {
         terminal.update(cx, |view, cx| {
             view.feed_event_for_test(TermEvent::Title("Claude Code".to_owned()), cx);
@@ -504,7 +472,7 @@ fn nav_keyboard_navigation_spans_projects_and_agents(cx: &mut TestAppContext) {
 fn nav_lists_screen_identified_agents_after_watchdog_samples(cx: &mut TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
     let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, temp.path().to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_A, temp.path());
     let panel = new_terminal(&root, &mut window, PROJECT_A, GROUP_A, TERMINAL_A);
     let pane = PaneId(panel.sequence());
     let _view = super::nav::open_nav(&root, &mut window, cx);
@@ -531,7 +499,7 @@ fn nav_lists_screen_identified_agents_after_watchdog_samples(cx: &mut TestAppCon
 fn nav_shows_process_identified_agent_without_hook_or_screen(cx: &mut TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
     let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, temp.path().to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_A, temp.path());
     let panel = new_terminal(&root, &mut window, PROJECT_A, GROUP_A, TERMINAL_A);
     let pane = PaneId(panel.sequence());
     root.update(cx, |root, cx| {
@@ -552,7 +520,7 @@ fn nav_shows_process_identified_agent_without_hook_or_screen(cx: &mut TestAppCon
 fn nav_keeps_process_identity_when_scan_fails(cx: &mut TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
     let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, temp.path().to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_A, temp.path());
     let panel = new_terminal(&root, &mut window, PROJECT_A, GROUP_A, TERMINAL_A);
     let pane = PaneId(panel.sequence());
     root.update(cx, |root, cx| {
@@ -582,7 +550,7 @@ fn nav_keeps_process_identity_when_scan_fails(cx: &mut TestAppContext) {
 fn nav_preserves_scroll_when_agent_status_changes(cx: &mut TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
     let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, temp.path().to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_A, temp.path());
     let panel = new_terminal(&root, &mut window, PROJECT_A, GROUP_A, TERMINAL_A);
     let pane = PaneId(panel.sequence());
     root.update(cx, |root, cx| {
@@ -615,7 +583,7 @@ fn nav_preserves_scroll_when_agent_status_changes(cx: &mut TestAppContext) {
 fn nav_fallback_title_and_logo_follow_agent_kind(cx: &mut TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
     let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, temp.path().to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_A, temp.path());
     let panel = new_terminal(&root, &mut window, PROJECT_A, GROUP_A, TERMINAL_A);
     let pane = PaneId(panel.sequence());
     root.update(cx, |root, cx| {
@@ -641,14 +609,10 @@ fn nav_fallback_title_and_logo_follow_agent_kind(cx: &mut TestAppContext) {
 fn nav_agent_rows_filter_by_agent_kind_and_alias(cx: &mut TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
     let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, temp.path().to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_A, temp.path());
     let panel = new_terminal(&root, &mut window, PROJECT_A, GROUP_A, TERMINAL_A);
     let pane = PaneId(panel.sequence());
-    let terminal = root.read_with(cx, |root, cx| {
-        root.terminal_panel(project_id(PROJECT_A), terminal_id(TERMINAL_A), cx)
-            .unwrap()
-            .1
-    });
+    let terminal = terminal_entity(&root, cx, PROJECT_A, TERMINAL_A);
     window.update(|_, cx| {
         terminal.update(cx, |view, cx| {
             view.feed_event_for_test(TermEvent::Title("worker".to_owned()), cx);

@@ -4,24 +4,9 @@ use gpui::{Modifiers, MouseButton, TestAppContext, point, px};
 use slterm_split::{DIVIDER_GAP, HIT_SLOP, SplitDirection, SplitTree};
 
 use super::{
-    PROJECT_A, TERMINAL_A, add_project, draw_frame, new_terminal, open_root, split_terminal,
+    PROJECT_A, TERMINAL_A, add_project, double_click, draw_frame, new_terminal, open_root,
+    split_terminal,
 };
-
-fn double_click(window: &mut gpui::VisualTestContext, position: gpui::Point<gpui::Pixels>) {
-    window.simulate_event(gpui::MouseDownEvent {
-        position,
-        modifiers: Modifiers::default(),
-        button: MouseButton::Left,
-        click_count: 2,
-        first_mouse: false,
-    });
-    window.simulate_event(gpui::MouseUpEvent {
-        position,
-        modifiers: Modifiers::default(),
-        button: MouseButton::Left,
-        click_count: 2,
-    });
-}
 
 fn split_ratio(root: &gpui::Entity<super::AppRoot>, cx: &mut TestAppContext) -> f32 {
     root.read_with(cx, |root, _| {
@@ -85,8 +70,7 @@ fn sidebar_ratio_divider_hit_zone_is_eight_pixels_on_both_sides(cx: &mut TestApp
     sidebar.click_button(super::SideViewId::Explorer).unwrap();
     store.save_sidebar_state(&sidebar).unwrap();
     drop(store);
-    let persistence = super::AppRootPersistence::load(&paths, None);
-    let (_root, mut window, _) = super::open_root_with_persistence(cx, persistence);
+    let (_root, mut window, _) = super::open_persisted_root(cx, &paths);
     draw_frame(&mut window);
 
     let line = window

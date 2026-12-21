@@ -27,14 +27,12 @@ fn queue_handover(
     intent: HandoverIntent,
 ) -> mpsc::Receiver<Result<(), HandoverFailure>> {
     let (completion, response) = mpsc::sync_channel(1);
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.handle_shell_event(
-                SltermShellEvent::Handover { intent, completion },
-                window,
-                cx,
-            );
-        });
+    root_update(window, root, |root, window, cx| {
+        root.handle_shell_event(
+            SltermShellEvent::Handover { intent, completion },
+            window,
+            cx,
+        );
     });
     response
 }
@@ -199,30 +197,28 @@ fn project_open_completion_reentry_does_not_duplicate_tasks(cx: &mut TestAppCont
     let (root, mut window, _) = open_root(cx);
     let completions = Rc::new(Cell::new(0));
     let nested_completions = Rc::clone(&completions);
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.open_project_with_completion(
-                path("D:/work/outer"),
-                window,
-                cx,
-                move |result, root, window, cx| {
-                    assert!(result.is_ok());
-                    nested_completions.set(nested_completions.get() + 1);
-                    root.open_project_with_completion(
-                        path("D:/work/nested"),
-                        window.expect("重入时窗口必须存活"),
-                        cx,
-                        {
-                            let completions = Rc::clone(&nested_completions);
-                            move |result, _, _, _| {
-                                assert!(result.is_ok());
-                                completions.set(completions.get() + 1);
-                            }
-                        },
-                    );
-                },
-            )
-        })
+    root_update(&mut window, &root, |root, window, cx| {
+        root.open_project_with_completion(
+            path("D:/work/outer"),
+            window,
+            cx,
+            move |result, root, window, cx| {
+                assert!(result.is_ok());
+                nested_completions.set(nested_completions.get() + 1);
+                root.open_project_with_completion(
+                    path("D:/work/nested"),
+                    window.expect("重入时窗口必须存活"),
+                    cx,
+                    {
+                        let completions = Rc::clone(&nested_completions);
+                        move |result, _, _, _| {
+                            assert!(result.is_ok());
+                            completions.set(completions.get() + 1);
+                        }
+                    },
+                );
+            },
+        )
     });
 
     window.run_until_parked();
@@ -261,10 +257,8 @@ fn closing_drains_pending_project_open_handovers(cx: &mut TestAppContext) {
         )
     });
 
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            let _ = root.request_close(window, cx);
-        })
+    root_update(&mut window, &root, |root, window, cx| {
+        let _ = root.request_close(window, cx);
     });
 
     for response in responses {
@@ -522,11 +516,9 @@ fn handover_open_project_rejects_modal_activation_without_side_effects(cx: &mut 
 fn handover_open_project_restores_hidden_launch_and_focuses_active_terminal(
     cx: &mut TestAppContext,
 ) {
-    let temp = tempfile::tempdir().unwrap();
-    let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
+    let (_temp, paths) = temp_paths();
     save_terminal_recovery_snapshot(&paths, &terminal_recovery_snapshot());
-    let persistence = AppRootPersistence::load(&paths, None);
-    let (root, mut window, state) = open_root_with_persistence(cx, persistence);
+    let (root, mut window, state) = open_persisted_root(cx, &paths);
     assert_eq!(
         root.read_with(cx, |root, cx| root.panel_count(project_id(PROJECT_B), cx)),
         0
@@ -588,11 +580,9 @@ fn handover_open_project_restores_hidden_launch_and_focuses_active_terminal(
 fn handover_open_project_focus_precheck_failure_does_not_restore_hidden_panels(
     cx: &mut TestAppContext,
 ) {
-    let temp = tempfile::tempdir().unwrap();
-    let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
+    let (_temp, paths) = temp_paths();
     save_terminal_recovery_snapshot(&paths, &terminal_recovery_snapshot());
-    let persistence = AppRootPersistence::load(&paths, None);
-    let (root, mut window, state) = open_root_with_persistence(cx, persistence);
+    let (root, mut window, state) = open_persisted_root(cx, &paths);
     let stale_panel = window.update(|_, cx| {
         root.update(cx, |root, cx| {
             assert_eq!(root.panel_count(project_id(PROJECT_B), cx), 0);
@@ -662,10 +652,8 @@ fn handover_open_project_focus_precheck_failure_does_not_restore_hidden_panels(
 fn shell_event_pump_replies_closing_to_handovers_after_close(cx: &mut TestAppContext) {
     let (root, mut window, _) = open_root(cx);
     let (sender, receiver) = mpsc::sync_channel(64);
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.start_shell_event_pump(receiver, window.window_handle(), cx)
-        })
+    root_update(&mut window, &root, |root, window, cx| {
+        root.start_shell_event_pump(receiver, window.window_handle(), cx)
     });
     sender.try_send(SltermShellEvent::TrayQuit).unwrap();
     let first = crate::app_shell::try_send_handover(&sender, HandoverIntent::Focus).unwrap();
@@ -696,17 +684,15 @@ fn handover_completion_receiver_may_be_dropped(cx: &mut TestAppContext) {
     let (completion, response) = mpsc::sync_channel(1);
     drop(response);
 
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.handle_shell_event(
-                SltermShellEvent::Handover {
-                    intent: HandoverIntent::Focus,
-                    completion,
-                },
-                window,
-                cx,
-            );
-        });
+    root_update(&mut window, &root, |root, window, cx| {
+        root.handle_shell_event(
+            SltermShellEvent::Handover {
+                intent: HandoverIntent::Focus,
+                completion,
+            },
+            window,
+            cx,
+        );
     });
 
     assert_eq!(state.borrow().attempts, 0);

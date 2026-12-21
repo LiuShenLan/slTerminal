@@ -107,7 +107,7 @@ fn open_modified_diff_for_path(
         &root,
         &mut window,
         PROJECT_A,
-        repository.to_str().unwrap(),
+        repository,
     );
     super::documents::open_document(&root, &mut window, PROJECT_A, GROUP_A, file.clone());
     draw_frame(&mut window);
@@ -265,22 +265,6 @@ fn diff_display_controls_change_rendering_and_persist(cx: &mut TestAppContext) {
     });
 }
 
-fn double_click(window: &mut VisualTestContext, position: gpui::Point<gpui::Pixels>) {
-    window.simulate_event(gpui::MouseDownEvent {
-        position,
-        modifiers: Modifiers::default(),
-        button: MouseButton::Left,
-        click_count: 2,
-        first_mouse: false,
-    });
-    window.simulate_event(gpui::MouseUpEvent {
-        position,
-        modifiers: Modifiers::default(),
-        button: MouseButton::Left,
-        click_count: 2,
-    });
-}
-
 /// 中缝拖动只预览、松手提交；双击复位 0.5；方向键按步进调整。
 #[gpui::test]
 fn diff_splitter_drag_double_click_and_keyboard_update_ratio(cx: &mut TestAppContext) {
@@ -416,12 +400,10 @@ fn diff_narrow_panel_keeps_minimum_pane_width(cx: &mut TestAppContext) {
         &file,
         Some(gpui::size(px(560.0), px(560.0))),
     );
-    window.update(|window, cx| {
-        diff.update(cx, |view, cx| {
+    entity_update(&mut window, &diff, |view, window, cx| {
             let state = view.view_state_for_test().with_split_ratio(0.2);
             view.set_view_state_for_test(state, window, cx);
         });
-    });
     draw_frame(&mut window);
 
     let body = window.debug_bounds("diff-body").expect("Diff 主体必须绘制");
@@ -611,18 +593,16 @@ fn diff_language_override_reaches_the_fixed_head_view(cx: &mut TestAppContext) {
         project_id: project_id(PROJECT_A),
         document_id,
     };
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.select_diff_language_override(
-                project_id(PROJECT_A),
-                key.clone(),
-                right.clone(),
-                Some(slterm_document::LanguageId::Rust),
-                window,
-                cx,
-            )
-            .expect("Diff 侧必须允许选择语言");
-        });
+    root_update(&mut window, &root, |root, window, cx| {
+        root.select_diff_language_override(
+            project_id(PROJECT_A),
+            key.clone(),
+            right.clone(),
+            Some(slterm_document::LanguageId::Rust),
+            window,
+            cx,
+        )
+        .expect("Diff 侧必须允许选择语言");
     });
     draw_frame(&mut window);
     assert!(
@@ -922,7 +902,7 @@ fn diff_paged_worktree_keeps_body_with_retryable_notice(cx: &mut TestAppContext)
         &root,
         &mut window,
         PROJECT_A,
-        repository.to_str().unwrap(),
+        &repository,
     );
     super::documents::open_document(&root, &mut window, PROJECT_A, GROUP_A, file.clone());
     draw_frame(&mut window);
@@ -1012,7 +992,7 @@ fn diff_binary_head_degrades_that_side_and_keeps_worktree(cx: &mut TestAppContex
         &root,
         &mut window,
         PROJECT_A,
-        repository.to_str().unwrap(),
+        &repository,
     );
     super::documents::open_document(&root, &mut window, PROJECT_A, GROUP_A, file.clone());
     draw_frame(&mut window);

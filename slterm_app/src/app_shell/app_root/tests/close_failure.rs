@@ -11,13 +11,8 @@ use std::time::Instant;
 fn failed_project_cleanup_opens_close_failure_modal_and_postpone_suppresses_it(
     cx: &mut TestAppContext,
 ) {
-    let temp = tempfile::tempdir().unwrap();
-    let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
-    let (events, _event_rx) = std::sync::mpsc::sync_channel(64);
-    let runtime = WorkspaceWriterRuntime::start_at(&paths, events).unwrap();
-    let persistence =
-        AppRootPersistence::load_with_previous_run(&paths, Some(runtime.client()), None);
-    let (root, mut window, _state) = open_root_with_persistence(cx, persistence);
+    let (_temp, paths) = temp_paths();
+    let (root, mut window, _state, runtime) = load_persistent_root(cx, &paths);
     add_project(&root, &mut window, PROJECT_A, "D:/work/a");
     add_project(&root, &mut window, PROJECT_B, "D:/work/b");
     new_terminal(&root, &mut window, PROJECT_B, GROUP_B, TERMINAL_B);
@@ -34,8 +29,8 @@ fn failed_project_cleanup_opens_close_failure_modal_and_postpone_suppresses_it(
     assert!(remove_project(&root, &mut window, PROJECT_B).is_ok());
     window.run_until_parked();
     flush_when_ready(&runtime.client());
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| root.poll_close_failure(window, cx));
+    root_update(&mut window, &root, |root, window, cx| {
+        root.poll_close_failure(window, cx)
     });
 
     draw_frame(&mut window);
@@ -57,8 +52,8 @@ fn failed_project_cleanup_opens_close_failure_modal_and_postpone_suppresses_it(
         .unwrap();
     draw_frame(&mut window);
     assert!(window.debug_bounds("close-failure-dialog").is_none());
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| root.poll_close_failure(window, cx));
+    root_update(&mut window, &root, |root, window, cx| {
+        root.poll_close_failure(window, cx)
     });
     draw_frame(&mut window);
     assert!(
@@ -80,17 +75,15 @@ fn command_directory_freezes_while_close_progress_is_visible(cx: &mut TestAppCon
     draw_frame(&mut window);
     assert!(window.debug_bounds("close-progress").is_some());
 
-    let result = window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.execute_command(
-                crate::app_shell::app_root::command_registry::CommandId::FocusNextPanel,
-                crate::app_shell::app_root::command_registry::CommandSource::Keyboard,
-                crate::app_shell::app_root::command_registry::CommandTarget::Focused,
-                None,
-                window,
-                cx,
-            )
-        })
+    let result = root_update(&mut window, &root, |root, window, cx| {
+        root.execute_command(
+            crate::app_shell::app_root::command_registry::CommandId::FocusNextPanel,
+            crate::app_shell::app_root::command_registry::CommandSource::Keyboard,
+            crate::app_shell::app_root::command_registry::CommandTarget::Focused,
+            None,
+            window,
+            cx,
+        )
     });
     assert!(
         matches!(result, Err(AppRootError::Closing)),
@@ -159,13 +152,8 @@ fn close_rejections_dedupe_by_typed_reason_not_text(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn force_exit_archives_workspace_clears_close_facts_and_keeps_unclean_run(cx: &mut TestAppContext) {
-    let temp = tempfile::tempdir().unwrap();
-    let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
-    let (events, _event_rx) = std::sync::mpsc::sync_channel(64);
-    let runtime = WorkspaceWriterRuntime::start_at(&paths, events).unwrap();
-    let persistence =
-        AppRootPersistence::load_with_previous_run(&paths, Some(runtime.client()), None);
-    let (root, mut window, _state) = open_root_with_persistence(cx, persistence);
+    let (_temp, paths) = temp_paths();
+    let (root, mut window, _state, runtime) = load_persistent_root(cx, &paths);
     add_project(&root, &mut window, PROJECT_A, "D:/work/a");
     flush_when_ready(&runtime.client());
     window
@@ -185,8 +173,8 @@ fn force_exit_archives_workspace_clears_close_facts_and_keeps_unclean_run(cx: &m
         window.debug_bounds("close-failure-force").is_some(),
         "应用关闭模式必须提供显式强制退出入口"
     );
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| root.request_force_exit(window, cx));
+    root_update(&mut window, &root, |root, window, cx| {
+        root.request_force_exit(window, cx)
     });
     assert_eq!(
         root.read_with(cx, |root, _| root.force_exit_prompt),
@@ -223,13 +211,8 @@ fn force_exit_archives_workspace_clears_close_facts_and_keeps_unclean_run(cx: &m
 fn application_close_with_unfinished_facts_returns_typed_rejection_and_application_modal(
     cx: &mut TestAppContext,
 ) {
-    let temp = tempfile::tempdir().unwrap();
-    let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
-    let (events, _event_rx) = std::sync::mpsc::sync_channel(64);
-    let runtime = WorkspaceWriterRuntime::start_at(&paths, events).unwrap();
-    let persistence =
-        AppRootPersistence::load_with_previous_run(&paths, Some(runtime.client()), None);
-    let (root, mut window, _state) = open_root_with_persistence(cx, persistence);
+    let (_temp, paths) = temp_paths();
+    let (root, mut window, _state, runtime) = load_persistent_root(cx, &paths);
     add_project(&root, &mut window, PROJECT_A, "D:/work/a");
     new_terminal(&root, &mut window, PROJECT_A, GROUP_A, TERMINAL_A);
     flush_when_ready(&runtime.client());
@@ -241,10 +224,8 @@ fn application_close_with_unfinished_facts_returns_typed_rejection_and_applicati
              BEGIN SELECT RAISE(ABORT, 'injected completion failure'); END;",
         )
         .unwrap();
-    let accepted = window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.close_terminal(terminal_id(TERMINAL_A), window, cx)
-        })
+    let accepted = root_update(&mut window, &root, |root, window, cx| {
+        root.close_terminal(terminal_id(TERMINAL_A), window, cx)
     });
     assert!(accepted.is_ok());
     window.run_until_parked();
@@ -265,38 +246,36 @@ fn application_close_with_unfinished_facts_returns_typed_rejection_and_applicati
 
     // 真实失败事实在场时复核分支顺序：挂起/进行中先于失败事实。
     use crate::app_shell::app_root::application_close::ApplicationCloseStart;
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            let decisions = std::collections::BTreeMap::new();
-            root.pending_application_close = Some(window.window_handle());
-            assert_eq!(
-                root.start_application_close_with_decisions(decisions.clone(), true, window, cx)
-                    .unwrap(),
-                ApplicationCloseStart::Deferred,
-                "挂起退出必须先于失败事实返回延后"
-            );
-            assert_eq!(
-                root.start_application_close_with_decisions(decisions.clone(), false, window, cx)
-                    .unwrap(),
-                ApplicationCloseStart::Rejected(CloseRejectReason::InProgress),
-                "非交互路径遇到挂起退出必须明确拒绝"
-            );
-            root.pending_application_close = None;
-            root.close_in_progress = true;
-            assert_eq!(
-                root.start_application_close_with_decisions(decisions.clone(), true, window, cx)
-                    .unwrap(),
-                ApplicationCloseStart::Rejected(CloseRejectReason::InProgress),
-                "关闭进行中必须先于失败事实拒绝"
-            );
-            root.close_in_progress = false;
-            assert_eq!(
-                root.start_application_close_with_decisions(decisions, true, window, cx)
-                    .unwrap(),
-                ApplicationCloseStart::Rejected(CloseRejectReason::UnfinishedCloseFacts),
-                "无在途状态时才由失败事实接管"
-            );
-        });
+    root_update(&mut window, &root, |root, window, cx| {
+        let decisions = std::collections::BTreeMap::new();
+        root.pending_application_close = Some(window.window_handle());
+        assert_eq!(
+            root.start_application_close_with_decisions(decisions.clone(), true, window, cx)
+                .unwrap(),
+            ApplicationCloseStart::Deferred,
+            "挂起退出必须先于失败事实返回延后"
+        );
+        assert_eq!(
+            root.start_application_close_with_decisions(decisions.clone(), false, window, cx)
+                .unwrap(),
+            ApplicationCloseStart::Rejected(CloseRejectReason::InProgress),
+            "非交互路径遇到挂起退出必须明确拒绝"
+        );
+        root.pending_application_close = None;
+        root.close_in_progress = true;
+        assert_eq!(
+            root.start_application_close_with_decisions(decisions.clone(), true, window, cx)
+                .unwrap(),
+            ApplicationCloseStart::Rejected(CloseRejectReason::InProgress),
+            "关闭进行中必须先于失败事实拒绝"
+        );
+        root.close_in_progress = false;
+        assert_eq!(
+            root.start_application_close_with_decisions(decisions, true, window, cx)
+                .unwrap(),
+            ApplicationCloseStart::Rejected(CloseRejectReason::UnfinishedCloseFacts),
+            "无在途状态时才由失败事实接管"
+        );
     });
     fault
         .execute_batch("DROP TRIGGER reject_close_completed")
@@ -319,13 +298,8 @@ fn force_exit_runs_hook_uninstall_after_archive(cx: &mut TestAppContext) {
         }
     }
 
-    let temp = tempfile::tempdir().unwrap();
-    let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
-    let (events, _event_rx) = std::sync::mpsc::sync_channel(64);
-    let runtime = WorkspaceWriterRuntime::start_at(&paths, events).unwrap();
-    let persistence =
-        AppRootPersistence::load_with_previous_run(&paths, Some(runtime.client()), None);
-    let (root, mut window, _state) = open_root_with_persistence(cx, persistence);
+    let (_temp, paths) = temp_paths();
+    let (root, mut window, _state, runtime) = load_persistent_root(cx, &paths);
     add_project(&root, &mut window, PROJECT_A, "D:/work/a");
     flush_when_ready(&runtime.client());
     let calls = Arc::new(AtomicUsize::new(0));
@@ -339,8 +313,8 @@ fn force_exit_runs_hook_uninstall_after_archive(cx: &mut TestAppContext) {
             })
         })
         .unwrap();
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| root.request_force_exit(window, cx));
+    root_update(&mut window, &root, |root, window, cx| {
+        root.request_force_exit(window, cx)
     });
     window.run_until_parked();
     assert_eq!(
@@ -354,13 +328,8 @@ fn force_exit_runs_hook_uninstall_after_archive(cx: &mut TestAppContext) {
 /// 应用关闭提交失败保留窗口、进入唯一失败面，并可从同一行重试完成。
 #[gpui::test]
 fn application_close_commit_failure_stays_in_failure_surface_and_retries(cx: &mut TestAppContext) {
-    let temp = tempfile::tempdir().unwrap();
-    let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
-    let (events, _event_rx) = std::sync::mpsc::sync_channel(64);
-    let runtime = WorkspaceWriterRuntime::start_at(&paths, events).unwrap();
-    let persistence =
-        AppRootPersistence::load_with_previous_run(&paths, Some(runtime.client()), None);
-    let (root, mut window, _state) = open_root_with_persistence(cx, persistence);
+    let (_temp, paths) = temp_paths();
+    let (root, mut window, _state, runtime) = load_persistent_root(cx, &paths);
     add_project(&root, &mut window, PROJECT_A, "D:/work/a");
     flush_when_ready(&runtime.client());
     let fault = rusqlite::Connection::open(paths.workspace_db_path()).unwrap();
@@ -391,8 +360,8 @@ fn application_close_commit_failure_stays_in_failure_surface_and_retries(cx: &mu
         std::thread::sleep(std::time::Duration::from_millis(25));
     }
     assert!(!root.read_with(cx, |root, _| root.close_completed));
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| root.poll_close_failure(window, cx));
+    root_update(&mut window, &root, |root, window, cx| {
+        root.poll_close_failure(window, cx)
     });
     draw_frame(&mut window);
     assert!(
@@ -407,14 +376,12 @@ fn application_close_commit_failure_stays_in_failure_surface_and_retries(cx: &mu
     fault
         .execute_batch("DROP TRIGGER reject_close_insert")
         .unwrap();
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.retry_close_failure_target(
-                super::super::close_failure::CloseFailureTarget::Application,
-                window,
-                cx,
-            );
-        });
+    root_update(&mut window, &root, |root, window, cx| {
+        root.retry_close_failure_target(
+            super::super::close_failure::CloseFailureTarget::Application,
+            window,
+            cx,
+        );
     });
     let deadline = Instant::now() + std::time::Duration::from_secs(8);
     loop {
@@ -450,44 +417,42 @@ fn deferred_application_close_resume_failure_is_visible(cx: &mut TestAppContext)
     let (root, mut window, _state) = open_root(cx);
     let orphan =
         slterm_document::DocumentId::from_str("018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0e2a").unwrap();
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            // 布局外的脏 Document 携带决定：收集必须报 UnexpectedDecision。
-            root.documents
-                .open(
-                    orphan,
-                    slterm_path::ResolvedPath::new(
-                        slterm_path::CanonicalPath::new("D:/work/orphan.txt".to_owned()).unwrap(),
-                        None,
-                    ),
-                    ropey::Rope::from_str("text"),
-                    slterm_document::TextStateId::from_str("018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0f01")
-                        .unwrap(),
-                    std::sync::Arc::from(b"text".as_slice()),
-                    slterm_document::DocumentMetadata::default(),
-                )
-                .unwrap();
-            root.documents
-                .apply(
-                    slterm_document::EditTransaction {
-                        expected_text: None,
-                        document_id: orphan,
-                        expected_text_revision: 0,
-                        edits: vec![slterm_document::TextEdit::new(0..1, "T")],
-                        origin: slterm_document::EditOrigin::UserInput,
-                        merge_policy: slterm_document::MergePolicy::Disallowed,
-                    },
-                    slterm_document::TextStateId::from_str("018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0f02")
-                        .unwrap(),
-                    std::time::Instant::now(),
-                )
-                .unwrap();
-            let _ = crate::notify::drain_in_app_notices();
-            root.pending_application_close = Some(window.window_handle());
-            root.pending_application_close_decisions
-                .insert(orphan, slterm_workspace::CloseDecision::Save);
-            root.resume_pending_application_close(cx);
-        });
+    root_update(&mut window, &root, |root, window, cx| {
+        // 布局外的脏 Document 携带决定：收集必须报 UnexpectedDecision。
+        root.documents
+            .open(
+                orphan,
+                slterm_path::ResolvedPath::new(
+                    slterm_path::CanonicalPath::new("D:/work/orphan.txt".to_owned()).unwrap(),
+                    None,
+                ),
+                ropey::Rope::from_str("text"),
+                slterm_document::TextStateId::from_str("018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0f01")
+                    .unwrap(),
+                std::sync::Arc::from(b"text".as_slice()),
+                slterm_document::DocumentMetadata::default(),
+            )
+            .unwrap();
+        root.documents
+            .apply(
+                slterm_document::EditTransaction {
+                    expected_text: None,
+                    document_id: orphan,
+                    expected_text_revision: 0,
+                    edits: vec![slterm_document::TextEdit::new(0..1, "T")],
+                    origin: slterm_document::EditOrigin::UserInput,
+                    merge_policy: slterm_document::MergePolicy::Disallowed,
+                },
+                slterm_document::TextStateId::from_str("018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0f02")
+                    .unwrap(),
+                std::time::Instant::now(),
+            )
+            .unwrap();
+        let _ = crate::notify::drain_in_app_notices();
+        root.pending_application_close = Some(window.window_handle());
+        root.pending_application_close_decisions
+            .insert(orphan, slterm_workspace::CloseDecision::Save);
+        root.resume_pending_application_close(cx);
     });
     root.read_with(cx, |root, _| {
         assert!(
@@ -525,16 +490,11 @@ fn force_exit_archive_failure_keeps_hooks_drafts_and_skips_uninstall(cx: &mut Te
         }
     }
 
-    let temp = tempfile::tempdir().unwrap();
-    let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
+    let (_temp, paths) = temp_paths();
     std::fs::create_dir_all(paths.local_root()).unwrap();
     // 归档目录位置被普通文件占用：整库归档必然失败。
     std::fs::write(paths.local_root().join("recovery-abandon"), b"blocked").unwrap();
-    let (events, _event_rx) = std::sync::mpsc::sync_channel(64);
-    let runtime = WorkspaceWriterRuntime::start_at(&paths, events).unwrap();
-    let persistence =
-        AppRootPersistence::load_with_previous_run(&paths, Some(runtime.client()), None);
-    let (root, mut window, _state) = open_root_with_persistence(cx, persistence);
+    let (root, mut window, _state, runtime) = load_persistent_root(cx, &paths);
     add_project(&root, &mut window, PROJECT_A, "D:/work/a");
     flush_when_ready(&runtime.client());
     let calls = Arc::new(AtomicUsize::new(0));
@@ -561,21 +521,19 @@ fn force_exit_archive_failure_keeps_hooks_drafts_and_skips_uninstall(cx: &mut Te
             })
         })
         .unwrap();
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| root.request_force_exit(window, cx));
+    root_update(&mut window, &root, |root, window, cx| {
+        root.request_force_exit(window, cx)
     });
     root.read_with(cx, |root, _| {
         assert_eq!(root.force_exit_prompt, ForceExitPrompt::Normal);
         assert!(root.close_decision.is_some(), "脏 Hooks 草稿必须先取得决定");
     });
-    window.update(|window, cx| {
-        let _ = root.update(cx, |root, cx| {
-            root.resolve_close_decision(
-                crate::app_shell::app_root::close_decision::CloseDecisionChoice::Discard,
-                window,
-                cx,
-            )
-        });
+    let _ = root_update(&mut window, &root, |root, window, cx| {
+        root.resolve_close_decision(
+            crate::app_shell::app_root::close_decision::CloseDecisionChoice::Discard,
+            window,
+            cx,
+        )
     });
     window.run_until_parked();
     root.read_with(cx, |root, _| {
@@ -590,8 +548,8 @@ fn force_exit_archive_failure_keeps_hooks_drafts_and_skips_uninstall(cx: &mut Te
         );
     });
     assert_eq!(calls.load(Ordering::SeqCst), 0, "归档失败不得执行退出卸载");
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| root.confirm_emergency_exit(window, cx));
+    root_update(&mut window, &root, |root, window, cx| {
+        root.confirm_emergency_exit(window, cx)
     });
     assert_eq!(calls.load(Ordering::SeqCst), 0, "紧急退出不执行退出卸载");
     let _ = runtime.shutdown(SingleInstanceCleanup::Succeeded);
@@ -603,13 +561,8 @@ fn force_exit_archive_failure_keeps_hooks_drafts_and_skips_uninstall(cx: &mut Te
 fn postponed_application_close_failure_keeps_review_entry_and_settings_access(
     cx: &mut TestAppContext,
 ) {
-    let temp = tempfile::tempdir().unwrap();
-    let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
-    let (events, _event_rx) = std::sync::mpsc::sync_channel(64);
-    let runtime = WorkspaceWriterRuntime::start_at(&paths, events).unwrap();
-    let persistence =
-        AppRootPersistence::load_with_previous_run(&paths, Some(runtime.client()), None);
-    let (root, mut window, _state) = open_root_with_persistence(cx, persistence);
+    let (_temp, paths) = temp_paths();
+    let (root, mut window, _state, runtime) = load_persistent_root(cx, &paths);
     add_project(&root, &mut window, PROJECT_A, "D:/work/a");
     flush_when_ready(&runtime.client());
     let fault = rusqlite::Connection::open(paths.workspace_db_path()).unwrap();
@@ -629,11 +582,11 @@ fn postponed_application_close_failure_keeps_review_entry_and_settings_access(
         assert!(Instant::now() < deadline, "等待应用关闭失败事实超时");
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| root.poll_close_failure(window, cx));
+    root_update(&mut window, &root, |root, window, cx| {
+        root.poll_close_failure(window, cx)
     });
-    window.update(|window, cx| {
-        let _ = root.update(cx, |root, cx| root.postpone_close_failure(window, cx));
+    let _ = root_update(&mut window, &root, |root, window, cx| {
+        root.postpone_close_failure(window, cx)
     });
     draw_frame(&mut window);
     assert!(
@@ -650,17 +603,15 @@ fn postponed_application_close_failure_keeps_review_entry_and_settings_access(
     );
 
     // 设置入口在失败态仍可达，用于进入「未完成操作」重试。
-    let opened = window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.execute_command(
-                crate::app_shell::app_root::command_registry::CommandId::OpenSettings,
-                crate::app_shell::app_root::command_registry::CommandSource::Application,
-                crate::app_shell::app_root::command_registry::CommandTarget::Focused,
-                None,
-                window,
-                cx,
-            )
-        })
+    let opened = root_update(&mut window, &root, |root, window, cx| {
+        root.execute_command(
+            crate::app_shell::app_root::command_registry::CommandId::OpenSettings,
+            crate::app_shell::app_root::command_registry::CommandSource::Application,
+            crate::app_shell::app_root::command_registry::CommandTarget::Focused,
+            None,
+            window,
+            cx,
+        )
     });
     assert!(opened.is_ok(), "失败态必须允许打开设置: {opened:?}");
     draw_frame(&mut window);
@@ -677,13 +628,8 @@ fn postponed_application_close_failure_keeps_review_entry_and_settings_access(
 /// 失败决定面的「重试关闭」必须覆盖 Application 行。
 #[gpui::test]
 fn close_failure_modal_retries_the_application_row(cx: &mut TestAppContext) {
-    let temp = tempfile::tempdir().unwrap();
-    let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
-    let (events, _event_rx) = std::sync::mpsc::sync_channel(64);
-    let runtime = WorkspaceWriterRuntime::start_at(&paths, events).unwrap();
-    let persistence =
-        AppRootPersistence::load_with_previous_run(&paths, Some(runtime.client()), None);
-    let (root, mut window, _state) = open_root_with_persistence(cx, persistence);
+    let (_temp, paths) = temp_paths();
+    let (root, mut window, _state, runtime) = load_persistent_root(cx, &paths);
     add_project(&root, &mut window, PROJECT_A, "D:/work/a");
     flush_when_ready(&runtime.client());
     let fault = rusqlite::Connection::open(paths.workspace_db_path()).unwrap();
@@ -703,15 +649,15 @@ fn close_failure_modal_retries_the_application_row(cx: &mut TestAppContext) {
         assert!(Instant::now() < deadline, "等待应用关闭失败事实超时");
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| root.poll_close_failure(window, cx));
+    root_update(&mut window, &root, |root, window, cx| {
+        root.poll_close_failure(window, cx)
     });
     draw_frame(&mut window);
     fault
         .execute_batch("DROP TRIGGER reject_close_insert")
         .unwrap();
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| root.retry_close_failures(window, cx));
+    root_update(&mut window, &root, |root, window, cx| {
+        root.retry_close_failures(window, cx)
     });
     let deadline = Instant::now() + std::time::Duration::from_secs(8);
     loop {
@@ -728,13 +674,8 @@ fn close_failure_modal_retries_the_application_row(cx: &mut TestAppContext) {
 /// 同一阶段再次失败必须重新打开失败决定面，而不是只留任务栏提示。
 #[gpui::test]
 fn repeated_application_close_failure_reopens_the_decision_surface(cx: &mut TestAppContext) {
-    let temp = tempfile::tempdir().unwrap();
-    let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
-    let (events, _event_rx) = std::sync::mpsc::sync_channel(64);
-    let runtime = WorkspaceWriterRuntime::start_at(&paths, events).unwrap();
-    let persistence =
-        AppRootPersistence::load_with_previous_run(&paths, Some(runtime.client()), None);
-    let (root, mut window, _state) = open_root_with_persistence(cx, persistence);
+    let (_temp, paths) = temp_paths();
+    let (root, mut window, _state, runtime) = load_persistent_root(cx, &paths);
     add_project(&root, &mut window, PROJECT_A, "D:/work/a");
     flush_when_ready(&runtime.client());
     let fault = rusqlite::Connection::open(paths.workspace_db_path()).unwrap();
@@ -754,21 +695,21 @@ fn repeated_application_close_failure_reopens_the_decision_surface(cx: &mut Test
         assert!(Instant::now() < deadline, "等待首次应用关闭失败超时");
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| root.poll_close_failure(window, cx));
+    root_update(&mut window, &root, |root, window, cx| {
+        root.poll_close_failure(window, cx)
     });
     draw_frame(&mut window);
     assert!(window.debug_bounds("close-failure-dialog").is_some());
 
     // 决定面重试；故障仍在，同阶段再次失败后决定面必须重新出现。
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| root.retry_close_failures(window, cx));
+    root_update(&mut window, &root, |root, window, cx| {
+        root.retry_close_failures(window, cx)
     });
     let deadline = Instant::now() + std::time::Duration::from_secs(8);
     loop {
         window.run_until_parked();
-        window.update(|window, cx| {
-            root.update(cx, |root, cx| root.poll_close_failure(window, cx));
+        root_update(&mut window, &root, |root, window, cx| {
+            root.poll_close_failure(window, cx)
         });
         if root.read_with(cx, |root, _| root.close_failure.is_some()) {
             break;

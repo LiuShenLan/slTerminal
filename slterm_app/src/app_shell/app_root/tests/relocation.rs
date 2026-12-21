@@ -14,17 +14,6 @@ use super::open_root_with_windows;
 use super::*;
 use crate::ai_hook::draft_host::{HooksDraft, HooksDraftKey, HooksDraftLayer, HooksDraftOwner};
 
-fn project_root(root: &Entity<AppRoot>, cx: &TestAppContext, id: ProjectId) -> CanonicalPath {
-    root.read_with(cx, |root, _| {
-        root.snapshot
-            .registry()
-            .project(id)
-            .expect("项目必须存在")
-            .root()
-            .clone()
-    })
-}
-
 fn relocate(
     root: &Entity<AppRoot>,
     window: &mut VisualTestContext,
@@ -156,7 +145,7 @@ fn project_relocation_advances_the_authorization_generation(cx: &mut TestAppCont
     std::fs::create_dir(&old_root).unwrap();
     std::fs::create_dir(&new_root).unwrap();
     let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, old_root.to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_A, &old_root);
     let before = root.read_with(cx, |root, _| root.current_authorization_generation());
     let new_root = CanonicalPath::new(dunce::canonicalize(&new_root).unwrap()).unwrap();
     relocate(&root, &mut window, project_id(PROJECT_A), new_root.clone()).unwrap();
@@ -176,8 +165,8 @@ fn project_rename_and_reorder_keep_the_authorization_generation(cx: &mut TestApp
     std::fs::create_dir(&root_a).unwrap();
     std::fs::create_dir(&root_b).unwrap();
     let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, root_a.to_str().unwrap());
-    add_project(&root, &mut window, PROJECT_B, root_b.to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_A, &root_a);
+    add_project(&root, &mut window, PROJECT_B, &root_b);
     let before = root.read_with(cx, |root, _| root.current_authorization_generation());
 
     root.update(cx, |root, cx| {
@@ -206,10 +195,8 @@ fn project_remove_requires_hooks_drafts_resolved(cx: &mut TestAppContext) {
         dirty.set_text(r#"{"Stop":[{"hooks":[{"type":"command","command":"edited"}]}]}"#);
         root.hook_drafts.insert(local_key, dirty);
     });
-    let blocked = window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.remove_project(project_id(PROJECT_A), window, cx)
-        })
+    let blocked = root_update(&mut window, &root, |root, window, cx| {
+        root.remove_project(project_id(PROJECT_A), window, cx)
     });
     assert!(blocked.is_ok(), "项目专属未提交草稿必须先进入决定面");
     window
@@ -225,10 +212,8 @@ fn project_remove_requires_hooks_drafts_resolved(cx: &mut TestAppContext) {
             "决定面打开时项目关系必须保持"
         );
     });
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.cancel_close_decision(window, cx).unwrap()
-        });
+    root_update(&mut window, &root, |root, window, cx| {
+        root.cancel_close_decision(window, cx).unwrap()
     });
 
     root.update(cx, |root, _| {
@@ -237,10 +222,8 @@ fn project_remove_requires_hooks_drafts_resolved(cx: &mut TestAppContext) {
         root.hook_drafts
             .insert(draft_key(panel, HooksDraftLayer::User), clean_draft());
     });
-    let attempted = window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.remove_project(project_id(PROJECT_A), window, cx)
-        })
+    let attempted = root_update(&mut window, &root, |root, window, cx| {
+        root.remove_project(project_id(PROJECT_A), window, cx)
     });
     assert!(
         !matches!(attempted, Err(AppRootError::HooksDraftPending)),
@@ -253,7 +236,7 @@ fn project_remove_requires_hooks_drafts_resolved(cx: &mut TestAppContext) {
 fn repository_binding_survives_project_relocation(cx: &mut TestAppContext) {
     let (temp, repository, binding) = super::gitshow::repository();
     let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, repository.to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_A, &repository);
     let file =
         CanonicalPath::new(dunce::canonicalize(repository.join("first.txt")).unwrap()).unwrap();
     super::documents::open_document(&root, &mut window, PROJECT_A, GROUP_A, file);
@@ -349,7 +332,7 @@ fn integration_project_relocation(cx: &mut TestAppContext) {
     std::fs::write(&new_file, "new\n").unwrap();
 
     let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, old_root.to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_A, &old_root);
     let old_file = CanonicalPath::new(dunce::canonicalize(&old_file).unwrap()).unwrap();
     let new_file = CanonicalPath::new(dunce::canonicalize(&new_file).unwrap()).unwrap();
     super::documents::open_document(&root, &mut window, PROJECT_A, GROUP_A, old_file.clone());
@@ -404,7 +387,7 @@ fn relocation_entry_discards_hooks_drafts_through_the_decision_surface(cx: &mut 
     let windows = Arc::new(FakeWindowsIntegration::default());
     windows.set_folder_target(Some(new.clone()));
     let (root, mut window) = open_root_with_windows(cx, AppRootPersistence::empty(None), windows);
-    add_project(&root, &mut window, PROJECT_A, old.to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_A, &old);
     let panel = PanelIdAllocator::new(7).allocate().unwrap();
     root.update(cx, |root, _| {
         let mut dirty = clean_draft();
@@ -416,10 +399,8 @@ fn relocation_entry_discards_hooks_drafts_through_the_decision_surface(cx: &mut 
     });
     let old_root = project_root(&root, cx, project_id(PROJECT_A));
 
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.start_project_relocation(project_id(PROJECT_A), window, cx);
-        });
+    root_update(&mut window, &root, |root, window, cx| {
+        root.start_project_relocation(project_id(PROJECT_A), window, cx);
     });
     for _ in 0..3 {
         window.run_until_parked();
@@ -431,11 +412,9 @@ fn relocation_entry_discards_hooks_drafts_through_the_decision_surface(cx: &mut 
     );
     assert_eq!(project_root(&root, cx, project_id(PROJECT_A)), old_root);
 
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.resolve_close_decision(CloseDecisionChoice::Discard, window, cx)
-                .unwrap();
-        });
+    root_update(&mut window, &root, |root, window, cx| {
+        root.resolve_close_decision(CloseDecisionChoice::Discard, window, cx)
+            .unwrap();
     });
     window.run_until_parked();
     let expected = CanonicalPath::new(dunce::canonicalize(&new).unwrap()).unwrap();
@@ -466,7 +445,7 @@ fn relocation_entry_cancel_keeps_root_and_drafts(cx: &mut TestAppContext) {
     let windows = Arc::new(FakeWindowsIntegration::default());
     windows.set_folder_target(Some(new.clone()));
     let (root, mut window) = open_root_with_windows(cx, AppRootPersistence::empty(None), windows);
-    add_project(&root, &mut window, PROJECT_A, old.to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_A, &old);
     let panel = PanelIdAllocator::new(7).allocate().unwrap();
     root.update(cx, |root, _| {
         let mut dirty = clean_draft();
@@ -478,19 +457,15 @@ fn relocation_entry_cancel_keeps_root_and_drafts(cx: &mut TestAppContext) {
     });
     let old_root = project_root(&root, cx, project_id(PROJECT_A));
 
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.start_project_relocation(project_id(PROJECT_A), window, cx);
-        });
+    root_update(&mut window, &root, |root, window, cx| {
+        root.start_project_relocation(project_id(PROJECT_A), window, cx);
     });
     for _ in 0..3 {
         window.run_until_parked();
         cx.run_until_parked();
     }
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.cancel_close_decision(window, cx).unwrap();
-        });
+    root_update(&mut window, &root, |root, window, cx| {
+        root.cancel_close_decision(window, cx).unwrap();
     });
 
     assert_eq!(project_root(&root, cx, project_id(PROJECT_A)), old_root);
@@ -505,7 +480,7 @@ fn relocation_entry_cancel_keeps_root_and_drafts(cx: &mut TestAppContext) {
 fn relocation_and_recovery_barriers_reject_diff_and_gitshow_open(cx: &mut TestAppContext) {
     let (_temp, repository, binding) = super::gitshow::repository();
     let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, repository.to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_A, &repository);
     let file =
         CanonicalPath::new(dunce::canonicalize(repository.join("first.txt")).unwrap()).unwrap();
     super::documents::open_document(&root, &mut window, PROJECT_A, GROUP_A, file);
@@ -515,40 +490,36 @@ fn relocation_and_recovery_barriers_reject_diff_and_gitshow_open(cx: &mut TestAp
         root.projects[&project_id(PROJECT_A)].read(cx).panels.len()
     });
     let open_diff = |root: &Entity<AppRoot>, window: &mut VisualTestContext| {
-        window.update(|window, cx| {
-            root.update(cx, |root, cx| {
-                root.open_diff(
-                    DiffOpenRequest {
-                        project_id: project_id(PROJECT_A),
-                        target_group: Some(group_id(GROUP_A)),
-                        document_id: document,
-                        binding: binding.clone(),
-                        path: RepoPath::from_str("first.txt").unwrap(),
-                        focus: true,
-                        target_line: None,
-                    },
-                    window,
-                    cx,
-                )
-            })
+        root_update(window, root, |root, window, cx| {
+            root.open_diff(
+                DiffOpenRequest {
+                    project_id: project_id(PROJECT_A),
+                    target_group: Some(group_id(GROUP_A)),
+                    document_id: document,
+                    binding: binding.clone(),
+                    path: RepoPath::from_str("first.txt").unwrap(),
+                    focus: true,
+                    target_line: None,
+                },
+                window,
+                cx,
+            )
         })
     };
     let open_gitshow = |root: &Entity<AppRoot>, window: &mut VisualTestContext| {
-        window.update(|window, cx| {
-            root.update(cx, |root, cx| {
-                root.open_gitshow(
-                    GitShowOpenRequest {
-                        project_id: project_id(PROJECT_A),
-                        target_group: Some(group_id(GROUP_A)),
-                        binding: binding.clone(),
-                        path: RepoPath::from_str("first.txt").unwrap(),
-                        focus: true,
-                        activate_project: false,
-                    },
-                    window,
-                    cx,
-                )
-            })
+        root_update(window, root, |root, window, cx| {
+            root.open_gitshow(
+                GitShowOpenRequest {
+                    project_id: project_id(PROJECT_A),
+                    target_group: Some(group_id(GROUP_A)),
+                    binding: binding.clone(),
+                    path: RepoPath::from_str("first.txt").unwrap(),
+                    focus: true,
+                    activate_project: false,
+                },
+                window,
+                cx,
+            )
         })
     };
 
@@ -595,7 +566,7 @@ fn root_status_runtime_projection_tracks_root_and_snapshot_generation(cx: &mut T
     std::fs::create_dir(&root_a).unwrap();
     std::fs::create_dir(&root_b).unwrap();
     let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, root_a.to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_A, &root_a);
     let root_a_canonical = CanonicalPath::new(dunce::canonicalize(&root_a).unwrap()).unwrap();
     let root_b_canonical = CanonicalPath::new(dunce::canonicalize(&root_b).unwrap()).unwrap();
 
@@ -674,7 +645,7 @@ fn project_relocation_refreshes_markdown_local_image_grants(cx: &mut TestAppCont
     std::fs::write(&note, format!("![old]({old_url}) ![new]({new_url})\n")).unwrap();
 
     let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, old_root.to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_A, &old_root);
     let note = CanonicalPath::new(dunce::canonicalize(&note).unwrap()).unwrap();
     super::documents::open_document(&root, &mut window, PROJECT_A, GROUP_A, note);
     window.run_until_parked();

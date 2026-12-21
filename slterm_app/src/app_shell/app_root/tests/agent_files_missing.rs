@@ -2,42 +2,9 @@
 
 use super::*;
 
+use super::agent_files::{agent_root_id, open_agent_files, second_agent_root_id};
 use crate::agent_dirs::AgentGlobalDir;
 use slterm_settings::AgentRootId;
-
-fn toggle_agent_files(
-    root: &Entity<AppRoot>,
-    window: &mut VisualTestContext,
-    cx: &TestAppContext,
-) -> Option<Entity<super::super::side_view::SideView>> {
-    window.update(|window, cx| {
-        let _ = root.update(cx, |root, cx| {
-            root.activate_side_view(SideViewId::AgentFiles, window, cx)
-        });
-    });
-    window.run_until_parked();
-    draw_frame(window);
-    window.run_until_parked();
-    root.read_with(cx, |root, _| {
-        root.side_views.instance(SideViewId::AgentFiles).cloned()
-    })
-}
-
-fn open_agent_files(
-    root: &Entity<AppRoot>,
-    window: &mut VisualTestContext,
-    cx: &TestAppContext,
-) -> Entity<super::super::side_view::SideView> {
-    toggle_agent_files(root, window, cx).expect("AgentFiles 必须已打开")
-}
-
-fn agent_root_id() -> AgentRootId {
-    AgentRootId::from_str("018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0e2c").unwrap()
-}
-
-fn second_agent_root_id() -> AgentRootId {
-    AgentRootId::from_str("018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0e2d").unwrap()
-}
 
 fn agent_dir(
     cli_id: &str,
@@ -94,12 +61,7 @@ fn agent_files_missing_roots_are_grouped_filtered_and_rescan_is_visible(cx: &mut
     std::fs::create_dir_all(&project_root).unwrap();
     std::fs::create_dir_all(&existing).unwrap();
     let (root, mut window, _) = open_root(cx);
-    add_project(
-        &root,
-        &mut window,
-        PROJECT_A,
-        project_root.to_str().unwrap(),
-    );
+    add_project(&root, &mut window, PROJECT_A, &project_root);
     root.update(cx, |root, _| {
         root.replace_agent_global_dirs_for_test(vec![
             agent_dir("claude", agent_root_id(), "Alpha", &existing, true),
@@ -205,12 +167,7 @@ fn agent_files_manual_rescan_merges_and_keeps_roots_on_failure(cx: &mut TestAppC
     std::fs::create_dir_all(&project_root).unwrap();
     std::fs::create_dir_all(&agent_dir_path).unwrap();
     let (root, mut window, _) = open_root(cx);
-    add_project(
-        &root,
-        &mut window,
-        PROJECT_A,
-        project_root.to_str().unwrap(),
-    );
+    add_project(&root, &mut window, PROJECT_A, &project_root);
     root.update(cx, |root, _| {
         root.replace_agent_global_dirs_for_test(vec![agent_dir(
             "claude",
@@ -288,8 +245,7 @@ fn agent_files_manual_rescan_merges_and_keeps_roots_on_failure(cx: &mut TestAppC
 fn agent_files_missing_root_partition_survives_save_and_restores_on_discovery(
     cx: &mut TestAppContext,
 ) {
-    let temp = tempfile::tempdir().unwrap();
-    let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
+    let (temp, paths) = temp_paths();
     let project_root = temp.path().join("partition-project");
     let root_a_dir = temp.path().join("partition-a");
     let root_b_dir = temp.path().join("partition-b");
@@ -319,12 +275,7 @@ fn agent_files_missing_root_partition_survives_save_and_restores_on_discovery(
     }
     let persistence = AppRootPersistence::load_with_previous_run(&paths, None, None);
     let (root, mut window, _) = open_root_with_persistence(cx, persistence);
-    add_project(
-        &root,
-        &mut window,
-        PROJECT_A,
-        project_root.to_str().unwrap(),
-    );
+    add_project(&root, &mut window, PROJECT_A, &project_root);
     // B 目录真实存在，但本快照声明缺失：分区必须保留而不是被删除。
     let dirs = vec![
         agent_dir("claude", agent_root_id(), "Alpha", &root_a_dir, true),
@@ -397,12 +348,7 @@ fn agent_files_initial_scan_failure_keeps_builtin_roots(cx: &mut TestAppContext)
     std::fs::create_dir_all(&project_root).unwrap();
     std::fs::create_dir_all(&agent_dir_path).unwrap();
     let (root, mut window, _) = open_root(cx);
-    add_project(
-        &root,
-        &mut window,
-        PROJECT_A,
-        project_root.to_str().unwrap(),
-    );
+    add_project(&root, &mut window, PROJECT_A, &project_root);
     let dirs = vec![agent_dir(
         "claude",
         agent_root_id(),
@@ -441,8 +387,7 @@ fn agent_files_initial_scan_failure_keeps_builtin_roots(cx: &mut TestAppContext)
 /// 设置中删除根时视图未打开也清理对应分区。
 #[gpui::test]
 fn agent_files_settings_removal_cleans_partition_without_open_view(cx: &mut TestAppContext) {
-    let temp = tempfile::tempdir().unwrap();
-    let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
+    let (temp, paths) = temp_paths();
     let project_root = temp.path().join("closed-cleanup-project");
     let custom_dir = temp.path().join("closed-cleanup-root");
     std::fs::create_dir_all(&project_root).unwrap();
@@ -473,12 +418,7 @@ fn agent_files_settings_removal_cleans_partition_without_open_view(cx: &mut Test
     }
     let persistence = AppRootPersistence::load_with_previous_run(&paths, None, None);
     let (root, mut window, _) = open_root_with_persistence(cx, persistence);
-    add_project(
-        &root,
-        &mut window,
-        PROJECT_A,
-        project_root.to_str().unwrap(),
-    );
+    add_project(&root, &mut window, PROJECT_A, &project_root);
     root.update(cx, |root, _| {
         root.replace_agent_global_dirs_for_test(Vec::new());
         root.replace_custom_agent_roots_for_test(vec![custom]);
@@ -527,12 +467,7 @@ fn agent_files_missing_root_is_auto_rediscovered_while_visible(cx: &mut TestAppC
     let missing = temp.path().join("agent-late");
     std::fs::create_dir_all(&project_root).unwrap();
     let (root, mut window, _) = open_root(cx);
-    add_project(
-        &root,
-        &mut window,
-        PROJECT_A,
-        project_root.to_str().unwrap(),
-    );
+    add_project(&root, &mut window, PROJECT_A, &project_root);
     let scans = Arc::new(Mutex::new(std::collections::VecDeque::from([
         scan_from(
             vec![agent_dir(
@@ -593,11 +528,9 @@ fn agent_files_missing_root_is_auto_rediscovered_while_visible(cx: &mut TestAppC
     });
 
     let scanned_before_hide = calls.load(Ordering::SeqCst);
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.toggle_sidebar(window, cx).unwrap();
-            root.recheck_agent_roots_if_visible(cx);
-        });
+    root_update(&mut window, &root, |root, window, cx| {
+        root.toggle_sidebar(window, cx).unwrap();
+        root.recheck_agent_roots_if_visible(cx);
     });
     window.run_until_parked();
     assert_eq!(
@@ -617,12 +550,7 @@ fn agent_files_filter_matches_root_names_only_and_can_clear(cx: &mut TestAppCont
     std::fs::create_dir_all(&project_root).unwrap();
     std::fs::create_dir_all(&root_dir).unwrap();
     let (root, mut window, _) = open_root(cx);
-    add_project(
-        &root,
-        &mut window,
-        PROJECT_A,
-        project_root.to_str().unwrap(),
-    );
+    add_project(&root, &mut window, PROJECT_A, &project_root);
     let scans = Arc::new(Mutex::new(std::collections::VecDeque::from([scan_from(
         vec![agent_dir(
             "claude",
@@ -685,12 +613,7 @@ fn agent_roots_failed_rescan_preserves_runtime_snapshot_and_grants(cx: &mut Test
     std::fs::create_dir_all(&project_root).unwrap();
     std::fs::create_dir_all(&custom_dir).unwrap();
     let (root, mut window, _) = open_root(cx);
-    add_project(
-        &root,
-        &mut window,
-        PROJECT_A,
-        project_root.to_str().unwrap(),
-    );
+    add_project(&root, &mut window, PROJECT_A, &project_root);
     root.update(cx, |root, _| {
         root.replace_agent_global_dirs_for_test(Vec::new());
     });

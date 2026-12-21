@@ -67,8 +67,8 @@ fn editor_external_rename_keeps_view_type(cx: &mut TestAppContext) {
     let target = root_b.join("renamed.md");
     std::fs::write(&source, "same").unwrap();
     let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, root_a.to_str().unwrap());
-    add_project(&root, &mut window, PROJECT_B, root_b.to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_A, &root_a);
+    add_project(&root, &mut window, PROJECT_B, &root_b);
     open_document(
         &root,
         &mut window,
@@ -90,10 +90,8 @@ fn editor_external_rename_keeps_view_type(cx: &mut TestAppContext) {
         (document, *panel_id, editor.clone(), panel.view_key.clone())
     });
     let (_sender, receiver) = std::sync::mpsc::sync_channel(64);
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.start_shell_event_pump(receiver, window.window_handle(), cx);
-        });
+    root_update(&mut window, &root, |root, window, cx| {
+        root.start_shell_event_pump(receiver, window.window_handle(), cx);
     });
     activate_project(&root, &mut window, PROJECT_A);
 
@@ -189,7 +187,7 @@ fn paged_external_rename_preserves_view_and_rebinds_page_reader(cx: &mut TestApp
     bytes.resize(slterm_document::EDITABLE_LIMIT_BYTES as usize + 1, b'x');
     std::fs::write(&source, bytes).unwrap();
     let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, project.to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_A, &project);
     open_document(
         &root,
         &mut window,
@@ -229,10 +227,8 @@ fn paged_external_rename_preserves_view_and_rebinds_page_reader(cx: &mut TestApp
             )
         });
     let (_sender, receiver) = std::sync::mpsc::sync_channel(64);
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.start_shell_event_pump(receiver, window.window_handle(), cx);
-        });
+    root_update(&mut window, &root, |root, window, cx| {
+        root.start_shell_event_pump(receiver, window.window_handle(), cx);
     });
 
     wait_for_document_watch(&root, cx, &source);
@@ -275,7 +271,7 @@ fn paged_external_rename_and_content_change_reload_source_and_reader(cx: &mut Te
     bytes.resize(slterm_document::EDITABLE_LIMIT_BYTES as usize + 1, b'x');
     std::fs::write(&source, bytes).unwrap();
     let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, temp.path().to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_A, temp.path());
     open_document(
         &root,
         &mut window,
@@ -293,10 +289,8 @@ fn paged_external_rename_and_content_change_reload_source_and_reader(cx: &mut Te
             .source_generation()
     });
     let (_sender, receiver) = std::sync::mpsc::sync_channel(64);
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.start_shell_event_pump(receiver, window.window_handle(), cx);
-        });
+    root_update(&mut window, &root, |root, window, cx| {
+        root.start_shell_event_pump(receiver, window.window_handle(), cx);
     });
     wait_for_document_watch(&root, cx, &source);
 
@@ -346,7 +340,7 @@ fn open_watched_editor(
     let target = temp.path().join("renamed.md");
     std::fs::write(&source, content).unwrap();
     let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, temp.path().to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_A, temp.path());
     open_document(
         &root,
         &mut window,
@@ -369,10 +363,8 @@ fn open_watched_editor(
             .unwrap()
     });
     let (_sender, receiver) = std::sync::mpsc::sync_channel(64);
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.start_shell_event_pump(receiver, window.window_handle(), cx);
-        });
+    root_update(&mut window, &root, |root, window, cx| {
+        root.start_shell_event_pump(receiver, window.window_handle(), cx);
     });
     wait_for_document_watch(&root, cx, &source);
     (temp, root, window, document, editor, source, target)
@@ -601,7 +593,7 @@ fn paged_external_rename_shrink_restores_editor_without_changing_panel(cx: &mut 
     )
     .unwrap();
     let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, temp.path().to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_A, temp.path());
     open_document(&root, &mut window, PROJECT_A, GROUP_A, CanonicalPath::new(&source).unwrap());
     let (document, panel, view_key) = root.read_with(cx, |root, cx| {
         root.projects[&project_id(PROJECT_A)]
@@ -619,10 +611,8 @@ fn paged_external_rename_shrink_restores_editor_without_changing_panel(cx: &mut 
             .unwrap()
     });
     let (_sender, receiver) = std::sync::mpsc::sync_channel(64);
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.start_shell_event_pump(receiver, window.window_handle(), cx);
-        });
+    root_update(&mut window, &root, |root, window, cx| {
+        root.start_shell_event_pump(receiver, window.window_handle(), cx);
     });
     wait_for_document_watch(&root, cx, &source);
 
@@ -734,23 +724,21 @@ fn newer_pending_relocation_does_not_retain_intermediate_alias(cx: &mut TestAppC
         root.document_relocation_aliases.insert(target.clone(), document);
     });
 
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.finish_document_external(
-                document,
-                target_path.clone(),
-                false,
-                Ok(Some(
-                    slterm_document::DocumentExternalChange::ReadRevoked {
-                        location: slterm_path::ResolvedPath::new(target_path, None),
-                        request,
-                    }
-                    .into(),
-                )),
-                window,
-                cx,
-            );
-        });
+    root_update(&mut window, &root, |root, window, cx| {
+        root.finish_document_external(
+            document,
+            target_path.clone(),
+            false,
+            Ok(Some(
+                slterm_document::DocumentExternalChange::ReadRevoked {
+                    location: slterm_path::ResolvedPath::new(target_path, None),
+                    request,
+                }
+                .into(),
+            )),
+            window,
+            cx,
+        );
     });
 
     assert!(root.read_with(cx, |root, _| {
@@ -782,23 +770,21 @@ fn foldback_refresh_does_not_retain_intermediate_alias(cx: &mut TestAppContext) 
         root.document_relocation_aliases.insert(target.clone(), document);
     });
 
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.finish_document_external(
-                document,
-                target_path.clone(),
-                false,
-                Ok(Some(
-                    slterm_document::DocumentExternalChange::ReadRevoked {
-                        location: slterm_path::ResolvedPath::new(target_path, None),
-                        request,
-                    }
-                    .into(),
-                )),
-                window,
-                cx,
-            );
-        });
+    root_update(&mut window, &root, |root, window, cx| {
+        root.finish_document_external(
+            document,
+            target_path.clone(),
+            false,
+            Ok(Some(
+                slterm_document::DocumentExternalChange::ReadRevoked {
+                    location: slterm_path::ResolvedPath::new(target_path, None),
+                    request,
+                }
+                .into(),
+            )),
+            window,
+            cx,
+        );
     });
 
     assert!(root.read_with(cx, |root, _| {
@@ -848,11 +834,7 @@ fn clean_external_edit_without_rename_reloads_editor(cx: &mut TestAppContext) {
 fn dirty_external_delete_without_rename_preserves_text_and_conflict(cx: &mut TestAppContext) {
     let (_temp, root, mut window, document, editor, source, _target) =
         open_watched_editor(cx, "old");
-    window.update(|window, cx| {
-        editor.update(cx, |view, cx| {
-            gpui::EntityInputHandler::replace_text_in_range(view, None, "local ", window, cx);
-        });
-    });
+    insert_editor_text(&editor, &mut window, "local ");
 
     std::fs::remove_file(&source).unwrap();
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
@@ -875,11 +857,7 @@ fn dirty_external_delete_without_rename_preserves_text_and_conflict(cx: &mut Tes
 fn dirty_external_rename_and_edit_preserve_local_text_and_conflict(cx: &mut TestAppContext) {
     let (_temp, root, mut window, document, editor, source, target) =
         open_watched_editor(cx, "old");
-    window.update(|window, cx| {
-        editor.update(cx, |view, cx| {
-            gpui::EntityInputHandler::replace_text_in_range(view, None, "local ", window, cx);
-        });
-    });
+    insert_editor_text(&editor, &mut window, "local ");
 
     std::fs::rename(&source, &target).unwrap();
     std::fs::write(&target, "outside").unwrap();
@@ -919,11 +897,7 @@ fn dirty_external_rename_and_edit_preserve_local_text_and_conflict(cx: &mut Test
 fn dirty_editor_external_growth_preserves_buffer_and_panel(cx: &mut TestAppContext) {
     let (_temp, root, mut window, document, editor, source, _target) =
         open_watched_editor(cx, "old");
-    window.update(|window, cx| {
-        editor.update(cx, |view, cx| {
-            gpui::EntityInputHandler::replace_text_in_range(view, None, "local ", window, cx);
-        });
-    });
+    insert_editor_text(&editor, &mut window, "local ");
     let mut bytes = b"outside\n".to_vec();
     bytes.resize(slterm_document::EDITABLE_LIMIT_BYTES as usize + 1, b'x');
     std::fs::write(&source, bytes).unwrap();
@@ -979,11 +953,7 @@ fn dirty_editor_external_growth_preserves_buffer_and_panel(cx: &mut TestAppConte
 fn dirty_external_edit_after_rename_conflict_refreshes_alias(cx: &mut TestAppContext) {
     let (_temp, root, mut window, document, editor, source, target) =
         open_watched_editor(cx, "old");
-    window.update(|window, cx| {
-        editor.update(cx, |view, cx| {
-            gpui::EntityInputHandler::replace_text_in_range(view, None, "local ", window, cx);
-        });
-    });
+    insert_editor_text(&editor, &mut window, "local ");
     std::fs::rename(&source, &target).unwrap();
     std::fs::write(&target, "outside").unwrap();
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
@@ -1027,11 +997,7 @@ fn dirty_external_edit_after_rename_conflict_refreshes_alias(cx: &mut TestAppCon
 fn external_rename_waits_for_inflight_save_marker(cx: &mut TestAppContext) {
     let (_temp, root, mut window, document, editor, source, target) =
         open_watched_editor(cx, "old");
-    window.update(|window, cx| {
-        editor.update(cx, |view, cx| {
-            gpui::EntityInputHandler::replace_text_in_range(view, None, "local ", window, cx);
-        });
-    });
+    insert_editor_text(&editor, &mut window, "local ");
     let save = root.update(cx, |root, _| root.documents.begin_save(document, 0).unwrap());
     let save_generation = save.save_generation();
 
@@ -1098,8 +1064,8 @@ fn external_rename_rechecks_latest_project_grants_before_commit(cx: &mut TestApp
     let target = root_a.join("renamed.txt");
     std::fs::write(&source, "same").unwrap();
     let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, root_a.to_str().unwrap());
-    add_project(&root, &mut window, PROJECT_B, root_b.to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_A, &root_a);
+    add_project(&root, &mut window, PROJECT_B, &root_b);
     activate_project(&root, &mut window, PROJECT_A);
     open_document(&root, &mut window, PROJECT_A, GROUP_A, CanonicalPath::new(&source).unwrap());
     let document = root.read_with(cx, |root, _| root.snapshot().documents().next().unwrap().0);
@@ -1167,18 +1133,16 @@ fn read_revoke_for_superseded_relocation_target_is_ignored(cx: &mut TestAppConte
             .insert(document, target.clone());
     });
 
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.apply_document_external_result(
-                document,
-                CanonicalPath::new(&source).unwrap(),
-                false,
-                slterm_document::DocumentExternalChange::ReadRevoked { request, location }
-                    .into(),
-                window,
-                cx,
-            );
-        });
+    root_update(&mut window, &root, |root, window, cx| {
+        root.apply_document_external_result(
+            document,
+            CanonicalPath::new(&source).unwrap(),
+            false,
+            slterm_document::DocumentExternalChange::ReadRevoked { request, location }
+                .into(),
+            window,
+            cx,
+        );
     });
 
     assert!(root.read_with(cx, |root, _| {
@@ -1211,25 +1175,9 @@ fn open_watched_markdown(
         CanonicalPath::new(dunce::canonicalize(&source).unwrap()).unwrap(),
         Some(crate::atomic_file::file_identity(&std::fs::File::open(&source).unwrap()).unwrap()),
     );
-    let mut projects = slterm_workspace::ProjectRegistry::new();
-    projects
-        .add_project(
-            project_id(PROJECT_A),
-            CanonicalPath::new(dunce::canonicalize(&project).unwrap()).unwrap(),
-        )
-        .unwrap();
-    let project_snapshot = ProjectSnapshot::restore(projects, Vec::new())
-        .unwrap()
-        .with_opened_document(project_id(PROJECT_A), group_id(GROUP_A), document, location)
-        .unwrap()
-        .0;
-    WorkspaceDatabase::open(&paths)
-        .unwrap()
-        .save_project_snapshot(&project_snapshot)
-        .unwrap();
+persist_single_document_snapshot(&paths, &project, document, location);
 
-    let persistence = AppRootPersistence::load(&paths, None);
-    let (root, mut window, _) = open_root_with_persistence(cx, persistence);
+    let (root, mut window, _) = open_persisted_root(cx, &paths);
     window.run_until_parked();
     let view = root.read_with(cx, |root, cx| {
         root.projects[&project_id(PROJECT_A)]
@@ -1243,10 +1191,8 @@ fn open_watched_markdown(
             .unwrap()
     });
     let (_sender, receiver) = std::sync::mpsc::sync_channel(64);
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.start_shell_event_pump(receiver, window.window_handle(), cx);
-        });
+    root_update(&mut window, &root, |root, window, cx| {
+        root.start_shell_event_pump(receiver, window.window_handle(), cx);
     });
     wait_for_document_watch(&root, cx, &source);
     (temp, root, window, document, view, source, target)
@@ -1257,8 +1203,7 @@ fn edit_markdown_draft(
     window: &mut VisualTestContext,
 ) {
     let input = view.read_with(window, |view, _| view.source_for_test());
-    window.update(|window, cx| {
-        input.update(cx, |input, cx| {
+    entity_update(window, &input, |input, window, cx| {
             gpui::EntityInputHandler::replace_text_in_range(
                 input,
                 Some(0..0),
@@ -1267,7 +1212,6 @@ fn edit_markdown_draft(
                 cx,
             );
         });
-    });
 }
 
 #[gpui::test]
@@ -1295,13 +1239,9 @@ fn markdown_shared_document_autosave(cx: &mut TestAppContext) {
 #[gpui::test]
 fn markdown_mode_toggle_uses_shared_draft_without_disk_reload(cx: &mut TestAppContext) {
     let (_temp, _root, mut window, _document, view, source, _target) = open_watched_markdown(cx);
-    window.update(|window, cx| {
-        view.update(cx, |view, cx| view.toggle_mode_for_test(window, cx));
-    });
+    entity_update(&mut window, &view, |view, window, cx| view.toggle_mode_for_test(window, cx));
     edit_markdown_draft(&view, &mut window);
-    window.update(|window, cx| {
-        view.update(cx, |view, cx| view.toggle_mode_for_test(window, cx));
-    });
+    entity_update(&mut window, &view, |view, window, cx| view.toggle_mode_for_test(window, cx));
     window.run_until_parked();
 
     view.read_with(cx, |view, _| {
@@ -1427,23 +1367,21 @@ fn markdown_shared_save_defers_external_relocation_without_losing_text(
         .resolve(&CanonicalPath::new(&target).unwrap())
         .unwrap();
 
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.apply_document_external_result(
-                document,
-                CanonicalPath::new(&target).unwrap(),
-                false,
-                crate::app_shell::document_external::DocumentExternalResult {
-                    change: slterm_document::DocumentExternalChange::Relocated {
-                        request,
-                        location,
-                    },
-                    paged: None,
+    root_update(&mut window, &root, |root, window, cx| {
+        root.apply_document_external_result(
+            document,
+            CanonicalPath::new(&target).unwrap(),
+            false,
+            crate::app_shell::document_external::DocumentExternalResult {
+                change: slterm_document::DocumentExternalChange::Relocated {
+                    request,
+                    location,
                 },
-                window,
-                cx,
-            );
-        });
+                paged: None,
+            },
+            window,
+            cx,
+        );
     });
 
     assert!(root.read_with(cx, |root, _| {
@@ -1476,7 +1414,7 @@ fn junction_document_external_refresh_and_rename_keep_link_origin(cx: &mut TestA
         .unwrap();
     assert!(status.success(), "Windows 必须能创建临时目录 junction");
     let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, project_path.to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_A, &project_path);
     let lexical = CanonicalPath::new(project_path.join("linked/note.txt")).unwrap();
     open_document(&root, &mut window, PROJECT_A, GROUP_A, lexical);
     let (document, editor) = root.read_with(cx, |root, cx| {
@@ -1499,10 +1437,8 @@ fn junction_document_external_refresh_and_rename_keep_link_origin(cx: &mut TestA
     });
     let canonical_source = dunce::canonicalize(&outside_file).unwrap();
     let (_sender, receiver) = std::sync::mpsc::sync_channel(64);
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.start_shell_event_pump(receiver, window.window_handle(), cx);
-        });
+    root_update(&mut window, &root, |root, window, cx| {
+        root.start_shell_event_pump(receiver, window.window_handle(), cx);
     });
     wait_for_document_watch(&root, cx, &canonical_source);
 
@@ -1576,7 +1512,7 @@ fn open_watched_git_diff(
     let source = repository.join("first.txt");
     let target = repository.join("renamed.md");
     let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, repository.to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_A, &repository);
     open_document(
         &root,
         &mut window,
@@ -1589,10 +1525,8 @@ fn open_watched_git_diff(
     let diff = super::diff::diff_view(&root, panel, cx);
     draw_frame(&mut window);
     let (_sender, receiver) = std::sync::mpsc::sync_channel(64);
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.start_shell_event_pump(receiver, window.window_handle(), cx);
-        });
+    root_update(&mut window, &root, |root, window, cx| {
+        root.start_shell_event_pump(receiver, window.window_handle(), cx);
     });
     wait_for_document_watch(&root, cx, &source);
     (temp, root, window, document, diff, source, target)
@@ -1652,18 +1586,7 @@ fn diff_external_reload_updates_right_editor_text(cx: &mut TestAppContext) {
         "outside reload\n"
     );
     // revision 若仍为旧草稿代次，这次事务会被 core 拒绝。
-    window.update(|window, cx| {
-        right.update(cx, |view, cx| {
-            let length = view.input_text_for_test().len();
-            gpui::EntityInputHandler::replace_text_in_range(
-                view,
-                Some(0..length),
-                "edited after reload\n",
-                window,
-                cx,
-            );
-        });
-    });
+    replace_editor_text(&right, &mut window, "edited after reload\n");
     root.read_with(cx, |root, _| {
         assert_eq!(
             root.documents
@@ -1684,7 +1607,7 @@ fn diff_conflict_reload_updates_shared_right_text(cx: &mut TestAppContext) {
     let (_temp_repo, repository, binding) = super::gitshow::repository();
     let source = repository.join("first.txt");
     let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, repository.to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_A, &repository);
     open_document(
         &root,
         &mut window,
@@ -1697,30 +1620,15 @@ fn diff_conflict_reload_updates_shared_right_text(cx: &mut TestAppContext) {
     let diff = super::diff::diff_view(&root, panel, cx);
     draw_frame(&mut window);
     let right = diff.read_with(cx, |view, _| view.right_view().clone());
-    window.update(|window, cx| {
-        right.update(cx, |view, cx| {
-            let length = view.input_text_for_test().len();
-            gpui::EntityInputHandler::replace_text_in_range(
-                view,
-                Some(0..length),
-                "local draft\n",
-                window,
-                cx,
-            );
-        });
-    });
+    replace_editor_text(&right, &mut window, "local draft\n");
     std::fs::write(&source, "outside\n").unwrap();
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.save_document_explicit(document, window, cx);
-        });
+    root_update(&mut window, &root, |root, window, cx| {
+        root.save_document_explicit(document, window, cx);
     });
     window.run_until_parked();
     draw_frame(&mut window);
     assert!(root.read_with(cx, |root, _| root.save_conflict.is_some()));
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| root.reload_conflicted_document(window, cx));
-    });
+        root_update(&mut window, &root, |root, window, cx| root.reload_conflicted_document(window, cx));
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
     loop {
         window.run_until_parked();
@@ -1754,18 +1662,7 @@ fn diff_conflict_reload_updates_shared_right_text(cx: &mut TestAppContext) {
         });
     });
     let right = diff.read_with(cx, |view, _| view.right_view().clone());
-    window.update(|window, cx| {
-        right.update(cx, |view, cx| {
-            let length = view.input_text_for_test().len();
-            gpui::EntityInputHandler::replace_text_in_range(
-                view,
-                Some(0..length),
-                "edited after conflict reload\n",
-                window,
-                cx,
-            );
-        });
-    });
+    replace_editor_text(&right, &mut window, "edited after conflict reload\n");
     root.read_with(cx, |root, _| {
         assert_eq!(
             root.documents

@@ -22,20 +22,18 @@ fn execute_batch_with_decisions(
     group: PanelGroupId,
     document_decisions: BTreeMap<slterm_document::DocumentId, CloseDecision>,
 ) -> Result<CommandOutcome, AppRootError> {
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.execute_command(
-                id,
-                CommandSource::Menu,
-                CommandTarget::Focused,
-                Some(CommandParameters::CloseGroup {
-                    group_id: group,
-                    document_decisions,
-                }),
-                window,
-                cx,
-            )
-        })
+    root_update(window, root, |root, window, cx| {
+        root.execute_command(
+            id,
+            CommandSource::Menu,
+            CommandTarget::Focused,
+            Some(CommandParameters::CloseGroup {
+                group_id: group,
+                document_decisions,
+            }),
+            window,
+            cx,
+        )
     })
 }
 
@@ -43,20 +41,18 @@ fn close_active(
     root: &Entity<AppRoot>,
     window: &mut VisualTestContext,
 ) -> Result<TerminalRecord, AppRootError> {
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.execute_command(
-                CommandId::CloseActiveTerminal,
-                CommandSource::Keyboard,
-                CommandTarget::Focused,
-                None,
-                window,
-                cx,
-            )
-            .map(|outcome| match outcome {
-                CommandOutcome::TerminalClosed(record) => record,
-                _ => panic!("关闭命令必须返回终端记录"),
-            })
+    root_update(window, root, |root, window, cx| {
+        root.execute_command(
+            CommandId::CloseActiveTerminal,
+            CommandSource::Keyboard,
+            CommandTarget::Focused,
+            None,
+            window,
+            cx,
+        )
+        .map(|outcome| match outcome {
+            CommandOutcome::TerminalClosed(record) => record,
+            _ => panic!("关闭命令必须返回终端记录"),
         })
     })
 }
@@ -263,24 +259,15 @@ fn save_close_rechecks_revision_after_background_writes(cx: &mut TestAppContext)
     std::fs::write(&file, "old").unwrap();
     let file_path = CanonicalPath::new(dunce::canonicalize(&file).unwrap()).unwrap();
     let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, temp.path().to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_A, temp.path());
     new_terminal(&root, &mut window, PROJECT_A, GROUP_A, TERMINAL_A);
     super::documents::open_document(&root, &mut window, PROJECT_A, GROUP_A, file_path.clone());
     let (document, editor) = root.read_with(cx, |root, cx| {
         let document = root.snapshot().documents().next().unwrap().0;
-        let editor = root.projects[&project_id(PROJECT_A)]
-            .read(cx)
-            .panels
-            .values()
-            .find_map(|panel| panel.editor().cloned())
-            .unwrap();
+        let editor = project_editor_in(root, PROJECT_A, cx);
         (document, editor)
     });
-    window.update(|window, cx| {
-        editor.update(cx, |view, cx| {
-            gpui::EntityInputHandler::replace_text_in_range(view, None, "saved", window, cx);
-        });
-    });
+    insert_editor_text(&editor, &mut window, "saved");
     execute_batch_with_decisions(
         &root,
         &mut window,
@@ -289,11 +276,7 @@ fn save_close_rechecks_revision_after_background_writes(cx: &mut TestAppContext)
         BTreeMap::from([(document, CloseDecision::Save)]),
     )
     .unwrap();
-    window.update(|window, cx| {
-        editor.update(cx, |view, cx| {
-            gpui::EntityInputHandler::replace_text_in_range(view, None, "late ", window, cx);
-        });
-    });
+    insert_editor_text(&editor, &mut window, "late ");
     window.run_until_parked();
 
     assert_eq!(
@@ -351,15 +334,11 @@ fn save_close_rechecks_a_clean_sibling_edited_during_background_writes(cx: &mut 
     let saved_path = CanonicalPath::new(dunce::canonicalize(&saved_path).unwrap()).unwrap();
     let sibling_path = CanonicalPath::new(dunce::canonicalize(&sibling_path).unwrap()).unwrap();
     let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, temp.path().to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_A, temp.path());
     new_terminal(&root, &mut window, PROJECT_A, GROUP_A, TERMINAL_A);
     let (saved, saved_editor) = open_editor(&root, &mut window, cx, saved_path.clone());
     let (sibling, sibling_editor) = open_editor(&root, &mut window, cx, sibling_path.clone());
-    window.update(|window, cx| {
-        saved_editor.update(cx, |view, cx| {
-            gpui::EntityInputHandler::replace_text_in_range(view, None, "saved", window, cx);
-        });
-    });
+    insert_editor_text(&saved_editor, &mut window, "saved");
 
     execute_batch_with_decisions(
         &root,
@@ -369,11 +348,7 @@ fn save_close_rechecks_a_clean_sibling_edited_during_background_writes(cx: &mut 
         BTreeMap::from([(saved, CloseDecision::Save)]),
     )
     .unwrap();
-    window.update(|window, cx| {
-        sibling_editor.update(cx, |view, cx| {
-            gpui::EntityInputHandler::replace_text_in_range(view, None, "late ", window, cx);
-        });
-    });
+    insert_editor_text(&sibling_editor, &mut window, "late ");
     window.run_until_parked();
 
     assert_eq!(
@@ -408,23 +383,16 @@ fn discard_close_waits_for_inflight_save_before_detaching_document(cx: &mut Test
     std::fs::write(&file, "old").unwrap();
     let file_path = CanonicalPath::new(dunce::canonicalize(&file).unwrap()).unwrap();
     let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, temp.path().to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_A, temp.path());
     new_terminal(&root, &mut window, PROJECT_A, GROUP_A, TERMINAL_A);
     super::documents::open_document(&root, &mut window, PROJECT_A, GROUP_A, file_path.clone());
     let (document, editor) = root.read_with(cx, |root, cx| {
         let document = root.snapshot().documents().next().unwrap().0;
-        let editor = root.projects[&project_id(PROJECT_A)]
-            .read(cx)
-            .panels
-            .values()
-            .find_map(|panel| panel.editor().cloned())
-            .unwrap();
+        let editor = project_editor_in(root, PROJECT_A, cx);
         (document, editor)
     });
     window.update(|window, cx| {
-        editor.update(cx, |view, cx| {
-            gpui::EntityInputHandler::replace_text_in_range(view, None, "saved", window, cx);
-        });
+        insert_editor_text_in_window(&editor, window, cx, "saved");
         root.update(cx, |root, cx| root.save_document(document, cx));
     });
 
@@ -457,23 +425,16 @@ fn discard_close_rechecks_late_edits_and_recollects_on_retry(cx: &mut TestAppCon
     std::fs::write(&file, "old").unwrap();
     let file_path = CanonicalPath::new(dunce::canonicalize(&file).unwrap()).unwrap();
     let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, temp.path().to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_A, temp.path());
     new_terminal(&root, &mut window, PROJECT_A, GROUP_A, TERMINAL_A);
     super::documents::open_document(&root, &mut window, PROJECT_A, GROUP_A, file_path.clone());
     let (document, editor) = root.read_with(cx, |root, cx| {
         let document = root.snapshot().documents().next().unwrap().0;
-        let editor = root.projects[&project_id(PROJECT_A)]
-            .read(cx)
-            .panels
-            .values()
-            .find_map(|panel| panel.editor().cloned())
-            .unwrap();
+        let editor = project_editor_in(root, PROJECT_A, cx);
         (document, editor)
     });
     window.update(|window, cx| {
-        editor.update(cx, |view, cx| {
-            gpui::EntityInputHandler::replace_text_in_range(view, None, "saved", window, cx);
-        });
+        insert_editor_text_in_window(&editor, window, cx, "saved");
         root.update(cx, |root, cx| root.save_document(document, cx));
     });
     execute_batch_with_decisions(
@@ -484,11 +445,7 @@ fn discard_close_rechecks_late_edits_and_recollects_on_retry(cx: &mut TestAppCon
         BTreeMap::from([(document, CloseDecision::Discard)]),
     )
     .unwrap();
-    window.update(|window, cx| {
-        editor.update(cx, |view, cx| {
-            gpui::EntityInputHandler::replace_text_in_range(view, None, "late ", window, cx);
-        });
-    });
+    insert_editor_text(&editor, &mut window, "late ");
     window.run_until_parked();
 
     assert_eq!(
@@ -525,14 +482,9 @@ fn discard_close_rechecks_late_edits_and_recollects_on_retry(cx: &mut TestAppCon
 fn recollect_requires_a_decision_for_newly_dirty_document_and_persists_new_intent(
     cx: &mut TestAppContext,
 ) {
-    let temp = tempfile::tempdir().unwrap();
-    let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
-    let (events, _event_rx) = std::sync::mpsc::sync_channel(64);
-    let runtime = WorkspaceWriterRuntime::start_at(&paths, events).unwrap();
-    let persistence =
-        AppRootPersistence::load_with_previous_run(&paths, Some(runtime.client()), None);
-    let (root, mut window, _) = open_root_with_persistence(cx, persistence);
-    add_project(&root, &mut window, PROJECT_A, temp.path().to_str().unwrap());
+    let (temp, paths) = temp_paths();
+    let (root, mut window, _, runtime) = load_persistent_root(cx, &paths);
+    add_project(&root, &mut window, PROJECT_A, temp.path());
     let discarded_path = temp.path().join("discarded.txt");
     let clean_path = temp.path().join("newly-dirty.txt");
     std::fs::write(&discarded_path, "old").unwrap();
@@ -543,9 +495,7 @@ fn recollect_requires_a_decision_for_newly_dirty_document_and_persists_new_inten
     let (clean, clean_editor) = open_editor(&root, &mut window, cx, clean_path.clone());
     flush_when_ready(&runtime.client());
     window.update(|window, cx| {
-        discarded_editor.update(cx, |view, cx| {
-            gpui::EntityInputHandler::replace_text_in_range(view, None, "saved", window, cx);
-        });
+        insert_editor_text_in_window(&discarded_editor, window, cx, "saved");
         root.update(cx, |root, cx| root.save_document(discarded, cx));
     });
 
@@ -557,11 +507,7 @@ fn recollect_requires_a_decision_for_newly_dirty_document_and_persists_new_inten
         BTreeMap::from([(discarded, CloseDecision::Discard)]),
     )
     .unwrap();
-    window.update(|window, cx| {
-        clean_editor.update(cx, |view, cx| {
-            gpui::EntityInputHandler::replace_text_in_range(view, None, "late ", window, cx);
-        });
-    });
+    insert_editor_text(&clean_editor, &mut window, "late ");
     window.run_until_parked();
     let previous_fingerprint = root.read_with(cx, |root, _| {
         let close = root.terminal_close_batches.values().next().unwrap();
@@ -582,10 +528,8 @@ fn recollect_requires_a_decision_for_newly_dirty_document_and_persists_new_inten
     .unwrap();
     assert!(root.read_with(cx, |root, _| root.close_decision.is_some()));
     assert!(root.read_with(cx, |root, _| root.documents.session(clean).is_some()));
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.cancel_close_decision(window, cx).unwrap()
-        });
+    root_update(&mut window, &root, |root, window, cx| {
+        root.cancel_close_decision(window, cx).unwrap()
     });
 
     execute_batch_with_decisions(
@@ -651,23 +595,16 @@ fn pending_discard_resume_is_idempotent(cx: &mut TestAppContext) {
     std::fs::write(&file, "old").unwrap();
     let file_path = CanonicalPath::new(dunce::canonicalize(&file).unwrap()).unwrap();
     let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, temp.path().to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_A, temp.path());
     new_terminal(&root, &mut window, PROJECT_A, GROUP_A, TERMINAL_A);
     super::documents::open_document(&root, &mut window, PROJECT_A, GROUP_A, file_path.clone());
     let (document, editor) = root.read_with(cx, |root, cx| {
         let document = root.snapshot().documents().next().unwrap().0;
-        let editor = root.projects[&project_id(PROJECT_A)]
-            .read(cx)
-            .panels
-            .values()
-            .find_map(|panel| panel.editor().cloned())
-            .unwrap();
+        let editor = project_editor_in(root, PROJECT_A, cx);
         (document, editor)
     });
     let request = window.update(|window, cx| {
-        editor.update(cx, |view, cx| {
-            gpui::EntityInputHandler::replace_text_in_range(view, None, "saved", window, cx);
-        });
+        insert_editor_text_in_window(&editor, window, cx, "saved");
         root.update(cx, |root, _| {
             root.documents.begin_save(document, 0).unwrap()
         })
@@ -714,7 +651,7 @@ fn document_close_waits_for_and_follows_an_inflight_save(cx: &mut TestAppContext
     std::fs::write(&file, "old").unwrap();
     let file_path = CanonicalPath::new(dunce::canonicalize(&file).unwrap()).unwrap();
     let (root, mut window, state) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, temp.path().to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_A, temp.path());
     let terminal = new_terminal(&root, &mut window, PROJECT_A, GROUP_A, TERMINAL_A);
     super::documents::open_document(&root, &mut window, PROJECT_A, GROUP_A, file_path.clone());
     let document = root.read_with(cx, |root, _| root.snapshot().documents().next().unwrap().0);
@@ -782,7 +719,7 @@ fn document_batch_save_waits_for_relocation_and_resumes_at_completion(cx: &mut T
     std::fs::write(&source, "old").unwrap();
     let source_path = CanonicalPath::new(dunce::canonicalize(&source).unwrap()).unwrap();
     let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, temp.path().to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_A, temp.path());
     let (document, _editor) = open_editor(&root, &mut window, cx, source_path);
     let request = root.update(cx, |root, _| {
         let session = root.documents.session(document).unwrap();
@@ -837,25 +774,23 @@ fn document_batch_save_waits_for_relocation_and_resumes_at_completion(cx: &mut T
                 == ClosePhase::Running(CloseStage::Save)
     }));
 
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.finish_document_external(
-                document,
-                target_path,
-                false,
-                Ok(Some(
-                    crate::app_shell::document_external::DocumentExternalResult {
-                        change: slterm_document::DocumentExternalChange::Relocated {
-                            request,
-                            location,
-                        },
-                        paged: None,
+    root_update(&mut window, &root, |root, window, cx| {
+        root.finish_document_external(
+            document,
+            target_path,
+            false,
+            Ok(Some(
+                crate::app_shell::document_external::DocumentExternalResult {
+                    change: slterm_document::DocumentExternalChange::Relocated {
+                        request,
+                        location,
                     },
-                )),
-                window,
-                cx,
-            );
-        });
+                    paged: None,
+                },
+            )),
+            window,
+            cx,
+        );
     });
     assert!(root.read_with(cx, |root, _| {
         root.documents.session(document).unwrap().is_saving()
@@ -878,7 +813,7 @@ fn document_batch_save_rechecks_relocation_arriving_during_write(cx: &mut TestAp
     std::fs::write(&source, "old").unwrap();
     let source_path = CanonicalPath::new(dunce::canonicalize(&source).unwrap()).unwrap();
     let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, temp.path().to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_A, temp.path());
     let (document, _editor) = open_editor(&root, &mut window, cx, source_path);
     root.update(cx, |root, _| {
         let session = root.documents.session(document).unwrap();
@@ -942,25 +877,23 @@ fn document_batch_save_rechecks_relocation_arriving_during_write(cx: &mut TestAp
         root.last_document_relocation_targets
             .insert(document, target_path.clone());
     });
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.finish_document_external(
-                document,
-                target_path,
-                false,
-                Ok(Some(
-                    crate::app_shell::document_external::DocumentExternalResult {
-                        change: slterm_document::DocumentExternalChange::Relocated {
-                            request,
-                            location,
-                        },
-                        paged: None,
+    root_update(&mut window, &root, |root, window, cx| {
+        root.finish_document_external(
+            document,
+            target_path,
+            false,
+            Ok(Some(
+                crate::app_shell::document_external::DocumentExternalResult {
+                    change: slterm_document::DocumentExternalChange::Relocated {
+                        request,
+                        location,
                     },
-                )),
-                window,
-                cx,
-            );
-        });
+                    paged: None,
+                },
+            )),
+            window,
+            cx,
+        );
     });
     window.run_until_parked();
     assert!(root.read_with(cx, |root, _| {
@@ -981,15 +914,11 @@ fn pending_batch_close_recomputes_document_location_after_relocation(cx: &mut Te
     std::fs::write(&source, "same").unwrap();
     let source_path = CanonicalPath::new(dunce::canonicalize(&source).unwrap()).unwrap();
     let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
-    let (events, _event_rx) = std::sync::mpsc::sync_channel(64);
-    let runtime = WorkspaceWriterRuntime::start_at(&paths, events).unwrap();
-    let persistence =
-        AppRootPersistence::load_with_previous_run(&paths, Some(runtime.client()), None);
-    let (root, mut window, _) = open_root_with_persistence(cx, persistence);
-    add_project(&root, &mut window, PROJECT_A, project_a.to_str().unwrap());
+    let (root, mut window, _, runtime) = load_persistent_root(cx, &paths);
+    add_project(&root, &mut window, PROJECT_A, &project_a);
     new_terminal(&root, &mut window, PROJECT_A, GROUP_A, TERMINAL_A);
     let (document, _editor) = open_editor(&root, &mut window, cx, source_path);
-    add_project(&root, &mut window, PROJECT_B, temp.path().to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_B, temp.path());
     super::documents::open_document(
         &root,
         &mut window,
@@ -1045,25 +974,23 @@ fn pending_batch_close_recomputes_document_location_after_relocation(cx: &mut Te
         root.last_document_relocation_targets
             .insert(document, target_path.clone());
     });
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.finish_document_external(
-                document,
-                target_path,
-                false,
-                Ok(Some(
-                    crate::app_shell::document_external::DocumentExternalResult {
-                        change: slterm_document::DocumentExternalChange::Relocated {
-                            request,
-                            location,
-                        },
-                        paged: None,
+    root_update(&mut window, &root, |root, window, cx| {
+        root.finish_document_external(
+            document,
+            target_path,
+            false,
+            Ok(Some(
+                crate::app_shell::document_external::DocumentExternalResult {
+                    change: slterm_document::DocumentExternalChange::Relocated {
+                        request,
+                        location,
                     },
-                )),
-                window,
-                cx,
-            );
-        });
+                    paged: None,
+                },
+            )),
+            window,
+            cx,
+        );
     });
     window.run_until_parked();
 
@@ -1114,7 +1041,7 @@ fn document_batch_close_partial_save(cx: &mut TestAppContext) {
     let first_path = CanonicalPath::new(dunce::canonicalize(&first_path).unwrap()).unwrap();
     let second_path = CanonicalPath::new(dunce::canonicalize(&second_path).unwrap()).unwrap();
     let (root, mut window, state) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, temp.path().to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_A, temp.path());
     let terminal = new_terminal(&root, &mut window, PROJECT_A, GROUP_A, TERMINAL_A);
     super::documents::open_document(&root, &mut window, PROJECT_A, GROUP_A, first_path.clone());
     super::documents::open_document(&root, &mut window, PROJECT_A, GROUP_A, second_path.clone());
@@ -1193,13 +1120,7 @@ fn document_batch_close_partial_save(cx: &mut TestAppContext) {
         let second = root.documents.session(ids["second"]).unwrap();
         assert!(second.is_dirty());
         assert_eq!(second.text().unwrap().to_string(), "second local");
-        assert!(
-            root.terminal_panel(project_id(PROJECT_A), terminal_id(TERMINAL_A), cx)
-                .unwrap()
-                .1
-                .read(cx)
-                .has_live_worker()
-        );
+        assert!(terminal_has_live_worker_in(root, cx, PROJECT_A, TERMINAL_A));
         assert_eq!(root.terminal_close_batches.len(), 1);
         assert_eq!(
             root.terminal_close_batches
@@ -1251,9 +1172,9 @@ fn integration_last_reference_close(cx: &mut TestAppContext) {
     std::fs::write(&file, "disk").unwrap();
     let file = CanonicalPath::new(dunce::canonicalize(file).unwrap()).unwrap();
     let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, project_a.to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_A, &project_a);
     super::documents::open_document(&root, &mut window, PROJECT_A, GROUP_A, file.clone());
-    add_project(&root, &mut window, PROJECT_B, temp.path().to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_B, temp.path());
     super::documents::open_document(&root, &mut window, PROJECT_B, GROUP_B, file.clone());
     let (id, shared_panel) = root.read_with(cx, |root, cx| {
         let (id, _) = root.snapshot().documents().next().unwrap();
@@ -1325,10 +1246,8 @@ fn integration_last_reference_close(cx: &mut TestAppContext) {
         root.read_with(cx, |root, _| root.snapshot().clone()),
         before
     );
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.cancel_close_decision(window, cx).unwrap()
-        });
+    root_update(&mut window, &root, |root, window, cx| {
+        root.cancel_close_decision(window, cx).unwrap()
     });
     assert_eq!(
         root.read_with(cx, |root, cx| {
@@ -1534,13 +1453,8 @@ fn batch_join_panic_requires_explicit_retry_without_rejoin(cx: &mut TestAppConte
 
 #[gpui::test]
 fn batch_commit_failure_preserves_every_panel_and_pty(cx: &mut TestAppContext) {
-    let temp = tempfile::tempdir().unwrap();
-    let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
-    let (events, _event_rx) = std::sync::mpsc::sync_channel(64);
-    let runtime = WorkspaceWriterRuntime::start_at(&paths, events).unwrap();
-    let persistence =
-        AppRootPersistence::load_with_previous_run(&paths, Some(runtime.client()), None);
-    let (root, mut window, state) = open_root_with_persistence(cx, persistence);
+    let (_temp, paths) = temp_paths();
+    let (root, mut window, state, runtime) = load_persistent_root(cx, &paths);
     add_project(&root, &mut window, PROJECT_A, "D:/work/batch");
     let first = new_terminal(&root, &mut window, PROJECT_A, GROUP_A, TERMINAL_A);
     let second = new_terminal(&root, &mut window, PROJECT_A, GROUP_A, TERMINAL_B);
@@ -1574,13 +1488,7 @@ fn batch_commit_failure_preserves_every_panel_and_pty(cx: &mut TestAppContext) {
         assert_eq!(root.panel_count(project_id(PROJECT_A), cx), 2);
         assert_eq!(root.snapshot(), &before);
         for id in [TERMINAL_A, TERMINAL_B] {
-            assert!(
-                root.terminal_panel(project_id(PROJECT_A), terminal_id(id), cx)
-                    .unwrap()
-                    .1
-                    .read(cx)
-                    .has_live_worker()
-            );
+            assert!(terminal_has_live_worker_in(root, cx, PROJECT_A, id));
         }
     });
     for panel in [first, second] {
@@ -1597,13 +1505,7 @@ fn batch_commit_failure_preserves_every_panel_and_pty(cx: &mut TestAppContext) {
         assert!(root.terminal_close_batches.is_empty());
         assert!(root.terminal_close_batch_members.is_empty());
         for id in [TERMINAL_A, TERMINAL_B] {
-            assert!(
-                root.terminal_panel(project_id(PROJECT_A), terminal_id(id), cx)
-                    .unwrap()
-                    .1
-                    .read(cx)
-                    .has_live_worker()
-            );
+            assert!(terminal_has_live_worker_in(root, cx, PROJECT_A, id));
         }
     });
     fault
@@ -1652,13 +1554,8 @@ fn batch_commit_failure_preserves_every_panel_and_pty(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn batch_stop_failure_retries_original_batch_without_rejoin_or_new_target(cx: &mut TestAppContext) {
-    let temp = tempfile::tempdir().unwrap();
-    let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
-    let (events, _event_rx) = std::sync::mpsc::sync_channel(64);
-    let runtime = WorkspaceWriterRuntime::start_at(&paths, events).unwrap();
-    let persistence =
-        AppRootPersistence::load_with_previous_run(&paths, Some(runtime.client()), None);
-    let (root, mut window, state) = open_root_with_persistence(cx, persistence);
+    let (_temp, paths) = temp_paths();
+    let (root, mut window, state, runtime) = load_persistent_root(cx, &paths);
     add_project(&root, &mut window, PROJECT_A, "D:/work/batch");
     let first = new_terminal(&root, &mut window, PROJECT_A, GROUP_A, TERMINAL_A);
     let second = new_terminal(&root, &mut window, PROJECT_A, GROUP_A, TERMINAL_B);
@@ -1774,13 +1671,8 @@ fn batch_stop_failure_retries_original_batch_without_rejoin_or_new_target(cx: &m
 
 #[gpui::test]
 fn batch_cleanup_failure_retries_without_rejoining_members(cx: &mut TestAppContext) {
-    let temp = tempfile::tempdir().unwrap();
-    let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
-    let (events, _event_rx) = std::sync::mpsc::sync_channel(64);
-    let runtime = WorkspaceWriterRuntime::start_at(&paths, events).unwrap();
-    let persistence =
-        AppRootPersistence::load_with_previous_run(&paths, Some(runtime.client()), None);
-    let (root, mut window, state) = open_root_with_persistence(cx, persistence);
+    let (_temp, paths) = temp_paths();
+    let (root, mut window, state, runtime) = load_persistent_root(cx, &paths);
     add_project(&root, &mut window, PROJECT_A, "D:/work/batch");
     let first = new_terminal(&root, &mut window, PROJECT_A, GROUP_A, TERMINAL_A);
     let second = new_terminal(&root, &mut window, PROJECT_A, GROUP_A, TERMINAL_B);
@@ -1862,14 +1754,10 @@ fn tab_bar_projects_dirty_status_and_closes_a_single_panel(cx: &mut TestAppConte
     std::fs::write(&file, "body\n").unwrap();
     let file = CanonicalPath::new(dunce::canonicalize(&file).unwrap()).unwrap();
     let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, temp.path().to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_A, temp.path());
     let terminal = new_terminal(&root, &mut window, PROJECT_A, GROUP_A, TERMINAL_A);
     let (_, editor) = open_editor(&root, &mut window, cx, file);
-    window.update(|window, cx| {
-        editor.update(cx, |view, cx| {
-            gpui::EntityInputHandler::replace_text_in_range(view, None, "dirty", window, cx);
-        });
-    });
+    insert_editor_text(&editor, &mut window, "dirty");
     let pane = crate::gpui_terminal::PaneId(terminal.sequence());
     root.update(cx, |root, _| {
         root.agents.register(pane);
@@ -1918,12 +1806,10 @@ fn tab_bar_projects_dirty_status_and_closes_a_single_panel(cx: &mut TestAppConte
             "运行中终端页签关闭必须先确认"
         );
     });
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.accept_terminal_close_confirm(window, cx)
-        })
-        .unwrap();
-    });
+    root_update(&mut window, &root, |root, window, cx| {
+        root.accept_terminal_close_confirm(window, cx)
+    })
+    .unwrap();
     window.run_until_parked();
 
     let remaining = group_views(&root, cx, group_id(GROUP_A));
@@ -1949,22 +1835,20 @@ fn close_active_panel_command_closes_a_focused_editor(cx: &mut TestAppContext) {
     std::fs::write(&file, "body\n").unwrap();
     let file = CanonicalPath::new(dunce::canonicalize(&file).unwrap()).unwrap();
     let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, temp.path().to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_A, temp.path());
     new_terminal(&root, &mut window, PROJECT_A, GROUP_A, TERMINAL_A);
     let (document, _) = open_editor(&root, &mut window, cx, file);
     draw_frame(&mut window);
 
-    let outcome = window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.execute_command(
-                CommandId::CloseActivePanel,
-                CommandSource::Keyboard,
-                CommandTarget::Focused,
-                None,
-                window,
-                cx,
-            )
-        })
+    let outcome = root_update(&mut window, &root, |root, window, cx| {
+        root.execute_command(
+            CommandId::CloseActivePanel,
+            CommandSource::Keyboard,
+            CommandTarget::Focused,
+            None,
+            window,
+            cx,
+        )
     });
     assert!(
         matches!(outcome, Ok(CommandOutcome::Completed)),

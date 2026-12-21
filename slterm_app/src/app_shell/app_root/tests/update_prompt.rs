@@ -28,10 +28,8 @@ fn update_available_opens_prompt_and_skip_suppresses_version(cx: &mut TestAppCon
     crate::update_download::reset_session();
     let (root, mut window, _state) = open_root(cx);
     let result = update_result();
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.on_update_available(result, window, cx);
-        });
+    root_update(&mut window, &root, |root, window, cx| {
+        root.on_update_available(result, window, cx);
     });
     draw_frame(&mut window);
     assert!(window.debug_bounds("update-prompt").is_some());
@@ -79,20 +77,18 @@ fn manual_update_check_result_routes_to_prompt_and_notices(cx: &mut TestAppConte
     let (root, mut window, _state) = open_root(cx);
 
     // 已是最新：Info 通知，不开提示。
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.finish_manual_update_check(
-                Ok(UpdateCheckResult {
-                    current: env!("CARGO_PKG_VERSION").to_owned(),
-                    latest: env!("CARGO_PKG_VERSION").to_owned(),
-                    update_available: false,
-                    manual_reinstall: false,
-                    asset: None,
-                }),
-                window,
-                cx,
-            );
-        });
+    root_update(&mut window, &root, |root, window, cx| {
+        root.finish_manual_update_check(
+            Ok(UpdateCheckResult {
+                current: env!("CARGO_PKG_VERSION").to_owned(),
+                latest: env!("CARGO_PKG_VERSION").to_owned(),
+                update_available: false,
+                manual_reinstall: false,
+                asset: None,
+            }),
+            window,
+            cx,
+        );
     });
     root.update(cx, |root, cx| root.poll_in_app_notices(cx));
     draw_frame(&mut window);
@@ -106,10 +102,8 @@ fn manual_update_check_result_routes_to_prompt_and_notices(cx: &mut TestAppConte
     assert_eq!(infos, 1, "已是最新必须给出应用内反馈");
 
     // 失败：Error 通知，不开提示。
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.finish_manual_update_check(Err("network down".to_owned()), window, cx);
-        });
+    root_update(&mut window, &root, |root, window, cx| {
+        root.finish_manual_update_check(Err("network down".to_owned()), window, cx);
     });
     root.update(cx, |root, cx| root.poll_in_app_notices(cx));
     draw_frame(&mut window);
@@ -123,10 +117,8 @@ fn manual_update_check_result_routes_to_prompt_and_notices(cx: &mut TestAppConte
     assert_eq!(errors, 1, "检查失败必须给出应用内错误");
 
     // 有更新：手动检查绕过版本抑制，直接打开提示。
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.finish_manual_update_check(Ok(update_result()), window, cx);
-        });
+    root_update(&mut window, &root, |root, window, cx| {
+        root.finish_manual_update_check(Ok(update_result()), window, cx);
     });
     draw_frame(&mut window);
     assert!(window.debug_bounds("update-prompt").is_some());
@@ -146,10 +138,8 @@ fn ready_download_shows_install_action(cx: &mut TestAppContext) {
         },
     );
     let (root, mut window, _state) = open_root(cx);
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.on_update_available(result, window, cx);
-        });
+    root_update(&mut window, &root, |root, window, cx| {
+        root.on_update_available(result, window, cx);
     });
     draw_frame(&mut window);
     assert!(window.debug_bounds("update-install").is_some());
@@ -164,7 +154,7 @@ fn update_install_waits_for_close_guard_on_dirty_document(cx: &mut TestAppContex
     std::fs::write(&source, "old").unwrap();
     std::fs::create_dir_all(temp.path().join("updates")).unwrap();
     let (root, mut window, _state) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, temp.path().to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_A, temp.path());
     super::documents::open_document(
         &root,
         &mut window,
@@ -172,19 +162,8 @@ fn update_install_waits_for_close_guard_on_dirty_document(cx: &mut TestAppContex
         GROUP_A,
         CanonicalPath::new(&source).unwrap(),
     );
-    let editor = root.read_with(cx, |root, cx| {
-        root.projects[&project_id(PROJECT_A)]
-            .read(cx)
-            .panels
-            .values()
-            .find_map(|panel| panel.editor().cloned())
-            .unwrap()
-    });
-    window.update(|window, cx| {
-        editor.update(cx, |view, cx| {
-            gpui::EntityInputHandler::replace_text_in_range(view, None, "local ", window, cx);
-        });
-    });
+    let editor = project_editor(&root, cx, PROJECT_A);
+    insert_editor_text(&editor, &mut window, "local ");
     let root_path = temp.path().to_path_buf();
     root.update(cx, |root, _| {
         root.set_update_install_arm_for_test(std::sync::Arc::new(move |asset| {
@@ -217,8 +196,8 @@ fn update_install_waits_for_close_guard_on_dirty_document(cx: &mut TestAppContex
         "关闭完成前不得留下安装授权"
     );
 
-    window.update(|window, cx| {
-        let _ = root.update(cx, |root, cx| root.cancel_close_decision(window, cx));
+    let _ = root_update(&mut window, &root, |root, window, cx| {
+        root.cancel_close_decision(window, cx)
     });
     assert!(
         !temp.path().join("updates/install-next.json").exists(),
@@ -252,12 +231,7 @@ fn update_install_reservation_survives_completed_close_decision(cx: &mut TestApp
     });
 
     let started = fixture
-        .window
-        .update(|window, cx| {
-            fixture.root.update(cx, |root, cx| {
-                root.begin_update_install(update_result(), window, cx)
-            })
-        })
+        .update_root(|root, window, cx| root.begin_update_install(update_result(), window, cx))
         .unwrap();
     assert_eq!(
         started,
@@ -272,14 +246,11 @@ fn update_install_reservation_survives_completed_close_decision(cx: &mut TestApp
     );
 
     // 完成决定（丢弃）：关闭继续推进，预约不得被当作显式放弃。
-    fixture.window.update(|window, cx| {
-        fixture
-            .root
-            .update(cx, |root, cx| {
-                root.resolve_close_decision(CloseDecisionChoice::Discard, window, cx)
-            })
-            .unwrap();
-    });
+    fixture
+        .update_root(|root, window, cx| {
+            root.resolve_close_decision(CloseDecisionChoice::Discard, window, cx)
+        })
+        .unwrap();
     fixture.window.run_until_parked();
 
     assert!(
@@ -303,12 +274,7 @@ fn update_install_reservation_survives_completed_close_decision(cx: &mut TestApp
         "关闭真正完成前不得留下安装授权"
     );
 
-    drop(fixture.root);
-    cx.update(|_| {});
-    fixture
-        .runtime
-        .shutdown(SingleInstanceCleanup::Succeeded)
-        .unwrap();
+    fixture.shutdown(cx);
 }
 
 /// 模态占用时更新提示必须排队：真正打开前不得写入 prompted。
@@ -335,8 +301,8 @@ fn update_prompt_queues_while_modal_is_active_and_marks_only_after_opening(
 
     let mut result = update_result();
     result.latest = version.clone();
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| root.on_update_available(result, window, cx));
+    root_update(&mut window, &root, |root, window, cx| {
+        root.on_update_available(result, window, cx)
     });
     assert!(
         root.read_with(cx, |root, _| root.update_prompt.is_none()),
@@ -350,8 +316,8 @@ fn update_prompt_queues_while_modal_is_active_and_marks_only_after_opening(
     window.simulate_keystrokes("escape");
     draw_frame(&mut window);
     assert!(window.debug_bounds("backup-dialog").is_none());
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| root.retry_pending_update_prompt(window, cx));
+    root_update(&mut window, &root, |root, window, cx| {
+        root.retry_pending_update_prompt(window, cx)
     });
     draw_frame(&mut window);
     assert!(
@@ -383,8 +349,8 @@ fn update_prompt_shows_download_progress_and_cancel_returns_to_available(cx: &mu
             total: Some(100),
         },
     );
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| root.on_update_available(result, window, cx));
+    root_update(&mut window, &root, |root, window, cx| {
+        root.on_update_available(result, window, cx)
     });
     draw_frame(&mut window);
     assert!(
@@ -455,8 +421,8 @@ fn download_completion_after_prompt_closed_notifies_and_reopens_install_prompt(
             total: Some(100),
         },
     );
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| root.on_update_available(result, window, cx));
+    root_update(&mut window, &root, |root, window, cx| {
+        root.on_update_available(result, window, cx)
     });
     draw_frame(&mut window);
     let remind = window.debug_bounds("update-remind").unwrap();
@@ -523,8 +489,8 @@ fn download_failure_after_prompt_closed_notifies_and_reopens_retry(cx: &mut Test
             total: Some(100),
         },
     );
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| root.on_update_available(result, window, cx));
+    root_update(&mut window, &root, |root, window, cx| {
+        root.on_update_available(result, window, cx)
     });
     draw_frame(&mut window);
     let remind = window.debug_bounds("update-remind").unwrap();

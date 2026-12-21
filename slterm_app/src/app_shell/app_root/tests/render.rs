@@ -14,11 +14,9 @@ fn new_terminal_failure_shows_in_app_notice(cx: &mut TestAppContext) {
     crate::notify::reset_in_app_notices_for_test();
     let (root, mut window, _state) = open_root(cx);
     add_project(&root, &mut window, PROJECT_A, "D:/work/a");
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.close_in_progress = true;
-            root.new_terminal_from_pointer(window, cx);
-        });
+    root_update(&mut window, &root, |root, window, cx| {
+        root.close_in_progress = true;
+        root.new_terminal_from_pointer(window, cx);
     });
     root.update(cx, |root, cx| root.poll_in_app_notices(cx));
 

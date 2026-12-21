@@ -10,13 +10,8 @@ use slterm_workspace::{CloseAttempt, ClosePhase, CloseStage};
 
 #[gpui::test]
 fn project_join_panic_requires_explicit_retry_without_second_join(cx: &mut TestAppContext) {
-    let temp = tempfile::tempdir().unwrap();
-    let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
-    let (events, _event_rx) = std::sync::mpsc::sync_channel(64);
-    let runtime = WorkspaceWriterRuntime::start_at(&paths, events).unwrap();
-    let persistence =
-        AppRootPersistence::load_with_previous_run(&paths, Some(runtime.client()), None);
-    let (root, mut window, state) = open_root_with_persistence(cx, persistence);
+    let (_temp, paths) = temp_paths();
+    let (root, mut window, state, runtime) = load_persistent_root(cx, &paths);
     add_project(&root, &mut window, PROJECT_A, "D:/work/a");
     add_project(&root, &mut window, PROJECT_B, "D:/work/b");
     let panel_b = new_terminal(&root, &mut window, PROJECT_B, GROUP_B, TERMINAL_B);
@@ -36,16 +31,14 @@ fn project_join_panic_requires_explicit_retry_without_second_join(cx: &mut TestA
             .current_attempt()
             .unwrap()
     });
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.finish_project_commit(
-                project_id(PROJECT_B),
-                attempt,
-                Ok(Ok(committed)),
-                window,
-                cx,
-            );
-        });
+    root_update(&mut window, &root, |root, window, cx| {
+        root.finish_project_commit(
+            project_id(PROJECT_B),
+            attempt,
+            Ok(Ok(committed)),
+            window,
+            cx,
+        );
     });
     let stop_attempt = root.read_with(cx, |root, cx| {
         let close = &root.project_closes[&project_id(PROJECT_B)];
@@ -103,13 +96,8 @@ fn project_join_panic_requires_explicit_retry_without_second_join(cx: &mut TestA
 
 #[gpui::test]
 fn project_unknown_commit_is_fail_closed_and_drop_cannot_delete_project(cx: &mut TestAppContext) {
-    let temp = tempfile::tempdir().unwrap();
-    let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
-    let (events, _event_rx) = std::sync::mpsc::sync_channel(64);
-    let runtime = WorkspaceWriterRuntime::start_at(&paths, events).unwrap();
-    let persistence =
-        AppRootPersistence::load_with_previous_run(&paths, Some(runtime.client()), None);
-    let (root, mut window, _state) = open_root_with_persistence(cx, persistence);
+    let (_temp, paths) = temp_paths();
+    let (root, mut window, _state, runtime) = load_persistent_root(cx, &paths);
     add_project(&root, &mut window, PROJECT_A, "D:/work/a");
     add_project(&root, &mut window, PROJECT_B, "D:/work/b");
     new_terminal(&root, &mut window, PROJECT_B, GROUP_B, TERMINAL_B);
@@ -122,16 +110,14 @@ fn project_unknown_commit_is_fail_closed_and_drop_cannot_delete_project(cx: &mut
             .current_attempt()
             .unwrap()
     });
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.finish_project_commit(
-                project_id(PROJECT_B),
-                attempt,
-                Err(std::sync::mpsc::RecvError),
-                window,
-                cx,
-            );
-        });
+    root_update(&mut window, &root, |root, window, cx| {
+        root.finish_project_commit(
+            project_id(PROJECT_B),
+            attempt,
+            Err(std::sync::mpsc::RecvError),
+            window,
+            cx,
+        );
     });
 
     root.read_with(cx, |root, _| {
@@ -196,13 +182,8 @@ fn project_unknown_commit_is_fail_closed_and_drop_cannot_delete_project(cx: &mut
 
 #[gpui::test]
 fn stale_project_receipt_preserves_current_attempt_and_task(cx: &mut TestAppContext) {
-    let temp = tempfile::tempdir().unwrap();
-    let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
-    let (events, _event_rx) = std::sync::mpsc::sync_channel(64);
-    let runtime = WorkspaceWriterRuntime::start_at(&paths, events).unwrap();
-    let persistence =
-        AppRootPersistence::load_with_previous_run(&paths, Some(runtime.client()), None);
-    let (root, mut window, _state) = open_root_with_persistence(cx, persistence);
+    let (_temp, paths) = temp_paths();
+    let (root, mut window, _state, runtime) = load_persistent_root(cx, &paths);
     add_project(&root, &mut window, PROJECT_A, "D:/work/a");
     add_project(&root, &mut window, PROJECT_B, "D:/work/b");
     new_terminal(&root, &mut window, PROJECT_B, GROUP_B, TERMINAL_B);
@@ -281,13 +262,8 @@ fn stale_project_receipt_preserves_current_attempt_and_task(cx: &mut TestAppCont
 
 #[gpui::test]
 fn wrong_project_commit_identity_cannot_harvest_current_task(cx: &mut TestAppContext) {
-    let temp = tempfile::tempdir().unwrap();
-    let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
-    let (events, _event_rx) = std::sync::mpsc::sync_channel(64);
-    let runtime = WorkspaceWriterRuntime::start_at(&paths, events).unwrap();
-    let persistence =
-        AppRootPersistence::load_with_previous_run(&paths, Some(runtime.client()), None);
-    let (root, mut window, _state) = open_root_with_persistence(cx, persistence);
+    let (_temp, paths) = temp_paths();
+    let (root, mut window, _state, runtime) = load_persistent_root(cx, &paths);
     add_project(&root, &mut window, PROJECT_A, "D:/work/a");
     add_project(&root, &mut window, PROJECT_B, "D:/work/b");
     flush_when_ready(&runtime.client());
@@ -305,10 +281,8 @@ fn wrong_project_commit_identity_cannot_harvest_current_task(cx: &mut TestAppCon
                 .task_identity(TaskId::ProjectClose(project_id(PROJECT_B))),
         )
     });
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.finish_project_commit(project_id(PROJECT_B), attempt, Ok(Ok(wrong)), window, cx);
-        });
+    root_update(&mut window, &root, |root, window, cx| {
+        root.finish_project_commit(project_id(PROJECT_B), attempt, Ok(Ok(wrong)), window, cx);
     });
     root.read_with(cx, |root, _| {
         assert_eq!(

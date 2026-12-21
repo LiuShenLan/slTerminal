@@ -40,18 +40,9 @@ fn wait_until(
     root: &Entity<AppRoot>,
     window: &mut VisualTestContext,
     cx: &TestAppContext,
-    mut predicate: impl FnMut(&AppRoot) -> bool,
+    predicate: impl FnMut(&AppRoot) -> bool,
 ) {
-    let deadline = Instant::now() + Duration::from_secs(8);
-    loop {
-        window.run_until_parked();
-        cx.run_until_parked();
-        if root.read_with(cx, |root, _| predicate(root)) {
-            return;
-        }
-        assert!(Instant::now() < deadline, "等待 AgentRoot 状态超时");
-        std::thread::sleep(Duration::from_millis(25));
-    }
+    super::agent_files_ops::wait_until(root, window, cx, "AgentRoot 状态", predicate);
 }
 
 /// Agent 基础页提供根管理入口并列出已登记自定义根，Esc 关闭。
@@ -99,10 +90,8 @@ fn agent_roots_dialog_renames_root_after_save(cx: &mut TestAppContext) {
     let rename = window.debug_bounds("agent-root-rename-0").unwrap();
     window.simulate_click(rename.center(), Modifiers::default());
     draw_frame(&mut window);
-    window.update(|window, cx| {
-        root_entity.update(cx, |root, cx| {
-            root.set_agent_root_rename_for_test("After", window, cx);
-        });
+    entity_update(&mut window, &root_entity, |root, window, cx| {
+        root.set_agent_root_rename_for_test("After", window, cx);
     });
     let save = window.debug_bounds("agent-root-rename-save").unwrap();
     window.simulate_click(save.center(), Modifiers::default());
@@ -263,10 +252,8 @@ fn agent_roots_dialog_edits_custom_root_runtime_files(cx: &mut TestAppContext) {
     let runtime = window.debug_bounds("agent-root-runtime-0").unwrap();
     window.simulate_click(runtime.center(), Modifiers::default());
     draw_frame(&mut window);
-    window.update(|window, cx| {
-        root_entity.update(cx, |root, cx| {
-            root.set_agent_root_runtime_input_for_test("settings.json", window, cx);
-        });
+    entity_update(&mut window, &root_entity, |root, window, cx| {
+        root.set_agent_root_runtime_input_for_test("settings.json", window, cx);
     });
     click_selector(&mut window, "agent-root-runtime-add");
     wait_until(&root_entity, &mut window, cx, |root| {

@@ -17,7 +17,7 @@ fn document_edits_write_and_clear_crash_snapshots(cx: &mut TestAppContext) {
     root.update(cx, |root, _| {
         root.install_snapshot_client(Some(client.clone()), "run-snapshot-test".to_owned());
     });
-    add_project(&root, &mut window, PROJECT_A, project.to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_A, &project);
     open_document(&root, &mut window, PROJECT_A, GROUP_A, file.clone());
     let (document, editor) = root.read_with(cx, |root, cx| {
         let document = root
@@ -25,19 +25,10 @@ fn document_edits_write_and_clear_crash_snapshots(cx: &mut TestAppContext) {
             .documents()
             .find_map(|(id, location)| (location.canonical_path() == &file).then_some(id))
             .unwrap();
-        let editor = root.projects[&project_id(PROJECT_A)]
-            .read(cx)
-            .panels
-            .values()
-            .find_map(|panel| panel.editor().cloned())
-            .unwrap();
+        let editor = project_editor_in(root, PROJECT_A, cx);
         (document, editor)
     });
-    window.update(|window, cx| {
-        editor.update(cx, |view, cx| {
-            gpui::EntityInputHandler::replace_text_in_range(view, Some(0..0), "draft ", window, cx);
-        });
-    });
+    replace_editor_range(&editor, &mut window, Some(0..0), "draft ");
     window.run_until_parked();
     let report = client
         .flush()
@@ -80,11 +71,7 @@ fn document_edits_write_and_clear_crash_snapshots(cx: &mut TestAppContext) {
     assert!(!snapshot_path.exists(), "已提交关闭的最后引用必须删除快照");
 
     // 再次编辑恢复快照，保存清脏后同样删除。
-    window.update(|window, cx| {
-        editor.update(cx, |view, cx| {
-            gpui::EntityInputHandler::replace_text_in_range(view, Some(0..1), "D", window, cx);
-        });
-    });
+    replace_editor_range(&editor, &mut window, Some(0..1), "D");
     window.run_until_parked();
     let report = client
         .flush()
@@ -128,8 +115,7 @@ fn orphan_snapshot_survives_empty_workspace_restore(cx: &mut TestAppContext) {
     use crate::persistence::document_snapshot::store::DocumentSnapshotStore;
     use crate::persistence::workspace::WorkspaceDatabase;
 
-    let temp = tempfile::tempdir().unwrap();
-    let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
+    let (_temp, paths) = temp_paths();
     let id = DocumentId::from_str("018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0e70").unwrap();
     let mut registry = DocumentRegistry::new();
     registry
@@ -174,8 +160,7 @@ fn orphan_snapshot_survives_empty_workspace_restore(cx: &mut TestAppContext) {
     assert!(snapshot_path.exists());
     drop(WorkspaceDatabase::open(&paths).unwrap());
 
-    let persistence = AppRootPersistence::load(&paths, None);
-    let (root, window, _state) = open_root_with_persistence(cx, persistence);
+    let (root, window, _state) = open_persisted_root(cx, &paths);
     window.run_until_parked();
     assert!(
         root.read_with(cx, |root, _| root.projects.is_empty()),

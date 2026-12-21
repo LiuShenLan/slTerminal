@@ -14,25 +14,9 @@ fn outside_document_reauthorization_replaces_placeholder(cx: &mut TestAppContext
         slterm_document::DocumentId::from_str("018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0e2a").unwrap();
     let location =
         slterm_path::ResolvedPath::new(CanonicalPath::new(outside.clone()).unwrap(), None);
-    let mut projects = slterm_workspace::ProjectRegistry::new();
-    projects
-        .add_project(
-            project_id(PROJECT_A),
-            CanonicalPath::new(dunce::canonicalize(&project_root).unwrap()).unwrap(),
-        )
-        .unwrap();
-    let layout = ProjectSnapshot::restore(projects, Vec::new())
-        .unwrap()
-        .with_opened_document(project_id(PROJECT_A), group_id(GROUP_A), document, location)
-        .unwrap()
-        .0;
-    WorkspaceDatabase::open(&paths)
-        .unwrap()
-        .save_project_snapshot(&layout)
-        .unwrap();
+persist_single_document_snapshot(&paths, &project_root, document, location);
 
-    let persistence = AppRootPersistence::load(&paths, None);
-    let (root, mut window, _) = open_root_with_persistence(cx, persistence);
+    let (root, mut window, _) = open_persisted_root(cx, &paths);
     draw_frame(&mut window);
 
     assert!(root.read_with(cx, |root, _| root.documents.session(document).is_none()));
@@ -94,25 +78,9 @@ fn failed_outside_document_reauthorization_keeps_placeholder(cx: &mut TestAppCon
         slterm_document::DocumentId::from_str("018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0e2a").unwrap();
     let location =
         slterm_path::ResolvedPath::new(CanonicalPath::new(outside.clone()).unwrap(), None);
-    let mut projects = slterm_workspace::ProjectRegistry::new();
-    projects
-        .add_project(
-            project_id(PROJECT_A),
-            CanonicalPath::new(dunce::canonicalize(&project_root).unwrap()).unwrap(),
-        )
-        .unwrap();
-    let layout = ProjectSnapshot::restore(projects, Vec::new())
-        .unwrap()
-        .with_opened_document(project_id(PROJECT_A), group_id(GROUP_A), document, location)
-        .unwrap()
-        .0;
-    WorkspaceDatabase::open(&paths)
-        .unwrap()
-        .save_project_snapshot(&layout)
-        .unwrap();
+persist_single_document_snapshot(&paths, &project_root, document, location);
 
-    let persistence = AppRootPersistence::load(&paths, None);
-    let (root, mut window, _) = open_root_with_persistence(cx, persistence);
+    let (root, mut window, _) = open_persisted_root(cx, &paths);
     draw_frame(&mut window);
 
     let button = window
@@ -222,28 +190,12 @@ fn reopening_revoked_crash_snapshot_reauthorizes_without_duplicate_tab(cx: &mut 
         CanonicalPath::new(dunce::canonicalize(&agent_file).unwrap()).unwrap(),
         None,
     );
-    let mut projects = slterm_workspace::ProjectRegistry::new();
-    projects
-        .add_project(
-            project_id(PROJECT_A),
-            CanonicalPath::new(dunce::canonicalize(&project_root).unwrap()).unwrap(),
-        )
-        .unwrap();
-    let layout = ProjectSnapshot::restore(projects, Vec::new())
-        .unwrap()
-        .with_opened_document(project_id(PROJECT_A), group_id(GROUP_A), document, location)
-        .unwrap()
-        .0;
-    WorkspaceDatabase::open(&paths)
-        .unwrap()
-        .save_project_snapshot(&layout)
-        .unwrap();
+persist_single_document_snapshot(&paths, &project_root, document, location);
     write_crash_snapshot(&paths, &agent_file, document, "disk
 ", "draft
 ");
 
-    let persistence = AppRootPersistence::load(&paths, None);
-    let (root, mut window, _) = open_root_with_persistence(cx, persistence);
+    let (root, mut window, _) = open_persisted_root(cx, &paths);
     draw_frame(&mut window);
     root.read_with(cx, |root, _| {
         let session = root.documents.session(document).unwrap();
@@ -265,20 +217,18 @@ fn reopening_revoked_crash_snapshot_reauthorizes_without_duplicate_tab(cx: &mut 
         ]);
     });
     let open_path = CanonicalPath::new(dunce::canonicalize(&agent_file).unwrap()).unwrap();
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            // 恢复后的项目尚未有真实焦点面板；直接走同一打开链并附加 Agent 根授权。
-            let mut request = root
-                .prepare_document_open(
-                    project_id(PROJECT_A),
-                    Some(group_id(GROUP_A)),
-                    open_path.clone(),
-                    false,
-                )
-                .unwrap();
-            request.read_grants = root.agent_root_grants_for_path(&request.path);
-            root.queue_document_open(request, None, window, cx);
-        });
+    root_update(&mut window, &root, |root, window, cx| {
+        // 恢复后的项目尚未有真实焦点面板；直接走同一打开链并附加 Agent 根授权。
+        let mut request = root
+            .prepare_document_open(
+                project_id(PROJECT_A),
+                Some(group_id(GROUP_A)),
+                open_path.clone(),
+                false,
+            )
+            .unwrap();
+        request.read_grants = root.agent_root_grants_for_path(&request.path);
+        root.queue_document_open(request, None, window, cx);
     });
 
     let deadline = Instant::now() + Duration::from_secs(8);
@@ -335,22 +285,7 @@ fn reopening_unavailable_placeholder_reuses_document_and_panel(cx: &mut TestAppC
         CanonicalPath::new(agent_file.clone()).unwrap(),
         None,
     );
-    let mut projects = slterm_workspace::ProjectRegistry::new();
-    projects
-        .add_project(
-            project_id(PROJECT_A),
-            CanonicalPath::new(dunce::canonicalize(&project_root).unwrap()).unwrap(),
-        )
-        .unwrap();
-    let layout = ProjectSnapshot::restore(projects, Vec::new())
-        .unwrap()
-        .with_opened_document(project_id(PROJECT_A), group_id(GROUP_A), document, location)
-        .unwrap()
-        .0;
-    WorkspaceDatabase::open(&paths)
-        .unwrap()
-        .save_project_snapshot(&layout)
-        .unwrap();
+persist_single_document_snapshot(&paths, &project_root, document, location);
 
     // 启动期 Agent 根已授权该目录；文件缺失因此形成只读占位而不是授权占位。
     let root_id =
@@ -381,19 +316,17 @@ fn reopening_unavailable_placeholder_reuses_document_and_panel(cx: &mut TestAppC
         ]);
     });
     let open_path = CanonicalPath::new(dunce::canonicalize(&agent_file).unwrap()).unwrap();
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            let mut request = root
-                .prepare_document_open(
-                    project_id(PROJECT_A),
-                    Some(group_id(GROUP_A)),
-                    open_path.clone(),
-                    false,
-                )
-                .unwrap();
-            request.read_grants = root.agent_root_grants_for_path(&request.path);
-            root.queue_document_open(request, None, window, cx);
-        });
+    root_update(&mut window, &root, |root, window, cx| {
+        let mut request = root
+            .prepare_document_open(
+                project_id(PROJECT_A),
+                Some(group_id(GROUP_A)),
+                open_path.clone(),
+                false,
+            )
+            .unwrap();
+        request.read_grants = root.agent_root_grants_for_path(&request.path);
+        root.queue_document_open(request, None, window, cx);
     });
 
     let deadline = Instant::now() + Duration::from_secs(8);
@@ -471,22 +404,7 @@ fn recovery_layout_with_agent_file(
         CanonicalPath::new(dunce::canonicalize(agent_file).unwrap()).unwrap(),
         None,
     );
-    let mut projects = slterm_workspace::ProjectRegistry::new();
-    projects
-        .add_project(
-            project_id(PROJECT_A),
-            CanonicalPath::new(dunce::canonicalize(&project_root).unwrap()).unwrap(),
-        )
-        .unwrap();
-    let layout = ProjectSnapshot::restore(projects, Vec::new())
-        .unwrap()
-        .with_opened_document(project_id(PROJECT_A), group_id(GROUP_A), document, location)
-        .unwrap()
-        .0;
-    WorkspaceDatabase::open(&paths)
-        .unwrap()
-        .save_project_snapshot(&layout)
-        .unwrap();
+let layout = persist_single_document_snapshot(&paths, &project_root, document, location);
     (paths, layout)
 }
 
@@ -576,25 +494,9 @@ fn application_close_with_unavailable_placeholder_completes_without_decision(
         CanonicalPath::new(missing.clone()).unwrap(),
         None,
     );
-    let mut projects = slterm_workspace::ProjectRegistry::new();
-    projects
-        .add_project(
-            project_id(PROJECT_A),
-            CanonicalPath::new(dunce::canonicalize(&project_root).unwrap()).unwrap(),
-        )
-        .unwrap();
-    let layout = ProjectSnapshot::restore(projects, Vec::new())
-        .unwrap()
-        .with_opened_document(project_id(PROJECT_A), group_id(GROUP_A), document, location)
-        .unwrap()
-        .0;
-    WorkspaceDatabase::open(&paths)
-        .unwrap()
-        .save_project_snapshot(&layout)
-        .unwrap();
+persist_single_document_snapshot(&paths, &project_root, document, location);
 
-    let persistence = AppRootPersistence::load(&paths, None);
-    let (root, mut window, _) = open_root_with_persistence(cx, persistence);
+    let (root, mut window, _) = open_persisted_root(cx, &paths);
     draw_frame(&mut window);
     assert!(
         window
@@ -635,24 +537,8 @@ fn reopening_placeholder_focus_failure_keeps_placeholder_and_registry_clean(
         slterm_document::DocumentId::from_str("018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0e2e").unwrap();
     let location =
         slterm_path::ResolvedPath::new(CanonicalPath::new(missing.clone()).unwrap(), None);
-    let mut projects = slterm_workspace::ProjectRegistry::new();
-    projects
-        .add_project(
-            project_id(PROJECT_A),
-            CanonicalPath::new(dunce::canonicalize(&project_root).unwrap()).unwrap(),
-        )
-        .unwrap();
-    let layout = ProjectSnapshot::restore(projects, Vec::new())
-        .unwrap()
-        .with_opened_document(project_id(PROJECT_A), group_id(GROUP_A), document, location)
-        .unwrap()
-        .0;
-    WorkspaceDatabase::open(&paths)
-        .unwrap()
-        .save_project_snapshot(&layout)
-        .unwrap();
-    let persistence = AppRootPersistence::load(&paths, None);
-    let (root, mut window, _) = open_root_with_persistence(cx, persistence);
+persist_single_document_snapshot(&paths, &project_root, document, location);
+    let (root, mut window, _) = open_persisted_root(cx, &paths);
     draw_frame(&mut window);
     assert!(window.debug_bounds("document-recovery-unavailable").is_some());
     assert!(root.read_with(cx, |root, _| root.documents.session(document).is_none()));
@@ -662,18 +548,16 @@ fn reopening_placeholder_focus_failure_keeps_placeholder_and_registry_clean(
     root.update(cx, |root, _| {
         root.focus_manager.fail_next_request_focus_for_test();
     });
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            let request = root
-                .prepare_document_open(
-                    project_id(PROJECT_A),
-                    Some(group_id(GROUP_A)),
-                    open_path.clone(),
-                    false,
-                )
-                .unwrap();
-            root.queue_document_open(request, None, window, cx);
-        });
+    root_update(&mut window, &root, |root, window, cx| {
+        let request = root
+            .prepare_document_open(
+                project_id(PROJECT_A),
+                Some(group_id(GROUP_A)),
+                open_path.clone(),
+                false,
+            )
+            .unwrap();
+        root.queue_document_open(request, None, window, cx);
     });
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
     loop {
@@ -766,8 +650,7 @@ fn shared_document_reopen_replaces_placeholders_in_all_projects(cx: &mut TestApp
         .save_project_snapshot(&layout)
         .unwrap();
 
-    let persistence = AppRootPersistence::load(&paths, None);
-    let (root, mut window, _) = open_root_with_persistence(cx, persistence);
+    let (root, mut window, _) = open_persisted_root(cx, &paths);
     draw_frame(&mut window);
     activate_project(&root, &mut window, PROJECT_B);
     activate_project(&root, &mut window, PROJECT_A);

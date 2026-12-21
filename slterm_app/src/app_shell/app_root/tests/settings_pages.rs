@@ -3,12 +3,8 @@
 use slterm_settings::json::Value;
 
 use super::open_root_with_windows;
+pub(super) use super::settings_overlay::{focus_workspace, open_settings};
 use super::*;
-
-pub(super) fn open_settings(window: &mut VisualTestContext) {
-    window.simulate_keystrokes("ctrl-,");
-    draw_frame(window);
-}
 
 /// 窗口不透明度、材质与壁纸已移除：外观页不再渲染对应控件。
 #[gpui::test]
@@ -115,13 +111,6 @@ fn settings_about_page_shows_version_and_licenses(cx: &mut TestAppContext) {
             .is_some(),
         "展开后必须显示第三方声明"
     );
-}
-
-pub(super) fn focus_workspace(root: &Entity<AppRoot>, window: &mut VisualTestContext) {
-    window.update(|window, cx| {
-        let focus = root.read(cx).workspace_focus.clone();
-        focus.focus(window, cx);
-    });
 }
 
 /// 导航按全局／Agent 分组，过滤只影响导航且 Esc 先清空查询。
@@ -555,25 +544,16 @@ fn settings_task_interval_accepts_valid_and_rejects_out_of_range(cx: &mut TestAp
     let settings = root.read_with(cx, |root, _| {
         root.settings_overlay.as_ref().unwrap().view.clone()
     });
-    window.update(|window, cx| {
-        settings.update(cx, |view, cx| {
-            view.set_task_interval_for_test(
-                crate::background_tasks::PLAN_BALANCE,
-                "120",
-                window,
-                cx,
-            );
-        });
+    entity_update(&mut window, &settings, |view, window, cx| {
+        view.set_task_interval_for_test(crate::background_tasks::PLAN_BALANCE, "120", window, cx);
     });
     assert_eq!(
         crate::background_tasks::interval_sec(crate::background_tasks::PLAN_BALANCE),
         120
     );
 
-    window.update(|window, cx| {
-        settings.update(cx, |view, cx| {
-            view.set_task_interval_for_test(crate::background_tasks::PLAN_BALANCE, "5", window, cx);
-        });
+    entity_update(&mut window, &settings, |view, window, cx| {
+        view.set_task_interval_for_test(crate::background_tasks::PLAN_BALANCE, "5", window, cx);
     });
     assert_eq!(
         crate::background_tasks::interval_sec(crate::background_tasks::PLAN_BALANCE),
@@ -626,7 +606,6 @@ fn settings_application_page_offers_backup_dialog(cx: &mut TestAppContext) {
 /// 加密备份导出：短口令拒绝，合法口令写出可解封归档。
 #[gpui::test]
 fn backup_export_rejects_short_passphrase_and_writes_archive(cx: &mut TestAppContext) {
-    use crate::persistence::workspace_writer::WorkspaceWriter;
     use crate::platform::windows_integration::FakeWindowsIntegration;
     use std::sync::Arc;
 
@@ -648,10 +627,8 @@ fn backup_export_rejects_short_passphrase_and_writes_archive(cx: &mut TestAppCon
     window.simulate_click(open.center(), Modifiers::default());
     draw_frame(&mut window);
 
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.set_backup_passphrase_for_test("short", window, cx);
-        });
+    root_update(&mut window, &root, |root, window, cx| {
+        root.set_backup_passphrase_for_test("short", window, cx);
     });
     let export = window.debug_bounds("backup-export").unwrap();
     window.simulate_click(export.center(), Modifiers::default());
@@ -659,10 +636,8 @@ fn backup_export_rejects_short_passphrase_and_writes_archive(cx: &mut TestAppCon
     assert!(!target.exists(), "短口令不得写盘");
     assert!(window.debug_bounds("backup-dialog").is_some());
 
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.set_backup_passphrase_for_test("correct horse", window, cx);
-        });
+    root_update(&mut window, &root, |root, window, cx| {
+        root.set_backup_passphrase_for_test("correct horse", window, cx);
     });
     let export = window.debug_bounds("backup-export").unwrap();
     window.simulate_click(export.center(), Modifiers::default());
@@ -712,12 +687,10 @@ fn backup_restore_previews_and_stages_maintenance_request(cx: &mut TestAppContex
     use crate::encrypted_backup::{BackupArchive, BackupCategory, BackupEntry, BackupManifest};
     use crate::persistence::metadata::RunMarker;
     use crate::persistence::workspace::WorkspaceDatabase;
-    use crate::persistence::workspace_writer::WorkspaceWriter;
     use crate::platform::windows_integration::FakeWindowsIntegration;
     use std::sync::Arc;
 
-    let temp = tempfile::tempdir().unwrap();
-    let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
+    let (temp, paths) = temp_paths();
     {
         let mut store = WorkspaceDatabase::open(&paths).unwrap();
         store
@@ -770,10 +743,8 @@ fn backup_restore_previews_and_stages_maintenance_request(cx: &mut TestAppContex
         }
         std::thread::sleep(std::time::Duration::from_millis(25));
     }
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.set_backup_passphrase_for_test("correct horse", window, cx);
-        });
+    root_update(&mut window, &root, |root, window, cx| {
+        root.set_backup_passphrase_for_test("correct horse", window, cx);
     });
     let confirm = window.debug_bounds("backup-restore-confirm").unwrap();
     window.simulate_click(confirm.center(), Modifiers::default());
@@ -889,11 +860,9 @@ fn backup_undo_lists_applied_point_and_stages_request(cx: &mut TestAppContext) {
         MaintenanceRequestRecovererRegistry, MaintenanceRunner,
     };
     use crate::persistence::workspace::WorkspaceDatabase;
-    use crate::persistence::workspace_writer::WorkspaceWriter;
     use std::sync::Arc;
 
-    let temp = tempfile::tempdir().unwrap();
-    let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
+    let (_temp, paths) = temp_paths();
     {
         std::fs::create_dir_all(paths.config_root()).unwrap();
         std::fs::write(
@@ -947,9 +916,7 @@ fn backup_undo_lists_applied_point_and_stages_request(cx: &mut TestAppContext) {
             MaintenanceOutcome::Ready
         );
     }
-    let writer = WorkspaceWriter::start(paths.clone()).unwrap();
-    let persistence = AppRootPersistence::load(&paths, Some(writer.client()));
-    let (root, mut window, _state) = open_root_with_persistence(cx, persistence);
+    let (root, mut window, _state, writer) = open_root_with_writer(cx, &paths);
     focus_workspace(&root, &mut window);
     open_settings(&mut window);
     draw_frame(&mut window);
@@ -1010,8 +977,7 @@ fn backup_cross_machine_workspace_requires_relocation_before_runtime() {
     use slterm_workspace::{ProjectId, ProjectLayout, ViewStateRegistry};
     use std::str::FromStr as _;
 
-    let temp = tempfile::tempdir().unwrap();
-    let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
+    let (temp, paths) = temp_paths();
     let project_id = ProjectId::from_str("018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0e2a").unwrap();
     let missing = temp.path().join("missing-root");
     let payload = WorkspaceBackup {
@@ -1342,12 +1308,10 @@ fn backup_restore_dirty_document_block_lists_files(cx: &mut TestAppContext) {
     use crate::encrypted_backup::{BackupArchive, BackupCategory, BackupEntry, BackupManifest};
     use crate::persistence::metadata::RunMarker;
     use crate::persistence::workspace::WorkspaceDatabase;
-    use crate::persistence::workspace_writer::WorkspaceWriter;
     use crate::platform::windows_integration::FakeWindowsIntegration;
     use std::sync::Arc;
 
-    let temp = tempfile::tempdir().unwrap();
-    let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
+    let (temp, paths) = temp_paths();
     {
         let mut store = WorkspaceDatabase::open(&paths).unwrap();
         store
@@ -1385,7 +1349,7 @@ fn backup_restore_dirty_document_block_lists_files(cx: &mut TestAppContext) {
     std::fs::create_dir_all(&project).unwrap();
     let source = project.join("note.md");
     std::fs::write(&source, "old\n").unwrap();
-    add_project(&root, &mut window, PROJECT_A, project.to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_A, &project);
     super::documents::open_document(
         &root,
         &mut window,
@@ -1401,19 +1365,7 @@ fn backup_restore_dirty_document_block_lists_files(cx: &mut TestAppContext) {
             .find_map(|panel| panel.markdown().cloned())
             .unwrap()
     });
-    window.update(|window, cx| {
-        markdown
-            .update(cx, |view, _| view.source_for_test())
-            .update(cx, |source, cx| {
-                gpui::EntityInputHandler::replace_text_in_range(
-                    source,
-                    Some(0..0),
-                    "local ",
-                    window,
-                    cx,
-                );
-            });
-    });
+    replace_markdown_source(&markdown, &mut window, Some(0..0), "local ");
 
     focus_workspace(&root, &mut window);
     open_settings(&mut window);
@@ -1434,10 +1386,8 @@ fn backup_restore_dirty_document_block_lists_files(cx: &mut TestAppContext) {
         }
         std::thread::sleep(std::time::Duration::from_millis(25));
     }
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.set_backup_passphrase_for_test("correct horse", window, cx);
-        });
+    root_update(&mut window, &root, |root, window, cx| {
+        root.set_backup_passphrase_for_test("correct horse", window, cx);
     });
     let confirm = window.debug_bounds("backup-restore-confirm").unwrap();
     window.simulate_click(confirm.center(), Modifiers::default());

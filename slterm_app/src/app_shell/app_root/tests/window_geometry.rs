@@ -7,8 +7,7 @@ use super::*;
 /// 窗口边界观察注册后经去抖按机器写入工作区库。
 #[gpui::test]
 fn window_geometry_persists_active_machine_bounds(cx: &mut TestAppContext) {
-    let temp = tempfile::tempdir().unwrap();
-    let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
+    let (_temp, paths) = temp_paths();
     let (events, _events_rx) = std::sync::mpsc::sync_channel(64);
     let runtime = WorkspaceWriterRuntime::start_at(&paths, events).unwrap();
     let persistence =
@@ -57,8 +56,7 @@ fn window_geometry_persists_active_machine_bounds(cx: &mut TestAppContext) {
 /// 去抖任务在 AppRoot 销毁后不残留写入。
 #[gpui::test]
 fn window_geometry_task_stops_with_the_root(cx: &mut TestAppContext) {
-    let temp = tempfile::tempdir().unwrap();
-    let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
+    let (_temp, paths) = temp_paths();
     let (events, _events_rx) = std::sync::mpsc::sync_channel(64);
     let runtime = WorkspaceWriterRuntime::start_at(&paths, events).unwrap();
     let persistence =

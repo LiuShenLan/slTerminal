@@ -150,8 +150,8 @@ fn group_id(text: &str) -> PanelGroupId {
     PanelGroupId::from_str(text).unwrap()
 }
 
-fn path(text: &str) -> CanonicalPath {
-    CanonicalPath::new(text).unwrap()
+fn path(text: impl AsRef<std::path::Path>) -> CanonicalPath {
+    CanonicalPath::new(text.as_ref().to_path_buf()).unwrap()
 }
 
 fn terminal_spec(project: &str, group: &str, terminal: &str) -> NewTerminalSpec {
@@ -375,12 +375,46 @@ fn open_root_with_persistence_and_size(
     open_root_with_persistence_and_size_configured(cx, persistence, window_size, None, |_| {})
 }
 
+struct RootTestPorts {
+    windows: Arc<dyn crate::platform::windows_integration::WindowsIntegration>,
+    project_paths: Arc<dyn crate::platform::project_paths::ProjectPathResolver>,
+    mark_agent_files_config_loaded: bool,
+}
+
 fn open_root_with_persistence_and_size_configured(
     cx: &mut TestAppContext,
     persistence: AppRootPersistence,
     window_size: Option<gpui::Size<gpui::Pixels>>,
     global_close: Option<GlobalCloseClient>,
     configure: impl FnOnce(&mut LauncherState),
+) -> (
+    Entity<AppRoot>,
+    VisualTestContext,
+    Rc<RefCell<LauncherState>>,
+) {
+    open_root_configured(
+        cx,
+        persistence,
+        window_size,
+        global_close,
+        configure,
+        RootTestPorts {
+            windows: Arc::new(
+                crate::platform::windows_integration::FakeWindowsIntegration::default(),
+            ),
+            project_paths: Arc::new(TestProjectPaths),
+            mark_agent_files_config_loaded: true,
+        },
+    )
+}
+
+fn open_root_configured(
+    cx: &mut TestAppContext,
+    persistence: AppRootPersistence,
+    window_size: Option<gpui::Size<gpui::Pixels>>,
+    global_close: Option<GlobalCloseClient>,
+    configure: impl FnOnce(&mut LauncherState),
+    ports: RootTestPorts,
 ) -> (
     Entity<AppRoot>,
     VisualTestContext,
@@ -420,9 +454,7 @@ fn open_root_with_persistence_and_size_configured(
                 persistence,
                 global_close,
                 AppRootPorts {
-                    windows: std::sync::Arc::new(
-                        crate::platform::windows_integration::FakeWindowsIntegration::default(),
-                    ),
+                    windows: ports.windows,
                     hooks_exit: None,
                 },
                 slterm_settings::RawSettings::default(),
@@ -430,8 +462,10 @@ fn open_root_with_persistence_and_size_configured(
             );
             // 测试根默认禁用真实 Agent 目录与设置加载；专用用例显式注入临时根。
             root.replace_agent_global_dirs_for_test(Vec::new());
-            root.mark_agent_files_config_loaded_for_test();
-            root.project_paths = Arc::new(TestProjectPaths);
+            if ports.mark_agent_files_config_loaded {
+                root.mark_agent_files_config_loaded_for_test();
+            }
+            root.project_paths = ports.project_paths;
             root
         });
         let close_root = root.downgrade();
@@ -484,12 +518,10 @@ fn add_project(
     root: &Entity<AppRoot>,
     window: &mut VisualTestContext,
     id: &str,
-    root_path: &str,
+    root_path: impl AsRef<std::path::Path>,
 ) -> AddProjectOutcome {
-    let result = window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.add_project(project_id(id), path(root_path), window, cx)
-        })
+    let result = root_update(window, root, |root, window, cx| {
+        root.add_project(project_id(id), path(root_path), window, cx)
     });
     assert!(result.is_ok(), "添加项目失败: {result:?}");
     result.unwrap()
@@ -498,22 +530,18 @@ fn add_project(
 fn open_generated_project(
     root: &Entity<AppRoot>,
     window: &mut VisualTestContext,
-    root_path: &str,
+    root_path: impl AsRef<std::path::Path>,
 ) -> ProjectId {
-    let result = window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.open_project(path(root_path), window, cx)
-        })
+    let result = root_update(window, root, |root, window, cx| {
+        root.open_project(path(root_path), window, cx)
     });
     assert!(result.is_ok(), "打开项目失败: {result:?}");
     result.unwrap()
 }
 
 fn activate_project(root: &Entity<AppRoot>, window: &mut VisualTestContext, id: &str) {
-    let result = window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.activate_project(project_id(id), window, cx)
-        })
+    let result = root_update(window, root, |root, window, cx| {
+        root.activate_project(project_id(id), window, cx)
     });
     assert!(result.is_ok(), "切换项目失败: {result:?}");
 }
@@ -525,41 +553,35 @@ fn new_terminal(
     group: &str,
     terminal: &str,
 ) -> PanelId {
-    let result = window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.new_terminal_with_identity(terminal_spec(project, group, terminal), window, cx)
-        })
+    let result = root_update(window, root, |root, window, cx| {
+        root.new_terminal_with_identity(terminal_spec(project, group, terminal), window, cx)
     });
     assert!(result.is_ok(), "新建终端失败: {result:?}");
     result.unwrap()
 }
 
 fn new_generated_terminal(root: &Entity<AppRoot>, window: &mut VisualTestContext) -> PanelId {
-    let result = window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.new_terminal(path("C:/Program Files/PowerShell/7/pwsh.exe"), window, cx)
-        })
+    let result = root_update(window, root, |root, window, cx| {
+        root.new_terminal(path("C:/Program Files/PowerShell/7/pwsh.exe"), window, cx)
     });
     assert!(result.is_ok(), "生产新建终端失败: {result:?}");
     result.unwrap()
 }
 
 fn split_generated_terminal(root: &Entity<AppRoot>, window: &mut VisualTestContext) -> PanelId {
-    let result = window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.execute_command(
-                CommandId::SplitDown,
-                CommandSource::Application,
-                CommandTarget::Focused,
-                Some(CommandParameters::Split {
-                    ratio: 0.5,
-                    viewport: LogicalSize::new(1200.0, 800.0),
-                    shell: path("C:/Program Files/PowerShell/7/pwsh.exe"),
-                }),
-                window,
-                cx,
-            )
-        })
+    let result = root_update(window, root, |root, window, cx| {
+        root.execute_command(
+            CommandId::SplitDown,
+            CommandSource::Application,
+            CommandTarget::Focused,
+            Some(CommandParameters::Split {
+                ratio: 0.5,
+                viewport: LogicalSize::new(1200.0, 800.0),
+                shell: path("C:/Program Files/PowerShell/7/pwsh.exe"),
+            }),
+            window,
+            cx,
+        )
     });
     assert!(result.is_ok(), "生产拆分终端失败: {result:?}");
     let CommandOutcome::TerminalPanel(panel_id) = result.unwrap() else {
@@ -577,20 +599,18 @@ fn split_terminal_in_direction(
     window: &mut VisualTestContext,
     direction: SplitDirection,
 ) -> PanelId {
-    let result = window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.split_terminal_with_identity(
-                SplitTerminalSpec {
-                    new_terminal: terminal_spec(PROJECT_A, GROUP_A, TERMINAL_B),
-                    new_group_id: group_id(GROUP_B),
-                    direction,
-                    ratio: 0.5,
-                    viewport: LogicalSize::new(1200.0, 800.0),
-                },
-                window,
-                cx,
-            )
-        })
+    let result = root_update(window, root, |root, window, cx| {
+        root.split_terminal_with_identity(
+            SplitTerminalSpec {
+                new_terminal: terminal_spec(PROJECT_A, GROUP_A, TERMINAL_B),
+                new_group_id: group_id(GROUP_B),
+                direction,
+                ratio: 0.5,
+                viewport: LogicalSize::new(1200.0, 800.0),
+            },
+            window,
+            cx,
+        )
     });
     assert!(result.is_ok(), "拆分终端失败: {result:?}");
     result.unwrap()
@@ -673,8 +693,7 @@ fn assert_project_snapshot_saved(
 
 #[gpui::test]
 fn project_recovery_failure_blocks_snapshot_overwrite(cx: &mut TestAppContext) {
-    let temp = tempfile::tempdir().unwrap();
-    let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
+    let (_temp, paths) = temp_paths();
     let mut original = ProjectSnapshot::default();
     original
         .edit_registry(|registry| registry.add_project(project_id(PROJECT_A), path("D:/work/a")))
@@ -722,8 +741,7 @@ fn project_recovery_failure_blocks_snapshot_overwrite(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn terminal_restore_visibility_and_exit_state(cx: &mut TestAppContext) {
-    let temp = tempfile::tempdir().unwrap();
-    let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
+    let (_temp, paths) = temp_paths();
     let snapshot = terminal_recovery_snapshot();
     save_terminal_recovery_snapshot(&paths, &snapshot);
     let writer = WorkspaceWriter::start(paths.clone()).unwrap();
@@ -765,10 +783,8 @@ fn terminal_restore_visibility_and_exit_state(cx: &mut TestAppContext) {
         window.debug_bounds(terminal_selector(TERMINAL_C)).is_some(),
         "Exited 恢复面板必须实际可绘制"
     );
-    let activation = window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.activate_terminal(terminal_id(TERMINAL_A), window, cx)
-        })
+    let activation = root_update(&mut window, &root, |root, window, cx| {
+        root.activate_terminal(terminal_id(TERMINAL_A), window, cx)
     });
     assert!(
         activation.is_ok(),
@@ -796,18 +812,15 @@ fn terminal_restore_visibility_and_exit_state(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn modal_project_activation_does_not_launch_hidden_terminal(cx: &mut TestAppContext) {
-    let temp = tempfile::tempdir().unwrap();
-    let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
+    let (_temp, paths) = temp_paths();
     save_terminal_recovery_snapshot(&paths, &terminal_recovery_snapshot());
     let persistence = AppRootPersistence::load(&paths, None);
     let (root, mut window, state) = open_root_with_persistence(cx, persistence);
     open_side_menu_for_test(&mut window);
     let attempts = state.borrow().attempts;
 
-    let result = window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.activate_project(project_id(PROJECT_B), window, cx)
-        })
+    let result = root_update(&mut window, &root, |root, window, cx| {
+        root.activate_project(project_id(PROJECT_B), window, cx)
     });
 
     assert!(matches!(
@@ -826,18 +839,15 @@ fn modal_project_activation_does_not_launch_hidden_terminal(cx: &mut TestAppCont
 
 #[gpui::test]
 fn modal_duplicate_project_open_does_not_launch_hidden_terminal(cx: &mut TestAppContext) {
-    let temp = tempfile::tempdir().unwrap();
-    let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
+    let (_temp, paths) = temp_paths();
     save_terminal_recovery_snapshot(&paths, &terminal_recovery_snapshot());
     let persistence = AppRootPersistence::load(&paths, None);
     let (root, mut window, state) = open_root_with_persistence(cx, persistence);
     open_side_menu_for_test(&mut window);
     let attempts = state.borrow().attempts;
 
-    let result = window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.add_project(project_id(PROJECT_B), path("D:/work/b"), window, cx)
-        })
+    let result = root_update(&mut window, &root, |root, window, cx| {
+        root.add_project(project_id(PROJECT_B), path("D:/work/b"), window, cx)
     });
 
     assert!(matches!(
@@ -856,8 +866,7 @@ fn modal_duplicate_project_open_does_not_launch_hidden_terminal(cx: &mut TestApp
 
 #[gpui::test]
 fn terminal_restore_failure_retains_panel_without_duplicate(cx: &mut TestAppContext) {
-    let temp = tempfile::tempdir().unwrap();
-    let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
+    let (_temp, paths) = temp_paths();
     let snapshot = terminal_recovery_snapshot();
     save_terminal_recovery_snapshot(&paths, &snapshot);
     let writer = WorkspaceWriter::start(paths.clone()).unwrap();
@@ -878,19 +887,17 @@ fn terminal_restore_failure_retains_panel_without_duplicate(cx: &mut TestAppCont
         assert!(failed.read(cx).worker_is_retired());
         assert!(failed.read(cx).has_error(), "恢复失败必须保留错误状态");
     });
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.activate_terminal(terminal_id(TERMINAL_A), window, cx)
-                .unwrap();
-        });
+    root_update(&mut window, &root, |root, window, cx| {
+        root.activate_terminal(terminal_id(TERMINAL_A), window, cx)
+            .unwrap();
     });
     draw_frame(&mut window);
     assert!(
         window.debug_bounds("slterm-terminal-error").is_some(),
         "恢复错误区域必须实际呈现"
     );
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| root.restore_active_project(window, cx));
+    root_update(&mut window, &root, |root, window, cx| {
+        root.restore_active_project(window, cx)
     });
     assert_eq!(state.borrow().attempts, 1, "失败面板不得被重复恢复");
     let expected = root.read_with(cx, |root, _| root.snapshot().clone());
@@ -931,21 +938,19 @@ fn modal_terminal_command_is_rejected_without_side_effects(cx: &mut TestAppConte
     add_project(&root, &mut window, PROJECT_A, "D:/work/a");
     open_side_menu_for_test(&mut window);
 
-    let result = window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.execute_command(
-                CommandId::NewTerminal,
-                CommandSource::Keyboard,
-                CommandTarget::Focused,
-                Some(CommandParameters::NewTerminal {
-                    shell: path("C:/Program Files/PowerShell/7/pwsh.exe"),
-                    project_root: None,
-                    cwd: None,
-                }),
-                window,
-                cx,
-            )
-        })
+    let result = root_update(&mut window, &root, |root, window, cx| {
+        root.execute_command(
+            CommandId::NewTerminal,
+            CommandSource::Keyboard,
+            CommandTarget::Focused,
+            Some(CommandParameters::NewTerminal {
+                shell: path("C:/Program Files/PowerShell/7/pwsh.exe"),
+                project_root: None,
+                cwd: None,
+            }),
+            window,
+            cx,
+        )
     });
 
     assert!(matches!(
@@ -962,17 +967,15 @@ fn modal_terminal_command_is_rejected_without_side_effects(cx: &mut TestAppConte
 fn sidebar_command_request_does_not_require_active_project(cx: &mut TestAppContext) {
     let (root, mut window, _) = open_root(cx);
 
-    let result = window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.execute_command(
-                CommandId::ActivateExplorerView,
-                CommandSource::Pointer,
-                CommandTarget::SideView(SideViewId::Explorer),
-                None,
-                window,
-                cx,
-            )
-        })
+    let result = root_update(&mut window, &root, |root, window, cx| {
+        root.execute_command(
+            CommandId::ActivateExplorerView,
+            CommandSource::Pointer,
+            CommandTarget::SideView(SideViewId::Explorer),
+            None,
+            window,
+            cx,
+        )
     });
 
     assert!(matches!(result, Ok(CommandOutcome::Completed)));
@@ -991,33 +994,29 @@ fn terminal_command_requests_share_execution_path(cx: &mut TestAppContext) {
     let (root, mut window, state) = open_root(cx);
     add_project(&root, &mut window, PROJECT_A, "D:/work/a");
 
-    let missing_new = window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.execute_command(
-                CommandId::NewTerminal,
-                CommandSource::Application,
-                CommandTarget::Focused,
-                None,
-                window,
-                cx,
-            )
-        })
+    let missing_new = root_update(&mut window, &root, |root, window, cx| {
+        root.execute_command(
+            CommandId::NewTerminal,
+            CommandSource::Application,
+            CommandTarget::Focused,
+            None,
+            window,
+            cx,
+        )
     });
     assert!(matches!(
         missing_new,
         Err(AppRootError::UnexpectedParameters)
     ));
-    let missing_split = window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.execute_command(
-                CommandId::SplitRight,
-                CommandSource::Keyboard,
-                CommandTarget::Focused,
-                None,
-                window,
-                cx,
-            )
-        })
+    let missing_split = root_update(&mut window, &root, |root, window, cx| {
+        root.execute_command(
+            CommandId::SplitRight,
+            CommandSource::Keyboard,
+            CommandTarget::Focused,
+            None,
+            window,
+            cx,
+        )
     });
     assert!(matches!(
         missing_split,
@@ -1025,41 +1024,37 @@ fn terminal_command_requests_share_execution_path(cx: &mut TestAppContext) {
     ));
     assert_eq!(state.borrow().attempts, 0);
 
-    let created = window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.execute_command(
-                CommandId::NewTerminal,
-                CommandSource::Application,
-                CommandTarget::Focused,
-                Some(CommandParameters::NewTerminal {
-                    shell: path("C:/Program Files/PowerShell/7/pwsh.exe"),
-                    project_root: None,
-                    cwd: None,
-                }),
-                window,
-                cx,
-            )
-        })
+    let created = root_update(&mut window, &root, |root, window, cx| {
+        root.execute_command(
+            CommandId::NewTerminal,
+            CommandSource::Application,
+            CommandTarget::Focused,
+            Some(CommandParameters::NewTerminal {
+                shell: path("C:/Program Files/PowerShell/7/pwsh.exe"),
+                project_root: None,
+                cwd: None,
+            }),
+            window,
+            cx,
+        )
     });
     assert!(matches!(&created, Ok(CommandOutcome::TerminalPanel(_))));
     let created = created.unwrap();
     assert!(matches!(created, CommandOutcome::TerminalPanel(_)));
-    let split = window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.execute_command(
-                CommandId::SplitRight,
-                CommandSource::Keyboard,
-                CommandTarget::Focused,
-                Some(CommandParameters::Split {
-                    ratio: 0.25,
-                    viewport: LogicalSize::new(1200.0, 800.0),
-                    shell: path("C:/Program Files/PowerShell/7/pwsh.exe"),
-                }),
-                window,
-                cx,
-            )
-            .unwrap()
-        })
+    let split = root_update(&mut window, &root, |root, window, cx| {
+        root.execute_command(
+            CommandId::SplitRight,
+            CommandSource::Keyboard,
+            CommandTarget::Focused,
+            Some(CommandParameters::Split {
+                ratio: 0.25,
+                viewport: LogicalSize::new(1200.0, 800.0),
+                shell: path("C:/Program Files/PowerShell/7/pwsh.exe"),
+            }),
+            window,
+            cx,
+        )
+        .unwrap()
     });
     let CommandOutcome::TerminalPanel(split_panel) = split else {
         panic!("拆分命令必须返回面板身份");
@@ -1086,18 +1081,16 @@ fn terminal_command_requests_share_execution_path(cx: &mut TestAppContext) {
         }
     });
 
-    let closed = window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.execute_command(
-                CommandId::CloseActiveTerminal,
-                CommandSource::Keyboard,
-                CommandTarget::Focused,
-                None,
-                window,
-                cx,
-            )
-            .unwrap()
-        })
+    let closed = root_update(&mut window, &root, |root, window, cx| {
+        root.execute_command(
+            CommandId::CloseActiveTerminal,
+            CommandSource::Keyboard,
+            CommandTarget::Focused,
+            None,
+            window,
+            cx,
+        )
+        .unwrap()
     });
     let CommandOutcome::TerminalClosed(record) = closed else {
         panic!("关闭命令必须返回逻辑终端记录");
@@ -1129,8 +1122,7 @@ fn adding_project_does_not_create_terminal(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn project_snapshot_mutations_persist_through_workspace_writer(cx: &mut TestAppContext) {
-    let temp = tempfile::tempdir().unwrap();
-    let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
+    let (_temp, paths) = temp_paths();
     let mut store = WorkspaceDatabase::open(&paths).unwrap();
     store
         .begin_run(
@@ -1153,11 +1145,9 @@ fn project_snapshot_mutations_persist_through_workspace_writer(cx: &mut TestAppC
     assert_project_snapshot_saved(&root, cx, &writer, &paths);
     split_terminal(&root, &mut window);
     assert_project_snapshot_saved(&root, cx, &writer, &paths);
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.activate_terminal(terminal_id(TERMINAL_A), window, cx)
-                .unwrap();
-        });
+    root_update(&mut window, &root, |root, window, cx| {
+        root.activate_terminal(terminal_id(TERMINAL_A), window, cx)
+            .unwrap();
     });
     assert_project_snapshot_saved(&root, cx, &writer, &paths);
     window.update(|_, cx| {
@@ -1170,11 +1160,9 @@ fn project_snapshot_mutations_persist_through_workspace_writer(cx: &mut TestAppC
     });
     window.run_until_parked();
     assert_project_snapshot_saved(&root, cx, &writer, &paths);
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.close_terminal(terminal_id(TERMINAL_B), window, cx)
-                .unwrap();
-        });
+    root_update(&mut window, &root, |root, window, cx| {
+        root.close_terminal(terminal_id(TERMINAL_B), window, cx)
+            .unwrap();
     });
     window.run_until_parked();
     assert_project_snapshot_saved(&root, cx, &writer, &paths);
@@ -1186,8 +1174,7 @@ fn project_snapshot_mutations_persist_through_workspace_writer(cx: &mut TestAppC
 
 #[gpui::test]
 fn rejected_project_snapshot_is_submitted_when_app_root_drops(cx: &mut TestAppContext) {
-    let temp = tempfile::tempdir().unwrap();
-    let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
+    let (_temp, paths) = temp_paths();
     let mut observer = WorkspaceDatabase::open(&paths).unwrap();
     let writer = WorkspaceWriter::start(paths.clone()).unwrap();
     let client = writer.client();
@@ -1227,8 +1214,7 @@ fn rejected_project_snapshot_is_submitted_when_app_root_drops(cx: &mut TestAppCo
 
 #[gpui::test]
 fn accepted_project_snapshot_supersedes_rejected_final_state(cx: &mut TestAppContext) {
-    let temp = tempfile::tempdir().unwrap();
-    let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
+    let (_temp, paths) = temp_paths();
     let mut observer = WorkspaceDatabase::open(&paths).unwrap();
     let writer = WorkspaceWriter::start(paths.clone()).unwrap();
     let client = writer.client();
@@ -1284,14 +1270,8 @@ fn failed_launch_keeps_snapshot_and_instances_unchanged(cx: &mut TestAppContext)
     let before = root.read_with(cx, |root, _| root.snapshot().clone());
     state.borrow_mut().fail_next = true;
 
-    let result = window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.new_terminal_with_identity(
-                terminal_spec(PROJECT_A, GROUP_A, TERMINAL_A),
-                window,
-                cx,
-            )
-        })
+    let result = root_update(&mut window, &root, |root, window, cx| {
+        root.new_terminal_with_identity(terminal_spec(PROJECT_A, GROUP_A, TERMINAL_A), window, cx)
     });
 
     assert!(matches!(result, Err(AppRootError::Launch(_))));
@@ -1423,10 +1403,8 @@ fn split_and_activate_reuse_existing_terminal_entities(cx: &mut TestAppContext) 
     let second_panel = split_terminal(&root, &mut window);
     assert_ne!(first_panel, second_panel);
 
-    let result = window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.activate_terminal(terminal_id(TERMINAL_A), window, cx)
-        })
+    let result = root_update(&mut window, &root, |root, window, cx| {
+        root.activate_terminal(terminal_id(TERMINAL_A), window, cx)
     });
     assert!(result.is_ok(), "激活终端失败: {result:?}");
 
@@ -1595,10 +1573,8 @@ fn split_terminal_generates_uuid_v7_and_uses_focused_group(cx: &mut TestAppConte
 fn production_commands_reject_missing_active_project_or_focused_group(cx: &mut TestAppContext) {
     let (root, mut window, state) = open_root(cx);
 
-    let without_project = window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.new_terminal(path("C:/Program Files/PowerShell/7/pwsh.exe"), window, cx)
-        })
+    let without_project = root_update(&mut window, &root, |root, window, cx| {
+        root.new_terminal(path("C:/Program Files/PowerShell/7/pwsh.exe"), window, cx)
     });
     assert!(matches!(
         without_project,
@@ -1606,34 +1582,30 @@ fn production_commands_reject_missing_active_project_or_focused_group(cx: &mut T
     ));
 
     open_generated_project(&root, &mut window, "D:/work/generated");
-    let without_group = window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.execute_command(
-                CommandId::SplitRight,
-                CommandSource::Application,
-                CommandTarget::Focused,
-                Some(CommandParameters::Split {
-                    ratio: 0.5,
-                    viewport: LogicalSize::new(1200.0, 800.0),
-                    shell: path("C:/Program Files/PowerShell/7/pwsh.exe"),
-                }),
-                window,
-                cx,
-            )
-        })
+    let without_group = root_update(&mut window, &root, |root, window, cx| {
+        root.execute_command(
+            CommandId::SplitRight,
+            CommandSource::Application,
+            CommandTarget::Focused,
+            Some(CommandParameters::Split {
+                ratio: 0.5,
+                viewport: LogicalSize::new(1200.0, 800.0),
+                shell: path("C:/Program Files/PowerShell/7/pwsh.exe"),
+            }),
+            window,
+            cx,
+        )
     });
     assert!(matches!(without_group, Err(AppRootError::MissingPanel)));
-    let without_focus = window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.execute_command(
-                CommandId::CloseActiveTerminal,
-                CommandSource::Application,
-                CommandTarget::Focused,
-                None,
-                window,
-                cx,
-            )
-        })
+    let without_focus = root_update(&mut window, &root, |root, window, cx| {
+        root.execute_command(
+            CommandId::CloseActiveTerminal,
+            CommandSource::Application,
+            CommandTarget::Focused,
+            None,
+            window,
+            cx,
+        )
     });
     assert!(matches!(without_focus, Err(AppRootError::MissingPanel)));
     assert_eq!(state.borrow().attempts, 0);
@@ -1657,10 +1629,8 @@ fn open_project_duplicate_root_returns_existing_identity(cx: &mut TestAppContext
 fn initial_project_startup_opens_one_terminal(cx: &mut TestAppContext) {
     let (root, mut window, state) = open_root(cx);
 
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.open_initial_project(path("D:/work/initial"), window, cx)
-        })
+    root_update(&mut window, &root, |root, window, cx| {
+        root.open_initial_project(path("D:/work/initial"), window, cx)
     });
 
     window.run_until_parked();
@@ -1688,14 +1658,12 @@ fn notification_focus_activates_the_owning_project_and_panel(cx: &mut TestAppCon
     add_project(&root, &mut window, PROJECT_B, "D:/work/b");
     new_terminal(&root, &mut window, PROJECT_B, GROUP_B, TERMINAL_B);
 
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.handle_shell_event(
-                SltermShellEvent::NotificationFocus(Some(PaneId(first.sequence()))),
-                window,
-                cx,
-            )
-        })
+    root_update(&mut window, &root, |root, window, cx| {
+        root.handle_shell_event(
+            SltermShellEvent::NotificationFocus(Some(PaneId(first.sequence()))),
+            window,
+            cx,
+        )
     });
 
     root.read_with(cx, |root, cx| {
@@ -1712,14 +1680,12 @@ fn notification_focus_activates_the_owning_project_and_panel(cx: &mut TestAppCon
 fn open_directories_shell_event_opens_projects_without_terminals(cx: &mut TestAppContext) {
     let (root, mut window, state) = open_root(cx);
 
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.handle_shell_event(
-                SltermShellEvent::OpenDirectories(vec!["D:/work/external".to_owned()]),
-                window,
-                cx,
-            )
-        })
+    root_update(&mut window, &root, |root, window, cx| {
+        root.handle_shell_event(
+            SltermShellEvent::OpenDirectories(vec!["D:/work/external".to_owned()]),
+            window,
+            cx,
+        )
     });
 
     window.run_until_parked();
@@ -1734,10 +1700,8 @@ fn open_directories_shell_event_opens_projects_without_terminals(cx: &mut TestAp
 fn shell_event_pump_dispatches_queued_events_to_app_root(cx: &mut TestAppContext) {
     let (root, mut window, state) = open_root(cx);
     let (sender, receiver) = std::sync::mpsc::sync_channel(64);
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.start_shell_event_pump(receiver, window.window_handle(), cx)
-        })
+    root_update(&mut window, &root, |root, window, cx| {
+        root.start_shell_event_pump(receiver, window.window_handle(), cx)
     });
 
     let _ = sender.send(SltermShellEvent::OpenDirectories(vec![
@@ -1894,10 +1858,8 @@ fn active_group_renders_only_its_active_terminal(cx: &mut TestAppContext) {
     assert!(window.debug_bounds(terminal_selector(TERMINAL_A)).is_none());
     assert!(window.debug_bounds(terminal_selector(TERMINAL_B)).is_some());
 
-    let activated = window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.activate_terminal(terminal_id(TERMINAL_A), window, cx)
-        })
+    let activated = root_update(&mut window, &root, |root, window, cx| {
+        root.activate_terminal(terminal_id(TERMINAL_A), window, cx)
     });
     assert!(activated.is_ok(), "激活组内终端失败: {activated:?}");
     draw_frame(&mut window);

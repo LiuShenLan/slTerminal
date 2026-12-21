@@ -1,58 +1,17 @@
 //! 运行中终端关闭确认：运行态聚合、取消零副作用与共用关闭链。
 
 use super::close::flush_when_ready;
+use super::close_invariants::mark_agent_working;
 use super::*;
-use crate::gpui_terminal::view::TerminalViewEvent;
-use slterm_terminal::event::Event as TermEvent;
 use std::rc::Rc;
-
-fn terminal_view(project: &str, terminal: &str) -> ViewKey {
-    ViewKey::Terminal {
-        project_id: project_id(project),
-        terminal_id: terminal_id(terminal),
-    }
-}
-
-fn mark_agent_working(
-    root: &Entity<AppRoot>,
-    window: &mut VisualTestContext,
-    cx: &TestAppContext,
-    project: &str,
-    terminal: &str,
-) {
-    let (panel, _, _) = panel_entity(root, cx, project, terminal);
-    let entity = root.read_with(cx, |root, cx| {
-        root.terminal_panel(project_id(project), terminal_id(terminal), cx)
-            .unwrap()
-            .1
-    });
-    window.update(|_, cx| {
-        entity.update(cx, |view, cx| {
-            view.feed_event_for_test(TermEvent::Title("work-a".to_owned()), cx);
-            view.feed_event_for_test(TermEvent::Title("Claude Code".to_owned()), cx);
-        });
-    });
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            // 进程树确认的 Agent 身份是命令开始视为工作的前提；标题不建立身份。
-            root.agents.observe_process_identity(
-                crate::gpui_terminal::PaneId(panel.sequence()),
-                Some("claude"),
-            );
-            root.on_terminal_event(panel, &TerminalViewEvent::CommandStarted, window, cx);
-        });
-    });
-}
 
 fn close_view(
     root: &Entity<AppRoot>,
     window: &mut VisualTestContext,
     view: ViewKey,
 ) -> Result<(), AppRootError> {
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.close_view_from_request(view.clone(), BTreeMap::new(), false, window, cx)
-        })
+    root_update(window, root, |root, window, cx| {
+        root.close_view_from_request(view.clone(), BTreeMap::new(), false, window, cx)
     })
 }
 
@@ -96,12 +55,10 @@ fn running_agent_close_asks_for_confirmation_before_touching_the_pty(cx: &mut Te
         "确认面必须列出终端标题与运行态"
     );
 
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.cancel_terminal_close_confirm(window, cx)
-        })
-        .unwrap();
-    });
+    root_update(&mut window, &root, |root, window, cx| {
+        root.cancel_terminal_close_confirm(window, cx)
+    })
+    .unwrap();
     root.read_with(cx, |root, cx| {
         assert!(root.terminal_close_confirm.is_none());
         assert_eq!(root.panel_count(project_id(PROJECT_A), cx), 1);
@@ -116,12 +73,10 @@ fn running_agent_close_asks_for_confirmation_before_touching_the_pty(cx: &mut Te
     );
 
     assert!(close_view(&root, &mut window, terminal_view(PROJECT_A, TERMINAL_A)).is_ok());
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.accept_terminal_close_confirm(window, cx)
-        })
-        .unwrap();
-    });
+    root_update(&mut window, &root, |root, window, cx| {
+        root.accept_terminal_close_confirm(window, cx)
+    })
+    .unwrap();
     window.run_until_parked();
     assert!(
         matches!(
@@ -182,12 +137,10 @@ fn live_child_processes_ask_for_confirmation_but_idle_shells_close_directly(
         state.borrow().sessions[&first.sequence()].try_recv(),
         Err(TryRecvError::Empty)
     ));
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.accept_terminal_close_confirm(window, cx)
-        })
-        .unwrap();
-    });
+    root_update(&mut window, &root, |root, window, cx| {
+        root.accept_terminal_close_confirm(window, cx)
+    })
+    .unwrap();
     window.run_until_parked();
     assert!(matches!(
         state.borrow().sessions[&first.sequence()].try_recv(),
@@ -206,20 +159,18 @@ fn batch_close_aggregates_all_running_members_into_one_confirmation(cx: &mut Tes
     });
 
     let close_all = |root: &Entity<AppRoot>, window: &mut VisualTestContext| {
-        window.update(|window, cx| {
-            root.update(cx, |root, cx| {
-                root.execute_command(
-                    CommandId::CloseAllViews,
-                    CommandSource::Menu,
-                    CommandTarget::Focused,
-                    Some(CommandParameters::CloseGroup {
-                        group_id: group_id(GROUP_A),
-                        document_decisions: BTreeMap::new(),
-                    }),
-                    window,
-                    cx,
-                )
-            })
+        root_update(window, root, |root, window, cx| {
+            root.execute_command(
+                CommandId::CloseAllViews,
+                CommandSource::Menu,
+                CommandTarget::Focused,
+                Some(CommandParameters::CloseGroup {
+                    group_id: group_id(GROUP_A),
+                    document_decisions: BTreeMap::new(),
+                }),
+                window,
+                cx,
+            )
         })
     };
 
@@ -239,23 +190,19 @@ fn batch_close_aggregates_all_running_members_into_one_confirmation(cx: &mut Tes
         ));
     }
 
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.cancel_terminal_close_confirm(window, cx)
-        })
-        .unwrap();
-    });
+    root_update(&mut window, &root, |root, window, cx| {
+        root.cancel_terminal_close_confirm(window, cx)
+    })
+    .unwrap();
     root.read_with(cx, |root, cx| {
         assert_eq!(root.panel_count(project_id(PROJECT_A), cx), 2);
     });
 
     assert!(close_all(&root, &mut window).is_ok());
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.accept_terminal_close_confirm(window, cx)
-        })
-        .unwrap();
-    });
+    root_update(&mut window, &root, |root, window, cx| {
+        root.accept_terminal_close_confirm(window, cx)
+    })
+    .unwrap();
     window.run_until_parked();
     for panel in [&first, &second] {
         assert!(matches!(
@@ -277,17 +224,15 @@ fn focused_close_command_asks_for_confirmation_without_changing_command_semantic
     let panel = new_terminal(&root, &mut window, PROJECT_A, GROUP_A, TERMINAL_A);
     mark_agent_working(&root, &mut window, cx, PROJECT_A, TERMINAL_A);
 
-    let outcome = window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.execute_command(
-                CommandId::CloseActiveTerminal,
-                CommandSource::Keyboard,
-                CommandTarget::Focused,
-                None,
-                window,
-                cx,
-            )
-        })
+    let outcome = root_update(&mut window, &root, |root, window, cx| {
+        root.execute_command(
+            CommandId::CloseActiveTerminal,
+            CommandSource::Keyboard,
+            CommandTarget::Focused,
+            None,
+            window,
+            cx,
+        )
     });
     assert!(matches!(outcome, Ok(CommandOutcome::Completed)));
     root.read_with(cx, |root, _| {
@@ -297,12 +242,10 @@ fn focused_close_command_asks_for_confirmation_without_changing_command_semantic
         state.borrow().sessions[&panel.sequence()].try_recv(),
         Err(TryRecvError::Empty)
     ));
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.accept_terminal_close_confirm(window, cx)
-        })
-        .unwrap();
-    });
+    root_update(&mut window, &root, |root, window, cx| {
+        root.accept_terminal_close_confirm(window, cx)
+    })
+    .unwrap();
     window.run_until_parked();
     assert!(matches!(
         state.borrow().sessions[&panel.sequence()].try_recv(),
@@ -314,31 +257,22 @@ fn focused_close_command_asks_for_confirmation_without_changing_command_semantic
 fn project_removal_aggregates_running_members_after_the_removal_confirmation(
     cx: &mut TestAppContext,
 ) {
-    let temp = tempfile::tempdir().unwrap();
-    let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
-    let (events, _event_rx) = std::sync::mpsc::sync_channel(64);
-    let runtime = WorkspaceWriterRuntime::start_at(&paths, events).unwrap();
-    let persistence =
-        AppRootPersistence::load_with_previous_run(&paths, Some(runtime.client()), None);
-    let (root, mut window, state) = open_root_with_persistence(cx, persistence);
+    let (temp, paths) = temp_paths();
+    let (root, mut window, state, runtime) = load_persistent_root(cx, &paths);
     let project_dir = temp.path().join("running-project");
     std::fs::create_dir(&project_dir).unwrap();
-    add_project(&root, &mut window, PROJECT_A, project_dir.to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_A, &project_dir);
     let panel = new_terminal(&root, &mut window, PROJECT_A, GROUP_A, TERMINAL_A);
     root.update(cx, |root, _| {
         root.set_terminal_busy_probe_for_test(Rc::new(|pid| pid == 1));
     });
 
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.remove_project(project_id(PROJECT_A), window, cx)
-        })
-        .unwrap();
-    });
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.accept_nav_remove_confirm(window, cx).unwrap();
-        });
+    root_update(&mut window, &root, |root, window, cx| {
+        root.remove_project(project_id(PROJECT_A), window, cx)
+    })
+    .unwrap();
+    root_update(&mut window, &root, |root, window, cx| {
+        root.accept_nav_remove_confirm(window, cx).unwrap();
     });
     root.read_with(cx, |root, _| {
         let confirm = root
@@ -351,12 +285,10 @@ fn project_removal_aggregates_running_members_after_the_removal_confirmation(
         state.borrow().sessions[&panel.sequence()].try_recv(),
         Err(TryRecvError::Empty)
     ));
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.cancel_terminal_close_confirm(window, cx)
-        })
-        .unwrap();
-    });
+    root_update(&mut window, &root, |root, window, cx| {
+        root.cancel_terminal_close_confirm(window, cx)
+    })
+    .unwrap();
     root.read_with(cx, |root, _| {
         assert!(
             root.snapshot()
@@ -367,23 +299,17 @@ fn project_removal_aggregates_running_members_after_the_removal_confirmation(
         );
     });
 
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.remove_project(project_id(PROJECT_A), window, cx)
-        })
-        .unwrap();
+    root_update(&mut window, &root, |root, window, cx| {
+        root.remove_project(project_id(PROJECT_A), window, cx)
+    })
+    .unwrap();
+    root_update(&mut window, &root, |root, window, cx| {
+        root.accept_nav_remove_confirm(window, cx).unwrap();
     });
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.accept_nav_remove_confirm(window, cx).unwrap();
-        });
-    });
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.accept_terminal_close_confirm(window, cx)
-        })
-        .unwrap();
-    });
+    root_update(&mut window, &root, |root, window, cx| {
+        root.accept_terminal_close_confirm(window, cx)
+    })
+    .unwrap();
     flush_when_ready(&runtime.client());
     window.run_until_parked();
     assert!(matches!(

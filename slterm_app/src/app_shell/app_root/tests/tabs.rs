@@ -319,14 +319,10 @@ fn narrow_tab_bar_scrolls_horizontally_without_losing_views(cx: &mut TestAppCont
 fn tab_title_follows_osc_and_sanitizes_untrusted_text(cx: &mut TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
     let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, temp.path().to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_A, temp.path());
     new_terminal(&root, &mut window, PROJECT_A, GROUP_A, TERMINAL_A);
     draw_frame(&mut window);
-    let terminal = root.read_with(cx, |root, cx| {
-        root.terminal_panel(project_id(PROJECT_A), terminal_id(TERMINAL_A), cx)
-            .unwrap()
-            .1
-    });
+    let terminal = terminal_entity(&root, cx, PROJECT_A, TERMINAL_A);
     let view = ViewKey::Terminal {
         project_id: project_id(PROJECT_A),
         terminal_id: terminal_id(TERMINAL_A),
@@ -367,15 +363,11 @@ fn tab_title_follows_osc_and_sanitizes_untrusted_text(cx: &mut TestAppContext) {
 fn tab_titles_use_human_labels(cx: &mut TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
     let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, temp.path().to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_A, temp.path());
     let panel = new_terminal(&root, &mut window, PROJECT_A, GROUP_A, TERMINAL_A);
     draw_frame(&mut window);
     // 清空运行视图标题，验证无 CLI/OSC 标题时的默认标题回退。
-    let terminal = root.read_with(cx, |root, cx| {
-        root.terminal_panel(project_id(PROJECT_A), terminal_id(TERMINAL_A), cx)
-            .unwrap()
-            .1
-    });
+    let terminal = terminal_entity(&root, cx, PROJECT_A, TERMINAL_A);
     window.update(|_, cx| {
         terminal.update(cx, |view, _| view.title.clear());
     });
@@ -465,15 +457,11 @@ fn tab_titles_use_human_labels(cx: &mut TestAppContext) {
 fn duplicate_terminal_tabs_keep_default_label_without_numbering(cx: &mut TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
     let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, temp.path().to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_A, temp.path());
     new_terminal(&root, &mut window, PROJECT_A, GROUP_A, TERMINAL_A);
     new_terminal(&root, &mut window, PROJECT_A, GROUP_A, TERMINAL_B);
     for terminal_key in [TERMINAL_A, TERMINAL_B] {
-        let terminal = root.read_with(cx, |root, cx| {
-            root.terminal_panel(project_id(PROJECT_A), terminal_id(terminal_key), cx)
-                .unwrap()
-                .1
-        });
+        let terminal = terminal_entity(&root, cx, PROJECT_A, terminal_key);
         window.update(|_, cx| {
             terminal.update(cx, |view, _| view.title.clear());
         });

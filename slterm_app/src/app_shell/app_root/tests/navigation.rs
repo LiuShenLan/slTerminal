@@ -3,15 +3,6 @@
 use super::super::{FocusNextPanel, FocusPreviousPanel};
 use super::*;
 
-fn panel_view(root: &Entity<AppRoot>, cx: &TestAppContext, panel_id: PanelId) -> ViewKey {
-    root.read_with(cx, |root, cx| {
-        let project_id = root.snapshot().registry().active().unwrap();
-        root.projects[&project_id].read(cx).panels[&panel_id]
-            .view_key
-            .clone()
-    })
-}
-
 fn terminal_for_panel(
     root: &Entity<AppRoot>,
     cx: &TestAppContext,

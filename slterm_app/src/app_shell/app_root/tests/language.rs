@@ -11,7 +11,7 @@ fn i18n_switch_preserves_workspace(cx: &mut TestAppContext) {
     let source = temp.path().join("note.txt");
     std::fs::write(&source, "old").unwrap();
     let (root, mut window, _state) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, temp.path().to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_A, temp.path());
     let _panel = new_terminal(&root, &mut window, PROJECT_A, GROUP_A, TERMINAL_A);
     super::documents::open_document(
         &root,
@@ -34,11 +34,7 @@ fn i18n_switch_preserves_workspace(cx: &mut TestAppContext) {
             })
             .unwrap()
     });
-    window.update(|window, cx| {
-        editor.update(cx, |view, cx| {
-            gpui::EntityInputHandler::replace_text_in_range(view, None, "local ", window, cx);
-        });
-    });
+    insert_editor_text(&editor, &mut window, "local ");
 
     let before = root.read_with(cx, |root, cx| {
         (

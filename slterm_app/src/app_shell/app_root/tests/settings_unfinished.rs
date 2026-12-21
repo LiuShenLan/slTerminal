@@ -25,13 +25,8 @@ fn scroll_application_to_bottom(window: &mut VisualTestContext) {
 
 #[gpui::test]
 fn settings_unfinished_lists_failed_project_close_and_retry_clears_it(cx: &mut TestAppContext) {
-    let temp = tempfile::tempdir().unwrap();
-    let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
-    let (events, _event_rx) = std::sync::mpsc::sync_channel(64);
-    let runtime = WorkspaceWriterRuntime::start_at(&paths, events).unwrap();
-    let persistence =
-        AppRootPersistence::load_with_previous_run(&paths, Some(runtime.client()), None);
-    let (root, mut window, _state) = open_root_with_persistence(cx, persistence);
+    let (_temp, paths) = temp_paths();
+    let (root, mut window, _state, runtime) = load_persistent_root(cx, &paths);
     add_project(&root, &mut window, PROJECT_A, "D:/work/a");
     add_project(&root, &mut window, PROJECT_B, "D:/work/b");
     new_terminal(&root, &mut window, PROJECT_B, GROUP_B, TERMINAL_B);
@@ -81,8 +76,7 @@ fn settings_unfinished_lists_failed_project_close_and_retry_clears_it(cx: &mut T
 fn settings_unfinished_damaged_side_view_reset_requires_confirmation_and_deletes_record(
     cx: &mut TestAppContext,
 ) {
-    let temp = tempfile::tempdir().unwrap();
-    let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
+    let (_temp, paths) = temp_paths();
     let (events, _event_rx) = std::sync::mpsc::sync_channel(64);
     let runtime = WorkspaceWriterRuntime::start_at(&paths, events).unwrap();
     let registry = super::super::side_view::workspace_view_state_registry();

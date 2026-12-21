@@ -49,8 +49,7 @@ pub(super) fn wait_for_close_status(
 
 #[test]
 fn wait_for_close_status_polls_until_writer_registers_intent() {
-    let temp = tempfile::tempdir().unwrap();
-    let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
+    let (_temp, paths) = temp_paths();
     let (events, _event_rx) = std::sync::mpsc::sync_channel(1);
     let runtime = WorkspaceWriterRuntime::start_at(&paths, events).unwrap();
     let client = runtime.client();
@@ -169,10 +168,8 @@ pub(super) fn tray_quit_until_closed(
     // 负载裕度，非断言/语义放宽：只通过真实重试等待写线程排水，不做外部 flush。
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
     while std::time::Instant::now() < deadline {
-        window.update(|window, cx| {
-            root.update(cx, |root, cx| {
-                root.handle_shell_event(SltermShellEvent::TrayQuit, window, cx)
-            });
+        root_update(window, root, |root, window, cx| {
+            root.handle_shell_event(SltermShellEvent::TrayQuit, window, cx)
         });
         window.run_until_parked();
         if root.read_with(cx, |root, _| root.close_completed) {
@@ -187,10 +184,8 @@ pub(super) fn tray_quit_until_closed(
 fn shell_event_pump_releases_receiver_on_app_root_drop(cx: &mut TestAppContext) {
     let (root, mut window, _) = open_root(cx);
     let (sender, receiver) = std::sync::mpsc::sync_channel(64);
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.start_shell_event_pump(receiver, window.window_handle(), cx)
-        })
+    root_update(&mut window, &root, |root, window, cx| {
+        root.start_shell_event_pump(receiver, window.window_handle(), cx)
     });
     let weak = root.downgrade();
 
@@ -211,13 +206,8 @@ fn shell_event_pump_releases_receiver_on_app_root_drop(cx: &mut TestAppContext) 
 
 #[gpui::test]
 fn close_flush_success_closes_window_and_marks_clean_shutdown(cx: &mut TestAppContext) {
-    let temp = tempfile::tempdir().unwrap();
-    let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
-    let (events, _event_rx) = std::sync::mpsc::sync_channel(64);
-    let runtime = WorkspaceWriterRuntime::start_at(&paths, events).unwrap();
-    let persistence =
-        AppRootPersistence::load_with_previous_run(&paths, Some(runtime.client()), None);
-    let (root, mut window, _) = open_root_with_persistence(cx, persistence);
+    let (_temp, paths) = temp_paths();
+    let (root, mut window, _, runtime) = load_persistent_root(cx, &paths);
     let weak = root.downgrade();
 
     assert!(!window.simulate_close());
@@ -239,13 +229,8 @@ fn close_flush_success_closes_window_and_marks_clean_shutdown(cx: &mut TestAppCo
 /// 修改设置后立即关窗：关闭链必须等设置待写落盘，不得静默丢弃已生效值。
 #[gpui::test]
 fn application_close_flushes_pending_settings_before_completion(cx: &mut TestAppContext) {
-    let temp = tempfile::tempdir().unwrap();
-    let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
-    let (events, _event_rx) = std::sync::mpsc::sync_channel(64);
-    let runtime = WorkspaceWriterRuntime::start_at(&paths, events).unwrap();
-    let persistence =
-        AppRootPersistence::load_with_previous_run(&paths, Some(runtime.client()), None);
-    let (root, mut window, _) = open_root_with_persistence(cx, persistence);
+    let (_temp, paths) = temp_paths();
+    let (root, mut window, _, runtime) = load_persistent_root(cx, &paths);
     root.update(cx, |root, cx| {
         root.apply_settings_field("font_size", slterm_settings::json::Value::Number(20.0), cx);
     });
@@ -292,6 +277,36 @@ pub(super) struct ApplicationMarkdownFixture {
     pub(super) source: std::path::PathBuf,
 }
 
+impl ApplicationMarkdownFixture {
+    pub(super) fn update_root<R>(
+        &mut self,
+        update: impl FnOnce(&mut AppRoot, &mut Window, &mut gpui::Context<'_, AppRoot>) -> R,
+    ) -> R {
+        root_update(&mut self.window, &self.root, update)
+    }
+
+    pub(super) fn edit_source(&mut self, range: Option<std::ops::Range<usize>>, text: &str) {
+        replace_markdown_source(&self.markdown, &mut self.window, range, text);
+    }
+
+    pub(super) fn shutdown(self, cx: &mut TestAppContext) {
+        let ApplicationMarkdownFixture {
+            _temp,
+            paths,
+            runtime,
+            root,
+            window,
+            markdown,
+            document,
+            source,
+        } = self;
+        drop(root);
+        cx.update(|_| {});
+        runtime.shutdown(SingleInstanceCleanup::Succeeded).unwrap();
+        drop((_temp, paths, window, markdown, document, source));
+    }
+}
+
 pub(super) fn application_markdown_fixture(
     cx: &mut TestAppContext,
     autosave: bool,
@@ -302,12 +317,8 @@ pub(super) fn application_markdown_fixture(
     let source = project.join("note.md");
     std::fs::write(&source, "old\n").unwrap();
     let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
-    let (events, _event_rx) = std::sync::mpsc::sync_channel(64);
-    let runtime = WorkspaceWriterRuntime::start_at(&paths, events).unwrap();
-    let persistence =
-        AppRootPersistence::load_with_previous_run(&paths, Some(runtime.client()), None);
-    let (root, mut window, _) = open_root_with_persistence(cx, persistence);
-    add_project(&root, &mut window, PROJECT_A, project.to_str().unwrap());
+    let (root, mut window, _, runtime) = load_persistent_root(cx, &paths);
+    add_project(&root, &mut window, PROJECT_A, &project);
     super::documents::open_document(
         &root,
         &mut window,
@@ -337,19 +348,7 @@ pub(super) fn application_markdown_fixture(
             .find_map(|(id, location)| (location.canonical_path() == &source).then_some(id))
             .unwrap()
     });
-    window.update(|window, cx| {
-        markdown
-            .update(cx, |view, _| view.source_for_test())
-            .update(cx, |source, cx| {
-                gpui::EntityInputHandler::replace_text_in_range(
-                    source,
-                    Some(0..0),
-                    "local ",
-                    window,
-                    cx,
-                );
-            });
-    });
+    replace_markdown_source(&markdown, &mut window, Some(0..0), "local ");
     ApplicationMarkdownFixture {
         _temp: temp,
         paths,
@@ -390,20 +389,7 @@ fn application_close_autosaves_shared_markdown_before_completion(cx: &mut TestAp
 fn application_close_recollects_document_revision_before_save_retry(cx: &mut TestAppContext) {
     let mut fixture = application_markdown_fixture(cx, true);
     assert!(!fixture.window.simulate_close());
-    fixture.window.update(|window, cx| {
-        fixture
-            .markdown
-            .update(cx, |view, _| view.source_for_test())
-            .update(cx, |source, cx| {
-                gpui::EntityInputHandler::replace_text_in_range(
-                    source,
-                    Some(0..0),
-                    "again ",
-                    window,
-                    cx,
-                );
-            });
-    });
+    fixture.edit_source(Some(0..0), "again ");
     fixture.window.run_until_parked();
     assert!(fixture.root.read_with(cx, |root, _| {
         root.application_close
@@ -419,12 +405,7 @@ fn application_close_recollects_document_revision_before_save_retry(cx: &mut Tes
 
     assert_eq!(std::fs::read_to_string(&fixture.source).unwrap(), expected);
     assert!(fixture.root.read_with(cx, |root, _| root.close_completed));
-    drop(fixture.root);
-    cx.update(|_| {});
-    fixture
-        .runtime
-        .shutdown(SingleInstanceCleanup::Succeeded)
-        .unwrap();
+    fixture.shutdown(cx);
 }
 
 #[gpui::test]
@@ -444,28 +425,21 @@ fn application_close_waits_for_inflight_document_save(cx: &mut TestAppContext) {
         "local old\n"
     );
     assert!(fixture.root.read_with(cx, |root, _| root.close_completed));
-    drop(fixture.root);
-    cx.update(|_| {});
-    fixture
-        .runtime
-        .shutdown(SingleInstanceCleanup::Succeeded)
-        .unwrap();
+    fixture.shutdown(cx);
 }
 
 #[gpui::test]
 fn application_close_waits_for_inflight_external_refresh(cx: &mut TestAppContext) {
     let mut fixture = application_markdown_fixture(cx, true);
     let (_sender, receiver) = std::sync::mpsc::sync_channel(64);
-    fixture.window.update(|window, cx| {
-        fixture.root.update(cx, |root, cx| {
-            root.start_shell_event_pump(receiver, window.window_handle(), cx);
-            root.tasks
-                .register_new(
-                    TaskId::DocumentExternal(fixture.document),
-                    cx.spawn(async move |_, _| std::future::pending::<()>().await),
-                )
-                .unwrap();
-        });
+    entity_update(&mut fixture.window, &fixture.root, |root, window, cx| {
+        root.start_shell_event_pump(receiver, window.window_handle(), cx);
+        root.tasks
+            .register_new(
+                TaskId::DocumentExternal(fixture.document),
+                cx.spawn(async move |_, _| std::future::pending::<()>().await),
+            )
+            .unwrap();
     });
 
     assert!(!fixture.window.simulate_close());
@@ -483,12 +457,7 @@ fn application_close_waits_for_inflight_external_refresh(cx: &mut TestAppContext
     fixture.window.run_until_parked();
 
     assert!(fixture.root.read_with(cx, |root, _| root.close_completed));
-    drop(fixture.root);
-    cx.update(|_| {});
-    fixture
-        .runtime
-        .shutdown(SingleInstanceCleanup::Succeeded)
-        .unwrap();
+    fixture.shutdown(cx);
 }
 
 #[gpui::test]
@@ -512,12 +481,7 @@ fn application_close_requires_decision_when_autosave_is_disabled(cx: &mut TestAp
             .unwrap()
             .clean_shutdown
     );
-    drop(fixture.root);
-    cx.update(|_| {});
-    fixture
-        .runtime
-        .shutdown(SingleInstanceCleanup::Succeeded)
-        .unwrap();
+    fixture.shutdown(cx);
 }
 
 /// 交互关闭经决定面取消或保存；两条路径都不绕过统一关闭链。
@@ -552,12 +516,9 @@ fn application_close_saves_or_cancels_through_the_decision_surface(cx: &mut Test
             .is_none(),
         "未超过 10 个文件不得显示等 N 个"
     );
-    fixture.window.update(|window, cx| {
-        fixture
-            .root
-            .update(cx, |root, cx| root.cancel_close_decision(window, cx))
-            .unwrap();
-    });
+    fixture
+        .update_root(|root, window, cx| root.cancel_close_decision(window, cx))
+        .unwrap();
     assert!(
         fixture
             .root
@@ -575,37 +536,24 @@ fn application_close_saves_or_cancels_through_the_decision_surface(cx: &mut Test
             .root
             .read_with(cx, |root, _| root.close_decision.is_some())
     );
-    fixture.window.update(|window, cx| {
-        fixture
-            .root
-            .update(cx, |root, cx| {
-                root.resolve_close_decision(CloseDecisionChoice::Save, window, cx)
-            })
-            .unwrap();
-    });
+    fixture
+        .update_root(|root, window, cx| {
+            root.resolve_close_decision(CloseDecisionChoice::Save, window, cx)
+        })
+        .unwrap();
     fixture.window.run_until_parked();
     assert_eq!(
         std::fs::read_to_string(&fixture.source).unwrap(),
         "local old\n"
     );
     assert!(fixture.root.read_with(cx, |root, _| root.close_completed));
-    drop(fixture.root);
-    cx.update(|_| {});
-    fixture
-        .runtime
-        .shutdown(SingleInstanceCleanup::Succeeded)
-        .unwrap();
+    fixture.shutdown(cx);
 }
 
 #[gpui::test]
 fn application_exit_commits_intent_and_stops_pty_before_window_destroy(cx: &mut TestAppContext) {
-    let temp = tempfile::tempdir().unwrap();
-    let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
-    let (events, _event_rx) = std::sync::mpsc::sync_channel(64);
-    let runtime = WorkspaceWriterRuntime::start_at(&paths, events).unwrap();
-    let persistence =
-        AppRootPersistence::load_with_previous_run(&paths, Some(runtime.client()), None);
-    let (root, mut window, state) = open_root_with_persistence(cx, persistence);
+    let (_temp, paths) = temp_paths();
+    let (root, mut window, state, runtime) = load_persistent_root(cx, &paths);
     add_project(&root, &mut window, PROJECT_A, "D:/work/a");
     let panel = new_terminal(&root, &mut window, PROJECT_A, GROUP_A, TERMINAL_A);
     flush_when_ready(&runtime.client());
@@ -647,8 +595,7 @@ fn application_exit_commits_intent_and_stops_pty_before_window_destroy(cx: &mut 
 
 #[gpui::test]
 fn application_global_close_commits_clean_shutdown_before_window_destroy(cx: &mut TestAppContext) {
-    let temp = tempfile::tempdir().unwrap();
-    let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
+    let (_temp, paths) = temp_paths();
     let (events, _event_rx) = std::sync::mpsc::sync_channel(64);
     let runtime = WorkspaceWriterRuntime::start_at(&paths, events).unwrap();
     let persistence =
@@ -793,8 +740,7 @@ fn application_global_close_commits_clean_shutdown_before_window_destroy(cx: &mu
 fn application_control_cleanup_failure_keeps_window_and_retries_global_close(
     cx: &mut TestAppContext,
 ) {
-    let temp = tempfile::tempdir().unwrap();
-    let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
+    let (_temp, paths) = temp_paths();
     let (events, _event_rx) = std::sync::mpsc::sync_channel(64);
     let runtime = WorkspaceWriterRuntime::start_at(&paths, events).unwrap();
     let persistence =
@@ -866,8 +812,7 @@ fn application_control_cleanup_failure_keeps_window_and_retries_global_close(
 
 #[gpui::test]
 fn application_global_abandon_closes_without_clean_shutdown(cx: &mut TestAppContext) {
-    let temp = tempfile::tempdir().unwrap();
-    let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
+    let (_temp, paths) = temp_paths();
     let (events, _event_rx) = std::sync::mpsc::sync_channel(64);
     let runtime = WorkspaceWriterRuntime::start_at(&paths, events).unwrap();
     let persistence =
@@ -914,13 +859,8 @@ fn application_global_abandon_closes_without_clean_shutdown(cx: &mut TestAppCont
 
 #[gpui::test]
 fn application_join_panic_requires_explicit_retry_without_second_join(cx: &mut TestAppContext) {
-    let temp = tempfile::tempdir().unwrap();
-    let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
-    let (events, _event_rx) = std::sync::mpsc::sync_channel(64);
-    let runtime = WorkspaceWriterRuntime::start_at(&paths, events).unwrap();
-    let persistence =
-        AppRootPersistence::load_with_previous_run(&paths, Some(runtime.client()), None);
-    let (root, mut window, state) = open_root_with_persistence(cx, persistence);
+    let (_temp, paths) = temp_paths();
+    let (root, mut window, state, runtime) = load_persistent_root(cx, &paths);
     add_project(&root, &mut window, PROJECT_A, "D:/work/a");
     let panel = new_terminal(&root, &mut window, PROJECT_A, GROUP_A, TERMINAL_A);
     flush_when_ready(&runtime.client());
@@ -1014,13 +954,8 @@ fn application_join_panic_requires_explicit_retry_without_second_join(cx: &mut T
 
 #[gpui::test]
 fn close_flush_failure_keeps_window_and_allows_retry(cx: &mut TestAppContext) {
-    let temp = tempfile::tempdir().unwrap();
-    let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
-    let (events, _event_rx) = std::sync::mpsc::sync_channel(64);
-    let runtime = WorkspaceWriterRuntime::start_at(&paths, events).unwrap();
-    let persistence =
-        AppRootPersistence::load_with_previous_run(&paths, Some(runtime.client()), None);
-    let (root, mut window, _) = open_root_with_persistence(cx, persistence);
+    let (_temp, paths) = temp_paths();
+    let (root, mut window, _, runtime) = load_persistent_root(cx, &paths);
     let fault = rusqlite::Connection::open(paths.workspace_db_path()).unwrap();
     fault
         .execute_batch(
@@ -1045,10 +980,8 @@ fn close_flush_failure_keeps_window_and_allows_retry(cx: &mut TestAppContext) {
         .execute_batch("DROP TRIGGER reject_project_write")
         .unwrap();
 
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.handle_shell_event(SltermShellEvent::TrayQuit, window, cx)
-        });
+    root_update(&mut window, &root, |root, window, cx| {
+        root.handle_shell_event(SltermShellEvent::TrayQuit, window, cx)
     });
     window.run_until_parked();
     drop(root);
@@ -1069,17 +1002,15 @@ fn closing_rejects_new_commands(cx: &mut TestAppContext) {
     add_project(&root, &mut window, PROJECT_A, "D:/work/a");
     root.update(cx, |root, _| root.close_in_progress = true);
 
-    let result = window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.execute_command(
-                CommandId::NewTerminal,
-                CommandSource::Keyboard,
-                CommandTarget::Focused,
-                None,
-                window,
-                cx,
-            )
-        })
+    let result = root_update(&mut window, &root, |root, window, cx| {
+        root.execute_command(
+            CommandId::NewTerminal,
+            CommandSource::Keyboard,
+            CommandTarget::Focused,
+            None,
+            window,
+            cx,
+        )
     });
 
     assert!(matches!(result, Err(AppRootError::Closing)));
@@ -1088,8 +1019,7 @@ fn closing_rejects_new_commands(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn close_flush_submits_rejected_final_snapshot(cx: &mut TestAppContext) {
-    let temp = tempfile::tempdir().unwrap();
-    let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
+    let (_temp, paths) = temp_paths();
     let (events, _event_rx) = std::sync::mpsc::sync_channel(64);
     let runtime = WorkspaceWriterRuntime::start_at(&paths, events).unwrap();
     let client = runtime.client();
@@ -1105,10 +1035,8 @@ fn close_flush_submits_rejected_final_snapshot(cx: &mut TestAppContext) {
         root.snapshot().clone()
     });
     let weak = root.downgrade();
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.handle_shell_event(SltermShellEvent::TrayQuit, window, cx)
-        });
+    root_update(&mut window, &root, |root, window, cx| {
+        root.handle_shell_event(SltermShellEvent::TrayQuit, window, cx)
     });
     root.read_with(cx, |root, _| assert!(!root.close_in_progress));
     draw_frame(&mut window);
@@ -1116,10 +1044,8 @@ fn close_flush_submits_rejected_final_snapshot(cx: &mut TestAppContext) {
 
     fault.execute_batch("ROLLBACK").unwrap();
     flush_when_ready(&client);
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.handle_shell_event(SltermShellEvent::TrayQuit, window, cx)
-        });
+    root_update(&mut window, &root, |root, window, cx| {
+        root.handle_shell_event(SltermShellEvent::TrayQuit, window, cx)
     });
     window.run_until_parked();
     drop(root);
@@ -1146,8 +1072,7 @@ fn close_flush_submits_rejected_final_snapshot(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn close_queue_full_failure_keeps_facts_and_retries_after_writer_drains(cx: &mut TestAppContext) {
-    let temp = tempfile::tempdir().unwrap();
-    let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
+    let (_temp, paths) = temp_paths();
     let (events, _event_rx) = std::sync::mpsc::sync_channel(64);
     let runtime = WorkspaceWriterRuntime::start_at(&paths, events).unwrap();
     let client = runtime.client();
@@ -1158,17 +1083,13 @@ fn close_queue_full_failure_keeps_facts_and_retries_after_writer_drains(cx: &mut
     fault.execute_batch("BEGIN EXCLUSIVE").unwrap();
     fill_writer_queue(&client);
     add_project(&root, &mut window, PROJECT_A, "D:/work/a");
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.adjust_sidebar_width(83.0, window, cx).unwrap();
-        });
+    root_update(&mut window, &root, |root, window, cx| {
+        root.adjust_sidebar_width(83.0, window, cx).unwrap();
     });
     let expected = root.read_with(cx, |root, _| root.snapshot().clone());
 
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.handle_shell_event(SltermShellEvent::TrayQuit, window, cx)
-        });
+    root_update(&mut window, &root, |root, window, cx| {
+        root.handle_shell_event(SltermShellEvent::TrayQuit, window, cx)
     });
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
     loop {
@@ -1191,13 +1112,12 @@ fn close_queue_full_failure_keeps_facts_and_retries_after_writer_drains(cx: &mut
     }
     // 失败事实未被稍后处理前，普通编辑命令保持冻结，避免关闭快照与正文失配。
     assert!(matches!(
-        window.update(|window, cx| {
-            root.update(cx, |root, cx| root.adjust_sidebar_width(111.0, window, cx))
-        }),
+        root_update(&mut window, &root, |root, window, cx| root
+            .adjust_sidebar_width(111.0, window, cx)),
         Err(AppRootError::Closing)
     ));
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| root.poll_close_failure(window, cx));
+    root_update(&mut window, &root, |root, window, cx| {
+        root.poll_close_failure(window, cx)
     });
     draw_frame(&mut window);
     assert!(window.debug_bounds("close-failure-dialog").is_some());
@@ -1216,8 +1136,7 @@ fn close_queue_full_failure_keeps_facts_and_retries_after_writer_drains(cx: &mut
 
 #[gpui::test]
 fn close_retry_reconciles_side_view_with_project_recovery_barrier(cx: &mut TestAppContext) {
-    let temp = tempfile::tempdir().unwrap();
-    let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
+    let (_temp, paths) = temp_paths();
     let mut original = ProjectSnapshot::default();
     original
         .edit_registry(|registry| registry.add_project(project_id(PROJECT_A), path("D:/work/a")))
@@ -1244,10 +1163,8 @@ fn close_retry_reconciles_side_view_with_project_recovery_barrier(cx: &mut TestA
     };
     fault.execute_batch("BEGIN EXCLUSIVE").unwrap();
     let queued = fill_view_state_queue(&client, &key, &registry);
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.handle_shell_event(SltermShellEvent::TrayQuit, window, cx)
-        });
+    root_update(&mut window, &root, |root, window, cx| {
+        root.handle_shell_event(SltermShellEvent::TrayQuit, window, cx)
     });
     window.run_until_parked();
     root.read_with(cx, |root, _| {
@@ -1288,13 +1205,8 @@ fn close_retry_reconciles_side_view_with_project_recovery_barrier(cx: &mut TestA
 
 #[gpui::test]
 fn close_retry_persists_side_view_changes_after_failure(cx: &mut TestAppContext) {
-    let temp = tempfile::tempdir().unwrap();
-    let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
-    let (events, _event_rx) = std::sync::mpsc::sync_channel(64);
-    let runtime = WorkspaceWriterRuntime::start_at(&paths, events).unwrap();
-    let persistence =
-        AppRootPersistence::load_with_previous_run(&paths, Some(runtime.client()), None);
-    let (root, mut window, _) = open_root_with_persistence(cx, persistence);
+    let (_temp, paths) = temp_paths();
+    let (root, mut window, _, runtime) = load_persistent_root(cx, &paths);
     let fault = rusqlite::Connection::open(paths.workspace_db_path()).unwrap();
     fault
         .execute_batch(
@@ -1303,10 +1215,8 @@ fn close_retry_persists_side_view_changes_after_failure(cx: &mut TestAppContext)
         )
         .unwrap();
 
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.handle_shell_event(SltermShellEvent::TrayQuit, window, cx)
-        });
+    root_update(&mut window, &root, |root, window, cx| {
+        root.handle_shell_event(SltermShellEvent::TrayQuit, window, cx)
     });
     window.run_until_parked();
     root.read_with(cx, |root, _| {
@@ -1336,10 +1246,8 @@ fn close_retry_persists_side_view_changes_after_failure(cx: &mut TestAppContext)
                 .update(cx, |view, _| view.replace_state_for_test(updated.clone()));
         });
     });
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.handle_shell_event(SltermShellEvent::TrayQuit, window, cx)
-        });
+    root_update(&mut window, &root, |root, window, cx| {
+        root.handle_shell_event(SltermShellEvent::TrayQuit, window, cx)
     });
     window.run_until_parked();
     root.read_with(cx, |root, _| assert!(root.close_completed));
@@ -1354,8 +1262,7 @@ fn close_retry_persists_side_view_changes_after_failure(cx: &mut TestAppContext)
 
 #[gpui::test]
 fn close_without_sidebar_edit_preserves_recovery_barrier(cx: &mut TestAppContext) {
-    let temp = tempfile::tempdir().unwrap();
-    let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
+    let (_temp, paths) = temp_paths();
     let mut store = WorkspaceDatabase::open(&paths).unwrap();
     store
         .save_sidebar_state(&slterm_sidebar::SidebarState::default())
@@ -1368,16 +1275,10 @@ fn close_without_sidebar_edit_preserves_recovery_barrier(cx: &mut TestAppContext
             [],
         )
         .unwrap();
-    let (events, _event_rx) = std::sync::mpsc::sync_channel(64);
-    let runtime = WorkspaceWriterRuntime::start_at(&paths, events).unwrap();
-    let persistence =
-        AppRootPersistence::load_with_previous_run(&paths, Some(runtime.client()), None);
-    let (root, mut window, _) = open_root_with_persistence(cx, persistence);
+    let (root, mut window, _, runtime) = load_persistent_root(cx, &paths);
 
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.handle_shell_event(SltermShellEvent::TrayQuit, window, cx)
-        });
+    root_update(&mut window, &root, |root, window, cx| {
+        root.handle_shell_event(SltermShellEvent::TrayQuit, window, cx)
     });
     window.run_until_parked();
     root.read_with(cx, |root, _| assert!(root.close_completed));
@@ -1397,18 +1298,11 @@ fn close_without_sidebar_edit_preserves_recovery_barrier(cx: &mut TestAppContext
 
 #[gpui::test]
 fn close_without_sidebar_record_or_edit_preserves_absence(cx: &mut TestAppContext) {
-    let temp = tempfile::tempdir().unwrap();
-    let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
-    let (events, _event_rx) = std::sync::mpsc::sync_channel(64);
-    let runtime = WorkspaceWriterRuntime::start_at(&paths, events).unwrap();
-    let persistence =
-        AppRootPersistence::load_with_previous_run(&paths, Some(runtime.client()), None);
-    let (root, mut window, _) = open_root_with_persistence(cx, persistence);
+    let (_temp, paths) = temp_paths();
+    let (root, mut window, _, runtime) = load_persistent_root(cx, &paths);
 
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.handle_shell_event(SltermShellEvent::TrayQuit, window, cx)
-        });
+    root_update(&mut window, &root, |root, window, cx| {
+        root.handle_shell_event(SltermShellEvent::TrayQuit, window, cx)
     });
     window.run_until_parked();
     root.read_with(cx, |root, _| assert!(root.close_completed));
@@ -1427,10 +1321,8 @@ fn close_without_sidebar_record_or_edit_preserves_absence(cx: &mut TestAppContex
 fn close_without_writer_stops_remaining_shell_events(cx: &mut TestAppContext) {
     let (root, mut window, _) = open_root(cx);
     let (sender, receiver) = std::sync::mpsc::sync_channel(64);
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.start_shell_event_pump(receiver, window.window_handle(), cx)
-        })
+    root_update(&mut window, &root, |root, window, cx| {
+        root.start_shell_event_pump(receiver, window.window_handle(), cx)
     });
 
     let _ = sender.send(SltermShellEvent::TrayQuit);
@@ -1448,8 +1340,7 @@ fn close_without_writer_stops_remaining_shell_events(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn close_without_writer_and_with_recovery_failure_uses_memory_path(cx: &mut TestAppContext) {
-    let temp = tempfile::tempdir().unwrap();
-    let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
+    let (_temp, paths) = temp_paths();
     let mut original = ProjectSnapshot::default();
     original
         .edit_registry(|registry| registry.add_project(project_id(PROJECT_A), path("D:/work/a")))
@@ -1484,10 +1375,8 @@ fn closing_rejects_mouse_terminal_activation(cx: &mut TestAppContext) {
     split_terminal(&root, &mut window);
     root.update(cx, |root, _| root.close_in_progress = true);
 
-    let result = window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.activate_terminal(terminal_id(TERMINAL_B), window, cx)
-        })
+    let result = root_update(&mut window, &root, |root, window, cx| {
+        root.activate_terminal(terminal_id(TERMINAL_B), window, cx)
     });
 
     assert!(matches!(result, Err(AppRootError::Closing)));
@@ -1513,13 +1402,8 @@ fn closing_rejects_mouse_terminal_activation(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn closing_cancels_and_rejects_sidebar_drag(cx: &mut TestAppContext) {
-    let temp = tempfile::tempdir().unwrap();
-    let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
-    let (events, _event_rx) = std::sync::mpsc::sync_channel(64);
-    let runtime = WorkspaceWriterRuntime::start_at(&paths, events).unwrap();
-    let persistence =
-        AppRootPersistence::load_with_previous_run(&paths, Some(runtime.client()), None);
-    let (root, mut window, _) = open_root_with_persistence(cx, persistence);
+    let (_temp, paths) = temp_paths();
+    let (root, mut window, _, runtime) = load_persistent_root(cx, &paths);
     draw_frame(&mut window);
     let divider = window
         .debug_bounds("app-root-sidebar-width-divider")
@@ -1553,13 +1437,8 @@ fn closing_cancels_and_rejects_sidebar_drag(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn closing_cancels_and_rejects_split_drag(cx: &mut TestAppContext) {
-    let temp = tempfile::tempdir().unwrap();
-    let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
-    let (events, _event_rx) = std::sync::mpsc::sync_channel(64);
-    let runtime = WorkspaceWriterRuntime::start_at(&paths, events).unwrap();
-    let persistence =
-        AppRootPersistence::load_with_previous_run(&paths, Some(runtime.client()), None);
-    let (root, mut window, _) = open_root_with_persistence(cx, persistence);
+    let (_temp, paths) = temp_paths();
+    let (root, mut window, _, runtime) = load_persistent_root(cx, &paths);
     add_project(&root, &mut window, PROJECT_A, "D:/work/a");
     new_terminal(&root, &mut window, PROJECT_A, GROUP_A, TERMINAL_A);
     split_terminal(&root, &mut window);
@@ -1604,13 +1483,8 @@ fn closing_cancels_and_rejects_split_drag(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn close_stopped_writer_keeps_window(cx: &mut TestAppContext) {
-    let temp = tempfile::tempdir().unwrap();
-    let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
-    let (events, _event_rx) = std::sync::mpsc::sync_channel(64);
-    let runtime = WorkspaceWriterRuntime::start_at(&paths, events).unwrap();
-    let persistence =
-        AppRootPersistence::load_with_previous_run(&paths, Some(runtime.client()), None);
-    let (root, mut window, _) = open_root_with_persistence(cx, persistence);
+    let (_temp, paths) = temp_paths();
+    let (root, mut window, _, runtime) = load_persistent_root(cx, &paths);
     runtime.shutdown(SingleInstanceCleanup::Succeeded).unwrap();
     draw_frame(&mut window);
 
@@ -1625,13 +1499,8 @@ fn close_stopped_writer_keeps_window(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn close_flush_reconciles_exited_generation(cx: &mut TestAppContext) {
-    let temp = tempfile::tempdir().unwrap();
-    let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
-    let (events, _event_rx) = std::sync::mpsc::sync_channel(64);
-    let runtime = WorkspaceWriterRuntime::start_at(&paths, events).unwrap();
-    let persistence =
-        AppRootPersistence::load_with_previous_run(&paths, Some(runtime.client()), None);
-    let (root, mut window, _) = open_root_with_persistence(cx, persistence);
+    let (_temp, paths) = temp_paths();
+    let (root, mut window, _, runtime) = load_persistent_root(cx, &paths);
     add_project(&root, &mut window, PROJECT_A, "D:/work/a");
     new_terminal(&root, &mut window, PROJECT_A, GROUP_A, TERMINAL_A);
     let fault = rusqlite::Connection::open(paths.workspace_db_path()).unwrap();
@@ -1639,11 +1508,7 @@ fn close_flush_reconciles_exited_generation(cx: &mut TestAppContext) {
     let weak = root.downgrade();
     window.update(|window, cx| root.update(cx, |root, cx| root.request_close(window, cx)));
     window.update(|_, cx| {
-        let terminal = root.read_with(cx, |root, cx| {
-            root.terminal_panel(project_id(PROJECT_A), terminal_id(TERMINAL_A), cx)
-                .unwrap()
-                .1
-        });
+        let terminal = terminal_entity(&root, cx, PROJECT_A, TERMINAL_A);
         terminal.update(cx, |_, cx| cx.emit(TerminalViewEvent::Exited));
     });
     fault.execute_batch("ROLLBACK").unwrap();
@@ -1673,10 +1538,8 @@ fn session_end_uses_the_same_close_chain_as_tray_quit(cx: &mut TestAppContext) {
     let (root, mut window, _) = open_root(cx);
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
     while std::time::Instant::now() < deadline {
-        window.update(|window, cx| {
-            root.update(cx, |root, cx| {
-                root.handle_shell_event(SltermShellEvent::SessionEndRequested, window, cx)
-            });
+        root_update(&mut window, &root, |root, window, cx| {
+            root.handle_shell_event(SltermShellEvent::SessionEndRequested, window, cx)
         });
         window.run_until_parked();
         if root.read_with(cx, |root, _| root.close_completed) {
@@ -1710,13 +1573,8 @@ fn application_exit_runs_hook_uninstall_before_final_flush(cx: &mut TestAppConte
         }
     }
 
-    let temp = tempfile::tempdir().unwrap();
-    let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
-    let (events, _event_rx) = std::sync::mpsc::sync_channel(64);
-    let runtime = WorkspaceWriterRuntime::start_at(&paths, events).unwrap();
-    let persistence =
-        AppRootPersistence::load_with_previous_run(&paths, Some(runtime.client()), None);
-    let (root, mut window, _state) = open_root_with_persistence(cx, persistence);
+    let (_temp, paths) = temp_paths();
+    let (root, mut window, _state, runtime) = load_persistent_root(cx, &paths);
     add_project(&root, &mut window, PROJECT_A, "D:/work/a");
     new_terminal(&root, &mut window, PROJECT_A, GROUP_A, TERMINAL_A);
     flush_when_ready(&runtime.client());

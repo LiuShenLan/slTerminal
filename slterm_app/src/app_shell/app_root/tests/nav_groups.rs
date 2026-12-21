@@ -61,14 +61,6 @@ fn path_group_selector(key: &str) -> &'static str {
     Box::leak(format!("agent-history-path-{key}").into_boxed_str())
 }
 
-fn pump(window: &mut VisualTestContext, cx: &TestAppContext) {
-    for _ in 0..8 {
-        window.run_until_parked();
-        cx.run_until_parked();
-    }
-    draw_frame(window);
-}
-
 /// 零项目时按仓库根形成路径分组；路径未知固定末尾且默认展开。
 #[gpui::test]
 fn history_without_projects_groups_by_repo_root_with_unknown_last(cx: &mut TestAppContext) {
@@ -222,8 +214,8 @@ fn history_projects_precede_path_groups_in_navigation_order(cx: &mut TestAppCont
 
     let (root, mut window, _) = open_root(cx);
     root.update(cx, |root, _| root.set_session_home_for_test(home.clone()));
-    add_project(&root, &mut window, PROJECT_A, project_a.to_str().unwrap());
-    add_project(&root, &mut window, PROJECT_B, project_b.to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_A, &project_a);
+    add_project(&root, &mut window, PROJECT_B, &project_b);
     pump(&mut window, cx);
     let _view = open_agent_history(&root, &mut window, cx);
     pump(&mut window, cx);
@@ -311,10 +303,8 @@ fn history_path_group_restore_confirms_repo_root_and_opens_session_cwd(cx: &mut 
     let _view = open_agent_history(&root, &mut window, cx);
     pump(&mut window, cx);
     let index = row_index(&root, cx, "恢复仓库");
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.handle_nav_restore_history(index, window, cx).unwrap();
-        });
+    root_update(&mut window, &root, |root, window, cx| {
+        root.handle_nav_restore_history(index, window, cx).unwrap();
     });
     draw_frame(&mut window);
 
@@ -329,10 +319,8 @@ fn history_path_group_restore_confirms_repo_root_and_opens_session_cwd(cx: &mut 
     );
     assert_eq!(session_cwd, expected_cwd);
 
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.accept_nav_restore_confirm(window, cx).unwrap();
-        });
+    root_update(&mut window, &root, |root, window, cx| {
+        root.accept_nav_restore_confirm(window, cx).unwrap();
     });
     pump(&mut window, cx);
     for _ in 0..4 {

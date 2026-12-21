@@ -7,8 +7,7 @@ use super::*;
 /// 锚：重复创建与销毁运行根不残留写任务，工作区库始终可重开。
 #[gpui::test]
 fn acceptance_root_recreate_leaves_no_pending_writes(cx: &mut TestAppContext) {
-    let temp = tempfile::tempdir().unwrap();
-    let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
+    let (_temp, paths) = temp_paths();
     for _ in 0..3 {
         let (events, _events_rx) = std::sync::mpsc::sync_channel(64);
         let runtime = WorkspaceWriterRuntime::start_at(&paths, events).unwrap();

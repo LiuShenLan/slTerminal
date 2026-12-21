@@ -12,14 +12,6 @@ fn failure_text(cx: &TestAppContext, message: Message) -> String {
     })
 }
 
-fn clear_notices(root: &Entity<AppRoot>, cx: &mut TestAppContext) {
-    crate::notify::reset_in_app_notices_for_test();
-    root.update(cx, |root, cx| {
-        root.in_app_notices.clear();
-        cx.notify();
-    });
-}
-
 fn notice_count(root: &Entity<AppRoot>, cx: &TestAppContext, text: &str) -> usize {
     root.read_with(cx, |root, _| {
         root.in_app_notices
@@ -34,21 +26,19 @@ fn execute_split(
     window: &mut VisualTestContext,
     source: CommandSource,
 ) -> Result<CommandOutcome, AppRootError> {
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.execute_command(
-                CommandId::SplitDown,
-                source,
-                CommandTarget::Focused,
-                Some(CommandParameters::Split {
-                    ratio: 0.5,
-                    viewport: LogicalSize::new(10.0, 10.0),
-                    shell: path("C:/Program Files/PowerShell/7/pwsh.exe"),
-                }),
-                window,
-                cx,
-            )
-        })
+    root_update(window, root, |root, window, cx| {
+        root.execute_command(
+            CommandId::SplitDown,
+            source,
+            CommandTarget::Focused,
+            Some(CommandParameters::Split {
+                ratio: 0.5,
+                viewport: LogicalSize::new(10.0, 10.0),
+                shell: path("C:/Program Files/PowerShell/7/pwsh.exe"),
+            }),
+            window,
+            cx,
+        )
     })
 }
 
@@ -57,21 +47,19 @@ fn execute_new_terminal(
     window: &mut VisualTestContext,
     source: CommandSource,
 ) -> Result<CommandOutcome, AppRootError> {
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.execute_command(
-                CommandId::NewTerminal,
-                source,
-                CommandTarget::Focused,
-                Some(CommandParameters::NewTerminal {
-                    shell: path("C:/Program Files/PowerShell/7/pwsh.exe"),
-                    project_root: None,
-                    cwd: None,
-                }),
-                window,
-                cx,
-            )
-        })
+    root_update(window, root, |root, window, cx| {
+        root.execute_command(
+            CommandId::NewTerminal,
+            source,
+            CommandTarget::Focused,
+            Some(CommandParameters::NewTerminal {
+                shell: path("C:/Program Files/PowerShell/7/pwsh.exe"),
+                project_root: None,
+                cwd: None,
+            }),
+            window,
+            cx,
+        )
     })
 }
 

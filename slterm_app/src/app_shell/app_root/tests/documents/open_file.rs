@@ -13,7 +13,7 @@ fn path_file_identity_deduplicates_document(cx: &mut TestAppContext) {
         &root,
         &mut window,
         PROJECT_A,
-        project_root.to_str().unwrap(),
+        &project_root,
     );
 
     super::documents::open_document(
@@ -57,7 +57,7 @@ fn disabling_managed_integration_hot_clears_document_read_only(cx: &mut TestAppC
         &root,
         &mut window,
         PROJECT_A,
-        project_root.to_str().unwrap(),
+        &project_root,
     );
     new_terminal(&root, &mut window, PROJECT_A, GROUP_A, TERMINAL_A);
     open_document(&root, &mut window, PROJECT_A, GROUP_A, file.clone());
@@ -100,23 +100,21 @@ fn document_open_shows_loading_placeholder(cx: &mut TestAppContext) {
         &root,
         &mut window,
         PROJECT_A,
-        project_root.to_str().unwrap(),
+        &project_root,
     );
     activate_project(&root, &mut window, PROJECT_A);
 
     let gate = DocumentReadGate::install(&root, cx, file.as_path());
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            let request = root
-                .prepare_document_open(
-                    project_id(PROJECT_A),
-                    Some(group_id(GROUP_A)),
-                    file.clone(),
-                    false,
-                )
-                .unwrap();
-            root.queue_document_open(request, None, window, cx);
-        });
+    root_update(&mut window, &root, |root, window, cx| {
+        let request = root
+            .prepare_document_open(
+                project_id(PROJECT_A),
+                Some(group_id(GROUP_A)),
+                file.clone(),
+                false,
+            )
+            .unwrap();
+        root.queue_document_open(request, None, window, cx);
     });
     window.run_until_parked();
     gate.wait_entered(&root, cx);
@@ -166,23 +164,21 @@ fn document_open_failure_removes_loading_placeholder(cx: &mut TestAppContext) {
         &root,
         &mut window,
         PROJECT_A,
-        project_root.to_str().unwrap(),
+        &project_root,
     );
     activate_project(&root, &mut window, PROJECT_A);
 
     let gate = DocumentReadGate::install(&root, cx, file.as_path());
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            let request = root
-                .prepare_document_open(
-                    project_id(PROJECT_A),
-                    Some(group_id(GROUP_A)),
-                    file.clone(),
-                    false,
-                )
-                .unwrap();
-            root.queue_document_open(request, None, window, cx);
-        });
+    root_update(&mut window, &root, |root, window, cx| {
+        let request = root
+            .prepare_document_open(
+                project_id(PROJECT_A),
+                Some(group_id(GROUP_A)),
+                file.clone(),
+                false,
+            )
+            .unwrap();
+        root.queue_document_open(request, None, window, cx);
     });
     window.run_until_parked();
     gate.wait_entered(&root, cx);

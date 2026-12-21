@@ -33,17 +33,7 @@ fn type_local_draft(
     document: slterm_document::DocumentId,
 ) {
     let editor = editor_for(root, cx, project, document);
-    window.update(|window, cx| {
-        editor.update(cx, |view, cx| {
-            gpui::EntityInputHandler::replace_text_in_range(
-                view,
-                Some(0..0),
-                "local ",
-                window,
-                cx,
-            );
-        });
-    });
+    replace_editor_range(&editor, window, Some(0..0), "local ");
 }
 
 /// 显式保存遇到磁盘变化必须进入唯一冲突决定面；覆盖后正文落盘并清脏。
@@ -56,16 +46,14 @@ fn explicit_save_conflict_opens_decision_and_overwrite_writes(cx: &mut TestAppCo
     std::fs::write(&file, "old").unwrap();
     let file = CanonicalPath::new(dunce::canonicalize(&file).unwrap()).unwrap();
     let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, project.to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_A, &project);
     open_document(&root, &mut window, PROJECT_A, GROUP_A, file.clone());
     let document = root.read_with(cx, |root, _| root.snapshot().documents().next().unwrap().0);
     type_local_draft(&root, &mut window, cx, PROJECT_A, document);
     std::fs::write(file.as_path(), "outside").unwrap();
 
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.save_document_explicit(document, window, cx);
-        });
+    root_update(&mut window, &root, |root, window, cx| {
+        root.save_document_explicit(document, window, cx);
     });
     window.run_until_parked();
     draw_frame(&mut window);
@@ -76,10 +64,8 @@ fn explicit_save_conflict_opens_decision_and_overwrite_writes(cx: &mut TestAppCo
     );
     assert!(window.debug_bounds("save-conflict-dialog").is_some());
 
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.overwrite_conflicted_document(window, cx);
-        });
+    root_update(&mut window, &root, |root, window, cx| {
+        root.overwrite_conflicted_document(window, cx);
     });
     window.run_until_parked();
 
@@ -102,15 +88,13 @@ fn save_conflict_snapshot_diff_is_immutable(cx: &mut TestAppContext) {
     std::fs::write(&file, "old").unwrap();
     let file = CanonicalPath::new(dunce::canonicalize(&file).unwrap()).unwrap();
     let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, project.to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_A, &project);
     open_document(&root, &mut window, PROJECT_A, GROUP_A, file.clone());
     let document = root.read_with(cx, |root, _| root.snapshot().documents().next().unwrap().0);
     type_local_draft(&root, &mut window, cx, PROJECT_A, document);
     std::fs::write(file.as_path(), "outside").unwrap();
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.save_document_explicit(document, window, cx);
-        });
+    root_update(&mut window, &root, |root, window, cx| {
+        root.save_document_explicit(document, window, cx);
     });
     window.run_until_parked();
     draw_frame(&mut window);
@@ -179,23 +163,19 @@ fn save_conflict_cancel_keeps_draft_and_disk(cx: &mut TestAppContext) {
     std::fs::write(&file, "old").unwrap();
     let file = CanonicalPath::new(dunce::canonicalize(&file).unwrap()).unwrap();
     let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, project.to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_A, &project);
     open_document(&root, &mut window, PROJECT_A, GROUP_A, file.clone());
     let document = root.read_with(cx, |root, _| root.snapshot().documents().next().unwrap().0);
     type_local_draft(&root, &mut window, cx, PROJECT_A, document);
     std::fs::write(file.as_path(), "outside").unwrap();
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.save_document_explicit(document, window, cx);
-        });
+    root_update(&mut window, &root, |root, window, cx| {
+        root.save_document_explicit(document, window, cx);
     });
     window.run_until_parked();
     assert!(root.read_with(cx, |root, _| root.save_conflict.is_some()));
 
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.cancel_save_conflict(window, cx).unwrap();
-        });
+    root_update(&mut window, &root, |root, window, cx| {
+        root.cancel_save_conflict(window, cx).unwrap();
     });
     window.run_until_parked();
 
@@ -218,23 +198,19 @@ fn save_conflict_reload_discards_local_draft(cx: &mut TestAppContext) {
     std::fs::write(&file, "old").unwrap();
     let file = CanonicalPath::new(dunce::canonicalize(&file).unwrap()).unwrap();
     let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, project.to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_A, &project);
     open_document(&root, &mut window, PROJECT_A, GROUP_A, file.clone());
     let document = root.read_with(cx, |root, _| root.snapshot().documents().next().unwrap().0);
     type_local_draft(&root, &mut window, cx, PROJECT_A, document);
     std::fs::write(file.as_path(), "outside").unwrap();
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.save_document_explicit(document, window, cx);
-        });
+    root_update(&mut window, &root, |root, window, cx| {
+        root.save_document_explicit(document, window, cx);
     });
     window.run_until_parked();
     assert!(root.read_with(cx, |root, _| root.save_conflict.is_some()));
 
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.reload_conflicted_document(window, cx);
-        });
+    root_update(&mut window, &root, |root, window, cx| {
+        root.reload_conflicted_document(window, cx);
     });
     window.run_until_parked();
 
@@ -259,7 +235,7 @@ fn save_as_writes_selected_target_and_rebinds(cx: &mut TestAppContext) {
     std::fs::write(&source, "source").unwrap();
     let source = CanonicalPath::new(dunce::canonicalize(&source).unwrap()).unwrap();
     let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, project.to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_A, &project);
     let windows = Arc::new(FakeWindowsIntegration::default());
     windows.set_save_target(Some(target.clone()));
     root.update(cx, |root, _| root.replace_windows_for_test(windows));
@@ -276,10 +252,8 @@ fn save_as_writes_selected_target_and_rebinds(cx: &mut TestAppContext) {
         "Editor 底栏必须提供另存为按钮"
     );
 
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.start_save_document_as(document, window, cx);
-        });
+    root_update(&mut window, &root, |root, window, cx| {
+        root.start_save_document_as(document, window, cx);
     });
     window.run_until_parked();
 
@@ -310,7 +284,7 @@ fn save_as_outside_root_rebinds_snapshot_and_keeps_exact_runtime_grant(
         .join("copy-outside.txt");
     let canonical_target = CanonicalPath::new(canonical_target).unwrap();
     let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, project.to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_A, &project);
     let windows = Arc::new(FakeWindowsIntegration::default());
     windows.set_save_target(Some(target.clone()));
     root.update(cx, |root, _| root.replace_windows_for_test(windows));
@@ -318,10 +292,8 @@ fn save_as_outside_root_rebinds_snapshot_and_keeps_exact_runtime_grant(
     let document = root.read_with(cx, |root, _| root.snapshot().documents().next().unwrap().0);
     type_local_draft(&root, &mut window, cx, PROJECT_A, document);
 
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.start_save_document_as(document, window, cx);
-        });
+    root_update(&mut window, &root, |root, window, cx| {
+        root.start_save_document_as(document, window, cx);
     });
     window.run_until_parked();
 
@@ -393,7 +365,7 @@ fn save_as_rejects_target_owned_by_open_document(cx: &mut TestAppContext) {
     let source = CanonicalPath::new(dunce::canonicalize(&source).unwrap()).unwrap();
     let target = CanonicalPath::new(dunce::canonicalize(&target).unwrap()).unwrap();
     let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, project.to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_A, &project);
     let windows = Arc::new(FakeWindowsIntegration::default());
     windows.set_save_target(Some(target.as_path().to_path_buf()));
     root.update(cx, |root, _| root.replace_windows_for_test(windows));
@@ -408,10 +380,8 @@ fn save_as_rejects_target_owned_by_open_document(cx: &mut TestAppContext) {
     });
     type_local_draft(&root, &mut window, cx, PROJECT_A, document);
 
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.start_save_document_as(document, window, cx);
-        });
+    root_update(&mut window, &root, |root, window, cx| {
+        root.start_save_document_as(document, window, cx);
     });
     window.run_until_parked();
 
@@ -436,20 +406,14 @@ fn save_conflict_snapshot_has_syntax_and_side_marks(cx: &mut TestAppContext) {
     std::fs::write(&file, "fn main() {\n    let value = 1;\n}\n").unwrap();
     let file = CanonicalPath::new(dunce::canonicalize(&file).unwrap()).unwrap();
     let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, project.to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_A, &project);
     open_document(&root, &mut window, PROJECT_A, GROUP_A, file.clone());
     let document = root.read_with(cx, |root, _| root.snapshot().documents().next().unwrap().0);
     let editor = editor_for(&root, cx, PROJECT_A, document);
-    window.update(|window, cx| {
-        editor.update(cx, |view, cx| {
-            gpui::EntityInputHandler::replace_text_in_range(view, Some(28..29), "2", window, cx);
-        });
-    });
+    replace_editor_range(&editor, &mut window, Some(28..29), "2");
     std::fs::write(file.as_path(), "fn main() {\n    let value = 3;\n}\n").unwrap();
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.save_document_explicit(document, window, cx);
-        });
+    root_update(&mut window, &root, |root, window, cx| {
+        root.save_document_explicit(document, window, cx);
     });
     window.run_until_parked();
     draw_frame(&mut window);
@@ -514,15 +478,13 @@ fn save_conflict_default_focus_cancel_activates_with_enter(cx: &mut TestAppConte
     std::fs::write(&file, "old").unwrap();
     let file = CanonicalPath::new(dunce::canonicalize(&file).unwrap()).unwrap();
     let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, project.to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_A, &project);
     open_document(&root, &mut window, PROJECT_A, GROUP_A, file.clone());
     let document = root.read_with(cx, |root, _| root.snapshot().documents().next().unwrap().0);
     type_local_draft(&root, &mut window, cx, PROJECT_A, document);
     std::fs::write(file.as_path(), "outside").unwrap();
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.save_document_explicit(document, window, cx);
-        });
+    root_update(&mut window, &root, |root, window, cx| {
+        root.save_document_explicit(document, window, cx);
     });
     window.run_until_parked();
     draw_frame(&mut window);
@@ -576,7 +538,7 @@ fn save_as_into_agent_root_audits_success_without_content(cx: &mut TestAppContex
     let source = CanonicalPath::new(dunce::canonicalize(&source).unwrap()).unwrap();
     let target = agent.join("out.txt");
     let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, project.to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_A, &project);
     configure_agent_root_for_save_as(&root, cx, &agent);
     let windows = Arc::new(FakeWindowsIntegration::default());
     windows.set_save_target(Some(target.clone()));
@@ -586,10 +548,8 @@ fn save_as_into_agent_root_audits_success_without_content(cx: &mut TestAppContex
     type_local_draft(&root, &mut window, cx, PROJECT_A, document);
 
     let audit = crate::audit::test_support::capture_events();
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.start_save_document_as(document, window, cx);
-        });
+    root_update(&mut window, &root, |root, window, cx| {
+        root.start_save_document_as(document, window, cx);
     });
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
     loop {
@@ -628,7 +588,7 @@ fn save_as_into_agent_root_audits_failure_without_content(cx: &mut TestAppContex
     std::fs::write(&source, "source").unwrap();
     let source = CanonicalPath::new(dunce::canonicalize(&source).unwrap()).unwrap();
     let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, project.to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_A, &project);
     configure_agent_root_for_save_as(&root, cx, &agent);
     let windows = Arc::new(FakeWindowsIntegration::default());
     windows.set_save_target(Some(blocked.clone()));
@@ -638,10 +598,8 @@ fn save_as_into_agent_root_audits_failure_without_content(cx: &mut TestAppContex
     type_local_draft(&root, &mut window, cx, PROJECT_A, document);
 
     let audit = crate::audit::test_support::capture_events();
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.start_save_document_as(document, window, cx);
-        });
+    root_update(&mut window, &root, |root, window, cx| {
+        root.start_save_document_as(document, window, cx);
     });
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
     loop {

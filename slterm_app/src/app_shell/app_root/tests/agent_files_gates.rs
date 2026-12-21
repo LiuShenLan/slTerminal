@@ -162,10 +162,8 @@ fn agent_files_saving_state_blocks_all_edit_entries_visibly(cx: &mut TestAppCont
             Some(crate::i18n::Message::SettingsAgentFilesSaving)
         );
     });
-    window.update(|window, cx| {
-        view.update(cx, |view, cx| {
-            view.agent_remove_custom_name("existing".into(), window, cx);
-        });
+    entity_update(&mut window, &view, |view, window, cx| {
+        view.agent_remove_custom_name("existing".into(), window, cx);
     });
     view.update(cx, |view, cx| view.agent_reset_builtin_runtime(cx));
     view.read_with(cx, |view, _| {
@@ -214,13 +212,11 @@ fn agent_roots_runtime_edit_rejects_unloaded_config_visibly(cx: &mut TestAppCont
     draw(&mut window);
     assert!(window.debug_bounds("agent-root-runtime-blocked").is_some());
 
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.set_agent_root_runtime_input_for_test("settings.json", window, cx);
-        });
+    root_update(&mut window, &root, |root, window, cx| {
+        root.set_agent_root_runtime_input_for_test("settings.json", window, cx);
     });
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| root.add_agent_root_runtime_name(window, cx));
+    root_update(&mut window, &root, |root, window, cx| {
+        root.add_agent_root_runtime_name(window, cx)
     });
     draw(&mut window);
     assert!(

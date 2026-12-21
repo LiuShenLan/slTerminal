@@ -11,15 +11,13 @@ fn emit_progress(
     panel: PanelId,
     progress: TaskProgress,
 ) {
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.on_terminal_event(
-                panel,
-                &TerminalViewEvent::ProgressChanged(progress),
-                window,
-                cx,
-            );
-        });
+    root_update(window, root, |root, window, cx| {
+        root.on_terminal_event(
+            panel,
+            &TerminalViewEvent::ProgressChanged(progress),
+            window,
+            cx,
+        );
     });
 }
 

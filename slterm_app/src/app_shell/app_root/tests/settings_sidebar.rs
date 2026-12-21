@@ -6,8 +6,7 @@ use crate::settings_state::SettingsPageId;
 /// 全部入口移除后，固定设置按钮右键菜单仍可恢复活动栏。
 #[gpui::test]
 fn settings_button_menu_restores_entries_when_activity_bar_is_empty(cx: &mut TestAppContext) {
-    let temp = tempfile::tempdir().unwrap();
-    let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
+    let (_temp, paths) = temp_paths();
     let mut store = WorkspaceDatabase::open(&paths).unwrap();
     let mut sidebar = slterm_sidebar::SidebarState::default();
     for view in SideViewId::ALL {
@@ -15,8 +14,7 @@ fn settings_button_menu_restores_entries_when_activity_bar_is_empty(cx: &mut Tes
     }
     store.save_sidebar_state(&sidebar).unwrap();
     drop(store);
-    let persistence = AppRootPersistence::load(&paths, None);
-    let (root, mut window, _) = open_root_with_persistence(cx, persistence);
+    let (root, mut window, _) = open_persisted_root(cx, &paths);
     draw_frame(&mut window);
     assert!(window.debug_bounds("app-root-side-button-nav").is_none());
 
@@ -56,15 +54,13 @@ fn settings_button_menu_restores_entries_when_activity_bar_is_empty(cx: &mut Tes
 /// 应用页活动栏面板可恢复已移除入口；恢复只恢复入口。
 #[gpui::test]
 fn application_page_sidebar_panel_restores_removed_entries(cx: &mut TestAppContext) {
-    let temp = tempfile::tempdir().unwrap();
-    let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
+    let (_temp, paths) = temp_paths();
     let mut store = WorkspaceDatabase::open(&paths).unwrap();
     let mut sidebar = slterm_sidebar::SidebarState::default();
     sidebar.set_button_hidden(SideViewId::AgentHistory, true);
     store.save_sidebar_state(&sidebar).unwrap();
     drop(store);
-    let persistence = AppRootPersistence::load(&paths, None);
-    let (root, mut window, _) = open_root_with_persistence(cx, persistence);
+    let (root, mut window, _) = open_persisted_root(cx, &paths);
     draw_frame(&mut window);
 
     let button = window
@@ -130,15 +126,13 @@ fn application_page_sidebar_panel_restores_removed_entries(cx: &mut TestAppConte
 /// 关闭闸门期间点击设置页活动栏命令：失败必须投递可见通知且零副作用。
 #[gpui::test]
 fn settings_sidebar_pointer_command_failure_shows_in_app_notice(cx: &mut TestAppContext) {
-    let temp = tempfile::tempdir().unwrap();
-    let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
+    let (_temp, paths) = temp_paths();
     let mut store = WorkspaceDatabase::open(&paths).unwrap();
     let mut sidebar = slterm_sidebar::SidebarState::default();
     sidebar.set_button_hidden(SideViewId::AgentHistory, true);
     store.save_sidebar_state(&sidebar).unwrap();
     drop(store);
-    let persistence = AppRootPersistence::load(&paths, None);
-    let (root, mut window, _) = open_root_with_persistence(cx, persistence);
+    let (root, mut window, _) = open_persisted_root(cx, &paths);
     draw_frame(&mut window);
     let button = window.debug_bounds("app-root-settings-button").unwrap();
     window.simulate_click(button.center(), Modifiers::default());

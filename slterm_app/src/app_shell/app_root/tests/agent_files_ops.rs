@@ -18,10 +18,6 @@ fn root_id(seed: u8) -> slterm_settings::AgentRootId {
     slterm_settings::AgentRootId::from_bytes(bytes).unwrap()
 }
 
-fn canonical(path: std::path::PathBuf) -> CanonicalPath {
-    CanonicalPath::new(dunce::canonicalize(path).unwrap()).unwrap()
-}
-
 pub(super) fn custom_root(
     seed: u8,
     name: &str,
@@ -109,15 +105,39 @@ fn wait_for_entries(
     }
 }
 
+pub(super) fn open_agent_files_root(
+    cx: &mut TestAppContext,
+    custom_roots: Vec<AgentRoot>,
+) -> (Entity<AppRoot>, VisualTestContext) {
+    let (root, window, _) = open_root(cx);
+    root.update(cx, |root, _| {
+        root.replace_agent_global_dirs_for_test(Vec::new());
+        root.replace_custom_agent_roots_for_test(custom_roots);
+    });
+    (root, window)
+}
+
+pub(super) fn open_agent_files_root_view(
+    cx: &mut TestAppContext,
+    custom_roots: Vec<AgentRoot>,
+) -> (
+    Entity<AppRoot>,
+    VisualTestContext,
+    Entity<super::super::side_view::SideView>,
+) {
+    let (root, mut window) = open_agent_files_root(cx, custom_roots);
+    let view = open_agent_files_view(&root, &mut window, cx);
+    wait_for_bounds(&mut window, "agent-files-root-0");
+    (root, window, view)
+}
+
 pub(super) fn open_agent_files_view(
     root: &Entity<AppRoot>,
     window: &mut VisualTestContext,
     cx: &TestAppContext,
 ) -> Entity<super::super::side_view::SideView> {
-    window.update(|window, cx| {
-        let _ = root.update(cx, |root, cx| {
-            root.activate_side_view(SideViewId::AgentFiles, window, cx)
-        });
+    let _ = root_update(window, root, |root, window, cx| {
+        root.activate_side_view(SideViewId::AgentFiles, window, cx)
     });
     draw(window);
     root.read_with(cx, |root, _| {
@@ -128,7 +148,7 @@ pub(super) fn open_agent_files_view(
     })
 }
 
-fn selector(text: String) -> &'static str {
+pub(super) fn selector(text: String) -> &'static str {
     Box::leak(text.into_boxed_str())
 }
 
@@ -205,11 +225,9 @@ pub(super) fn set_view_input(
     which: fn(&SettingsView) -> Option<gpui::Entity<gpui_component::input::InputState>>,
     text: &str,
 ) {
-    window.update(|window, cx| {
-        view.update(cx, |view, cx| {
-            let input = which(view).expect("输入实体必须存在");
-            input.update(cx, |state, cx| state.set_value(text, window, cx));
-        });
+    entity_update(window, view, |view, window, cx| {
+        let input = which(view).expect("输入实体必须存在");
+        input.update(cx, |state, cx| state.set_value(text, window, cx));
     });
 }
 
@@ -522,11 +540,7 @@ fn agent_files_read_only_root_denies_write_menu_actions(cx: &mut TestAppContext)
     let agent_dir = temp.path().join("readonly-root");
     std::fs::create_dir_all(agent_dir.join("box")).unwrap();
     let custom = custom_root(2, "ReadOnly", &agent_dir, false, false);
-    let (root, mut window, _) = open_root(cx);
-    root.update(cx, |root, _| {
-        root.replace_agent_global_dirs_for_test(Vec::new());
-        root.replace_custom_agent_roots_for_test(vec![custom]);
-    });
+    let (root, mut window) = open_agent_files_root(cx, vec![custom]);
     open_agent_files_view(&root, &mut window, cx);
     wait_for_bounds(&mut window, "agent-files-root-0");
     right_click(&mut window, "agent-files-row-0-0-box");
@@ -563,11 +577,7 @@ fn agent_files_menu_uses_per_action_reasons_without_pseudo_entries(cx: &mut Test
     let agent_dir = temp.path().join("policy-root");
     std::fs::create_dir_all(agent_dir.join("box")).unwrap();
     let custom = custom_root(21, "Policy", &agent_dir, false, false);
-    let (root, mut window, _) = open_root(cx);
-    root.update(cx, |root, _| {
-        root.replace_agent_global_dirs_for_test(Vec::new());
-        root.replace_custom_agent_roots_for_test(vec![custom]);
-    });
+    let (root, mut window) = open_agent_files_root(cx, vec![custom]);
     open_agent_files_view(&root, &mut window, cx);
     wait_for_bounds(&mut window, "agent-files-root-0");
 
@@ -679,11 +689,7 @@ fn agent_files_paste_conflict_skip_and_replace_partial(cx: &mut TestAppContext) 
     std::fs::write(target_dir.join("inbox/one.txt"), "old\n").unwrap();
     let source = custom_root(5, "Source", &source_dir, true, false);
     let target = custom_root(6, "Target", &target_dir, true, false);
-    let (root, mut window, _) = open_root(cx);
-    root.update(cx, |root, _| {
-        root.replace_agent_global_dirs_for_test(Vec::new());
-        root.replace_custom_agent_roots_for_test(vec![source, target]);
-    });
+    let (root, mut window) = open_agent_files_root(cx, vec![source, target]);
     open_agent_files_view(&root, &mut window, cx);
     wait_for_bounds(&mut window, "agent-files-root-0");
 
@@ -758,12 +764,7 @@ fn agent_files_open_in_terminal_uses_agent_root_grant(cx: &mut TestAppContext) {
     std::fs::create_dir(&project_root).unwrap();
     let custom = custom_root(7, "Terminal", &agent_dir, false, true);
     let (root, mut window, state) = open_root(cx);
-    add_project(
-        &root,
-        &mut window,
-        PROJECT_A,
-        project_root.to_str().unwrap(),
-    );
+    add_project(&root, &mut window, PROJECT_A, &project_root);
     activate_project(&root, &mut window, PROJECT_A);
     root.update(cx, |root, _| {
         root.replace_agent_global_dirs_for_test(Vec::new());
@@ -796,11 +797,7 @@ fn agent_files_delete_confirm_marks_directory_scope(cx: &mut TestAppContext) {
     std::fs::create_dir_all(agent_dir.join("folder")).unwrap();
     std::fs::write(agent_dir.join("folder/a.txt"), "a\n").unwrap();
     let root_entry = custom_root(9, "Scope", &agent_dir, true, false);
-    let (root, mut window, _) = open_root(cx);
-    root.update(cx, |root, _| {
-        root.replace_agent_global_dirs_for_test(Vec::new());
-        root.replace_custom_agent_roots_for_test(vec![root_entry]);
-    });
+    let (root, mut window) = open_agent_files_root(cx, vec![root_entry]);
     open_agent_files_view(&root, &mut window, cx);
     let row = wait_for_row(&mut window, 0, "folder");
     right_click(
@@ -831,11 +828,7 @@ fn agent_files_menu_anchors_to_right_click_position(cx: &mut TestAppContext) {
     let agent_dir = temp.path().join("anchor-root");
     std::fs::create_dir_all(agent_dir.join("box")).unwrap();
     let custom = custom_root(1, "Anchor", &agent_dir, true, false);
-    let (root, mut window, _) = open_root(cx);
-    root.update(cx, |root, _| {
-        root.replace_agent_global_dirs_for_test(Vec::new());
-        root.replace_custom_agent_roots_for_test(vec![custom]);
-    });
+    let (root, mut window) = open_agent_files_root(cx, vec![custom]);
     let _view = open_agent_files_view(&root, &mut window, cx);
     wait_for_bounds(&mut window, "agent-files-root-0");
     right_click(&mut window, "agent-files-row-0-0-box");
@@ -910,12 +903,7 @@ fn keyboard_fixture(
         terminal: false,
     });
     let (root, mut window, _) = open_root(cx);
-    add_project(
-        &root,
-        &mut window,
-        PROJECT_A,
-        project_root.to_str().unwrap(),
-    );
+    add_project(&root, &mut window, PROJECT_A, &project_root);
     root.update(cx, |root, _| {
         root.replace_agent_global_dirs_for_test(Vec::new());
         root.replace_custom_agent_roots_for_test(vec![custom]);
@@ -1061,13 +1049,7 @@ fn agent_files_root_menu_disables_create_paste_rename_and_delete(cx: &mut TestAp
     let agent_dir = temp.path().join("root-menu");
     std::fs::create_dir_all(&agent_dir).unwrap();
     let custom = custom_root(9, "RootMenu", &agent_dir, true, false);
-    let (root, mut window, _) = open_root(cx);
-    root.update(cx, |root, _| {
-        root.replace_agent_global_dirs_for_test(Vec::new());
-        root.replace_custom_agent_roots_for_test(vec![custom]);
-    });
-    let view = open_agent_files_view(&root, &mut window, cx);
-    wait_for_bounds(&mut window, "agent-files-root-0");
+    let (_root, mut window, view) = open_agent_files_root_view(cx, vec![custom]);
 
     right_click(&mut window, "agent-files-root-0");
     for selector in [
@@ -1100,11 +1082,7 @@ fn agent_files_menu_disables_actions_while_a_file_operation_runs(cx: &mut TestAp
     let agent_dir = temp.path().join("busy-root");
     std::fs::create_dir_all(agent_dir.join("box")).unwrap();
     let custom = custom_root(5, "Busy", &agent_dir, true, false);
-    let (root, mut window, _) = open_root(cx);
-    root.update(cx, |root, _| {
-        root.replace_agent_global_dirs_for_test(Vec::new());
-        root.replace_custom_agent_roots_for_test(vec![custom]);
-    });
+    let (root, mut window) = open_agent_files_root(cx, vec![custom]);
     let _view = open_agent_files_view(&root, &mut window, cx);
     wait_for_bounds(&mut window, "agent-files-root-0");
     root.update(cx, |root, cx| {
@@ -1145,13 +1123,7 @@ fn agent_files_scanning_shows_loading_placeholder(cx: &mut TestAppContext) {
     let agent_dir = temp.path().join("scan-root");
     std::fs::create_dir_all(&agent_dir).unwrap();
     let custom = custom_root(3, "Scan", &agent_dir, false, false);
-    let (root, mut window, _) = open_root(cx);
-    root.update(cx, |root, _| {
-        root.replace_agent_global_dirs_for_test(Vec::new());
-        root.replace_custom_agent_roots_for_test(vec![custom]);
-    });
-    let view = open_agent_files_view(&root, &mut window, cx);
-    wait_for_bounds(&mut window, "agent-files-root-0");
+    let (_root, mut window, view) = open_agent_files_root_view(cx, vec![custom]);
 
     view.update(cx, |view, cx| view.agent_files_set_scanning(true, cx));
     draw(&mut window);
@@ -1175,11 +1147,7 @@ fn agent_files_copy_path_shows_confirmation(cx: &mut TestAppContext) {
     let agent_dir = temp.path().join("copy-root");
     std::fs::create_dir_all(agent_dir.join("box")).unwrap();
     let custom = custom_root(1, "Copy", &agent_dir, true, false);
-    let (root, mut window, _) = open_root(cx);
-    root.update(cx, |root, _| {
-        root.replace_agent_global_dirs_for_test(Vec::new());
-        root.replace_custom_agent_roots_for_test(vec![custom]);
-    });
+    let (root, mut window) = open_agent_files_root(cx, vec![custom]);
     let _view = open_agent_files_view(&root, &mut window, cx);
     wait_for_bounds(&mut window, "agent-files-root-0");
     let expected_absolute = canonical(agent_dir.join("box"))
@@ -1208,11 +1176,7 @@ fn agent_files_root_copy_relative_is_disabled_with_reason(cx: &mut TestAppContex
     let agent_dir = temp.path().join("copy-root");
     std::fs::create_dir_all(&agent_dir).unwrap();
     let custom = custom_root(2, "CopyRoot", &agent_dir, true, false);
-    let (root, mut window, _) = open_root(cx);
-    root.update(cx, |root, _| {
-        root.replace_agent_global_dirs_for_test(Vec::new());
-        root.replace_custom_agent_roots_for_test(vec![custom]);
-    });
+    let (root, mut window) = open_agent_files_root(cx, vec![custom]);
     let _view = open_agent_files_view(&root, &mut window, cx);
     wait_for_bounds(&mut window, "agent-files-root-0");
     window.update(|_, cx| {
@@ -1260,10 +1224,8 @@ fn agent_files_inline_rename_focuses_input_and_commits_on_enter(cx: &mut TestApp
     let input = view
         .read_with(cx, |view, _| view.agent_files_menu_input_for_test())
         .expect("重命名输入态必须存在");
-    window.update(|window, cx| {
-        input.update(cx, |state, cx| {
-            state.set_value("renamed-dir".to_owned(), window, cx);
-        });
+    entity_update(&mut window, &input, |state, window, cx| {
+        state.set_value("renamed-dir".to_owned(), window, cx);
     });
     let focused = window.update(|window, cx| input.read(cx).focus_handle(cx).is_focused(window));
     assert!(focused, "行内重命名输入必须持有键盘焦点");
@@ -1289,13 +1251,7 @@ fn agent_files_ctrl_clipboard_shortcuts_match_explorer(cx: &mut TestAppContext) 
     std::fs::create_dir_all(&agent_dir).unwrap();
     std::fs::write(agent_dir.join("note.txt"), "body").unwrap();
     let custom = custom_root(17, "Clipboard", &agent_dir, true, false);
-    let (root, mut window, _) = open_root(cx);
-    root.update(cx, |root, _| {
-        root.replace_agent_global_dirs_for_test(Vec::new());
-        root.replace_custom_agent_roots_for_test(vec![custom]);
-    });
-    let view = open_agent_files_view(&root, &mut window, cx);
-    wait_for_bounds(&mut window, "agent-files-root-0");
+    let (root, mut window, view) = open_agent_files_root_view(cx, vec![custom]);
     let row_index = wait_for_row(&mut window, 0, "note.txt");
     let selector = selector(format!("agent-files-row-0-{row_index}-note.txt"));
     click(&mut window, selector);
@@ -1325,7 +1281,7 @@ fn agent_files_ctrl_clipboard_shortcuts_match_explorer(cx: &mut TestAppContext) 
     });
 }
 
-fn ctrl_click(window: &mut VisualTestContext, selector: &'static str) {
+pub(super) fn ctrl_click(window: &mut VisualTestContext, selector: &'static str) {
     let bounds = window
         .debug_bounds(selector)
         .unwrap_or_else(|| panic!("缺少 Ctrl 点击目标: {selector}"));
@@ -1421,12 +1377,7 @@ fn agent_tree_fixture(
     let project_root = temp.path().join("agent-tree-project");
     std::fs::create_dir_all(&project_root).unwrap();
     let (root, mut window, _) = open_root(cx);
-    add_project(
-        &root,
-        &mut window,
-        PROJECT_A,
-        project_root.to_str().unwrap(),
-    );
+    add_project(&root, &mut window, PROJECT_A, &project_root);
     root.update(cx, |root, _| {
         root.replace_agent_global_dirs_for_test(Vec::new());
         root.replace_custom_agent_roots_for_test(vec![custom]);

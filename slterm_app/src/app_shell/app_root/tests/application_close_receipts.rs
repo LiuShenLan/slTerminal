@@ -18,13 +18,8 @@ fn application_advance_failure_retries(
         CloseCommitStatus::Completed => "completed",
         _ => unreachable!("测试只覆盖停止后的持久推进"),
     };
-    let temp = tempfile::tempdir().unwrap();
-    let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
-    let (events, _event_rx) = std::sync::mpsc::sync_channel(64);
-    let runtime = WorkspaceWriterRuntime::start_at(&paths, events).unwrap();
-    let persistence =
-        AppRootPersistence::load_with_previous_run(&paths, Some(runtime.client()), None);
-    let (root, mut window, state) = open_root_with_persistence(cx, persistence);
+    let (_temp, paths) = temp_paths();
+    let (root, mut window, state, runtime) = load_persistent_root(cx, &paths);
     add_project(&root, &mut window, PROJECT_A, "D:/work/a");
     let panel = new_terminal(&root, &mut window, PROJECT_A, GROUP_A, TERMINAL_A);
     flush_when_ready(&runtime.client());
@@ -59,31 +54,27 @@ fn application_advance_failure_retries(
         state.borrow().sessions[&panel.sequence()].try_recv(),
         Ok(Msg::Shutdown)
     ));
-    let command = window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.execute_command(
-                CommandId::NewTerminal,
-                CommandSource::Keyboard,
-                CommandTarget::Focused,
-                None,
-                window,
-                cx,
-            )
-        })
+    let command = root_update(&mut window, &root, |root, window, cx| {
+        root.execute_command(
+            CommandId::NewTerminal,
+            CommandSource::Keyboard,
+            CommandTarget::Focused,
+            None,
+            window,
+            cx,
+        )
     });
     assert!(matches!(command, Err(AppRootError::Closing)));
     let (completion, handover) = std::sync::mpsc::sync_channel(1);
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.handle_shell_event(
-                SltermShellEvent::Handover {
-                    intent: crate::single_instance::HandoverIntent::Focus,
-                    completion,
-                },
-                window,
-                cx,
-            );
-        });
+    root_update(&mut window, &root, |root, window, cx| {
+        root.handle_shell_event(
+            SltermShellEvent::Handover {
+                intent: crate::single_instance::HandoverIntent::Focus,
+                completion,
+            },
+            window,
+            cx,
+        );
     });
     assert_eq!(
         handover.try_recv().unwrap().unwrap_err(),
@@ -150,13 +141,8 @@ fn application_completed_failure_retries_from_cleanup_committed(cx: &mut TestApp
 
 #[gpui::test]
 fn application_disconnected_commit_is_fail_closed_without_reregistration(cx: &mut TestAppContext) {
-    let temp = tempfile::tempdir().unwrap();
-    let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
-    let (events, _event_rx) = std::sync::mpsc::sync_channel(64);
-    let runtime = WorkspaceWriterRuntime::start_at(&paths, events).unwrap();
-    let persistence =
-        AppRootPersistence::load_with_previous_run(&paths, Some(runtime.client()), None);
-    let (root, mut window, _state) = open_root_with_persistence(cx, persistence);
+    let (_temp, paths) = temp_paths();
+    let (root, mut window, _state, runtime) = load_persistent_root(cx, &paths);
     add_project(&root, &mut window, PROJECT_A, "D:/work/a");
     new_terminal(&root, &mut window, PROJECT_A, GROUP_A, TERMINAL_A);
 
@@ -185,13 +171,7 @@ fn application_disconnected_commit_is_fail_closed_without_reregistration(cx: &mu
         );
         assert!(!root.close_in_progress);
         assert!(!root.close_completed);
-        assert!(
-            root.terminal_panel(project_id(PROJECT_A), terminal_id(TERMINAL_A), cx)
-                .unwrap()
-                .1
-                .read(cx)
-                .has_live_worker()
-        );
+        assert!(terminal_has_live_worker_in(root, cx, PROJECT_A, TERMINAL_A));
         assert!(!root.tasks.is_registered(TaskId::CloseFlush));
     });
     assert!(!window.simulate_close());
@@ -205,13 +185,8 @@ fn application_disconnected_commit_is_fail_closed_without_reregistration(cx: &mu
 
 #[gpui::test]
 fn application_duplicate_advance_is_fail_closed_after_original_receipt(cx: &mut TestAppContext) {
-    let temp = tempfile::tempdir().unwrap();
-    let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
-    let (events, _event_rx) = std::sync::mpsc::sync_channel(64);
-    let runtime = WorkspaceWriterRuntime::start_at(&paths, events).unwrap();
-    let persistence =
-        AppRootPersistence::load_with_previous_run(&paths, Some(runtime.client()), None);
-    let (root, mut window, _state) = open_root_with_persistence(cx, persistence);
+    let (_temp, paths) = temp_paths();
+    let (root, mut window, _state, runtime) = load_persistent_root(cx, &paths);
     add_project(&root, &mut window, PROJECT_A, "D:/work/a");
     new_terminal(&root, &mut window, PROJECT_A, GROUP_A, TERMINAL_A);
     let fault = rusqlite::Connection::open(paths.workspace_db_path()).unwrap();
@@ -268,13 +243,8 @@ fn application_duplicate_advance_is_fail_closed_after_original_receipt(cx: &mut 
 fn application_advance_receipt_validates_identity_attempt_next_and_previous(
     cx: &mut TestAppContext,
 ) {
-    let temp = tempfile::tempdir().unwrap();
-    let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
-    let (events, _event_rx) = std::sync::mpsc::sync_channel(64);
-    let runtime = WorkspaceWriterRuntime::start_at(&paths, events).unwrap();
-    let persistence =
-        AppRootPersistence::load_with_previous_run(&paths, Some(runtime.client()), None);
-    let (root, mut window, _state) = open_root_with_persistence(cx, persistence);
+    let (_temp, paths) = temp_paths();
+    let (root, mut window, _state, runtime) = load_persistent_root(cx, &paths);
     add_project(&root, &mut window, PROJECT_A, "D:/work/a");
     new_terminal(&root, &mut window, PROJECT_A, GROUP_A, TERMINAL_A);
     let fault = rusqlite::Connection::open(paths.workspace_db_path()).unwrap();
@@ -351,13 +321,8 @@ fn application_advance_receipt_validates_identity_attempt_next_and_previous(
 
 #[gpui::test]
 fn application_commit_receipt_with_wrong_identity_is_ignored(cx: &mut TestAppContext) {
-    let temp = tempfile::tempdir().unwrap();
-    let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
-    let (events, _event_rx) = std::sync::mpsc::sync_channel(64);
-    let runtime = WorkspaceWriterRuntime::start_at(&paths, events).unwrap();
-    let persistence =
-        AppRootPersistence::load_with_previous_run(&paths, Some(runtime.client()), None);
-    let (root, mut window, _state) = open_root_with_persistence(cx, persistence);
+    let (_temp, paths) = temp_paths();
+    let (root, mut window, _state, runtime) = load_persistent_root(cx, &paths);
     add_project(&root, &mut window, PROJECT_A, "D:/work/a");
     new_terminal(&root, &mut window, PROJECT_A, GROUP_A, TERMINAL_A);
     assert!(!window.simulate_close());
@@ -501,13 +466,8 @@ fn application_global_receipt_validates_identity_attempt_and_disconnect(cx: &mut
 
 #[gpui::test]
 fn application_exit_stops_visible_and_hidden_project_sessions(cx: &mut TestAppContext) {
-    let temp = tempfile::tempdir().unwrap();
-    let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
-    let (events, _event_rx) = std::sync::mpsc::sync_channel(64);
-    let runtime = WorkspaceWriterRuntime::start_at(&paths, events).unwrap();
-    let persistence =
-        AppRootPersistence::load_with_previous_run(&paths, Some(runtime.client()), None);
-    let (root, mut window, state) = open_root_with_persistence(cx, persistence);
+    let (_temp, paths) = temp_paths();
+    let (root, mut window, state, runtime) = load_persistent_root(cx, &paths);
     add_project(&root, &mut window, PROJECT_A, "D:/work/a");
     let panel_a = new_terminal(&root, &mut window, PROJECT_A, GROUP_A, TERMINAL_A);
     add_project(&root, &mut window, PROJECT_B, "D:/work/b");
@@ -544,8 +504,7 @@ fn application_exit_stops_visible_and_hidden_project_sessions(cx: &mut TestAppCo
 
 #[gpui::test]
 fn application_disconnected_global_worker_is_fail_closed(cx: &mut TestAppContext) {
-    let temp = tempfile::tempdir().unwrap();
-    let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
+    let (_temp, paths) = temp_paths();
     let (events, _event_rx) = std::sync::mpsc::sync_channel(64);
     let runtime = WorkspaceWriterRuntime::start_at(&paths, events).unwrap();
     let persistence =
@@ -584,8 +543,7 @@ fn application_disconnected_global_worker_is_fail_closed(cx: &mut TestAppContext
 
 #[gpui::test]
 fn recovery_disconnected_global_worker_is_fail_closed(cx: &mut TestAppContext) {
-    let temp = tempfile::tempdir().unwrap();
-    let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
+    let (_temp, paths) = temp_paths();
     let mut original = ProjectSnapshot::default();
     original
         .edit_registry(|registry| registry.add_project(project_id(PROJECT_A), path("D:/work/a")))
@@ -626,8 +584,7 @@ fn recovery_disconnected_global_worker_is_fail_closed(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn application_recovery_failure_flushes_without_close_intent(cx: &mut TestAppContext) {
-    let temp = tempfile::tempdir().unwrap();
-    let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
+    let (_temp, paths) = temp_paths();
     let mut original = ProjectSnapshot::default();
     original
         .edit_registry(|registry| registry.add_project(project_id(PROJECT_A), path("D:/work/a")))
@@ -666,8 +623,7 @@ fn application_recovery_failure_flushes_without_close_intent(cx: &mut TestAppCon
 
 #[gpui::test]
 fn application_recovery_failure_uses_global_close_without_intent(cx: &mut TestAppContext) {
-    let temp = tempfile::tempdir().unwrap();
-    let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
+    let (_temp, paths) = temp_paths();
     let mut original = ProjectSnapshot::default();
     original
         .edit_registry(|registry| registry.add_project(project_id(PROJECT_A), path("D:/work/a")))
@@ -726,12 +682,8 @@ fn recovery_failure_app_close_saves_documents_and_stops_terminals(cx: &mut TestA
     std::fs::write(&file, "old").unwrap();
     let file = CanonicalPath::new(file).unwrap();
     let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
-    let (events, _event_rx) = std::sync::mpsc::sync_channel(64);
-    let runtime = WorkspaceWriterRuntime::start_at(&paths, events).unwrap();
-    let persistence =
-        AppRootPersistence::load_with_previous_run(&paths, Some(runtime.client()), None);
-    let (root, mut window, state) = open_root_with_persistence(cx, persistence);
-    add_project(&root, &mut window, PROJECT_A, temp.path().to_str().unwrap());
+    let (root, mut window, state, runtime) = load_persistent_root(cx, &paths);
+    add_project(&root, &mut window, PROJECT_A, temp.path());
     let panel = new_terminal(&root, &mut window, PROJECT_A, GROUP_A, TERMINAL_A);
     super::documents::open_document(&root, &mut window, PROJECT_A, GROUP_A, file.clone());
     window.simulate_input("draft ");
@@ -747,18 +699,13 @@ fn recovery_failure_app_close_saves_documents_and_stops_terminals(cx: &mut TestA
     });
     root.update(cx, |root, _| root.project_snapshot_recovery_failed = true);
 
-    let result = window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.start_application_close_with_decisions(
-                std::collections::BTreeMap::from([(
-                    document,
-                    slterm_workspace::CloseDecision::Save,
-                )]),
-                true,
-                window,
-                cx,
-            )
-        })
+    let result = root_update(&mut window, &root, |root, window, cx| {
+        root.start_application_close_with_decisions(
+            std::collections::BTreeMap::from([(document, slterm_workspace::CloseDecision::Save)]),
+            true,
+            window,
+            cx,
+        )
     });
     assert!(matches!(
         result,

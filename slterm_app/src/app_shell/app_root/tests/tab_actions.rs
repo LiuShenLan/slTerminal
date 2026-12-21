@@ -4,26 +4,6 @@ use super::*;
 use gpui::{Modifiers, MouseButton};
 use slterm_workspace::RunIntent;
 
-fn terminal_view(project: &str, terminal: &str) -> ViewKey {
-    ViewKey::Terminal {
-        project_id: project_id(project),
-        terminal_id: terminal_id(terminal),
-    }
-}
-
-fn terminal_entity(
-    root: &Entity<AppRoot>,
-    cx: &TestAppContext,
-    project: &str,
-    terminal: &str,
-) -> Entity<TerminalView> {
-    root.read_with(cx, |root, cx| {
-        root.terminal_panel(project_id(project), terminal_id(terminal), cx)
-            .unwrap()
-            .1
-    })
-}
-
 fn mark_exited(window: &mut VisualTestContext, entity: &Entity<TerminalView>) {
     window.update(|_, cx| {
         entity.update(cx, |view, cx| view.mark_test_exited(cx));
@@ -234,10 +214,10 @@ fn right_click_tab_menu_offers_reconnect_only_for_exited_terminals(cx: &mut Test
             .is_none(),
         "重命名项保持可用且不显示原因"
     );
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| root.close_tab_context_menu(window, cx))
-            .unwrap();
-    });
+    root_update(&mut window, &root, |root, window, cx| {
+        root.close_tab_context_menu(window, cx)
+    })
+    .unwrap();
 
     mark_exited(&mut window, &entity);
     draw_frame(&mut window);
@@ -259,10 +239,8 @@ fn right_click_tab_menu_offers_reconnect_only_for_exited_terminals(cx: &mut Test
     });
 
     let before = target_generation(&root, cx, TERMINAL_A);
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.reconnect_from_tab_menu(window, cx).unwrap();
-        });
+    root_update(&mut window, &root, |root, window, cx| {
+        root.reconnect_from_tab_menu(window, cx).unwrap();
     });
     window.run_until_parked();
     assert_ne!(
@@ -279,11 +257,9 @@ fn terminal_rename_updates_the_title_without_changing_runtime(cx: &mut TestAppCo
     new_terminal(&root, &mut window, PROJECT_A, GROUP_A, TERMINAL_A);
     let before = target_generation(&root, cx, TERMINAL_A);
 
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.begin_terminal_rename(terminal_id(TERMINAL_A), window, cx)
-                .unwrap();
-        });
+    root_update(&mut window, &root, |root, window, cx| {
+        root.begin_terminal_rename(terminal_id(TERMINAL_A), window, cx)
+            .unwrap();
     });
     draw_frame(&mut window);
     assert!(
@@ -297,10 +273,8 @@ fn terminal_rename_updates_the_title_without_changing_runtime(cx: &mut TestAppCo
             .input
             .clone()
     });
-    window.update(|window, cx| {
-        input.update(cx, |input, cx| {
-            input.set_value("构建终端".to_owned(), window, cx);
-        });
+    entity_update(&mut window, &input, |input, window, cx| {
+        input.set_value("构建终端".to_owned(), window, cx);
     });
     window.simulate_keystrokes("enter");
     window.run_until_parked();
@@ -328,17 +302,15 @@ fn terminal_rename_updates_the_title_without_changing_runtime(cx: &mut TestAppCo
         "重命名不得重建 PTY"
     );
 
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.begin_terminal_rename(terminal_id(TERMINAL_A), window, cx)
-                .unwrap();
-        });
+    root_update(&mut window, &root, |root, window, cx| {
+        root.begin_terminal_rename(terminal_id(TERMINAL_A), window, cx)
+            .unwrap();
     });
     let input = root.read_with(cx, |root, _| {
         root.terminal_rename_dialog.as_ref().unwrap().input.clone()
     });
-    window.update(|window, cx| {
-        input.update(cx, |input, cx| input.set_value(String::new(), window, cx));
+    entity_update(&mut window, &input, |input, window, cx| {
+        input.set_value(String::new(), window, cx)
     });
     window.simulate_keystrokes("enter");
     window.run_until_parked();
@@ -366,7 +338,7 @@ fn duplicate_file_tabs_use_relative_paths_and_full_path_tooltips(cx: &mut TestAp
     let second =
         CanonicalPath::new(dunce::canonicalize(temp.path().join("b/note.txt")).unwrap()).unwrap();
     let (root, mut window, _state) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, temp.path().to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_A, temp.path());
     super::documents::open_document(&root, &mut window, PROJECT_A, GROUP_A, first.clone());
     super::documents::open_document(&root, &mut window, PROJECT_A, GROUP_A, second.clone());
     let views = root.read_with(cx, |root, _| {

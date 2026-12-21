@@ -14,7 +14,7 @@ fn explorer_filter_index_finds_nested_files_and_keeps_ancestors(cx: &mut TestApp
     std::fs::write(project.join("docs").join("readme.md"), "docs").unwrap();
     std::fs::write(project.join("other.txt"), "other").unwrap();
     let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, project.to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_A, &project);
     let explorer = open_explorer(&root, &mut window, cx);
     wait_explorer(&mut window);
 
@@ -99,7 +99,7 @@ fn explorer_filter_index_includes_ignored_entries(cx: &mut TestAppContext) {
     let ignored_dir =
         CanonicalPath::new(dunce::canonicalize(repository.join("build-ignored")).unwrap()).unwrap();
     let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, repository.to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_A, &repository);
     let explorer = open_explorer(&root, &mut window, cx);
     wait_explorer(&mut window);
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
@@ -173,7 +173,7 @@ fn explorer_filter_no_match_uses_typed_empty_state(cx: &mut TestAppContext) {
     std::fs::create_dir_all(project.join("src")).unwrap();
     std::fs::write(project.join("src").join("lib.rs"), "fn main() {}").unwrap();
     let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, project.to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_A, &project);
     let explorer = open_explorer(&root, &mut window, cx);
     wait_explorer(&mut window);
 
@@ -215,7 +215,7 @@ fn explorer_filter_index_failure_offers_retry(cx: &mut TestAppContext) {
     std::fs::create_dir_all(&project).unwrap();
     std::fs::write(project.join("only.txt"), "body").unwrap();
     let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, project.to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_A, &project);
     let explorer = open_explorer(&root, &mut window, cx);
     wait_explorer(&mut window);
     window.update(|_, cx| {
@@ -301,7 +301,7 @@ fn explorer_filter_hidden_selected_row_clears_selection_and_actions_are_inert(
     std::fs::write(project.join("a.txt"), "a\n").unwrap();
     std::fs::write(project.join("b.txt"), "b\n").unwrap();
     let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, project.to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_A, &project);
     let explorer = open_explorer(&root, &mut window, cx);
     wait_explorer(&mut window);
     click_visible(&mut window, "explorer-row-a.txt");
@@ -367,7 +367,7 @@ fn explorer_filter_index_exactly_at_limit_is_not_truncated(cx: &mut TestAppConte
         std::fs::File::create(project.join(format!("f{index:04}.txt"))).unwrap();
     }
     let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, project.to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_A, &project);
     let explorer = open_explorer(&root, &mut window, cx);
     wait_explorer(&mut window);
     window.update(|_, cx| {
@@ -390,7 +390,7 @@ fn explorer_filter_index_with_unrequested_directory_at_limit_is_truncated(cx: &m
         std::fs::File::create(project.join(format!("f{index:04}.txt"))).unwrap();
     }
     let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, project.to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_A, &project);
     let explorer = open_explorer(&root, &mut window, cx);
     wait_explorer(&mut window);
     window.update(|_, cx| {
@@ -410,7 +410,7 @@ fn explorer_status_receipt_requires_matching_project_root_and_generation(cx: &mu
     let project = temp.path().join("status-identity");
     std::fs::create_dir_all(&project).unwrap();
     let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, project.to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_A, &project);
     let explorer = open_explorer(&root, &mut window, cx);
     wait_explorer(&mut window);
     let (project_id_value, root_path, generation) = explorer
@@ -424,12 +424,10 @@ fn explorer_status_receipt_requires_matching_project_root_and_generation(cx: &mu
                   project: ProjectId,
                   path: CanonicalPath,
                   generation: u64| {
-        window.update(|window, cx| {
-            root.update(cx, |root, cx| {
-                root.inject_explorer_status_failure_for_target_test(
-                    project, path, generation, window, cx,
-                );
-            });
+        root_update(window, root, |root, window, cx| {
+            root.inject_explorer_status_failure_for_target_test(
+                project, path, generation, window, cx,
+            );
         });
     };
     inject(
@@ -473,7 +471,7 @@ fn explorer_rename_failure_surfaces_notice_without_changing_disk(cx: &mut TestAp
     std::fs::write(project.join("old.txt"), "old").unwrap();
     std::fs::write(project.join("existing.txt"), "existing").unwrap();
     let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, project.to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_A, &project);
     let explorer = open_explorer(&root, &mut window, cx);
     wait_explorer(&mut window);
     super::explorer::open_row_menu(&mut window, "explorer-row-old.txt");

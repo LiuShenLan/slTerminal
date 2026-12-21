@@ -101,11 +101,7 @@ fn terminal_hidden_real_pty_output_advances_and_repaints_on_reveal(cx: &mut Test
     let (root, mut window) = open_real_root_with_persistence(cx, persistence);
     window.run_until_parked();
 
-    let terminal = root.read_with(cx, |root, cx| {
-        root.terminal_panel(project_id(PROJECT_A), terminal_id(TERMINAL_A), cx)
-            .unwrap()
-            .1
-    });
+    let terminal = terminal_entity(&root, cx, PROJECT_A, TERMINAL_A);
     let notifications = std::rc::Rc::new(std::cell::Cell::new(0usize));
     let observed = std::rc::Rc::clone(&notifications);
     let _subscription =
@@ -206,8 +202,7 @@ fn backup_cross_machine_requires_relocation(cx: &mut TestAppContext) {
 
     let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
     save_terminal_recovery_snapshot(&paths, &snapshot);
-    let persistence = AppRootPersistence::load(&paths, None);
-    let (root, window, state) = open_root_with_persistence(cx, persistence);
+    let (root, window, state) = open_persisted_root(cx, &paths);
     window.run_until_parked();
 
     assert_eq!(state.borrow().attempts, 0, "未重新授权前不得启动任何 PTY");
@@ -388,8 +383,7 @@ fn resume_input(receiver: &Receiver<Msg>) -> Option<Vec<u8>> {
 
 #[gpui::test]
 fn integration_terminal_restore(cx: &mut TestAppContext) {
-    let temp = tempfile::tempdir().unwrap();
-    let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
+    let (_temp, paths) = temp_paths();
     let mut snapshot = terminal_recovery_snapshot();
     snapshot = snapshot
         .with_terminal_agent(
@@ -410,16 +404,10 @@ fn integration_terminal_restore(cx: &mut TestAppContext) {
         )
         .unwrap();
     save_terminal_recovery_snapshot(&paths, &snapshot);
-    let writer = WorkspaceWriter::start(paths.clone()).unwrap();
-    let persistence = AppRootPersistence::load(&paths, Some(writer.client()));
-    let (root, mut window, state) = open_root_with_persistence(cx, persistence);
+    let (root, mut window, state, _writer) = open_root_with_writer(cx, &paths);
 
     let (visible_panel, _, _) = panel_entity(&root, cx, PROJECT_A, TERMINAL_A);
-    let visible = root.read_with(cx, |root, cx| {
-        root.terminal_panel(project_id(PROJECT_A), terminal_id(TERMINAL_A), cx)
-            .unwrap()
-            .1
-    });
+    let visible = terminal_entity(&root, cx, PROJECT_A, TERMINAL_A);
     assert!(
         matches!(
             state.borrow().sessions[&visible_panel.sequence()].try_recv(),
@@ -451,11 +439,7 @@ fn integration_terminal_restore(cx: &mut TestAppContext) {
 
     activate_project(&root, &mut window, PROJECT_B);
     let (hidden_panel, _, _) = panel_entity(&root, cx, PROJECT_B, TERMINAL_B);
-    let hidden = root.read_with(cx, |root, cx| {
-        root.terminal_panel(project_id(PROJECT_B), terminal_id(TERMINAL_B), cx)
-            .unwrap()
-            .1
-    });
+    let hidden = terminal_entity(&root, cx, PROJECT_B, TERMINAL_B);
     window.update(|_, cx| {
         hidden.update(cx, |view, _| {
             view.feed_test_bytes(b"\x1b]133;A\x07\x1b]133;B\x07");
@@ -474,10 +458,8 @@ fn integration_terminal_restore(cx: &mut TestAppContext) {
             .terminal_agent_status(terminal_id(TERMINAL_B), cx)),
         crate::ai_agents::AgentStatus::Unknown
     );
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.on_terminal_event(hidden_panel, &TerminalViewEvent::CommandStarted, window, cx);
-        });
+    root_update(&mut window, &root, |root, window, cx| {
+        root.on_terminal_event(hidden_panel, &TerminalViewEvent::CommandStarted, window, cx);
     });
     assert_eq!(
         root.read_with(cx, |root, cx| root
@@ -530,21 +512,17 @@ fn integration_terminal_restore(cx: &mut TestAppContext) {
         }),
         Some("claude".to_owned())
     );
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.on_terminal_event(
-                hidden_panel,
-                &TerminalViewEvent::CommandFinished(
-                    crate::gpui_terminal::view::CommandCompletion {
-                        exit_code: None,
-                        duration: std::time::Duration::ZERO,
-                        program: None,
-                    },
-                ),
-                window,
-                cx,
-            );
-        });
+    root_update(&mut window, &root, |root, window, cx| {
+        root.on_terminal_event(
+            hidden_panel,
+            &TerminalViewEvent::CommandFinished(crate::gpui_terminal::view::CommandCompletion {
+                exit_code: None,
+                duration: std::time::Duration::ZERO,
+                program: None,
+            }),
+            window,
+            cx,
+        );
     });
     assert_eq!(
         root.read_with(cx, |root, cx| root
@@ -564,11 +542,7 @@ fn integration_terminal_restore(cx: &mut TestAppContext) {
 
     activate_project(&root, &mut window, PROJECT_A);
     let (exited_panel, _, _) = panel_entity(&root, cx, PROJECT_A, TERMINAL_C);
-    let exited = root.read_with(cx, |root, cx| {
-        root.terminal_panel(project_id(PROJECT_A), terminal_id(TERMINAL_C), cx)
-            .unwrap()
-            .1
-    });
+    let exited = terminal_entity(&root, cx, PROJECT_A, TERMINAL_C);
     assert!(exited.read_with(cx, |view, _| view.is_exited()));
     assert!(
         !state
@@ -576,17 +550,15 @@ fn integration_terminal_restore(cx: &mut TestAppContext) {
             .sessions
             .contains_key(&exited_panel.sequence())
     );
-    let reconnected = window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.execute_command(
-                CommandId::ReconnectTerminal,
-                CommandSource::Application,
-                CommandTarget::Focused,
-                None,
-                window,
-                cx,
-            )
-        })
+    let reconnected = root_update(&mut window, &root, |root, window, cx| {
+        root.execute_command(
+            CommandId::ReconnectTerminal,
+            CommandSource::Application,
+            CommandTarget::Focused,
+            None,
+            window,
+            cx,
+        )
     });
     assert!(
         reconnected.is_ok(),
@@ -622,8 +594,7 @@ fn open_restored_agent(
     Rc<RefCell<LauncherState>>,
     Entity<TerminalView>,
 ) {
-    let temp = tempfile::tempdir().unwrap();
-    let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
+    let (temp, paths) = temp_paths();
     let snapshot = terminal_recovery_snapshot()
         .with_terminal_agent(
             terminal_id(TERMINAL_A),
@@ -636,11 +607,7 @@ fn open_restored_agent(
         open_root_with_persistence_and_size_configured(cx, persistence, None, None, |launcher| {
             launcher.resume_ai = resume_ai
         });
-    let terminal = root.read_with(cx, |root, cx| {
-        root.terminal_panel(project_id(PROJECT_A), terminal_id(TERMINAL_A), cx)
-            .unwrap()
-            .1
-    });
+    let terminal = terminal_entity(&root, cx, PROJECT_A, TERMINAL_A);
     (temp, root, window, state, terminal)
 }
 

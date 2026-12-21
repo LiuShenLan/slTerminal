@@ -2,7 +2,7 @@
 fn diff_hidden_head_refresh_coalesced(cx: &mut TestAppContext) {
     let (_temp, repository, binding) = super::gitshow::repository();
     let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, repository.to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_A, &repository);
     let file =
         CanonicalPath::new(dunce::canonicalize(repository.join("first.txt")).unwrap()).unwrap();
     super::documents::open_document(&root, &mut window, PROJECT_A, GROUP_A, file);
@@ -20,7 +20,7 @@ fn diff_hidden_head_refresh_coalesced(cx: &mut TestAppContext) {
         &root,
         &mut window,
         PROJECT_B,
-        _temp.path().to_str().unwrap(),
+        _temp.path(),
     );
     for (label, text) in [("second", "second head\n"), ("third", "third head\n")] {
         std::fs::write(repository.join("first.txt"), text).unwrap();
@@ -38,12 +38,10 @@ fn diff_hidden_head_refresh_coalesced(cx: &mut TestAppContext) {
         "隐藏期间不得刷新固定 HEAD"
     );
 
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.activate_project(project_id(PROJECT_A), window, cx)
-                .unwrap();
-            root.sync_project_visibility(cx);
-        });
+    root_update(&mut window, &root, |root, window, cx| {
+        root.activate_project(project_id(PROJECT_A), window, cx)
+            .unwrap();
+        root.sync_project_visibility(cx);
     });
     draw_frame(&mut window);
 
@@ -64,10 +62,8 @@ fn diff_hidden_head_refresh_coalesced(cx: &mut TestAppContext) {
         project_id: project_id(PROJECT_A),
         document_id: document,
     };
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.activate_view(editor, window, cx).unwrap();
-        });
+    root_update(&mut window, &root, |root, window, cx| {
+        root.activate_view(editor, window, cx).unwrap();
     });
     std::fs::write(repository.join("first.txt"), "fourth head\n").unwrap();
     super::gitshow::git(&repository, &["add", "--", "first.txt"]);
@@ -87,10 +83,8 @@ fn diff_hidden_head_refresh_coalesced(cx: &mut TestAppContext) {
         project_id: project_id(PROJECT_A),
         document_id: document,
     };
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.activate_view(diff_key, window, cx).unwrap();
-        });
+    root_update(&mut window, &root, |root, window, cx| {
+        root.activate_view(diff_key, window, cx).unwrap();
     });
     draw_frame(&mut window);
     let head =
@@ -114,7 +108,7 @@ fn diff_hidden_head_refresh_coalesced(cx: &mut TestAppContext) {
 fn diff_stale_head_completion_preserves_current_refresh(cx: &mut TestAppContext) {
     let (_temp, repository, binding) = super::gitshow::repository();
     let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, repository.to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_A, &repository);
     let file =
         CanonicalPath::new(dunce::canonicalize(repository.join("first.txt")).unwrap()).unwrap();
     super::documents::open_document(&root, &mut window, PROJECT_A, GROUP_A, file);
@@ -127,16 +121,14 @@ fn diff_stale_head_completion_preserves_current_refresh(cx: &mut TestAppContext)
         &root,
         &mut window,
         PROJECT_B,
-        _temp.path().to_str().unwrap(),
+        _temp.path(),
     );
     std::fs::write(repository.join("first.txt"), "second head\n").unwrap();
     super::gitshow::git(&repository, &["add", "--", "first.txt"]);
     super::gitshow::git(&repository, &["commit", "--quiet", "-m", "second"]);
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.activate_project(project_id(PROJECT_A), window, cx)
-                .unwrap();
-        });
+    root_update(&mut window, &root, |root, window, cx| {
+        root.activate_project(project_id(PROJECT_A), window, cx)
+            .unwrap();
     });
     let owner = super::super::task_service::ViewTaskOwner::Panel(panel);
     let stale = root.read_with(cx, |root, _| {
@@ -145,20 +137,16 @@ fn diff_stale_head_completion_preserves_current_refresh(cx: &mut TestAppContext)
             .unwrap()
     });
 
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.activate_project(project_id(PROJECT_B), window, cx)
-                .unwrap();
-        });
+    root_update(&mut window, &root, |root, window, cx| {
+        root.activate_project(project_id(PROJECT_B), window, cx)
+            .unwrap();
     });
     std::fs::write(repository.join("first.txt"), "third head\n").unwrap();
     super::gitshow::git(&repository, &["add", "--", "first.txt"]);
     super::gitshow::git(&repository, &["commit", "--quiet", "-m", "third"]);
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.activate_project(project_id(PROJECT_A), window, cx)
-                .unwrap();
-        });
+    root_update(&mut window, &root, |root, window, cx| {
+        root.activate_project(project_id(PROJECT_A), window, cx)
+            .unwrap();
     });
     let (current, task_identity) = root.read_with(cx, |root, _| {
         (
@@ -218,7 +206,7 @@ fn diff_stale_head_completion_preserves_current_refresh(cx: &mut TestAppContext)
 fn diff_close_cancels_refresh_and_releases_ticket(cx: &mut TestAppContext) {
     let (_temp, repository, binding) = super::gitshow::repository();
     let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, repository.to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_A, &repository);
     let file =
         CanonicalPath::new(dunce::canonicalize(repository.join("first.txt")).unwrap()).unwrap();
     super::documents::open_document(&root, &mut window, PROJECT_A, GROUP_A, file);
@@ -226,11 +214,9 @@ fn diff_close_cancels_refresh_and_releases_ticket(cx: &mut TestAppContext) {
     let panel = open_diff(&root, &mut window, document, &binding, "first.txt");
     draw_frame(&mut window);
 
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.close_all_views_from_request(group_id(GROUP_A), BTreeMap::new(), window, cx)
-                .unwrap();
-        });
+    root_update(&mut window, &root, |root, window, cx| {
+        root.close_all_views_from_request(group_id(GROUP_A), BTreeMap::new(), window, cx)
+            .unwrap();
     });
     window.run_until_parked();
 
@@ -254,7 +240,7 @@ fn diff_close_cancels_refresh_and_releases_ticket(cx: &mut TestAppContext) {
 fn diff_does_not_rebind_after_relocation(cx: &mut TestAppContext) {
     let (_temp, repository, binding) = super::gitshow::repository();
     let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, repository.to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_A, &repository);
     let file =
         CanonicalPath::new(dunce::canonicalize(repository.join("first.txt")).unwrap()).unwrap();
     super::documents::open_document(&root, &mut window, PROJECT_A, GROUP_A, file);
@@ -266,7 +252,7 @@ fn diff_does_not_rebind_after_relocation(cx: &mut TestAppContext) {
         &root,
         &mut window,
         PROJECT_B,
-        _temp.path().to_str().unwrap(),
+        _temp.path(),
     );
     let moved = _temp.path().join("moved");
     std::fs::rename(&repository, &moved).unwrap();
@@ -282,11 +268,9 @@ fn diff_does_not_rebind_after_relocation(cx: &mut TestAppContext) {
     super::gitshow::git(&repository, &["add", "--", "first.txt"]);
     super::gitshow::git(&repository, &["commit", "--quiet", "-m", "imposter"]);
 
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.activate_project(project_id(PROJECT_A), window, cx)
-                .unwrap();
-        });
+    root_update(&mut window, &root, |root, window, cx| {
+        root.activate_project(project_id(PROJECT_A), window, cx)
+            .unwrap();
     });
     draw_frame(&mut window);
 
@@ -309,12 +293,8 @@ fn diff_does_not_rebind_after_relocation(cx: &mut TestAppContext) {
 fn diff_open_respects_snapshot_commit_barrier(cx: &mut TestAppContext) {
     let (temp, repository, binding) = super::gitshow::repository();
     let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
-    let (events, _event_rx) = std::sync::mpsc::sync_channel(64);
-    let runtime = WorkspaceWriterRuntime::start_at(&paths, events).unwrap();
-    let persistence =
-        AppRootPersistence::load_with_previous_run(&paths, Some(runtime.client()), None);
-    let (root, mut window, _) = open_root_with_persistence(cx, persistence);
-    add_project(&root, &mut window, PROJECT_A, repository.to_str().unwrap());
+    let (root, mut window, _, runtime) = load_persistent_root(cx, &paths);
+    add_project(&root, &mut window, PROJECT_A, &repository);
     let file =
         CanonicalPath::new(dunce::canonicalize(repository.join("first.txt")).unwrap()).unwrap();
     super::documents::open_document(&root, &mut window, PROJECT_A, GROUP_A, file);
@@ -324,15 +304,12 @@ fn diff_open_respects_snapshot_commit_barrier(cx: &mut TestAppContext) {
     let before = root.read_with(cx, |root, _| root.snapshot().clone());
     let database_lock = rusqlite::Connection::open(paths.workspace_db_path()).unwrap();
     database_lock.execute_batch("BEGIN EXCLUSIVE").unwrap();
-    let accepted = window.update(|window, cx| {
-        root.update(cx, |root, cx| {
+    let accepted = root_update(&mut window, &root, |root, window, cx| {
             root.close_terminal(terminal_id(TERMINAL_A), window, cx)
-        })
-    });
+        });
     assert!(accepted.is_ok());
 
-    let rejected = window.update(|window, cx| {
-        root.update(cx, |root, cx| {
+    let rejected = root_update(&mut window, &root, |root, window, cx| {
             root.open_diff(
                 DiffOpenRequest {
                     project_id: project_id(PROJECT_A),
@@ -346,8 +323,7 @@ fn diff_open_respects_snapshot_commit_barrier(cx: &mut TestAppContext) {
                 window,
                 cx,
             )
-        })
-    });
+        });
     assert!(matches!(
         rejected,
         Err(super::super::commands::AppRootError::ProjectSnapshotCommitInFlight)

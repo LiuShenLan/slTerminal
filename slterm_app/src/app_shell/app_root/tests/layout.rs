@@ -10,26 +10,15 @@ fn execute_layout(
     id: CommandId,
     parameters: CommandParameters,
 ) -> Result<CommandOutcome, AppRootError> {
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.execute_command(
-                id,
-                CommandSource::Application,
-                CommandTarget::Focused,
-                Some(parameters),
-                window,
-                cx,
-            )
-        })
-    })
-}
-
-fn panel_view(root: &Entity<AppRoot>, cx: &TestAppContext, panel_id: PanelId) -> ViewKey {
-    root.read_with(cx, |root, cx| {
-        let project_id = root.snapshot().registry().active().unwrap();
-        root.projects[&project_id].read(cx).panels[&panel_id]
-            .view_key
-            .clone()
+    root_update(window, root, |root, window, cx| {
+        root.execute_command(
+            id,
+            CommandSource::Application,
+            CommandTarget::Focused,
+            Some(parameters),
+            window,
+            cx,
+        )
     })
 }
 
@@ -254,10 +243,8 @@ fn layout_menu_moves_active_view_to_next_group(cx: &mut TestAppContext) {
     let ViewKey::Terminal { terminal_id, .. } = &second_view else {
         panic!("测试面板必须是终端")
     };
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.activate_terminal(*terminal_id, window, cx).unwrap();
-        });
+    root_update(&mut window, &root, |root, window, cx| {
+        root.activate_terminal(*terminal_id, window, cx).unwrap();
     });
     draw_frame(&mut window);
 
@@ -459,10 +446,8 @@ fn layout_menu_shortcut_is_scoped_to_project_content(cx: &mut TestAppContext) {
     let ViewKey::Terminal { terminal_id, .. } = view else {
         panic!("测试面板必须是终端")
     };
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.activate_terminal(terminal_id, window, cx).unwrap();
-        });
+    root_update(&mut window, &root, |root, window, cx| {
+        root.activate_terminal(terminal_id, window, cx).unwrap();
     });
     draw_frame(&mut window);
     window.simulate_keystrokes("shift-f10");
@@ -503,17 +488,15 @@ fn closing_terminal_with_focused_collapsing_divider_restores_remaining_panel(
         Some(divider)
     );
 
-    let close = window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.execute_command(
-                CommandId::CloseActiveTerminal,
-                CommandSource::Keyboard,
-                CommandTarget::Focused,
-                None,
-                window,
-                cx,
-            )
-        })
+    let close = root_update(&mut window, &root, |root, window, cx| {
+        root.execute_command(
+            CommandId::CloseActiveTerminal,
+            CommandSource::Keyboard,
+            CommandTarget::Focused,
+            None,
+            window,
+            cx,
+        )
     });
     assert!(close.is_ok(), "关闭终端失败: {close:?}");
     window.run_until_parked();

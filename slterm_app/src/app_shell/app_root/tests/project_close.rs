@@ -1,6 +1,7 @@
 //! 项目移除的持久关闭、资源回收与重试测试。
 
 use super::close::flush_when_ready;
+use super::documents::persist_single_document_snapshot;
 use super::*;
 use crate::persistence::close::CloseCommitStatus;
 use slterm_workspace::{ClosePhase, CloseStage, ViewState};
@@ -10,22 +11,20 @@ pub(super) fn remove_project(
     window: &mut VisualTestContext,
     project: &str,
 ) -> Result<CommandOutcome, AppRootError> {
-    let result = window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.execute_command(
-                CommandId::RemoveProject,
-                CommandSource::Application,
-                CommandTarget::Project(project_id(project)),
-                None,
-                window,
-                cx,
-            )
-        })
+    let result = root_update(window, root, |root, window, cx| {
+        root.execute_command(
+            CommandId::RemoveProject,
+            CommandSource::Application,
+            CommandTarget::Project(project_id(project)),
+            None,
+            window,
+            cx,
+        )
     });
     if result.is_ok() {
         // 无确认面（失败关闭重试）时 accept 为无操作。
-        window.update(|window, cx| {
-            root.update(cx, |root, cx| root.accept_nav_remove_confirm(window, cx))
+        root_update(window, root, |root, window, cx| {
+            root.accept_nav_remove_confirm(window, cx)
         })?;
     }
     result
@@ -34,13 +33,8 @@ pub(super) fn remove_project(
 /// Save 阶段代次失配必须重收集：显式重试带入的新决定生效，不复活旧意图。
 #[gpui::test]
 fn project_remove_save_revision_mismatch_recollects_with_new_decisions(cx: &mut TestAppContext) {
-    let temp = tempfile::tempdir().unwrap();
-    let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
-    let (events, _event_rx) = std::sync::mpsc::sync_channel(64);
-    let runtime = WorkspaceWriterRuntime::start_at(&paths, events).unwrap();
-    let persistence =
-        AppRootPersistence::load_with_previous_run(&paths, Some(runtime.client()), None);
-    let (root, mut window, _state) = open_root_with_persistence(cx, persistence);
+    let (temp, paths) = temp_paths();
+    let (root, mut window, _state, runtime) = load_persistent_root(cx, &paths);
     let project_dir = temp.path().join("recollect-project");
     std::fs::create_dir(&project_dir).unwrap();
     let file = project_dir.join("editor.txt");
@@ -50,16 +44,9 @@ fn project_remove_save_revision_mismatch_recollects_with_new_decisions(cx: &mut 
     )
     .unwrap();
     let file = CanonicalPath::new(dunce::canonicalize(&file).unwrap()).unwrap();
-    add_project(&root, &mut window, PROJECT_A, project_dir.to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_A, &project_dir);
     super::documents::open_document(&root, &mut window, PROJECT_A, GROUP_A, file);
-    let editor = root.read_with(cx, |root, cx| {
-        root.projects[&project_id(PROJECT_A)]
-            .read(cx)
-            .panels
-            .values()
-            .find_map(|panel| panel.editor().cloned())
-            .unwrap()
-    });
+    let editor = project_editor(&root, cx, PROJECT_A);
     let document = root.read_with(cx, |root, _| {
         root.snapshot()
             .documents()
@@ -72,32 +59,19 @@ fn project_remove_save_revision_mismatch_recollects_with_new_decisions(cx: &mut 
             })
             .unwrap()
     });
-    window.update(|window, cx| {
-        editor.update(cx, |view, cx| {
-            gpui::EntityInputHandler::replace_text_in_range(view, None, "first ", window, cx);
-        });
-    });
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.remove_project_with_decisions(
-                project_id(PROJECT_A),
-                std::collections::BTreeMap::from([(
-                    document,
-                    slterm_workspace::CloseDecision::Save,
-                )]),
-                false,
-                window,
-                cx,
-            )
-            .unwrap();
-        });
+    insert_editor_text(&editor, &mut window, "first ");
+    root_update(&mut window, &root, |root, window, cx| {
+        root.remove_project_with_decisions(
+            project_id(PROJECT_A),
+            std::collections::BTreeMap::from([(document, slterm_workspace::CloseDecision::Save)]),
+            false,
+            window,
+            cx,
+        )
+        .unwrap();
     });
     // 保存请求已按旧代次捕获；保存期间再次编辑使写后复核失配。
-    window.update(|window, cx| {
-        editor.update(cx, |view, cx| {
-            gpui::EntityInputHandler::replace_text_in_range(view, None, "second ", window, cx);
-        });
-    });
+    insert_editor_text(&editor, &mut window, "second ");
     window.run_until_parked();
     root.read_with(cx, |root, _| {
         let close = &root.project_closes[&project_id(PROJECT_A)];
@@ -109,20 +83,18 @@ fn project_remove_save_revision_mismatch_recollects_with_new_decisions(cx: &mut 
         assert!(close.needs_recollect, "代次失配必须标记重收集");
     });
 
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.remove_project_with_decisions(
-                project_id(PROJECT_A),
-                std::collections::BTreeMap::from([(
-                    document,
-                    slterm_workspace::CloseDecision::Discard,
-                )]),
-                false,
-                window,
-                cx,
-            )
-            .unwrap();
-        });
+    root_update(&mut window, &root, |root, window, cx| {
+        root.remove_project_with_decisions(
+            project_id(PROJECT_A),
+            std::collections::BTreeMap::from([(
+                document,
+                slterm_workspace::CloseDecision::Discard,
+            )]),
+            false,
+            window,
+            cx,
+        )
+        .unwrap();
     });
     window.run_until_parked();
     root.read_with(cx, |root, _| {
@@ -143,13 +115,8 @@ fn project_remove_save_revision_mismatch_recollects_with_new_decisions(cx: &mut 
 
 #[gpui::test]
 fn project_remove_commits_intent_before_destroy(cx: &mut TestAppContext) {
-    let temp = tempfile::tempdir().unwrap();
-    let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
-    let (events, _event_rx) = std::sync::mpsc::sync_channel(64);
-    let runtime = WorkspaceWriterRuntime::start_at(&paths, events).unwrap();
-    let persistence =
-        AppRootPersistence::load_with_previous_run(&paths, Some(runtime.client()), None);
-    let (root, mut window, state) = open_root_with_persistence(cx, persistence);
+    let (temp, paths) = temp_paths();
+    let (root, mut window, state, runtime) = load_persistent_root(cx, &paths);
     add_project(&root, &mut window, PROJECT_A, "D:/work/a");
     let panel_a = new_terminal(&root, &mut window, PROJECT_A, GROUP_A, TERMINAL_A);
     let project_b = temp.path().join("project-b");
@@ -157,17 +124,10 @@ fn project_remove_commits_intent_before_destroy(cx: &mut TestAppContext) {
     let file_b = project_b.join("editor.txt");
     std::fs::write(&file_b, "body").unwrap();
     let file_b = CanonicalPath::new(dunce::canonicalize(&file_b).unwrap()).unwrap();
-    add_project(&root, &mut window, PROJECT_B, project_b.to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_B, &project_b);
     let panel_b = new_terminal(&root, &mut window, PROJECT_B, GROUP_B, TERMINAL_B);
     super::documents::open_document(&root, &mut window, PROJECT_B, GROUP_B, file_b);
-    let editor_b = root.read_with(cx, |root, cx| {
-        root.projects[&project_id(PROJECT_B)]
-            .read(cx)
-            .panels
-            .values()
-            .find_map(|panel| panel.editor().cloned())
-            .unwrap()
-    });
+    let editor_b = project_editor(&root, cx, PROJECT_B);
     editor_b.update(cx, |editor, _| editor.set_scroll_for_test(2, 3));
     let document_b = root.read_with(cx, |root, _| {
         root.snapshot()
@@ -348,29 +308,17 @@ fn project_remove_commits_intent_before_destroy(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn project_cleanup_receipt_delay_cannot_revive_editor_view_state(cx: &mut TestAppContext) {
-    let temp = tempfile::tempdir().unwrap();
-    let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
-    let (events, _event_rx) = std::sync::mpsc::sync_channel(64);
-    let runtime = WorkspaceWriterRuntime::start_at(&paths, events).unwrap();
-    let persistence =
-        AppRootPersistence::load_with_previous_run(&paths, Some(runtime.client()), None);
-    let (root, mut window, _state) = open_root_with_persistence(cx, persistence);
+    let (temp, paths) = temp_paths();
+    let (root, mut window, _state, runtime) = load_persistent_root(cx, &paths);
     add_project(&root, &mut window, PROJECT_A, "D:/work/a");
     let project_b = temp.path().join("project-b");
     std::fs::create_dir(&project_b).unwrap();
     let file_b = project_b.join("editor.txt");
     std::fs::write(&file_b, "body").unwrap();
     let file_b = CanonicalPath::new(dunce::canonicalize(&file_b).unwrap()).unwrap();
-    add_project(&root, &mut window, PROJECT_B, project_b.to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_B, &project_b);
     super::documents::open_document(&root, &mut window, PROJECT_B, GROUP_B, file_b);
-    let editor_b = root.read_with(cx, |root, cx| {
-        root.projects[&project_id(PROJECT_B)]
-            .read(cx)
-            .panels
-            .values()
-            .find_map(|panel| panel.editor().cloned())
-            .unwrap()
-    });
+    let editor_b = project_editor(&root, cx, PROJECT_B);
     editor_b.update(cx, |editor, _| editor.set_scroll_for_test(2, 3));
     let document_b = root.read_with(cx, |root, _| root.snapshot().documents().next().unwrap().0);
     let editor_key = ViewKey::Editor {
@@ -449,13 +397,8 @@ fn project_cleanup_receipt_delay_cannot_revive_editor_view_state(cx: &mut TestAp
 
 #[gpui::test]
 fn project_commit_failure_rolls_back_and_same_command_retries(cx: &mut TestAppContext) {
-    let temp = tempfile::tempdir().unwrap();
-    let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
-    let (events, _event_rx) = std::sync::mpsc::sync_channel(64);
-    let runtime = WorkspaceWriterRuntime::start_at(&paths, events).unwrap();
-    let persistence =
-        AppRootPersistence::load_with_previous_run(&paths, Some(runtime.client()), None);
-    let (root, mut window, state) = open_root_with_persistence(cx, persistence);
+    let (_temp, paths) = temp_paths();
+    let (root, mut window, state, runtime) = load_persistent_root(cx, &paths);
     add_project(&root, &mut window, PROJECT_A, "D:/work/a");
     add_project(&root, &mut window, PROJECT_B, "D:/work/b");
     let panel_b = new_terminal(&root, &mut window, PROJECT_B, GROUP_B, TERMINAL_B);
@@ -526,13 +469,8 @@ fn project_commit_failure_rolls_back_and_same_command_retries(cx: &mut TestAppCo
 
 #[gpui::test]
 fn project_cleanup_failure_retries_without_rejoining_stopped_sessions(cx: &mut TestAppContext) {
-    let temp = tempfile::tempdir().unwrap();
-    let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
-    let (events, _event_rx) = std::sync::mpsc::sync_channel(64);
-    let runtime = WorkspaceWriterRuntime::start_at(&paths, events).unwrap();
-    let persistence =
-        AppRootPersistence::load_with_previous_run(&paths, Some(runtime.client()), None);
-    let (root, mut window, state) = open_root_with_persistence(cx, persistence);
+    let (_temp, paths) = temp_paths();
+    let (root, mut window, state, runtime) = load_persistent_root(cx, &paths);
     add_project(&root, &mut window, PROJECT_A, "D:/work/a");
     add_project(&root, &mut window, PROJECT_B, "D:/work/b");
     let panel_b = new_terminal(&root, &mut window, PROJECT_B, GROUP_B, TERMINAL_B);
@@ -610,13 +548,8 @@ fn project_cleanup_failure_retries_without_rejoining_stopped_sessions(cx: &mut T
 #[gpui::test]
 fn failed_project_cleanup_does_not_block_other_project_commands(cx: &mut TestAppContext) {
     const PROJECT_C: &str = "018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0e2c";
-    let temp = tempfile::tempdir().unwrap();
-    let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
-    let (events, _event_rx) = std::sync::mpsc::sync_channel(64);
-    let runtime = WorkspaceWriterRuntime::start_at(&paths, events).unwrap();
-    let persistence =
-        AppRootPersistence::load_with_previous_run(&paths, Some(runtime.client()), None);
-    let (root, mut window, _state) = open_root_with_persistence(cx, persistence);
+    let (_temp, paths) = temp_paths();
+    let (root, mut window, _state, runtime) = load_persistent_root(cx, &paths);
     add_project(&root, &mut window, PROJECT_A, "D:/work/a");
     add_project(&root, &mut window, PROJECT_B, "D:/work/b");
     new_terminal(&root, &mut window, PROJECT_B, GROUP_B, TERMINAL_B);
@@ -676,29 +609,14 @@ fn failed_project_cleanup_does_not_block_other_project_commands(cx: &mut TestApp
 /// 项目清理同步删除内存 AgentHistory 分区，后续检查点不得复活。
 #[gpui::test]
 fn project_remove_cleans_in_memory_agent_history_partition(cx: &mut TestAppContext) {
-    let temp = tempfile::tempdir().unwrap();
-    let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
-    let (events, _event_rx) = std::sync::mpsc::sync_channel(64);
-    let runtime = WorkspaceWriterRuntime::start_at(&paths, events).unwrap();
-    let persistence =
-        AppRootPersistence::load_with_previous_run(&paths, Some(runtime.client()), None);
-    let (root, mut window, _state) = open_root_with_persistence(cx, persistence);
+    let (temp, paths) = temp_paths();
+    let (root, mut window, _state, runtime) = load_persistent_root(cx, &paths);
     let project_a_dir = temp.path().join("history-project-a");
     let project_b_dir = temp.path().join("history-project-b");
     std::fs::create_dir_all(&project_a_dir).unwrap();
     std::fs::create_dir_all(&project_b_dir).unwrap();
-    add_project(
-        &root,
-        &mut window,
-        PROJECT_A,
-        project_a_dir.to_str().unwrap(),
-    );
-    add_project(
-        &root,
-        &mut window,
-        PROJECT_B,
-        project_b_dir.to_str().unwrap(),
-    );
+    add_project(&root, &mut window, PROJECT_A, &project_a_dir);
+    add_project(&root, &mut window, PROJECT_B, &project_b_dir);
     let home = temp.path().join("home");
     let claude = home.join(".claude").join("projects").join("D--project");
     std::fs::create_dir_all(&claude).unwrap();
@@ -775,27 +693,8 @@ fn project_remove_with_recovery_placeholder_skips_documents_decision(cx: &mut Te
     let document =
         slterm_document::DocumentId::from_str("018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0e2d").unwrap();
     let location = slterm_path::ResolvedPath::new(CanonicalPath::new(missing).unwrap(), None);
-    let mut projects = slterm_workspace::ProjectRegistry::new();
-    projects
-        .add_project(
-            project_id(PROJECT_A),
-            CanonicalPath::new(dunce::canonicalize(&project_root).unwrap()).unwrap(),
-        )
-        .unwrap();
-    let layout = ProjectSnapshot::restore(projects, Vec::new())
-        .unwrap()
-        .with_opened_document(project_id(PROJECT_A), group_id(GROUP_A), document, location)
-        .unwrap()
-        .0;
-    WorkspaceDatabase::open(&paths)
-        .unwrap()
-        .save_project_snapshot(&layout)
-        .unwrap();
-    let (events, _event_rx) = std::sync::mpsc::sync_channel(64);
-    let runtime = WorkspaceWriterRuntime::start_at(&paths, events).unwrap();
-    let persistence =
-        AppRootPersistence::load_with_previous_run(&paths, Some(runtime.client()), None);
-    let (root, mut window, _state) = open_root_with_persistence(cx, persistence);
+    persist_single_document_snapshot(&paths, &project_root, document, location);
+    let (root, mut window, _state, runtime) = load_persistent_root(cx, &paths);
     draw_frame(&mut window);
     assert!(
         window

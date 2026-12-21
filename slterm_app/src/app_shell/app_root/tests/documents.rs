@@ -13,6 +13,28 @@ include!("documents/encoding.rs");
 include!("documents/save_conflict.rs");
 include!("documents/paged_recovery.rs");
 
+pub(super) fn persist_single_document_snapshot(
+    paths: &AppPaths,
+    project_root: &std::path::Path,
+    document: slterm_document::DocumentId,
+    location: slterm_path::ResolvedPath,
+) -> ProjectSnapshot {
+    let mut projects = slterm_workspace::ProjectRegistry::new();
+    projects
+        .add_project(project_id(PROJECT_A), canonical(project_root))
+        .unwrap();
+    let layout = ProjectSnapshot::restore(projects, Vec::new())
+        .unwrap()
+        .with_opened_document(project_id(PROJECT_A), group_id(GROUP_A), document, location)
+        .unwrap()
+        .0;
+    WorkspaceDatabase::open(paths)
+        .unwrap()
+        .save_project_snapshot(&layout)
+        .unwrap();
+    layout
+}
+
 pub(super) fn open_document(
     root: &Entity<AppRoot>,
     window: &mut VisualTestContext,
@@ -20,13 +42,11 @@ pub(super) fn open_document(
     group: &str,
     path: CanonicalPath,
 ) {
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            let request = root
-                .prepare_document_open(project_id(project), Some(group_id(group)), path, false)
-                .unwrap();
-            root.queue_document_open(request, None, window, cx);
-        });
+    root_update(window, root, |root, window, cx| {
+        let request = root
+            .prepare_document_open(project_id(project), Some(group_id(group)), path, false)
+            .unwrap();
+        root.queue_document_open(request, None, window, cx);
     });
     window.run_until_parked();
 }
@@ -222,8 +242,7 @@ fn outside_document_restart_requires_authorization(cx: &mut TestAppContext) {
         .save_project_snapshot(&layout)
         .unwrap();
 
-    let persistence = AppRootPersistence::load(&paths, None);
-    let (root, mut window, _) = open_root_with_persistence(cx, persistence);
+    let (root, mut window, _) = open_persisted_root(cx, &paths);
     draw_frame(&mut window);
 
     assert!(root.read_with(cx, |root, _| root.documents.session(document).is_none()));
@@ -284,8 +303,7 @@ fn paged_document_restart_has_explicit_placeholder(cx: &mut TestAppContext) {
         .save_project_snapshot(&layout)
         .unwrap();
 
-    let persistence = AppRootPersistence::load(&paths, None);
-    let (root, mut window, _) = open_root_with_persistence(cx, persistence);
+    let (root, mut window, _) = open_persisted_root(cx, &paths);
     draw_frame(&mut window);
 
     assert!(root.read_with(cx, |root, _| {
@@ -353,8 +371,7 @@ fn missing_clean_document_restores_unavailable_placeholder(cx: &mut TestAppConte
         .unwrap();
     std::fs::remove_file(&file).unwrap();
 
-    let persistence = AppRootPersistence::load(&paths, None);
-    let (root, mut window, _) = open_root_with_persistence(cx, persistence);
+    let (root, mut window, _) = open_persisted_root(cx, &paths);
     draw_frame(&mut window);
 
     assert_eq!(
@@ -436,8 +453,7 @@ fn startup_reconciles_layout_before_snapshot(cx: &mut TestAppContext) {
         .save_project_snapshot(&layout)
         .unwrap();
 
-    let persistence = AppRootPersistence::load(&paths, None);
-    let (root, mut window, _) = open_root_with_persistence(cx, persistence);
+    let (root, mut window, _) = open_persisted_root(cx, &paths);
     draw_frame(&mut window);
 
     assert_eq!(
@@ -448,10 +464,8 @@ fn startup_reconciles_layout_before_snapshot(cx: &mut TestAppContext) {
     assert!(root.read_with(cx, |root, _| {
         root.documents.session(document).unwrap().is_dirty()
     }));
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.restore_project_panels(project_id(PROJECT_A), window, cx);
-        });
+    root_update(&mut window, &root, |root, window, cx| {
+        root.restore_project_panels(project_id(PROJECT_A), window, cx);
     });
     assert_eq!(
         root.read_with(cx, |root, cx| root.panel_count(project_id(PROJECT_A), cx)),
@@ -501,8 +515,7 @@ fn replaced_clean_document_has_placeholder_beside_new_document(cx: &mut TestAppC
         .save_project_snapshot(&layout)
         .unwrap();
 
-    let persistence = AppRootPersistence::load(&paths, None);
-    let (root, mut window, _) = open_root_with_persistence(cx, persistence);
+    let (root, mut window, _) = open_persisted_root(cx, &paths);
     draw_frame(&mut window);
 
     assert!(root.read_with(cx, |root, _| root.documents.session(old).is_none()));
@@ -583,8 +596,7 @@ fn binary_new_source_keeps_old_replaced_placeholder(cx: &mut TestAppContext) {
         .save_project_snapshot(&layout)
         .unwrap();
 
-    let persistence = AppRootPersistence::load(&paths, None);
-    let (root, mut window, _) = open_root_with_persistence(cx, persistence);
+    let (root, mut window, _) = open_persisted_root(cx, &paths);
     draw_frame(&mut window);
 
     assert_eq!(editor_text(&root, cx, PROJECT_A, new), "new draft");
@@ -650,13 +662,10 @@ fn shared_document_restore_preserves_project_grant_union(cx: &mut TestAppContext
         .unwrap()
         .save_project_snapshot(&layout)
         .unwrap();
-    let persistence = AppRootPersistence::load(&paths, None);
-    let (root, mut window, _) = open_root_with_persistence(cx, persistence);
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.activate_project(project_id(PROJECT_B), window, cx)
-                .unwrap();
-        });
+    let (root, mut window, _) = open_persisted_root(cx, &paths);
+    root_update(&mut window, &root, |root, window, cx| {
+        root.activate_project(project_id(PROJECT_B), window, cx)
+            .unwrap();
     });
     window.update(|_, cx| {
         root.update(cx, |root, cx| {
@@ -707,7 +716,7 @@ line two
     let text_path = CanonicalPath::new(&text_file).unwrap();
     let binary_path = CanonicalPath::new(&binary_file).unwrap();
     let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, temp.path().to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_A, temp.path());
     open_document(&root, &mut window, PROJECT_A, GROUP_A, text_path);
     let document = root.read_with(cx, |root, _| {
         root.snapshot
@@ -736,18 +745,16 @@ line two
 "
     );
 
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            let request = root
-                .prepare_document_open(
-                    project_id(PROJECT_A),
-                    Some(group_id(GROUP_A)),
-                    binary_path,
-                    false,
-                )
-                .unwrap();
-            root.queue_document_open(request, None, window, cx);
-        });
+    root_update(&mut window, &root, |root, window, cx| {
+        let request = root
+            .prepare_document_open(
+                project_id(PROJECT_A),
+                Some(group_id(GROUP_A)),
+                binary_path,
+                false,
+            )
+            .unwrap();
+        root.queue_document_open(request, None, window, cx);
     });
     window.run_until_parked();
     root.read_with(cx, |root, _| {
@@ -780,7 +787,7 @@ fn inflight_open_does_not_suspend_existing_source_editing_or_saving(cx: &mut Tes
     let first_path = CanonicalPath::new(&first).unwrap();
     let second_path = CanonicalPath::new(&second).unwrap();
     let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, temp.path().to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_A, temp.path());
     open_document(&root, &mut window, PROJECT_A, GROUP_A, first_path);
     let document = root.read_with(cx, |root, _| {
         root.snapshot
@@ -796,18 +803,16 @@ fn inflight_open_does_not_suspend_existing_source_editing_or_saving(cx: &mut Tes
             })
             .unwrap()
     });
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            let request = root
-                .prepare_document_open(
-                    project_id(PROJECT_A),
-                    Some(group_id(GROUP_B)),
-                    second_path,
-                    false,
-                )
-                .unwrap();
-            root.queue_document_open(request, None, window, cx);
-        });
+    root_update(&mut window, &root, |root, window, cx| {
+        let request = root
+            .prepare_document_open(
+                project_id(PROJECT_A),
+                Some(group_id(GROUP_B)),
+                second_path,
+                false,
+            )
+            .unwrap();
+        root.queue_document_open(request, None, window, cx);
     });
 
     window.simulate_input("draft ");
@@ -837,7 +842,7 @@ fn source_save_failure_preserves_draft_and_allows_retry(cx: &mut TestAppContext)
     std::fs::write(&file, "old").unwrap();
     let file_path = CanonicalPath::new(&file).unwrap();
     let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, temp.path().to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_A, temp.path());
     open_document(&root, &mut window, PROJECT_A, GROUP_A, file_path);
     let document = root.read_with(cx, |root, _| root.snapshot().documents().next().unwrap().0);
     window.simulate_input("draft ");
@@ -854,10 +859,8 @@ fn source_save_failure_preserves_draft_and_allows_retry(cx: &mut TestAppContext)
         root.read_with(cx, |root, _| root.save_conflict.is_some()),
         "显式保存遇到磁盘变化必须先取得用户决定"
     );
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.keep_local_conflicted_document(window, cx);
-        });
+    root_update(&mut window, &root, |root, window, cx| {
+        root.keep_local_conflicted_document(window, cx);
     });
     window.run_until_parked();
 
@@ -877,7 +880,7 @@ fn save_during_inflight_save_coalesces_the_latest_snapshot(cx: &mut TestAppConte
     std::fs::write(&file, "old").unwrap();
     let file_path = CanonicalPath::new(&file).unwrap();
     let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, temp.path().to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_A, temp.path());
     open_document(&root, &mut window, PROJECT_A, GROUP_A, file_path);
     let document = root.read_with(cx, |root, _| {
         root.snapshot
@@ -894,28 +897,15 @@ fn save_during_inflight_save_coalesces_the_latest_snapshot(cx: &mut TestAppConte
             .unwrap()
     });
 
-    let editor = root.read_with(cx, |root, cx| {
-        root.projects[&project_id(PROJECT_A)]
-            .read(cx)
-            .panels
-            .values()
-            .find_map(|panel| panel.editor().cloned())
-            .unwrap()
-    });
+    let editor = project_editor(&root, cx, PROJECT_A);
     window.update(|window, cx| {
-        editor.update(cx, |view, cx| {
-            gpui::EntityInputHandler::replace_text_in_range(view, None, "first ", window, cx);
-        });
+        insert_editor_text_in_window(&editor, window, cx, "first ");
         root.update(cx, |root, cx| root.save_document(document, cx));
     });
     assert!(root.read_with(cx, |root, _| {
         root.documents.session(document).unwrap().is_saving()
     }));
-    window.update(|window, cx| {
-        editor.update(cx, |view, cx| {
-            gpui::EntityInputHandler::replace_text_in_range(view, None, "second ", window, cx);
-        });
-    });
+    insert_editor_text(&editor, &mut window, "second ");
     assert!(root.read_with(cx, |root, _| {
         root.documents.session(document).unwrap().is_saving()
     }));
@@ -940,8 +930,8 @@ fn shared_source_edit_and_save_use_one_document_session(cx: &mut TestAppContext)
     std::fs::write(&file, "old").unwrap();
     let file = CanonicalPath::new(file).unwrap();
     let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, root_a.to_str().unwrap());
-    add_project(&root, &mut window, PROJECT_B, temp.path().to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_A, &root_a);
+    add_project(&root, &mut window, PROJECT_B, temp.path());
     activate_project(&root, &mut window, PROJECT_A);
     open_document(&root, &mut window, PROJECT_A, GROUP_A, file.clone());
     let document = root.read_with(cx, |root, _| {
@@ -1018,31 +1008,17 @@ fn editor_language_override_is_per_view_and_inactive_syntax_tracks_edits(cx: &mu
     std::fs::write(&file, "fn main() {}\n").unwrap();
     let file = CanonicalPath::new(file).unwrap();
     let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, root_a.to_str().unwrap());
-    add_project(&root, &mut window, PROJECT_B, temp.path().to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_A, &root_a);
+    add_project(&root, &mut window, PROJECT_B, temp.path());
     activate_project(&root, &mut window, PROJECT_A);
     open_document(&root, &mut window, PROJECT_A, GROUP_A, file.clone());
-    let editor_a = root.read_with(cx, |root, cx| {
-        root.projects[&project_id(PROJECT_A)]
-            .read(cx)
-            .panels
-            .values()
-            .find_map(|panel| panel.editor().cloned())
-            .unwrap()
-    });
+    let editor_a = project_editor(&root, cx, PROJECT_A);
     select_editor_language_override(cx, &mut window, &editor_a, Some(LanguageId::Rust));
     select_editor_language_override(cx, &mut window, &editor_a, Some(LanguageId::Python));
 
     activate_project(&root, &mut window, PROJECT_B);
     open_document(&root, &mut window, PROJECT_B, GROUP_B, file.clone());
-    let editor_b = root.read_with(cx, |root, cx| {
-        root.projects[&project_id(PROJECT_B)]
-            .read(cx)
-            .panels
-            .values()
-            .find_map(|panel| panel.editor().cloned())
-            .unwrap()
-    });
+    let editor_b = project_editor(&root, cx, PROJECT_B);
     let document = editor_a.read_with(cx, |view, _| view.scroll_state_for_test().2);
     assert_eq!(
         editor_b.read_with(cx, |view, _| view.language_state_for_test()),
@@ -1110,16 +1086,9 @@ fn editor_html_system_open_does_not_save(cx: &mut TestAppContext) {
     std::fs::write(&file, "<p>disk</p>").unwrap();
     let file = CanonicalPath::new(file).unwrap();
     let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, project.to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_A, &project);
     open_document(&root, &mut window, PROJECT_A, GROUP_A, file.clone());
-    let editor = root.read_with(cx, |root, cx| {
-        root.projects[&project_id(PROJECT_A)]
-            .read(cx)
-            .panels
-            .values()
-            .find_map(|panel| panel.editor().cloned())
-            .unwrap()
-    });
+    let editor = project_editor(&root, cx, PROJECT_A);
     window.simulate_input("draft ");
     select_editor_language_override(cx, &mut window, &editor, Some(LanguageId::PlainText));
     let (opened, opened_rx) = std::sync::mpsc::sync_channel(1);
@@ -1164,17 +1133,8 @@ fn large_file_paged_views_share_a_real_source_across_projects(cx: &mut TestAppCo
     std::fs::write(&file, bytes).unwrap();
     let file = CanonicalPath::new(file).unwrap();
     let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
-    let (events, _event_rx) = std::sync::mpsc::sync_channel(64);
-    let runtime = WorkspaceWriterRuntime::start_at(&paths, events).unwrap();
-    let persistence =
-        AppRootPersistence::load_with_previous_run(&paths, Some(runtime.client()), None);
-    let (root, mut window, _) = open_root_with_persistence(cx, persistence);
-    add_project(
-        &root,
-        &mut window,
-        PROJECT_A,
-        project_root.to_str().unwrap(),
-    );
+    let (root, mut window, _, runtime) = load_persistent_root(cx, &paths);
+    add_project(&root, &mut window, PROJECT_A, &project_root);
 
     open_document(&root, &mut window, PROJECT_A, GROUP_A, file.clone());
 
@@ -1206,7 +1166,7 @@ fn large_file_paged_views_share_a_real_source_across_projects(cx: &mut TestAppCo
     assert_eq!(painted.first(), Some(&(0, Some("paged-start".to_owned()))));
     let cached_pages = root.read_with(cx, |root, _| root.page_cache.borrow().len());
 
-    add_project(&root, &mut window, PROJECT_B, temp.path().to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_B, temp.path());
     activate_project(&root, &mut window, PROJECT_B);
     open_document(&root, &mut window, PROJECT_B, GROUP_B, file);
     for _ in 0..2 {
@@ -1314,14 +1274,12 @@ fn integration_document_global_identity(cx: &mut TestAppContext) {
     std::fs::write(&file, "shared body").unwrap();
     let file = CanonicalPath::new(file).unwrap();
     let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, root_a.to_str().unwrap());
-    add_project(&root, &mut window, PROJECT_B, root_b.to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_A, &root_a);
+    add_project(&root, &mut window, PROJECT_B, &root_b);
 
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.activate_project(project_id(PROJECT_A), window, cx)
-                .unwrap();
-        });
+    root_update(&mut window, &root, |root, window, cx| {
+        root.activate_project(project_id(PROJECT_A), window, cx)
+            .unwrap();
     });
     open_document(&root, &mut window, PROJECT_A, GROUP_A, file.clone());
     let first = root.read_with(cx, |root, _| {
@@ -1367,11 +1325,9 @@ fn integration_document_global_identity(cx: &mut TestAppContext) {
         Some(duplicate_focus)
     );
 
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.activate_project(project_id(PROJECT_B), window, cx)
-                .unwrap();
-        });
+    root_update(&mut window, &root, |root, window, cx| {
+        root.activate_project(project_id(PROJECT_B), window, cx)
+            .unwrap();
     });
     open_document(&root, &mut window, PROJECT_B, GROUP_B, file);
 
@@ -1404,7 +1360,7 @@ fn integration_view_identity_reopen(cx: &mut TestAppContext) {
     std::fs::write(&file_path, "identity body\n").unwrap();
     let file = CanonicalPath::new(dunce::canonicalize(&file_path).unwrap()).unwrap();
     let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, project.to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_A, &project);
     open_document(&root, &mut window, PROJECT_A, GROUP_A, file.clone());
 
     let (first_panel, first_key) = root.read_with(cx, |root, cx| {
@@ -1418,11 +1374,9 @@ fn integration_view_identity_reopen(cx: &mut TestAppContext) {
     });
     assert!(matches!(first_key, ViewKey::Editor { .. }));
 
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.close_all_views_from_request(group_id(GROUP_A), BTreeMap::new(), window, cx)
-                .unwrap();
-        });
+    root_update(&mut window, &root, |root, window, cx| {
+        root.close_all_views_from_request(group_id(GROUP_A), BTreeMap::new(), window, cx)
+            .unwrap();
     });
     window.run_until_parked();
     root.read_with(cx, |root, _| {
@@ -1491,28 +1445,15 @@ fn editor_view_state_restore(cx: &mut TestAppContext) {
     std::fs::write(&file, format!("{}\n1\n2\n3\n4\n5\n", "a".repeat(80))).unwrap();
     let file = CanonicalPath::new(dunce::canonicalize(&file).unwrap()).unwrap();
     let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
-    let (events, _event_rx) = std::sync::mpsc::sync_channel(64);
-    let runtime = WorkspaceWriterRuntime::start_at(&paths, events).unwrap();
-    let persistence =
-        AppRootPersistence::load_with_previous_run(&paths, Some(runtime.client()), None);
-    let (root, mut window, _) = open_root_with_persistence(cx, persistence);
-    add_project(&root, &mut window, PROJECT_A, project.to_str().unwrap());
+    let (root, mut window, _, runtime) = load_persistent_root(cx, &paths);
+    add_project(&root, &mut window, PROJECT_A, &project);
     open_document(&root, &mut window, PROJECT_A, GROUP_A, file);
-    let editor = root.read_with(cx, |root, cx| {
-        root.projects[&project_id(PROJECT_A)]
-            .read(cx)
-            .panels
-            .values()
-            .find_map(|panel| panel.editor().cloned())
-            .unwrap()
-    });
+    let editor = project_editor(&root, cx, PROJECT_A);
     select_editor_language_override(cx, &mut window, &editor, Some(LanguageId::Python));
     toggle_editor_wrap(cx, &mut window, &editor);
-    window.update(|window, cx| {
-        editor.update(cx, |view, cx| {
-            gpui::EntityInputHandler::set_selected_text_range(view, 0..80, window, cx);
-            view.set_scroll_for_test(3, 0);
-        });
+    entity_update(&mut window, &editor, |view, window, cx| {
+        gpui::EntityInputHandler::set_selected_text_range(view, 0..80, window, cx);
+        view.set_scroll_for_test(3, 0);
     });
     flush_when_ready(&runtime.client());
     let (line, column, document, selection) =
@@ -1626,12 +1567,8 @@ fn markdown_panel_restores_persistent_reading_state(cx: &mut TestAppContext) {
     std::fs::write(&file, &source).unwrap();
     let file = CanonicalPath::new(dunce::canonicalize(&file).unwrap()).unwrap();
     let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
-    let (events, _event_rx) = std::sync::mpsc::sync_channel(64);
-    let runtime = WorkspaceWriterRuntime::start_at(&paths, events).unwrap();
-    let persistence =
-        AppRootPersistence::load_with_previous_run(&paths, Some(runtime.client()), None);
-    let (root, mut window, _) = open_root_with_persistence(cx, persistence);
-    add_project(&root, &mut window, PROJECT_A, project.to_str().unwrap());
+    let (root, mut window, _, runtime) = load_persistent_root(cx, &paths);
+    add_project(&root, &mut window, PROJECT_A, &project);
     open_document(&root, &mut window, PROJECT_A, GROUP_A, file);
     let markdown = root.read_with(cx, |root, cx| {
         root.projects[&project_id(PROJECT_A)]
@@ -1692,21 +1629,10 @@ fn editor_wrap_toggle_before_index_ready_persists_safe_origin(cx: &mut TestAppCo
     std::fs::write(&file, "abcdef").unwrap();
     let file = CanonicalPath::new(dunce::canonicalize(&file).unwrap()).unwrap();
     let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
-    let (events, _event_rx) = std::sync::mpsc::sync_channel(64);
-    let runtime = WorkspaceWriterRuntime::start_at(&paths, events).unwrap();
-    let persistence =
-        AppRootPersistence::load_with_previous_run(&paths, Some(runtime.client()), None);
-    let (root, mut window, _) = open_root_with_persistence(cx, persistence);
-    add_project(&root, &mut window, PROJECT_A, project.to_str().unwrap());
+    let (root, mut window, _, runtime) = load_persistent_root(cx, &paths);
+    add_project(&root, &mut window, PROJECT_A, &project);
     open_document(&root, &mut window, PROJECT_A, GROUP_A, file);
-    let editor = root.read_with(cx, |root, cx| {
-        root.projects[&project_id(PROJECT_A)]
-            .read(cx)
-            .panels
-            .values()
-            .find_map(|panel| panel.editor().cloned())
-            .unwrap()
-    });
+    let editor = project_editor(&root, cx, PROJECT_A);
     draw_frame(&mut window);
     let selector =
         Box::leak(format!("document-wrap-toggle-{}", editor.entity_id()).into_boxed_str());
@@ -1755,7 +1681,7 @@ fn failed_document_open_leaves_no_empty_panel(cx: &mut TestAppContext) {
     std::fs::create_dir(&root_path).unwrap();
     let missing = CanonicalPath::new(root_path.join("missing.txt")).unwrap();
     let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, root_path.to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_A, &root_path);
     let before = root.read_with(cx, |root, _| root.snapshot().clone());
 
     open_document(&root, &mut window, PROJECT_A, GROUP_A, missing);
@@ -1778,7 +1704,7 @@ fn invalid_document_target_rolls_back_registered_aggregate(cx: &mut TestAppConte
     std::fs::write(&file, "body").unwrap();
     let file = CanonicalPath::new(file).unwrap();
     let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, temp.path().to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_A, temp.path());
     new_terminal(&root, &mut window, PROJECT_A, GROUP_A, TERMINAL_A);
     let before = root.read_with(cx, |root, _| root.snapshot().clone());
 
@@ -1803,17 +1729,15 @@ fn document_open_completion_is_discarded_when_close_starts(cx: &mut TestAppConte
     std::fs::write(&file, "body").unwrap();
     let file = CanonicalPath::new(file).unwrap();
     let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, temp.path().to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_A, temp.path());
     let before = root.read_with(cx, |root, _| root.snapshot().clone());
 
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            let request = root
-                .prepare_document_open(project_id(PROJECT_A), Some(group_id(GROUP_A)), file, false)
-                .unwrap();
-            root.queue_document_open(request, None, window, cx);
-            root.close_in_progress = true;
-        });
+    root_update(&mut window, &root, |root, window, cx| {
+        let request = root
+            .prepare_document_open(project_id(PROJECT_A), Some(group_id(GROUP_A)), file, false)
+            .unwrap();
+        root.queue_document_open(request, None, window, cx);
+        root.close_in_progress = true;
     });
     window.run_until_parked();
 
@@ -1831,21 +1755,16 @@ fn document_open_completion_is_discarded_when_close_starts(cx: &mut TestAppConte
 
 #[gpui::test]
 fn document_registry_follows_shared_project_lifetime(cx: &mut TestAppContext) {
-    let temp = tempfile::tempdir().unwrap();
-    let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
+    let (temp, paths) = temp_paths();
     let project_a = temp.path().join("a");
     std::fs::create_dir(&project_a).unwrap();
     let file = project_a.join("shared.txt");
     std::fs::write(&file, "shared").unwrap();
     let file = CanonicalPath::new(file).unwrap();
-    let (events, _event_rx) = std::sync::mpsc::sync_channel(64);
-    let runtime = WorkspaceWriterRuntime::start_at(&paths, events).unwrap();
-    let persistence =
-        AppRootPersistence::load_with_previous_run(&paths, Some(runtime.client()), None);
-    let (root, mut window, _) = open_root_with_persistence(cx, persistence);
-    add_project(&root, &mut window, PROJECT_A, project_a.to_str().unwrap());
+    let (root, mut window, _, runtime) = load_persistent_root(cx, &paths);
+    add_project(&root, &mut window, PROJECT_A, &project_a);
     open_document(&root, &mut window, PROJECT_A, GROUP_A, file.clone());
-    add_project(&root, &mut window, PROJECT_B, temp.path().to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_B, temp.path());
     open_document(&root, &mut window, PROJECT_B, GROUP_B, file);
     super::close::flush_when_ready(&runtime.client());
     assert_eq!(root.read_with(cx, |root, _| root.documents.len()), 1);
@@ -1876,17 +1795,15 @@ fn document_open_completion_respects_snapshot_write_barrier(cx: &mut TestAppCont
     std::fs::write(&file, "body").unwrap();
     let file = CanonicalPath::new(file).unwrap();
     let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, temp.path().to_str().unwrap());
+    add_project(&root, &mut window, PROJECT_A, temp.path());
     let before = root.read_with(cx, |root, _| root.snapshot().clone());
 
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            let request = root
-                .prepare_document_open(project_id(PROJECT_A), Some(group_id(GROUP_A)), file, false)
-                .unwrap();
-            root.queue_document_open(request, None, window, cx);
-            root.project_snapshot_recovery_failed = true;
-        });
+    root_update(&mut window, &root, |root, window, cx| {
+        let request = root
+            .prepare_document_open(project_id(PROJECT_A), Some(group_id(GROUP_A)), file, false)
+            .unwrap();
+        root.queue_document_open(request, None, window, cx);
+        root.project_snapshot_recovery_failed = true;
     });
     window.run_until_parked();
 

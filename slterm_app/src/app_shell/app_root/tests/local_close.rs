@@ -13,10 +13,8 @@ fn local_close_defers_panel_destruction_and_blocks_window_close(cx: &mut TestApp
     let panel = new_terminal(&root, &mut window, PROJECT_A, GROUP_A, TERMINAL_A);
     let (_, _, weak) = panel_entity(&root, cx, PROJECT_A, TERMINAL_A);
 
-    let accepted = window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.close_terminal(terminal_id(TERMINAL_A), window, cx)
-        })
+    let accepted = root_update(&mut window, &root, |root, window, cx| {
+        root.close_terminal(terminal_id(TERMINAL_A), window, cx)
     });
     assert!(accepted.is_ok(), "局部关闭应异步接受: {accepted:?}");
     root.read_with(cx, |root, cx| {
@@ -51,13 +49,8 @@ fn local_close_defers_panel_destruction_and_blocks_window_close(cx: &mut TestApp
 
 #[gpui::test]
 fn persisted_local_close_commits_snapshot_and_completes_intent(cx: &mut TestAppContext) {
-    let temp = tempfile::tempdir().unwrap();
-    let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
-    let (events, _event_rx) = std::sync::mpsc::sync_channel(64);
-    let runtime = WorkspaceWriterRuntime::start_at(&paths, events).unwrap();
-    let persistence =
-        AppRootPersistence::load_with_previous_run(&paths, Some(runtime.client()), None);
-    let (root, mut window, state) = open_root_with_persistence(cx, persistence);
+    let (_temp, paths) = temp_paths();
+    let (root, mut window, state, runtime) = load_persistent_root(cx, &paths);
     add_project(&root, &mut window, PROJECT_A, "D:/work/a");
     let panel = new_terminal(&root, &mut window, PROJECT_A, GROUP_A, TERMINAL_A);
     flush_when_ready(&runtime.client());
@@ -66,10 +59,8 @@ fn persisted_local_close_commits_snapshot_and_completes_intent(cx: &mut TestAppC
     let database_lock = rusqlite::Connection::open(paths.workspace_db_path()).unwrap();
     database_lock.execute_batch("BEGIN EXCLUSIVE").unwrap();
 
-    let accepted = window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.close_terminal(terminal_id(TERMINAL_A), window, cx)
-        })
+    let accepted = root_update(&mut window, &root, |root, window, cx| {
+        root.close_terminal(terminal_id(TERMINAL_A), window, cx)
     });
     assert!(accepted.is_ok(), "真实 writer 关闭应接受: {accepted:?}");
     root.read_with(cx, |root, cx| {
@@ -81,13 +72,7 @@ fn persisted_local_close_commits_snapshot_and_completes_intent(cx: &mut TestAppC
             "数据库写锁不得阻塞 GPUI 前台接受与状态登记"
         );
         assert_eq!(root.panel_count(project_id(PROJECT_A), cx), 1);
-        assert!(
-            root.terminal_panel(project_id(PROJECT_A), terminal_id(TERMINAL_A), cx)
-                .unwrap()
-                .1
-                .read(cx)
-                .has_live_worker()
-        );
+        assert!(terminal_has_live_worker_in(root, cx, PROJECT_A, TERMINAL_A));
     });
     assert!(
         matches!(
@@ -159,13 +144,8 @@ fn persisted_local_close_commits_snapshot_and_completes_intent(cx: &mut TestAppC
 
 #[gpui::test]
 fn commit_failure_rolls_back_and_retry_preserves_deferred_exited(cx: &mut TestAppContext) {
-    let temp = tempfile::tempdir().unwrap();
-    let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
-    let (events, _event_rx) = std::sync::mpsc::sync_channel(64);
-    let runtime = WorkspaceWriterRuntime::start_at(&paths, events).unwrap();
-    let persistence =
-        AppRootPersistence::load_with_previous_run(&paths, Some(runtime.client()), None);
-    let (root, mut window, state) = open_root_with_persistence(cx, persistence);
+    let (_temp, paths) = temp_paths();
+    let (root, mut window, state, runtime) = load_persistent_root(cx, &paths);
     add_project(&root, &mut window, PROJECT_A, "D:/work/a");
     new_terminal(&root, &mut window, PROJECT_A, GROUP_A, TERMINAL_A);
     split_terminal(&root, &mut window);
@@ -179,20 +159,12 @@ fn commit_failure_rolls_back_and_retry_preserves_deferred_exited(cx: &mut TestAp
         .unwrap();
     let attempts = state.borrow().attempts;
 
-    let accepted = window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.close_terminal(terminal_id(TERMINAL_A), window, cx)
-        })
+    let accepted = root_update(&mut window, &root, |root, window, cx| {
+        root.close_terminal(terminal_id(TERMINAL_A), window, cx)
     });
     assert!(accepted.is_ok());
-    let rejected_command = window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.new_terminal_with_identity(
-                terminal_spec(PROJECT_A, GROUP_A, TERMINAL_C),
-                window,
-                cx,
-            )
-        })
+    let rejected_command = root_update(&mut window, &root, |root, window, cx| {
+        root.new_terminal_with_identity(terminal_spec(PROJECT_A, GROUP_A, TERMINAL_C), window, cx)
     });
     assert!(
         rejected_command.is_err(),
@@ -200,10 +172,8 @@ fn commit_failure_rolls_back_and_retry_preserves_deferred_exited(cx: &mut TestAp
     );
     assert_eq!(state.borrow().attempts, attempts, "拒绝命令不得启动 PTY");
     let exited_panel = panel_entity(&root, cx, PROJECT_A, TERMINAL_B).0;
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.on_terminal_event(exited_panel, &TerminalViewEvent::Exited, window, cx);
-        });
+    root_update(&mut window, &root, |root, window, cx| {
+        root.on_terminal_event(exited_panel, &TerminalViewEvent::Exited, window, cx);
     });
     window.run_until_parked();
     flush_when_ready(&runtime.client());
@@ -218,13 +188,7 @@ fn commit_failure_rolls_back_and_retry_preserves_deferred_exited(cx: &mut TestAp
                 .run_intent(),
             RunIntent::Exited
         );
-        assert!(
-            root.terminal_panel(project_id(PROJECT_A), terminal_id(TERMINAL_A), cx)
-                .unwrap()
-                .1
-                .read(cx)
-                .has_live_worker()
-        );
+        assert!(terminal_has_live_worker_in(root, cx, PROJECT_A, TERMINAL_A));
     });
     fault
         .execute_batch("DROP TRIGGER reject_close_registration")
@@ -249,10 +213,8 @@ fn commit_failure_rolls_back_and_retry_preserves_deferred_exited(cx: &mut TestAp
         "组合事务失败不得留下关闭意图或快照半提交"
     );
 
-    let retry = window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.close_terminal(terminal_id(TERMINAL_A), window, cx)
-        })
+    let retry = root_update(&mut window, &root, |root, window, cx| {
+        root.close_terminal(terminal_id(TERMINAL_A), window, cx)
     });
     assert!(retry.is_ok(), "撤除故障后应可重新关闭: {retry:?}");
     window.run_until_parked();
@@ -278,13 +240,8 @@ fn commit_failure_rolls_back_and_retry_preserves_deferred_exited(cx: &mut TestAp
 
 #[gpui::test]
 fn pty_stopped_failure_retains_panel_and_stale_result_cannot_cancel_retry(cx: &mut TestAppContext) {
-    let temp = tempfile::tempdir().unwrap();
-    let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
-    let (events, _event_rx) = std::sync::mpsc::sync_channel(64);
-    let runtime = WorkspaceWriterRuntime::start_at(&paths, events).unwrap();
-    let persistence =
-        AppRootPersistence::load_with_previous_run(&paths, Some(runtime.client()), None);
-    let (root, mut window, state) = open_root_with_persistence(cx, persistence);
+    let (_temp, paths) = temp_paths();
+    let (root, mut window, state, runtime) = load_persistent_root(cx, &paths);
     add_project(&root, &mut window, PROJECT_A, "D:/work/a");
     let panel = new_terminal(&root, &mut window, PROJECT_A, GROUP_A, TERMINAL_A);
     flush_when_ready(&runtime.client());
@@ -297,16 +254,12 @@ fn pty_stopped_failure_retains_panel_and_stale_result_cannot_cancel_retry(cx: &m
         )
         .unwrap();
 
-    let accepted = window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.close_terminal(terminal_id(TERMINAL_A), window, cx)
-        })
+    let accepted = root_update(&mut window, &root, |root, window, cx| {
+        root.close_terminal(terminal_id(TERMINAL_A), window, cx)
     });
     assert!(accepted.is_ok());
-    let duplicate = window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.close_terminal(terminal_id(TERMINAL_A), window, cx)
-        })
+    let duplicate = root_update(&mut window, &root, |root, window, cx| {
+        root.close_terminal(terminal_id(TERMINAL_A), window, cx)
     });
     assert!(matches!(duplicate, Err(AppRootError::TerminalCloseRunning)));
     window.run_until_parked();
@@ -348,10 +301,8 @@ fn pty_stopped_failure_retains_panel_and_stale_result_cannot_cancel_retry(cx: &m
         .execute_batch("DROP TRIGGER reject_pty_stopped")
         .unwrap();
 
-    let retry = window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.close_terminal(terminal_id(TERMINAL_A), window, cx)
-        })
+    let retry = root_update(&mut window, &root, |root, window, cx| {
+        root.close_terminal(terminal_id(TERMINAL_A), window, cx)
     });
     assert!(retry.is_ok(), "撤故障后显式重试应接受: {retry:?}");
     let (stale, current, stale_result) = root.read_with(cx, |root, _| {
@@ -427,13 +378,8 @@ fn cleanup_advance_failure_retries_from_persisted_stage(
             _ => unreachable!("测试只保留清理前序状态"),
         }
     );
-    let temp = tempfile::tempdir().unwrap();
-    let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
-    let (events, _event_rx) = std::sync::mpsc::sync_channel(64);
-    let runtime = WorkspaceWriterRuntime::start_at(&paths, events).unwrap();
-    let persistence =
-        AppRootPersistence::load_with_previous_run(&paths, Some(runtime.client()), None);
-    let (root, mut window, state) = open_root_with_persistence(cx, persistence);
+    let (_temp, paths) = temp_paths();
+    let (root, mut window, state, runtime) = load_persistent_root(cx, &paths);
     add_project(&root, &mut window, PROJECT_A, "D:/work/a");
     let panel = new_terminal(&root, &mut window, PROJECT_A, GROUP_A, TERMINAL_A);
     flush_when_ready(&runtime.client());
@@ -446,10 +392,8 @@ fn cleanup_advance_failure_retries_from_persisted_stage(
         ))
         .unwrap();
 
-    let accepted = window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.close_terminal(terminal_id(TERMINAL_A), window, cx)
-        })
+    let accepted = root_update(&mut window, &root, |root, window, cx| {
+        root.close_terminal(terminal_id(TERMINAL_A), window, cx)
     });
     assert!(accepted.is_ok());
     window.run_until_parked();
@@ -488,10 +432,8 @@ fn cleanup_advance_failure_retries_from_persisted_stage(
         .execute_batch("DROP TRIGGER reject_close_advance")
         .unwrap();
 
-    let retry = window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.close_terminal(terminal_id(TERMINAL_A), window, cx)
-        })
+    let retry = root_update(&mut window, &root, |root, window, cx| {
+        root.close_terminal(terminal_id(TERMINAL_A), window, cx)
     });
     assert!(retry.is_ok(), "清理阶段显式重试应接受: {retry:?}");
     window.run_until_parked();
@@ -536,19 +478,12 @@ fn completed_failure_retains_panel_and_retries_only_completion(cx: &mut TestAppC
 
 #[gpui::test]
 fn join_panic_requires_explicit_retry_before_cleanup(cx: &mut TestAppContext) {
-    let temp = tempfile::tempdir().unwrap();
-    let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
-    let (events, _event_rx) = std::sync::mpsc::sync_channel(64);
-    let runtime = WorkspaceWriterRuntime::start_at(&paths, events).unwrap();
-    let persistence =
-        AppRootPersistence::load_with_previous_run(&paths, Some(runtime.client()), None);
-    let (root, mut window, _) = open_root_with_persistence(cx, persistence);
+    let (_temp, paths) = temp_paths();
+    let (root, mut window, _, _runtime) = load_persistent_root(cx, &paths);
     add_project(&root, &mut window, PROJECT_A, "D:/work/a");
     new_terminal(&root, &mut window, PROJECT_A, GROUP_A, TERMINAL_A);
-    let accepted = window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.close_terminal(terminal_id(TERMINAL_A), window, cx)
-        })
+    let accepted = root_update(&mut window, &root, |root, window, cx| {
+        root.close_terminal(terminal_id(TERMINAL_A), window, cx)
     });
     assert!(accepted.is_ok());
     let (close_id, commit_attempt) = root.read_with(cx, |root, _| {
@@ -624,10 +559,8 @@ fn join_panic_requires_explicit_retry_before_cleanup(cx: &mut TestAppContext) {
         .unwrap(),
         "state_committed"
     );
-    let retry = window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.close_terminal(terminal_id(TERMINAL_A), window, cx)
-        })
+    let retry = root_update(&mut window, &root, |root, window, cx| {
+        root.close_terminal(terminal_id(TERMINAL_A), window, cx)
     });
     assert!(retry.is_ok(), "只有显式重试才消费异常终止事实: {retry:?}");
     window.run_until_parked();
@@ -650,35 +583,24 @@ fn join_panic_requires_explicit_retry_before_cleanup(cx: &mut TestAppContext) {
 fn committed_close_rebases_onto_exited_and_later_writes_do_not_restore_terminal(
     cx: &mut TestAppContext,
 ) {
-    let temp = tempfile::tempdir().unwrap();
-    let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
-    let (events, _event_rx) = std::sync::mpsc::sync_channel(64);
-    let runtime = WorkspaceWriterRuntime::start_at(&paths, events).unwrap();
-    let persistence =
-        AppRootPersistence::load_with_previous_run(&paths, Some(runtime.client()), None);
-    let (root, mut window, _) = open_root_with_persistence(cx, persistence);
+    let (_temp, paths) = temp_paths();
+    let (root, mut window, _, runtime) = load_persistent_root(cx, &paths);
     add_project(&root, &mut window, PROJECT_A, "D:/work/a");
     new_terminal(&root, &mut window, PROJECT_A, GROUP_A, TERMINAL_A);
     split_terminal(&root, &mut window);
     flush_when_ready(&runtime.client());
 
-    let accepted = window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.close_terminal(terminal_id(TERMINAL_A), window, cx)
-        })
+    let accepted = root_update(&mut window, &root, |root, window, cx| {
+        root.close_terminal(terminal_id(TERMINAL_A), window, cx)
     });
     assert!(accepted.is_ok());
     let exited_panel = panel_entity(&root, cx, PROJECT_A, TERMINAL_B).0;
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.on_terminal_event(exited_panel, &TerminalViewEvent::Exited, window, cx);
-        });
+    root_update(&mut window, &root, |root, window, cx| {
+        root.on_terminal_event(exited_panel, &TerminalViewEvent::Exited, window, cx);
     });
     window.run_until_parked();
-    let activated = window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.activate_terminal(terminal_id(TERMINAL_B), window, cx)
-        })
+    let activated = root_update(&mut window, &root, |root, window, cx| {
+        root.activate_terminal(terminal_id(TERMINAL_B), window, cx)
     });
     assert!(activated.is_ok());
     window.run_until_parked();
@@ -701,18 +623,13 @@ fn committed_close_rebases_onto_exited_and_later_writes_do_not_restore_terminal(
 
 #[gpui::test]
 fn writer_without_current_epoch_rejects_close_without_side_effects(cx: &mut TestAppContext) {
-    let temp = tempfile::tempdir().unwrap();
-    let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
-    let writer = WorkspaceWriter::start(paths.clone()).unwrap();
-    let persistence = AppRootPersistence::load(&paths, Some(writer.client()));
-    let (root, mut window, _) = open_root_with_persistence(cx, persistence);
+    let (_temp, paths) = temp_paths();
+    let (root, mut window, _, writer) = open_root_with_writer(cx, &paths);
     add_project(&root, &mut window, PROJECT_A, "D:/work/a");
     new_terminal(&root, &mut window, PROJECT_A, GROUP_A, TERMINAL_A);
 
-    let rejected = window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.close_terminal(terminal_id(TERMINAL_A), window, cx)
-        })
+    let rejected = root_update(&mut window, &root, |root, window, cx| {
+        root.close_terminal(terminal_id(TERMINAL_A), window, cx)
     });
 
     assert!(matches!(
@@ -722,13 +639,7 @@ fn writer_without_current_epoch_rejects_close_without_side_effects(cx: &mut Test
     root.read_with(cx, |root, cx| {
         assert_eq!(root.panel_count(project_id(PROJECT_A), cx), 1);
         assert!(root.terminal_closes.is_empty());
-        assert!(
-            root.terminal_panel(project_id(PROJECT_A), terminal_id(TERMINAL_A), cx)
-                .unwrap()
-                .1
-                .read(cx)
-                .has_live_worker()
-        );
+        assert!(terminal_has_live_worker_in(root, cx, PROJECT_A, TERMINAL_A));
         assert!(root.snapshot().terminal(terminal_id(TERMINAL_A)).is_some());
     });
     writer.flush().unwrap();
@@ -744,19 +655,12 @@ fn writer_without_current_epoch_rejects_close_without_side_effects(cx: &mut Test
 
 #[gpui::test]
 fn disconnected_commit_receipt_is_fail_closed_and_never_blindly_retried(cx: &mut TestAppContext) {
-    let temp = tempfile::tempdir().unwrap();
-    let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
-    let (events, _event_rx) = std::sync::mpsc::sync_channel(64);
-    let runtime = WorkspaceWriterRuntime::start_at(&paths, events).unwrap();
-    let persistence =
-        AppRootPersistence::load_with_previous_run(&paths, Some(runtime.client()), None);
-    let (root, mut window, state) = open_root_with_persistence(cx, persistence);
+    let (_temp, paths) = temp_paths();
+    let (root, mut window, state, _runtime) = load_persistent_root(cx, &paths);
     add_project(&root, &mut window, PROJECT_A, "D:/work/a");
     new_terminal(&root, &mut window, PROJECT_A, GROUP_A, TERMINAL_A);
-    let accepted = window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.close_terminal(terminal_id(TERMINAL_A), window, cx)
-        })
+    let accepted = root_update(&mut window, &root, |root, window, cx| {
+        root.close_terminal(terminal_id(TERMINAL_A), window, cx)
     });
     assert!(accepted.is_ok());
     let attempt = root.read_with(cx, |root, _| {
@@ -765,16 +669,14 @@ fn disconnected_commit_receipt_is_fail_closed_and_never_blindly_retried(cx: &mut
             .current_attempt()
             .unwrap()
     });
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.finish_terminal_commit(
-                terminal_id(TERMINAL_A),
-                attempt,
-                Err(std::sync::mpsc::RecvError),
-                window.window_handle(),
-                cx,
-            );
-        });
+    root_update(&mut window, &root, |root, window, cx| {
+        root.finish_terminal_commit(
+            terminal_id(TERMINAL_A),
+            attempt,
+            Err(std::sync::mpsc::RecvError),
+            window.window_handle(),
+            cx,
+        );
     });
 
     root.read_with(cx, |root, cx| {
@@ -787,24 +689,16 @@ fn disconnected_commit_receipt_is_fail_closed_and_never_blindly_retried(cx: &mut
         );
         assert!(root.terminal_closes[&terminal_id(TERMINAL_A)].outcome_unknown);
     });
-    let retry = window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.close_terminal(terminal_id(TERMINAL_A), window, cx)
-        })
+    let retry = root_update(&mut window, &root, |root, window, cx| {
+        root.close_terminal(terminal_id(TERMINAL_A), window, cx)
     });
     assert!(matches!(
         retry,
         Err(AppRootError::TerminalCloseOutcomeUnknown)
     ));
     let attempts = state.borrow().attempts;
-    let command = window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.new_terminal_with_identity(
-                terminal_spec(PROJECT_A, GROUP_A, TERMINAL_B),
-                window,
-                cx,
-            )
-        })
+    let command = root_update(&mut window, &root, |root, window, cx| {
+        root.new_terminal_with_identity(terminal_spec(PROJECT_A, GROUP_A, TERMINAL_B), window, cx)
     });
     assert!(matches!(
         command,
@@ -822,19 +716,12 @@ fn disconnected_commit_receipt_is_fail_closed_and_never_blindly_retried(cx: &mut
 
 #[gpui::test]
 fn stale_commit_receipt_preserves_current_task_and_attempt(cx: &mut TestAppContext) {
-    let temp = tempfile::tempdir().unwrap();
-    let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
-    let (events, _event_rx) = std::sync::mpsc::sync_channel(64);
-    let runtime = WorkspaceWriterRuntime::start_at(&paths, events).unwrap();
-    let persistence =
-        AppRootPersistence::load_with_previous_run(&paths, Some(runtime.client()), None);
-    let (root, mut window, _) = open_root_with_persistence(cx, persistence);
+    let (_temp, paths) = temp_paths();
+    let (root, mut window, _, _runtime) = load_persistent_root(cx, &paths);
     add_project(&root, &mut window, PROJECT_A, "D:/work/a");
     new_terminal(&root, &mut window, PROJECT_A, GROUP_A, TERMINAL_A);
-    let accepted = window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.close_terminal(terminal_id(TERMINAL_A), window, cx)
-        })
+    let accepted = root_update(&mut window, &root, |root, window, cx| {
+        root.close_terminal(terminal_id(TERMINAL_A), window, cx)
     });
     assert!(accepted.is_ok());
     let current = root.read_with(cx, |root, _| {
@@ -844,16 +731,14 @@ fn stale_commit_receipt_preserves_current_task_and_attempt(cx: &mut TestAppConte
             .unwrap()
     });
     let stale = CloseAttempt::new(CloseStage::Collect, current.sequence() - 1);
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.finish_terminal_commit(
-                terminal_id(TERMINAL_A),
-                stale,
-                Err(std::sync::mpsc::RecvError),
-                window.window_handle(),
-                cx,
-            );
-        });
+    root_update(&mut window, &root, |root, window, cx| {
+        root.finish_terminal_commit(
+            terminal_id(TERMINAL_A),
+            stale,
+            Err(std::sync::mpsc::RecvError),
+            window.window_handle(),
+            cx,
+        );
     });
 
     root.read_with(cx, |root, cx| {
@@ -882,10 +767,8 @@ fn stale_stop_receipt_preserves_current_task_and_attempt(cx: &mut TestAppContext
     let (root, mut window, _) = open_root(cx);
     add_project(&root, &mut window, PROJECT_A, "D:/work/a");
     new_terminal(&root, &mut window, PROJECT_A, GROUP_A, TERMINAL_A);
-    let accepted = window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.close_terminal(terminal_id(TERMINAL_A), window, cx)
-        })
+    let accepted = root_update(&mut window, &root, |root, window, cx| {
+        root.close_terminal(terminal_id(TERMINAL_A), window, cx)
     });
     assert!(accepted.is_ok());
     let current = root.read_with(cx, |root, _| {
@@ -926,10 +809,8 @@ fn global_close_rejects_local_terminal_close_without_stopping_pty(cx: &mut TestA
     let panel = new_terminal(&root, &mut window, PROJECT_A, GROUP_A, TERMINAL_A);
     root.update(cx, |root, _| root.close_in_progress = true);
 
-    let rejected = window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.close_terminal(terminal_id(TERMINAL_A), window, cx)
-        })
+    let rejected = root_update(&mut window, &root, |root, window, cx| {
+        root.close_terminal(terminal_id(TERMINAL_A), window, cx)
     });
 
     assert!(matches!(rejected, Err(AppRootError::Closing)));
@@ -945,13 +826,8 @@ fn global_close_rejects_local_terminal_close_without_stopping_pty(cx: &mut TestA
 
 #[gpui::test]
 fn commit_inflight_rejects_another_local_close_before_any_side_effect(cx: &mut TestAppContext) {
-    let temp = tempfile::tempdir().unwrap();
-    let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
-    let (events, _event_rx) = std::sync::mpsc::sync_channel(64);
-    let runtime = WorkspaceWriterRuntime::start_at(&paths, events).unwrap();
-    let persistence =
-        AppRootPersistence::load_with_previous_run(&paths, Some(runtime.client()), None);
-    let (root, mut window, state) = open_root_with_persistence(cx, persistence);
+    let (_temp, paths) = temp_paths();
+    let (root, mut window, state, runtime) = load_persistent_root(cx, &paths);
     add_project(&root, &mut window, PROJECT_A, "D:/work/a");
     let first_panel = new_terminal(&root, &mut window, PROJECT_A, GROUP_A, TERMINAL_A);
     let second_panel = split_terminal(&root, &mut window);
@@ -959,25 +835,19 @@ fn commit_inflight_rejects_another_local_close_before_any_side_effect(cx: &mut T
         (root.snapshot().clone(), root.snapshot_generation)
     });
 
-    let accepted = window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.close_terminal(terminal_id(TERMINAL_A), window, cx)
-        })
+    let accepted = root_update(&mut window, &root, |root, window, cx| {
+        root.close_terminal(terminal_id(TERMINAL_A), window, cx)
     });
     assert!(accepted.is_ok());
-    let direct = window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.close_terminal(terminal_id(TERMINAL_B), window, cx)
-        })
+    let direct = root_update(&mut window, &root, |root, window, cx| {
+        root.close_terminal(terminal_id(TERMINAL_B), window, cx)
     });
     assert!(matches!(
         direct,
         Err(AppRootError::ProjectSnapshotCommitInFlight)
     ));
-    let focused = window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.close_focused_terminal_from_request(window, cx)
-        })
+    let focused = root_update(&mut window, &root, |root, window, cx| {
+        root.close_focused_terminal_from_request(window, cx)
     });
     assert!(matches!(
         focused,
@@ -1011,33 +881,20 @@ fn commit_inflight_rejects_another_local_close_before_any_side_effect(cx: &mut T
     root.read_with(cx, |root, cx| {
         assert_eq!(root.panel_count(project_id(PROJECT_A), cx), 1);
         assert!(root.snapshot().terminal(terminal_id(TERMINAL_B)).is_some());
-        assert!(
-            root.terminal_panel(project_id(PROJECT_A), terminal_id(TERMINAL_B), cx)
-                .unwrap()
-                .1
-                .read(cx)
-                .has_live_worker()
-        );
+        assert!(terminal_has_live_worker_in(root, cx, PROJECT_A, TERMINAL_B));
     });
 }
 
 #[gpui::test]
 fn drop_with_unknown_commit_does_not_restore_closed_terminal(cx: &mut TestAppContext) {
-    let temp = tempfile::tempdir().unwrap();
-    let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
-    let (events, _event_rx) = std::sync::mpsc::sync_channel(64);
-    let runtime = WorkspaceWriterRuntime::start_at(&paths, events).unwrap();
-    let persistence =
-        AppRootPersistence::load_with_previous_run(&paths, Some(runtime.client()), None);
-    let (root, mut window, _) = open_root_with_persistence(cx, persistence);
+    let (_temp, paths) = temp_paths();
+    let (root, mut window, _, runtime) = load_persistent_root(cx, &paths);
     add_project(&root, &mut window, PROJECT_A, "D:/work/a");
     new_terminal(&root, &mut window, PROJECT_A, GROUP_A, TERMINAL_A);
     split_terminal(&root, &mut window);
     flush_when_ready(&runtime.client());
-    let accepted = window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.close_terminal(terminal_id(TERMINAL_A), window, cx)
-        })
+    let accepted = root_update(&mut window, &root, |root, window, cx| {
+        root.close_terminal(terminal_id(TERMINAL_A), window, cx)
     });
     assert!(accepted.is_ok());
     let (close_id, attempt) = root.read_with(cx, |root, _| {
@@ -1066,22 +923,18 @@ fn drop_with_unknown_commit_does_not_restore_closed_terminal(cx: &mut TestAppCon
         RunIntent::Launch
     );
 
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.finish_terminal_commit(
-                terminal_id(TERMINAL_A),
-                attempt,
-                Err(std::sync::mpsc::RecvError),
-                window.window_handle(),
-                cx,
-            );
-        });
+    root_update(&mut window, &root, |root, window, cx| {
+        root.finish_terminal_commit(
+            terminal_id(TERMINAL_A),
+            attempt,
+            Err(std::sync::mpsc::RecvError),
+            window.window_handle(),
+            cx,
+        );
     });
     let exited_panel = panel_entity(&root, cx, PROJECT_A, TERMINAL_B).0;
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.on_terminal_event(exited_panel, &TerminalViewEvent::Exited, window, cx);
-        });
+    root_update(&mut window, &root, |root, window, cx| {
+        root.on_terminal_event(exited_panel, &TerminalViewEvent::Exited, window, cx);
     });
     root.read_with(cx, |root, _| {
         assert!(root.pending_final_project_snapshot.is_some());
@@ -1147,10 +1000,8 @@ fn close_terminal_releases_instance_and_keeps_empty_project(cx: &mut TestAppCont
     let panel = new_terminal(&root, &mut window, PROJECT_A, GROUP_A, TERMINAL_A);
     let (_, _, weak) = panel_entity(&root, cx, PROJECT_A, TERMINAL_A);
 
-    let result = window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.close_terminal(terminal_id(TERMINAL_A), window, cx)
-        })
+    let result = root_update(&mut window, &root, |root, window, cx| {
+        root.close_terminal(terminal_id(TERMINAL_A), window, cx)
     });
     assert!(result.is_ok(), "关闭终端失败: {result:?}");
     window.run_until_parked();
@@ -1186,17 +1037,11 @@ fn closing_last_panel_releases_actual_focus(cx: &mut TestAppContext) {
     let (root, mut window, _) = open_root(cx);
     add_project(&root, &mut window, PROJECT_A, "D:/work/a");
     new_terminal(&root, &mut window, PROJECT_A, GROUP_A, TERMINAL_A);
-    let terminal = root.read_with(cx, |root, cx| {
-        root.terminal_panel(project_id(PROJECT_A), terminal_id(TERMINAL_A), cx)
-            .unwrap()
-            .1
-    });
+    let terminal = terminal_entity(&root, cx, PROJECT_A, TERMINAL_A);
     let terminal_focus = terminal.read_with(cx, |terminal, _| terminal.focus_handle.clone());
 
-    let result = window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.close_terminal(terminal_id(TERMINAL_A), window, cx)
-        })
+    let result = root_update(&mut window, &root, |root, window, cx| {
+        root.close_terminal(terminal_id(TERMINAL_A), window, cx)
     });
     assert!(result.is_ok(), "关闭终端失败: {result:?}");
     window.run_until_parked();
@@ -1223,10 +1068,8 @@ fn closing_remembered_panel_preserves_actual_project_focus(cx: &mut TestAppConte
     window.update(|window, cx| project_focus.focus(window, cx));
     window.run_until_parked();
 
-    let result = window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.close_terminal(terminal_id(TERMINAL_B), window, cx)
-        })
+    let result = root_update(&mut window, &root, |root, window, cx| {
+        root.close_terminal(terminal_id(TERMINAL_B), window, cx)
     });
     assert!(result.is_ok(), "关闭终端失败: {result:?}");
     window.run_until_parked();
@@ -1246,17 +1089,15 @@ fn close_focused_terminal_closes_split_panel_and_updates_focus(cx: &mut TestAppC
     let first = new_generated_terminal(&root, &mut window);
     let split = split_generated_terminal(&root, &mut window);
 
-    let closed = window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.execute_command(
-                CommandId::CloseActiveTerminal,
-                CommandSource::Application,
-                CommandTarget::Focused,
-                None,
-                window,
-                cx,
-            )
-        })
+    let closed = root_update(&mut window, &root, |root, window, cx| {
+        root.execute_command(
+            CommandId::CloseActiveTerminal,
+            CommandSource::Application,
+            CommandTarget::Focused,
+            None,
+            window,
+            cx,
+        )
     });
     assert!(closed.is_ok(), "关闭聚焦终端失败: {closed:?}");
     window.run_until_parked();
@@ -1308,10 +1149,8 @@ fn focused_close_uses_actual_focus_instead_of_stale_projection(cx: &mut TestAppC
     add_project(&root, &mut window, PROJECT_A, "D:/work/a");
     let first_panel = new_terminal(&root, &mut window, PROJECT_A, GROUP_A, TERMINAL_A);
     let second_panel = split_terminal(&root, &mut window);
-    let activated = window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.activate_terminal(terminal_id(TERMINAL_A), window, cx)
-        })
+    let activated = root_update(&mut window, &root, |root, window, cx| {
+        root.activate_terminal(terminal_id(TERMINAL_A), window, cx)
     });
     assert!(activated.is_ok());
     let second_focus = root.read_with(cx, |root, cx| {
@@ -1335,10 +1174,8 @@ fn focused_close_uses_actual_focus_instead_of_stale_projection(cx: &mut TestAppC
         );
     });
 
-    let closed = window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.close_focused_terminal_from_request(window, cx)
-        })
+    let closed = root_update(&mut window, &root, |root, window, cx| {
+        root.close_focused_terminal_from_request(window, cx)
     });
     assert_eq!(
         closed.unwrap().expect("空闲终端必须直接关闭").id(),
@@ -1365,18 +1202,13 @@ fn focused_close_uses_actual_focus_instead_of_stale_projection(cx: &mut TestAppC
 }
 
 fn assert_epoch_rejection_has_no_side_effects(cx: &mut TestAppContext, focused: bool) {
-    let temp = tempfile::tempdir().unwrap();
-    let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
-    let writer = WorkspaceWriter::start(paths.clone()).unwrap();
-    let persistence = AppRootPersistence::load(&paths, Some(writer.client()));
-    let (root, mut window, state) = open_root_with_persistence(cx, persistence);
+    let (_temp, paths) = temp_paths();
+    let (root, mut window, state, writer) = open_root_with_writer(cx, &paths);
     add_project(&root, &mut window, PROJECT_A, "D:/work/a");
     let first_panel = new_terminal(&root, &mut window, PROJECT_A, GROUP_A, TERMINAL_A);
     let second_panel = split_terminal(&root, &mut window);
-    let activated = window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.activate_terminal(terminal_id(TERMINAL_A), window, cx)
-        })
+    let activated = root_update(&mut window, &root, |root, window, cx| {
+        root.activate_terminal(terminal_id(TERMINAL_A), window, cx)
     });
     assert!(activated.is_ok());
     let second_focus = root.read_with(cx, |root, cx| {
@@ -1405,15 +1237,13 @@ fn assert_epoch_rejection_has_no_side_effects(cx: &mut TestAppContext, focused: 
         )
     });
 
-    let rejected = window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            if focused {
-                root.close_focused_terminal_from_request(window, cx)
-                    .map(|record| record.expect("代次拒绝必须先于关闭确认"))
-            } else {
-                root.close_terminal(terminal_id(TERMINAL_B), window, cx)
-            }
-        })
+    let rejected = root_update(&mut window, &root, |root, window, cx| {
+        if focused {
+            root.close_focused_terminal_from_request(window, cx)
+                .map(|record| record.expect("代次拒绝必须先于关闭确认"))
+        } else {
+            root.close_terminal(terminal_id(TERMINAL_B), window, cx)
+        }
     });
     assert!(matches!(
         rejected,
@@ -1432,13 +1262,7 @@ fn assert_epoch_rejection_has_no_side_effects(cx: &mut TestAppContext, focused: 
         assert_eq!(root.panel_count(project_id(PROJECT_A), cx), 2);
         assert!(root.terminal_closes.is_empty());
         for id in [TERMINAL_A, TERMINAL_B] {
-            assert!(
-                root.terminal_panel(project_id(PROJECT_A), terminal_id(id), cx)
-                    .unwrap()
-                    .1
-                    .read(cx)
-                    .has_live_worker()
-            );
+            assert!(terminal_has_live_worker_in(root, cx, PROJECT_A, id));
         }
     });
     for panel in [first_panel, second_panel] {
@@ -1479,8 +1303,7 @@ fn assert_recovery_failure_rejects_close_without_side_effects(
     cx: &mut TestAppContext,
     focused: bool,
 ) {
-    let temp = tempfile::tempdir().unwrap();
-    let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
+    let (_temp, paths) = temp_paths();
     let original = terminal_recovery_snapshot();
     save_terminal_recovery_snapshot(&paths, &original);
     let (events, _event_rx) = std::sync::mpsc::sync_channel(64);
@@ -1525,25 +1348,23 @@ fn assert_recovery_failure_rejects_close_without_side_effects(
         });
     let before_actual_focus = window.update(|window, cx| window.focused(cx));
 
-    let rejected = window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            if focused {
-                root.execute_command(
-                    CommandId::CloseActiveTerminal,
-                    CommandSource::Keyboard,
-                    CommandTarget::Focused,
-                    None,
-                    window,
-                    cx,
-                )
-                .map(|outcome| match outcome {
-                    CommandOutcome::TerminalClosed(record) => record,
-                    _ => panic!("关闭命令必须返回终端记录"),
-                })
-            } else {
-                root.close_terminal(terminal_id(TERMINAL_C), window, cx)
-            }
-        })
+    let rejected = root_update(&mut window, &root, |root, window, cx| {
+        if focused {
+            root.execute_command(
+                CommandId::CloseActiveTerminal,
+                CommandSource::Keyboard,
+                CommandTarget::Focused,
+                None,
+                window,
+                cx,
+            )
+            .map(|outcome| match outcome {
+                CommandOutcome::TerminalClosed(record) => record,
+                _ => panic!("关闭命令必须返回终端记录"),
+            })
+        } else {
+            root.close_terminal(terminal_id(TERMINAL_C), window, cx)
+        }
     });
     assert!(
         matches!(rejected, Err(AppRootError::ProjectSnapshotRecoveryFailed)),
@@ -1561,13 +1382,7 @@ fn assert_recovery_failure_rejects_close_without_side_effects(
         );
         assert_eq!(root.panel_count(project_id(PROJECT_C), cx), 1);
         assert!(root.terminal_closes.is_empty());
-        assert!(
-            root.terminal_panel(project_id(PROJECT_C), terminal_id(TERMINAL_C), cx)
-                .unwrap()
-                .1
-                .read(cx)
-                .has_live_worker()
-        );
+        assert!(terminal_has_live_worker_in(root, cx, PROJECT_C, TERMINAL_C));
     });
     window.update(|window, cx| assert_eq!(window.focused(cx), before_actual_focus));
     assert!(matches!(
@@ -1606,20 +1421,18 @@ fn close_active_command(
     root: &Entity<AppRoot>,
     window: &mut VisualTestContext,
 ) -> Result<TerminalRecord, AppRootError> {
-    window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.execute_command(
-                CommandId::CloseActiveTerminal,
-                CommandSource::Keyboard,
-                CommandTarget::Focused,
-                None,
-                window,
-                cx,
-            )
-            .map(|outcome| match outcome {
-                CommandOutcome::TerminalClosed(record) => record,
-                _ => panic!("关闭命令必须返回终端记录"),
-            })
+    root_update(window, root, |root, window, cx| {
+        root.execute_command(
+            CommandId::CloseActiveTerminal,
+            CommandSource::Keyboard,
+            CommandTarget::Focused,
+            None,
+            window,
+            cx,
+        )
+        .map(|outcome| match outcome {
+            CommandOutcome::TerminalClosed(record) => record,
+            _ => panic!("关闭命令必须返回终端记录"),
         })
     })
 }
@@ -1638,20 +1451,13 @@ fn reject_completed_transition(paths: &AppPaths) -> rusqlite::Connection {
 
 #[gpui::test]
 fn close_active_command_retries_detached_failure_instead_of_focused_peer(cx: &mut TestAppContext) {
-    let temp = tempfile::tempdir().unwrap();
-    let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
-    let (events, _event_rx) = std::sync::mpsc::sync_channel(64);
-    let runtime = WorkspaceWriterRuntime::start_at(&paths, events).unwrap();
-    let persistence =
-        AppRootPersistence::load_with_previous_run(&paths, Some(runtime.client()), None);
-    let (root, mut window, state) = open_root_with_persistence(cx, persistence);
+    let (_temp, paths) = temp_paths();
+    let (root, mut window, state, runtime) = load_persistent_root(cx, &paths);
     add_project(&root, &mut window, PROJECT_A, "D:/work/a");
     let first_panel = new_terminal(&root, &mut window, PROJECT_A, GROUP_A, TERMINAL_A);
     let second_panel = new_terminal(&root, &mut window, PROJECT_A, GROUP_A, TERMINAL_B);
-    let activated = window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.activate_terminal(terminal_id(TERMINAL_A), window, cx)
-        })
+    let activated = root_update(&mut window, &root, |root, window, cx| {
+        root.activate_terminal(terminal_id(TERMINAL_A), window, cx)
     });
     assert!(activated.is_ok());
     flush_when_ready(&runtime.client());
@@ -1712,13 +1518,8 @@ fn close_active_command_retries_detached_failure_instead_of_focused_peer(cx: &mu
 
 #[gpui::test]
 fn close_active_command_retries_last_detached_failure_without_focus(cx: &mut TestAppContext) {
-    let temp = tempfile::tempdir().unwrap();
-    let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
-    let (events, _event_rx) = std::sync::mpsc::sync_channel(64);
-    let runtime = WorkspaceWriterRuntime::start_at(&paths, events).unwrap();
-    let persistence =
-        AppRootPersistence::load_with_previous_run(&paths, Some(runtime.client()), None);
-    let (root, mut window, state) = open_root_with_persistence(cx, persistence);
+    let (_temp, paths) = temp_paths();
+    let (root, mut window, state, runtime) = load_persistent_root(cx, &paths);
     add_project(&root, &mut window, PROJECT_A, "D:/work/a");
     let panel = new_terminal(&root, &mut window, PROJECT_A, GROUP_A, TERMINAL_A);
     flush_when_ready(&runtime.client());
@@ -1759,13 +1560,8 @@ fn close_active_command_retries_last_detached_failure_without_focus(cx: &mut Tes
 
 #[gpui::test]
 fn close_active_command_retries_multiple_failures_in_initiation_order(cx: &mut TestAppContext) {
-    let temp = tempfile::tempdir().unwrap();
-    let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
-    let (events, _event_rx) = std::sync::mpsc::sync_channel(64);
-    let runtime = WorkspaceWriterRuntime::start_at(&paths, events).unwrap();
-    let persistence =
-        AppRootPersistence::load_with_previous_run(&paths, Some(runtime.client()), None);
-    let (root, mut window, state) = open_root_with_persistence(cx, persistence);
+    let (_temp, paths) = temp_paths();
+    let (root, mut window, state, runtime) = load_persistent_root(cx, &paths);
     add_project(&root, &mut window, PROJECT_A, "D:/work/a");
     let first_panel = new_terminal(&root, &mut window, PROJECT_A, GROUP_A, TERMINAL_A);
     let second_panel = new_terminal(&root, &mut window, PROJECT_A, GROUP_A, TERMINAL_B);
@@ -1774,10 +1570,8 @@ fn close_active_command_retries_multiple_failures_in_initiation_order(cx: &mut T
     let fault = reject_completed_transition(&paths);
 
     for id in [TERMINAL_B, TERMINAL_A] {
-        let accepted = window.update(|window, cx| {
-            root.update(cx, |root, cx| {
-                root.close_terminal(terminal_id(id), window, cx)
-            })
+        let accepted = root_update(&mut window, &root, |root, window, cx| {
+            root.close_terminal(terminal_id(id), window, cx)
         });
         assert!(accepted.is_ok());
         window.run_until_parked();
