@@ -15,12 +15,6 @@ pub(crate) struct GitShowOpenMaterial {
     path: PathBuf,
 }
 
-impl GitShowOpenMaterial {
-    pub(crate) fn path(&self) -> &Path {
-        &self.path
-    }
-}
-
 impl Drop for GitShowOpenMaterial {
     fn drop(&mut self) {
         let _ = remove_readonly_file(&self.path);

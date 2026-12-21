@@ -6,9 +6,7 @@
 //! 保证每命令 `--no-optional-locks`(禁触发 index 锁与后台 gc),argv 不经
 //! shell,Windows 挂 CREATE_NO_WINDOW。
 //!
-//! HEAD 不存在时,`UnbornBranch`(尚无提交)与「文件不在 HEAD tree」统一报
-//! [`GitError::NotInHead`],消息含「HEAD 中不存在」;权限/损坏经
-//! [`classify_git_failure`] 细分为 [`GitError::AccessDenied`]/
+//! 仓库/对象读取失败经 [`classify_git_failure`] 细分为 [`GitError::AccessDenied`]/
 //! [`GitError::Corrupt`]。UI 占位文案归 i18n,不解析具体错误内容。
 //! 只读消费面的仓库根短 TTL 缓存见 [`repository_root_cached`]。
 
@@ -46,8 +44,6 @@ pub(crate) enum GitError {
     Unavailable(String),
     /// 路径不在任何 Git worktree 内。
     NotRepository(String),
-    /// HEAD 不存在(尚无提交)或文件不在 HEAD tree 中;消息含「HEAD 中不存在」。
-    NotInHead(String),
     /// 权限不足:文件系统拒绝读取仓库/对象(stderr 分类所得)。
     AccessDenied(String),
     /// 仓库/对象损坏:corrupt、bad/loose object、object file 等(stderr 分类所得)。
@@ -77,7 +73,6 @@ impl std::fmt::Display for GitError {
             Self::OutputLimit { limit } => write!(formatter, "Git 输出超过 {limit} 字节上限"),
             Self::Unavailable(message)
             | Self::NotRepository(message)
-            | Self::NotInHead(message)
             | Self::AccessDenied(message)
             | Self::Corrupt(message)
             | Self::Command(message) => formatter.write_str(message),
@@ -139,14 +134,6 @@ const REPOSITORY_ROOT_CACHE_CAPACITY: usize = 16;
 struct RootCacheEntry {
     captured: Instant,
     root: PathBuf,
-}
-
-/// 路径所在 worktree 的根(`git rev-parse --show-toplevel`)。
-///
-/// `head_file` 经本函数实时解析工作树；gutter 等连续只读消费面用
-/// [`repository_root_cached`]。
-pub(crate) fn repository_root(path: &Path) -> Result<PathBuf, GitError> {
-    resolve_repository_root(&repository_root_anchor(path))
 }
 
 /// 在给定起始目录上执行 `rev-parse`(缓存读取器与实时路径共用)。
@@ -241,66 +228,6 @@ fn store_repository_root(
     cache.insert(anchor, entry);
 }
 
-/// 读取文件在工作树当前 HEAD 中的字节(上限 `limit`,溢出置 truncated)。
-///
-/// 只读数据面:不做写回,不碰 index。`limit + 1` 探到溢出后截断并终止
-/// 子进程,避免把超大 blob 全量读进内存。对象存在性先用 `cat-file -e`
-/// 预检:失败按 stderr 分类,权限/损坏不再误报「文件不在 HEAD」。
-pub(crate) fn head_file(path: &Path, limit: usize) -> Result<(Vec<u8>, bool), GitError> {
-    head_file_with_root(path, limit, repository_root)
-}
-
-fn head_file_with_root(
-    path: &Path,
-    limit: usize,
-    resolve_root: impl FnOnce(&Path) -> Result<PathBuf, GitError>,
-) -> Result<(Vec<u8>, bool), GitError> {
-    let root = resolve_root(path)?;
-    let relative = relative_to_root(&root, path)?;
-    // HEAD 存在性是独立判定:unborn 仓与「文件不在 HEAD tree」在 UI 上
-    // 同属占位文案,但前者连 show 的输入都没有。
-    verify_head(&root)?;
-    let spec = format!("HEAD:{relative}");
-    // 预检只判对象存在性;识别不出原因时仍归「不在 HEAD」默认臂。
-    let mut precheck = repository::repository_command(&root);
-    precheck.args(["cat-file", "-e", &spec]);
-    let precheck = repository::run_repository(precheck)?;
-    if !precheck.status.success() {
-        return Err(classify_or(&precheck.stderr, || {
-            GitError::NotInHead(format!("文件在 HEAD 中不存在: {relative}"))
-        }));
-    }
-    // 有界前缀读取：超限即终止子进程并返回前 limit 字节，blob 再大也不以
-    // OutputLimit 失败，也不把完整对象读入内存。
-    let mut show = repository::repository_command(&root);
-    show.args(["show", &spec]);
-    let output = repository::run_repository_prefix(show, limit)?;
-    if output.stdout_truncated {
-        return Ok((output.stdout, true));
-    }
-    if !output.status.is_some_and(|status| status.success()) {
-        // 预检通过后 show 仍失败(如读取中途对象损坏):同一分类臂收口。
-        return Err(classify_or(&output.stderr, || {
-            GitError::NotInHead(format!("文件在 HEAD 中不存在: {relative}"))
-        }));
-    }
-    Ok((output.stdout, false))
-}
-
-/// HEAD 可解析性(尚无提交 = `UnbornBranch` 的 CLI 等价物)。
-fn verify_head(root: &Path) -> Result<(), GitError> {
-    let mut command = repository::repository_command(root);
-    command.args(["rev-parse", "--verify", "--quiet", "HEAD"]);
-    let output = repository::run_repository(command)?;
-    if output.status.success() {
-        Ok(())
-    } else {
-        Err(GitError::NotInHead(
-            "HEAD 中不存在：尚无提交记录".to_owned(),
-        ))
-    }
-}
-
 /// `git status --porcelain=v2 --branch -z` 解析结果；porcelain 解析只在本模块实现。
 #[derive(Clone, Debug, Default)]
 pub(crate) struct StatusSnapshot {
@@ -325,16 +252,6 @@ pub(crate) struct StatusEntry {
     pub worktree: char,
     pub conflict: bool,
     pub ignored: bool,
-}
-
-impl StatusEntry {
-    pub(crate) fn staged(&self) -> bool {
-        !matches!(self.index, '.' | '?')
-    }
-
-    pub(crate) fn unstaged(&self) -> bool {
-        self.worktree != '.'
-    }
 }
 
 /// 读取索引中某路径的字节内容；用于未暂存 rename 的镜像确认。
@@ -496,7 +413,7 @@ pub(crate) fn parse_status(output: &str) -> Result<StatusSnapshot, &'static str>
 /// 纯函数:git stderr → 细分错误类别;识别不出返回 `None`。
 ///
 /// 大小写不敏感。权限标记优先于损坏标记(同一 stderr 两者都出现时,权限
-/// 是根因);`None` 由调用方走默认臂——`head_file` 归 `NotInHead`。
+/// 是根因);`None` 由调用方走默认臂。
 pub(crate) fn classify_git_failure(stderr: &str) -> Option<GitError> {
     let lowered = stderr.to_ascii_lowercase();
     let reason = stderr.lines().next().unwrap_or("").trim();
@@ -548,30 +465,6 @@ fn command_failure(root: &Path, operation: &str, stderr: &[u8]) -> GitError {
     }
 }
 
-/// 绝对路径 → 仓库根相对路径(`/` 分隔,git tree 路径形态)。
-fn relative_to_root(root: &Path, path: &Path) -> Result<String, GitError> {
-    let relative = match path.strip_prefix(root) {
-        Ok(relative) => relative.to_path_buf(),
-        Err(_) => {
-            // 8.3 短名/长名或大小写差异:规范化后再比一次(旧 git2 资产同因)。
-            let root = std::fs::canonicalize(root).map_err(|error| {
-                GitError::Command(format!("无法规范化仓库根 {}: {error}", root.display()))
-            })?;
-            let path = std::fs::canonicalize(path)
-                .map_err(|error| GitError::Command(format!("无法规范化路径: {error}")))?;
-            path.strip_prefix(&root)
-                .map_err(|_| GitError::NotInHead(format!("文件不在仓库根内: {}", path.display())))?
-                .to_path_buf()
-        }
-    };
-    if relative.as_os_str().is_empty() {
-        return Err(GitError::NotInHead(
-            "文件在 HEAD 中不存在: 路径为空".to_owned(),
-        ));
-    }
-    Ok(relative.to_string_lossy().replace('\\', "/"))
-}
-
 #[cfg(test)]
 mod git_tests {
     use super::*;
@@ -599,7 +492,8 @@ mod git_tests {
         let repository = test_repository();
         let nested = repository.path().join("src");
         std::fs::create_dir_all(&nested).unwrap();
-        let root = repository_root(&nested).expect("子目录必须解析出仓库根");
+        let root = resolve_repository_root(&repository_root_anchor(&nested))
+            .expect("子目录必须解析出仓库根");
         assert_eq!(
             canonical(&root),
             canonical(repository.path()),
@@ -767,85 +661,6 @@ mod git_tests {
         );
     }
 
-    /// HEAD 字节 ≠ 工作区字节:gitshow 数据面读的是已提交内容。
-    #[test]
-    fn head_file_returns_the_committed_blob_not_the_worktree_copy() {
-        let repository = test_repository();
-        let path = repository.path().join("tracked.txt");
-        std::fs::write(&path, "worktree edit\n").unwrap();
-        let (bytes, truncated) = head_file(&path, 1024 * 1024).expect("已提交文件必须可读");
-        assert_eq!(bytes, b"tracked\n");
-        assert!(!truncated);
-    }
-
-    /// 上限截断:只读前 limit 字节并置 truncated。
-    #[test]
-    fn head_file_bounds_reads_and_reports_truncation() {
-        let repository = test_repository();
-        let path = repository.path().join("tracked.txt");
-        let (bytes, truncated) = head_file(&path, 4).expect("HEAD 读取");
-        assert_eq!(bytes, b"trac");
-        assert!(truncated);
-    }
-
-    /// UnbornBranch:尚无提交 → 错误消息含「HEAD 中不存在」。
-    #[test]
-    fn unborn_repository_reports_head_missing() {
-        let directory = tempfile::tempdir().unwrap();
-        assert!(
-            git(directory.path(), ["init", "--initial-branch=main"])
-                .status
-                .success()
-        );
-        std::fs::write(directory.path().join("new.txt"), "new\n").unwrap();
-        let error = head_file(&directory.path().join("new.txt"), 1024).expect_err("尚无提交");
-        assert!(matches!(error, GitError::NotInHead(_)));
-        assert!(
-            error.to_string().contains("HEAD 中不存在"),
-            "UI 占位契约: {}",
-            error
-        );
-    }
-
-    /// 文件在 HEAD tree 中不存在 → 同一错误契约(消息含相对路径)。
-    #[test]
-    fn files_absent_from_head_report_the_same_contract() {
-        let repository = test_repository();
-        let path = repository.path().join("untracked.txt");
-        std::fs::write(&path, "untracked\n").unwrap();
-        let error = head_file(&path, 1024).expect_err("未跟踪文件不在 HEAD");
-        assert!(matches!(error, GitError::NotInHead(_)));
-        let message = error.to_string();
-        assert!(message.contains("HEAD 中不存在"), "{message}");
-        assert!(message.contains("untracked.txt"), "{message}");
-    }
-
-    /// 超过 limit + 1MiB 的 blob 仍返回前 limit 字节与 truncated，不得报 OutputLimit。
-    #[test]
-    fn head_file_truncates_blobs_larger_than_repository_output_limit() {
-        let repository = test_repository();
-        let big = vec![b'a'; 1024 * 1024 + 128];
-        std::fs::write(repository.path().join("big.txt"), &big).unwrap();
-        assert!(git(repository.path(), ["add", "big.txt"]).status.success());
-        let commit = git(
-            repository.path(),
-            [
-                "-c",
-                "user.name=slTerminal Test",
-                "-c",
-                "user.email=slterm@example.invalid",
-                "commit",
-                "-m",
-                "big",
-            ],
-        );
-        assert!(commit.status.success());
-        let (bytes, truncated) =
-            head_file(&repository.path().join("big.txt"), 4).expect("大 blob 必须截断成功");
-        assert_eq!(bytes, b"aaaa");
-        assert!(truncated);
-    }
-
     #[test]
     fn repository_root_failure_is_classified_by_stderr() {
         let failed_status = || {
@@ -889,34 +704,6 @@ mod git_tests {
     }
 
     #[test]
-    fn head_file_propagates_repository_root_classification() {
-        for error in [
-            GitError::AccessDenied("denied".to_owned()),
-            GitError::Corrupt("corrupt".to_owned()),
-            GitError::Timeout,
-            GitError::OutputLimit { limit: 4 },
-        ] {
-            let expected = match error {
-                GitError::AccessDenied(_) => "access",
-                GitError::Corrupt(_) => "corrupt",
-                GitError::Timeout => "timeout",
-                GitError::OutputLimit { .. } => "limit",
-                _ => unreachable!(),
-            };
-            let result = head_file_with_root(Path::new("D:/repo/file.txt"), 4, |_| Err(error));
-            let actual = result.expect_err("根解析失败必须原样传播");
-            let matched = matches!(
-                (expected, &actual),
-                ("access", GitError::AccessDenied(_))
-                    | ("corrupt", GitError::Corrupt(_))
-                    | ("timeout", GitError::Timeout)
-                    | ("limit", GitError::OutputLimit { .. })
-            );
-            assert!(matched, "错误分类必须原样传播: {actual:?}");
-        }
-    }
-
-    #[test]
     fn repository_subprocess_budget_enforces_timeout_limit_and_cancellation() {
         let ping = || {
             let mut command = Command::new("cmd.exe");
@@ -948,7 +735,8 @@ mod git_tests {
     fn paths_outside_a_worktree_are_not_repositories() {
         let directory = tempfile::tempdir().unwrap();
         let ghost = directory.path().join("ghost").join("file.txt");
-        let error = repository_root(&ghost).expect_err("非仓库目录");
+        let error =
+            resolve_repository_root(&repository_root_anchor(&ghost)).expect_err("非仓库目录");
         assert!(matches!(error, GitError::NotRepository(_)));
     }
 
@@ -967,7 +755,7 @@ mod git_tests {
         let renamed = &status.entries[0];
         assert_eq!(renamed.path, "新 name\n.txt");
         assert_eq!(renamed.original.as_deref(), Some("old name.txt"));
-        assert!(renamed.staged() && renamed.unstaged());
+        assert!(renamed.index == 'R' && renamed.worktree == 'M');
         assert_eq!(status.entries[1].path, "-new.txt");
     }
 

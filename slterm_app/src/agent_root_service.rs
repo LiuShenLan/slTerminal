@@ -23,15 +23,7 @@ pub(crate) enum AgentRootRegistryError {
     DuplicateBuiltin,
     /// 身份已被占用。
     DuplicateIdentity,
-    UnknownRoot,
     Unresolved,
-}
-
-/// 改路径回执：调用方据此清理旧根专属分区并重绑新根。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct AgentRootPathChange {
-    pub(crate) revoked: AgentRootId,
-    pub(crate) registered: AgentRootId,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -496,13 +488,6 @@ impl AgentRootRegistry {
         }
     }
 
-    /// 仅切换一个内置根的写能力；未知身份不产生登记。
-    pub(crate) fn set_builtin_write(&mut self, id: AgentRootId, write: bool) {
-        if self.builtin.iter().any(|(root_id, _, _)| *root_id == id) {
-            self.builtin_writes.insert(id, write);
-        }
-    }
-
     /// 内置根与目标目录的祖先后代重叠判定；任一方向重叠都拒绝。
     ///
     /// 自定义根之间允许嵌套（能力取并集），但与内置根的任何重叠会制造
@@ -534,74 +519,11 @@ impl AgentRootRegistry {
         Ok(real)
     }
 
-    /// 改路径 = 撤销旧根 + 登记新根；新旧真实目录冲突或新解析失败时保持原状。
-    pub(crate) fn change_path(
-        &mut self,
-        id: AgentRootId,
-        new_root: AgentRoot,
-        lexical: &CanonicalPath,
-    ) -> Result<AgentRootPathChange, AgentRootRegistryError> {
-        let index = self
-            .roots
-            .iter()
-            .position(|(root, _)| root.id() == id)
-            .ok_or(AgentRootRegistryError::UnknownRoot)?;
-        if new_root.id() == id || self.contains_identity(new_root.id()) {
-            return Err(AgentRootRegistryError::DuplicateIdentity);
-        }
-        let real = self.resolve(lexical)?;
-        // 旧根自身的真实目录可被新根沿用；其他根的占用仍拒绝。
-        if let Some(existing) = self
-            .roots
-            .iter()
-            .enumerate()
-            .find(|(other, (root, root_real))| {
-                *other != index && root.id() != id && *root_real == real
-            })
-            .map(|(_, (root, _))| root.id())
-        {
-            return Err(AgentRootRegistryError::DuplicateRealPath(existing));
-        }
-        if self.overlaps_builtin(&real) {
-            return Err(AgentRootRegistryError::DuplicateBuiltin);
-        }
-        // 改路径重置为只读：能力必须由用户在新路径上显式重新开启。
-        let new_root =
-            new_root.with_capabilities(slterm_settings::AgentRootCapabilities::READ_ONLY);
-        let registered = new_root.id();
-        self.roots[index] = (new_root, real);
-        Ok(AgentRootPathChange {
-            revoked: id,
-            registered,
-        })
-    }
-
-    /// 删除根：内置根拒绝；成功后该身份不再可用于任何写或终端授权。
-    pub(crate) fn remove(&mut self, id: AgentRootId) -> Result<AgentRoot, AgentRootRegistryError> {
-        let index = self
-            .roots
-            .iter()
-            .position(|(root, _)| root.id() == id)
-            .ok_or(AgentRootRegistryError::UnknownRoot)?;
-        Ok(self.roots.remove(index).0)
-    }
-
-    pub(crate) fn find(&self, id: AgentRootId) -> Option<&AgentRoot> {
-        self.roots
-            .iter()
-            .find(|(root, _)| root.id() == id)
-            .map(|(root, _)| root)
-    }
-
     pub(crate) fn real_path(&self, id: AgentRootId) -> Option<&CanonicalPath> {
         self.roots
             .iter()
             .find(|(root, _)| root.id() == id)
             .map(|(_, real)| real)
-    }
-
-    pub(crate) fn custom_roots(&self) -> impl Iterator<Item = &AgentRoot> {
-        self.roots.iter().map(|(root, _)| root)
     }
 
     /// 自定义根与已解析的真实目录；授权只按真实目录判定。
@@ -750,6 +672,18 @@ mod tests {
         .unwrap()
     }
 
+    fn write_builtin(registry: &mut AgentRootRegistry, id: AgentRootId, write: bool) {
+        let writes = std::collections::BTreeMap::from([(id, write)]);
+        registry.set_builtin_capabilities(&writes);
+    }
+
+    fn find_root(registry: &AgentRootRegistry, id: AgentRootId) -> Option<&AgentRoot> {
+        registry
+            .custom_roots_with_real()
+            .map(|(root, _)| root)
+            .find(|root| root.id() == id)
+    }
+
     /// 自定义根经统一设置写通道往返；清空后读回空列表。
     #[test]
     fn agent_roots_roundtrip_through_settings_channel() {
@@ -827,7 +761,7 @@ mod tests {
             .unwrap();
         let file = CanonicalPath::new(real.as_path().join("settings.json")).unwrap();
         assert!(!registry.capability_union_at(&file).unwrap().allows_write());
-        registry.set_builtin_write(id(9), true);
+        write_builtin(&mut registry, id(9), true);
         assert!(registry.capability_union_at(&file).unwrap().allows_write());
         let outside = CanonicalPath::new(temp.path().join("outside.txt")).unwrap();
         assert!(registry.capability_union_at(&outside).is_none());
@@ -867,33 +801,6 @@ mod tests {
                 .is_ok(),
             "不重叠的兄弟目录必须可登记"
         );
-    }
-
-    /// 换路径同样按祖先/后代重叠拒绝，并保持原根登记。
-    #[test]
-    fn change_path_rejects_overlap_with_builtin() {
-        let temp = tempfile::tempdir().unwrap();
-        let builtin = temp.path().join("builtin");
-        let child = builtin.join("child");
-        std::fs::create_dir_all(&child).unwrap();
-        let sibling = temp.path().join("sibling");
-        std::fs::create_dir(&sibling).unwrap();
-        let mut registry = AgentRootRegistry::new(resolver());
-        let builtin_lexical = CanonicalPath::new(builtin.clone()).unwrap();
-        registry
-            .add_builtin(id(9), "内置".into(), &builtin_lexical)
-            .unwrap();
-        let sibling_lexical = CanonicalPath::new(sibling.clone()).unwrap();
-        registry
-            .register(root(1, &sibling), &sibling_lexical)
-            .unwrap();
-
-        let descendant = CanonicalPath::new(child.clone()).unwrap();
-        assert_eq!(
-            registry.change_path(id(1), root(2, &child), &descendant),
-            Err(AgentRootRegistryError::DuplicateBuiltin)
-        );
-        assert!(registry.find(id(1)).is_some(), "换路径失败必须保留原根");
     }
 
     /// 自定义根之间允许嵌套：能力按覆盖并集计算。
@@ -949,7 +856,7 @@ mod tests {
                 &CanonicalPath::new(inner.clone()).unwrap(),
             )
             .unwrap();
-        registry.set_builtin_write(id(9), true);
+        write_builtin(&mut registry, id(9), true);
         let inner_file = CanonicalPath::new(inner.join("settings.json")).unwrap();
         assert!(
             registry
@@ -1124,7 +1031,11 @@ mod tests {
                 &CanonicalPath::new(&claude).unwrap(),
             )
             .unwrap();
-        registry.set_builtin_write(crate::ai_agents::AgentKind::Claude.builtin_root_id(), true);
+        write_builtin(
+            &mut registry,
+            crate::ai_agents::AgentKind::Claude.builtin_root_id(),
+            true,
+        );
         let history = CanonicalPath::new(dunce::canonicalize(&projects).unwrap()).unwrap();
         assert!(
             !registry
@@ -1160,7 +1071,7 @@ mod tests {
         registry
             .register(root(1, &custom), &CanonicalPath::new(&custom).unwrap())
             .unwrap();
-        registry.set_builtin_write(id(9), true);
+        write_builtin(&mut registry, id(9), true);
         let custom_real = CanonicalPath::new(&custom).unwrap();
         let builtin_file = CanonicalPath::new(builtin.join("settings.json")).unwrap();
         assert_eq!(
@@ -1208,7 +1119,7 @@ mod tests {
         assert_eq!(unresolved[0].id(), Some(id(1)));
         assert_eq!(registry.builtin_roots().count(), 1);
         assert!(
-            registry.custom_roots().next().is_none(),
+            registry.custom_roots_with_real().next().is_none(),
             "冲突的自定义根不得登记"
         );
     }
@@ -1224,7 +1135,7 @@ mod tests {
         assert!(unresolved.is_empty());
         assert_eq!(missing_roots.len(), 1);
         assert_eq!(missing_roots[0].id(), id(1));
-        assert_eq!(registry.custom_roots().count(), 0);
+        assert_eq!(registry.custom_roots_with_real().count(), 0);
     }
 
     /// 新根默认可读但写与终端分别拒绝；开启写不隐含终端能力。
@@ -1238,7 +1149,7 @@ mod tests {
                 &CanonicalPath::new(temp.path()).unwrap(),
             )
             .unwrap();
-        let registered = registry.find(id(1)).unwrap();
+        let registered = find_root(&registry, id(1)).unwrap();
         assert!(!registered.capabilities().allows_write());
         assert!(!registered.capabilities().allows_terminal());
 
@@ -1251,7 +1162,7 @@ mod tests {
         registry
             .register(writable, &CanonicalPath::new(temp.path()).unwrap())
             .unwrap();
-        let registered = registry.find(id(1)).unwrap();
+        let registered = find_root(&registry, id(1)).unwrap();
         assert!(registered.capabilities().allows_write());
         assert!(!registered.capabilities().allows_terminal());
     }
@@ -1294,7 +1205,7 @@ mod tests {
         );
     }
 
-    /// 多根覆盖同一文件时能力并集取或；撤销可写根后按剩余根重算。
+    /// 多根覆盖同一文件时能力并集取或；无覆盖返回 None。
     #[test]
     fn agent_root_capability_union_service_semantics() {
         let temp = tempfile::tempdir().unwrap();
@@ -1318,10 +1229,6 @@ mod tests {
         let union = registry.capability_union_at(&file).unwrap();
         assert!(union.write, "外层只读与内层可写必须取并集");
         assert!(!union.terminal);
-
-        registry.remove(id(2)).unwrap();
-        let union = registry.capability_union_at(&file).unwrap();
-        assert!(!union.write, "撤销可写根后并集必须按剩余根重算");
 
         let outside = CanonicalPath::new(temp.path().join("elsewhere")).unwrap();
         assert!(registry.capability_union_at(&outside).is_none());
@@ -1390,19 +1297,19 @@ mod tests {
             .register(root(2, &link), &CanonicalPath::new(&link).unwrap())
             .unwrap_err();
         assert_eq!(duplicate, AgentRootRegistryError::DuplicateRealPath(id(1)));
-        assert!(registry.find(id(2)).is_none());
+        assert!(find_root(&registry, id(2)).is_none());
 
         let other = temp.path().join("other");
         std::fs::create_dir(&other).unwrap();
         registry
             .register(root(2, &other), &CanonicalPath::new(&other).unwrap())
             .unwrap();
-        assert!(registry.find(id(2)).is_some());
+        assert!(find_root(&registry, id(2)).is_some());
     }
 
-    /// 重复身份与删除根：删除后授权查询消失，内置根不可删除。
+    /// 重复身份拒绝登记。
     #[test]
-    fn agent_root_duplicate_and_revocation() {
+    fn agent_root_duplicate_identity_is_rejected() {
         let temp = tempfile::tempdir().unwrap();
         let first = temp.path().join("first");
         let second = temp.path().join("second");
@@ -1419,80 +1326,7 @@ mod tests {
                 .unwrap_err(),
             AgentRootRegistryError::DuplicateIdentity
         );
-
-        let removed = registry.remove(id(1)).unwrap();
-        assert_eq!(removed.id(), id(1));
-        assert!(registry.find(id(1)).is_none());
-        assert!(registry.real_path(id(1)).is_none());
-        assert_eq!(
-            registry.remove(id(1)).unwrap_err(),
-            AgentRootRegistryError::UnknownRoot
-        );
-    }
-
-    /// 改路径换身份：旧 id 撤销、新 id 继承能力，旧 id 不再可授权。
-    #[test]
-    fn agent_root_path_change_service_semantics() {
-        let temp = tempfile::tempdir().unwrap();
-        let first = temp.path().join("first");
-        let second = temp.path().join("second");
-        std::fs::create_dir(&first).unwrap();
-        std::fs::create_dir(&second).unwrap();
-
-        let mut registry = AgentRootRegistry::new(resolver());
-        let original = root(1, &first).with_capabilities(slterm_settings::AgentRootCapabilities {
-            write: true,
-            terminal: false,
-        });
-        registry
-            .register(original, &CanonicalPath::new(&first).unwrap())
-            .unwrap();
-
-        let moved = AgentRoot::custom(
-            id(3),
-            "根 1".to_owned(),
-            second.to_string_lossy().into_owned(),
-        )
-        .unwrap();
-        let change = registry
-            .change_path(id(1), moved, &CanonicalPath::new(&second).unwrap())
-            .unwrap();
-        assert_eq!(change.revoked, id(1));
-        assert_eq!(change.registered, id(3));
-        assert!(registry.find(id(1)).is_none(), "旧身份必须撤销");
-        let registered = registry.find(id(3)).unwrap();
-        assert!(
-            !registered.capabilities().allows_write(),
-            "改路径不得沿用旧根写能力"
-        );
-        assert_eq!(
-            registry.real_path(id(3)).unwrap().as_path(),
-            dunce::canonicalize(&second).unwrap()
-        );
-
-        // 调用方传入带写/终端能力的新根时，服务自身仍必须重置为只读。
-        let third = temp.path().join("third");
-        std::fs::create_dir(&third).unwrap();
-        let writable = AgentRoot::custom(
-            id(4),
-            "根 4".to_owned(),
-            third.to_string_lossy().into_owned(),
-        )
-        .unwrap()
-        .with_capabilities(slterm_settings::AgentRootCapabilities {
-            write: true,
-            terminal: true,
-        });
-        registry
-            .change_path(id(3), writable, &CanonicalPath::new(&third).unwrap())
-            .unwrap();
-        let reset = registry.find(id(4)).unwrap();
-        assert!(!reset.capabilities().allows_write());
-        assert!(!reset.capabilities().allows_terminal());
-        assert_eq!(
-            reset.capabilities(),
-            slterm_settings::AgentRootCapabilities::READ_ONLY
-        );
+        assert!(find_root(&registry, id(1)).is_some());
     }
 
     /// 自定义根不得复用内置根身份：内置目录存在与缺失时都必须拒绝。
@@ -1528,7 +1362,7 @@ mod tests {
         let (registry, unresolved, _) =
             build_agent_root_registry(std::slice::from_ref(&present), &[duplicate_present]);
         assert_eq!(registry.builtin_roots().count(), 1);
-        assert!(registry.custom_roots().next().is_none());
+        assert!(registry.custom_roots_with_real().next().is_none());
         assert_eq!(unresolved.len(), 1);
         assert_eq!(unresolved[0].id(), Some(id(9)));
 
@@ -1541,7 +1375,7 @@ mod tests {
         let (registry, unresolved, missing_roots) =
             build_agent_root_registry(&[present.clone(), missing], &[duplicate_missing]);
         assert_eq!(registry.builtin_roots().count(), 1);
-        assert!(registry.custom_roots().next().is_none());
+        assert!(registry.custom_roots_with_real().next().is_none());
         assert_eq!(unresolved.len(), 1);
         assert_eq!(unresolved[0].id(), Some(id(8)));
         assert!(missing_roots.is_empty());

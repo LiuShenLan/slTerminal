@@ -12,14 +12,11 @@ use slterm_path::{CanonicalPath, PathGrant, PathOperation, PathPolicy, PathReque
 use super::{GitError, GitFacade, StatusSnapshot, facade::RepositoryStatusCache};
 use crate::platform::{
     document_paths::{DocumentPathResolver as _, SystemDocumentPathResolver},
-    process_output::{
-        PrefixProcessOutput, ProcessOutput, ProcessOutputError, run_cancellable,
-        run_cancellable_prefix,
-    },
+    process_output::{ProcessOutput, ProcessOutputError, run_cancellable},
 };
 
 const REPOSITORY_TIMEOUT: Duration = Duration::from_secs(3);
-/// 单次仓库命令合并输出预算；head_file 等按调用方 limit 叠加该余量读取。
+/// 单次仓库命令合并输出预算。
 pub(super) const REPOSITORY_OUTPUT_LIMIT: usize = 1024 * 1024;
 
 const STATUS_CACHE_TTL: Duration = Duration::from_millis(500);
@@ -248,21 +245,6 @@ pub(super) fn run_bounded_command(
     run_cancellable(command, timeout, output_limit, cancelled).map_err(map_process_output_error)
 }
 
-/// 有界读取 stdout 前缀；超过 `stdout_limit` 即终止子进程并返回截断结果。
-pub(super) fn run_repository_prefix(
-    command: Command,
-    stdout_limit: usize,
-) -> Result<PrefixProcessOutput, GitError> {
-    run_cancellable_prefix(
-        command,
-        REPOSITORY_TIMEOUT,
-        stdout_limit,
-        REPOSITORY_OUTPUT_LIMIT,
-        &|| false,
-    )
-    .map_err(map_process_output_error)
-}
-
 fn map_process_output_error(error: ProcessOutputError) -> GitError {
     match error {
         ProcessOutputError::Spawn(error) => GitError::Unavailable(format!("无法运行 git: {error}")),
@@ -270,7 +252,6 @@ fn map_process_output_error(error: ProcessOutputError) -> GitError {
         ProcessOutputError::Cancelled => GitError::Cancelled,
         ProcessOutputError::Timeout => GitError::Timeout,
         ProcessOutputError::OutputLimit { limit } => GitError::OutputLimit { limit },
-        ProcessOutputError::Exit(_) => unreachable!("双通道进程接口保留非零退出码"),
     }
 }
 

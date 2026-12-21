@@ -104,12 +104,14 @@ fn gitshow_large_and_binary_degradation() {
         .unwrap();
     assert!(matches!(binary.content(), GitShowContent::Binary));
     let transfer_root = tempfile::tempdir().unwrap();
+    let mut transfer_path = None;
     let opened = super::system_open::open_snapshot_at(&binary, transfer_root.path(), |path| {
         assert_eq!(std::fs::read(path).unwrap(), b"before\0after");
+        transfer_path = Some(path.to_path_buf());
         Ok(())
     })
     .unwrap();
-    let transfer_path = opened.path().to_path_buf();
+    let transfer_path = transfer_path.unwrap();
     assert!(!transfer_path.starts_with(&repository));
     assert_eq!(transfer_path.extension().unwrap(), "txt");
     assert!(transfer_path.metadata().unwrap().permissions().readonly());

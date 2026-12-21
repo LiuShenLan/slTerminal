@@ -913,7 +913,6 @@ mod roots_projection_tests {
                 &CanonicalPath::new(inner.clone()).unwrap(),
             )
             .unwrap();
-        registry.set_builtin_write(outer_id, true);
         let mut builtin_writes = std::collections::BTreeMap::new();
         builtin_writes.insert(outer_id, true);
         registry.set_builtin_capabilities(&builtin_writes);
