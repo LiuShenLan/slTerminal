@@ -12,9 +12,6 @@ impl Capabilities {
     pub const STARTUP_RESTORE: Self = Self(1 << 3);
     pub const HOOKS_READ: Self = Self(1 << 4);
     pub const HOOKS_WRITE: Self = Self(1 << 5);
-    pub const HISTORY_READ: Self = Self(1 << 6);
-    pub const HISTORY_QUARANTINE: Self = Self(1 << 7);
-    pub const HISTORY_RESTORE: Self = Self(1 << 8);
 
     /// 无任何能力。
     pub const fn empty() -> Self {
@@ -61,9 +58,6 @@ pub enum PathOperation {
     RestoreTerminalCwd,
     HooksRead,
     HooksWrite,
-    HistoryRead,
-    HistoryQuarantine,
-    HistoryRestore,
 }
 
 impl PathOperation {
@@ -77,9 +71,6 @@ impl PathOperation {
             }
             Self::HooksRead => Capabilities::HOOKS_READ,
             Self::HooksWrite => Capabilities::HOOKS_WRITE,
-            Self::HistoryRead => Capabilities::HISTORY_READ,
-            Self::HistoryQuarantine => Capabilities::HISTORY_QUARANTINE,
-            Self::HistoryRestore => Capabilities::HISTORY_RESTORE,
         }
     }
 
@@ -90,7 +81,7 @@ impl PathOperation {
         )
     }
 
-    /// 经链接访问目标内容只适用于普通文件读写；终端 cwd、Hooks 与历史通道不扩张。
+    /// 经链接访问目标内容只适用于普通文件读写；终端 cwd 与 Hooks 通道不扩张。
     fn allows_link_target(self) -> bool {
         matches!(
             self,
@@ -315,34 +306,12 @@ impl PathGrant {
         )
     }
 
-    pub fn output_target(path: CanonicalPath) -> Self {
-        Self::new(
-            path,
-            GrantScope::ExactFile,
-            Capabilities::WRITE,
-            Capabilities::empty(),
-            GrantPersistence::OneShot,
-        )
-    }
-
     pub fn hooks_read_target(path: CanonicalPath) -> Self {
         Self::integration_target(path, Capabilities::HOOKS_READ)
     }
 
     pub fn hooks_write_target(path: CanonicalPath) -> Self {
         Self::integration_target(path, Capabilities::HOOKS_WRITE)
-    }
-
-    pub fn history_read_target(path: CanonicalPath) -> Self {
-        Self::integration_target(path, Capabilities::HISTORY_READ)
-    }
-
-    pub fn history_quarantine_target(path: CanonicalPath) -> Self {
-        Self::integration_target(path, Capabilities::HISTORY_QUARANTINE)
-    }
-
-    pub fn history_restore_target(path: CanonicalPath) -> Self {
-        Self::integration_target(path, Capabilities::HISTORY_RESTORE)
     }
 
     fn integration_target(path: CanonicalPath, capabilities: Capabilities) -> Self {

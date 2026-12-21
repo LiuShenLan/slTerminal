@@ -147,9 +147,9 @@ fn nested_roots_union_capabilities_without_read_only_veto() {
     assert!(authorize(PathOperation::Read, &target, &[read_only]).is_ok());
 }
 
-/// 会话与当次授权只覆盖精确文件和指定操作。
+/// 会话授权只覆盖精确文件和指定操作。
 #[test]
-fn session_and_one_shot_grants_do_not_expand() {
+fn session_grants_do_not_expand() {
     let target = resolved("outside/document.md");
     let sibling = resolved("outside/other.md");
     let session = PathGrant::session_file_read(canonical("outside/document.md"));
@@ -176,9 +176,6 @@ fn session_and_one_shot_grants_do_not_expand() {
         authorize_session(PathOperation::Read, &target, save_as),
         Err(PathDenial::Unauthorized(PathOperation::Read))
     );
-    let output = PathGrant::output_target(canonical("outside/document.md"));
-    let decision = authorize_session(PathOperation::Write, &target, output).unwrap();
-    assert_eq!(decision.persistence(), GrantPersistence::OneShot);
 }
 
 /// 自动打开与 Markdown 资源读取只接受持久读授权。
@@ -256,23 +253,6 @@ fn integration_grants_cover_only_declared_files_and_operations() {
         Err(PathDenial::Unauthorized(PathOperation::HooksRead))
     );
 
-    let history = PathGrant::history_quarantine_target(canonical("integration/hooks.json"));
-    assert!(
-        authorize(
-            PathOperation::HistoryQuarantine,
-            &target,
-            std::slice::from_ref(&history)
-        )
-        .is_ok()
-    );
-    assert_eq!(
-        authorize(PathOperation::HistoryRestore, &target, &[history]),
-        Err(PathDenial::Unauthorized(PathOperation::HistoryRestore))
-    );
-    let restore = PathGrant::history_restore_target(canonical("integration/hooks.json"));
-    assert!(authorize(PathOperation::HistoryRestore, &target, &[restore]).is_ok());
-    let history_read = PathGrant::history_read_target(canonical("integration/hooks.json"));
-    assert!(authorize(PathOperation::HistoryRead, &target, &[history_read]).is_ok());
     let hooks_write = PathGrant::hooks_write_target(canonical("integration/hooks.json"));
     assert!(authorize(PathOperation::HooksWrite, &target, &[hooks_write]).is_ok());
 }
@@ -392,8 +372,8 @@ fn lexical_precheck_covers_subtree_and_exact_scope_without_io() {
 #[test]
 fn authorization_carries_current_resolution_and_scoped_capabilities() {
     let target = resolved("outside/export.zip");
-    let output = PathGrant::output_target(canonical("outside/export.zip"));
-    let decision = authorize_session(PathOperation::Write, &target, output).unwrap();
+    let save_as = PathGrant::save_as_target(canonical("outside/export.zip"));
+    let decision = authorize_session(PathOperation::Write, &target, save_as).unwrap();
     assert_eq!(decision.resolved_path(), &target);
     assert_eq!(
         decision.resolved_path().canonical_path(),
@@ -404,7 +384,7 @@ fn authorization_carries_current_resolution_and_scoped_capabilities() {
         target.file_identity()
     );
     assert_eq!(decision.capabilities(), Capabilities::WRITE);
-    assert_eq!(decision.persistence(), GrantPersistence::OneShot);
+    assert_eq!(decision.persistence(), GrantPersistence::Session);
 }
 
 /// 错误文本不插值路径内容，只说明封闭失败原因。
@@ -556,9 +536,6 @@ fn operation_capability_table_is_closed_and_ordered() {
         PathOperation::RestoreTerminalCwd,
         PathOperation::HooksRead,
         PathOperation::HooksWrite,
-        PathOperation::HistoryRead,
-        PathOperation::HistoryQuarantine,
-        PathOperation::HistoryRestore,
     ];
     for operation in operations {
         assert!(
@@ -582,21 +559,15 @@ fn successful_authorization_capabilities_equal_required_capabilities() {
         PathOperation::RestoreTerminalCwd,
         PathOperation::HooksRead,
         PathOperation::HooksWrite,
-        PathOperation::HistoryRead,
-        PathOperation::HistoryQuarantine,
-        PathOperation::HistoryRestore,
     ];
     let grants = vec![
         PathGrant::project_root(canonical("project")),
         PathGrant::agent_root(canonical("agent"), true, true),
         PathGrant::hooks_read_target(canonical("hooks")),
         PathGrant::hooks_write_target(canonical("hooks")),
-        PathGrant::history_read_target(canonical("history")),
-        PathGrant::history_quarantine_target(canonical("history")),
-        PathGrant::history_restore_target(canonical("history")),
     ];
     for operation in operations {
-        for lexical in ["project/file", "agent/file", "hooks", "history"] {
+        for lexical in ["project/file", "agent/file", "hooks"] {
             let request = request(operation, absolute(lexical));
             let target = resolved(lexical);
             if let Ok(authorization) = PathPolicy::authorize(&request, &target, &grants, 7) {
