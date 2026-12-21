@@ -762,6 +762,10 @@ mod settings_control_tests {
             panic!("主题字段必须是选择控件");
         };
         let values: Vec<&str> = options.iter().map(|option| option.value).collect();
-        assert_eq!(values, slterm_settings::ThemeName::BUILTIN_NAMES.to_vec());
+        let expected: Vec<&str> = slterm_settings::ThemeName::BUILTIN
+            .into_iter()
+            .map(|theme| theme.prompt_name())
+            .collect();
+        assert_eq!(values, expected);
     }
 }

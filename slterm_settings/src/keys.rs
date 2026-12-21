@@ -7,8 +7,6 @@
 //!
 //! 派生规则同源(段形态):
 //! - 键域枚举 [`SettingsDomain`] = 注册表可归属的段集合;
-//! - 段内键白名单 [`whitelist`] = 注册表 leaf 键集合;
-//! - 重置清单 [`reset_keys`] = `resettable = true` 的 leaf 键集合;
 //! - 普通导出清单 [`SettingsRegistry::export_keys`] = 非敏感且允许导出的键。
 //!
 //! 域外顶层段(不占注册表条目,结构与消费由所属领域锚定,[`EXTERNAL_SEGMENTS`]):
@@ -23,7 +21,7 @@
 //! - [`crate::agent_files::AGENT_FILES_SEGMENT`]:Agent 展示过滤、别名与
 //!   按根运行时清单,结构与消费由 Agent 基础配置领域锚定。
 //!
-//! 写通道顶层白名单 = [`segment_whitelist`] = 域段 + 域外段。
+//! 写通道顶层白名单 = 域段([`SettingsDomain::ALL`]) + 域外段([`EXTERNAL_SEGMENTS`])。
 
 use crate::json::Value;
 use crate::{AgentHook, RawSettings};
@@ -136,8 +134,6 @@ pub struct SettingsKeyDef {
     pub resettable: bool,
     /// 保存模式。
     pub save_mode: SettingsSaveMode,
-    /// 设置页路由搜索的中英别名串;设置页点亮时回填,此前为空。
-    pub search_terms: &'static str,
 }
 
 impl SettingsKeyDef {
@@ -240,7 +236,6 @@ impl SettingsRegistry {
 const fn entry(
     key: &'static str,
     domain: SettingsDomain,
-    search_terms: &'static str,
     value_type: SettingsValueType,
     default: SettingsDefault,
     validator: fn(&Value) -> bool,
@@ -256,20 +251,14 @@ const fn entry(
         exportable: true,
         resettable: true,
         save_mode: SettingsSaveMode::Automatic,
-        search_terms,
     }
 }
 
 /// 可选非空字符串。
-const fn key(
-    key: &'static str,
-    domain: SettingsDomain,
-    search_terms: &'static str,
-) -> SettingsKeyDef {
+const fn key(key: &'static str, domain: SettingsDomain) -> SettingsKeyDef {
     entry(
         key,
         domain,
-        search_terms,
         SettingsValueType::String,
         SettingsDefault::Unset,
         valid_non_empty_string,
@@ -280,14 +269,12 @@ const fn key(
 const fn text(
     key: &'static str,
     domain: SettingsDomain,
-    search_terms: &'static str,
     default: &'static str,
     validator: fn(&Value) -> bool,
 ) -> SettingsKeyDef {
     entry(
         key,
         domain,
-        search_terms,
         SettingsValueType::String,
         SettingsDefault::Text(default),
         validator,
@@ -298,44 +285,31 @@ const fn text(
 const fn validated(
     key: &'static str,
     domain: SettingsDomain,
-    search_terms: &'static str,
     validator: fn(&Value) -> bool,
 ) -> SettingsKeyDef {
     entry(
         key,
         domain,
-        search_terms,
         SettingsValueType::String,
         SettingsDefault::Unset,
         validator,
     )
 }
 
-const fn boolean(
-    key: &'static str,
-    domain: SettingsDomain,
-    search_terms: &'static str,
-    default: bool,
-) -> SettingsKeyDef {
+const fn boolean(key: &'static str, domain: SettingsDomain, default: bool) -> SettingsKeyDef {
     entry(
         key,
         domain,
-        search_terms,
         SettingsValueType::Boolean,
         SettingsDefault::Boolean(default),
         valid_boolean,
     )
 }
 
-const fn optional_boolean(
-    key: &'static str,
-    domain: SettingsDomain,
-    search_terms: &'static str,
-) -> SettingsKeyDef {
+const fn optional_boolean(key: &'static str, domain: SettingsDomain) -> SettingsKeyDef {
     entry(
         key,
         domain,
-        search_terms,
         SettingsValueType::Boolean,
         SettingsDefault::Unset,
         valid_boolean,
@@ -345,14 +319,12 @@ const fn optional_boolean(
 const fn number_validated(
     key: &'static str,
     domain: SettingsDomain,
-    search_terms: &'static str,
     default: f64,
     validator: fn(&Value) -> bool,
 ) -> SettingsKeyDef {
     entry(
         key,
         domain,
-        search_terms,
         SettingsValueType::Number,
         SettingsDefault::Number(default),
         validator,
@@ -362,13 +334,11 @@ const fn number_validated(
 const fn optional_number_validated(
     key: &'static str,
     domain: SettingsDomain,
-    search_terms: &'static str,
     validator: fn(&Value) -> bool,
 ) -> SettingsKeyDef {
     entry(
         key,
         domain,
-        search_terms,
         SettingsValueType::Number,
         SettingsDefault::Unset,
         validator,
@@ -395,14 +365,12 @@ fn valid_ui_scale(value: &Value) -> bool {
 const fn integer(
     key: &'static str,
     domain: SettingsDomain,
-    search_terms: &'static str,
     default: usize,
     validator: fn(&Value) -> bool,
 ) -> SettingsKeyDef {
     entry(
         key,
         domain,
-        search_terms,
         SettingsValueType::Integer,
         SettingsDefault::Integer(default),
         validator,
@@ -435,11 +403,7 @@ pub fn is_retired(key: &str) -> bool {
 }
 
 /// 全局授权键显式保存，不进入普通导出或恢复默认。
-const fn protected(
-    key: &'static str,
-    domain: SettingsDomain,
-    search_terms: &'static str,
-) -> SettingsKeyDef {
+const fn protected(key: &'static str, domain: SettingsDomain) -> SettingsKeyDef {
     SettingsKeyDef {
         key,
         domain,
@@ -451,12 +415,11 @@ const fn protected(
         exportable: false,
         resettable: false,
         save_mode: SettingsSaveMode::Explicit,
-        search_terms,
     }
 }
 
 /// 单 CLI 授权键缺省为未设置，由全局键与内置默认集继续解析。
-const fn agent(agent: AgentHook, search_terms: &'static str) -> SettingsKeyDef {
+const fn agent(agent: AgentHook) -> SettingsKeyDef {
     SettingsKeyDef {
         key: agent.settings_key(),
         domain: SettingsDomain::AgentHooks,
@@ -468,7 +431,6 @@ const fn agent(agent: AgentHook, search_terms: &'static str) -> SettingsKeyDef {
         exportable: false,
         resettable: false,
         save_mode: SettingsSaveMode::Explicit,
-        search_terms,
     }
 }
 
@@ -542,37 +504,16 @@ pub static KEYS: &[SettingsKeyDef] = &[
     text(
         "language",
         SettingsDomain::Appearance,
-        "language 语言 locale 本地化",
         "system",
         valid_language,
     ),
-    text(
-        "theme",
-        SettingsDomain::Appearance,
-        "theme 主题 colors 配色",
-        "Linear",
-        valid_theme,
-    ),
-    key(
-        "font_family",
-        SettingsDomain::Appearance,
-        "font 字体 family 字族",
-    ),
-    key(
-        "font_family_cjk",
-        SettingsDomain::Appearance,
-        "cjk font 中文字体",
-    ),
-    optional_number_validated(
-        "font_size",
-        SettingsDomain::Appearance,
-        "font size 字号",
-        valid_font_size,
-    ),
+    text("theme", SettingsDomain::Appearance, "Linear", valid_theme),
+    key("font_family", SettingsDomain::Appearance),
+    key("font_family_cjk", SettingsDomain::Appearance),
+    optional_number_validated("font_size", SettingsDomain::Appearance, valid_font_size),
     number_validated(
         "editor_font_size",
         SettingsDomain::Appearance,
-        "editor font size 编辑器字号",
         // 与 EDITOR_FONT_SIZE_DEFAULT 同值；注册表要求 const 字面量。
         14.0,
         valid_font_size,
@@ -580,7 +521,6 @@ pub static KEYS: &[SettingsKeyDef] = &[
     number_validated(
         "ui_scale",
         SettingsDomain::Appearance,
-        "ui scale zoom 界面缩放",
         // 与 UI_SCALE_DEFAULT 同值；注册表要求 const 字面量。
         100.0,
         valid_ui_scale,
@@ -588,67 +528,41 @@ pub static KEYS: &[SettingsKeyDef] = &[
     text(
         "density",
         SettingsDomain::Appearance,
-        "density 密度 spacing 间距",
         "standard",
         valid_density,
     ),
     text(
         "tab_reveal",
         SettingsDomain::Appearance,
-        "tab reveal 标签动画",
         "slide",
         valid_tab_reveal,
     ),
-    boolean(
-        "tab_close_visible",
-        SettingsDomain::Appearance,
-        "close button 关闭按钮",
-        true,
-    ),
-    boolean(
-        "cjk_bold_regular",
-        SettingsDomain::Appearance,
-        "cjk bold 中文粗体",
-        true,
-    ),
+    boolean("tab_close_visible", SettingsDomain::Appearance, true),
+    boolean("cjk_bold_regular", SettingsDomain::Appearance, true),
     text(
         "cell_width_mode",
         SettingsDomain::Appearance,
-        "cell width 字宽",
         "compact",
         valid_cell_width,
     ),
     text(
         "vcs_display",
         SettingsDomain::Appearance,
-        "vcs git 版本控制",
         "auto",
         valid_vcs_display,
     ),
-    validated(
-        "background",
-        SettingsDomain::Appearance,
-        "background 背景色",
-        valid_color,
-    ),
-    validated(
-        "theme_foreground",
-        SettingsDomain::Appearance,
-        "foreground 前景色",
-        valid_color,
-    ),
+    validated("background", SettingsDomain::Appearance, valid_color),
+    validated("theme_foreground", SettingsDomain::Appearance, valid_color),
     // ---- scrolling:回滚与滚速 ----
     integer(
         "scrollback_lines",
         SettingsDomain::Scrolling,
-        "scrollback history 回滚行数",
         crate::DEFAULT_SCROLLBACK_LINES,
         valid_scrollback,
     ),
     number_validated(
         "scroll_speed",
         SettingsDomain::Scrolling,
-        "scroll speed 滚动速度 wheel 滚轮",
         crate::DEFAULT_SCROLL_SPEED as f64,
         valid_scroll_speed,
     ),
@@ -656,195 +570,77 @@ pub static KEYS: &[SettingsKeyDef] = &[
     validated(
         "cursor_shape",
         SettingsDomain::Interaction,
-        "cursor shape 光标形状",
         valid_cursor_shape,
     ),
-    optional_boolean(
-        "cursor_blink",
-        SettingsDomain::Interaction,
-        "cursor blink 光标闪烁",
-    ),
+    optional_boolean("cursor_blink", SettingsDomain::Interaction),
     text(
         "cursor_motion",
         SettingsDomain::Interaction,
-        "cursor motion 平滑光标",
         "off",
         valid_cursor_motion,
     ),
-    boolean(
-        "copy_on_select",
-        SettingsDomain::Interaction,
-        "copy on select 选中复制",
-        false,
-    ),
-    boolean(
-        "document_autosave",
-        SettingsDomain::Interaction,
-        "document autosave 文档 自动保存 editor markdown diff",
-        false,
-    ),
+    boolean("copy_on_select", SettingsDomain::Interaction, false),
+    boolean("document_autosave", SettingsDomain::Interaction, false),
     integer(
         "diff_refresh_interval_ms",
         SettingsDomain::Interaction,
-        "diff refresh interval 差异 重算 间隔 毫秒",
         crate::DEFAULT_DIFF_REFRESH_INTERVAL_MS,
         valid_diff_refresh_interval,
     ),
-    optional_boolean(
-        "focus_follows_mouse",
-        SettingsDomain::Interaction,
-        "focus follows mouse 焦点跟随鼠标",
-    ),
-    boolean(
-        "dim_inactive_panes",
-        SettingsDomain::Interaction,
-        "dim inactive 压暗分屏",
-        true,
-    ),
-    boolean(
-        "multiline_paste_confirm",
-        SettingsDomain::Interaction,
-        "paste confirm 粘贴确认",
-        true,
-    ),
-    boolean(
-        "osc52_unfocused",
-        SettingsDomain::Interaction,
-        "OSC 52 unfocused 非聚焦剪贴板写入",
-        false,
-    ),
+    optional_boolean("focus_follows_mouse", SettingsDomain::Interaction),
+    boolean("dim_inactive_panes", SettingsDomain::Interaction, true),
+    boolean("multiline_paste_confirm", SettingsDomain::Interaction, true),
+    boolean("osc52_unfocused", SettingsDomain::Interaction, false),
     text(
         "ligatures",
         SettingsDomain::Interaction,
-        "ligatures 连字",
         "on",
         valid_ligatures,
     ),
-    text(
-        "bell",
-        SettingsDomain::Interaction,
-        "bell 铃声",
-        "both",
-        valid_bell,
-    ),
+    text("bell", SettingsDomain::Interaction, "both", valid_bell),
     text(
         "new_tab_position",
         SettingsDomain::Interaction,
-        "new tab 新标签位置",
         "after_current",
         valid_new_tab,
     ),
-    boolean(
-        "panel_resize",
-        SettingsDomain::Interaction,
-        "panel resize 侧栏宽度",
-        true,
-    ),
+    boolean("panel_resize", SettingsDomain::Interaction, true),
     // ---- session:启动与会话恢复 ----
-    key("shell", SettingsDomain::Session, "shell 默认终端"),
-    key(
-        "startup_directory",
-        SettingsDomain::Session,
-        "startup directory 启动目录",
-    ),
-    boolean(
-        "keep_session",
-        SettingsDomain::Session,
-        "keep session 保留会话",
-        false,
-    ),
-    boolean(
-        "restore_session",
-        SettingsDomain::Session,
-        "restore session 恢复会话",
-        true,
-    ),
-    boolean(
-        "resume_ai",
-        SettingsDomain::Session,
-        "resume ai 接续对话",
-        true,
-    ),
-    boolean(
-        "silent_start",
-        SettingsDomain::Session,
-        "silent start 静默启动",
-        false,
-    ),
-    boolean(
-        "launch_at_login",
-        SettingsDomain::Session,
-        "launch at login 开机启动",
-        false,
-    ),
-    boolean("fetch", SettingsDomain::Session, "fetch 欢迎屏", false),
+    key("shell", SettingsDomain::Session),
+    key("startup_directory", SettingsDomain::Session),
+    boolean("keep_session", SettingsDomain::Session, false),
+    boolean("restore_session", SettingsDomain::Session, true),
+    boolean("resume_ai", SettingsDomain::Session, true),
+    boolean("silent_start", SettingsDomain::Session, false),
+    boolean("launch_at_login", SettingsDomain::Session, false),
+    boolean("fetch", SettingsDomain::Session, false),
     // ---- system:系统联动/环境/通知/更新 ----
-    boolean(
-        "terminal_proxy",
-        SettingsDomain::System,
-        "proxy 代理",
-        false,
-    ),
-    boolean(
-        "refresh_environment",
-        SettingsDomain::System,
-        "environment 环境变量 refresh 刷新",
-        true,
-    ),
-    boolean(
-        "ai_toasts",
-        SettingsDomain::System,
-        "ai toast 消息通知",
-        true,
-    ),
-    boolean(
-        "desktop_notifications",
-        SettingsDomain::System,
-        "desktop notification 桌面通知",
-        true,
-    ),
-    boolean(
-        "taskbar_flash",
-        SettingsDomain::System,
-        "taskbar flash 任务栏闪烁",
-        true,
-    ),
+    boolean("terminal_proxy", SettingsDomain::System, false),
+    boolean("refresh_environment", SettingsDomain::System, true),
+    boolean("ai_toasts", SettingsDomain::System, true),
+    boolean("desktop_notifications", SettingsDomain::System, true),
+    boolean("taskbar_flash", SettingsDomain::System, true),
     text(
         "notification_duration",
         SettingsDomain::System,
-        "notification duration 通知时长",
         "default",
         valid_notification_duration,
     ),
-    boolean("tray", SettingsDomain::System, "tray 托盘", true),
-    boolean(
-        "auto_check_updates",
-        SettingsDomain::System,
-        "update 更新 check 检查",
-        true,
-    ),
-    boolean(
-        "auto_download_updates",
-        SettingsDomain::System,
-        "download 下载更新",
-        false,
-    ),
+    boolean("tray", SettingsDomain::System, true),
+    boolean("auto_check_updates", SettingsDomain::System, true),
+    boolean("auto_download_updates", SettingsDomain::System, false),
     // ---- agent_hooks:AI CLI 接入授权(resettable=false,重置保留选择)----
     // 键名单源在 `AgentHook::settings_key`,此处引用常量防双源漂移。
-    protected(
-        AgentHook::GLOBAL_SETTINGS_KEY,
-        SettingsDomain::AgentHooks,
-        "agent hook 智能体钩子 接入",
-    ),
-    agent(AgentHook::Claude, "claude hook 接入"),
-    agent(AgentHook::Codex, "codex hook 接入"),
-    agent(AgentHook::OpenCode, "opencode hook 接入"),
-    agent(AgentHook::Pi, "pi hook 接入"),
-    agent(AgentHook::Copilot, "copilot hook 接入"),
-    agent(AgentHook::Grok, "grok hook 接入"),
-    agent(AgentHook::OhMyPi, "oh my pi hook 接入"),
-    agent(AgentHook::Cursor, "cursor hook 接入"),
-    agent(AgentHook::Kimi, "kimi hook 接入"),
+    protected(AgentHook::GLOBAL_SETTINGS_KEY, SettingsDomain::AgentHooks),
+    agent(AgentHook::Claude),
+    agent(AgentHook::Codex),
+    agent(AgentHook::OpenCode),
+    agent(AgentHook::Pi),
+    agent(AgentHook::Copilot),
+    agent(AgentHook::Grok),
+    agent(AgentHook::OhMyPi),
+    agent(AgentHook::Cursor),
+    agent(AgentHook::Kimi),
 ];
 
 /// 域外顶层段键名:keybind(键位绑定锚定结构;写通道整表替换)。
@@ -914,43 +710,10 @@ pub fn keybind_value(pairs: &[(String, String)]) -> crate::json::Value {
     )
 }
 
-/// 整表替换 `keybind` 段,其余段/未知段原样保留(行序即优先级)。
-pub fn apply_keybinds(
-    existing: &crate::json::Value,
-    pairs: &[(String, String)],
-) -> crate::json::Value {
-    crate::apply_updates(existing, &[(KEYBIND_SEGMENT, keybind_value(pairs))])
-}
-
-/// 写通道顶层白名单:注册表域段 + 域外段。段名唯一,无孤儿段。
-pub fn segment_whitelist() -> impl Iterator<Item = &'static str> {
-    SettingsDomain::ALL
-        .into_iter()
-        .map(SettingsDomain::segment)
-        .chain(EXTERNAL_SEGMENTS)
-}
-
 /// 段内键名 → 注册条目。未登记键返回 None——读取路径经此解析段,
 /// 未登记键读不出,注册表因此成为读取面的机械边界。
 pub fn lookup(key: &str) -> Option<&'static SettingsKeyDef> {
     KEYS.iter().find(|def| def.key == key)
-}
-
-/// 全部已登记 leaf 键名(段内白名单;顶层段白名单见 [`segment_whitelist`])。
-pub fn whitelist() -> impl Iterator<Item = &'static str> {
-    KEYS.iter().map(|def| def.key)
-}
-
-/// 重置删除清单:resettable=true 的全部键。
-pub fn reset_keys() -> impl Iterator<Item = &'static str> {
-    KEYS.iter().filter(|def| def.resettable).map(|def| def.key)
-}
-
-/// 设置页搜索索引:键名 + 域归属 + 中英别名串(设置页路由查找消费)。
-/// 导航元数据从键注册表导出,不另立平行字面量表。
-pub fn search_index() -> impl Iterator<Item = (&'static str, SettingsDomain, &'static str)> {
-    KEYS.iter()
-        .map(|def| (def.key, def.domain, def.search_terms))
 }
 
 #[cfg(test)]
@@ -999,7 +762,11 @@ mod registry_tests {
     /// 每个域段都有键、leaf 名与段名不相交——段形态自洽且无孤儿键。
     #[test]
     fn segment_whitelist_reconciles_registry_and_external_segments() {
-        let segments: Vec<_> = segment_whitelist().collect();
+        let segments: Vec<_> = SettingsDomain::ALL
+            .into_iter()
+            .map(SettingsDomain::segment)
+            .chain(EXTERNAL_SEGMENTS)
+            .collect();
         let unique: HashSet<_> = segments.iter().copied().collect();
         assert_eq!(unique.len(), segments.len(), "顶层段名重复");
         assert_eq!(
@@ -1046,29 +813,19 @@ mod registry_tests {
             );
         }
         // 段内白名单与域外段不相交:域外段结构由所属领域锚定,不走 leaf 校验。
-        for key in whitelist() {
+        for key in KEYS.iter().map(|def| def.key) {
             assert!(!is_external_segment(key), "域外段混入 leaf 白名单: {key}");
         }
     }
 
-    /// 搜索别名登记完备性:每个键至少一条中英别名,索引与白名单同集。
-    /// 新键忘登记别名 = 搜索路由无声漏键,此用例即红。
-    #[test]
-    fn every_registered_key_exports_a_non_empty_search_alias() {
-        let mut indexed = HashSet::new();
-        for (key, domain, terms) in search_index() {
-            assert!(indexed.insert(key), "搜索索引重复键: {key}");
-            assert!(!terms.trim().is_empty(), "键 {key} 缺搜索别名");
-            assert_eq!(lookup(key).map(|def| def.domain), Some(domain));
-        }
-        let whitelisted: HashSet<_> = whitelist().collect();
-        assert_eq!(indexed, whitelisted, "搜索索引与 leaf 白名单必须同集");
-    }
-
     #[test]
     fn reset_list_covers_everything_except_hook_authorizations() {
-        let resettable: HashSet<_> = reset_keys().collect();
-        let total: HashSet<_> = whitelist().collect();
+        let resettable: HashSet<_> = KEYS
+            .iter()
+            .filter(|def| def.resettable)
+            .map(|def| def.key)
+            .collect();
+        let total: HashSet<_> = KEYS.iter().map(|def| def.key).collect();
         assert_eq!(total.len() - resettable.len(), 1 + AgentHook::ALL.len());
         assert!(!resettable.contains(AgentHook::GLOBAL_SETTINGS_KEY));
         for hook in AgentHook::ALL {
@@ -1326,7 +1083,7 @@ mod registry_tests {
 
     /// 整表替换:旧数组不参与浅合并,其余段与未知段原位保留。
     #[test]
-    fn apply_keybinds_replaces_the_segment_whole() {
+    fn keybind_segment_replaces_the_whole_array() {
         let tree = crate::json::parse(
             br#"{
               "keybind": [{"combo": "ctrl+x", "action": "old"}],
@@ -1339,7 +1096,7 @@ mod registry_tests {
             ("ctrl+s".to_owned(), "save_file".to_owned()),
             ("ctrl+/".to_owned(), "toggle_source".to_owned()),
         ];
-        let merged = apply_keybinds(&tree, &pairs);
+        let merged = crate::apply_updates(&tree, &[(KEYBIND_SEGMENT, keybind_value(&pairs))]);
         assert_eq!(
             keybind_pairs_from_json(merged.get(KEYBIND_SEGMENT).unwrap()),
             pairs,
@@ -1399,7 +1156,11 @@ mod registry_tests {
                 consumed.insert(key);
             }
         }
-        let registered: HashSet<_> = reset_keys().collect();
+        let registered: HashSet<_> = KEYS
+            .iter()
+            .filter(|def| def.resettable)
+            .map(|def| def.key)
+            .collect();
         let missing: Vec<_> = consumed.difference(&registered).collect();
         let unconsumed: Vec<_> = registered.difference(&consumed).collect();
         assert!(missing.is_empty(), "from_raw 消费了未登记键: {missing:?}");

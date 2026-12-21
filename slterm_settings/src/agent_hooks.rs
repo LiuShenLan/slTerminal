@@ -2,11 +2,9 @@
 //! settings.json 的 `agent_hooks` 段内(段嵌套形态)。
 //!
 //! 安装权威(`ensure_*_hooks` 族)读 `enabled` 做接入/卸载决策;
-//! `all_updates`/`setup_updates` 是 CLI setup 与恢复默认路径的写盘入口,
-//! JSON 化后值形态 = 真布尔(不再是 txt 时代的 "1"/"0" 字符串)。
+//! 值形态 = 真布尔(不再是 txt 时代的 "1"/"0" 字符串)。
 
 use crate::RawSettings;
-use crate::json::Value;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum AgentHook {
@@ -95,26 +93,11 @@ impl AgentHook {
         raw.bool_on(self.settings_key())
             .unwrap_or_else(|| legacy_default && raw.bool_or_default(Self::GLOBAL_SETTINGS_KEY))
     }
-
-    /// 显式 CLI 安装/卸载写全部(含 UI 里的逐项覆盖)。
-    pub fn all_updates(enabled: bool) -> Vec<(&'static str, Value)> {
-        std::iter::once((Self::GLOBAL_SETTINGS_KEY, Value::Bool(enabled)))
-            .chain(Self::ALL.map(|agent| (agent.settings_key(), Value::Bool(enabled))))
-            .collect()
-    }
-
-    /// 安装器/CLI 恢复默认的两个入口;其他 Agent 保留用户在菜单中的选择。
-    pub fn setup_updates() -> Vec<(&'static str, Value)> {
-        std::iter::once((Self::GLOBAL_SETTINGS_KEY, Value::Bool(true)))
-            .chain(Self::DEFAULT.map(|agent| (agent.settings_key(), Value::Bool(true))))
-            .collect()
-    }
 }
 
 #[cfg(test)]
 mod agent_hooks_tests {
     use super::*;
-    use crate::{apply_updates, json};
 
     fn raw(text: &str) -> RawSettings {
         RawSettings::from_json_bytes(text.as_bytes())
@@ -138,70 +121,5 @@ mod agent_hooks_tests {
         assert!(AgentHook::Codex.enabled(&settings));
         assert!(!AgentHook::Claude.enabled(&settings));
         assert!(!AgentHook::Kimi.enabled(&settings), "类型不符回全局兜底");
-    }
-
-    #[test]
-    fn all_updates_write_every_agent_and_preserve_unrelated_data() {
-        let original = json::parse(
-            br#"{
-  "appearance": {
-    "theme": "Linear"
-  },
-  "user_notes": {
-    "handmade": "keep"
-  }
-}
-"#,
-        )
-        .unwrap();
-        let merged = apply_updates(&original, &AgentHook::all_updates(false));
-        let settings = RawSettings::from_json_bytes(json::to_string_pretty(&merged).as_bytes());
-        for agent in AgentHook::ALL {
-            assert!(!agent.enabled(&settings));
-        }
-        // 未知段与其他段原样保留。
-        assert_eq!(
-            merged
-                .get("user_notes")
-                .unwrap()
-                .get("handmade")
-                .unwrap()
-                .as_str(),
-            Some("keep")
-        );
-        assert_eq!(
-            merged
-                .get("appearance")
-                .unwrap()
-                .get("theme")
-                .unwrap()
-                .as_str(),
-            Some("Linear")
-        );
-        let enabled = apply_updates(&merged, &AgentHook::all_updates(true));
-        let settings = RawSettings::from_json_bytes(json::to_string_pretty(&enabled).as_bytes());
-        for agent in AgentHook::ALL {
-            assert!(agent.enabled(&settings));
-        }
-    }
-
-    #[test]
-    fn setup_updates_enable_only_defaults_and_preserve_optional_choices() {
-        let original = json::parse(
-            br#"{"agent_hooks": {
-                "slterm_ai_hooks": false,
-                "slterm_ai_hooks_grok": true,
-                "slterm_ai_hooks_pi": false
-            }}"#,
-        )
-        .unwrap();
-        let merged = apply_updates(&original, &AgentHook::setup_updates());
-        let settings = RawSettings::from_json_bytes(json::to_string_pretty(&merged).as_bytes());
-        assert!(AgentHook::Claude.enabled(&settings) && AgentHook::Codex.enabled(&settings));
-        assert!(
-            AgentHook::Grok.enabled(&settings),
-            "显式选择不被恢复默认覆盖"
-        );
-        assert!(!AgentHook::Pi.enabled(&settings) && !AgentHook::Kimi.enabled(&settings));
     }
 }

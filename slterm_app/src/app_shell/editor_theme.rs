@@ -12,7 +12,7 @@ use slterm_settings::{ReviewedPalette, Rgb8, ThemeUiColors};
 /// 编辑器三消费方(源码态/gutter/diff)共用的语义颜色槽。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct EditorThemeTokens {
-    /// 编辑器正文底色(选区 alpha 合成,照抄 `ReviewedPalette::code_background`)。
+    /// 编辑器正文底色(选区 alpha 叠到面板底的 CSS 式合成)。
     pub background: Rgb8,
     pub foreground: Rgb8,
     /// 行号/次要 chrome。
@@ -45,9 +45,8 @@ pub struct EditorThemeTokens {
 /// 语义槽装配:绿色 = success、黄色 = warning、红色 = error、
 /// 蓝色 = info、紫色 = 冲突、灰色 = 未跟踪。
 pub fn editor_theme_tokens(palette: ReviewedPalette, ui: &ThemeUiColors) -> EditorThemeTokens {
-    // 选中 alpha 合成照抄 `ReviewedPalette::code_background`,但取 UI 槽
-    // 的 background/selection(custom theme 的 UI 值才正确;内置主题两
-    // 者逐字一致)。
+    // 选中色按 alpha 叠到背景,取 UI 槽的 background/selection(custom
+    // theme 的 UI 值才正确;内置主题两者逐字一致)。
     let background = composite_selection(ui.background, ui.selection);
     EditorThemeTokens {
         background,
@@ -81,8 +80,7 @@ const ROW_BG_WEIGHT: f32 = 0.10;
 const GUTTER_BG_WEIGHT: f32 = 0.22;
 const INLINE_BG_WEIGHT: f32 = 0.40;
 
-/// 选中色按 alpha 叠到背景(CSS 式合成;与 `ReviewedPalette::code_background`
-/// 同一算法,输入换成 UI 槽)。
+/// 选中色按 alpha 叠到背景(CSS 式合成,输入为 UI 槽)。
 fn composite_selection(background: Rgb8, selection: [u8; 4]) -> Rgb8 {
     let alpha = selection[3] as u32;
     let mut out = [0; 3];
@@ -121,7 +119,9 @@ mod editor_theme_tests {
         let palette = ThemeName::Linear.reviewed_palette();
         let ui = ThemeUiColors::from_palette(palette);
         let tokens = editor_theme_tokens(palette, &ui);
-        assert_eq!(tokens.background, palette.code_background());
+        // Linear:selected [0x6e,0x9f,0xf2,33] 按 alpha 33/255 叠到
+        // background [0x0a,0x0a,0x0b] 的 CSS 式合成结果。
+        assert_eq!(tokens.background, [0x17, 0x1d, 0x29]);
         assert_eq!(tokens.foreground, ui.foreground);
         assert_eq!(tokens.muted, ui.muted);
         assert_eq!(tokens.accent, ui.accent);

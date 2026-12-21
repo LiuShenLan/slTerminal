@@ -6,15 +6,6 @@
 
 use crate::{ExactTermColors, Rgb8, Rgba8, TermTheme, ThemeName};
 
-#[derive(Clone, Copy, Debug)]
-pub struct FreshPalette {
-    pub shell: Rgb8,
-    pub surface: Rgb8,
-    pub accent: Rgb8,
-    pub foreground: Rgb8,
-    pub muted: Rgb8,
-}
-
 impl ThemeName {
     /// 可选内置主题的唯一目录。目录即合同:注册即入列;退休标识的机制位
     /// 由 `available` 承载(当前无退休 id——本仓无历史发布)。
@@ -29,31 +20,10 @@ impl ThemeName {
         Self::GlassDark,
     ];
 
-    pub const BUILTIN_NAMES: [&'static str; Self::BUILTIN.len()] = {
-        let mut names = [""; Self::BUILTIN.len()];
-        let mut index = 0;
-        while index < Self::BUILTIN.len() {
-            names[index] = Self::BUILTIN[index].prompt_name();
-            index += 1;
-        }
-        names
-    };
-
     /// 退休主题名映射到继任主题的机制位:老配置可解析、选择器不出现。
     /// 当前目录无退休成员,映射恒等。
     pub const fn available(self) -> Self {
         self
-    }
-
-    pub fn fresh_palette(self) -> Option<FreshPalette> {
-        let palette = self.reviewed_palette();
-        Some(FreshPalette {
-            shell: palette.shell,
-            surface: palette.background,
-            accent: palette.accent,
-            foreground: palette.foreground,
-            muted: palette.muted,
-        })
     }
 }
 
@@ -78,23 +48,6 @@ pub struct ReviewedPalette {
     pub purple: Rgb8,
     pub cyan: Rgb8,
     pub frame: Rgb8,
-}
-
-impl ReviewedPalette {
-    /// selected 前景色按 alpha 叠到面板底的 CSS 式合成。
-    pub const fn code_background(self) -> Rgb8 {
-        let alpha = self.selected[3] as u32;
-        let mut color = [0; 3];
-        let mut index = 0;
-        while index < 3 {
-            color[index] = ((self.selected[index] as u32 * alpha
-                + self.background[index] as u32 * (255 - alpha)
-                + 127)
-                / 255) as u8;
-            index += 1;
-        }
-        color
-    }
 }
 
 impl ThemeName {
@@ -239,7 +192,7 @@ impl ThemeName {
 /// fresh 形态主题(目录中非手写分支的成员)的终端色表:背景取 surface,
 /// ANSI-16 逐主题定制,光标/选区从语义槽派生。
 pub(crate) fn fresh_terminal(name: ThemeName) -> TermTheme {
-    let palette = name.fresh_palette().expect("fresh theme");
+    let palette = name.reviewed_palette();
     let ansi = match name {
         ThemeName::CatppuccinMocha => [
             0x45475a, 0xf38ba8, 0xa6e3a1, 0xf9e2af, 0x89b4fa, 0xf5c2e7, 0x94e2d5, 0xbac2de,
@@ -266,12 +219,12 @@ pub(crate) fn fresh_terminal(name: ThemeName) -> TermTheme {
     }
     .map(rgb);
     TermTheme {
-        background: palette.surface,
+        background: palette.background,
         exact: Some(ExactTermColors {
             foreground: palette.foreground,
             ansi,
             cursor: Some(palette.accent),
-            cursor_text: Some(palette.surface),
+            cursor_text: Some(palette.background),
             cursor_stroke: Some(palette.accent),
             selection_foreground: Some(palette.foreground),
             selection_background: Some(palette.shell),
@@ -285,9 +238,8 @@ mod themes_tests {
 
     #[test]
     fn builtin_catalog_is_dark_only_and_names_match_saved_values() {
-        assert_eq!(ThemeName::BUILTIN.len(), ThemeName::BUILTIN_NAMES.len());
-        for (theme, name) in ThemeName::BUILTIN.into_iter().zip(ThemeName::BUILTIN_NAMES) {
-            assert_eq!(theme.prompt_name(), name);
+        for theme in ThemeName::BUILTIN {
+            let name = theme.prompt_name();
             assert_eq!(ThemeName::from_prompt_name(name), Some(theme));
         }
         assert_eq!(
@@ -326,18 +278,5 @@ mod themes_tests {
         assert_eq!(frappe.ansi[8], rgb(0x626880));
         assert_eq!(frappe.ansi[9], rgb(0xe67172));
         assert_ne!(frappe.ansi[1], frappe.ansi[9]);
-    }
-
-    #[test]
-    fn code_background_composites_selected_over_background() {
-        let palette = ThemeName::Nord.reviewed_palette();
-        // selected alpha = 255:合成结果就是 selected 本身。
-        assert_eq!(palette.code_background(), palette.selected[..3]);
-        let glass = ThemeName::GlassDark.reviewed_palette();
-        // alpha 21:向底色回落。
-        let composited = glass.code_background();
-        assert_ne!(composited, glass.selected[..3]);
-        let expected = (0xffu32 * 0x15 + 0x40u32 * (255 - 0x15) + 127) / 255;
-        assert_eq!(composited[0], expected as u8);
     }
 }

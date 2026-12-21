@@ -163,7 +163,7 @@ mod reset_tests {
     }
 
     /// 三清单对账(RESET_KEYS 侧):对「全键存在」的文档执行重置后,
-    /// 消失的键集合必须精确等于 `keys::reset_keys()`——resettable=false
+    /// 消失的键集合必须精确等于注册表 `resettable = true` 键集合——resettable=false
     /// 的授权类选择与其他段原样保留,无孤儿键、无漏删。
     #[test]
     fn reset_removal_set_matches_the_registry_reset_list() {
@@ -205,7 +205,11 @@ mod reset_tests {
             })
             .map(|def| def.key)
             .collect();
-        let mut listed: Vec<_> = keys::reset_keys().collect();
+        let mut listed: Vec<_> = keys::KEYS
+            .iter()
+            .filter(|def| def.resettable)
+            .map(|def| def.key)
+            .collect();
         actually_removed.sort_unstable();
         listed.sort_unstable();
         assert_eq!(

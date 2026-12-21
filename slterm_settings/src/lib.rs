@@ -74,7 +74,7 @@ mod theme_colors;
 mod themes;
 pub use language::{LanguageInfo, LanguagePref};
 pub use theme_colors::{ThemeUiColors, xterm_indexed_color};
-pub use themes::{FreshPalette, ReviewedPalette};
+pub use themes::ReviewedPalette;
 
 use json::Value;
 
@@ -955,11 +955,6 @@ pub fn parse_hex_rgb(value: &str) -> Option<Rgb8> {
     Some([r, g, b])
 }
 
-/// 格式化为 `#rrggbb`(写盘格式)。
-pub fn format_hex_rgb(rgb: Rgb8) -> String {
-    format!("#{:02x}{:02x}{:02x}", rgb[0], rgb[1], rgb[2])
-}
-
 #[cfg(test)]
 mod core_purity_tests {
     /// 机械门禁：值权威的生产面不得触碰文件系统、进程环境或进程级可变作用域。
@@ -1333,7 +1328,6 @@ mod hex_rgb_tests {
         assert_eq!(parse_hex_rgb("#8bd5ca"), Some([0x8b, 0xd5, 0xca]));
         assert_eq!(parse_hex_rgb("8bd5ca"), Some([0x8b, 0xd5, 0xca]));
         assert_eq!(parse_hex_rgb("#nothex"), None);
-        assert_eq!(format_hex_rgb([0x8b, 0xd5, 0xca]), "#8bd5ca");
     }
 
     #[test]
@@ -1342,7 +1336,6 @@ mod hex_rgb_tests {
             assert_eq!(parse_hex_rgb(value), Some([0x11, 0x22, 0x33]), "{value:?}");
         }
         assert_eq!(parse_hex_rgb("#aBc"), Some([0xaa, 0xbb, 0xcc]));
-        assert_eq!(format_hex_rgb(parse_hex_rgb("#aBc").unwrap()), "#aabbcc");
         for value in [
             "",
             "#",
