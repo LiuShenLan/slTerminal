@@ -6,8 +6,7 @@ use super::*;
 #[gpui::test]
 fn application_directory_project_notice_opens_and_keep_preserves_project(cx: &mut TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
-    let release = temp.path().join("target/release");
-    std::fs::create_dir_all(&release).unwrap();
+    let release = temp_project_dir(&temp, "target/release");
     let (root, mut window, _) = open_root(cx);
     add_project(&root, &mut window, PROJECT_A, &release);
     let release = dunce::canonicalize(&release).unwrap();
@@ -37,8 +36,7 @@ fn application_directory_project_notice_opens_and_keep_preserves_project(cx: &mu
 #[gpui::test]
 fn application_directory_project_notice_remove_uses_project_close_chain(cx: &mut TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
-    let release = temp.path().join("target/release");
-    std::fs::create_dir_all(&release).unwrap();
+    let release = temp_project_dir(&temp, "target/release");
     let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
     let (events, _event_rx) = std::sync::mpsc::sync_channel(64);
     let _runtime = WorkspaceWriterRuntime::start_at(&paths, events).unwrap();

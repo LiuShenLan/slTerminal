@@ -421,8 +421,7 @@ fn wait_for_bounds_root_index(
 #[gpui::test]
 fn agent_files_menu_selection_marks_dirty_and_checkpoints(cx: &mut TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
-    let agent_dir = temp.path().join("dirty-root");
-    std::fs::create_dir_all(&agent_dir).unwrap();
+    let agent_dir = temp_project_dir(&temp, "dirty-root");
     std::fs::write(agent_dir.join("a.txt"), "a\n").unwrap();
     std::fs::write(agent_dir.join("b.txt"), "b\n").unwrap();
     let custom = custom_root(50, "Dirty", &agent_dir, true, false);
@@ -484,8 +483,7 @@ fn agent_root_removal_and_path_change_hot_refresh_open_document_read_only(cx: &m
     std::fs::write(second_dir.join("two.txt"), "two\n").unwrap();
     let first_file = canonical(first_dir.join("one.txt"));
     let second_file = canonical(second_dir.join("two.txt"));
-    let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, &project_root);
+    let (root, mut window) = root_with_project(cx, PROJECT_A, &project_root);
     new_terminal(&root, &mut window, PROJECT_A, GROUP_A, TERMINAL_A);
     let custom = custom_root(51, "Hot", &first_dir, true, false);
     let root_id = custom.id();
@@ -701,8 +699,7 @@ fn agent_files_filter_and_collapse_prune_pending_reads_and_requeue(cx: &mut Test
 #[gpui::test]
 fn agent_files_root_activation_keeps_tree_root_requestable(cx: &mut TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
-    let agent_dir = temp.path().join("root-activate");
-    std::fs::create_dir_all(&agent_dir).unwrap();
+    let agent_dir = temp_project_dir(&temp, "root-activate");
     std::fs::write(agent_dir.join("a.txt"), "a\n").unwrap();
     let custom = custom_root(54, "Activate", &agent_dir, true, false);
     let root_id = custom.id();
@@ -977,8 +974,7 @@ fn agent_files_builtin_history_directory_stays_read_only(cx: &mut TestAppContext
 #[gpui::test]
 fn agent_files_unloaded_roots_snapshot_preserves_restored_partitions(cx: &mut TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
-    let agent_dir = temp.path().join("unloaded-root");
-    std::fs::create_dir_all(&agent_dir).unwrap();
+    let agent_dir = temp_project_dir(&temp, "unloaded-root");
     std::fs::write(agent_dir.join("note.txt"), "note\n").unwrap();
     let custom = custom_root(60, "Unloaded", &agent_dir, true, false);
     let identity = slterm_sidebar::AgentRootIdentity::new(

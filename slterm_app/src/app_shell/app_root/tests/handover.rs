@@ -519,10 +519,7 @@ fn handover_open_project_restores_hidden_launch_and_focuses_active_terminal(
     let (_temp, paths) = temp_paths();
     save_terminal_recovery_snapshot(&paths, &terminal_recovery_snapshot());
     let (root, mut window, state) = open_persisted_root(cx, &paths);
-    assert_eq!(
-        root.read_with(cx, |root, cx| root.panel_count(project_id(PROJECT_B), cx)),
-        0
-    );
+    assert_eq!(panel_count(&root, cx, PROJECT_B), 0);
     let attempts = state.borrow().attempts;
     window.deactivate_window();
 

@@ -60,8 +60,7 @@ fn agent_files_missing_roots_are_grouped_filtered_and_rescan_is_visible(cx: &mut
     let missing = temp.path().join("agent-missing");
     std::fs::create_dir_all(&project_root).unwrap();
     std::fs::create_dir_all(&existing).unwrap();
-    let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, &project_root);
+    let (root, mut window) = root_with_project(cx, PROJECT_A, &project_root);
     root.update(cx, |root, _| {
         root.replace_agent_global_dirs_for_test(vec![
             agent_dir("claude", agent_root_id(), "Alpha", &existing, true),
@@ -161,8 +160,7 @@ fn agent_files_manual_rescan_merges_and_keeps_roots_on_failure(cx: &mut TestAppC
     let agent_dir_path = temp.path().join("rescan-agent");
     std::fs::create_dir_all(&project_root).unwrap();
     std::fs::create_dir_all(&agent_dir_path).unwrap();
-    let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, &project_root);
+    let (root, mut window) = root_with_project(cx, PROJECT_A, &project_root);
     root.update(cx, |root, _| {
         root.replace_agent_global_dirs_for_test(vec![agent_dir(
             "claude",
@@ -338,8 +336,7 @@ fn agent_files_initial_scan_failure_keeps_builtin_roots(cx: &mut TestAppContext)
     let agent_dir_path = temp.path().join("initial-error-agent");
     std::fs::create_dir_all(&project_root).unwrap();
     std::fs::create_dir_all(&agent_dir_path).unwrap();
-    let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, &project_root);
+    let (root, mut window) = root_with_project(cx, PROJECT_A, &project_root);
     let dirs = vec![agent_dir(
         "claude",
         agent_root_id(),
@@ -455,8 +452,7 @@ fn agent_files_missing_root_is_auto_rediscovered_while_visible(cx: &mut TestAppC
     let project_root = temp.path().join("auto-project");
     let missing = temp.path().join("agent-late");
     std::fs::create_dir_all(&project_root).unwrap();
-    let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, &project_root);
+    let (root, mut window) = root_with_project(cx, PROJECT_A, &project_root);
     let scans = Arc::new(Mutex::new(std::collections::VecDeque::from([
         scan_from(
             vec![agent_dir(
@@ -536,8 +532,7 @@ fn agent_files_filter_matches_root_names_only_and_can_clear(cx: &mut TestAppCont
     let root_dir = temp.path().join("agent-needle");
     std::fs::create_dir_all(&project_root).unwrap();
     std::fs::create_dir_all(&root_dir).unwrap();
-    let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, &project_root);
+    let (root, mut window) = root_with_project(cx, PROJECT_A, &project_root);
     let scans = Arc::new(Mutex::new(std::collections::VecDeque::from([scan_from(
         vec![agent_dir(
             "claude",
@@ -598,8 +593,7 @@ fn agent_roots_failed_rescan_preserves_runtime_snapshot_and_grants(cx: &mut Test
     let custom_dir = temp.path().join("snapshot-custom");
     std::fs::create_dir_all(&project_root).unwrap();
     std::fs::create_dir_all(&custom_dir).unwrap();
-    let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, &project_root);
+    let (root, mut window) = root_with_project(cx, PROJECT_A, &project_root);
     root.update(cx, |root, _| {
         root.replace_agent_global_dirs_for_test(Vec::new());
     });

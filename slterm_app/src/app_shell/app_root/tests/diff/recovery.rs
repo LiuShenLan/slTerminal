@@ -84,10 +84,7 @@ fn diff_restore_uses_replaced_placeholder(cx: &mut TestAppContext) {
     let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
     let file = repository.join("replaced.txt");
     std::fs::write(&file, "old clean").unwrap();
-    let location = slterm_path::ResolvedPath::new(
-        CanonicalPath::new(dunce::canonicalize(&file).unwrap()).unwrap(),
-        Some(crate::atomic_file::file_identity(&std::fs::File::open(&file).unwrap()).unwrap()),
-    );
+    let location = resolved_file(&file);
     crate::atomic_file::write(&file, b"new clean").unwrap();
     let document = DocumentId::from_str("018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0e2a").unwrap();
     persist_diff_layout(&paths, &repository, document, location, &binding);
@@ -109,10 +106,7 @@ fn diff_restore_uses_paged_placeholder(cx: &mut TestAppContext) {
         vec![b'x'; slterm_document::EDITABLE_LIMIT_BYTES as usize + 1],
     )
     .unwrap();
-    let location = slterm_path::ResolvedPath::new(
-        CanonicalPath::new(dunce::canonicalize(&file).unwrap()).unwrap(),
-        Some(crate::atomic_file::file_identity(&std::fs::File::open(&file).unwrap()).unwrap()),
-    );
+    let location = resolved_file(&file);
     let document = DocumentId::from_str("018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0e2a").unwrap();
     persist_diff_layout(&paths, &repository, document, location, &binding);
 
@@ -134,7 +128,7 @@ fn diff_view_state_restore_clears_transients(cx: &mut TestAppContext) {
     let file =
         CanonicalPath::new(dunce::canonicalize(repository.join("first.txt")).unwrap()).unwrap();
     super::documents::open_document(&root, &mut window, PROJECT_A, GROUP_A, file);
-    let document = root.read_with(cx, |root, _| root.snapshot().documents().next().unwrap().0);
+    let document = first_document(&root, cx);
     let panel = open_diff(&root, &mut window, document, &binding, "first.txt");
     draw_frame(&mut window);
     let diff = diff_view(&root, panel, cx);

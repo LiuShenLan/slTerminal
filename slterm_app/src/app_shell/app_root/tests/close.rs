@@ -329,8 +329,7 @@ pub(super) fn application_markdown_fixture(
     autosave: bool,
 ) -> ApplicationMarkdownFixture {
     let temp = tempfile::tempdir().unwrap();
-    let project = temp.path().join("project");
-    std::fs::create_dir(&project).unwrap();
+    let project = temp_project_dir(&temp, "project");
     let source = project.join("note.md");
     std::fs::write(&source, "old\n").unwrap();
     let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();

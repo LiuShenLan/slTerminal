@@ -22,8 +22,7 @@ fn markdown_view(
 #[gpui::test]
 fn hidden_markdown_defers_shared_edits_until_visible(cx: &mut TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
-    let root_dir = temp.path().join("project");
-    std::fs::create_dir(&root_dir).unwrap();
+    let root_dir = temp_project_dir(&temp, "project");
     let markdown_file = root_dir.join("note.md");
     std::fs::write(
         &markdown_file,

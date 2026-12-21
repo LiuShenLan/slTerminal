@@ -90,8 +90,7 @@ fn history_restore_missing_cwd_falls_back_to_project_root_with_warning(cx: &mut 
     use std::sync::Arc;
 
     let temp = tempfile::tempdir().unwrap();
-    let project_dir = temp.path().join("project");
-    std::fs::create_dir_all(&project_dir).unwrap();
+    let project_dir = temp_project_dir(&temp, "project");
     let gone_cwd = project_dir.join("deleted-cwd");
     let home = temp.path().join("home");
     write_claude_session(&home, "missing-cwd.jsonl", "回退会话", &gone_cwd);

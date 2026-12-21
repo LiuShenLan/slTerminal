@@ -454,8 +454,7 @@ fn markdown_link_keeps_source_project_after_active_project_switch(cx: &mut TestA
     let target = project_a.join("target.md");
     std::fs::write(&note, "# Note\n").unwrap();
     std::fs::write(&target, "# Target\n").unwrap();
-    let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, &project_a);
+    let (root, mut window) = root_with_project(cx, PROJECT_A, &project_a);
     open_document(
         &root,
         &mut window,
@@ -480,20 +479,7 @@ fn markdown_link_keeps_source_project_after_active_project_switch(cx: &mut TestA
 
     let target_path =
         CanonicalPath::new(dunce::canonicalize(&target).unwrap()).unwrap();
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
-    loop {
-        draw_frame(&mut window);
-        root.update(cx, |root, cx| root.poll_in_app_notices(cx));
-        if root.read_with(cx, |root, _| {
-            root.snapshot
-                .documents()
-                .any(|(_, location)| location.canonical_path() == &target_path)
-        }) {
-            break;
-        }
-        assert!(
-            std::time::Instant::now() < deadline,
-            "等待链接落点超时: active={:?} docs={:?} pending={} notices={:?} panels={:?}",
+    wait_ready(&format!("等待链接落点超时: active={:?} docs={:?} pending={} notices={:?} panels={:?}",
             root.read_with(cx, |root, _| root.snapshot().registry().active()),
             open_paths(&root, cx),
             root.read_with(cx, |root, _| root.pending_document_opens.len()),
@@ -505,10 +491,15 @@ fn markdown_link_keeps_source_project_after_active_project_switch(cx: &mut TestA
                     .values()
                     .map(|panel| format!("{:?}", panel.view_key))
                     .collect::<Vec<_>>()
-            }),
-        );
-        std::thread::sleep(std::time::Duration::from_millis(25));
-    }
+            })), || {
+        draw_frame(&mut window);
+        root.update(cx, |root, cx| root.poll_in_app_notices(cx));
+            root.read_with(cx, |root, _| {
+            root.snapshot
+            .documents()
+            .any(|(_, location)| location.canonical_path() == &target_path)
+            })
+    });
 
     root.read_with(cx, |root, cx| {
         let project_a = root.projects[&project_id(PROJECT_A)].read(cx);

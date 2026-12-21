@@ -18,8 +18,7 @@ pub(super) fn git(repository: &Path, args: &[&str]) -> std::process::Output {
 
 pub(super) fn repository() -> (tempfile::TempDir, PathBuf, RepositoryBinding) {
     let temp = tempfile::tempdir().unwrap();
-    let repository = temp.path().join("repo");
-    std::fs::create_dir(&repository).unwrap();
+    let repository = temp_project_dir(&temp, "repo");
     git(&repository, &["init", "--quiet"]);
     git(&repository, &["config", "core.autocrlf", "false"]);
     git(&repository, &["config", "user.name", "slTerminal Test"]);

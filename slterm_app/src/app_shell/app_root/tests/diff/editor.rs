@@ -10,7 +10,7 @@ fn editor_git_marker_opens_shared_diff(cx: &mut TestAppContext) {
         CanonicalPath::new(dunce::canonicalize(repository.join("marker.txt")).unwrap()).unwrap();
     super::documents::open_document(&root, &mut window, PROJECT_A, GROUP_A, file);
     let editor = project_editor(&root, cx, PROJECT_A);
-    let document = root.read_with(cx, |root, _| root.snapshot().documents().next().unwrap().0);
+    let document = first_document(&root, cx);
     replace_editor_text(&editor, &mut window, "one\nchanged\nthree\nfour\n");
     draw_frame(&mut window);
     draw_frame(&mut window);
@@ -184,7 +184,7 @@ fn editor_diff_share_document(cx: &mut TestAppContext) {
     let file =
         CanonicalPath::new(dunce::canonicalize(repository.join("first.txt")).unwrap()).unwrap();
     super::documents::open_document(&root, &mut window, PROJECT_A, GROUP_A, file);
-    let document = root.read_with(cx, |root, _| root.snapshot().documents().next().unwrap().0);
+    let document = first_document(&root, cx);
     let editor = project_editor(&root, cx, PROJECT_A);
     let panel = open_diff(&root, &mut window, document, &binding, "first.txt");
     let diff = diff_view(&root, panel, cx);
@@ -233,14 +233,13 @@ fn editor_diff_share_document(cx: &mut TestAppContext) {
 #[gpui::test]
 fn document_shared_across_projects(cx: &mut TestAppContext) {
     let (temp, repository, binding) = super::gitshow::repository();
-    let outside = temp.path().join("outside");
-    std::fs::create_dir(&outside).unwrap();
+    let outside = temp_project_dir(&temp, "outside");
     let (root, mut window, _) = open_root(cx);
     add_project(&root, &mut window, PROJECT_A, &repository);
     let file =
         CanonicalPath::new(dunce::canonicalize(repository.join("first.txt")).unwrap()).unwrap();
     super::documents::open_document(&root, &mut window, PROJECT_A, GROUP_A, file.clone());
-    let document = root.read_with(cx, |root, _| root.snapshot().documents().next().unwrap().0);
+    let document = first_document(&root, cx);
     let editor = project_editor(&root, cx, PROJECT_A);
     add_project(&root, &mut window, PROJECT_B, &outside);
     let panel = open_diff_in(
@@ -342,14 +341,13 @@ fn integration_git_document(cx: &mut TestAppContext) {
     std::fs::write(repository.join("marker.txt"), "one\ntwo\nthree\n").unwrap();
     super::gitshow::git(&repository, &["add", "--", "marker.txt"]);
     super::gitshow::git(&repository, &["commit", "--quiet", "-m", "marker"]);
-    let outside = temp.path().join("outside");
-    std::fs::create_dir(&outside).unwrap();
+    let outside = temp_project_dir(&temp, "outside");
     let (root, mut window, _) = open_root(cx);
     add_project(&root, &mut window, PROJECT_A, &repository);
     let file =
         CanonicalPath::new(dunce::canonicalize(repository.join("marker.txt")).unwrap()).unwrap();
     super::documents::open_document(&root, &mut window, PROJECT_A, GROUP_A, file.clone());
-    let document = root.read_with(cx, |root, _| root.snapshot().documents().next().unwrap().0);
+    let document = first_document(&root, cx);
     let editor = project_editor(&root, cx, PROJECT_A);
     replace_editor_text(&editor, &mut window, "one\nchanged\nthree\nfour\n");
     draw_frame(&mut window);
@@ -453,7 +451,7 @@ fn integration_git_document(cx: &mut TestAppContext) {
         diff.read_with(cx, |view, app| view.shared_text_for_test(app)),
         "integration save\n"
     );
-    assert_eq!(root.read_with(cx, |root, _| root.documents.len()), 1);
+    assert_eq!(documents_len(&root, cx), 1);
 }
 
 #[gpui::test]
@@ -465,15 +463,14 @@ fn diff_save_uses_capability_union(cx: &mut TestAppContext) {
     super::gitshow::git(&repository, &["add", "--", "work/first.txt"]);
     super::gitshow::git(&repository, &["commit", "--quiet", "-m", "worktree"]);
     let binding = current_binding(&repository);
-    let outside = temp.path().join("outside");
-    std::fs::create_dir(&outside).unwrap();
+    let outside = temp_project_dir(&temp, "outside");
     let (root, mut window, _) = open_root(cx);
     // 项目写能力只覆盖仓库子目录；HEAD 只能经只读 RepoRoot 授权读取。
     add_project(&root, &mut window, PROJECT_B, &work);
     let file =
         CanonicalPath::new(dunce::canonicalize(work.join("first.txt")).unwrap()).unwrap();
     super::documents::open_document(&root, &mut window, PROJECT_B, GROUP_B, file);
-    let document = root.read_with(cx, |root, _| root.snapshot().documents().next().unwrap().0);
+    let document = first_document(&root, cx);
     open_diff_in(
         &root,
         &mut window,
@@ -742,10 +739,7 @@ fn editor_git_binding_follows_external_rename(cx: &mut TestAppContext) {
             })
             .unwrap()
     });
-    let (_sender, receiver) = std::sync::mpsc::sync_channel(64);
-    root_update(&mut window, &root, |root, window, cx| {
-        root.start_shell_event_pump(receiver, window.window_handle(), cx);
-    });
+    let _sender = start_shell_event_pump(&root, &mut window);
     super::documents::wait_for_document_watch(&root, cx, &old);
     std::fs::remove_file(&target).unwrap();
     std::fs::rename(&old, &target).unwrap();

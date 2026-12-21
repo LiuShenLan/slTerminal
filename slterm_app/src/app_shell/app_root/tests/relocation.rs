@@ -240,7 +240,7 @@ fn repository_binding_survives_project_relocation(cx: &mut TestAppContext) {
     let file =
         CanonicalPath::new(dunce::canonicalize(repository.join("first.txt")).unwrap()).unwrap();
     super::documents::open_document(&root, &mut window, PROJECT_A, GROUP_A, file);
-    let document = root.read_with(cx, |root, _| root.snapshot().documents().next().unwrap().0);
+    let document = first_document(&root, cx);
     let diff = window
         .update(|window, cx| {
             root.update(cx, |root, cx| {
@@ -280,8 +280,7 @@ fn repository_binding_survives_project_relocation(cx: &mut TestAppContext) {
         .unwrap();
     draw_frame(&mut window);
 
-    let new_root = temp.path().join("relocated");
-    std::fs::create_dir(&new_root).unwrap();
+    let new_root = temp_project_dir(&temp, "relocated");
     let new_root = CanonicalPath::new(dunce::canonicalize(&new_root).unwrap()).unwrap();
     relocate(&root, &mut window, project_id(PROJECT_A), new_root.clone()).unwrap();
     draw_frame(&mut window);
@@ -336,7 +335,7 @@ fn integration_project_relocation(cx: &mut TestAppContext) {
     let old_file = CanonicalPath::new(dunce::canonicalize(&old_file).unwrap()).unwrap();
     let new_file = CanonicalPath::new(dunce::canonicalize(&new_file).unwrap()).unwrap();
     super::documents::open_document(&root, &mut window, PROJECT_A, GROUP_A, old_file.clone());
-    let document = root.read_with(cx, |root, _| root.snapshot().documents().next().unwrap().0);
+    let document = first_document(&root, cx);
 
     let resolved = CanonicalPath::new(dunce::canonicalize(&new_root).unwrap()).unwrap();
     relocate(&root, &mut window, project_id(PROJECT_A), resolved.clone()).unwrap();
@@ -482,7 +481,7 @@ fn relocation_and_recovery_barriers_reject_diff_and_gitshow_open(cx: &mut TestAp
     let file =
         CanonicalPath::new(dunce::canonicalize(repository.join("first.txt")).unwrap()).unwrap();
     super::documents::open_document(&root, &mut window, PROJECT_A, GROUP_A, file);
-    let document = root.read_with(cx, |root, _| root.snapshot().documents().next().unwrap().0);
+    let document = first_document(&root, cx);
     let before = root.read_with(cx, |root, _| root.snapshot().clone());
     let before_panels = root.read_with(cx, |root, cx| {
         root.projects[&project_id(PROJECT_A)].read(cx).panels.len()

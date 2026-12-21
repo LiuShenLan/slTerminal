@@ -109,8 +109,7 @@ fn hooks_page_json_and_form_share_draft_and_event_tree(cx: &mut TestAppContext) 
             "Stop":[{"hooks":[{"type":"command","command":"echo stop"}]}]
         }}"#,
     );
-    let project_dir = temp.path().join("project");
-    std::fs::create_dir_all(&project_dir).unwrap();
+    let project_dir = temp_project_dir(&temp, "project");
 
     let (root, mut window) = open_hooks_fixture(cx, &project_dir, claude_dir);
 
@@ -242,8 +241,7 @@ fn hooks_page_form_renders_type_specific_fields(cx: &mut TestAppContext) {
             {"type":"agent","prompt":"go","model":"sonnet"}
         ]}]}}"#,
     );
-    let project_dir = temp.path().join("project");
-    std::fs::create_dir_all(&project_dir).unwrap();
+    let project_dir = temp_project_dir(&temp, "project");
 
     let (_root, mut window) = open_hooks_fixture(cx, &project_dir, claude_dir);
     switch_to_form(&mut window);
@@ -290,8 +288,7 @@ fn hooks_page_form_save_updates_json_and_file(cx: &mut TestAppContext) {
         &claude_dir,
         r#"{"keep":true,"hooks":{"Stop":[{"hooks":[{"type":"command","command":"echo old"}]}]}}"#,
     );
-    let project_dir = temp.path().join("project");
-    std::fs::create_dir_all(&project_dir).unwrap();
+    let project_dir = temp_project_dir(&temp, "project");
 
     let (root, mut window) = open_hooks_fixture(cx, &project_dir, claude_dir.clone());
     switch_to_form(&mut window);
@@ -379,8 +376,7 @@ fn hooks_page_form_reports_invalid_field_inline(cx: &mut TestAppContext) {
         &claude_dir,
         r#"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"echo old"}]}]}}"#,
     );
-    let project_dir = temp.path().join("project");
-    std::fs::create_dir_all(&project_dir).unwrap();
+    let project_dir = temp_project_dir(&temp, "project");
 
     let (root, mut window) = open_hooks_fixture(cx, &project_dir, claude_dir);
     switch_to_form(&mut window);
@@ -443,8 +439,7 @@ fn hooks_page_shows_complete_diagnostics_and_disables_form(cx: &mut TestAppConte
         ]}]
     }}"#;
     write_claude_settings(&claude_dir, contents);
-    let project_dir = temp.path().join("project");
-    std::fs::create_dir_all(&project_dir).unwrap();
+    let project_dir = temp_project_dir(&temp, "project");
 
     let (root, mut window) = open_hooks_fixture(cx, &project_dir, claude_dir.clone());
 
@@ -551,8 +546,7 @@ fn hooks_page_duplicate_json_diagnostic_keeps_gui_disabled(cx: &mut TestAppConte
     let temp = tempfile::tempdir().unwrap();
     let claude_dir = temp.path().join("claude");
     write_claude_settings(&claude_dir, r#"{"hooks":{}}"#);
-    let project_dir = temp.path().join("project");
-    std::fs::create_dir_all(&project_dir).unwrap();
+    let project_dir = temp_project_dir(&temp, "project");
 
     let (root, mut window) = open_hooks_fixture(cx, &project_dir, claude_dir);
 
@@ -590,8 +584,7 @@ fn hooks_page_duplicate_json_diagnostic_keeps_gui_disabled(cx: &mut TestAppConte
 fn hooks_page_form_preserves_missing_root(cx: &mut TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
     let missing = temp.path().join("missing-claude");
-    let project_dir = temp.path().join("project");
-    std::fs::create_dir_all(&project_dir).unwrap();
+    let project_dir = temp_project_dir(&temp, "project");
 
     let (root, mut window) = open_hooks_fixture(cx, &project_dir, missing.clone());
     assert!(
@@ -622,8 +615,7 @@ fn hooks_page_form_adds_complete_handler_and_rejects_missing_required(cx: &mut T
     let temp = tempfile::tempdir().unwrap();
     let claude_dir = temp.path().join("claude");
     write_claude_settings(&claude_dir, r#"{"hooks":{}}"#);
-    let project_dir = temp.path().join("project");
-    std::fs::create_dir_all(&project_dir).unwrap();
+    let project_dir = temp_project_dir(&temp, "project");
 
     let (root, mut window) = open_hooks_fixture(cx, &project_dir, claude_dir);
     switch_to_form(&mut window);
@@ -702,8 +694,7 @@ fn hooks_page_form_keeps_managed_groups_read_only(cx: &mut TestAppContext) {
             "SessionStart":[{"hooks":[{"type":"command","command":"C:/old/slterm-hook.exe","args":["claude"]}]}]
         }}"#,
     );
-    let project_dir = temp.path().join("project");
-    std::fs::create_dir_all(&project_dir).unwrap();
+    let project_dir = temp_project_dir(&temp, "project");
 
     let (_root, mut window) = open_hooks_fixture(cx, &project_dir, claude_dir);
     assert!(
@@ -739,8 +730,7 @@ fn hooks_page_loads_saves_external_guard_and_discards(cx: &mut TestAppContext) {
     use crate::ai_hook::draft_host::{HooksDraftKey, HooksDraftLayer};
 
     let temp = tempfile::tempdir().unwrap();
-    let claude_dir = temp.path().join("claude");
-    std::fs::create_dir_all(&claude_dir).unwrap();
+    let claude_dir = temp_project_dir(&temp, "claude");
     std::fs::write(
         claude_dir.join("settings.json"),
         br#"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"echo user"}]}]}}"#,
@@ -1026,11 +1016,9 @@ fn hooks_page_loads_saves_external_guard_and_discards(cx: &mut TestAppContext) {
 #[gpui::test]
 fn closing_settings_panel_releases_hooks_drafts(cx: &mut TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
-    let claude_dir = temp.path().join("claude");
-    std::fs::create_dir_all(&claude_dir).unwrap();
+    let claude_dir = temp_project_dir(&temp, "claude");
     std::fs::write(claude_dir.join("settings.json"), br#"{"hooks":{}}"#).unwrap();
-    let project_dir = temp.path().join("project");
-    std::fs::create_dir_all(&project_dir).unwrap();
+    let project_dir = temp_project_dir(&temp, "project");
 
     let (root, mut window, _state) = open_root(cx);
     root.update(cx, |root, _| {
@@ -1098,8 +1086,7 @@ fn hooks_event_nodes_collapse_and_expand(cx: &mut TestAppContext) {
         &claude_dir,
         r#"{"hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"echo pre"}]}]}}"#,
     );
-    let project_dir = temp.path().join("project");
-    std::fs::create_dir_all(&project_dir).unwrap();
+    let project_dir = temp_project_dir(&temp, "project");
 
     let (_root, mut window) = open_hooks_fixture(cx, &project_dir, claude_dir);
     switch_to_form(&mut window);
@@ -1144,8 +1131,7 @@ fn application_close_discard_clears_hooks_only_after_acceptance(cx: &mut TestApp
         &claude_dir,
         r#"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"echo old"}]}]}}"#,
     );
-    let project_dir = temp.path().join("project");
-    std::fs::create_dir_all(&project_dir).unwrap();
+    let project_dir = temp_project_dir(&temp, "project");
     let (root, mut window) = open_hooks_fixture(cx, &project_dir, claude_dir);
     switch_to_form(&mut window);
     click_selector(&mut window, "settings-hooks-field-Stop-0-0-command-input");
@@ -1191,8 +1177,7 @@ fn deferred_application_close_keeps_hooks_draft(cx: &mut TestAppContext) {
         &claude_dir,
         r#"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"echo old"}]}]}}"#,
     );
-    let project_dir = temp.path().join("project");
-    std::fs::create_dir_all(&project_dir).unwrap();
+    let project_dir = temp_project_dir(&temp, "project");
     let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
     let (root, mut window, _state, runtime) = load_persistent_root(cx, &paths);
     root.update(cx, |root, _| {
@@ -1252,8 +1237,7 @@ fn hooks_forget_cancels_same_key_tasks_and_allows_reload(cx: &mut TestAppContext
         &claude_dir,
         r#"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"echo keep"}]}]}}"#,
     );
-    let project_dir = temp.path().join("project");
-    std::fs::create_dir_all(&project_dir).unwrap();
+    let project_dir = temp_project_dir(&temp, "project");
     let (root, window) = open_hooks_fixture(cx, &project_dir, claude_dir);
     let key = user_hooks_key(&root, cx);
     root.read_with(cx, |root, _| {
@@ -1385,8 +1369,7 @@ fn hooks_unavailable_root_clears_after_root_restored_and_reloaded(cx: &mut TestA
     let temp = tempfile::tempdir().unwrap();
     let claude_dir = temp.path().join("claude");
     write_claude_settings(&claude_dir, r#"{"hooks":{}}"#);
-    let project_dir = temp.path().join("project");
-    std::fs::create_dir_all(&project_dir).unwrap();
+    let project_dir = temp_project_dir(&temp, "project");
     let (root, mut window) = open_hooks_fixture(cx, &project_dir, claude_dir);
     let panel = settings_panel(&root, cx, project_id(PROJECT_A)).expect("设置面板必须存在");
     let key = HooksDraftKey {
@@ -1427,8 +1410,7 @@ fn hooks_save_registration_failure_is_visible_and_saving_disables_button(cx: &mu
     let temp = tempfile::tempdir().unwrap();
     let claude_dir = temp.path().join("claude");
     write_claude_settings(&claude_dir, r#"{"hooks":{}}"#);
-    let project_dir = temp.path().join("project");
-    std::fs::create_dir_all(&project_dir).unwrap();
+    let project_dir = temp_project_dir(&temp, "project");
     let (root, mut window) = open_hooks_fixture(cx, &project_dir, claude_dir.clone());
     let key = user_hooks_key(&root, cx);
     let dirty = r#"{"Stop":[{"hooks":[{"type":"command","command":"echo saved"}]}]}"#;
@@ -1500,8 +1482,7 @@ fn hooks_pending_handler_clears_when_switching_editor_mode(cx: &mut TestAppConte
     let temp = tempfile::tempdir().unwrap();
     let claude_dir = temp.path().join("claude");
     write_claude_settings(&claude_dir, r#"{"hooks":{}}"#);
-    let project_dir = temp.path().join("project");
-    std::fs::create_dir_all(&project_dir).unwrap();
+    let project_dir = temp_project_dir(&temp, "project");
     let (_root, mut window) = open_hooks_fixture(cx, &project_dir, claude_dir);
     switch_to_form(&mut window);
     click_selector(&mut window, "settings-hooks-add-event-Stop");
@@ -1531,8 +1512,7 @@ fn discard_all_hooks_drafts_cancels_inflight_and_blocks_late_resurrection(cx: &m
     let temp = tempfile::tempdir().unwrap();
     let claude_dir = temp.path().join("claude");
     write_claude_settings(&claude_dir, r#"{"hooks":{"Stop":[]}}"#);
-    let project_dir = temp.path().join("project");
-    std::fs::create_dir_all(&project_dir).unwrap();
+    let project_dir = temp_project_dir(&temp, "project");
     let (root, mut window) = open_hooks_fixture(cx, &project_dir, claude_dir);
     let key = user_hooks_key(&root, cx);
     root.update(cx, |root, cx| {

@@ -1,11 +1,7 @@
 //! Explorer 多选口径、键盘可用态与通知测试。
 
-use super::explorer::{click_visible, open_explorer, open_row_menu, wait_explorer};
+use super::explorer::{click_visible, explorer_fixture, open_row_menu, wait_explorer};
 use super::*;
-
-fn poll_notices(root: &Entity<AppRoot>, cx: &mut TestAppContext) {
-    root.update(cx, |root, cx| root.poll_in_app_notices(cx));
-}
 
 fn wait_for_opened_document(
     root: &Entity<AppRoot>,
@@ -33,26 +29,16 @@ fn wait_for_opened_document(
 #[gpui::test]
 fn explorer_ctrl_single_selection_uses_single_target_semantics(cx: &mut TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
-    let project_root = temp.path().join("project");
-    std::fs::create_dir_all(&project_root).unwrap();
+    let project_root = temp_project_dir(&temp, "project");
     std::fs::write(project_root.join("a.txt"), "a\n").unwrap();
     std::fs::write(project_root.join("b.txt"), "b\n").unwrap();
     let b = CanonicalPath::new(dunce::canonicalize(project_root.join("b.txt")).unwrap()).unwrap();
-    let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, &project_root);
-    let explorer = open_explorer(&root, &mut window, cx);
-    wait_explorer(&mut window);
+    let (root, mut window, explorer) = explorer_fixture(cx, &project_root);
 
     let a_bounds = window.debug_bounds("explorer-row-a.txt").unwrap().center();
     window.simulate_click(a_bounds, Modifiers::default());
     let b_bounds = window.debug_bounds("explorer-row-b.txt").unwrap().center();
-    window.simulate_click(
-        b_bounds,
-        Modifiers {
-            control: true,
-            ..Default::default()
-        },
-    );
+    ctrl_click_at(&mut window, b_bounds);
     draw_frame(&mut window);
     explorer.read_with(cx, |view, _| {
         let selection = view.explorer_multi_selection().unwrap();
@@ -92,15 +78,11 @@ fn explorer_ctrl_single_selection_uses_single_target_semantics(cx: &mut TestAppC
 #[gpui::test]
 fn explorer_select_all_with_single_visible_row_stays_single(cx: &mut TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
-    let project_root = temp.path().join("project");
-    std::fs::create_dir_all(&project_root).unwrap();
+    let project_root = temp_project_dir(&temp, "project");
     std::fs::write(project_root.join("solo.txt"), "solo\n").unwrap();
     let solo =
         CanonicalPath::new(dunce::canonicalize(project_root.join("solo.txt")).unwrap()).unwrap();
-    let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, &project_root);
-    let explorer = open_explorer(&root, &mut window, cx);
-    wait_explorer(&mut window);
+    let (root, mut window, explorer) = explorer_fixture(cx, &project_root);
 
     window.simulate_keystrokes("ctrl-a");
     draw_frame(&mut window);
@@ -122,17 +104,12 @@ fn explorer_multi_selection_invariants_and_keyboard_guards(cx: &mut TestAppConte
     for name in ["a.txt", "b.txt", "c.txt"] {
         std::fs::write(docs.join(name), format!("{name}\n")).unwrap();
     }
-    let canonical =
-        |path: std::path::PathBuf| CanonicalPath::new(dunce::canonicalize(path).unwrap()).unwrap();
     let docs_path = canonical(docs.clone());
     let root_path = canonical(project_root.clone());
     let a = canonical(docs.join("a.txt"));
     let b = canonical(docs.join("b.txt"));
     let c = canonical(docs.join("c.txt"));
-    let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, &project_root);
-    let explorer = open_explorer(&root, &mut window, cx);
-    wait_explorer(&mut window);
+    let (root, mut window, explorer) = explorer_fixture(cx, &project_root);
     click_visible(&mut window, "explorer-row-docs");
     wait_explorer(&mut window);
 
@@ -141,24 +118,12 @@ fn explorer_multi_selection_invariants_and_keyboard_guards(cx: &mut TestAppConte
         .debug_bounds("explorer-row-docs/b.txt")
         .unwrap()
         .center();
-    window.simulate_click(
-        b_bounds,
-        Modifiers {
-            control: true,
-            ..Default::default()
-        },
-    );
+    ctrl_click_at(&mut window, b_bounds);
     let c_bounds = window
         .debug_bounds("explorer-row-docs/c.txt")
         .unwrap()
         .center();
-    window.simulate_click(
-        c_bounds,
-        Modifiers {
-            control: true,
-            ..Default::default()
-        },
-    );
+    ctrl_click_at(&mut window, c_bounds);
     draw_frame(&mut window);
     explorer.read_with(cx, |view, _| {
         let selection = view.explorer_multi_selection().unwrap();
@@ -188,11 +153,7 @@ fn explorer_multi_selection_invariants_and_keyboard_guards(cx: &mut TestAppConte
     let open = window.debug_bounds("explorer-menu-open").unwrap();
     window.simulate_click(open.center(), Modifiers::default());
     draw_frame(&mut window);
-    assert_eq!(
-        root.read_with(cx, |root, _| root.documents.len()),
-        0,
-        "禁用菜单项不得打开文档"
-    );
+    assert_eq!(documents_len(&root, cx), 0, "禁用菜单项不得打开文档");
     if window.debug_bounds("explorer-menu").is_some() {
         window.simulate_keystrokes("escape");
         draw_frame(&mut window);
@@ -201,7 +162,7 @@ fn explorer_multi_selection_invariants_and_keyboard_guards(cx: &mut TestAppConte
     clear_notices(&root, cx);
     window.simulate_keystrokes("enter");
     draw_frame(&mut window);
-    assert_eq!(root.read_with(cx, |root, _| root.documents.len()), 0);
+    assert_eq!(documents_len(&root, cx), 0);
     poll_notices(&root, cx);
     assert!(
         has_notice(&root, cx, crate::i18n::Message::ExplorerMenuDisabled),
@@ -285,13 +246,7 @@ fn explorer_multi_selection_invariants_and_keyboard_guards(cx: &mut TestAppConte
         .debug_bounds("explorer-row-docs/c.txt")
         .unwrap()
         .center();
-    window.simulate_click(
-        c_bounds,
-        Modifiers {
-            control: true,
-            ..Default::default()
-        },
-    );
+    ctrl_click_at(&mut window, c_bounds);
     draw_frame(&mut window);
     explorer.read_with(cx, |view, _| {
         let selection = view.explorer_multi_selection().unwrap();
@@ -305,13 +260,7 @@ fn explorer_multi_selection_invariants_and_keyboard_guards(cx: &mut TestAppConte
         .debug_bounds("explorer-row-docs/b.txt")
         .unwrap()
         .center();
-    window.simulate_click(
-        b_bounds,
-        Modifiers {
-            control: true,
-            ..Default::default()
-        },
-    );
+    ctrl_click_at(&mut window, b_bounds);
     draw_frame(&mut window);
     explorer.read_with(cx, |view, _| {
         assert!(view.explorer_multi_selection().unwrap().is_empty());
@@ -324,24 +273,12 @@ fn explorer_multi_selection_invariants_and_keyboard_guards(cx: &mut TestAppConte
         .unwrap()
         .center();
     window.simulate_click(a_bounds, Modifiers::default());
-    window.simulate_click(
-        a_bounds,
-        Modifiers {
-            control: true,
-            ..Default::default()
-        },
-    );
+    ctrl_click_at(&mut window, a_bounds);
     let b_bounds = window
         .debug_bounds("explorer-row-docs/b.txt")
         .unwrap()
         .center();
-    window.simulate_click(
-        b_bounds,
-        Modifiers {
-            control: true,
-            ..Default::default()
-        },
-    );
+    ctrl_click_at(&mut window, b_bounds);
     draw_frame(&mut window);
     open_row_menu(&mut window, "explorer-row-docs/a.txt");
     explorer.read_with(cx, |view, _| {
@@ -368,13 +305,9 @@ fn explorer_busy_keyboard_actions_notify_and_do_nothing(cx: &mut TestAppContext)
     use crate::app_shell::app_root::task_service::TaskId;
 
     let temp = tempfile::tempdir().unwrap();
-    let project_root = temp.path().join("project");
-    std::fs::create_dir_all(&project_root).unwrap();
+    let project_root = temp_project_dir(&temp, "project");
     std::fs::write(project_root.join("a.txt"), "a\n").unwrap();
-    let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, &project_root);
-    let explorer = open_explorer(&root, &mut window, cx);
-    wait_explorer(&mut window);
+    let (root, mut window, explorer) = explorer_fixture(cx, &project_root);
     click_visible(&mut window, "explorer-row-a.txt");
     // 先恢复焦点再验证快捷键阻断。
     let focus = explorer.read_with(cx, |view, _| view.focus_handle.clone().unwrap());
@@ -436,15 +369,10 @@ fn explorer_pruned_multi_selection_syncs_current_row(cx: &mut TestAppContext) {
     std::fs::write(docs.join("a.txt"), "a\n").unwrap();
     std::fs::write(docs.join("b.txt"), "b\n").unwrap();
     std::fs::write(project_root.join("other.txt"), "other\n").unwrap();
-    let canonical =
-        |path: std::path::PathBuf| CanonicalPath::new(dunce::canonicalize(path).unwrap()).unwrap();
     let docs_path = canonical(docs.clone());
     let a = canonical(docs.join("a.txt"));
     let other = canonical(project_root.join("other.txt"));
-    let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, &project_root);
-    let explorer = open_explorer(&root, &mut window, cx);
-    wait_explorer(&mut window);
+    let (_root, mut window, explorer) = explorer_fixture(cx, &project_root);
     click_visible(&mut window, "explorer-row-docs");
     wait_explorer(&mut window);
 
@@ -453,24 +381,12 @@ fn explorer_pruned_multi_selection_syncs_current_row(cx: &mut TestAppContext) {
         .debug_bounds("explorer-row-docs/a.txt")
         .unwrap()
         .center();
-    window.simulate_click(
-        a_bounds,
-        Modifiers {
-            control: true,
-            ..Default::default()
-        },
-    );
+    ctrl_click_at(&mut window, a_bounds);
     let other_bounds = window
         .debug_bounds("explorer-row-other.txt")
         .unwrap()
         .center();
-    window.simulate_click(
-        other_bounds,
-        Modifiers {
-            control: true,
-            ..Default::default()
-        },
-    );
+    ctrl_click_at(&mut window, other_bounds);
     open_row_menu(&mut window, "explorer-row-docs/a.txt");
     window.simulate_keystrokes("escape");
     draw_frame(&mut window);
@@ -534,30 +450,15 @@ fn explorer_inline_create_in_subdirectory_clears_multi_selection_and_selects_dir
     std::fs::create_dir_all(&sub).unwrap();
     std::fs::write(project_root.join("a.txt"), "a\n").unwrap();
     std::fs::write(project_root.join("b.txt"), "b\n").unwrap();
-    let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, &project_root);
-    let explorer = open_explorer(&root, &mut window, cx);
-    wait_explorer(&mut window);
+    let (_root, mut window, explorer) = explorer_fixture(cx, &project_root);
 
     click_visible(&mut window, "explorer-row-a.txt");
     draw_frame(&mut window);
     let a_bounds = window.debug_bounds("explorer-row-a.txt").unwrap().center();
-    window.simulate_click(
-        a_bounds,
-        Modifiers {
-            control: true,
-            ..Default::default()
-        },
-    );
+    ctrl_click_at(&mut window, a_bounds);
     draw_frame(&mut window);
     let b_bounds = window.debug_bounds("explorer-row-b.txt").unwrap().center();
-    window.simulate_click(
-        b_bounds,
-        Modifiers {
-            control: true,
-            ..Default::default()
-        },
-    );
+    ctrl_click_at(&mut window, b_bounds);
     draw_frame(&mut window);
     explorer.read_with(cx, |view, _| {
         assert_eq!(view.explorer_multi_selection().unwrap().len(), 2);

@@ -216,8 +216,7 @@ fn write_recovered_snapshot(
 #[gpui::test]
 fn outside_document_restart_requires_authorization(cx: &mut TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
-    let project_root = temp.path().join("project");
-    std::fs::create_dir(&project_root).unwrap();
+    let project_root = temp_project_dir(&temp, "project");
     let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
     let document =
         slterm_document::DocumentId::from_str("018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0e2a").unwrap();
@@ -225,22 +224,7 @@ fn outside_document_restart_requires_authorization(cx: &mut TestAppContext) {
         CanonicalPath::new(temp.path().join("outside.txt")).unwrap(),
         None,
     );
-    let mut projects = slterm_workspace::ProjectRegistry::new();
-    projects
-        .add_project(
-            project_id(PROJECT_A),
-            CanonicalPath::new(dunce::canonicalize(&project_root).unwrap()).unwrap(),
-        )
-        .unwrap();
-    let layout = ProjectSnapshot::restore(projects, Vec::new())
-        .unwrap()
-        .with_opened_document(project_id(PROJECT_A), group_id(GROUP_A), document, location)
-        .unwrap()
-        .0;
-    WorkspaceDatabase::open(&paths)
-        .unwrap()
-        .save_project_snapshot(&layout)
-        .unwrap();
+    persist_single_document_snapshot(&paths, &project_root, document, location);
 
     let (root, mut window, _) = open_persisted_root(cx, &paths);
     draw_frame(&mut window);
@@ -271,8 +255,7 @@ fn outside_document_restart_requires_authorization(cx: &mut TestAppContext) {
 #[gpui::test]
 fn paged_document_restart_has_explicit_placeholder(cx: &mut TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
-    let project_root = temp.path().join("project");
-    std::fs::create_dir(&project_root).unwrap();
+    let project_root = temp_project_dir(&temp, "project");
     let file = project_root.join("large.txt");
     std::fs::write(
         &file,
@@ -282,26 +265,8 @@ fn paged_document_restart_has_explicit_placeholder(cx: &mut TestAppContext) {
     let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
     let document =
         slterm_document::DocumentId::from_str("018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0e2a").unwrap();
-    let location = slterm_path::ResolvedPath::new(
-        CanonicalPath::new(dunce::canonicalize(&file).unwrap()).unwrap(),
-        Some(crate::atomic_file::file_identity(&std::fs::File::open(&file).unwrap()).unwrap()),
-    );
-    let mut projects = slterm_workspace::ProjectRegistry::new();
-    projects
-        .add_project(
-            project_id(PROJECT_A),
-            CanonicalPath::new(dunce::canonicalize(&project_root).unwrap()).unwrap(),
-        )
-        .unwrap();
-    let layout = ProjectSnapshot::restore(projects, Vec::new())
-        .unwrap()
-        .with_opened_document(project_id(PROJECT_A), group_id(GROUP_A), document, location)
-        .unwrap()
-        .0;
-    WorkspaceDatabase::open(&paths)
-        .unwrap()
-        .save_project_snapshot(&layout)
-        .unwrap();
+    let location = resolved_file(&file);
+    persist_single_document_snapshot(&paths, &project_root, document, location);
 
     let (root, mut window, _) = open_persisted_root(cx, &paths);
     draw_frame(&mut window);
@@ -309,10 +274,7 @@ fn paged_document_restart_has_explicit_placeholder(cx: &mut TestAppContext) {
     assert!(root.read_with(cx, |root, _| {
         root.documents.session(document).unwrap().paged().is_some()
     }));
-    assert_eq!(
-        root.read_with(cx, |root, cx| root.panel_count(project_id(PROJECT_A), cx)),
-        1
-    );
+    assert_eq!(panel_count(&root, cx, PROJECT_A), 1);
     assert!(window.debug_bounds("document-recovery-paged").is_some());
 
     // 从文件树重新打开同一文件：占位必须被真实分页视图替换，而不是只还焦。
@@ -337,8 +299,7 @@ fn paged_document_restart_has_explicit_placeholder(cx: &mut TestAppContext) {
 #[gpui::test]
 fn missing_clean_document_restores_unavailable_placeholder(cx: &mut TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
-    let project_root = temp.path().join("project");
-    std::fs::create_dir(&project_root).unwrap();
+    let project_root = temp_project_dir(&temp, "project");
     let file = project_root.join("gone.txt");
     std::fs::write(
         &file, "disk
@@ -348,33 +309,15 @@ fn missing_clean_document_restores_unavailable_placeholder(cx: &mut TestAppConte
     let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
     let document =
         slterm_document::DocumentId::from_str("018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0e2a").unwrap();
-    let location = slterm_path::ResolvedPath::new(
-        CanonicalPath::new(dunce::canonicalize(&file).unwrap()).unwrap(),
-        Some(crate::atomic_file::file_identity(&std::fs::File::open(&file).unwrap()).unwrap()),
-    );
-    let mut projects = slterm_workspace::ProjectRegistry::new();
-    projects
-        .add_project(
-            project_id(PROJECT_A),
-            CanonicalPath::new(dunce::canonicalize(&project_root).unwrap()).unwrap(),
-        )
-        .unwrap();
-    let layout = ProjectSnapshot::restore(projects, Vec::new())
-        .unwrap()
-        .with_opened_document(project_id(PROJECT_A), group_id(GROUP_A), document, location)
-        .unwrap()
-        .0;
-    WorkspaceDatabase::open(&paths)
-        .unwrap()
-        .save_project_snapshot(&layout)
-        .unwrap();
+    let location = resolved_file(&file);
+    persist_single_document_snapshot(&paths, &project_root, document, location);
     std::fs::remove_file(&file).unwrap();
 
     let (root, mut window, _) = open_persisted_root(cx, &paths);
     draw_frame(&mut window);
 
     assert_eq!(
-        root.read_with(cx, |root, cx| root.panel_count(project_id(PROJECT_A), cx)),
+        panel_count(&root, cx, PROJECT_A),
         1,
         "缺失的干净 Document 仍必须保留面板"
     );
@@ -389,17 +332,13 @@ fn missing_clean_document_restores_unavailable_placeholder(cx: &mut TestAppConte
 #[gpui::test]
 fn startup_reconciles_layout_before_snapshot(cx: &mut TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
-    let project_root = temp.path().join("project");
-    std::fs::create_dir(&project_root).unwrap();
+    let project_root = temp_project_dir(&temp, "project");
     let file = project_root.join("file.txt");
     std::fs::write(&file, "disk\n").unwrap();
     let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
     let document =
         slterm_document::DocumentId::from_str("018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0e2a").unwrap();
-    let location = slterm_path::ResolvedPath::new(
-        CanonicalPath::new(dunce::canonicalize(&file).unwrap()).unwrap(),
-        Some(crate::atomic_file::file_identity(&std::fs::File::open(&file).unwrap()).unwrap()),
-    );
+    let location = resolved_file(&file);
     let saved = slterm_document::TextStateId::from_uuid(uuid::Uuid::now_v7()).unwrap();
     let current = slterm_document::TextStateId::from_uuid(uuid::Uuid::now_v7()).unwrap();
     let mut documents = slterm_document::DocumentRegistry::new();
@@ -435,22 +374,7 @@ fn startup_reconciles_layout_before_snapshot(cx: &mut TestAppContext) {
     crate::persistence::document_snapshot::store::DocumentSnapshotStore::new(&paths)
         .write(&snapshot, &BTreeSet::from([document]))
         .unwrap();
-    let mut projects = slterm_workspace::ProjectRegistry::new();
-    projects
-        .add_project(
-            project_id(PROJECT_A),
-            CanonicalPath::new(dunce::canonicalize(&project_root).unwrap()).unwrap(),
-        )
-        .unwrap();
-    let layout = ProjectSnapshot::restore(projects, Vec::new())
-        .unwrap()
-        .with_opened_document(project_id(PROJECT_A), group_id(GROUP_A), document, location)
-        .unwrap()
-        .0;
-    WorkspaceDatabase::open(&paths)
-        .unwrap()
-        .save_project_snapshot(&layout)
-        .unwrap();
+    let layout = persist_single_document_snapshot(&paths, &project_root, document, location);
 
     let (root, mut window, _) = open_persisted_root(cx, &paths);
     draw_frame(&mut window);
@@ -466,29 +390,19 @@ fn startup_reconciles_layout_before_snapshot(cx: &mut TestAppContext) {
     root_update(&mut window, &root, |root, window, cx| {
         root.restore_project_panels(project_id(PROJECT_A), window, cx);
     });
-    assert_eq!(
-        root.read_with(cx, |root, cx| root.panel_count(project_id(PROJECT_A), cx)),
-        1
-    );
+    assert_eq!(panel_count(&root, cx, PROJECT_A), 1);
     assert_eq!(editor_text(&root, cx, PROJECT_A, document), "draft\n");
 }
 
 #[gpui::test]
 fn replaced_clean_document_has_placeholder_beside_new_document(cx: &mut TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
-    let project_root = temp.path().join("project");
-    std::fs::create_dir(&project_root).unwrap();
+    let project_root = temp_project_dir(&temp, "project");
     let file = project_root.join("file.txt");
     std::fs::write(&file, "old clean").unwrap();
-    let old_location = slterm_path::ResolvedPath::new(
-        CanonicalPath::new(dunce::canonicalize(&file).unwrap()).unwrap(),
-        Some(crate::atomic_file::file_identity(&std::fs::File::open(&file).unwrap()).unwrap()),
-    );
+    let old_location = resolved_file(&file);
     crate::atomic_file::write(&file, b"new clean").unwrap();
-    let new_location = slterm_path::ResolvedPath::new(
-        CanonicalPath::new(dunce::canonicalize(&file).unwrap()).unwrap(),
-        Some(crate::atomic_file::file_identity(&std::fs::File::open(&file).unwrap()).unwrap()),
-    );
+    let new_location = resolved_file(&file);
     let old =
         slterm_document::DocumentId::from_str("018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0e2a").unwrap();
     let new =
@@ -519,10 +433,7 @@ fn replaced_clean_document_has_placeholder_beside_new_document(cx: &mut TestAppC
 
     assert!(root.read_with(cx, |root, _| root.documents.session(old).is_none()));
     assert_eq!(editor_text(&root, cx, PROJECT_A, new), "new clean");
-    assert_eq!(
-        root.read_with(cx, |root, cx| root.panel_count(project_id(PROJECT_A), cx)),
-        2
-    );
+    assert_eq!(panel_count(&root, cx, PROJECT_A), 2);
     window.update(|_window, cx| {
         root.update(cx, |root, cx| {
             let candidate = root
@@ -545,29 +456,19 @@ fn replaced_clean_document_has_placeholder_beside_new_document(cx: &mut TestAppC
         });
     });
     window.run_until_parked();
-    assert_eq!(
-        root.read_with(cx, |root, cx| root.panel_count(project_id(PROJECT_A), cx)),
-        0
-    );
+    assert_eq!(panel_count(&root, cx, PROJECT_A), 0);
     assert!(root.read_with(cx, |root, _| root.snapshot().documents().next().is_none()));
 }
 
 #[gpui::test]
 fn binary_new_source_keeps_old_replaced_placeholder(cx: &mut TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
-    let project_root = temp.path().join("project");
-    std::fs::create_dir(&project_root).unwrap();
+    let project_root = temp_project_dir(&temp, "project");
     let file = project_root.join("file.txt");
     std::fs::write(&file, "old clean").unwrap();
-    let old_location = slterm_path::ResolvedPath::new(
-        CanonicalPath::new(dunce::canonicalize(&file).unwrap()).unwrap(),
-        Some(crate::atomic_file::file_identity(&std::fs::File::open(&file).unwrap()).unwrap()),
-    );
+    let old_location = resolved_file(&file);
     crate::atomic_file::write(&file, b"replacement").unwrap();
-    let new_location = slterm_path::ResolvedPath::new(
-        CanonicalPath::new(dunce::canonicalize(&file).unwrap()).unwrap(),
-        Some(crate::atomic_file::file_identity(&std::fs::File::open(&file).unwrap()).unwrap()),
-    );
+    let new_location = resolved_file(&file);
     let old =
         slterm_document::DocumentId::from_str("018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0e2a").unwrap();
     let new =
@@ -599,10 +500,7 @@ fn binary_new_source_keeps_old_replaced_placeholder(cx: &mut TestAppContext) {
     draw_frame(&mut window);
 
     assert_eq!(editor_text(&root, cx, PROJECT_A, new), "new draft");
-    assert_eq!(
-        root.read_with(cx, |root, cx| root.panel_count(project_id(PROJECT_A), cx)),
-        2
-    );
+    assert_eq!(panel_count(&root, cx, PROJECT_A), 2);
     window.update(|_window, cx| {
         root.update(cx, |root, cx| {
             let candidate = root
@@ -631,10 +529,7 @@ fn shared_document_restore_preserves_project_grant_union(cx: &mut TestAppContext
     let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
     let document =
         slterm_document::DocumentId::from_str("018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0e2a").unwrap();
-    let location = slterm_path::ResolvedPath::new(
-        CanonicalPath::new(dunce::canonicalize(&file).unwrap()).unwrap(),
-        Some(crate::atomic_file::file_identity(&std::fs::File::open(&file).unwrap()).unwrap()),
-    );
+    let location = resolved_file(&file);
     let mut projects = slterm_workspace::ProjectRegistry::new();
     for (project, root) in [(PROJECT_A, &root_a), (PROJECT_B, &root_b)] {
         projects
@@ -731,18 +626,7 @@ line two
             })
             .expect("未知扩展名的文本文件必须进入 Editor")
     });
-    assert_eq!(
-        root.read_with(cx, |root, _| root
-            .documents
-            .session(document)
-            .unwrap()
-            .text()
-            .unwrap()
-            .to_string()),
-        "line one
-line two
-"
-    );
+    assert_eq!(session_text(&root, cx, document), "line one\nline two\n");
 
     root_update(&mut window, &root, |root, window, cx| {
         let request = root
@@ -788,20 +672,7 @@ fn inflight_open_does_not_suspend_existing_source_editing_or_saving(cx: &mut Tes
     let (root, mut window, _) = open_root(cx);
     add_project(&root, &mut window, PROJECT_A, temp.path());
     open_document(&root, &mut window, PROJECT_A, GROUP_A, first_path);
-    let document = root.read_with(cx, |root, _| {
-        root.snapshot
-            .registry()
-            .project(project_id(PROJECT_A))
-            .unwrap()
-            .layout()
-            .view_keys()
-            .into_iter()
-            .find_map(|view| match view {
-                ViewKey::Editor { document_id, .. } => Some(document_id),
-                _ => None,
-            })
-            .unwrap()
-    });
+    let document = first_editor_document(&root, cx, PROJECT_A);
     root_update(&mut window, &root, |root, window, cx| {
         let request = root
             .prepare_document_open(
@@ -816,16 +687,7 @@ fn inflight_open_does_not_suspend_existing_source_editing_or_saving(cx: &mut Tes
 
     window.simulate_input("draft ");
     window.run_until_parked();
-    assert_eq!(
-        root.read_with(cx, |root, _| root
-            .documents
-            .session(document)
-            .unwrap()
-            .text()
-            .unwrap()
-            .to_string()),
-        "draft old"
-    );
+    assert_eq!(session_text(&root, cx, document), "draft old");
     window.simulate_keystrokes("ctrl-s");
     window.run_until_parked();
     assert_eq!(std::fs::read_to_string(&first).unwrap(), "draft old");
@@ -843,7 +705,7 @@ fn source_save_failure_preserves_draft_and_allows_retry(cx: &mut TestAppContext)
     let (root, mut window, _) = open_root(cx);
     add_project(&root, &mut window, PROJECT_A, temp.path());
     open_document(&root, &mut window, PROJECT_A, GROUP_A, file_path);
-    let document = root.read_with(cx, |root, _| root.snapshot().documents().next().unwrap().0);
+    let document = first_document(&root, cx);
     window.simulate_input("draft ");
 
     std::fs::write(&file, "external").unwrap();
@@ -881,20 +743,7 @@ fn save_during_inflight_save_coalesces_the_latest_snapshot(cx: &mut TestAppConte
     let (root, mut window, _) = open_root(cx);
     add_project(&root, &mut window, PROJECT_A, temp.path());
     open_document(&root, &mut window, PROJECT_A, GROUP_A, file_path);
-    let document = root.read_with(cx, |root, _| {
-        root.snapshot
-            .registry()
-            .project(project_id(PROJECT_A))
-            .unwrap()
-            .layout()
-            .view_keys()
-            .into_iter()
-            .find_map(|view| match view {
-                ViewKey::Editor { document_id, .. } => Some(document_id),
-                _ => None,
-            })
-            .unwrap()
-    });
+    let document = first_editor_document(&root, cx, PROJECT_A);
 
     let editor = project_editor(&root, cx, PROJECT_A);
     window.update(|window, cx| {
@@ -923,30 +772,15 @@ fn save_during_inflight_save_coalesces_the_latest_snapshot(cx: &mut TestAppConte
 #[gpui::test]
 fn shared_source_edit_and_save_use_one_document_session(cx: &mut TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
-    let root_a = temp.path().join("a");
-    std::fs::create_dir(&root_a).unwrap();
+    let root_a = temp_project_dir(&temp, "a");
     let file = root_a.join("shared.txt");
     std::fs::write(&file, "old").unwrap();
     let file = CanonicalPath::new(file).unwrap();
-    let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, &root_a);
+    let (root, mut window) = root_with_project(cx, PROJECT_A, &root_a);
     add_project(&root, &mut window, PROJECT_B, temp.path());
     activate_project(&root, &mut window, PROJECT_A);
     open_document(&root, &mut window, PROJECT_A, GROUP_A, file.clone());
-    let document = root.read_with(cx, |root, _| {
-        root.snapshot
-            .registry()
-            .project(project_id(PROJECT_A))
-            .unwrap()
-            .layout()
-            .view_keys()
-            .into_iter()
-            .find_map(|view| match view {
-                ViewKey::Editor { document_id, .. } => Some(document_id),
-                _ => None,
-            })
-            .unwrap()
-    });
+    let document = first_editor_document(&root, cx, PROJECT_A);
     activate_project(&root, &mut window, PROJECT_B);
     open_document(&root, &mut window, PROJECT_B, GROUP_B, file.clone());
     activate_project(&root, &mut window, PROJECT_A);
@@ -957,16 +791,7 @@ fn shared_source_edit_and_save_use_one_document_session(cx: &mut TestAppContext)
 
     assert_eq!(editor_text(&root, cx, PROJECT_A, document), "shared old");
     assert_eq!(editor_text(&root, cx, PROJECT_B, document), "shared old");
-    assert_eq!(
-        root.read_with(cx, |root, _| root
-            .documents
-            .session(document)
-            .unwrap()
-            .text()
-            .unwrap()
-            .to_string()),
-        "shared old"
-    );
+    assert_eq!(session_text(&root, cx, document), "shared old");
     for _ in 0..16 {
         if root.read_with(cx, |root, _| {
             root.documents.session(document).unwrap().text().unwrap() == "old"
@@ -1001,13 +826,11 @@ fn shared_source_edit_and_save_use_one_document_session(cx: &mut TestAppContext)
 #[gpui::test]
 fn editor_language_override_is_per_view_and_inactive_syntax_tracks_edits(cx: &mut TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
-    let root_a = temp.path().join("a");
-    std::fs::create_dir(&root_a).unwrap();
+    let root_a = temp_project_dir(&temp, "a");
     let file = root_a.join("shared.txt");
     std::fs::write(&file, "fn main() {}\n").unwrap();
     let file = CanonicalPath::new(file).unwrap();
-    let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, &root_a);
+    let (root, mut window) = root_with_project(cx, PROJECT_A, &root_a);
     add_project(&root, &mut window, PROJECT_B, temp.path());
     activate_project(&root, &mut window, PROJECT_A);
     open_document(&root, &mut window, PROJECT_A, GROUP_A, file.clone());
@@ -1068,7 +891,7 @@ fn editor_language_override_is_per_view_and_inactive_syntax_tracks_edits(cx: &mu
         (None, LanguageId::PlainText),
         "自动项必须清除手动覆盖"
     );
-    assert_eq!(root.read_with(cx, |root, _| root.documents.len()), 1);
+    assert_eq!(documents_len(&root, cx), 1);
     assert_eq!(
         std::fs::read_to_string(file.as_path()).unwrap(),
         "fn main() {}\n",
@@ -1079,13 +902,11 @@ fn editor_language_override_is_per_view_and_inactive_syntax_tracks_edits(cx: &mu
 #[gpui::test]
 fn editor_html_system_open_does_not_save(cx: &mut TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
-    let project = temp.path().join("project");
-    std::fs::create_dir(&project).unwrap();
+    let project = temp_project_dir(&temp, "project");
     let file = project.join("page.html");
     std::fs::write(&file, "<p>disk</p>").unwrap();
     let file = CanonicalPath::new(file).unwrap();
-    let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, &project);
+    let (root, mut window) = root_with_project(cx, PROJECT_A, &project);
     open_document(&root, &mut window, PROJECT_A, GROUP_A, file.clone());
     let editor = project_editor(&root, cx, PROJECT_A);
     window.simulate_input("draft ");
@@ -1124,8 +945,7 @@ fn editor_html_system_open_does_not_save(cx: &mut TestAppContext) {
 #[gpui::test]
 fn large_file_paged_views_share_a_real_source_across_projects(cx: &mut TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
-    let project_root = temp.path().join("project");
-    std::fs::create_dir(&project_root).unwrap();
+    let project_root = temp_project_dir(&temp, "project");
     let file = project_root.join("large.txt");
     let mut bytes = b"paged-start\n".to_vec();
     bytes.resize(slterm_document::EDITABLE_LIMIT_BYTES as usize + 1, b'x');
@@ -1137,20 +957,7 @@ fn large_file_paged_views_share_a_real_source_across_projects(cx: &mut TestAppCo
 
     open_document(&root, &mut window, PROJECT_A, GROUP_A, file.clone());
 
-    let document = root.read_with(cx, |root, _| {
-        root.snapshot
-            .registry()
-            .project(project_id(PROJECT_A))
-            .unwrap()
-            .layout()
-            .view_keys()
-            .into_iter()
-            .find_map(|view| match view {
-                ViewKey::Editor { document_id, .. } => Some(document_id),
-                _ => None,
-            })
-            .unwrap()
-    });
+    let document = first_editor_document(&root, cx, PROJECT_A);
     assert!(root.read_with(cx, |root, _| {
         root.documents.session(document).unwrap().text().is_none()
     }));
@@ -1236,11 +1043,8 @@ fn document_duplicate_view_focuses_existing(cx: &mut TestAppContext) {
         CanonicalPath::new(source).unwrap(),
     );
 
-    assert_eq!(
-        root.read_with(cx, |root, cx| root.panel_count(project_id(PROJECT_A), cx)),
-        2
-    );
-    assert_eq!(root.read_with(cx, |root, _| root.documents.len()), 1);
+    assert_eq!(panel_count(&root, cx, PROJECT_A), 2);
+    assert_eq!(documents_len(&root, cx), 1);
     let focus = root.read_with(cx, |root, cx| {
         let project = root.projects[&project_id(PROJECT_A)].read(cx);
         let current = project.panels.get(&panel).unwrap();
@@ -1266,8 +1070,7 @@ fn integration_document_global_identity(cx: &mut TestAppContext) {
     let file = root_a.join("shared.txt");
     std::fs::write(&file, "shared body").unwrap();
     let file = CanonicalPath::new(file).unwrap();
-    let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, &root_a);
+    let (root, mut window) = root_with_project(cx, PROJECT_A, &root_a);
     add_project(&root, &mut window, PROJECT_B, &root_b);
 
     root_update(&mut window, &root, |root, window, cx| {
@@ -1275,29 +1078,13 @@ fn integration_document_global_identity(cx: &mut TestAppContext) {
             .unwrap();
     });
     open_document(&root, &mut window, PROJECT_A, GROUP_A, file.clone());
-    let first = root.read_with(cx, |root, _| {
-        root.snapshot()
-            .registry()
-            .project(project_id(PROJECT_A))
-            .unwrap()
-            .layout()
-            .view_keys()
-            .into_iter()
-            .find_map(|view| match view {
-                ViewKey::Editor { document_id, .. } => Some(document_id),
-                _ => None,
-            })
-            .unwrap()
-    });
+    let first = first_editor_document(&root, cx, PROJECT_A);
     assert_eq!(editor_text(&root, cx, PROJECT_A, first), "shared body");
     std::fs::write(file.as_path(), "external replacement").unwrap();
 
     // 同项目重复打开只还焦既有面板，不复制正文或 ViewKey。
     open_document(&root, &mut window, PROJECT_A, GROUP_A, file.clone());
-    assert_eq!(
-        root.read_with(cx, |root, cx| root.panel_count(project_id(PROJECT_A), cx)),
-        1
-    );
+    assert_eq!(panel_count(&root, cx, PROJECT_A), 1);
     let duplicate_focus = root.read_with(cx, |root, cx| {
         root.projects[&project_id(PROJECT_A)]
             .read(cx)
@@ -1324,22 +1111,9 @@ fn integration_document_global_identity(cx: &mut TestAppContext) {
     });
     open_document(&root, &mut window, PROJECT_B, GROUP_B, file);
 
-    let second = root.read_with(cx, |root, _| {
-        root.snapshot()
-            .registry()
-            .project(project_id(PROJECT_B))
-            .unwrap()
-            .layout()
-            .view_keys()
-            .into_iter()
-            .find_map(|view| match view {
-                ViewKey::Editor { document_id, .. } => Some(document_id),
-                _ => None,
-            })
-            .unwrap()
-    });
+    let second = first_editor_document(&root, cx, PROJECT_B);
     assert_eq!(second, first);
-    assert_eq!(root.read_with(cx, |root, _| root.documents.len()), 1);
+    assert_eq!(documents_len(&root, cx), 1);
     assert_eq!(editor_text(&root, cx, PROJECT_B, second), "shared body");
 }
 
@@ -1347,13 +1121,11 @@ fn integration_document_global_identity(cx: &mut TestAppContext) {
 #[gpui::test]
 fn integration_view_identity_reopen(cx: &mut TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
-    let project = temp.path().join("project");
-    std::fs::create_dir(&project).unwrap();
+    let project = temp_project_dir(&temp, "project");
     let file_path = project.join("identity.txt");
     std::fs::write(&file_path, "identity body\n").unwrap();
     let file = CanonicalPath::new(dunce::canonicalize(&file_path).unwrap()).unwrap();
-    let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, &project);
+    let (root, mut window) = root_with_project(cx, PROJECT_A, &project);
     open_document(&root, &mut window, PROJECT_A, GROUP_A, file.clone());
 
     let (first_panel, first_key) = root.read_with(cx, |root, cx| {
@@ -1432,8 +1204,7 @@ fn integration_view_identity_reopen(cx: &mut TestAppContext) {
 #[gpui::test]
 fn editor_view_state_restore(cx: &mut TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
-    let project = temp.path().join("project");
-    std::fs::create_dir(&project).unwrap();
+    let project = temp_project_dir(&temp, "project");
     let file = project.join("scroll.txt");
     std::fs::write(&file, format!("{}\n1\n2\n3\n4\n5\n", "a".repeat(80))).unwrap();
     let file = CanonicalPath::new(dunce::canonicalize(&file).unwrap()).unwrap();
@@ -1553,8 +1324,7 @@ fn editor_view_state_restore(cx: &mut TestAppContext) {
 #[gpui::test]
 fn markdown_panel_restores_persistent_reading_state(cx: &mut TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
-    let project = temp.path().join("project");
-    std::fs::create_dir(&project).unwrap();
+    let project = temp_project_dir(&temp, "project");
     let file = project.join("note.md");
     let source = long_markdown_tail("# One\n\nfirst\n\nsecond\n\n");
     std::fs::write(&file, &source).unwrap();
@@ -1616,8 +1386,7 @@ fn markdown_panel_restores_persistent_reading_state(cx: &mut TestAppContext) {
 #[gpui::test]
 fn editor_wrap_toggle_before_index_ready_persists_safe_origin(cx: &mut TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
-    let project = temp.path().join("project");
-    std::fs::create_dir(&project).unwrap();
+    let project = temp_project_dir(&temp, "project");
     let file = project.join("wrap.txt");
     std::fs::write(&file, "abcdef").unwrap();
     let file = CanonicalPath::new(dunce::canonicalize(&file).unwrap()).unwrap();
@@ -1670,11 +1439,9 @@ fn editor_wrap_toggle_before_index_ready_persists_safe_origin(cx: &mut TestAppCo
 #[gpui::test]
 fn failed_document_open_leaves_no_empty_panel(cx: &mut TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
-    let root_path = temp.path().join("project");
-    std::fs::create_dir(&root_path).unwrap();
+    let root_path = temp_project_dir(&temp, "project");
     let missing = CanonicalPath::new(root_path.join("missing.txt")).unwrap();
-    let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, &root_path);
+    let (root, mut window) = root_with_project(cx, PROJECT_A, &root_path);
     let before = root.read_with(cx, |root, _| root.snapshot().clone());
 
     open_document(&root, &mut window, PROJECT_A, GROUP_A, missing);
@@ -1683,10 +1450,7 @@ fn failed_document_open_leaves_no_empty_panel(cx: &mut TestAppContext) {
         root.read_with(cx, |root, _| root.snapshot().clone()),
         before
     );
-    assert_eq!(
-        root.read_with(cx, |root, cx| root.panel_count(project_id(PROJECT_A), cx)),
-        0
-    );
+    assert_eq!(panel_count(&root, cx, PROJECT_A), 0);
     assert!(root.read_with(cx, |root, _| root.documents.is_empty()));
 }
 
@@ -1708,10 +1472,7 @@ fn invalid_document_target_rolls_back_registered_aggregate(cx: &mut TestAppConte
         root.read_with(cx, |root, _| root.snapshot().clone()),
         before
     );
-    assert_eq!(
-        root.read_with(cx, |root, cx| root.panel_count(project_id(PROJECT_A), cx)),
-        1
-    );
+    assert_eq!(panel_count(&root, cx, PROJECT_A), 1);
     assert!(root.read_with(cx, |root, _| root.documents.is_empty()));
 }
 
@@ -1738,10 +1499,7 @@ fn document_open_completion_is_discarded_when_close_starts(cx: &mut TestAppConte
         root.read_with(cx, |root, _| root.snapshot().clone()),
         before
     );
-    assert_eq!(
-        root.read_with(cx, |root, cx| root.panel_count(project_id(PROJECT_A), cx)),
-        0
-    );
+    assert_eq!(panel_count(&root, cx, PROJECT_A), 0);
     assert!(root.read_with(cx, |root, _| root.documents.is_empty()));
     assert!(root.read_with(cx, |root, _| root.pending_document_opens.is_empty()));
 }
@@ -1749,8 +1507,7 @@ fn document_open_completion_is_discarded_when_close_starts(cx: &mut TestAppConte
 #[gpui::test]
 fn document_registry_follows_shared_project_lifetime(cx: &mut TestAppContext) {
     let (temp, paths) = temp_paths();
-    let project_a = temp.path().join("a");
-    std::fs::create_dir(&project_a).unwrap();
+    let project_a = temp_project_dir(&temp, "a");
     let file = project_a.join("shared.txt");
     std::fs::write(&file, "shared").unwrap();
     let file = CanonicalPath::new(file).unwrap();
@@ -1760,12 +1517,12 @@ fn document_registry_follows_shared_project_lifetime(cx: &mut TestAppContext) {
     add_project(&root, &mut window, PROJECT_B, temp.path());
     open_document(&root, &mut window, PROJECT_B, GROUP_B, file);
     super::close::flush_when_ready(&runtime.client());
-    assert_eq!(root.read_with(cx, |root, _| root.documents.len()), 1);
+    assert_eq!(documents_len(&root, cx), 1);
 
     super::project_close::remove_project(&root, &mut window, PROJECT_A).unwrap();
     window.run_until_parked();
     super::close::flush_when_ready(&runtime.client());
-    assert_eq!(root.read_with(cx, |root, _| root.documents.len()), 1);
+    assert_eq!(documents_len(&root, cx), 1);
     assert!(root.read_with(cx, |root, _| root.project_closes.is_empty()));
 
     super::project_close::remove_project(&root, &mut window, PROJECT_B).unwrap();
@@ -1804,9 +1561,6 @@ fn document_open_completion_respects_snapshot_write_barrier(cx: &mut TestAppCont
         root.read_with(cx, |root, _| root.snapshot().clone()),
         before
     );
-    assert_eq!(
-        root.read_with(cx, |root, cx| root.panel_count(project_id(PROJECT_A), cx)),
-        0
-    );
+    assert_eq!(panel_count(&root, cx, PROJECT_A), 0);
     assert!(root.read_with(cx, |root, _| root.documents.is_empty()));
 }

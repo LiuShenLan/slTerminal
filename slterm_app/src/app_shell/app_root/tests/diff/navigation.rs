@@ -107,7 +107,7 @@ fn diff_bom_matches_decoded_document(cx: &mut TestAppContext) {
     let file =
         CanonicalPath::new(dunce::canonicalize(repository.join("bom.txt")).unwrap()).unwrap();
     super::documents::open_document(&root, &mut window, PROJECT_A, GROUP_A, file);
-    let document = root.read_with(cx, |root, _| root.snapshot().documents().next().unwrap().0);
+    let document = first_document(&root, cx);
     let panel = open_diff(&root, &mut window, document, &binding, "bom.txt");
     draw_frame(&mut window);
     draw_frame(&mut window);
@@ -139,7 +139,7 @@ fn diff_head_failure_still_reveals_requested_worktree_line(cx: &mut TestAppConte
     let file =
         CanonicalPath::new(dunce::canonicalize(repository.join("broken.txt")).unwrap()).unwrap();
     super::documents::open_document(&root, &mut window, PROJECT_A, GROUP_A, file);
-    let document = root.read_with(cx, |root, _| root.snapshot().documents().next().unwrap().0);
+    let document = first_document(&root, cx);
     let panel = open_diff_at(
         &root,
         &mut window,
@@ -165,7 +165,7 @@ fn failed_diff_open_does_not_capture_binding(cx: &mut TestAppContext) {
     let file =
         CanonicalPath::new(dunce::canonicalize(repository.join("first.txt")).unwrap()).unwrap();
     super::documents::open_document(&root, &mut window, PROJECT_A, GROUP_A, file);
-    let document = root.read_with(cx, |root, _| root.snapshot().documents().next().unwrap().0);
+    let document = first_document(&root, cx);
     let rejected = root_update(&mut window, &root, |root, window, cx| {
             root.open_diff(
                 DiffOpenRequest {

@@ -6,7 +6,7 @@ fn diff_hidden_head_refresh_coalesced(cx: &mut TestAppContext) {
     let file =
         CanonicalPath::new(dunce::canonicalize(repository.join("first.txt")).unwrap()).unwrap();
     super::documents::open_document(&root, &mut window, PROJECT_A, GROUP_A, file);
-    let document = root.read_with(cx, |root, _| root.snapshot().documents().next().unwrap().0);
+    let document = first_document(&root, cx);
     let panel = open_diff(&root, &mut window, document, &binding, "first.txt");
     draw_frame(&mut window);
     assert_eq!(
@@ -112,7 +112,7 @@ fn diff_stale_head_completion_preserves_current_refresh(cx: &mut TestAppContext)
     let file =
         CanonicalPath::new(dunce::canonicalize(repository.join("first.txt")).unwrap()).unwrap();
     super::documents::open_document(&root, &mut window, PROJECT_A, GROUP_A, file);
-    let document = root.read_with(cx, |root, _| root.snapshot().documents().next().unwrap().0);
+    let document = first_document(&root, cx);
     let panel = open_diff(&root, &mut window, document, &binding, "first.txt");
     let diff = diff_view(&root, panel, cx);
     draw_frame(&mut window);
@@ -210,7 +210,7 @@ fn diff_close_cancels_refresh_and_releases_ticket(cx: &mut TestAppContext) {
     let file =
         CanonicalPath::new(dunce::canonicalize(repository.join("first.txt")).unwrap()).unwrap();
     super::documents::open_document(&root, &mut window, PROJECT_A, GROUP_A, file);
-    let document = root.read_with(cx, |root, _| root.snapshot().documents().next().unwrap().0);
+    let document = first_document(&root, cx);
     let panel = open_diff(&root, &mut window, document, &binding, "first.txt");
     draw_frame(&mut window);
 
@@ -244,7 +244,7 @@ fn diff_does_not_rebind_after_relocation(cx: &mut TestAppContext) {
     let file =
         CanonicalPath::new(dunce::canonicalize(repository.join("first.txt")).unwrap()).unwrap();
     super::documents::open_document(&root, &mut window, PROJECT_A, GROUP_A, file);
-    let document = root.read_with(cx, |root, _| root.snapshot().documents().next().unwrap().0);
+    let document = first_document(&root, cx);
     let panel = open_diff(&root, &mut window, document, &binding, "first.txt");
     draw_frame(&mut window);
 
@@ -298,7 +298,7 @@ fn diff_open_respects_snapshot_commit_barrier(cx: &mut TestAppContext) {
     let file =
         CanonicalPath::new(dunce::canonicalize(repository.join("first.txt")).unwrap()).unwrap();
     super::documents::open_document(&root, &mut window, PROJECT_A, GROUP_A, file);
-    let document = root.read_with(cx, |root, _| root.snapshot().documents().next().unwrap().0);
+    let document = first_document(&root, cx);
     new_terminal(&root, &mut window, PROJECT_A, GROUP_A, TERMINAL_A);
     super::close::flush_when_ready(&runtime.client());
     let before = root.read_with(cx, |root, _| root.snapshot().clone());

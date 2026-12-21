@@ -2,15 +2,13 @@
 #[gpui::test]
 fn editor_line_ending_and_manual_read_only_are_live(cx: &mut TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
-    let project = temp.path().join("project");
-    std::fs::create_dir(&project).unwrap();
+    let project = temp_project_dir(&temp, "project");
     let file = project.join("metadata.txt");
     std::fs::write(&file, "old").unwrap();
     let file = CanonicalPath::new(dunce::canonicalize(&file).unwrap()).unwrap();
-    let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, &project);
+    let (root, mut window) = root_with_project(cx, PROJECT_A, &project);
     open_document(&root, &mut window, PROJECT_A, GROUP_A, file);
-    let document = root.read_with(cx, |root, _| root.snapshot().documents().next().unwrap().0);
+    let document = first_document(&root, cx);
     let editor = project_editor(&root, cx, PROJECT_A);
     draw_frame(&mut window);
     let entity = editor.entity_id();

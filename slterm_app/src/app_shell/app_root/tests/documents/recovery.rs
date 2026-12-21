@@ -4,8 +4,7 @@
 #[gpui::test]
 fn outside_document_reauthorization_replaces_placeholder(cx: &mut TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
-    let project_root = temp.path().join("project");
-    std::fs::create_dir(&project_root).unwrap();
+    let project_root = temp_project_dir(&temp, "project");
     let outside = temp.path().join("outside.txt");
     std::fs::write(&outside, "disk\n").unwrap();
     let outside = dunce::canonicalize(&outside).unwrap();
@@ -66,8 +65,7 @@ persist_single_document_snapshot(&paths, &project_root, document, location);
 #[gpui::test]
 fn failed_outside_document_reauthorization_keeps_placeholder(cx: &mut TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
-    let project_root = temp.path().join("project");
-    std::fs::create_dir(&project_root).unwrap();
+    let project_root = temp_project_dir(&temp, "project");
     let outside = temp.path().join("outside.txt");
     std::fs::write(&outside, "disk\n").unwrap();
     let outside = dunce::canonicalize(&outside).unwrap();
@@ -174,10 +172,8 @@ fn reopening_revoked_crash_snapshot_reauthorizes_without_duplicate_tab(cx: &mut 
     use std::time::{Duration, Instant};
 
     let temp = tempfile::tempdir().unwrap();
-    let project_root = temp.path().join("project");
-    std::fs::create_dir(&project_root).unwrap();
-    let agent = temp.path().join("agent");
-    std::fs::create_dir(&agent).unwrap();
+    let project_root = temp_project_dir(&temp, "project");
+    let agent = temp_project_dir(&temp, "agent");
     let agent_file = agent.join("notes.txt");
     std::fs::write(&agent_file, "disk
 ").unwrap();
@@ -270,10 +266,8 @@ fn reopening_unavailable_placeholder_reuses_document_and_panel(cx: &mut TestAppC
     use std::time::{Duration, Instant};
 
     let temp = tempfile::tempdir().unwrap();
-    let project_root = temp.path().join("project");
-    std::fs::create_dir(&project_root).unwrap();
-    let agent = temp.path().join("agent");
-    std::fs::create_dir(&agent).unwrap();
+    let project_root = temp_project_dir(&temp, "project");
+    let agent = temp_project_dir(&temp, "agent");
     let agent_file = agent.join("notes.txt");
     let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
     let document =
@@ -408,8 +402,7 @@ let layout = persist_single_document_snapshot(&paths, &project_root, document, l
 #[gpui::test]
 fn startup_recovery_authorizes_builtin_agent_global_files(cx: &mut TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
-    let agent = temp.path().join("agent");
-    std::fs::create_dir(&agent).unwrap();
+    let agent = temp_project_dir(&temp, "agent");
     let agent_file = agent.join("settings.json");
     let document =
         slterm_document::DocumentId::from_str("018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0e2a").unwrap();
@@ -447,8 +440,7 @@ fn startup_recovery_authorizes_builtin_agent_global_files(cx: &mut TestAppContex
 #[gpui::test]
 fn startup_recovery_authorizes_custom_agent_global_files(cx: &mut TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
-    let agent = temp.path().join("custom-agent");
-    std::fs::create_dir(&agent).unwrap();
+    let agent = temp_project_dir(&temp, "custom-agent");
     let agent_file = agent.join("config.toml");
     let document =
         slterm_document::DocumentId::from_str("018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0e2b").unwrap();
@@ -480,8 +472,7 @@ fn application_close_with_unavailable_placeholder_completes_without_decision(
     cx: &mut TestAppContext,
 ) {
     let temp = tempfile::tempdir().unwrap();
-    let project_root = temp.path().join("project");
-    std::fs::create_dir(&project_root).unwrap();
+    let project_root = temp_project_dir(&temp, "project");
     let missing = project_root.join("missing.txt");
     let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
     let document =
@@ -525,8 +516,7 @@ fn reopening_placeholder_focus_failure_keeps_placeholder_and_registry_clean(
     cx: &mut TestAppContext,
 ) {
     let temp = tempfile::tempdir().unwrap();
-    let project_root = temp.path().join("project");
-    std::fs::create_dir(&project_root).unwrap();
+    let project_root = temp_project_dir(&temp, "project");
     let missing = project_root.join("missing.txt");
     let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
     let document =
@@ -555,18 +545,13 @@ persist_single_document_snapshot(&paths, &project_root, document, location);
             .unwrap();
         root.queue_document_open(request, None, window, cx);
     });
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
-    loop {
+    wait_ready("等待占位重开失败回执超时", || {
         draw_frame(&mut window);
-        if !root.read_with(cx, |root, _| {
+            !root.read_with(cx, |root, _| {
             root.tasks
-                .is_registered(super::super::task_service::TaskId::DocumentOpen)
-        }) {
-            break;
-        }
-        assert!(std::time::Instant::now() < deadline, "等待占位重开失败回执超时");
-        std::thread::sleep(std::time::Duration::from_millis(25));
-    }
+            .is_registered(super::super::task_service::TaskId::DocumentOpen)
+            })
+    });
     root.read_with(cx, |root, cx| {
         assert!(
             root.documents.session(document).is_none(),

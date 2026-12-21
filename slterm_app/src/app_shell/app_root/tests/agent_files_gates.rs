@@ -192,8 +192,7 @@ fn agent_files_saving_state_blocks_all_edit_entries_visibly(cx: &mut TestAppCont
 #[gpui::test]
 fn agent_roots_runtime_edit_rejects_unloaded_config_visibly(cx: &mut TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
-    let custom = temp.path().join("custom");
-    std::fs::create_dir(&custom).unwrap();
+    let custom = temp_project_dir(&temp, "custom");
     let entry = custom_root(1, "UnloadedRoot", &custom, false, false);
     let id = entry.id();
     let (root, mut window, _) = open_root(cx);

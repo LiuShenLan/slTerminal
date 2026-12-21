@@ -1328,8 +1328,7 @@ fn backup_restore_dirty_document_block_lists_files(cx: &mut TestAppContext) {
     let persistence = AppRootPersistence::load(&paths, Some(writer.client()));
     let (root, mut window) = open_root_with_windows(cx, persistence, windows);
 
-    let project = temp.path().join("project");
-    std::fs::create_dir_all(&project).unwrap();
+    let project = temp_project_dir(&temp, "project");
     let source = project.join("note.md");
     std::fs::write(&source, "old\n").unwrap();
     add_project(&root, &mut window, PROJECT_A, &project);

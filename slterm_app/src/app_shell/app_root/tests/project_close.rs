@@ -35,8 +35,7 @@ pub(super) fn remove_project(
 fn project_remove_save_revision_mismatch_recollects_with_new_decisions(cx: &mut TestAppContext) {
     let (temp, paths) = temp_paths();
     let (root, mut window, _state, runtime) = load_persistent_root(cx, &paths);
-    let project_dir = temp.path().join("recollect-project");
-    std::fs::create_dir(&project_dir).unwrap();
+    let project_dir = temp_project_dir(&temp, "recollect-project");
     let file = project_dir.join("editor.txt");
     std::fs::write(
         &file, "old
@@ -119,8 +118,7 @@ fn project_remove_commits_intent_before_destroy(cx: &mut TestAppContext) {
     let (root, mut window, state, runtime) = load_persistent_root(cx, &paths);
     add_project(&root, &mut window, PROJECT_A, "D:/work/a");
     let panel_a = new_terminal(&root, &mut window, PROJECT_A, GROUP_A, TERMINAL_A);
-    let project_b = temp.path().join("project-b");
-    std::fs::create_dir(&project_b).unwrap();
+    let project_b = temp_project_dir(&temp, "project-b");
     let file_b = project_b.join("editor.txt");
     std::fs::write(&file_b, "body").unwrap();
     let file_b = CanonicalPath::new(dunce::canonicalize(&file_b).unwrap()).unwrap();
@@ -305,8 +303,7 @@ fn project_cleanup_receipt_delay_cannot_revive_editor_view_state(cx: &mut TestAp
     let (temp, paths) = temp_paths();
     let (root, mut window, _state, runtime) = load_persistent_root(cx, &paths);
     add_project(&root, &mut window, PROJECT_A, "D:/work/a");
-    let project_b = temp.path().join("project-b");
-    std::fs::create_dir(&project_b).unwrap();
+    let project_b = temp_project_dir(&temp, "project-b");
     let file_b = project_b.join("editor.txt");
     std::fs::write(&file_b, "body").unwrap();
     let file_b = CanonicalPath::new(dunce::canonicalize(&file_b).unwrap()).unwrap();
@@ -314,7 +311,7 @@ fn project_cleanup_receipt_delay_cannot_revive_editor_view_state(cx: &mut TestAp
     super::documents::open_document(&root, &mut window, PROJECT_B, GROUP_B, file_b);
     let editor_b = project_editor(&root, cx, PROJECT_B);
     editor_b.update(cx, |editor, _| editor.set_scroll_for_test(2, 3));
-    let document_b = root.read_with(cx, |root, _| root.snapshot().documents().next().unwrap().0);
+    let document_b = first_document(&root, cx);
     let editor_key = ViewKey::Editor {
         project_id: project_id(PROJECT_B),
         document_id: document_b,
@@ -661,8 +658,7 @@ fn project_remove_cleans_in_memory_agent_history_partition(cx: &mut TestAppConte
 #[gpui::test]
 fn project_remove_with_recovery_placeholder_skips_documents_decision(cx: &mut TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
-    let project_root = temp.path().join("project");
-    std::fs::create_dir(&project_root).unwrap();
+    let project_root = temp_project_dir(&temp, "project");
     let missing = project_root.join("missing.txt");
     let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
     let document =

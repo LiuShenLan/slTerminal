@@ -2,8 +2,7 @@
 #[gpui::test]
 fn path_file_identity_deduplicates_document(cx: &mut TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
-    let project_root = temp.path().join("project");
-    std::fs::create_dir(&project_root).unwrap();
+    let project_root = temp_project_dir(&temp, "project");
     let file = project_root.join("file.txt");
     let alias = project_root.join("alias.txt");
     std::fs::write(&file, "shared\n").unwrap();
@@ -45,8 +44,7 @@ fn path_file_identity_deduplicates_document(cx: &mut TestAppContext) {
 #[gpui::test]
 fn disabling_managed_integration_hot_clears_document_read_only(cx: &mut TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
-    let project_root = temp.path().join("project");
-    std::fs::create_dir(&project_root).unwrap();
+    let project_root = temp_project_dir(&temp, "project");
     let file = project_root.join("settings.json");
     std::fs::write(&file, "{}").unwrap();
     let file = CanonicalPath::new(dunce::canonicalize(&file).unwrap()).unwrap();
@@ -90,8 +88,7 @@ fn disabling_managed_integration_hot_clears_document_read_only(cx: &mut TestAppC
 #[gpui::test]
 fn document_open_shows_loading_placeholder(cx: &mut TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
-    let project_root = temp.path().join("placeholder-project");
-    std::fs::create_dir_all(&project_root).unwrap();
+    let project_root = temp_project_dir(&temp, "placeholder-project");
     let file = project_root.join("note.txt");
     std::fs::write(&file, "hello\n").unwrap();
     let file = CanonicalPath::new(dunce::canonicalize(&file).unwrap()).unwrap();
@@ -132,11 +129,7 @@ fn document_open_shows_loading_placeholder(cx: &mut TestAppContext) {
         window.debug_bounds("document-recovery-loading").is_none(),
         "读取完成后占位必须被真实视图替换"
     );
-    assert_eq!(
-        root.read_with(cx, |root, _| root.documents.len()),
-        1,
-        "读取完成后文档必须注册"
-    );
+    assert_eq!(documents_len(&root, cx), 1, "读取完成后文档必须注册");
     root.read_with(cx, |root, cx| {
         assert!(
             root.projects[&project_id(PROJECT_A)]
@@ -153,8 +146,7 @@ fn document_open_shows_loading_placeholder(cx: &mut TestAppContext) {
 #[gpui::test]
 fn document_open_failure_removes_loading_placeholder(cx: &mut TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
-    let project_root = temp.path().join("placeholder-failure");
-    std::fs::create_dir_all(&project_root).unwrap();
+    let project_root = temp_project_dir(&temp, "placeholder-failure");
     let file = project_root.join("gone.txt");
     std::fs::write(&file, "hello\n").unwrap();
     let file = CanonicalPath::new(dunce::canonicalize(&file).unwrap()).unwrap();
@@ -196,11 +188,7 @@ fn document_open_failure_removes_loading_placeholder(cx: &mut TestAppContext) {
         window.debug_bounds("document-recovery-loading").is_none(),
         "读取失败后占位必须移除"
     );
-    assert_eq!(
-        root.read_with(cx, |root, _| root.documents.len()),
-        0,
-        "失败不得留下文档会话"
-    );
+    assert_eq!(documents_len(&root, cx), 0, "失败不得留下文档会话");
     assert!(
         root.read_with(cx, |root, cx| {
             root.projects[&project_id(PROJECT_A)]

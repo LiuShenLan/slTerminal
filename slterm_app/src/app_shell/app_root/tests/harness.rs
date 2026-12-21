@@ -534,3 +534,157 @@ pub(super) fn group_selector(id: &str) -> &'static str {
 pub(super) fn terminal_selector(id: &str) -> &'static str {
     Box::leak(format!("app-root-terminal-{id}").into_boxed_str())
 }
+
+pub(super) fn temp_project_dir(temp: &tempfile::TempDir, name: &str) -> std::path::PathBuf {
+    let path = temp.path().join(name);
+    std::fs::create_dir_all(&path).unwrap();
+    path
+}
+
+pub(super) fn resolved_file(path: impl AsRef<std::path::Path>) -> slterm_path::ResolvedPath {
+    let canonical = canonical(&path);
+    let identity =
+        crate::atomic_file::file_identity(&std::fs::File::open(canonical.as_path()).unwrap())
+            .unwrap();
+    slterm_path::ResolvedPath::new(canonical, Some(identity))
+}
+
+pub(super) fn wait_ready(label: &str, mut ready: impl FnMut() -> bool) {
+    wait_ready_with(
+        label,
+        std::time::Duration::from_secs(8),
+        std::time::Duration::from_millis(25),
+        &mut ready,
+    );
+}
+
+pub(super) fn wait_external_ready(label: &str, mut ready: impl FnMut() -> bool) {
+    wait_ready_with(
+        label,
+        std::time::Duration::from_secs(5),
+        std::time::Duration::from_millis(10),
+        &mut ready,
+    );
+}
+
+fn wait_ready_with(
+    label: &str,
+    timeout: std::time::Duration,
+    poll: std::time::Duration,
+    ready: &mut dyn FnMut() -> bool,
+) {
+    let deadline = std::time::Instant::now() + timeout;
+    while !ready() {
+        assert!(std::time::Instant::now() < deadline, "{label}");
+        std::thread::sleep(poll);
+    }
+}
+
+pub(super) fn panel_count(root: &Entity<AppRoot>, cx: &TestAppContext, project: &str) -> usize {
+    root.read_with(cx, |root, cx| root.panel_count(project_id(project), cx))
+}
+
+pub(super) fn first_editor_document(
+    root: &Entity<AppRoot>,
+    cx: &TestAppContext,
+    project: &str,
+) -> slterm_document::DocumentId {
+    root.read_with(cx, |root, _| {
+        root.snapshot
+            .registry()
+            .project(project_id(project))
+            .unwrap()
+            .layout()
+            .view_keys()
+            .into_iter()
+            .find_map(|view| match view {
+                ViewKey::Editor { document_id, .. } => Some(document_id),
+                _ => None,
+            })
+            .unwrap()
+    })
+}
+
+pub(super) fn start_shell_event_pump(
+    root: &Entity<AppRoot>,
+    window: &mut VisualTestContext,
+) -> std::sync::mpsc::SyncSender<crate::app_shell::SltermShellEvent> {
+    let (sender, receiver) = std::sync::mpsc::sync_channel(64);
+    root_update(window, root, |root, window, cx| {
+        root.start_shell_event_pump(receiver, window.window_handle(), cx);
+    });
+    sender
+}
+
+pub(super) fn wait_ready_then(
+    label: &str,
+    mut ready: impl FnMut() -> bool,
+    mut after: impl FnMut(),
+) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
+    while !ready() {
+        assert!(std::time::Instant::now() < deadline, "{label}");
+        std::thread::sleep(std::time::Duration::from_millis(25));
+        after();
+    }
+}
+
+pub(super) fn ctrl_click_at(window: &mut VisualTestContext, point: gpui::Point<gpui::Pixels>) {
+    window.simulate_click(
+        point,
+        Modifiers {
+            control: true,
+            ..Default::default()
+        },
+    );
+}
+
+pub(super) fn poll_notices(root: &Entity<AppRoot>, cx: &mut TestAppContext) {
+    root.update(cx, |root, cx| root.poll_in_app_notices(cx));
+}
+
+pub(super) fn documents_len(root: &Entity<AppRoot>, cx: &TestAppContext) -> usize {
+    root.read_with(cx, |root, _| root.documents.len())
+}
+
+pub(super) fn first_document(
+    root: &Entity<AppRoot>,
+    cx: &TestAppContext,
+) -> slterm_document::DocumentId {
+    root.read_with(cx, |root, _| root.snapshot().documents().next().unwrap().0)
+}
+
+pub(super) fn session_text(
+    root: &Entity<AppRoot>,
+    cx: &TestAppContext,
+    document: slterm_document::DocumentId,
+) -> String {
+    root.read_with(cx, |root, _| {
+        root.documents
+            .session(document)
+            .unwrap()
+            .text()
+            .unwrap()
+            .to_string()
+    })
+}
+
+pub(super) fn session_is_dirty(
+    root: &Entity<AppRoot>,
+    cx: &TestAppContext,
+    document: slterm_document::DocumentId,
+) -> bool {
+    root.read_with(cx, |root, _| {
+        root.documents.session(document).unwrap().is_dirty()
+    })
+}
+
+pub(super) fn root_with_project(
+    cx: &mut TestAppContext,
+    project: &str,
+    project_root: impl AsRef<std::path::Path>,
+) -> (Entity<AppRoot>, VisualTestContext) {
+    let (root, mut window, _) = open_root(cx);
+    add_project(&root, &mut window, project, project_root);
+    (root, window)
+}

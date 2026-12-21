@@ -125,8 +125,7 @@ fn nav_project_menu_relocation_cancel_keeps_root(cx: &mut TestAppContext) {
     use std::sync::Arc;
 
     let temp = tempfile::tempdir().unwrap();
-    let old = temp.path().join("old");
-    std::fs::create_dir_all(&old).unwrap();
+    let old = temp_project_dir(&temp, "old");
     let windows = Arc::new(FakeWindowsIntegration::default());
     windows.set_folder_target(None);
     let (root, mut window) = open_root_with_windows(cx, AppRootPersistence::empty(None), windows);
@@ -154,8 +153,7 @@ fn nav_history_scan_attributes_sessions_to_projects(cx: &mut TestAppContext) {
     use std::sync::Arc;
 
     let temp = tempfile::tempdir().unwrap();
-    let project_dir = temp.path().join("project");
-    std::fs::create_dir_all(&project_dir).unwrap();
+    let project_dir = temp_project_dir(&temp, "project");
     let home = temp.path().join("home");
     let claude = home.join(".claude").join("projects").join("D--project");
     std::fs::create_dir_all(&claude).unwrap();
@@ -216,8 +214,7 @@ fn nav_history_restore_opens_terminal_with_resume_command(cx: &mut TestAppContex
     use std::sync::Arc;
 
     let temp = tempfile::tempdir().unwrap();
-    let project_dir = temp.path().join("project");
-    std::fs::create_dir_all(&project_dir).unwrap();
+    let project_dir = temp_project_dir(&temp, "project");
     let home = temp.path().join("home");
     let claude = home.join(".claude").join("projects").join("D--project");
     std::fs::create_dir_all(&claude).unwrap();
@@ -448,8 +445,7 @@ pub(super) fn history_delete_fixture(
             ),
         );
     });
-    let project_dir = temp.path().join("project");
-    std::fs::create_dir_all(&project_dir).unwrap();
+    let project_dir = temp_project_dir(&temp, "project");
     let home = temp.path().join("home");
     let claude = home.join(".claude").join("projects").join("D--project");
     std::fs::create_dir_all(&claude).unwrap();
@@ -700,10 +696,8 @@ fn agent_history_groups_by_project_with_unassigned_node(cx: &mut TestAppContext)
     use std::sync::Arc;
 
     let temp = tempfile::tempdir().unwrap();
-    let project_dir = temp.path().join("project");
-    std::fs::create_dir_all(&project_dir).unwrap();
-    let unowned_dir = temp.path().join("unowned");
-    std::fs::create_dir_all(&unowned_dir).unwrap();
+    let project_dir = temp_project_dir(&temp, "project");
+    let unowned_dir = temp_project_dir(&temp, "unowned");
     let home = temp.path().join("home");
     let claude = home.join(".claude").join("projects").join("D--project");
     std::fs::create_dir_all(&claude).unwrap();
@@ -851,8 +845,7 @@ fn agent_history_double_click_restores_row(cx: &mut TestAppContext) {
     use std::sync::Arc;
 
     let temp = tempfile::tempdir().unwrap();
-    let project_dir = temp.path().join("project");
-    std::fs::create_dir_all(&project_dir).unwrap();
+    let project_dir = temp_project_dir(&temp, "project");
     let home = temp.path().join("home");
     let claude = home.join(".claude").join("projects").join("D--project");
     std::fs::create_dir_all(&claude).unwrap();
@@ -997,8 +990,7 @@ fn add_project_command_picks_directory_and_activates_empty_project(cx: &mut Test
     use std::sync::Arc;
 
     let temp = tempfile::tempdir().unwrap();
-    let target = temp.path().join("picked");
-    std::fs::create_dir_all(&target).unwrap();
+    let target = temp_project_dir(&temp, "picked");
     let windows = Arc::new(FakeWindowsIntegration::default());
     windows.set_folder_target(Some(target.clone()));
     let (root, mut window) =
@@ -1042,8 +1034,7 @@ fn add_project_ignores_duplicate_requests_while_in_flight(cx: &mut TestAppContex
     use std::sync::Arc;
 
     let temp = tempfile::tempdir().unwrap();
-    let target = temp.path().join("picked");
-    std::fs::create_dir_all(&target).unwrap();
+    let target = temp_project_dir(&temp, "picked");
     let windows = Arc::new(FakeWindowsIntegration::default());
     windows.set_folder_target(Some(target));
     let (root, mut window) =
@@ -1070,8 +1061,7 @@ fn add_project_ignores_duplicate_requests_while_in_flight(cx: &mut TestAppContex
 #[gpui::test]
 fn nav_inline_rename_commits_on_enter_and_cancels_on_escape(cx: &mut TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
-    let dir = temp.path().join("project");
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = temp_project_dir(&temp, "project");
     let (root, mut window, _) = open_root(cx);
     add_project(&root, &mut window, PROJECT_A, &dir);
     let view = open_nav(&root, &mut window, cx);
@@ -1158,8 +1148,7 @@ fn nav_inline_rename_commits_on_enter_and_cancels_on_escape(cx: &mut TestAppCont
 #[gpui::test]
 fn project_remove_requires_confirmation_with_terminal_count(cx: &mut TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
-    let dir = temp.path().join("project");
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = temp_project_dir(&temp, "project");
     let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
     let (root, mut window, _, runtime) = load_persistent_root(cx, &paths);
     add_project(&root, &mut window, PROJECT_A, &dir);
@@ -1230,8 +1219,7 @@ fn nav_project_menu_shows_root_in_explorer_via_port(cx: &mut TestAppContext) {
     use std::sync::Arc;
 
     let temp = tempfile::tempdir().unwrap();
-    let dir = temp.path().join("project");
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = temp_project_dir(&temp, "project");
     let windows = Arc::new(FakeWindowsIntegration::default());
     let (root, mut window) =
         open_root_with_windows(cx, AppRootPersistence::empty(None), windows.clone());
@@ -1523,8 +1511,7 @@ fn agent_history_attribution_follows_project_rename(cx: &mut TestAppContext) {
     use std::sync::Arc;
 
     let temp = tempfile::tempdir().unwrap();
-    let project_dir = temp.path().join("rename-project");
-    std::fs::create_dir_all(&project_dir).unwrap();
+    let project_dir = temp_project_dir(&temp, "rename-project");
     let home = temp.path().join("home");
     let claude = home.join(".claude").join("projects").join("D--rename");
     std::fs::create_dir_all(&claude).unwrap();
@@ -1588,8 +1575,7 @@ fn agent_history_attribution_follows_project_rename(cx: &mut TestAppContext) {
 #[gpui::test]
 fn agent_history_restore_without_resume_succeeds_on_terminal_creation(cx: &mut TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
-    let project_dir = temp.path().join("no-resume-project");
-    std::fs::create_dir_all(&project_dir).unwrap();
+    let project_dir = temp_project_dir(&temp, "no-resume-project");
     let (root, mut window, _) = open_root(cx);
     add_project(&root, &mut window, PROJECT_A, &project_dir);
     root.update(cx, |root, _| {
@@ -1636,8 +1622,7 @@ fn agent_history_restore_without_resume_succeeds_on_terminal_creation(cx: &mut T
 #[gpui::test]
 fn agent_history_rows_use_two_line_layout_without_status_dot(cx: &mut TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
-    let project_dir = temp.path().join("layout-project");
-    std::fs::create_dir_all(&project_dir).unwrap();
+    let project_dir = temp_project_dir(&temp, "layout-project");
     let (root, mut window, _) = open_root(cx);
     add_project(&root, &mut window, PROJECT_A, &project_dir);
     let _view = open_agent_history(&root, &mut window, cx);
@@ -1788,8 +1773,7 @@ fn nav_history_delete_key_uses_confirmation_and_recycle_bin(cx: &mut TestAppCont
 #[gpui::test]
 fn nav_root_status_recheck_is_runtime_projection(cx: &mut TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
-    let project_dir = temp.path().join("probe-project");
-    std::fs::create_dir_all(&project_dir).unwrap();
+    let project_dir = temp_project_dir(&temp, "probe-project");
     let (root, mut window, _) = open_root(cx);
     add_project(&root, &mut window, PROJECT_A, &project_dir);
     let _view = open_nav(&root, &mut window, cx);

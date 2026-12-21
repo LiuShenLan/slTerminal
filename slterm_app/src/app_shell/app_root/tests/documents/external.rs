@@ -3,15 +3,16 @@ pub(super) fn wait_for_document_watch(
     cx: &TestAppContext,
     source: &std::path::Path,
 ) {
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-    while !root.read_with(cx, |root, _| {
+    wait_external_ready("watcher 未登记源文件", || {
+        if root.read_with(cx, |root, _| {
         root.fs_watch
             .as_ref()
             .is_some_and(|watch| watch.tracks_file(source))
     }) {
-        assert!(std::time::Instant::now() < deadline, "watcher 未登记源文件");
-        std::thread::sleep(std::time::Duration::from_millis(10));
-    }
+            return true;
+        }
+        false
+    });
 }
 
 pub(super) fn wait_for_document_relocation(
@@ -66,8 +67,7 @@ fn editor_external_rename_keeps_view_type(cx: &mut TestAppContext) {
     let source = root_b.join("source.txt");
     let target = root_b.join("renamed.md");
     std::fs::write(&source, "same").unwrap();
-    let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, &root_a);
+    let (root, mut window) = root_with_project(cx, PROJECT_A, &root_a);
     add_project(&root, &mut window, PROJECT_B, &root_b);
     open_document(
         &root,
@@ -89,10 +89,7 @@ fn editor_external_rename_keeps_view_type(cx: &mut TestAppContext) {
         };
         (document, *panel_id, editor.clone(), panel.view_key.clone())
     });
-    let (_sender, receiver) = std::sync::mpsc::sync_channel(64);
-    root_update(&mut window, &root, |root, window, cx| {
-        root.start_shell_event_pump(receiver, window.window_handle(), cx);
-    });
+    let _sender = start_shell_event_pump(&root, &mut window);
     activate_project(&root, &mut window, PROJECT_A);
 
     wait_for_document_watch(&root, cx, &source);
@@ -158,10 +155,7 @@ fn external_rename_then_reopen_focuses_existing_editor(cx: &mut TestAppContext) 
         CanonicalPath::new(&target).unwrap(),
     );
 
-    assert_eq!(
-        root.read_with(cx, |root, cx| root.panel_count(project_id(PROJECT_A), cx)),
-        1
-    );
+    assert_eq!(panel_count(&root, cx, PROJECT_A), 1);
     root.read_with(cx, |root, cx| {
         let panels = &root.projects[&project_id(PROJECT_A)].read(cx).panels;
         let panel = panels.values().next().unwrap();
@@ -179,15 +173,13 @@ fn external_rename_then_reopen_focuses_existing_editor(cx: &mut TestAppContext) 
 #[gpui::test]
 fn paged_external_rename_preserves_view_and_rebinds_page_reader(cx: &mut TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
-    let project = temp.path().join("project");
-    std::fs::create_dir(&project).unwrap();
+    let project = temp_project_dir(&temp, "project");
     let source = project.join("large.txt");
     let target = project.join("renamed.rs");
     let mut bytes = b"paged-start\n".to_vec();
     bytes.resize(slterm_document::EDITABLE_LIMIT_BYTES as usize + 1, b'x');
     std::fs::write(&source, bytes).unwrap();
-    let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, &project);
+    let (root, mut window) = root_with_project(cx, PROJECT_A, &project);
     open_document(
         &root,
         &mut window,
@@ -226,10 +218,7 @@ fn paged_external_rename_preserves_view_and_rebinds_page_reader(cx: &mut TestApp
                 reader_identity,
             )
         });
-    let (_sender, receiver) = std::sync::mpsc::sync_channel(64);
-    root_update(&mut window, &root, |root, window, cx| {
-        root.start_shell_event_pump(receiver, window.window_handle(), cx);
-    });
+    let _sender = start_shell_event_pump(&root, &mut window);
 
     wait_for_document_watch(&root, cx, &source);
     std::fs::rename(&source, &target).unwrap();
@@ -279,7 +268,7 @@ fn paged_external_rename_and_content_change_reload_source_and_reader(cx: &mut Te
         GROUP_A,
         CanonicalPath::new(&source).unwrap(),
     );
-    let document = root.read_with(cx, |root, _| root.snapshot().documents().next().unwrap().0);
+    let document = first_document(&root, cx);
     let old_generation = root.read_with(cx, |root, _| {
         root.documents
             .session(document)
@@ -288,10 +277,7 @@ fn paged_external_rename_and_content_change_reload_source_and_reader(cx: &mut Te
             .unwrap()
             .source_generation()
     });
-    let (_sender, receiver) = std::sync::mpsc::sync_channel(64);
-    root_update(&mut window, &root, |root, window, cx| {
-        root.start_shell_event_pump(receiver, window.window_handle(), cx);
-    });
+    let _sender = start_shell_event_pump(&root, &mut window);
     wait_for_document_watch(&root, cx, &source);
 
     std::fs::rename(&source, &target).unwrap();
@@ -359,10 +345,7 @@ fn open_watched_editor(
             })
             .unwrap()
     });
-    let (_sender, receiver) = std::sync::mpsc::sync_channel(64);
-    root_update(&mut window, &root, |root, window, cx| {
-        root.start_shell_event_pump(receiver, window.window_handle(), cx);
-    });
+    let _sender = start_shell_event_pump(&root, &mut window);
     wait_for_document_watch(&root, cx, &source);
     (temp, root, window, document, editor, source, target)
 }
@@ -532,8 +515,8 @@ fn external_conversion_focus_failure_rolls_back_registry_snapshot_and_panel(
     let mut bytes = b"outside\n".to_vec();
     bytes.resize(slterm_document::EDITABLE_LIMIT_BYTES as usize + 1, b'x');
     std::fs::write(&target, bytes).unwrap();
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-    while !root.read_with(cx, |root, _| {
+    wait_external_ready("未执行外部形态转换", || {
+        if root.read_with(cx, |root, _| {
         root.last_document_relocation_targets.get(&document).is_some_and(|last| {
             last.as_path() == target
                 && !root.tasks.is_registered(
@@ -541,11 +524,12 @@ fn external_conversion_focus_failure_rolls_back_registry_snapshot_and_panel(
                 )
         })
     }) {
+            return true;
+        }
         window.executor().advance_clock(std::time::Duration::from_millis(121));
         window.run_until_parked();
-        assert!(std::time::Instant::now() < deadline, "未执行外部形态转换");
-        std::thread::sleep(std::time::Duration::from_millis(10));
-    }
+        false
+    });
 
     root.read_with(cx, |root, cx| {
         let session = root.documents.session(document).unwrap();
@@ -604,10 +588,7 @@ fn paged_external_rename_shrink_restores_editor_without_changing_panel(cx: &mut 
             })
             .unwrap()
     });
-    let (_sender, receiver) = std::sync::mpsc::sync_channel(64);
-    root_update(&mut window, &root, |root, window, cx| {
-        root.start_shell_event_pump(receiver, window.window_handle(), cx);
-    });
+    let _sender = start_shell_event_pump(&root, &mut window);
     wait_for_document_watch(&root, cx, &source);
 
     std::fs::rename(&source, &target).unwrap();
@@ -650,8 +631,8 @@ fn editor_external_rename_foldback_drops_stale_target_alias(cx: &mut TestAppCont
     std::fs::rename(&source, &target).unwrap();
     wait_for_document_relocation(&root, &mut window, cx, document, &target);
     std::fs::rename(&target, &source).unwrap();
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-    while !root.read_with(cx, |root, _| {
+    wait_external_ready("折返后仍保留旧目标状态", || {
+        if root.read_with(cx, |root, _| {
         !root.pending_document_relocations.contains_key(&document)
             && !root.active_document_relocations.contains_key(&document)
             && root
@@ -662,11 +643,12 @@ fn editor_external_rename_foldback_drops_stale_target_alias(cx: &mut TestAppCont
                 super::super::task_service::TaskId::DocumentExternal(document),
             )
     }) {
+            return true;
+        }
         window.executor().advance_clock(std::time::Duration::from_millis(121));
         window.run_until_parked();
-        assert!(std::time::Instant::now() < deadline, "折返后仍保留旧目标状态");
-        std::thread::sleep(std::time::Duration::from_millis(10));
-    }
+        false
+    });
     assert!(root.read_with(cx, |root, _| {
         !root.document_relocation_aliases.contains_key(&target)
     }));
@@ -815,13 +797,14 @@ fn clean_external_edit_without_rename_reloads_editor(cx: &mut TestAppContext) {
         open_watched_editor(cx, "old");
 
     std::fs::write(&source, "outside").unwrap();
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-    while editor.read_with(cx, |view, _| view.input_text_for_test()) != "outside" {
+    wait_external_ready("普通外部修改未重载 Editor", || {
+        if editor.read_with(cx, |view, _| view.input_text_for_test()) == "outside" {
+            return true;
+        }
         window.executor().advance_clock(std::time::Duration::from_millis(121));
         window.run_until_parked();
-        assert!(std::time::Instant::now() < deadline, "普通外部修改未重载 Editor");
-        std::thread::sleep(std::time::Duration::from_millis(10));
-    }
+        false
+    });
 }
 
 #[gpui::test]
@@ -831,19 +814,20 @@ fn dirty_external_delete_without_rename_preserves_text_and_conflict(cx: &mut Tes
     insert_editor_text(&editor, &mut window, "local ");
 
     std::fs::remove_file(&source).unwrap();
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-    while !root.read_with(cx, |root, _| {
+    wait_external_ready("普通外部删除未建立 Deleted 冲突", || {
+        if root.read_with(cx, |root, _| {
         root.documents
             .session(document)
             .unwrap()
             .external_conflict()
             .is_some_and(|conflict| conflict.kind() == slterm_document::ExternalConflictKind::Deleted)
     }) {
+            return true;
+        }
         window.executor().advance_clock(std::time::Duration::from_millis(121));
         window.run_until_parked();
-        assert!(std::time::Instant::now() < deadline, "普通外部删除未建立 Deleted 冲突");
-        std::thread::sleep(std::time::Duration::from_millis(10));
-    }
+        false
+    });
     assert_eq!(editor.read_with(cx, |view, _| view.input_text_for_test()), "local old");
 }
 
@@ -855,22 +839,23 @@ fn dirty_external_rename_and_edit_preserve_local_text_and_conflict(cx: &mut Test
 
     std::fs::rename(&source, &target).unwrap();
     std::fs::write(&target, "outside").unwrap();
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-    while !root.read_with(cx, |root, _| {
+    wait_external_ready("脏文档未建立共享冲突", || {
+        if root.read_with(cx, |root, _| {
         root.documents
             .session(document)
             .unwrap()
             .external_conflict()
             .is_some()
     }) {
+            return true;
+        }
         window.executor().advance_clock(std::time::Duration::from_millis(121));
         window.run_until_parked();
-        assert!(std::time::Instant::now() < deadline, "脏文档未建立共享冲突");
-        std::thread::sleep(std::time::Duration::from_millis(10));
-    }
+        false
+    });
 
     assert_eq!(editor.read_with(cx, |view, _| view.input_text_for_test()), "local old");
-    assert_eq!(root.read_with(cx, |root, _| root.documents.session(document).unwrap().text().unwrap().to_string()), "local old");
+    assert_eq!(session_text(&root, cx, document), "local old");
     assert_eq!(
         root.read_with(cx, |root, _| {
             root.documents.session(document).unwrap().location().canonical_path().as_path().to_path_buf()
@@ -895,22 +880,20 @@ fn dirty_editor_external_growth_preserves_buffer_and_panel(cx: &mut TestAppConte
     let mut bytes = b"outside\n".to_vec();
     bytes.resize(slterm_document::EDITABLE_LIMIT_BYTES as usize + 1, b'x');
     std::fs::write(&source, bytes).unwrap();
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-    while !root.read_with(cx, |root, _| {
+    wait_external_ready("脏 Editor 超限外部增长未建立冲突", || {
+        if root.read_with(cx, |root, _| {
         root.documents
             .session(document)
             .unwrap()
             .external_conflict()
             .is_some()
     }) {
+            return true;
+        }
         window.executor().advance_clock(std::time::Duration::from_millis(121));
         window.run_until_parked();
-        assert!(
-            std::time::Instant::now() < deadline,
-            "脏 Editor 超限外部增长未建立冲突"
-        );
-        std::thread::sleep(std::time::Duration::from_millis(10));
-    }
+        false
+    });
 
     assert_eq!(
         editor.read_with(cx, |view, _| view.input_text_for_test()),
@@ -950,37 +933,37 @@ fn dirty_external_edit_after_rename_conflict_refreshes_alias(cx: &mut TestAppCon
     insert_editor_text(&editor, &mut window, "local ");
     std::fs::rename(&source, &target).unwrap();
     std::fs::write(&target, "outside").unwrap();
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-    while !root.read_with(cx, |root, _| {
+    wait_external_ready("改名修改未建立冲突", || {
+        if root.read_with(cx, |root, _| {
         root.documents
             .session(document)
             .unwrap()
             .external_conflict()
             .is_some()
     }) {
+            return true;
+        }
         window.executor().advance_clock(std::time::Duration::from_millis(121));
         window.run_until_parked();
-        assert!(std::time::Instant::now() < deadline, "改名修改未建立冲突");
-        std::thread::sleep(std::time::Duration::from_millis(10));
-    }
+        false
+    });
 
     std::fs::write(&target, "latest").unwrap();
-    while !root.read_with(cx, |root, _| {
-        root.documents
-            .session(document)
-            .unwrap()
-            .external_conflict()
-            .and_then(|conflict| conflict.disk_baseline())
-            .is_some_and(|baseline| baseline.as_ref() == b"latest")
-    }) {
+    wait_external_ready("冲突后的别名修改未刷新磁盘快照", || {
+        if root.read_with(cx, |root, _| {
+            root.documents
+                .session(document)
+                .unwrap()
+                .external_conflict()
+                .and_then(|conflict| conflict.disk_baseline())
+                .is_some_and(|baseline| baseline.as_ref() == b"latest")
+        }) {
+            return true;
+        }
         window.executor().advance_clock(std::time::Duration::from_millis(121));
         window.run_until_parked();
-        assert!(
-            std::time::Instant::now() < deadline,
-            "冲突后的别名修改未刷新磁盘快照"
-        );
-        std::thread::sleep(std::time::Duration::from_millis(10));
-    }
+        false
+    });
     assert_eq!(editor.read_with(cx, |view, _| view.input_text_for_test()), "local old");
     assert!(root.read_with(cx, |root, _| {
         root.documents.session(document).unwrap().location().canonical_path().as_path() == source
@@ -996,13 +979,14 @@ fn external_rename_waits_for_inflight_save_marker(cx: &mut TestAppContext) {
     let save_generation = save.save_generation();
 
     std::fs::rename(&source, &target).unwrap();
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-    while !root.read_with(cx, |root, _| root.pending_document_relocations.contains_key(&document)) {
+    wait_external_ready("保存中改名未进入待处理队列", || {
+        if root.read_with(cx, |root, _| root.pending_document_relocations.contains_key(&document)) {
+            return true;
+        }
         window.executor().advance_clock(std::time::Duration::from_millis(121));
         window.run_until_parked();
-        assert!(std::time::Instant::now() < deadline, "保存中改名未进入待处理队列");
-        std::thread::sleep(std::time::Duration::from_millis(10));
-    }
+        false
+    });
     assert!(root.read_with(cx, |root, _| {
         root.documents.session(document).unwrap().location().canonical_path().as_path() == source
             && !root.tasks.is_registered(super::super::task_service::TaskId::DocumentExternal(document))
@@ -1022,13 +1006,14 @@ fn pending_refresh_after_rename_reads_target_not_old_source(cx: &mut TestAppCont
     let save = root.update(cx, |root, _| root.documents.begin_save(document, 0).unwrap());
     let save_generation = save.save_generation();
     std::fs::rename(&source, &target).unwrap();
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-    while !root.read_with(cx, |root, _| root.pending_document_relocations.contains_key(&document)) {
+    wait_external_ready("保存中改名未进入待处理队列", || {
+        if root.read_with(cx, |root, _| root.pending_document_relocations.contains_key(&document)) {
+            return true;
+        }
         window.executor().advance_clock(std::time::Duration::from_millis(121));
         window.run_until_parked();
-        assert!(std::time::Instant::now() < deadline, "保存中改名未进入待处理队列");
-        std::thread::sleep(std::time::Duration::from_millis(10));
-    }
+        false
+    });
     root.update(cx, |root, _| {
         // 延迟到达的旧位置普通事件与 pending 改名合并后仍必须读取新目标。
         root.pending_document_refreshes.insert(document);
@@ -1057,12 +1042,11 @@ fn external_rename_rechecks_latest_project_grants_before_commit(cx: &mut TestApp
     let source = root_a.join("source.txt");
     let target = root_a.join("renamed.txt");
     std::fs::write(&source, "same").unwrap();
-    let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, &root_a);
+    let (root, mut window) = root_with_project(cx, PROJECT_A, &root_a);
     add_project(&root, &mut window, PROJECT_B, &root_b);
     activate_project(&root, &mut window, PROJECT_A);
     open_document(&root, &mut window, PROJECT_A, GROUP_A, CanonicalPath::new(&source).unwrap());
-    let document = root.read_with(cx, |root, _| root.snapshot().documents().next().unwrap().0);
+    let document = first_document(&root, cx);
     root.update(cx, |root, cx| {
         let location = root
             .documents
@@ -1157,18 +1141,14 @@ fn open_watched_markdown(
     std::path::PathBuf,
 ) {
     let temp = tempfile::tempdir().unwrap();
-    let project = temp.path().join("project");
-    std::fs::create_dir(&project).unwrap();
+    let project = temp_project_dir(&temp, "project");
     let source = project.join("note.md");
     let target = project.join("renamed.md");
     std::fs::write(&source, "old\n").unwrap();
     let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
     let document =
         slterm_document::DocumentId::from_str("018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0e2a").unwrap();
-    let location = slterm_path::ResolvedPath::new(
-        CanonicalPath::new(dunce::canonicalize(&source).unwrap()).unwrap(),
-        Some(crate::atomic_file::file_identity(&std::fs::File::open(&source).unwrap()).unwrap()),
-    );
+    let location = resolved_file(&source);
 persist_single_document_snapshot(&paths, &project, document, location);
 
     let (root, mut window, _) = open_persisted_root(cx, &paths);
@@ -1184,10 +1164,7 @@ persist_single_document_snapshot(&paths, &project, document, location);
             })
             .unwrap()
     });
-    let (_sender, receiver) = std::sync::mpsc::sync_channel(64);
-    root_update(&mut window, &root, |root, window, cx| {
-        root.start_shell_event_pump(receiver, window.window_handle(), cx);
-    });
+    let _sender = start_shell_event_pump(&root, &mut window);
     wait_for_document_watch(&root, cx, &source);
     (temp, root, window, document, view, source, target)
 }
@@ -1220,13 +1197,14 @@ fn markdown_shared_document_autosave(cx: &mut TestAppContext) {
     edit_markdown_draft(&view, &mut window);
     assert_eq!(std::fs::read_to_string(&source).unwrap(), "old\n");
 
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-    while root.read_with(cx, |root, _| root.documents.session(document).unwrap().is_dirty()) {
+    wait_external_ready("Markdown 共享 Document 未自动保存", || {
+        if !(session_is_dirty(&root, cx, document)) {
+            return true;
+        }
         window.executor().advance_clock(std::time::Duration::from_millis(121));
         window.run_until_parked();
-        assert!(std::time::Instant::now() < deadline, "Markdown 共享 Document 未自动保存");
-        std::thread::sleep(std::time::Duration::from_millis(10));
-    }
+        false
+    });
     assert_eq!(std::fs::read_to_string(&source).unwrap(), "local old\n");
 }
 
@@ -1259,25 +1237,26 @@ fn dirty_markdown_external_growth_preserves_draft_and_panel(cx: &mut TestAppCont
             .unwrap()
     });
     edit_markdown_draft(&view, &mut window);
-    assert!(root.read_with(cx, |root, _| root.documents.session(document).unwrap().is_dirty()));
+    assert!(session_is_dirty(&root, cx, document));
 
     std::fs::rename(&source, &target).unwrap();
     let mut bytes = b"outside\n".to_vec();
     bytes.resize(slterm_document::EDITABLE_LIMIT_BYTES as usize + 1, b'x');
     std::fs::write(&target, bytes).unwrap();
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-    while !root.read_with(cx, |root, _| {
+    wait_external_ready("Markdown 脏草稿未建立共享冲突", || {
+        if root.read_with(cx, |root, _| {
         root.documents
             .session(document)
             .unwrap()
             .external_conflict()
             .is_some()
     }) {
+            return true;
+        }
         window.executor().advance_clock(std::time::Duration::from_millis(121));
         window.run_until_parked();
-        assert!(std::time::Instant::now() < deadline, "Markdown 脏草稿未建立共享冲突");
-        std::thread::sleep(std::time::Duration::from_millis(10));
-    }
+        false
+    });
 
     assert_eq!(
         view.read_with(cx, |view, cx| view.input_text_for_test(cx)),
@@ -1387,7 +1366,7 @@ fn markdown_shared_save_defers_external_relocation_without_losing_text(
         view.read_with(cx, |view, cx| view.input_text_for_test(cx)),
         "local old\n"
     );
-    assert!(root.read_with(cx, |root, _| root.documents.session(document).unwrap().is_dirty()));
+    assert!(session_is_dirty(&root, cx, document));
 }
 
 #[gpui::test]
@@ -1407,8 +1386,7 @@ fn junction_document_external_refresh_and_rename_keep_link_origin(cx: &mut TestA
         .status()
         .unwrap();
     assert!(status.success(), "Windows 必须能创建临时目录 junction");
-    let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, &project_path);
+    let (root, mut window) = root_with_project(cx, PROJECT_A, &project_path);
     let lexical = CanonicalPath::new(project_path.join("linked/note.txt")).unwrap();
     open_document(&root, &mut window, PROJECT_A, GROUP_A, lexical);
     let (document, editor) = root.read_with(cx, |root, cx| {
@@ -1430,10 +1408,7 @@ fn junction_document_external_refresh_and_rename_keep_link_origin(cx: &mut TestA
         assert!(location.lexical_path().is_some());
     });
     let canonical_source = dunce::canonicalize(&outside_file).unwrap();
-    let (_sender, receiver) = std::sync::mpsc::sync_channel(64);
-    root_update(&mut window, &root, |root, window, cx| {
-        root.start_shell_event_pump(receiver, window.window_handle(), cx);
-    });
+    let _sender = start_shell_event_pump(&root, &mut window);
     wait_for_document_watch(&root, cx, &canonical_source);
 
     std::fs::write(&canonical_source, "new").unwrap();
@@ -1505,8 +1480,7 @@ fn open_watched_git_diff(
     let (temp, repository, binding) = super::gitshow::repository();
     let source = repository.join("first.txt");
     let target = repository.join("renamed.md");
-    let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, &repository);
+    let (root, mut window) = root_with_project(cx, PROJECT_A, &repository);
     open_document(
         &root,
         &mut window,
@@ -1514,14 +1488,11 @@ fn open_watched_git_diff(
         GROUP_A,
         CanonicalPath::new(dunce::canonicalize(&source).unwrap()).unwrap(),
     );
-    let document = root.read_with(cx, |root, _| root.snapshot().documents().next().unwrap().0);
+    let document = first_document(&root, cx);
     let panel = super::diff::open_diff(&root, &mut window, document, &binding, "first.txt");
     let diff = super::diff::diff_view(&root, panel, cx);
     draw_frame(&mut window);
-    let (_sender, receiver) = std::sync::mpsc::sync_channel(64);
-    root_update(&mut window, &root, |root, window, cx| {
-        root.start_shell_event_pump(receiver, window.window_handle(), cx);
-    });
+    let _sender = start_shell_event_pump(&root, &mut window);
     wait_for_document_watch(&root, cx, &source);
     (temp, root, window, document, diff, source, target)
 }
@@ -1600,8 +1571,7 @@ fn diff_external_reload_updates_right_editor_text(cx: &mut TestAppContext) {
 fn diff_conflict_reload_updates_shared_right_text(cx: &mut TestAppContext) {
     let (_temp_repo, repository, binding) = super::gitshow::repository();
     let source = repository.join("first.txt");
-    let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, &repository);
+    let (root, mut window) = root_with_project(cx, PROJECT_A, &repository);
     open_document(
         &root,
         &mut window,
@@ -1609,7 +1579,7 @@ fn diff_conflict_reload_updates_shared_right_text(cx: &mut TestAppContext) {
         GROUP_A,
         CanonicalPath::new(dunce::canonicalize(&source).unwrap()).unwrap(),
     );
-    let document = root.read_with(cx, |root, _| root.snapshot().documents().next().unwrap().0);
+    let document = first_document(&root, cx);
     let panel = super::diff::open_diff(&root, &mut window, document, &binding, "first.txt");
     let diff = super::diff::diff_view(&root, panel, cx);
     draw_frame(&mut window);
@@ -1622,22 +1592,17 @@ fn diff_conflict_reload_updates_shared_right_text(cx: &mut TestAppContext) {
     draw_frame(&mut window);
     assert!(root.read_with(cx, |root, _| root.save_conflict.is_some()));
         root_update(&mut window, &root, |root, window, cx| root.reload_conflicted_document(window, cx));
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
-    loop {
+    wait_ready("等待冲突重载超时", || {
         draw_frame(&mut window);
-        if root.read_with(cx, |root, _| {
+            root.read_with(cx, |root, _| {
             root.documents.session(document).is_some_and(|session| {
-                session
-                    .text()
-                    .is_some_and(|text| text.chars().eq("outside\n".chars()))
-                    && session.external_conflict().is_none()
+            session
+            .text()
+            .is_some_and(|text| text.chars().eq("outside\n".chars()))
+            && session.external_conflict().is_none()
             })
-        }) {
-            break;
-        }
-        assert!(std::time::Instant::now() < deadline, "等待冲突重载超时");
-        std::thread::sleep(std::time::Duration::from_millis(25));
-    }
+            })
+    });
     root.read_with(cx, |root, app| {
         assert_eq!(
             root.documents
@@ -1729,26 +1694,20 @@ fn diff_external_growth_converts_right_side_to_paged(cx: &mut TestAppContext) {
     let mut bytes = b"outside paged\n".to_vec();
     bytes.resize(slterm_document::EDITABLE_LIMIT_BYTES as usize + 1, b'x');
     std::fs::write(&source, bytes).unwrap();
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-    loop {
+    wait_external_ready("外部增长未生效", || {
         window
             .executor()
             .advance_clock(std::time::Duration::from_millis(121));
         window.run_until_parked();
-        let paged = root.read_with(cx, |root, _| {
+        root.read_with(cx, |root, _| {
             root.documents
                 .session(document)
                 .is_some_and(|session| session.paged().is_some())
                 && !root.tasks.is_registered(
                     super::super::task_service::TaskId::DocumentExternal(document),
                 )
-        });
-        if paged {
-            break;
-        }
-        assert!(std::time::Instant::now() < deadline, "外部增长未生效");
-        std::thread::sleep(std::time::Duration::from_millis(10));
-    }
+        })
+    });
     let current_diff = root.read_with(cx, |root, cx| {
         let panel = root.projects[&project_id(PROJECT_A)]
             .read(cx)
@@ -1775,27 +1734,18 @@ fn external_crlf_reload_updates_editor_status_line_ending(cx: &mut TestAppContex
     let (_temp, root, window, document, editor, source, _target) =
         open_watched_editor(cx, "old\n");
     std::fs::write(&source, "old\r\n").unwrap();
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-    loop {
+    wait_external_ready("外部 CRLF 重载未到达 Session", || {
         window
             .executor()
             .advance_clock(std::time::Duration::from_millis(121));
         window.run_until_parked();
-        let ready = root.read_with(cx, |root, _| {
+        root.read_with(cx, |root, _| {
             root.documents.session(document).is_some_and(|session| {
                 session.encoding().line_ending == slterm_document::LineEnding::Crlf
                     && !session.is_dirty()
             })
-        });
-        if ready {
-            break;
-        }
-        assert!(
-            std::time::Instant::now() < deadline,
-            "外部 CRLF 重载未到达 Session"
-        );
-        std::thread::sleep(std::time::Duration::from_millis(10));
-    }
+        })
+    });
     assert_eq!(
         editor.read_with(cx, |view, _| view.metadata_for_test()).3.line_ending,
         slterm_document::LineEnding::Crlf

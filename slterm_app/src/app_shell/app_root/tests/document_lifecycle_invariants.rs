@@ -21,8 +21,7 @@ struct EditorFixture {
 
 fn editor_fixture(cx: &mut TestAppContext, with_writer: bool) -> EditorFixture {
     let temp = tempfile::tempdir().unwrap();
-    let project = temp.path().join("project");
-    std::fs::create_dir(&project).unwrap();
+    let project = temp_project_dir(&temp, "project");
     let file = project.join("note.txt");
     std::fs::write(&file, "old\n").unwrap();
     let file = CanonicalPath::new(dunce::canonicalize(&file).unwrap()).unwrap();
@@ -73,6 +72,21 @@ impl EditorFixture {
         let editor = self.editor.clone();
         replace_editor_range(&editor, &mut self.window, Some(0..0), text);
     }
+
+    fn view(&self) -> ViewKey {
+        ViewKey::Editor {
+            project_id: project_id(PROJECT_A),
+            document_id: self.document,
+        }
+    }
+
+    fn close(&mut self, decisions: BTreeMap<slterm_document::DocumentId, CloseDecision>) {
+        let view = self.view();
+        entity_update(&mut self.window, &self.root, |root, window, cx| {
+            root.close_view_from_request(view, decisions, false, window, cx)
+                .unwrap();
+        });
+    }
 }
 
 fn cleanup_fixture(fixture: EditorFixture, cx: &mut TestAppContext) {
@@ -114,8 +128,7 @@ fn snapshot_path(paths: &AppPaths, document: slterm_document::DocumentId) -> std
 #[gpui::test]
 fn conflict_reload_deletes_crashed_draft_snapshot(cx: &mut TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
-    let project = temp.path().join("project");
-    std::fs::create_dir(&project).unwrap();
+    let project = temp_project_dir(&temp, "project");
     let file = project.join("draft.txt");
     std::fs::write(&file, "old").unwrap();
     let file = CanonicalPath::new(dunce::canonicalize(&file).unwrap()).unwrap();
@@ -254,14 +267,7 @@ fn line_ending_toggle_triggers_idle_autosave(cx: &mut TestAppContext) {
 fn line_ending_toggle_invalidates_open_close_decision(cx: &mut TestAppContext) {
     let mut fixture = editor_fixture(cx, false);
     fixture.edit("draft ");
-    let view = ViewKey::Editor {
-        project_id: project_id(PROJECT_A),
-        document_id: fixture.document,
-    };
-    entity_update(&mut fixture.window, &fixture.root, |root, window, cx| {
-        root.close_view_from_request(view.clone(), BTreeMap::new(), false, window, cx)
-            .unwrap();
-    });
+    fixture.close(BTreeMap::new());
     assert!(
         fixture
             .root
@@ -295,20 +301,7 @@ fn line_ending_toggle_invalidates_open_close_decision(cx: &mut TestAppContext) {
 fn line_ending_toggle_during_close_save_recollects(cx: &mut TestAppContext) {
     let mut fixture = editor_fixture(cx, false);
     fixture.edit("draft ");
-    let view = ViewKey::Editor {
-        project_id: project_id(PROJECT_A),
-        document_id: fixture.document,
-    };
-    entity_update(&mut fixture.window, &fixture.root, |root, window, cx| {
-        root.close_view_from_request(
-            view,
-            BTreeMap::from([(fixture.document, CloseDecision::Save)]),
-            false,
-            window,
-            cx,
-        )
-        .unwrap();
-    });
+    fixture.close(BTreeMap::from([(fixture.document, CloseDecision::Save)]));
     fixture.root.update(cx, |root, cx| {
         root.toggle_document_line_ending(fixture.document, cx)
     });
@@ -336,14 +329,7 @@ fn close_decision_blocks_autosave_until_cancelled(cx: &mut TestAppContext) {
     let mut fixture = editor_fixture(cx, false);
     set_autosave(cx, true);
     fixture.edit("draft ");
-    let view = ViewKey::Editor {
-        project_id: project_id(PROJECT_A),
-        document_id: fixture.document,
-    };
-    entity_update(&mut fixture.window, &fixture.root, |root, window, cx| {
-        root.close_view_from_request(view, BTreeMap::new(), false, window, cx)
-            .unwrap();
-    });
+    fixture.close(BTreeMap::new());
     assert!(
         fixture
             .root
@@ -389,20 +375,7 @@ fn discard_close_intent_blocks_autosave_before_commit(cx: &mut TestAppContext) {
         root.pending_document_relocations
             .insert(fixture.document, fixture.file.clone());
     });
-    let view = ViewKey::Editor {
-        project_id: project_id(PROJECT_A),
-        document_id: fixture.document,
-    };
-    entity_update(&mut fixture.window, &fixture.root, |root, window, cx| {
-        root.close_view_from_request(
-            view,
-            BTreeMap::from([(fixture.document, CloseDecision::Discard)]),
-            false,
-            window,
-            cx,
-        )
-        .unwrap();
-    });
+    fixture.close(BTreeMap::from([(fixture.document, CloseDecision::Discard)]));
     fixture.root.read_with(cx, |root, _| {
         let (batch_id, close) = root.terminal_close_batches.iter().next().unwrap();
         assert_eq!(
@@ -463,10 +436,7 @@ fn stale_decision_for_clean_document_is_filtered(cx: &mut TestAppContext) {
     assert!(!fixture.root.read_with(cx, |root, _| {
         root.documents.session(fixture.document).unwrap().is_dirty()
     }));
-    let view = ViewKey::Editor {
-        project_id: project_id(PROJECT_A),
-        document_id: fixture.document,
-    };
+    let view = fixture.view();
     fixture.root.update(cx, |root, cx| {
         let objects = root
             .collect_document_close_with_autosave(
@@ -487,20 +457,7 @@ fn discard_close_commit_freezes_edits(cx: &mut TestAppContext) {
     fixture.edit("draft ");
     let runtime_client = fixture.runtime.as_ref().unwrap().client();
     flush_when_ready(&runtime_client);
-    let view = ViewKey::Editor {
-        project_id: project_id(PROJECT_A),
-        document_id: fixture.document,
-    };
-    entity_update(&mut fixture.window, &fixture.root, |root, window, cx| {
-        root.close_view_from_request(
-            view,
-            BTreeMap::from([(fixture.document, CloseDecision::Discard)]),
-            false,
-            window,
-            cx,
-        )
-        .unwrap();
-    });
+    fixture.close(BTreeMap::from([(fixture.document, CloseDecision::Discard)]));
     fixture.root.read_with(cx, |root, _| {
         let close = root.terminal_close_batches.values().next().unwrap();
         assert_eq!(
@@ -545,20 +502,7 @@ fn discard_close_commit_rejects_generation_change_after_receipt(cx: &mut TestApp
     fixture.edit("draft ");
     let runtime_client = fixture.runtime.as_ref().unwrap().client();
     flush_when_ready(&runtime_client);
-    let view = ViewKey::Editor {
-        project_id: project_id(PROJECT_A),
-        document_id: fixture.document,
-    };
-    entity_update(&mut fixture.window, &fixture.root, |root, window, cx| {
-        root.close_view_from_request(
-            view,
-            BTreeMap::from([(fixture.document, CloseDecision::Discard)]),
-            false,
-            window,
-            cx,
-        )
-        .unwrap();
-    });
+    fixture.close(BTreeMap::from([(fixture.document, CloseDecision::Discard)]));
     fixture.root.update(cx, |root, _| {
         let revision = root
             .documents
@@ -824,8 +768,7 @@ fn custom_agent_root_change_and_removal_refresh_open_document_read_only(cx: &mut
     let file = custom.join("notes.txt");
     std::fs::write(&file, "notes\n").unwrap();
     let file = CanonicalPath::new(dunce::canonicalize(&file).unwrap()).unwrap();
-    let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, &project_root);
+    let (root, mut window) = root_with_project(cx, PROJECT_A, &project_root);
     let root_id =
         slterm_settings::AgentRootId::from_bytes(*uuid::Uuid::now_v7().as_bytes()).unwrap();
     let original = slterm_settings::AgentRoot::custom(

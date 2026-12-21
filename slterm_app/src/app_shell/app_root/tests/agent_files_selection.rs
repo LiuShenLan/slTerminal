@@ -20,12 +20,9 @@ fn agent_files_filter_prunes_multi_selection_and_syncs_current_row(cx: &mut Test
     std::fs::write(beta_dir.join("b.txt"), "b\n").unwrap();
     let alpha = custom_root(41, "Alpha", &alpha_dir, true, false);
     let beta = custom_root(42, "Beta", &beta_dir, true, false);
-    let canonical =
-        |path: std::path::PathBuf| CanonicalPath::new(dunce::canonicalize(path).unwrap()).unwrap();
     let a = canonical(alpha_dir.join("a.txt"));
     let b = canonical(beta_dir.join("b.txt"));
-    let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, &project_root);
+    let (root, mut window) = root_with_project(cx, PROJECT_A, &project_root);
     root.update(cx, |root, _| {
         root.replace_agent_global_dirs_for_test(Vec::new());
         root.replace_custom_agent_roots_for_test(vec![alpha, beta]);

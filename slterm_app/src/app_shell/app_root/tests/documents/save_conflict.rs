@@ -36,21 +36,32 @@ fn type_local_draft(
     replace_editor_range(&editor, window, Some(0..0), "local ");
 }
 
+fn conflict_fixture(
+    cx: &mut TestAppContext,
+) -> (
+    tempfile::TempDir,
+    CanonicalPath,
+    Entity<AppRoot>,
+    VisualTestContext,
+    slterm_document::DocumentId,
+) {
+    let temp = tempfile::tempdir().unwrap();
+    let project = temp_project_dir(&temp, "project");
+    let file = project.join("draft.txt");
+    std::fs::write(&file, "old").unwrap();
+    let file = canonical(&file);
+    let (root, mut window) = root_with_project(cx, PROJECT_A, &project);
+    open_document(&root, &mut window, PROJECT_A, GROUP_A, file.clone());
+    let document = first_document(&root, cx);
+    type_local_draft(&root, &mut window, cx, PROJECT_A, document);
+    std::fs::write(file.as_path(), "outside").unwrap();
+    (temp, file, root, window, document)
+}
+
 /// 显式保存遇到磁盘变化必须进入唯一冲突决定面；覆盖后正文落盘并清脏。
 #[gpui::test]
 fn explicit_save_conflict_opens_decision_and_overwrite_writes(cx: &mut TestAppContext) {
-    let temp = tempfile::tempdir().unwrap();
-    let project = temp.path().join("project");
-    std::fs::create_dir(&project).unwrap();
-    let file = project.join("draft.txt");
-    std::fs::write(&file, "old").unwrap();
-    let file = CanonicalPath::new(dunce::canonicalize(&file).unwrap()).unwrap();
-    let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, &project);
-    open_document(&root, &mut window, PROJECT_A, GROUP_A, file.clone());
-    let document = root.read_with(cx, |root, _| root.snapshot().documents().next().unwrap().0);
-    type_local_draft(&root, &mut window, cx, PROJECT_A, document);
-    std::fs::write(file.as_path(), "outside").unwrap();
+    let (_temp, file, root, mut window, document) = conflict_fixture(cx);
 
     root_update(&mut window, &root, |root, window, cx| {
         root.save_document_explicit(document, window, cx);
@@ -80,18 +91,7 @@ fn explicit_save_conflict_opens_decision_and_overwrite_writes(cx: &mut TestAppCo
 /// 冲突决定面可创建只读快照；源缓冲继续变化不得改写已捕获内容。
 #[gpui::test]
 fn save_conflict_snapshot_diff_is_immutable(cx: &mut TestAppContext) {
-    let temp = tempfile::tempdir().unwrap();
-    let project = temp.path().join("project");
-    std::fs::create_dir(&project).unwrap();
-    let file = project.join("draft.txt");
-    std::fs::write(&file, "old").unwrap();
-    let file = CanonicalPath::new(dunce::canonicalize(&file).unwrap()).unwrap();
-    let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, &project);
-    open_document(&root, &mut window, PROJECT_A, GROUP_A, file.clone());
-    let document = root.read_with(cx, |root, _| root.snapshot().documents().next().unwrap().0);
-    type_local_draft(&root, &mut window, cx, PROJECT_A, document);
-    std::fs::write(file.as_path(), "outside").unwrap();
+    let (_temp, _file, root, mut window, document) = conflict_fixture(cx);
     root_update(&mut window, &root, |root, window, cx| {
         root.save_document_explicit(document, window, cx);
     });
@@ -153,18 +153,7 @@ fn save_conflict_snapshot_diff_is_immutable(cx: &mut TestAppContext) {
 /// 取消只收合决定面，磁盘与本地草稿都不变。
 #[gpui::test]
 fn save_conflict_cancel_keeps_draft_and_disk(cx: &mut TestAppContext) {
-    let temp = tempfile::tempdir().unwrap();
-    let project = temp.path().join("project");
-    std::fs::create_dir(&project).unwrap();
-    let file = project.join("draft.txt");
-    std::fs::write(&file, "old").unwrap();
-    let file = CanonicalPath::new(dunce::canonicalize(&file).unwrap()).unwrap();
-    let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, &project);
-    open_document(&root, &mut window, PROJECT_A, GROUP_A, file.clone());
-    let document = root.read_with(cx, |root, _| root.snapshot().documents().next().unwrap().0);
-    type_local_draft(&root, &mut window, cx, PROJECT_A, document);
-    std::fs::write(file.as_path(), "outside").unwrap();
+    let (_temp, file, root, mut window, document) = conflict_fixture(cx);
     root_update(&mut window, &root, |root, window, cx| {
         root.save_document_explicit(document, window, cx);
     });
@@ -188,18 +177,7 @@ fn save_conflict_cancel_keeps_draft_and_disk(cx: &mut TestAppContext) {
 /// 「重载磁盘」丢弃本地草稿并广播真实磁盘正文。
 #[gpui::test]
 fn save_conflict_reload_discards_local_draft(cx: &mut TestAppContext) {
-    let temp = tempfile::tempdir().unwrap();
-    let project = temp.path().join("project");
-    std::fs::create_dir(&project).unwrap();
-    let file = project.join("draft.txt");
-    std::fs::write(&file, "old").unwrap();
-    let file = CanonicalPath::new(dunce::canonicalize(&file).unwrap()).unwrap();
-    let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, &project);
-    open_document(&root, &mut window, PROJECT_A, GROUP_A, file.clone());
-    let document = root.read_with(cx, |root, _| root.snapshot().documents().next().unwrap().0);
-    type_local_draft(&root, &mut window, cx, PROJECT_A, document);
-    std::fs::write(file.as_path(), "outside").unwrap();
+    let (_temp, _file, root, mut window, document) = conflict_fixture(cx);
     root_update(&mut window, &root, |root, window, cx| {
         root.save_document_explicit(document, window, cx);
     });
@@ -225,19 +203,17 @@ fn save_conflict_reload_discards_local_draft(cx: &mut TestAppContext) {
 #[gpui::test]
 fn save_as_writes_selected_target_and_rebinds(cx: &mut TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
-    let project = temp.path().join("project");
-    std::fs::create_dir(&project).unwrap();
+    let project = temp_project_dir(&temp, "project");
     let source = project.join("source.txt");
     let target = project.join("copy.txt");
     std::fs::write(&source, "source").unwrap();
     let source = CanonicalPath::new(dunce::canonicalize(&source).unwrap()).unwrap();
-    let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, &project);
+    let (root, mut window) = root_with_project(cx, PROJECT_A, &project);
     let windows = Arc::new(FakeWindowsIntegration::default());
     windows.set_save_target(Some(target.clone()));
     root.update(cx, |root, _| root.replace_windows_for_test(windows));
     open_document(&root, &mut window, PROJECT_A, GROUP_A, source.clone());
-    let document = root.read_with(cx, |root, _| root.snapshot().documents().next().unwrap().0);
+    let document = first_document(&root, cx);
     type_local_draft(&root, &mut window, cx, PROJECT_A, document);
     draw_frame(&mut window);
     let editor = editor_for(&root, cx, PROJECT_A, document);
@@ -269,8 +245,7 @@ fn save_as_outside_root_rebinds_snapshot_and_keeps_exact_runtime_grant(
     cx: &mut TestAppContext,
 ) {
     let temp = tempfile::tempdir().unwrap();
-    let project = temp.path().join("project");
-    std::fs::create_dir(&project).unwrap();
+    let project = temp_project_dir(&temp, "project");
     let source = project.join("source.txt");
     let target = temp.path().join("copy-outside.txt");
     std::fs::write(&source, "source").unwrap();
@@ -280,13 +255,12 @@ fn save_as_outside_root_rebinds_snapshot_and_keeps_exact_runtime_grant(
         .as_path()
         .join("copy-outside.txt");
     let canonical_target = CanonicalPath::new(canonical_target).unwrap();
-    let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, &project);
+    let (root, mut window) = root_with_project(cx, PROJECT_A, &project);
     let windows = Arc::new(FakeWindowsIntegration::default());
     windows.set_save_target(Some(target.clone()));
     root.update(cx, |root, _| root.replace_windows_for_test(windows));
     open_document(&root, &mut window, PROJECT_A, GROUP_A, source.clone());
-    let document = root.read_with(cx, |root, _| root.snapshot().documents().next().unwrap().0);
+    let document = first_document(&root, cx);
     type_local_draft(&root, &mut window, cx, PROJECT_A, document);
 
     root_update(&mut window, &root, |root, window, cx| {
@@ -353,16 +327,14 @@ fn save_as_outside_root_rebinds_snapshot_and_keeps_exact_runtime_grant(
 #[gpui::test]
 fn save_as_rejects_target_owned_by_open_document(cx: &mut TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
-    let project = temp.path().join("project");
-    std::fs::create_dir(&project).unwrap();
+    let project = temp_project_dir(&temp, "project");
     let source = project.join("source.txt");
     let target = project.join("opened.txt");
     std::fs::write(&source, "source").unwrap();
     std::fs::write(&target, "target").unwrap();
     let source = CanonicalPath::new(dunce::canonicalize(&source).unwrap()).unwrap();
     let target = CanonicalPath::new(dunce::canonicalize(&target).unwrap()).unwrap();
-    let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, &project);
+    let (root, mut window) = root_with_project(cx, PROJECT_A, &project);
     let windows = Arc::new(FakeWindowsIntegration::default());
     windows.set_save_target(Some(target.as_path().to_path_buf()));
     root.update(cx, |root, _| root.replace_windows_for_test(windows));
@@ -397,15 +369,13 @@ fn save_conflict_snapshot_has_syntax_and_side_marks(cx: &mut TestAppContext) {
     use crate::app_shell::text_view::{DiffLineKind, GitMarkKind};
 
     let temp = tempfile::tempdir().unwrap();
-    let project = temp.path().join("project");
-    std::fs::create_dir(&project).unwrap();
+    let project = temp_project_dir(&temp, "project");
     let file = project.join("conflict.rs");
     std::fs::write(&file, "fn main() {\n    let value = 1;\n}\n").unwrap();
     let file = CanonicalPath::new(dunce::canonicalize(&file).unwrap()).unwrap();
-    let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, &project);
+    let (root, mut window) = root_with_project(cx, PROJECT_A, &project);
     open_document(&root, &mut window, PROJECT_A, GROUP_A, file.clone());
-    let document = root.read_with(cx, |root, _| root.snapshot().documents().next().unwrap().0);
+    let document = first_document(&root, cx);
     let editor = editor_for(&root, cx, PROJECT_A, document);
     replace_editor_range(&editor, &mut window, Some(28..29), "2");
     std::fs::write(file.as_path(), "fn main() {\n    let value = 3;\n}\n").unwrap();
@@ -465,18 +435,7 @@ fn save_conflict_snapshot_has_syntax_and_side_marks(cx: &mut TestAppContext) {
 /// 决定面默认焦点在安全项（取消）：Enter 必须关闭且不写盘。
 #[gpui::test]
 fn save_conflict_default_focus_cancel_activates_with_enter(cx: &mut TestAppContext) {
-    let temp = tempfile::tempdir().unwrap();
-    let project = temp.path().join("project");
-    std::fs::create_dir(&project).unwrap();
-    let file = project.join("draft.txt");
-    std::fs::write(&file, "old").unwrap();
-    let file = CanonicalPath::new(dunce::canonicalize(&file).unwrap()).unwrap();
-    let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, &project);
-    open_document(&root, &mut window, PROJECT_A, GROUP_A, file.clone());
-    let document = root.read_with(cx, |root, _| root.snapshot().documents().next().unwrap().0);
-    type_local_draft(&root, &mut window, cx, PROJECT_A, document);
-    std::fs::write(file.as_path(), "outside").unwrap();
+    let (_temp, file, root, mut window, document) = conflict_fixture(cx);
     root_update(&mut window, &root, |root, window, cx| {
         root.save_document_explicit(document, window, cx);
     });
@@ -530,14 +489,13 @@ fn save_as_into_agent_root_audits_success_without_content(cx: &mut TestAppContex
     std::fs::write(&source, "source").unwrap();
     let source = CanonicalPath::new(dunce::canonicalize(&source).unwrap()).unwrap();
     let target = agent.join("out.txt");
-    let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, &project);
+    let (root, mut window) = root_with_project(cx, PROJECT_A, &project);
     configure_agent_root_for_save_as(&root, cx, &agent);
     let windows = Arc::new(FakeWindowsIntegration::default());
     windows.set_save_target(Some(target.clone()));
     root.update(cx, |root, _| root.replace_windows_for_test(windows));
     open_document(&root, &mut window, PROJECT_A, GROUP_A, source.clone());
-    let document = root.read_with(cx, |root, _| root.snapshot().documents().next().unwrap().0);
+    let document = first_document(&root, cx);
     type_local_draft(&root, &mut window, cx, PROJECT_A, document);
 
     let audit = crate::audit::test_support::capture_events();
@@ -579,14 +537,13 @@ fn save_as_into_agent_root_audits_failure_without_content(cx: &mut TestAppContex
     let source = project.join("source.txt");
     std::fs::write(&source, "source").unwrap();
     let source = CanonicalPath::new(dunce::canonicalize(&source).unwrap()).unwrap();
-    let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, &project);
+    let (root, mut window) = root_with_project(cx, PROJECT_A, &project);
     configure_agent_root_for_save_as(&root, cx, &agent);
     let windows = Arc::new(FakeWindowsIntegration::default());
     windows.set_save_target(Some(blocked.clone()));
     root.update(cx, |root, _| root.replace_windows_for_test(windows));
     open_document(&root, &mut window, PROJECT_A, GROUP_A, source.clone());
-    let document = root.read_with(cx, |root, _| root.snapshot().documents().next().unwrap().0);
+    let document = first_document(&root, cx);
     type_local_draft(&root, &mut window, cx, PROJECT_A, document);
 
     let audit = crate::audit::test_support::capture_events();

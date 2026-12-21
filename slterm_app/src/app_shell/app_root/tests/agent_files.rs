@@ -73,8 +73,7 @@ fn agent_files_view_state_restore(cx: &mut TestAppContext) {
     let (root, mut window, _, runtime) = load_persistent_root(cx, &paths);
 
     let agent_work = temp.path().join("agent-work");
-    let agent_work_b = temp.path().join("agent-work-b");
-    std::fs::create_dir_all(&agent_work_b).unwrap();
+    let agent_work_b = temp_project_dir(&temp, "agent-work-b");
     std::fs::write(
         agent_work_b.join("codex.txt"),
         "codex
@@ -92,8 +91,7 @@ fn agent_files_view_state_restore(cx: &mut TestAppContext) {
         )
         .unwrap();
     }
-    let project_root = temp.path().join("project");
-    std::fs::create_dir(&project_root).unwrap();
+    let project_root = temp_project_dir(&temp, "project");
 
     let skills = canonical(agent_work.join("skills"));
     let note = canonical(agent_work.join("note.txt"));
@@ -197,12 +195,10 @@ fn agent_files_view_state_restore(cx: &mut TestAppContext) {
 #[gpui::test]
 fn agent_files_open_reuses_document(cx: &mut TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
-    let project_root = temp.path().join("agent-project");
-    std::fs::create_dir_all(&project_root).unwrap();
+    let project_root = temp_project_dir(&temp, "agent-project");
     std::fs::write(project_root.join("note.txt"), "one\ntwo\n").unwrap();
     std::fs::write(project_root.join("other.txt"), "other\n").unwrap();
-    let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, &project_root);
+    let (root, mut window) = root_with_project(cx, PROJECT_A, &project_root);
     let file =
         CanonicalPath::new(dunce::canonicalize(project_root.join("note.txt")).unwrap()).unwrap();
     super::documents::open_document(&root, &mut window, PROJECT_A, GROUP_A, file.clone());
@@ -258,8 +254,7 @@ fn agent_root_capability_union_and_revoke(cx: &mut TestAppContext) {
     std::fs::create_dir_all(&agent_dir).unwrap();
     std::fs::write(agent_dir.join("note.txt"), "one\n").unwrap();
     let note = canonical(agent_dir.join("note.txt"));
-    let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, &project_root);
+    let (root, mut window) = root_with_project(cx, PROJECT_A, &project_root);
     let writable = slterm_settings::AgentRoot::custom(
         agent_root_id(),
         "Agent".to_owned(),
@@ -359,8 +354,7 @@ fn agent_root_path_change_resets_state_and_authorization(cx: &mut TestAppContext
     std::fs::create_dir_all(&root_b_dir).unwrap();
     let skills_dir = canonical(root_a_dir.join("skills"));
     let skill = canonical(root_a_dir.join("skills/run.md"));
-    let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, &project_root);
+    let (root, mut window) = root_with_project(cx, PROJECT_A, &project_root);
     let custom_a = slterm_settings::AgentRoot::custom(
         agent_root_id(),
         "A".to_owned(),
@@ -475,8 +469,7 @@ fn agent_root_delete_preserves_document_and_pty(cx: &mut TestAppContext) {
     std::fs::create_dir_all(&agent_dir).unwrap();
     std::fs::write(agent_dir.join("note.txt"), "one\n").unwrap();
     let note = canonical(agent_dir.join("note.txt"));
-    let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, &project_root);
+    let (root, mut window) = root_with_project(cx, PROJECT_A, &project_root);
     new_terminal(&root, &mut window, PROJECT_A, GROUP_A, TERMINAL_A);
     let custom = slterm_settings::AgentRoot::custom(
         agent_root_id(),
@@ -558,8 +551,7 @@ fn agent_files_filter_is_not_authorization(cx: &mut TestAppContext) {
     std::fs::write(beta_dir.join("b.txt"), "b\n").unwrap();
     std::fs::write(gamma_dir.join("c.txt"), "c\n").unwrap();
     let beta_file = canonical(beta_dir.join("b.txt"));
-    let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, &project_root);
+    let (root, mut window) = root_with_project(cx, PROJECT_A, &project_root);
     let alpha = slterm_settings::AgentRoot::custom(
         agent_root_id(),
         "Alpha".to_owned(),
@@ -643,8 +635,7 @@ fn integration_path_capability_union(cx: &mut TestAppContext) {
     std::fs::create_dir_all(&agent_dir).unwrap();
     std::fs::write(agent_dir.join("note.txt"), "one\n").unwrap();
     let note = canonical(agent_dir.join("note.txt"));
-    let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, &project_root);
+    let (root, mut window) = root_with_project(cx, PROJECT_A, &project_root);
     let writable = slterm_settings::AgentRoot::custom(
         agent_root_id(),
         "Agent".to_owned(),
@@ -665,7 +656,7 @@ fn integration_path_capability_union(cx: &mut TestAppContext) {
         view.agent_files_open_at(&note, window, cx);
     });
     draw_and_park(&mut window);
-    let document = root.read_with(cx, |root, _| root.snapshot().documents().next().unwrap().0);
+    let document = first_document(&root, cx);
     let resolved = ResolvedPath::new(note.clone(), None);
     let generation = crate::app_shell::authorization::current_generation();
     let request = |operation| PathRequest {
@@ -727,8 +718,7 @@ fn agent_files_directory_arrow_tracks_expansion(cx: &mut TestAppContext) {
     let agent_work = temp.path().join("agent-work");
     std::fs::create_dir_all(agent_work.join("skills")).unwrap();
     std::fs::write(agent_work.join("note.txt"), "note\n").unwrap();
-    let project_root = temp.path().join("project");
-    std::fs::create_dir(&project_root).unwrap();
+    let project_root = temp_project_dir(&temp, "project");
 
     let (root, mut window, _) = open_root(cx);
     root.update(cx, |root, _| {
@@ -793,8 +783,7 @@ fn builtin_write_capability_controls_open_document_read_only(cx: &mut TestAppCon
     use std::time::{Duration, Instant};
 
     let temp = tempfile::tempdir().unwrap();
-    let builtin = temp.path().join("builtin-write");
-    std::fs::create_dir(&builtin).unwrap();
+    let builtin = temp_project_dir(&temp, "builtin-write");
     let file = builtin.join("notes.txt");
     std::fs::write(&file, "notes\n").unwrap();
     let file = slterm_path::CanonicalPath::new(dunce::canonicalize(&file).unwrap()).unwrap();

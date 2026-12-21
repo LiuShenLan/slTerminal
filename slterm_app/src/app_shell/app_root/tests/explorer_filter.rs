@@ -1,6 +1,6 @@
 //! Explorer 过滤索引测试：深层命中、忽略目录遍历、无匹配空态与失败重试。
 
-use super::explorer::{open_explorer, wait_explorer};
+use super::explorer::{explorer_fixture, wait_explorer};
 use super::*;
 
 /// Explorer 过滤走有界后台索引：深层文件可命中，祖先自动展开；Esc 清空。
@@ -13,29 +13,20 @@ fn explorer_filter_index_finds_nested_files_and_keeps_ancestors(cx: &mut TestApp
     std::fs::write(project.join("src").join("nested").join("deep.txt"), "deep").unwrap();
     std::fs::write(project.join("docs").join("readme.md"), "docs").unwrap();
     std::fs::write(project.join("other.txt"), "other").unwrap();
-    let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, &project);
-    let explorer = open_explorer(&root, &mut window, cx);
-    wait_explorer(&mut window);
+    let (_root, mut window, explorer) = explorer_fixture(cx, &project);
 
     window.update(|_, cx| {
         explorer.update(cx, |view, cx| view.explorer_set_filter("deep.txt", cx));
     });
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
-    loop {
-        draw_frame(&mut window);
-        if window
-            .debug_bounds("explorer-row-src/nested/deep.txt")
-            .is_some()
-        {
-            break;
-        }
-        assert!(
-            std::time::Instant::now() < deadline,
-            "过滤索引必须找到未展开目录中的深层文件"
-        );
-        std::thread::sleep(std::time::Duration::from_millis(25));
-    }
+    wait_ready(
+        "过滤索引必须找到未展开目录中的深层文件",
+        || {
+            draw_frame(&mut window);
+            window
+                .debug_bounds("explorer-row-src/nested/deep.txt")
+                .is_some()
+        },
+    );
     assert!(
         window.debug_bounds("explorer-row-src").is_some(),
         "命中文件必须保留祖先目录"
@@ -96,10 +87,7 @@ fn explorer_filter_index_includes_ignored_entries(cx: &mut TestAppContext) {
     std::fs::write(repository.join("build-ignored").join("deep.txt"), "deep\n").unwrap();
     let ignored_dir =
         CanonicalPath::new(dunce::canonicalize(repository.join("build-ignored")).unwrap()).unwrap();
-    let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, &repository);
-    let explorer = open_explorer(&root, &mut window, cx);
-    wait_explorer(&mut window);
+    let (_root, mut window, explorer) = explorer_fixture(cx, &repository);
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
     loop {
         let ready = explorer.read_with(cx, |view, _| {
@@ -121,40 +109,22 @@ fn explorer_filter_index_includes_ignored_entries(cx: &mut TestAppContext) {
             view.explorer_set_filter("ignored-search.txt", cx)
         });
     });
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
-    loop {
+    wait_ready("过滤索引必须返回被忽略文件", || {
         draw_frame(&mut window);
-        if window
+        window
             .debug_bounds("explorer-row-ignored-search.txt")
             .is_some()
-        {
-            break;
-        }
-        assert!(
-            std::time::Instant::now() < deadline,
-            "过滤索引必须返回被忽略文件"
-        );
-        std::thread::sleep(std::time::Duration::from_millis(25));
-    }
+    });
 
     window.update(|_, cx| {
         explorer.update(cx, |view, cx| view.explorer_set_filter("deep.txt", cx));
     });
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
-    loop {
+    wait_ready("过滤索引必须进入被忽略目录", || {
         draw_frame(&mut window);
-        if window
+        window
             .debug_bounds("explorer-row-build-ignored/deep.txt")
             .is_some()
-        {
-            break;
-        }
-        assert!(
-            std::time::Instant::now() < deadline,
-            "过滤索引必须进入被忽略目录"
-        );
-        std::thread::sleep(std::time::Duration::from_millis(25));
-    }
+    });
     assert!(
         window.debug_bounds("explorer-row-build-ignored").is_some(),
         "忽略目录命中必须保留祖先目录"
@@ -168,26 +138,15 @@ fn explorer_filter_no_match_uses_typed_empty_state(cx: &mut TestAppContext) {
     let project = temp.path().join("empty-filter-project");
     std::fs::create_dir_all(project.join("src")).unwrap();
     std::fs::write(project.join("src").join("lib.rs"), "fn main() {}").unwrap();
-    let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, &project);
-    let explorer = open_explorer(&root, &mut window, cx);
-    wait_explorer(&mut window);
+    let (_root, mut window, explorer) = explorer_fixture(cx, &project);
 
     window.update(|_, cx| {
         explorer.update(cx, |view, cx| view.explorer_set_filter("zzz-no-match", cx));
     });
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
-    loop {
+    wait_ready("无命中必须显示 typed 无匹配空态", || {
         draw_frame(&mut window);
-        if window.debug_bounds("explorer-filter-empty").is_some() {
-            break;
-        }
-        assert!(
-            std::time::Instant::now() < deadline,
-            "无命中必须显示 typed 无匹配空态"
-        );
-        std::thread::sleep(std::time::Duration::from_millis(25));
-    }
+        window.debug_bounds("explorer-filter-empty").is_some()
+    });
     assert!(
         window.debug_bounds("explorer-empty").is_none(),
         "过滤无结果不得显示空目录文案"
@@ -206,25 +165,16 @@ fn explorer_filter_no_match_uses_typed_empty_state(cx: &mut TestAppContext) {
 #[gpui::test]
 fn explorer_filter_index_failure_offers_retry(cx: &mut TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
-    let project = temp.path().join("index-failure");
-    std::fs::create_dir_all(&project).unwrap();
+    let project = temp_project_dir(&temp, "index-failure");
     std::fs::write(project.join("only.txt"), "body").unwrap();
-    let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, &project);
-    let explorer = open_explorer(&root, &mut window, cx);
-    wait_explorer(&mut window);
+    let (_root, mut window, explorer) = explorer_fixture(cx, &project);
     window.update(|_, cx| {
         explorer.update(cx, |view, cx| view.explorer_set_filter("zzz", cx));
     });
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
-    loop {
+    wait_ready("无匹配索引必须先建立", || {
         draw_frame(&mut window);
-        if window.debug_bounds("explorer-filter-empty").is_some() {
-            break;
-        }
-        assert!(std::time::Instant::now() < deadline, "无匹配索引必须先建立");
-        std::thread::sleep(std::time::Duration::from_millis(25));
-    }
+        window.debug_bounds("explorer-filter-empty").is_some()
+    });
 
     window.update(|_, cx| {
         explorer.update(cx, |view, cx| {
@@ -247,18 +197,10 @@ fn explorer_filter_index_failure_offers_retry(cx: &mut TestAppContext) {
 
     let retry = window.debug_bounds("explorer-index-retry").unwrap();
     window.simulate_click(retry.center(), Modifiers::default());
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
-    loop {
+    wait_ready("重试必须重建索引并回到无匹配空态", || {
         draw_frame(&mut window);
-        if window.debug_bounds("explorer-filter-empty").is_some() {
-            break;
-        }
-        assert!(
-            std::time::Instant::now() < deadline,
-            "重试必须重建索引并回到无匹配空态"
-        );
-        std::thread::sleep(std::time::Duration::from_millis(25));
-    }
+        window.debug_bounds("explorer-filter-empty").is_some()
+    });
 }
 
 fn wait_filter_ready(
@@ -289,14 +231,10 @@ fn explorer_filter_hidden_selected_row_clears_selection_and_actions_are_inert(
     use super::explorer::click_visible;
 
     let temp = tempfile::tempdir().unwrap();
-    let project = temp.path().join("hidden-selection");
-    std::fs::create_dir_all(&project).unwrap();
+    let project = temp_project_dir(&temp, "hidden-selection");
     std::fs::write(project.join("a.txt"), "a\n").unwrap();
     std::fs::write(project.join("b.txt"), "b\n").unwrap();
-    let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, &project);
-    let explorer = open_explorer(&root, &mut window, cx);
-    wait_explorer(&mut window);
+    let (root, mut window, explorer) = explorer_fixture(cx, &project);
     click_visible(&mut window, "explorer-row-a.txt");
     assert!(
         explorer.read_with(cx, |view, _| view.explorer_selected().is_some()),
@@ -353,15 +291,11 @@ fn explorer_filter_hidden_selected_row_clears_selection_and_actions_are_inert(
 #[gpui::test]
 fn explorer_filter_index_exactly_at_limit_is_not_truncated(cx: &mut TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
-    let project = temp.path().join("limit-exact");
-    std::fs::create_dir_all(&project).unwrap();
+    let project = temp_project_dir(&temp, "limit-exact");
     for index in 0..4_000 {
         std::fs::File::create(project.join(format!("f{index:04}.txt"))).unwrap();
     }
-    let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, &project);
-    let explorer = open_explorer(&root, &mut window, cx);
-    wait_explorer(&mut window);
+    let (_root, mut window, explorer) = explorer_fixture(cx, &project);
     window.update(|_, cx| {
         explorer.update(cx, |view, cx| view.explorer_set_filter("zzz-no-match", cx));
     });
@@ -381,10 +315,7 @@ fn explorer_filter_index_with_unrequested_directory_at_limit_is_truncated(cx: &m
     for index in 0..3_999 {
         std::fs::File::create(project.join(format!("f{index:04}.txt"))).unwrap();
     }
-    let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, &project);
-    let explorer = open_explorer(&root, &mut window, cx);
-    wait_explorer(&mut window);
+    let (_root, mut window, explorer) = explorer_fixture(cx, &project);
     window.update(|_, cx| {
         explorer.update(cx, |view, cx| view.explorer_set_filter("zzz-no-match", cx));
     });
@@ -399,12 +330,8 @@ fn explorer_filter_index_with_unrequested_directory_at_limit_is_truncated(cx: &m
 #[gpui::test]
 fn explorer_status_receipt_requires_matching_project_root_and_generation(cx: &mut TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
-    let project = temp.path().join("status-identity");
-    std::fs::create_dir_all(&project).unwrap();
-    let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, &project);
-    let explorer = open_explorer(&root, &mut window, cx);
-    wait_explorer(&mut window);
+    let project = temp_project_dir(&temp, "status-identity");
+    let (root, mut window, explorer) = explorer_fixture(cx, &project);
     let (project_id_value, root_path, generation) = explorer
         .read_with(cx, |view, _| view.explorer_status_target())
         .expect("Explorer 必须有状态目标");
@@ -458,14 +385,10 @@ fn explorer_status_receipt_requires_matching_project_root_and_generation(cx: &mu
 #[gpui::test]
 fn explorer_rename_failure_surfaces_notice_without_changing_disk(cx: &mut TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
-    let project = temp.path().join("rename-failure");
-    std::fs::create_dir_all(&project).unwrap();
+    let project = temp_project_dir(&temp, "rename-failure");
     std::fs::write(project.join("old.txt"), "old").unwrap();
     std::fs::write(project.join("existing.txt"), "existing").unwrap();
-    let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, &project);
-    let explorer = open_explorer(&root, &mut window, cx);
-    wait_explorer(&mut window);
+    let (_root, mut window, explorer) = explorer_fixture(cx, &project);
     super::explorer::open_row_menu(&mut window, "explorer-row-old.txt");
     super::explorer::click_visible(&mut window, "explorer-menu-rename");
     let input = explorer
@@ -481,18 +404,10 @@ fn explorer_rename_failure_surfaces_notice_without_changing_disk(cx: &mut TestAp
         explorer.read_with(cx, |view, _| view.explorer_inline_edit_input().is_none()),
         "提交后输入框必须关闭"
     );
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
-    loop {
+    wait_ready("后台重命名失败必须投递可见通知", || {
         draw_frame(&mut window);
-        if explorer.read_with(cx, |view, _| view.explorer_notice_for_test().is_some()) {
-            break;
-        }
-        assert!(
-            std::time::Instant::now() < deadline,
-            "后台重命名失败必须投递可见通知"
-        );
-        std::thread::sleep(std::time::Duration::from_millis(25));
-    }
+        explorer.read_with(cx, |view, _| view.explorer_notice_for_test().is_some())
+    });
     assert_eq!(
         explorer.read_with(cx, |view, _| view.explorer_notice_for_test()),
         Some(crate::i18n::Message::ExplorerOpFailed),

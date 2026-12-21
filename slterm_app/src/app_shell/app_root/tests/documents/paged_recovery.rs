@@ -1,8 +1,7 @@
 #[gpui::test]
 fn reopening_changed_paged_recovery_placeholder_reloads_session_source(cx: &mut TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
-    let project_root = temp.path().join("project");
-    std::fs::create_dir(&project_root).unwrap();
+    let project_root = temp_project_dir(&temp, "project");
     let file = project_root.join("large.txt");
     let mut initial = b"old-start\n".to_vec();
     initial.resize(slterm_document::EDITABLE_LIMIT_BYTES as usize + 1, b'x');
@@ -10,10 +9,7 @@ fn reopening_changed_paged_recovery_placeholder_reloads_session_source(cx: &mut 
     let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
     let document =
         slterm_document::DocumentId::from_str("018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0e2e").unwrap();
-    let location = slterm_path::ResolvedPath::new(
-        CanonicalPath::new(dunce::canonicalize(&file).unwrap()).unwrap(),
-        Some(crate::atomic_file::file_identity(&std::fs::File::open(&file).unwrap()).unwrap()),
-    );
+    let location = resolved_file(&file);
 persist_single_document_snapshot(&paths, &project_root, document, location);
     let (root, mut window, _) = open_persisted_root(cx, &paths);
     draw_frame(&mut window);
@@ -53,8 +49,7 @@ persist_single_document_snapshot(&paths, &project_root, document, location);
 #[gpui::test]
 fn reopening_shrunk_paged_recovery_placeholder_restores_editor(cx: &mut TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
-    let project_root = temp.path().join("project");
-    std::fs::create_dir(&project_root).unwrap();
+    let project_root = temp_project_dir(&temp, "project");
     let file = project_root.join("large.txt");
     std::fs::write(
         &file,
@@ -64,10 +59,7 @@ fn reopening_shrunk_paged_recovery_placeholder_restores_editor(cx: &mut TestAppC
     let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
     let document =
         slterm_document::DocumentId::from_str("018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0e2f").unwrap();
-    let location = slterm_path::ResolvedPath::new(
-        CanonicalPath::new(dunce::canonicalize(&file).unwrap()).unwrap(),
-        Some(crate::atomic_file::file_identity(&std::fs::File::open(&file).unwrap()).unwrap()),
-    );
+    let location = resolved_file(&file);
 persist_single_document_snapshot(&paths, &project_root, document, location);
     let (root, mut window, _) = open_persisted_root(cx, &paths);
     draw_frame(&mut window);

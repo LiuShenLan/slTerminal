@@ -109,8 +109,7 @@ fn history_unreadable_source_enters_failed_state(cx: &mut TestAppContext) {
 fn history_refresh_button_and_command_start_a_new_scan(cx: &mut TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
     let home = session_home(temp.path());
-    let unowned = temp.path().join("unowned");
-    std::fs::create_dir_all(&unowned).unwrap();
+    let unowned = temp_project_dir(&temp, "unowned");
     write_session(&home, "refresh.jsonl", "刷新目标", Some(&unowned));
     let (root, mut window, _) = open_root(cx);
     root.update(cx, |root, _| root.set_session_home_for_test(home));
@@ -233,11 +232,9 @@ fn history_watch_roots_follow_sidebar_visibility(cx: &mut TestAppContext) {
 fn history_project_changes_rebuild_projection_without_rescan(cx: &mut TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
     let home = session_home(temp.path());
-    let project_a = temp.path().join("project-a");
-    std::fs::create_dir_all(&project_a).unwrap();
+    let project_a = temp_project_dir(&temp, "project-a");
     write_session(&home, "a.jsonl", "项目甲", Some(&project_a));
-    let project_b = temp.path().join("project-b");
-    std::fs::create_dir_all(&project_b).unwrap();
+    let project_b = temp_project_dir(&temp, "project-b");
 
     let (root, mut window, _) = open_root(cx);
     root.update(cx, |root, _| root.set_session_home_for_test(home));

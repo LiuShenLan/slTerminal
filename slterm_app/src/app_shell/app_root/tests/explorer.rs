@@ -20,6 +20,21 @@ pub(super) fn open_explorer(
     })
 }
 
+pub(super) fn explorer_fixture(
+    cx: &mut TestAppContext,
+    project_root: &std::path::Path,
+) -> (
+    Entity<AppRoot>,
+    VisualTestContext,
+    Entity<super::super::side_view::SideView>,
+) {
+    let (root, mut window, _) = open_root(cx);
+    add_project(&root, &mut window, PROJECT_A, project_root);
+    let explorer = open_explorer(&root, &mut window, cx);
+    wait_explorer(&mut window);
+    (root, window, explorer)
+}
+
 fn activate_explorer_row(
     explorer: &Entity<super::super::side_view::SideView>,
     path: &CanonicalPath,
@@ -35,12 +50,10 @@ fn activate_explorer_row(
 #[gpui::test]
 fn explorer_header_exposes_filter_input(cx: &mut TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
-    let project_root = temp.path().join("project");
-    std::fs::create_dir_all(&project_root).unwrap();
+    let project_root = temp_project_dir(&temp, "project");
     std::fs::write(project_root.join("note.txt"), "body\n").unwrap();
 
-    let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, &project_root);
+    let (root, mut window) = root_with_project(cx, PROJECT_A, &project_root);
     open_explorer(&root, &mut window, cx);
     draw_frame(&mut window);
 
@@ -57,15 +70,13 @@ fn explorer_header_exposes_filter_input(cx: &mut TestAppContext) {
 #[gpui::test]
 fn explorer_long_filename_stays_within_row(cx: &mut TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
-    let project_root = temp.path().join("project");
-    std::fs::create_dir_all(&project_root).unwrap();
+    let project_root = temp_project_dir(&temp, "project");
     let long_name =
         "very-long-file-name-that-must-not-overlap-the-next-explorer-row-with-a-deep-path.txt";
     std::fs::write(project_root.join(long_name), "body\n").unwrap();
     std::fs::write(project_root.join("short.txt"), "body\n").unwrap();
 
-    let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, &project_root);
+    let (root, mut window) = root_with_project(cx, PROJECT_A, &project_root);
     open_explorer(&root, &mut window, cx);
     draw_frame(&mut window);
 
@@ -94,12 +105,11 @@ fn explorer_open_reuses_document(cx: &mut TestAppContext) {
     let docs_root = project_root.join("docs");
     std::fs::create_dir_all(&docs_root).unwrap();
     std::fs::write(docs_root.join("note.txt"), "one\ntwo\n").unwrap();
-    let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, &project_root);
+    let (root, mut window) = root_with_project(cx, PROJECT_A, &project_root);
     let file =
         CanonicalPath::new(dunce::canonicalize(docs_root.join("note.txt")).unwrap()).unwrap();
     super::documents::open_document(&root, &mut window, PROJECT_A, GROUP_A, file.clone());
-    let document = root.read_with(cx, |root, _| root.snapshot().documents().next().unwrap().0);
+    let document = first_document(&root, cx);
     let editor = project_editor(&root, cx, PROJECT_A);
     replace_editor_text(&editor, &mut window, "draft\n");
 
@@ -109,7 +119,7 @@ fn explorer_open_reuses_document(cx: &mut TestAppContext) {
     activate_explorer_row(&explorer, &file, &mut window);
 
     assert_eq!(
-        root.read_with(cx, |root, _| root.documents.len()),
+        documents_len(&root, cx),
         1,
         "Explorer 打开必须复用另一项目已打开的同一 Document"
     );
@@ -188,11 +198,9 @@ fn explorer_terminal_open_rejects_invalid_cwd(cx: &mut TestAppContext) {
 #[gpui::test]
 fn explorer_inline_edit_not_committed_on_destroy(cx: &mut TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
-    let project_root = temp.path().join("project");
-    std::fs::create_dir_all(&project_root).unwrap();
+    let project_root = temp_project_dir(&temp, "project");
     std::fs::write(project_root.join("old.txt"), "x\n").unwrap();
-    let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, &project_root);
+    let (root, mut window) = root_with_project(cx, PROJECT_A, &project_root);
     let explorer = open_explorer(&root, &mut window, cx);
     let old_path =
         CanonicalPath::new(dunce::canonicalize(project_root.join("old.txt")).unwrap()).unwrap();
@@ -269,8 +277,6 @@ fn explorer_project(temp: &tempfile::TempDir) -> (std::path::PathBuf, CanonicalP
         )
         .unwrap();
     }
-    let canonical =
-        |path: std::path::PathBuf| CanonicalPath::new(dunce::canonicalize(path).unwrap()).unwrap();
     (project_root.clone(), canonical(project_root))
 }
 
@@ -279,8 +285,6 @@ fn explorer_view_state_restore(cx: &mut TestAppContext) {
     let (temp, paths) = temp_paths();
     let (root, mut window, _, runtime) = load_persistent_root(cx, &paths);
     let (project_root, _root_path) = explorer_project(&temp);
-    let canonical =
-        |path: std::path::PathBuf| CanonicalPath::new(dunce::canonicalize(path).unwrap()).unwrap();
     let docs = canonical(project_root.join("docs"));
     let note = canonical(project_root.join("docs/note.txt"));
     add_project(&root, &mut window, PROJECT_A, &project_root);
@@ -396,8 +400,7 @@ fn explorer_repo_root_does_not_expand_tree_root(cx: &mut TestAppContext) {
     std::fs::write(repository.join("first.txt"), "changed\n").unwrap();
     let project_root = CanonicalPath::new(dunce::canonicalize(&project).unwrap()).unwrap();
     let repo_root = CanonicalPath::new(dunce::canonicalize(&repository).unwrap()).unwrap();
-    let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, &project);
+    let (root, mut window) = root_with_project(cx, PROJECT_A, &project);
     let explorer = open_explorer(&root, &mut window, cx);
     draw_and_park(&mut window);
 
@@ -432,10 +435,8 @@ fn explorer_repo_root_does_not_expand_tree_root(cx: &mut TestAppContext) {
 #[gpui::test]
 fn explorer_directory_events_refresh_the_visible_tree(cx: &mut TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
-    let project_root = temp.path().join("project");
-    std::fs::create_dir(&project_root).unwrap();
-    let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, &project_root);
+    let project_root = temp_project_dir(&temp, "project");
+    let (root, mut window) = root_with_project(cx, PROJECT_A, &project_root);
     open_explorer(&root, &mut window, cx);
     draw_frame(&mut window);
     let project_root = CanonicalPath::new(dunce::canonicalize(&project_root).unwrap()).unwrap();
@@ -471,11 +472,9 @@ fn explorer_directory_events_refresh_the_visible_tree(cx: &mut TestAppContext) {
 #[gpui::test]
 fn explorer_watcher_follows_sidebar_visibility(cx: &mut TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
-    let project_root = temp.path().join("project");
-    std::fs::create_dir(&project_root).unwrap();
+    let project_root = temp_project_dir(&temp, "project");
     let canonical = CanonicalPath::new(dunce::canonicalize(&project_root).unwrap()).unwrap();
-    let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, &project_root);
+    let (root, mut window) = root_with_project(cx, PROJECT_A, &project_root);
     open_explorer(&root, &mut window, cx);
     draw_frame(&mut window);
     root.read_with(cx, |root, _| {
@@ -514,8 +513,6 @@ fn explorer_single_click_directory_toggles_and_selects(cx: &mut TestAppContext) 
     std::fs::create_dir_all(&docs).unwrap();
     std::fs::write(docs.join("note.txt"), "note\n").unwrap();
     std::fs::write(project_root.join("other.txt"), "other\n").unwrap();
-    let canonical =
-        |path: std::path::PathBuf| CanonicalPath::new(dunce::canonicalize(path).unwrap()).unwrap();
     let docs = canonical(docs);
     let (root, mut window, state) = open_root(cx);
     add_project(&root, &mut window, PROJECT_A, &project_root);
@@ -568,13 +565,7 @@ fn explorer_single_click_directory_toggles_and_selects(cx: &mut TestAppContext) 
     let other_row = window
         .debug_bounds("explorer-row-other.txt")
         .expect("根文件行必须渲染");
-    window.simulate_click(
-        other_row.center(),
-        Modifiers {
-            control: true,
-            ..Default::default()
-        },
-    );
+    ctrl_click_at(&mut window, other_row.center());
     draw_frame(&mut window);
     explorer.read_with(cx, |view, _| {
         assert_eq!(
@@ -598,11 +589,7 @@ fn explorer_single_click_directory_toggles_and_selects(cx: &mut TestAppContext) 
         .expect("右键必须打开行菜单");
     window.simulate_click(open.center(), Modifiers::default());
     draw_frame(&mut window);
-    assert_eq!(
-        root.read_with(cx, |root, _| root.documents.len()),
-        1,
-        "行菜单“打开”必须打开文件"
-    );
+    assert_eq!(documents_len(&root, cx), 1, "行菜单“打开”必须打开文件");
     assert_eq!(
         root.read_with(cx, |root, _| root.snapshot().terminals().count()),
         0,
@@ -705,13 +692,9 @@ fn explorer_inline_rename_rejects_reserved_and_overlong_names_without_closing(
     cx: &mut TestAppContext,
 ) {
     let temp = tempfile::tempdir().unwrap();
-    let project_root = temp.path().join("project");
-    std::fs::create_dir_all(&project_root).unwrap();
+    let project_root = temp_project_dir(&temp, "project");
     std::fs::write(project_root.join("old.txt"), "x\n").unwrap();
-    let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, &project_root);
-    let explorer = open_explorer(&root, &mut window, cx);
-    wait_explorer(&mut window);
+    let (_root, mut window, explorer) = explorer_fixture(cx, &project_root);
     let old_path =
         CanonicalPath::new(dunce::canonicalize(project_root.join("old.txt")).unwrap()).unwrap();
     entity_update(&mut window, &explorer, |view, window, cx| {
@@ -757,13 +740,9 @@ fn explorer_inline_rename_rejects_reserved_and_overlong_names_without_closing(
 #[gpui::test]
 fn explorer_menu_rename_rejects_invalid_names_without_closing(cx: &mut TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
-    let project_root = temp.path().join("project");
-    std::fs::create_dir_all(&project_root).unwrap();
+    let project_root = temp_project_dir(&temp, "project");
     std::fs::write(project_root.join("old.txt"), "x\n").unwrap();
-    let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, &project_root);
-    let explorer = open_explorer(&root, &mut window, cx);
-    wait_explorer(&mut window);
+    let (_root, mut window, explorer) = explorer_fixture(cx, &project_root);
 
     open_row_menu(&mut window, "explorer-row-old.txt");
     click_visible(&mut window, "explorer-menu-rename");
@@ -792,11 +771,9 @@ fn explorer_menu_rename_rejects_invalid_names_without_closing(cx: &mut TestAppCo
 #[gpui::test]
 fn explorer_menu_anchors_at_pointer_and_avoids_clip(cx: &mut TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
-    let project_root = temp.path().join("project");
-    std::fs::create_dir_all(&project_root).unwrap();
+    let project_root = temp_project_dir(&temp, "project");
     std::fs::write(project_root.join("old.txt"), "x\n").unwrap();
-    let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, &project_root);
+    let (root, mut window) = root_with_project(cx, PROJECT_A, &project_root);
     open_explorer(&root, &mut window, cx);
     wait_explorer(&mut window);
 
@@ -833,8 +810,7 @@ fn explorer_menu_renders_reasons_only_for_disabled_items(cx: &mut TestAppContext
     let docs = project_root.join("docs");
     std::fs::create_dir_all(&docs).unwrap();
     std::fs::write(project_root.join("old.txt"), "x\n").unwrap();
-    let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, &project_root);
+    let (root, mut window) = root_with_project(cx, PROJECT_A, &project_root);
     open_explorer(&root, &mut window, cx);
     wait_explorer(&mut window);
 
@@ -899,8 +875,7 @@ fn explorer_menu_renders_reasons_only_for_disabled_items(cx: &mut TestAppContext
 #[gpui::test]
 fn explorer_menu_blocks_tree_keys_on_escape(cx: &mut TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
-    let project_root = temp.path().join("project");
-    std::fs::create_dir_all(&project_root).unwrap();
+    let project_root = temp_project_dir(&temp, "project");
     std::fs::write(
         project_root.join("a.txt"),
         "a
@@ -915,10 +890,7 @@ fn explorer_menu_blocks_tree_keys_on_escape(cx: &mut TestAppContext) {
     .unwrap();
     let a = CanonicalPath::new(dunce::canonicalize(project_root.join("a.txt")).unwrap()).unwrap();
     let b = CanonicalPath::new(dunce::canonicalize(project_root.join("b.txt")).unwrap()).unwrap();
-    let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, &project_root);
-    let explorer = open_explorer(&root, &mut window, cx);
-    wait_explorer(&mut window);
+    let (_root, mut window, explorer) = explorer_fixture(cx, &project_root);
 
     open_row_menu(&mut window, "explorer-row-a.txt");
     assert_eq!(
@@ -957,15 +929,10 @@ fn explorer_keyboard_navigation_moves_selection_and_expands(cx: &mut TestAppCont
     std::fs::create_dir_all(&docs).unwrap();
     std::fs::write(docs.join("note.txt"), "note\n").unwrap();
     std::fs::write(project_root.join("other.txt"), "other\n").unwrap();
-    let canonical =
-        |path: std::path::PathBuf| CanonicalPath::new(dunce::canonicalize(path).unwrap()).unwrap();
     let docs = canonical(docs);
     let note = canonical(project_root.join("docs/note.txt"));
     let other = canonical(project_root.join("other.txt"));
-    let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, &project_root);
-    let explorer = open_explorer(&root, &mut window, cx);
-    wait_explorer(&mut window);
+    let (_root, mut window, explorer) = explorer_fixture(cx, &project_root);
 
     window.simulate_keystrokes("down");
     window.run_until_parked();
@@ -1092,12 +1059,8 @@ fn sidebar_menus_share_popup_surface_and_theme_tokens() {
 #[gpui::test]
 fn empty_root_header_and_blank_context_menu_create_first_file(cx: &mut TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
-    let project_root = temp.path().join("empty-project");
-    std::fs::create_dir_all(&project_root).unwrap();
-    let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, &project_root);
-    let explorer = open_explorer(&root, &mut window, cx);
-    wait_explorer(&mut window);
+    let project_root = temp_project_dir(&temp, "empty-project");
+    let (_root, mut window, explorer) = explorer_fixture(cx, &project_root);
     assert!(
         window.debug_bounds("explorer-empty-new-file").is_some(),
         "空态必须提供新建入口"
@@ -1153,10 +1116,7 @@ fn explorer_inline_create_focuses_input_and_commits_on_enter(cx: &mut TestAppCon
     let project_root = temp.path().join("project");
     let docs = project_root.join("docs");
     std::fs::create_dir_all(&docs).unwrap();
-    let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, &project_root);
-    let explorer = open_explorer(&root, &mut window, cx);
-    wait_explorer(&mut window);
+    let (_root, mut window, explorer) = explorer_fixture(cx, &project_root);
 
     open_row_menu(&mut window, "explorer-row-docs");
     click_visible(&mut window, "explorer-menu-new-file");
@@ -1177,18 +1137,11 @@ fn explorer_inline_create_focuses_input_and_commits_on_enter(cx: &mut TestAppCon
         );
     });
     window.simulate_keystrokes("enter");
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
-    loop {
-        if docs.join("created.txt").exists() {
-            break;
-        }
-        assert!(
-            std::time::Instant::now() < deadline,
-            "Enter 必须提交新建并落盘"
-        );
-        std::thread::sleep(std::time::Duration::from_millis(25));
-        draw_frame(&mut window);
-    }
+    wait_ready_then(
+        "Enter 必须提交新建并落盘",
+        || docs.join("created.txt").exists(),
+        || draw_frame(&mut window),
+    );
     assert!(
         explorer
             .read_with(cx, |view, _| view.explorer_inline_edit_input())
@@ -1203,10 +1156,7 @@ fn explorer_git_status_refreshes_on_watcher_and_file_ops(cx: &mut TestAppContext
     let (_temp, repository, _binding) = super::gitshow::repository();
     let first =
         CanonicalPath::new(dunce::canonicalize(repository.join("first.txt")).unwrap()).unwrap();
-    let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, &repository);
-    let explorer = open_explorer(&root, &mut window, cx);
-    wait_explorer(&mut window);
+    let (root, mut window, explorer) = explorer_fixture(cx, &repository);
 
     let repository_root = CanonicalPath::new(dunce::canonicalize(&repository).unwrap()).unwrap();
     std::fs::write(
@@ -1289,10 +1239,7 @@ fn explorer_git_status_refreshes_on_watcher_and_file_ops(cx: &mut TestAppContext
 #[gpui::test]
 fn explorer_git_status_failure_shows_stale_retry(cx: &mut TestAppContext) {
     let (_temp, repository, _binding) = super::gitshow::repository();
-    let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, &repository);
-    let explorer = open_explorer(&root, &mut window, cx);
-    wait_explorer(&mut window);
+    let (root, mut window, explorer) = explorer_fixture(cx, &repository);
     root_update(&mut window, &root, |root, window, cx| {
         root.inject_explorer_status_failure_for_test(window, cx)
     });
@@ -1316,8 +1263,7 @@ fn explorer_git_status_failure_shows_stale_retry(cx: &mut TestAppContext) {
 #[gpui::test]
 fn file_tree_multi_selection_double_click_opens_clicked_file(cx: &mut TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
-    let project_root = temp.path().join("project");
-    std::fs::create_dir_all(&project_root).unwrap();
+    let project_root = temp_project_dir(&temp, "project");
     std::fs::write(
         project_root.join("a.txt"),
         "a
@@ -1331,19 +1277,10 @@ fn file_tree_multi_selection_double_click_opens_clicked_file(cx: &mut TestAppCon
     )
     .unwrap();
     let b = CanonicalPath::new(dunce::canonicalize(project_root.join("b.txt")).unwrap()).unwrap();
-    let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, &project_root);
-    let explorer = open_explorer(&root, &mut window, cx);
-    wait_explorer(&mut window);
+    let (root, mut window, explorer) = explorer_fixture(cx, &project_root);
 
     let a = window.debug_bounds("explorer-row-a.txt").unwrap().center();
-    window.simulate_click(
-        a,
-        Modifiers {
-            control: true,
-            ..Default::default()
-        },
-    );
+    ctrl_click_at(&mut window, a);
     draw_frame(&mut window);
     assert!(
         explorer.read_with(cx, |view, _| view
@@ -1461,8 +1398,7 @@ fn explorer_menu_copy_paste_uses_the_shared_service(cx: &mut TestAppContext) {
     let docs = project_root.join("docs");
     std::fs::create_dir_all(&docs).unwrap();
     std::fs::write(project_root.join("source.txt"), "copy me\n").unwrap();
-    let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, &project_root);
+    let (root, mut window) = root_with_project(cx, PROJECT_A, &project_root);
     let _explorer = open_explorer(&root, &mut window, cx);
     wait_explorer(&mut window);
 
@@ -1493,16 +1429,11 @@ fn explorer_git_status_and_ignored_entries_are_rendered(cx: &mut TestAppContext)
     std::fs::write(repository.join("first.txt"), "changed\n").unwrap();
     std::fs::create_dir_all(repository.join("build")).unwrap();
     std::fs::write(repository.join("build").join("nested.txt"), "nested\n").unwrap();
-    let canonical =
-        |path: std::path::PathBuf| CanonicalPath::new(dunce::canonicalize(path).unwrap()).unwrap();
     let modified = canonical(repository.join("first.txt"));
     let ignored = canonical(repository.join("ignored.txt"));
     let ignored_dir = canonical(repository.join("build"));
     let nested = canonical(repository.join("build").join("nested.txt"));
-    let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, &repository);
-    let explorer = open_explorer(&root, &mut window, cx);
-    wait_explorer(&mut window);
+    let (_root, mut window, explorer) = explorer_fixture(cx, &repository);
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
     loop {
         let ready = explorer.read_with(cx, |view, _| {
@@ -1550,32 +1481,21 @@ fn explorer_git_status_and_ignored_entries_are_rendered(cx: &mut TestAppContext)
         "其他 Git 状态字母必须继续渲染"
     );
     click_visible(&mut window, "explorer-row-build");
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
-    loop {
+    wait_ready("已忽略目录必须可展开并显示后代", || {
         wait_explorer(&mut window);
-        if window
+        window
             .debug_bounds("explorer-row-build/nested.txt")
             .is_some()
-        {
-            break;
-        }
-        assert!(
-            std::time::Instant::now() < deadline,
-            "已忽略目录必须可展开并显示后代"
-        );
-        std::thread::sleep(std::time::Duration::from_millis(25));
-    }
+    });
 }
 
 /// 文件树键盘入口经统一目录动作派发：F2 从前端键位打开内联重命名。
 #[gpui::test]
 fn explorer_f2_action_starts_inline_rename(cx: &mut TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
-    let project_root = temp.path().join("project");
-    std::fs::create_dir_all(&project_root).unwrap();
+    let project_root = temp_project_dir(&temp, "project");
     std::fs::write(project_root.join("old.txt"), "x\n").unwrap();
-    let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, &project_root);
+    let (root, mut window) = root_with_project(cx, PROJECT_A, &project_root);
     let explorer = open_explorer(&root, &mut window, cx);
     let row = window
         .debug_bounds("explorer-row-old.txt")
@@ -1670,8 +1590,7 @@ fn explorer_copy_path_shows_and_expires_confirmation(cx: &mut TestAppContext) {
 #[gpui::test]
 fn explorer_copy_paths_use_native_absolute_and_slash_relative(cx: &mut TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
-    let docs = temp.path().join("docs");
-    std::fs::create_dir_all(&docs).unwrap();
+    let docs = temp_project_dir(&temp, "docs");
     std::fs::write(docs.join("deep.txt"), "body\n").unwrap();
     let expected_absolute = CanonicalPath::new(dunce::canonicalize(docs.join("deep.txt")).unwrap())
         .unwrap()
@@ -1683,18 +1602,10 @@ fn explorer_copy_paths_use_native_absolute_and_slash_relative(cx: &mut TestAppCo
     open_explorer(&root, &mut window, cx);
     wait_explorer(&mut window);
     click_visible(&mut window, "explorer-row-docs");
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
-    loop {
+    wait_ready("目录展开后必须显示深层文件", || {
         wait_explorer(&mut window);
-        if window.debug_bounds("explorer-row-docs/deep.txt").is_some() {
-            break;
-        }
-        assert!(
-            std::time::Instant::now() < deadline,
-            "目录展开后必须显示深层文件"
-        );
-        std::thread::sleep(std::time::Duration::from_millis(25));
-    }
+        window.debug_bounds("explorer-row-docs/deep.txt").is_some()
+    });
 
     open_row_menu(&mut window, "explorer-row-docs/deep.txt");
     click_visible(&mut window, "explorer-menu-copy-absolute-path");
@@ -1735,10 +1646,8 @@ fn explorer_empty_directory_renders_typed_empty_state(cx: &mut TestAppContext) {
 #[gpui::test]
 fn explorer_no_ready_root_offers_navigation_and_refresh(cx: &mut TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
-    let project = temp.path().join("root-probe");
-    std::fs::create_dir_all(&project).unwrap();
-    let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, &project);
+    let project = temp_project_dir(&temp, "root-probe");
+    let (root, mut window) = root_with_project(cx, PROJECT_A, &project);
     open_explorer(&root, &mut window, cx);
     wait_explorer(&mut window);
 
@@ -1746,18 +1655,10 @@ fn explorer_no_ready_root_offers_navigation_and_refresh(cx: &mut TestAppContext)
     root_update(&mut window, &root, |root, window, cx| {
         root.refresh_navigation_runtime(window, cx)
     });
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
-    loop {
+    wait_ready("根失效后必须显示无就绪根空态", || {
         draw_frame(&mut window);
-        if window.debug_bounds("explorer-no-ready-root").is_some() {
-            break;
-        }
-        assert!(
-            std::time::Instant::now() < deadline,
-            "根失效后必须显示无就绪根空态"
-        );
-        std::thread::sleep(std::time::Duration::from_millis(25));
-    }
+        window.debug_bounds("explorer-no-ready-root").is_some()
+    });
     assert!(
         window.debug_bounds("explorer-no-ready-root-nav").is_some(),
         "空态必须提供去导航入口"
@@ -1782,30 +1683,18 @@ fn explorer_no_ready_root_offers_navigation_and_refresh(cx: &mut TestAppContext)
 #[gpui::test]
 fn explorer_root_read_failure_renders_actionable_empty_state(cx: &mut TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
-    let project = temp.path().join("root-error");
-    std::fs::create_dir_all(&project).unwrap();
+    let project = temp_project_dir(&temp, "root-error");
     std::fs::write(project.join("note.txt"), "body").unwrap();
-    let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, &project);
-    let explorer = open_explorer(&root, &mut window, cx);
-    wait_explorer(&mut window);
+    let (_root, mut window, explorer) = explorer_fixture(cx, &project);
 
     std::fs::remove_dir_all(&project).unwrap();
     entity_update(&mut window, &explorer, |view, window, cx| {
         view.explorer_refresh_selected(window, cx)
     });
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
-    loop {
+    wait_ready("根读取失败必须显示可行动空态", || {
         draw_frame(&mut window);
-        if window.debug_bounds("explorer-no-ready-root").is_some() {
-            break;
-        }
-        assert!(
-            std::time::Instant::now() < deadline,
-            "根读取失败必须显示可行动空态"
-        );
-        std::thread::sleep(std::time::Duration::from_millis(25));
-    }
+        window.debug_bounds("explorer-no-ready-root").is_some()
+    });
     assert!(
         window.debug_bounds("explorer-no-ready-root-nav").is_some(),
         "根读取失败必须提供去导航动作"

@@ -49,8 +49,7 @@ fn wait_until(
 #[gpui::test]
 fn agent_basic_page_opens_agent_roots_dialog(cx: &mut TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
-    let custom = temp.path().join("custom");
-    std::fs::create_dir(&custom).unwrap();
+    let custom = temp_project_dir(&temp, "custom");
     let custom_entry = custom_root(1, "Custom", &custom);
     let (root_entity, mut window, _state) = open_root(cx);
     root_entity.update(cx, |root, _| {
@@ -72,8 +71,7 @@ fn agent_basic_page_opens_agent_roots_dialog(cx: &mut TestAppContext) {
 #[gpui::test]
 fn agent_roots_dialog_renames_root_after_save(cx: &mut TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
-    let custom = temp.path().join("custom");
-    std::fs::create_dir(&custom).unwrap();
+    let custom = temp_project_dir(&temp, "custom");
     let (root_entity, mut window, _state) = open_root(cx);
     let saved = Arc::new(Mutex::new(Vec::<Vec<AgentRoot>>::new()));
     let captured = Arc::clone(&saved);
@@ -112,8 +110,7 @@ fn agent_roots_dialog_renames_root_after_save(cx: &mut TestAppContext) {
 #[gpui::test]
 fn agent_roots_dialog_capability_toggle_advances_authorization(cx: &mut TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
-    let custom = temp.path().join("custom");
-    std::fs::create_dir(&custom).unwrap();
+    let custom = temp_project_dir(&temp, "custom");
     let (root_entity, mut window, _state) = open_root(cx);
     let saved = Arc::new(Mutex::new(Vec::<Vec<AgentRoot>>::new()));
     let captured = Arc::clone(&saved);
@@ -162,8 +159,7 @@ fn agent_roots_dialog_capability_toggle_advances_authorization(cx: &mut TestAppC
 #[gpui::test]
 fn agent_roots_dialog_deletes_root(cx: &mut TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
-    let custom = temp.path().join("custom");
-    std::fs::create_dir(&custom).unwrap();
+    let custom = temp_project_dir(&temp, "custom");
     let (root_entity, mut window, _state) = open_root(cx);
     let saved = Arc::new(Mutex::new(Vec::<Vec<AgentRoot>>::new()));
     let captured = Arc::clone(&saved);
@@ -230,8 +226,7 @@ fn agent_roots_dialog_deletes_root(cx: &mut TestAppContext) {
 #[gpui::test]
 fn agent_roots_dialog_edits_custom_root_runtime_files(cx: &mut TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
-    let custom = temp.path().join("custom");
-    std::fs::create_dir(&custom).unwrap();
+    let custom = temp_project_dir(&temp, "custom");
     let custom_entry = custom_root(1, "Custom", &custom);
     let custom_id = custom_entry.id();
     let (root_entity, mut window, _state) = open_root(cx);
@@ -328,8 +323,7 @@ fn agent_roots_dialog_adds_root_and_rejects_duplicate(cx: &mut TestAppContext) {
 #[gpui::test]
 fn agent_roots_dialog_surfaces_load_error_and_unresolved_items(cx: &mut TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
-    let path = temp.path().join("unresolved-root");
-    std::fs::create_dir_all(&path).unwrap();
+    let path = temp_project_dir(&temp, "unresolved-root");
     let (root, mut window, _) = open_root(cx);
     open_agent_roots(&root, &mut window);
     let bad = AgentRoot::custom(
@@ -361,8 +355,7 @@ fn agent_roots_dialog_surfaces_load_error_and_unresolved_items(cx: &mut TestAppC
 #[gpui::test]
 fn builtin_root_write_toggle_saves_and_advances_generation(cx: &mut TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
-    let builtin = temp.path().join("builtin");
-    std::fs::create_dir(&builtin).unwrap();
+    let builtin = temp_project_dir(&temp, "builtin");
     let builtin_id = root_id(9);
     let dirs = vec![crate::agent_dirs::AgentGlobalDir {
         cli_id: "claude".into(),
@@ -553,8 +546,7 @@ fn agent_roots_edit_tolerates_persisted_missing_and_unresolved_roots(cx: &mut Te
 #[gpui::test]
 fn agent_roots_delete_clears_runtime_names_and_editor_target(cx: &mut TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
-    let custom = temp.path().join("custom");
-    std::fs::create_dir(&custom).unwrap();
+    let custom = temp_project_dir(&temp, "custom");
     let entry = custom_root(1, "RuntimeRoot", &custom);
     let id = entry.id();
     let (root_entity, mut window, _) = open_root(cx);
@@ -596,8 +588,7 @@ fn agent_roots_delete_clears_runtime_names_and_editor_target(cx: &mut TestAppCon
 #[gpui::test]
 fn agent_roots_busy_dialog_rejects_close_and_new_generation_reopens(cx: &mut TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
-    let custom = temp.path().join("custom");
-    std::fs::create_dir(&custom).unwrap();
+    let custom = temp_project_dir(&temp, "custom");
     let (root_entity, mut window, _) = open_root(cx);
     root_entity.update(cx, |root, _| {
         root.replace_agent_global_dirs_for_test(Vec::new());

@@ -67,8 +67,7 @@ fn terminal_hidden_real_pty_output_advances_and_repaints_on_reveal(cx: &mut Test
     // 真实 PTY 读取线程会唤醒 GPUI 事件泵，必须显式许可跨线程唤醒。
     cx.executor().allow_parking();
     let temp = tempfile::tempdir().unwrap();
-    let project_a = temp.path().join("a");
-    std::fs::create_dir_all(&project_a).unwrap();
+    let project_a = temp_project_dir(&temp, "a");
     let system = std::env::var_os("SystemRoot").expect("Windows 目录必须存在");
     let shell = CanonicalPath::new(
         std::path::Path::new(&system)
@@ -176,8 +175,7 @@ fn terminal_hidden_real_pty_output_advances_and_repaints_on_reveal(cx: &mut Test
 #[gpui::test]
 fn backup_cross_machine_requires_relocation(cx: &mut TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
-    let project_a = temp.path().join("a");
-    std::fs::create_dir_all(&project_a).unwrap();
+    let project_a = temp_project_dir(&temp, "a");
     let mut snapshot = ProjectSnapshot::default();
     snapshot
         .edit_registry(|registry| {
@@ -723,8 +721,7 @@ fn local_launcher_rejects_non_unicode_shell_without_lossy_conversion(cx: &mut Te
 #[gpui::test]
 fn missing_project_root_is_reported_in_first_frame_summary(cx: &mut TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
-    let project_a = temp.path().join("gone");
-    std::fs::create_dir_all(&project_a).unwrap();
+    let project_a = temp_project_dir(&temp, "gone");
     let mut snapshot = ProjectSnapshot::default();
     snapshot
         .edit_registry(|registry| {
@@ -771,8 +768,7 @@ fn missing_project_root_is_reported_in_first_frame_summary(cx: &mut TestAppConte
 #[gpui::test]
 fn missing_project_root_is_marked_relocation_required_at_startup(cx: &mut TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
-    let project_a = temp.path().join("gone");
-    std::fs::create_dir_all(&project_a).unwrap();
+    let project_a = temp_project_dir(&temp, "gone");
     let mut snapshot = ProjectSnapshot::default();
     snapshot
         .edit_registry(|registry| {

@@ -33,8 +33,7 @@ fn window_icon_uses_the_target_window_handle(cx: &mut TestAppContext) {
 #[gpui::test]
 fn titlebar_renders_project_title_and_window_controls(cx: &mut TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
-    let project = temp.path().join("alpha");
-    std::fs::create_dir_all(&project).unwrap();
+    let project = temp_project_dir(&temp, "alpha");
     let (root, mut window, _) = open_root(cx);
     add_project(&root, &mut window, PROJECT_A, &project);
     draw_frame(&mut window);

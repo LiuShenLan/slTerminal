@@ -90,7 +90,7 @@ fn commit_opens_shared_document_diff(cx: &mut TestAppContext) {
     let file =
         CanonicalPath::new(dunce::canonicalize(repository.join("first.txt")).unwrap()).unwrap();
     super::documents::open_document(&root, &mut window, PROJECT_A, GROUP_A, file.clone());
-    let document = root.read_with(cx, |root, _| root.snapshot().documents().next().unwrap().0);
+    let document = first_document(&root, cx);
     let editor = project_editor(&root, cx, PROJECT_A);
     replace_editor_text(&editor, &mut window, "dirty draft\n");
 
@@ -118,7 +118,7 @@ fn commit_opens_shared_document_diff(cx: &mut TestAppContext) {
         assert_eq!(view.head_bytes_for_test().as_ref(), b"fixed first\n");
     });
     assert_eq!(
-        root.read_with(cx, |root, _| root.documents.len()),
+        documents_len(&root, cx),
         1,
         "不得为 Diff 另建第二份 Document"
     );
@@ -271,8 +271,7 @@ fn commit_view_state_restore(cx: &mut TestAppContext) {
 }
 
 fn staged_and_unstaged_repository(temp: &tempfile::TempDir) -> (std::path::PathBuf, CanonicalPath) {
-    let repository = temp.path().join("repo");
-    std::fs::create_dir(&repository).unwrap();
+    let repository = temp_project_dir(temp, "repo");
     super::gitshow::git(&repository, &["init", "--quiet"]);
     super::gitshow::git(&repository, &["config", "core.autocrlf", "false"]);
     super::gitshow::git(&repository, &["config", "user.name", "slTerminal Test"]);
@@ -327,7 +326,7 @@ fn commit_rollback_document_guard(cx: &mut TestAppContext) {
     let (root, mut window, _) = open_root(cx);
     add_project(&root, &mut window, PROJECT_A, &repository);
     super::documents::open_document(&root, &mut window, PROJECT_A, GROUP_A, file.clone());
-    let document = root.read_with(cx, |root, _| root.snapshot().documents().next().unwrap().0);
+    let document = first_document(&root, cx);
     let editor = project_editor(&root, cx, PROJECT_A);
     replace_editor_text(&editor, &mut window, "dirty draft\n");
     let commit = open_commit(&root, &mut window, cx);
@@ -388,8 +387,7 @@ fn commit_rechecks_state_before_rollback(cx: &mut TestAppContext) {
 #[gpui::test]
 fn commit_deleted_restores_index_version(cx: &mut TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
-    let repository = temp.path().join("repo");
-    std::fs::create_dir(&repository).unwrap();
+    let repository = temp_project_dir(&temp, "repo");
     super::gitshow::git(&repository, &["init", "--quiet"]);
     super::gitshow::git(&repository, &["config", "core.autocrlf", "false"]);
     super::gitshow::git(&repository, &["config", "user.name", "slTerminal Test"]);
@@ -456,8 +454,7 @@ fn commit_rollback_capability_union(cx: &mut TestAppContext) {
 #[gpui::test]
 fn commit_unstaged_rename_rollback(cx: &mut TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
-    let repository = temp.path().join("repo");
-    std::fs::create_dir(&repository).unwrap();
+    let repository = temp_project_dir(&temp, "repo");
     super::gitshow::git(&repository, &["init", "--quiet"]);
     super::gitshow::git(&repository, &["config", "core.autocrlf", "false"]);
     super::gitshow::git(&repository, &["config", "user.name", "slTerminal Test"]);
@@ -501,8 +498,7 @@ fn unstaged_delete_rollback_never_removes_same_content_files_outside_the_parent(
     cx: &mut TestAppContext,
 ) {
     let temp = tempfile::tempdir().unwrap();
-    let repository = temp.path().join("repo");
-    std::fs::create_dir(&repository).unwrap();
+    let repository = temp_project_dir(&temp, "repo");
     super::gitshow::git(&repository, &["init", "--quiet"]);
     super::gitshow::git(&repository, &["config", "core.autocrlf", "false"]);
     super::gitshow::git(&repository, &["config", "user.name", "slTerminal Test"]);
@@ -600,8 +596,7 @@ impl crate::app_shell::file_operation_service::RecycleBin for FakeRecycleBin {
 }
 
 pub(super) fn delete_repository(temp: &tempfile::TempDir) -> std::path::PathBuf {
-    let repository = temp.path().join("repo");
-    std::fs::create_dir(&repository).unwrap();
+    let repository = temp_project_dir(temp, "repo");
     super::gitshow::git(&repository, &["init", "--quiet"]);
     super::gitshow::git(&repository, &["config", "core.autocrlf", "false"]);
     super::gitshow::git(&repository, &["config", "user.name", "slTerminal Test"]);
@@ -722,7 +717,7 @@ fn commit_rollback_dirty_document_saves_before_execution(cx: &mut TestAppContext
     let (root, mut window, _) = open_root(cx);
     add_project(&root, &mut window, PROJECT_A, &repository);
     super::documents::open_document(&root, &mut window, PROJECT_A, GROUP_A, file.clone());
-    let document = root.read_with(cx, |root, _| root.snapshot().documents().next().unwrap().0);
+    let document = first_document(&root, cx);
     let editor = project_editor(&root, cx, PROJECT_A);
     replace_editor_text(&editor, &mut window, "dirty draft\n");
     let commit = open_commit(&root, &mut window, cx);
@@ -1485,8 +1480,7 @@ fn commit_f5_refreshes_status_and_bypasses_cache(cx: &mut TestAppContext) {
 #[gpui::test]
 fn commit_no_ready_root_offers_navigation_and_refresh(cx: &mut TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
-    let project = temp.path().join("commit-root-probe");
-    std::fs::create_dir_all(&project).unwrap();
+    let project = temp_project_dir(&temp, "commit-root-probe");
     let (root, mut window, _) = open_root(cx);
     add_project(&root, &mut window, PROJECT_A, &project);
     open_commit(&root, &mut window, cx);

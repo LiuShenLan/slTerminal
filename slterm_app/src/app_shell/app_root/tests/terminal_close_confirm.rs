@@ -238,8 +238,7 @@ fn project_removal_aggregates_running_members_after_the_removal_confirmation(
 ) {
     let (temp, paths) = temp_paths();
     let (root, mut window, state, runtime) = load_persistent_root(cx, &paths);
-    let project_dir = temp.path().join("running-project");
-    std::fs::create_dir(&project_dir).unwrap();
+    let project_dir = temp_project_dir(&temp, "running-project");
     add_project(&root, &mut window, PROJECT_A, &project_dir);
     let panel = new_terminal(&root, &mut window, PROJECT_A, GROUP_A, TERMINAL_A);
     root.update(cx, |root, _| {

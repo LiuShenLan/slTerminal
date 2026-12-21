@@ -19,8 +19,7 @@ fn persist_snapshot(paths: &AppPaths, snapshot: &ProjectSnapshot) {
 #[gpui::test]
 fn settings_only_project_restart_restores_focus_and_allows_new_terminal(cx: &mut TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
-    let project_root = temp.path().join("project");
-    std::fs::create_dir(&project_root).unwrap();
+    let project_root = temp_project_dir(&temp, "project");
     let mut registry = ProjectRegistry::new();
     registry
         .add_project(project_id(PROJECT_A), canonical(&project_root))
@@ -251,7 +250,7 @@ fn panel_render_panic_is_isolated_and_shell_continues(cx: &mut TestAppContext) {
     assert!(root.read_with(cx, |root, cx| {
         root.projects[&project_id(PROJECT_A)].read(cx).panels[&panel].render_failed_for_test()
     }));
-    assert!(root.read_with(cx, |root, cx| root.panel_count(project_id(PROJECT_A), cx)) == 2);
+    assert!(panel_count(&root, cx, PROJECT_A) == 2);
     assert_ne!(panel, another);
 }
 
@@ -286,9 +285,6 @@ fn command_callback_panic_is_isolated_and_shell_continues(cx: &mut TestAppContex
     let panel = new_generated_terminal(&root, &mut window);
     draw_frame(&mut window);
     assert_eq!(state.borrow().attempts, 1);
-    assert_eq!(
-        root.read_with(cx, |root, cx| root.panel_count(project_id(PROJECT_A), cx)),
-        1
-    );
+    assert_eq!(panel_count(&root, cx, PROJECT_A), 1);
     let _ = panel;
 }

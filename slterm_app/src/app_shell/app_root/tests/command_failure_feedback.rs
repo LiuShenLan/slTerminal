@@ -71,7 +71,7 @@ fn split_failures_from_interactive_sources_share_one_typed_notice(cx: &mut TestA
     new_terminal(&root, &mut window, PROJECT_A, GROUP_A, TERMINAL_A);
     let text = failure_text(cx, Message::TerminalCommandFailureLayout);
     let before = root.read_with(cx, |root, _| root.snapshot().clone());
-    let panels_before = root.read_with(cx, |root, cx| root.panel_count(project_id(PROJECT_A), cx));
+    let panels_before = panel_count(&root, cx, PROJECT_A);
 
     for source in [
         CommandSource::Keyboard,

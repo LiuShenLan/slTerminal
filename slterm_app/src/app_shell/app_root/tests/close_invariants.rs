@@ -462,8 +462,7 @@ fn force_exit_save_starts_real_save_despite_failed_application_close(cx: &mut Te
 #[gpui::test]
 fn force_exit_freezes_commands_handover_close_and_edits(cx: &mut TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
-    let project = temp.path().join("project");
-    std::fs::create_dir(&project).unwrap();
+    let project = temp_project_dir(&temp, "project");
     let file = project.join("note.md");
     std::fs::write(&file, "old\n").unwrap();
     let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();

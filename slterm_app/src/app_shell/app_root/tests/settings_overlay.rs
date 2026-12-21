@@ -125,8 +125,7 @@ fn settings_status_surfaces_load_fallback_and_save_failure(cx: &mut TestAppConte
 #[gpui::test]
 fn app_overlay_hooks_page_uses_overlay_draft_and_releases_it_on_close(cx: &mut TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
-    let claude_dir = temp.path().join("claude");
-    std::fs::create_dir_all(&claude_dir).unwrap();
+    let claude_dir = temp_project_dir(&temp, "claude");
     std::fs::write(
         claude_dir.join("settings.json"),
         br#"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"echo overlay"}]}]}}"#,
@@ -271,8 +270,7 @@ fn integration_settings_singleton(cx: &mut TestAppContext) {
 #[gpui::test]
 fn settings_panel_restores_from_snapshot(cx: &mut TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
-    let project = temp.path().join("settings-restore");
-    std::fs::create_dir(&project).unwrap();
+    let project = temp_project_dir(&temp, "settings-restore");
     let mut snapshot = ProjectSnapshot::default();
     snapshot
         .edit_registry(|registry| {
@@ -821,8 +819,7 @@ fn agent_hooks_confirmation_gates_apply_and_cancel_reverts(cx: &mut TestAppConte
 #[gpui::test]
 fn hooks_project_root_loss_disables_layers_and_never_recreates_config(cx: &mut TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
-    let claude_dir = temp.path().join("claude");
-    std::fs::create_dir_all(&claude_dir).unwrap();
+    let claude_dir = temp_project_dir(&temp, "claude");
     std::fs::write(claude_dir.join("settings.json"), br#"{"hooks":{}}"#).unwrap();
     let project_dir = temp.path().join("project");
     std::fs::create_dir_all(project_dir.join(".claude")).unwrap();
@@ -881,8 +878,7 @@ fn hooks_project_root_loss_disables_layers_and_never_recreates_config(cx: &mut T
 fn hooks_missing_user_config_dir_is_reported_without_creating_it(cx: &mut TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
     let missing = temp.path().join("missing-claude");
-    let project_dir = temp.path().join("project");
-    std::fs::create_dir_all(&project_dir).unwrap();
+    let project_dir = temp_project_dir(&temp, "project");
 
     let (root, mut window, _state) = open_root(cx);
     root.update(cx, |root, _| {
@@ -1223,11 +1219,9 @@ fn settings_field_writes_use_the_windows_integration_port(cx: &mut TestAppContex
 #[gpui::test]
 fn dirty_hooks_drafts_block_panel_close(cx: &mut TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
-    let claude_dir = temp.path().join("claude");
-    std::fs::create_dir_all(&claude_dir).unwrap();
+    let claude_dir = temp_project_dir(&temp, "claude");
     std::fs::write(claude_dir.join("settings.json"), br#"{"hooks":{}}"#).unwrap();
-    let project_dir = temp.path().join("project");
-    std::fs::create_dir_all(&project_dir).unwrap();
+    let project_dir = temp_project_dir(&temp, "project");
 
     let (root, mut window, _state) = open_root(cx);
     root.update(cx, |root, _| {
@@ -1350,8 +1344,7 @@ fn dirty_hooks_drafts_block_application_close(cx: &mut TestAppContext) {
 #[gpui::test]
 fn hooks_load_receipt_never_resurrects_a_destroyed_owner(cx: &mut TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
-    let claude_dir = temp.path().join("claude");
-    std::fs::create_dir_all(&claude_dir).unwrap();
+    let claude_dir = temp_project_dir(&temp, "claude");
     std::fs::write(claude_dir.join("settings.json"), br#"{"hooks":{}}"#).unwrap();
     let (root, window, _state) = open_root(cx);
     root.update(cx, |root, _| {
@@ -1544,8 +1537,7 @@ fn settings_path_fields_require_existing_absolute_targets(cx: &mut TestAppContex
     let temp = tempfile::tempdir().unwrap();
     let exe = temp.path().join("fake-shell.exe");
     std::fs::write(&exe, b"MZ").unwrap();
-    let startup = temp.path().join("startup");
-    std::fs::create_dir(&startup).unwrap();
+    let startup = temp_project_dir(&temp, "startup");
     let plain_file = temp.path().join("plain.txt");
     std::fs::write(&plain_file, b"text").unwrap();
     let missing = temp.path().join("missing.exe");

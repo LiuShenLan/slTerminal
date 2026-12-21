@@ -272,10 +272,7 @@ fn integration_batch_close(cx: &mut TestAppContext) {
             .group_ids()),
         vec![group_id(GROUP_B)]
     );
-    assert_eq!(
-        root.read_with(cx, |root, cx| root.panel_count(project_id(PROJECT_A), cx)),
-        1
-    );
+    assert_eq!(panel_count(&root, cx, PROJECT_A), 1);
     assert_session_shutdown(&state, kept);
     assert_session_empty(&state, neighbor);
     assert_eq!(root.read_with(cx, |root, _| root.terminal_closes.len()), 0);
@@ -307,16 +304,7 @@ fn save_close_rechecks_revision_after_background_writes(cx: &mut TestAppContext)
         std::fs::read_to_string(file_path.as_path()).unwrap(),
         "savedold"
     );
-    assert_eq!(
-        root.read_with(cx, |root, _| root
-            .documents
-            .session(document)
-            .unwrap()
-            .text()
-            .unwrap()
-            .to_string()),
-        "savedlate old"
-    );
+    assert_eq!(session_text(&root, cx, document), "savedlate old");
     assert_eq!(
         root.read_with(cx, |root, _| root
             .terminal_close_batches
@@ -362,16 +350,7 @@ fn save_close_rechecks_a_clean_sibling_edited_during_background_writes(cx: &mut 
         std::fs::read_to_string(saved_path.as_path()).unwrap(),
         "savedold"
     );
-    assert_eq!(
-        root.read_with(cx, |root, _| root
-            .documents
-            .session(sibling)
-            .unwrap()
-            .text()
-            .unwrap()
-            .to_string()),
-        "late clean"
-    );
+    assert_eq!(session_text(&root, cx, sibling), "late clean");
     assert!(root.read_with(cx, |root, _| {
         root.terminal_close_batches
             .values()
@@ -438,16 +417,7 @@ fn discard_close_rechecks_late_edits_and_recollects_on_retry(cx: &mut TestAppCon
     insert_editor_text(&editor, &mut window, "late ");
     window.run_until_parked();
 
-    assert_eq!(
-        root.read_with(cx, |root, _| root
-            .documents
-            .session(document)
-            .unwrap()
-            .text()
-            .unwrap()
-            .to_string()),
-        "savedlate old"
-    );
+    assert_eq!(session_text(&root, cx, document), "savedlate old");
     assert!(root.read_with(cx, |root, _| {
         root.terminal_close_batches
             .values()
@@ -596,7 +566,7 @@ fn document_close_waits_for_and_follows_an_inflight_save(cx: &mut TestAppContext
     add_project(&root, &mut window, PROJECT_A, temp.path());
     let terminal = new_terminal(&root, &mut window, PROJECT_A, GROUP_A, TERMINAL_A);
     super::documents::open_document(&root, &mut window, PROJECT_A, GROUP_A, file_path.clone());
-    let document = root.read_with(cx, |root, _| root.snapshot().documents().next().unwrap().0);
+    let document = first_document(&root, cx);
     root.update(cx, |root, cx| {
         let session = root.documents.session(document).unwrap();
         let end = session.text().unwrap().len();
@@ -822,8 +792,7 @@ fn pending_batch_close_recomputes_document_location_after_relocation(cx: &mut Te
     use crate::platform::document_paths::{DocumentPathResolver as _, SystemDocumentPathResolver};
 
     let temp = tempfile::tempdir().unwrap();
-    let project_a = temp.path().join("a");
-    std::fs::create_dir(&project_a).unwrap();
+    let project_a = temp_project_dir(&temp, "a");
     let source = project_a.join("shared.txt");
     let target = project_a.join("renamed.txt");
     std::fs::write(&source, "same").unwrap();
@@ -1003,10 +972,7 @@ fn document_batch_close_partial_save(cx: &mut TestAppContext) {
         root.read_with(cx, |root, _| root.snapshot().clone()),
         before
     );
-    assert_eq!(
-        root.read_with(cx, |root, cx| root.panel_count(project_id(PROJECT_A), cx)),
-        3
-    );
+    assert_eq!(panel_count(&root, cx, PROJECT_A), 3);
     assert_eq!(
         std::fs::read_to_string(first_path.as_path()).unwrap(),
         "first saved"
@@ -1038,10 +1004,7 @@ fn document_batch_close_partial_save(cx: &mut TestAppContext) {
     std::fs::write(second_path.as_path(), "second").unwrap();
     close_all(&root, &mut window).unwrap();
     window.run_until_parked();
-    assert_eq!(
-        root.read_with(cx, |root, cx| root.panel_count(project_id(PROJECT_A), cx)),
-        0
-    );
+    assert_eq!(panel_count(&root, cx, PROJECT_A), 0);
     assert!(root.read_with(cx, |root, _| root.terminal_close_batches.is_empty()));
     assert!(root.read_with(cx, |root, _| root.documents.is_empty()));
     assert_eq!(
@@ -1054,8 +1017,7 @@ fn document_batch_close_partial_save(cx: &mut TestAppContext) {
 #[gpui::test]
 fn integration_last_reference_close(cx: &mut TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
-    let project_a = temp.path().join("a");
-    std::fs::create_dir(&project_a).unwrap();
+    let project_a = temp_project_dir(&temp, "a");
     let file = project_a.join("shared.txt");
     std::fs::write(&file, "disk").unwrap();
     let file = CanonicalPath::new(dunce::canonicalize(file).unwrap()).unwrap();
@@ -1101,7 +1063,7 @@ fn integration_last_reference_close(cx: &mut TestAppContext) {
     close_all(&root, &mut window).unwrap();
     window.run_until_parked();
 
-    assert!(root.read_with(cx, |root, _| root.documents.session(id).unwrap().is_dirty()));
+    assert!(session_is_dirty(&root, cx, id));
     assert_eq!(
         root.read_with(cx, |root, cx| {
             let view = ViewKey::Editor {
@@ -1159,10 +1121,7 @@ fn integration_last_reference_close(cx: &mut TestAppContext) {
 
     assert!(root.read_with(cx, |root, _| root.documents.is_empty()));
     assert_eq!(std::fs::read_to_string(file.as_path()).unwrap(), "draft");
-    assert_eq!(
-        root.read_with(cx, |root, cx| root.panel_count(project_id(PROJECT_B), cx)),
-        0
-    );
+    assert_eq!(panel_count(&root, cx, PROJECT_B), 0);
 }
 
 #[gpui::test]
@@ -1339,10 +1298,7 @@ fn batch_commit_failure_preserves_every_panel_and_pty(cx: &mut TestAppContext) {
     assert!(close_all(&root, &mut window).is_ok());
     window.run_until_parked();
     flush_when_ready(&runtime.client());
-    assert_eq!(
-        root.read_with(cx, |root, cx| root.panel_count(project_id(PROJECT_A), cx)),
-        0
-    );
+    assert_eq!(panel_count(&root, cx, PROJECT_A), 0);
     assert_eq!(close_intent_status(&fault), "completed");
     runtime.shutdown(SingleInstanceCleanup::Succeeded).unwrap();
 }

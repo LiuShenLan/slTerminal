@@ -402,8 +402,7 @@ fn agent_files_display_filter_hides_runtime_entries_and_custom_mode_lists_names(
     cx: &mut TestAppContext,
 ) {
     let temp = tempfile::tempdir().unwrap();
-    let agent_dir = temp.path().join("claude-home");
-    std::fs::create_dir(&agent_dir).unwrap();
+    let agent_dir = temp_project_dir(&temp, "claude-home");
     for name in ["settings.json", "skills", "notes"] {
         std::fs::write(agent_dir.join(name), "x\n").unwrap();
     }
@@ -901,8 +900,7 @@ fn keyboard_fixture(
         write: true,
         terminal: false,
     });
-    let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, &project_root);
+    let (root, mut window) = root_with_project(cx, PROJECT_A, &project_root);
     root.update(cx, |root, _| {
         root.replace_agent_global_dirs_for_test(Vec::new());
         root.replace_custom_agent_roots_for_test(vec![custom]);
@@ -977,11 +975,7 @@ fn agent_files_keyboard_moves_selects_and_opens(cx: &mut TestAppContext) {
         draw(&mut window);
         cx.run_until_parked();
     }
-    assert_eq!(
-        root.read_with(cx, |root, _| root.documents.len()),
-        1,
-        "Enter 必须打开选中文件"
-    );
+    assert_eq!(documents_len(&root, cx), 1, "Enter 必须打开选中文件");
 }
 
 /// F2 进入重命名、Delete 进入确认、Shift+F10 打开行菜单。
@@ -1045,8 +1039,7 @@ fn agent_files_keyboard_rename_delete_and_menu(cx: &mut TestAppContext) {
 #[gpui::test]
 fn agent_files_root_menu_disables_create_paste_rename_and_delete(cx: &mut TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
-    let agent_dir = temp.path().join("root-menu");
-    std::fs::create_dir_all(&agent_dir).unwrap();
+    let agent_dir = temp_project_dir(&temp, "root-menu");
     let custom = custom_root(9, "RootMenu", &agent_dir, true, false);
     let (_root, mut window, view) = open_agent_files_root_view(cx, vec![custom]);
 
@@ -1119,8 +1112,7 @@ fn agent_files_menu_disables_actions_while_a_file_operation_runs(cx: &mut TestAp
 #[gpui::test]
 fn agent_files_scanning_shows_loading_placeholder(cx: &mut TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
-    let agent_dir = temp.path().join("scan-root");
-    std::fs::create_dir_all(&agent_dir).unwrap();
+    let agent_dir = temp_project_dir(&temp, "scan-root");
     let custom = custom_root(3, "Scan", &agent_dir, false, false);
     let (_root, mut window, view) = open_agent_files_root_view(cx, vec![custom]);
 
@@ -1172,8 +1164,7 @@ fn agent_files_copy_path_shows_confirmation(cx: &mut TestAppContext) {
 #[gpui::test]
 fn agent_files_root_copy_relative_is_disabled_with_reason(cx: &mut TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
-    let agent_dir = temp.path().join("copy-root");
-    std::fs::create_dir_all(&agent_dir).unwrap();
+    let agent_dir = temp_project_dir(&temp, "copy-root");
     let custom = custom_root(2, "CopyRoot", &agent_dir, true, false);
     let (root, mut window) = open_agent_files_root(cx, vec![custom]);
     let _view = open_agent_files_view(&root, &mut window, cx);
@@ -1246,8 +1237,7 @@ fn agent_files_inline_rename_focuses_input_and_commits_on_enter(cx: &mut TestApp
 #[gpui::test]
 fn agent_files_ctrl_clipboard_shortcuts_match_explorer(cx: &mut TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
-    let agent_dir = temp.path().join("clipboard-root");
-    std::fs::create_dir_all(&agent_dir).unwrap();
+    let agent_dir = temp_project_dir(&temp, "clipboard-root");
     std::fs::write(agent_dir.join("note.txt"), "body").unwrap();
     let custom = custom_root(17, "Clipboard", &agent_dir, true, false);
     let (root, mut window, view) = open_agent_files_root_view(cx, vec![custom]);
@@ -1284,44 +1274,8 @@ pub(super) fn ctrl_click(window: &mut VisualTestContext, selector: &'static str)
     let bounds = window
         .debug_bounds(selector)
         .unwrap_or_else(|| panic!("缺少 Ctrl 点击目标: {selector}"));
-    window.simulate_click(
-        bounds.center(),
-        Modifiers {
-            control: true,
-            ..Default::default()
-        },
-    );
+    ctrl_click_at(window, bounds.center());
     draw(window);
-}
-
-fn clear_agent_notices(root: &Entity<AppRoot>, cx: &mut TestAppContext) {
-    crate::notify::reset_in_app_notices_for_test();
-    root.update(cx, |root, cx| {
-        root.in_app_notices.clear();
-        cx.notify();
-    });
-}
-
-fn poll_agent_notices(root: &Entity<AppRoot>, cx: &mut TestAppContext) {
-    root.update(cx, |root, cx| root.poll_in_app_notices(cx));
-}
-
-fn has_agent_notice(
-    root: &Entity<AppRoot>,
-    cx: &TestAppContext,
-    message: crate::i18n::Message,
-) -> bool {
-    let expected = cx.update(|cx| {
-        cx.global::<crate::app_shell::config::Settings>()
-            .language
-            .text(message)
-            .to_owned()
-    });
-    root.read_with(cx, |root, _| {
-        root.in_app_notices
-            .iter()
-            .any(|notice| notice.text == expected)
-    })
 }
 
 fn wait_for_agent_document(
@@ -1364,8 +1318,7 @@ fn agent_tree_fixture(
     std::path::PathBuf,
 ) {
     let temp = tempfile::tempdir().unwrap();
-    let agent_dir = temp.path().join("agent-tree");
-    std::fs::create_dir_all(&agent_dir).unwrap();
+    let agent_dir = temp_project_dir(&temp, "agent-tree");
     for dir in dirs {
         std::fs::create_dir_all(agent_dir.join(dir)).unwrap();
     }
@@ -1373,10 +1326,8 @@ fn agent_tree_fixture(
         std::fs::write(agent_dir.join(file), format!("{file}\n")).unwrap();
     }
     let custom = custom_root(seed, "AgentTree", &agent_dir, write, terminal);
-    let project_root = temp.path().join("agent-tree-project");
-    std::fs::create_dir_all(&project_root).unwrap();
-    let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, &project_root);
+    let project_root = temp_project_dir(&temp, "agent-tree-project");
+    let (root, mut window) = root_with_project(cx, PROJECT_A, &project_root);
     root.update(cx, |root, _| {
         root.replace_agent_global_dirs_for_test(Vec::new());
         root.replace_custom_agent_roots_for_test(vec![custom]);
@@ -1447,12 +1398,12 @@ fn agent_files_ctrl_single_selection_uses_single_target_semantics(cx: &mut TestA
     // 空剪贴板 Ctrl+V 投递剪贴板为空原因。
     focus_side_view(&view, &mut window);
     draw(&mut window);
-    clear_agent_notices(&root, cx);
+    clear_notices(&root, cx);
     window.simulate_keystrokes("ctrl-v");
     draw(&mut window);
-    poll_agent_notices(&root, cx);
+    poll_notices(&root, cx);
     assert!(
-        has_agent_notice(&root, cx, crate::i18n::Message::SidebarAgentClipboardEmpty),
+        has_notice(&root, cx, crate::i18n::Message::SidebarAgentClipboardEmpty),
         "空剪贴板粘贴必须提示原因"
     );
     assert!(window.debug_bounds("agent-files-paste-dialog").is_none());
@@ -1461,7 +1412,7 @@ fn agent_files_ctrl_single_selection_uses_single_target_semantics(cx: &mut TestA
     right_click(&mut window, "agent-files-root-0");
     window.simulate_keystrokes("escape");
     draw(&mut window);
-    clear_agent_notices(&root, cx);
+    clear_notices(&root, cx);
     window.simulate_keystrokes("f2");
     draw(&mut window);
     assert!(
@@ -1470,18 +1421,18 @@ fn agent_files_ctrl_single_selection_uses_single_target_semantics(cx: &mut TestA
             .is_none()),
         "根行 F2 必须禁用"
     );
-    poll_agent_notices(&root, cx);
-    assert!(has_agent_notice(
+    poll_notices(&root, cx);
+    assert!(has_notice(
         &root,
         cx,
         crate::i18n::Message::SidebarAgentMenuDisabled
     ));
-    clear_agent_notices(&root, cx);
+    clear_notices(&root, cx);
     window.simulate_keystrokes("delete");
     draw(&mut window);
     assert!(window.debug_bounds("agent-files-delete-dialog").is_none());
-    poll_agent_notices(&root, cx);
-    assert!(has_agent_notice(
+    poll_notices(&root, cx);
+    assert!(has_notice(
         &root,
         cx,
         crate::i18n::Message::SidebarAgentMenuDisabled
@@ -1582,27 +1533,27 @@ fn agent_files_multi_selection_invariants_and_keyboard_guards(cx: &mut TestAppCo
         draw(&mut window);
     }
 
-    clear_agent_notices(&root, cx);
+    clear_notices(&root, cx);
     focus_side_view(&view, &mut window);
     draw(&mut window);
     window.simulate_keystrokes("enter");
     draw(&mut window);
-    assert_eq!(root.read_with(cx, |root, _| root.documents.len()), 0);
-    poll_agent_notices(&root, cx);
-    assert!(has_agent_notice(
+    assert_eq!(documents_len(&root, cx), 0);
+    poll_notices(&root, cx);
+    assert!(has_notice(
         &root,
         cx,
         crate::i18n::Message::SidebarAgentMenuDisabled
     ));
 
-    clear_agent_notices(&root, cx);
+    clear_notices(&root, cx);
     window.simulate_keystrokes("f2");
     draw(&mut window);
     assert!(view.read_with(cx, |view, _| {
         view.agent_files_menu_input_for_test().is_none()
     }));
-    poll_agent_notices(&root, cx);
-    assert!(has_agent_notice(
+    poll_notices(&root, cx);
+    assert!(has_notice(
         &root,
         cx,
         crate::i18n::Message::SidebarAgentMenuDisabled
@@ -1725,25 +1676,25 @@ fn agent_files_read_only_keyboard_actions_notify_and_do_nothing(cx: &mut TestApp
     focus_side_view(&view, &mut window);
     draw(&mut window);
 
-    clear_agent_notices(&root, cx);
+    clear_notices(&root, cx);
     window.simulate_keystrokes("f2");
     draw(&mut window);
     assert!(view.read_with(cx, |view, _| {
         view.agent_files_menu_input_for_test().is_none()
     }));
-    poll_agent_notices(&root, cx);
-    assert!(has_agent_notice(
+    poll_notices(&root, cx);
+    assert!(has_notice(
         &root,
         cx,
         crate::i18n::Message::SidebarAgentMenuWriteDenied
     ));
 
-    clear_agent_notices(&root, cx);
+    clear_notices(&root, cx);
     window.simulate_keystrokes("delete");
     draw(&mut window);
     assert!(window.debug_bounds("agent-files-delete-dialog").is_none());
-    poll_agent_notices(&root, cx);
-    assert!(has_agent_notice(
+    poll_notices(&root, cx);
+    assert!(has_notice(
         &root,
         cx,
         crate::i18n::Message::SidebarAgentMenuWriteDenied
@@ -1756,12 +1707,12 @@ fn agent_files_read_only_keyboard_actions_notify_and_do_nothing(cx: &mut TestApp
         root.read_with(cx, |root, _| root.file_clipboard.is_some()),
         "只读根复制必须仍可用"
     );
-    clear_agent_notices(&root, cx);
+    clear_notices(&root, cx);
     window.simulate_keystrokes("ctrl-v");
     draw(&mut window);
     assert!(window.debug_bounds("agent-files-paste-dialog").is_none());
-    poll_agent_notices(&root, cx);
-    assert!(has_agent_notice(
+    poll_notices(&root, cx);
+    assert!(has_notice(
         &root,
         cx,
         crate::i18n::Message::SidebarAgentMenuWriteDenied
@@ -1793,12 +1744,12 @@ fn agent_files_busy_keyboard_actions_notify_and_do_nothing(cx: &mut TestAppConte
         ("ctrl-x", 2),
         ("ctrl-v", 2),
     ] {
-        clear_agent_notices(&root, cx);
+        clear_notices(&root, cx);
         window.simulate_keystrokes(keystrokes);
         draw(&mut window);
-        poll_agent_notices(&root, cx);
+        poll_notices(&root, cx);
         assert!(
-            has_agent_notice(&root, cx, crate::i18n::Message::SidebarFileOperationBusy),
+            has_notice(&root, cx, crate::i18n::Message::SidebarFileOperationBusy),
             "{keystrokes} 必须投递忙碌提示"
         );
         match check {

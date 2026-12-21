@@ -4,8 +4,7 @@ fn document_edits_write_and_clear_crash_snapshots(cx: &mut TestAppContext) {
     use crate::persistence::document_snapshot::writer::DocumentSnapshotWriter;
 
     let temp = tempfile::tempdir().unwrap();
-    let project = temp.path().join("project");
-    std::fs::create_dir(&project).unwrap();
+    let project = temp_project_dir(&temp, "project");
     let file = project.join("snapshot.txt");
     std::fs::write(&file, "old").unwrap();
     let file = CanonicalPath::new(dunce::canonicalize(&file).unwrap()).unwrap();
