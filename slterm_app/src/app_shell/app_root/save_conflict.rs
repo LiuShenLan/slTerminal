@@ -33,11 +33,6 @@ use crate::i18n::Message;
 
 /// 只读冲突快照：两侧正文是打开时刻的不可变副本，不随源 Document 变化。
 pub(super) struct PendingConflictSnapshot {
-    /// 捕获副本只供测试断言不可变性；生产渲染使用下方固定视图。
-    #[allow(dead_code)]
-    disk_text: String,
-    #[allow(dead_code)]
-    buffer_text: String,
     diff: Option<DiffSnapshot>,
     left: Entity<DocumentTextView>,
     right: Entity<DocumentTextView>,
@@ -468,8 +463,6 @@ impl AppRoot {
             });
         }
         host.snapshot = Some(PendingConflictSnapshot {
-            disk_text,
-            buffer_text: buffer,
             diff: diff.ok(),
             left,
             right,
@@ -480,9 +473,15 @@ impl AppRoot {
     }
 
     #[cfg(all(test, feature = "gpui-test-support"))]
-    pub(crate) fn conflict_snapshot_texts_for_test(&self) -> Option<(String, String)> {
+    pub(crate) fn conflict_snapshot_texts_for_test(
+        &self,
+        cx: &gpui::App,
+    ) -> Option<(String, String)> {
         let snapshot = self.save_conflict.as_ref()?.snapshot.as_ref()?;
-        Some((snapshot.disk_text.clone(), snapshot.buffer_text.clone()))
+        Some((
+            snapshot.left.read(cx).input_text_for_test(),
+            snapshot.right.read(cx).input_text_for_test(),
+        ))
     }
 
     #[cfg(all(test, feature = "gpui-test-support"))]

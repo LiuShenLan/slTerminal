@@ -22,8 +22,10 @@ pub(super) fn open_document(
 ) {
     window.update(|window, cx| {
         root.update(cx, |root, cx| {
-            root.open_document(project_id(project), group_id(group), path, window, cx)
+            let request = root
+                .prepare_document_open(project_id(project), Some(group_id(group)), path, false)
                 .unwrap();
+            root.queue_document_open(request, None, window, cx);
         });
     });
     window.run_until_parked();
@@ -736,14 +738,15 @@ line two
 
     window.update(|window, cx| {
         root.update(cx, |root, cx| {
-            root.open_document(
-                project_id(PROJECT_A),
-                group_id(GROUP_A),
-                binary_path,
-                window,
-                cx,
-            )
-            .unwrap();
+            let request = root
+                .prepare_document_open(
+                    project_id(PROJECT_A),
+                    Some(group_id(GROUP_A)),
+                    binary_path,
+                    false,
+                )
+                .unwrap();
+            root.queue_document_open(request, None, window, cx);
         });
     });
     window.run_until_parked();
@@ -795,14 +798,15 @@ fn inflight_open_does_not_suspend_existing_source_editing_or_saving(cx: &mut Tes
     });
     window.update(|window, cx| {
         root.update(cx, |root, cx| {
-            root.open_document(
-                project_id(PROJECT_A),
-                group_id(GROUP_B),
-                second_path,
-                window,
-                cx,
-            )
-            .unwrap();
+            let request = root
+                .prepare_document_open(
+                    project_id(PROJECT_A),
+                    Some(group_id(GROUP_B)),
+                    second_path,
+                    false,
+                )
+                .unwrap();
+            root.queue_document_open(request, None, window, cx);
         });
     });
 
@@ -1804,8 +1808,10 @@ fn document_open_completion_is_discarded_when_close_starts(cx: &mut TestAppConte
 
     window.update(|window, cx| {
         root.update(cx, |root, cx| {
-            root.open_document(project_id(PROJECT_A), group_id(GROUP_A), file, window, cx)
+            let request = root
+                .prepare_document_open(project_id(PROJECT_A), Some(group_id(GROUP_A)), file, false)
                 .unwrap();
+            root.queue_document_open(request, None, window, cx);
             root.close_in_progress = true;
         });
     });
@@ -1875,8 +1881,10 @@ fn document_open_completion_respects_snapshot_write_barrier(cx: &mut TestAppCont
 
     window.update(|window, cx| {
         root.update(cx, |root, cx| {
-            root.open_document(project_id(PROJECT_A), group_id(GROUP_A), file, window, cx)
+            let request = root
+                .prepare_document_open(project_id(PROJECT_A), Some(group_id(GROUP_A)), file, false)
                 .unwrap();
+            root.queue_document_open(request, None, window, cx);
             root.project_snapshot_recovery_failed = true;
         });
     });

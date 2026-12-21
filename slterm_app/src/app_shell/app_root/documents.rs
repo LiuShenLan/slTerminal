@@ -1,6 +1,5 @@
 //! AppRoot 的 Document 打开、同步编辑、保存与分页面板所有权。
 
-#![allow(dead_code)] // 消费点 = 后续 Explorer 与真实 OpenFile 移交入口。
 use std::collections::BTreeSet;
 use std::io;
 use std::rc::Rc;
@@ -124,56 +123,6 @@ impl AppRoot {
             grants.push(grant.clone());
         }
         grants
-    }
-
-    /// 真实读盘串行移交后台；完成前不改变布局或面板。
-    pub(crate) fn open_document(
-        &mut self,
-        project_id: ProjectId,
-        target_group: PanelGroupId,
-        path: CanonicalPath,
-        window: &mut Window,
-        cx: &mut Context<'_, Self>,
-    ) -> Result<(), AppRootError> {
-        let request = self.prepare_document_open(project_id, Some(target_group), path, false)?;
-        self.queue_document_open(request, None, window, cx);
-        Ok(())
-    }
-
-    /// OpenFile 只选择覆盖目标的最深既有根；隐藏项目与打开候选一次提交。
-    ///
-    /// Agent 根覆盖的项目根外文件允许打开，但落在既有活跃项目内，不隐式建项目。
-    pub(super) fn prepare_document_handover(
-        &mut self,
-        path: CanonicalPath,
-        window: &mut Window,
-        cx: &mut Context<'_, Self>,
-    ) -> Result<DocumentOpenRequest, AppRootError> {
-        self.sync_focus(window, cx);
-        let agent_grants = self.agent_root_grants_for_path(&path);
-        let project_id = self
-            .snapshot
-            .registry()
-            .projects()
-            .iter()
-            .filter(|project| path.as_path().starts_with(project.root().as_path()))
-            .max_by_key(|project| project.root().as_path().components().count())
-            .map(|project| project.id())
-            .or_else(|| {
-                (!agent_grants.is_empty())
-                    .then(|| self.snapshot.registry().active())
-                    .flatten()
-            })
-            .ok_or(AppRootError::OpenFileTargetUnauthorized)?;
-        let target_group = if self.snapshot.registry().active() == Some(project_id) {
-            self.focused_group(project_id, cx)?
-        } else {
-            self.hidden_target_group(project_id, cx)?
-        };
-        let mut request = self.prepare_document_open(project_id, target_group, path, true)?;
-        request.interactive = false;
-        request.read_grants = self.agent_root_grants_for_path(&request.path);
-        Ok(request)
     }
 
     pub(super) fn prepare_document_open(
@@ -950,8 +899,7 @@ impl AppRoot {
             super::diff::DiffRightContent::Editor(right)
         };
         let root = cx.entity().downgrade();
-        let view = cx
-            .new(|cx| super::diff::DiffView::new(root, document_id, right, cache, target_line, cx));
+        let view = cx.new(|cx| super::diff::DiffView::new(root, right, cache, target_line, cx));
         let focus = view.read(cx).focus_handle(cx);
         Ok((PanelContent::Diff(view), focus))
     }
@@ -1463,11 +1411,6 @@ impl AppRoot {
                 }
             }
         }
-    }
-
-    /// 共享编辑只向可见派生视图广播；隐藏面板由可见转换统一刷新。
-    fn document_derived_view_visible(&self, key: &ViewKey) -> bool {
-        self.visible_document_derived_views.contains(key)
     }
 
     /// HTML 系统打开只读取当前磁盘位置，不触发保存；平台调用留在后台任务。

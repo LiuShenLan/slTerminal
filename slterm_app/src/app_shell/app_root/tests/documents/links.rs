@@ -167,14 +167,15 @@ fn resolved_markdown_link_waits_behind_inflight_document_open(cx: &mut TestAppCo
 
     window.update(|window, cx| {
         root.update(cx, |root, cx| {
-            root.open_document(
-                project_id(PROJECT_A),
-                group_id(GROUP_A),
-                CanonicalPath::new(&ordinary).unwrap(),
-                window,
-                cx,
-            )
-            .unwrap();
+            let request = root
+                .prepare_document_open(
+                    project_id(PROJECT_A),
+                    Some(group_id(GROUP_A)),
+                    CanonicalPath::new(&ordinary).unwrap(),
+                    false,
+                )
+                .unwrap();
+            root.queue_document_open(request, None, window, cx);
         });
     });
     window.run_until_parked();

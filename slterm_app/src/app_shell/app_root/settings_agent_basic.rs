@@ -16,6 +16,45 @@ use crate::i18n::Message;
 use super::settings_agents::agent_files_error_message;
 use super::settings_overlay::SettingsView;
 
+/// 新增/移除名称条目的目标列表。
+#[derive(Clone, Copy)]
+enum AgentNameList {
+    CustomNames,
+    Aliases,
+    RuntimeNames,
+}
+
+/// 新增名称条目的校验规则与封闭错误文案。
+struct AgentNameEntrySpec {
+    list: AgentNameList,
+    validate_single: fn(&str) -> bool,
+    validate_list: fn(&[String]) -> bool,
+    invalid_message: Message,
+    duplicate_message: Message,
+}
+
+impl AgentNameEntrySpec {
+    fn name(list: AgentNameList) -> Self {
+        Self {
+            list,
+            validate_single: |name| slterm_settings::validate_agent_name(name).is_ok(),
+            validate_list: |names| slterm_settings::validate_agent_name_list(names).is_ok(),
+            invalid_message: Message::SettingsAgentFilesInvalidName,
+            duplicate_message: Message::SettingsAgentFilesDuplicateName,
+        }
+    }
+
+    fn alias() -> Self {
+        Self {
+            list: AgentNameList::Aliases,
+            validate_single: |alias| slterm_settings::validate_agent_alias(alias).is_ok(),
+            validate_list: |aliases| slterm_settings::validate_agent_alias_list(aliases).is_ok(),
+            invalid_message: Message::SettingsAgentFilesInvalidAlias,
+            duplicate_message: Message::SettingsAgentFilesDuplicateAlias,
+        }
+    }
+}
+
 pub(super) fn render_agent_basic_config(
     view: &mut SettingsView,
     window: &mut Window,
@@ -637,43 +676,123 @@ impl SettingsView {
         });
     }
 
-    pub(super) fn agent_add_custom_name(
+    /// 名称列表新增目标：自定义名单、别名或当前 CLI 内置根的运行时清单。
+    fn agent_add_name_entry(
         &mut self,
+        input: Option<gpui::Entity<InputState>>,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
+        spec: AgentNameEntrySpec,
     ) {
-        let Some(input) = self.agent_custom_input.clone() else {
+        let AgentNameEntrySpec {
+            list,
+            validate_single,
+            validate_list,
+            invalid_message,
+            duplicate_message,
+        } = spec;
+        let Some(input) = input else {
             return;
         };
         if self.reject_agent_files_edit(cx) {
             return;
         }
-        let name = input.read(cx).value().trim().to_owned();
-        if slterm_settings::validate_agent_name(&name).is_err() {
-            self.agent_basic_error = Some(Message::SettingsAgentFilesInvalidName);
+        let value = input.read(cx).value().trim().to_owned();
+        if !validate_single(&value) {
+            self.agent_basic_error = Some(invalid_message);
             cx.notify();
             return;
         }
         let Some((kind, config, mut cli)) = self.agent_files_config_handle(cx) else {
             return;
         };
-        if slterm_settings::validate_agent_name_list(
-            &cli.custom_names
-                .iter()
-                .cloned()
-                .chain(std::iter::once(name.clone()))
-                .collect::<Vec<_>>(),
-        )
-        .is_err()
-        {
-            self.agent_basic_error = Some(Message::SettingsAgentFilesDuplicateName);
+        let existing = match list {
+            AgentNameList::CustomNames => cli.custom_names.clone(),
+            AgentNameList::Aliases => cli.aliases.clone(),
+            AgentNameList::RuntimeNames => config.runtime_names(kind.builtin_root_id()).to_vec(),
+        };
+        let mut combined = existing;
+        combined.push(value.clone());
+        if !validate_list(&combined) {
+            self.agent_basic_error = Some(duplicate_message);
             cx.notify();
             return;
         }
-        cli.custom_names.push(name);
         self.agent_basic_error = None;
         input.update(cx, |state, cx| state.set_value("", window, cx));
-        self.commit_agent_cli_config(kind, config, cli, cx);
+        match list {
+            AgentNameList::CustomNames => {
+                cli.custom_names.push(value);
+                self.commit_agent_cli_config(kind, config, cli, cx);
+            }
+            AgentNameList::Aliases => {
+                cli.aliases.push(value);
+                self.commit_agent_cli_config(kind, config, cli, cx);
+            }
+            AgentNameList::RuntimeNames => {
+                let root_id = kind.builtin_root_id();
+                let mut names = config.runtime_names(root_id).to_vec();
+                names.push(value);
+                let mut candidate = config;
+                candidate.set_runtime_names(root_id, names);
+                let Some(root) = self.root.upgrade() else {
+                    return;
+                };
+                root.update(cx, |root, cx| {
+                    root.commit_agent_files_config(candidate, cx);
+                });
+            }
+        }
+    }
+
+    fn agent_remove_name_entry(
+        &mut self,
+        name: String,
+        list: AgentNameList,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if self.reject_agent_files_edit(cx) {
+            return;
+        }
+        let Some((kind, config, mut cli)) = self.agent_files_config_handle(cx) else {
+            return;
+        };
+        match list {
+            AgentNameList::CustomNames => {
+                cli.custom_names.retain(|candidate| candidate != &name);
+                self.commit_agent_cli_config(kind, config, cli, cx);
+            }
+            AgentNameList::Aliases => {
+                cli.aliases.retain(|candidate| candidate != &name);
+                self.commit_agent_cli_config(kind, config, cli, cx);
+            }
+            AgentNameList::RuntimeNames => {
+                let root_id = kind.builtin_root_id();
+                let mut names = config.runtime_names(root_id).to_vec();
+                names.retain(|candidate| candidate != &name);
+                let mut candidate = config;
+                candidate.set_runtime_names(root_id, names);
+                let Some(root) = self.root.upgrade() else {
+                    return;
+                };
+                root.update(cx, |root, cx| {
+                    root.commit_agent_files_config(candidate, cx);
+                });
+            }
+        }
+    }
+
+    pub(super) fn agent_add_custom_name(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        self.agent_add_name_entry(
+            self.agent_custom_input.clone(),
+            window,
+            cx,
+            AgentNameEntrySpec::name(AgentNameList::CustomNames),
+        );
     }
 
     pub(super) fn agent_remove_custom_name(
@@ -682,49 +801,16 @@ impl SettingsView {
         _window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        if self.reject_agent_files_edit(cx) {
-            return;
-        }
-        let Some((kind, config, mut cli)) = self.agent_files_config_handle(cx) else {
-            return;
-        };
-        cli.custom_names.retain(|candidate| candidate != &name);
-        self.commit_agent_cli_config(kind, config, cli, cx);
+        self.agent_remove_name_entry(name, AgentNameList::CustomNames, cx);
     }
 
     pub(super) fn agent_add_alias(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
-        let Some(input) = self.agent_alias_input.clone() else {
-            return;
-        };
-        if self.reject_agent_files_edit(cx) {
-            return;
-        }
-        let alias = input.read(cx).value().trim().to_owned();
-        if slterm_settings::validate_agent_alias(&alias).is_err() {
-            self.agent_basic_error = Some(Message::SettingsAgentFilesInvalidAlias);
-            cx.notify();
-            return;
-        }
-        let Some((kind, config, mut cli)) = self.agent_files_config_handle(cx) else {
-            return;
-        };
-        if slterm_settings::validate_agent_alias_list(
-            &cli.aliases
-                .iter()
-                .cloned()
-                .chain(std::iter::once(alias.clone()))
-                .collect::<Vec<_>>(),
-        )
-        .is_err()
-        {
-            self.agent_basic_error = Some(Message::SettingsAgentFilesDuplicateAlias);
-            cx.notify();
-            return;
-        }
-        cli.aliases.push(alias);
-        self.agent_basic_error = None;
-        input.update(cx, |state, cx| state.set_value("", window, cx));
-        self.commit_agent_cli_config(kind, config, cli, cx);
+        self.agent_add_name_entry(
+            self.agent_alias_input.clone(),
+            window,
+            cx,
+            AgentNameEntrySpec::alias(),
+        );
     }
 
     pub(super) fn agent_remove_alias(
@@ -733,14 +819,7 @@ impl SettingsView {
         _window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        if self.reject_agent_files_edit(cx) {
-            return;
-        }
-        let Some((kind, config, mut cli)) = self.agent_files_config_handle(cx) else {
-            return;
-        };
-        cli.aliases.retain(|candidate| candidate != &alias);
-        self.commit_agent_cli_config(kind, config, cli, cx);
+        self.agent_remove_name_entry(alias, AgentNameList::Aliases, cx);
     }
 
     pub(super) fn agent_add_runtime_name(
@@ -748,39 +827,12 @@ impl SettingsView {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        let Some(input) = self.agent_runtime_input.clone() else {
-            return;
-        };
-        if self.reject_agent_files_edit(cx) {
-            return;
-        }
-        let name = input.read(cx).value().trim().to_owned();
-        if slterm_settings::validate_agent_name(&name).is_err() {
-            self.agent_basic_error = Some(Message::SettingsAgentFilesInvalidName);
-            cx.notify();
-            return;
-        }
-        let Some((kind, config, _)) = self.agent_files_config_handle(cx) else {
-            return;
-        };
-        let root_id = kind.builtin_root_id();
-        let mut names = config.runtime_names(root_id).to_vec();
-        names.push(name);
-        if slterm_settings::validate_agent_name_list(&names).is_err() {
-            self.agent_basic_error = Some(Message::SettingsAgentFilesDuplicateName);
-            cx.notify();
-            return;
-        }
-        self.agent_basic_error = None;
-        input.update(cx, |state, cx| state.set_value("", window, cx));
-        let mut candidate = config;
-        candidate.set_runtime_names(root_id, names);
-        let Some(root) = self.root.upgrade() else {
-            return;
-        };
-        root.update(cx, |root, cx| {
-            root.commit_agent_files_config(candidate, cx);
-        });
+        self.agent_add_name_entry(
+            self.agent_runtime_input.clone(),
+            window,
+            cx,
+            AgentNameEntrySpec::name(AgentNameList::RuntimeNames),
+        );
     }
 
     pub(super) fn agent_remove_runtime_name(
@@ -789,23 +841,7 @@ impl SettingsView {
         _window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        if self.reject_agent_files_edit(cx) {
-            return;
-        }
-        let Some((kind, config, _)) = self.agent_files_config_handle(cx) else {
-            return;
-        };
-        let root_id = kind.builtin_root_id();
-        let mut names = config.runtime_names(root_id).to_vec();
-        names.retain(|candidate| candidate != &name);
-        let mut candidate = config;
-        candidate.set_runtime_names(root_id, names);
-        let Some(root) = self.root.upgrade() else {
-            return;
-        };
-        root.update(cx, |root, cx| {
-            root.commit_agent_files_config(candidate, cx);
-        });
+        self.agent_remove_name_entry(name, AgentNameList::RuntimeNames, cx);
     }
 
     /// 页级恢复默认：当前 CLI 展示配置与内置根运行时清单；自定义根不受影响。

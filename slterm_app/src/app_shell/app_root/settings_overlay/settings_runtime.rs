@@ -2,7 +2,67 @@
 
 use super::*;
 
+/// 设置对话框公共打开结果：实例代次、焦点句柄与工作区模态注册。
+pub(in crate::app_shell::app_root) struct SettingsDialogOpen {
+    pub(in crate::app_shell::app_root) generation: u64,
+    pub(in crate::app_shell::app_root) focus_handle: FocusHandle,
+    pub(in crate::app_shell::app_root) registration: FocusRegistration,
+}
+
 impl AppRoot {
+    /// 打开设置对话框的公共前置：关闭中或已打开时返回 None，
+    /// 否则注册工作区模态并分配新实例代次。
+    pub(in crate::app_shell::app_root) fn begin_settings_dialog(
+        &mut self,
+        already_open: bool,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) -> Result<Option<SettingsDialogOpen>, AppRootError> {
+        if self.ensure_not_closing().is_err() || already_open {
+            return Ok(None);
+        }
+        let focus_handle = cx.focus_handle();
+        let registration =
+            self.focus_manager
+                .register_workspace_modal(&focus_handle, window, cx)?;
+        self.settings_dialog_generation = self.settings_dialog_generation.wrapping_add(1);
+        Ok(Some(SettingsDialogOpen {
+            generation: self.settings_dialog_generation,
+            focus_handle,
+            registration,
+        }))
+    }
+
+    /// 关闭设置对话框的公共模态脚手架：先关闭模态并回滚取出的对话框，
+    /// 再注销焦点注册；注销失败时重新打开模态并恢复对话框。
+    pub(in crate::app_shell::app_root) fn close_settings_dialog_scaffold<D>(
+        &mut self,
+        dialog: D,
+        token: FocusToken,
+        restore: impl FnOnce(&mut Self, D),
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) -> Result<D, AppRootError> {
+        if let Err(error) = self.focus_manager.close_modal(window, cx) {
+            restore(self, dialog);
+            cx.notify();
+            return Err(error.into());
+        }
+        if let Err(error) = self.focus_manager.unregister(token) {
+            let _ = self.focus_manager.open_modal(
+                self.focus_manager.workspace_token(),
+                self.focus_manager.workspace_token(),
+                token,
+                window,
+                cx,
+            );
+            restore(self, dialog);
+            cx.notify();
+            return Err(error.into());
+        }
+        Ok(dialog)
+    }
+
     /// 设置入口：有活跃项目时在聚焦组打开项目设置面板（同项目单例），
     /// 无项目时打开应用级浮层。重复入口只还焦既有视图。
     pub(crate) fn open_settings_from_request(

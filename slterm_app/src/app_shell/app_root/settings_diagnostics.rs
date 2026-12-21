@@ -26,29 +26,34 @@ pub(super) struct DiagnosticsDialog {
 }
 
 impl AppRoot {
+    fn diagnostics_dialog_is_current(&self, generation: u64) -> bool {
+        self.diagnostics_dialog
+            .as_ref()
+            .is_some_and(|dialog| dialog.generation == generation)
+    }
+
+    fn diagnostics_dialog_mut(&mut self, generation: u64) -> Option<&mut DiagnosticsDialog> {
+        self.diagnostics_dialog
+            .as_mut()
+            .filter(|dialog| dialog.generation == generation)
+    }
+
     pub(super) fn open_diagnostics_dialog(
         &mut self,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> Result<(), AppRootError> {
-        if self.ensure_not_closing().is_err() {
+        let already_open = self.diagnostics_dialog.is_some();
+        let Some(opened) = self.begin_settings_dialog(already_open, window, cx)? else {
             return Ok(());
-        }
-        if self.diagnostics_dialog.is_some() {
-            return Ok(());
-        }
-        let focus_handle = cx.focus_handle();
-        let registration =
-            self.focus_manager
-                .register_workspace_modal(&focus_handle, window, cx)?;
-        let generation = self.next_settings_dialog_generation();
+        };
         self.diagnostics_dialog = Some(DiagnosticsDialog {
-            generation,
+            generation: opened.generation,
             include_full_paths: false,
             busy: false,
             error: None,
-            focus_handle,
-            registration,
+            focus_handle: opened.focus_handle,
+            registration: opened.registration,
         });
         cx.notify();
         Ok(())
@@ -62,24 +67,14 @@ impl AppRoot {
         let Some(dialog) = self.diagnostics_dialog.take() else {
             return Ok(());
         };
-        if let Err(error) = self.focus_manager.close_modal(window, cx) {
-            self.diagnostics_dialog = Some(dialog);
-            cx.notify();
-            return Err(error.into());
-        }
-        if let Err(error) = self.focus_manager.unregister(dialog.registration.token()) {
-            let token = dialog.registration.token();
-            let _ = self.focus_manager.open_modal(
-                self.focus_manager.workspace_token(),
-                self.focus_manager.workspace_token(),
-                token,
-                window,
-                cx,
-            );
-            self.diagnostics_dialog = Some(dialog);
-            cx.notify();
-            return Err(error.into());
-        }
+        let token = dialog.registration.token();
+        self.close_settings_dialog_scaffold(
+            dialog,
+            token,
+            |root, dialog| root.diagnostics_dialog = Some(dialog),
+            window,
+            cx,
+        )?;
         self.tasks.cancel(TaskId::DiagnosticsExport);
         self.tasks.cancel(TaskId::DiagnosticsCopy);
         cx.notify();
@@ -200,11 +195,7 @@ impl AppRoot {
                 let result = written.await;
                 let _ = window_handle.update(cx, |_, window, cx| {
                     let _ = this.update(cx, |root, cx| {
-                        if !root
-                            .diagnostics_dialog
-                            .as_ref()
-                            .is_some_and(|dialog| dialog.generation == generation)
-                        {
+                        if !root.diagnostics_dialog_is_current(generation) {
                             return;
                         }
                         root.tasks.complete(task);
@@ -270,11 +261,7 @@ impl AppRoot {
                 let generated = generated.await;
                 let _ = window_handle.update(cx, |_, _, cx| {
                     let _ = this.update(cx, |root, cx| {
-                        if !root
-                            .diagnostics_dialog
-                            .as_ref()
-                            .is_some_and(|dialog| dialog.generation == generation)
-                        {
+                        if !root.diagnostics_dialog_is_current(generation) {
                             return;
                         }
                         root.tasks.complete(task);
@@ -309,12 +296,9 @@ impl AppRoot {
         if self.ensure_not_closing().is_err() {
             return;
         }
-        let Some(dialog) = self.diagnostics_dialog.as_mut() else {
+        let Some(dialog) = self.diagnostics_dialog_mut(generation) else {
             return;
         };
-        if dialog.generation != generation {
-            return;
-        }
         dialog.busy = false;
         match result {
             Ok(true) => {

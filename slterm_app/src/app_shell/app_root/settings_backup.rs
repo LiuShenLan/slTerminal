@@ -89,32 +89,37 @@ pub(super) enum RecoveryPointsState {
 }
 
 impl AppRoot {
+    fn backup_dialog_is_current(&self, generation: u64) -> bool {
+        self.backup_dialog
+            .as_ref()
+            .is_some_and(|dialog| dialog.generation == generation)
+    }
+
+    fn backup_dialog_mut(&mut self, generation: u64) -> Option<&mut BackupDialog> {
+        self.backup_dialog
+            .as_mut()
+            .filter(|dialog| dialog.generation == generation)
+    }
+
     pub(super) fn open_backup_dialog(
         &mut self,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> Result<(), AppRootError> {
-        if self.ensure_not_closing().is_err() {
+        let already_open = self.backup_dialog.is_some();
+        let Some(opened) = self.begin_settings_dialog(already_open, window, cx)? else {
             return Ok(());
-        }
-        if self.backup_dialog.is_some() {
-            return Ok(());
-        }
-        let focus_handle = cx.focus_handle();
-        let registration =
-            self.focus_manager
-                .register_workspace_modal(&focus_handle, window, cx)?;
+        };
         let passphrase = cx.new(|cx| InputState::new(window, cx));
-        let generation = self.next_settings_dialog_generation();
         self.backup_dialog = Some(BackupDialog {
-            generation,
+            generation: opened.generation,
             selection: BackupSelection::default(),
             dirty_detail: None,
             restore_selection: BackupSelection::from_categories([]),
             passphrase,
             phase: RestorePhase::None,
-            focus_handle,
-            registration,
+            focus_handle: opened.focus_handle,
+            registration: opened.registration,
             busy: false,
             error: None,
             recovery_points: Vec::new(),
@@ -160,11 +165,7 @@ impl AppRoot {
                 let listed = listed.await;
                 let _ = window_handle.update(cx, |_, _, cx| {
                     let _ = this.update(cx, |root, cx| {
-                        if !root
-                            .backup_dialog
-                            .as_ref()
-                            .is_some_and(|dialog| dialog.generation == generation)
-                        {
+                        if !root.backup_dialog_is_current(generation) {
                             return;
                         }
                         root.tasks.complete(task);
@@ -232,11 +233,7 @@ impl AppRoot {
                 let staged = staged.await;
                 let _ = window_handle.update(cx, |_, _, cx| {
                     let _ = this.update(cx, |root, cx| {
-                        if !root
-                            .backup_dialog
-                            .as_ref()
-                            .is_some_and(|dialog| dialog.generation == generation)
-                        {
+                        if !root.backup_dialog_is_current(generation) {
                             return;
                         }
                         root.tasks.complete(task);
@@ -280,24 +277,14 @@ impl AppRoot {
         let Some(dialog) = self.backup_dialog.take() else {
             return Ok(());
         };
-        if let Err(error) = self.focus_manager.close_modal(window, cx) {
-            self.backup_dialog = Some(dialog);
-            cx.notify();
-            return Err(error.into());
-        }
-        if let Err(error) = self.focus_manager.unregister(dialog.registration.token()) {
-            let token = dialog.registration.token();
-            let _ = self.focus_manager.open_modal(
-                self.focus_manager.workspace_token(),
-                self.focus_manager.workspace_token(),
-                token,
-                window,
-                cx,
-            );
-            self.backup_dialog = Some(dialog);
-            cx.notify();
-            return Err(error.into());
-        }
+        let token = dialog.registration.token();
+        self.close_settings_dialog_scaffold(
+            dialog,
+            token,
+            |root, dialog| root.backup_dialog = Some(dialog),
+            window,
+            cx,
+        )?;
         for task in [
             TaskId::BackupUndo,
             TaskId::BackupExport,
@@ -451,11 +438,7 @@ impl AppRoot {
                 let result = written.await;
                 let _ = window_handle.update(cx, |_, window, cx| {
                     let _ = this.update(cx, |root, cx| {
-                        if !root
-                            .backup_dialog
-                            .as_ref()
-                            .is_some_and(|dialog| dialog.generation == generation)
-                        {
+                        if !root.backup_dialog_is_current(generation) {
                             return;
                         }
                         root.tasks.complete(task);
@@ -485,12 +468,9 @@ impl AppRoot {
         if self.ensure_not_closing().is_err() {
             return;
         }
-        let Some(dialog) = self.backup_dialog.as_mut() else {
+        let Some(dialog) = self.backup_dialog_mut(generation) else {
             return;
         };
-        if dialog.generation != generation {
-            return;
-        }
         dialog.busy = false;
         match result {
             Ok(true) => {
@@ -552,11 +532,7 @@ impl AppRoot {
                 let loaded = loaded.await;
                 let _ = window_handle.update(cx, |_, window, cx| {
                     let _ = this.update(cx, |root, cx| {
-                        if !root
-                            .backup_dialog
-                            .as_ref()
-                            .is_some_and(|dialog| dialog.generation == generation)
-                        {
+                        if !root.backup_dialog_is_current(generation) {
                             return;
                         }
                         root.tasks.complete(task);
@@ -586,12 +562,9 @@ impl AppRoot {
         if self.ensure_not_closing().is_err() {
             return;
         }
-        let Some(dialog) = self.backup_dialog.as_mut() else {
+        let Some(dialog) = self.backup_dialog_mut(generation) else {
             return;
         };
-        if dialog.generation != generation {
-            return;
-        }
         match loaded {
             Ok(Some(bytes)) => {
                 dialog.phase = RestorePhase::Passphrase(bytes);
@@ -640,11 +613,7 @@ impl AppRoot {
                 let opened = opened.await;
                 let _ = window_handle.update(cx, |_, window, cx| {
                     let _ = this.update(cx, |root, cx| {
-                        if !root
-                            .backup_dialog
-                            .as_ref()
-                            .is_some_and(|dialog| dialog.generation == generation)
-                        {
+                        if !root.backup_dialog_is_current(generation) {
                             return;
                         }
                         root.tasks.complete(task);
@@ -674,12 +643,9 @@ impl AppRoot {
         if self.ensure_not_closing().is_err() {
             return;
         }
-        let Some(dialog) = self.backup_dialog.as_mut() else {
+        let Some(dialog) = self.backup_dialog_mut(generation) else {
             return;
         };
-        if dialog.generation != generation {
-            return;
-        }
         match opened {
             Ok(archive) => {
                 dialog.restore_selection =
@@ -790,11 +756,7 @@ impl AppRoot {
                 let staged = staged.await;
                 let _ = window_handle.update(cx, |_, window, cx| {
                     let _ = this.update(cx, |root, cx| {
-                        if !root
-                            .backup_dialog
-                            .as_ref()
-                            .is_some_and(|dialog| dialog.generation == generation)
-                        {
+                        if !root.backup_dialog_is_current(generation) {
                             return;
                         }
                         root.tasks.complete(task);
@@ -855,11 +817,7 @@ impl AppRoot {
             cx.spawn(async move |this, cx| {
                 let discarded = discarded.await;
                 let _ = this.update(cx, |root, cx| {
-                    if !root
-                        .backup_dialog
-                        .as_ref()
-                        .is_some_and(|dialog| dialog.generation == generation)
-                    {
+                    if !root.backup_dialog_is_current(generation) {
                         return;
                     }
                     root.tasks.complete(task);
@@ -884,12 +842,9 @@ impl AppRoot {
         discarded: Result<(), String>,
         cx: &mut Context<'_, Self>,
     ) {
-        let Some(dialog) = self.backup_dialog.as_mut() else {
+        let Some(dialog) = self.backup_dialog_mut(generation) else {
             return;
         };
-        if dialog.generation != generation {
-            return;
-        }
         dialog.busy = false;
         match discarded {
             Ok(()) => {
@@ -933,12 +888,9 @@ impl AppRoot {
         if self.ensure_not_closing().is_err() {
             return;
         }
-        let Some(dialog) = self.backup_dialog.as_mut() else {
+        let Some(dialog) = self.backup_dialog_mut(generation) else {
             return;
         };
-        if dialog.generation != generation {
-            return;
-        }
         match staged {
             Ok(request) => {
                 dialog.phase = RestorePhase::Staged {

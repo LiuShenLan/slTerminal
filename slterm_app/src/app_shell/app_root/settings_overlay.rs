@@ -415,24 +415,13 @@ impl SettingsView {
 
     /// 各字段当前值快照；借用只在函数内完成，渲染与监听不持有 store 引用。
     fn field_values(&self, cx: &App) -> BTreeMap<&'static str, Option<Value>> {
-        let registry = SettingsRegistry::new();
         let root_entity = self.root.upgrade();
         let root_ref = root_entity.as_ref().map(|root| root.read(cx));
         let fallback = slterm_settings::RawSettings::default();
         let raw = root_ref
             .as_ref()
             .map_or(&fallback, |root| root.settings.values());
-        FIELDS
-            .iter()
-            .map(|field| {
-                (
-                    field.key,
-                    registry
-                        .recover(raw, field.key)
-                        .and_then(|recovery| recovery.value),
-                )
-            })
-            .collect()
+        super::settings_controls::initial_field_values(raw)
     }
 
     /// 控件提交：注册表校验是唯一闸门；非法值只显示瞬态提示。
@@ -566,15 +555,15 @@ impl SettingsView {
         };
         let (revision, updates) = {
             let root = root.read(cx);
-            let registry = SettingsRegistry::new();
+            let values = super::settings_controls::initial_field_values(root.settings.values());
             let updates = self
                 .inputs
                 .keys()
                 .map(|key| {
-                    let value = registry
-                        .recover(root.settings.values(), key)
-                        .and_then(|recovery| recovery.value);
-                    (*key, text_field_value(value.as_ref()))
+                    (
+                        *key,
+                        text_field_value(values.get(key).and_then(Option::as_ref)),
+                    )
                 })
                 .collect::<Vec<_>>();
             (root.settings_revision, updates)

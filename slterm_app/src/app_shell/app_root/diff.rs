@@ -289,7 +289,6 @@ pub(super) fn diff_change_locations(diff: &DiffSnapshot) -> Vec<(usize, usize)> 
 
 pub(crate) struct DiffView {
     root: gpui::WeakEntity<super::AppRoot>,
-    document_id: DocumentId,
     focus: FocusHandle,
     left: Entity<GitShowView>,
     right: Option<Entity<DocumentTextView>>,
@@ -329,7 +328,6 @@ struct DiffSplitDrag {
 impl DiffView {
     pub(super) fn new(
         root: gpui::WeakEntity<super::AppRoot>,
-        document_id: DocumentId,
         right: DiffRightContent,
         cache: Rc<RefCell<DocumentPageCache>>,
         pending_line: Option<(DiffLineSide, usize)>,
@@ -404,7 +402,6 @@ impl DiffView {
         }));
         Self {
             root,
-            document_id,
             focus,
             left,
             right,
@@ -560,11 +557,6 @@ impl DiffView {
         }
         self.schedule_diff_now(cx);
         cx.notify();
-    }
-
-    #[cfg(all(test, feature = "gpui-test-support"))]
-    pub(crate) fn diff_task_pending_for_test(&self) -> bool {
-        self.diff_task.is_some()
     }
 
     /// 共享编辑：按设置间隔合并连续输入，只保留最新一次计算。
@@ -849,6 +841,7 @@ impl DiffView {
             .expect("Diff 固定绑定与展示参数必须随面板存活")
     }
 
+    #[cfg(all(test, feature = "gpui-test-support"))]
     pub(crate) fn right_view(&self) -> &Entity<DocumentTextView> {
         self.right
             .as_ref()
@@ -932,7 +925,8 @@ impl DiffView {
 
     #[cfg(all(test, feature = "gpui-test-support"))]
     pub(crate) fn shared_identity_for_test(&self) -> DocumentId {
-        self.document_id
+        super::documents::view_document_id(self.view_lease.key())
+            .expect("Diff 视图键必须携带 DocumentId")
     }
 
     #[cfg(all(test, feature = "gpui-test-support"))]
@@ -1204,11 +1198,6 @@ impl DiffView {
         } else if self.diff_error || side_unavailable {
             self.schedule_diff_now(cx);
         }
-    }
-
-    #[cfg(all(test, feature = "gpui-test-support"))]
-    pub(crate) fn collapse_ranges_for_test(&self) -> (Vec<Range<usize>>, Vec<Range<usize>>) {
-        self.collapsed_ranges()
     }
 
     #[cfg(all(test, feature = "gpui-test-support"))]

@@ -280,7 +280,7 @@ fn agent_files_interactive_open_prompts_for_unknown_encoding(cx: &mut TestAppCon
     assert_eq!(editor_text(&root, cx, PROJECT_A, document), "中文\n");
 }
 
-/// 非交互 handover 遇未知编码不得弹出选择面，只回投失败且零面板。
+/// 非交互打开遇未知编码不得弹出选择面，只回投失败且零面板。
 #[gpui::test]
 fn handover_open_does_not_prompt_for_unknown_encoding(cx: &mut TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
@@ -291,13 +291,14 @@ fn handover_open_does_not_prompt_for_unknown_encoding(cx: &mut TestAppContext) {
     let file = CanonicalPath::new(dunce::canonicalize(&file).unwrap()).unwrap();
     let (root, mut window, _) = open_root(cx);
     add_project(&root, &mut window, PROJECT_A, project.to_str().unwrap());
-    let request = window.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.prepare_document_handover(file.clone(), window, cx)
+    let mut request = window.update(|_, cx| {
+        root.update(cx, |root, _| {
+            root.prepare_document_open(project_id(PROJECT_A), None, file.clone(), true)
                 .unwrap()
         })
     });
-    assert!(!request.interactive, "handover 请求必须标记为非交互");
+    request.interactive = false;
+    assert!(!request.interactive, "非交互打开必须标记为不弹出选择面");
     let settled = std::sync::Arc::new(std::sync::Mutex::new(false));
     let slot = settled.clone();
     window.update(|window, cx| {

@@ -118,7 +118,6 @@ pub(crate) enum TaskId {
     NavHistoryRestore,
     /// 导航历史删除：后台把扫描来源移入系统回收站。
     NavHistoryDelete,
-    #[allow(dead_code)] // 消费点 = Document 后台真实打开队列。
     DocumentOpen,
     DocumentExternal(slterm_document::DocumentId),
     /// 根外 Document 的显式重授权后台读盘；同一 Document 同时最多一个。
@@ -154,7 +153,6 @@ pub(crate) enum TaskId {
     HooksDraftLoad(crate::ai_hook::draft_host::HooksDraftKey),
     HooksDraftSave(crate::ai_hook::draft_host::HooksDraftKey),
     HooksDraftExternalCheck(crate::ai_hook::draft_host::HooksDraftKey),
-    #[allow(dead_code)] // 消费点归 Diff 固定 HEAD 后台读取。
     DiffHead(slterm_workspace::PanelId),
     MarkdownLink(uuid::Uuid),
 }
@@ -187,11 +185,9 @@ struct TaskEntry {
     _task: Task<()>,
 }
 
-#[allow(dead_code)] // 消费点归后续 Panel、SideView 后台读取与刷新。
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub(super) enum ViewTaskOwner {
     Panel(slterm_workspace::PanelId),
-    SideView(slterm_workspace::SideViewId),
 }
 
 /// 一次可见性复核的唯一代次；回执必须原样归还。
@@ -202,7 +198,7 @@ pub(super) struct ViewRefreshTicket {
 }
 
 impl ViewRefreshTicket {
-    #[allow(dead_code)] // 消费点归后续可见性任务的代次日志与断言。
+    #[cfg(all(test, feature = "gpui-test-support"))]
     pub(super) const fn generation(self) -> u64 {
         self.generation
     }
@@ -214,7 +210,6 @@ pub(super) enum ViewRefreshOutcome {
     Stale,
 }
 
-#[allow(dead_code)] // 字段由后续生产回执点读取。
 pub(super) struct ViewRefreshCompletion {
     pub(super) outcome: ViewRefreshOutcome,
     pub(super) next: Option<ViewRefreshTicket>,
@@ -323,7 +318,6 @@ impl TaskService {
         self.tasks.remove(&id);
     }
 
-    #[allow(dead_code)] // 消费点 = DocumentOpen 单任务所有权闸门。
     pub(super) fn is_registered(&self, id: TaskId) -> bool {
         self.tasks.contains_key(&id)
     }
@@ -362,7 +356,6 @@ impl TaskService {
     }
 
     /// 可见时至多一个在途复核；其余请求只保留合并位。
-    #[allow(dead_code)] // 生产调度由后续 Explorer、Diff 与历史视图接入。
     pub(super) fn request_view_refresh(
         &mut self,
         owner: ViewTaskOwner,
@@ -373,7 +366,6 @@ impl TaskService {
     }
 
     /// 隐藏立即使旧代次失效；重新可见只启动一次合并复核。
-    #[allow(dead_code)] // 生产调度由后续 Explorer、Diff 与历史视图接入。
     pub(super) fn set_view_visible(
         &mut self,
         owner: ViewTaskOwner,
@@ -397,7 +389,6 @@ impl TaskService {
     }
 
     /// 只有当前代次可结算；旧回执不得清除新任务或触发额外刷新。
-    #[allow(dead_code)] // 生产调度由后续 Explorer、Diff 与历史视图接入。
     pub(super) fn finish_view_refresh(
         &mut self,
         ticket: ViewRefreshTicket,

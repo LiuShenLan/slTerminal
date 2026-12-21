@@ -332,17 +332,13 @@ impl AppRoot {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> Result<(), AppRootError> {
-        if self.ensure_not_closing().is_err() {
-            return Ok(());
-        }
-        if self.plan_balance_dialog.is_some() {
+        if self.ensure_not_closing().is_err() || self.plan_balance_dialog.is_some() {
             return Ok(());
         }
         self.start_plan_balance_runtime(cx);
-        let focus_handle = cx.focus_handle();
-        let registration =
-            self.focus_manager
-                .register_workspace_modal(&focus_handle, window, cx)?;
+        let Some(opened) = self.begin_settings_dialog(false, window, cx)? else {
+            return Ok(());
+        };
         let placeholder = cx
             .global::<crate::app_shell::config::Settings>()
             .language
@@ -352,17 +348,16 @@ impl AppRoot {
             state.set_masked(true, window, cx);
             state
         });
-        let generation = self.next_settings_dialog_generation();
         self.plan_balance_dialog = Some(PlanBalanceDialog {
-            generation,
+            generation: opened.generation,
             selected: PlanBalanceSource::DeepSeek,
             token,
             busy: false,
             delete_armed: false,
             error: None,
             notice: None,
-            focus_handle,
-            registration,
+            focus_handle: opened.focus_handle,
+            registration: opened.registration,
         });
         cx.notify();
         Ok(())
@@ -376,24 +371,14 @@ impl AppRoot {
         let Some(dialog) = self.plan_balance_dialog.take() else {
             return Ok(());
         };
-        if let Err(error) = self.focus_manager.close_modal(window, cx) {
-            self.plan_balance_dialog = Some(dialog);
-            cx.notify();
-            return Err(error.into());
-        }
-        if let Err(error) = self.focus_manager.unregister(dialog.registration.token()) {
-            let token = dialog.registration.token();
-            let _ = self.focus_manager.open_modal(
-                self.focus_manager.workspace_token(),
-                self.focus_manager.workspace_token(),
-                token,
-                window,
-                cx,
-            );
-            self.plan_balance_dialog = Some(dialog);
-            cx.notify();
-            return Err(error.into());
-        }
+        let token = dialog.registration.token();
+        self.close_settings_dialog_scaffold(
+            dialog,
+            token,
+            |root, dialog| root.plan_balance_dialog = Some(dialog),
+            window,
+            cx,
+        )?;
         cx.notify();
         Ok(())
     }

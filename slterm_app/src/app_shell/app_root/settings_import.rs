@@ -145,24 +145,14 @@ impl AppRoot {
         let Some(preview) = self.settings_import.take() else {
             return Ok(());
         };
-        if let Err(error) = self.focus_manager.close_modal(window, cx) {
-            self.settings_import = Some(preview);
-            cx.notify();
-            return Err(error.into());
-        }
-        if let Err(error) = self.focus_manager.unregister(preview.registration.token()) {
-            let token = preview.registration.token();
-            let _ = self.focus_manager.open_modal(
-                self.focus_manager.workspace_token(),
-                self.focus_manager.workspace_token(),
-                token,
-                window,
-                cx,
-            );
-            self.settings_import = Some(preview);
-            cx.notify();
-            return Err(error.into());
-        }
+        let token = preview.registration.token();
+        self.close_settings_dialog_scaffold(
+            preview,
+            token,
+            |root, preview| root.settings_import = Some(preview),
+            window,
+            cx,
+        )?;
         cx.notify();
         Ok(())
     }
@@ -176,24 +166,14 @@ impl AppRoot {
         let Some(preview) = self.settings_import.take() else {
             return Ok(());
         };
-        if let Err(error) = self.focus_manager.close_modal(window, cx) {
-            self.settings_import = Some(preview);
-            cx.notify();
-            return Err(error.into());
-        }
-        if let Err(error) = self.focus_manager.unregister(preview.registration.token()) {
-            let token = preview.registration.token();
-            let _ = self.focus_manager.open_modal(
-                self.focus_manager.workspace_token(),
-                self.focus_manager.workspace_token(),
-                token,
-                window,
-                cx,
-            );
-            self.settings_import = Some(preview);
-            cx.notify();
-            return Err(error.into());
-        }
+        let token = preview.registration.token();
+        let preview = self.close_settings_dialog_scaffold(
+            preview,
+            token,
+            |root, preview| root.settings_import = Some(preview),
+            window,
+            cx,
+        )?;
         if self.ensure_not_closing().is_err() {
             cx.notify();
             return Ok(());

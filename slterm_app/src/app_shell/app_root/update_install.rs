@@ -108,7 +108,6 @@ impl AppRoot {
     }
 
     /// 用户显式放弃安装：守卫释放并撤销预约。
-    #[allow(dead_code)] // 消费点 = 更新提示 UI 的取消动作。
     pub(crate) fn cancel_update_install(&mut self) {
         self.update_install = None;
         self.update_install_resume = None;

@@ -107,14 +107,15 @@ fn document_open_shows_loading_placeholder(cx: &mut TestAppContext) {
     let gate = DocumentReadGate::install(&root, cx, file.as_path());
     window.update(|window, cx| {
         root.update(cx, |root, cx| {
-            root.open_document(
-                project_id(PROJECT_A),
-                group_id(GROUP_A),
-                file.clone(),
-                window,
-                cx,
-            )
-            .unwrap();
+            let request = root
+                .prepare_document_open(
+                    project_id(PROJECT_A),
+                    Some(group_id(GROUP_A)),
+                    file.clone(),
+                    false,
+                )
+                .unwrap();
+            root.queue_document_open(request, None, window, cx);
         });
     });
     window.run_until_parked();
@@ -172,14 +173,15 @@ fn document_open_failure_removes_loading_placeholder(cx: &mut TestAppContext) {
     let gate = DocumentReadGate::install(&root, cx, file.as_path());
     window.update(|window, cx| {
         root.update(cx, |root, cx| {
-            root.open_document(
-                project_id(PROJECT_A),
-                group_id(GROUP_A),
-                file.clone(),
-                window,
-                cx,
-            )
-            .unwrap();
+            let request = root
+                .prepare_document_open(
+                    project_id(PROJECT_A),
+                    Some(group_id(GROUP_A)),
+                    file.clone(),
+                    false,
+                )
+                .unwrap();
+            root.queue_document_open(request, None, window, cx);
         });
     });
     window.run_until_parked();

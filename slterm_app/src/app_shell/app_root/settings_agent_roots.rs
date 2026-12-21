@@ -90,22 +90,15 @@ impl AppRoot {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> Result<(), AppRootError> {
-        if self.ensure_not_closing().is_err() {
+        let already_open = self.agent_roots_dialog.is_some();
+        let Some(opened) = self.begin_settings_dialog(already_open, window, cx)? else {
             return Ok(());
-        }
-        if self.agent_roots_dialog.is_some() {
-            return Ok(());
-        }
-        let focus_handle = cx.focus_handle();
-        let registration =
-            self.focus_manager
-                .register_workspace_modal(&focus_handle, window, cx)?;
+        };
         self.ensure_agent_files_config_loading(cx);
-        let generation = self.next_settings_dialog_generation();
         let rename = cx.new(|cx| InputState::new(window, cx));
         let runtime_input = cx.new(|cx| InputState::new(window, cx));
         self.agent_roots_dialog = Some(AgentRootsDialog {
-            generation,
+            generation: opened.generation,
             busy: false,
             error: None,
             delete_confirm: None,
@@ -113,8 +106,8 @@ impl AppRoot {
             rename,
             runtime_target: None,
             runtime_input,
-            focus_handle,
-            registration,
+            focus_handle: opened.focus_handle,
+            registration: opened.registration,
         });
         self.ensure_agent_roots_loading(cx);
         cx.notify();

@@ -39,24 +39,23 @@ pub(super) struct CleanupDialog {
 }
 
 impl AppRoot {
+    fn cleanup_dialog_is_current(&self, generation: u64) -> bool {
+        self.cleanup_dialog
+            .as_ref()
+            .is_some_and(|dialog| dialog.generation == generation)
+    }
+
     pub(super) fn open_cleanup_dialog(
         &mut self,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> Result<(), AppRootError> {
-        if self.ensure_not_closing().is_err() {
+        let already_open = self.cleanup_dialog.is_some();
+        let Some(opened) = self.begin_settings_dialog(already_open, window, cx)? else {
             return Ok(());
-        }
-        if self.cleanup_dialog.is_some() {
-            return Ok(());
-        }
-        let focus_handle = cx.focus_handle();
-        let registration =
-            self.focus_manager
-                .register_workspace_modal(&focus_handle, window, cx)?;
-        let generation = self.next_settings_dialog_generation();
+        };
         self.cleanup_dialog = Some(CleanupDialog {
-            generation,
+            generation: opened.generation,
             caches: true,
             audit_logs: true,
             recovery_archives: true,
@@ -65,8 +64,8 @@ impl AppRoot {
             busy: false,
             error: None,
             result: None,
-            focus_handle,
-            registration,
+            focus_handle: opened.focus_handle,
+            registration: opened.registration,
         });
         cx.notify();
         self.start_load_cleanup_candidates(window, cx);
@@ -81,24 +80,14 @@ impl AppRoot {
         let Some(dialog) = self.cleanup_dialog.take() else {
             return Ok(());
         };
-        if let Err(error) = self.focus_manager.close_modal(window, cx) {
-            self.cleanup_dialog = Some(dialog);
-            cx.notify();
-            return Err(error.into());
-        }
-        if let Err(error) = self.focus_manager.unregister(dialog.registration.token()) {
-            let token = dialog.registration.token();
-            let _ = self.focus_manager.open_modal(
-                self.focus_manager.workspace_token(),
-                self.focus_manager.workspace_token(),
-                token,
-                window,
-                cx,
-            );
-            self.cleanup_dialog = Some(dialog);
-            cx.notify();
-            return Err(error.into());
-        }
+        let token = dialog.registration.token();
+        self.close_settings_dialog_scaffold(
+            dialog,
+            token,
+            |root, dialog| root.cleanup_dialog = Some(dialog),
+            window,
+            cx,
+        )?;
         self.tasks.cancel(TaskId::CleanupCandidates);
         self.tasks.cancel(TaskId::Cleanup);
         cx.notify();
@@ -208,11 +197,7 @@ impl AppRoot {
                 let collected = collected.await;
                 let _ = window_handle.update(cx, |_, _, cx| {
                     let _ = this.update(cx, |root, cx| {
-                        if !root
-                            .cleanup_dialog
-                            .as_ref()
-                            .is_some_and(|dialog| dialog.generation == generation)
-                        {
+                        if !root.cleanup_dialog_is_current(generation) {
                             return;
                         }
                         root.tasks.complete(task);
@@ -294,11 +279,7 @@ impl AppRoot {
                 let result = executed.await;
                 let _ = window_handle.update(cx, |_, _, cx| {
                     let _ = this.update(cx, |root, cx| {
-                        if !root
-                            .cleanup_dialog
-                            .as_ref()
-                            .is_some_and(|dialog| dialog.generation == generation)
-                        {
+                        if !root.cleanup_dialog_is_current(generation) {
                             return;
                         }
                         root.tasks.complete(task);

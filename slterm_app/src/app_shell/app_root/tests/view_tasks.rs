@@ -1,11 +1,14 @@
 //! 视图可见性任务与显式操作结果的所有权测试。
 
 use super::super::task_service::{TaskService, ViewRefreshOutcome, ViewTaskOwner};
-use super::*;
 
 #[test]
 fn visibility_coalesces_refresh_and_drops_stale() {
-    let owner = ViewTaskOwner::SideView(SideViewId::Nav);
+    let owner = ViewTaskOwner::Panel(
+        slterm_workspace::PanelIdAllocator::new(1)
+            .allocate()
+            .unwrap(),
+    );
     let mut tasks = TaskService::new();
     let first = tasks.request_view_refresh(owner).unwrap();
     assert!(

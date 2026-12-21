@@ -19,7 +19,6 @@ pub(crate) struct EditorContent {
 }
 
 impl EditorContent {
-    #[allow(dead_code)] // 消费点归 Diff 复合视图保留保存订阅。
     pub(crate) fn into_parts(self) -> (Entity<DocumentTextView>, Subscription) {
         (self.view, self._save_subscription)
     }
@@ -50,7 +49,6 @@ pub(crate) enum PanelContent {
     Terminal(Entity<TerminalView>),
     Editor(EditorContent),
     Markdown(MarkdownContent),
-    #[allow(dead_code)] // 消费点归共享 Document Diff 面板。
     Diff(Entity<super::diff::DiffView>),
     Paged(Entity<PagedTextView>),
     GitShow(Entity<super::git_show::GitShowView>),

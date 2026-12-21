@@ -246,7 +246,6 @@ pub(crate) enum AppRootError {
     Focus(FocusError),
     ProjectNotActive,
     NewTerminalTargetUnauthorized,
-    OpenFileTargetUnauthorized,
     MissingPanel,
     NoLayoutActions,
     UnexpectedParameters,
@@ -293,9 +292,6 @@ impl fmt::Display for AppRootError {
             Self::Focus(error) => write!(formatter, "焦点目标不可用: {error:?}"),
             Self::ProjectNotActive => formatter.write_str("只能在活跃项目中显式创建终端"),
             Self::NewTerminalTargetUnauthorized => formatter.write_str("新终端目标项目未获授权"),
-            Self::OpenFileTargetUnauthorized => {
-                formatter.write_str("打开文件没有覆盖它的既有项目根")
-            }
             Self::MissingPanel => formatter.write_str("终端运行面板不存在"),
             Self::NoLayoutActions => formatter.write_str("当前组没有可用布局操作"),
             Self::UnexpectedParameters => formatter.write_str("命令参数与目标命令不匹配"),
@@ -362,7 +358,6 @@ impl std::error::Error for AppRootError {
             | Self::Focus(_)
             | Self::ProjectNotActive
             | Self::NewTerminalTargetUnauthorized
-            | Self::OpenFileTargetUnauthorized
             | Self::MissingPanel
             | Self::NoLayoutActions
             | Self::UnexpectedParameters

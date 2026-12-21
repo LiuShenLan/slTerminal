@@ -194,7 +194,6 @@ impl GitShowView {
         self.request.clone()
     }
 
-    #[allow(dead_code)] // 消费点归 Diff 左侧固定 HEAD 视图。
     pub(crate) fn current_generation(&self) -> u64 {
         self.generation
     }
@@ -374,7 +373,6 @@ impl GitShowView {
         cx.notify();
     }
 
-    #[allow(dead_code)] // 消费点归 Diff 左右侧共享面板焦点。
     pub(crate) fn share_focus(&mut self, focus: FocusHandle, cx: &mut App) {
         self.focus = focus.clone();
         match &self.body {

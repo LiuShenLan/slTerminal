@@ -1416,7 +1416,6 @@ impl super::AppRoot {
                 .is_some()
     }
 
-    #[allow(dead_code)] // 状态徽标归 Agent 展示接线；当前恢复测试直接核验仲裁事实。
     pub(crate) fn terminal_agent_status(
         &self,
         terminal_id: slterm_workspace::TerminalId,

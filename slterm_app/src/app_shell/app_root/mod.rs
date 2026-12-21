@@ -17,7 +17,6 @@ mod close_failure;
 pub(crate) mod command_registry;
 mod commands;
 mod commit;
-#[allow(dead_code)] // 消费点归 Editor 行标、Diff 启动恢复与可见性接线。
 mod diff;
 mod document_autosave_gate;
 mod document_external;
@@ -625,7 +624,6 @@ pub(crate) struct AppRoot {
     /// 内置与自定义共用的真实目录查重与能力视图；加载失败时只保留内置根。
     agent_root_registry: Option<crate::agent_root_service::AgentRootRegistry>,
     /// 自定义根加载／查重失败的显式状态；不得伪装为空配置。
-    #[allow(dead_code)] // 消费点归 AgentRoot 设置页错误条。
     agent_roots_error: Option<crate::agent_root_service::AgentRootLoadError>,
     /// 根快照是否已由后台加载完成；未完成时 Agent 树与授权保持空集。
     agent_roots_loaded: bool,
@@ -671,11 +669,8 @@ pub(crate) struct AppRoot {
     /// 回收站不可用后等待再次确认永久删除的目标集合。
     explorer_pending_permanent_delete: Option<Vec<CanonicalPath>>,
     system_open: Arc<dyn Fn(CanonicalPath) + Send + Sync>,
-    #[allow(dead_code)] // 消费点 = Document 真实后台打开。
     document_open_service: Arc<crate::app_shell::documents::DocumentOpenService>,
-    #[allow(dead_code)] // 消费点 = Document 单任务 FIFO 调度。
     document_open_active: bool,
-    #[allow(dead_code)] // 消费点 = Document 打开请求队列。
     pending_document_opens: VecDeque<documents::DocumentOpenRequest>,
     #[cfg(all(test, feature = "gpui-test-support"))]
     test_document_read_hold: Option<CanonicalPath>,
@@ -957,11 +952,6 @@ impl AppRoot {
 }
 
 impl AppRoot {
-    pub(super) fn next_settings_dialog_generation(&mut self) -> u64 {
-        self.settings_dialog_generation = self.settings_dialog_generation.wrapping_add(1);
-        self.settings_dialog_generation
-    }
-
     pub(crate) fn new(
         panel_ids: PanelIdAllocator,
         shell: CanonicalPath,

@@ -123,15 +123,15 @@ fn save_conflict_snapshot_diff_is_immutable(cx: &mut TestAppContext) {
     for _ in 0..80 {
         window.run_until_parked();
         draw_frame(&mut window);
-        if root.read_with(cx, |root, _| {
-            root.conflict_snapshot_texts_for_test().is_some()
+        if root.read_with(cx, |root, cx| {
+            root.conflict_snapshot_texts_for_test(cx).is_some()
         }) {
             break;
         }
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
     let captured = root
-        .read_with(cx, |root, _| root.conflict_snapshot_texts_for_test())
+        .read_with(cx, |root, cx| root.conflict_snapshot_texts_for_test(cx))
         .expect("冲突快照必须在后台读取后建立");
     assert_eq!(captured.0, "outside", "磁盘侧必须是真实磁盘版本");
     assert_eq!(captured.1, "local old", "缓冲侧必须是打开时本地正文");
@@ -154,7 +154,7 @@ fn save_conflict_snapshot_diff_is_immutable(cx: &mut TestAppContext) {
     type_local_draft(&root, &mut window, cx, PROJECT_A, document);
     draw_frame(&mut window);
     assert_eq!(
-        root.read_with(cx, |root, _| root.conflict_snapshot_texts_for_test()),
+        root.read_with(cx, |root, cx| root.conflict_snapshot_texts_for_test(cx)),
         Some(captured),
         "源正文变化不得改写只读快照"
     );
