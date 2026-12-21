@@ -30,12 +30,7 @@ fn destroying_editor_cancels_pending_wrap_build(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn soft_wrap_logical_scroll_is_revealed_after_index_build(cx: &mut TestAppContext) {
-    cx.update(|cx| {
-        gpui_component::init(cx);
-        crate::app_shell::theme::apply_dark_theme(cx);
-        cx.set_global(crate::app_shell::config::Settings::default());
-        super::super::init(cx);
-    });
+    init_editor_wrap(cx);
     let states = super::super::view_state::EditorViewStateStore::transient();
     let key = ViewKey::Editor {
         project_id: "018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0e2b".parse().unwrap(),
@@ -77,12 +72,7 @@ fn soft_wrap_logical_scroll_is_revealed_after_index_build(cx: &mut TestAppContex
 
 #[gpui::test]
 fn soft_wrap_moves_by_unicode_display_row(cx: &mut TestAppContext) {
-    cx.update(|cx| {
-        gpui_component::init(cx);
-        crate::app_shell::theme::apply_dark_theme(cx);
-        cx.set_global(crate::app_shell::config::Settings::default());
-        super::super::init(cx);
-    });
+    init_editor_wrap(cx);
     let states = super::super::view_state::EditorViewStateStore::transient();
     let key = ViewKey::Editor {
         project_id: "018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0e2b".parse().unwrap(),
@@ -148,12 +138,7 @@ fn soft_wrap_moves_by_unicode_display_row(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn soft_wrap_up_from_eof_walks_back_through_shared_boundaries(cx: &mut TestAppContext) {
-    cx.update(|cx| {
-        gpui_component::init(cx);
-        crate::app_shell::theme::apply_dark_theme(cx);
-        cx.set_global(crate::app_shell::config::Settings::default());
-        super::super::init(cx);
-    });
+    init_editor_wrap(cx);
     let states = super::super::view_state::EditorViewStateStore::transient();
     let key = ViewKey::Editor {
         project_id: "018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0e2b".parse().unwrap(),
@@ -189,12 +174,7 @@ fn soft_wrap_up_from_eof_walks_back_through_shared_boundaries(cx: &mut TestAppCo
 
 #[gpui::test]
 fn soft_wrap_edit_reveals_cursor_after_index_rebuild(cx: &mut TestAppContext) {
-    cx.update(|cx| {
-        gpui_component::init(cx);
-        crate::app_shell::theme::apply_dark_theme(cx);
-        cx.set_global(crate::app_shell::config::Settings::default());
-        super::super::init(cx);
-    });
+    init_editor_wrap(cx);
     let states = super::super::view_state::EditorViewStateStore::transient();
     let key = ViewKey::Editor {
         project_id: "018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0e2b".parse().unwrap(),
@@ -243,12 +223,7 @@ fn soft_wrap_edit_reveals_cursor_after_index_rebuild(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn soft_wrap_toggle_paints_segments_and_single_boundary_cursor(cx: &mut TestAppContext) {
-    cx.update(|cx| {
-        gpui_component::init(cx);
-        crate::app_shell::theme::apply_dark_theme(cx);
-        cx.set_global(crate::app_shell::config::Settings::default());
-        super::super::init(cx);
-    });
+    init_editor_wrap(cx);
     let states = super::super::view_state::EditorViewStateStore::transient();
     let key = ViewKey::Editor {
         project_id: "018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0e2b".parse().unwrap(),
@@ -338,12 +313,7 @@ fn soft_wrap_toggle_paints_segments_and_single_boundary_cursor(cx: &mut TestAppC
 /// 折行待揭示行与光标标志在索引完成时一起消费，陈旧标志不得在重建时拉回视口。
 #[gpui::test]
 fn wrap_reveal_flags_are_consumed_together_and_do_not_reoverride_scroll(cx: &mut TestAppContext) {
-    cx.update(|cx| {
-        gpui_component::init(cx);
-        crate::app_shell::theme::apply_dark_theme(cx);
-        cx.set_global(crate::app_shell::config::Settings::default());
-        super::super::init(cx);
-    });
+    init_editor_wrap(cx);
     let states = super::super::view_state::EditorViewStateStore::transient();
     let window = cx.open_window(gpui::size(px(120.0), px(120.0)), |_, cx| {
         Host::configured_with_store("0\n1\n2\n3\n4\n5\n6\n7\n8\n9\n", false, None, states, cx)
@@ -401,12 +371,7 @@ fn wrap_reveal_flags_are_consumed_together_and_do_not_reoverride_scroll(cx: &mut
 /// 外部快照清除待揭示光标标志并保留当前阅读行。
 #[gpui::test]
 fn external_snapshot_clears_pending_wrap_reveal_and_keeps_scroll(cx: &mut TestAppContext) {
-    cx.update(|cx| {
-        gpui_component::init(cx);
-        crate::app_shell::theme::apply_dark_theme(cx);
-        cx.set_global(crate::app_shell::config::Settings::default());
-        super::super::init(cx);
-    });
+    init_editor_wrap(cx);
     let window = cx.open_window(gpui::size(px(160.0), px(120.0)), |_, cx| {
         Host::new("0\n1\n2\n3\n4\n5\n6\n7\n8\n9\n", false, cx)
     });
@@ -455,12 +420,7 @@ fn external_snapshot_clears_pending_wrap_reveal_and_keeps_scroll(cx: &mut TestAp
 /// 非折行长行绘制与命中从稀疏检查点续扫，只物化可视窗口。
 #[gpui::test]
 fn long_line_paints_and_hits_via_bounded_display_checkpoints(cx: &mut TestAppContext) {
-    cx.update(|cx| {
-        gpui_component::init(cx);
-        crate::app_shell::theme::apply_dark_theme(cx);
-        cx.set_global(crate::app_shell::config::Settings::default());
-        super::super::init(cx);
-    });
+    init_editor_wrap(cx);
     let text = format!("{}END", "a".repeat(5_000));
     let window = cx.open_window(gpui::size(px(100.0), px(80.0)), |_, cx| {
         Host::new(&text, false, cx)

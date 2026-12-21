@@ -6,13 +6,11 @@
 //! 调 `on_key_down`。解析层断言归 keymap.rs 的解析矩阵,不在这里重复。
 
 use super::*;
-use gpui::{AppContext as _, Entity, Modifiers, TestAppContext, VisualTestContext};
-use gpui_component::Root;
+use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext};
 use slterm_terminal::event_loop::Msg;
 use slterm_terminal::index::{Column, Line, Side};
 use std::cell::RefCell;
 use std::rc::Rc;
-use std::str::FromStr as _;
 use std::sync::mpsc::Receiver;
 
 /// 挂载一个不带真 PTY 的终端(同 pointer/tests.rs 形态),额外返回
@@ -26,63 +24,13 @@ fn open(
     Receiver<Msg>,
     Rc<RefCell<crate::gpui_terminal::registry::TerminalRegistry>>,
 ) {
-    cx.update(|cx| {
-        gpui_component::init(cx);
-        cx.set_global(Settings::default());
-        crate::app_shell::theme::apply_dark_theme(cx);
-    });
-    let mut slot = None;
-    let mut rx_slot = None;
-    let registry = Rc::new(RefCell::new(
-        crate::gpui_terminal::registry::TerminalRegistry::default(),
-    ));
-    let (_root, window) = cx.add_window_view(|window, cx| {
-        let terminal = cx.new(|cx| {
-            TerminalView::restore_error(
-                PaneId(1),
-                (80, 24),
-                TerminalLaunch::Local {
-                    cwd: None,
-                    shell: Some(slterm_terminal::tty::Shell::new(
-                        "slterm-test-missing-shell-executable".into(),
-                        Vec::new(),
-                    )),
-                    shell_name: None,
-                    explicit_command: false,
-                },
-                "测试禁用真实 PTY".to_owned(),
-                window,
-                cx,
-            )
-        });
-        terminal.update(cx, |view, _| {
-            let (session, receiver) = session::test_session();
-            view.install_test_worker(
-                &registry,
-                slterm_workspace::TerminalId::from_str("018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0e07")
-                    .unwrap(),
-                session,
-            );
-            view.error = None;
-            view.exited = None;
-            rx_slot = Some(receiver);
-        });
-        slot = Some(terminal.clone());
-        Root::new(terminal, window, cx)
-    });
-    let terminal = slot.unwrap();
-    // 键盘分发只在焦点链上到达终端;焦点必须在首轮布局前落定。
-    window.update(|window, cx| {
-        terminal.update(cx, |view, cx| {
-            view.focus_handle.focus(window, cx);
-        });
-    });
-    window.run_until_parked();
-    window.refresh().unwrap();
-    window.update(|window, cx| {
-        window.draw(cx).clear(cx);
-    });
-    (terminal, window.clone(), rx_slot.unwrap(), registry)
+    super::feedback_tests::open_terminal_for_test(
+        cx,
+        "018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0e07",
+        false,
+        true,
+        true,
+    )
 }
 
 /// 不经 PTY 直接喂字节进 Term(测试注入的标准姿势)。

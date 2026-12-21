@@ -1,9 +1,6 @@
 #[gpui::test]
 fn click_below_last_line_moves_caret_to_document_end(cx: &mut TestAppContext) {
-    cx.update(|cx| {
-        gpui_component::init(cx);
-        crate::app_shell::theme::apply_dark_theme(cx);
-    });
+    init_editor_ui(cx);
     let window = cx.add_window(|_, cx| Host::new("A\nB", false, cx));
     let mut visual = gpui::VisualTestContext::from_window(window.into(), cx);
     visual.run_until_parked();
@@ -28,10 +25,7 @@ fn click_below_last_line_moves_caret_to_document_end(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn drag_below_last_line_clamps_selection_to_document_end(cx: &mut TestAppContext) {
-    cx.update(|cx| {
-        gpui_component::init(cx);
-        crate::app_shell::theme::apply_dark_theme(cx);
-    });
+    init_editor_ui(cx);
     let window = cx.add_window(|_, cx| Host::new("A\nB", false, cx));
     let mut visual = gpui::VisualTestContext::from_window(window.into(), cx);
     visual.run_until_parked();
@@ -59,10 +53,7 @@ fn drag_below_last_line_clamps_selection_to_document_end(cx: &mut TestAppContext
 
 #[gpui::test]
 fn status_bar_click_does_not_move_caret_or_focus_editor(cx: &mut TestAppContext) {
-    cx.update(|cx| {
-        gpui_component::init(cx);
-        crate::app_shell::theme::apply_dark_theme(cx);
-    });
+    init_editor_ui(cx);
     let text = "line\n".repeat(100);
     let window = cx.add_window(|_, cx| Host::new(&text, false, cx));
     let mut visual = gpui::VisualTestContext::from_window(window.into(), cx);

@@ -14,11 +14,7 @@ fn search_window(
     text: &str,
     read_only: bool,
 ) -> (Entity<Host>, gpui::VisualTestContext) {
-    cx.update(|cx| {
-        gpui_component::init(cx);
-        crate::app_shell::theme::apply_dark_theme(cx);
-        crate::app_shell::text_view::init(cx);
-    });
+    init_editor_actions(cx);
     let mut slot = None;
     let window = cx.add_window(|window, cx| {
         let host = cx.new(|cx| Host::new(text, read_only, cx));

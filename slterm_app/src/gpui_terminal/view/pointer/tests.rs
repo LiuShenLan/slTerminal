@@ -4,12 +4,10 @@
 //! `simulate_*` 命中测试派发,不直接调 handler。
 
 use super::*;
-use gpui::{AppContext as _, Entity, Modifiers, TestAppContext, VisualTestContext};
-use gpui_component::Root;
+use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext};
 use slterm_terminal::event_loop::Msg;
 use std::cell::RefCell;
 use std::rc::Rc;
-use std::str::FromStr as _;
 use std::sync::mpsc::Receiver;
 
 /// 挂载一个不带真 PTY 的终端(不存在的可执行文件拉不起会话,测试用
@@ -22,55 +20,13 @@ fn open(
     Receiver<Msg>,
     Rc<RefCell<crate::gpui_terminal::registry::TerminalRegistry>>,
 ) {
-    cx.update(|cx| {
-        gpui_component::init(cx);
-        cx.set_global(Settings::default());
-        crate::app_shell::theme::apply_dark_theme(cx);
-    });
-    let mut slot = None;
-    let mut rx_slot = None;
-    let registry = Rc::new(RefCell::new(
-        crate::gpui_terminal::registry::TerminalRegistry::default(),
-    ));
-    let (_root, window) = cx.add_window_view(|window, cx| {
-        let terminal = cx.new(|cx| {
-            TerminalView::restore_error(
-                PaneId(1),
-                (80, 24),
-                TerminalLaunch::Local {
-                    cwd: None,
-                    shell: Some(slterm_terminal::tty::Shell::new(
-                        "slterm-test-missing-shell-executable".into(),
-                        Vec::new(),
-                    )),
-                    shell_name: None,
-                    explicit_command: false,
-                },
-                "测试禁用真实 PTY".to_owned(),
-                window,
-                cx,
-            )
-        });
-        terminal.update(cx, |view, _| {
-            let (session, receiver) = session::test_session();
-            view.install_test_worker(
-                &registry,
-                slterm_workspace::TerminalId::from_str("018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0e08")
-                    .unwrap(),
-                session,
-            );
-            view.exited = None;
-            rx_slot = Some(receiver);
-        });
-        slot = Some(terminal.clone());
-        Root::new(terminal, window, cx)
-    });
-    window.run_until_parked();
-    window.refresh().unwrap();
-    window.update(|window, cx| {
-        window.draw(cx).clear(cx);
-    });
-    (slot.unwrap(), window.clone(), rx_slot.unwrap(), registry)
+    super::super::feedback_tests::open_terminal_for_test(
+        cx,
+        "018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0e08",
+        false,
+        false,
+        false,
+    )
 }
 
 /// 不经 PTY 直接喂字节进 Term(测试注入的标准姿势)。

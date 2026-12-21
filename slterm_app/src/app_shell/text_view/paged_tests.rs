@@ -1,4 +1,19 @@
 
+
+    fn init_paged_ui(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            crate::app_shell::theme::apply_dark_theme(cx);
+        });
+    }
+
+    fn init_paged_actions(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            crate::app_shell::theme::apply_dark_theme(cx);
+            crate::app_shell::text_view::init(cx);
+        });
+    }
     use std::cell::RefCell;
     use std::io;
     use std::rc::Rc;
@@ -158,10 +173,7 @@
 
     #[gpui::test]
     fn paged_view_restores_scroll_state_without_transients(cx: &mut TestAppContext) {
-        cx.update(|cx| {
-            gpui_component::init(cx);
-            crate::app_shell::theme::apply_dark_theme(cx);
-        });
+        init_paged_ui(cx);
         let id: DocumentId = "018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0f2a".parse().unwrap();
         let key = slterm_workspace::ViewKey::Editor {
             project_id: "018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0e2b".parse().unwrap(),
@@ -229,10 +241,7 @@
     /// Paged 选区必须真实提交绘制，而不是只保存范围。
     #[gpui::test]
     fn paged_selection_is_submitted_as_paint_quad(cx: &mut TestAppContext) {
-        cx.update(|cx| {
-            gpui_component::init(cx);
-            crate::app_shell::theme::apply_dark_theme(cx);
-        });
+        init_paged_ui(cx);
         let cache = Rc::new(RefCell::new(DocumentPageCache::new()));
         let reader: PageReader = Arc::new(|_| Ok("abcdef\n".to_owned()));
         let view =
@@ -259,10 +268,7 @@
     /// Paged 没有全文换行索引：显示行记录退回顶部，不把显示行当逻辑行。
     #[gpui::test]
     fn paged_rejects_display_row_scroll_units(cx: &mut TestAppContext) {
-        cx.update(|cx| {
-            gpui_component::init(cx);
-            crate::app_shell::theme::apply_dark_theme(cx);
-        });
+        init_paged_ui(cx);
         let id: DocumentId = "018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0f2a".parse().unwrap();
         let key = slterm_workspace::ViewKey::Editor {
             project_id: "018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0e2b".parse().unwrap(),
@@ -299,10 +305,7 @@
 
     #[gpui::test]
     fn extreme_restored_scroll_does_not_overflow_paged_hit_testing(cx: &mut TestAppContext) {
-        cx.update(|cx| {
-            gpui_component::init(cx);
-            crate::app_shell::theme::apply_dark_theme(cx);
-        });
+        init_paged_ui(cx);
         let id: DocumentId = "018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0f2a".parse().unwrap();
         let states = super::super::view_state::EditorViewStateStore::transient();
         states.restore(
@@ -339,10 +342,7 @@
 
     #[gpui::test]
     fn paged_view_loads_missing_pages_into_shared_cache(cx: &mut TestAppContext) {
-        cx.update(|cx| {
-            gpui_component::init(cx);
-            crate::app_shell::theme::apply_dark_theme(cx);
-        });
+        init_paged_ui(cx);
         let cache = Rc::new(RefCell::new(DocumentPageCache::new()));
         let requests = Arc::new(Mutex::new(Vec::new()));
         let recorded = requests.clone();
@@ -392,10 +392,7 @@
 
     #[gpui::test]
     fn paged_view_does_not_retry_failed_pages_on_every_frame(cx: &mut TestAppContext) {
-        cx.update(|cx| {
-            gpui_component::init(cx);
-            crate::app_shell::theme::apply_dark_theme(cx);
-        });
+        init_paged_ui(cx);
         let cache = Rc::new(RefCell::new(DocumentPageCache::new()));
         let requests = Arc::new(Mutex::new(Vec::new()));
         let recorded = requests.clone();
@@ -431,10 +428,7 @@
     /// 失败页不得逐帧自动重试，但必须给出可见提示与显式重试入口。
     #[gpui::test]
     fn paged_view_explicit_retry_reruns_failed_pages(cx: &mut TestAppContext) {
-        cx.update(|cx| {
-            gpui_component::init(cx);
-            crate::app_shell::theme::apply_dark_theme(cx);
-        });
+        init_paged_ui(cx);
         let cache = Rc::new(RefCell::new(DocumentPageCache::new()));
         let requests = Arc::new(Mutex::new(Vec::new()));
         let recorded = requests.clone();
@@ -474,10 +468,7 @@
 
     #[gpui::test]
     fn paged_view_scrolls_to_request_a_later_page(cx: &mut TestAppContext) {
-        cx.update(|cx| {
-            gpui_component::init(cx);
-            crate::app_shell::theme::apply_dark_theme(cx);
-        });
+        init_paged_ui(cx);
         let first = (0..100).map(|line| format!("{line}\n")).collect::<String>();
         let pages = Arc::new(vec![first, "last\n".to_owned()]);
         let page_refs = pages.iter().map(String::as_str).collect::<Vec<_>>();
@@ -541,10 +532,7 @@
 
     #[gpui::test]
     fn paged_view_deduplicates_inflight_page_requests(cx: &mut TestAppContext) {
-        cx.update(|cx| {
-            gpui_component::init(cx);
-            crate::app_shell::theme::apply_dark_theme(cx);
-        });
+        init_paged_ui(cx);
         let cache = Rc::new(RefCell::new(DocumentPageCache::new()));
         let requests = Arc::new(Mutex::new(Vec::new()));
         let recorded = requests.clone();
@@ -568,10 +556,7 @@
 
     #[gpui::test]
     fn destroying_paged_view_cancels_requests_and_ignores_late_results(cx: &mut TestAppContext) {
-        cx.update(|cx| {
-            gpui_component::init(cx);
-            crate::app_shell::theme::apply_dark_theme(cx);
-        });
+        init_paged_ui(cx);
         let cache = Rc::new(RefCell::new(DocumentPageCache::new()));
         let reader: PageReader = Arc::new(|_| Ok("late\n".to_owned()));
         let window = cx.add_window(|_, cx| {
@@ -596,10 +581,7 @@
 
     #[gpui::test]
     fn closing_paged_view_cancels_requests_and_ignores_late_results(cx: &mut TestAppContext) {
-        cx.update(|cx| {
-            gpui_component::init(cx);
-            crate::app_shell::theme::apply_dark_theme(cx);
-        });
+        init_paged_ui(cx);
         let cache = Rc::new(RefCell::new(DocumentPageCache::new()));
         let reader: PageReader = Arc::new(|_| Ok("late\n".to_owned()));
         let view = cx.update(|cx| make_view(cache.clone(), reader, source_for(&["only\n"]), cx));
@@ -618,10 +600,7 @@
     fn paged_copy_reads_selected_uncached_pages_without_filling_view_cache(
         cx: &mut TestAppContext,
     ) {
-        cx.update(|cx| {
-            gpui_component::init(cx);
-            crate::app_shell::theme::apply_dark_theme(cx);
-        });
+        init_paged_ui(cx);
         let cache = Rc::new(RefCell::new(DocumentPageCache::new()));
         let requests = Arc::new(Mutex::new(Vec::new()));
         let recorded = requests.clone();
@@ -677,10 +656,7 @@
 
     #[gpui::test]
     fn paged_copy_rejects_stale_results_and_read_failures(cx: &mut TestAppContext) {
-        cx.update(|cx| {
-            gpui_component::init(cx);
-            crate::app_shell::theme::apply_dark_theme(cx);
-        });
+        init_paged_ui(cx);
         let cache = Rc::new(RefCell::new(DocumentPageCache::new()));
         let reader: PageReader = Arc::new(|_| Ok("ab".to_owned()));
         let view = cx.update(|cx| make_view(cache, reader, source_for(&["ab"]), cx));
@@ -709,10 +685,7 @@
 
     #[gpui::test]
     fn paged_click_below_last_line_selects_document_end(cx: &mut TestAppContext) {
-        cx.update(|cx| {
-            gpui_component::init(cx);
-            crate::app_shell::theme::apply_dark_theme(cx);
-        });
+        init_paged_ui(cx);
         let cache = Rc::new(RefCell::new(DocumentPageCache::new()));
         let reader: PageReader = Arc::new(|page| {
             Ok(match page {
@@ -758,10 +731,7 @@ cd
 
     #[gpui::test]
     fn paged_mouse_drag_selects_across_cached_pages(cx: &mut TestAppContext) {
-        cx.update(|cx| {
-            gpui_component::init(cx);
-            crate::app_shell::theme::apply_dark_theme(cx);
-        });
+        init_paged_ui(cx);
         let cache = Rc::new(RefCell::new(DocumentPageCache::new()));
         let reader: PageReader = Arc::new(|page| {
             Ok(match page {
@@ -823,11 +793,7 @@ cd
     fn paged_keyboard_navigation_preserves_unicode_columns_and_expands_selection(
         cx: &mut TestAppContext,
     ) {
-        cx.update(|cx| {
-            gpui_component::init(cx);
-            crate::app_shell::theme::apply_dark_theme(cx);
-            crate::app_shell::text_view::init(cx);
-        });
+        init_paged_actions(cx);
         let cache = Rc::new(RefCell::new(DocumentPageCache::new()));
         let reader: PageReader = Arc::new(|page| {
             Ok(match page {
@@ -881,11 +847,7 @@ cd
 
     #[gpui::test]
     fn paged_keyboard_navigation_resumes_after_loading_the_target_page(cx: &mut TestAppContext) {
-        cx.update(|cx| {
-            gpui_component::init(cx);
-            crate::app_shell::theme::apply_dark_theme(cx);
-            crate::app_shell::text_view::init(cx);
-        });
+        init_paged_actions(cx);
         let cache = Rc::new(RefCell::new(DocumentPageCache::new()));
         let id: DocumentId = "018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0f2a".parse().unwrap();
         cache
@@ -939,11 +901,7 @@ cd
     fn paged_reader_relocation_restarts_pending_motion_on_the_new_reader(
         cx: &mut TestAppContext,
     ) {
-        cx.update(|cx| {
-            gpui_component::init(cx);
-            crate::app_shell::theme::apply_dark_theme(cx);
-            crate::app_shell::text_view::init(cx);
-        });
+        init_paged_actions(cx);
         let cache = Rc::new(RefCell::new(DocumentPageCache::new()));
         let id: DocumentId = "018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0f2a".parse().unwrap();
         cache
@@ -982,10 +940,7 @@ cd
 
     #[gpui::test]
     fn horizontal_boundary_movement_resets_paged_vertical_column(cx: &mut TestAppContext) {
-        cx.update(|cx| {
-            gpui_component::init(cx);
-            crate::app_shell::theme::apply_dark_theme(cx);
-        });
+        init_paged_ui(cx);
         let cache = Rc::new(RefCell::new(DocumentPageCache::new()));
         let id: DocumentId = "018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0f2a".parse().unwrap();
         cache.borrow_mut().insert(
@@ -1022,10 +977,7 @@ cd
 
     #[gpui::test]
     fn paged_horizontal_navigation_resumes_after_loading_the_next_page(cx: &mut TestAppContext) {
-        cx.update(|cx| {
-            gpui_component::init(cx);
-            crate::app_shell::theme::apply_dark_theme(cx);
-        });
+        init_paged_ui(cx);
         let cache = Rc::new(RefCell::new(DocumentPageCache::new()));
         let id: DocumentId = "018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0f2a".parse().unwrap();
         cache
@@ -1095,10 +1047,7 @@ cd
 
     #[gpui::test]
     fn failed_paged_navigation_does_not_resume_after_later_cache_fill(cx: &mut TestAppContext) {
-        cx.update(|cx| {
-            gpui_component::init(cx);
-            crate::app_shell::theme::apply_dark_theme(cx);
-        });
+        init_paged_ui(cx);
         let cache = Rc::new(RefCell::new(DocumentPageCache::new()));
         let id: DocumentId = "018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0f2a".parse().unwrap();
         cache
@@ -1134,10 +1083,7 @@ cd
 
     #[gpui::test]
     fn collapsing_select_all_to_the_end_reveals_the_real_column(cx: &mut TestAppContext) {
-        cx.update(|cx| {
-            gpui_component::init(cx);
-            crate::app_shell::theme::apply_dark_theme(cx);
-        });
+        init_paged_ui(cx);
         let cache = Rc::new(RefCell::new(DocumentPageCache::new()));
         let id: DocumentId = "018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0f2a".parse().unwrap();
         cache
@@ -1171,10 +1117,7 @@ cd
     /// 选择位置落在多字节字符内部时按词移动夹紧到字符边界，不 panic。
     #[gpui::test]
     fn paged_word_motion_clamps_offsets_inside_multibyte_characters(cx: &mut TestAppContext) {
-        cx.update(|cx| {
-            gpui_component::init(cx);
-            crate::app_shell::theme::apply_dark_theme(cx);
-        });
+        init_paged_ui(cx);
         let cache = Rc::new(RefCell::new(DocumentPageCache::new()));
         let id: DocumentId = "018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0f2a".parse().unwrap();
         cache
@@ -1220,10 +1163,7 @@ cd
 
     #[gpui::test]
     fn paged_view_rejects_a_mismatched_source_generation(cx: &mut TestAppContext) {
-        cx.update(|cx| {
-            gpui_component::init(cx);
-            crate::app_shell::theme::apply_dark_theme(cx);
-        });
+        init_paged_ui(cx);
         let cache = Rc::new(RefCell::new(DocumentPageCache::new()));
         let reader: PageReader = Arc::new(|_| Ok("unused\n".to_owned()));
         let window = cx.add_window(|_, cx| Host::new(cache.clone(), reader, cx));
@@ -1241,11 +1181,7 @@ cd
 
     #[gpui::test]
     fn paged_page_word_and_document_navigation_moves_the_caret(cx: &mut TestAppContext) {
-        cx.update(|cx| {
-            gpui_component::init(cx);
-            crate::app_shell::theme::apply_dark_theme(cx);
-            crate::app_shell::text_view::init(cx);
-        });
+        init_paged_actions(cx);
         let content = "one two\nthree\nfour\nfive\nsix";
         let cache = Rc::new(RefCell::new(DocumentPageCache::new()));
         let id: DocumentId = "018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0f2a".parse().unwrap();
@@ -1362,11 +1298,7 @@ cd
 
     #[gpui::test]
     fn paged_view_rejects_foreign_reader_and_relocation(cx: &mut TestAppContext) {
-        cx.update(|cx| {
-            gpui_component::init(cx);
-            crate::app_shell::theme::apply_dark_theme(cx);
-            crate::app_shell::text_view::init(cx);
-        });
+        init_paged_actions(cx);
         let cache = Rc::new(RefCell::new(DocumentPageCache::new()));
         let source_a = source_for(&["a\n"]);
         let source_b = source_for(&["bb\n"]);
@@ -1407,10 +1339,7 @@ cd
     /// CRLF 源点击末行下方必须落解码文本末尾；方向键不得因越界域卡死。
     #[gpui::test]
     fn paged_click_below_last_line_uses_decoded_utf8_end_for_crlf(cx: &mut TestAppContext) {
-        cx.update(|cx| {
-            gpui_component::init(cx);
-            crate::app_shell::theme::apply_dark_theme(cx);
-        });
+        init_paged_ui(cx);
         let cache = Rc::new(RefCell::new(DocumentPageCache::new()));
         let id: DocumentId = "018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0f2a".parse().unwrap();
         cache
@@ -1463,10 +1392,7 @@ cd
     /// Ctrl/Alt+方向词移动把组合字素作为整体处理，列坐标与纵向移动保持可用。
     #[gpui::test]
     fn paged_word_motion_keeps_combination_graphemes_and_columns(cx: &mut TestAppContext) {
-        cx.update(|cx| {
-            gpui_component::init(cx);
-            crate::app_shell::theme::apply_dark_theme(cx);
-        });
+        init_paged_ui(cx);
         let content = "e\u{301} x\nnext";
         let id: DocumentId = "018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0f2a".parse().unwrap();
         let cache = Rc::new(RefCell::new(DocumentPageCache::new()));
@@ -1521,10 +1447,7 @@ cd
     /// 外部小源重载后滚动列清零复位，首帧绘制非空且列坐标处于新源域。
     #[gpui::test]
     fn paged_snapshot_reload_shrink_resets_scroll_column(cx: &mut TestAppContext) {
-        cx.update(|cx| {
-            gpui_component::init(cx);
-            crate::app_shell::theme::apply_dark_theme(cx);
-        });
+        init_paged_ui(cx);
         let id: DocumentId = "018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0f2a".parse().unwrap();
         let states = super::super::view_state::EditorViewStateStore::transient();
         let key = slterm_workspace::ViewKey::Editor {
@@ -1586,10 +1509,7 @@ cd
     /// 行首零宽字素进入可见窗口且鼠标命中与源列坐标一致。
     #[gpui::test]
     fn paged_hit_testing_keeps_leading_zero_width_grapheme(cx: &mut TestAppContext) {
-        cx.update(|cx| {
-            gpui_component::init(cx);
-            crate::app_shell::theme::apply_dark_theme(cx);
-        });
+        init_paged_ui(cx);
         let content = "\u{301}A\nx";
         let id: DocumentId = "018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0f2a".parse().unwrap();
         let cache = Rc::new(RefCell::new(DocumentPageCache::new()));
@@ -1617,10 +1537,7 @@ cd
     /// close 后滚动、鼠标、全选与写盘均保持惰性。
     #[gpui::test]
     fn closed_paged_view_is_inert_to_events_and_view_state_writes(cx: &mut TestAppContext) {
-        cx.update(|cx| {
-            gpui_component::init(cx);
-            crate::app_shell::theme::apply_dark_theme(cx);
-        });
+        init_paged_ui(cx);
         let cache = Rc::new(RefCell::new(DocumentPageCache::new()));
         let id: DocumentId = "018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0f2a".parse().unwrap();
         let content = "abcdef\nsecond\n";

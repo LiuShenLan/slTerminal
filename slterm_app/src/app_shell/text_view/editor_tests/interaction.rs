@@ -1,10 +1,6 @@
 #[gpui::test]
 fn clipboard_shortcuts_copy_and_paste_unicode_text(cx: &mut TestAppContext) {
-    cx.update(|cx| {
-        gpui_component::init(cx);
-        crate::app_shell::theme::apply_dark_theme(cx);
-        crate::app_shell::text_view::init(cx);
-    });
+    init_editor_actions(cx);
     let window = cx.add_window(|_, cx| Host::new("a😀b", false, cx));
     window
         .update(cx, |host, window, cx| {
@@ -35,11 +31,7 @@ fn clipboard_shortcuts_copy_and_paste_unicode_text(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn standard_clipboard_shortcuts_copy_and_paste(cx: &mut TestAppContext) {
-    cx.update(|cx| {
-        gpui_component::init(cx);
-        crate::app_shell::theme::apply_dark_theme(cx);
-        crate::app_shell::text_view::init(cx);
-    });
+    init_editor_actions(cx);
     let window = cx.add_window(|_, cx| Host::new("abc", false, cx));
     window
         .update(cx, |host, window, cx| {
@@ -71,11 +63,7 @@ fn standard_clipboard_shortcuts_copy_and_paste(cx: &mut TestAppContext) {
 #[gpui::test]
 fn enter_preserves_indent_and_adds_a_level_after_open_bracket(cx: &mut TestAppContext) {
     fn newline_case(cx: &mut TestAppContext, input: &str, expected: &str) {
-        cx.update(|cx| {
-            gpui_component::init(cx);
-            crate::app_shell::theme::apply_dark_theme(cx);
-            crate::app_shell::text_view::init(cx);
-        });
+        init_editor_actions(cx);
         let window = cx.add_window(|_, cx| Host::new(input, false, cx));
         let len = input.len();
         window
@@ -126,11 +114,7 @@ fn enter_preserves_indent_and_adds_a_level_after_open_bracket(cx: &mut TestAppCo
 
 #[gpui::test]
 fn double_click_selects_word_and_triple_click_selects_line(cx: &mut TestAppContext) {
-    cx.update(|cx| {
-        gpui_component::init(cx);
-        crate::app_shell::theme::apply_dark_theme(cx);
-        crate::app_shell::text_view::init(cx);
-    });
+    init_editor_actions(cx);
     let window = cx.add_window(|_, cx| {
         Host::new(
             "foo bar
@@ -198,11 +182,7 @@ baz",
 
 #[gpui::test]
 fn word_document_and_page_navigation_keys_move_the_caret(cx: &mut TestAppContext) {
-    cx.update(|cx| {
-        gpui_component::init(cx);
-        crate::app_shell::theme::apply_dark_theme(cx);
-        crate::app_shell::text_view::init(cx);
-    });
+    init_editor_actions(cx);
     let window = cx.add_window(|_, cx| {
         Host::new(
             "alpha beta

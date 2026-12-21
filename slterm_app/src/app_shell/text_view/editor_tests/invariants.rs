@@ -142,12 +142,7 @@ fn indent_and_outdent_rebase_caret_and_selection(cx: &mut TestAppContext) {
 /// 恢复的软换行阅读位置在索引完成后不产生写盘。
 #[gpui::test]
 fn restored_soft_wrap_reveal_does_not_write_back(cx: &mut TestAppContext) {
-    cx.update(|cx| {
-        gpui_component::init(cx);
-        crate::app_shell::theme::apply_dark_theme(cx);
-        cx.set_global(crate::app_shell::config::Settings::default());
-        super::super::init(cx);
-    });
+    init_editor_wrap(cx);
     let states = super::super::view_state::EditorViewStateStore::transient();
     let key = ViewKey::Editor {
         project_id: "018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0e2b".parse().unwrap(),
@@ -184,12 +179,7 @@ fn restored_soft_wrap_reveal_does_not_write_back(cx: &mut TestAppContext) {
 fn language_override_before_wrap_index_ready_preserves_restored_logical_line(
     cx: &mut TestAppContext,
 ) {
-    cx.update(|cx| {
-        gpui_component::init(cx);
-        crate::app_shell::theme::apply_dark_theme(cx);
-        cx.set_global(crate::app_shell::config::Settings::default());
-        super::super::init(cx);
-    });
+    init_editor_wrap(cx);
     let states = super::super::view_state::EditorViewStateStore::transient();
     let key = ViewKey::Editor {
         project_id: "018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0e2b".parse().unwrap(),
@@ -219,12 +209,7 @@ fn language_override_before_wrap_index_ready_preserves_restored_logical_line(
 /// 无实际滚动变化的 reveal 不产生 checkpoint/写盘。
 #[gpui::test]
 fn reveal_without_scroll_change_does_not_dirty_view_state(cx: &mut TestAppContext) {
-    cx.update(|cx| {
-        gpui_component::init(cx);
-        crate::app_shell::theme::apply_dark_theme(cx);
-        cx.set_global(crate::app_shell::config::Settings::default());
-        super::super::init(cx);
-    });
+    init_editor_wrap(cx);
     let states = super::super::view_state::EditorViewStateStore::transient();
     let key = ViewKey::Editor {
         project_id: "018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0e2b".parse().unwrap(),
@@ -376,10 +361,7 @@ fn diff_projection_rebuilds_and_decorations_clear_after_edit(cx: &mut TestAppCon
 /// 同文本不同语法上下文的两行必须分别 shaping，不得复用错误颜色。
 #[gpui::test]
 fn same_text_with_different_syntax_context_shapes_distinct_colors(cx: &mut TestAppContext) {
-    cx.update(|cx| {
-        gpui_component::init(cx);
-        crate::app_shell::theme::apply_dark_theme(cx);
-    });
+    init_editor_ui(cx);
     let (muted, foreground) = cx.update(|cx| {
         (
             cx.theme().colors.muted_foreground,
@@ -530,12 +512,7 @@ fn line_numbers_survive_horizontal_scroll(cx: &mut TestAppContext) {
 /// 软换行多段行只在逻辑行首段发射一次行号。
 #[gpui::test]
 fn line_numbers_emit_once_per_logical_line_under_soft_wrap(cx: &mut TestAppContext) {
-    cx.update(|cx| {
-        gpui_component::init(cx);
-        crate::app_shell::theme::apply_dark_theme(cx);
-        cx.set_global(crate::app_shell::config::Settings::default());
-        super::super::init(cx);
-    });
+    init_editor_wrap(cx);
     let window = cx.open_window(gpui::size(px(120.0), px(120.0)), |_, cx| {
         Host::new("abcdefghijklmnop\nxyz", false, cx)
     });

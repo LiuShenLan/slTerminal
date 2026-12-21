@@ -28,6 +28,30 @@ use super::{
     LayoutMetrics, PaintedQuadKind, TextSelection, transform_selection,
 };
 
+fn init_editor_ui(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        gpui_component::init(cx);
+        crate::app_shell::theme::apply_dark_theme(cx);
+    });
+}
+
+fn init_editor_actions(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        gpui_component::init(cx);
+        crate::app_shell::theme::apply_dark_theme(cx);
+        crate::app_shell::text_view::init(cx);
+    });
+}
+
+fn init_editor_wrap(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        gpui_component::init(cx);
+        crate::app_shell::theme::apply_dark_theme(cx);
+        cx.set_global(crate::app_shell::config::Settings::default());
+        super::super::init(cx);
+    });
+}
+
 struct Host {
     registry: Rc<RefCell<DocumentRegistry>>,
     id: DocumentId,
@@ -267,10 +291,7 @@ fn external_snapshot_keeps_the_current_scroll_position(cx: &mut TestAppContext) 
 fn extreme_restored_scroll_does_not_overflow_editor_painting_or_hit_testing(
     cx: &mut TestAppContext,
 ) {
-    cx.update(|cx| {
-        gpui_component::init(cx);
-        crate::app_shell::theme::apply_dark_theme(cx);
-    });
+    init_editor_ui(cx);
     let states = super::super::view_state::EditorViewStateStore::transient();
     let key = ViewKey::Editor {
         project_id: "018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0e2b".parse().unwrap(),
@@ -353,10 +374,7 @@ fn adjacent_edits_rebase_boundaries_through_same_offset_insertions() {
 
 #[gpui::test]
 fn ime_commits_utf16_edits_through_the_shared_document(cx: &mut TestAppContext) {
-    cx.update(|cx| {
-        gpui_component::init(cx);
-        crate::app_shell::theme::apply_dark_theme(cx);
-    });
+    init_editor_ui(cx);
     let window = cx.add_window(|_, cx| Host::new("A😀B", false, cx));
     window
         .update(cx, |host, window, cx| {
@@ -394,10 +412,7 @@ fn ime_commits_utf16_edits_through_the_shared_document(cx: &mut TestAppContext) 
 
 #[gpui::test]
 fn painted_view_dispatches_text_input_to_document(cx: &mut TestAppContext) {
-    cx.update(|cx| {
-        gpui_component::init(cx);
-        crate::app_shell::theme::apply_dark_theme(cx);
-    });
+    init_editor_ui(cx);
     let window = cx.add_window(|_, cx| Host::new("ab", false, cx));
     window
         .update(cx, |host, window, cx| {
@@ -421,10 +436,7 @@ fn painted_view_dispatches_text_input_to_document(cx: &mut TestAppContext) {
 /// 编辑后到后台新树到达前，未受影响行必须继续着色。
 #[gpui::test]
 fn editing_keeps_highlight_until_new_syntax_tree_arrives(cx: &mut TestAppContext) {
-    cx.update(|cx| {
-        gpui_component::init(cx);
-        crate::app_shell::theme::apply_dark_theme(cx);
-    });
+    init_editor_ui(cx);
     let keyword_color = cx.update(|cx| cx.theme().colors.accent);
     let window = cx.add_window(|_, cx| Host::new_rust("fn main() {}\n", cx));
     let mut visual = gpui::VisualTestContext::from_window(window.into(), cx);
@@ -479,10 +491,7 @@ fn editing_keeps_highlight_until_new_syntax_tree_arrives(cx: &mut TestAppContext
 
 #[gpui::test]
 fn syntax_worker_publishes_semantic_runs_to_the_painted_view(cx: &mut TestAppContext) {
-    cx.update(|cx| {
-        gpui_component::init(cx);
-        crate::app_shell::theme::apply_dark_theme(cx);
-    });
+    init_editor_ui(cx);
     let keyword_color = cx.update(|cx| cx.theme().colors.accent);
     let window = cx.add_window(|_, cx| Host::new_rust("fn main() {}\n", cx));
     let mut visual = gpui::VisualTestContext::from_window(window.into(), cx);
@@ -542,10 +551,7 @@ fn syntax_worker_publishes_semantic_runs_to_the_painted_view(cx: &mut TestAppCon
 
 #[gpui::test]
 fn two_painted_views_independently_adopt_a_shared_syntax_tree(cx: &mut TestAppContext) {
-    cx.update(|cx| {
-        gpui_component::init(cx);
-        crate::app_shell::theme::apply_dark_theme(cx);
-    });
+    init_editor_ui(cx);
     let keyword_color = cx.update(|cx| cx.theme().colors.accent);
     let window = cx.add_window(|_, cx| -> SharedHost {
         let first = cx.new(|cx| Host::new_rust("fn main() {}\n", cx));
@@ -667,10 +673,7 @@ fn two_painted_views_independently_adopt_a_shared_syntax_tree(cx: &mut TestAppCo
 
 #[gpui::test]
 fn unchanged_replacement_preserves_selection_and_view_transients(cx: &mut TestAppContext) {
-    cx.update(|cx| {
-        gpui_component::init(cx);
-        crate::app_shell::theme::apply_dark_theme(cx);
-    });
+    init_editor_ui(cx);
     let window = cx.add_window(|_, cx| Host::new("ab", false, cx));
     window
         .update(cx, |host, window, cx| {
@@ -688,10 +691,7 @@ fn unchanged_replacement_preserves_selection_and_view_transients(cx: &mut TestAp
 
 #[gpui::test]
 fn unchanged_ime_commit_clears_composition_and_updates_selection(cx: &mut TestAppContext) {
-    cx.update(|cx| {
-        gpui_component::init(cx);
-        crate::app_shell::theme::apply_dark_theme(cx);
-    });
+    init_editor_ui(cx);
     let window = cx.add_window(|_, cx| Host::new("", false, cx));
     window
         .update(cx, |host, window, cx| {
@@ -712,10 +712,7 @@ fn unchanged_ime_commit_clears_composition_and_updates_selection(cx: &mut TestAp
 
 #[gpui::test]
 fn invalid_explicit_input_range_does_not_fall_back_to_selection(cx: &mut TestAppContext) {
-    cx.update(|cx| {
-        gpui_component::init(cx);
-        crate::app_shell::theme::apply_dark_theme(cx);
-    });
+    init_editor_ui(cx);
     let window = cx.add_window(|_, cx| Host::new("abc", false, cx));
     window
         .update(cx, |host, window, cx| {
@@ -732,10 +729,7 @@ fn invalid_explicit_input_range_does_not_fall_back_to_selection(cx: &mut TestApp
 
 #[gpui::test]
 fn ime_geometry_uses_scrolled_visible_origin(cx: &mut TestAppContext) {
-    cx.update(|cx| {
-        gpui_component::init(cx);
-        crate::app_shell::theme::apply_dark_theme(cx);
-    });
+    init_editor_ui(cx);
     let window = cx.add_window(|_, cx| Host::new("A中\nB", false, cx));
     let mut visual = gpui::VisualTestContext::from_window(window.into(), cx);
     visual.run_until_parked();
@@ -770,10 +764,7 @@ fn ime_geometry_uses_scrolled_visible_origin(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn sequential_input_in_one_update_is_not_lost(cx: &mut TestAppContext) {
-    cx.update(|cx| {
-        gpui_component::init(cx);
-        crate::app_shell::theme::apply_dark_theme(cx);
-    });
+    init_editor_ui(cx);
     let window = cx.add_window(|_, cx| Host::new("", false, cx));
     window
         .update(cx, |host, window, cx| {
@@ -791,10 +782,7 @@ fn sequential_input_in_one_update_is_not_lost(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn marked_range_is_queryable_immediately(cx: &mut TestAppContext) {
-    cx.update(|cx| {
-        gpui_component::init(cx);
-        crate::app_shell::theme::apply_dark_theme(cx);
-    });
+    init_editor_ui(cx);
     let window = cx.add_window(|_, cx| Host::new("", false, cx));
     window
         .update(cx, |host, window, cx| {
@@ -808,10 +796,7 @@ fn marked_range_is_queryable_immediately(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn crlf_input_is_normalized_before_commit(cx: &mut TestAppContext) {
-    cx.update(|cx| {
-        gpui_component::init(cx);
-        crate::app_shell::theme::apply_dark_theme(cx);
-    });
+    init_editor_ui(cx);
     let window = cx.add_window(|_, cx| Host::new("", false, cx));
     window
         .update(cx, |host, window, cx| {
@@ -828,10 +813,7 @@ fn crlf_input_is_normalized_before_commit(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn system_selection_rejects_grapheme_internal_offsets(cx: &mut TestAppContext) {
-    cx.update(|cx| {
-        gpui_component::init(cx);
-        crate::app_shell::theme::apply_dark_theme(cx);
-    });
+    init_editor_ui(cx);
     let window = cx.add_window(|_, cx| Host::new("e\u{301}", false, cx));
     window
         .update(cx, |host, window, cx| {
@@ -846,10 +828,7 @@ fn system_selection_rejects_grapheme_internal_offsets(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn input_after_a_grapheme_merge_continues_after_the_cluster(cx: &mut TestAppContext) {
-    cx.update(|cx| {
-        gpui_component::init(cx);
-        crate::app_shell::theme::apply_dark_theme(cx);
-    });
+    init_editor_ui(cx);
     let window = cx.add_window(|_, cx| Host::new("\u{301}", false, cx));
     window
         .update(cx, |host, window, cx| {
@@ -864,10 +843,7 @@ fn input_after_a_grapheme_merge_continues_after_the_cluster(cx: &mut TestAppCont
 
 #[gpui::test]
 fn ime_mark_expands_when_input_merges_with_adjacent_grapheme(cx: &mut TestAppContext) {
-    cx.update(|cx| {
-        gpui_component::init(cx);
-        crate::app_shell::theme::apply_dark_theme(cx);
-    });
+    init_editor_ui(cx);
     let window = cx.add_window(|_, cx| Host::new("e", false, cx));
     window
         .update(cx, |host, window, cx| {
@@ -884,10 +860,7 @@ fn ime_mark_expands_when_input_merges_with_adjacent_grapheme(cx: &mut TestAppCon
 
 #[gpui::test]
 fn explicit_utf16_ranges_reject_surrogate_internal_offsets(cx: &mut TestAppContext) {
-    cx.update(|cx| {
-        gpui_component::init(cx);
-        crate::app_shell::theme::apply_dark_theme(cx);
-    });
+    init_editor_ui(cx);
     let window = cx.add_window(|_, cx| Host::new("😀", false, cx));
     window
         .update(cx, |host, window, cx| {
@@ -906,10 +879,7 @@ fn explicit_utf16_ranges_reject_surrogate_internal_offsets(cx: &mut TestAppConte
 
 #[gpui::test]
 fn text_canvas_clips_horizontal_and_vertical_overflow(cx: &mut TestAppContext) {
-    cx.update(|cx| {
-        gpui_component::init(cx);
-        crate::app_shell::theme::apply_dark_theme(cx);
-    });
+    init_editor_ui(cx);
     let window = cx.add_window(|_, cx| Host::new("long", false, cx));
     let mut visual = gpui::VisualTestContext::from_window(window.into(), cx);
     visual.run_until_parked();
@@ -928,10 +898,7 @@ fn text_canvas_clips_horizontal_and_vertical_overflow(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn external_edit_rebases_selection_and_marked_range(cx: &mut TestAppContext) {
-    cx.update(|cx| {
-        gpui_component::init(cx);
-        crate::app_shell::theme::apply_dark_theme(cx);
-    });
+    init_editor_ui(cx);
     let window = cx.add_window(|_, cx| Host::new("", false, cx));
     window
         .update(cx, |host, window, cx| {
@@ -984,10 +951,7 @@ fn external_edit_rebases_selection_and_marked_range(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn rejected_edit_preserves_selection_and_marked_range(cx: &mut TestAppContext) {
-    cx.update(|cx| {
-        gpui_component::init(cx);
-        crate::app_shell::theme::apply_dark_theme(cx);
-    });
+    init_editor_ui(cx);
     let window = cx.add_window(|_, cx| Host::new("", false, cx));
     window
         .update(cx, |host, window, cx| {
@@ -1022,10 +986,7 @@ fn rejected_edit_preserves_selection_and_marked_range(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn unchanged_edits_do_not_rebase_or_cancel_view_ranges(cx: &mut TestAppContext) {
-    cx.update(|cx| {
-        gpui_component::init(cx);
-        crate::app_shell::theme::apply_dark_theme(cx);
-    });
+    init_editor_ui(cx);
     let window = cx.add_window(|_, cx| Host::new("ab", false, cx));
     window
         .update(cx, |host, window, cx| {
@@ -1064,10 +1025,7 @@ fn unchanged_edits_do_not_rebase_or_cancel_view_ranges(cx: &mut TestAppContext) 
 
 #[gpui::test]
 fn crlf_composition_maps_selected_range_to_normalized_text(cx: &mut TestAppContext) {
-    cx.update(|cx| {
-        gpui_component::init(cx);
-        crate::app_shell::theme::apply_dark_theme(cx);
-    });
+    init_editor_ui(cx);
     let window = cx.add_window(|_, cx| Host::new("", false, cx));
     window
         .update(cx, |host, window, cx| {
@@ -1085,10 +1043,7 @@ fn crlf_composition_maps_selected_range_to_normalized_text(cx: &mut TestAppConte
 
 #[gpui::test]
 fn snapshot_clamps_scroll_and_restores_ime_geometry(cx: &mut TestAppContext) {
-    cx.update(|cx| {
-        gpui_component::init(cx);
-        crate::app_shell::theme::apply_dark_theme(cx);
-    });
+    init_editor_ui(cx);
     let window = cx.add_window(|_, cx| Host::new("a\nb\nc", false, cx));
     window
         .update(cx, |host, window, cx| {
@@ -1125,10 +1080,7 @@ fn snapshot_clamps_scroll_and_restores_ime_geometry(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn long_line_tail_uses_the_visible_right_edge_for_ime(cx: &mut TestAppContext) {
-    cx.update(|cx| {
-        gpui_component::init(cx);
-        crate::app_shell::theme::apply_dark_theme(cx);
-    });
+    init_editor_ui(cx);
     let window = cx.add_window(|_, cx| Host::new("abcdefgh", false, cx));
     window
         .update(cx, |host, window, cx| {
@@ -1151,10 +1103,7 @@ fn long_line_tail_uses_the_visible_right_edge_for_ime(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn layout_cache_reuses_lines_and_invalidates_text_and_theme(cx: &mut TestAppContext) {
-    cx.update(|cx| {
-        gpui_component::init(cx);
-        crate::app_shell::theme::apply_dark_theme(cx);
-    });
+    init_editor_ui(cx);
     let window = cx.add_window(|_, cx| Host::new("abc", false, cx));
     let mut visual = gpui::VisualTestContext::from_window(window.into(), cx);
     visual.run_until_parked();
@@ -1233,11 +1182,7 @@ fn layout_cache_reuses_lines_and_invalidates_text_and_theme(cx: &mut TestAppCont
 
 #[gpui::test]
 fn keyboard_moves_by_graphemes_and_shift_extends_selection(cx: &mut TestAppContext) {
-    cx.update(|cx| {
-        gpui_component::init(cx);
-        crate::app_shell::theme::apply_dark_theme(cx);
-        crate::app_shell::text_view::init(cx);
-    });
+    init_editor_actions(cx);
     let window = cx.add_window(|_, cx| Host::new("A😀e\u{301}\n中", false, cx));
     window
         .update(cx, |host, window, cx| {
@@ -1286,11 +1231,7 @@ fn keyboard_moves_by_graphemes_and_shift_extends_selection(cx: &mut TestAppConte
 
 #[gpui::test]
 fn vertical_navigation_preserves_display_column_and_scrolls(cx: &mut TestAppContext) {
-    cx.update(|cx| {
-        gpui_component::init(cx);
-        crate::app_shell::theme::apply_dark_theme(cx);
-        crate::app_shell::text_view::init(cx);
-    });
+    init_editor_actions(cx);
     let window = cx.add_window(|_, cx| Host::new("中A\nx\n中😀", false, cx));
     window
         .update(cx, |host, window, cx| {
@@ -1329,11 +1270,7 @@ fn vertical_navigation_preserves_display_column_and_scrolls(cx: &mut TestAppCont
 
 #[gpui::test]
 fn home_end_and_shift_home_use_line_boundaries(cx: &mut TestAppContext) {
-    cx.update(|cx| {
-        gpui_component::init(cx);
-        crate::app_shell::theme::apply_dark_theme(cx);
-        crate::app_shell::text_view::init(cx);
-    });
+    init_editor_actions(cx);
     let window = cx.add_window(|_, cx| Host::new("ab\ncd", false, cx));
     window
         .update(cx, |host, window, cx| {
@@ -1358,11 +1295,7 @@ fn home_end_and_shift_home_use_line_boundaries(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn system_selection_resets_vertical_preferred_column(cx: &mut TestAppContext) {
-    cx.update(|cx| {
-        gpui_component::init(cx);
-        crate::app_shell::theme::apply_dark_theme(cx);
-        crate::app_shell::text_view::init(cx);
-    });
+    init_editor_actions(cx);
     let window = cx.add_window(|_, cx| Host::new("abcdef\nx\nabcdef", false, cx));
     window
         .update(cx, |host, window, cx| {
@@ -1399,10 +1332,7 @@ fn system_selection_resets_vertical_preferred_column(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn horizontal_scroll_keeps_long_line_cursor_visible(cx: &mut TestAppContext) {
-    cx.update(|cx| {
-        gpui_component::init(cx);
-        crate::app_shell::theme::apply_dark_theme(cx);
-    });
+    init_editor_ui(cx);
     let window = cx.add_window(|_, cx| Host::new("abcdef", false, cx));
     window
         .update(cx, |host, window, cx| {
@@ -1427,10 +1357,7 @@ fn horizontal_scroll_keeps_long_line_cursor_visible(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn ime_geometry_clamps_wide_grapheme_to_viewport_edges(cx: &mut TestAppContext) {
-    cx.update(|cx| {
-        gpui_component::init(cx);
-        crate::app_shell::theme::apply_dark_theme(cx);
-    });
+    init_editor_ui(cx);
     let window = cx.add_window(|_, cx| Host::new("中", false, cx));
     window
         .update(cx, |host, window, cx| {
@@ -1466,10 +1393,7 @@ fn ime_geometry_clamps_wide_grapheme_to_viewport_edges(cx: &mut TestAppContext) 
 
 #[gpui::test]
 fn tab_stops_remain_absolute_after_horizontal_scroll(cx: &mut TestAppContext) {
-    cx.update(|cx| {
-        gpui_component::init(cx);
-        crate::app_shell::theme::apply_dark_theme(cx);
-    });
+    init_editor_ui(cx);
     let window = cx.add_window(|_, cx| Host::new("A\tB", false, cx));
     window
         .update(cx, |host, window, cx| {
@@ -1502,10 +1426,7 @@ fn tab_stops_remain_absolute_after_horizontal_scroll(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn subcell_viewport_still_follows_the_cursor(cx: &mut TestAppContext) {
-    cx.update(|cx| {
-        gpui_component::init(cx);
-        crate::app_shell::theme::apply_dark_theme(cx);
-    });
+    init_editor_ui(cx);
     let window = cx.add_window(|_, cx| Host::new("a", false, cx));
     window
         .update(cx, |host, window, cx| {
@@ -1535,11 +1456,7 @@ fn subcell_viewport_still_follows_the_cursor(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn keyboard_editing_actions_commit_through_document(cx: &mut TestAppContext) {
-    cx.update(|cx| {
-        gpui_component::init(cx);
-        crate::app_shell::theme::apply_dark_theme(cx);
-        crate::app_shell::text_view::init(cx);
-    });
+    init_editor_actions(cx);
     let window = cx.add_window(|_, cx| Host::new("ab", false, cx));
     window
         .update(cx, |host, window, cx| {
@@ -1561,11 +1478,7 @@ fn keyboard_editing_actions_commit_through_document(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn undo_redo_travel_the_shared_document_history(cx: &mut TestAppContext) {
-    cx.update(|cx| {
-        gpui_component::init(cx);
-        crate::app_shell::theme::apply_dark_theme(cx);
-        crate::app_shell::text_view::init(cx);
-    });
+    init_editor_actions(cx);
     let window = cx.add_window(|_, cx| Host::new("", false, cx));
     window
         .update(cx, |host, window, cx| {
@@ -1600,11 +1513,7 @@ fn undo_redo_travel_the_shared_document_history(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn empty_history_does_not_reset_selection(cx: &mut TestAppContext) {
-    cx.update(|cx| {
-        gpui_component::init(cx);
-        crate::app_shell::theme::apply_dark_theme(cx);
-        crate::app_shell::text_view::init(cx);
-    });
+    init_editor_actions(cx);
     let window = cx.add_window(|_, cx| Host::new("ab", false, cx));
     window
         .update(cx, |host, window, cx| {
@@ -1632,10 +1541,7 @@ fn empty_history_does_not_reset_selection(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn composition_blocks_keyboard_editing_and_history(cx: &mut TestAppContext) {
-    cx.update(|cx| {
-        gpui_component::init(cx);
-        crate::app_shell::theme::apply_dark_theme(cx);
-    });
+    init_editor_ui(cx);
     let window = cx.add_window(|_, cx| Host::new("", false, cx));
     window
         .update(cx, |host, window, cx| {
@@ -1655,11 +1561,7 @@ fn composition_blocks_keyboard_editing_and_history(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn collapsed_copy_preserves_existing_clipboard(cx: &mut TestAppContext) {
-    cx.update(|cx| {
-        gpui_component::init(cx);
-        crate::app_shell::theme::apply_dark_theme(cx);
-        crate::app_shell::text_view::init(cx);
-    });
+    init_editor_actions(cx);
     let window = cx.add_window(|_, cx| Host::new("ab", false, cx));
     window
         .update(cx, |host, window, cx| {
@@ -1683,10 +1585,7 @@ fn collapsed_copy_preserves_existing_clipboard(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn mouse_click_drag_and_shift_click_control_selection(cx: &mut TestAppContext) {
-    cx.update(|cx| {
-        gpui_component::init(cx);
-        crate::app_shell::theme::apply_dark_theme(cx);
-    });
+    init_editor_ui(cx);
     let window = cx.add_window(|_, cx| Host::new("A中\nB", false, cx));
     let mut visual = gpui::VisualTestContext::from_window(window.into(), cx);
     visual.run_until_parked();
@@ -1763,10 +1662,7 @@ fn mouse_click_drag_and_shift_click_control_selection(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn mouse_wheel_scrolls_lines_and_preserves_fractional_pixels(cx: &mut TestAppContext) {
-    cx.update(|cx| {
-        gpui_component::init(cx);
-        crate::app_shell::theme::apply_dark_theme(cx);
-    });
+    init_editor_ui(cx);
     let window = cx.add_window(|_, cx| Host::new("0\n1\n2\n3\n4", false, cx));
     let mut visual = gpui::VisualTestContext::from_window(window.into(), cx);
     visual.run_until_parked();
@@ -1820,10 +1716,7 @@ fn mouse_wheel_scrolls_lines_and_preserves_fractional_pixels(cx: &mut TestAppCon
 
 #[gpui::test]
 fn snapshot_change_cancels_an_inflight_mouse_selection(cx: &mut TestAppContext) {
-    cx.update(|cx| {
-        gpui_component::init(cx);
-        crate::app_shell::theme::apply_dark_theme(cx);
-    });
+    init_editor_ui(cx);
     let window = cx.add_window(|_, cx| Host::new("abc", false, cx));
     let mut visual = gpui::VisualTestContext::from_window(window.into(), cx);
     visual.run_until_parked();
@@ -1886,10 +1779,7 @@ fn snapshot_change_cancels_an_inflight_mouse_selection(cx: &mut TestAppContext) 
 
 #[gpui::test]
 fn ime_start_cancels_an_inflight_mouse_selection(cx: &mut TestAppContext) {
-    cx.update(|cx| {
-        gpui_component::init(cx);
-        crate::app_shell::theme::apply_dark_theme(cx);
-    });
+    init_editor_ui(cx);
     let window = cx.add_window(|_, cx| Host::new("abc", false, cx));
     let mut visual = gpui::VisualTestContext::from_window(window.into(), cx);
     visual.run_until_parked();
@@ -1935,10 +1825,7 @@ fn ime_start_cancels_an_inflight_mouse_selection(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn read_only_view_rejects_ime_without_touching_document(cx: &mut TestAppContext) {
-    cx.update(|cx| {
-        gpui_component::init(cx);
-        crate::app_shell::theme::apply_dark_theme(cx);
-    });
+    init_editor_ui(cx);
     let window = cx.add_window(|_, cx| Host::new("locked", true, cx));
     window
         .update(cx, |host, window, cx| {

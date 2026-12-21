@@ -13,8 +13,12 @@ use std::rc::Rc;
 use std::str::FromStr as _;
 use std::sync::mpsc::Receiver;
 
-fn open(
+pub(super) fn open_terminal_for_test(
     cx: &mut TestAppContext,
+    terminal_id: &str,
+    init_gpui_terminal: bool,
+    focus: bool,
+    clear_error: bool,
 ) -> (
     Entity<TerminalView>,
     VisualTestContext,
@@ -23,7 +27,9 @@ fn open(
 ) {
     cx.update(|cx| {
         gpui_component::init(cx);
-        crate::gpui_terminal::init(cx);
+        if init_gpui_terminal {
+            crate::gpui_terminal::init(cx);
+        }
         cx.set_global(Settings::default());
         crate::app_shell::theme::apply_dark_theme(cx);
     });
@@ -35,7 +41,7 @@ fn open(
     let (_root, window) = cx.add_window_view(|window, cx| {
         let terminal = cx.new(|cx| {
             TerminalView::restore_error(
-                crate::gpui_terminal::PaneId(1),
+                PaneId(1),
                 (80, 24),
                 TerminalLaunch::Local {
                     cwd: None,
@@ -55,29 +61,43 @@ fn open(
             let (session, receiver) = session::test_session();
             view.install_test_worker(
                 &registry,
-                slterm_workspace::TerminalId::from_str("018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0e09")
-                    .unwrap(),
+                slterm_workspace::TerminalId::from_str(terminal_id).unwrap(),
                 session,
             );
-            view.error = None;
             view.exited = None;
+            if clear_error {
+                view.error = None;
+            }
             rx_slot = Some(receiver);
         });
         slot = Some(terminal.clone());
         Root::new(terminal, window, cx)
     });
     let terminal = slot.unwrap();
-    window.update(|window, cx| {
-        terminal.update(cx, |view, cx| {
-            view.focus_handle.focus(window, cx);
+    if focus {
+        window.update(|window, cx| {
+            terminal.update(cx, |view, cx| {
+                view.focus_handle.focus(window, cx);
+            });
         });
-    });
+    }
     window.run_until_parked();
     window.refresh().unwrap();
     window.update(|window, cx| {
         window.draw(cx).clear(cx);
     });
     (terminal, window.clone(), rx_slot.unwrap(), registry)
+}
+
+fn open(
+    cx: &mut TestAppContext,
+) -> (
+    Entity<TerminalView>,
+    VisualTestContext,
+    Receiver<Msg>,
+    Rc<RefCell<crate::gpui_terminal::registry::TerminalRegistry>>,
+) {
+    open_terminal_for_test(cx, "018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0e09", true, true, true)
 }
 
 fn dispatch(window: &mut VisualTestContext, keystroke: gpui::Keystroke) -> bool {
