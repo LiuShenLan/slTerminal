@@ -148,24 +148,7 @@ impl ProjectSnapshot {
         terminals: Vec<TerminalRecord>,
         documents: Vec<(DocumentId, ResolvedPath)>,
     ) -> Result<Self, ProjectSnapshotError> {
-        let mut terminal_map = BTreeMap::new();
-        for record in terminals {
-            let id = record.id();
-            if terminal_map.insert(id, record).is_some() {
-                return Err(ProjectSnapshotError::DuplicateTerminal(id));
-            }
-        }
-        let mut document_map = BTreeMap::new();
-        for (id, location) in documents {
-            if document_map.insert(id, location).is_some() {
-                return Err(ProjectSnapshotError::DuplicateDocument(id));
-            }
-        }
-        let snapshot = Self {
-            registry,
-            terminals: terminal_map,
-            documents: document_map,
-        };
+        let snapshot = Self::assemble(registry, terminals, documents)?;
         snapshot.validate()?;
         Ok(snapshot)
     }
@@ -184,24 +167,7 @@ impl ProjectSnapshot {
         documents: Vec<(DocumentId, ResolvedPath)>,
     ) -> Result<Self, ProjectSnapshotError> {
         registry.validate()?;
-        let mut terminal_map = BTreeMap::new();
-        for record in terminals {
-            let id = record.id();
-            if terminal_map.insert(id, record).is_some() {
-                return Err(ProjectSnapshotError::DuplicateTerminal(id));
-            }
-        }
-        let mut document_map = BTreeMap::new();
-        for (id, location) in documents {
-            if document_map.insert(id, location).is_some() {
-                return Err(ProjectSnapshotError::DuplicateDocument(id));
-            }
-        }
-        let mut recovered = Self {
-            registry,
-            terminals: terminal_map,
-            documents: document_map,
-        };
+        let mut recovered = Self::assemble(registry, terminals, documents)?;
         let mut detached_views = Vec::new();
         for project in recovered.registry.projects() {
             for view in project.layout().view_keys() {
@@ -688,6 +654,32 @@ impl ProjectSnapshot {
             }
         }
         Ok(())
+    }
+
+    /// 建立身份唯一的终端与文档映射；重复身份不静默覆盖。
+    fn assemble(
+        registry: ProjectRegistry,
+        terminals: Vec<TerminalRecord>,
+        documents: Vec<(DocumentId, ResolvedPath)>,
+    ) -> Result<Self, ProjectSnapshotError> {
+        let mut terminal_map = BTreeMap::new();
+        for record in terminals {
+            let id = record.id();
+            if terminal_map.insert(id, record).is_some() {
+                return Err(ProjectSnapshotError::DuplicateTerminal(id));
+            }
+        }
+        let mut document_map = BTreeMap::new();
+        for (id, location) in documents {
+            if document_map.insert(id, location).is_some() {
+                return Err(ProjectSnapshotError::DuplicateDocument(id));
+            }
+        }
+        Ok(Self {
+            registry,
+            terminals: terminal_map,
+            documents: document_map,
+        })
     }
 
     fn retain_referenced_documents(&mut self) {

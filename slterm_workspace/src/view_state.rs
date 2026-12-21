@@ -213,12 +213,12 @@ impl ViewState {
     fn parse_strict_envelope(
         text: &str,
     ) -> Result<(ViewKeyKind, ViewKey, ViewStateDto), ViewStateError> {
-        let envelope: ViewStateEnvelope =
-            serde_json::from_str(text).map_err(|_| ViewStateError::InvalidStructure)?;
-        if envelope.version != VIEW_STATE_VERSION {
+        let (version, envelope_kind) =
+            crate::strict_json::parse_envelope(text).ok_or(ViewStateError::InvalidStructure)?;
+        if version != VIEW_STATE_VERSION {
             return Err(ViewStateError::UnsupportedVersion);
         }
-        let kind = ViewKeyKind::parse(&envelope.kind).ok_or(ViewStateError::UnknownKind)?;
+        let kind = ViewKeyKind::parse(&envelope_kind).ok_or(ViewStateError::UnknownKind)?;
         let dto: ViewStateDto =
             serde_json::from_str(text).map_err(|_| ViewStateError::InvalidStructure)?;
         let identity = ViewKey::from_canonical_json(dto.key.get())
@@ -270,7 +270,7 @@ impl ViewState {
             .map_err(|_| ViewStateDecodeError::Invalid)?;
         let repair = schema.repair.ok_or(ViewStateDecodeError::Invalid)?;
         let raw_state = dto.state.get();
-        if has_duplicate_json_keys(raw_state) {
+        if crate::strict_json::has_duplicate_json_keys(raw_state) {
             return Err(ViewStateDecodeError::Invalid);
         }
         let state = repair(key, raw_state)?;
@@ -319,67 +319,6 @@ impl ViewState {
                 ViewStateScope::Project(project_id)
             }))
     }
-}
-
-fn has_duplicate_json_keys(text: &str) -> bool {
-    use serde::de::{Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
-    use std::fmt;
-
-    struct DuplicateDetector;
-    impl<'de> Deserialize<'de> for DuplicateDetector {
-        fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-            deserializer.deserialize_any(DuplicateVisitor)
-        }
-    }
-    struct DuplicateVisitor;
-    impl<'de> Visitor<'de> for DuplicateVisitor {
-        type Value = DuplicateDetector;
-        fn expecting(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
-            formatter.write_str("any JSON value")
-        }
-        fn visit_bool<E>(self, _: bool) -> Result<Self::Value, E> {
-            Ok(DuplicateDetector)
-        }
-        fn visit_i64<E>(self, _: i64) -> Result<Self::Value, E> {
-            Ok(DuplicateDetector)
-        }
-        fn visit_u64<E>(self, _: u64) -> Result<Self::Value, E> {
-            Ok(DuplicateDetector)
-        }
-        fn visit_f64<E>(self, _: f64) -> Result<Self::Value, E> {
-            Ok(DuplicateDetector)
-        }
-        fn visit_str<E>(self, _: &str) -> Result<Self::Value, E> {
-            Ok(DuplicateDetector)
-        }
-        fn visit_unit<E>(self) -> Result<Self::Value, E> {
-            Ok(DuplicateDetector)
-        }
-        fn visit_none<E>(self) -> Result<Self::Value, E> {
-            Ok(DuplicateDetector)
-        }
-        fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
-            while seq.next_element::<DuplicateDetector>()?.is_some() {}
-            Ok(DuplicateDetector)
-        }
-        fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
-            let mut seen = std::collections::BTreeSet::new();
-            while let Some(key) = map.next_key::<String>()? {
-                if !seen.insert(key) {
-                    return Err(serde::de::Error::custom("duplicate key"));
-                }
-                let _: DuplicateDetector = map.next_value()?;
-            }
-            Ok(DuplicateDetector)
-        }
-    }
-    serde_json::from_str::<DuplicateDetector>(text).is_err()
-}
-
-#[derive(Deserialize)]
-struct ViewStateEnvelope {
-    version: u64,
-    kind: String,
 }
 
 #[derive(Deserialize)]

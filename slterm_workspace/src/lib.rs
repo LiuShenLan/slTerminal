@@ -20,6 +20,7 @@ mod project_snapshot;
 mod project_snapshot_tests;
 mod repository_dto;
 mod side_view;
+pub mod strict_json;
 mod terminal_record;
 mod view_key;
 mod view_state;

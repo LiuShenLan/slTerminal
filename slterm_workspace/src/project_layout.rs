@@ -8,6 +8,7 @@ use serde_json::Value;
 use serde_json::value::RawValue;
 use slterm_split::{DIVIDER_GAP, RemoveOutcome, SplitDirection, SplitTree, split_lengths};
 
+use crate::strict_json::{deserialize_present, object_value};
 use crate::{PanelGroupId, ProjectId, ViewKey, ViewKeyError};
 
 pub const PROJECT_LAYOUT_DTO_VERSION: u64 = 1;
@@ -184,34 +185,14 @@ impl ProjectLayout {
 
     /// 从独立版本的规范 JSON 恢复项目布局。
     pub fn from_canonical_json(text: &str) -> Result<Self, LayoutDtoError> {
-        let envelope: ProjectLayoutEnvelope =
-            serde_json::from_str(text).map_err(|_| LayoutDtoError::InvalidStructure)?;
-        if envelope.version != PROJECT_LAYOUT_DTO_VERSION {
-            return Err(LayoutDtoError::UnsupportedVersion);
-        }
-        if envelope.kind != PROJECT_LAYOUT_KIND {
-            return Err(LayoutDtoError::UnknownKind);
-        }
-        let dto: ProjectLayoutDto =
-            serde_json::from_str(text).map_err(|_| LayoutDtoError::InvalidStructure)?;
-        dto.into_domain()
+        parse_layout_dto(text)?.into_domain()
     }
 
     /// 恢复专用宽容解码：与严格解码共用信封与结构校验；未知视图类型
     /// 逐项剔除、重复视图保留首个、空组塌缩，树按剩余组重排。
     /// 信封、版本、结构与其余领域错误仍整体失败。
     pub fn from_canonical_json_lossy(text: &str) -> Result<Self, LayoutDtoError> {
-        let envelope: ProjectLayoutEnvelope =
-            serde_json::from_str(text).map_err(|_| LayoutDtoError::InvalidStructure)?;
-        if envelope.version != PROJECT_LAYOUT_DTO_VERSION {
-            return Err(LayoutDtoError::UnsupportedVersion);
-        }
-        if envelope.kind != PROJECT_LAYOUT_KIND {
-            return Err(LayoutDtoError::UnknownKind);
-        }
-        let dto: ProjectLayoutDto =
-            serde_json::from_str(text).map_err(|_| LayoutDtoError::InvalidStructure)?;
-        dto.into_domain_lossy()
+        parse_layout_dto(text)?.into_domain_lossy()
     }
 
     /// 返回布局所属项目。
@@ -605,10 +586,17 @@ impl ProjectLayout {
     }
 }
 
-#[derive(Deserialize)]
-struct ProjectLayoutEnvelope {
-    version: u64,
-    kind: String,
+/// 严格与宽容恢复共用的信封与字段集合校验；领域转换由调用方分别执行。
+fn parse_layout_dto(text: &str) -> Result<ProjectLayoutDto, LayoutDtoError> {
+    let (version, kind) =
+        crate::strict_json::parse_envelope(text).ok_or(LayoutDtoError::InvalidStructure)?;
+    if version != PROJECT_LAYOUT_DTO_VERSION {
+        return Err(LayoutDtoError::UnsupportedVersion);
+    }
+    if kind != PROJECT_LAYOUT_KIND {
+        return Err(LayoutDtoError::UnknownKind);
+    }
+    serde_json::from_str(text).map_err(|_| LayoutDtoError::InvalidStructure)
 }
 
 #[derive(Deserialize)]
@@ -822,23 +810,6 @@ impl From<SplitDirectionDto> for SplitDirection {
             SplitDirectionDto::TopBottom => Self::TopBottom,
         }
     }
-}
-
-fn deserialize_present<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-    T: Deserialize<'de>,
-{
-    T::deserialize(deserializer).map(Some)
-}
-
-fn object_value(object: BTreeMap<&'static str, Value>) -> Value {
-    Value::Object(
-        object
-            .into_iter()
-            .map(|(key, value)| (key.to_owned(), value))
-            .collect(),
-    )
 }
 
 fn tree_to_value(tree: &SplitTree<PanelGroupId>) -> Result<Value, LayoutDtoError> {

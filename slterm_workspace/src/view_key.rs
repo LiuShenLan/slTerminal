@@ -7,6 +7,7 @@ use serde_json::Value;
 use slterm_document::{CommitId, DocumentId, RepoPath, RepositoryBinding};
 
 use crate::repository_dto::{self, RepositoryBindingDto, RepositoryDtoError};
+use crate::strict_json::deserialize_present;
 use crate::{ProjectId, SideViewId, TerminalId};
 
 const VIEW_KEY_VERSION: u64 = 1;
@@ -217,22 +218,16 @@ impl ViewKey {
 
     /// 解析持久 JSON；未知类型与结构非法分别报告。
     pub fn from_canonical_json(text: &str) -> Result<Self, ViewKeyError> {
-        let envelope: ViewKeyEnvelope =
-            serde_json::from_str(text).map_err(|_| ViewKeyError::InvalidStructure)?;
-        if envelope.version != VIEW_KEY_VERSION {
+        let (version, envelope_kind) =
+            crate::strict_json::parse_envelope(text).ok_or(ViewKeyError::InvalidStructure)?;
+        if version != VIEW_KEY_VERSION {
             return Err(ViewKeyError::UnsupportedVersion);
         }
-        let kind = ViewKeyKind::parse(&envelope.kind).ok_or(ViewKeyError::UnknownKind)?;
+        let kind = ViewKeyKind::parse(&envelope_kind).ok_or(ViewKeyError::UnknownKind)?;
         let dto: ViewKeyDto =
             serde_json::from_str(text).map_err(|_| ViewKeyError::InvalidStructure)?;
         dto.into_domain(kind)
     }
-}
-
-#[derive(Deserialize)]
-struct ViewKeyEnvelope {
-    version: u64,
-    kind: String,
 }
 
 #[derive(Deserialize)]
@@ -256,15 +251,6 @@ struct ViewKeyDto {
     repo_path: Option<String>,
     #[serde(default, deserialize_with = "deserialize_present")]
     side_view_id: Option<String>,
-}
-
-/// 区分字段缺失与显式 null：只有缺失由外层默认值表示。
-fn deserialize_present<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-    T: Deserialize<'de>,
-{
-    T::deserialize(deserializer).map(Some)
 }
 
 const PROJECT_FIELD: u16 = 1 << 0;

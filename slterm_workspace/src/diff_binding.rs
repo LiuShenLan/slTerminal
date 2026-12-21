@@ -51,23 +51,17 @@ pub fn diff_binding_to_canonical_json(binding: &DiffBinding) -> Result<String, D
 
 /// 从独立版本的规范 JSON 恢复固定 Diff 绑定。
 pub fn diff_binding_from_canonical_json(text: &str) -> Result<DiffBinding, DiffBindingError> {
-    let envelope: DiffBindingEnvelope =
-        serde_json::from_str(text).map_err(|_| DiffBindingError::InvalidStructure)?;
-    if envelope.version != DIFF_BINDING_VERSION {
+    let (version, kind) =
+        crate::strict_json::parse_envelope(text).ok_or(DiffBindingError::InvalidStructure)?;
+    if version != DIFF_BINDING_VERSION {
         return Err(DiffBindingError::UnsupportedVersion);
     }
-    if envelope.kind != DIFF_BINDING_KIND {
+    if kind != DIFF_BINDING_KIND {
         return Err(DiffBindingError::UnknownKind);
     }
     let dto: DiffBindingDto =
         serde_json::from_str(text).map_err(|_| DiffBindingError::InvalidStructure)?;
     dto.into_domain()
-}
-
-#[derive(Deserialize)]
-struct DiffBindingEnvelope {
-    version: u64,
-    kind: String,
 }
 
 #[derive(Deserialize)]

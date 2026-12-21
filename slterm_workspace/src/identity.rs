@@ -1,31 +1,11 @@
 use std::fmt;
 use std::str::FromStr;
 
-use uuid::{Uuid, Variant, Version};
+use slterm_document::{parse_uuid_v7, validate_uuid_v7};
+use uuid::Uuid;
 
-/// 工作区稳定身份的构造或解析错误。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum StableIdError {
-    /// 文本不是规范小写连字符 UUID。
-    InvalidFormat,
-    /// UUID 不是 RFC 4122 变体的 v7。
-    ExpectedV7,
-}
-
-fn validate_uuid_v7(value: Uuid) -> Result<Uuid, StableIdError> {
-    if value.get_version() != Some(Version::SortRand) || value.get_variant() != Variant::RFC4122 {
-        return Err(StableIdError::ExpectedV7);
-    }
-    Ok(value)
-}
-
-fn parse_uuid_v7(text: &str) -> Result<Uuid, StableIdError> {
-    let value = Uuid::parse_str(text).map_err(|_| StableIdError::InvalidFormat)?;
-    if text != value.hyphenated().to_string() {
-        return Err(StableIdError::InvalidFormat);
-    }
-    validate_uuid_v7(value)
-}
+/// 工作区稳定身份错误与 document 稳定身份同源（含错误变体与文案）。
+pub use slterm_document::StableIdError;
 
 macro_rules! define_uuid_v7_id {
     ($(#[$metadata:meta])* $name:ident) => {
@@ -73,17 +53,6 @@ define_uuid_v7_id!(
     /// 逻辑终端的跨重启稳定身份，与 PTY 代次和进程 PID 无关。
     TerminalId
 );
-
-impl fmt::Display for StableIdError {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str(match self {
-            Self::InvalidFormat => "稳定 ID 必须为规范小写 UUID 字符串",
-            Self::ExpectedV7 => "稳定 ID 必须为 UUIDv7",
-        })
-    }
-}
-
-impl std::error::Error for StableIdError {}
 
 #[cfg(test)]
 mod identity_tests {
