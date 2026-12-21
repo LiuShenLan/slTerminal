@@ -101,6 +101,17 @@ pub(crate) struct RopeTextSource<'a> {
     columns: Option<&'a DisplayColumnIndex>,
 }
 
+fn line_content_bounds(text: &Rope, index: usize) -> (Range<usize>, usize) {
+    let line = text.line(index, LineType::LF);
+    let line_start = text.line_to_byte_idx(index, LineType::LF);
+    let has_newline = line.len() > 0 && line.byte(line.len() - 1) == b'\n';
+    let mut content_len = line.len() - usize::from(has_newline);
+    if has_newline && content_len > 0 && line.byte(content_len - 1) == b'\r' {
+        content_len -= 1;
+    }
+    (line_start..line_start + content_len, content_len)
+}
+
 impl<'a> RopeTextSource<'a> {
     pub(crate) const fn new(text: &'a Rope, display: DisplayMap) -> Self {
         Self {
@@ -127,14 +138,7 @@ impl<'a> RopeTextSource<'a> {
         if index >= self.text.len_lines(LineType::LF) {
             return None;
         }
-        let line = self.text.line(index, LineType::LF);
-        let line_start = self.text.line_to_byte_idx(index, LineType::LF);
-        let has_newline = line.len() > 0 && line.byte(line.len() - 1) == b'\n';
-        let mut content_len = line.len() - usize::from(has_newline);
-        if has_newline && content_len > 0 && line.byte(content_len - 1) == b'\r' {
-            content_len -= 1;
-        }
-        Some(line_start..line_start + content_len)
+        Some(line_content_bounds(self.text, index).0)
     }
 
     /// 仅物化与可视列相交的完整字素；长行其余部分不进入前台字符串。
@@ -149,14 +153,9 @@ impl<'a> RopeTextSource<'a> {
         (start..end)
             .map(|index_value| {
                 let index = index_value;
-                let line = self.text.line(index, LineType::LF);
-                let line_start = self.text.line_to_byte_idx(index, LineType::LF);
-                let has_newline = line.len() > 0 && line.byte(line.len() - 1) == b'\n';
-                let mut content_len = line.len() - usize::from(has_newline);
-                if has_newline && content_len > 0 && line.byte(content_len - 1) == b'\r' {
-                    content_len -= 1;
-                }
-                let content = line.slice(..content_len);
+                let (range, _) = line_content_bounds(self.text, index);
+                let line_start = range.start;
+                let content = self.text.slice(range);
                 let (visible, display_start) = match self.columns {
                     Some(index) => {
                         index.visible_window(index_value, content, columns.clone(), &self.display)
@@ -182,17 +181,11 @@ impl<'a> RopeTextSource<'a> {
         let end = lines.end.min(line_count).max(start);
         (start..end)
             .map(|index| {
-                let line = self.text.line(index, LineType::LF);
-                let line_start = self.text.line_to_byte_idx(index, LineType::LF);
-                let has_newline = line.len() > 0 && line.byte(line.len() - 1) == b'\n';
-                let mut content_len = line.len() - usize::from(has_newline);
-                if has_newline && content_len > 0 && line.byte(content_len - 1) == b'\r' {
-                    content_len -= 1;
-                }
-                let text = line.slice(..content_len).to_string();
+                let (range, _) = line_content_bounds(self.text, index);
+                let text = self.text.slice(range.clone()).to_string();
                 VisibleLine {
                     index,
-                    byte_range: line_start..line_start + content_len,
+                    byte_range: range,
                     display_start: 0,
                     display_width: self.display.width(&text),
                     text,

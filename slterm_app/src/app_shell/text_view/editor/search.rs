@@ -193,6 +193,13 @@ impl EditorSearchState {
             .and_then(|active| self.matches.get(active))
             .cloned()
     }
+
+    fn invalidate_replace(&mut self) -> u64 {
+        self.replace_generation = self.replace_generation.wrapping_add(1);
+        self.replace_task = None;
+        self.replace_cancel = None;
+        self.replace_generation
+    }
 }
 
 impl DocumentTextView {
@@ -226,9 +233,7 @@ impl DocumentTextView {
                     && let Some(search) = &mut view.search
                 {
                     search.confirm_replace_all = false;
-                    search.replace_generation = search.replace_generation.wrapping_add(1);
-                    search.replace_task = None;
-                    search.replace_cancel = None;
+                    search.invalidate_replace();
                     cx.notify();
                 }
             },
@@ -281,9 +286,7 @@ impl DocumentTextView {
         search.confirm_replace_all = false;
         search.task = None;
         search.cancel = None;
-        search.replace_generation = search.replace_generation.wrapping_add(1);
-        search.replace_task = None;
-        search.replace_cancel = None;
+        search.invalidate_replace();
         if query.is_empty() {
             cx.notify();
             return;
@@ -438,11 +441,9 @@ impl DocumentTextView {
     pub(super) fn cancel_search(&mut self, cx: &mut Context<'_, Self>) {
         if let Some(search) = &mut self.search {
             search.generation = search.generation.wrapping_add(1);
-            search.replace_generation = search.replace_generation.wrapping_add(1);
+            search.invalidate_replace();
             search.task = None;
             search.cancel = None;
-            search.replace_task = None;
-            search.replace_cancel = None;
             search.pending = false;
             Rc::make_mut(&mut search.matches).clear();
             search.active = None;
@@ -494,10 +495,7 @@ impl DocumentTextView {
         let replacement = search.replace_input.read(cx).value().to_string();
         let options = search.options;
         search.confirm_replace_all = false;
-        search.replace_generation = search.replace_generation.wrapping_add(1);
-        let replace_generation = search.replace_generation;
-        search.replace_task = None;
-        search.replace_cancel = None;
+        let replace_generation = search.invalidate_replace();
         let revision = self.revision;
         let stamp = ReplaceStamp {
             generation: replace_generation,
@@ -515,6 +513,15 @@ impl DocumentTextView {
             options,
             range,
         );
+        self.start_replace(request, stamp, cx);
+    }
+
+    fn start_replace(
+        &mut self,
+        request: DocumentReplaceRequest,
+        stamp: ReplaceStamp,
+        cx: &mut Context<'_, Self>,
+    ) {
         let (cancel, cancellation) = sync_channel(1);
         let executor = cx.background_executor().clone();
         let task = cx.spawn(async move |this, cx| {
@@ -555,10 +562,7 @@ impl DocumentTextView {
         }
         let replacement = search.replace_input.read(cx).value().to_string();
         let options = search.options;
-        search.replace_generation = search.replace_generation.wrapping_add(1);
-        let replace_generation = search.replace_generation;
-        search.replace_task = None;
-        search.replace_cancel = None;
+        let replace_generation = search.invalidate_replace();
         let revision = self.revision;
         let stamp = ReplaceStamp {
             generation: replace_generation,
@@ -575,21 +579,7 @@ impl DocumentTextView {
             replacement,
             options,
         );
-        let (cancel, cancellation) = sync_channel(1);
-        let executor = cx.background_executor().clone();
-        let task = cx.spawn(async move |this, cx| {
-            let result = executor
-                .spawn(async move { request.plan_cancellable(&cancellation) })
-                .await;
-            let _ = this.update(cx, |view, cx| {
-                view.accept_replace_reply(stamp, result, cx);
-            });
-        });
-        if let Some(search) = self.search.as_mut() {
-            search.replace_task = Some(task);
-            search.replace_cancel = Some(cancel);
-        }
-        cx.notify();
+        self.start_replace(request, stamp, cx);
     }
 
     fn accept_replace_reply(

@@ -340,6 +340,18 @@ impl DocumentTextView {
         language_override.unwrap_or(self.automatic_language)
     }
 
+    fn install_syntax(&mut self, syntax: Option<Rc<RefCell<DocumentSyntax>>>) {
+        self.syntax = syntax;
+        self.applied_syntax = None;
+        self.syntax_poll_task = None;
+        // 折叠区域必须来自当前语言；切换后旧区域立即失效。
+        self.fold_state.clear_for_change();
+        self.language_revision = self
+            .language_revision
+            .checked_add(1)
+            .expect("语言 revision 不得耗尽");
+    }
+
     /// 组合根选定同 Document、同语言的共享语法后，才提交单视图覆盖状态。
     pub(crate) fn apply_language_override(
         &mut self,
@@ -351,15 +363,7 @@ impl DocumentTextView {
             return;
         }
         self.language_override = language_override;
-        self.syntax = syntax;
-        self.applied_syntax = None;
-        self.syntax_poll_task = None;
-        // 折叠区域必须来自当前语言；切换后旧区域立即失效。
-        self.fold_state.clear_for_change();
-        self.language_revision = self
-            .language_revision
-            .checked_add(1)
-            .expect("语言 revision 不得耗尽");
+        self.install_syntax(syntax);
         self.persist_view_state();
         self.schedule_syntax_poll(cx);
         cx.notify();
@@ -373,14 +377,7 @@ impl DocumentTextView {
         cx: &mut Context<'_, Self>,
     ) {
         self.language_override = (language != self.automatic_language).then_some(language);
-        self.syntax = syntax;
-        self.applied_syntax = None;
-        self.syntax_poll_task = None;
-        self.fold_state.clear_for_change();
-        self.language_revision = self
-            .language_revision
-            .checked_add(1)
-            .expect("语言 revision 不得耗尽");
+        self.install_syntax(syntax);
         self.schedule_syntax_poll(cx);
         cx.notify();
     }
@@ -397,14 +394,7 @@ impl DocumentTextView {
         }
         self.automatic_language = automatic_language;
         if self.language_override.is_none() {
-            self.syntax = syntax;
-            self.applied_syntax = None;
-            self.syntax_poll_task = None;
-            self.fold_state.clear_for_change();
-            self.language_revision = self
-                .language_revision
-                .checked_add(1)
-                .expect("语言 revision 不得耗尽");
+            self.install_syntax(syntax);
             self.schedule_syntax_poll(cx);
         }
         cx.notify();
@@ -1328,16 +1318,7 @@ impl DocumentTextView {
         let background = theme.background;
         // 全局编辑器字号独立于终端字号；指纹变化驱动布局缓存失效。
         let font_size = px(effective_editor_font_size_px());
-        let fingerprint = ThemeFingerprint {
-            foreground,
-            accent,
-            muted_foreground: theme.muted_foreground,
-            info_foreground: theme.info_foreground,
-            success_foreground: theme.success_foreground,
-            warning_foreground: theme.warning_foreground,
-            mono_font_family: theme.mono_font_family.clone(),
-            mono_font_size: font_size,
-        };
+        let fingerprint = ThemeFingerprint::capture(theme, font_size);
         if self.theme_fingerprint.as_ref() != Some(&fingerprint) {
             self.theme_revision = self
                 .theme_revision

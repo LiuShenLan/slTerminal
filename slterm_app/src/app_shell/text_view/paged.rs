@@ -1184,7 +1184,6 @@ impl Render for PagedTextView {
         let foreground = theme.foreground;
         let selection_color = theme.selection;
         let background = theme.background;
-        let font_size = theme.mono_font_size;
         let banner_background = theme.muted;
         let banner_foreground = theme.warning_foreground;
         let language = cx
@@ -1192,16 +1191,7 @@ impl Render for PagedTextView {
             .map_or(crate::i18n::UiLanguage::EnUs, |settings| settings.language);
         let page_failed = language.text(Message::PagedPageFailed);
         let retry_label = language.text(Message::PagedRetry);
-        let fingerprint = ThemeFingerprint {
-            foreground,
-            accent: theme.accent,
-            muted_foreground: theme.muted_foreground,
-            info_foreground: theme.info_foreground,
-            success_foreground: theme.success_foreground,
-            warning_foreground: theme.warning_foreground,
-            mono_font_family: theme.mono_font_family.clone(),
-            mono_font_size: font_size,
-        };
+        let fingerprint = ThemeFingerprint::capture(theme, theme.mono_font_size);
         if self.theme_fingerprint.as_ref() != Some(&fingerprint) {
             self.theme_revision = self
                 .theme_revision

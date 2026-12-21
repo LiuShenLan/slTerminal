@@ -53,6 +53,21 @@ pub(crate) struct ThemeFingerprint {
     pub(crate) mono_font_size: Pixels,
 }
 
+impl ThemeFingerprint {
+    pub(crate) fn capture(theme: &gpui_component::Theme, mono_font_size: Pixels) -> Self {
+        Self {
+            foreground: theme.foreground,
+            accent: theme.accent,
+            muted_foreground: theme.muted_foreground,
+            info_foreground: theme.info_foreground,
+            success_foreground: theme.success_foreground,
+            warning_foreground: theme.warning_foreground,
+            mono_font_family: theme.mono_font_family.clone(),
+            mono_font_size,
+        }
+    }
+}
+
 /// 单行 shaping 的内容键；同时绑定语法 runs，避免同文本异上下文错误复用。
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct LineLayoutKey {
