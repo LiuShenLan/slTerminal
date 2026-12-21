@@ -39,6 +39,5 @@ impl<T> Term<T> {
             self.grid.scroll_down(&region, delta);
             self.grid.cursor.point.line += delta;
         }
-        self.mark_fully_damaged();
     }
 }

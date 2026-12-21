@@ -139,7 +139,6 @@ impl StreamProcessor {
     }
 
     pub fn stop_sync<U: EventListener>(&mut self, terminal: &mut Term<U>) {
-        terminal.cancel_redraw_anchor();
         self.parser.stop_sync(terminal);
     }
 
@@ -242,14 +241,7 @@ impl StreamProcessor {
     }
 
     fn advance<U: EventListener>(&mut self, terminal: &mut Term<U>, bytes: &[u8]) {
-        // VTE 0.15 在约 2 MiB 时强制提交同步缓冲；提前取消兼容锚点，
-        // 但不强制结束/截断输出。分块保证单次大输入也不会绕过检查。
-        for chunk in bytes.chunks(4096) {
-            if self.parser.sync_bytes_count() >= 1024 * 1024 {
-                terminal.cancel_redraw_anchor();
-            }
-            self.parser.advance(terminal, chunk);
-        }
+        self.parser.advance(terminal, bytes);
     }
 
     pub fn feed<U: EventListener>(

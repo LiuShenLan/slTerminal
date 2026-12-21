@@ -26,8 +26,6 @@ pub type Match = RangeInclusive<Point>;
 /// Terminal regex search state.
 #[derive(Clone, Debug)]
 pub struct RegexSearch {
-    left_fdfa: LazyDfa,
-    left_rdfa: LazyDfa,
     right_rdfa: LazyDfa,
     right_fdfa: LazyDfa,
 }
@@ -47,69 +45,40 @@ fn escape_literal(search: &str) -> String {
 }
 
 impl RegexSearch {
-    /// Build the forward and backward search DFAs with legacy smart-case semantics.
-    pub fn new(search: &str) -> Result<RegexSearch, Box<BuildError>> {
-        let case_insensitive = !search.chars().any(|c| c.is_uppercase());
-        Self::build(search, case_insensitive)
-    }
-
     /// 产品普通文本搜索：正则元字符只作字面量，大小写始终忽略。
     pub fn new_literal(search: &str) -> Result<RegexSearch, Box<BuildError>> {
-        Self::build(&escape_literal(search), true)
-    }
-
-    fn build(search: &str, case_insensitive: bool) -> Result<RegexSearch, Box<BuildError>> {
+        let search = escape_literal(search);
         // Setup configs for both DFA directions.
         //
         // Bounds are based on Regex's meta engine:
         // https://github.com/rust-lang/regex/blob/061ee815ef2c44101dba7b0b124600fcb03c1912/regex-automata/src/meta/wrappers.rs#L581-L599
-        let syntax_config = SyntaxConfig::new().case_insensitive(case_insensitive);
+        let syntax_config = SyntaxConfig::new().case_insensitive(true);
         let config = Config::new()
             .minimum_cache_clear_count(Some(3))
             .minimum_bytes_per_state(Some(10));
         let max_size = config.get_cache_capacity();
         let thompson_config = ThompsonConfig::new().nfa_size_limit(Some(max_size));
 
-        // Create DFAs to find start/end in right-to-left search.
-        let left_rdfa = LazyDfa::new(
-            search,
-            config.clone(),
-            syntax_config,
-            thompson_config.clone(),
-            Direction::Right,
-            true,
-        )?;
-        let has_empty = left_rdfa.dfa.get_nfa().has_empty();
-        let left_fdfa = LazyDfa::new(
-            search,
+        // Create DFAs to find start/end in left-to-right search.
+        let right_rdfa = LazyDfa::new(
+            &search,
             config.clone(),
             syntax_config,
             thompson_config.clone(),
             Direction::Left,
-            has_empty,
+            true,
         )?;
-
-        // Create DFAs to find start/end in left-to-right search.
+        let has_empty = right_rdfa.dfa.get_nfa().has_empty();
         let right_fdfa = LazyDfa::new(
-            search,
-            config.clone(),
-            syntax_config,
-            thompson_config.clone(),
-            Direction::Right,
-            has_empty,
-        )?;
-        let right_rdfa = LazyDfa::new(
-            search,
+            &search,
             config,
             syntax_config,
             thompson_config,
-            Direction::Left,
-            true,
+            Direction::Right,
+            has_empty,
         )?;
 
         Ok(RegexSearch {
-            left_fdfa,
-            left_rdfa,
             right_fdfa,
             right_rdfa,
         })
@@ -181,25 +150,9 @@ impl<T> Term<T> {
         };
         let start = Point::new(self.topmost_line(), Column(0));
         let end = Point::new(self.bottommost_line(), self.last_column());
-        RegexIter::new(start, end, Direction::Right, self, &mut regex)
+        RegexIter::new(start, end, self, &mut regex)
             .take(limit)
             .collect()
-    }
-
-    /// Find the next regex match to the left of the origin point.
-    ///
-    /// The origin is always included in the regex.
-    pub fn regex_search_left(
-        &self,
-        regex: &mut RegexSearch,
-        start: Point,
-        end: Point,
-    ) -> Option<Match> {
-        // Find start and end of match.
-        let match_start = self.regex_search(start, end, &mut regex.left_fdfa)?;
-        let match_end = self.regex_search(match_start, start, &mut regex.left_rdfa)?;
-
-        Some(match_start..=match_end)
     }
 
     /// Find the next regex match to the right of the origin point.
@@ -602,25 +555,17 @@ impl<T> Term<T> {
 pub struct RegexIter<'a, T> {
     point: Point,
     end: Point,
-    direction: Direction,
     regex: &'a mut RegexSearch,
     term: &'a Term<T>,
     done: bool,
 }
 
 impl<'a, T> RegexIter<'a, T> {
-    pub fn new(
-        start: Point,
-        end: Point,
-        direction: Direction,
-        term: &'a Term<T>,
-        regex: &'a mut RegexSearch,
-    ) -> Self {
+    pub fn new(start: Point, end: Point, term: &'a Term<T>, regex: &'a mut RegexSearch) -> Self {
         Self {
             point: start,
             done: false,
             end,
-            direction,
             term,
             regex,
         }
@@ -628,24 +573,14 @@ impl<'a, T> RegexIter<'a, T> {
 
     /// Skip one cell, advancing the origin point to the next one.
     fn skip(&mut self) {
-        self.point = self.term.expand_wide(self.point, self.direction);
-
-        self.point = match self.direction {
-            Direction::Right => self.point.add(self.term, Boundary::None, 1),
-            Direction::Left => self.point.sub(self.term, Boundary::None, 1),
-        };
+        self.point = self.term.expand_wide(self.point, Direction::Right);
+        self.point = self.point.add(self.term, Boundary::None, 1);
     }
 
-    /// Get the next match in the specified direction.
+    /// Get the next match.
     fn next_match(&mut self) -> Option<Match> {
-        match self.direction {
-            Direction::Right => self
-                .term
-                .regex_search_right(self.regex, self.point, self.end),
-            Direction::Left => self
-                .term
-                .regex_search_left(self.regex, self.point, self.end),
-        }
+        self.term
+            .regex_search_right(self.regex, self.point, self.end)
     }
 }
 
@@ -730,554 +665,6 @@ mod tests {
     }
 
     #[test]
-    fn regex_right() {
-        #[rustfmt::skip]
-        let term = mock_term("\
-            testing66\r\n\
-            Sltermtty\n\
-            123\r\n\
-            Sltermtty\r\n\
-            123\
-        ");
-
-        // Check regex across wrapped and unwrapped lines.
-        let mut regex = RegexSearch::new("Slt.*123").unwrap();
-        let start = Point::new(Line(1), Column(0));
-        let end = Point::new(Line(4), Column(2));
-        let match_start = Point::new(Line(1), Column(0));
-        let match_end = Point::new(Line(2), Column(2));
-        assert_eq!(
-            term.regex_search_right(&mut regex, start, end),
-            Some(match_start..=match_end)
-        );
-    }
-
-    #[test]
-    fn regex_left() {
-        #[rustfmt::skip]
-        let term = mock_term("\
-            testing66\r\n\
-            Sltermtty\n\
-            123\r\n\
-            Sltermtty\r\n\
-            123\
-        ");
-
-        // Check regex across wrapped and unwrapped lines.
-        let mut regex = RegexSearch::new("Slt.*123").unwrap();
-        let start = Point::new(Line(4), Column(2));
-        let end = Point::new(Line(1), Column(0));
-        let match_start = Point::new(Line(1), Column(0));
-        let match_end = Point::new(Line(2), Column(2));
-        assert_eq!(
-            term.regex_search_left(&mut regex, start, end),
-            Some(match_start..=match_end)
-        );
-    }
-
-    #[test]
-    fn nested_regex() {
-        #[rustfmt::skip]
-        let term = mock_term("\
-            Slt -> Sltermtty -> ermtty\r\n\
-            ermtty\
-        ");
-
-        // Greedy stopped at linebreak.
-        let mut regex = RegexSearch::new("Slt.*ermtty").unwrap();
-        let start = Point::new(Line(0), Column(0));
-        let end = Point::new(Line(0), Column(25));
-        assert_eq!(
-            term.regex_search_right(&mut regex, start, end),
-            Some(start..=end)
-        );
-
-        // Greedy stopped at dead state.
-        let mut regex = RegexSearch::new("Slt[^y]*ermtty").unwrap();
-        let start = Point::new(Line(0), Column(0));
-        let end = Point::new(Line(0), Column(15));
-        assert_eq!(
-            term.regex_search_right(&mut regex, start, end),
-            Some(start..=end)
-        );
-    }
-
-    #[test]
-    fn no_match_right() {
-        #[rustfmt::skip]
-        let term = mock_term("\
-            first line\n\
-            broken second\r\n\
-            third\
-        ");
-
-        let mut regex = RegexSearch::new("nothing").unwrap();
-        let start = Point::new(Line(0), Column(0));
-        let end = Point::new(Line(2), Column(4));
-        assert_eq!(term.regex_search_right(&mut regex, start, end), None);
-    }
-
-    #[test]
-    fn no_match_left() {
-        #[rustfmt::skip]
-        let term = mock_term("\
-            first line\n\
-            broken second\r\n\
-            third\
-        ");
-
-        let mut regex = RegexSearch::new("nothing").unwrap();
-        let start = Point::new(Line(2), Column(4));
-        let end = Point::new(Line(0), Column(0));
-        assert_eq!(term.regex_search_left(&mut regex, start, end), None);
-    }
-
-    #[test]
-    fn include_linebreak_left() {
-        #[rustfmt::skip]
-        let term = mock_term("\
-            testing123\r\n\
-            xxx\
-        ");
-
-        // Make sure the cell containing the linebreak is not skipped.
-        let mut regex = RegexSearch::new("te.*123").unwrap();
-        let start = Point::new(Line(1), Column(0));
-        let end = Point::new(Line(0), Column(0));
-        let match_start = Point::new(Line(0), Column(0));
-        let match_end = Point::new(Line(0), Column(9));
-        assert_eq!(
-            term.regex_search_left(&mut regex, start, end),
-            Some(match_start..=match_end)
-        );
-    }
-
-    #[test]
-    fn include_linebreak_right() {
-        #[rustfmt::skip]
-        let term = mock_term("\
-            xxx\r\n\
-            testing123\
-        ");
-
-        // Make sure the cell containing the linebreak is not skipped.
-        let mut regex = RegexSearch::new("te.*123").unwrap();
-        let start = Point::new(Line(0), Column(2));
-        let end = Point::new(Line(1), Column(9));
-        let match_start = Point::new(Line(1), Column(0));
-        assert_eq!(
-            term.regex_search_right(&mut regex, start, end),
-            Some(match_start..=end)
-        );
-    }
-
-    #[test]
-    fn skip_dead_cell() {
-        let term = mock_term("sltermtty");
-
-        // Make sure dead state cell is skipped when reversing.
-        let mut regex = RegexSearch::new("sltermt").unwrap();
-        let start = Point::new(Line(0), Column(0));
-        let end = Point::new(Line(0), Column(6));
-        assert_eq!(
-            term.regex_search_right(&mut regex, start, end),
-            Some(start..=end)
-        );
-    }
-
-    #[test]
-    fn reverse_search_dead_recovery() {
-        let term = mock_term("zooo lense");
-
-        // Make sure the reverse DFA operates the same as a forward DFA.
-        let mut regex = RegexSearch::new("zoo").unwrap();
-        let start = Point::new(Line(0), Column(9));
-        let end = Point::new(Line(0), Column(0));
-        let match_start = Point::new(Line(0), Column(0));
-        let match_end = Point::new(Line(0), Column(2));
-        assert_eq!(
-            term.regex_search_left(&mut regex, start, end),
-            Some(match_start..=match_end)
-        );
-    }
-
-    #[test]
-    fn multibyte_unicode() {
-        let term = mock_term("testвосибing");
-
-        let mut regex = RegexSearch::new("te.*ing").unwrap();
-        let start = Point::new(Line(0), Column(0));
-        let end = Point::new(Line(0), Column(11));
-        assert_eq!(
-            term.regex_search_right(&mut regex, start, end),
-            Some(start..=end)
-        );
-
-        let mut regex = RegexSearch::new("te.*ing").unwrap();
-        let start = Point::new(Line(0), Column(11));
-        let end = Point::new(Line(0), Column(0));
-        assert_eq!(
-            term.regex_search_left(&mut regex, start, end),
-            Some(end..=start)
-        );
-    }
-
-    #[test]
-    fn end_on_multibyte_unicode() {
-        let term = mock_term("testвосиб");
-
-        let mut regex = RegexSearch::new("te.*и").unwrap();
-        let start = Point::new(Line(0), Column(0));
-        let end = Point::new(Line(0), Column(8));
-        let match_end = Point::new(Line(0), Column(7));
-        assert_eq!(
-            term.regex_search_right(&mut regex, start, end),
-            Some(start..=match_end)
-        );
-    }
-
-    #[test]
-    fn fullwidth() {
-        let term = mock_term("a🦇x🦇");
-
-        let mut regex = RegexSearch::new("[^ ]*").unwrap();
-        let start = Point::new(Line(0), Column(0));
-        let end = Point::new(Line(0), Column(5));
-        assert_eq!(
-            term.regex_search_right(&mut regex, start, end),
-            Some(start..=end)
-        );
-
-        let mut regex = RegexSearch::new("[^ ]*").unwrap();
-        let start = Point::new(Line(0), Column(5));
-        let end = Point::new(Line(0), Column(0));
-        assert_eq!(
-            term.regex_search_left(&mut regex, start, end),
-            Some(end..=start)
-        );
-    }
-
-    #[test]
-    fn singlecell_fullwidth() {
-        let term = mock_term("🦇");
-
-        let mut regex = RegexSearch::new("🦇").unwrap();
-        let start = Point::new(Line(0), Column(0));
-        let end = Point::new(Line(0), Column(1));
-        assert_eq!(
-            term.regex_search_right(&mut regex, start, end),
-            Some(start..=end)
-        );
-
-        let mut regex = RegexSearch::new("🦇").unwrap();
-        let start = Point::new(Line(0), Column(1));
-        let end = Point::new(Line(0), Column(0));
-        assert_eq!(
-            term.regex_search_left(&mut regex, start, end),
-            Some(end..=start)
-        );
-    }
-
-    #[test]
-    fn end_on_fullwidth() {
-        let term = mock_term("jarr🦇");
-
-        let start = Point::new(Line(0), Column(0));
-        let end = Point::new(Line(0), Column(4));
-
-        // Ensure ending without a match doesn't loop indefinitely.
-        let mut regex = RegexSearch::new("x").unwrap();
-        assert_eq!(term.regex_search_right(&mut regex, start, end), None);
-
-        let mut regex = RegexSearch::new("x").unwrap();
-        let match_end = Point::new(Line(0), Column(5));
-        assert_eq!(term.regex_search_right(&mut regex, start, match_end), None);
-
-        // Ensure match is captured when only partially inside range.
-        let mut regex = RegexSearch::new("jarr🦇").unwrap();
-        assert_eq!(
-            term.regex_search_right(&mut regex, start, end),
-            Some(start..=match_end)
-        );
-    }
-
-    #[test]
-    fn wrapping() {
-        #[rustfmt::skip]
-        let term = mock_term("\
-            xxx\r\n\
-            xxx\
-        ");
-
-        let mut regex = RegexSearch::new("xxx").unwrap();
-        let start = Point::new(Line(0), Column(2));
-        let end = Point::new(Line(1), Column(2));
-        let match_start = Point::new(Line(1), Column(0));
-        assert_eq!(
-            term.regex_search_right(&mut regex, start, end),
-            Some(match_start..=end)
-        );
-
-        let mut regex = RegexSearch::new("xxx").unwrap();
-        let start = Point::new(Line(1), Column(0));
-        let end = Point::new(Line(0), Column(0));
-        let match_end = Point::new(Line(0), Column(2));
-        assert_eq!(
-            term.regex_search_left(&mut regex, start, end),
-            Some(end..=match_end)
-        );
-    }
-
-    #[test]
-    fn wrapping_into_fullwidth() {
-        #[rustfmt::skip]
-        let term = mock_term("\
-            🦇xx\r\n\
-            xx🦇\
-        ");
-
-        let mut regex = RegexSearch::new("🦇x").unwrap();
-        let start = Point::new(Line(0), Column(0));
-        let end = Point::new(Line(1), Column(3));
-        let match_start = Point::new(Line(0), Column(0));
-        let match_end = Point::new(Line(0), Column(2));
-        assert_eq!(
-            term.regex_search_right(&mut regex, start, end),
-            Some(match_start..=match_end)
-        );
-
-        let mut regex = RegexSearch::new("x🦇").unwrap();
-        let start = Point::new(Line(1), Column(2));
-        let end = Point::new(Line(0), Column(0));
-        let match_start = Point::new(Line(1), Column(1));
-        let match_end = Point::new(Line(1), Column(3));
-        assert_eq!(
-            term.regex_search_left(&mut regex, start, end),
-            Some(match_start..=match_end)
-        );
-    }
-
-    #[test]
-    fn multiline() {
-        #[rustfmt::skip]
-        let term = mock_term("\
-            test \r\n\
-            test\
-        ");
-
-        const PATTERN: &str = "[a-z]*";
-        let mut regex = RegexSearch::new(PATTERN).unwrap();
-        let start = Point::new(Line(0), Column(0));
-        let end = Point::new(Line(0), Column(3));
-        let match_start = Point::new(Line(0), Column(0));
-        assert_eq!(
-            term.regex_search_right(&mut regex, start, end),
-            Some(match_start..=end)
-        );
-
-        let mut regex = RegexSearch::new(PATTERN).unwrap();
-        let start = Point::new(Line(0), Column(4));
-        let end = Point::new(Line(0), Column(0));
-        let match_start = Point::new(Line(1), Column(0));
-        let match_end = Point::new(Line(1), Column(3));
-        assert_eq!(
-            term.regex_search_right(&mut regex, start, end),
-            Some(match_start..=match_end)
-        );
-    }
-
-    #[test]
-    fn empty_match() {
-        #[rustfmt::skip]
-        let term = mock_term(" abc ");
-
-        const PATTERN: &str = "[a-z]*";
-        let mut regex = RegexSearch::new(PATTERN).unwrap();
-        let start = Point::new(Line(0), Column(0));
-        let end = Point::new(Line(0), Column(4));
-        let match_start = Point::new(Line(0), Column(1));
-        let match_end = Point::new(Line(0), Column(3));
-        assert_eq!(
-            term.regex_search_right(&mut regex, start, end),
-            Some(match_start..=match_end)
-        );
-    }
-
-    #[test]
-    fn empty_match_multibyte() {
-        #[rustfmt::skip]
-        let term = mock_term(" ↑");
-
-        const PATTERN: &str = "[a-z]*";
-        let mut regex = RegexSearch::new(PATTERN).unwrap();
-        let start = Point::new(Line(0), Column(0));
-        let end = Point::new(Line(0), Column(1));
-        assert_eq!(term.regex_search_right(&mut regex, start, end), None);
-    }
-
-    #[test]
-    fn empty_match_multiline() {
-        #[rustfmt::skip]
-        let term = mock_term("abc          \nxxx");
-
-        const PATTERN: &str = "[a-z]*";
-        let mut regex = RegexSearch::new(PATTERN).unwrap();
-        let start = Point::new(Line(0), Column(3));
-        let end = Point::new(Line(1), Column(2));
-        let match_start = Point::new(Line(1), Column(0));
-        let match_end = Point::new(Line(1), Column(2));
-        assert_eq!(
-            term.regex_search_right(&mut regex, start, end),
-            Some(match_start..=match_end)
-        );
-    }
-
-    #[test]
-    fn leading_spacer() {
-        #[rustfmt::skip]
-        let mut term = mock_term("\
-            xxx \n\
-            🦇xx\
-        ");
-        term.grid[Line(0)][Column(3)]
-            .flags
-            .insert(Flags::LEADING_WIDE_CHAR_SPACER);
-
-        let mut regex = RegexSearch::new("🦇x").unwrap();
-        let start = Point::new(Line(0), Column(0));
-        let end = Point::new(Line(1), Column(3));
-        let match_start = Point::new(Line(0), Column(3));
-        let match_end = Point::new(Line(1), Column(2));
-        assert_eq!(
-            term.regex_search_right(&mut regex, start, end),
-            Some(match_start..=match_end)
-        );
-
-        let mut regex = RegexSearch::new("🦇x").unwrap();
-        let start = Point::new(Line(1), Column(3));
-        let end = Point::new(Line(0), Column(0));
-        let match_start = Point::new(Line(0), Column(3));
-        let match_end = Point::new(Line(1), Column(2));
-        assert_eq!(
-            term.regex_search_left(&mut regex, start, end),
-            Some(match_start..=match_end)
-        );
-
-        let mut regex = RegexSearch::new("x🦇").unwrap();
-        let start = Point::new(Line(0), Column(0));
-        let end = Point::new(Line(1), Column(3));
-        let match_start = Point::new(Line(0), Column(2));
-        let match_end = Point::new(Line(1), Column(1));
-        assert_eq!(
-            term.regex_search_right(&mut regex, start, end),
-            Some(match_start..=match_end)
-        );
-
-        let mut regex = RegexSearch::new("x🦇").unwrap();
-        let start = Point::new(Line(1), Column(3));
-        let end = Point::new(Line(0), Column(0));
-        let match_start = Point::new(Line(0), Column(2));
-        let match_end = Point::new(Line(1), Column(1));
-        assert_eq!(
-            term.regex_search_left(&mut regex, start, end),
-            Some(match_start..=match_end)
-        );
-    }
-
-    #[test]
-    fn wide_without_spacer() {
-        let size = TermSize::new(2, 2);
-        let mut term = Term::new(Config::default(), &size, ());
-        term.grid[Line(0)][Column(0)].c = 'x';
-        term.grid[Line(0)][Column(1)].c = '字';
-        term.grid[Line(0)][Column(1)].flags = Flags::WIDE_CHAR;
-
-        let mut regex = RegexSearch::new("test").unwrap();
-
-        let start = Point::new(Line(0), Column(0));
-        let end = Point::new(Line(0), Column(1));
-
-        let mut iter = RegexIter::new(start, end, Direction::Right, &term, &mut regex);
-        assert_eq!(iter.next(), None);
-    }
-
-    #[test]
-    fn wrap_around_to_another_end() {
-        #[rustfmt::skip]
-        let term = mock_term("\
-            abc\r\n\
-            def\
-        ");
-
-        // Bottom to top.
-        let mut regex = RegexSearch::new("abc").unwrap();
-        let start = Point::new(Line(1), Column(0));
-        let end = Point::new(Line(0), Column(2));
-        let match_start = Point::new(Line(0), Column(0));
-        let match_end = Point::new(Line(0), Column(2));
-        assert_eq!(
-            term.regex_search_right(&mut regex, start, end),
-            Some(match_start..=match_end)
-        );
-
-        // Top to bottom.
-        let mut regex = RegexSearch::new("def").unwrap();
-        let start = Point::new(Line(0), Column(2));
-        let end = Point::new(Line(1), Column(0));
-        let match_start = Point::new(Line(1), Column(0));
-        let match_end = Point::new(Line(1), Column(2));
-        assert_eq!(
-            term.regex_search_left(&mut regex, start, end),
-            Some(match_start..=match_end)
-        );
-    }
-
-    #[test]
-    fn nfa_compile_error() {
-        assert!(RegexSearch::new("[0-9A-Za-z]{9999999}").is_err());
-    }
-
-    #[test]
-    fn runtime_cache_error() {
-        let term = mock_term(&str::repeat("i", 9999));
-
-        let mut regex = RegexSearch::new("[0-9A-Za-z]{9999}").unwrap();
-        let start = Point::new(Line(0), Column(0));
-        let end = Point::new(Line(0), Column(9999));
-        assert_eq!(term.regex_search_right(&mut regex, start, end), None);
-    }
-
-    #[test]
-    fn greed_is_good() {
-        #[rustfmt::skip]
-        let term = mock_term("https://github.com");
-
-        // Bottom to top.
-        let mut regex = RegexSearch::new("/github.com|https://github.com").unwrap();
-        let start = Point::new(Line(0), Column(0));
-        let end = Point::new(Line(0), Column(17));
-        assert_eq!(
-            term.regex_search_right(&mut regex, start, end),
-            Some(start..=end)
-        );
-    }
-
-    #[test]
-    fn anchored_empty() {
-        #[rustfmt::skip]
-        let term = mock_term("rust");
-
-        // Bottom to top.
-        let mut regex = RegexSearch::new(";*|rust").unwrap();
-        let start = Point::new(Line(0), Column(0));
-        let end = Point::new(Line(0), Column(3));
-        assert_eq!(
-            term.regex_search_right(&mut regex, start, end),
-            Some(start..=end)
-        );
-    }
-
-    #[test]
     fn newline_breaking_semantic() {
         #[rustfmt::skip]
         let term = mock_term("\
@@ -1299,25 +686,6 @@ mod tests {
     }
 
     #[test]
-    fn inline_word_search() {
-        #[rustfmt::skip]
-        let term = mock_term("\
-            word word word word w\n\
-            ord word word word\
-        ");
-
-        let mut regex = RegexSearch::new("word").unwrap();
-        let start = Point::new(Line(1), Column(4));
-        let end = Point::new(Line(0), Column(0));
-        let match_start = Point::new(Line(0), Column(20));
-        let match_end = Point::new(Line(1), Column(2));
-        assert_eq!(
-            term.regex_search_left(&mut regex, start, end),
-            Some(match_start..=match_end)
-        );
-    }
-
-    #[test]
     fn fullwidth_semantic() {
         #[rustfmt::skip]
         let mut term = mock_term("test－x－test");
@@ -1330,78 +698,49 @@ mod tests {
     }
 
     #[test]
-    fn fullwidth_across_lines() {
-        let term = mock_term("a🦇\n🦇b");
+    fn literal_search_matches_fullwidth_cells() {
+        let term = mock_term("a🦇x🦇");
+        let matches = term.search_literal("🦇");
+        assert_eq!(matches.len(), 2);
+        assert_eq!(*matches[0].start(), Point::new(Line(0), Column(1)));
+        assert_eq!(*matches[0].end(), Point::new(Line(0), Column(2)));
+        assert_eq!(*matches[1].start(), Point::new(Line(0), Column(4)));
+        assert_eq!(*matches[1].end(), Point::new(Line(0), Column(5)));
+    }
 
-        let mut regex = RegexSearch::new("🦇🦇").unwrap();
-        let start = Point::new(Line(0), Column(0));
-        let end = Point::new(Line(1), Column(2));
-        let match_start = Point::new(Line(0), Column(1));
-        let match_end = Point::new(Line(1), Column(1));
+    #[test]
+    fn literal_search_spans_soft_wrapped_lines() {
+        let term = mock_term("xxx\nxxx");
+        let matches = term.search_literal("xxxxxx");
         assert_eq!(
-            term.regex_search_right(&mut regex, start, end),
-            Some(match_start..=match_end)
-        );
-
-        let mut regex = RegexSearch::new("🦇🦇").unwrap();
-        let start = Point::new(Line(1), Column(2));
-        let end = Point::new(Line(0), Column(0));
-        let match_start = Point::new(Line(1), Column(1));
-        let match_end = Point::new(Line(0), Column(1));
-        assert_eq!(
-            term.regex_search_left(&mut regex, start, end),
-            Some(match_end..=match_start)
+            matches,
+            vec![Point::new(Line(0), Column(0))..=Point::new(Line(1), Column(2))]
         );
     }
 
     #[test]
-    fn fullwidth_into_halfwidth_across_lines() {
-        let term = mock_term("a🦇\nxab");
-
-        let mut regex = RegexSearch::new("🦇x").unwrap();
-        let start = Point::new(Line(0), Column(0));
-        let end = Point::new(Line(1), Column(2));
-        let match_start = Point::new(Line(0), Column(1));
-        let match_end = Point::new(Line(1), Column(0));
-        assert_eq!(
-            term.regex_search_right(&mut regex, start, end),
-            Some(match_start..=match_end)
-        );
-
-        let mut regex = RegexSearch::new("🦇x").unwrap();
-        let start = Point::new(Line(1), Column(2));
-        let end = Point::new(Line(0), Column(0));
-        let match_start = Point::new(Line(1), Column(0));
-        let match_end = Point::new(Line(0), Column(1));
-        assert_eq!(
-            term.regex_search_left(&mut regex, start, end),
-            Some(match_end..=match_start)
-        );
+    fn literal_search_wide_without_spacer_terminates() {
+        let size = TermSize::new(2, 2);
+        let mut term = Term::new(Config::default(), &size, ());
+        term.grid[Line(0)][Column(0)].c = 'x';
+        term.grid[Line(0)][Column(1)].c = '字';
+        term.grid[Line(0)][Column(1)].flags = Flags::WIDE_CHAR;
+        assert!(term.search_literal("test").is_empty());
     }
 
     #[test]
-    fn no_spacer_fullwidth_linewrap() {
-        let mut term = mock_term("abY\nxab");
-        term.grid_mut()[Line(0)][Column(2)].c = '🦇';
-
-        let mut regex = RegexSearch::new("🦇x").unwrap();
-        let start = Point::new(Line(0), Column(0));
-        let end = Point::new(Line(1), Column(2));
-        let match_start = Point::new(Line(0), Column(2));
-        let match_end = Point::new(Line(1), Column(0));
+    fn literal_search_handles_leading_wide_spacer() {
+        #[rustfmt::skip]
+        let mut term = mock_term("\
+            xxx \n\
+            🦇xx\
+        ");
+        term.grid[Line(0)][Column(3)]
+            .flags
+            .insert(Flags::LEADING_WIDE_CHAR_SPACER);
         assert_eq!(
-            term.regex_search_right(&mut regex, start, end),
-            Some(match_start..=match_end)
-        );
-
-        let mut regex = RegexSearch::new("🦇x").unwrap();
-        let start = Point::new(Line(1), Column(2));
-        let end = Point::new(Line(0), Column(0));
-        let match_start = Point::new(Line(1), Column(0));
-        let match_end = Point::new(Line(0), Column(2));
-        assert_eq!(
-            term.regex_search_left(&mut regex, start, end),
-            Some(match_end..=match_start)
+            term.search_literal("🦇x"),
+            vec![Point::new(Line(0), Column(3))..=Point::new(Line(1), Column(2))]
         );
     }
 }

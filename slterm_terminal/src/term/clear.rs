@@ -1,10 +1,9 @@
 //! 清屏与滚动历史清除的网格、选区及阅读位置合同。
 use super::cell::sanitize_wide_row;
-use super::{Boundary, Column, Dimensions, EventListener, Line, Term, TermMode, ansi, cmp};
+use super::{Column, Dimensions, EventListener, Line, Term, TermMode, ansi, cmp};
 
 impl<T: EventListener> Term<T> {
     pub(super) fn clear_screen_contents(&mut self, mode: ansi::ClearMode) {
-        self.observe_redraw_clear(&mode);
         log::trace!("Clearing screen: {mode:?}");
         let bg = self.grid.cursor.template.bg;
         let screen_lines = self.screen_lines();
@@ -41,21 +40,12 @@ impl<T: EventListener> Term<T> {
                 if self.mode.contains(TermMode::ALT_SCREEN) {
                     self.grid.reset_region(..);
                 } else {
-                    let old_offset = self.grid.display_offset();
                     self.grid.clear_viewport();
-                    let lines = self.grid.display_offset().saturating_sub(old_offset);
-                    self.vi_mode_cursor.point.line =
-                        (self.vi_mode_cursor.point.line - lines).grid_clamp(self, Boundary::Grid);
                 }
                 self.selection = None;
             }
             ansi::ClearMode::Saved if self.history_size() > 0 => {
                 self.grid.clear_history();
-                self.vi_mode_cursor.point.line = self
-                    .vi_mode_cursor
-                    .point
-                    .line
-                    .grid_clamp(self, Boundary::Cursor);
                 self.selection = self
                     .selection
                     .take()
@@ -63,6 +53,5 @@ impl<T: EventListener> Term<T> {
             }
             ansi::ClearMode::Saved => (),
         }
-        self.mark_fully_damaged();
     }
 }

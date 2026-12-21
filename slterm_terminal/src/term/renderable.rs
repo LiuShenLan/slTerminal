@@ -17,20 +17,15 @@ pub struct RenderableCursor {
 
 impl RenderableCursor {
     fn new<T>(term: &Term<T>) -> Self {
-        let vi_mode = term.mode().contains(TermMode::VI);
-        let mut point = if vi_mode {
-            term.vi_mode_cursor.point
-        } else {
-            term.grid.cursor.point
-        };
+        let mut point = term.grid.cursor.point;
         if term.grid[point].flags.contains(Flags::WIDE_CHAR_SPACER) {
             point.column -= 1;
         }
 
-        let shape = if !vi_mode && !term.mode().contains(TermMode::SHOW_CURSOR) {
-            CursorShape::Hidden
-        } else {
+        let shape = if term.mode().contains(TermMode::SHOW_CURSOR) {
             term.cursor_style().shape
+        } else {
+            CursorShape::Hidden
         };
 
         Self { shape, point }

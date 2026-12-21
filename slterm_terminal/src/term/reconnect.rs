@@ -23,10 +23,9 @@ impl<T> Term<T> {
         self.title_stack.clear();
         self.title = None;
         self.selection = None;
-        self.vi_mode_cursor = Default::default();
         self.keyboard_mode_stack = Default::default();
         self.inactive_keyboard_mode_stack = Default::default();
-        self.mode = TermMode::default() | (self.mode & TermMode::VI);
+        self.mode = TermMode::default();
         self.scroll_display(Scroll::Bottom);
         self.carriage_return();
         self.linefeed();
@@ -35,7 +34,6 @@ impl<T> Term<T> {
         }
         self.carriage_return();
         self.linefeed();
-        self.mark_fully_damaged();
     }
 
     /// 重连后终端语义事件只能进入新 worker 的订阅通道。

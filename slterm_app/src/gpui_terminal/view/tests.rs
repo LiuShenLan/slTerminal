@@ -6,7 +6,7 @@ use super::{cursor_blink_allowed, restart_cursor_blink_phase, selection_scroll_l
 
 #[test]
 fn ime_preedit_stops_blinking_and_restores_visible_cursor() {
-    assert!(!cursor_blink_allowed(true, false, true, true, true, true));
+    assert!(!cursor_blink_allowed(true, true, true, true, true));
 
     let (mut visible, mut epoch) = (false, 7);
     assert_eq!(restart_cursor_blink_phase(&mut visible, &mut epoch), 8);
@@ -15,8 +15,8 @@ fn ime_preedit_stops_blinking_and_restores_visible_cursor() {
 
 #[test]
 fn unfocused_cursor_does_not_blink_and_stays_visible() {
-    assert!(!cursor_blink_allowed(true, false, true, false, false, true));
-    assert!(!cursor_blink_allowed(true, false, true, false, true, false));
+    assert!(!cursor_blink_allowed(true, true, false, false, true));
+    assert!(!cursor_blink_allowed(true, true, false, true, false));
 
     let (mut visible, mut epoch) = (false, 2);
     restart_cursor_blink_phase(&mut visible, &mut epoch);
@@ -25,8 +25,8 @@ fn unfocused_cursor_does_not_blink_and_stays_visible() {
 
 #[test]
 fn restoring_focus_restarts_blinking_immediately() {
-    assert!(!cursor_blink_allowed(true, false, true, false, true, false));
-    assert!(cursor_blink_allowed(true, false, true, false, true, true));
+    assert!(!cursor_blink_allowed(true, true, false, true, false));
+    assert!(cursor_blink_allowed(true, true, false, true, true));
 
     let (mut visible, mut epoch) = (false, 11);
     assert_eq!(restart_cursor_blink_phase(&mut visible, &mut epoch), 12);

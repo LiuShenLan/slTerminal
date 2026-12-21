@@ -16,11 +16,10 @@ use unicode_width::UnicodeWidthChar;
 
 use crate::event::{Event, EventListener};
 use crate::grid::{Dimensions, Grid, Scroll};
-use crate::index::{self, Boundary, Column, Direction, Line, Point, Side};
+use crate::index::{self, Boundary, Column, Direction, Line, Point};
 use crate::selection::{Selection, SelectionRange, SelectionType};
 use crate::term::cell::{Cell, Flags, LineLength, sanitize_wide_row};
 use crate::term::color::Colors;
-use crate::vi_mode::ViModeCursor;
 use vte::ansi::{
     self, Attr, CharsetIndex, Color, CursorShape, CursorStyle, Handler, Hyperlink, KeyboardModes,
     KeyboardModesApplyBehavior, NamedColor, NamedMode, NamedPrivateMode, PrivateMode, Rgb,
@@ -30,7 +29,6 @@ use vte::ansi::{
 pub mod cell;
 mod clear;
 pub mod color;
-mod damage;
 mod keyboard;
 #[cfg(test)]
 mod keyboard_contract_tests;
@@ -39,15 +37,10 @@ mod conpty_realign;
 mod prompt;
 pub use prompt::PromptSnapshot;
 mod reconnect;
-mod redraw_anchor;
-#[cfg(test)]
-mod redraw_anchor_tests;
 mod renderable;
 mod scroll_region;
 pub mod search;
 
-use damage::TermDamageState;
-pub use damage::{LineDamageBounds, TermDamage, TermDamageIterator};
 pub use renderable::{RenderableContent, RenderableCursor};
 mod text_snapshot;
 pub use text_snapshot::TextSnapshot;
@@ -84,7 +77,6 @@ bitflags! {
         const MOUSE_DRAG              = 1 << 13;
         const UTF8_MOUSE              = 1 << 14;
         const ALTERNATE_SCROLL        = 1 << 15;
-        const VI                      = 1 << 16;
         const URGENCY_HINTS           = 1 << 17;
         const DISAMBIGUATE_ESC_CODES  = 1 << 18;
         const REPORT_EVENT_TYPES      = 1 << 19;
@@ -151,12 +143,8 @@ pub fn viewport_to_point_from(origin: Line, point: Point<usize>) -> Point {
 }
 
 pub struct Term<T> {
-    redraw_anchor: redraw_anchor::RedrawAnchor,
     /// Terminal focus controlling the cursor shape.
     pub is_focused: bool,
-
-    /// Cursor for keyboard selection.
-    pub vi_mode_cursor: ViModeCursor,
 
     pub selection: Option<Selection>,
 
@@ -216,9 +204,6 @@ pub struct Term<T> {
     /// Currently inactive keyboard mode stack.
     inactive_keyboard_mode_stack: Vec<KeyboardModes>,
 
-    /// Information about damaged cells.
-    damage: TermDamageState,
-
     /// Absolute line numbers of shell prompt rows reported via OSC 133;A
     /// (see [`Grid::scrolled_out`] for the numbering). Strictly increasing;
     /// stale entries are pruned lazily. Primary screen only.
@@ -250,9 +235,6 @@ pub struct Config {
     /// Default cursor style to reset the cursor to.
     pub default_cursor_style: CursorStyle,
 
-    /// Cursor style for Vi mode.
-    pub vi_mode_cursor_style: Option<CursorStyle>,
-
     /// The characters which terminate semantic selection.
     ///
     /// The default value is [`SEMANTIC_ESCAPE_CHARS`].
@@ -279,7 +261,6 @@ impl Default for Config {
             scrolling_history: 10000,
             semantic_escape_chars: SEMANTIC_ESCAPE_CHARS.to_owned(),
             default_cursor_style: Default::default(),
-            vi_mode_cursor_style: Default::default(),
             kitty_keyboard: Default::default(),
             osc52: Default::default(),
             conpty_resize: false,
@@ -329,22 +310,8 @@ impl<T> Term<T> {
     where
         T: EventListener,
     {
-        self.cancel_redraw_anchor();
-        let old_display_offset = self.grid.display_offset();
         self.grid.scroll_display(scroll);
         self.event_proxy.send_event(Event::MouseCursorDirty);
-
-        // Clamp vi mode cursor to the viewport.
-        let viewport_start = -(self.grid.display_offset() as i32);
-        let viewport_end = viewport_start + self.bottommost_line().0;
-        let vi_cursor_line = &mut self.vi_mode_cursor.point.line.0;
-        *vi_cursor_line = cmp::min(viewport_end, cmp::max(viewport_start, *vi_cursor_line));
-        self.vi_mode_recompute_selection();
-
-        // Damage everything if display offset changed.
-        if old_display_offset != self.grid().display_offset() {
-            self.mark_fully_damaged();
-        }
     }
 
     pub fn new<D: Dimensions>(config: Config, dimensions: &D, event_proxy: T) -> Term<T> {
@@ -366,16 +333,11 @@ impl<T> Term<T> {
 
         let scroll_region = Line(0)..Line(grid.screen_lines() as i32);
 
-        // Initialize terminal damage, covering the entire terminal upon launch.
-        let damage = TermDamageState::new(num_cols, num_lines);
-
         Term {
-            redraw_anchor: Default::default(),
             inactive_grid,
             scroll_region,
             event_proxy,
             display_epoch: 0,
-            damage,
             // 默认按暗底起步：Slterm 的默认主题是深色，宿主在首次
             // `set_color_scheme` 前不会有订阅方，值不会被读到。
             color_scheme_dark: true,
@@ -388,7 +350,6 @@ impl<T> Term<T> {
             slterm_prompt_active: false,
             slterm_prompt_input: None,
             slterm_prompt_epoch: 0,
-            vi_mode_cursor: Default::default(),
             cursor_style: Default::default(),
             cursor_blinking_override: Default::default(),
             colors: color::Colors::default(),
@@ -398,88 +359,6 @@ impl<T> Term<T> {
             title: Default::default(),
             mode: Default::default(),
         }
-    }
-
-    /// Collect the information about the changes in the lines, which
-    /// could be used to minimize the amount of drawing operations.
-    ///
-    /// The user controlled elements, like `Vi` mode cursor and `Selection` are **not** part of the
-    /// collected damage state. Those could easily be tracked by comparing their old and new
-    /// value between adjacent frames.
-    ///
-    /// After reading damage [`reset_damage`] should be called.
-    ///
-    /// [`reset_damage`]: Self::reset_damage
-    #[must_use]
-    pub fn damage(&mut self) -> TermDamage<'_> {
-        // Ensure the entire terminal is damaged after entering insert mode.
-        // Leaving is handled in the ansi handler.
-        if self.mode.contains(TermMode::INSERT) {
-            self.mark_fully_damaged();
-        }
-
-        let previous_cursor = mem::replace(&mut self.damage.last_cursor, self.grid.cursor.point);
-
-        if self.damage.full {
-            return TermDamage::Full;
-        }
-
-        // Add information about old cursor position and new one if they are not the same, so we
-        // cover everything that was produced by `Term::input`.
-        if self.damage.last_cursor != previous_cursor {
-            // Cursor coordinates are always inside viewport even if you have `display_offset`.
-            let point = Point::new(previous_cursor.line.0 as usize, previous_cursor.column);
-            self.damage.damage_point(point);
-        }
-
-        // Always damage current cursor.
-        self.damage_cursor();
-
-        // NOTE: damage which changes all the content when the display offset is non-zero (e.g.
-        // scrolling) is handled via full damage.
-        let display_offset = self.grid().display_offset();
-        TermDamage::Partial(TermDamageIterator::new(&self.damage.lines, display_offset))
-    }
-
-    /// Resets the terminal damage information.
-    pub fn reset_damage(&mut self) {
-        self.damage.reset(self.columns());
-    }
-
-    #[inline]
-    fn mark_fully_damaged(&mut self) {
-        self.damage.full = true;
-    }
-
-    /// Set new options for the [`Term`].
-    pub fn set_options(&mut self, options: Config)
-    where
-        T: EventListener,
-    {
-        let old_config = mem::replace(&mut self.config, options);
-
-        let title_event = match &self.title {
-            Some(title) => Event::Title(title.clone()),
-            None => Event::ResetTitle,
-        };
-
-        self.event_proxy.send_event(title_event);
-
-        if self.mode.contains(TermMode::ALT_SCREEN) {
-            self.inactive_grid
-                .update_history(self.config.scrolling_history);
-        } else {
-            self.grid.update_history(self.config.scrolling_history);
-        }
-
-        if self.config.kitty_keyboard != old_config.kitty_keyboard {
-            self.keyboard_mode_stack = Vec::new();
-            self.inactive_keyboard_mode_stack = Vec::new();
-            self.mode.remove(TermMode::KITTY_KEYBOARD_PROTOCOL);
-        }
-
-        // Damage everything on config updates.
-        self.mark_fully_damaged();
     }
 
     /// Convert the active selection to a String.
@@ -673,15 +552,13 @@ impl<T> Term<T> {
         &self.grid
     }
 
-    /// Mutable access to the raw grid data structure; edits force full damage.
+    /// Mutable access to the raw grid data structure.
     pub fn grid_mut(&mut self) -> &mut Grid<Cell> {
-        self.mark_fully_damaged();
         &mut self.grid
     }
 
     /// Resize terminal to new dimensions.
     pub fn resize<S: Dimensions>(&mut self, size: S) {
-        self.cancel_redraw_anchor();
         let old_cols = self.columns();
         let old_lines = self.screen_lines();
 
@@ -695,12 +572,11 @@ impl<T> Term<T> {
 
         debug!("New num_cols is {num_cols} and num_lines is {num_lines}");
 
-        // Move vi mode cursor with the content.
+        // Move selection with the content.
         let history_size = self.history_size();
         let mut delta = num_lines as i32 - old_lines as i32;
         let min_delta = cmp::min(0, num_lines as i32 - self.grid.cursor.point.line.0 - 1);
         delta = cmp::min(cmp::max(delta, min_delta), history_size as i32);
-        self.vi_mode_cursor.point.line += delta;
 
         let is_alt = self.mode.contains(TermMode::ALT_SCREEN);
         if self.config.conpty_resize {
@@ -737,19 +613,8 @@ impl<T> Term<T> {
             self.selection = selection.rotate(self, &range, -delta);
         }
 
-        // Clamp vi cursor to viewport.
-        let vi_point = self.vi_mode_cursor.point;
-        let viewport_top = Line(-(self.grid.display_offset() as i32));
-        let viewport_bottom = viewport_top + self.bottommost_line();
-        self.vi_mode_cursor.point.line =
-            cmp::max(cmp::min(vi_point.line, viewport_bottom), viewport_top);
-        self.vi_mode_cursor.point.column = cmp::min(vi_point.column, self.last_column());
-
         // Reset scrolling region.
         self.scroll_region = Line(0)..Line(self.screen_lines() as i32);
-
-        // Resize damage information.
-        self.damage.resize(num_cols, num_lines);
     }
 
     /// Active terminal modes.
@@ -760,7 +625,6 @@ impl<T> Term<T> {
 
     /// Swap primary and alternate screen buffer.
     pub fn swap_alt(&mut self) {
-        self.cancel_redraw_anchor();
         if !self.mode.contains(TermMode::ALT_SCREEN) {
             // Set alt screen cursor to the current primary screen cursor.
             self.inactive_grid.cursor = self.grid.cursor.clone();
@@ -787,7 +651,6 @@ impl<T> Term<T> {
         mem::swap(&mut self.grid, &mut self.inactive_grid);
         self.mode ^= TermMode::ALT_SCREEN;
         self.selection = None;
-        self.mark_fully_damaged();
     }
 
     /// Scroll screen down.
@@ -813,15 +676,8 @@ impl<T> Term<T> {
             .take()
             .and_then(|s| s.rotate(self, &region, -(lines as i32)));
 
-        // Scroll vi mode cursor.
-        let line = &mut self.vi_mode_cursor.point.line;
-        if region.start <= *line && region.end > *line {
-            *line = cmp::min(*line + lines, region.end - 1);
-        }
-
         // Scroll between origin and bottom
         self.grid.scroll_down(&region, lines);
-        self.mark_fully_damaged();
     }
 
     /// Scroll screen up
@@ -847,19 +703,6 @@ impl<T> Term<T> {
             .and_then(|s| s.rotate(self, &region, lines as i32));
 
         self.grid.scroll_up(&region, lines);
-
-        // Scroll vi mode cursor.
-        let viewport_top = Line(-(self.grid.display_offset() as i32));
-        let top = if region.start == 0 {
-            viewport_top
-        } else {
-            region.start
-        };
-        let line = &mut self.vi_mode_cursor.point.line;
-        if (top <= *line) && region.end > *line {
-            *line = cmp::max(*line - lines, top);
-        }
-        self.mark_fully_damaged();
     }
 
     /// ConPTY 对账重锚：把主屏光标搬到 `target` 视口行。
@@ -894,7 +737,6 @@ impl<T> Term<T> {
 
         // Clear grid.
         self.grid.reset_region(..);
-        self.mark_fully_damaged();
     }
 
     #[inline]
@@ -903,62 +745,6 @@ impl<T> Term<T> {
         T: EventListener,
     {
         self.event_proxy.send_event(Event::Exit);
-    }
-
-    /// Toggle the vi mode.
-    #[inline]
-    pub fn toggle_vi_mode(&mut self)
-    where
-        T: EventListener,
-    {
-        self.mode ^= TermMode::VI;
-
-        if self.mode.contains(TermMode::VI) {
-            let display_offset = self.grid.display_offset() as i32;
-            if self.grid.cursor.point.line > self.bottommost_line() - display_offset {
-                // Move cursor to top-left if terminal cursor is not visible.
-                let point = Point::new(Line(-display_offset), Column(0));
-                self.vi_mode_cursor = ViModeCursor::new(point);
-            } else {
-                // Reset vi mode cursor position to match primary cursor.
-                self.vi_mode_cursor = ViModeCursor::new(self.grid.cursor.point);
-            }
-        }
-
-        // Update UI about cursor blinking state changes.
-        self.event_proxy.send_event(Event::CursorBlinkingChange);
-    }
-
-    /// Update the active selection to match the vi mode cursor position.
-    #[inline]
-    fn vi_mode_recompute_selection(&mut self) {
-        // Require vi mode to be active.
-        if !self.mode.contains(TermMode::VI) {
-            return;
-        }
-
-        // Update only if non-empty selection is present.
-        if let Some(selection) = self.selection.as_mut().filter(|s| !s.is_empty()) {
-            selection.update(self.vi_mode_cursor.point, Side::Left);
-            selection.include_all();
-        }
-    }
-
-    /// Scroll display to point if it is outside of viewport.
-    pub fn scroll_to_point(&mut self, point: Point)
-    where
-        T: EventListener,
-    {
-        let display_offset = self.grid.display_offset() as i32;
-        let screen_lines = self.grid.screen_lines() as i32;
-
-        if point.line < -display_offset {
-            let lines = point.line + display_offset;
-            self.scroll_display(Scroll::Delta(-lines.0));
-        } else if point.line >= (screen_lines - display_offset) {
-            let lines = point.line + display_offset - screen_lines + 1i32;
-            self.scroll_display(Scroll::Delta(-lines.0));
-        }
     }
 
     /// Jump to the end of a wide cell.
@@ -997,14 +783,7 @@ impl<T> Term<T> {
         &self.config.semantic_escape_chars
     }
 
-    #[cfg(test)]
-    pub(crate) fn set_semantic_escape_chars(&mut self, semantic_escape_chars: &str) {
-        self.config.semantic_escape_chars = semantic_escape_chars.into();
-    }
-
     /// Active terminal cursor style.
-    ///
-    /// While vi mode is active, this will automatically return the vi mode cursor style.
     #[inline]
     pub fn cursor_style(&self) -> CursorStyle {
         let mut cursor_style = self
@@ -1014,21 +793,11 @@ impl<T> Term<T> {
             cursor_style.blinking = blinking;
         }
 
-        if self.mode.contains(TermMode::VI) {
-            self.config.vi_mode_cursor_style.unwrap_or(cursor_style)
-        } else {
-            cursor_style
-        }
+        cursor_style
     }
 
     pub fn colors(&self) -> &Colors {
         &self.colors
-    }
-
-    /// Drop application-provided dynamic palette entries after a host theme change.
-    pub fn reset_dynamic_colors(&mut self) {
-        self.colors = Colors::default();
-        self.mark_fully_damaged();
     }
 
     /// Insert a linebreak at the current cursor position.
@@ -1048,13 +817,11 @@ impl<T> Term<T> {
         if self.grid.cursor.point.line + 1 >= self.scroll_region.end {
             self.linefeed();
         } else {
-            self.damage_cursor();
             self.grid.cursor.point.line += 1;
         }
 
         self.grid.cursor.point.column = Column(0);
         self.grid.cursor.input_needs_wrap = false;
-        self.damage_cursor();
     }
 
     /// Write `c` to the cell at the cursor position.
@@ -1066,7 +833,6 @@ impl<T> Term<T> {
         let flags = self.grid.cursor.template.flags;
         let extra = self.grid.cursor.template.extra.clone();
         let point = self.grid.cursor.point;
-        self.damage_line_at(point.line, point.column, point.column);
 
         let mut cursor_cell = self.grid.cursor_cell();
 
@@ -1081,10 +847,8 @@ impl<T> Term<T> {
                 self.grid[point.line][point.column + 1]
                     .flags
                     .remove(Flags::WIDE_CHAR_SPACER);
-                self.damage_line_at(point.line, point.column + 1, point.column + 1);
             } else if point.column > 0 {
                 self.grid[point.line][point.column - 1].clear_wide();
-                self.damage_line_at(point.line, point.column - 1, point.column - 1);
             }
 
             // Remove leading spacers.
@@ -1093,7 +857,6 @@ impl<T> Term<T> {
                 self.grid[point.line - 1i32][column]
                     .flags
                     .remove(Flags::LEADING_WIDE_CHAR_SPACER);
-                self.damage_line_at(point.line - 1, column, column);
             }
 
             cursor_cell = self.grid.cursor_cell();
@@ -1104,16 +867,6 @@ impl<T> Term<T> {
         cursor_cell.bg = bg;
         cursor_cell.flags = flags;
         cursor_cell.extra = extra;
-    }
-
-    #[inline]
-    fn damage_cursor(&mut self) {
-        // The normal cursor coordinates are always in viewport.
-        let point = Point::new(
-            self.grid.cursor.point.line.0 as usize,
-            self.grid.cursor.point.column,
-        );
-        self.damage.damage_point(point);
     }
 }
 
@@ -1162,7 +915,6 @@ impl<T: EventListener> Handler for Term<T> {
             }
 
             self.grid[line][column].push_zerowidth(c);
-            self.damage_line_at(line, column, column);
             return;
         }
 
@@ -1251,8 +1003,6 @@ impl<T: EventListener> Handler for Term<T> {
                 cell.c = 'E';
             }
         }
-
-        self.mark_fully_damaged();
     }
 
     #[inline]
@@ -1267,10 +1017,8 @@ impl<T: EventListener> Handler for Term<T> {
             (Line(0), self.bottommost_line())
         };
 
-        self.damage_cursor();
         self.grid.cursor.point.line = cmp::max(cmp::min(line + y_offset, max_y), Line(0));
         self.grid.cursor.point.column = cmp::min(col, self.last_column());
-        self.damage_cursor();
         self.grid.cursor.input_needs_wrap = false;
     }
 
@@ -1299,8 +1047,6 @@ impl<T: EventListener> Handler for Term<T> {
         let num_cells = self.columns() - destination;
 
         let line = cursor.point.line;
-        self.damage
-            .damage_line(line.0 as usize, 0, self.columns() - 1);
 
         let row = &mut self.grid[line][..];
 
@@ -1340,10 +1086,6 @@ impl<T: EventListener> Handler for Term<T> {
         trace!("Moving forward: {cols}");
         let last_column = cmp::min(self.grid.cursor.point.column + cols, self.last_column());
 
-        let cursor_line = self.grid.cursor.point.line.0 as usize;
-        self.damage
-            .damage_line(cursor_line, self.grid.cursor.point.column.0, last_column.0);
-
         self.grid.cursor.point.column = last_column;
         self.grid.cursor.input_needs_wrap = false;
     }
@@ -1352,10 +1094,6 @@ impl<T: EventListener> Handler for Term<T> {
     fn move_backward(&mut self, cols: usize) {
         trace!("Moving backward: {cols}");
         let column = self.grid.cursor.point.column.saturating_sub(cols);
-
-        let cursor_line = self.grid.cursor.point.line.0 as usize;
-        self.damage
-            .damage_line(cursor_line, column, self.grid.cursor.point.column.0);
 
         self.grid.cursor.point.column = Column(column);
         self.grid.cursor.input_needs_wrap = false;
@@ -1523,11 +1261,8 @@ impl<T: EventListener> Handler for Term<T> {
         trace!("Backspace");
 
         if self.grid.cursor.point.column > Column(0) {
-            let line = self.grid.cursor.point.line.0 as usize;
-            let column = self.grid.cursor.point.column.0;
             self.grid.cursor.point.column -= 1;
             self.grid.cursor.input_needs_wrap = false;
-            self.damage.damage_line(line, column - 1, column);
         }
     }
 
@@ -1535,11 +1270,7 @@ impl<T: EventListener> Handler for Term<T> {
     #[inline]
     fn carriage_return(&mut self) {
         trace!("Carriage return");
-        let new_col = 0;
-        let line = self.grid.cursor.point.line.0 as usize;
-        self.damage
-            .damage_line(line, new_col, self.grid.cursor.point.column.0);
-        self.grid.cursor.point.column = Column(new_col);
+        self.grid.cursor.point.column = Column(0);
         self.grid.cursor.input_needs_wrap = false;
     }
 
@@ -1552,9 +1283,7 @@ impl<T: EventListener> Handler for Term<T> {
         if next == self.scroll_region.end {
             self.scroll_up(1);
         } else if next < self.screen_lines() {
-            self.damage_cursor();
             self.grid.cursor.point.line += 1;
-            self.damage_cursor();
         }
     }
 
@@ -1663,16 +1392,6 @@ impl<T: EventListener> Handler for Term<T> {
         // Cleared cells have current background color set.
         let bg = self.grid.cursor.template.bg;
         let line = cursor.point.line;
-        let (orphan_left, orphan_right) = {
-            let row = &self.grid[line];
-            (
-                start.0 > 0 && row[start].flags.contains(Flags::WIDE_CHAR_SPACER),
-                end.0 < columns && row[Column(end.0 - 1)].flags.contains(Flags::WIDE_CHAR),
-            )
-        };
-        let left = if orphan_left { start.0 - 1 } else { start.0 };
-        let right = if orphan_right { end.0 } else { end.0 - 1 };
-        self.damage.damage_line(line.0 as usize, left, right);
         let row = &mut self.grid[line];
         for cell in &mut row[start..end] {
             *cell = bg.into();
@@ -1695,8 +1414,6 @@ impl<T: EventListener> Handler for Term<T> {
         let num_cells = columns - end;
 
         let line = cursor.point.line;
-        self.damage
-            .damage_line(line.0 as usize, 0, self.columns() - 1);
         let row = &mut self.grid[line][..];
 
         for offset in 0..num_cells {
@@ -1717,7 +1434,6 @@ impl<T: EventListener> Handler for Term<T> {
     fn move_backward_tabs(&mut self, count: u16) {
         trace!("Moving backward {count} tabs");
 
-        let old_col = self.grid.cursor.point.column.0;
         for _ in 0..count {
             let mut col = self.grid.cursor.point.column;
 
@@ -1733,10 +1449,6 @@ impl<T: EventListener> Handler for Term<T> {
             }
             self.grid.cursor.point.column = col;
         }
-
-        let line = self.grid.cursor.point.line.0 as usize;
-        self.damage
-            .damage_line(line, self.grid.cursor.point.column.0, old_col);
     }
 
     #[inline]
@@ -1744,7 +1456,6 @@ impl<T: EventListener> Handler for Term<T> {
         trace!("Moving forward {count} tabs");
 
         let num_cols = self.columns();
-        let old_col = self.grid.cursor.point.column.0;
         for _ in 0..count {
             let mut col = self.grid.cursor.point.column;
 
@@ -1761,10 +1472,6 @@ impl<T: EventListener> Handler for Term<T> {
 
             self.grid.cursor.point.column = col;
         }
-
-        let line = self.grid.cursor.point.line.0 as usize;
-        self.damage
-            .damage_line(line, old_col, self.grid.cursor.point.column.0);
     }
 
     #[inline]
@@ -1778,9 +1485,7 @@ impl<T: EventListener> Handler for Term<T> {
     fn restore_cursor_position(&mut self) {
         trace!("Restoring cursor position");
 
-        self.damage_cursor();
         self.grid.cursor = self.grid.saved_cursor.clone();
-        self.damage_cursor();
     }
 
     #[inline]
@@ -1798,19 +1503,6 @@ impl<T: EventListener> Handler for Term<T> {
             ansi::LineClearMode::All => (Column(0), Column(self.columns())),
         };
 
-        let (orphan_left, orphan_right) = {
-            let row = &self.grid[point.line];
-            (
-                left.0 > 0 && row[left].flags.contains(Flags::WIDE_CHAR_SPACER),
-                right.0 < self.columns()
-                    && row[Column(right.0 - 1)].flags.contains(Flags::WIDE_CHAR),
-            )
-        };
-        let damage_left = if orphan_left { left.0 - 1 } else { left.0 };
-        let damage_right = if orphan_right { right.0 } else { right.0 - 1 };
-        self.damage
-            .damage_line(point.line.0 as usize, damage_left, damage_right);
-
         let row = &mut self.grid[point.line];
         for cell in &mut row[left..right] {
             *cell = bg.into();
@@ -1826,11 +1518,6 @@ impl<T: EventListener> Handler for Term<T> {
     #[inline]
     fn set_color(&mut self, index: usize, color: Rgb) {
         trace!("Setting color[{index}] = {color:?}");
-
-        // Damage terminal if the color changed and it's not the cursor.
-        if index != NamedColor::Cursor as usize && self.colors[index] != Some(color) {
-            self.mark_fully_damaged();
-        }
 
         self.colors[index] = Some(color);
     }
@@ -1856,11 +1543,6 @@ impl<T: EventListener> Handler for Term<T> {
     #[inline]
     fn reset_color(&mut self, index: usize) {
         trace!("Resetting color[{index}]");
-
-        // Damage terminal if the color changed and it's not the cursor.
-        if index != NamedColor::Cursor as usize && self.colors[index].is_some() {
-            self.mark_fully_damaged();
-        }
 
         self.colors[index] = None;
     }
@@ -1933,7 +1615,6 @@ impl<T: EventListener> Handler for Term<T> {
     /// Reset all important fields in the term struct.
     #[inline]
     fn reset_state(&mut self) {
-        self.cancel_redraw_anchor();
         if self.mode.contains(TermMode::ALT_SCREEN) {
             mem::swap(&mut self.grid, &mut self.inactive_grid);
         }
@@ -1949,16 +1630,12 @@ impl<T: EventListener> Handler for Term<T> {
         self.title_stack = Vec::new();
         self.title = None;
         self.selection = None;
-        self.vi_mode_cursor = Default::default();
         self.keyboard_mode_stack = Default::default();
         self.inactive_keyboard_mode_stack = Default::default();
 
-        // Preserve vi mode across resets.
-        self.mode &= TermMode::VI;
-        self.mode.insert(TermMode::default());
+        self.mode = TermMode::default();
 
         self.event_proxy.send_event(Event::CursorBlinkingChange);
-        self.mark_fully_damaged();
     }
 
     #[inline]
@@ -1969,9 +1646,7 @@ impl<T: EventListener> Handler for Term<T> {
         if self.grid.cursor.point.line == self.scroll_region.start {
             self.scroll_down(1);
         } else {
-            self.damage_cursor();
             self.grid.cursor.point.line = cmp::max(self.grid.cursor.point.line - 1, Line(0));
-            self.damage_cursor();
         }
     }
 
@@ -2106,7 +1781,7 @@ impl<T: EventListener> Handler for Term<T> {
                 self.cursor_blinking_override = Some(true);
                 self.event_proxy.send_event(Event::CursorBlinkingChange);
             }
-            NamedPrivateMode::SyncUpdate => self.begin_redraw_anchor(),
+            NamedPrivateMode::SyncUpdate => {}
         }
     }
 
@@ -2162,7 +1837,7 @@ impl<T: EventListener> Handler for Term<T> {
                 self.cursor_blinking_override = Some(false);
                 self.event_proxy.send_event(Event::CursorBlinkingChange);
             }
-            NamedPrivateMode::SyncUpdate => self.finish_redraw_anchor(),
+            NamedPrivateMode::SyncUpdate => {}
         }
     }
 
@@ -2263,7 +1938,6 @@ impl<T: EventListener> Handler for Term<T> {
         match mode {
             NamedMode::Insert => {
                 self.mode.remove(TermMode::INSERT);
-                self.mark_fully_damaged();
             }
             NamedMode::LineFeedNewLine => self.mode.remove(TermMode::LINE_FEED_NEW_LINE),
         }

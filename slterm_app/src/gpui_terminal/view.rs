@@ -85,13 +85,12 @@ fn paste_requires_confirmation(text: &str) -> bool {
 
 fn cursor_blink_allowed(
     terminal_blinking: bool,
-    vi_mode: bool,
     show_cursor: bool,
     ime_preedit: bool,
     window_active: bool,
     pane_focused: bool,
 ) -> bool {
-    terminal_blinking && (vi_mode || show_cursor) && !ime_preedit && window_active && pane_focused
+    terminal_blinking && show_cursor && !ime_preedit && window_active && pane_focused
 }
 
 fn restart_cursor_blink_phase(cursor_visible: &mut bool, cursor_blink_epoch: &mut u64) -> u64 {
@@ -441,7 +440,7 @@ impl TerminalView {
 
     /// 帧是唯一网格读取口；提示符回显同步驱动本地行镜像。
     fn adopt_frame(&mut self, frame: Arc<TerminalFrame>) {
-        if frame.mode().intersects(TermMode::ALT_SCREEN | TermMode::VI) {
+        if frame.mode().contains(TermMode::ALT_SCREEN) {
             self.command_line.invalidate();
         } else if let Some(prompt) = frame.prompt() {
             self.command_line
@@ -906,7 +905,6 @@ impl TerminalView {
             let mode = frame.mode();
             cursor_blink_allowed(
                 frame.cursor_style().blinking,
-                mode.contains(TermMode::VI),
                 mode.contains(TermMode::SHOW_CURSOR),
                 self.marked_text.is_some(),
                 self.cursor_window_active,

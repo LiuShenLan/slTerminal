@@ -88,11 +88,6 @@ impl TerminalViewport {
         }
     }
 
-    /// Exact text-area width: `cols × cell_width`.
-    pub fn text_area_width_px(&self) -> u32 {
-        u32::from(self.cols) * u32::from(self.cell_width_px)
-    }
-
     /// The size reported to the PTY and to text-area size queries.
     pub fn window_size(&self) -> WindowSize {
         WindowSize {
@@ -575,10 +570,8 @@ mod tests {
     }
 
     #[test]
-    fn viewport_reports_exact_text_area_pixels() {
+    fn viewport_window_size_reports_device_cell_pixels() {
         let vp = TerminalViewport::from_content_size(95.0, 41.0, &metrics(), 1);
-        // 95/9 → 10 cols; device cell = 18px → 180, never the leftover 190.
-        assert_eq!(vp.text_area_width_px(), u32::from(vp.cols) * 18);
         assert_eq!(vp.window_size().cell_width, 18);
         assert_eq!(vp.window_size().cell_height, 36);
     }

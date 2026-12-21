@@ -265,17 +265,14 @@ fn scroll_display_page_up() {
 
     // Scrollable amount to top is 11.
     term.scroll_display(Scroll::PageUp);
-    assert_eq!(term.vi_mode_cursor.point, Point::new(Line(-1), Column(0)));
     assert_eq!(term.grid.display_offset(), 10);
 
     // Scrollable amount to top is 1.
     term.scroll_display(Scroll::PageUp);
-    assert_eq!(term.vi_mode_cursor.point, Point::new(Line(-2), Column(0)));
     assert_eq!(term.grid.display_offset(), 11);
 
     // Scrollable amount to top is 0.
     term.scroll_display(Scroll::PageUp);
-    assert_eq!(term.vi_mode_cursor.point, Point::new(Line(-2), Column(0)));
     assert_eq!(term.grid.display_offset(), 11);
 }
 
@@ -291,21 +288,17 @@ fn scroll_display_page_down() {
 
     // Change display_offset to topmost.
     term.grid_mut().scroll_display(Scroll::Top);
-    term.vi_mode_cursor = ViModeCursor::new(Point::new(Line(-11), Column(0)));
 
     // Scrollable amount to bottom is 11.
     term.scroll_display(Scroll::PageDown);
-    assert_eq!(term.vi_mode_cursor.point, Point::new(Line(-1), Column(0)));
     assert_eq!(term.grid.display_offset(), 1);
 
     // Scrollable amount to bottom is 1.
     term.scroll_display(Scroll::PageDown);
-    assert_eq!(term.vi_mode_cursor.point, Point::new(Line(0), Column(0)));
     assert_eq!(term.grid.display_offset(), 0);
 
     // Scrollable amount to bottom is 0.
     term.scroll_display(Scroll::PageDown);
-    assert_eq!(term.vi_mode_cursor.point, Point::new(Line(0), Column(0)));
     assert_eq!(term.grid.display_offset(), 0);
 }
 
@@ -566,32 +559,6 @@ fn clearing_viewport_keeps_history_position() {
 }
 
 #[test]
-fn clearing_viewport_with_vi_mode_keeps_history_position() {
-    let size = TermSize::new(10, 20);
-    let mut term = Term::new(Config::default(), &size, VoidListener);
-
-    // Create 10 lines of scrollback.
-    for _ in 0..29 {
-        term.newline();
-    }
-
-    // Enable vi mode.
-    term.toggle_vi_mode();
-
-    // Change the display area and the vi cursor position.
-    term.scroll_display(Scroll::Top);
-    term.vi_mode_cursor.point = Point::new(Line(-5), Column(3));
-
-    assert_eq!(term.grid.display_offset(), 10);
-
-    // Clear the viewport.
-    term.clear_screen(ansi::ClearMode::All);
-
-    assert_eq!(term.grid.display_offset(), 10);
-    assert_eq!(term.vi_mode_cursor.point, Point::new(Line(-5), Column(3)));
-}
-
-#[test]
 fn clearing_scrollback_resets_display_offset() {
     let size = TermSize::new(10, 20);
     let mut term = Term::new(Config::default(), &size, VoidListener);
@@ -610,32 +577,6 @@ fn clearing_scrollback_resets_display_offset() {
     term.clear_screen(ansi::ClearMode::Saved);
 
     assert_eq!(term.grid.display_offset(), 0);
-}
-
-#[test]
-fn clearing_scrollback_sets_vi_cursor_into_viewport() {
-    let size = TermSize::new(10, 20);
-    let mut term = Term::new(Config::default(), &size, VoidListener);
-
-    // Create 10 lines of scrollback.
-    for _ in 0..29 {
-        term.newline();
-    }
-
-    // Enable vi mode.
-    term.toggle_vi_mode();
-
-    // Change the display area and the vi cursor position.
-    term.scroll_display(Scroll::Top);
-    term.vi_mode_cursor.point = Point::new(Line(-5), Column(3));
-
-    assert_eq!(term.grid.display_offset(), 10);
-
-    // Clear the scrollback buffer.
-    term.clear_screen(ansi::ClearMode::Saved);
-
-    assert_eq!(term.grid.display_offset(), 0);
-    assert_eq!(term.vi_mode_cursor.point, Point::new(Line(0), Column(3)));
 }
 
 #[test]
@@ -658,26 +599,6 @@ fn clear_saved_lines() {
     term.grid.truncate();
 
     assert_eq!(term.grid, scrolled_grid);
-}
-
-#[test]
-fn vi_cursor_keep_pos_on_scrollback_buffer() {
-    let size = TermSize::new(5, 10);
-    let mut term = Term::new(Config::default(), &size, VoidListener);
-
-    // Create 11 lines of scrollback.
-    for _ in 0..20 {
-        term.newline();
-    }
-
-    // Enable vi mode.
-    term.toggle_vi_mode();
-
-    term.scroll_display(Scroll::Top);
-    term.vi_mode_cursor.point.line = Line(-11);
-
-    term.linefeed();
-    assert_eq!(term.vi_mode_cursor.point.line, Line(-12));
 }
 
 #[test]
@@ -884,472 +805,6 @@ fn reflow_preserves_pending_wrap_before_the_next_input() {
 }
 
 #[test]
-fn damage_public_usage() {
-    let size = TermSize::new(10, 10);
-    let mut term = Term::new(Config::default(), &size, VoidListener);
-    // Reset terminal for partial damage tests since it's initialized as fully damaged.
-    term.reset_damage();
-
-    // Test that we damage input form [`Term::input`].
-
-    let left = term.grid.cursor.point.column.0;
-    term.input('d');
-    term.input('a');
-    term.input('m');
-    term.input('a');
-    term.input('g');
-    term.input('e');
-    let right = term.grid.cursor.point.column.0;
-
-    let mut damaged_lines = match term.damage() {
-        TermDamage::Full => panic!("Expected partial damage, however got Full"),
-        TermDamage::Partial(damaged_lines) => damaged_lines,
-    };
-    assert_eq!(
-        damaged_lines.next(),
-        Some(LineDamageBounds {
-            line: 0,
-            left,
-            right
-        })
-    );
-    assert_eq!(damaged_lines.next(), None);
-    term.reset_damage();
-
-    // Create scrollback.
-    for _ in 0..20 {
-        term.newline();
-    }
-
-    match term.damage() {
-        TermDamage::Full => (),
-        TermDamage::Partial(_) => panic!("Expected Full damage, however got Partial "),
-    };
-    term.reset_damage();
-
-    term.scroll_display(Scroll::Delta(10));
-    term.reset_damage();
-
-    // No damage when scrolled into viewport.
-    for idx in 0..term.columns() {
-        term.goto(idx as i32, idx);
-    }
-    let mut damaged_lines = match term.damage() {
-        TermDamage::Full => panic!("Expected partial damage, however got Full"),
-        TermDamage::Partial(damaged_lines) => damaged_lines,
-    };
-    assert_eq!(damaged_lines.next(), None);
-
-    // Scroll back into the viewport, so we have 2 visible lines which terminal can write
-    // to.
-    term.scroll_display(Scroll::Delta(-2));
-    term.reset_damage();
-
-    term.goto(0, 0);
-    term.goto(1, 0);
-    term.goto(2, 0);
-    let display_offset = term.grid().display_offset();
-    let mut damaged_lines = match term.damage() {
-        TermDamage::Full => panic!("Expected partial damage, however got Full"),
-        TermDamage::Partial(damaged_lines) => damaged_lines,
-    };
-    assert_eq!(
-        damaged_lines.next(),
-        Some(LineDamageBounds {
-            line: display_offset,
-            left: 0,
-            right: 0
-        })
-    );
-    assert_eq!(
-        damaged_lines.next(),
-        Some(LineDamageBounds {
-            line: display_offset + 1,
-            left: 0,
-            right: 0
-        })
-    );
-    assert_eq!(damaged_lines.next(), None);
-}
-
-#[test]
-fn reset_dynamic_colors_clears_overrides_and_marks_full_damage() {
-    let size = TermSize::new(10, 10);
-    let mut term = Term::new(Config::default(), &size, VoidListener);
-    let color = ansi::Rgb { r: 1, g: 2, b: 3 };
-    term.set_color(NamedColor::Foreground as usize, color);
-    term.set_color(NamedColor::Cursor as usize, color);
-    term.set_color(24, color);
-    term.reset_damage();
-
-    term.reset_dynamic_colors();
-
-    assert_eq!(term.colors()[NamedColor::Foreground], None);
-    assert_eq!(term.colors()[NamedColor::Cursor], None);
-    assert_eq!(term.colors()[24], None);
-    assert!(matches!(term.damage(), TermDamage::Full));
-}
-
-#[test]
-fn damage_cursor_movements() {
-    let size = TermSize::new(10, 10);
-    let mut term = Term::new(Config::default(), &size, VoidListener);
-    let num_cols = term.columns();
-    // Reset terminal for partial damage tests since it's initialized as fully damaged.
-    term.reset_damage();
-
-    term.goto(1, 1);
-
-    // NOTE While we can use `[Term::damage]` to access terminal damage information, in the
-    // following tests we will be accessing `term.damage.lines` directly to avoid adding extra
-    // damage information (like cursor and Vi cursor), which we're not testing.
-
-    assert_eq!(
-        term.damage.lines[0],
-        LineDamageBounds {
-            line: 0,
-            left: 0,
-            right: 0
-        }
-    );
-    assert_eq!(
-        term.damage.lines[1],
-        LineDamageBounds {
-            line: 1,
-            left: 1,
-            right: 1
-        }
-    );
-    term.damage.reset(num_cols);
-
-    term.move_forward(3);
-    assert_eq!(
-        term.damage.lines[1],
-        LineDamageBounds {
-            line: 1,
-            left: 1,
-            right: 4
-        }
-    );
-    term.damage.reset(num_cols);
-
-    term.move_backward(8);
-    assert_eq!(
-        term.damage.lines[1],
-        LineDamageBounds {
-            line: 1,
-            left: 0,
-            right: 4
-        }
-    );
-    term.goto(5, 5);
-    term.damage.reset(num_cols);
-
-    term.backspace();
-    term.backspace();
-    assert_eq!(
-        term.damage.lines[5],
-        LineDamageBounds {
-            line: 5,
-            left: 3,
-            right: 5
-        }
-    );
-    term.damage.reset(num_cols);
-
-    term.move_up(1);
-    assert_eq!(
-        term.damage.lines[5],
-        LineDamageBounds {
-            line: 5,
-            left: 3,
-            right: 3
-        }
-    );
-    assert_eq!(
-        term.damage.lines[4],
-        LineDamageBounds {
-            line: 4,
-            left: 3,
-            right: 3
-        }
-    );
-    term.damage.reset(num_cols);
-
-    term.move_down(1);
-    term.move_down(1);
-    assert_eq!(
-        term.damage.lines[4],
-        LineDamageBounds {
-            line: 4,
-            left: 3,
-            right: 3
-        }
-    );
-    assert_eq!(
-        term.damage.lines[5],
-        LineDamageBounds {
-            line: 5,
-            left: 3,
-            right: 3
-        }
-    );
-    assert_eq!(
-        term.damage.lines[6],
-        LineDamageBounds {
-            line: 6,
-            left: 3,
-            right: 3
-        }
-    );
-    term.damage.reset(num_cols);
-
-    term.wrapline();
-    assert_eq!(
-        term.damage.lines[6],
-        LineDamageBounds {
-            line: 6,
-            left: 3,
-            right: 3
-        }
-    );
-    assert_eq!(
-        term.damage.lines[7],
-        LineDamageBounds {
-            line: 7,
-            left: 0,
-            right: 0
-        }
-    );
-    term.move_forward(3);
-    term.move_up(1);
-    term.damage.reset(num_cols);
-
-    term.linefeed();
-    assert_eq!(
-        term.damage.lines[6],
-        LineDamageBounds {
-            line: 6,
-            left: 3,
-            right: 3
-        }
-    );
-    assert_eq!(
-        term.damage.lines[7],
-        LineDamageBounds {
-            line: 7,
-            left: 3,
-            right: 3
-        }
-    );
-    term.damage.reset(num_cols);
-
-    term.carriage_return();
-    assert_eq!(
-        term.damage.lines[7],
-        LineDamageBounds {
-            line: 7,
-            left: 0,
-            right: 3
-        }
-    );
-    term.damage.reset(num_cols);
-
-    term.erase_chars(5);
-    assert_eq!(
-        term.damage.lines[7],
-        LineDamageBounds {
-            line: 7,
-            left: 0,
-            right: 4
-        }
-    );
-    term.damage.reset(num_cols);
-
-    term.delete_chars(3);
-    let right = term.columns() - 1;
-    assert_eq!(
-        term.damage.lines[7],
-        LineDamageBounds {
-            line: 7,
-            left: 0,
-            right
-        }
-    );
-    term.move_forward(term.columns());
-    term.damage.reset(num_cols);
-
-    term.move_backward_tabs(1);
-    assert_eq!(
-        term.damage.lines[7],
-        LineDamageBounds {
-            line: 7,
-            left: 8,
-            right
-        }
-    );
-    term.save_cursor_position();
-    term.goto(1, 1);
-    term.damage.reset(num_cols);
-
-    term.restore_cursor_position();
-    assert_eq!(
-        term.damage.lines[1],
-        LineDamageBounds {
-            line: 1,
-            left: 1,
-            right: 1
-        }
-    );
-    assert_eq!(
-        term.damage.lines[7],
-        LineDamageBounds {
-            line: 7,
-            left: 8,
-            right: 8
-        }
-    );
-    term.damage.reset(num_cols);
-
-    term.clear_line(ansi::LineClearMode::All);
-    assert_eq!(
-        term.damage.lines[7],
-        LineDamageBounds {
-            line: 7,
-            left: 0,
-            right
-        }
-    );
-    term.damage.reset(num_cols);
-
-    term.clear_line(ansi::LineClearMode::Left);
-    assert_eq!(
-        term.damage.lines[7],
-        LineDamageBounds {
-            line: 7,
-            left: 0,
-            right: 8
-        }
-    );
-    term.damage.reset(num_cols);
-
-    term.clear_line(ansi::LineClearMode::Right);
-    assert_eq!(
-        term.damage.lines[7],
-        LineDamageBounds {
-            line: 7,
-            left: 8,
-            right
-        }
-    );
-    term.damage.reset(num_cols);
-
-    term.reverse_index();
-    assert_eq!(
-        term.damage.lines[7],
-        LineDamageBounds {
-            line: 7,
-            left: 8,
-            right: 8
-        }
-    );
-    assert_eq!(
-        term.damage.lines[6],
-        LineDamageBounds {
-            line: 6,
-            left: 8,
-            right: 8
-        }
-    );
-}
-
-#[test]
-fn full_damage() {
-    let size = TermSize::new(100, 10);
-    let mut term = Term::new(Config::default(), &size, VoidListener);
-
-    assert!(term.damage.full);
-    for _ in 0..20 {
-        term.newline();
-    }
-    term.reset_damage();
-
-    term.clear_screen(ansi::ClearMode::Above);
-    assert!(term.damage.full);
-    term.reset_damage();
-
-    term.scroll_display(Scroll::Top);
-    assert!(term.damage.full);
-    term.reset_damage();
-
-    // Sequential call to scroll display without doing anything shouldn't damage.
-    term.scroll_display(Scroll::Top);
-    assert!(!term.damage.full);
-    term.reset_damage();
-
-    term.set_options(Config::default());
-    assert!(term.damage.full);
-    term.reset_damage();
-
-    term.scroll_down_relative(Line(5), 2);
-    assert!(term.damage.full);
-    term.reset_damage();
-
-    term.scroll_up_relative(Line(3), 2);
-    assert!(term.damage.full);
-    term.reset_damage();
-
-    term.deccolm();
-    assert!(term.damage.full);
-    term.reset_damage();
-
-    term.decaln();
-    assert!(term.damage.full);
-    term.reset_damage();
-
-    term.set_mode(NamedMode::Insert.into());
-    // Just setting `Insert` mode shouldn't mark terminal as damaged.
-    assert!(!term.damage.full);
-    term.reset_damage();
-
-    let color_index = 257;
-    term.set_color(color_index, Rgb::default());
-    assert!(term.damage.full);
-    term.reset_damage();
-
-    // Setting the same color once again shouldn't trigger full damage.
-    term.set_color(color_index, Rgb::default());
-    assert!(!term.damage.full);
-
-    term.reset_color(color_index);
-    assert!(term.damage.full);
-    term.reset_damage();
-
-    // We shouldn't trigger fully damage when cursor gets update.
-    term.set_color(NamedColor::Cursor as usize, Rgb::default());
-    assert!(!term.damage.full);
-
-    // However requesting terminal damage should mark terminal as fully damaged in `Insert`
-    // mode.
-    let _ = term.damage();
-    assert!(term.damage.full);
-    term.reset_damage();
-
-    term.unset_mode(NamedMode::Insert.into());
-    assert!(term.damage.full);
-    term.reset_damage();
-
-    // Keep this as a last check, so we don't have to deal with restoring from alt-screen.
-    term.swap_alt();
-    assert!(term.damage.full);
-    term.reset_damage();
-
-    let size = TermSize::new(10, 10);
-    term.resize(size);
-    assert!(term.damage.full);
-}
-
-#[test]
 fn window_title() {
     let size = TermSize::new(7, 17);
     let mut term = Term::new(Config::default(), &size, VoidListener);
@@ -1542,26 +997,6 @@ fn wide_character_delete_and_erase_leave_no_orphan_halves() {
     check(&term);
 }
 
-/// 测试辅助：收集一次 Partial damage 的行区间，并校验边界总在合法列范围内。
-fn collect_partial_damage(term: &mut Term<VoidListener>) -> Vec<LineDamageBounds> {
-    let columns = term.columns();
-    let lines: Vec<LineDamageBounds> = match term.damage() {
-        TermDamage::Full => panic!("期望 Partial damage"),
-        TermDamage::Partial(iter) => iter.collect(),
-    };
-    for bounds in &lines {
-        assert!(bounds.left <= bounds.right, "{bounds:?}");
-        assert!(bounds.right < columns, "{bounds:?}");
-    }
-    lines
-}
-
-fn damage_covers(bounds: &[LineDamageBounds], line: usize, column: usize) -> bool {
-    bounds
-        .iter()
-        .any(|b| b.line == line && b.left <= column && column <= b.right)
-}
-
 #[test]
 fn scroll_region_never_collapses_for_out_of_range_parameters() {
     for top in [0usize, 1, 2, 4, 5, 6, 65535] {
@@ -1706,49 +1141,6 @@ fn saved_cursor_and_alternate_screen_keep_charsets_isolated() {
     parser.advance(&mut term, b"\x1b[?1049l");
     parser.advance(&mut term, b"a");
     assert_eq!(term.grid()[Line(0)][Column(0)].c, 'a');
-}
-
-#[test]
-fn partial_damage_covers_zero_width_and_wide_cleanup() {
-    // Zero-width character mutates the previous cell without moving the cursor.
-    let size = TermSize::new(10, 2);
-    let mut term = Term::new(Config::default(), &size, VoidListener);
-    term.input('a');
-    let _ = term.damage();
-    term.reset_damage();
-    term.input('\u{0301}');
-    let bounds = collect_partial_damage(&mut term);
-    assert!(damage_covers(&bounds, 0, 0), "{bounds:?}");
-    term.reset_damage();
-
-    // Overwriting the spacer clears its leading wide cell too.
-    let size = TermSize::new(10, 2);
-    let mut term = Term::new(Config::default(), &size, VoidListener);
-    term.input('汉');
-    term.goto(0, 1);
-    let _ = term.damage();
-    term.reset_damage();
-    term.input('x');
-    let bounds = collect_partial_damage(&mut term);
-    assert!(damage_covers(&bounds, 0, 0), "{bounds:?}");
-    assert!(damage_covers(&bounds, 0, 1), "{bounds:?}");
-    term.reset_damage();
-
-    // erase_chars reaching the row edge must keep bounds inside the grid.
-    let size = TermSize::new(5, 2);
-    let mut term = Term::new(Config::default(), &size, VoidListener);
-    let _ = term.damage();
-    term.reset_damage();
-    term.erase_chars(10);
-    let bounds = collect_partial_damage(&mut term);
-    assert!(damage_covers(&bounds, 0, 4), "{bounds:?}");
-
-    // Public raw grid access invalidates conservatively.
-    let mut term = Term::new(Config::default(), &size, VoidListener);
-    let _ = term.damage();
-    term.reset_damage();
-    term.grid_mut()[Line(0)][Column(0)].c = 'Z';
-    assert!(matches!(term.damage(), TermDamage::Full));
 }
 
 #[test]
