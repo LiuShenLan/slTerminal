@@ -310,7 +310,7 @@ pub(super) fn save_view_state_in(
         .query_row(
             "SELECT dto_version, state_json, revision, scope FROM view_states WHERE view_key = ?1",
             [&key_json],
-            |row| Ok(decode_existing_record(row)),
+            |row| Ok(decode_record(row)),
         )
         .optional()?
         .transpose()?;
@@ -451,17 +451,6 @@ fn view_state_in(
 #[derive(Deserialize)]
 struct ViewStateEnvelope {
     version: u64,
-}
-
-fn decode_existing_record(
-    row: &Row<'_>,
-) -> Result<(i64, String, i64, String), ViewStateStoreError> {
-    Ok((
-        required(row, 0)?,
-        required(row, 1)?,
-        required(row, 2)?,
-        required(row, 3)?,
-    ))
 }
 
 fn decode_record(row: &Row<'_>) -> Result<(i64, String, i64, String), ViewStateStoreError> {

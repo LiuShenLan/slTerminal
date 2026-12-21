@@ -256,7 +256,27 @@ pub(crate) struct WorkspaceWriterClient {
     final_project_snapshot: SyncSender<ProjectSnapshot>,
 }
 
+fn writer_queue_error<T>(error: TrySendError<T>) -> WorkspaceWriterError {
+    match error {
+        TrySendError::Full(_) => WorkspaceWriterError::QueueFull,
+        TrySendError::Disconnected(_) => WorkspaceWriterError::Stopped,
+    }
+}
+
 impl WorkspaceWriterClient {
+    fn send_command(&self, command: Command) -> Result<(), WorkspaceWriterError> {
+        self.commands.try_send(command).map_err(writer_queue_error)
+    }
+
+    fn request<T>(
+        &self,
+        build: impl FnOnce(SyncSender<T>) -> Command,
+    ) -> Result<Receiver<T>, WorkspaceWriterError> {
+        let (response, result) = mpsc::sync_channel(1);
+        self.send_command(build(response))?;
+        Ok(result)
+    }
+
     /// 启动后非阻塞请求唯一写线程推进可安全关闭事实。
     pub(crate) fn advance_startup_close_facts(
         &self,
@@ -265,14 +285,7 @@ impl WorkspaceWriterClient {
         Receiver<Result<StartupCloseAdvanceOutcome, StartupCloseAdvanceError>>,
         WorkspaceWriterError,
     > {
-        let (response, result) = mpsc::sync_channel(1);
-        self.commands
-            .try_send(Command::AdvanceStartupCloseFacts { registry, response })
-            .map_err(|error| match error {
-                TrySendError::Full(_) => WorkspaceWriterError::QueueFull,
-                TrySendError::Disconnected(_) => WorkspaceWriterError::Stopped,
-            })?;
-        Ok(result)
+        self.request(|response| Command::AdvanceStartupCloseFacts { registry, response })
     }
 
     /// 非阻塞提交最新 ViewState；调用方保留自己的内存状态，队列满时可稍后重试。
@@ -282,26 +295,14 @@ impl WorkspaceWriterClient {
         state: &ViewState,
     ) -> Result<(), WorkspaceWriterError> {
         let command = view_state_command(key, state)?;
-        self.commands
-            .try_send(command)
-            .map_err(|error| match error {
-                TrySendError::Full(_) => WorkspaceWriterError::QueueFull,
-                TrySendError::Disconnected(_) => WorkspaceWriterError::Stopped,
-            })
+        self.send_command(command)
     }
 
     /// 强制退出准备：归档成功后才清理未完成关闭事实。
     pub(crate) fn prepare_force_exit(
         &self,
     ) -> Result<Receiver<Result<ForceExitOutcome, AbandonError>>, WorkspaceWriterError> {
-        let (response, result) = mpsc::sync_channel(1);
-        self.commands
-            .try_send(Command::PrepareForceExit { response })
-            .map_err(|error| match error {
-                TrySendError::Full(_) => WorkspaceWriterError::QueueFull,
-                TrySendError::Disconnected(_) => WorkspaceWriterError::Stopped,
-            })?;
-        Ok(result)
+        self.request(|response| Command::PrepareForceExit { response })
     }
 
     /// 删除一条损坏的侧栏状态；回执对应真实删除结果，供设置区结算。
@@ -309,15 +310,8 @@ impl WorkspaceWriterClient {
         &self,
         id: SideViewId,
     ) -> Result<Receiver<Result<bool, ViewStateStoreError>>, WorkspaceWriterError> {
-        let (response, result) = mpsc::sync_channel(1);
         let key = ViewKey::SideView { side_view_id: id };
-        self.commands
-            .try_send(Command::DeleteSideViewState { key, response })
-            .map_err(|error| match error {
-                TrySendError::Full(_) => WorkspaceWriterError::QueueFull,
-                TrySendError::Disconnected(_) => WorkspaceWriterError::Stopped,
-            })?;
-        Ok(result)
+        self.request(|response| Command::DeleteSideViewState { key, response })
     }
 
     /// 非阻塞提交最新项目聚合快照；同一时刻只保留一个待写版本。
@@ -325,14 +319,9 @@ impl WorkspaceWriterClient {
         &self,
         snapshot: &ProjectSnapshot,
     ) -> Result<(), WorkspaceWriterError> {
-        self.commands
-            .try_send(Command::SaveProjectSnapshot {
-                snapshot: Box::new(snapshot.clone()),
-            })
-            .map_err(|error| match error {
-                TrySendError::Full(_) => WorkspaceWriterError::QueueFull,
-                TrySendError::Disconnected(_) => WorkspaceWriterError::Stopped,
-            })
+        self.send_command(Command::SaveProjectSnapshot {
+            snapshot: Box::new(snapshot.clone()),
+        })
     }
 
     /// 非阻塞请求立即提交项目快照；事务结果经容量 1 回执返回。
@@ -343,17 +332,10 @@ impl WorkspaceWriterClient {
         &self,
         snapshot: &ProjectSnapshot,
     ) -> Result<Receiver<Result<(), ProjectStoreError>>, WorkspaceWriterError> {
-        let (response, result) = mpsc::sync_channel(1);
-        self.commands
-            .try_send(Command::CommitProjectSnapshot {
-                snapshot: Box::new(snapshot.clone()),
-                response,
-            })
-            .map_err(|error| match error {
-                TrySendError::Full(_) => WorkspaceWriterError::QueueFull,
-                TrySendError::Disconnected(_) => WorkspaceWriterError::Stopped,
-            })?;
-        Ok(result)
+        self.request(|response| Command::CommitProjectSnapshot {
+            snapshot: Box::new(snapshot.clone()),
+            response,
+        })
     }
 
     /// 非阻塞提交项目快照与关闭意图的原子组合事务，实际结果只经独立回执返回。
@@ -363,18 +345,11 @@ impl WorkspaceWriterClient {
         registration: &PersistedCloseIntent,
     ) -> Result<Receiver<Result<PersistedCloseIntent, CloseCommitError>>, WorkspaceWriterError>
     {
-        let (response, result) = mpsc::sync_channel(1);
-        self.commands
-            .try_send(Command::CommitCloseIntent {
-                snapshot: Box::new(snapshot.clone()),
-                registration: Box::new(registration.clone()),
-                response,
-            })
-            .map_err(|error| match error {
-                TrySendError::Full(_) => WorkspaceWriterError::QueueFull,
-                TrySendError::Disconnected(_) => WorkspaceWriterError::Stopped,
-            })?;
-        Ok(result)
+        self.request(|response| Command::CommitCloseIntent {
+            snapshot: Box::new(snapshot.clone()),
+            registration: Box::new(registration.clone()),
+            response,
+        })
     }
 
     /// 非阻塞提交项目关闭初始事务，实际结果只经独立回执返回。
@@ -384,18 +359,11 @@ impl WorkspaceWriterClient {
         registration: &PersistedCloseIntent,
     ) -> Result<Receiver<Result<PersistedCloseIntent, CloseCommitError>>, WorkspaceWriterError>
     {
-        let (response, result) = mpsc::sync_channel(1);
-        self.commands
-            .try_send(Command::CommitProjectCloseIntent {
-                snapshot: Box::new(snapshot.clone()),
-                registration: Box::new(registration.clone()),
-                response,
-            })
-            .map_err(|error| match error {
-                TrySendError::Full(_) => WorkspaceWriterError::QueueFull,
-                TrySendError::Disconnected(_) => WorkspaceWriterError::Stopped,
-            })?;
-        Ok(result)
+        self.request(|response| Command::CommitProjectCloseIntent {
+            snapshot: Box::new(snapshot.clone()),
+            registration: Box::new(registration.clone()),
+            response,
+        })
     }
 
     /// 非阻塞清理项目关闭事实；ViewState schema 注册表随命令移交唯一写线程。
@@ -405,18 +373,11 @@ impl WorkspaceWriterClient {
         registry: Arc<ViewStateRegistry>,
     ) -> Result<Receiver<Result<PersistedCloseIntent, ProjectCleanupError>>, WorkspaceWriterError>
     {
-        let (response, result) = mpsc::sync_channel(1);
-        self.commands
-            .try_send(Command::CleanupProjectClose {
-                current: Box::new(current.clone()),
-                registry,
-                response,
-            })
-            .map_err(|error| match error {
-                TrySendError::Full(_) => WorkspaceWriterError::QueueFull,
-                TrySendError::Disconnected(_) => WorkspaceWriterError::Stopped,
-            })?;
-        Ok(result)
+        self.request(|response| Command::CleanupProjectClose {
+            current: Box::new(current.clone()),
+            registry,
+            response,
+        })
     }
 
     /// 非阻塞推进关闭头状态；旧状态、指纹与当前世代由唯一写线程复核。
@@ -425,18 +386,11 @@ impl WorkspaceWriterClient {
         current: &PersistedCloseIntent,
         next: CloseCommitStatus,
     ) -> Result<Receiver<Result<PersistedCloseIntent, CloseStoreError>>, WorkspaceWriterError> {
-        let (response, result) = mpsc::sync_channel(1);
-        self.commands
-            .try_send(Command::AdvanceCloseIntent {
-                current: Box::new(current.clone()),
-                next,
-                response,
-            })
-            .map_err(|error| match error {
-                TrySendError::Full(_) => WorkspaceWriterError::QueueFull,
-                TrySendError::Disconnected(_) => WorkspaceWriterError::Stopped,
-            })?;
-        Ok(result)
+        self.request(|response| Command::AdvanceCloseIntent {
+            current: Box::new(current.clone()),
+            next,
+            response,
+        })
     }
 
     /// 非阻塞登记 Journal；调用方只能在后台等待独立回执。
@@ -444,17 +398,10 @@ impl WorkspaceWriterClient {
         &self,
         registration: JournalRegistration,
     ) -> Result<Receiver<Result<ManagedJournal, JournalError>>, WorkspaceWriterError> {
-        let (response, result) = mpsc::sync_channel(1);
-        self.commands
-            .try_send(Command::RegisterJournal {
-                registration: Box::new(registration),
-                response,
-            })
-            .map_err(|error| match error {
-                TrySendError::Full(_) => WorkspaceWriterError::QueueFull,
-                TrySendError::Disconnected(_) => WorkspaceWriterError::Stopped,
-            })?;
-        Ok(result)
+        self.request(|response| Command::RegisterJournal {
+            registration: Box::new(registration),
+            response,
+        })
     }
 
     /// 非阻塞推进 Journal 状态；状态机与世代校验仍由唯一写线程执行。
@@ -464,19 +411,12 @@ impl WorkspaceWriterClient {
         next: JournalStatus,
         after: Option<[u8; 32]>,
     ) -> Result<Receiver<Result<ManagedJournal, JournalError>>, WorkspaceWriterError> {
-        let (response, result) = mpsc::sync_channel(1);
-        self.commands
-            .try_send(Command::TransitionJournal {
-                journal_id: journal_id.to_owned(),
-                next,
-                after,
-                response,
-            })
-            .map_err(|error| match error {
-                TrySendError::Full(_) => WorkspaceWriterError::QueueFull,
-                TrySendError::Disconnected(_) => WorkspaceWriterError::Stopped,
-            })?;
-        Ok(result)
+        self.request(|response| Command::TransitionJournal {
+            journal_id: journal_id.to_owned(),
+            next,
+            after,
+            response,
+        })
     }
 
     /// 非阻塞记录步骤 outcome；调用方只能在后台等待独立回执。
@@ -486,19 +426,12 @@ impl WorkspaceWriterClient {
         step_key: &str,
         after: [u8; 32],
     ) -> Result<Receiver<Result<JournalStep, JournalError>>, WorkspaceWriterError> {
-        let (response, result) = mpsc::sync_channel(1);
-        self.commands
-            .try_send(Command::RecordJournalStep {
-                journal_id: journal_id.to_owned(),
-                step_key: step_key.to_owned(),
-                after,
-                response,
-            })
-            .map_err(|error| match error {
-                TrySendError::Full(_) => WorkspaceWriterError::QueueFull,
-                TrySendError::Disconnected(_) => WorkspaceWriterError::Stopped,
-            })?;
-        Ok(result)
+        self.request(|response| Command::RecordJournalStep {
+            journal_id: journal_id.to_owned(),
+            step_key: step_key.to_owned(),
+            after,
+            response,
+        })
     }
 
     /// 非阻塞提交最新侧栏组织状态；同一时刻只保留一个待写版本。
@@ -506,14 +439,9 @@ impl WorkspaceWriterClient {
         &self,
         state: &SidebarState,
     ) -> Result<(), WorkspaceWriterError> {
-        self.commands
-            .try_send(Command::SaveSidebarState {
-                state: Box::new(state.clone()),
-            })
-            .map_err(|error| match error {
-                TrySendError::Full(_) => WorkspaceWriterError::QueueFull,
-                TrySendError::Disconnected(_) => WorkspaceWriterError::Stopped,
-            })
+        self.send_command(Command::SaveSidebarState {
+            state: Box::new(state.clone()),
+        })
     }
 
     /// 非阻塞提交最新窗口几何；同一机器只保留一个待写版本。
@@ -522,15 +450,10 @@ impl WorkspaceWriterClient {
         machine_key: &str,
         geometry: &WindowGeometry,
     ) -> Result<(), WorkspaceWriterError> {
-        self.commands
-            .try_send(Command::SaveWindowGeometry {
-                machine_key: machine_key.to_owned(),
-                geometry: Box::new(*geometry),
-            })
-            .map_err(|error| match error {
-                TrySendError::Full(_) => WorkspaceWriterError::QueueFull,
-                TrySendError::Disconnected(_) => WorkspaceWriterError::Stopped,
-            })
+        self.send_command(Command::SaveWindowGeometry {
+            machine_key: machine_key.to_owned(),
+            geometry: Box::new(*geometry),
+        })
     }
 
     /// 非阻塞移交项目快照最终状态；只由 AppRoot 在退出时调用。
@@ -540,10 +463,7 @@ impl WorkspaceWriterClient {
     ) -> Result<(), WorkspaceWriterError> {
         self.final_project_snapshot
             .try_send(snapshot.clone())
-            .map_err(|error| match error {
-                TrySendError::Full(_) => WorkspaceWriterError::QueueFull,
-                TrySendError::Disconnected(_) => WorkspaceWriterError::Stopped,
-            })
+            .map_err(writer_queue_error)
     }
 
     /// 非阻塞请求工作区备份收集；调用方只能在后台等待独立回执。
@@ -551,31 +471,17 @@ impl WorkspaceWriterClient {
         &self,
         machine_key: &str,
     ) -> Result<Receiver<Result<WorkspaceBackupParts, String>>, WorkspaceWriterError> {
-        let (response, result) = mpsc::sync_channel(1);
-        self.commands
-            .try_send(Command::CollectWorkspaceParts {
-                machine_key: machine_key.to_owned(),
-                response,
-            })
-            .map_err(|error| match error {
-                TrySendError::Full(_) => WorkspaceWriterError::QueueFull,
-                TrySendError::Disconnected(_) => WorkspaceWriterError::Stopped,
-            })?;
-        Ok(result)
+        self.request(|response| Command::CollectWorkspaceParts {
+            machine_key: machine_key.to_owned(),
+            response,
+        })
     }
 
     /// 非阻塞列出可撤回恢复点；调用方只能在后台等待独立回执。
     pub(crate) fn list_recovery_points(
         &self,
     ) -> Result<Receiver<Result<Vec<String>, String>>, WorkspaceWriterError> {
-        let (response, result) = mpsc::sync_channel(1);
-        self.commands
-            .try_send(Command::ListRecoveryPoints { response })
-            .map_err(|error| match error {
-                TrySendError::Full(_) => WorkspaceWriterError::QueueFull,
-                TrySendError::Disconnected(_) => WorkspaceWriterError::Stopped,
-            })?;
-        Ok(result)
+        self.request(|response| Command::ListRecoveryPoints { response })
     }
 
     /// 非阻塞登记撤回请求；调用方只能在后台等待独立回执。
@@ -586,17 +492,10 @@ impl WorkspaceWriterClient {
         Receiver<Result<crate::persistence::maintenance_request::MaintenanceRequest, String>>,
         WorkspaceWriterError,
     > {
-        let (response, result) = mpsc::sync_channel(1);
-        self.commands
-            .try_send(Command::StageBackupUndo {
-                point_id: point_id.to_owned(),
-                response,
-            })
-            .map_err(|error| match error {
-                TrySendError::Full(_) => WorkspaceWriterError::QueueFull,
-                TrySendError::Disconnected(_) => WorkspaceWriterError::Stopped,
-            })?;
-        Ok(result)
+        self.request(|response| Command::StageBackupUndo {
+            point_id: point_id.to_owned(),
+            response,
+        })
     }
 
     /// 非阻塞撤销尚未应用的暂存恢复；调用方在后台等待回执。
@@ -604,17 +503,10 @@ impl WorkspaceWriterClient {
         &self,
         request_id: &str,
     ) -> Result<Receiver<Result<(), String>>, WorkspaceWriterError> {
-        let (response, result) = mpsc::sync_channel(1);
-        self.commands
-            .try_send(Command::DiscardPreparedMaintenanceRequest {
-                request_id: request_id.to_owned(),
-                response,
-            })
-            .map_err(|error| match error {
-                TrySendError::Full(_) => WorkspaceWriterError::QueueFull,
-                TrySendError::Disconnected(_) => WorkspaceWriterError::Stopped,
-            })?;
-        Ok(result)
+        self.request(|response| Command::DiscardPreparedMaintenanceRequest {
+            request_id: request_id.to_owned(),
+            response,
+        })
     }
 
     /// 非阻塞登记备份恢复维护请求；调用方只能在后台等待独立回执。
@@ -626,30 +518,16 @@ impl WorkspaceWriterClient {
         Receiver<Result<crate::persistence::maintenance_request::MaintenanceRequest, String>>,
         WorkspaceWriterError,
     > {
-        let (response, result) = mpsc::sync_channel(1);
-        self.commands
-            .try_send(Command::StageBackupRestore {
-                archive: Box::new(archive.clone()),
-                selection,
-                response,
-            })
-            .map_err(|error| match error {
-                TrySendError::Full(_) => WorkspaceWriterError::QueueFull,
-                TrySendError::Disconnected(_) => WorkspaceWriterError::Stopped,
-            })?;
-        Ok(result)
+        self.request(|response| Command::StageBackupRestore {
+            archive: Box::new(archive.clone()),
+            selection,
+            response,
+        })
     }
 
     /// 非阻塞请求一次实际冲刷；结果由后台线程等待，失败可重试。
     pub(crate) fn flush(&self) -> Result<Receiver<WorkspaceFlushReport>, WorkspaceWriterError> {
-        let (response, result) = mpsc::sync_channel(1);
-        self.commands
-            .try_send(Command::Flush { response })
-            .map_err(|error| match error {
-                TrySendError::Full(_) => WorkspaceWriterError::QueueFull,
-                TrySendError::Disconnected(_) => WorkspaceWriterError::Stopped,
-            })?;
-        Ok(result)
+        self.request(|response| Command::Flush { response })
     }
 
     /// 非阻塞移交侧栏最终组织状态；只由持久化 owner 在退出时调用。
@@ -659,10 +537,7 @@ impl WorkspaceWriterClient {
     ) -> Result<(), WorkspaceWriterError> {
         self.final_sidebar_state
             .try_send(state.clone())
-            .map_err(|error| match error {
-                TrySendError::Full(_) => WorkspaceWriterError::QueueFull,
-                TrySendError::Disconnected(_) => WorkspaceWriterError::Stopped,
-            })
+            .map_err(writer_queue_error)
     }
 
     /// 非阻塞移交退出终态；正常命令队列满不丢弃这份最后恢复事实。
@@ -675,10 +550,7 @@ impl WorkspaceWriterClient {
         let _ = view_state_command(key, state)?;
         self.final_states
             .try_send((key.clone(), state.clone()))
-            .map_err(|error| match error {
-                TrySendError::Full(_) => WorkspaceWriterError::QueueFull,
-                TrySendError::Disconnected(_) => WorkspaceWriterError::Stopped,
-            })
+            .map_err(writer_queue_error)
     }
 }
 
@@ -829,15 +701,18 @@ impl WorkspaceWriter {
         self.finish()
     }
 
-    /// 强制退出：不冲刷待写状态，也不提交正常退出事实，只回收写线程。
-    pub(crate) fn shutdown_discard(mut self) -> Result<(), WorkspaceWriterError> {
+    /// 发送停止命令并等待写线程回执与 join；结果经同一停止通道上抛。
+    fn send_stop_command<T>(
+        &mut self,
+        build: impl FnOnce(SyncSender<Result<T, WorkspaceWriterError>>) -> Command,
+    ) -> Result<T, WorkspaceWriterError> {
         let Some(worker) = self.worker.take() else {
             return Err(WorkspaceWriterError::Stopped);
         };
         let (response, result) = mpsc::sync_channel(1);
         let outcome = self
             .commands
-            .send(Command::ShutdownDiscard { response })
+            .send(build(response))
             .map_err(|_| WorkspaceWriterError::Stopped)
             .and_then(|()| result.recv().map_err(|_| WorkspaceWriterError::Stopped))
             .and_then(std::convert::identity);
@@ -845,18 +720,13 @@ impl WorkspaceWriter {
         outcome
     }
 
+    /// 强制退出：不冲刷待写状态，也不提交正常退出事实，只回收写线程。
+    pub(crate) fn shutdown_discard(mut self) -> Result<(), WorkspaceWriterError> {
+        self.send_stop_command(|response| Command::ShutdownDiscard { response })
+    }
+
     fn finish(&mut self) -> Result<WorkspaceFlushReport, WorkspaceWriterError> {
-        let Some(worker) = self.worker.take() else {
-            return Err(WorkspaceWriterError::Stopped);
-        };
-        let (response, result) = mpsc::sync_channel(1);
-        let report = self
-            .commands
-            .send(Command::Shutdown { response })
-            .map_err(|_| WorkspaceWriterError::Stopped)
-            .and_then(|()| result.recv().map_err(|_| WorkspaceWriterError::Stopped))
-            .and_then(std::convert::identity);
-        let _ = worker.join();
+        let report = self.send_stop_command(|response| Command::Shutdown { response });
         #[cfg(test)]
         if let Some(probe) = self.join_completion_probe.take() {
             // 测试回执只在真实 JoinHandle::join 返回后发出。

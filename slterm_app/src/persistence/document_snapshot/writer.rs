@@ -88,6 +88,14 @@ enum PendingSnapshot {
     },
 }
 
+impl PendingSnapshot {
+    fn clear_due(&mut self) {
+        match self {
+            Self::Write { due, .. } | Self::Delete { due, .. } => *due = None,
+        }
+    }
+}
+
 struct QueueState {
     inbox: BTreeMap<DocumentId, InboxEntry>,
     controls: VecDeque<SnapshotControl>,
@@ -106,6 +114,14 @@ fn lock_state(queue: &SharedQueue) -> MutexGuard<'_, QueueState> {
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
+fn lock_running(queue: &SharedQueue) -> Result<MutexGuard<'_, QueueState>, SnapshotWriterError> {
+    let state = lock_state(queue);
+    if state.stopped {
+        return Err(SnapshotWriterError::Stopped);
+    }
+    Ok(state)
+}
+
 #[derive(Clone)]
 pub(crate) struct DocumentSnapshotClient {
     queue: Arc<SharedQueue>,
@@ -121,10 +137,7 @@ impl DocumentSnapshotClient {
         snapshot: &DocumentSnapshot,
         protected: &BTreeSet<DocumentId>,
     ) -> Result<(), SnapshotWriterError> {
-        let mut state = lock_state(&self.queue);
-        if state.stopped {
-            return Err(SnapshotWriterError::Stopped);
-        }
+        let mut state = lock_running(&self.queue)?;
         state.inbox.insert(
             snapshot.document_id(),
             InboxEntry::Write {
@@ -139,10 +152,7 @@ impl DocumentSnapshotClient {
 
     /// 保存完成或撤销清脏转删除；新脏状态会取消尚未执行的删除。
     pub(crate) fn reconcile(&self, session: &DocumentSession) -> Result<(), SnapshotWriterError> {
-        let mut state = lock_state(&self.queue);
-        if state.stopped {
-            return Err(SnapshotWriterError::Stopped);
-        }
+        let mut state = lock_running(&self.queue)?;
         let id = session.id();
         if session.is_dirty() {
             let superseded = matches!(
@@ -170,10 +180,7 @@ impl DocumentSnapshotClient {
         id: DocumentId,
         close: &PersistedCloseIntent,
     ) -> Result<(), SnapshotWriterError> {
-        let mut state = lock_state(&self.queue);
-        if state.stopped {
-            return Err(SnapshotWriterError::Stopped);
-        }
+        let mut state = lock_running(&self.queue)?;
         state.inbox.insert(
             id,
             InboxEntry::Delete {
@@ -187,10 +194,7 @@ impl DocumentSnapshotClient {
 
     /// 返回独立容量 1 回执；等待回执只能发生在后台执行体。
     pub(crate) fn flush(&self) -> Result<Receiver<SnapshotFlushReport>, SnapshotWriterError> {
-        let mut state = lock_state(&self.queue);
-        if state.stopped {
-            return Err(SnapshotWriterError::Stopped);
-        }
+        let mut state = lock_running(&self.queue)?;
         if state.controls.len() >= COMMAND_CAPACITY {
             return Err(SnapshotWriterError::QueueFull);
         }
@@ -204,10 +208,7 @@ impl DocumentSnapshotClient {
         &self,
         force: bool,
     ) -> Result<Receiver<SnapshotFlushReport>, SnapshotWriterError> {
-        let mut state = lock_state(&self.queue);
-        if state.stopped {
-            return Err(SnapshotWriterError::Stopped);
-        }
+        let mut state = lock_running(&self.queue)?;
         let (response, result) = mpsc::sync_channel(1);
         state
             .controls
@@ -488,10 +489,7 @@ fn flush_due(
         match execute_pending(id, entry, store) {
             Ok(()) => {}
             Err((mut entry, error)) => {
-                match &mut entry {
-                    PendingSnapshot::Write { due, .. } => *due = None,
-                    PendingSnapshot::Delete { due, .. } => *due = None,
-                }
+                entry.clear_due();
                 pending.insert(id, entry);
                 report_failure(failures, failure_channel_full, id, error);
             }
@@ -529,10 +527,7 @@ fn flush_pending(
             Ok(()) if is_delete => report.deleted += 1,
             Ok(()) => report.written += 1,
             Err((mut entry, error)) => {
-                match &mut entry {
-                    PendingSnapshot::Write { due, .. } => *due = None,
-                    PendingSnapshot::Delete { due, .. } => *due = None,
-                }
+                entry.clear_due();
                 pending.insert(id, entry);
                 report.failures.push((id, error));
             }
