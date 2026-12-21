@@ -117,6 +117,16 @@ fn effect_for_stage(
     }
 }
 
+fn assert_stage_effect(
+    effect: CloseEffect<u32>,
+    stage: CloseStage,
+    intent: &CloseIntent<u32>,
+) -> CloseAttempt {
+    let attempt = effect_attempt(&effect);
+    assert_eq!(effect, effect_for_stage(stage, attempt, intent));
+    attempt
+}
+
 fn complete_current_attempt(
     coordinator: &mut CloseCoordinator<u32>,
     stage: CloseStage,
@@ -174,47 +184,31 @@ fn application_close_follows_global_sequence() {
     let collect_attempt = current(&coordinator);
     let intent = intent(&[CloseDecision::Save]);
 
-    let save = coordinator
-        .collected(collect_attempt, intent.clone())
-        .unwrap();
-    let save_attempt = effect_attempt(&save);
+    let save_attempt = assert_stage_effect(
+        coordinator
+            .collected(collect_attempt, intent.clone())
+            .unwrap(),
+        CloseStage::Save,
+        &intent,
+    );
     assert_eq!(save_attempt.stage(), CloseStage::Save);
     assert!(save_attempt.sequence() > collect_attempt.sequence());
-    assert_eq!(
-        save,
-        CloseEffect::Save {
-            attempt: save_attempt,
-            intent: intent.clone(),
-        }
-    );
     assert_eq!(coordinator.intent(), Some(&intent));
 
-    let commit = coordinator.save_succeeded(save_attempt).unwrap();
-    let commit_attempt = effect_attempt(&commit);
-    assert_eq!(
-        commit,
-        CloseEffect::CommitState {
-            attempt: commit_attempt,
-            intent: intent.clone(),
-        }
+    let commit_attempt = assert_stage_effect(
+        coordinator.save_succeeded(save_attempt).unwrap(),
+        CloseStage::CommitState,
+        &intent,
     );
-    let stop = coordinator.state_committed(commit_attempt).unwrap();
-    let stop_attempt = effect_attempt(&stop);
-    assert_eq!(
-        stop,
-        CloseEffect::StopPty {
-            attempt: stop_attempt,
-            intent: intent.clone(),
-        }
+    let stop_attempt = assert_stage_effect(
+        coordinator.state_committed(commit_attempt).unwrap(),
+        CloseStage::StopPty,
+        &intent,
     );
-    let cleanup = coordinator.pty_stopped(stop_attempt).unwrap();
-    let cleanup_attempt = effect_attempt(&cleanup);
-    assert_eq!(
-        cleanup,
-        CloseEffect::Cleanup {
-            attempt: cleanup_attempt,
-            intent,
-        }
+    let cleanup_attempt = assert_stage_effect(
+        coordinator.pty_stopped(stop_attempt).unwrap(),
+        CloseStage::Cleanup,
+        &intent,
     );
     let services = coordinator.recovery_cleaned(cleanup_attempt).unwrap();
     let services_attempt = effect_attempt(&services);
@@ -248,32 +242,20 @@ fn project_close_skips_save_and_global_shutdown() {
     });
     let intent = intent(&[CloseDecision::Discard, CloseDecision::NotRequired]);
 
-    let commit = collect_current(&mut coordinator, intent.clone());
-    let commit_attempt = effect_attempt(&commit);
-    assert_eq!(
-        commit,
-        CloseEffect::CommitState {
-            attempt: commit_attempt,
-            intent: intent.clone(),
-        }
+    let commit_attempt = assert_stage_effect(
+        collect_current(&mut coordinator, intent.clone()),
+        CloseStage::CommitState,
+        &intent,
     );
-    let stop = coordinator.state_committed(commit_attempt).unwrap();
-    let stop_attempt = effect_attempt(&stop);
-    assert_eq!(
-        stop,
-        CloseEffect::StopPty {
-            attempt: stop_attempt,
-            intent: intent.clone(),
-        }
+    let stop_attempt = assert_stage_effect(
+        coordinator.state_committed(commit_attempt).unwrap(),
+        CloseStage::StopPty,
+        &intent,
     );
-    let cleanup = coordinator.pty_stopped(stop_attempt).unwrap();
-    let cleanup_attempt = effect_attempt(&cleanup);
-    assert_eq!(
-        cleanup,
-        CloseEffect::Cleanup {
-            attempt: cleanup_attempt,
-            intent,
-        }
+    let cleanup_attempt = assert_stage_effect(
+        coordinator.pty_stopped(stop_attempt).unwrap(),
+        CloseStage::Cleanup,
+        &intent,
     );
     assert_eq!(
         coordinator.recovery_cleaned(cleanup_attempt),
@@ -291,9 +273,11 @@ fn mixed_close_decisions_still_require_save() {
         CloseDecision::Save,
     ]);
 
-    let effect = collect_current(&mut coordinator, intent.clone());
-    let attempt = effect_attempt(&effect);
-    assert_eq!(effect, CloseEffect::Save { attempt, intent });
+    assert_stage_effect(
+        collect_current(&mut coordinator, intent.clone()),
+        CloseStage::Save,
+        &intent,
+    );
 }
 
 #[test]
@@ -301,9 +285,11 @@ fn empty_close_intent_commits_without_save() {
     let mut coordinator = begin(CloseScope::ApplicationExit);
     let intent = intent(&[]);
 
-    let effect = collect_current(&mut coordinator, intent.clone());
-    let attempt = effect_attempt(&effect);
-    assert_eq!(effect, CloseEffect::CommitState { attempt, intent });
+    assert_stage_effect(
+        collect_current(&mut coordinator, intent.clone()),
+        CloseStage::CommitState,
+        &intent,
+    );
 }
 
 #[test]
@@ -313,41 +299,25 @@ fn panels_close_saves_without_global_shutdown() {
     });
     let intent = intent(&[CloseDecision::Save]);
 
-    let save = collect_current(&mut coordinator, intent.clone());
-    let save_attempt = effect_attempt(&save);
-    assert_eq!(
-        save,
-        CloseEffect::Save {
-            attempt: save_attempt,
-            intent: intent.clone(),
-        }
+    let save_attempt = assert_stage_effect(
+        collect_current(&mut coordinator, intent.clone()),
+        CloseStage::Save,
+        &intent,
     );
-    let commit = coordinator.save_succeeded(save_attempt).unwrap();
-    let commit_attempt = effect_attempt(&commit);
-    assert_eq!(
-        commit,
-        CloseEffect::CommitState {
-            attempt: commit_attempt,
-            intent: intent.clone(),
-        }
+    let commit_attempt = assert_stage_effect(
+        coordinator.save_succeeded(save_attempt).unwrap(),
+        CloseStage::CommitState,
+        &intent,
     );
-    let stop = coordinator.state_committed(commit_attempt).unwrap();
-    let stop_attempt = effect_attempt(&stop);
-    assert_eq!(
-        stop,
-        CloseEffect::StopPty {
-            attempt: stop_attempt,
-            intent: intent.clone(),
-        }
+    let stop_attempt = assert_stage_effect(
+        coordinator.state_committed(commit_attempt).unwrap(),
+        CloseStage::StopPty,
+        &intent,
     );
-    let cleanup = coordinator.pty_stopped(stop_attempt).unwrap();
-    let cleanup_attempt = effect_attempt(&cleanup);
-    assert_eq!(
-        cleanup,
-        CloseEffect::Cleanup {
-            attempt: cleanup_attempt,
-            intent,
-        }
+    let cleanup_attempt = assert_stage_effect(
+        coordinator.pty_stopped(stop_attempt).unwrap(),
+        CloseStage::Cleanup,
+        &intent,
     );
     assert_eq!(
         coordinator.recovery_cleaned(cleanup_attempt),
@@ -486,6 +456,10 @@ fn application_exit_coordinator_allows_abandon_after_final_commit_failure() {
     coordinator.fail(current(&coordinator)).unwrap();
 
     assert_eq!(
+        coordinator.abandon_warning(),
+        Some(CloseAbandonWarning::OldLayoutAndSnapshotsMayRecover)
+    );
+    assert_eq!(
         coordinator.abandon(),
         Ok(CloseEffect::Finish(CloseOutcome::Abandoned(
             CloseAbandonWarning::OldLayoutAndSnapshotsMayRecover,
@@ -496,17 +470,6 @@ fn application_exit_coordinator_allows_abandon_after_final_commit_failure() {
         Some(CloseOutcome::Abandoned(
             CloseAbandonWarning::OldLayoutAndSnapshotsMayRecover,
         ))
-    );
-}
-
-#[test]
-fn final_commit_failure_sets_old_state_abandon_warning() {
-    let mut coordinator = drive_to_clean_shutdown(CloseScope::ApplicationExit);
-    coordinator.fail(current(&coordinator)).unwrap();
-
-    assert_eq!(
-        coordinator.abandon_warning(),
-        Some(CloseAbandonWarning::OldLayoutAndSnapshotsMayRecover)
     );
 }
 

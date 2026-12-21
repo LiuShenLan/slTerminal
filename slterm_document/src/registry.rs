@@ -505,42 +505,71 @@ mod registry_tests {
         )
     }
 
+    fn open(
+        registry: &mut DocumentRegistry,
+        document: &str,
+        path: &str,
+        identity: Option<u128>,
+        text: &str,
+    ) -> Result<(DocumentId, DocumentOpenOutcome), DocumentRegistryError> {
+        registry.open(
+            id(document),
+            location(path, identity),
+            Rope::from_str(text),
+            state(),
+            Arc::default(),
+            DocumentMetadata::default(),
+        )
+    }
+
+    fn text(registry: &DocumentRegistry, document: &str) -> String {
+        registry
+            .session(id(document))
+            .unwrap()
+            .text()
+            .unwrap()
+            .to_string()
+    }
+
+    fn edit_transaction(document: &str, replacement: &str) -> crate::EditTransaction {
+        crate::EditTransaction {
+            expected_text: None,
+            document_id: id(document),
+            expected_text_revision: 0,
+            edits: vec![crate::TextEdit::new(0..1, replacement)],
+            origin: crate::EditOrigin::UserInput,
+            merge_policy: crate::MergePolicy::Disallowed,
+        }
+    }
+
+    fn edit_state(hex: &str) -> TextStateId {
+        TextStateId::from_str(&format!("018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0f2{hex}")).unwrap()
+    }
+
     #[test]
     fn registry_aliases_resolve_to_the_same_document_by_file_identity() {
         let mut registry = DocumentRegistry::new();
-        let first = registry
-            .open(
-                id(DOCUMENT_A),
-                location("D:/work/a/file.txt", Some(41)),
-                Rope::from_str("original"),
-                state(),
-                Arc::default(),
-                DocumentMetadata::default(),
-            )
-            .unwrap();
-        let alias = registry
-            .open(
-                id(DOCUMENT_B),
-                location("D:/work/b/alias.txt", Some(41)),
-                Rope::from_str("must-not-replace"),
-                state(),
-                Arc::default(),
-                DocumentMetadata::default(),
-            )
-            .unwrap();
+        let first = open(
+            &mut registry,
+            DOCUMENT_A,
+            "D:/work/a/file.txt",
+            Some(41),
+            "original",
+        )
+        .unwrap();
+        let alias = open(
+            &mut registry,
+            DOCUMENT_B,
+            "D:/work/b/alias.txt",
+            Some(41),
+            "must-not-replace",
+        )
+        .unwrap();
 
         assert_eq!(first, (id(DOCUMENT_A), DocumentOpenOutcome::Opened));
         assert_eq!(alias, (id(DOCUMENT_A), DocumentOpenOutcome::Existing));
         assert_eq!(registry.len(), 1);
-        assert_eq!(
-            registry
-                .session(id(DOCUMENT_A))
-                .unwrap()
-                .text()
-                .unwrap()
-                .to_string(),
-            "original"
-        );
+        assert_eq!(text(&registry, DOCUMENT_A), "original");
         assert_eq!(
             registry
                 .session(id(DOCUMENT_A))
@@ -554,27 +583,23 @@ mod registry_tests {
     #[test]
     fn registry_enriches_path_fallback_with_file_identity() {
         let mut registry = DocumentRegistry::new();
-        registry
-            .open(
-                id(DOCUMENT_A),
-                location("D:/work/file.txt", None),
-                Rope::from_str("fallback"),
-                state(),
-                Arc::default(),
-                DocumentMetadata::default(),
-            )
-            .unwrap();
+        open(
+            &mut registry,
+            DOCUMENT_A,
+            "D:/work/file.txt",
+            None,
+            "fallback",
+        )
+        .unwrap();
 
-        let existing = registry
-            .open(
-                id(DOCUMENT_B),
-                location("D:/work/file.txt", Some(99)),
-                Rope::from_str("ignored"),
-                state(),
-                Arc::default(),
-                DocumentMetadata::default(),
-            )
-            .unwrap();
+        let existing = open(
+            &mut registry,
+            DOCUMENT_B,
+            "D:/work/file.txt",
+            Some(99),
+            "ignored",
+        )
+        .unwrap();
 
         assert_eq!(existing, (id(DOCUMENT_A), DocumentOpenOutcome::Existing));
         assert_eq!(
@@ -587,73 +612,49 @@ mod registry_tests {
     #[test]
     fn replaced_path_identity_does_not_inherit_old_content() {
         let mut registry = DocumentRegistry::new();
-        registry
-            .open(
-                id(DOCUMENT_A),
-                location("D:/work/file.txt", Some(1)),
-                Rope::from_str("old"),
-                state(),
-                Arc::default(),
-                DocumentMetadata::default(),
-            )
-            .unwrap();
+        open(
+            &mut registry,
+            DOCUMENT_A,
+            "D:/work/file.txt",
+            Some(1),
+            "old",
+        )
+        .unwrap();
 
-        let replacement = registry
-            .open(
-                id(DOCUMENT_B),
-                location("D:/work/file.txt", Some(2)),
-                Rope::from_str("new"),
-                state(),
-                Arc::default(),
-                DocumentMetadata::default(),
-            )
-            .unwrap();
+        let replacement = open(
+            &mut registry,
+            DOCUMENT_B,
+            "D:/work/file.txt",
+            Some(2),
+            "new",
+        )
+        .unwrap();
 
         assert_eq!(replacement, (id(DOCUMENT_B), DocumentOpenOutcome::Opened));
         assert_eq!(registry.len(), 2);
-        assert_eq!(
-            registry
-                .session(id(DOCUMENT_A))
-                .unwrap()
-                .text()
-                .unwrap()
-                .to_string(),
-            "old"
-        );
-        assert_eq!(
-            registry
-                .session(id(DOCUMENT_B))
-                .unwrap()
-                .text()
-                .unwrap()
-                .to_string(),
-            "new"
-        );
+        assert_eq!(text(&registry, DOCUMENT_A), "old");
+        assert_eq!(text(&registry, DOCUMENT_B), "new");
     }
 
     #[test]
     fn removing_a_document_clears_every_identity_and_path_alias() {
         let mut registry = DocumentRegistry::new();
-        registry
-            .open(
-                id(DOCUMENT_A),
-                location("D:/work/a/file.txt", Some(41)),
-                Rope::from_str("original"),
-                state(),
-                Arc::default(),
-                DocumentMetadata::default(),
-            )
-            .unwrap();
-        registry
-            .open(
-                id(DOCUMENT_B),
-                location("D:/work/b/alias.txt", Some(41)),
-                Rope::from_str("ignored"),
-                state(),
-                Arc::default(),
-                DocumentMetadata::default(),
-            )
-            .unwrap();
+        open(
+            &mut registry,
+            DOCUMENT_A,
+            "D:/work/a/file.txt",
+            Some(41),
+            "original",
+        )
+        .unwrap();
+        open(
+            &mut registry,
+            DOCUMENT_B,
+            "D:/work/b/alias.txt",
+            Some(41),
+            "ignored",
+        )
+        .unwrap();
 
         assert!(registry.remove(id(DOCUMENT_A)).is_some());
 
@@ -695,16 +696,7 @@ mod registry_tests {
     #[test]
     fn line_ending_change_is_a_revertible_document_modification() {
         let mut registry = DocumentRegistry::new();
-        registry
-            .open(
-                id(DOCUMENT_A),
-                location("D:/work/a.txt", None),
-                Rope::from_str("a"),
-                state(),
-                Arc::default(),
-                DocumentMetadata::default(),
-            )
-            .unwrap();
+        open(&mut registry, DOCUMENT_A, "D:/work/a.txt", None, "a").unwrap();
         assert!(!registry.session(id(DOCUMENT_A)).unwrap().is_dirty());
 
         registry
@@ -733,36 +725,17 @@ mod registry_tests {
 
     #[test]
     fn manual_read_only_requires_clean_editable_text_and_blocks_edits() {
-        use crate::{
-            DocumentMetadataError, EditApplyOutcome, EditOrigin, EditTransaction, MergePolicy,
-            TextEdit,
-        };
+        use crate::{DocumentMetadataError, EditApplyOutcome};
 
         let mut registry = DocumentRegistry::new();
-        registry
-            .open(
-                id(DOCUMENT_A),
-                location("D:/work/a.txt", None),
-                Rope::from_str("abc"),
-                state(),
-                Arc::default(),
-                DocumentMetadata::default(),
-            )
-            .unwrap();
+        open(&mut registry, DOCUMENT_A, "D:/work/a.txt", None, "abc").unwrap();
         registry.set_manual_read_only(id(DOCUMENT_A), true).unwrap();
         let session = registry.session(id(DOCUMENT_A)).unwrap();
         assert!(session.is_read_only());
         assert!(session.is_manually_read_only());
         let blocked = registry.apply(
-            EditTransaction {
-                expected_text: None,
-                document_id: id(DOCUMENT_A),
-                expected_text_revision: 0,
-                edits: vec![TextEdit::new(0..1, "x")],
-                origin: EditOrigin::UserInput,
-                merge_policy: MergePolicy::Disallowed,
-            },
-            crate::TextStateId::from_str("018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0f2a").unwrap(),
+            edit_transaction(DOCUMENT_A, "x"),
+            edit_state("a"),
             std::time::Instant::now(),
         );
         assert!(blocked.is_err());
@@ -772,15 +745,8 @@ mod registry_tests {
         assert_eq!(
             registry
                 .apply(
-                    EditTransaction {
-                        expected_text: None,
-                        document_id: id(DOCUMENT_A),
-                        expected_text_revision: 0,
-                        edits: vec![TextEdit::new(0..1, "x")],
-                        origin: EditOrigin::UserInput,
-                        merge_policy: MergePolicy::Disallowed,
-                    },
-                    crate::TextStateId::from_str("018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0f2b").unwrap(),
+                    edit_transaction(DOCUMENT_A, "x"),
+                    edit_state("b"),
                     std::time::Instant::now(),
                 )
                 .unwrap(),
@@ -795,19 +761,10 @@ mod registry_tests {
 
     #[test]
     fn capability_read_only_blocks_edits_and_keeps_manual_state_separate() {
-        use crate::{EditApplyOutcome, EditOrigin, EditTransaction, MergePolicy, TextEdit};
+        use crate::EditApplyOutcome;
 
         let mut registry = DocumentRegistry::new();
-        registry
-            .open(
-                id(DOCUMENT_A),
-                location("D:/work/a.txt", None),
-                Rope::from_str("abc"),
-                state(),
-                Arc::default(),
-                DocumentMetadata::default(),
-            )
-            .unwrap();
+        open(&mut registry, DOCUMENT_A, "D:/work/a.txt", None, "abc").unwrap();
         registry
             .set_capability_read_only(id(DOCUMENT_A), true)
             .unwrap();
@@ -818,15 +775,8 @@ mod registry_tests {
         assert!(
             registry
                 .apply(
-                    EditTransaction {
-                        expected_text: None,
-                        document_id: id(DOCUMENT_A),
-                        expected_text_revision: 0,
-                        edits: vec![TextEdit::new(0..1, "x")],
-                        origin: EditOrigin::UserInput,
-                        merge_policy: MergePolicy::Disallowed,
-                    },
-                    crate::TextStateId::from_str("018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0f2a").unwrap(),
+                    edit_transaction(DOCUMENT_A, "x"),
+                    edit_state("a"),
                     std::time::Instant::now(),
                 )
                 .is_err()
@@ -837,15 +787,8 @@ mod registry_tests {
         assert_eq!(
             registry
                 .apply(
-                    EditTransaction {
-                        expected_text: None,
-                        document_id: id(DOCUMENT_A),
-                        expected_text_revision: 0,
-                        edits: vec![TextEdit::new(0..1, "x")],
-                        origin: EditOrigin::UserInput,
-                        merge_policy: MergePolicy::Disallowed,
-                    },
-                    crate::TextStateId::from_str("018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0f2b").unwrap(),
+                    edit_transaction(DOCUMENT_A, "x"),
+                    edit_state("b"),
                     std::time::Instant::now(),
                 )
                 .unwrap(),
@@ -856,39 +799,15 @@ mod registry_tests {
     #[test]
     fn duplicate_document_id_cannot_rebind_another_file() {
         let mut registry = DocumentRegistry::new();
-        registry
-            .open(
-                id(DOCUMENT_A),
-                location("D:/work/a.txt", Some(1)),
-                Rope::from_str("a"),
-                state(),
-                Arc::default(),
-                DocumentMetadata::default(),
-            )
-            .unwrap();
+        open(&mut registry, DOCUMENT_A, "D:/work/a.txt", Some(1), "a").unwrap();
 
-        let result = registry.open(
-            id(DOCUMENT_A),
-            location("D:/work/b.txt", Some(2)),
-            Rope::from_str("b"),
-            state(),
-            Arc::default(),
-            DocumentMetadata::default(),
-        );
+        let result = open(&mut registry, DOCUMENT_A, "D:/work/b.txt", Some(2), "b");
 
         assert_eq!(
             result,
             Err(DocumentRegistryError::DocumentIdConflict(id(DOCUMENT_A)))
         );
         assert_eq!(registry.len(), 1);
-        assert_eq!(
-            registry
-                .session(id(DOCUMENT_A))
-                .unwrap()
-                .text()
-                .unwrap()
-                .to_string(),
-            "a"
-        );
+        assert_eq!(text(&registry, DOCUMENT_A), "a");
     }
 }

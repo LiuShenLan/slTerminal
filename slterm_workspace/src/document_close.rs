@@ -307,6 +307,28 @@ mod tests {
         .unwrap()
     }
 
+    fn collect(
+        snapshot: &ProjectSnapshot,
+        registry: &DocumentRegistry,
+        closing: &[ViewKey],
+        decisions: &[(DocumentId, CloseDecision)],
+    ) -> Result<Vec<crate::CloseObject<CloseTarget>>, super::DocumentCloseError> {
+        let decisions = decisions.iter().copied().collect::<BTreeMap<_, _>>();
+        collect_document_close(snapshot, registry, closing, &decisions)
+    }
+
+    fn scoped_intent(target: CloseTarget, seed: u8) -> CloseIntent<CloseTarget> {
+        CloseIntent::new(
+            vec![crate::CloseObject {
+                id: target,
+                generation: 0,
+                decision: CloseDecision::NotRequired,
+            }],
+            [seed; 32],
+        )
+        .unwrap()
+    }
+
     fn documents(dirty: bool) -> DocumentRegistry {
         let (id, _, _) = ids();
         let mut registry = DocumentRegistry::new();
@@ -344,11 +366,11 @@ mod tests {
     fn placeholder_documents_without_sessions_close_with_layout() {
         let snapshot = snapshot();
         let (editor, markdown) = views();
-        let objects = collect_document_close(
+        let objects = collect(
             &snapshot,
             &DocumentRegistry::new(),
             &[editor, markdown],
-            &BTreeMap::new(),
+            &[],
         )
         .unwrap();
         assert!(objects.is_empty(), "占位文档不得进入关闭对象");
@@ -361,22 +383,16 @@ mod tests {
         let registry = documents(true);
         let (id, _, _) = ids();
 
-        let partial = collect_document_close(
-            &snapshot,
-            &registry,
-            std::slice::from_ref(&editor),
-            &BTreeMap::new(),
-        )
-        .unwrap();
+        let partial = collect(&snapshot, &registry, std::slice::from_ref(&editor), &[]).unwrap();
         assert_eq!(partial.len(), 1);
         assert_eq!(partial[0].id, CloseTarget::Document(id));
         assert_eq!(partial[0].decision, CloseDecision::NotRequired);
 
-        let all = collect_document_close(
+        let all = collect(
             &snapshot,
             &registry,
             &[editor, markdown],
-            &BTreeMap::from([(id, CloseDecision::Save)]),
+            &[(id, CloseDecision::Save)],
         )
         .unwrap();
         assert_eq!(all.len(), 1);
@@ -384,8 +400,7 @@ mod tests {
 
         let clean = documents(false);
         let (editor, markdown) = views();
-        let all = collect_document_close(&snapshot, &clean, &[editor, markdown], &BTreeMap::new())
-            .unwrap();
+        let all = collect(&snapshot, &clean, &[editor, markdown], &[]).unwrap();
         assert_eq!(all[0].decision, CloseDecision::NotRequired);
     }
 
@@ -397,11 +412,11 @@ mod tests {
         let (editor, _) = views();
 
         assert!(
-            collect_document_close(
+            collect(
                 &snapshot,
                 &registry,
                 &[editor],
-                &BTreeMap::from([(id, CloseDecision::Discard)]),
+                &[(id, CloseDecision::Discard)]
             )
             .is_err()
         );
@@ -418,11 +433,11 @@ mod tests {
         let registry = documents(true);
         let (id, _, _) = ids();
         let (editor, markdown) = views();
-        let objects = collect_document_close(
+        let objects = collect(
             &snapshot,
             &registry,
             &[editor, markdown],
-            &BTreeMap::from([(id, CloseDecision::Save)]),
+            &[(id, CloseDecision::Save)],
         )
         .unwrap();
         let intent = CloseIntent::new(objects, [7; 32]).unwrap();
@@ -478,7 +493,7 @@ mod tests {
         let (editor, markdown) = views();
         let closing = vec![editor, markdown];
 
-        assert!(collect_document_close(&snapshot, &registry, &closing, &BTreeMap::new(),).is_err());
+        assert!(collect(&snapshot, &registry, &closing, &[]).is_err());
     }
     #[test]
     fn decisions_must_only_target_dirty_last_reference_documents() {
@@ -492,47 +507,37 @@ mod tests {
             CloseDecision::NotRequired,
         ] {
             assert_eq!(
-                collect_document_close(
-                    &snapshot,
-                    &DocumentRegistry::new(),
-                    &all,
-                    &BTreeMap::from([(id, decision)])
-                ),
+                collect(&snapshot, &DocumentRegistry::new(), &all, &[(id, decision)]),
                 Err(super::DocumentCloseError::UnexpectedDecision(id)),
                 "占位文档不接受显式决定"
             );
             let clean = documents(false);
             assert_eq!(
-                collect_document_close(&snapshot, &clean, &all, &BTreeMap::from([(id, decision)])),
+                collect(&snapshot, &clean, &all, &[(id, decision)]),
                 Err(super::DocumentCloseError::UnexpectedDecision(id)),
                 "干净正文不接受显式决定"
             );
         }
         let dirty = documents(true);
         assert_eq!(
-            collect_document_close(
-                &snapshot,
-                &dirty,
-                &all,
-                &BTreeMap::from([(id, CloseDecision::NotRequired)])
-            ),
+            collect(&snapshot, &dirty, &all, &[(id, CloseDecision::NotRequired)]),
             Err(super::DocumentCloseError::MissingDecision(id))
         );
         assert_eq!(
-            collect_document_close(
+            collect(
                 &snapshot,
                 &dirty,
                 std::slice::from_ref(&editor),
-                &BTreeMap::from([(id, CloseDecision::Discard)])
+                &[(id, CloseDecision::Discard)],
             ),
             Err(super::DocumentCloseError::ExternalReference(id))
         );
         assert_eq!(
-            collect_document_close(
+            collect(
                 &snapshot,
                 &dirty,
                 std::slice::from_ref(&editor),
-                &BTreeMap::from([(id, CloseDecision::Save)])
+                &[(id, CloseDecision::Save)],
             ),
             Err(super::DocumentCloseError::UnexpectedDecision(id))
         );
@@ -581,19 +586,11 @@ mod tests {
     #[test]
     fn close_intent_scope_rejects_foreign_terminal_and_document() {
         use crate::validate_close_intent_scope;
-        use crate::{CloseError, CloseObject, CloseTarget};
+        use crate::{CloseError, CloseTarget};
 
         let snapshot = snapshot();
         let (document, project_a, project_b) = ids();
-        let owned_doc = CloseIntent::new(
-            vec![CloseObject {
-                id: CloseTarget::Document(document),
-                generation: 0,
-                decision: CloseDecision::NotRequired,
-            }],
-            [1; 32],
-        )
-        .unwrap();
+        let owned_doc = scoped_intent(CloseTarget::Document(document), 1);
         assert_eq!(
             validate_close_intent_scope(
                 &snapshot,
@@ -604,17 +601,12 @@ mod tests {
             ),
             Ok(())
         );
-        let foreign_doc = CloseIntent::new(
-            vec![CloseObject {
-                id: CloseTarget::Document(
-                    DocumentId::from_str("018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0fa1").unwrap(),
-                ),
-                generation: 0,
-                decision: CloseDecision::NotRequired,
-            }],
-            [1; 32],
-        )
-        .unwrap();
+        let foreign_doc = scoped_intent(
+            CloseTarget::Document(
+                DocumentId::from_str("018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0fa1").unwrap(),
+            ),
+            1,
+        );
         assert_eq!(
             validate_close_intent_scope(
                 &snapshot,
@@ -625,17 +617,12 @@ mod tests {
             ),
             Err(CloseError::ScopeMismatch)
         );
-        let missing = CloseIntent::new(
-            vec![CloseObject {
-                id: CloseTarget::Terminal(
-                    crate::TerminalId::from_str("018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0fa0").unwrap(),
-                ),
-                generation: 0,
-                decision: CloseDecision::NotRequired,
-            }],
-            [2; 32],
-        )
-        .unwrap();
+        let missing = scoped_intent(
+            CloseTarget::Terminal(
+                crate::TerminalId::from_str("018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0fa0").unwrap(),
+            ),
+            2,
+        );
         assert_eq!(
             validate_close_intent_scope(&snapshot, &CloseScope::ApplicationExit, &missing),
             Err(CloseError::ScopeMismatch)

@@ -68,14 +68,10 @@ fn two_group_layout() -> (ProjectLayout, [ViewKey; 4]) {
 }
 
 fn single_layout_fixture() -> (ProjectLayout, String) {
-    let project_id = project(1);
-    let group_id = group_id(1);
-    let first = view(project_id, 1);
-    let group = PanelGroup::new(vec![first.clone()], first.clone()).unwrap();
-    let layout = ProjectLayout::new(project_id, group_id, group).unwrap();
+    let (layout, first) = single_layout();
     let key = first.to_canonical_json().unwrap();
-    let project = project_id.to_string();
-    let group = group_id.to_string();
+    let project = project(1).to_string();
+    let group = group_id(1).to_string();
     let json = format!(
         r#"{{"groups":[{{"active":{key},"group_id":"{group}","views":[{key}]}}],"kind":"project_layout","project_id":"{project}","tree":{{"group_id":"{group}","kind":"group"}},"version":1}}"#
     );
@@ -99,6 +95,34 @@ fn root_ratio(layout: &ProjectLayout) -> f32 {
         SplitTree::Split { ratio, .. } => *ratio,
         SplitTree::Leaf(_) => panic!("测试布局必须包含分割节点"),
     }
+}
+
+fn single_layout() -> (ProjectLayout, ViewKey) {
+    let project_id = project(1);
+    let first = view(project_id, 1);
+    let group = PanelGroup::new(vec![first.clone()], first.clone()).unwrap();
+    (
+        ProjectLayout::new(project_id, group_id(1), group).unwrap(),
+        first,
+    )
+}
+
+fn assert_unchanged(
+    result: Result<(), LayoutError>,
+    layout: &ProjectLayout,
+    original: &ProjectLayout,
+    expected: LayoutError,
+) {
+    assert_eq!(result, Err(expected));
+    assert_eq!(layout, original);
+}
+
+fn assert_dto_error(text: &str, expected: LayoutDtoError) {
+    assert_eq!(
+        ProjectLayout::from_canonical_json(text),
+        Err(expected),
+        "{text}"
+    );
 }
 
 #[test]
@@ -128,11 +152,8 @@ fn project_layout_rejects_views_outside_project_scope() {
 
 #[test]
 fn project_layout_group_view_commands_preserve_order_and_activation() {
-    let project_id = project(1);
-    let first = view(project_id, 1);
-    let second = view(project_id, 2);
-    let group = PanelGroup::new(vec![first.clone()], first.clone()).unwrap();
-    let mut layout = ProjectLayout::new(project_id, group_id(1), group).unwrap();
+    let (mut layout, first) = single_layout();
+    let second = view(project(1), 2);
 
     layout.insert_view(group_id(1), second.clone()).unwrap();
     assert_group(
@@ -147,11 +168,8 @@ fn project_layout_group_view_commands_preserve_order_and_activation() {
 
 #[test]
 fn project_layout_group_commands_reject_invalid_references_without_mutation() {
-    let project_id = project(1);
-    let first = view(project_id, 1);
-    let second = view(project_id, 2);
-    let group = PanelGroup::new(vec![first.clone()], first.clone()).unwrap();
-    let original = ProjectLayout::new(project_id, group_id(1), group).unwrap();
+    let (original, first) = single_layout();
+    let second = view(project(1), 2);
 
     for (target, content, expected) in [
         (1, first.clone(), LayoutError::DuplicateView),
@@ -275,6 +293,14 @@ fn project_layout_resize_enforces_nested_minimum_space() {
             view(project(1), 5)
         ]
     );
+
+    let (mut two, _) = two_group_layout();
+    let original = two.clone();
+    assert_eq!(
+        two.resize_split(&[], 0.5, LogicalSize::new(240.0, 80.0)),
+        Err(LayoutError::InsufficientSpace)
+    );
+    assert_eq!(two, original);
 }
 
 #[test]
@@ -308,8 +334,8 @@ fn project_layout_resize_rejects_invalid_requests_without_mutation() {
         ),
     ] {
         let mut layout = original.clone();
-        assert_eq!(layout.resize_split(path, ratio, viewport), Err(expected));
-        assert_eq!(layout, original);
+        let result = layout.resize_split(path, ratio, viewport);
+        assert_unchanged(result, &layout, &original, expected);
         assert_eq!(layout.view_keys(), views);
     }
 }
@@ -372,31 +398,34 @@ fn project_layout_move_and_merge_reject_invalid_targets_without_mutation() {
     let mut layout = original.clone();
     let missing = view(project(1), 9);
 
-    assert_eq!(
-        layout.move_view(&views[0], group_id(9), 0),
-        Err(LayoutError::GroupNotFound)
-    );
-    assert_eq!(
-        layout.move_view(&missing, group_id(2), 0),
-        Err(LayoutError::ViewNotFound)
-    );
-    assert_eq!(
-        layout.move_view(&views[0], group_id(2), 3),
-        Err(LayoutError::InvalidViewIndex)
-    );
-    assert_eq!(
-        layout.move_view(&views[0], group_id(1), 2),
-        Err(LayoutError::InvalidViewIndex)
-    );
-    assert_eq!(
-        layout.merge_groups(group_id(1), group_id(1)),
-        Err(LayoutError::SameGroup)
-    );
-    assert_eq!(
-        layout.merge_groups(group_id(9), group_id(1)),
-        Err(LayoutError::GroupNotFound)
-    );
-    assert_eq!(layout, original);
+    for (result, expected) in [
+        (
+            layout.move_view(&views[0], group_id(9), 0),
+            LayoutError::GroupNotFound,
+        ),
+        (
+            layout.move_view(&missing, group_id(2), 0),
+            LayoutError::ViewNotFound,
+        ),
+        (
+            layout.move_view(&views[0], group_id(2), 3),
+            LayoutError::InvalidViewIndex,
+        ),
+        (
+            layout.move_view(&views[0], group_id(1), 2),
+            LayoutError::InvalidViewIndex,
+        ),
+        (
+            layout.merge_groups(group_id(1), group_id(1)),
+            LayoutError::SameGroup,
+        ),
+        (
+            layout.merge_groups(group_id(9), group_id(1)),
+            LayoutError::GroupNotFound,
+        ),
+    ] {
+        assert_unchanged(result, &layout, &original, expected);
+    }
 }
 
 #[test]
@@ -481,79 +510,82 @@ fn project_layout_split_view_rejects_invalid_sources_without_mutation() {
     let (original, views) = two_group_layout();
     let mut layout = original.clone();
     let missing = view(project(1), 9);
-    assert_eq!(
-        layout.split_view(
-            &views[0],
-            group_id(9),
-            group_id(3),
-            SplitDirection::LeftRight,
-            0.5,
-            LogicalSize::new(240.0, 80.0),
+    let small = LogicalSize::new(240.0, 80.0);
+    for (result, expected) in [
+        (
+            layout.split_view(
+                &views[0],
+                group_id(9),
+                group_id(3),
+                SplitDirection::LeftRight,
+                0.5,
+                small,
+            ),
+            LayoutError::GroupNotFound,
         ),
-        Err(LayoutError::GroupNotFound)
-    );
-    assert_eq!(
-        layout.split_view(
-            &missing,
-            group_id(2),
-            group_id(3),
-            SplitDirection::LeftRight,
-            0.5,
-            LogicalSize::new(240.0, 80.0),
+        (
+            layout.split_view(
+                &missing,
+                group_id(2),
+                group_id(3),
+                SplitDirection::LeftRight,
+                0.5,
+                small,
+            ),
+            LayoutError::ViewNotFound,
         ),
-        Err(LayoutError::ViewNotFound)
-    );
-    assert_eq!(
-        layout.split_view(
-            &views[0],
-            group_id(2),
-            group_id(1),
-            SplitDirection::LeftRight,
-            0.5,
-            LogicalSize::new(240.0, 80.0),
+        (
+            layout.split_view(
+                &views[0],
+                group_id(2),
+                group_id(1),
+                SplitDirection::LeftRight,
+                0.5,
+                small,
+            ),
+            LayoutError::DuplicateGroup,
         ),
-        Err(LayoutError::DuplicateGroup)
-    );
-    assert_eq!(
-        layout.split_view(
-            &views[1],
-            group_id(2),
-            group_id(3),
-            SplitDirection::LeftRight,
-            0.5,
-            LogicalSize::new(242.0, 80.0),
+        (
+            layout.split_view(
+                &views[1],
+                group_id(2),
+                group_id(3),
+                SplitDirection::LeftRight,
+                0.5,
+                LogicalSize::new(242.0, 80.0),
+            ),
+            LayoutError::InsufficientSpace,
         ),
-        Err(LayoutError::InsufficientSpace)
-    );
-    assert_eq!(layout, original);
+    ] {
+        assert_unchanged(result, &layout, &original, expected);
+    }
 
     let project_id = project(1);
     let only = view(project_id, 1);
     let group = PanelGroup::new(vec![only.clone()], only.clone()).unwrap();
     let original = ProjectLayout::new(project_id, group_id(1), group).unwrap();
     let mut layout = original.clone();
-    assert_eq!(
-        layout.split_view(
-            &only,
-            group_id(1),
-            group_id(2),
-            SplitDirection::LeftRight,
-            0.5,
-            LogicalSize::new(240.0, 80.0),
-        ),
-        Err(LayoutError::SplitWouldEmptySource)
+    let result = layout.split_view(
+        &only,
+        group_id(1),
+        group_id(2),
+        SplitDirection::LeftRight,
+        0.5,
+        LogicalSize::new(240.0, 80.0),
     );
-    assert_eq!(layout, original);
+    assert_unchanged(
+        result,
+        &layout,
+        &original,
+        LayoutError::SplitWouldEmptySource,
+    );
 }
 
 #[test]
 fn project_layout_split_preserves_existing_and_new_views() {
-    let project_id = project(1);
-    let first = view(project_id, 1);
-    let second = view(project_id, 2);
-    let first_group = PanelGroup::new(vec![first.clone()], first.clone()).unwrap();
+    let (mut layout, first) = single_layout();
+    let second = view(project(1), 2);
     let second_group = PanelGroup::new(vec![second.clone()], second.clone()).unwrap();
-    let mut layout = ProjectLayout::new(project_id, group_id(1), first_group).unwrap();
 
     layout
         .split(
@@ -573,9 +605,7 @@ fn project_layout_split_preserves_existing_and_new_views() {
 #[test]
 fn project_layout_split_rejects_conflicts_without_mutation() {
     let project_id = project(1);
-    let first = view(project_id, 1);
-    let first_group = PanelGroup::new(vec![first.clone()], first.clone()).unwrap();
-    let original = ProjectLayout::new(project_id, group_id(1), first_group).unwrap();
+    let (original, first) = single_layout();
     let split_with = |layout: &mut ProjectLayout, source: u8, target: u8, view_key: ViewKey| {
         let group = PanelGroup::new(vec![view_key.clone()], view_key).unwrap();
         layout.split(
@@ -601,35 +631,32 @@ fn project_layout_split_rejects_conflicts_without_mutation() {
         ),
     ] {
         let mut layout = original.clone();
-        assert_eq!(
-            split_with(&mut layout, source, target, content),
-            Err(expected)
-        );
-        assert_eq!(layout, original);
+        let result = split_with(&mut layout, source, target, content);
+        assert_unchanged(result, &layout, &original, expected);
     }
 
     let mut undersized = original.clone();
     let group = PanelGroup::new(vec![view(project_id, 2)], view(project_id, 2)).unwrap();
-    assert_eq!(
-        undersized.split(
-            group_id(1),
-            group_id(2),
-            group,
-            SplitDirection::LeftRight,
-            0.5,
-            LogicalSize::new(241.0, 80.0),
-        ),
-        Err(LayoutError::InsufficientSpace)
+    let result = undersized.split(
+        group_id(1),
+        group_id(2),
+        group,
+        SplitDirection::LeftRight,
+        0.5,
+        LogicalSize::new(241.0, 80.0),
     );
-    assert_eq!(undersized, original);
+    assert_unchanged(
+        result,
+        &undersized,
+        &original,
+        LayoutError::InsufficientSpace,
+    );
 }
 
 #[test]
 fn project_layout_split_rejects_invalid_geometry() {
     let project_id = project(1);
-    let first = view(project_id, 1);
-    let first_group = PanelGroup::new(vec![first.clone()], first).unwrap();
-    let original = ProjectLayout::new(project_id, group_id(1), first_group).unwrap();
+    let (original, _) = single_layout();
 
     for (ratio, size) in [
         (0.0, LogicalSize::new(242.0, 80.0)),
@@ -642,24 +669,22 @@ fn project_layout_split_rejects_invalid_geometry() {
         let mut layout = original.clone();
         let second = view(project_id, 2);
         let group = PanelGroup::new(vec![second.clone()], second).unwrap();
-        assert_eq!(
-            layout.split(
-                group_id(1),
-                group_id(2),
-                group,
-                SplitDirection::LeftRight,
-                ratio,
-                size,
-            ),
-            Err(LayoutError::InvalidGeometry)
+        let result = layout.split(
+            group_id(1),
+            group_id(2),
+            group,
+            SplitDirection::LeftRight,
+            ratio,
+            size,
         );
-        assert_eq!(layout, original);
+        assert_unchanged(result, &layout, &original, LayoutError::InvalidGeometry);
     }
 }
 
 #[test]
 fn project_layout_split_accounts_for_divider_at_minimum_boundary() {
     let project_id = project(1);
+    let (original, _) = single_layout();
     for (direction, rejected, accepted) in [
         (
             SplitDirection::LeftRight,
@@ -672,24 +697,18 @@ fn project_layout_split_accounts_for_divider_at_minimum_boundary() {
             LogicalSize::new(120.0, 162.0),
         ),
     ] {
-        let first = view(project_id, 1);
-        let first_group = PanelGroup::new(vec![first.clone()], first).unwrap();
-        let original = ProjectLayout::new(project_id, group_id(1), first_group).unwrap();
         let second = view(project_id, 2);
         let second_group = PanelGroup::new(vec![second.clone()], second).unwrap();
         let mut layout = original.clone();
-        assert_eq!(
-            layout.split(
-                group_id(1),
-                group_id(2),
-                second_group.clone(),
-                direction,
-                0.5,
-                rejected,
-            ),
-            Err(LayoutError::InsufficientSpace)
+        let result = layout.split(
+            group_id(1),
+            group_id(2),
+            second_group.clone(),
+            direction,
+            0.5,
+            rejected,
         );
-        assert_eq!(layout, original);
+        assert_unchanged(result, &layout, &original, LayoutError::InsufficientSpace);
         layout
             .split(
                 group_id(1),
@@ -704,24 +723,9 @@ fn project_layout_split_accounts_for_divider_at_minimum_boundary() {
 }
 
 #[test]
-fn project_layout_resize_accounts_for_divider_at_minimum_boundary() {
-    let (mut layout, _) = two_group_layout();
-    let original = layout.clone();
-
-    assert_eq!(
-        layout.resize_split(&[], 0.5, LogicalSize::new(240.0, 80.0)),
-        Err(LayoutError::InsufficientSpace)
-    );
-    assert_eq!(layout, original);
-}
-
-#[test]
 fn project_layout_split_view_uses_space_reclaimed_by_empty_source() {
-    let project_id = project(1);
-    let first = view(project_id, 1);
-    let second = view(project_id, 2);
-    let first_group = PanelGroup::new(vec![first.clone()], first.clone()).unwrap();
-    let mut layout = ProjectLayout::new(project_id, group_id(1), first_group).unwrap();
+    let (mut layout, first) = single_layout();
+    let second = view(project(1), 2);
     let second_group = PanelGroup::new(vec![second.clone()], second.clone()).unwrap();
     layout
         .split(
@@ -791,17 +795,11 @@ fn project_layout_dto_distinguishes_envelope_failures() {
         r#"{"kind":"future_layout","version":1}"#,
         r#"{"kind":"future_layout","version":1,"anything":null}"#,
     ] {
-        assert_eq!(
-            ProjectLayout::from_canonical_json(text),
-            Err(LayoutDtoError::UnknownKind)
-        );
+        assert_dto_error(text, LayoutDtoError::UnknownKind);
     }
     for version in [0, 2, u64::MAX] {
         let text = format!(r#"{{"kind":"project_layout","version":{version}}}"#);
-        assert_eq!(
-            ProjectLayout::from_canonical_json(&text),
-            Err(LayoutDtoError::UnsupportedVersion)
-        );
+        assert_dto_error(&text, LayoutDtoError::UnsupportedVersion);
     }
     let (_, valid) = single_layout_fixture();
     let extra = format!("{},\"extra\":null}}", &valid[..valid.len() - 1]);
@@ -810,11 +808,7 @@ fn project_layout_dto_distinguishes_envelope_failures() {
         r#"{"kind":"project_layout","version":1}"#.to_owned(),
         extra,
     ] {
-        assert_eq!(
-            ProjectLayout::from_canonical_json(&text),
-            Err(LayoutDtoError::InvalidStructure),
-            "{text}"
-        );
+        assert_dto_error(&text, LayoutDtoError::InvalidStructure);
     }
 }
 
@@ -1035,31 +1029,22 @@ fn project_layout_dto_rejects_duplicate_fields_and_nested_view_failures() {
 }
 
 #[test]
-fn panel_group_rejects_empty_duplicate_and_detached_active() {
+fn panel_group_validates_and_preserves_view_order_and_active_identity() {
     let project_id = project(1);
-    let first = view(project_id, 1);
-    let second = view(project_id, 2);
+    let views = vec![view(project_id, 1), view(project_id, 2)];
     assert_eq!(
-        PanelGroup::new(Vec::new(), first.clone()),
+        PanelGroup::new(Vec::new(), views[0].clone()),
         Err(LayoutError::EmptyViews)
     );
     assert_eq!(
-        PanelGroup::new(vec![first.clone(), first.clone()], first.clone()),
+        PanelGroup::new(vec![views[0].clone(), views[0].clone()], views[0].clone()),
         Err(LayoutError::DuplicateView)
     );
     assert_eq!(
-        PanelGroup::new(vec![first], second),
+        PanelGroup::new(vec![views[0].clone()], views[1].clone()),
         Err(LayoutError::ActiveNotMember)
     );
-}
-
-#[test]
-fn panel_group_preserves_view_order_and_active_identity() {
-    let project_id = project(1);
-    let views = vec![view(project_id, 1), view(project_id, 2)];
-
     let group = PanelGroup::new(views.clone(), views[1].clone()).unwrap();
-
     assert_eq!(group.views(), views);
     assert_eq!(group.active(), &views[1]);
 }

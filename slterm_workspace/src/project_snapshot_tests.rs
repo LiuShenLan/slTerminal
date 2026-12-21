@@ -187,6 +187,82 @@ fn snapshot_with_three_projects() -> ProjectSnapshot {
     snapshot
 }
 
+fn snapshot_with_terminals(terminals: &[&str]) -> ProjectSnapshot {
+    ProjectSnapshot::restore(
+        registry_with_views(terminals),
+        terminals
+            .iter()
+            .map(|terminal| record(PROJECT_A, terminal))
+            .collect(),
+    )
+    .unwrap()
+}
+
+fn single_terminal_snapshot() -> ProjectSnapshot {
+    snapshot_with_terminals(&[TERMINAL_A])
+}
+
+fn layout_for<'a>(snapshot: &'a ProjectSnapshot, project: &str) -> &'a ProjectLayout {
+    snapshot
+        .registry()
+        .project(project_id(project))
+        .unwrap()
+        .layout()
+}
+
+fn assert_group(
+    snapshot: &ProjectSnapshot,
+    project: &str,
+    group: &str,
+    views: &[ViewKey],
+    active: &ViewKey,
+) {
+    let group = layout_for(snapshot, project)
+        .group(group_id(group))
+        .unwrap();
+    assert_eq!(group.views(), views);
+    assert_eq!(group.active(), active);
+}
+
+fn open_document(
+    snapshot: ProjectSnapshot,
+    project: &str,
+    group: &str,
+    id: DocumentId,
+    location: &str,
+) -> (ProjectSnapshot, ViewKey) {
+    snapshot
+        .with_opened_document(
+            project_id(project),
+            group_id(group),
+            id,
+            document_location(location),
+        )
+        .unwrap()
+}
+
+fn editor_view(project: &str, document: DocumentId) -> ViewKey {
+    ViewKey::Editor {
+        project_id: project_id(project),
+        document_id: document,
+    }
+}
+
+fn gitshow_view(project: &str) -> ViewKey {
+    let commit = slterm_document::CommitId::from_str(&"a".repeat(40)).unwrap();
+    ViewKey::GitShow {
+        project_id: project_id(project),
+        repository_binding: Box::new(slterm_document::RepositoryBinding::new(
+            document_location("D:/work"),
+            document_location("D:/work/.git"),
+            document_location("D:/work/.git"),
+            commit.clone(),
+        )),
+        commit_id: commit,
+        repo_path: slterm_document::RepoPath::from_str("shared.txt").unwrap(),
+    }
+}
+
 #[test]
 fn terminal_record_preserves_metadata_and_validates_custom_title() {
     let record = record(PROJECT_A, TERMINAL_A);
@@ -226,11 +302,7 @@ fn terminal_record_preserves_metadata_and_validates_custom_title() {
 
 #[test]
 fn project_snapshot_agent_updates_are_atomic_candidates() {
-    let original = ProjectSnapshot::restore(
-        registry_with_views(&[TERMINAL_A]),
-        vec![record(PROJECT_A, TERMINAL_A)],
-    )
-    .unwrap();
+    let original = single_terminal_snapshot();
     let agent = slterm_agents::AgentSession {
         source: "claude".to_owned(),
         session_id: Some("session-a".to_owned()),
@@ -255,11 +327,7 @@ fn project_snapshot_agent_updates_are_atomic_candidates() {
 
 #[test]
 fn project_snapshot_custom_title_updates_are_atomic_candidates() {
-    let original = ProjectSnapshot::restore(
-        registry_with_views(&[TERMINAL_A]),
-        vec![record(PROJECT_A, TERMINAL_A)],
-    )
-    .unwrap();
+    let original = single_terminal_snapshot();
     let updated = original
         .with_terminal_custom_title(terminal_id(TERMINAL_A), Some("界".to_owned()))
         .unwrap();
@@ -307,17 +375,16 @@ fn project_snapshot_custom_title_updates_are_atomic_candidates() {
 
 #[test]
 fn project_snapshot_restores_terminal_metadata_by_stable_id() {
-    let registry = registry_with_views(&[TERMINAL_A]);
     let record = record(PROJECT_A, TERMINAL_A);
-    let snapshot = ProjectSnapshot::restore(registry.clone(), vec![record.clone()]).unwrap();
+    let snapshot = single_terminal_snapshot();
 
-    assert_eq!(snapshot.registry(), &registry);
+    assert_eq!(snapshot.registry(), &registry_with_views(&[TERMINAL_A]));
     assert_eq!(snapshot.terminal(terminal_id(TERMINAL_A)), Some(&record));
     assert_eq!(snapshot.terminals().collect::<Vec<_>>(), vec![&record]);
 }
 
 #[test]
-fn project_snapshot_rejects_missing_and_orphan_terminal_records() {
+fn project_snapshot_rejects_invalid_terminal_records() {
     assert_eq!(
         ProjectSnapshot::restore(registry_with_views(&[TERMINAL_A]), Vec::new()),
         Err(ProjectSnapshotError::MissingTerminal(terminal_id(
@@ -333,10 +400,6 @@ fn project_snapshot_rejects_missing_and_orphan_terminal_records() {
             TERMINAL_A
         )))
     );
-}
-
-#[test]
-fn project_snapshot_rejects_terminal_for_unknown_project() {
     assert_eq!(
         ProjectSnapshot::restore(
             registry_with_views(&[]),
@@ -346,29 +409,20 @@ fn project_snapshot_rejects_terminal_for_unknown_project() {
             TERMINAL_A
         )))
     );
-}
-
-#[test]
-fn project_snapshot_rejects_terminal_project_mismatch() {
     let mut registry = registry_with_views(&[TERMINAL_A]);
     registry
         .add_project(project_id(PROJECT_B), path("D:/work/b"))
         .unwrap();
-
     assert_eq!(
         ProjectSnapshot::restore(registry, vec![record(PROJECT_B, TERMINAL_A)]),
         Err(ProjectSnapshotError::TerminalProjectMismatch(terminal_id(
             TERMINAL_A
         )))
     );
-}
-
-#[test]
-fn project_snapshot_rejects_duplicate_terminal_records() {
     assert_eq!(
         ProjectSnapshot::restore(
             registry_with_views(&[TERMINAL_A]),
-            vec![record(PROJECT_A, TERMINAL_A), record(PROJECT_A, TERMINAL_A),],
+            vec![record(PROJECT_A, TERMINAL_A), record(PROJECT_A, TERMINAL_A)],
         ),
         Err(ProjectSnapshotError::DuplicateTerminal(terminal_id(
             TERMINAL_A
@@ -378,11 +432,7 @@ fn project_snapshot_rejects_duplicate_terminal_records() {
 
 #[test]
 fn project_snapshot_terminal_mutations_preserve_consistency() {
-    let mut snapshot = ProjectSnapshot::restore(
-        registry_with_views(&[TERMINAL_A]),
-        vec![record(PROJECT_A, TERMINAL_A)],
-    )
-    .unwrap();
+    let mut snapshot = single_terminal_snapshot();
     snapshot.force_insert_view_for_test(
         project_id(PROJECT_A),
         PanelGroupId::from_str(GROUP_A).unwrap(),
@@ -422,11 +472,7 @@ fn project_snapshot_terminal_mutations_preserve_consistency() {
 
 #[test]
 fn project_snapshot_failed_terminal_mutations_do_not_partially_change_state() {
-    let original = ProjectSnapshot::restore(
-        registry_with_views(&[TERMINAL_A]),
-        vec![record(PROJECT_A, TERMINAL_A)],
-    )
-    .unwrap();
+    let original = single_terminal_snapshot();
     let mut snapshot = original.clone();
 
     assert_eq!(
@@ -469,89 +515,61 @@ fn new_terminal_commands_open_first_group_and_extend_existing_group() {
     assert_eq!(original, empty_snapshot());
     assert_eq!(first.cwd(), &path("D:/work/a"));
     assert_eq!(first.run_intent(), RunIntent::Launch);
-    let first_layout = with_first
-        .registry()
-        .project(project_id(PROJECT_A))
-        .unwrap()
-        .layout();
-    assert_eq!(first_layout.group_ids(), vec![group_id(GROUP_A)]);
     assert_eq!(
-        first_layout.group(group_id(GROUP_A)).unwrap().views(),
-        &[view(PROJECT_A, TERMINAL_A)]
+        layout_for(&with_first, PROJECT_A).group_ids(),
+        [group_id(GROUP_A)]
     );
-    assert_eq!(
-        first_layout.group(group_id(GROUP_A)).unwrap().active(),
-        &view(PROJECT_A, TERMINAL_A)
+    assert_group(
+        &with_first,
+        PROJECT_A,
+        GROUP_A,
+        &[view(PROJECT_A, TERMINAL_A)],
+        &view(PROJECT_A, TERMINAL_A),
     );
     assert_eq!(with_first.validate(), Ok(()));
 
     let (with_second, _) = with_first
         .with_new_terminal(new_terminal_spec(PROJECT_A, GROUP_A, TERMINAL_B))
         .unwrap();
-    let second_layout = with_second
-        .registry()
-        .project(project_id(PROJECT_A))
-        .unwrap()
-        .layout();
-    assert_eq!(second_layout.group_ids(), vec![group_id(GROUP_A)]);
     assert_eq!(
-        second_layout.group(group_id(GROUP_A)).unwrap().views(),
-        &[view(PROJECT_A, TERMINAL_A), view(PROJECT_A, TERMINAL_B)]
+        layout_for(&with_second, PROJECT_A).group_ids(),
+        [group_id(GROUP_A)]
     );
-    assert_eq!(
-        second_layout.group(group_id(GROUP_A)).unwrap().active(),
-        &view(PROJECT_A, TERMINAL_B)
+    assert_group(
+        &with_second,
+        PROJECT_A,
+        GROUP_A,
+        &[view(PROJECT_A, TERMINAL_A), view(PROJECT_A, TERMINAL_B)],
+        &view(PROJECT_A, TERMINAL_B),
     );
     assert_eq!(with_second.validate(), Ok(()));
 }
 
 #[test]
-fn new_terminal_cwd_defaults_to_project_root() {
+fn new_terminal_cwd_policy_defaults_persists_grant_and_rejects_outside_project() {
     let original = empty_snapshot();
-
-    let (_, record) = original
+    let (_, default_record) = original
         .with_new_terminal(new_terminal_spec(PROJECT_A, GROUP_A, TERMINAL_A))
         .unwrap();
+    assert_eq!(default_record.cwd(), &path("D:/work/a"));
 
-    assert_eq!(record.cwd(), &path("D:/work/a"));
-    assert_eq!(original, empty_snapshot());
-}
+    let mut nested = new_terminal_spec(PROJECT_A, GROUP_A, TERMINAL_A);
+    nested.cwd = Some(path("D:/work/a/nested/child"));
+    let (_, nested_record) = original.with_new_terminal(nested).unwrap();
+    assert_eq!(nested_record.cwd(), &path("D:/work/a/nested/child"));
 
-#[test]
-fn new_terminal_cwd_accepts_a_nested_path() {
-    let original = empty_snapshot();
-    let mut spec = new_terminal_spec(PROJECT_A, GROUP_A, TERMINAL_A);
-    spec.cwd = Some(path("D:/work/a/nested/child"));
-
-    let (_, record) = original.with_new_terminal(spec).unwrap();
-
-    assert_eq!(record.cwd(), &path("D:/work/a/nested/child"));
-    assert_eq!(original, empty_snapshot());
-}
-
-#[test]
-fn new_terminal_cwd_rejects_paths_outside_project_without_changing_snapshot() {
-    let original = empty_snapshot();
-    let mut spec = new_terminal_spec(PROJECT_A, GROUP_A, TERMINAL_A);
-    spec.cwd = Some(path("D:/work/ab/nested"));
-
+    let mut outside = new_terminal_spec(PROJECT_A, GROUP_A, TERMINAL_A);
+    outside.cwd = Some(path("D:/work/ab/nested"));
     assert_eq!(
-        original.with_new_terminal(spec),
+        original.with_new_terminal(outside),
         Err(ProjectCommandError::TerminalCwdOutsideProject)
     );
-    assert_eq!(original, empty_snapshot());
-}
 
-/// AgentRoot 终端能力由调用方经 PathPolicy 校验后作为显式 cwd 授权根传入；
-/// 只有该根覆盖的目录可越出项目根。
-#[test]
-fn new_terminal_cwd_grant_allows_only_the_authorized_root() {
-    let original = empty_snapshot();
-    let mut spec = new_terminal_spec(PROJECT_A, GROUP_A, TERMINAL_A);
-    spec.cwd = Some(path("D:/agents/claude/project"));
-    spec.cwd_root_grant = Some(path("D:/agents/claude"));
-    let (_, record) = original.with_new_terminal(spec).unwrap();
-    assert_eq!(record.cwd(), &path("D:/agents/claude/project"));
+    let mut granted = new_terminal_spec(PROJECT_A, GROUP_A, TERMINAL_A);
+    granted.cwd = Some(path("D:/agents/claude/project"));
+    granted.cwd_root_grant = Some(path("D:/agents/claude"));
+    let (_, grant_record) = original.with_new_terminal(granted).unwrap();
+    assert_eq!(grant_record.cwd(), &path("D:/agents/claude/project"));
 
     let mut sibling = new_terminal_spec(PROJECT_A, GROUP_A, TERMINAL_B);
     sibling.cwd = Some(path("D:/agents/other/project"));
@@ -560,8 +578,11 @@ fn new_terminal_cwd_grant_allows_only_the_authorized_root() {
         original.with_new_terminal(sibling),
         Err(ProjectCommandError::TerminalCwdOutsideProject)
     );
+    assert_eq!(original, empty_snapshot());
 }
 
+/// AgentRoot 终端能力由调用方经 PathPolicy 校验后作为显式 cwd 授权根传入；
+/// 只有该根覆盖的目录可越出项目根。
 #[test]
 fn split_terminal_command_creates_two_non_empty_groups() {
     let (original, _) = empty_snapshot()
@@ -577,36 +598,28 @@ fn split_terminal_command_creates_two_non_empty_groups() {
         })
         .unwrap();
 
-    let layout = split
-        .registry()
-        .project(project_id(PROJECT_A))
-        .unwrap()
-        .layout();
     assert_eq!(
-        layout.group_ids(),
-        vec![group_id(GROUP_A), group_id(GROUP_B)]
+        layout_for(&split, PROJECT_A).group_ids(),
+        [group_id(GROUP_A), group_id(GROUP_B)]
     );
-    assert_eq!(
-        layout.group(group_id(GROUP_A)).unwrap().views(),
-        &[view(PROJECT_A, TERMINAL_A)]
+    assert_group(
+        &split,
+        PROJECT_A,
+        GROUP_A,
+        &[view(PROJECT_A, TERMINAL_A)],
+        &view(PROJECT_A, TERMINAL_A),
     );
-    assert_eq!(
-        layout.group(group_id(GROUP_B)).unwrap().views(),
-        &[view(PROJECT_A, TERMINAL_B)]
-    );
-    assert_eq!(
-        layout.group(group_id(GROUP_B)).unwrap().active(),
-        &view(PROJECT_A, TERMINAL_B)
+    assert_group(
+        &split,
+        PROJECT_A,
+        GROUP_B,
+        &[view(PROJECT_A, TERMINAL_B)],
+        &view(PROJECT_A, TERMINAL_B),
     );
     assert_eq!(split.validate(), Ok(()));
     assert_eq!(
-        original
-            .registry()
-            .project(project_id(PROJECT_A))
-            .unwrap()
-            .layout()
-            .group_ids(),
-        vec![group_id(GROUP_A)]
+        layout_for(&original, PROJECT_A).group_ids(),
+        [group_id(GROUP_A)]
     );
 }
 
@@ -614,18 +627,8 @@ fn split_terminal_command_creates_two_non_empty_groups() {
 fn document_rename_preserves_identity_and_view() {
     let original = snapshot_with_three_projects();
     let id = document_id(DOCUMENT_A);
-    let location = document_location("D:/work/shared.txt");
-    let (first, editor_a) = original
-        .with_opened_document(project_id(PROJECT_A), group_id(GROUP_A), id, location)
-        .unwrap();
-    let (original, editor_b) = first
-        .with_opened_document(
-            project_id(PROJECT_B),
-            group_id(GROUP_B),
-            id,
-            document_location("D:/work/shared.txt"),
-        )
-        .unwrap();
+    let (first, editor_a) = open_document(original, PROJECT_A, GROUP_A, id, "D:/work/shared.txt");
+    let (original, editor_b) = open_document(first, PROJECT_B, GROUP_B, id, "D:/work/shared.txt");
     let target = document_location("D:/work/renamed.md");
 
     let relocated = original
@@ -649,30 +652,13 @@ fn ordinary_open_does_not_deduplicate_diff_or_gitshow() {
     let original = snapshot_with_three_projects();
     let id = document_id(DOCUMENT_A);
     let location = document_location("D:/work/shared.txt");
-    let (mut original, editor) = original
-        .with_opened_document(
-            project_id(PROJECT_A),
-            group_id(GROUP_A),
-            id,
-            location.clone(),
-        )
-        .unwrap();
+    let (mut original, editor) =
+        open_document(original, PROJECT_A, GROUP_A, id, "D:/work/shared.txt");
     let diff = ViewKey::Diff {
         project_id: project_id(PROJECT_A),
         document_id: id,
     };
-    let commit = slterm_document::CommitId::from_str(&"a".repeat(40)).unwrap();
-    let gitshow = ViewKey::GitShow {
-        project_id: project_id(PROJECT_A),
-        repository_binding: Box::new(slterm_document::RepositoryBinding::new(
-            document_location("D:/work"),
-            document_location("D:/work/.git"),
-            document_location("D:/work/.git"),
-            commit.clone(),
-        )),
-        commit_id: commit,
-        repo_path: slterm_document::RepoPath::from_str("shared.txt").unwrap(),
-    };
+    let gitshow = gitshow_view(PROJECT_A);
     original
         .edit_layout(project_id(PROJECT_A), |layout| {
             layout.insert_view(group_id(GROUP_A), diff.clone())?;
@@ -687,11 +673,7 @@ fn ordinary_open_does_not_deduplicate_diff_or_gitshow() {
         .with_opened_document(project_id(PROJECT_A), group_id(GROUP_A), id, location)
         .unwrap();
 
-    let group = opened
-        .registry()
-        .project(project_id(PROJECT_A))
-        .unwrap()
-        .layout()
+    let group = layout_for(&opened, PROJECT_A)
         .group(group_id(GROUP_A))
         .unwrap();
     assert_eq!(group.active(), &editor);
@@ -704,18 +686,7 @@ fn ordinary_open_does_not_deduplicate_diff_or_gitshow() {
 #[test]
 fn fixed_view_open_reuses_existing_view_key() {
     let original = snapshot_with_three_projects();
-    let commit = slterm_document::CommitId::from_str(&"a".repeat(40)).unwrap();
-    let gitshow = ViewKey::GitShow {
-        project_id: project_id(PROJECT_A),
-        repository_binding: Box::new(slterm_document::RepositoryBinding::new(
-            document_location("D:/work"),
-            document_location("D:/work/.git"),
-            document_location("D:/work/.git"),
-            commit.clone(),
-        )),
-        commit_id: commit,
-        repo_path: slterm_document::RepoPath::from_str("shared.txt").unwrap(),
-    };
+    let gitshow = gitshow_view(PROJECT_A);
     let opened = original
         .with_opened_view(project_id(PROJECT_A), group_id(GROUP_A), gitshow.clone())
         .unwrap();
@@ -727,11 +698,7 @@ fn fixed_view_open_reuses_existing_view_key() {
         .with_opened_view(project_id(PROJECT_A), group_id(GROUP_A), gitshow.clone())
         .unwrap();
 
-    let group = reopened
-        .registry()
-        .project(project_id(PROJECT_A))
-        .unwrap()
-        .layout()
+    let group = layout_for(&reopened, PROJECT_A)
         .group(group_id(GROUP_A))
         .unwrap();
     assert_eq!(group.active(), &gitshow);
@@ -752,22 +719,8 @@ fn document_relocation_rejects_occupied_target_without_side_effects() {
     let second = document_id(DOCUMENT_B);
     let first_location = document_location("D:/work/a/first.txt");
     let second_location = document_location("D:/work/a/second.txt");
-    let (original, _) = original
-        .with_opened_document(
-            project_id(PROJECT_A),
-            group_id(GROUP_A),
-            first,
-            first_location.clone(),
-        )
-        .unwrap();
-    let (original, _) = original
-        .with_opened_document(
-            project_id(PROJECT_A),
-            group_id(GROUP_A),
-            second,
-            second_location.clone(),
-        )
-        .unwrap();
+    let (original, _) = open_document(original, PROJECT_A, GROUP_A, first, "D:/work/a/first.txt");
+    let (original, _) = open_document(original, PROJECT_A, GROUP_A, second, "D:/work/a/second.txt");
 
     assert_eq!(
         original.with_relocated_document(first, second_location.clone()),
@@ -782,22 +735,8 @@ fn mixed_view_close_is_atomic_and_retains_external_document() {
     let original = snapshot_with_three_projects();
     let id = document_id(DOCUMENT_A);
     let location = document_location("D:/work/shared.txt");
-    let (first, editor_a) = original
-        .with_opened_document(
-            project_id(PROJECT_A),
-            group_id(GROUP_A),
-            id,
-            location.clone(),
-        )
-        .unwrap();
-    let (original, editor_b) = first
-        .with_opened_document(
-            project_id(PROJECT_B),
-            group_id(GROUP_B),
-            id,
-            location.clone(),
-        )
-        .unwrap();
+    let (first, editor_a) = open_document(original, PROJECT_A, GROUP_A, id, "D:/work/shared.txt");
+    let (original, editor_b) = open_document(first, PROJECT_B, GROUP_B, id, "D:/work/shared.txt");
     let terminal_a = view(PROJECT_A, TERMINAL_A);
 
     let (partial, removed) = original
@@ -809,11 +748,7 @@ fn mixed_view_close_is_atomic_and_retains_external_document() {
     assert_eq!(partial.terminal(terminal_id(TERMINAL_A)), None);
     assert_eq!(partial.document(id), Some(&location));
     assert!(
-        partial
-            .registry()
-            .project(project_id(PROJECT_B))
-            .unwrap()
-            .layout()
+        layout_for(&partial, PROJECT_B)
             .view_keys()
             .contains(&editor_b)
     );
@@ -831,11 +766,7 @@ fn mixed_view_close_is_atomic_and_retains_external_document() {
     ]);
     assert!(invalid.is_err());
     assert!(
-        original
-            .registry()
-            .project(project_id(PROJECT_A))
-            .unwrap()
-            .layout()
+        layout_for(&original, PROJECT_A)
             .view_keys()
             .contains(&editor_a)
     );
@@ -854,18 +785,12 @@ fn close_terminal_command_removes_record_group_and_preserves_project() {
     let (closed, removed) = close_result.unwrap();
     assert_eq!(removed.id(), terminal_id(TERMINAL_B));
     assert_eq!(closed.terminal(terminal_id(TERMINAL_B)), None);
-    let layout = closed
-        .registry()
-        .project(project_id(PROJECT_A))
-        .unwrap()
-        .layout();
-    assert_eq!(
-        layout.group(group_id(GROUP_A)).unwrap().views(),
-        &[view(PROJECT_A, TERMINAL_A)]
-    );
-    assert_eq!(
-        layout.group(group_id(GROUP_A)).map(PanelGroup::active),
-        Some(&view(PROJECT_A, TERMINAL_A))
+    assert_group(
+        &closed,
+        PROJECT_A,
+        GROUP_A,
+        &[view(PROJECT_A, TERMINAL_A)],
+        &view(PROJECT_A, TERMINAL_A),
     );
 
     let (empty, _) = closed.without_terminal(terminal_id(TERMINAL_A)).unwrap();
@@ -894,14 +819,7 @@ fn recovery_normalizes_missing_terminal_views_and_orphan_records() {
         vec![record(PROJECT_A, TERMINAL_A), record(PROJECT_A, TERMINAL_B)],
     )
     .unwrap();
-    assert_eq!(
-        orphan,
-        ProjectSnapshot::restore(
-            registry_with_views(&[TERMINAL_A]),
-            vec![record(PROJECT_A, TERMINAL_A)],
-        )
-        .unwrap()
-    );
+    assert_eq!(orphan, single_terminal_snapshot());
 }
 
 #[test]
@@ -915,15 +833,7 @@ fn batch_close_candidate_removes_all_records_and_collapses_group_atomically() {
         vec![terminal_id(TERMINAL_A), terminal_id(TERMINAL_B)]
     );
     assert_eq!(closed.terminals().count(), 0);
-    assert!(
-        closed
-            .registry()
-            .project(project_id(PROJECT_A))
-            .unwrap()
-            .layout()
-            .group_ids()
-            .is_empty()
-    );
+    assert!(layout_for(&closed, PROJECT_A).group_ids().is_empty());
     assert_eq!(original, snapshot_with_two_terminals());
 
     let invalid = original.without_terminals(&[terminal_id(TERMINAL_A), terminal_id(TERMINAL_D)]);
@@ -1034,13 +944,10 @@ fn document_open_candidate_binds_layout_and_shared_record_atomically() {
 
     assert_eq!(opened.document(document_id), Some(&location));
     assert_eq!(
-        opened.registry().projects()[0].layout().view_keys(),
-        vec![view.clone()]
+        layout_for(&opened, PROJECT_A).view_keys(),
+        std::slice::from_ref(&view)
     );
-    assert_eq!(
-        original.registry().projects()[0].layout().view_keys(),
-        Vec::new()
-    );
+    assert_eq!(layout_for(&original, PROJECT_A).view_keys(), Vec::new());
     assert_eq!(original.document(document_id), None);
 
     let registry = registry_with_editor(document_id);
@@ -1060,27 +967,11 @@ fn document_open_candidate_binds_layout_and_shared_record_atomically() {
 
 #[test]
 fn markdown_first_open_uses_markdown_view_without_splitting_identity() {
-    let original = empty_snapshot();
     let id = document_id(DOCUMENT_A);
-    let (_, view) = original
-        .with_opened_document(
-            project_id(PROJECT_A),
-            group_id(GROUP_A),
-            id,
-            document_location("D:/work/a/README.md"),
-        )
-        .unwrap();
-    assert!(matches!(view, ViewKey::Markdown { document_id, .. } if document_id == id));
-
-    let (_, view) = original
-        .with_opened_document(
-            project_id(PROJECT_A),
-            group_id(GROUP_A),
-            id,
-            document_location("D:/work/a/README.markdown"),
-        )
-        .unwrap();
-    assert!(matches!(view, ViewKey::Markdown { document_id, .. } if document_id == id));
+    for location in ["D:/work/a/README.md", "D:/work/a/README.markdown"] {
+        let (_, view) = open_document(empty_snapshot(), PROJECT_A, GROUP_A, id, location);
+        assert!(matches!(view, ViewKey::Markdown { document_id, .. } if document_id == id));
+    }
 }
 
 #[test]
@@ -1094,47 +985,29 @@ fn document_open_reuses_shared_record_and_project_removal_retains_external_refer
     let original = ProjectSnapshot::restore(registry, Vec::new()).unwrap();
     let id = document_id(DOCUMENT_A);
     let location = document_location("D:/work/shared.txt");
-    let (first, _) = original
-        .with_opened_document(
-            project_id(PROJECT_A),
-            group_id(GROUP_A),
-            id,
-            location.clone(),
-        )
-        .unwrap();
-    let (shared, _) = first
-        .with_opened_document(
-            project_id(PROJECT_B),
-            group_id(GROUP_B),
-            id,
-            location.clone(),
-        )
-        .unwrap();
+    let (first, _) = open_document(original, PROJECT_A, GROUP_A, id, "D:/work/shared.txt");
+    let (shared, _) = open_document(first, PROJECT_B, GROUP_B, id, "D:/work/shared.txt");
     assert_eq!(shared.documents().count(), 1);
 
     let (remaining, _) = shared.without_project(project_id(PROJECT_A)).unwrap();
 
     assert_eq!(remaining.document(id), Some(&location));
     assert_eq!(
-        remaining.registry().projects()[0].layout().view_keys(),
-        vec![ViewKey::Editor {
-            project_id: project_id(PROJECT_B),
-            document_id: id,
-        }]
+        layout_for(&remaining, PROJECT_B).view_keys(),
+        [editor_view(PROJECT_B, id)]
     );
 }
 
 #[test]
 fn document_open_location_conflict_preserves_original_snapshot() {
     let id = document_id(DOCUMENT_A);
-    let (original, _) = empty_snapshot()
-        .with_opened_document(
-            project_id(PROJECT_A),
-            group_id(GROUP_A),
-            id,
-            document_location("D:/work/a/original.txt"),
-        )
-        .unwrap();
+    let (original, _) = open_document(
+        empty_snapshot(),
+        PROJECT_A,
+        GROUP_A,
+        id,
+        "D:/work/a/original.txt",
+    );
 
     let conflict = original.with_opened_document(
         project_id(PROJECT_A),
@@ -1202,25 +1075,25 @@ fn document_recovery_detaches_missing_views_and_drops_orphan_records() {
 
 #[test]
 fn view_activation_candidate_is_independent_of_view_kind() {
-    let (snapshot, editor) = snapshot_with_two_terminals()
-        .with_opened_document(
-            project_id(PROJECT_A),
-            group_id(GROUP_A),
-            slterm_document::DocumentId::from_str("018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0f2a").unwrap(),
-            slterm_path::ResolvedPath::new(path("D:/work/a/file.txt"), None),
-        )
-        .unwrap();
+    let (snapshot, editor) = open_document(
+        snapshot_with_two_terminals(),
+        PROJECT_A,
+        GROUP_A,
+        document_id(DOCUMENT_A),
+        "D:/work/a/file.txt",
+    );
 
     let terminal_candidate = snapshot
         .with_active_view(&view(PROJECT_A, TERMINAL_A))
         .unwrap();
     let editor_candidate = terminal_candidate.with_active_view(&editor).unwrap();
-    let layout = editor_candidate
-        .registry()
-        .project(project_id(PROJECT_A))
-        .unwrap()
-        .layout();
-    assert_eq!(layout.group(group_id(GROUP_A)).unwrap().active(), &editor);
+    assert_eq!(
+        layout_for(&editor_candidate, PROJECT_A)
+            .group(group_id(GROUP_A))
+            .unwrap()
+            .active(),
+        &editor
+    );
     assert_eq!(
         editor_candidate.terminals().collect::<Vec<_>>(),
         snapshot.terminals().collect::<Vec<_>>()
@@ -1233,11 +1106,7 @@ fn activate_and_exit_commands_only_change_their_owning_state() {
     let activated = original
         .with_active_terminal(terminal_id(TERMINAL_A))
         .unwrap();
-    let layout = activated
-        .registry()
-        .project(project_id(PROJECT_A))
-        .unwrap()
-        .layout();
+    let layout = layout_for(&activated, PROJECT_A);
     assert_eq!(
         layout.group(group_id(GROUP_A)).map(PanelGroup::active),
         Some(&view(PROJECT_A, TERMINAL_A))
@@ -1257,14 +1126,7 @@ fn activate_and_exit_commands_only_change_their_owning_state() {
             .run_intent(),
         RunIntent::Exited
     );
-    assert_eq!(
-        exited
-            .registry()
-            .project(project_id(PROJECT_A))
-            .unwrap()
-            .layout(),
-        layout
-    );
+    assert_eq!(layout_for(&exited, PROJECT_A), layout);
 }
 
 #[test]

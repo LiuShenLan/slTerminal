@@ -472,6 +472,100 @@ mod tests {
         registry.session(id).unwrap().text().unwrap().to_string()
     }
 
+    fn apply_edit(
+        registry: &mut DocumentRegistry,
+        id: DocumentId,
+        revision: u64,
+        range: std::ops::Range<usize>,
+        replacement: &str,
+        next: TextStateId,
+    ) -> EditApplyOutcome {
+        apply_edit_result(registry, id, revision, range, replacement, next).unwrap()
+    }
+
+    fn apply_edit_result(
+        registry: &mut DocumentRegistry,
+        id: DocumentId,
+        revision: u64,
+        range: std::ops::Range<usize>,
+        replacement: &str,
+        next: TextStateId,
+    ) -> Result<EditApplyOutcome, EditTransactionError> {
+        registry.apply(
+            transaction(id, revision, vec![TextEdit::new(range, replacement)]),
+            next,
+            Instant::now(),
+        )
+    }
+
+    fn receipt(request: crate::DocumentSaveRequest, bytes: &[u8]) -> DocumentSaveReceipt {
+        DocumentSaveReceipt::new(request, std::sync::Arc::from(bytes), None)
+    }
+
+    fn reload_body(
+        registry: &mut DocumentRegistry,
+        id: DocumentId,
+        content: crate::DocumentBody,
+        disk_baseline: std::sync::Arc<[u8]>,
+        metadata: DocumentMetadata,
+        next: TextStateId,
+    ) -> crate::ExternalApplyOutcome {
+        let request = registry.external_request(id, 0).unwrap();
+        let location = request.location().clone();
+        registry
+            .apply_external(
+                crate::DocumentExternalChange::Reload {
+                    request,
+                    content,
+                    disk_baseline,
+                    metadata,
+                    location,
+                    new_state: next,
+                },
+                Instant::now(),
+            )
+            .unwrap()
+    }
+
+    fn reload_text(
+        registry: &mut DocumentRegistry,
+        id: DocumentId,
+        text: &str,
+        next: TextStateId,
+    ) -> crate::ExternalApplyOutcome {
+        reload_body(
+            registry,
+            id,
+            crate::DocumentBody::Editable(Rope::from_str(text)),
+            std::sync::Arc::from(text.as_bytes()),
+            DocumentMetadata::default(),
+            next,
+        )
+    }
+
+    fn force_reload_text(
+        registry: &mut DocumentRegistry,
+        id: DocumentId,
+        text: &str,
+        next: TextStateId,
+    ) -> crate::ExternalApplyOutcome {
+        let request = registry.external_request(id, 0).unwrap();
+        let location = request.location().clone();
+        registry
+            .force_reload(
+                crate::DocumentExternalChange::Reload {
+                    request,
+                    content: crate::DocumentBody::Editable(Rope::from_str(text)),
+                    disk_baseline: std::sync::Arc::from(text.as_bytes()),
+                    metadata: DocumentMetadata::default(),
+                    location,
+                    new_state: next,
+                },
+                Instant::now(),
+            )
+            .unwrap()
+    }
+
     #[test]
     fn edit_transaction_applies_unicode_ranges_and_undo_restores_state_identity() {
         let (mut registry, id, original) = document("a中😀z", false);
@@ -619,30 +713,14 @@ mod tests {
     fn new_edit_clears_redo_and_new_state_ids_cannot_be_reused() {
         let (mut registry, id, original) = document("", false);
         let first = state(STATE_B);
-        registry
-            .apply(
-                transaction(id, 0, vec![TextEdit::new(0..0, "a")]),
-                first,
-                Instant::now(),
-            )
-            .unwrap();
+        apply_edit(&mut registry, id, 0, 0..0, "a", first);
         registry.undo(id).unwrap();
-        registry
-            .apply(
-                transaction(id, 2, vec![TextEdit::new(0..0, "b")]),
-                state(STATE_C),
-                Instant::now(),
-            )
-            .unwrap();
+        apply_edit(&mut registry, id, 2, 0..0, "b", state(STATE_C));
         assert_eq!(registry.redo(id), Ok(EditApplyOutcome::Unchanged));
 
         for reused in [original, first, state(STATE_C)] {
             assert_eq!(
-                registry.apply(
-                    transaction(id, 3, vec![TextEdit::new(1..1, "x")]),
-                    reused,
-                    Instant::now(),
-                ),
+                apply_edit_result(&mut registry, id, 3, 1..1, "x", reused),
                 Err(EditTransactionError::StateConflict)
             );
             assert_eq!(text(&registry, id), "b");
@@ -653,13 +731,7 @@ mod tests {
     fn save_completion_preserves_edits_made_while_write_is_in_flight() {
         let (mut registry, id, _) = document("0", false);
         let saved = state(STATE_B);
-        registry
-            .apply(
-                transaction(id, 0, vec![TextEdit::new(1..1, "1")]),
-                saved,
-                Instant::now(),
-            )
-            .unwrap();
+        apply_edit(&mut registry, id, 0, 1..1, "1", saved);
         let request = registry.begin_save(id, 17).unwrap();
         assert_eq!(request.text().to_string(), "01");
         assert_eq!(request.text_state(), saved);
@@ -667,20 +739,8 @@ mod tests {
         assert_eq!(request.authorization_generation(), 17);
 
         let current = state(STATE_C);
-        registry
-            .apply(
-                transaction(id, 1, vec![TextEdit::new(2..2, "2")]),
-                current,
-                Instant::now(),
-            )
-            .unwrap();
-        registry
-            .complete_save(DocumentSaveReceipt::new(
-                request,
-                std::sync::Arc::from(b"01".as_slice()),
-                None,
-            ))
-            .unwrap();
+        apply_edit(&mut registry, id, 1, 2..2, "2", current);
+        registry.complete_save(receipt(request, b"01")).unwrap();
 
         let session = registry.session(id).unwrap();
         assert_eq!(session.text().unwrap().to_string(), "012");
@@ -696,28 +756,16 @@ mod tests {
     #[test]
     fn stale_save_receipt_cannot_clear_a_newer_attempt() {
         let (mut registry, id, _) = document("0", false);
-        registry
-            .apply(
-                transaction(id, 0, vec![TextEdit::new(1..1, "1")]),
-                state(STATE_B),
-                Instant::now(),
-            )
-            .unwrap();
+        apply_edit(&mut registry, id, 0, 1..1, "1", state(STATE_B));
         let first = registry.begin_save(id, 3).unwrap();
         assert_eq!(
             registry.begin_save(id, 3),
             Err(crate::SaveTransactionError::SaveInProgress)
         );
         registry.fail_save(id, first.save_generation()).unwrap();
-        registry
-            .apply(
-                transaction(id, 1, vec![TextEdit::new(2..2, "2")]),
-                state(STATE_C),
-                Instant::now(),
-            )
-            .unwrap();
+        apply_edit(&mut registry, id, 1, 2..2, "2", state(STATE_C));
         let second = registry.begin_save(id, 4).unwrap();
-        let stale = DocumentSaveReceipt::new(first, std::sync::Arc::from(b"01".as_slice()), None);
+        let stale = receipt(first, b"01");
 
         assert_eq!(
             registry.complete_save(stale),
@@ -729,13 +777,7 @@ mod tests {
         assert!(session.is_dirty());
         assert!(session.is_saving());
 
-        registry
-            .complete_save(DocumentSaveReceipt::new(
-                second,
-                std::sync::Arc::from(b"012".as_slice()),
-                None,
-            ))
-            .unwrap();
+        registry.complete_save(receipt(second, b"012")).unwrap();
         assert!(!registry.session(id).unwrap().is_dirty());
         assert_eq!(
             registry.session(id).unwrap().disk_baseline().as_ref(),
@@ -746,16 +788,9 @@ mod tests {
     #[test]
     fn save_receipt_location_must_match_its_completion_kind() {
         let (mut registry, id, _) = document("0", false);
-        registry
-            .apply(
-                transaction(id, 0, vec![TextEdit::new(1..1, "1")]),
-                state(STATE_B),
-                Instant::now(),
-            )
-            .unwrap();
+        apply_edit(&mut registry, id, 0, 1..1, "1", state(STATE_B));
         let request = registry.begin_save(id, 0).unwrap();
-        let in_place =
-            DocumentSaveReceipt::new(request, std::sync::Arc::from(b"01".as_slice()), None);
+        let in_place = receipt(request, b"01");
         assert_eq!(
             registry.complete_save_as(in_place),
             Err(crate::SaveTransactionError::LocationMismatch)
@@ -830,13 +865,7 @@ mod tests {
     #[test]
     fn in_place_save_completion_rejects_external_relocation() {
         let (mut registry, id, _) = document("0", false);
-        registry
-            .apply(
-                transaction(id, 0, vec![TextEdit::new(1..1, "1")]),
-                state(STATE_B),
-                Instant::now(),
-            )
-            .unwrap();
+        apply_edit(&mut registry, id, 0, 1..1, "1", state(STATE_B));
         let request = registry.begin_save(id, 0).unwrap();
         let external = registry.external_request(id, 0).unwrap();
         let renamed = slterm_path::ResolvedPath::new(
@@ -854,11 +883,7 @@ mod tests {
             .unwrap();
 
         assert_eq!(
-            registry.complete_save(DocumentSaveReceipt::new(
-                request,
-                std::sync::Arc::from(b"01".as_slice()),
-                None,
-            )),
+            registry.complete_save(receipt(request, b"01")),
             Err(crate::SaveTransactionError::LocationMismatch)
         );
 
@@ -887,13 +912,7 @@ mod tests {
                 DocumentMetadata::default(),
             )
             .unwrap();
-        registry
-            .apply(
-                transaction(id, 0, vec![TextEdit::new(1..1, "1")]),
-                state(STATE_B),
-                Instant::now(),
-            )
-            .unwrap();
+        apply_edit(&mut registry, id, 0, 1..1, "1", state(STATE_B));
         let request = registry.begin_save(id, 0).unwrap();
         let original = registry.session(id).unwrap().location().clone();
 
@@ -921,13 +940,7 @@ mod tests {
         );
 
         let (mut registry, id, _) = document("0", false);
-        registry
-            .apply(
-                transaction(id, 0, vec![TextEdit::new(1..1, "1")]),
-                state(STATE_B),
-                Instant::now(),
-            )
-            .unwrap();
+        apply_edit(&mut registry, id, 0, 1..1, "1", state(STATE_B));
         let request = registry.begin_save(id, 0).unwrap();
         assert_eq!(
             registry.fail_save(id, request.save_generation() + 1),
@@ -949,46 +962,12 @@ mod tests {
     #[test]
     fn external_reload_conflict_and_delete_share_one_session() {
         let (mut registry, id, _) = document("old", false);
-        let request = registry.external_request(id, 0).unwrap();
-        let location = request.location().clone();
-        registry
-            .apply_external(
-                crate::DocumentExternalChange::Reload {
-                    request,
-                    content: crate::DocumentBody::Editable(Rope::from_str("outside")),
-                    disk_baseline: std::sync::Arc::from(b"outside".as_slice()),
-                    metadata: DocumentMetadata::default(),
-                    location,
-                    new_state: state(STATE_B),
-                },
-                Instant::now(),
-            )
-            .unwrap();
+        reload_text(&mut registry, id, "outside", state(STATE_B));
         assert_eq!(text(&registry, id), "outside");
         assert!(!registry.session(id).unwrap().is_dirty());
 
-        registry
-            .apply(
-                transaction(id, 1, vec![TextEdit::new(0..7, "local")]),
-                state(STATE_C),
-                Instant::now(),
-            )
-            .unwrap();
-        let request = registry.external_request(id, 0).unwrap();
-        let location = request.location().clone();
-        let outcome = registry
-            .apply_external(
-                crate::DocumentExternalChange::Reload {
-                    request,
-                    content: crate::DocumentBody::Editable(Rope::from_str("other")),
-                    disk_baseline: std::sync::Arc::from(b"other".as_slice()),
-                    metadata: DocumentMetadata::default(),
-                    location,
-                    new_state: state(STATE_D),
-                },
-                Instant::now(),
-            )
-            .unwrap();
+        apply_edit(&mut registry, id, 1, 0..7, "local", state(STATE_C));
+        let outcome = reload_text(&mut registry, id, "other", state(STATE_D));
         assert_eq!(outcome, crate::ExternalApplyOutcome::Conflict);
         assert_eq!(text(&registry, id), "local");
         assert_eq!(
@@ -1022,45 +1001,11 @@ mod tests {
     #[test]
     fn conflict_reload_discards_local_draft_and_history() {
         let (mut registry, id, _) = document("old", false);
-        registry
-            .apply(
-                transaction(id, 0, vec![TextEdit::new(0..3, "local")]),
-                state(STATE_B),
-                Instant::now(),
-            )
-            .unwrap();
-        let request = registry.external_request(id, 0).unwrap();
-        let location = request.location().clone();
-        let outcome = registry
-            .apply_external(
-                crate::DocumentExternalChange::Reload {
-                    request,
-                    content: crate::DocumentBody::Editable(Rope::from_str("outside")),
-                    disk_baseline: std::sync::Arc::from(b"outside".as_slice()),
-                    metadata: DocumentMetadata::default(),
-                    location,
-                    new_state: state(STATE_C),
-                },
-                Instant::now(),
-            )
-            .unwrap();
+        apply_edit(&mut registry, id, 0, 0..3, "local", state(STATE_B));
+        let outcome = reload_text(&mut registry, id, "outside", state(STATE_C));
         assert_eq!(outcome, crate::ExternalApplyOutcome::Conflict);
 
-        let request = registry.external_request(id, 0).unwrap();
-        let location = request.location().clone();
-        let outcome = registry
-            .force_reload(
-                crate::DocumentExternalChange::Reload {
-                    request,
-                    content: crate::DocumentBody::Editable(Rope::from_str("outside")),
-                    disk_baseline: std::sync::Arc::from(b"outside".as_slice()),
-                    metadata: DocumentMetadata::default(),
-                    location,
-                    new_state: state(STATE_D),
-                },
-                Instant::now(),
-            )
-            .unwrap();
+        let outcome = force_reload_text(&mut registry, id, "outside", state(STATE_D));
 
         assert_eq!(outcome, crate::ExternalApplyOutcome::Reloaded);
         let session = registry.session(id).unwrap();
@@ -1081,28 +1026,8 @@ mod tests {
     #[test]
     fn keep_local_after_conflict_preserves_dirty_text() {
         let (mut registry, id, _) = document("old", false);
-        registry
-            .apply(
-                transaction(id, 0, vec![TextEdit::new(0..3, "local")]),
-                state(STATE_B),
-                Instant::now(),
-            )
-            .unwrap();
-        let request = registry.external_request(id, 0).unwrap();
-        let location = request.location().clone();
-        registry
-            .apply_external(
-                crate::DocumentExternalChange::Reload {
-                    request,
-                    content: crate::DocumentBody::Editable(Rope::from_str("outside")),
-                    disk_baseline: std::sync::Arc::from(b"outside".as_slice()),
-                    metadata: DocumentMetadata::default(),
-                    location,
-                    new_state: state(STATE_C),
-                },
-                Instant::now(),
-            )
-            .unwrap();
+        apply_edit(&mut registry, id, 0, 0..3, "local", state(STATE_B));
+        reload_text(&mut registry, id, "outside", state(STATE_C));
 
         assert!(registry.keep_local_after_conflict(id).unwrap());
 
@@ -1118,38 +1043,12 @@ mod tests {
     #[test]
     fn successful_save_clears_external_conflict() {
         let (mut registry, id, _) = document("old", false);
-        registry
-            .apply(
-                transaction(id, 0, vec![TextEdit::new(0..3, "local")]),
-                state(STATE_B),
-                Instant::now(),
-            )
-            .unwrap();
-        let request = registry.external_request(id, 0).unwrap();
-        let location = request.location().clone();
-        registry
-            .apply_external(
-                crate::DocumentExternalChange::Reload {
-                    request,
-                    content: crate::DocumentBody::Editable(Rope::from_str("outside")),
-                    disk_baseline: std::sync::Arc::from(b"outside".as_slice()),
-                    metadata: DocumentMetadata::default(),
-                    location,
-                    new_state: state(STATE_C),
-                },
-                Instant::now(),
-            )
-            .unwrap();
+        apply_edit(&mut registry, id, 0, 0..3, "local", state(STATE_B));
+        reload_text(&mut registry, id, "outside", state(STATE_C));
         assert!(registry.session(id).unwrap().external_conflict().is_some());
 
         let request = registry.begin_save(id, 0).unwrap();
-        registry
-            .complete_save(DocumentSaveReceipt::new(
-                request,
-                std::sync::Arc::from(b"local".as_slice()),
-                None,
-            ))
-            .unwrap();
+        registry.complete_save(receipt(request, b"local")).unwrap();
 
         let session = registry.session(id).unwrap();
         assert!(session.external_conflict().is_none());
@@ -1212,35 +1111,15 @@ mod tests {
     #[test]
     fn external_reload_is_an_independent_undo_group() {
         let (mut registry, id, original) = document("old", false);
-        let request = registry.external_request(id, 0).unwrap();
-        let location = request.location().clone();
         let outside = state(STATE_B);
-        registry
-            .apply_external(
-                crate::DocumentExternalChange::Reload {
-                    request,
-                    content: crate::DocumentBody::Editable(Rope::from_str("outside")),
-                    disk_baseline: std::sync::Arc::from(b"outside".as_slice()),
-                    metadata: DocumentMetadata::default(),
-                    location,
-                    new_state: outside,
-                },
-                Instant::now(),
-            )
-            .unwrap();
+        reload_text(&mut registry, id, "outside", outside);
         registry.undo(id).unwrap();
         assert_eq!(registry.session(id).unwrap().current_state(), original);
         assert!(registry.session(id).unwrap().is_dirty());
         registry.redo(id).unwrap();
         assert!(!registry.session(id).unwrap().is_dirty());
 
-        registry
-            .apply(
-                transaction(id, 3, vec![TextEdit::new(7..7, "!")]),
-                state(STATE_C),
-                Instant::now(),
-            )
-            .unwrap();
+        apply_edit(&mut registry, id, 3, 7..7, "!", state(STATE_C));
         registry.undo(id).unwrap();
         assert_eq!(text(&registry, id), "outside");
         assert!(!registry.session(id).unwrap().is_dirty());
@@ -1250,13 +1129,7 @@ mod tests {
     fn stale_external_result_cannot_touch_newer_text() {
         let (mut registry, id, _) = document("old", false);
         let request = registry.external_request(id, 0).unwrap();
-        registry
-            .apply(
-                transaction(id, 0, vec![TextEdit::new(0..3, "local")]),
-                state(STATE_B),
-                Instant::now(),
-            )
-            .unwrap();
+        apply_edit(&mut registry, id, 0, 0..3, "local", state(STATE_B));
 
         assert_eq!(
             registry.apply_external(
@@ -1418,29 +1291,11 @@ mod tests {
     fn saved_state_controls_dirty_across_undo_and_redo() {
         let (mut registry, id, _) = document("0", false);
         let saved = state(STATE_B);
-        registry
-            .apply(
-                transaction(id, 0, vec![TextEdit::new(1..1, "1")]),
-                saved,
-                Instant::now(),
-            )
-            .unwrap();
+        apply_edit(&mut registry, id, 0, 1..1, "1", saved);
         let request = registry.begin_save(id, 0).unwrap();
-        registry
-            .complete_save(DocumentSaveReceipt::new(
-                request,
-                std::sync::Arc::from(b"01".as_slice()),
-                None,
-            ))
-            .unwrap();
+        registry.complete_save(receipt(request, b"01")).unwrap();
         assert!(!registry.session(id).unwrap().is_dirty());
-        registry
-            .apply(
-                transaction(id, 1, vec![TextEdit::new(2..2, "2")]),
-                state(STATE_C),
-                Instant::now(),
-            )
-            .unwrap();
+        apply_edit(&mut registry, id, 1, 2..2, "2", state(STATE_C));
         assert!(registry.session(id).unwrap().is_dirty());
 
         registry.undo(id).unwrap();
@@ -1454,22 +1309,14 @@ mod tests {
     fn read_only_and_exhausted_revisions_reject_changes() {
         let (mut readonly, id, _) = document("fixed", true);
         assert_eq!(
-            readonly.apply(
-                transaction(id, 0, vec![TextEdit::new(0..0, "x")]),
-                state(STATE_B),
-                Instant::now(),
-            ),
+            apply_edit_result(&mut readonly, id, 0, 0..0, "x", state(STATE_B)),
             Err(EditTransactionError::ReadOnly)
         );
 
         let (mut registry, id, _) = document("fixed", false);
         registry.session_mut(id).unwrap().text_revision = u64::MAX;
         assert_eq!(
-            registry.apply(
-                transaction(id, u64::MAX, vec![TextEdit::new(0..0, "x")]),
-                state(STATE_B),
-                Instant::now(),
-            ),
+            apply_edit_result(&mut registry, id, u64::MAX, 0..0, "x", state(STATE_B)),
             Err(EditTransactionError::RevisionExhausted)
         );
         assert_eq!(
@@ -1605,24 +1452,17 @@ mod tests {
         }
 
         let (mut clean, clean_id, _) = document("old", false);
-        let request = clean.external_request(clean_id, 0).unwrap();
-        let location = request.location().clone();
-        clean
-            .apply_external(
-                crate::DocumentExternalChange::Reload {
-                    request,
-                    content: paged_body(),
-                    disk_baseline: std::sync::Arc::default(),
-                    metadata: DocumentMetadata {
-                        read_only: true,
-                        ..DocumentMetadata::default()
-                    },
-                    location,
-                    new_state: state(STATE_B),
-                },
-                Instant::now(),
-            )
-            .unwrap();
+        reload_body(
+            &mut clean,
+            clean_id,
+            paged_body(),
+            std::sync::Arc::default(),
+            DocumentMetadata {
+                read_only: true,
+                ..DocumentMetadata::default()
+            },
+            state(STATE_B),
+        );
         let session = clean.session(clean_id).unwrap();
         assert!(session.text().is_none());
         assert_eq!(
@@ -1636,31 +1476,18 @@ mod tests {
         );
 
         let (mut dirty, dirty_id, _) = document("old", false);
-        dirty
-            .apply(
-                transaction(dirty_id, 0, vec![TextEdit::new(0..3, "draft")]),
-                state(STATE_C),
-                Instant::now(),
-            )
-            .unwrap();
-        let request = dirty.external_request(dirty_id, 0).unwrap();
-        let location = request.location().clone();
-        let outcome = dirty
-            .apply_external(
-                crate::DocumentExternalChange::Reload {
-                    request,
-                    content: paged_body(),
-                    disk_baseline: std::sync::Arc::default(),
-                    metadata: DocumentMetadata {
-                        read_only: true,
-                        ..DocumentMetadata::default()
-                    },
-                    location,
-                    new_state: state(STATE_D),
-                },
-                Instant::now(),
-            )
-            .unwrap();
+        apply_edit(&mut dirty, dirty_id, 0, 0..3, "draft", state(STATE_C));
+        let outcome = reload_body(
+            &mut dirty,
+            dirty_id,
+            paged_body(),
+            std::sync::Arc::default(),
+            DocumentMetadata {
+                read_only: true,
+                ..DocumentMetadata::default()
+            },
+            state(STATE_D),
+        );
         assert_eq!(outcome, crate::ExternalApplyOutcome::Conflict);
         assert_eq!(text(&dirty, dirty_id), "draft");
         assert!(dirty.session(dirty_id).unwrap().paged().is_none());
@@ -1671,29 +1498,6 @@ mod tests {
 
     #[test]
     fn paged_source_generation_survives_editable_roundtrip() {
-        fn reload(
-            registry: &mut DocumentRegistry,
-            id: DocumentId,
-            content: crate::DocumentBody,
-            new_state: TextStateId,
-        ) {
-            let request = registry.external_request(id, 0).unwrap();
-            let location = request.location().clone();
-            registry
-                .apply_external(
-                    crate::DocumentExternalChange::Reload {
-                        request,
-                        content,
-                        disk_baseline: std::sync::Arc::default(),
-                        metadata: DocumentMetadata::default(),
-                        location,
-                        new_state,
-                    },
-                    Instant::now(),
-                )
-                .unwrap();
-        }
-
         let id = DOCUMENT.parse().unwrap();
         let initial = state(STATE_A);
         let mut registry = DocumentRegistry::new();
@@ -1718,7 +1522,14 @@ mod tests {
             )
             .unwrap();
 
-        reload(&mut registry, id, paged([1; 32]), state(STATE_B));
+        reload_body(
+            &mut registry,
+            id,
+            paged([1; 32]),
+            std::sync::Arc::default(),
+            DocumentMetadata::default(),
+            state(STATE_B),
+        );
         assert_eq!(
             registry
                 .session(id)
@@ -1728,13 +1539,22 @@ mod tests {
                 .source_generation(),
             1
         );
-        reload(
+        reload_body(
             &mut registry,
             id,
             crate::DocumentBody::Editable(Rope::from_str("editable")),
+            std::sync::Arc::default(),
+            DocumentMetadata::default(),
             state(STATE_C),
         );
-        reload(&mut registry, id, paged([2; 32]), state(STATE_D));
+        reload_body(
+            &mut registry,
+            id,
+            paged([2; 32]),
+            std::sync::Arc::default(),
+            DocumentMetadata::default(),
+            state(STATE_D),
+        );
         assert_eq!(
             registry
                 .session(id)

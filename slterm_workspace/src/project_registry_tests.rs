@@ -21,6 +21,10 @@ fn root(text: &str) -> CanonicalPath {
     CanonicalPath::new(text).unwrap()
 }
 
+fn add(registry: &mut ProjectRegistry, project: &str, path: &str) {
+    registry.add_project(id(project), root(path)).unwrap();
+}
+
 /// 给项目放入可区分的非空布局，避免空布局掩盖关联被重置的问题。
 fn populate_layout(registry: &mut ProjectRegistry, project: &str) {
     let project_id = id(project);
@@ -83,12 +87,8 @@ fn project_registry_add_activates_new_and_focuses_duplicate_root() {
 #[test]
 fn project_registry_disambiguates_names_case_insensitively() {
     let mut registry = ProjectRegistry::new();
-    registry
-        .add_project(id(PROJECT_A), root("D:/work/Alpha"))
-        .unwrap();
-    registry
-        .add_project(id(PROJECT_B), root("D:/else/alpha"))
-        .unwrap();
+    add(&mut registry, PROJECT_A, "D:/work/Alpha");
+    add(&mut registry, PROJECT_B, "D:/else/alpha");
 
     assert_eq!(registry.projects()[1].display_name(), "alpha (2)");
 }
@@ -97,9 +97,7 @@ fn project_registry_disambiguates_names_case_insensitively() {
 #[test]
 fn project_registry_rename_allows_changing_own_name_case() {
     let mut registry = ProjectRegistry::new();
-    registry
-        .add_project(id(PROJECT_A), root("D:/work/alpha"))
-        .unwrap();
+    add(&mut registry, PROJECT_A, "D:/work/alpha");
 
     assert_eq!(registry.rename_project(id(PROJECT_A), "ALPHA"), Ok(()));
 
@@ -190,12 +188,8 @@ fn project_registry_activation_and_ordered_removal() {
 #[test]
 fn project_registry_rename_validates_without_touching_identity() {
     let mut registry = ProjectRegistry::new();
-    registry
-        .add_project(id(PROJECT_A), root("D:/work/a"))
-        .unwrap();
-    registry
-        .add_project(id(PROJECT_B), root("D:/work/b"))
-        .unwrap();
+    add(&mut registry, PROJECT_A, "D:/work/a");
+    add(&mut registry, PROJECT_B, "D:/work/b");
     populate_layout(&mut registry, PROJECT_A);
     let original = registry.project(id(PROJECT_A)).unwrap().clone();
 
@@ -268,12 +262,8 @@ fn project_registry_reorder_preserves_active_and_rejects_bad_index() {
 #[test]
 fn project_registry_relocation_preserves_layout_and_is_atomic() {
     let mut registry = ProjectRegistry::new();
-    registry
-        .add_project(id(PROJECT_A), root("D:/work/a"))
-        .unwrap();
-    registry
-        .add_project(id(PROJECT_B), root("D:/work/b"))
-        .unwrap();
+    add(&mut registry, PROJECT_A, "D:/work/a");
+    add(&mut registry, PROJECT_B, "D:/work/b");
     registry.activate_project(id(PROJECT_A)).unwrap();
     populate_layout(&mut registry, PROJECT_A);
     let original = registry.project(id(PROJECT_A)).unwrap().clone();
@@ -302,12 +292,8 @@ fn project_registry_relocation_preserves_layout_and_is_atomic() {
 #[test]
 fn project_registry_rejects_invalid_commands_without_mutation() {
     let mut registry = ProjectRegistry::new();
-    registry
-        .add_project(id(PROJECT_A), root("D:/work/a"))
-        .unwrap();
-    registry
-        .add_project(id(PROJECT_B), root("D:/work/b"))
-        .unwrap();
+    add(&mut registry, PROJECT_A, "D:/work/a");
+    add(&mut registry, PROJECT_B, "D:/work/b");
     let original = registry.projects().to_vec();
     let active = registry.active();
 
@@ -379,12 +365,8 @@ fn project_registry_noop_commands_and_inactive_removal_preserve_active() {
 #[test]
 fn project_registry_root_status_follows_project_commands() {
     let mut registry = ProjectRegistry::new();
-    registry
-        .add_project(id(PROJECT_A), root("D:/work/a"))
-        .unwrap();
-    registry
-        .add_project(id(PROJECT_B), root("D:/work/b"))
-        .unwrap();
+    add(&mut registry, PROJECT_A, "D:/work/a");
+    add(&mut registry, PROJECT_B, "D:/work/b");
     let project_a = registry.project(id(PROJECT_A)).unwrap();
     assert_eq!(project_a.root_status(), ProjectRootStatus::Ready);
 
