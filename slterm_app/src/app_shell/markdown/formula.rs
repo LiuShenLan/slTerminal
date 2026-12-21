@@ -65,10 +65,6 @@ impl FormulaRequest {
         }
     }
 
-    pub(crate) fn source(&self) -> &str {
-        &self.source
-    }
-
     /// 视图缓存键与位图缓存键共享同一规范化字段（含主题 revision）。
     pub(crate) fn key(&self) -> [u8; 32] {
         FormulaBitmapKey::new(self).digest()
@@ -305,7 +301,7 @@ mod tests {
         let invalid =
             FormulaRequest::new(r"\def\bad{value}", false, 18.0, 1.0, 1.0, 0, [10, 20, 30]);
         let failure = cache.render(&invalid).err().unwrap();
-        assert_eq!(failure.source(), invalid.source());
+        assert_eq!(failure.source(), r"\def\bad{value}");
         assert_eq!(
             failure.kind(),
             &FormulaFailureKind::Compile(MathErrorKind::ForbiddenCommand)

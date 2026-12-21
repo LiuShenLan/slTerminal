@@ -104,9 +104,7 @@ impl BlockCompletion {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum MarkdownBlockFailure {
-    Image,
     Formula,
-    Invalid,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
