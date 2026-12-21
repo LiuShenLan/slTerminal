@@ -9,6 +9,6 @@ mod policy;
 pub use app_paths::{AppPaths, AppPathsError};
 pub use policy::{
     CanonicalPath, Capabilities, FileIdentity, GrantPersistence, PathAuthorization, PathDenial,
-    PathError, PathGrant, PathOperation, PathPolicy, PathRequest, ResolvedPath, lexical_covers,
-    lexical_key,
+    PathError, PathGrant, PathOperation, PathPolicy, PathRequest, ResolvedPath,
+    is_canonical_relative_path, lexical_covers, lexical_key,
 };

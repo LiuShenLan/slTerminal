@@ -579,3 +579,26 @@ fn successful_authorization_capabilities_equal_required_capabilities() {
         }
     }
 }
+
+#[test]
+fn canonical_relative_paths_accept_only_forward_slash_relative_shapes() {
+    for valid in ["file.txt", "dir/file.md", "a/b/c"] {
+        assert!(is_canonical_relative_path(valid), "{valid:?}");
+    }
+    for invalid in [
+        "",
+        "/abs",
+        "dir/",
+        "C:/file",
+        "c:file",
+        "dir\\file",
+        "dir//file",
+        "./file",
+        "../file",
+        "dir/./file",
+        "dir/../file",
+        "nul\0byte",
+    ] {
+        assert!(!is_canonical_relative_path(invalid), "{invalid:?}");
+    }
+}

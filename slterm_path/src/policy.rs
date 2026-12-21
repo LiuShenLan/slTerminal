@@ -393,6 +393,22 @@ pub fn lexical_covers(root: &Path, target: &Path) -> bool {
     true
 }
 
+/// 正斜杠规范相对路径校验：非空、非绝对、无盘符前缀、无空段与 `.`/`..`。
+///
+/// 仓库路径与视图状态相对路径共用同一形状约束，拒绝反斜杠与 NUL。
+pub fn is_canonical_relative_path(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    let drive_prefixed = bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':';
+    !(text.is_empty()
+        || text.starts_with('/')
+        || text.ends_with('/')
+        || bytes.iter().any(|byte| matches!(byte, b'\\' | 0))
+        || drive_prefixed
+        || text
+            .split('/')
+            .any(|segment| matches!(segment, "" | "." | "..")))
+}
+
 /// 词法路径键：按组件归一后用于稳定比较与持久身份。
 ///
 /// 分隔符方向与末尾分隔符不产生不同键；Windows 下 ASCII 大小写折叠，
