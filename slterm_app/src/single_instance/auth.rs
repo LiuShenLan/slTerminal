@@ -19,10 +19,14 @@ pub(super) fn random_challenge() -> std::io::Result<String> {
 }
 
 pub(super) fn is_valid_challenge(value: &str) -> bool {
-    value.len() == HEX_CHARS
-        && value
-            .bytes()
-            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+    value.len() == HEX_CHARS && is_lower_hex(value.as_bytes())
+}
+
+/// 小写 ASCII hex 字符判定；长度由调用方按契约核对。
+pub(super) fn is_lower_hex(value: &[u8]) -> bool {
+    value
+        .iter()
+        .all(|byte| byte.is_ascii_digit() || matches!(byte, b'a'..=b'f'))
 }
 
 pub(super) fn client_proof(
@@ -54,7 +58,7 @@ fn proof(credential: &SecretBytes, role: &[u8], server_nonce: &str, client_nonce
     hex(&credential.hmac_sha256(&message))
 }
 
-fn hex(bytes: &[u8]) -> String {
+pub(super) fn hex(bytes: &[u8]) -> String {
     const DIGITS: &[u8; 16] = b"0123456789abcdef";
     let mut encoded = String::with_capacity(bytes.len() * 2);
     for byte in bytes {

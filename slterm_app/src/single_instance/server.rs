@@ -14,6 +14,7 @@ use zeroize::{Zeroize as _, Zeroizing};
 use super::HandoverIntent;
 use super::auth;
 use super::discovery::EndpointRecord;
+use super::read_once;
 use crate::secrets::SecretBytes;
 
 const REQUEST_BUDGET: usize = 128 * 1024;
@@ -253,16 +254,10 @@ fn handle_connection<F>(
     let Ok(server_nonce) = auth::random_challenge() else {
         return;
     };
-    let Ok(mut hello) = serde_json::to_vec(&ServerHello {
+    let hello = ServerHello {
         nonce: server_nonce.clone(),
-    }) else {
-        return;
     };
-    if hello.len() > RESPONSE_BUDGET {
-        return;
-    }
-    hello.push(b'\n');
-    if stream.write_all(&hello).is_err() {
+    if write_frame(&mut stream, &hello, RESPONSE_BUDGET).is_err() {
         return;
     }
     let mut buffer = Zeroizing::new(Vec::new());
@@ -291,12 +286,21 @@ fn handle_connection<F>(
     }
     let accepted = callback(request.intent).is_ok();
     let proof = auth::server_proof(credential, &server_nonce, &request.nonce);
-    let mut encoded = match serde_json::to_vec(&ServerResponse { accepted, proof }) {
-        Ok(encoded) if encoded.len() <= RESPONSE_BUDGET => encoded,
-        _ => return,
-    };
+    let response = ServerResponse { accepted, proof };
+    let _ = write_frame(&mut stream, &response, RESPONSE_BUDGET);
+}
+
+fn write_frame<T: Serialize>(stream: &mut TcpStream, value: &T, budget: usize) -> io::Result<()> {
+    let mut encoded = serde_json::to_vec(value)
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+    if encoded.len() > budget {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "frame exceeds its budget",
+        ));
+    }
     encoded.push(b'\n');
-    let _ = stream.write_all(&encoded);
+    stream.write_all(&encoded)
 }
 
 fn read_frame<R: Read>(
@@ -322,21 +326,15 @@ fn read_frame<R: Read>(
                 "request exceeds its budget",
             ));
         }
-        match reader.read(&mut chunk[..]) {
-            Ok(0) => {
+        match read_once(reader, &mut chunk[..])? {
+            Some(0) => {
                 if buffer.is_empty() {
                     return Ok(None);
                 }
                 return Ok(Some(Zeroizing::new(std::mem::take(&mut **buffer))));
             }
-            Ok(count) => buffer.extend_from_slice(&chunk[..count]),
-            Err(error)
-                if matches!(
-                    error.kind(),
-                    io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
-                ) => {}
-            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
-            Err(error) => return Err(error),
+            Some(count) => buffer.extend_from_slice(&chunk[..count]),
+            None => {}
         }
     }
 }

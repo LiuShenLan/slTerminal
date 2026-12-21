@@ -1,7 +1,7 @@
 //! 第二实例启动前使用的一次性同步移交客户端。
 
 use std::fmt;
-use std::io::{self, Read as _, Write as _};
+use std::io::{self, Write as _};
 use std::net::TcpStream;
 use std::time::{Duration, Instant};
 
@@ -11,6 +11,7 @@ use zeroize::Zeroizing;
 use super::HandoverIntent;
 use super::auth;
 use super::discovery::EndpointRecord;
+use super::read_once;
 use crate::secrets::SecretBytes;
 
 const TOTAL_TIMEOUT: Duration = Duration::from_secs(5);
@@ -167,20 +168,14 @@ fn read_json<T: serde::de::DeserializeOwned>(
             return Err(HandoverError::ResponseTooLarge);
         }
         stream.set_read_timeout(Some(remaining(deadline)?))?;
-        match stream.read(&mut chunk[..]) {
-            Ok(0) => {
+        match read_once(stream, &mut chunk[..])? {
+            Some(0) => {
                 return Err(
                     io::Error::new(io::ErrorKind::UnexpectedEof, "移交响应提前结束").into(),
                 );
             }
-            Ok(count) => buffer.extend_from_slice(&chunk[..count]),
-            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
-            Err(error)
-                if matches!(
-                    error.kind(),
-                    io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
-                ) => {}
-            Err(error) => return Err(error.into()),
+            Some(count) => buffer.extend_from_slice(&chunk[..count]),
+            None => {}
         }
     }
 }

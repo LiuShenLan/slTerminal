@@ -1,11 +1,11 @@
 //! 单实例 handover 凭据的目标、生成与只读加载语义。
 
-use std::fmt::Write as _;
 use std::io;
 use std::path::Path;
 
 use zeroize::Zeroizing;
 
+use super::auth;
 use crate::platform::dirs;
 use crate::secrets::{CredentialStore, SecretBytes};
 
@@ -16,9 +16,7 @@ const CREDENTIAL_HEX_CHARS: usize = RANDOM_BYTES * 2;
 pub(crate) fn credential_target_at(local_root: &Path) -> String {
     let hash = dirs::stable_path_hash(local_root);
     let mut target = String::from("slterm/instance/handover/");
-    for byte in hash {
-        write!(&mut target, "{byte:02x}").expect("凭据目标格式化失败");
-    }
+    target.push_str(&auth::hex(&hash));
     target
 }
 
@@ -54,11 +52,7 @@ pub(super) fn load_or_create_at(
 
 fn validate_credential(secret: &SecretBytes) -> io::Result<()> {
     let value = secret.as_bytes();
-    if value.len() != CREDENTIAL_HEX_CHARS
-        || !value
-            .iter()
-            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(byte))
-    {
+    if value.len() != CREDENTIAL_HEX_CHARS || !auth::is_lower_hex(value) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "单实例移交凭据必须是 64 个小写 ASCII hex 字符",
@@ -79,10 +73,7 @@ fn generate_credential_with(
 ) -> io::Result<SecretBytes> {
     let mut random = Zeroizing::new([0_u8; RANDOM_BYTES]);
     fill_random(&mut random[..])?;
-    let mut encoded = Zeroizing::new(String::with_capacity(CREDENTIAL_HEX_CHARS));
-    for byte in random.iter() {
-        write!(&mut encoded, "{byte:02x}").expect("凭据 hex 格式化失败");
-    }
+    let encoded = Zeroizing::new(auth::hex(&random[..]));
     Ok(SecretBytes::new(encoded.as_bytes().to_vec()))
 }
 

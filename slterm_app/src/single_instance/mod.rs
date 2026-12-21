@@ -10,6 +10,8 @@ mod server;
 mod service;
 mod startup;
 
+use std::io::{self, Read};
+
 use serde::{Deserialize, Serialize};
 
 pub(crate) use service::SingleInstanceService;
@@ -31,4 +33,20 @@ pub(crate) enum HandoverFailure {
     InvalidRequest,
     NotReady,
     QueueFull,
+}
+
+/// 读取一次可重试的阻塞 I/O：可重试错误返回 None，由调用方复核截止时间并重试。
+pub(super) fn read_once<R: Read>(reader: &mut R, buffer: &mut [u8]) -> io::Result<Option<usize>> {
+    match reader.read(buffer) {
+        Ok(count) => Ok(Some(count)),
+        Err(error) if is_retryable_io(&error) => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+fn is_retryable_io(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut | io::ErrorKind::Interrupted
+    )
 }
