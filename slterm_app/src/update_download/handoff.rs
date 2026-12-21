@@ -148,11 +148,6 @@ impl Drop for PreparedUpdate {
     }
 }
 
-/// 生产入口:安装目录写探测 + helper 启动 + ready 等待全程在后台线程。
-pub(crate) fn prepare(asset: &UpdateAsset) -> Result<PreparedUpdate, String> {
-    prepare_at_paths(asset, PreparePaths::current()?)
-}
-
 fn prepare_at_paths(asset: &UpdateAsset, paths: PreparePaths) -> Result<PreparedUpdate, String> {
     prepare_with(asset, paths, |directory, plan| {
         crate::platform::update_installation::spawn_prepared_helper(directory, plan)

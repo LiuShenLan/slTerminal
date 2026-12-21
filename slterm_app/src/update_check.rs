@@ -417,21 +417,6 @@ pub(crate) fn windows_x64_installer_names(version: &str) -> [String; 1] {
     [format!("slTerminal-v{version}-windows-x64-setup.exe")]
 }
 
-/// 资产选择单点(测试与解析共用;生产解析走 [`assets::select`])。
-#[allow(dead_code)] // 消费点 = 资产合同单元测试;解析路径经 assets::select。
-pub(crate) fn select_windows_x64_installer(
-    version: &str,
-    release_body: &str,
-    assets: &[GitHubReleaseAsset],
-) -> Option<UpdateAsset> {
-    assets::select(
-        version,
-        release_body,
-        assets,
-        &windows_x64_installer_names(version),
-    )
-}
-
 /// `digest` 字段解析:`sha256:<64 hex>`,大小写/空白容忍。
 fn normalize_sha256(value: &str) -> Option<String> {
     let hex = value.trim().strip_prefix("sha256:")?;
@@ -530,6 +515,19 @@ mod update_check_tests {
         checksum_from_release_body, is_newer, normalize_sha256, parse_latest_release,
         should_prompt_at, update_prompt_state_at, update_state_path_at,
     };
+
+    fn select(
+        version: &str,
+        body: &str,
+        assets: &[GitHubReleaseAsset],
+    ) -> Option<super::UpdateAsset> {
+        assets::select(
+            version,
+            body,
+            assets,
+            &super::windows_x64_installer_names(version),
+        )
+    }
 
     fn release_asset(name: &str) -> GitHubReleaseAsset {
         GitHubReleaseAsset {
@@ -715,7 +713,7 @@ mod update_check_tests {
     #[test]
     fn installer_selection_rejects_other_versions_platforms_and_architectures() {
         let exact = release_asset("slTerminal-v1.6.0-windows-x64-setup.exe");
-        assert!(super::select_windows_x64_installer("1.6.0", "", &[exact]).is_some());
+        assert!(select("1.6.0", "", &[exact]).is_some());
 
         for name in [
             "slTerminal-v1.5.0-windows-x64-setup.exe",
@@ -726,10 +724,7 @@ mod update_check_tests {
             "slTerminal-v1.6.0-windows-x64-setup.exe.bak",
         ] {
             let assets = [release_asset(name)];
-            assert!(
-                super::select_windows_x64_installer("1.6.0", "", &assets).is_none(),
-                "{name}"
-            );
+            assert!(select("1.6.0", "", &assets).is_none(), "{name}");
         }
     }
 
@@ -740,7 +735,7 @@ mod update_check_tests {
         asset.digest = None;
         let hash = "b".repeat(64);
         let body = format!("- `{name}`: `{hash}`");
-        let selected = super::select_windows_x64_installer("1.6.0", &body, &[asset]).unwrap();
+        let selected = select("1.6.0", &body, &[asset]).unwrap();
         assert_eq!(selected.digest, Some(hash));
     }
 

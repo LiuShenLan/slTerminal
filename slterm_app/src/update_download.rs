@@ -58,14 +58,6 @@ pub(crate) enum DownloadStatus {
     InstallFailed(String),
 }
 
-impl DownloadStatus {
-    /// 消费点 = 更新弹窗的「下载完成/失败」判定(提示步接线)。
-    #[allow(dead_code)]
-    pub(crate) fn is_terminal(&self) -> bool {
-        !matches!(self, Self::Downloading { .. })
-    }
-}
-
 #[derive(Clone, Debug)]
 struct DownloadSession {
     generation: u64,
