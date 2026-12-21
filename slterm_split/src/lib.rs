@@ -1,15 +1,13 @@
-//! slTerminal 分屏规则的共享权威实现:布局树、几何切割、分隔条拖拽与方向聚焦。
+//! slTerminal 分屏规则的共享权威实现:布局树、几何切割与拖拽比例曲线。
 //!
-//! 照上游纯函数实现迁入并改名:切割数学(floor/钳制次序)、拖拽比例曲线
-//! (关闭边距/预览钉边/提交量化)与最近邻导航(垂直漂移 4 倍惩罚)以旧壳
-//! 行为为权威,任何 UI 框架类型都不出现在这里(零生产依赖契约)。
+//! 照上游纯函数实现迁入并改名:切割数学(floor/钳制次序)与拖拽比例曲线
+//! (预览钉边/提交量化)以旧壳行为为权威,任何 UI 框架类型都不出现在这里
+//! (零生产依赖契约)。
 //!
 //! 坐标系:屏幕像素、左上原点。`Rect` 是 pane 的真实分配矩形;壳把它换算成
 //! 整窗尺寸与四边 padding 属于壳内投影细节,不进合同。
 
 use std::mem;
-
-mod dock;
 
 /// 可见分隔条厚度(逻辑像素;使用处乘以 scale 后取整,至少 1 物理像素)。
 pub const DIVIDER_GAP: f32 = 2.0;
@@ -25,14 +23,6 @@ pub const RATIO_CLAMP: (f32, f32) = (0.10, 0.90);
 pub enum SplitDirection {
     LeftRight,
     TopBottom,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SplitNav {
-    Left,
-    Right,
-    Up,
-    Down,
 }
 
 /// 屏幕矩形,左上原点。
@@ -110,9 +100,9 @@ pub enum RemoveOutcome<T> {
 
 /// 分屏布局树:叶子是 pane(泛型 id),内部节点是带比例的二分。
 ///
-/// 叶 ID 唯一与提交比例有限且位于 `(0, 1)` 是布局前提；`split_leaf`、
-/// `replace_leaf` 与 `dock_at_leaf` 拒绝破坏该前提的输入。公开枚举字段
-/// 仍可直接构造任意树，调用方自建树须自行保证前提。
+/// 叶 ID 唯一与提交比例有限且位于 `(0, 1)` 是布局前提；`split_leaf`
+/// 拒绝破坏该前提的输入。公开枚举字段仍可直接构造任意树，调用方自建树
+/// 须自行保证前提。
 #[derive(Debug, Clone, PartialEq)]
 pub enum SplitTree<T> {
     Leaf(T),
@@ -168,24 +158,6 @@ impl<T: Copy + Eq> SplitTree<T> {
         match self {
             SplitTree::Leaf(leaf) => *leaf == id,
             SplitTree::Split { first, second, .. } => first.contains(id) || second.contains(id),
-        }
-    }
-
-    /// 原位替换一个叶值,保留完整树形、分割方向和比例。
-    /// `replacement` 已存在于其他叶时拒绝并保持树不变。
-    pub fn replace_leaf(&mut self, target: T, replacement: T) -> bool {
-        if target != replacement && self.contains(replacement) {
-            return false;
-        }
-        match self {
-            SplitTree::Leaf(id) if *id == target => {
-                *id = replacement;
-                true
-            }
-            SplitTree::Leaf(_) => false,
-            SplitTree::Split { first, second, .. } => {
-                first.replace_leaf(target, replacement) || second.replace_leaf(target, replacement)
-            }
         }
     }
 
@@ -390,35 +362,6 @@ impl<T: Copy + Eq> SplitTree<T> {
     }
 }
 
-/// `(x, y)` 命中的分隔条(含扩边)。`slop` 已按 scale 换算。
-pub fn hit_divider(dividers: &[Divider], x: f32, y: f32, slop: f32) -> Option<&Divider> {
-    dividers.iter().find(|d| {
-        x >= d.rect.x - slop
-            && x <= d.rect.x + d.rect.w + slop
-            && y >= d.rect.y - slop
-            && y <= d.rect.y + d.rect.h + slop
-    })
-}
-
-/// 指针位置 → 本次拖拽的原始比例,**不钳制**。刻意不按整格量化:预览必须
-/// 逐像素跟手才顺滑,比例在提交时才吸附网格。超出 `0..1` 表示指针越过了
-/// pane 边缘(拖拽关闭领域)。
-pub fn drag_ratio(
-    direction: SplitDirection,
-    viewport: Rect,
-    divider: f32,
-    cell: f32,
-    x: f32,
-    y: f32,
-) -> f32 {
-    let (pos, origin, extent) = match direction {
-        SplitDirection::LeftRight => (x, viewport.x, viewport.w),
-        SplitDirection::TopBottom => (y, viewport.y, viewport.h),
-    };
-    let usable = (extent - divider).max(cell);
-    (pos - origin - divider * 0.5) / usable
-}
-
 /// 原始拖拽比例 → 预览比例:常规带内跟手;关闭区钉死在边缘,让 pane 可见地
 /// 塌下去,示意"松手即关"。非有限输入回退到中性比例。
 pub fn preview_ratio(raw: f32) -> f32 {
@@ -434,17 +377,6 @@ pub fn preview_ratio(raw: f32) -> f32 {
     }
 }
 
-/// 松手时是否触发拖拽关闭:`Some(false)` 关第一个孩子,`Some(true)` 关第二个。
-pub fn drag_close_target(raw: f32) -> Option<bool> {
-    if raw < CLOSE_MARGIN {
-        Some(false)
-    } else if raw > 1.0 - CLOSE_MARGIN {
-        Some(true)
-    } else {
-        None
-    }
-}
-
 /// 提交比例:吸附到整数个单元格(pane 尺寸与字符网格对齐)再硬钳制。
 /// 非有限输入不得逃逸出钳制带。
 pub fn commit_ratio(preview: f32, extent: f32, divider: f32, cell: f32) -> f32 {
@@ -454,40 +386,6 @@ pub fn commit_ratio(preview: f32, extent: f32, divider: f32, cell: f32) -> f32 {
     let snapped = ((preview * usable) / cell).round() * cell / usable;
     let snapped = if snapped.is_finite() { snapped } else { 0.5 };
     snapped.clamp(RATIO_CLAMP.0, RATIO_CLAMP.1)
-}
-
-/// 从 `focused` 出发沿 `nav` 方向找最近的 pane。"最近"偏好垂直轴上对齐的
-/// pane:垂直漂移按 4 倍计入距离,尽量停留在同一行/列。
-pub fn nav_target<T: Copy + Eq>(panes: &[(T, Rect)], focused: T, nav: SplitNav) -> Option<T> {
-    let (_, frect) = panes.iter().find(|(id, _)| *id == focused)?;
-    let (fcx, fcy) = frect.center();
-
-    let mut best: Option<(T, f32)> = None;
-    for (id, rect) in panes {
-        if *id == focused {
-            continue;
-        }
-        let (cx, cy) = rect.center();
-        let dx = cx - fcx;
-        let dy = cy - fcy;
-        let in_direction = match nav {
-            SplitNav::Left => dx < -1.0,
-            SplitNav::Right => dx > 1.0,
-            SplitNav::Up => dy < -1.0,
-            SplitNav::Down => dy > 1.0,
-        };
-        if !in_direction {
-            continue;
-        }
-        let dist = match nav {
-            SplitNav::Left | SplitNav::Right => dx.abs() + dy.abs() * 4.0,
-            SplitNav::Up | SplitNav::Down => dy.abs() + dx.abs() * 4.0,
-        };
-        if best.is_none_or(|(_, b)| dist < b) {
-            best = Some((*id, dist));
-        }
-    }
-    best.map(|(id, _)| id)
 }
 
 #[cfg(test)]
@@ -533,16 +431,6 @@ mod tree_tests {
     }
 
     #[test]
-    fn replace_leaf_preserves_depth_first_position() {
-        let mut tree = SplitTree::leaf(1u32);
-        assert!(tree.split_leaf(1, 2, SplitDirection::LeftRight, 0.5));
-        assert!(tree.split_leaf(2, 3, SplitDirection::TopBottom, 0.5));
-        assert!(tree.replace_leaf(2, 9));
-        assert_eq!(tree.leaves(), vec![1, 9, 3]);
-        assert!(!tree.replace_leaf(7, 8));
-    }
-
-    #[test]
     fn node_mut_follows_paths() {
         let mut tree = lr(
             0.5,
@@ -576,10 +464,6 @@ mod tree_tests {
             "新叶 ID 不得复用目标叶"
         );
         assert_eq!(tree, before);
-        assert!(!tree.replace_leaf(1, 2), "替换为已存在叶 ID 必须拒绝");
-        assert_eq!(tree, before);
-        assert!(tree.replace_leaf(1, 9));
-        assert_eq!(tree.leaves(), vec![9, 2]);
     }
 
     #[test]
@@ -723,31 +607,6 @@ mod layout_tests {
     }
 
     #[test]
-    fn divider_hit_uses_slop() {
-        let tree = lr(0.5, SplitTree::Leaf(1), SplitTree::Leaf(2));
-        let out = tree.layout(Rect::new(0.0, 0.0, 803.0, 600.0), 10.0, 20.0, 3.0, false);
-        // 分隔条在 x=400..403。
-        assert!(hit_divider(&out.dividers, 395.0, 300.0, 8.0).is_some());
-        assert!(hit_divider(&out.dividers, 410.0, 300.0, 8.0).is_some());
-        assert!(hit_divider(&out.dividers, 380.0, 300.0, 8.0).is_none());
-    }
-}
-
-#[cfg(test)]
-mod drag_tests {
-    use super::*;
-
-    #[test]
-    fn drag_ratio_tracks_pointer_unclamped() {
-        let vp = Rect::new(100.0, 0.0, 803.0, 600.0);
-        // 指针在可用区中点:(501.5 - 100 - 1.5) / 800 = 0.5。
-        let r = drag_ratio(SplitDirection::LeftRight, vp, 3.0, 10.0, 501.5, 0.0);
-        assert!((r - 0.5).abs() < 1e-6);
-        // 越过左缘 → 负值(不钳制)。
-        assert!(drag_ratio(SplitDirection::LeftRight, vp, 3.0, 10.0, 50.0, 0.0) < 0.0);
-    }
-
-    #[test]
     fn preview_curve_pins_close_zone() {
         assert_eq!(preview_ratio(0.03), 0.02);
         assert_eq!(preview_ratio(0.97), 0.98);
@@ -756,14 +615,6 @@ mod drag_tests {
         assert_eq!(preview_ratio(0.07), 0.10);
         assert_eq!(preview_ratio(0.5), 0.5);
         assert_eq!(preview_ratio(0.93), 0.90);
-    }
-
-    #[test]
-    fn drag_close_targets_squeezed_side() {
-        assert_eq!(drag_close_target(0.01), Some(false));
-        assert_eq!(drag_close_target(0.99), Some(true));
-        assert_eq!(drag_close_target(0.5), None);
-        assert_eq!(drag_close_target(CLOSE_MARGIN), None);
     }
 
     #[test]
@@ -788,28 +639,5 @@ mod drag_tests {
         }
         assert!(preview_ratio(0.0) < RATIO_CLAMP.0);
         assert!(preview_ratio(1.0) > RATIO_CLAMP.1);
-    }
-}
-
-#[cfg(test)]
-mod nav_tests {
-    use super::*;
-
-    #[test]
-    fn nav_prefers_aligned_panes() {
-        // 2x2 网格:1 2 / 3 4。
-        let panes = vec![
-            (1u32, Rect::new(0.0, 0.0, 100.0, 100.0)),
-            (2, Rect::new(110.0, 0.0, 100.0, 100.0)),
-            (3, Rect::new(0.0, 110.0, 100.0, 100.0)),
-            (4, Rect::new(110.0, 110.0, 100.0, 100.0)),
-        ];
-        assert_eq!(nav_target(&panes, 1, SplitNav::Right), Some(2));
-        assert_eq!(nav_target(&panes, 1, SplitNav::Down), Some(3));
-        assert_eq!(nav_target(&panes, 4, SplitNav::Left), Some(3));
-        assert_eq!(nav_target(&panes, 4, SplitNav::Up), Some(2));
-        assert_eq!(nav_target(&panes, 1, SplitNav::Left), None);
-        // 对角比同行远:从 3 往右应该到 4 而不是 2。
-        assert_eq!(nav_target(&panes, 3, SplitNav::Right), Some(4));
     }
 }
