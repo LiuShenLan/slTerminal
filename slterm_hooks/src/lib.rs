@@ -145,40 +145,18 @@ impl HookEvent {
     }
 }
 
-/// 编辑器与 schema 认的完整 Claude 事件目录。
-pub const CLAUDE_EVENT_CATALOG: [&str; 31] = [
-    HookEvent::SessionStart.as_str(),
-    HookEvent::SessionEnd.as_str(),
-    HookEvent::Setup.as_str(),
-    HookEvent::UserPromptSubmit.as_str(),
-    HookEvent::UserPromptExpansion.as_str(),
-    HookEvent::PreToolUse.as_str(),
-    HookEvent::PermissionRequest.as_str(),
-    HookEvent::PermissionDenied.as_str(),
-    HookEvent::PostToolUse.as_str(),
-    HookEvent::PostToolUseFailure.as_str(),
-    HookEvent::PostToolBatch.as_str(),
-    HookEvent::Notification.as_str(),
-    HookEvent::MessageDisplay.as_str(),
-    HookEvent::SubagentStart.as_str(),
-    HookEvent::SubagentStop.as_str(),
-    HookEvent::TaskCreated.as_str(),
-    HookEvent::TaskCompleted.as_str(),
-    HookEvent::TeammateIdle.as_str(),
-    HookEvent::PreCompact.as_str(),
-    HookEvent::PostCompact.as_str(),
-    HookEvent::Stop.as_str(),
-    HookEvent::StopFailure.as_str(),
-    HookEvent::ConfigChange.as_str(),
-    HookEvent::CwdChanged.as_str(),
-    HookEvent::FileChanged.as_str(),
-    HookEvent::InstructionsLoaded.as_str(),
-    HookEvent::DirectoryAdded.as_str(),
-    HookEvent::WorktreeCreate.as_str(),
-    HookEvent::WorktreeRemove.as_str(),
-    HookEvent::Elicitation.as_str(),
-    HookEvent::ElicitationResult.as_str(),
-];
+/// 编辑器与 schema 认的完整 Claude 事件目录；顺序与 [`HookEvent::ALL`] 同源。
+pub const CLAUDE_EVENT_CATALOG: [&str; 31] = event_names(HookEvent::ALL);
+
+const fn event_names<const N: usize>(events: [HookEvent; N]) -> [&'static str; N] {
+    let mut names = [""; N];
+    let mut index = 0;
+    while index < N {
+        names[index] = events[index].as_str();
+        index += 1;
+    }
+    names
+}
 
 /// 安装器订阅的 Claude 事件白名单；注入器只注入该子集，顺序固定。
 pub const CLAUDE_EVENTS: [&str; 10] = [
