@@ -3,7 +3,9 @@
 use super::harness::{open_agent_history, open_root_with_windows};
 use super::nav::open_nav;
 use super::*;
+use crate::platform::windows_integration::FakeWindowsIntegration;
 use gpui::Focusable as _;
+use std::sync::Arc;
 
 fn write_claude_session(home: &std::path::Path, name: &str, title: &str, cwd: &std::path::Path) {
     let directory = home.join(".claude").join("projects").join("D--project");
@@ -86,9 +88,6 @@ fn poll_notices(root: &Entity<AppRoot>, window: &mut VisualTestContext, cx: &Tes
 /// cwd 失效时回退项目根并明确提示，不得伪装成功或重定位文案。
 #[gpui::test]
 fn history_restore_missing_cwd_falls_back_to_project_root_with_warning(cx: &mut TestAppContext) {
-    use crate::platform::windows_integration::FakeWindowsIntegration;
-    use std::sync::Arc;
-
     let temp = tempfile::tempdir().unwrap();
     let project_dir = temp_project_dir(&temp, "project");
     let gone_cwd = project_dir.join("deleted-cwd");
@@ -154,9 +153,6 @@ fn remove_junction(link: &std::path::Path) {
 #[cfg(windows)]
 #[gpui::test]
 fn history_restore_rejects_junction_escape_from_project_root(cx: &mut TestAppContext) {
-    use crate::platform::windows_integration::FakeWindowsIntegration;
-    use std::sync::Arc;
-
     let temp = tempfile::tempdir().unwrap();
     let project_dir = temp.path().join("project");
     let outside = temp.path().join("outside");
@@ -208,9 +204,6 @@ fn history_restore_rejects_junction_escape_from_project_root(cx: &mut TestAppCon
 /// 历史恢复在途重复请求回报忙碌且无额外终端；根改绑后旧回执按陈旧拒绝。
 #[gpui::test]
 fn history_restore_duplicate_reports_busy_and_stale_receipt_is_rejected(cx: &mut TestAppContext) {
-    use crate::platform::windows_integration::FakeWindowsIntegration;
-    use std::sync::Arc;
-
     let temp = tempfile::tempdir().unwrap();
     let project_b = temp.path().join("project-b");
     let project_b_new = temp.path().join("project-b-new");

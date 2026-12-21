@@ -13,9 +13,7 @@ fn settings_overlay_keeps_secondary_dialogs_above_itself(cx: &mut TestAppContext
         root.read_with(cx, |root, _| root.settings_overlay.is_some()),
         "无项目必须创建应用级设置浮层"
     );
-    let page = window.debug_bounds("settings-page-application").unwrap();
-    window.simulate_click(page.center(), Modifiers::default());
-    draw_frame(&mut window);
+    click_settings_page(&mut window, "settings-page-application");
     let open = window.debug_bounds("settings-open-diagnostics").unwrap();
     window.simulate_click(open.center(), Modifiers::default());
     draw_frame(&mut window);

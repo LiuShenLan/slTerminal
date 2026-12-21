@@ -4,6 +4,7 @@ use slterm_settings::keys::{keybind_pairs_from_json, keybind_value};
 
 use super::super::command_registry::{CommandId, CommandRegistry};
 use super::super::keybind_config::KeybindConfig;
+use super::{click_settings_page, open_settings_overlay};
 
 fn pairs(rows: &[(&str, &str)]) -> Vec<(String, String)> {
     rows.iter()
@@ -172,12 +173,8 @@ fn open_shortcuts_page(
     cx: &mut TestAppContext,
 ) -> (gpui::Entity<super::AppRoot>, gpui::VisualTestContext) {
     let (root, mut window, _state) = open_root(cx);
-    focus_workspace(&root, &mut window);
-    super::settings_pages::open_settings(&mut window);
-    super::draw_frame(&mut window);
-    let page = window.debug_bounds("settings-page-shortcuts").unwrap();
-    window.simulate_click(page.center(), Modifiers::default());
-    super::draw_frame(&mut window);
+    open_settings_overlay(&root, &mut window);
+    click_settings_page(&mut window, "settings-page-shortcuts");
     (root, window)
 }
 
@@ -619,12 +616,8 @@ fn shortcut_recording_stops_when_settings_host_hidden(cx: &mut TestAppContext) {
     add_project(&root, &mut window, PROJECT_A, "D:/work/a");
     add_project(&root, &mut window, PROJECT_B, "D:/work/b");
     activate_project(&root, &mut window, PROJECT_A);
-    focus_workspace(&root, &mut window);
-    super::settings_pages::open_settings(&mut window);
-    super::draw_frame(&mut window);
-    let page = window.debug_bounds("settings-page-shortcuts").unwrap();
-    window.simulate_click(page.center(), Modifiers::default());
-    super::draw_frame(&mut window);
+    open_settings_overlay(&root, &mut window);
+    click_settings_page(&mut window, "settings-page-shortcuts");
     click_row(&mut window, "settings-shortcut-item-command.open-settings");
 
     activate_project(&root, &mut window, PROJECT_B);

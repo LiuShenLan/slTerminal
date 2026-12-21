@@ -13,6 +13,8 @@ use super::super::panel_host::PanelContent;
 use super::open_root_with_windows;
 use super::*;
 use crate::ai_hook::draft_host::{HooksDraft, HooksDraftKey, HooksDraftLayer, HooksDraftOwner};
+use crate::platform::windows_integration::FakeWindowsIntegration;
+use std::sync::Arc;
 
 fn relocate(
     root: &Entity<AppRoot>,
@@ -375,8 +377,6 @@ fn integration_project_relocation(cx: &mut TestAppContext) {
 #[gpui::test]
 fn relocation_entry_discards_hooks_drafts_through_the_decision_surface(cx: &mut TestAppContext) {
     use crate::app_shell::app_root::close_decision::CloseDecisionChoice;
-    use crate::platform::windows_integration::FakeWindowsIntegration;
-    use std::sync::Arc;
 
     let temp = tempfile::tempdir().unwrap();
     let old = temp.path().join("old");
@@ -432,9 +432,6 @@ fn relocation_entry_discards_hooks_drafts_through_the_decision_surface(cx: &mut 
 /// 决定面取消：根关联与草稿都不变。
 #[gpui::test]
 fn relocation_entry_cancel_keeps_root_and_drafts(cx: &mut TestAppContext) {
-    use crate::platform::windows_integration::FakeWindowsIntegration;
-    use std::sync::Arc;
-
     let temp = tempfile::tempdir().unwrap();
     let old = temp.path().join("old");
     let new = temp.path().join("new");

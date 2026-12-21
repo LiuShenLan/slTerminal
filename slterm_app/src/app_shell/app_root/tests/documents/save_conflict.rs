@@ -1,7 +1,6 @@
-use std::sync::Arc;
+use crate::platform::windows_integration::FakeWindowsIntegration;
 
 use crate::app_shell::text_view::DocumentTextView;
-use crate::platform::windows_integration::FakeWindowsIntegration;
 
 fn editor_for(
     root: &Entity<AppRoot>,

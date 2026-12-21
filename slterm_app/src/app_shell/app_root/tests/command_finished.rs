@@ -1,6 +1,5 @@
 //! 命令完成通知：失败必报、短成功静默、长成功清除任务栏错误。
 
-use std::sync::Arc;
 use std::time::Duration;
 
 use super::*;

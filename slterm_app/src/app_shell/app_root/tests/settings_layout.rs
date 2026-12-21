@@ -2,7 +2,6 @@
 
 use slterm_settings::json::Value;
 
-use super::settings_pages::{focus_workspace, open_settings};
 use super::*;
 
 /// 窄窗口加高缩放时，设置浮层不得横向裁切字段控件。
@@ -13,9 +12,7 @@ fn settings_overlay_fits_a_narrow_window_at_high_scale(cx: &mut TestAppContext) 
         root.apply_settings_field("ui_scale", Value::Number(200.0), cx);
     });
     window.simulate_resize(gpui::size(gpui::px(800.0), gpui::px(600.0)));
-    focus_workspace(&root, &mut window);
-    open_settings(&mut window);
-    draw_frame(&mut window);
+    open_settings_overlay(&root, &mut window);
 
     let overlay = window
         .debug_bounds("app-settings-overlay")
@@ -51,9 +48,7 @@ fn settings_overlay_fits_a_narrow_window_at_high_scale(cx: &mut TestAppContext) 
 #[gpui::test]
 fn settings_toggle_activates_from_the_keyboard(cx: &mut TestAppContext) {
     let (root, mut window, _state) = open_root(cx);
-    focus_workspace(&root, &mut window);
-    open_settings(&mut window);
-    draw_frame(&mut window);
+    open_settings_overlay(&root, &mut window);
     let page = window
         .debug_bounds("settings-page-terminal")
         .expect("终端页入口必须存在");
@@ -93,9 +88,7 @@ fn settings_toggle_activates_from_the_keyboard(cx: &mut TestAppContext) {
 fn settings_stepper_adjusts_with_arrow_keys(cx: &mut TestAppContext) {
     let (root, mut window, _state) = open_root(cx);
     crate::app_shell::ui_scale::apply_percent(100.0);
-    focus_workspace(&root, &mut window);
-    open_settings(&mut window);
-    draw_frame(&mut window);
+    open_settings_overlay(&root, &mut window);
 
     assert!(
         window
@@ -128,9 +121,7 @@ fn font_size_fields_show_effective_scaled_value(cx: &mut TestAppContext) {
         root.apply_settings_field("editor_font_size", Value::Number(12.0), cx);
         root.apply_settings_field("ui_scale", Value::Number(150.0), cx);
     });
-    focus_workspace(&root, &mut window);
-    open_settings(&mut window);
-    draw_frame(&mut window);
+    open_settings_overlay(&root, &mut window);
 
     assert!(
         window

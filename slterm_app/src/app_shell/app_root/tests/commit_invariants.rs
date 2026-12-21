@@ -1,7 +1,5 @@
 //! Commit 反例回归：状态回执身份、写后及时刷新、根外可用态、失败反馈与索引原子性。
 
-use std::sync::Arc;
-
 use super::commit::{
     FakeRecycleBin, clear_commit_notices, click_commit_confirmation, delete_repository,
     has_commit_notice, open_commit, poll_commit_notices,

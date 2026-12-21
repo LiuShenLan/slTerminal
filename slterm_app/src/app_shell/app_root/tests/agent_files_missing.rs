@@ -1,6 +1,7 @@
 //! Agent 文件「未发现」组、重扫与缺失根分区保留。
 
 use super::*;
+use std::sync::Arc;
 
 use super::agent_files::{agent_root_id, open_agent_files, second_agent_root_id};
 use crate::agent_dirs::AgentGlobalDir;
@@ -329,8 +330,6 @@ fn agent_files_missing_root_partition_survives_save_and_restores_on_discovery(
 /// 首次读取失败仍保留内置根占位，并显示专用错误；不把损坏配置伪装成空根。
 #[gpui::test]
 fn agent_files_initial_scan_failure_keeps_builtin_roots(cx: &mut TestAppContext) {
-    use std::sync::Arc;
-
     let temp = tempfile::tempdir().unwrap();
     let project_root = temp.path().join("initial-error-project");
     let agent_dir_path = temp.path().join("initial-error-agent");

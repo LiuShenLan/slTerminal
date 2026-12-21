@@ -59,9 +59,7 @@ fn settings_read_failure_offers_retry_and_adopts_loaded_values(cx: &mut TestAppC
     root.update(cx, |root, _| {
         root.settings_load_warning = Some(crate::settings_state::SettingsLoadWarning::ReadFailed);
     });
-    focus_workspace(&root, &mut window);
-    open_settings(&mut window);
-    draw_frame(&mut window);
+    open_settings_overlay(&root, &mut window);
     assert!(
         window.debug_bounds("settings-retry-load").is_some(),
         "读取失败必须提供重试入口"
@@ -111,9 +109,7 @@ fn settings_status_surfaces_load_fallback_and_save_failure(cx: &mut TestAppConte
             Instant::now(),
         );
     });
-    focus_workspace(&root, &mut window);
-    open_settings(&mut window);
-    draw_frame(&mut window);
+    open_settings_overlay(&root, &mut window);
 
     assert!(
         window.debug_bounds("settings-status").is_some(),
@@ -135,13 +131,9 @@ fn app_overlay_hooks_page_uses_overlay_draft_and_releases_it_on_close(cx: &mut T
     root.update(cx, |root, _| {
         root.replace_hooks_claude_dir_for_test(claude_dir)
     });
-    focus_workspace(&root, &mut window);
-    open_settings(&mut window);
-    draw_frame(&mut window);
+    open_settings_overlay(&root, &mut window);
 
-    let page = window.debug_bounds("settings-page-hooks").unwrap();
-    window.simulate_click(page.center(), Modifiers::default());
-    draw_frame(&mut window);
+    click_settings_page(&mut window, "settings-page-hooks");
     draw_frame(&mut window);
 
     let key = HooksDraftKey {
@@ -302,9 +294,7 @@ fn settings_panel_restores_from_snapshot(cx: &mut TestAppContext) {
 fn settings_panel_lists_pages_and_switches(cx: &mut TestAppContext) {
     let (root, mut window, _state) = open_root(cx);
     add_project(&root, &mut window, PROJECT_A, "D:/work/settings");
-    focus_workspace(&root, &mut window);
-    open_settings(&mut window);
-    draw_frame(&mut window);
+    open_settings_overlay(&root, &mut window);
 
     let settings = root.read_with(cx, |root, cx| {
         let panel = root.projects[&project_id(PROJECT_A)]
@@ -413,16 +403,12 @@ fn settings_overlay_keeps_draft_and_queue(cx: &mut TestAppContext) {
 #[gpui::test]
 fn settings_overlay_controls_write_runtime_values_and_queue(cx: &mut TestAppContext) {
     let (root, mut window, _state) = open_root(cx);
-    focus_workspace(&root, &mut window);
-    open_settings(&mut window);
-    draw_frame(&mut window);
+    open_settings_overlay(&root, &mut window);
 
     let before = root.read_with(cx, |root, _| root.settings.runtime().copy_on_select);
 
     // 切到 Interaction 页后点击「选中即复制」开关。
-    let page = window.debug_bounds("settings-page-terminal").unwrap();
-    window.simulate_click(page.center(), Modifiers::default());
-    draw_frame(&mut window);
+    click_settings_page(&mut window, "settings-page-terminal");
     assert!(
         window.debug_bounds("settings-page-content").is_some(),
         "页面内容必须渲染"
@@ -445,9 +431,7 @@ fn settings_overlay_controls_write_runtime_values_and_queue(cx: &mut TestAppCont
     });
 
     // Scrolling 页的步进控件：点击 + 必须按步长推进运行值。
-    let page = window.debug_bounds("settings-page-terminal").unwrap();
-    window.simulate_click(page.center(), Modifiers::default());
-    draw_frame(&mut window);
+    click_settings_page(&mut window, "settings-page-terminal");
     let before = root.read_with(cx, |root, _| root.settings.runtime().scroll_speed);
     let up = window
         .debug_bounds("settings-field-scroll_speed-up")
@@ -623,13 +607,9 @@ fn agent_hooks_page_renders_status_and_toggles_through_injected_ports(cx: &mut T
             session_id: Some("s".to_owned()),
         }));
     });
-    focus_workspace(&root, &mut window);
-    open_settings(&mut window);
-    draw_frame(&mut window);
+    open_settings_overlay(&root, &mut window);
 
-    let page = window.debug_bounds("settings-page-agent-basic").unwrap();
-    window.simulate_click(page.center(), Modifiers::default());
-    draw_frame(&mut window);
+    click_settings_page(&mut window, "settings-page-agent-basic");
     assert!(
         window.debug_bounds("settings-agent-usage").is_some(),
         "AgentHooks 页必须展示 statusline 上下文用量"
@@ -723,12 +703,8 @@ fn agent_hooks_confirmation_gates_apply_and_cancel_reverts(cx: &mut TestAppConte
         root.replace_agent_hooks_for_test(inspect, |_, _| Ok(()));
         root.replace_agent_hook_confirmation_for_test(outcome, confirm);
     });
-    focus_workspace(&root, &mut window);
-    open_settings(&mut window);
-    draw_frame(&mut window);
-    let page = window.debug_bounds("settings-page-agent-basic").unwrap();
-    window.simulate_click(page.center(), Modifiers::default());
-    draw_frame(&mut window);
+    open_settings_overlay(&root, &mut window);
+    click_settings_page(&mut window, "settings-page-agent-basic");
 
     // 默认开启：先关闭，再重新开启，触发审查门。
     let toggle = window.debug_bounds("settings-agent-claude-toggle").unwrap();
@@ -831,12 +807,8 @@ fn hooks_project_root_loss_disables_layers_and_never_recreates_config(cx: &mut T
         root.replace_hooks_claude_dir_for_test(claude_dir)
     });
     add_project(&root, &mut window, PROJECT_A, &project_dir);
-    focus_workspace(&root, &mut window);
-    open_settings(&mut window);
-    draw_frame(&mut window);
-    let page = window.debug_bounds("settings-page-hooks").unwrap();
-    window.simulate_click(page.center(), Modifiers::default());
-    draw_frame(&mut window);
+    open_settings_overlay(&root, &mut window);
+    click_settings_page(&mut window, "settings-page-hooks");
     draw_frame(&mut window);
 
     let panel = settings_panel(&root, cx, project_id(PROJECT_A)).expect("设置面板必须存在");
@@ -885,12 +857,8 @@ fn hooks_missing_user_config_dir_is_reported_without_creating_it(cx: &mut TestAp
         root.replace_hooks_claude_dir_for_test(missing.clone())
     });
     add_project(&root, &mut window, PROJECT_A, &project_dir);
-    focus_workspace(&root, &mut window);
-    open_settings(&mut window);
-    draw_frame(&mut window);
-    let page = window.debug_bounds("settings-page-hooks").unwrap();
-    window.simulate_click(page.center(), Modifiers::default());
-    draw_frame(&mut window);
+    open_settings_overlay(&root, &mut window);
+    click_settings_page(&mut window, "settings-page-hooks");
     draw_frame(&mut window);
 
     assert!(
@@ -989,9 +957,7 @@ fn project_and_overlay_settings_views_share_runtime_values(cx: &mut TestAppConte
     let (root, mut window, _state) = open_root(cx);
     focus_workspace(&root, &mut window);
     open_settings(&mut window);
-    let page = window.debug_bounds("settings-page-terminal").unwrap();
-    window.simulate_click(page.center(), Modifiers::default());
-    draw_frame(&mut window);
+    click_settings_page(&mut window, "settings-page-terminal");
     let toggle = window
         .debug_bounds("settings-field-copy_on_select-toggle")
         .expect("浮层必须渲染终端页复制开关");
@@ -1008,9 +974,7 @@ fn project_and_overlay_settings_views_share_runtime_values(cx: &mut TestAppConte
     add_project(&root, &mut window, PROJECT_A, "D:/work/settings-shared");
     focus_workspace(&root, &mut window);
     open_settings(&mut window);
-    let page = window.debug_bounds("settings-page-terminal").unwrap();
-    window.simulate_click(page.center(), Modifiers::default());
-    draw_frame(&mut window);
+    click_settings_page(&mut window, "settings-page-terminal");
     let toggle = window
         .debug_bounds("settings-field-copy_on_select-toggle")
         .expect("项目设置面板必须渲染终端页复制开关");
@@ -1058,9 +1022,7 @@ fn settings_overlay_page_survives_close_reopen_and_restart(cx: &mut TestAppConte
         SettingsViewState::new(SettingsPageId::Terminal),
     );
     let (root, mut window, _state) = open_root_with_persistence(cx, persistence);
-    focus_workspace(&root, &mut window);
-    open_settings(&mut window);
-    draw_frame(&mut window);
+    open_settings_overlay(&root, &mut window);
     root.read_with(cx, |root, cx| {
         let host = root.settings_overlay.as_ref().expect("浮层必须存在");
         assert_eq!(
@@ -1228,12 +1190,8 @@ fn dirty_hooks_drafts_block_panel_close(cx: &mut TestAppContext) {
         root.replace_hooks_claude_dir_for_test(claude_dir)
     });
     add_project(&root, &mut window, PROJECT_A, &project_dir);
-    focus_workspace(&root, &mut window);
-    open_settings(&mut window);
-    draw_frame(&mut window);
-    let page = window.debug_bounds("settings-page-hooks").unwrap();
-    window.simulate_click(page.center(), Modifiers::default());
-    draw_frame(&mut window);
+    open_settings_overlay(&root, &mut window);
+    click_settings_page(&mut window, "settings-page-hooks");
     draw_frame(&mut window);
 
     let panel = settings_panel(&root, cx, project_id(PROJECT_A)).expect("设置面板必须存在");
@@ -1367,9 +1325,7 @@ fn hooks_load_receipt_never_resurrects_a_destroyed_owner(cx: &mut TestAppContext
 #[gpui::test]
 fn settings_status_reports_saving_then_saved(cx: &mut TestAppContext) {
     let (root, mut window, _state) = open_root(cx);
-    focus_workspace(&root, &mut window);
-    open_settings(&mut window);
-    draw_frame(&mut window);
+    open_settings_overlay(&root, &mut window);
     let view = root.read_with(cx, |root, _| {
         root.settings_overlay
             .as_ref()
@@ -1441,9 +1397,7 @@ fn settings_text_inputs_follow_runtime_and_page_switch_clears_invalid_text(
     cx: &mut TestAppContext,
 ) {
     let (root, mut window, _state) = open_root(cx);
-    focus_workspace(&root, &mut window);
-    open_settings(&mut window);
-    draw_frame(&mut window);
+    open_settings_overlay(&root, &mut window);
     let view = root.read_with(cx, |root, _| {
         root.settings_overlay
             .as_ref()
@@ -1544,9 +1498,7 @@ fn settings_path_fields_require_existing_absolute_targets(cx: &mut TestAppContex
     let text = |path: &std::path::Path| path.to_string_lossy().into_owned();
 
     let (root, mut window, _state) = open_root(cx);
-    focus_workspace(&root, &mut window);
-    open_settings(&mut window);
-    draw_frame(&mut window);
+    open_settings_overlay(&root, &mut window);
     let view = root.read_with(cx, |root, _| {
         root.settings_overlay
             .as_ref()
@@ -1609,9 +1561,7 @@ fn settings_path_fields_require_existing_absolute_targets(cx: &mut TestAppContex
 #[gpui::test]
 fn settings_save_failure_offers_explicit_retry(cx: &mut TestAppContext) {
     let (root, mut window, _state) = open_root(cx);
-    focus_workspace(&root, &mut window);
-    open_settings(&mut window);
-    draw_frame(&mut window);
+    open_settings_overlay(&root, &mut window);
     root.update(cx, |root, cx| {
         root.apply_settings_field("font_family", Value::String("RetryFont".to_owned()), cx);
         let now = Instant::now();
@@ -1687,12 +1637,8 @@ fn agent_hooks_cleanup_failure_offers_cleanup_only_retry(cx: &mut TestAppContext
         root.replace_agent_hook_confirmation_for_test(outcome, |_| Ok(HookCommitState::Committed));
         root.set_agent_hook_cleanup_for_test(cleanup);
     });
-    focus_workspace(&root, &mut window);
-    open_settings(&mut window);
-    draw_frame(&mut window);
-    let page = window.debug_bounds("settings-page-agent-basic").unwrap();
-    window.simulate_click(page.center(), Modifiers::default());
-    draw_frame(&mut window);
+    open_settings_overlay(&root, &mut window);
+    click_settings_page(&mut window, "settings-page-agent-basic");
 
     let toggle = window.debug_bounds("settings-agent-claude-toggle").unwrap();
     window.simulate_click(toggle.center(), Modifiers::default());
@@ -1739,9 +1685,7 @@ fn stale_path_check_cannot_overwrite_newer_field_intent(cx: &mut TestAppContext)
     let newer_text = newer.to_string_lossy().into_owned();
 
     let (root, mut window, _state) = open_root(cx);
-    focus_workspace(&root, &mut window);
-    open_settings(&mut window);
-    draw_frame(&mut window);
+    open_settings_overlay(&root, &mut window);
     let view = root.read_with(cx, |root, _| {
         root.settings_overlay
             .as_ref()

@@ -688,3 +688,32 @@ pub(super) fn root_with_project(
     add_project(&root, &mut window, project, project_root);
     (root, window)
 }
+
+pub(super) fn open_settings_overlay(root: &Entity<AppRoot>, window: &mut VisualTestContext) {
+    super::settings_overlay::focus_workspace(root, window);
+    super::settings_overlay::open_settings(window);
+    draw_frame(window);
+}
+
+pub(super) fn open_settings_fixture(
+    cx: &mut TestAppContext,
+) -> (Entity<AppRoot>, VisualTestContext) {
+    let (root, mut window, _state) = open_root(cx);
+    open_settings_overlay(&root, &mut window);
+    (root, window)
+}
+
+pub(super) fn click_settings_page(window: &mut VisualTestContext, page: &'static str) {
+    let bounds = window.debug_bounds(page).unwrap();
+    window.simulate_click(bounds.center(), Modifiers::default());
+    draw_frame(window);
+}
+
+pub(super) fn open_settings_page(
+    cx: &mut TestAppContext,
+    page: &'static str,
+) -> (Entity<AppRoot>, VisualTestContext) {
+    let (root, mut window) = open_settings_fixture(cx);
+    click_settings_page(&mut window, page);
+    (root, window)
+}

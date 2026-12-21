@@ -1,6 +1,5 @@
 //! Hooks 停用失败的卸载待完成事实与重试测试。
 
-use super::settings_overlay::{focus_workspace, open_settings};
 use super::*;
 
 /// 停用失败：开关保持关，事实进入未完成操作并可重试清除。
@@ -40,12 +39,8 @@ fn failed_disable_shows_hook_uninstall_pending_and_retry_clears(cx: &mut TestApp
     root.update(cx, |root, _| {
         root.replace_agent_hooks_for_test(inspect, apply);
     });
-    focus_workspace(&root, &mut window);
-    open_settings(&mut window);
-    draw_frame(&mut window);
-    let page = window.debug_bounds("settings-page-agent-basic").unwrap();
-    window.simulate_click(page.center(), Modifiers::default());
-    draw_frame(&mut window);
+    open_settings_overlay(&root, &mut window);
+    click_settings_page(&mut window, "settings-page-agent-basic");
 
     let toggle = window.debug_bounds("settings-agent-claude-toggle").unwrap();
     window.simulate_click(toggle.center(), Modifiers::default());
@@ -156,12 +151,8 @@ fn failed_install_shows_closed_category_and_retry_clears(cx: &mut TestAppContext
     root.update(cx, |root, _| {
         root.replace_agent_hooks_for_test(inspect, apply);
     });
-    focus_workspace(&root, &mut window);
-    open_settings(&mut window);
-    draw_frame(&mut window);
-    let page = window.debug_bounds("settings-page-agent-basic").unwrap();
-    window.simulate_click(page.center(), Modifiers::default());
-    draw_frame(&mut window);
+    open_settings_overlay(&root, &mut window);
+    click_settings_page(&mut window, "settings-page-agent-basic");
 
     // 默认设置值为启用：先关闭（成功），再启用（注入失败）。
     let toggle = window.debug_bounds("settings-agent-claude-toggle").unwrap();
@@ -315,12 +306,8 @@ fn agent_hook_apply_conflict_keeps_applying_state_and_setting_intent(cx: &mut Te
             Err(crate::ai_hook::integrations::HookApplyFailure::Other)
         });
     });
-    focus_workspace(&root, &mut window);
-    open_settings(&mut window);
-    draw_frame(&mut window);
-    let page = window.debug_bounds("settings-page-agent-basic").unwrap();
-    window.simulate_click(page.center(), Modifiers::default());
-    draw_frame(&mut window);
+    open_settings_overlay(&root, &mut window);
+    click_settings_page(&mut window, "settings-page-agent-basic");
 
     let hook = slterm_settings::AgentHook::Claude;
     root.update(cx, |root, cx| {

@@ -750,13 +750,9 @@ fn hooks_page_loads_saves_external_guard_and_discards(cx: &mut TestAppContext) {
         root.replace_hooks_claude_dir_for_test(claude_dir)
     });
     add_project(&root, &mut window, PROJECT_A, &project_dir);
-    focus_workspace(&root, &mut window);
-    open_settings(&mut window);
-    draw_frame(&mut window);
+    open_settings_overlay(&root, &mut window);
 
-    let page = window.debug_bounds("settings-page-hooks").unwrap();
-    window.simulate_click(page.center(), Modifiers::default());
-    draw_frame(&mut window);
+    click_settings_page(&mut window, "settings-page-hooks");
     draw_frame(&mut window);
 
     let panel = settings_panel(&root, cx, project_id(PROJECT_A)).expect("设置面板必须存在");
@@ -1025,12 +1021,8 @@ fn closing_settings_panel_releases_hooks_drafts(cx: &mut TestAppContext) {
         root.replace_hooks_claude_dir_for_test(claude_dir)
     });
     add_project(&root, &mut window, PROJECT_A, &project_dir);
-    focus_workspace(&root, &mut window);
-    open_settings(&mut window);
-    draw_frame(&mut window);
-    let page = window.debug_bounds("settings-page-hooks").unwrap();
-    window.simulate_click(page.center(), Modifiers::default());
-    draw_frame(&mut window);
+    open_settings_overlay(&root, &mut window);
+    click_settings_page(&mut window, "settings-page-hooks");
     draw_frame(&mut window);
 
     let panel = settings_panel(&root, cx, project_id(PROJECT_A)).expect("设置面板必须存在");

@@ -1,6 +1,8 @@
 //! 导航视图：项目列表、激活与统一移除守卫。
 
 use super::*;
+use crate::platform::windows_integration::FakeWindowsIntegration;
+use std::sync::Arc;
 
 pub(super) fn open_nav(
     root: &Entity<AppRoot>,
@@ -70,9 +72,6 @@ fn navigation_project_remove_uses_workspace_guard(cx: &mut TestAppContext) {
 /// 导航项目行菜单是根重定位的真实入口：目录选择与真实解析走端口。
 #[gpui::test]
 fn nav_project_menu_relocates_to_picked_real_directory(cx: &mut TestAppContext) {
-    use crate::platform::windows_integration::FakeWindowsIntegration;
-    use std::sync::Arc;
-
     let temp = tempfile::tempdir().unwrap();
     let old = temp.path().join("old");
     let new = temp.path().join("new");
@@ -121,9 +120,6 @@ fn nav_project_menu_relocates_to_picked_real_directory(cx: &mut TestAppContext) 
 /// 目录选择取消：项目根与状态不变。
 #[gpui::test]
 fn nav_project_menu_relocation_cancel_keeps_root(cx: &mut TestAppContext) {
-    use crate::platform::windows_integration::FakeWindowsIntegration;
-    use std::sync::Arc;
-
     let temp = tempfile::tempdir().unwrap();
     let old = temp_project_dir(&temp, "old");
     let windows = Arc::new(FakeWindowsIntegration::default());
@@ -149,9 +145,6 @@ fn nav_project_menu_relocation_cancel_keeps_root(cx: &mut TestAppContext) {
 /// 导航历史扫描：会话 cwd 词法归属到最深项目根。
 #[gpui::test]
 fn nav_history_scan_attributes_sessions_to_projects(cx: &mut TestAppContext) {
-    use crate::platform::windows_integration::FakeWindowsIntegration;
-    use std::sync::Arc;
-
     let temp = tempfile::tempdir().unwrap();
     let project_dir = temp_project_dir(&temp, "project");
     let home = temp.path().join("home");
@@ -210,9 +203,6 @@ fn nav_history_scan_attributes_sessions_to_projects(cx: &mut TestAppContext) {
 /// 历史恢复生产入口：已归属会话在目标项目建终端并注入恢复命令。
 #[gpui::test]
 fn nav_history_restore_opens_terminal_with_resume_command(cx: &mut TestAppContext) {
-    use crate::platform::windows_integration::FakeWindowsIntegration;
-    use std::sync::Arc;
-
     let temp = tempfile::tempdir().unwrap();
     let project_dir = temp_project_dir(&temp, "project");
     let home = temp.path().join("home");
@@ -296,9 +286,6 @@ fn nav_history_restore_opens_terminal_with_resume_command(cx: &mut TestAppContex
 fn scan_unowned_session(
     cx: &mut TestAppContext,
 ) -> (Entity<AppRoot>, VisualTestContext, tempfile::TempDir) {
-    use crate::platform::windows_integration::FakeWindowsIntegration;
-    use std::sync::Arc;
-
     let temp = tempfile::tempdir().unwrap();
     let project_dir = temp.path().join("project");
     let unowned = temp.path().join("unowned");
@@ -692,9 +679,6 @@ fn agent_history_is_a_registered_side_view(cx: &mut TestAppContext) {
 /// 历史按项目分组并提供未归属节点，搜索只过滤展示。
 #[gpui::test]
 fn agent_history_groups_by_project_with_unassigned_node(cx: &mut TestAppContext) {
-    use crate::platform::windows_integration::FakeWindowsIntegration;
-    use std::sync::Arc;
-
     let temp = tempfile::tempdir().unwrap();
     let project_dir = temp_project_dir(&temp, "project");
     let unowned_dir = temp_project_dir(&temp, "unowned");
@@ -841,9 +825,6 @@ fn agent_history_groups_by_project_with_unassigned_node(cx: &mut TestAppContext)
 /// 双击历史行直接走恢复入口。
 #[gpui::test]
 fn agent_history_double_click_restores_row(cx: &mut TestAppContext) {
-    use crate::platform::windows_integration::FakeWindowsIntegration;
-    use std::sync::Arc;
-
     let temp = tempfile::tempdir().unwrap();
     let project_dir = temp_project_dir(&temp, "project");
     let home = temp.path().join("home");
@@ -986,9 +967,6 @@ fn nav_empty_state_hides_shortcut_hint_after_unbind(cx: &mut TestAppContext) {
 /// 添加项目走原生目录选择与真实解析，只建空项目并激活。
 #[gpui::test]
 fn add_project_command_picks_directory_and_activates_empty_project(cx: &mut TestAppContext) {
-    use crate::platform::windows_integration::FakeWindowsIntegration;
-    use std::sync::Arc;
-
     let temp = tempfile::tempdir().unwrap();
     let target = temp_project_dir(&temp, "picked");
     let windows = Arc::new(FakeWindowsIntegration::default());
@@ -1030,9 +1008,6 @@ fn add_project_command_picks_directory_and_activates_empty_project(cx: &mut Test
 /// 目录选择与 FIFO 提交期间共享在途守卫：重复请求不再打开选择器。
 #[gpui::test]
 fn add_project_ignores_duplicate_requests_while_in_flight(cx: &mut TestAppContext) {
-    use crate::platform::windows_integration::FakeWindowsIntegration;
-    use std::sync::Arc;
-
     let temp = tempfile::tempdir().unwrap();
     let target = temp_project_dir(&temp, "picked");
     let windows = Arc::new(FakeWindowsIntegration::default());
@@ -1215,9 +1190,6 @@ fn project_remove_requires_confirmation_with_terminal_count(cx: &mut TestAppCont
 /// 项目菜单「在资源管理器中显示」只经平台端口定位真实根。
 #[gpui::test]
 fn nav_project_menu_shows_root_in_explorer_via_port(cx: &mut TestAppContext) {
-    use crate::platform::windows_integration::FakeWindowsIntegration;
-    use std::sync::Arc;
-
     let temp = tempfile::tempdir().unwrap();
     let dir = temp_project_dir(&temp, "project");
     let windows = Arc::new(FakeWindowsIntegration::default());
@@ -1507,9 +1479,6 @@ fn agent_history_restore_reports_stale_row(cx: &mut TestAppContext) {
 /// 项目重命名后历史分组名立即跟随当前项目事实。
 #[gpui::test]
 fn agent_history_attribution_follows_project_rename(cx: &mut TestAppContext) {
-    use crate::platform::windows_integration::FakeWindowsIntegration;
-    use std::sync::Arc;
-
     let temp = tempfile::tempdir().unwrap();
     let project_dir = temp_project_dir(&temp, "rename-project");
     let home = temp.path().join("home");
@@ -1662,9 +1631,6 @@ fn agent_history_rows_use_two_line_layout_without_status_dot(cx: &mut TestAppCon
 /// 缺失根项目行显示状态徽标与直接重定位按钮；按钮走既有重定位链。
 #[gpui::test]
 fn nav_row_shows_root_status_and_direct_relocate_action(cx: &mut TestAppContext) {
-    use crate::platform::windows_integration::FakeWindowsIntegration;
-    use std::sync::Arc;
-
     let temp = tempfile::tempdir().unwrap();
     let gone = temp.path().join("gone");
     let new = temp.path().join("new");

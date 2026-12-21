@@ -26,13 +26,26 @@ fn nav_agent_rows(root: &Entity<AppRoot>, cx: &TestAppContext) -> Vec<Vec<(Strin
     })
 }
 
-#[gpui::test]
-fn nav_lists_running_agents_and_updates_on_command_boundaries(cx: &mut TestAppContext) {
+fn nav_agent_fixture(
+    cx: &mut TestAppContext,
+) -> (
+    tempfile::TempDir,
+    Entity<AppRoot>,
+    VisualTestContext,
+    PanelId,
+    PaneId,
+) {
     let temp = tempfile::tempdir().unwrap();
     let (root, mut window, _) = open_root(cx);
     add_project(&root, &mut window, PROJECT_A, temp.path());
     let panel = new_terminal(&root, &mut window, PROJECT_A, GROUP_A, TERMINAL_A);
     let pane = PaneId(panel.sequence());
+    (temp, root, window, panel, pane)
+}
+
+#[gpui::test]
+fn nav_lists_running_agents_and_updates_on_command_boundaries(cx: &mut TestAppContext) {
+    let (_temp, root, mut window, _panel, pane) = nav_agent_fixture(cx);
     let terminal = terminal_entity(&root, cx, PROJECT_A, TERMINAL_A);
     window.update(|_, cx| {
         terminal.update(cx, |view, cx| {
@@ -88,11 +101,7 @@ fn nav_lists_running_agents_and_updates_on_command_boundaries(cx: &mut TestAppCo
 /// 打开导航时按当前 Agent 状态重投影，不依赖历史同步事件。
 #[gpui::test]
 fn nav_refresh_on_open_uses_current_agent_state(cx: &mut TestAppContext) {
-    let temp = tempfile::tempdir().unwrap();
-    let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, temp.path());
-    let panel = new_terminal(&root, &mut window, PROJECT_A, GROUP_A, TERMINAL_A);
-    let pane = PaneId(panel.sequence());
+    let (_temp, root, mut window, _panel, pane) = nav_agent_fixture(cx);
     root.update(cx, |root, _| {
         root.agents.command_started(pane, Some("claude"));
     });
@@ -107,11 +116,7 @@ fn nav_refresh_on_open_uses_current_agent_state(cx: &mut TestAppContext) {
 /// 首个命令边界（无屏幕横幅、无标题协议）也必须建立运行中行。
 #[gpui::test]
 fn nav_shows_agent_after_first_prompt_without_screen_banner(cx: &mut TestAppContext) {
-    let temp = tempfile::tempdir().unwrap();
-    let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, temp.path());
-    let panel = new_terminal(&root, &mut window, PROJECT_A, GROUP_A, TERMINAL_A);
-    let pane = PaneId(panel.sequence());
+    let (_temp, root, mut window, panel, pane) = nav_agent_fixture(cx);
     root.update(cx, |root, _| {
         root.agents.observe_process_identity(pane, Some("claude"));
     });
@@ -129,11 +134,7 @@ fn nav_shows_agent_after_first_prompt_without_screen_banner(cx: &mut TestAppCont
 /// 注入恢复的会话在进程确认后才成行，不依赖 hook 事件。
 #[gpui::test]
 fn nav_shows_injected_resume_agent_without_hook(cx: &mut TestAppContext) {
-    let temp = tempfile::tempdir().unwrap();
-    let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, temp.path());
-    let panel = new_terminal(&root, &mut window, PROJECT_A, GROUP_A, TERMINAL_A);
-    let pane = PaneId(panel.sequence());
+    let (_temp, root, mut window, _panel, pane) = nav_agent_fixture(cx);
     root.update(cx, |root, _| {
         root.agents.seed_session(
             pane,
@@ -156,11 +157,7 @@ fn nav_shows_injected_resume_agent_without_hook(cx: &mut TestAppContext) {
 /// 成功进程扫描确认无 Agent 后才移除行；失败扫描由既有用例保持。
 #[gpui::test]
 fn nav_removes_agent_only_after_successful_process_scan(cx: &mut TestAppContext) {
-    let temp = tempfile::tempdir().unwrap();
-    let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, temp.path());
-    let panel = new_terminal(&root, &mut window, PROJECT_A, GROUP_A, TERMINAL_A);
-    let pane = PaneId(panel.sequence());
+    let (_temp, root, mut window, _panel, pane) = nav_agent_fixture(cx);
     root.update(cx, |root, cx| {
         assert!(root.agents.observe_process_identity(pane, Some("claude")));
         root.sync_nav_rows(cx);
@@ -237,11 +234,7 @@ fn hidden_project_agent_row_activates_lazily(cx: &mut TestAppContext) {
 /// 投影跳过按原因计数：仅有 seed 身份的终端不得静默消失而不留诊断。
 #[gpui::test]
 fn nav_gate_diagnostics_count_skips(cx: &mut TestAppContext) {
-    let temp = tempfile::tempdir().unwrap();
-    let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, temp.path());
-    let panel = new_terminal(&root, &mut window, PROJECT_A, GROUP_A, TERMINAL_A);
-    let pane = PaneId(panel.sequence());
+    let (_temp, root, mut window, _panel, pane) = nav_agent_fixture(cx);
     root.update(cx, |root, cx| {
         root.agents.seed_session(
             pane,
@@ -269,11 +262,7 @@ fn nav_gate_diagnostics_count_skips(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn nav_agent_rows_filter_by_agent_title(cx: &mut TestAppContext) {
-    let temp = tempfile::tempdir().unwrap();
-    let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, temp.path());
-    let panel = new_terminal(&root, &mut window, PROJECT_A, GROUP_A, TERMINAL_A);
-    let pane = PaneId(panel.sequence());
+    let (_temp, root, mut window, _panel, pane) = nav_agent_fixture(cx);
     let terminal = terminal_entity(&root, cx, PROJECT_A, TERMINAL_A);
     window.update(|_, cx| {
         terminal.update(cx, |view, cx| {
@@ -328,11 +317,7 @@ fn nav_lists_agents_of_hidden_projects(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn nav_agent_row_click_activates_project_tab(cx: &mut TestAppContext) {
-    let temp = tempfile::tempdir().unwrap();
-    let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, temp.path());
-    let panel = new_terminal(&root, &mut window, PROJECT_A, GROUP_A, TERMINAL_A);
-    let pane = PaneId(panel.sequence());
+    let (_temp, root, mut window, _panel, pane) = nav_agent_fixture(cx);
     let terminal = terminal_entity(&root, cx, PROJECT_A, TERMINAL_A);
     window.update(|_, cx| {
         terminal.update(cx, |view, cx| {
@@ -469,11 +454,7 @@ fn nav_keyboard_navigation_spans_projects_and_agents(cx: &mut TestAppContext) {
 /// 未装 hook、无命令边界时，屏幕看门狗采样必须建立 Agent 身份并点亮导航行。
 #[gpui::test]
 fn nav_lists_screen_identified_agents_after_watchdog_samples(cx: &mut TestAppContext) {
-    let temp = tempfile::tempdir().unwrap();
-    let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, temp.path());
-    let panel = new_terminal(&root, &mut window, PROJECT_A, GROUP_A, TERMINAL_A);
-    let pane = PaneId(panel.sequence());
+    let (_temp, root, mut window, _panel, pane) = nav_agent_fixture(cx);
     let _view = super::nav::open_nav(&root, &mut window, cx);
 
     let screen = "╭─── Claude Code v2.0.10 ───╮\nWelcome to Claude Code!\n────────────\n❯ \n────────────\n? for shortcuts";
@@ -496,11 +477,7 @@ fn nav_lists_screen_identified_agents_after_watchdog_samples(cx: &mut TestAppCon
 
 #[gpui::test]
 fn nav_shows_process_identified_agent_without_hook_or_screen(cx: &mut TestAppContext) {
-    let temp = tempfile::tempdir().unwrap();
-    let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, temp.path());
-    let panel = new_terminal(&root, &mut window, PROJECT_A, GROUP_A, TERMINAL_A);
-    let pane = PaneId(panel.sequence());
+    let (_temp, root, mut window, _panel, pane) = nav_agent_fixture(cx);
     root.update(cx, |root, cx| {
         root.apply_agent_identity_samples_for_test(
             vec![(pane, Some(Some("claude".to_owned())))],
@@ -517,11 +494,7 @@ fn nav_shows_process_identified_agent_without_hook_or_screen(cx: &mut TestAppCon
 
 #[gpui::test]
 fn nav_keeps_process_identity_when_scan_fails(cx: &mut TestAppContext) {
-    let temp = tempfile::tempdir().unwrap();
-    let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, temp.path());
-    let panel = new_terminal(&root, &mut window, PROJECT_A, GROUP_A, TERMINAL_A);
-    let pane = PaneId(panel.sequence());
+    let (_temp, root, mut window, _panel, pane) = nav_agent_fixture(cx);
     root.update(cx, |root, cx| {
         root.apply_agent_identity_samples_for_test(
             vec![(pane, Some(Some("claude".to_owned())))],
@@ -547,11 +520,7 @@ fn nav_keeps_process_identity_when_scan_fails(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn nav_preserves_scroll_when_agent_status_changes(cx: &mut TestAppContext) {
-    let temp = tempfile::tempdir().unwrap();
-    let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, temp.path());
-    let panel = new_terminal(&root, &mut window, PROJECT_A, GROUP_A, TERMINAL_A);
-    let pane = PaneId(panel.sequence());
+    let (_temp, root, mut window, _panel, pane) = nav_agent_fixture(cx);
     root.update(cx, |root, cx| {
         root.apply_agent_identity_samples_for_test(
             vec![(pane, Some(Some("claude".to_owned())))],
@@ -580,11 +549,7 @@ fn nav_preserves_scroll_when_agent_status_changes(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn nav_fallback_title_and_logo_follow_agent_kind(cx: &mut TestAppContext) {
-    let temp = tempfile::tempdir().unwrap();
-    let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, temp.path());
-    let panel = new_terminal(&root, &mut window, PROJECT_A, GROUP_A, TERMINAL_A);
-    let pane = PaneId(panel.sequence());
+    let (_temp, root, mut window, _panel, pane) = nav_agent_fixture(cx);
     root.update(cx, |root, cx| {
         root.apply_agent_identity_samples_for_test(
             vec![(pane, Some(Some("claude".to_owned())))],
@@ -606,11 +571,7 @@ fn nav_fallback_title_and_logo_follow_agent_kind(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn nav_agent_rows_filter_by_agent_kind_and_alias(cx: &mut TestAppContext) {
-    let temp = tempfile::tempdir().unwrap();
-    let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, temp.path());
-    let panel = new_terminal(&root, &mut window, PROJECT_A, GROUP_A, TERMINAL_A);
-    let pane = PaneId(panel.sequence());
+    let (_temp, root, mut window, _panel, pane) = nav_agent_fixture(cx);
     let terminal = terminal_entity(&root, cx, PROJECT_A, TERMINAL_A);
     window.update(|_, cx| {
         terminal.update(cx, |view, cx| {

@@ -98,12 +98,8 @@ fn startup_report_panel_lists_repairs_and_notice_ack_stops_repeats(cx: &mut Test
             ..Default::default()
         };
     });
-    focus_workspace(&root, &mut window);
-    open_settings(&mut window);
-    draw_frame(&mut window);
-    let page = window.debug_bounds("settings-page-application").unwrap();
-    window.simulate_click(page.center(), Modifiers::default());
-    draw_frame(&mut window);
+    open_settings_overlay(&root, &mut window);
+    click_settings_page(&mut window, "settings-page-application");
 
     assert!(
         window

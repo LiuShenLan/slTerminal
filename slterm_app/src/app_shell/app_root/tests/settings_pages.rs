@@ -5,14 +5,14 @@ use slterm_settings::json::Value;
 use super::open_root_with_windows;
 pub(super) use super::settings_overlay::{focus_workspace, open_settings};
 use super::*;
+use crate::platform::windows_integration::FakeWindowsIntegration;
+use std::sync::Arc;
 
 /// 窗口不透明度、材质与壁纸已移除：外观页不再渲染对应控件。
 #[gpui::test]
 fn settings_appearance_page_omits_removed_window_effects(cx: &mut TestAppContext) {
     let (root, mut window, _state) = open_root(cx);
-    focus_workspace(&root, &mut window);
-    open_settings(&mut window);
-    draw_frame(&mut window);
+    open_settings_overlay(&root, &mut window);
 
     for selector in [
         "settings-field-opacity",
@@ -40,14 +40,7 @@ fn settings_appearance_page_omits_removed_window_effects(cx: &mut TestAppContext
 /// 命令补全、本地学习与学习历史已移除：终端页不再渲染对应控件与学习面板。
 #[gpui::test]
 fn settings_terminal_page_omits_removed_completion_and_learning_controls(cx: &mut TestAppContext) {
-    let (root, mut window, _state) = open_root(cx);
-    focus_workspace(&root, &mut window);
-    open_settings(&mut window);
-    draw_frame(&mut window);
-
-    let page = window.debug_bounds("settings-page-terminal").unwrap();
-    window.simulate_click(page.center(), Modifiers::default());
-    draw_frame(&mut window);
+    let (_root, mut window) = open_settings_page(cx, "settings-page-terminal");
 
     for selector in [
         "settings-field-ghost",
@@ -73,14 +66,7 @@ fn settings_terminal_page_omits_removed_completion_and_learning_controls(cx: &mu
 /// 关于页展示版本、GPL 标识与许可全文，第三方声明默认折叠。
 #[gpui::test]
 fn settings_about_page_shows_version_and_licenses(cx: &mut TestAppContext) {
-    let (root, mut window, _state) = open_root(cx);
-    focus_workspace(&root, &mut window);
-    open_settings(&mut window);
-    draw_frame(&mut window);
-
-    let page = window.debug_bounds("settings-page-about").unwrap();
-    window.simulate_click(page.center(), Modifiers::default());
-    draw_frame(&mut window);
+    let (_root, mut window) = open_settings_page(cx, "settings-page-about");
 
     assert!(
         window.debug_bounds("settings-about").is_some(),
@@ -117,9 +103,7 @@ fn settings_about_page_shows_version_and_licenses(cx: &mut TestAppContext) {
 #[gpui::test]
 fn settings_navigation_groups_and_filters_pages(cx: &mut TestAppContext) {
     let (root, mut window, _state) = open_root(cx);
-    focus_workspace(&root, &mut window);
-    open_settings(&mut window);
-    draw_frame(&mut window);
+    open_settings_overlay(&root, &mut window);
     assert!(
         window.debug_bounds("settings-nav-group-global").is_some(),
         "全局组标题必须渲染"
@@ -167,9 +151,7 @@ fn settings_navigation_groups_and_filters_pages(cx: &mut TestAppContext) {
 fn settings_background_tasks_toggle_applies_and_persists(cx: &mut TestAppContext) {
     crate::background_tasks::reset_for_test();
     let (root, mut window, _state) = open_root(cx);
-    focus_workspace(&root, &mut window);
-    open_settings(&mut window);
-    draw_frame(&mut window);
+    open_settings_overlay(&root, &mut window);
 
     let page = window
         .debug_bounds("settings-page-background-tasks")
@@ -231,9 +213,7 @@ fn settings_background_tasks_toggle_applies_and_persists(cx: &mut TestAppContext
 #[gpui::test]
 fn settings_page_reset_restores_field_defaults(cx: &mut TestAppContext) {
     let (root, mut window, _state) = open_root(cx);
-    focus_workspace(&root, &mut window);
-    open_settings(&mut window);
-    draw_frame(&mut window);
+    open_settings_overlay(&root, &mut window);
 
     root.update(cx, |root, cx| {
         root.apply_settings_field("theme", Value::String("Nord".to_owned()), cx);
@@ -267,14 +247,7 @@ fn settings_page_reset_restores_field_defaults(cx: &mut TestAppContext) {
 /// 快捷键页只读渲染统一命令目录，按上下文分组。
 #[gpui::test]
 fn settings_shortcuts_page_lists_catalog_bindings(cx: &mut TestAppContext) {
-    let (root, mut window, _state) = open_root(cx);
-    focus_workspace(&root, &mut window);
-    open_settings(&mut window);
-    draw_frame(&mut window);
-
-    let page = window.debug_bounds("settings-page-shortcuts").unwrap();
-    window.simulate_click(page.center(), Modifiers::default());
-    draw_frame(&mut window);
+    let (_root, mut window) = open_settings_page(cx, "settings-page-shortcuts");
 
     assert!(window.debug_bounds("settings-shortcuts").is_some());
     for group in ["global", "terminal", "layout", "sidebar"] {
@@ -302,9 +275,7 @@ fn settings_shortcuts_page_lists_catalog_bindings(cx: &mut TestAppContext) {
 fn settings_restore_all_resets_fields_and_tasks(cx: &mut TestAppContext) {
     crate::background_tasks::reset_for_test();
     let (root, mut window, _state) = open_root(cx);
-    focus_workspace(&root, &mut window);
-    open_settings(&mut window);
-    draw_frame(&mut window);
+    open_settings_overlay(&root, &mut window);
 
     root.update(cx, |root, cx| {
         root.apply_settings_field("theme", Value::String("Nord".to_owned()), cx);
@@ -350,17 +321,12 @@ fn settings_restore_all_resets_fields_and_tasks(cx: &mut TestAppContext) {
 /// 导出设置：后台选择目标并写出可解析的版本化信封。
 #[gpui::test]
 fn settings_export_writes_versioned_envelope(cx: &mut TestAppContext) {
-    use crate::platform::windows_integration::FakeWindowsIntegration;
-    use std::sync::Arc;
-
     let temp = tempfile::tempdir().unwrap();
     let target = temp.path().join("settings-export.json");
     let windows = Arc::new(FakeWindowsIntegration::default());
     windows.set_save_target(Some(target.clone()));
     let (root, mut window) = open_root_with_windows(cx, AppRootPersistence::empty(None), windows);
-    focus_workspace(&root, &mut window);
-    open_settings(&mut window);
-    draw_frame(&mut window);
+    open_settings_overlay(&root, &mut window);
     root.update(cx, |root, cx| {
         root.apply_settings_field("theme", Value::String("Nord".to_owned()), cx);
     });
@@ -388,9 +354,6 @@ fn settings_export_writes_versioned_envelope(cx: &mut TestAppContext) {
 /// 导入文件没有任何可应用字段时必须明确提示，不静默返回。
 #[gpui::test]
 fn settings_import_without_changes_notifies(cx: &mut TestAppContext) {
-    use crate::platform::windows_integration::FakeWindowsIntegration;
-    use std::sync::Arc;
-
     crate::notify::reset_in_app_notices_for_test();
     let temp = tempfile::tempdir().unwrap();
     let source = temp.path().join("empty-import.json");
@@ -402,9 +365,7 @@ fn settings_import_without_changes_notifies(cx: &mut TestAppContext) {
     let windows = Arc::new(FakeWindowsIntegration::default());
     windows.set_open_file_target(Some(source));
     let (root, mut window) = open_root_with_windows(cx, AppRootPersistence::empty(None), windows);
-    focus_workspace(&root, &mut window);
-    open_settings(&mut window);
-    draw_frame(&mut window);
+    open_settings_overlay(&root, &mut window);
 
     let import = window.debug_bounds("settings-import").unwrap();
     window.simulate_click(import.center(), Modifiers::default());
@@ -434,9 +395,7 @@ fn settings_import_without_changes_notifies(cx: &mut TestAppContext) {
 #[gpui::test]
 fn backup_recovery_points_failure_shows_error_and_retry(cx: &mut TestAppContext) {
     let (root, mut window, _state) = open_root(cx);
-    focus_workspace(&root, &mut window);
-    open_settings(&mut window);
-    draw_frame(&mut window);
+    open_settings_overlay(&root, &mut window);
     let page = window
         .debug_bounds("settings-page-application")
         .expect("应用页导航必须渲染");
@@ -465,9 +424,6 @@ fn backup_recovery_points_failure_shows_error_and_retry(cx: &mut TestAppContext)
 /// 导入设置：预检后先预览，确认写盘成功才应用运行值。
 #[gpui::test]
 fn settings_import_previews_and_applies_after_write(cx: &mut TestAppContext) {
-    use crate::platform::windows_integration::FakeWindowsIntegration;
-    use std::sync::Arc;
-
     let temp = tempfile::tempdir().unwrap();
     let source = temp.path().join("settings-import.json");
     let export = crate::settings_transfer::SettingsExport {
@@ -481,9 +437,7 @@ fn settings_import_previews_and_applies_after_write(cx: &mut TestAppContext) {
     let windows = Arc::new(FakeWindowsIntegration::default());
     windows.set_open_file_target(Some(source));
     let (root, mut window) = open_root_with_windows(cx, AppRootPersistence::empty(None), windows);
-    focus_workspace(&root, &mut window);
-    open_settings(&mut window);
-    draw_frame(&mut window);
+    open_settings_overlay(&root, &mut window);
 
     let import = window.debug_bounds("settings-import").unwrap();
     window.simulate_click(import.center(), Modifiers::default());
@@ -528,9 +482,7 @@ fn settings_import_previews_and_applies_after_write(cx: &mut TestAppContext) {
 fn settings_task_interval_accepts_valid_and_rejects_out_of_range(cx: &mut TestAppContext) {
     crate::background_tasks::reset_for_test();
     let (root, mut window, _state) = open_root(cx);
-    focus_workspace(&root, &mut window);
-    open_settings(&mut window);
-    draw_frame(&mut window);
+    open_settings_overlay(&root, &mut window);
     let page = window
         .debug_bounds("settings-page-background-tasks")
         .unwrap();
@@ -578,14 +530,10 @@ fn settings_task_interval_accepts_valid_and_rejects_out_of_range(cx: &mut TestAp
 #[gpui::test]
 fn settings_application_page_offers_backup_dialog(cx: &mut TestAppContext) {
     let (root, mut window, _state) = open_root(cx);
-    focus_workspace(&root, &mut window);
-    open_settings(&mut window);
-    draw_frame(&mut window);
+    open_settings_overlay(&root, &mut window);
     assert!(window.debug_bounds("settings-open-backup").is_none());
 
-    let page = window.debug_bounds("settings-page-application").unwrap();
-    window.simulate_click(page.center(), Modifiers::default());
-    draw_frame(&mut window);
+    click_settings_page(&mut window, "settings-page-application");
     let open = window.debug_bounds("settings-open-backup").unwrap();
     window.simulate_click(open.center(), Modifiers::default());
     draw_frame(&mut window);
@@ -602,9 +550,6 @@ fn settings_application_page_offers_backup_dialog(cx: &mut TestAppContext) {
 /// 加密备份导出：短口令拒绝，合法口令写出可解封归档。
 #[gpui::test]
 fn backup_export_rejects_short_passphrase_and_writes_archive(cx: &mut TestAppContext) {
-    use crate::platform::windows_integration::FakeWindowsIntegration;
-    use std::sync::Arc;
-
     let temp = tempfile::tempdir().unwrap();
     let target = temp.path().join("workspace.sltmbk");
     let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
@@ -613,12 +558,8 @@ fn backup_export_rejects_short_passphrase_and_writes_archive(cx: &mut TestAppCon
     windows.set_save_target(Some(target.clone()));
     let persistence = AppRootPersistence::load(&paths, Some(writer.client()));
     let (root, mut window) = open_root_with_windows(cx, persistence, windows);
-    focus_workspace(&root, &mut window);
-    open_settings(&mut window);
-    draw_frame(&mut window);
-    let page = window.debug_bounds("settings-page-application").unwrap();
-    window.simulate_click(page.center(), Modifiers::default());
-    draw_frame(&mut window);
+    open_settings_overlay(&root, &mut window);
+    click_settings_page(&mut window, "settings-page-application");
     let open = window.debug_bounds("settings-open-backup").unwrap();
     window.simulate_click(open.center(), Modifiers::default());
     draw_frame(&mut window);
@@ -682,8 +623,6 @@ fn backup_restore_previews_and_stages_maintenance_request(cx: &mut TestAppContex
     use crate::encrypted_backup::{BackupArchive, BackupCategory, BackupEntry, BackupManifest};
     use crate::persistence::metadata::RunMarker;
     use crate::persistence::workspace::WorkspaceDatabase;
-    use crate::platform::windows_integration::FakeWindowsIntegration;
-    use std::sync::Arc;
 
     let (temp, paths) = temp_paths();
     {
@@ -718,12 +657,8 @@ fn backup_restore_previews_and_stages_maintenance_request(cx: &mut TestAppContex
     windows.set_open_file_target(Some(target));
     let persistence = AppRootPersistence::load(&paths, Some(writer.client()));
     let (root, mut window) = open_root_with_windows(cx, persistence, windows);
-    focus_workspace(&root, &mut window);
-    open_settings(&mut window);
-    draw_frame(&mut window);
-    let page = window.debug_bounds("settings-page-application").unwrap();
-    window.simulate_click(page.center(), Modifiers::default());
-    draw_frame(&mut window);
+    open_settings_overlay(&root, &mut window);
+    click_settings_page(&mut window, "settings-page-application");
     let open = window.debug_bounds("settings-open-backup").unwrap();
     window.simulate_click(open.center(), Modifiers::default());
     draw_frame(&mut window);
@@ -851,7 +786,6 @@ fn backup_undo_lists_applied_point_and_stages_request(cx: &mut TestAppContext) {
         MaintenanceRequestRecovererRegistry, MaintenanceRunner,
     };
     use crate::persistence::workspace::WorkspaceDatabase;
-    use std::sync::Arc;
 
     let (_temp, paths) = temp_paths();
     {
@@ -908,12 +842,8 @@ fn backup_undo_lists_applied_point_and_stages_request(cx: &mut TestAppContext) {
         );
     }
     let (root, mut window, _state, writer) = open_root_with_writer(cx, &paths);
-    focus_workspace(&root, &mut window);
-    open_settings(&mut window);
-    draw_frame(&mut window);
-    let page = window.debug_bounds("settings-page-application").unwrap();
-    window.simulate_click(page.center(), Modifiers::default());
-    draw_frame(&mut window);
+    open_settings_overlay(&root, &mut window);
+    click_settings_page(&mut window, "settings-page-application");
     let open = window.debug_bounds("settings-open-backup").unwrap();
     window.simulate_click(open.center(), Modifiers::default());
     for _ in 0..80 {
@@ -1017,13 +947,9 @@ fn backup_cross_machine_workspace_requires_relocation_before_runtime() {
 #[gpui::test]
 fn settings_application_page_offers_diagnostics_dialog(cx: &mut TestAppContext) {
     let (root, mut window, _state) = open_root(cx);
-    focus_workspace(&root, &mut window);
-    open_settings(&mut window);
-    draw_frame(&mut window);
+    open_settings_overlay(&root, &mut window);
     assert!(window.debug_bounds("settings-open-diagnostics").is_none());
-    let page = window.debug_bounds("settings-page-application").unwrap();
-    window.simulate_click(page.center(), Modifiers::default());
-    draw_frame(&mut window);
+    click_settings_page(&mut window, "settings-page-application");
     let open = window.debug_bounds("settings-open-diagnostics").unwrap();
     window.simulate_click(open.center(), Modifiers::default());
     draw_frame(&mut window);
@@ -1038,9 +964,6 @@ fn settings_application_page_offers_diagnostics_dialog(cx: &mut TestAppContext) 
 /// 诊断导出：默认不含完整路径；显式勾选后才进入 full-paths 类别。
 #[gpui::test]
 fn diagnostics_export_respects_full_path_selection(cx: &mut TestAppContext) {
-    use crate::platform::windows_integration::FakeWindowsIntegration;
-    use std::sync::Arc;
-
     let temp = tempfile::tempdir().unwrap();
     let plain = temp.path().join("diagnostics-plain.json");
     let full = temp.path().join("diagnostics-full.json");
@@ -1048,12 +971,8 @@ fn diagnostics_export_respects_full_path_selection(cx: &mut TestAppContext) {
     windows.set_save_target(Some(plain.clone()));
     let (root, mut window) =
         open_root_with_windows(cx, AppRootPersistence::empty(None), windows.clone());
-    focus_workspace(&root, &mut window);
-    open_settings(&mut window);
-    draw_frame(&mut window);
-    let page = window.debug_bounds("settings-page-application").unwrap();
-    window.simulate_click(page.center(), Modifiers::default());
-    draw_frame(&mut window);
+    open_settings_overlay(&root, &mut window);
+    click_settings_page(&mut window, "settings-page-application");
     let open = window.debug_bounds("settings-open-diagnostics").unwrap();
     window.simulate_click(open.center(), Modifiers::default());
     draw_frame(&mut window);
@@ -1129,13 +1048,7 @@ fn cleanup_previews_and_removes_owned_candidates(cx: &mut TestAppContext) {
     let stale_part = local.join("updates").join("slterm-cleanup-test.part");
     std::fs::write(&stale_part, b"partial").unwrap();
 
-    let (root, mut window, _state) = open_root(cx);
-    focus_workspace(&root, &mut window);
-    open_settings(&mut window);
-    draw_frame(&mut window);
-    let page = window.debug_bounds("settings-page-application").unwrap();
-    window.simulate_click(page.center(), Modifiers::default());
-    draw_frame(&mut window);
+    let (_root, mut window) = open_settings_page(cx, "settings-page-application");
     let open = window.debug_bounds("settings-open-cleanup").unwrap();
     window.simulate_click(open.center(), Modifiers::default());
     for _ in 0..80 {
@@ -1213,9 +1126,7 @@ fn settings_shell_hot_applies_to_future_terminals(cx: &mut TestAppContext) {
 #[gpui::test]
 fn settings_group_headers_show_collapse_indicator(cx: &mut TestAppContext) {
     let (root, mut window, _state) = open_root(cx);
-    focus_workspace(&root, &mut window);
-    open_settings(&mut window);
-    draw_frame(&mut window);
+    open_settings_overlay(&root, &mut window);
     assert!(
         window
             .debug_bounds("settings-nav-group-global-expanded")
@@ -1259,12 +1170,8 @@ fn diagnostics_copy_reports_real_degradations(cx: &mut TestAppContext) {
     root.update(cx, |root, _| {
         root.settings_load_warning = Some(crate::settings_state::SettingsLoadWarning::Corrupted);
     });
-    focus_workspace(&root, &mut window);
-    open_settings(&mut window);
-    draw_frame(&mut window);
-    let page = window.debug_bounds("settings-page-application").unwrap();
-    window.simulate_click(page.center(), Modifiers::default());
-    draw_frame(&mut window);
+    open_settings_overlay(&root, &mut window);
+    click_settings_page(&mut window, "settings-page-application");
     let open = window.debug_bounds("settings-open-diagnostics").unwrap();
     window.simulate_click(open.center(), Modifiers::default());
     draw_frame(&mut window);
@@ -1291,8 +1198,6 @@ fn backup_restore_dirty_document_block_lists_files(cx: &mut TestAppContext) {
     use crate::encrypted_backup::{BackupArchive, BackupCategory, BackupEntry, BackupManifest};
     use crate::persistence::metadata::RunMarker;
     use crate::persistence::workspace::WorkspaceDatabase;
-    use crate::platform::windows_integration::FakeWindowsIntegration;
-    use std::sync::Arc;
 
     let (temp, paths) = temp_paths();
     {
@@ -1349,12 +1254,8 @@ fn backup_restore_dirty_document_block_lists_files(cx: &mut TestAppContext) {
     });
     replace_markdown_source(&markdown, &mut window, Some(0..0), "local ");
 
-    focus_workspace(&root, &mut window);
-    open_settings(&mut window);
-    draw_frame(&mut window);
-    let page = window.debug_bounds("settings-page-application").unwrap();
-    window.simulate_click(page.center(), Modifiers::default());
-    draw_frame(&mut window);
+    open_settings_overlay(&root, &mut window);
+    click_settings_page(&mut window, "settings-page-application");
     let open = window.debug_bounds("settings-open-backup").unwrap();
     window.simulate_click(open.center(), Modifiers::default());
     draw_frame(&mut window);

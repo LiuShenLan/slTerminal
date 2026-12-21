@@ -1,6 +1,5 @@
 //! 更新提示：检查结果经壳事件进入前台，提示只消费封闭结果。
 
-use super::settings_pages::{focus_workspace, open_settings};
 use super::*;
 use crate::notify::AlertSeverity;
 use crate::update_check::{RELEASE_DOWNLOAD_PREFIX, UpdateAsset, UpdateCheckResult};
@@ -54,17 +53,13 @@ fn update_available_opens_prompt_and_skip_suppresses_version(cx: &mut TestAppCon
 #[gpui::test]
 fn settings_application_page_offers_manual_update_check(cx: &mut TestAppContext) {
     let (root, mut window, _state) = open_root(cx);
-    focus_workspace(&root, &mut window);
-    open_settings(&mut window);
-    draw_frame(&mut window);
+    open_settings_overlay(&root, &mut window);
     assert!(
         window.debug_bounds("settings-check-updates").is_none(),
         "默认页不得出现检查入口"
     );
 
-    let page = window.debug_bounds("settings-page-application").unwrap();
-    window.simulate_click(page.center(), Modifiers::default());
-    draw_frame(&mut window);
+    click_settings_page(&mut window, "settings-page-application");
     assert!(window.debug_bounds("settings-check-updates").is_some());
 }
 
@@ -283,13 +278,7 @@ fn update_prompt_queues_while_modal_is_active_and_marks_only_after_opening(
 ) {
     crate::update_download::reset_session();
     let version = "9.9.7".to_owned();
-    let (root, mut window, _state) = open_root(cx);
-    focus_workspace(&root, &mut window);
-    open_settings(&mut window);
-    draw_frame(&mut window);
-    let page = window.debug_bounds("settings-page-application").unwrap();
-    window.simulate_click(page.center(), Modifiers::default());
-    draw_frame(&mut window);
+    let (root, mut window) = open_settings_page(cx, "settings-page-application");
     let open = window.debug_bounds("settings-open-backup").unwrap();
     window.simulate_click(open.center(), Modifiers::default());
     draw_frame(&mut window);

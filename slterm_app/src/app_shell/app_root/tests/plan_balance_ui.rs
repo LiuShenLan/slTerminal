@@ -63,9 +63,7 @@ fn open_plan_balance(root: &Entity<AppRoot>, window: &mut VisualTestContext) {
 #[gpui::test]
 fn settings_navigation_filters_plan_balance_page(cx: &mut TestAppContext) {
     let (root, mut window, _state) = open_root(cx);
-    super::settings_pages::focus_workspace(&root, &mut window);
-    super::settings_pages::open_settings(&mut window);
-    draw_frame(&mut window);
+    open_settings_overlay(&root, &mut window);
     let settings = root.read_with(cx, |root, _| {
         root.settings_overlay.as_ref().unwrap().view.clone()
     });
@@ -444,9 +442,7 @@ fn background_task_row_summarizes_plan_balance_and_links_page(cx: &mut TestAppCo
     wait_until(&root, &mut window, cx, |root| {
         root.plan_balance_configured(PlanBalanceSource::DeepSeek)
     });
-    super::settings_pages::focus_workspace(&root, &mut window);
-    super::settings_pages::open_settings(&mut window);
-    draw_frame(&mut window);
+    open_settings_overlay(&root, &mut window);
     let tasks = window
         .debug_bounds("settings-page-background-tasks")
         .unwrap();
