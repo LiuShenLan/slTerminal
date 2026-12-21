@@ -53,7 +53,6 @@ fn commit_status_receipt_requires_matching_root_and_generation(cx: &mut TestAppC
     let commit = open_commit(&root, &mut window, cx);
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
     loop {
-        window.run_until_parked();
         draw_frame(&mut window);
         if commit.read_with(cx, |view, _| view.commit_visible_row_count_for_test()) > 0
             && !root.read_with(cx, |root, _| root.tasks.is_registered(TaskId::CommitStatus))
@@ -156,7 +155,6 @@ fn commit_write_refresh_bypasses_previous_status_cache(cx: &mut TestAppContext) 
     let commit = open_commit(&root, &mut window, cx);
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
     loop {
-        window.run_until_parked();
         draw_frame(&mut window);
         if window.debug_bounds("commit-row-first.txt").is_some()
             && !root.read_with(cx, |root, _| root.tasks.is_registered(TaskId::CommitStatus))
@@ -172,7 +170,6 @@ fn commit_write_refresh_bypasses_previous_status_cache(cx: &mut TestAppContext) 
     });
     click_commit_confirmation(&mut window, "commit-confirm-execute");
     loop {
-        window.run_until_parked();
         draw_frame(&mut window);
         let idle = !root.read_with(cx, |root, _| {
             root.tasks.is_registered(TaskId::CommitRollback)
@@ -287,7 +284,6 @@ fn commit_rollback_background_failure_notifies(cx: &mut TestAppContext) {
     click_commit_confirmation(&mut window, "commit-confirm-execute");
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
     loop {
-        window.run_until_parked();
         draw_frame(&mut window);
         if !root.read_with(cx, |root, _| {
             root.tasks.is_registered(TaskId::CommitRollback)
@@ -328,7 +324,6 @@ fn commit_delete_background_failure_notifies(cx: &mut TestAppContext) {
     click_commit_confirmation(&mut window, "commit-confirm-execute");
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
     loop {
-        window.run_until_parked();
         draw_frame(&mut window);
         if !root.read_with(cx, |root, _| root.tasks.is_registered(TaskId::CommitDelete)) {
             break;
@@ -374,7 +369,6 @@ fn commit_staged_added_delete_failure_preserves_index(cx: &mut TestAppContext) {
     click_commit_confirmation(&mut window, "commit-confirm-execute");
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
     loop {
-        window.run_until_parked();
         draw_frame(&mut window);
         if !root.read_with(cx, |root, _| root.tasks.is_registered(TaskId::CommitDelete)) {
             break;

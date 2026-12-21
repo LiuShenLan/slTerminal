@@ -207,7 +207,6 @@ fn explorer_inline_edit_not_committed_on_destroy(cx: &mut TestAppContext) {
         state.set_value("renamed.txt", window, cx)
     });
     window.simulate_keystrokes("ctrl-shift-n");
-    window.run_until_parked();
     draw_frame(&mut window);
 
     assert!(project_root.join("old.txt").exists());
@@ -400,9 +399,7 @@ fn explorer_repo_root_does_not_expand_tree_root(cx: &mut TestAppContext) {
     let (root, mut window, _) = open_root(cx);
     add_project(&root, &mut window, PROJECT_A, &project);
     let explorer = open_explorer(&root, &mut window, cx);
-    window.run_until_parked();
-    draw_frame(&mut window);
-    window.run_until_parked();
+    draw_and_park(&mut window);
 
     explorer.read_with(cx, |view, _| {
         assert_eq!(
@@ -463,7 +460,6 @@ fn explorer_directory_events_refresh_the_visible_tree(cx: &mut TestAppContext) {
     root_update(&mut window, &root, |root, window, cx| {
         root.poll_fs_watch(window, cx)
     });
-    window.run_until_parked();
     draw_frame(&mut window);
     assert!(
         window.debug_bounds("explorer-row-new.txt").is_some(),
@@ -490,7 +486,6 @@ fn explorer_watcher_follows_sidebar_visibility(cx: &mut TestAppContext) {
     });
 
     window.simulate_keystrokes("ctrl-shift-b");
-    window.run_until_parked();
     draw_frame(&mut window);
     root.read_with(cx, |root, _| {
         assert!(
@@ -500,7 +495,6 @@ fn explorer_watcher_follows_sidebar_visibility(cx: &mut TestAppContext) {
     });
 
     window.simulate_keystrokes("ctrl-shift-b");
-    window.run_until_parked();
     draw_frame(&mut window);
     root.read_with(cx, |root, _| {
         assert_eq!(
@@ -603,7 +597,6 @@ fn explorer_single_click_directory_toggles_and_selects(cx: &mut TestAppContext) 
         .debug_bounds("explorer-menu-open")
         .expect("右键必须打开行菜单");
     window.simulate_click(open.center(), Modifiers::default());
-    window.run_until_parked();
     draw_frame(&mut window);
     assert_eq!(
         root.read_with(cx, |root, _| root.documents.len()),
@@ -640,7 +633,6 @@ fn explorer_directory_double_click_does_not_open_terminal(cx: &mut TestAppContex
             click_count,
             first_mouse: false,
         });
-        window.run_until_parked();
         draw_frame(&mut window);
     }
     explorer.read_with(cx, |view, _| {
@@ -1133,7 +1125,6 @@ fn empty_root_header_and_blank_context_menu_create_first_file(cx: &mut TestAppCo
             "头部入口必须创建首个文件"
         );
         std::thread::sleep(std::time::Duration::from_millis(25));
-        window.run_until_parked();
         draw_frame(&mut window);
     }
 
@@ -1196,7 +1187,6 @@ fn explorer_inline_create_focuses_input_and_commits_on_enter(cx: &mut TestAppCon
             "Enter 必须提交新建并落盘"
         );
         std::thread::sleep(std::time::Duration::from_millis(25));
-        window.run_until_parked();
         draw_frame(&mut window);
     }
     assert!(
@@ -1243,7 +1233,6 @@ fn explorer_git_status_refreshes_on_watcher_and_file_ops(cx: &mut TestAppContext
         root_update(&mut window, &root, |root, window, cx| {
             root.poll_fs_watch(window, cx)
         });
-        window.run_until_parked();
         draw_frame(&mut window);
         if explorer.read_with(cx, |view, _| {
             view.explorer_status_char_for_test(&first) == Some('M')
@@ -1274,7 +1263,6 @@ fn explorer_git_status_refreshes_on_watcher_and_file_ops(cx: &mut TestAppContext
     while !created_path.exists() {
         assert!(std::time::Instant::now() < deadline, "文件操作必须真实落盘");
         std::thread::sleep(std::time::Duration::from_millis(25));
-        window.run_until_parked();
         draw_frame(&mut window);
     }
     let created = CanonicalPath::new(dunce::canonicalize(&created_path).unwrap()).unwrap();
@@ -1283,7 +1271,6 @@ fn explorer_git_status_refreshes_on_watcher_and_file_ops(cx: &mut TestAppContext
         root_update(&mut window, &root, |root, window, cx| {
             root.poll_explorer_status_refresh(window, cx)
         });
-        window.run_until_parked();
         draw_frame(&mut window);
         if explorer.read_with(cx, |view, _| {
             view.explorer_status_char_for_test(&created) == Some('U')
@@ -1379,7 +1366,6 @@ fn file_tree_multi_selection_double_click_opens_clicked_file(cx: &mut TestAppCon
         button: MouseButton::Left,
         click_count: 2,
     });
-    window.run_until_parked();
     draw_frame(&mut window);
 
     assert!(
@@ -1408,7 +1394,6 @@ fn file_tree_multi_selection_double_click_opens_clicked_file(cx: &mut TestAppCon
             "双击必须打开被双击文件"
         );
         std::thread::sleep(std::time::Duration::from_millis(25));
-        window.run_until_parked();
         draw_frame(&mut window);
     }
 }
@@ -1763,7 +1748,6 @@ fn explorer_no_ready_root_offers_navigation_and_refresh(cx: &mut TestAppContext)
     });
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
     loop {
-        window.run_until_parked();
         draw_frame(&mut window);
         if window.debug_bounds("explorer-no-ready-root").is_some() {
             break;
@@ -1787,7 +1771,6 @@ fn explorer_no_ready_root_offers_navigation_and_refresh(cx: &mut TestAppContext)
 
     let nav = window.debug_bounds("explorer-no-ready-root-nav").unwrap();
     window.simulate_click(nav.center(), Modifiers::default());
-    window.run_until_parked();
     draw_frame(&mut window);
     assert!(
         window.debug_bounds("nav-panel").is_some(),
@@ -1813,7 +1796,6 @@ fn explorer_root_read_failure_renders_actionable_empty_state(cx: &mut TestAppCon
     });
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
     loop {
-        window.run_until_parked();
         draw_frame(&mut window);
         if window.debug_bounds("explorer-no-ready-root").is_some() {
             break;

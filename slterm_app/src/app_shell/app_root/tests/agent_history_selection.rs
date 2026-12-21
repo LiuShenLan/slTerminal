@@ -216,8 +216,7 @@ fn collapsing_selected_group_clears_selection_and_actions_are_inert(cx: &mut Tes
     window.simulate_keystrokes("enter");
     window.simulate_keystrokes("delete");
     window.simulate_keystrokes("shift-f10");
-    draw_frame(&mut window);
-    window.run_until_parked();
+    draw_and_park(&mut window);
     assert_eq!(
         root.read_with(cx, |root, _| root.snapshot().terminals().count()),
         terminals_before,

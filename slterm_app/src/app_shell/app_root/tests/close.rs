@@ -6,6 +6,23 @@ use crate::persistence::close::CloseCommitStatus;
 use crate::persistence::workspace_writer::{WorkspaceWriterClient, WorkspaceWriterError};
 use slterm_workspace::{ClosePhase, CloseScope, CloseStage};
 
+pub(super) fn open_local_close_root(
+    cx: &mut TestAppContext,
+    paths: &AppPaths,
+) -> (
+    Entity<AppRoot>,
+    VisualTestContext,
+    Rc<RefCell<LauncherState>>,
+    WorkspaceWriterRuntime,
+    PanelId,
+) {
+    let (root, mut window, state, runtime) = load_persistent_root(cx, paths);
+    add_project(&root, &mut window, PROJECT_A, "D:/work/a");
+    let panel = new_terminal(&root, &mut window, PROJECT_A, GROUP_A, TERMINAL_A);
+    flush_when_ready(&runtime.client());
+    (root, window, state, runtime, panel)
+}
+
 pub(super) fn flush_when_ready(client: &WorkspaceWriterClient) {
     // 负载裕度，非断言/语义放宽：等待真实 Flush 结果，故障前置条件不变。
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
@@ -572,14 +589,11 @@ fn application_exit_commits_intent_and_stops_pty_before_window_destroy(cx: &mut 
 
     root.read_with(cx, |root, _| {
         assert_eq!(
-            root.application_close.as_ref().unwrap().coordinator.phase(),
+            application_close_phase(root),
             ClosePhase::Running(CloseStage::StopServices)
         );
     });
-    assert!(matches!(
-        state.borrow().sessions[&panel.sequence()].try_recv(),
-        Ok(Msg::Shutdown)
-    ));
+    assert_session_shutdown(&state, panel);
     drop(root);
     cx.update(|_| {});
     weak.assert_released();
@@ -686,20 +700,12 @@ fn application_global_close_commits_clean_shutdown_before_window_destroy(cx: &mu
         .expect("全局单实例端点必须收到关闭请求");
     root.read_with(cx, |root, _| {
         assert!(!root.close_completed, "全局回执前不得销毁窗口");
-        assert_ne!(
-            root.application_close.as_ref().unwrap().coordinator.phase(),
-            ClosePhase::Completed
-        );
+        assert_ne!(application_close_phase(root), ClosePhase::Completed);
     });
     // 已销毁窗口的 AnyWindowHandle 更新会失败，直接证明回执前窗口仍有效。
     window.update(|_, _| ());
     assert!(
-        !WorkspaceDatabase::open(&paths)
-            .unwrap()
-            .metadata()
-            .unwrap()
-            .unwrap()
-            .clean_shutdown,
+        !stored_clean_shutdown(&paths),
         "放行全局段前不得提交正常退出"
     );
 
@@ -707,15 +713,9 @@ fn application_global_close_commits_clean_shutdown_before_window_destroy(cx: &mu
     window.run_until_parked();
     root.read_with(cx, |root, _| {
         assert!(root.close_completed);
-        assert_eq!(
-            root.application_close.as_ref().unwrap().coordinator.phase(),
-            ClosePhase::Completed
-        );
+        assert_eq!(application_close_phase(root), ClosePhase::Completed);
     });
-    assert!(matches!(
-        state.borrow().sessions[&panel.sequence()].try_recv(),
-        Ok(Msg::Shutdown)
-    ));
+    assert_session_shutdown(&state, panel);
     let mut store = WorkspaceDatabase::open(&paths).unwrap();
     assert!(store.metadata().unwrap().unwrap().clean_shutdown);
     assert_eq!(
@@ -778,32 +778,15 @@ fn application_control_cleanup_failure_keeps_window_and_retries_global_close(
         assert!(!root.close_in_progress);
         assert!(!root.close_completed);
     });
-    assert!(
-        !WorkspaceDatabase::open(&paths)
-            .unwrap()
-            .metadata()
-            .unwrap()
-            .unwrap()
-            .clean_shutdown
-    );
+    assert!(!stored_clean_shutdown(&paths));
 
     assert!(!window.simulate_close());
     window.run_until_parked();
     root.read_with(cx, |root, _| {
         assert!(root.close_completed);
-        assert_eq!(
-            root.application_close.as_ref().unwrap().coordinator.phase(),
-            ClosePhase::Completed
-        );
+        assert_eq!(application_close_phase(root), ClosePhase::Completed);
     });
-    assert!(
-        WorkspaceDatabase::open(&paths)
-            .unwrap()
-            .metadata()
-            .unwrap()
-            .unwrap()
-            .clean_shutdown
-    );
+    assert!(stored_clean_shutdown(&paths));
     assert_eq!(
         global.join().unwrap(),
         crate::app_shell::global_close::GlobalCloseSummary::Completed
@@ -835,22 +818,12 @@ fn application_global_abandon_closes_without_clean_shutdown(cx: &mut TestAppCont
 
     root.read_with(cx, |root, _| {
         assert!(root.close_completed);
-        assert_eq!(
-            root.application_close.as_ref().unwrap().coordinator.phase(),
-            ClosePhase::Completed
-        );
+        assert_eq!(application_close_phase(root), ClosePhase::Completed);
     });
     #[allow(clippy::permissions_set_readonly_false)]
     permissions.set_readonly(false);
     std::fs::set_permissions(&database, permissions).unwrap();
-    assert!(
-        !WorkspaceDatabase::open(&paths)
-            .unwrap()
-            .metadata()
-            .unwrap()
-            .unwrap()
-            .clean_shutdown
-    );
+    assert!(!stored_clean_shutdown(&paths));
     assert_eq!(
         global.join().unwrap(),
         crate::app_shell::global_close::GlobalCloseSummary::Abandoned
@@ -922,32 +895,21 @@ fn application_join_panic_requires_explicit_retry_without_second_join(cx: &mut T
         assert!(!root.close_in_progress);
         assert!(!root.close_completed);
     });
-    assert!(matches!(
-        state.borrow().sessions[&panel.sequence()].try_recv(),
-        Ok(Msg::Shutdown)
-    ));
+    assert_session_shutdown(&state, panel);
 
     assert!(!window.simulate_close());
     window.run_until_parked();
     root.read_with(cx, |root, _| {
         assert!(root.close_completed);
         assert_eq!(
-            root.application_close.as_ref().unwrap().coordinator.phase(),
+            application_close_phase(root),
             ClosePhase::Running(CloseStage::StopServices)
         );
     });
-    assert!(matches!(
-        state.borrow().sessions[&panel.sequence()].try_recv(),
-        Err(TryRecvError::Empty | TryRecvError::Disconnected)
-    ));
+    assert_session_finished(&state, panel);
     runtime.shutdown(SingleInstanceCleanup::Succeeded).unwrap();
     assert_eq!(
-        WorkspaceDatabase::open(&paths)
-            .unwrap()
-            .load_close_intent(&close_id)
-            .unwrap()
-            .unwrap()
-            .commit_status,
+        stored_close_intent(&paths, &close_id).commit_status,
         CloseCommitStatus::Completed
     );
 }
@@ -956,20 +918,17 @@ fn application_join_panic_requires_explicit_retry_without_second_join(cx: &mut T
 fn close_flush_failure_keeps_window_and_allows_retry(cx: &mut TestAppContext) {
     let (_temp, paths) = temp_paths();
     let (root, mut window, _, runtime) = load_persistent_root(cx, &paths);
-    let fault = rusqlite::Connection::open(paths.workspace_db_path()).unwrap();
-    fault
-        .execute_batch(
-            "CREATE TRIGGER reject_project_write BEFORE INSERT ON projects \
+    let fault = workspace_sql(
+        paths.workspace_db_path(),
+        "CREATE TRIGGER reject_project_write BEFORE INSERT ON projects \
              BEGIN SELECT RAISE(ABORT, 'injected write failure'); END;",
-        )
-        .unwrap();
+    );
     add_project(&root, &mut window, PROJECT_A, "D:/work/a");
     let weak = root.downgrade();
     let report = runtime.client().flush().unwrap().recv().unwrap();
     assert_eq!(report.failed, 1, "故障注入必须使项目写失败");
 
     assert!(!window.simulate_close());
-    window.run_until_parked();
     draw_frame(&mut window);
     assert!(
         window.debug_bounds("app-root-content").is_some(),
@@ -1026,8 +985,7 @@ fn close_flush_submits_rejected_final_snapshot(cx: &mut TestAppContext) {
     let persistence =
         AppRootPersistence::load_with_previous_run(&paths, Some(client.clone()), None);
     let (root, mut window, _) = open_root_with_persistence(cx, persistence);
-    let fault = rusqlite::Connection::open(paths.workspace_db_path()).unwrap();
-    fault.execute_batch("BEGIN EXCLUSIVE").unwrap();
+    let fault = workspace_sql(paths.workspace_db_path(), "BEGIN EXCLUSIVE");
     fill_writer_queue(&client);
     add_project(&root, &mut window, PROJECT_A, "D:/work/a");
     let expected = root.read_with(cx, |root, _| {
@@ -1079,8 +1037,7 @@ fn close_queue_full_failure_keeps_facts_and_retries_after_writer_drains(cx: &mut
     let persistence =
         AppRootPersistence::load_with_previous_run(&paths, Some(client.clone()), None);
     let (root, mut window, _) = open_root_with_persistence(cx, persistence);
-    let fault = rusqlite::Connection::open(paths.workspace_db_path()).unwrap();
-    fault.execute_batch("BEGIN EXCLUSIVE").unwrap();
+    let fault = workspace_sql(paths.workspace_db_path(), "BEGIN EXCLUSIVE");
     fill_writer_queue(&client);
     add_project(&root, &mut window, PROJECT_A, "D:/work/a");
     root_update(&mut window, &root, |root, window, cx| {
@@ -1116,9 +1073,7 @@ fn close_queue_full_failure_keeps_facts_and_retries_after_writer_drains(cx: &mut
             .adjust_sidebar_width(111.0, window, cx)),
         Err(AppRootError::Closing)
     ));
-    root_update(&mut window, &root, |root, window, cx| {
-        root.poll_close_failure(window, cx)
-    });
+    poll_close_failure(&root, &mut window);
     draw_frame(&mut window);
     assert!(window.debug_bounds("close-failure-dialog").is_some());
 
@@ -1207,13 +1162,11 @@ fn close_retry_reconciles_side_view_with_project_recovery_barrier(cx: &mut TestA
 fn close_retry_persists_side_view_changes_after_failure(cx: &mut TestAppContext) {
     let (_temp, paths) = temp_paths();
     let (root, mut window, _, runtime) = load_persistent_root(cx, &paths);
-    let fault = rusqlite::Connection::open(paths.workspace_db_path()).unwrap();
-    fault
-        .execute_batch(
-            "CREATE TRIGGER reject_view_state_write BEFORE INSERT ON view_states \
+    let fault = workspace_sql(
+        paths.workspace_db_path(),
+        "CREATE TRIGGER reject_view_state_write BEFORE INSERT ON view_states \
              BEGIN SELECT RAISE(ABORT, 'injected write failure'); END;",
-        )
-        .unwrap();
+    );
 
     root_update(&mut window, &root, |root, window, cx| {
         root.handle_shell_event(SltermShellEvent::TrayQuit, window, cx)
@@ -1416,8 +1369,7 @@ fn closing_cancels_and_rejects_sidebar_drag(cx: &mut TestAppContext) {
         Modifiers::default(),
     );
     root.read_with(cx, |root, _| assert!(root.sidebar_drag.is_some()));
-    let fault = rusqlite::Connection::open(paths.workspace_db_path()).unwrap();
-    fault.execute_batch("BEGIN EXCLUSIVE").unwrap();
+    let fault = workspace_sql(paths.workspace_db_path(), "BEGIN EXCLUSIVE");
 
     window.update(|window, cx| root.update(cx, |root, cx| root.request_close(window, cx)));
     window.simulate_mouse_move(
@@ -1454,8 +1406,7 @@ fn closing_cancels_and_rejects_split_drag(cx: &mut TestAppContext) {
         Modifiers::default(),
     );
     root.read_with(cx, |root, _| assert!(root.split_drag.is_some()));
-    let fault = rusqlite::Connection::open(paths.workspace_db_path()).unwrap();
-    fault.execute_batch("BEGIN EXCLUSIVE").unwrap();
+    let fault = workspace_sql(paths.workspace_db_path(), "BEGIN EXCLUSIVE");
 
     window.update(|window, cx| root.update(cx, |root, cx| root.request_close(window, cx)));
     window.simulate_mouse_move(
@@ -1503,8 +1454,7 @@ fn close_flush_reconciles_exited_generation(cx: &mut TestAppContext) {
     let (root, mut window, _, runtime) = load_persistent_root(cx, &paths);
     add_project(&root, &mut window, PROJECT_A, "D:/work/a");
     new_terminal(&root, &mut window, PROJECT_A, GROUP_A, TERMINAL_A);
-    let fault = rusqlite::Connection::open(paths.workspace_db_path()).unwrap();
-    fault.execute_batch("BEGIN EXCLUSIVE").unwrap();
+    let fault = workspace_sql(paths.workspace_db_path(), "BEGIN EXCLUSIVE");
     let weak = root.downgrade();
     window.update(|window, cx| root.update(cx, |root, cx| root.request_close(window, cx)));
     window.update(|_, cx| {
@@ -1518,10 +1468,7 @@ fn close_flush_reconciles_exited_generation(cx: &mut TestAppContext) {
     cx.update(|_| {});
     weak.assert_released();
     runtime.shutdown(SingleInstanceCleanup::Succeeded).unwrap();
-    let snapshot = WorkspaceDatabase::open(&paths)
-        .unwrap()
-        .load_project_snapshot()
-        .unwrap();
+    let snapshot = stored_snapshot(&paths);
     assert_eq!(
         snapshot
             .terminal(terminal_id(TERMINAL_A))

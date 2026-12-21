@@ -760,7 +760,6 @@ fn editor_git_binding_follows_external_rename(cx: &mut TestAppContext) {
     let bounds = window.debug_bounds(selector).expect("行标必须可点击");
     window.simulate_click(bounds.center(), Modifiers::default());
     for _ in 0..80 {
-        window.run_until_parked();
         draw_frame(&mut window);
         if root.read_with(cx, |root, cx| {
             root.projects[&project_id(PROJECT_A)]
@@ -818,7 +817,6 @@ fn editor_git_binding_follows_save_as_location(cx: &mut TestAppContext) {
     let target_canonical = dunce::canonicalize(&target).unwrap();
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
     loop {
-        window.run_until_parked();
         draw_frame(&mut window);
         let relocated = root.read_with(cx, |root, _| {
             root.documents.session(document).is_some_and(|session| {
@@ -841,7 +839,6 @@ fn editor_git_binding_follows_save_as_location(cx: &mut TestAppContext) {
     let bounds = window.debug_bounds(selector).expect("行标必须可点击");
     window.simulate_click(bounds.center(), Modifiers::default());
     for _ in 0..80 {
-        window.run_until_parked();
         draw_frame(&mut window);
         if root.read_with(cx, |root, cx| {
             root.projects[&project_id(PROJECT_A)]

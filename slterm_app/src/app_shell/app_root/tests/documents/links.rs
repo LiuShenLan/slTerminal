@@ -482,7 +482,6 @@ fn markdown_link_keeps_source_project_after_active_project_switch(cx: &mut TestA
         CanonicalPath::new(dunce::canonicalize(&target).unwrap()).unwrap();
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
     loop {
-        window.run_until_parked();
         draw_frame(&mut window);
         root.update(cx, |root, cx| root.poll_in_app_notices(cx));
         if root.read_with(cx, |root, _| {

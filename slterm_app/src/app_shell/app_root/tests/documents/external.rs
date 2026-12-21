@@ -301,10 +301,7 @@ fn paged_external_rename_and_content_change_reload_source_and_reader(cx: &mut Te
     wait_for_document_relocation(&root, &mut window, cx, document, &target);
     for _ in 0..2 {
         window.refresh().unwrap();
-        window.update(|window, cx| {
-            window.draw(cx).clear(cx);
-        });
-        window.run_until_parked();
+        draw_and_park(&mut window);
     }
 
     assert_eq!(
@@ -442,10 +439,7 @@ fn clean_external_rename_growth_switches_content_without_changing_panel(cx: &mut
     wait_for_document_relocation(&root, &mut window, cx, document, &target);
     for _ in 0..2 {
         window.refresh().unwrap();
-        window.update(|window, cx| {
-            window.draw(cx).clear(cx);
-        });
-        window.run_until_parked();
+        draw_and_park(&mut window);
     }
 
     root.read_with(cx, |root, cx| {
@@ -1625,13 +1619,11 @@ fn diff_conflict_reload_updates_shared_right_text(cx: &mut TestAppContext) {
     root_update(&mut window, &root, |root, window, cx| {
         root.save_document_explicit(document, window, cx);
     });
-    window.run_until_parked();
     draw_frame(&mut window);
     assert!(root.read_with(cx, |root, _| root.save_conflict.is_some()));
         root_update(&mut window, &root, |root, window, cx| root.reload_conflicted_document(window, cx));
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
     loop {
-        window.run_until_parked();
         draw_frame(&mut window);
         if root.read_with(cx, |root, _| {
             root.documents.session(document).is_some_and(|session| {

@@ -50,7 +50,6 @@ fn exited_banner_hides_reconnect_shortcut_after_unbind(cx: &mut TestAppContext) 
     window.update(|_, cx| {
         entity.update(cx, |_, cx| cx.notify());
     });
-    window.run_until_parked();
     draw_frame(&mut window);
     assert!(
         window.debug_bounds("slterm-terminal-reconnect").is_some(),
@@ -136,7 +135,6 @@ fn exited_terminal_failed_reconnect_keeps_the_panel_and_shows_the_error(cx: &mut
         .debug_bounds("slterm-terminal-reconnect")
         .expect("退出横幅必须提供重连按钮");
     window.simulate_click(reconnect.center(), Modifiers::default());
-    window.run_until_parked();
     draw_frame(&mut window);
 
     root.read_with(cx, |root, cx| {

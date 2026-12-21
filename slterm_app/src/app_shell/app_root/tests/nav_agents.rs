@@ -371,7 +371,6 @@ fn nav_agent_row_click_activates_project_tab(cx: &mut TestAppContext) {
     let bounds = window.debug_bounds("nav-agent-0-0").unwrap();
     window.simulate_mouse_down(bounds.center(), MouseButton::Left, Modifiers::default());
     window.simulate_mouse_up(bounds.center(), MouseButton::Left, Modifiers::default());
-    window.run_until_parked();
     draw_frame(&mut window);
     assert_eq!(
         active_view(&root, cx),

@@ -108,11 +108,8 @@ fn agent_files_view_state_restore(cx: &mut TestAppContext) {
             view.agent_files_activate_path(&skills, cx);
         });
     });
-    window.run_until_parked();
     draw_frame(&mut window);
-    window.run_until_parked();
-    draw_frame(&mut window);
-    window.run_until_parked();
+    draw_and_park(&mut window);
     window.update(|_, cx| {
         view.update(cx, |view, cx| {
             view.agent_files_activate_path(&note, cx);
@@ -165,9 +162,7 @@ fn agent_files_view_state_restore(cx: &mut TestAppContext) {
         root.replace_agent_global_dirs_for_test(agent_dirs(&agent_work, &agent_work_b));
     });
     let view = open_agent_files(&reopened, &mut window, cx);
-    window.run_until_parked();
-    draw_frame(&mut window);
-    window.run_until_parked();
+    draw_and_park(&mut window);
 
     view.read_with(cx, |view, _| {
         assert!(
@@ -216,17 +211,13 @@ fn agent_files_open_reuses_document(cx: &mut TestAppContext) {
     });
 
     let view = open_agent_files(&root, &mut window, cx);
-    window.run_until_parked();
-    draw_frame(&mut window);
-    window.run_until_parked();
+    draw_and_park(&mut window);
     let other =
         CanonicalPath::new(dunce::canonicalize(project_root.join("other.txt")).unwrap()).unwrap();
     entity_update(&mut window, &view, |view, window, cx| {
         view.agent_files_open_at(&other, window, cx);
     });
-    window.run_until_parked();
-    draw_frame(&mut window);
-    window.run_until_parked();
+    draw_and_park(&mut window);
     root.read_with(cx, |root, _| {
         assert_eq!(
             root.documents.len(),
@@ -238,9 +229,7 @@ fn agent_files_open_reuses_document(cx: &mut TestAppContext) {
     entity_update(&mut window, &view, |view, window, cx| {
         view.agent_files_open_at(&file, window, cx);
     });
-    window.run_until_parked();
-    draw_frame(&mut window);
-    window.run_until_parked();
+    draw_and_park(&mut window);
 
     root.read_with(cx, |root, cx| {
         assert_eq!(
@@ -287,15 +276,11 @@ fn agent_root_capability_union_and_revoke(cx: &mut TestAppContext) {
     });
 
     let view = open_agent_files(&root, &mut window, cx);
-    window.run_until_parked();
-    draw_frame(&mut window);
-    window.run_until_parked();
+    draw_and_park(&mut window);
     entity_update(&mut window, &view, |view, window, cx| {
         view.agent_files_open_at(&note, window, cx);
     });
-    window.run_until_parked();
-    draw_frame(&mut window);
-    window.run_until_parked();
+    draw_and_park(&mut window);
 
     let document = root.read_with(cx, |root, _| {
         assert_eq!(root.documents.len(), 1, "项目外 Agent 文件必须能打开");
@@ -393,17 +378,13 @@ fn agent_root_path_change_resets_state_and_authorization(cx: &mut TestAppContext
         root.replace_custom_agent_roots_for_test(vec![custom_a, custom_b.clone()]);
     });
     let view = open_agent_files(&root, &mut window, cx);
-    window.run_until_parked();
-    draw_frame(&mut window);
-    window.run_until_parked();
+    draw_and_park(&mut window);
     window.update(|_, cx| {
         view.update(cx, |view, cx| {
             view.agent_files_activate_path(&skills_dir, cx);
         });
     });
-    window.run_until_parked();
-    draw_frame(&mut window);
-    window.run_until_parked();
+    draw_and_park(&mut window);
     window.update(|_, cx| {
         view.update(cx, |view, cx| {
             view.agent_files_activate_path(&skill, cx);
@@ -508,15 +489,11 @@ fn agent_root_delete_preserves_document_and_pty(cx: &mut TestAppContext) {
         root.replace_custom_agent_roots_for_test(vec![custom]);
     });
     let view = open_agent_files(&root, &mut window, cx);
-    window.run_until_parked();
-    draw_frame(&mut window);
-    window.run_until_parked();
+    draw_and_park(&mut window);
     entity_update(&mut window, &view, |view, window, cx| {
         view.agent_files_open_at(&note, window, cx);
     });
-    window.run_until_parked();
-    draw_frame(&mut window);
-    window.run_until_parked();
+    draw_and_park(&mut window);
     root.read_with(cx, |root, _| {
         assert_eq!(root.documents.len(), 1);
         assert!(
@@ -604,9 +581,7 @@ fn agent_files_filter_is_not_authorization(cx: &mut TestAppContext) {
         root.replace_custom_agent_roots_for_test(vec![alpha.clone(), beta.clone()]);
     });
     let view = open_agent_files(&root, &mut window, cx);
-    window.run_until_parked();
-    draw_frame(&mut window);
-    window.run_until_parked();
+    draw_and_park(&mut window);
     window.update(|_, cx| {
         view.update(cx, |view, cx| {
             view.agent_files_set_filter("alpha", cx);
@@ -685,15 +660,11 @@ fn integration_path_capability_union(cx: &mut TestAppContext) {
         root.replace_custom_agent_roots_for_test(vec![writable]);
     });
     let view = open_agent_files(&root, &mut window, cx);
-    window.run_until_parked();
-    draw_frame(&mut window);
-    window.run_until_parked();
+    draw_and_park(&mut window);
     entity_update(&mut window, &view, |view, window, cx| {
         view.agent_files_open_at(&note, window, cx);
     });
-    window.run_until_parked();
-    draw_frame(&mut window);
-    window.run_until_parked();
+    draw_and_park(&mut window);
     let document = root.read_with(cx, |root, _| root.snapshot().documents().next().unwrap().0);
     let resolved = ResolvedPath::new(note.clone(), None);
     let generation = crate::app_shell::authorization::current_generation();
@@ -765,8 +736,7 @@ fn agent_files_directory_arrow_tracks_expansion(cx: &mut TestAppContext) {
     });
     add_project(&root, &mut window, PROJECT_A, &project_root);
     let _view = open_agent_files(&root, &mut window, cx);
-    draw_frame(&mut window);
-    window.run_until_parked();
+    draw_and_park(&mut window);
 
     assert!(
         window
@@ -778,8 +748,7 @@ fn agent_files_directory_arrow_tracks_expansion(cx: &mut TestAppContext) {
         .debug_bounds("agent-files-row-0-0-skills")
         .expect("目录行必须渲染");
     window.simulate_click(row.center(), Modifiers::default());
-    draw_frame(&mut window);
-    window.run_until_parked();
+    draw_and_park(&mut window);
     assert!(
         window
             .debug_bounds("agent-files-arrow-0-0-expanded")
@@ -791,8 +760,7 @@ fn agent_files_directory_arrow_tracks_expansion(cx: &mut TestAppContext) {
         .debug_bounds("agent-files-row-0-0-skills")
         .expect("目录行必须保持渲染");
     window.simulate_click(row.center(), Modifiers::default());
-    draw_frame(&mut window);
-    window.run_until_parked();
+    draw_and_park(&mut window);
     assert!(
         window
             .debug_bounds("agent-files-arrow-0-0-collapsed")
@@ -811,7 +779,6 @@ fn empty_agent_files_renders_typed_empty_state(cx: &mut TestAppContext) {
     });
     open_agent_files(&root, &mut window, cx);
     for _ in 0..20 {
-        window.run_until_parked();
         draw_frame(&mut window);
     }
     assert!(

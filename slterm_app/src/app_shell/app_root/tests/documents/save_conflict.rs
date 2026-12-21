@@ -55,7 +55,6 @@ fn explicit_save_conflict_opens_decision_and_overwrite_writes(cx: &mut TestAppCo
     root_update(&mut window, &root, |root, window, cx| {
         root.save_document_explicit(document, window, cx);
     });
-    window.run_until_parked();
     draw_frame(&mut window);
 
     assert!(
@@ -96,7 +95,6 @@ fn save_conflict_snapshot_diff_is_immutable(cx: &mut TestAppContext) {
     root_update(&mut window, &root, |root, window, cx| {
         root.save_document_explicit(document, window, cx);
     });
-    window.run_until_parked();
     draw_frame(&mut window);
     assert!(window.debug_bounds("save-conflict-view-diff").is_some());
 
@@ -105,7 +103,6 @@ fn save_conflict_snapshot_diff_is_immutable(cx: &mut TestAppContext) {
         .unwrap();
     window.simulate_click(view_diff.center(), Modifiers::default());
     for _ in 0..80 {
-        window.run_until_parked();
         draw_frame(&mut window);
         if root.read_with(cx, |root, cx| {
             root.conflict_snapshot_texts_for_test(cx).is_some()
@@ -415,14 +412,12 @@ fn save_conflict_snapshot_has_syntax_and_side_marks(cx: &mut TestAppContext) {
     root_update(&mut window, &root, |root, window, cx| {
         root.save_document_explicit(document, window, cx);
     });
-    window.run_until_parked();
     draw_frame(&mut window);
     let view_diff = window
         .debug_bounds("save-conflict-view-diff")
         .expect("冲突面必须提供查看差异");
     window.simulate_click(view_diff.center(), Modifiers::default());
     for _ in 0..80 {
-        window.run_until_parked();
         draw_frame(&mut window);
         if root.read_with(cx, |root, _| {
             root.conflict_snapshot_views_for_test().is_some()
@@ -440,7 +435,6 @@ fn save_conflict_snapshot_has_syntax_and_side_marks(cx: &mut TestAppContext) {
         window
             .executor()
             .advance_clock(std::time::Duration::from_millis(30));
-        window.run_until_parked();
         draw_frame(&mut window);
         left_painted = left.read_with(cx, |view, _| view.painted_syntax_multicolor_for_test());
         right_painted = right.read_with(cx, |view, _| view.painted_syntax_multicolor_for_test());
@@ -486,7 +480,6 @@ fn save_conflict_default_focus_cancel_activates_with_enter(cx: &mut TestAppConte
     root_update(&mut window, &root, |root, window, cx| {
         root.save_document_explicit(document, window, cx);
     });
-    window.run_until_parked();
     draw_frame(&mut window);
     assert!(root.read_with(cx, |root, _| root.save_conflict.is_some()));
 
@@ -553,7 +546,6 @@ fn save_as_into_agent_root_audits_success_without_content(cx: &mut TestAppContex
     });
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
     loop {
-        window.run_until_parked();
         draw_frame(&mut window);
         let written = std::fs::read_to_string(&target).is_ok_and(|text| text == "local source");
         let idle = !root.read_with(cx, |root, _| {
@@ -603,7 +595,6 @@ fn save_as_into_agent_root_audits_failure_without_content(cx: &mut TestAppContex
     });
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
     loop {
-        window.run_until_parked();
         draw_frame(&mut window);
         let task_id = super::super::task_service::TaskId::DocumentSave(document);
         if !root.read_with(cx, |root, _| root.tasks.is_registered(task_id)) {

@@ -39,7 +39,6 @@ fn diff_authorization_placeholder_reauthorizes_into_real_views(cx: &mut TestAppC
             break;
         };
         window.simulate_click(button.center(), Modifiers::default());
-        window.run_until_parked();
         draw_frame(&mut window);
     }
 
@@ -254,7 +253,6 @@ fn reauthorize_diff_without_valid_view_state(cx: &mut TestAppContext, corrupt: b
     window.simulate_click(button.center(), Modifiers::default());
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
     loop {
-        window.run_until_parked();
         draw_frame(&mut window);
         if root.read_with(cx, |root, _| root.documents.session(document).is_some())
             && !root.read_with(cx, |root, _| {

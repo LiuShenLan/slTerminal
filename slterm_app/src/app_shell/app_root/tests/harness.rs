@@ -2,6 +2,191 @@
 
 use super::*;
 
+pub(super) fn close_terminal(
+    root: &Entity<AppRoot>,
+    window: &mut VisualTestContext,
+    terminal: &str,
+) -> Result<slterm_workspace::TerminalRecord, AppRootError> {
+    root_update(window, root, |root, window, cx| {
+        root.close_terminal(terminal_id(terminal), window, cx)
+    })
+}
+
+pub(super) fn assert_session_shutdown<P: std::borrow::Borrow<PanelId>>(
+    state: &Rc<RefCell<LauncherState>>,
+    panel: P,
+) {
+    let panel = panel.borrow();
+    assert!(matches!(
+        state.borrow().sessions[&panel.sequence()].try_recv(),
+        Ok(Msg::Shutdown)
+    ));
+}
+
+pub(super) fn assert_session_empty<P: std::borrow::Borrow<PanelId>>(
+    state: &Rc<RefCell<LauncherState>>,
+    panel: P,
+) {
+    let panel = panel.borrow();
+    assert!(matches!(
+        state.borrow().sessions[&panel.sequence()].try_recv(),
+        Err(TryRecvError::Empty)
+    ));
+}
+
+pub(super) fn assert_session_finished<P: std::borrow::Borrow<PanelId>>(
+    state: &Rc<RefCell<LauncherState>>,
+    panel: P,
+) {
+    let panel = panel.borrow();
+    assert!(matches!(
+        state.borrow().sessions[&panel.sequence()].try_recv(),
+        Err(TryRecvError::Empty | TryRecvError::Disconnected)
+    ));
+}
+
+pub(super) fn terminal_close_phase(root: &AppRoot, terminal: &str) -> slterm_workspace::ClosePhase {
+    root.terminal_closes[&terminal_id(terminal)]
+        .coordinator
+        .phase()
+}
+
+pub(super) fn application_close_phase(root: &AppRoot) -> slterm_workspace::ClosePhase {
+    root.application_close.as_ref().unwrap().coordinator.phase()
+}
+
+pub(super) fn close_batch_count(root: &Entity<AppRoot>, cx: &TestAppContext) -> usize {
+    root.read_with(cx, |root, _| root.terminal_close_batches.len())
+}
+
+pub(super) fn close_intent_status(connection: &rusqlite::Connection) -> String {
+    connection
+        .query_row("SELECT commit_status FROM close_intents", [], |row| {
+            row.get::<_, String>(0)
+        })
+        .unwrap()
+}
+
+pub(super) fn close_intent_count(connection: &rusqlite::Connection) -> i64 {
+    connection
+        .query_row("SELECT COUNT(*) FROM close_intents", [], |row| {
+            row.get::<_, i64>(0)
+        })
+        .unwrap()
+}
+
+pub(super) fn poll_close_failure(root: &Entity<AppRoot>, window: &mut VisualTestContext) {
+    root_update(window, root, |root, window, cx| {
+        root.poll_close_failure(window, cx)
+    });
+}
+
+pub(super) fn retry_close_failures(root: &Entity<AppRoot>, window: &mut VisualTestContext) {
+    root_update(window, root, |root, window, cx| {
+        root.retry_close_failures(window, cx)
+    });
+}
+
+pub(super) fn postpone_close_failure(
+    root: &Entity<AppRoot>,
+    window: &mut VisualTestContext,
+) -> Result<(), AppRootError> {
+    root_update(window, root, |root, window, cx| {
+        root.postpone_close_failure(window, cx)
+    })
+}
+
+pub(super) fn request_force_exit(root: &Entity<AppRoot>, window: &mut VisualTestContext) {
+    root_update(window, root, |root, window, cx| {
+        root.request_force_exit(window, cx)
+    });
+}
+
+pub(super) fn open_close_failure_surface(
+    root: &Entity<AppRoot>,
+    window: &mut VisualTestContext,
+    mode: super::super::close_failure::CloseFailureMode,
+) -> Result<(), AppRootError> {
+    root_update(window, root, |root, window, cx| {
+        root.open_close_failure(mode, window, cx)
+    })
+}
+
+pub(super) fn wait_for_root(
+    root: &Entity<AppRoot>,
+    window: &mut VisualTestContext,
+    cx: &TestAppContext,
+    label: &str,
+    mut condition: impl FnMut(&AppRoot) -> bool,
+) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
+    loop {
+        window.run_until_parked();
+        if root.read_with(cx, |root, _| condition(root)) {
+            return;
+        }
+        assert!(std::time::Instant::now() < deadline, "等待超时: {label}");
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+}
+
+pub(super) fn assert_terminal_closes_empty(root: &Entity<AppRoot>, cx: &TestAppContext) {
+    root.read_with(cx, |root, cx| {
+        assert_eq!(root.panel_count(project_id(PROJECT_A), cx), 0);
+        assert!(root.terminal_closes.is_empty());
+    });
+}
+
+pub(super) fn stored_snapshot(paths: &AppPaths) -> ProjectSnapshot {
+    WorkspaceDatabase::open(paths)
+        .unwrap()
+        .load_project_snapshot()
+        .unwrap()
+}
+
+pub(super) fn stored_clean_shutdown(paths: &AppPaths) -> bool {
+    WorkspaceDatabase::open(paths)
+        .unwrap()
+        .metadata()
+        .unwrap()
+        .unwrap()
+        .clean_shutdown
+}
+
+pub(super) fn stored_close_intent(
+    paths: &AppPaths,
+    close_id: &str,
+) -> crate::persistence::close::PersistedCloseIntent {
+    WorkspaceDatabase::open(paths)
+        .unwrap()
+        .load_close_intent(close_id)
+        .unwrap()
+        .unwrap()
+}
+
+pub(super) fn stored_project_registered(paths: &AppPaths, project: &str) -> bool {
+    stored_snapshot(paths)
+        .registry()
+        .project(project_id(project))
+        .is_some()
+}
+
+pub(super) fn park_both(window: &mut VisualTestContext, cx: &TestAppContext) {
+    window.run_until_parked();
+    cx.run_until_parked();
+}
+
+pub(super) fn draw_and_park(window: &mut VisualTestContext) {
+    draw_frame(window);
+    window.run_until_parked();
+}
+
+pub(super) fn workspace_sql(path: impl AsRef<std::path::Path>, sql: &str) -> rusqlite::Connection {
+    let connection = rusqlite::Connection::open(path).unwrap();
+    connection.execute_batch(sql).unwrap();
+    connection
+}
+
 pub(super) fn temp_paths() -> (tempfile::TempDir, AppPaths) {
     let temp = tempfile::tempdir().unwrap();
     let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();

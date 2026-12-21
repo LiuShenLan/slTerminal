@@ -2,6 +2,7 @@
 
 use super::super::task_service::TaskId;
 use super::close::flush_when_ready;
+use super::close::open_local_close_root;
 use super::*;
 use crate::persistence::close::CloseCommitStatus;
 use slterm_workspace::{CloseAttempt, ClosePhase, CloseStage};
@@ -19,18 +20,15 @@ fn application_advance_failure_retries(
         _ => unreachable!("测试只覆盖停止后的持久推进"),
     };
     let (_temp, paths) = temp_paths();
-    let (root, mut window, state, runtime) = load_persistent_root(cx, &paths);
-    add_project(&root, &mut window, PROJECT_A, "D:/work/a");
-    let panel = new_terminal(&root, &mut window, PROJECT_A, GROUP_A, TERMINAL_A);
-    flush_when_ready(&runtime.client());
-    let fault = rusqlite::Connection::open(paths.workspace_db_path()).unwrap();
-    fault
-        .execute_batch(&format!(
+    let (root, mut window, state, runtime, panel) = open_local_close_root(cx, &paths);
+    let fault = workspace_sql(
+        paths.workspace_db_path(),
+        &format!(
             "CREATE TRIGGER reject_application_advance BEFORE UPDATE OF commit_status \
              ON close_intents WHEN NEW.commit_status = '{rejected_name}' \
              BEGIN SELECT RAISE(ABORT, 'injected application advance failure'); END;"
-        ))
-        .unwrap();
+        ),
+    );
 
     assert!(!window.simulate_close());
     let close_id = root.read_with(cx, |root, _| {
@@ -50,10 +48,7 @@ fn application_advance_failure_retries(
         assert!(!root.close_in_progress);
         assert!(!root.close_completed);
     });
-    assert!(matches!(
-        state.borrow().sessions[&panel.sequence()].try_recv(),
-        Ok(Msg::Shutdown)
-    ));
+    assert_session_shutdown(&state, panel);
     let command = root_update(&mut window, &root, |root, window, cx| {
         root.execute_command(
             CommandId::NewTerminal,
@@ -89,22 +84,14 @@ fn application_advance_failure_retries(
     root.read_with(cx, |root, _| {
         assert!(root.close_completed);
         assert_eq!(
-            root.application_close.as_ref().unwrap().coordinator.phase(),
+            application_close_phase(root),
             ClosePhase::Running(CloseStage::StopServices)
         );
     });
-    assert!(matches!(
-        state.borrow().sessions[&panel.sequence()].try_recv(),
-        Err(TryRecvError::Empty | TryRecvError::Disconnected)
-    ));
+    assert_session_finished(&state, panel);
     runtime.shutdown(SingleInstanceCleanup::Succeeded).unwrap();
     assert_eq!(
-        WorkspaceDatabase::open(&paths)
-            .unwrap()
-            .load_close_intent(&close_id)
-            .unwrap()
-            .unwrap()
-            .commit_status,
+        stored_close_intent(&paths, &close_id).commit_status,
         CloseCommitStatus::Completed
     );
 }
@@ -189,14 +176,12 @@ fn application_duplicate_advance_is_fail_closed_after_original_receipt(cx: &mut 
     let (root, mut window, _state, runtime) = load_persistent_root(cx, &paths);
     add_project(&root, &mut window, PROJECT_A, "D:/work/a");
     new_terminal(&root, &mut window, PROJECT_A, GROUP_A, TERMINAL_A);
-    let fault = rusqlite::Connection::open(paths.workspace_db_path()).unwrap();
-    fault
-        .execute_batch(
-            "CREATE TRIGGER reject_application_advance BEFORE UPDATE OF commit_status \
+    let fault = workspace_sql(
+        paths.workspace_db_path(),
+        "CREATE TRIGGER reject_application_advance BEFORE UPDATE OF commit_status \
              ON close_intents WHEN NEW.commit_status = 'pty_stopped' \
              BEGIN SELECT RAISE(ABORT, 'injected application advance failure'); END;",
-        )
-        .unwrap();
+    );
     assert!(!window.simulate_close());
     window.run_until_parked();
     fault
@@ -247,14 +232,12 @@ fn application_advance_receipt_validates_identity_attempt_next_and_previous(
     let (root, mut window, _state, runtime) = load_persistent_root(cx, &paths);
     add_project(&root, &mut window, PROJECT_A, "D:/work/a");
     new_terminal(&root, &mut window, PROJECT_A, GROUP_A, TERMINAL_A);
-    let fault = rusqlite::Connection::open(paths.workspace_db_path()).unwrap();
-    fault
-        .execute_batch(
-            "CREATE TRIGGER reject_application_advance BEFORE UPDATE OF commit_status \
+    let fault = workspace_sql(
+        paths.workspace_db_path(),
+        "CREATE TRIGGER reject_application_advance BEFORE UPDATE OF commit_status \
              ON close_intents WHEN NEW.commit_status = 'pty_stopped' \
              BEGIN SELECT RAISE(ABORT, 'injected application advance failure'); END;",
-        )
-        .unwrap();
+    );
     assert!(!window.simulate_close());
     window.run_until_parked();
     fault
@@ -345,7 +328,7 @@ fn application_commit_receipt_with_wrong_identity_is_ignored(cx: &mut TestAppCon
     });
     root.read_with(cx, |root, _| {
         assert_eq!(
-            root.application_close.as_ref().unwrap().coordinator.phase(),
+            application_close_phase(root),
             ClosePhase::Running(CloseStage::CommitState)
         );
         assert_eq!(root.tasks.task_identity(TaskId::CloseFlush), Some(original));
@@ -486,18 +469,11 @@ fn application_exit_stops_visible_and_hidden_project_sessions(cx: &mut TestAppCo
     window.run_until_parked();
 
     for panel in [panel_a, panel_b] {
-        assert!(matches!(
-            state.borrow().sessions[&panel.sequence()].try_recv(),
-            Ok(Msg::Shutdown)
-        ));
+        assert_session_shutdown(&state, panel);
     }
     root.read_with(cx, |root, _| assert!(root.close_completed));
     runtime.shutdown(SingleInstanceCleanup::Succeeded).unwrap();
-    let completed = WorkspaceDatabase::open(&paths)
-        .unwrap()
-        .load_close_intent(&close_id)
-        .unwrap()
-        .unwrap();
+    let completed = stored_close_intent(&paths, &close_id);
     assert_eq!(completed.commit_status, CloseCommitStatus::Completed);
     assert_eq!(completed.intent.objects().count(), 2);
 }
@@ -652,14 +628,7 @@ fn application_recovery_failure_uses_global_close_without_intent(cx: &mut TestAp
         assert!(root.close_completed);
         assert!(root.application_close.is_some());
     });
-    assert!(
-        WorkspaceDatabase::open(&paths)
-            .unwrap()
-            .metadata()
-            .unwrap()
-            .unwrap()
-            .clean_shutdown
-    );
+    assert!(stored_clean_shutdown(&paths));
     assert_eq!(
         fault
             .query_row("SELECT COUNT(*) FROM close_intents", [], |row| {
@@ -722,10 +691,7 @@ fn recovery_failure_app_close_saves_documents_and_stops_terminals(cx: &mut TestA
         std::fs::read_to_string(file.as_path()).unwrap(),
         "draft old"
     );
-    assert!(matches!(
-        state.borrow().sessions[&panel.sequence()].try_recv(),
-        Ok(Msg::Shutdown)
-    ));
+    assert_session_shutdown(&state, panel);
     root.read_with(cx, |root, _| assert!(root.close_completed));
     let fault = rusqlite::Connection::open(paths.workspace_db_path()).unwrap();
     assert_eq!(

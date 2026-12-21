@@ -324,8 +324,7 @@ fn history_path_group_restore_confirms_repo_root_and_opens_session_cwd(cx: &mut 
     });
     pump(&mut window, cx);
     for _ in 0..4 {
-        window.run_until_parked();
-        cx.run_until_parked();
+        park_both(&mut window, cx);
     }
     root.read_with(cx, |root, _| {
         let project = root

@@ -199,10 +199,7 @@ fn stale_terminal_menu_closes_when_target_is_closed(cx: &mut TestAppContext) {
     });
     open_terminal_menu(&mut window);
     assert!(window.debug_bounds("terminal-context-menu").is_some());
-    let closed = root_update(&mut window, &root, |root, window, cx| {
-        root.close_terminal(terminal_id(TERMINAL_A), window, cx)
-    });
-    assert!(closed.is_ok(), "关闭终端必须被接受: {closed:?}");
+    close_terminal(&root, &mut window, TERMINAL_A).unwrap();
     window.run_until_parked();
     // 目标已不在快照后，陈旧菜单动作必须收合且不写 PTY。
     root_update(&mut window, &root, |root, window, cx| {

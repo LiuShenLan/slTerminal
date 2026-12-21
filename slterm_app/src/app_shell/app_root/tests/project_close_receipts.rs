@@ -77,10 +77,7 @@ fn project_join_panic_requires_explicit_retry_without_second_join(cx: &mut TestA
         );
         assert!(!close.outcome_unknown);
     });
-    assert!(matches!(
-        state.borrow().sessions[&panel_b.sequence()].try_recv(),
-        Ok(Msg::Shutdown)
-    ));
+    assert_session_shutdown(&state, panel_b);
 
     assert!(remove_project(&root, &mut window, PROJECT_B).is_ok());
     window.run_until_parked();
@@ -159,16 +156,8 @@ fn project_unknown_commit_is_fail_closed_and_drop_cannot_delete_project(cx: &mut
     drop(root);
     cx.update(|_| {});
     runtime.shutdown(SingleInstanceCleanup::Succeeded).unwrap();
-    let mut store = WorkspaceDatabase::open(&paths).unwrap();
-    assert!(
-        store
-            .load_project_snapshot()
-            .unwrap()
-            .registry()
-            .project(project_id(PROJECT_B))
-            .is_none(),
-        "结果未知的关闭事实不得把目标项目重新载入工作区"
-    );
+    let _store = WorkspaceDatabase::open(&paths).unwrap();
+    assert!(!stored_project_registered(&paths, PROJECT_B));
     let retained: i64 = rusqlite::Connection::open(paths.workspace_db_path())
         .unwrap()
         .query_row(
@@ -189,14 +178,12 @@ fn stale_project_receipt_preserves_current_attempt_and_task(cx: &mut TestAppCont
     new_terminal(&root, &mut window, PROJECT_B, GROUP_B, TERMINAL_B);
     flush_when_ready(&runtime.client());
     let mut store = WorkspaceDatabase::open(&paths).unwrap();
-    let fault = rusqlite::Connection::open(paths.workspace_db_path()).unwrap();
-    fault
-        .execute_batch(
-            "CREATE TRIGGER reject_project_advance BEFORE UPDATE OF commit_status ON close_intents \
+    let fault = workspace_sql(
+        paths.workspace_db_path(),
+        "CREATE TRIGGER reject_project_advance BEFORE UPDATE OF commit_status ON close_intents \
              WHEN NEW.commit_status = 'pty_stopped' \
              BEGIN SELECT RAISE(ABORT, 'injected project advance failure'); END;",
-        )
-        .unwrap();
+    );
 
     assert!(remove_project(&root, &mut window, PROJECT_B).is_ok());
     window.run_until_parked();

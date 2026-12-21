@@ -612,8 +612,7 @@ fn plan_balance_auto_tick_runs_without_navigation_and_stops_on_exit(cx: &mut Tes
         window
             .executor()
             .advance_clock(Duration::from_millis(1_100));
-        window.run_until_parked();
-        cx.run_until_parked();
+        park_both(&mut window, cx);
         if root.read_with(cx, |root, _| {
             root.plan_balance_view(PlanBalanceSource::DeepSeek)
                 .is_some_and(|view| view.result.is_some())
@@ -684,8 +683,7 @@ fn plan_balance_stale_is_visible_from_the_settings_page(cx: &mut TestAppContext)
         window
             .executor()
             .advance_clock(Duration::from_millis(1_100));
-        window.run_until_parked();
-        cx.run_until_parked();
+        park_both(&mut window, cx);
         if root.read_with(cx, |root, _| {
             root.plan_balance_view(PlanBalanceSource::DeepSeek)
                 .is_some_and(|view| view.result.is_some())

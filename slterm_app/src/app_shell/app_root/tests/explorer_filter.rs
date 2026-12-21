@@ -23,7 +23,6 @@ fn explorer_filter_index_finds_nested_files_and_keeps_ancestors(cx: &mut TestApp
     });
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
     loop {
-        window.run_until_parked();
         draw_frame(&mut window);
         if window
             .debug_bounds("explorer-row-src/nested/deep.txt")
@@ -68,7 +67,6 @@ fn explorer_filter_index_finds_nested_files_and_keeps_ancestors(cx: &mut TestApp
         }
     });
     window.simulate_keystrokes("escape");
-    window.run_until_parked();
     draw_frame(&mut window);
     assert!(
         window.debug_bounds("explorer-row-other.txt").is_some(),
@@ -125,7 +123,6 @@ fn explorer_filter_index_includes_ignored_entries(cx: &mut TestAppContext) {
     });
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
     loop {
-        window.run_until_parked();
         draw_frame(&mut window);
         if window
             .debug_bounds("explorer-row-ignored-search.txt")
@@ -145,7 +142,6 @@ fn explorer_filter_index_includes_ignored_entries(cx: &mut TestAppContext) {
     });
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
     loop {
-        window.run_until_parked();
         draw_frame(&mut window);
         if window
             .debug_bounds("explorer-row-build-ignored/deep.txt")
@@ -182,7 +178,6 @@ fn explorer_filter_no_match_uses_typed_empty_state(cx: &mut TestAppContext) {
     });
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
     loop {
-        window.run_until_parked();
         draw_frame(&mut window);
         if window.debug_bounds("explorer-filter-empty").is_some() {
             break;
@@ -223,7 +218,6 @@ fn explorer_filter_index_failure_offers_retry(cx: &mut TestAppContext) {
     });
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
     loop {
-        window.run_until_parked();
         draw_frame(&mut window);
         if window.debug_bounds("explorer-filter-empty").is_some() {
             break;
@@ -255,7 +249,6 @@ fn explorer_filter_index_failure_offers_retry(cx: &mut TestAppContext) {
     window.simulate_click(retry.center(), Modifiers::default());
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
     loop {
-        window.run_until_parked();
         draw_frame(&mut window);
         if window.debug_bounds("explorer-filter-empty").is_some() {
             break;
@@ -334,8 +327,7 @@ fn explorer_filter_hidden_selected_row_clears_selection_and_actions_are_inert(
     window.simulate_keystrokes("f2");
     window.simulate_keystrokes("delete");
     window.simulate_keystrokes("ctrl-c");
-    draw_frame(&mut window);
-    window.run_until_parked();
+    draw_and_park(&mut window);
     explorer.read_with(cx, |view, _| {
         assert!(
             view.explorer_inline_edit_input().is_none(),
@@ -491,7 +483,6 @@ fn explorer_rename_failure_surfaces_notice_without_changing_disk(cx: &mut TestAp
     );
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
     loop {
-        window.run_until_parked();
         draw_frame(&mut window);
         if explorer.read_with(cx, |view, _| view.explorer_notice_for_test().is_some()) {
             break;

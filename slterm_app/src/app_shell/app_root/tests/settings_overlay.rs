@@ -143,7 +143,6 @@ fn app_overlay_hooks_page_uses_overlay_draft_and_releases_it_on_close(cx: &mut T
     let page = window.debug_bounds("settings-page-hooks").unwrap();
     window.simulate_click(page.center(), Modifiers::default());
     draw_frame(&mut window);
-    window.run_until_parked();
     draw_frame(&mut window);
 
     let key = HooksDraftKey {
@@ -174,7 +173,6 @@ fn app_overlay_hooks_page_uses_overlay_draft_and_releases_it_on_close(cx: &mut T
     });
     window.update(|window, cx| focus.focus(window, cx));
     window.simulate_keystrokes("escape");
-    window.run_until_parked();
     draw_frame(&mut window);
     assert!(root.read_with(cx, |root, _| root.settings_overlay.is_none()));
     root.read_with(cx, |root, _| {
@@ -240,7 +238,6 @@ fn integration_settings_singleton(cx: &mut TestAppContext) {
     });
     window.update(|window, cx| focus.focus(window, cx));
     window.simulate_keystrokes("escape");
-    window.run_until_parked();
     draw_frame(&mut window);
     assert!(root.read_with(cx, |root, _| root.settings_overlay.is_none()));
     focus_workspace(&root, &mut window);
@@ -843,7 +840,6 @@ fn hooks_project_root_loss_disables_layers_and_never_recreates_config(cx: &mut T
     let page = window.debug_bounds("settings-page-hooks").unwrap();
     window.simulate_click(page.center(), Modifiers::default());
     draw_frame(&mut window);
-    window.run_until_parked();
     draw_frame(&mut window);
 
     let panel = settings_panel(&root, cx, project_id(PROJECT_A)).expect("设置面板必须存在");
@@ -854,7 +850,6 @@ fn hooks_project_root_loss_disables_layers_and_never_recreates_config(cx: &mut T
     };
     let project_layer = window.debug_bounds("settings-hooks-layer-project").unwrap();
     window.simulate_click(project_layer.center(), Modifiers::default());
-    window.run_until_parked();
     draw_frame(&mut window);
     root.read_with(cx, |root, _| {
         assert!(root.hook_drafts.get(key).is_some(), "项目层草稿必须载入")
@@ -865,7 +860,6 @@ fn hooks_project_root_loss_disables_layers_and_never_recreates_config(cx: &mut T
     });
     std::fs::remove_dir_all(&project_dir).unwrap();
     root.update(cx, |root, cx| root.save_hooks_draft_for(key, cx));
-    window.run_until_parked();
     draw_frame(&mut window);
 
     assert!(!project_settings.exists(), "缺失项目根下不得重建配置文件");
@@ -901,7 +895,6 @@ fn hooks_missing_user_config_dir_is_reported_without_creating_it(cx: &mut TestAp
     let page = window.debug_bounds("settings-page-hooks").unwrap();
     window.simulate_click(page.center(), Modifiers::default());
     draw_frame(&mut window);
-    window.run_until_parked();
     draw_frame(&mut window);
 
     assert!(
@@ -1247,7 +1240,6 @@ fn dirty_hooks_drafts_block_panel_close(cx: &mut TestAppContext) {
     let page = window.debug_bounds("settings-page-hooks").unwrap();
     window.simulate_click(page.center(), Modifiers::default());
     draw_frame(&mut window);
-    window.run_until_parked();
     draw_frame(&mut window);
 
     let panel = settings_panel(&root, cx, project_id(PROJECT_A)).expect("设置面板必须存在");

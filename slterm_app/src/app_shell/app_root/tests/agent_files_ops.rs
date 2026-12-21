@@ -64,8 +64,7 @@ pub(super) fn wait_until(
 ) {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
     loop {
-        window.run_until_parked();
-        cx.run_until_parked();
+        park_both(window, cx);
         if root.read_with(cx, |root, _| predicate(root)) {
             return;
         }

@@ -302,12 +302,8 @@ fn diff_open_respects_snapshot_commit_barrier(cx: &mut TestAppContext) {
     new_terminal(&root, &mut window, PROJECT_A, GROUP_A, TERMINAL_A);
     super::close::flush_when_ready(&runtime.client());
     let before = root.read_with(cx, |root, _| root.snapshot().clone());
-    let database_lock = rusqlite::Connection::open(paths.workspace_db_path()).unwrap();
-    database_lock.execute_batch("BEGIN EXCLUSIVE").unwrap();
-    let accepted = root_update(&mut window, &root, |root, window, cx| {
-            root.close_terminal(terminal_id(TERMINAL_A), window, cx)
-        });
-    assert!(accepted.is_ok());
+    let database_lock = workspace_sql(paths.workspace_db_path(), "BEGIN EXCLUSIVE");
+    close_terminal(&root, &mut window, TERMINAL_A).unwrap();
 
     let rejected = root_update(&mut window, &root, |root, window, cx| {
             root.open_diff(

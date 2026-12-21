@@ -499,7 +499,6 @@ fn closing_terminal_with_focused_collapsing_divider_restores_remaining_panel(
         )
     });
     assert!(close.is_ok(), "关闭终端失败: {close:?}");
-    window.run_until_parked();
     draw_frame(&mut window);
 
     root.read_with(cx, |root, cx| {

@@ -808,7 +808,6 @@ fn diff_inline_mode_colors_syntax_and_word_ranges(cx: &mut TestAppContext) {
     let mut runs = Vec::new();
     for _ in 0..60 {
         window.executor().advance_clock(std::time::Duration::from_millis(30));
-        window.run_until_parked();
         draw_frame(&mut window);
         runs = diff.read_with(cx, |view, _| view.inline_runs_for_test());
         if runs
@@ -849,7 +848,6 @@ fn diff_sync_scroll_moves_both_sides(cx: &mut TestAppContext) {
         CanonicalPath::new(dunce::canonicalize(repository.join("first.txt")).unwrap()).unwrap();
     let (_root, mut window, diff) = open_modified_diff(cx, &repository, &binding, &file);
     for _ in 0..20 {
-        window.run_until_parked();
         draw_frame(&mut window);
         if diff.read_with(cx, |view, _| view.head_loaded_for_test()) {
             break;
@@ -913,7 +911,6 @@ fn diff_paged_worktree_keeps_body_with_retryable_notice(cx: &mut TestAppContext)
             .unwrap()
     });
     for _ in 0..100 {
-        window.run_until_parked();
         draw_frame(&mut window);
         if root.read_with(cx, |root, _| root.paged_documents.contains_key(&document)) {
             break;
@@ -927,7 +924,6 @@ fn diff_paged_worktree_keeps_body_with_retryable_notice(cx: &mut TestAppContext)
     let panel = open_diff(&root, &mut window, document, &binding, "first.txt");
     let diff = diff_view(&root, panel, cx);
     draw_frame(&mut window);
-    window.run_until_parked();
     draw_frame(&mut window);
 
     assert!(
@@ -1016,7 +1012,6 @@ fn diff_binary_head_degrades_that_side_and_keeps_worktree(cx: &mut TestAppContex
             .unwrap()
     });
     for _ in 0..100 {
-        window.run_until_parked();
         draw_frame(&mut window);
         if diff.read_with(cx, |view, _| view.head_loaded_for_test()) {
             break;

@@ -98,8 +98,7 @@ fn nav_project_menu_relocates_to_picked_real_directory(cx: &mut TestAppContext) 
         window.simulate_keystrokes("down");
     }
     window.simulate_keystrokes("enter");
-    window.run_until_parked();
-    cx.run_until_parked();
+    park_both(&mut window, cx);
 
     let expected = CanonicalPath::new(dunce::canonicalize(&new).unwrap()).unwrap();
     assert_eq!(
@@ -138,8 +137,7 @@ fn nav_project_menu_relocation_cancel_keeps_root(cx: &mut TestAppContext) {
         root.start_project_relocation(project_id(PROJECT_A), window, cx);
     });
     for _ in 0..3 {
-        window.run_until_parked();
-        cx.run_until_parked();
+        park_both(&mut window, cx);
     }
 
     assert_eq!(project_root(&root, cx, project_id(PROJECT_A)), before);
@@ -177,8 +175,7 @@ fn nav_history_scan_attributes_sessions_to_projects(cx: &mut TestAppContext) {
     root.update(cx, |root, _| root.set_session_home_for_test(home.clone()));
     add_project(&root, &mut window, PROJECT_A, &project_dir);
     for _ in 0..6 {
-        window.run_until_parked();
-        cx.run_until_parked();
+        park_both(&mut window, cx);
     }
 
     let _view = open_agent_history(&root, &mut window, cx);
@@ -240,8 +237,7 @@ fn nav_history_restore_opens_terminal_with_resume_command(cx: &mut TestAppContex
     root.update(cx, |root, _| root.set_session_home_for_test(home.clone()));
     add_project(&root, &mut window, PROJECT_A, &project_dir);
     for _ in 0..6 {
-        window.run_until_parked();
-        cx.run_until_parked();
+        park_both(&mut window, cx);
     }
     let _view = open_agent_history(&root, &mut window, cx);
     let index = root.read_with(cx, |root, _| {
@@ -258,8 +254,7 @@ fn nav_history_restore_opens_terminal_with_resume_command(cx: &mut TestAppContex
     draw_frame(&mut window);
     window.simulate_keystrokes("enter");
     for _ in 0..6 {
-        window.run_until_parked();
-        cx.run_until_parked();
+        park_both(&mut window, cx);
     }
 
     root.read_with(cx, |root, cx| {
@@ -331,8 +326,7 @@ fn scan_unowned_session(
     root.update(cx, |root, _| root.set_session_home_for_test(home.clone()));
     add_project(&root, &mut window, PROJECT_A, &project_dir);
     for _ in 0..6 {
-        window.run_until_parked();
-        cx.run_until_parked();
+        park_both(&mut window, cx);
     }
     let _ = open_agent_history(&root, &mut window, cx);
     (root, window, temp)
@@ -530,8 +524,7 @@ fn wait_until_history_delete_finished(
 ) {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
     loop {
-        window.run_until_parked();
-        cx.run_until_parked();
+        park_both(window, cx);
         draw_frame(window);
         let finished = root.read_with(cx, |root, _| {
             !root
@@ -551,8 +544,7 @@ fn wait_until_history_delete_finished(
 
 fn settle(root: &Entity<AppRoot>, window: &mut VisualTestContext, cx: &TestAppContext) {
     for _ in 0..10 {
-        window.run_until_parked();
-        cx.run_until_parked();
+        park_both(window, cx);
         draw_frame(window);
     }
     let _ = root;
@@ -623,8 +615,7 @@ fn unowned_history_confirm_creates_project_and_terminal(cx: &mut TestAppContext)
         root.accept_nav_restore_confirm(window, cx).unwrap();
     });
     for _ in 0..8 {
-        window.run_until_parked();
-        cx.run_until_parked();
+        park_both(&mut window, cx);
     }
 
     root.read_with(cx, |root, cx| {
@@ -737,8 +728,7 @@ fn agent_history_groups_by_project_with_unassigned_node(cx: &mut TestAppContext)
     root.update(cx, |root, _| root.set_session_home_for_test(home.clone()));
     add_project(&root, &mut window, PROJECT_A, &project_dir);
     for _ in 0..6 {
-        window.run_until_parked();
-        cx.run_until_parked();
+        park_both(&mut window, cx);
     }
     let view = open_agent_history(&root, &mut window, cx);
     draw_frame(&mut window);
@@ -882,8 +872,7 @@ fn agent_history_double_click_restores_row(cx: &mut TestAppContext) {
     root.update(cx, |root, _| root.set_session_home_for_test(home.clone()));
     add_project(&root, &mut window, PROJECT_A, &project_dir);
     for _ in 0..6 {
-        window.run_until_parked();
-        cx.run_until_parked();
+        park_both(&mut window, cx);
     }
     let _view = open_agent_history(&root, &mut window, cx);
     draw_frame(&mut window);
@@ -909,8 +898,7 @@ fn agent_history_double_click_restores_row(cx: &mut TestAppContext) {
         click_count: 2,
     });
     for _ in 0..6 {
-        window.run_until_parked();
-        cx.run_until_parked();
+        park_both(&mut window, cx);
     }
     assert_eq!(
         root.read_with(cx, |root, _| root.snapshot().terminals().count()),
@@ -935,7 +923,6 @@ fn empty_nav_and_agent_history_render_typed_empty_states(cx: &mut TestAppContext
 
     open_agent_history(&root, &mut window, cx);
     for _ in 0..20 {
-        window.run_until_parked();
         draw_frame(&mut window);
     }
     assert!(
@@ -1021,8 +1008,7 @@ fn add_project_command_picks_directory_and_activates_empty_project(cx: &mut Test
     let add = window.debug_bounds("nav-empty-add").expect("空态添加按钮");
     window.simulate_click(add.center(), Modifiers::default());
     for _ in 0..8 {
-        window.run_until_parked();
-        cx.run_until_parked();
+        park_both(&mut window, cx);
         draw_frame(&mut window);
     }
 
@@ -1070,8 +1056,7 @@ fn add_project_ignores_duplicate_requests_while_in_flight(cx: &mut TestAppContex
         root.start_add_project(window, cx);
     });
     for _ in 0..8 {
-        window.run_until_parked();
-        cx.run_until_parked();
+        park_both(&mut window, cx);
         draw_frame(&mut window);
     }
     assert_eq!(windows.folder_pick_calls(), 1, "在途守卫必须阻止重复选择");
@@ -1098,8 +1083,7 @@ fn nav_inline_rename_commits_on_enter_and_cancels_on_escape(cx: &mut TestAppCont
     draw_frame(&mut window);
     window.simulate_keystrokes("down");
     window.simulate_keystrokes("enter");
-    window.run_until_parked();
-    cx.run_until_parked();
+    park_both(&mut window, cx);
     draw_frame(&mut window);
     let input = view
         .read_with(cx, |view, _| view.nav_rename_input())
@@ -1115,8 +1099,7 @@ fn nav_inline_rename_commits_on_enter_and_cancels_on_escape(cx: &mut TestAppCont
     });
     window.simulate_keystrokes("enter");
     for _ in 0..4 {
-        window.run_until_parked();
-        cx.run_until_parked();
+        park_both(&mut window, cx);
         draw_frame(&mut window);
     }
     assert!(
@@ -1223,8 +1206,7 @@ fn project_remove_requires_confirmation_with_terminal_count(cx: &mut TestAppCont
     });
     assert!(confirmation.is_ok(), "确认必须进入关闭链: {confirmation:?}");
     for _ in 0..6 {
-        window.run_until_parked();
-        cx.run_until_parked();
+        park_both(&mut window, cx);
         draw_frame(&mut window);
     }
     assert!(
@@ -1267,8 +1249,7 @@ fn nav_project_menu_shows_root_in_explorer_via_port(cx: &mut TestAppContext) {
     }
     window.simulate_keystrokes("enter");
     for _ in 0..4 {
-        window.run_until_parked();
-        cx.run_until_parked();
+        park_both(&mut window, cx);
     }
     let expected = dunce::canonicalize(&dir).unwrap();
     assert_eq!(
@@ -1302,8 +1283,7 @@ fn nav_project_menu_moves_project_between_neighbors(cx: &mut TestAppContext) {
     }
     window.simulate_keystrokes("enter");
     for _ in 0..4 {
-        window.run_until_parked();
-        cx.run_until_parked();
+        park_both(&mut window, cx);
     }
     assert_eq!(
         root.read_with(cx, |root, _| root
@@ -1492,8 +1472,7 @@ fn agent_history_restore_reports_path_unavailable(cx: &mut TestAppContext) {
         root.accept_nav_restore_confirm(window, cx).unwrap();
     });
     for _ in 0..6 {
-        window.run_until_parked();
-        cx.run_until_parked();
+        park_both(&mut window, cx);
     }
     root.update(cx, |root, cx| root.poll_in_app_notices(cx));
     let expected = language_text(
@@ -1566,8 +1545,7 @@ fn agent_history_attribution_follows_project_rename(cx: &mut TestAppContext) {
     root.update(cx, |root, _| root.set_session_home_for_test(home));
     add_project(&root, &mut window, PROJECT_A, &project_dir);
     for _ in 0..6 {
-        window.run_until_parked();
-        cx.run_until_parked();
+        park_both(&mut window, cx);
     }
     let view = open_agent_history(&root, &mut window, cx);
     draw_frame(&mut window);
@@ -1593,8 +1571,7 @@ fn agent_history_attribution_follows_project_rename(cx: &mut TestAppContext) {
             .unwrap();
     });
     for _ in 0..4 {
-        window.run_until_parked();
-        cx.run_until_parked();
+        park_both(&mut window, cx);
         draw_frame(&mut window);
     }
     view.read_with(cx, |view, _| {
@@ -1631,8 +1608,7 @@ fn agent_history_restore_without_resume_succeeds_on_terminal_creation(cx: &mut T
         root.handle_nav_restore_history(0, window, cx).unwrap();
     });
     for _ in 0..6 {
-        window.run_until_parked();
-        cx.run_until_parked();
+        park_both(&mut window, cx);
     }
     root.read_with(cx, |root, _| {
         assert_eq!(
@@ -1741,8 +1717,7 @@ fn nav_row_shows_root_status_and_direct_relocate_action(cx: &mut TestAppContext)
 
     let relocate = window.debug_bounds("nav-relocate-0").unwrap();
     window.simulate_click(relocate.center(), Modifiers::default());
-    window.run_until_parked();
-    cx.run_until_parked();
+    park_both(&mut window, cx);
     draw_frame(&mut window);
 
     let expected = CanonicalPath::new(dunce::canonicalize(&new).unwrap()).unwrap();
@@ -1818,8 +1793,7 @@ fn nav_root_status_recheck_is_runtime_projection(cx: &mut TestAppContext) {
     let (root, mut window, _) = open_root(cx);
     add_project(&root, &mut window, PROJECT_A, &project_dir);
     let _view = open_nav(&root, &mut window, cx);
-    draw_frame(&mut window);
-    window.run_until_parked();
+    draw_and_park(&mut window);
     assert!(
         window.debug_bounds("nav-root-status-0").is_none(),
         "目录存在时不得显示根异常徽标"
@@ -1831,7 +1805,6 @@ fn nav_root_status_recheck_is_runtime_projection(cx: &mut TestAppContext) {
     });
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
     loop {
-        window.run_until_parked();
         draw_frame(&mut window);
         if window.debug_bounds("nav-root-status-0").is_some() {
             break;
@@ -1866,7 +1839,6 @@ fn nav_root_status_recheck_is_runtime_projection(cx: &mut TestAppContext) {
     });
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
     loop {
-        window.run_until_parked();
         draw_frame(&mut window);
         if window.debug_bounds("nav-root-status-0").is_none() {
             break;

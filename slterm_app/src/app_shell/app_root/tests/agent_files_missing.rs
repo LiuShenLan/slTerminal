@@ -69,9 +69,7 @@ fn agent_files_missing_roots_are_grouped_filtered_and_rescan_is_visible(cx: &mut
         ]);
     });
     let view = open_agent_files(&root, &mut window, cx);
-    window.run_until_parked();
-    draw_frame(&mut window);
-    window.run_until_parked();
+    draw_and_park(&mut window);
 
     view.read_with(cx, |view, _| {
         assert_eq!(view.agent_files_visible_roots_for_test(), vec!["Alpha"]);
@@ -119,8 +117,7 @@ fn agent_files_missing_roots_are_grouped_filtered_and_rescan_is_visible(cx: &mut
     window.update(|_, cx| {
         view.update(cx, |view, cx| view.agent_files_set_filter("Beta", cx));
     });
-    draw_frame(&mut window);
-    window.run_until_parked();
+    draw_and_park(&mut window);
     assert!(
         window
             .debug_bounds("agent-files-missing-row-0-Beta")
@@ -131,8 +128,7 @@ fn agent_files_missing_roots_are_grouped_filtered_and_rescan_is_visible(cx: &mut
     window.update(|_, cx| {
         view.update(cx, |view, cx| view.agent_files_set_filter("", cx));
     });
-    draw_frame(&mut window);
-    window.run_until_parked();
+    draw_and_park(&mut window);
     assert!(
         window
             .debug_bounds("agent-files-missing-row-0-Beta")
@@ -144,8 +140,7 @@ fn agent_files_missing_roots_are_grouped_filtered_and_rescan_is_visible(cx: &mut
         .debug_bounds("agent-files-missing-group")
         .expect("未发现组头必须存在");
     window.simulate_click(group.center(), Modifiers::default());
-    draw_frame(&mut window);
-    window.run_until_parked();
+    draw_and_park(&mut window);
     view.read_with(cx, |view, _| {
         assert!(view.agent_files_missing_expanded_for_test());
     });
@@ -178,9 +173,7 @@ fn agent_files_manual_rescan_merges_and_keeps_roots_on_failure(cx: &mut TestAppC
         )]);
     });
     let view = open_agent_files(&root, &mut window, cx);
-    window.run_until_parked();
-    draw_frame(&mut window);
-    window.run_until_parked();
+    draw_and_park(&mut window);
 
     let scans = Arc::new(Mutex::new(std::collections::VecDeque::from([
         scan_from(
@@ -283,9 +276,7 @@ fn agent_files_missing_root_partition_survives_save_and_restores_on_discovery(
     ];
     root.update(cx, |root, _| root.replace_agent_global_dirs_for_test(dirs));
     let view = open_agent_files(&root, &mut window, cx);
-    window.run_until_parked();
-    draw_frame(&mut window);
-    window.run_until_parked();
+    draw_and_park(&mut window);
     window.update(|_, cx| {
         view.update(cx, |view, cx| {
             view.agent_files_toggle_root(agent_root_id(), cx);
@@ -370,9 +361,7 @@ fn agent_files_initial_scan_failure_keeps_builtin_roots(cx: &mut TestAppContext)
     });
     let view = open_agent_files(&root, &mut window, cx);
     root.update(cx, |root, cx| root.start_agent_roots_scan(false, cx));
-    window.run_until_parked();
-    draw_frame(&mut window);
-    window.run_until_parked();
+    draw_and_park(&mut window);
     view.read_with(cx, |view, _| {
         assert_eq!(view.agent_files_visible_roots_for_test(), vec!["Alpha"]);
         assert!(view.agent_files_roots_error_for_test());
@@ -506,7 +495,6 @@ fn agent_files_missing_root_is_auto_rediscovered_while_visible(cx: &mut TestAppC
         }));
     });
     let view = open_agent_files(&root, &mut window, cx);
-    window.run_until_parked();
     draw_frame(&mut window);
     view.read_with(cx, |view, _| {
         assert_eq!(view.agent_files_missing_names_for_test(), vec!["Alpha"]);
@@ -516,7 +504,6 @@ fn agent_files_missing_root_is_auto_rediscovered_while_visible(cx: &mut TestAppC
     window.update(|_, cx| {
         root.update(cx, |root, cx| root.recheck_agent_roots_if_visible(cx));
     });
-    window.run_until_parked();
     draw_frame(&mut window);
     view.read_with(cx, |view, _| {
         assert_eq!(
@@ -573,7 +560,6 @@ fn agent_files_filter_matches_root_names_only_and_can_clear(cx: &mut TestAppCont
         }));
     });
     let view = open_agent_files(&root, &mut window, cx);
-    window.run_until_parked();
     draw_frame(&mut window);
 
     window.update(|_, cx| {

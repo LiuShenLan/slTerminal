@@ -70,8 +70,7 @@ fn unsupported_settings_version_offers_executable_reset(cx: &mut TestAppContext)
 
     window.simulate_click(reset.center(), Modifiers::default());
     for _ in 0..4 {
-        window.run_until_parked();
-        cx.run_until_parked();
+        park_both(&mut window, cx);
     }
     draw_frame(&mut window);
 

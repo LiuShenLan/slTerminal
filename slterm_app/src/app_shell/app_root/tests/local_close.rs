@@ -1,7 +1,7 @@
 //! 局部终端关闭的提交、停止、清理与重试测试。
 
 use super::super::task_service::TaskId;
-use super::close::{flush_when_ready, wait_for_close_status};
+use super::close::{flush_when_ready, open_local_close_root, wait_for_close_status};
 use super::*;
 use crate::persistence::close::CloseCommitStatus;
 use slterm_workspace::{CloseAttempt, ClosePhase, CloseStage};
@@ -13,10 +13,7 @@ fn local_close_defers_panel_destruction_and_blocks_window_close(cx: &mut TestApp
     let panel = new_terminal(&root, &mut window, PROJECT_A, GROUP_A, TERMINAL_A);
     let (_, _, weak) = panel_entity(&root, cx, PROJECT_A, TERMINAL_A);
 
-    let accepted = root_update(&mut window, &root, |root, window, cx| {
-        root.close_terminal(terminal_id(TERMINAL_A), window, cx)
-    });
-    assert!(accepted.is_ok(), "局部关闭应异步接受: {accepted:?}");
+    close_terminal(&root, &mut window, TERMINAL_A).unwrap();
     root.read_with(cx, |root, cx| {
         assert_eq!(root.panel_count(project_id(PROJECT_A), cx), 1);
         assert!(!root.close_completed);
@@ -40,34 +37,22 @@ fn local_close_defers_panel_destruction_and_blocks_window_close(cx: &mut TestApp
                 .is_some()
         );
     });
-    assert!(matches!(
-        state.borrow().sessions[&panel.sequence()].try_recv(),
-        Ok(Msg::Shutdown)
-    ));
+    assert_session_shutdown(&state, panel);
     assert!(weak.upgrade().is_none());
 }
 
 #[gpui::test]
 fn persisted_local_close_commits_snapshot_and_completes_intent(cx: &mut TestAppContext) {
     let (_temp, paths) = temp_paths();
-    let (root, mut window, state, runtime) = load_persistent_root(cx, &paths);
-    add_project(&root, &mut window, PROJECT_A, "D:/work/a");
-    let panel = new_terminal(&root, &mut window, PROJECT_A, GROUP_A, TERMINAL_A);
-    flush_when_ready(&runtime.client());
+    let (root, mut window, state, runtime, panel) = open_local_close_root(cx, &paths);
     let (_, _, weak) = panel_entity(&root, cx, PROJECT_A, TERMINAL_A);
     let request_generation = root.read_with(cx, |root, _| root.snapshot_generation);
-    let database_lock = rusqlite::Connection::open(paths.workspace_db_path()).unwrap();
-    database_lock.execute_batch("BEGIN EXCLUSIVE").unwrap();
+    let database_lock = workspace_sql(paths.workspace_db_path(), "BEGIN EXCLUSIVE");
 
-    let accepted = root_update(&mut window, &root, |root, window, cx| {
-        root.close_terminal(terminal_id(TERMINAL_A), window, cx)
-    });
-    assert!(accepted.is_ok(), "真实 writer 关闭应接受: {accepted:?}");
+    close_terminal(&root, &mut window, TERMINAL_A).unwrap();
     root.read_with(cx, |root, cx| {
         assert_eq!(
-            root.terminal_closes[&terminal_id(TERMINAL_A)]
-                .coordinator
-                .phase(),
+            terminal_close_phase(root, TERMINAL_A),
             ClosePhase::Running(CloseStage::CommitState),
             "数据库写锁不得阻塞 GPUI 前台接受与状态登记"
         );
@@ -128,17 +113,9 @@ fn persisted_local_close_commits_snapshot_and_completes_intent(cx: &mut TestAppC
     assert_eq!(object_key, format!("terminal:{TERMINAL_A}"));
     assert_eq!(generation, request_generation as i64);
     assert_eq!(decision, "not_required");
-    assert_eq!(
-        raw.query_row("SELECT COUNT(*) FROM close_intents", [], |row| row
-            .get::<_, i64>(0))
-            .unwrap(),
-        1
-    );
+    assert_eq!(close_intent_count(&raw), 1);
     assert!(!store.metadata().unwrap().unwrap().clean_shutdown);
-    assert!(matches!(
-        state.borrow().sessions[&panel.sequence()].try_recv(),
-        Ok(Msg::Shutdown)
-    ));
+    assert_session_shutdown(&state, panel);
     assert!(weak.upgrade().is_none());
 }
 
@@ -150,19 +127,14 @@ fn commit_failure_rolls_back_and_retry_preserves_deferred_exited(cx: &mut TestAp
     new_terminal(&root, &mut window, PROJECT_A, GROUP_A, TERMINAL_A);
     split_terminal(&root, &mut window);
     flush_when_ready(&runtime.client());
-    let fault = rusqlite::Connection::open(paths.workspace_db_path()).unwrap();
-    fault
-        .execute_batch(
-            "CREATE TRIGGER reject_close_registration BEFORE INSERT ON close_intents \
+    let fault = workspace_sql(
+        paths.workspace_db_path(),
+        "CREATE TRIGGER reject_close_registration BEFORE INSERT ON close_intents \
              BEGIN SELECT RAISE(ABORT, 'injected close registration failure'); END;",
-        )
-        .unwrap();
+    );
     let attempts = state.borrow().attempts;
 
-    let accepted = root_update(&mut window, &root, |root, window, cx| {
-        root.close_terminal(terminal_id(TERMINAL_A), window, cx)
-    });
-    assert!(accepted.is_ok());
+    close_terminal(&root, &mut window, TERMINAL_A).unwrap();
     let rejected_command = root_update(&mut window, &root, |root, window, cx| {
         root.new_terminal_with_identity(terminal_spec(PROJECT_A, GROUP_A, TERMINAL_C), window, cx)
     });
@@ -206,17 +178,12 @@ fn commit_failure_rolls_back_and_retry_preserves_deferred_exited(cx: &mut TestAp
     );
     let raw = rusqlite::Connection::open(paths.workspace_db_path()).unwrap();
     assert_eq!(
-        raw.query_row("SELECT COUNT(*) FROM close_intents", [], |row| row
-            .get::<_, i64>(0))
-            .unwrap(),
+        close_intent_count(&raw),
         0,
         "组合事务失败不得留下关闭意图或快照半提交"
     );
 
-    let retry = root_update(&mut window, &root, |root, window, cx| {
-        root.close_terminal(terminal_id(TERMINAL_A), window, cx)
-    });
-    assert!(retry.is_ok(), "撤除故障后应可重新关闭: {retry:?}");
+    close_terminal(&root, &mut window, TERMINAL_A).unwrap();
     window.run_until_parked();
     flush_when_ready(&runtime.client());
     let completed = store.load_project_snapshot().unwrap();
@@ -228,39 +195,22 @@ fn commit_failure_rolls_back_and_retry_preserves_deferred_exited(cx: &mut TestAp
             .run_intent(),
         RunIntent::Exited
     );
-    assert_eq!(
-        raw.query_row("SELECT commit_status FROM close_intents", [], |row| row
-            .get::<_, String>(
-            0
-        ),)
-            .unwrap(),
-        "completed"
-    );
+    assert_eq!(close_intent_status(&raw), "completed");
 }
 
 #[gpui::test]
 fn pty_stopped_failure_retains_panel_and_stale_result_cannot_cancel_retry(cx: &mut TestAppContext) {
     let (_temp, paths) = temp_paths();
-    let (root, mut window, state, runtime) = load_persistent_root(cx, &paths);
-    add_project(&root, &mut window, PROJECT_A, "D:/work/a");
-    let panel = new_terminal(&root, &mut window, PROJECT_A, GROUP_A, TERMINAL_A);
-    flush_when_ready(&runtime.client());
-    let fault = rusqlite::Connection::open(paths.workspace_db_path()).unwrap();
-    fault
-        .execute_batch(
-            "CREATE TRIGGER reject_pty_stopped BEFORE UPDATE OF commit_status ON close_intents \
+    let (root, mut window, state, _runtime, panel) = open_local_close_root(cx, &paths);
+    let fault = workspace_sql(
+        paths.workspace_db_path(),
+        "CREATE TRIGGER reject_pty_stopped BEFORE UPDATE OF commit_status ON close_intents \
              WHEN NEW.commit_status = 'pty_stopped' \
              BEGIN SELECT RAISE(ABORT, 'injected pty status failure'); END;",
-        )
-        .unwrap();
+    );
 
-    let accepted = root_update(&mut window, &root, |root, window, cx| {
-        root.close_terminal(terminal_id(TERMINAL_A), window, cx)
-    });
-    assert!(accepted.is_ok());
-    let duplicate = root_update(&mut window, &root, |root, window, cx| {
-        root.close_terminal(terminal_id(TERMINAL_A), window, cx)
-    });
+    close_terminal(&root, &mut window, TERMINAL_A).unwrap();
+    let duplicate = close_terminal(&root, &mut window, TERMINAL_A);
     assert!(matches!(duplicate, Err(AppRootError::TerminalCloseRunning)));
     window.run_until_parked();
 
@@ -274,9 +224,7 @@ fn pty_stopped_failure_retains_panel_and_stale_result_cannot_cancel_retry(cx: &m
     root.read_with(cx, |root, cx| {
         assert_eq!(root.panel_count(project_id(PROJECT_A), cx), 1);
         assert_eq!(
-            root.terminal_closes[&terminal_id(TERMINAL_A)]
-                .coordinator
-                .phase(),
+            terminal_close_phase(root, TERMINAL_A),
             ClosePhase::Failed(CloseStage::StopPty)
         );
         assert_eq!(
@@ -288,23 +236,12 @@ fn pty_stopped_failure_retains_panel_and_stale_result_cannot_cancel_retry(cx: &m
             CloseCommitStatus::StateCommitted
         );
     });
-    assert_eq!(
-        fault
-            .query_row("SELECT commit_status FROM close_intents", [], |row| row
-                .get::<_, String>(
-                0
-            ),)
-            .unwrap(),
-        "state_committed"
-    );
+    assert_eq!(close_intent_status(&fault), "state_committed");
     fault
         .execute_batch("DROP TRIGGER reject_pty_stopped")
         .unwrap();
 
-    let retry = root_update(&mut window, &root, |root, window, cx| {
-        root.close_terminal(terminal_id(TERMINAL_A), window, cx)
-    });
-    assert!(retry.is_ok(), "撤故障后显式重试应接受: {retry:?}");
+    close_terminal(&root, &mut window, TERMINAL_A).unwrap();
     let (stale, current, stale_result) = root.read_with(cx, |root, _| {
         let close = &root.terminal_closes[&terminal_id(TERMINAL_A)];
         let current = close.coordinator.current_attempt().unwrap();
@@ -349,15 +286,7 @@ fn pty_stopped_failure_retains_panel_and_stale_result_cannot_cancel_retry(cx: &m
         );
         assert!(root.terminal_closes.is_empty());
     });
-    assert_eq!(
-        fault
-            .query_row("SELECT commit_status FROM close_intents", [], |row| row
-                .get::<_, String>(
-                0
-            ),)
-            .unwrap(),
-        "completed"
-    );
+    assert_eq!(close_intent_status(&fault), "completed");
 }
 
 fn cleanup_advance_failure_retries_from_persisted_stage(
@@ -379,31 +308,23 @@ fn cleanup_advance_failure_retries_from_persisted_stage(
         }
     );
     let (_temp, paths) = temp_paths();
-    let (root, mut window, state, runtime) = load_persistent_root(cx, &paths);
-    add_project(&root, &mut window, PROJECT_A, "D:/work/a");
-    let panel = new_terminal(&root, &mut window, PROJECT_A, GROUP_A, TERMINAL_A);
-    flush_when_ready(&runtime.client());
-    let fault = rusqlite::Connection::open(paths.workspace_db_path()).unwrap();
-    fault
-        .execute_batch(&format!(
+    let (root, mut window, state, _runtime, panel) = open_local_close_root(cx, &paths);
+    let fault = workspace_sql(
+        paths.workspace_db_path(),
+        &format!(
             "CREATE TRIGGER reject_close_advance BEFORE UPDATE OF commit_status ON close_intents \
              WHEN NEW.commit_status = '{status}' \
              BEGIN SELECT RAISE(ABORT, 'injected cleanup failure'); END;"
-        ))
-        .unwrap();
+        ),
+    );
 
-    let accepted = root_update(&mut window, &root, |root, window, cx| {
-        root.close_terminal(terminal_id(TERMINAL_A), window, cx)
-    });
-    assert!(accepted.is_ok());
+    close_terminal(&root, &mut window, TERMINAL_A).unwrap();
     window.run_until_parked();
 
     root.read_with(cx, |root, cx| {
         assert_eq!(root.panel_count(project_id(PROJECT_A), cx), 1);
         assert_eq!(
-            root.terminal_closes[&terminal_id(TERMINAL_A)]
-                .coordinator
-                .phase(),
+            terminal_close_phase(root, TERMINAL_A),
             ClosePhase::Failed(CloseStage::Cleanup)
         );
         assert_eq!(
@@ -415,47 +336,22 @@ fn cleanup_advance_failure_retries_from_persisted_stage(
             expected_before_retry
         );
     });
-    assert_eq!(
-        fault
-            .query_row("SELECT commit_status FROM close_intents", [], |row| row
-                .get::<_, String>(
-                0
-            ),)
-            .unwrap(),
-        previous
-    );
-    assert!(matches!(
-        state.borrow().sessions[&panel.sequence()].try_recv(),
-        Ok(Msg::Shutdown)
-    ));
+    assert_eq!(close_intent_status(&fault), previous);
+    assert_session_shutdown(&state, panel);
     fault
         .execute_batch("DROP TRIGGER reject_close_advance")
         .unwrap();
 
-    let retry = root_update(&mut window, &root, |root, window, cx| {
-        root.close_terminal(terminal_id(TERMINAL_A), window, cx)
-    });
-    assert!(retry.is_ok(), "清理阶段显式重试应接受: {retry:?}");
+    close_terminal(&root, &mut window, TERMINAL_A).unwrap();
     window.run_until_parked();
 
-    root.read_with(cx, |root, cx| {
-        assert_eq!(root.panel_count(project_id(PROJECT_A), cx), 0);
-        assert!(root.terminal_closes.is_empty());
-    });
+    assert_terminal_closes_empty(&root, cx);
     let retry_notification = state.borrow().sessions[&panel.sequence()].try_recv();
     assert!(
         !matches!(retry_notification, Ok(Msg::Shutdown)),
         "清理重试不得再次停止 PTY，实际: {retry_notification:?}"
     );
-    assert_eq!(
-        fault
-            .query_row("SELECT commit_status FROM close_intents", [], |row| row
-                .get::<_, String>(
-                0
-            ),)
-            .unwrap(),
-        "completed"
-    );
+    assert_eq!(close_intent_status(&fault), "completed");
 }
 
 #[gpui::test]
@@ -482,10 +378,7 @@ fn join_panic_requires_explicit_retry_before_cleanup(cx: &mut TestAppContext) {
     let (root, mut window, _, _runtime) = load_persistent_root(cx, &paths);
     add_project(&root, &mut window, PROJECT_A, "D:/work/a");
     new_terminal(&root, &mut window, PROJECT_A, GROUP_A, TERMINAL_A);
-    let accepted = root_update(&mut window, &root, |root, window, cx| {
-        root.close_terminal(terminal_id(TERMINAL_A), window, cx)
-    });
-    assert!(accepted.is_ok());
+    close_terminal(&root, &mut window, TERMINAL_A).unwrap();
     let (close_id, commit_attempt) = root.read_with(cx, |root, _| {
         let close = &root.terminal_closes[&terminal_id(TERMINAL_A)];
         (
@@ -559,15 +452,9 @@ fn join_panic_requires_explicit_retry_before_cleanup(cx: &mut TestAppContext) {
         .unwrap(),
         "state_committed"
     );
-    let retry = root_update(&mut window, &root, |root, window, cx| {
-        root.close_terminal(terminal_id(TERMINAL_A), window, cx)
-    });
-    assert!(retry.is_ok(), "只有显式重试才消费异常终止事实: {retry:?}");
+    close_terminal(&root, &mut window, TERMINAL_A).unwrap();
     window.run_until_parked();
-    root.read_with(cx, |root, cx| {
-        assert_eq!(root.panel_count(project_id(PROJECT_A), cx), 0);
-        assert!(root.terminal_closes.is_empty());
-    });
+    assert_terminal_closes_empty(&root, cx);
     assert_eq!(
         raw.query_row(
             "SELECT commit_status FROM close_intents WHERE close_id = ?1",
@@ -590,10 +477,7 @@ fn committed_close_rebases_onto_exited_and_later_writes_do_not_restore_terminal(
     split_terminal(&root, &mut window);
     flush_when_ready(&runtime.client());
 
-    let accepted = root_update(&mut window, &root, |root, window, cx| {
-        root.close_terminal(terminal_id(TERMINAL_A), window, cx)
-    });
-    assert!(accepted.is_ok());
+    close_terminal(&root, &mut window, TERMINAL_A).unwrap();
     let exited_panel = panel_entity(&root, cx, PROJECT_A, TERMINAL_B).0;
     root_update(&mut window, &root, |root, window, cx| {
         root.on_terminal_event(exited_panel, &TerminalViewEvent::Exited, window, cx);
@@ -606,10 +490,7 @@ fn committed_close_rebases_onto_exited_and_later_writes_do_not_restore_terminal(
     window.run_until_parked();
     flush_when_ready(&runtime.client());
 
-    let snapshot = WorkspaceDatabase::open(&paths)
-        .unwrap()
-        .load_project_snapshot()
-        .unwrap();
+    let snapshot = stored_snapshot(&paths);
     assert!(snapshot.terminal(terminal_id(TERMINAL_A)).is_none());
     assert_eq!(
         snapshot
@@ -628,9 +509,7 @@ fn writer_without_current_epoch_rejects_close_without_side_effects(cx: &mut Test
     add_project(&root, &mut window, PROJECT_A, "D:/work/a");
     new_terminal(&root, &mut window, PROJECT_A, GROUP_A, TERMINAL_A);
 
-    let rejected = root_update(&mut window, &root, |root, window, cx| {
-        root.close_terminal(terminal_id(TERMINAL_A), window, cx)
-    });
+    let rejected = close_terminal(&root, &mut window, TERMINAL_A);
 
     assert!(matches!(
         rejected,
@@ -644,10 +523,7 @@ fn writer_without_current_epoch_rejects_close_without_side_effects(cx: &mut Test
     });
     writer.flush().unwrap();
     assert!(
-        WorkspaceDatabase::open(&paths)
-            .unwrap()
-            .load_project_snapshot()
-            .unwrap()
+        stored_snapshot(&paths)
             .terminal(terminal_id(TERMINAL_A))
             .is_some()
     );
@@ -659,10 +535,7 @@ fn disconnected_commit_receipt_is_fail_closed_and_never_blindly_retried(cx: &mut
     let (root, mut window, state, _runtime) = load_persistent_root(cx, &paths);
     add_project(&root, &mut window, PROJECT_A, "D:/work/a");
     new_terminal(&root, &mut window, PROJECT_A, GROUP_A, TERMINAL_A);
-    let accepted = root_update(&mut window, &root, |root, window, cx| {
-        root.close_terminal(terminal_id(TERMINAL_A), window, cx)
-    });
-    assert!(accepted.is_ok());
+    close_terminal(&root, &mut window, TERMINAL_A).unwrap();
     let attempt = root.read_with(cx, |root, _| {
         root.terminal_closes[&terminal_id(TERMINAL_A)]
             .coordinator
@@ -682,16 +555,12 @@ fn disconnected_commit_receipt_is_fail_closed_and_never_blindly_retried(cx: &mut
     root.read_with(cx, |root, cx| {
         assert_eq!(root.panel_count(project_id(PROJECT_A), cx), 1);
         assert_eq!(
-            root.terminal_closes[&terminal_id(TERMINAL_A)]
-                .coordinator
-                .phase(),
+            terminal_close_phase(root, TERMINAL_A),
             ClosePhase::Failed(CloseStage::CommitState)
         );
         assert!(root.terminal_closes[&terminal_id(TERMINAL_A)].outcome_unknown);
     });
-    let retry = root_update(&mut window, &root, |root, window, cx| {
-        root.close_terminal(terminal_id(TERMINAL_A), window, cx)
-    });
+    let retry = close_terminal(&root, &mut window, TERMINAL_A);
     assert!(matches!(
         retry,
         Err(AppRootError::TerminalCloseOutcomeUnknown)
@@ -720,10 +589,7 @@ fn stale_commit_receipt_preserves_current_task_and_attempt(cx: &mut TestAppConte
     let (root, mut window, _, _runtime) = load_persistent_root(cx, &paths);
     add_project(&root, &mut window, PROJECT_A, "D:/work/a");
     new_terminal(&root, &mut window, PROJECT_A, GROUP_A, TERMINAL_A);
-    let accepted = root_update(&mut window, &root, |root, window, cx| {
-        root.close_terminal(terminal_id(TERMINAL_A), window, cx)
-    });
-    assert!(accepted.is_ok());
+    close_terminal(&root, &mut window, TERMINAL_A).unwrap();
     let current = root.read_with(cx, |root, _| {
         root.terminal_closes[&terminal_id(TERMINAL_A)]
             .coordinator
@@ -756,10 +622,7 @@ fn stale_commit_receipt_preserves_current_task_and_attempt(cx: &mut TestAppConte
         assert_eq!(root.panel_count(project_id(PROJECT_A), cx), 1);
     });
     window.run_until_parked();
-    root.read_with(cx, |root, cx| {
-        assert_eq!(root.panel_count(project_id(PROJECT_A), cx), 0);
-        assert!(root.terminal_closes.is_empty());
-    });
+    assert_terminal_closes_empty(&root, cx);
 }
 
 #[gpui::test]
@@ -767,10 +630,7 @@ fn stale_stop_receipt_preserves_current_task_and_attempt(cx: &mut TestAppContext
     let (root, mut window, _) = open_root(cx);
     add_project(&root, &mut window, PROJECT_A, "D:/work/a");
     new_terminal(&root, &mut window, PROJECT_A, GROUP_A, TERMINAL_A);
-    let accepted = root_update(&mut window, &root, |root, window, cx| {
-        root.close_terminal(terminal_id(TERMINAL_A), window, cx)
-    });
-    assert!(accepted.is_ok());
+    close_terminal(&root, &mut window, TERMINAL_A).unwrap();
     let current = root.read_with(cx, |root, _| {
         root.terminal_closes[&terminal_id(TERMINAL_A)]
             .coordinator
@@ -796,10 +656,7 @@ fn stale_stop_receipt_preserves_current_task_and_attempt(cx: &mut TestAppContext
         assert_eq!(root.panel_count(project_id(PROJECT_A), cx), 1);
     });
     window.run_until_parked();
-    root.read_with(cx, |root, cx| {
-        assert_eq!(root.panel_count(project_id(PROJECT_A), cx), 0);
-        assert!(root.terminal_closes.is_empty());
-    });
+    assert_terminal_closes_empty(&root, cx);
 }
 
 #[gpui::test]
@@ -809,19 +666,14 @@ fn global_close_rejects_local_terminal_close_without_stopping_pty(cx: &mut TestA
     let panel = new_terminal(&root, &mut window, PROJECT_A, GROUP_A, TERMINAL_A);
     root.update(cx, |root, _| root.close_in_progress = true);
 
-    let rejected = root_update(&mut window, &root, |root, window, cx| {
-        root.close_terminal(terminal_id(TERMINAL_A), window, cx)
-    });
+    let rejected = close_terminal(&root, &mut window, TERMINAL_A);
 
     assert!(matches!(rejected, Err(AppRootError::Closing)));
     root.read_with(cx, |root, cx| {
         assert_eq!(root.panel_count(project_id(PROJECT_A), cx), 1);
         assert!(root.terminal_closes.is_empty());
     });
-    assert!(matches!(
-        state.borrow().sessions[&panel.sequence()].try_recv(),
-        Err(TryRecvError::Empty)
-    ));
+    assert_session_empty(&state, panel);
 }
 
 #[gpui::test]
@@ -835,13 +687,8 @@ fn commit_inflight_rejects_another_local_close_before_any_side_effect(cx: &mut T
         (root.snapshot().clone(), root.snapshot_generation)
     });
 
-    let accepted = root_update(&mut window, &root, |root, window, cx| {
-        root.close_terminal(terminal_id(TERMINAL_A), window, cx)
-    });
-    assert!(accepted.is_ok());
-    let direct = root_update(&mut window, &root, |root, window, cx| {
-        root.close_terminal(terminal_id(TERMINAL_B), window, cx)
-    });
+    close_terminal(&root, &mut window, TERMINAL_A).unwrap();
+    let direct = close_terminal(&root, &mut window, TERMINAL_B);
     assert!(matches!(
         direct,
         Err(AppRootError::ProjectSnapshotCommitInFlight)
@@ -872,9 +719,7 @@ fn commit_inflight_rejects_another_local_close_before_any_side_effect(cx: &mut T
     flush_when_ready(&runtime.client());
     let raw = rusqlite::Connection::open(paths.workspace_db_path()).unwrap();
     assert_eq!(
-        raw.query_row("SELECT COUNT(*) FROM close_intents", [], |row| row
-            .get::<_, i64>(0))
-            .unwrap(),
+        close_intent_count(&raw),
         1,
         "被拒绝的并发关闭不得发出第二个写请求"
     );
@@ -893,10 +738,7 @@ fn drop_with_unknown_commit_does_not_restore_closed_terminal(cx: &mut TestAppCon
     new_terminal(&root, &mut window, PROJECT_A, GROUP_A, TERMINAL_A);
     split_terminal(&root, &mut window);
     flush_when_ready(&runtime.client());
-    let accepted = root_update(&mut window, &root, |root, window, cx| {
-        root.close_terminal(terminal_id(TERMINAL_A), window, cx)
-    });
-    assert!(accepted.is_ok());
+    close_terminal(&root, &mut window, TERMINAL_A).unwrap();
     let (close_id, attempt) = root.read_with(cx, |root, _| {
         let close = &root.terminal_closes[&terminal_id(TERMINAL_A)];
         (
@@ -906,10 +748,7 @@ fn drop_with_unknown_commit_does_not_restore_closed_terminal(cx: &mut TestAppCon
     });
     let committed = wait_for_close_status(&paths, &close_id, CloseCommitStatus::StateCommitted);
     assert_eq!(committed.commit_status, CloseCommitStatus::StateCommitted);
-    let committed_snapshot = WorkspaceDatabase::open(&paths)
-        .unwrap()
-        .load_project_snapshot()
-        .unwrap();
+    let committed_snapshot = stored_snapshot(&paths);
     assert!(
         committed_snapshot
             .terminal(terminal_id(TERMINAL_A))
@@ -947,20 +786,16 @@ fn drop_with_unknown_commit_does_not_restore_closed_terminal(cx: &mut TestAppCon
             "延期快照必须包含待关闭终端，才能检验 Drop 屏障"
         );
         assert_eq!(
-            root.terminal_closes[&terminal_id(TERMINAL_A)]
-                .coordinator
-                .phase(),
+            terminal_close_phase(root, TERMINAL_A),
             ClosePhase::Failed(CloseStage::CommitState)
         );
     });
     let weak = root.downgrade();
-    let fault = rusqlite::Connection::open(paths.workspace_db_path()).unwrap();
-    fault
-        .execute_batch(
-            "CREATE TRIGGER reject_drop_project_write BEFORE INSERT ON projects \
+    let fault = workspace_sql(
+        paths.workspace_db_path(),
+        "CREATE TRIGGER reject_drop_project_write BEFORE INSERT ON projects \
              BEGIN SELECT RAISE(ABORT, 'injected drop write'); END;",
-        )
-        .unwrap();
+    );
     window.update(|window, _| window.remove_window());
     drop(root);
     cx.run_until_parked();
@@ -975,10 +810,7 @@ fn drop_with_unknown_commit_does_not_restore_closed_terminal(cx: &mut TestAppCon
         .execute_batch("DROP TRIGGER reject_drop_project_write")
         .unwrap();
 
-    let after_drop = WorkspaceDatabase::open(&paths)
-        .unwrap()
-        .load_project_snapshot()
-        .unwrap();
+    let after_drop = stored_snapshot(&paths);
     assert!(
         after_drop.terminal(terminal_id(TERMINAL_A)).is_none(),
         "未知提交结果下 Drop 不得用延期旧快照复活关闭终端"
@@ -1000,10 +832,7 @@ fn close_terminal_releases_instance_and_keeps_empty_project(cx: &mut TestAppCont
     let panel = new_terminal(&root, &mut window, PROJECT_A, GROUP_A, TERMINAL_A);
     let (_, _, weak) = panel_entity(&root, cx, PROJECT_A, TERMINAL_A);
 
-    let result = root_update(&mut window, &root, |root, window, cx| {
-        root.close_terminal(terminal_id(TERMINAL_A), window, cx)
-    });
-    assert!(result.is_ok(), "关闭终端失败: {result:?}");
+    close_terminal(&root, &mut window, TERMINAL_A).unwrap();
     window.run_until_parked();
 
     root.read_with(cx, |root, cx| {
@@ -1025,10 +854,7 @@ fn close_terminal_releases_instance_and_keeps_empty_project(cx: &mut TestAppCont
         );
         assert_eq!(root.panel_count(project_id(PROJECT_A), cx), 0);
     });
-    assert!(matches!(
-        state.borrow().sessions[&panel.sequence()].try_recv(),
-        Ok(Msg::Shutdown)
-    ));
+    assert_session_shutdown(&state, panel);
     assert!(weak.upgrade().is_none());
 }
 
@@ -1040,10 +866,7 @@ fn closing_last_panel_releases_actual_focus(cx: &mut TestAppContext) {
     let terminal = terminal_entity(&root, cx, PROJECT_A, TERMINAL_A);
     let terminal_focus = terminal.read_with(cx, |terminal, _| terminal.focus_handle.clone());
 
-    let result = root_update(&mut window, &root, |root, window, cx| {
-        root.close_terminal(terminal_id(TERMINAL_A), window, cx)
-    });
-    assert!(result.is_ok(), "关闭终端失败: {result:?}");
+    close_terminal(&root, &mut window, TERMINAL_A).unwrap();
     window.run_until_parked();
 
     window.update(|window, cx| {
@@ -1068,10 +891,7 @@ fn closing_remembered_panel_preserves_actual_project_focus(cx: &mut TestAppConte
     window.update(|window, cx| project_focus.focus(window, cx));
     window.run_until_parked();
 
-    let result = root_update(&mut window, &root, |root, window, cx| {
-        root.close_terminal(terminal_id(TERMINAL_B), window, cx)
-    });
-    assert!(result.is_ok(), "关闭终端失败: {result:?}");
+    close_terminal(&root, &mut window, TERMINAL_B).unwrap();
     window.run_until_parked();
 
     window.update(|window, _| {
@@ -1118,10 +938,7 @@ fn close_focused_terminal_closes_split_panel_and_updates_focus(cx: &mut TestAppC
             .layout();
         assert_eq!(layout.group_ids().len(), 1);
     });
-    assert!(matches!(
-        state.borrow().sessions[&split.sequence()].try_recv(),
-        Ok(Msg::Shutdown)
-    ));
+    assert_session_shutdown(&state, split);
     assert_eq!(state.borrow().attempts, 2);
 }
 
@@ -1195,10 +1012,7 @@ fn focused_close_uses_actual_focus_instead_of_stale_projection(cx: &mut TestAppC
         ),
         "不得误关投影中的 A"
     );
-    assert!(matches!(
-        state.borrow().sessions[&second_panel.sequence()].try_recv(),
-        Ok(Msg::Shutdown)
-    ));
+    assert_session_shutdown(&state, second_panel);
 }
 
 fn assert_epoch_rejection_has_no_side_effects(cx: &mut TestAppContext, focused: bool) {
@@ -1225,10 +1039,7 @@ fn assert_epoch_rejection_has_no_side_effects(cx: &mut TestAppContext, focused: 
     });
     writer.flush().unwrap();
     let before_snapshot = root.read_with(cx, |root, _| root.snapshot().clone());
-    let before_disk = WorkspaceDatabase::open(&paths)
-        .unwrap()
-        .load_project_snapshot()
-        .unwrap();
+    let before_disk = stored_snapshot(&paths);
     assert_eq!(before_snapshot, before_disk);
     let (before_generation, before_pending) = root.read_with(cx, |root, _| {
         (
@@ -1266,27 +1077,16 @@ fn assert_epoch_rejection_has_no_side_effects(cx: &mut TestAppContext, focused: 
         }
     });
     for panel in [first_panel, second_panel] {
-        assert!(matches!(
-            state.borrow().sessions[&panel.sequence()].try_recv(),
-            Err(TryRecvError::Empty)
-        ));
+        assert_session_empty(&state, panel);
     }
     writer.flush().unwrap();
     assert_eq!(
-        WorkspaceDatabase::open(&paths)
-            .unwrap()
-            .load_project_snapshot()
-            .unwrap(),
+        stored_snapshot(&paths),
         before_disk,
         "世代拒绝不得产生普通快照写"
     );
     let raw = rusqlite::Connection::open(paths.workspace_db_path()).unwrap();
-    assert_eq!(
-        raw.query_row("SELECT COUNT(*) FROM close_intents", [], |row| row
-            .get::<_, i64>(0))
-            .unwrap(),
-        0
-    );
+    assert_eq!(close_intent_count(&raw), 0);
 }
 
 #[gpui::test]
@@ -1332,10 +1132,7 @@ fn assert_recovery_failure_rejects_close_without_side_effects(
     add_project(&root, &mut window, PROJECT_C, "D:/work/explicit");
     let panel = new_terminal(&root, &mut window, PROJECT_C, GROUP_C, TERMINAL_C);
     flush_when_ready(&runtime.client());
-    let before_disk = WorkspaceDatabase::open(&paths)
-        .unwrap()
-        .load_project_snapshot()
-        .unwrap();
+    let before_disk = stored_snapshot(&paths);
     assert_eq!(before_disk, original);
     let (before_snapshot, before_generation, before_pending, before_focused_panel) = root
         .read_with(cx, |root, cx| {
@@ -1385,25 +1182,14 @@ fn assert_recovery_failure_rejects_close_without_side_effects(
         assert!(terminal_has_live_worker_in(root, cx, PROJECT_C, TERMINAL_C));
     });
     window.update(|window, cx| assert_eq!(window.focused(cx), before_actual_focus));
-    assert!(matches!(
-        state.borrow().sessions[&panel.sequence()].try_recv(),
-        Err(TryRecvError::Empty)
-    ));
+    assert_session_empty(&state, panel);
     flush_when_ready(&runtime.client());
     assert_eq!(
-        WorkspaceDatabase::open(&paths)
-            .unwrap()
-            .load_project_snapshot()
-            .unwrap(),
+        stored_snapshot(&paths),
         before_disk,
         "恢复屏障必须同时阻止普通写与局部关闭组合提交"
     );
-    assert_eq!(
-        raw.query_row("SELECT COUNT(*) FROM close_intents", [], |row| row
-            .get::<_, i64>(0))
-            .unwrap(),
-        0
-    );
+    assert_eq!(close_intent_count(&raw), 0);
     runtime.shutdown(SingleInstanceCleanup::Succeeded).unwrap();
 }
 
@@ -1438,15 +1224,12 @@ fn close_active_command(
 }
 
 fn reject_completed_transition(paths: &AppPaths) -> rusqlite::Connection {
-    let fault = rusqlite::Connection::open(paths.workspace_db_path()).unwrap();
-    fault
-        .execute_batch(
-            "CREATE TRIGGER reject_close_completed BEFORE UPDATE OF commit_status ON close_intents \
+    workspace_sql(
+        paths.workspace_db_path(),
+        "CREATE TRIGGER reject_close_completed BEFORE UPDATE OF commit_status ON close_intents \
              WHEN NEW.commit_status = 'completed' \
              BEGIN SELECT RAISE(ABORT, 'injected completion failure'); END;",
-        )
-        .unwrap();
-    fault
+    )
 }
 
 #[gpui::test]
@@ -1468,9 +1251,7 @@ fn close_active_command_retries_detached_failure_instead_of_focused_peer(cx: &mu
     window.run_until_parked();
     root.read_with(cx, |root, _| {
         assert_eq!(
-            root.terminal_closes[&terminal_id(TERMINAL_A)]
-                .coordinator
-                .phase(),
+            terminal_close_phase(root, TERMINAL_A),
             ClosePhase::Failed(CloseStage::Cleanup)
         );
     });
@@ -1506,32 +1287,21 @@ fn close_active_command_retries_detached_failure_instead_of_focused_peer(cx: &mu
         assert_eq!(root.panel_count(project_id(PROJECT_A), cx), 1);
         assert!(root.snapshot().terminal(terminal_id(TERMINAL_B)).is_some());
     });
-    assert!(matches!(
-        state.borrow().sessions[&first_panel.sequence()].try_recv(),
-        Ok(Msg::Shutdown)
-    ));
-    assert!(matches!(
-        state.borrow().sessions[&second_panel.sequence()].try_recv(),
-        Err(TryRecvError::Empty)
-    ));
+    assert_session_shutdown(&state, first_panel);
+    assert_session_empty(&state, second_panel);
 }
 
 #[gpui::test]
 fn close_active_command_retries_last_detached_failure_without_focus(cx: &mut TestAppContext) {
     let (_temp, paths) = temp_paths();
-    let (root, mut window, state, runtime) = load_persistent_root(cx, &paths);
-    add_project(&root, &mut window, PROJECT_A, "D:/work/a");
-    let panel = new_terminal(&root, &mut window, PROJECT_A, GROUP_A, TERMINAL_A);
-    flush_when_ready(&runtime.client());
+    let (root, mut window, state, _runtime, panel) = open_local_close_root(cx, &paths);
     let fault = reject_completed_transition(&paths);
 
     close_active_command(&root, &mut window).unwrap();
     window.run_until_parked();
     root.read_with(cx, |root, cx| {
         assert_eq!(
-            root.terminal_closes[&terminal_id(TERMINAL_A)]
-                .coordinator
-                .phase(),
+            terminal_close_phase(root, TERMINAL_A),
             ClosePhase::Failed(CloseStage::Cleanup)
         );
         assert_eq!(root.focused_panel(project_id(PROJECT_A), cx), None);
@@ -1552,10 +1322,7 @@ fn close_active_command_retries_last_detached_failure_without_focus(cx: &mut Tes
             Some(project_id(PROJECT_A))
         );
     });
-    assert!(matches!(
-        state.borrow().sessions[&panel.sequence()].try_recv(),
-        Ok(Msg::Shutdown)
-    ));
+    assert_session_shutdown(&state, panel);
 }
 
 #[gpui::test]
@@ -1570,16 +1337,13 @@ fn close_active_command_retries_multiple_failures_in_initiation_order(cx: &mut T
     let fault = reject_completed_transition(&paths);
 
     for id in [TERMINAL_B, TERMINAL_A] {
-        let accepted = root_update(&mut window, &root, |root, window, cx| {
-            root.close_terminal(terminal_id(id), window, cx)
-        });
-        assert!(accepted.is_ok());
+        close_terminal(&root, &mut window, id).unwrap();
         window.run_until_parked();
     }
     root.read_with(cx, |root, _| {
         for id in [TERMINAL_A, TERMINAL_B] {
             assert_eq!(
-                root.terminal_closes[&terminal_id(id)].coordinator.phase(),
+                terminal_close_phase(root, id),
                 ClosePhase::Failed(CloseStage::Cleanup)
             );
         }
@@ -1608,18 +1372,9 @@ fn close_active_command_retries_multiple_failures_in_initiation_order(cx: &mut T
         assert_eq!(root.panel_count(project_id(PROJECT_A), cx), 1);
         assert!(root.snapshot().terminal(terminal_id(TERMINAL_C)).is_some());
     });
-    assert!(matches!(
-        state.borrow().sessions[&first_panel.sequence()].try_recv(),
-        Ok(Msg::Shutdown)
-    ));
-    assert!(matches!(
-        state.borrow().sessions[&second_panel.sequence()].try_recv(),
-        Ok(Msg::Shutdown)
-    ));
-    assert!(matches!(
-        state.borrow().sessions[&third_panel.sequence()].try_recv(),
-        Err(TryRecvError::Empty)
-    ));
+    assert_session_shutdown(&state, first_panel);
+    assert_session_shutdown(&state, second_panel);
+    assert_session_empty(&state, third_panel);
 
     let new_close = close_active_command(&root, &mut window).unwrap();
     assert_eq!(

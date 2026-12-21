@@ -42,8 +42,7 @@ fn update_available_opens_prompt_and_skip_suppresses_version(cx: &mut TestAppCon
     assert!(window.debug_bounds("update-prompt").is_none());
     // 状态写盘在后台；等待任务完成后再断言抑制生效。
     for _ in 0..4 {
-        window.run_until_parked();
-        cx.run_until_parked();
+        park_both(&mut window, cx);
     }
     assert!(
         !crate::update_check::should_prompt("9.9.9"),
@@ -325,8 +324,7 @@ fn update_prompt_queues_while_modal_is_active_and_marks_only_after_opening(
         "模态释放后必须打开排队提示"
     );
     for _ in 0..4 {
-        window.run_until_parked();
-        cx.run_until_parked();
+        park_both(&mut window, cx);
     }
     assert!(
         !crate::update_check::should_prompt(&version),

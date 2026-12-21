@@ -33,7 +33,6 @@ fn unknown_encoding_prompts_for_explicit_reopen(cx: &mut TestAppContext) {
         root.resolve_encoding_prompt(slterm_document::DocumentEncoding::Gbk, window, cx)
             .unwrap();
     });
-    window.run_until_parked();
     draw_frame(&mut window);
 
     assert!(root.read_with(cx, |root, _| root.encoding_prompt.is_none()));
@@ -177,7 +176,6 @@ fn explorer_interactive_open_prompts_for_unknown_encoding(cx: &mut TestAppContex
     let (root, mut window, _) = open_root(cx);
     add_project(&root, &mut window, PROJECT_A, &project);
     window.simulate_keystrokes("ctrl-shift-e");
-    window.run_until_parked();
     draw_frame(&mut window);
     let explorer = root.read_with(cx, |root, _| {
         root.side_views
@@ -188,7 +186,6 @@ fn explorer_interactive_open_prompts_for_unknown_encoding(cx: &mut TestAppContex
     entity_update(&mut window, &explorer, |view, window, cx| view.explorer_activate_at(&file, window, cx));
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
     loop {
-        window.run_until_parked();
         draw_frame(&mut window);
         if root.read_with(cx, |root, _| root.encoding_prompt.is_some()) {
             break;
@@ -208,7 +205,6 @@ fn explorer_interactive_open_prompts_for_unknown_encoding(cx: &mut TestAppContex
         root.resolve_encoding_prompt(slterm_document::DocumentEncoding::Gbk, window, cx)
             .unwrap();
     });
-    window.run_until_parked();
     draw_frame(&mut window);
     assert_eq!(
         root.read_with(cx, |root, cx| root.panel_count(project_id(PROJECT_A), cx)),
@@ -234,7 +230,6 @@ fn agent_files_interactive_open_prompts_for_unknown_encoding(cx: &mut TestAppCon
     });
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
     loop {
-        window.run_until_parked();
         draw_frame(&mut window);
         if root.read_with(cx, |root, _| root.encoding_prompt.is_some()) {
             break;
@@ -254,7 +249,6 @@ fn agent_files_interactive_open_prompts_for_unknown_encoding(cx: &mut TestAppCon
         root.resolve_encoding_prompt(slterm_document::DocumentEncoding::Gbk, window, cx)
             .unwrap();
     });
-    window.run_until_parked();
     draw_frame(&mut window);
     assert_eq!(
         root.read_with(cx, |root, cx| root.panel_count(project_id(PROJECT_A), cx)),
@@ -297,7 +291,6 @@ fn handover_open_does_not_prompt_for_unknown_encoding(cx: &mut TestAppContext) {
     });
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
     loop {
-        window.run_until_parked();
         draw_frame(&mut window);
         if *settled.lock().unwrap() {
             break;

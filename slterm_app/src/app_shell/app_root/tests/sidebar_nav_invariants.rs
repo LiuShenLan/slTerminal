@@ -29,8 +29,7 @@ fn wait_history_row(
 ) -> usize {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
     loop {
-        window.run_until_parked();
-        cx.run_until_parked();
+        park_both(window, cx);
         draw_frame(window);
         if let Some(index) = root.read_with(cx, |root, _| {
             root.agent_history.iter().position(|row| row.title == title)
@@ -53,8 +52,7 @@ fn wait_terminals(
 ) {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
     loop {
-        window.run_until_parked();
-        cx.run_until_parked();
+        park_both(window, cx);
         draw_frame(window);
         if root.read_with(cx, |root, _| root.snapshot().terminals().count()) >= expected {
             return;
@@ -77,8 +75,7 @@ fn restore_row_by_enter(window: &mut VisualTestContext, index: usize) {
 
 fn poll_notices(root: &Entity<AppRoot>, window: &mut VisualTestContext, cx: &TestAppContext) {
     for _ in 0..4 {
-        window.run_until_parked();
-        cx.run_until_parked();
+        park_both(window, cx);
         window.update(|_, app| {
             root.update(app, |root, cx| root.poll_in_app_notices(cx));
         });
@@ -429,8 +426,7 @@ fn nav_rename_draft_and_focus_registration_share_lifecycle(cx: &mut TestAppConte
     window.update(|_, cx| {
         view.update(cx, |view, cx| view.nav_set_filter("Alpha".to_owned(), cx));
     });
-    window.run_until_parked();
-    cx.run_until_parked();
+    park_both(&mut window, cx);
     assert!(
         view.read_with(cx, |view, _| view.nav_rename_input().is_none()),
         "过滤隐藏草稿后重命名必须取消"
@@ -453,8 +449,7 @@ fn nav_rename_draft_and_focus_registration_share_lifecycle(cx: &mut TestAppConte
     window.update(|_, cx| {
         view.update(cx, |view, cx| view.nav_set_projects(Vec::new(), cx));
     });
-    window.run_until_parked();
-    cx.run_until_parked();
+    park_both(&mut window, cx);
     assert!(
         view.read_with(cx, |view, _| view.nav_rename_input().is_none()),
         "项目刷新移除重命名目标必须取消草稿"

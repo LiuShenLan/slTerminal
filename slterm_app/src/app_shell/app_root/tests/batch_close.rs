@@ -6,6 +6,67 @@ use super::*;
 use crate::persistence::close::CloseCommitStatus;
 use slterm_workspace::{CloseDecision, ClosePhase, CloseStage, CloseTarget};
 
+fn close_all(
+    root: &Entity<AppRoot>,
+    window: &mut VisualTestContext,
+) -> Result<CommandOutcome, AppRootError> {
+    execute_batch(root, window, CommandId::CloseAllViews, group_id(GROUP_A))
+}
+
+fn close_all_in(
+    root: &Entity<AppRoot>,
+    window: &mut VisualTestContext,
+    group: &str,
+) -> Result<CommandOutcome, AppRootError> {
+    execute_batch(root, window, CommandId::CloseAllViews, group_id(group))
+}
+
+fn close_other(
+    root: &Entity<AppRoot>,
+    window: &mut VisualTestContext,
+) -> Result<CommandOutcome, AppRootError> {
+    execute_batch(root, window, CommandId::CloseOtherViews, group_id(GROUP_A))
+}
+
+fn close_all_deciding(
+    root: &Entity<AppRoot>,
+    window: &mut VisualTestContext,
+    document: slterm_document::DocumentId,
+    decision: CloseDecision,
+) -> Result<CommandOutcome, AppRootError> {
+    close_all_with_decisions(root, window, BTreeMap::from([(document, decision)]))
+}
+
+fn close_all_in_deciding(
+    root: &Entity<AppRoot>,
+    window: &mut VisualTestContext,
+    group: &str,
+    document: slterm_document::DocumentId,
+    decision: CloseDecision,
+) -> Result<CommandOutcome, AppRootError> {
+    execute_batch_with_decisions(
+        root,
+        window,
+        CommandId::CloseAllViews,
+        group_id(group),
+        BTreeMap::from([(document, decision)]),
+    )
+}
+
+fn close_all_with_decisions(
+    root: &Entity<AppRoot>,
+    window: &mut VisualTestContext,
+    decisions: BTreeMap<slterm_document::DocumentId, CloseDecision>,
+) -> Result<CommandOutcome, AppRootError> {
+    execute_batch_with_decisions(
+        root,
+        window,
+        CommandId::CloseAllViews,
+        group_id(GROUP_A),
+        decisions,
+    )
+}
+
 fn execute_batch(
     root: &Entity<AppRoot>,
     window: &mut VisualTestContext,
@@ -143,13 +204,7 @@ fn integration_batch_close(cx: &mut TestAppContext) {
     let kept_focus = window.update(|window, cx| window.focused(cx));
 
     assert!(matches!(
-        execute_batch(
-            &root,
-            &mut window,
-            CommandId::CloseOtherViews,
-            group_id(GROUP_A),
-        )
-        .unwrap(),
+        close_other(&root, &mut window).unwrap(),
         CommandOutcome::Completed
     ));
     window.run_until_parked();
@@ -194,28 +249,13 @@ fn integration_batch_close(cx: &mut TestAppContext) {
     assert_eq!(first_entity.0, first);
     assert_eq!(kept_entity.0, kept);
     assert_eq!(neighbor_entity.0, neighbor);
-    assert!(matches!(
-        state.borrow().sessions[&first.sequence()].try_recv(),
-        Ok(Msg::Shutdown)
-    ));
-    assert!(matches!(
-        state.borrow().sessions[&kept.sequence()].try_recv(),
-        Err(TryRecvError::Empty)
-    ));
-    assert!(matches!(
-        state.borrow().sessions[&neighbor.sequence()].try_recv(),
-        Err(TryRecvError::Empty)
-    ));
+    assert_session_shutdown(&state, first);
+    assert_session_empty(&state, kept);
+    assert_session_empty(&state, neighbor);
     assert_eq!(window.update(|window, cx| window.focused(cx)), kept_focus);
 
     assert!(matches!(
-        execute_batch(
-            &root,
-            &mut window,
-            CommandId::CloseAllViews,
-            group_id(GROUP_A),
-        )
-        .unwrap(),
+        close_all(&root, &mut window).unwrap(),
         CommandOutcome::Completed
     ));
     window.run_until_parked();
@@ -236,19 +276,10 @@ fn integration_batch_close(cx: &mut TestAppContext) {
         root.read_with(cx, |root, cx| root.panel_count(project_id(PROJECT_A), cx)),
         1
     );
-    assert!(matches!(
-        state.borrow().sessions[&kept.sequence()].try_recv(),
-        Ok(Msg::Shutdown)
-    ));
-    assert!(matches!(
-        state.borrow().sessions[&neighbor.sequence()].try_recv(),
-        Err(TryRecvError::Empty)
-    ));
+    assert_session_shutdown(&state, kept);
+    assert_session_empty(&state, neighbor);
     assert_eq!(root.read_with(cx, |root, _| root.terminal_closes.len()), 0);
-    assert_eq!(
-        root.read_with(cx, |root, _| root.terminal_close_batches.len()),
-        0
-    );
+    assert_eq!(close_batch_count(&root, cx), 0);
     assert_eq!(state.borrow().attempts, 3);
 }
 
@@ -268,14 +299,7 @@ fn save_close_rechecks_revision_after_background_writes(cx: &mut TestAppContext)
         (document, editor)
     });
     insert_editor_text(&editor, &mut window, "saved");
-    execute_batch_with_decisions(
-        &root,
-        &mut window,
-        CommandId::CloseAllViews,
-        group_id(GROUP_A),
-        BTreeMap::from([(document, CloseDecision::Save)]),
-    )
-    .unwrap();
+    close_all_deciding(&root, &mut window, document, CloseDecision::Save).unwrap();
     insert_editor_text(&editor, &mut window, "late ");
     window.run_until_parked();
 
@@ -304,24 +328,14 @@ fn save_close_rechecks_revision_after_background_writes(cx: &mut TestAppContext)
         ClosePhase::Failed(CloseStage::Save)
     );
 
-    execute_batch_with_decisions(
-        &root,
-        &mut window,
-        CommandId::CloseAllViews,
-        group_id(GROUP_A),
-        BTreeMap::from([(document, CloseDecision::Save)]),
-    )
-    .unwrap();
+    close_all_deciding(&root, &mut window, document, CloseDecision::Save).unwrap();
     window.run_until_parked();
     assert_eq!(
         std::fs::read_to_string(file_path.as_path()).unwrap(),
         "savedlate old"
     );
     assert!(root.read_with(cx, |root, _| root.documents.is_empty()));
-    assert_eq!(
-        root.read_with(cx, |root, _| root.terminal_close_batches.len()),
-        0
-    );
+    assert_eq!(close_batch_count(&root, cx), 0);
 }
 
 #[gpui::test]
@@ -340,14 +354,7 @@ fn save_close_rechecks_a_clean_sibling_edited_during_background_writes(cx: &mut 
     let (sibling, sibling_editor) = open_editor(&root, &mut window, cx, sibling_path.clone());
     insert_editor_text(&saved_editor, &mut window, "saved");
 
-    execute_batch_with_decisions(
-        &root,
-        &mut window,
-        CommandId::CloseAllViews,
-        group_id(GROUP_A),
-        BTreeMap::from([(saved, CloseDecision::Save)]),
-    )
-    .unwrap();
+    close_all_deciding(&root, &mut window, saved, CloseDecision::Save).unwrap();
     insert_editor_text(&sibling_editor, &mut window, "late ");
     window.run_until_parked();
 
@@ -396,14 +403,7 @@ fn discard_close_waits_for_inflight_save_before_detaching_document(cx: &mut Test
         root.update(cx, |root, cx| root.save_document(document, cx));
     });
 
-    execute_batch_with_decisions(
-        &root,
-        &mut window,
-        CommandId::CloseAllViews,
-        group_id(GROUP_A),
-        BTreeMap::from([(document, CloseDecision::Discard)]),
-    )
-    .unwrap();
+    close_all_deciding(&root, &mut window, document, CloseDecision::Discard).unwrap();
     assert!(root.read_with(cx, |root, _| root.documents.session(document).is_some()));
     window.run_until_parked();
 
@@ -412,10 +412,7 @@ fn discard_close_waits_for_inflight_save_before_detaching_document(cx: &mut Test
         "savedold"
     );
     assert!(root.read_with(cx, |root, _| root.documents.is_empty()));
-    assert_eq!(
-        root.read_with(cx, |root, _| root.terminal_close_batches.len()),
-        0
-    );
+    assert_eq!(close_batch_count(&root, cx), 0);
 }
 
 #[gpui::test]
@@ -437,14 +434,7 @@ fn discard_close_rechecks_late_edits_and_recollects_on_retry(cx: &mut TestAppCon
         insert_editor_text_in_window(&editor, window, cx, "saved");
         root.update(cx, |root, cx| root.save_document(document, cx));
     });
-    execute_batch_with_decisions(
-        &root,
-        &mut window,
-        CommandId::CloseAllViews,
-        group_id(GROUP_A),
-        BTreeMap::from([(document, CloseDecision::Discard)]),
-    )
-    .unwrap();
+    close_all_deciding(&root, &mut window, document, CloseDecision::Discard).unwrap();
     insert_editor_text(&editor, &mut window, "late ");
     window.run_until_parked();
 
@@ -466,14 +456,7 @@ fn discard_close_rechecks_late_edits_and_recollects_on_retry(cx: &mut TestAppCon
                 close.coordinator.phase() == ClosePhase::Failed(CloseStage::CommitState)
             })
     }));
-    execute_batch_with_decisions(
-        &root,
-        &mut window,
-        CommandId::CloseAllViews,
-        group_id(GROUP_A),
-        BTreeMap::from([(document, CloseDecision::Discard)]),
-    )
-    .unwrap();
+    close_all_deciding(&root, &mut window, document, CloseDecision::Discard).unwrap();
     window.run_until_parked();
     assert!(root.read_with(cx, |root, _| root.documents.is_empty()));
 }
@@ -499,14 +482,7 @@ fn recollect_requires_a_decision_for_newly_dirty_document_and_persists_new_inten
         root.update(cx, |root, cx| root.save_document(discarded, cx));
     });
 
-    execute_batch_with_decisions(
-        &root,
-        &mut window,
-        CommandId::CloseAllViews,
-        group_id(GROUP_A),
-        BTreeMap::from([(discarded, CloseDecision::Discard)]),
-    )
-    .unwrap();
+    close_all_deciding(&root, &mut window, discarded, CloseDecision::Discard).unwrap();
     insert_editor_text(&clean_editor, &mut window, "late ");
     window.run_until_parked();
     let previous_fingerprint = root.read_with(cx, |root, _| {
@@ -519,27 +495,14 @@ fn recollect_requires_a_decision_for_newly_dirty_document_and_persists_new_inten
     });
 
     // 原干净 Document 已变脏，重试必须打开决定面取得新的内容决定。
-    execute_batch(
-        &root,
-        &mut window,
-        CommandId::CloseAllViews,
-        group_id(GROUP_A),
-    )
-    .unwrap();
+    close_all(&root, &mut window).unwrap();
     assert!(root.read_with(cx, |root, _| root.close_decision.is_some()));
     assert!(root.read_with(cx, |root, _| root.documents.session(clean).is_some()));
     root_update(&mut window, &root, |root, window, cx| {
         root.cancel_close_decision(window, cx).unwrap()
     });
 
-    execute_batch_with_decisions(
-        &root,
-        &mut window,
-        CommandId::CloseAllViews,
-        group_id(GROUP_A),
-        BTreeMap::from([(clean, CloseDecision::Save)]),
-    )
-    .unwrap();
+    close_all_deciding(&root, &mut window, clean, CloseDecision::Save).unwrap();
     root.read_with(cx, |root, _| {
         let close = root.terminal_close_batches.values().next().unwrap();
         let persisted = close.persisted.as_ref().unwrap();
@@ -570,20 +533,9 @@ fn recollect_requires_a_decision_for_newly_dirty_document_and_persists_new_inten
         "late clean"
     );
     assert!(root.read_with(cx, |root, _| root.documents.is_empty()));
-    assert_eq!(
-        root.read_with(cx, |root, _| root.terminal_close_batches.len()),
-        0
-    );
+    assert_eq!(close_batch_count(&root, cx), 0);
     let database = rusqlite::Connection::open(paths.workspace_db_path()).unwrap();
-    assert_eq!(
-        database
-            .query_row("SELECT commit_status FROM close_intents", [], |row| row
-                .get::<_, String>(
-                0
-            ))
-            .unwrap(),
-        "completed"
-    );
+    assert_eq!(close_intent_status(&database), "completed");
     drop(database);
     runtime.shutdown(SingleInstanceCleanup::Succeeded).unwrap();
 }
@@ -618,14 +570,7 @@ fn pending_discard_resume_is_idempotent(cx: &mut TestAppContext) {
             0,
         )
         .unwrap();
-    execute_batch_with_decisions(
-        &root,
-        &mut window,
-        CommandId::CloseAllViews,
-        group_id(GROUP_A),
-        BTreeMap::from([(document, CloseDecision::Discard)]),
-    )
-    .unwrap();
+    close_all_deciding(&root, &mut window, document, CloseDecision::Discard).unwrap();
     root.update(cx, |root, cx| {
         root.documents.complete_save(receipt).unwrap();
         root.resume_blocked_batch_saves(cx);
@@ -638,10 +583,7 @@ fn pending_discard_resume_is_idempotent(cx: &mut TestAppContext) {
             .is_some_and(|close| !close.outcome_unknown)
     }));
     window.run_until_parked();
-    assert_eq!(
-        root.read_with(cx, |root, _| root.terminal_close_batches.len()),
-        0
-    );
+    assert_eq!(close_batch_count(&root, cx), 0);
 }
 
 #[gpui::test]
@@ -675,14 +617,7 @@ fn document_close_waits_for_and_follows_an_inflight_save(cx: &mut TestAppContext
         root.save_document(document, cx);
     });
 
-    execute_batch_with_decisions(
-        &root,
-        &mut window,
-        CommandId::CloseAllViews,
-        group_id(GROUP_A),
-        BTreeMap::from([(document, CloseDecision::Save)]),
-    )
-    .unwrap();
+    close_all_deciding(&root, &mut window, document, CloseDecision::Save).unwrap();
     assert!(root.read_with(cx, |root, _| {
         root.terminal_close_batches
             .values()
@@ -698,15 +633,9 @@ fn document_close_waits_for_and_follows_an_inflight_save(cx: &mut TestAppContext
         std::fs::read_to_string(file_path.as_path()).unwrap(),
         "saved"
     );
-    assert_eq!(
-        root.read_with(cx, |root, _| root.terminal_close_batches.len()),
-        0
-    );
+    assert_eq!(close_batch_count(&root, cx), 0);
     assert!(root.read_with(cx, |root, _| root.documents.is_empty()));
-    assert!(matches!(
-        state.borrow().sessions[&terminal.sequence()].try_recv(),
-        Ok(Msg::Shutdown)
-    ));
+    assert_session_shutdown(&state, terminal);
 }
 
 #[gpui::test]
@@ -754,14 +683,7 @@ fn document_batch_save_waits_for_relocation_and_resumes_at_completion(cx: &mut T
             .insert(document, target_path.clone());
     });
 
-    execute_batch_with_decisions(
-        &root,
-        &mut window,
-        CommandId::CloseAllViews,
-        group_id(GROUP_A),
-        BTreeMap::from([(document, CloseDecision::Save)]),
-    )
-    .unwrap();
+    close_all_deciding(&root, &mut window, document, CloseDecision::Save).unwrap();
     assert!(root.read_with(cx, |root, _| {
         !root.documents.session(document).unwrap().is_saving()
             && root
@@ -835,14 +757,7 @@ fn document_batch_save_rechecks_relocation_arriving_during_write(cx: &mut TestAp
             )
             .unwrap();
     });
-    execute_batch_with_decisions(
-        &root,
-        &mut window,
-        CommandId::CloseAllViews,
-        group_id(GROUP_A),
-        BTreeMap::from([(document, CloseDecision::Save)]),
-    )
-    .unwrap();
+    close_all_deciding(&root, &mut window, document, CloseDecision::Save).unwrap();
     let target_path = CanonicalPath::new(&target).unwrap();
     root.update(cx, |root, _| {
         assert!(root.documents.session(document).unwrap().is_saving());
@@ -935,14 +850,12 @@ fn pending_batch_close_recomputes_document_location_after_relocation(cx: &mut Te
     );
     activate_project(&root, &mut window, PROJECT_A);
     flush_when_ready(&runtime.client());
-    let fault = rusqlite::Connection::open(paths.workspace_db_path()).unwrap();
-    fault
-        .execute_batch(
-            "CREATE TRIGGER reject_batch_pty_stopped BEFORE UPDATE OF commit_status ON close_intents \
+    let fault = workspace_sql(
+        paths.workspace_db_path(),
+        "CREATE TRIGGER reject_batch_pty_stopped BEFORE UPDATE OF commit_status ON close_intents \
              WHEN NEW.commit_status = 'pty_stopped' \
              BEGIN SELECT RAISE(ABORT, 'injected batch pty failure'); END;",
-        )
-        .unwrap();
+    );
     let request = root.read_with(cx, |root, _| {
         root.documents
             .external_request(document, root.current_authorization_generation())
@@ -953,13 +866,7 @@ fn pending_batch_close_recomputes_document_location_after_relocation(cx: &mut Te
         root.pending_document_relocations
             .insert(document, target_path.clone());
     });
-    execute_batch(
-        &root,
-        &mut window,
-        CommandId::CloseAllViews,
-        group_id(GROUP_A),
-    )
-    .unwrap();
+    close_all(&root, &mut window).unwrap();
     assert!(root.read_with(cx, |root, _| {
         root.pending_batch_commits
             .contains(root.terminal_close_batches.keys().next().unwrap())
@@ -1085,14 +992,7 @@ fn document_batch_close_partial_save(cx: &mut TestAppContext) {
     let before = root.read_with(cx, |root, _| root.snapshot().clone());
     let decisions = ids.values().map(|id| (*id, CloseDecision::Save)).collect();
 
-    execute_batch_with_decisions(
-        &root,
-        &mut window,
-        CommandId::CloseAllViews,
-        group_id(GROUP_A),
-        decisions,
-    )
-    .unwrap();
+    close_all_with_decisions(&root, &mut window, decisions).unwrap();
     assert!(
         root.read_with(cx, |root, _| root.documents.session(ids["first"]).is_some()),
         "后台保存期间 Registry 必须仍可供前台对账"
@@ -1132,20 +1032,11 @@ fn document_batch_close_partial_save(cx: &mut TestAppContext) {
             ClosePhase::Failed(CloseStage::Save)
         );
     });
-    assert!(matches!(
-        state.borrow().sessions[&terminal.sequence()].try_recv(),
-        Err(TryRecvError::Empty)
-    ));
+    assert_session_empty(&state, terminal);
 
     // 冲突解除后重试同一 Save 意图，全部保存成功才停止终端并销毁面板。
     std::fs::write(second_path.as_path(), "second").unwrap();
-    execute_batch(
-        &root,
-        &mut window,
-        CommandId::CloseAllViews,
-        group_id(GROUP_A),
-    )
-    .unwrap();
+    close_all(&root, &mut window).unwrap();
     window.run_until_parked();
     assert_eq!(
         root.read_with(cx, |root, cx| root.panel_count(project_id(PROJECT_A), cx)),
@@ -1157,10 +1048,7 @@ fn document_batch_close_partial_save(cx: &mut TestAppContext) {
         std::fs::read_to_string(second_path.as_path()).unwrap(),
         "second local"
     );
-    assert!(matches!(
-        state.borrow().sessions[&terminal.sequence()].try_recv(),
-        Ok(Msg::Shutdown)
-    ));
+    assert_session_shutdown(&state, terminal);
 }
 
 #[gpui::test]
@@ -1210,13 +1098,7 @@ fn integration_last_reference_close(cx: &mut TestAppContext) {
     activate_project(&root, &mut window, PROJECT_A);
 
     // 集合外仍有引用，不需要也不允许内容决定；共享正文与既有面板不变。
-    execute_batch(
-        &root,
-        &mut window,
-        CommandId::CloseAllViews,
-        group_id(GROUP_A),
-    )
-    .unwrap();
+    close_all(&root, &mut window).unwrap();
     window.run_until_parked();
 
     assert!(root.read_with(cx, |root, _| root.documents.session(id).unwrap().is_dirty()));
@@ -1234,13 +1116,7 @@ fn integration_last_reference_close(cx: &mut TestAppContext) {
     activate_project(&root, &mut window, PROJECT_B);
     let before = root.read_with(cx, |root, _| root.snapshot().clone());
     // 最后引用且有脏正文：先打开决定面，不建立任何关闭意图。
-    execute_batch(
-        &root,
-        &mut window,
-        CommandId::CloseAllViews,
-        group_id(GROUP_B),
-    )
-    .unwrap();
+    close_all_in(&root, &mut window, GROUP_B).unwrap();
     assert!(root.read_with(cx, |root, _| root.close_decision.is_some()));
     assert_eq!(
         root.read_with(cx, |root, _| root.snapshot().clone()),
@@ -1261,14 +1137,7 @@ fn integration_last_reference_close(cx: &mut TestAppContext) {
         shared_panel
     );
     std::fs::write(file.as_path(), "external").unwrap();
-    execute_batch_with_decisions(
-        &root,
-        &mut window,
-        CommandId::CloseAllViews,
-        group_id(GROUP_B),
-        BTreeMap::from([(id, CloseDecision::Save)]),
-    )
-    .unwrap();
+    close_all_in_deciding(&root, &mut window, GROUP_B, id, CloseDecision::Save).unwrap();
     window.run_until_parked();
     assert_eq!(std::fs::read_to_string(file.as_path()).unwrap(), "external");
     assert_eq!(
@@ -1285,13 +1154,7 @@ fn integration_last_reference_close(cx: &mut TestAppContext) {
 
     // 纯 Document 批次同样必须能重试，不依赖任何终端成员。
     std::fs::write(file.as_path(), "disk").unwrap();
-    execute_batch(
-        &root,
-        &mut window,
-        CommandId::CloseAllViews,
-        group_id(GROUP_B),
-    )
-    .unwrap();
+    close_all_in(&root, &mut window, GROUP_B).unwrap();
     window.run_until_parked();
 
     assert!(root.read_with(cx, |root, _| root.documents.is_empty()));
@@ -1309,13 +1172,7 @@ fn incomplete_batch_stop_result_is_outcome_unknown_without_partial_facts(cx: &mu
     new_terminal(&root, &mut window, PROJECT_A, GROUP_A, TERMINAL_A);
     new_terminal(&root, &mut window, PROJECT_A, GROUP_A, TERMINAL_B);
     new_terminal(&root, &mut window, PROJECT_A, GROUP_A, TERMINAL_C);
-    execute_batch(
-        &root,
-        &mut window,
-        CommandId::CloseOtherViews,
-        group_id(GROUP_A),
-    )
-    .unwrap();
+    close_other(&root, &mut window).unwrap();
     let (batch_id, attempt, terminal_id) = root.read_with(cx, |root, _| {
         let (id, close) = root.terminal_close_batches.iter().next().unwrap();
         (
@@ -1341,12 +1198,7 @@ fn incomplete_batch_stop_result_is_outcome_unknown_without_partial_facts(cx: &mu
         );
     });
     assert!(matches!(
-        execute_batch(
-            &root,
-            &mut window,
-            CommandId::CloseAllViews,
-            group_id(GROUP_A),
-        ),
+        close_all(&root, &mut window),
         Err(AppRootError::TerminalCloseOutcomeUnknown)
     ));
 }
@@ -1360,13 +1212,7 @@ fn unknown_batch_stop_member_is_outcome_unknown_even_with_full_valid_prefix(
     new_terminal(&root, &mut window, PROJECT_A, GROUP_A, TERMINAL_A);
     new_terminal(&root, &mut window, PROJECT_A, GROUP_A, TERMINAL_B);
     new_terminal(&root, &mut window, PROJECT_A, GROUP_A, TERMINAL_C);
-    execute_batch(
-        &root,
-        &mut window,
-        CommandId::CloseOtherViews,
-        group_id(GROUP_A),
-    )
-    .unwrap();
+    close_other(&root, &mut window).unwrap();
     let (batch_id, attempt, result) = root.read_with(cx, |root, _| {
         let (id, close) = root.terminal_close_batches.iter().next().unwrap();
         let mut result = close
@@ -1402,13 +1248,7 @@ fn batch_join_panic_requires_explicit_retry_without_rejoin(cx: &mut TestAppConte
     new_terminal(&root, &mut window, PROJECT_A, GROUP_A, TERMINAL_A);
     new_terminal(&root, &mut window, PROJECT_A, GROUP_A, TERMINAL_B);
     new_terminal(&root, &mut window, PROJECT_A, GROUP_A, TERMINAL_C);
-    execute_batch(
-        &root,
-        &mut window,
-        CommandId::CloseOtherViews,
-        group_id(GROUP_A),
-    )
-    .unwrap();
+    close_other(&root, &mut window).unwrap();
     let (batch_id, attempt, result) = root.read_with(cx, |root, _| {
         let (id, close) = root.terminal_close_batches.iter().next().unwrap();
         let mut result = close
@@ -1439,13 +1279,7 @@ fn batch_join_panic_requires_explicit_retry_without_rejoin(cx: &mut TestAppConte
         );
     });
 
-    execute_batch(
-        &root,
-        &mut window,
-        CommandId::CloseAllViews,
-        group_id(GROUP_A),
-    )
-    .unwrap();
+    close_all(&root, &mut window).unwrap();
 
     assert!(root.read_with(cx, |root, _| root.terminal_close_batches.is_empty()));
     assert_eq!(group_views(&root, cx, group_id(GROUP_A)).len(), 1);
@@ -1459,23 +1293,15 @@ fn batch_commit_failure_preserves_every_panel_and_pty(cx: &mut TestAppContext) {
     let first = new_terminal(&root, &mut window, PROJECT_A, GROUP_A, TERMINAL_A);
     let second = new_terminal(&root, &mut window, PROJECT_A, GROUP_A, TERMINAL_B);
     flush_when_ready(&runtime.client());
-    let fault = rusqlite::Connection::open(paths.workspace_db_path()).unwrap();
-    fault
-        .execute_batch(
-            "CREATE TRIGGER reject_batch_close BEFORE INSERT ON close_intents \
+    let fault = workspace_sql(
+        paths.workspace_db_path(),
+        "CREATE TRIGGER reject_batch_close BEFORE INSERT ON close_intents \
              BEGIN SELECT RAISE(ABORT, 'injected batch close failure'); END;",
-        )
-        .unwrap();
+    );
     let before = root.read_with(cx, |root, _| root.snapshot().clone());
 
     assert!(matches!(
-        execute_batch(
-            &root,
-            &mut window,
-            CommandId::CloseAllViews,
-            group_id(GROUP_A),
-        )
-        .unwrap(),
+        close_all(&root, &mut window).unwrap(),
         CommandOutcome::Completed
     ));
     root.read_with(cx, |root, cx| {
@@ -1492,10 +1318,7 @@ fn batch_commit_failure_preserves_every_panel_and_pty(cx: &mut TestAppContext) {
         }
     });
     for panel in [first, second] {
-        assert!(matches!(
-            state.borrow().sessions[&panel.sequence()].try_recv(),
-            Err(TryRecvError::Empty)
-        ));
+        assert_session_empty(&state, panel);
     }
     window.run_until_parked();
 
@@ -1511,44 +1334,16 @@ fn batch_commit_failure_preserves_every_panel_and_pty(cx: &mut TestAppContext) {
     fault
         .execute_batch("DROP TRIGGER reject_batch_close")
         .unwrap();
-    assert_eq!(
-        WorkspaceDatabase::open(&paths)
-            .unwrap()
-            .load_project_snapshot()
-            .unwrap(),
-        before
-    );
-    assert_eq!(
-        fault
-            .query_row("SELECT COUNT(*) FROM close_intents", [], |row| row
-                .get::<_, i64>(0))
-            .unwrap(),
-        0
-    );
-    assert!(
-        execute_batch(
-            &root,
-            &mut window,
-            CommandId::CloseAllViews,
-            group_id(GROUP_A),
-        )
-        .is_ok()
-    );
+    assert_eq!(stored_snapshot(&paths), before);
+    assert_eq!(close_intent_count(&fault), 0);
+    assert!(close_all(&root, &mut window).is_ok());
     window.run_until_parked();
     flush_when_ready(&runtime.client());
     assert_eq!(
         root.read_with(cx, |root, cx| root.panel_count(project_id(PROJECT_A), cx)),
         0
     );
-    assert_eq!(
-        fault
-            .query_row("SELECT commit_status FROM close_intents", [], |row| row
-                .get::<_, String>(
-                0
-            ))
-            .unwrap(),
-        "completed"
-    );
+    assert_eq!(close_intent_status(&fault), "completed");
     runtime.shutdown(SingleInstanceCleanup::Succeeded).unwrap();
 }
 
@@ -1561,22 +1356,14 @@ fn batch_stop_failure_retries_original_batch_without_rejoin_or_new_target(cx: &m
     let second = new_terminal(&root, &mut window, PROJECT_A, GROUP_A, TERMINAL_B);
     let kept = new_terminal(&root, &mut window, PROJECT_A, GROUP_A, TERMINAL_C);
     flush_when_ready(&runtime.client());
-    let fault = rusqlite::Connection::open(paths.workspace_db_path()).unwrap();
-    fault
-        .execute_batch(
-            "CREATE TRIGGER reject_batch_pty_stopped BEFORE UPDATE OF commit_status ON close_intents \
+    let fault = workspace_sql(
+        paths.workspace_db_path(),
+        "CREATE TRIGGER reject_batch_pty_stopped BEFORE UPDATE OF commit_status ON close_intents \
              WHEN NEW.commit_status = 'pty_stopped' \
              BEGIN SELECT RAISE(ABORT, 'injected batch pty failure'); END;",
-        )
-        .unwrap();
+    );
 
-    execute_batch(
-        &root,
-        &mut window,
-        CommandId::CloseOtherViews,
-        group_id(GROUP_A),
-    )
-    .unwrap();
+    close_other(&root, &mut window).unwrap();
     window.run_until_parked();
 
     root.read_with(cx, |root, cx| {
@@ -1621,15 +1408,9 @@ fn batch_stop_failure_retries_original_batch_without_rejoin_or_new_target(cx: &m
         ]
     );
     for panel in [first, second] {
-        assert!(matches!(
-            state.borrow().sessions[&panel.sequence()].try_recv(),
-            Ok(Msg::Shutdown)
-        ));
+        assert_session_shutdown(&state, panel);
     }
-    assert!(matches!(
-        state.borrow().sessions[&kept.sequence()].try_recv(),
-        Err(TryRecvError::Empty)
-    ));
+    assert_session_empty(&state, kept);
     fault
         .execute_batch("DROP TRIGGER reject_batch_pty_stopped")
         .unwrap();
@@ -1653,19 +1434,8 @@ fn batch_stop_failure_retries_original_batch_without_rejoin_or_new_target(cx: &m
             "显式重试不得再次 join 已停止的成员"
         );
     }
-    assert!(matches!(
-        state.borrow().sessions[&kept.sequence()].try_recv(),
-        Err(TryRecvError::Empty)
-    ));
-    assert_eq!(
-        fault
-            .query_row("SELECT commit_status FROM close_intents", [], |row| row
-                .get::<_, String>(
-                0
-            ))
-            .unwrap(),
-        "completed"
-    );
+    assert_session_empty(&state, kept);
+    assert_eq!(close_intent_status(&fault), "completed");
     runtime.shutdown(SingleInstanceCleanup::Succeeded).unwrap();
 }
 
@@ -1677,22 +1447,14 @@ fn batch_cleanup_failure_retries_without_rejoining_members(cx: &mut TestAppConte
     let first = new_terminal(&root, &mut window, PROJECT_A, GROUP_A, TERMINAL_A);
     let second = new_terminal(&root, &mut window, PROJECT_A, GROUP_A, TERMINAL_B);
     flush_when_ready(&runtime.client());
-    let fault = rusqlite::Connection::open(paths.workspace_db_path()).unwrap();
-    fault
-        .execute_batch(
-            "CREATE TRIGGER reject_batch_cleanup BEFORE UPDATE OF commit_status ON close_intents \
+    let fault = workspace_sql(
+        paths.workspace_db_path(),
+        "CREATE TRIGGER reject_batch_cleanup BEFORE UPDATE OF commit_status ON close_intents \
              WHEN NEW.commit_status = 'cleanup_committed' \
              BEGIN SELECT RAISE(ABORT, 'injected batch cleanup failure'); END;",
-        )
-        .unwrap();
+    );
 
-    execute_batch(
-        &root,
-        &mut window,
-        CommandId::CloseAllViews,
-        group_id(GROUP_A),
-    )
-    .unwrap();
+    close_all(&root, &mut window).unwrap();
     window.run_until_parked();
 
     root.read_with(cx, |root, cx| {
@@ -1708,10 +1470,7 @@ fn batch_cleanup_failure_retries_without_rejoining_members(cx: &mut TestAppConte
         );
     });
     for panel in [first, second] {
-        assert!(matches!(
-            state.borrow().sessions[&panel.sequence()].try_recv(),
-            Ok(Msg::Shutdown)
-        ));
+        assert_session_shutdown(&state, panel);
     }
     fault
         .execute_batch("DROP TRIGGER reject_batch_cleanup")
@@ -1734,15 +1493,7 @@ fn batch_cleanup_failure_retries_without_rejoining_members(cx: &mut TestAppConte
             Ok(Msg::Shutdown)
         ));
     }
-    assert_eq!(
-        fault
-            .query_row("SELECT commit_status FROM close_intents", [], |row| row
-                .get::<_, String>(
-                0
-            ))
-            .unwrap(),
-        "completed"
-    );
+    assert_eq!(close_intent_status(&fault), "completed");
     runtime.shutdown(SingleInstanceCleanup::Succeeded).unwrap();
 }
 
@@ -1796,7 +1547,6 @@ fn tab_bar_projects_dirty_status_and_closes_a_single_panel(cx: &mut TestAppConte
         .debug_bounds(Box::leak(close_selector.into_boxed_str()))
         .expect("每个页签必须渲染关闭入口");
     window.simulate_click(close.center(), Modifiers::default());
-    window.run_until_parked();
     draw_frame(&mut window);
 
     // 运行中 Agent 的页签关闭先确认；确认后仍只关闭目标面板。

@@ -126,7 +126,6 @@ fn document_open_shows_loading_placeholder(cx: &mut TestAppContext) {
 
     gate.release(&root, &mut window);
     for _ in 0..8 {
-        window.run_until_parked();
         draw_frame(&mut window);
     }
     assert!(
@@ -191,7 +190,6 @@ fn document_open_failure_removes_loading_placeholder(cx: &mut TestAppContext) {
     std::fs::remove_file(file.as_path()).unwrap();
     gate.release(&root, &mut window);
     for _ in 0..8 {
-        window.run_until_parked();
         draw_frame(&mut window);
     }
     assert!(

@@ -239,14 +239,8 @@ fn project_remove_commits_intent_before_destroy(cx: &mut TestAppContext) {
             "其他项目面板的 AgentHub 关联不得被误删"
         );
     });
-    assert!(matches!(
-        state.borrow().sessions[&panel_b.sequence()].try_recv(),
-        Ok(Msg::Shutdown)
-    ));
-    assert!(matches!(
-        state.borrow().sessions[&panel_a.sequence()].try_recv(),
-        Err(TryRecvError::Empty)
-    ));
+    assert_session_shutdown(&state, panel_b);
+    assert_session_empty(&state, panel_a);
     assert!(weak_b.upgrade().is_none());
 
     let mut store = WorkspaceDatabase::open(&paths).unwrap();
@@ -404,13 +398,11 @@ fn project_commit_failure_rolls_back_and_same_command_retries(cx: &mut TestAppCo
     let panel_b = new_terminal(&root, &mut window, PROJECT_B, GROUP_B, TERMINAL_B);
     flush_when_ready(&runtime.client());
     let mut store = WorkspaceDatabase::open(&paths).unwrap();
-    let fault = rusqlite::Connection::open(paths.workspace_db_path()).unwrap();
-    fault
-        .execute_batch(
-            "CREATE TRIGGER reject_project_commit BEFORE INSERT ON close_intents \
+    let fault = workspace_sql(
+        paths.workspace_db_path(),
+        "CREATE TRIGGER reject_project_commit BEFORE INSERT ON close_intents \
              BEGIN SELECT RAISE(ABORT, 'injected project commit failure'); END;",
-        )
-        .unwrap();
+    );
 
     assert!(remove_project(&root, &mut window, PROJECT_B).is_ok());
     window.run_until_parked();
@@ -426,10 +418,7 @@ fn project_commit_failure_rolls_back_and_same_command_retries(cx: &mut TestAppCo
         );
         assert!(root.projects.contains_key(&project_id(PROJECT_B)));
     });
-    assert!(matches!(
-        state.borrow().sessions[&panel_b.sequence()].try_recv(),
-        Err(TryRecvError::Empty)
-    ));
+    assert_session_empty(&state, panel_b);
     assert!(
         store
             .load_project_snapshot()
@@ -438,13 +427,7 @@ fn project_commit_failure_rolls_back_and_same_command_retries(cx: &mut TestAppCo
             .project(project_id(PROJECT_B))
             .is_some()
     );
-    assert_eq!(
-        fault
-            .query_row("SELECT COUNT(*) FROM close_intents", [], |row| row
-                .get::<_, i64>(0))
-            .unwrap(),
-        0
-    );
+    assert_eq!(close_intent_count(&fault), 0);
 
     fault
         .execute_batch("DROP TRIGGER reject_project_commit")
@@ -460,10 +443,7 @@ fn project_commit_failure_rolls_back_and_same_command_retries(cx: &mut TestAppCo
             .project(project_id(PROJECT_B))
             .is_none()
     );
-    assert!(matches!(
-        state.borrow().sessions[&panel_b.sequence()].try_recv(),
-        Ok(Msg::Shutdown)
-    ));
+    assert_session_shutdown(&state, panel_b);
     runtime.shutdown(SingleInstanceCleanup::Succeeded).unwrap();
 }
 
@@ -476,14 +456,14 @@ fn project_cleanup_failure_retries_without_rejoining_stopped_sessions(cx: &mut T
     let panel_b = new_terminal(&root, &mut window, PROJECT_B, GROUP_B, TERMINAL_B);
     flush_when_ready(&runtime.client());
     let mut store = WorkspaceDatabase::open(&paths).unwrap();
-    let fault = rusqlite::Connection::open(paths.workspace_db_path()).unwrap();
-    fault
-        .execute_batch(&format!(
+    let fault = workspace_sql(
+        paths.workspace_db_path(),
+        &format!(
             "CREATE TRIGGER reject_project_cleanup BEFORE DELETE ON projects \
              WHEN OLD.project_id = '{PROJECT_B}' \
              BEGIN SELECT RAISE(ABORT, 'injected project cleanup failure'); END;"
-        ))
-        .unwrap();
+        ),
+    );
 
     assert!(remove_project(&root, &mut window, PROJECT_B).is_ok());
     window.run_until_parked();
@@ -503,10 +483,7 @@ fn project_cleanup_failure_retries_without_rejoining_stopped_sessions(cx: &mut T
                 .is_none()
         );
     });
-    assert!(matches!(
-        state.borrow().sessions[&panel_b.sequence()].try_recv(),
-        Ok(Msg::Shutdown)
-    ));
+    assert_session_shutdown(&state, panel_b);
     assert!(
         store
             .load_project_snapshot()
@@ -554,14 +531,14 @@ fn failed_project_cleanup_does_not_block_other_project_commands(cx: &mut TestApp
     add_project(&root, &mut window, PROJECT_B, "D:/work/b");
     new_terminal(&root, &mut window, PROJECT_B, GROUP_B, TERMINAL_B);
     flush_when_ready(&runtime.client());
-    let fault = rusqlite::Connection::open(paths.workspace_db_path()).unwrap();
-    fault
-        .execute_batch(&format!(
+    let fault = workspace_sql(
+        paths.workspace_db_path(),
+        &format!(
             "CREATE TRIGGER reject_project_cleanup BEFORE DELETE ON projects \
              WHEN OLD.project_id = '{PROJECT_B}' \
              BEGIN SELECT RAISE(ABORT, 'injected project cleanup failure'); END;"
-        ))
-        .unwrap();
+        ),
+    );
 
     assert!(remove_project(&root, &mut window, PROJECT_B).is_ok());
     window.run_until_parked();
@@ -635,8 +612,7 @@ fn project_remove_cleans_in_memory_agent_history_partition(cx: &mut TestAppConte
     root.update(cx, |root, _| root.set_session_home_for_test(home));
     let view = open_agent_history(&root, &mut window, cx);
     for _ in 0..8 {
-        window.run_until_parked();
-        cx.run_until_parked();
+        park_both(&mut window, cx);
     }
     draw_frame(&mut window);
     let group_selector: &'static str =
@@ -654,8 +630,7 @@ fn project_remove_cleans_in_memory_agent_history_partition(cx: &mut TestAppConte
 
     remove_project(&root, &mut window, PROJECT_B).unwrap();
     for _ in 0..12 {
-        window.run_until_parked();
-        cx.run_until_parked();
+        park_both(&mut window, cx);
         flush_when_ready(&runtime.client());
     }
     root.read_with(cx, |root, _| {

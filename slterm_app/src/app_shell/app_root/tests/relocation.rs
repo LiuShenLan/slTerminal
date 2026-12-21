@@ -403,8 +403,7 @@ fn relocation_entry_discards_hooks_drafts_through_the_decision_surface(cx: &mut 
         root.start_project_relocation(project_id(PROJECT_A), window, cx);
     });
     for _ in 0..3 {
-        window.run_until_parked();
-        cx.run_until_parked();
+        park_both(&mut window, cx);
     }
     assert!(
         root.read_with(cx, |root, _| root.close_decision.is_some()),
@@ -461,8 +460,7 @@ fn relocation_entry_cancel_keeps_root_and_drafts(cx: &mut TestAppContext) {
         root.start_project_relocation(project_id(PROJECT_A), window, cx);
     });
     for _ in 0..3 {
-        window.run_until_parked();
-        cx.run_until_parked();
+        park_both(&mut window, cx);
     }
     root_update(&mut window, &root, |root, window, cx| {
         root.cancel_close_decision(window, cx).unwrap();
@@ -662,8 +660,7 @@ fn project_relocation_refreshes_markdown_local_image_grants(cx: &mut TestAppCont
     });
     let mut initial = false;
     for _ in 0..40 {
-        draw_frame(&mut window);
-        window.run_until_parked();
+        draw_and_park(&mut window);
         if view.read_with(cx, |view, _| {
             view.image_loaded_for_test(&old_url) && view.image_failed_for_test(&new_url)
         }) {
@@ -683,8 +680,7 @@ fn project_relocation_refreshes_markdown_local_image_grants(cx: &mut TestAppCont
     .unwrap();
     let mut switched = false;
     for _ in 0..40 {
-        draw_frame(&mut window);
-        window.run_until_parked();
+        draw_and_park(&mut window);
         if view.read_with(cx, |view, _| {
             view.image_loaded_for_test(&new_url)
                 && view.image_failed_for_test(&old_url)

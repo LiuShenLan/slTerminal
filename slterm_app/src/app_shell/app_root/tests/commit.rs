@@ -247,9 +247,7 @@ fn commit_view_state_restore(cx: &mut TestAppContext) {
         "checkpoint 必须写入滚动"
     );
     let commit = open_commit(&root, &mut window, cx);
-    window.run_until_parked();
     draw_frame(&mut window);
-    window.run_until_parked();
     draw_frame(&mut window);
     let after_open = commit.read_with(cx, |view, _| {
         view.commit_scroll_handle().unwrap().offset().y.as_f32()
@@ -702,9 +700,7 @@ fn commit_rollback_dirty_document_can_continue_without_saving(cx: &mut TestAppCo
     });
     draw_frame(&mut window);
     click_commit_confirmation(&mut window, "commit-confirm-discard");
-    window.run_until_parked();
-    draw_frame(&mut window);
-    window.run_until_parked();
+    draw_and_park(&mut window);
 
     assert_eq!(
         std::fs::read_to_string(repository.join("tracked.txt")).unwrap(),
@@ -736,7 +732,6 @@ fn commit_rollback_dirty_document_saves_before_execution(cx: &mut TestAppContext
     draw_frame(&mut window);
     click_commit_confirmation(&mut window, "commit-confirm-save");
     for _ in 0..8 {
-        window.run_until_parked();
         draw_frame(&mut window);
     }
 
@@ -929,9 +924,7 @@ fn commit_selected_row_is_visible_and_enter_opens(cx: &mut TestAppContext) {
     let (root, mut window, _) = open_root(cx);
     add_project(&root, &mut window, PROJECT_A, &repository);
     open_commit(&root, &mut window, cx);
-    window.run_until_parked();
-    draw_frame(&mut window);
-    window.run_until_parked();
+    draw_and_park(&mut window);
 
     let row = window
         .debug_bounds("commit-row-first.txt")
@@ -946,7 +939,6 @@ fn commit_selected_row_is_visible_and_enter_opens(cx: &mut TestAppContext) {
     );
 
     window.simulate_keystrokes("enter");
-    window.run_until_parked();
     draw_frame(&mut window);
     root.read_with(cx, |root, cx| {
         assert!(
@@ -979,9 +971,7 @@ fn commit_row_menu_exposes_actions_with_reasons(cx: &mut TestAppContext) {
     let (root, mut window, _) = open_root(cx);
     add_project(&root, &mut window, PROJECT_A, &repository);
     open_commit(&root, &mut window, cx);
-    window.run_until_parked();
-    draw_frame(&mut window);
-    window.run_until_parked();
+    draw_and_park(&mut window);
 
     let row = window
         .debug_bounds("commit-row-untracked.txt")
@@ -1021,9 +1011,7 @@ fn commit_menu_renders_reasons_only_for_disabled_items(cx: &mut TestAppContext) 
     let (root, mut window, _) = open_root(cx);
     add_project(&root, &mut window, PROJECT_A, &repository);
     open_commit(&root, &mut window, cx);
-    window.run_until_parked();
-    draw_frame(&mut window);
-    window.run_until_parked();
+    draw_and_park(&mut window);
 
     let untracked = window
         .debug_bounds("commit-row-untracked.txt")
@@ -1117,9 +1105,7 @@ fn commit_keyboard_blocked_actions_notify_and_do_nothing(cx: &mut TestAppContext
     let (root, mut window, _) = open_root(cx);
     add_project(&root, &mut window, PROJECT_A, &repository);
     let _commit = open_commit(&root, &mut window, cx);
-    window.run_until_parked();
-    draw_frame(&mut window);
-    window.run_until_parked();
+    draw_and_park(&mut window);
 
     // 未跟踪行不可回滚：Ctrl+R 阻断并提示，但 Delete 可用。
     let untracked = window
@@ -1176,9 +1162,7 @@ fn commit_keyboard_blocked_actions_notify_and_do_nothing(cx: &mut TestAppContext
         .debug_bounds("commit-show-ignored")
         .expect("忽略开关必须渲染");
     window.simulate_click(show_ignored.center(), Modifiers::default());
-    window.run_until_parked();
-    draw_frame(&mut window);
-    window.run_until_parked();
+    draw_and_park(&mut window);
     let ignored = window
         .debug_bounds("commit-row-ignored.txt")
         .expect("忽略行必须渲染");
@@ -1194,9 +1178,7 @@ fn commit_keyboard_blocked_actions_notify_and_do_nothing(cx: &mut TestAppContext
     });
     clear_commit_notices(&root, cx);
     window.simulate_keystrokes("enter");
-    window.run_until_parked();
-    draw_frame(&mut window);
-    window.run_until_parked();
+    draw_and_park(&mut window);
     let panels_after = root.read_with(cx, |root, cx| {
         root.projects[&project_id(PROJECT_A)]
             .read(cx)
@@ -1264,7 +1246,6 @@ fn commit_empty_project_renders_typed_empty_state(cx: &mut TestAppContext) {
     add_project(&root, &mut window, PROJECT_A, temp.path());
     open_commit(&root, &mut window, cx);
     for _ in 0..20 {
-        window.run_until_parked();
         draw_frame(&mut window);
     }
     assert!(
@@ -1285,7 +1266,6 @@ fn commit_initial_failure_shows_error_and_retry(cx: &mut TestAppContext) {
     let (root, mut window, _) = open_root(cx);
     add_project(&root, &mut window, PROJECT_A, &repository);
     let commit = open_commit(&root, &mut window, cx);
-    window.run_until_parked();
     draw_frame(&mut window);
 
     window.update(|_, cx| {
@@ -1311,7 +1291,6 @@ fn commit_initial_failure_shows_error_and_retry(cx: &mut TestAppContext) {
     window.simulate_click(retry.center(), Modifiers::default());
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
     loop {
-        window.run_until_parked();
         draw_frame(&mut window);
         if window.debug_bounds("commit-row-first.txt").is_some() {
             break;
@@ -1336,7 +1315,6 @@ fn commit_stale_status_exposes_refresh_entry(cx: &mut TestAppContext) {
     let (root, mut window, _) = open_root(cx);
     add_project(&root, &mut window, PROJECT_A, &repository);
     let commit = open_commit(&root, &mut window, cx);
-    window.run_until_parked();
     draw_frame(&mut window);
 
     window.update(|_, cx| {
@@ -1362,7 +1340,6 @@ fn commit_stale_status_exposes_refresh_entry(cx: &mut TestAppContext) {
     window.simulate_click(retry.center(), Modifiers::default());
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
     loop {
-        window.run_until_parked();
         draw_frame(&mut window);
         if window.debug_bounds("commit-stale").is_none() {
             break;
@@ -1383,7 +1360,6 @@ fn commit_filter_no_match_shows_typed_empty_state(cx: &mut TestAppContext) {
     let (root, mut window, _) = open_root(cx);
     add_project(&root, &mut window, PROJECT_A, &repository);
     let commit = open_commit(&root, &mut window, cx);
-    window.run_until_parked();
     draw_frame(&mut window);
 
     let input = commit
@@ -1395,7 +1371,6 @@ fn commit_filter_no_match_shows_typed_empty_state(cx: &mut TestAppContext) {
         });
         commit.update(cx, |view, cx| view.commit_set_filter("zzz-no-match", cx));
     });
-    window.run_until_parked();
     draw_frame(&mut window);
     assert!(
         window.debug_bounds("commit-filter-empty").is_some(),
@@ -1433,7 +1408,6 @@ fn commit_home_end_and_page_keys_move_selection(cx: &mut TestAppContext) {
     let (root, mut window, _) = open_root(cx);
     add_project(&root, &mut window, PROJECT_A, &repository);
     open_commit(&root, &mut window, cx);
-    window.run_until_parked();
     draw_frame(&mut window);
 
     let first = window.debug_bounds("commit-row-first.txt").unwrap();
@@ -1485,7 +1459,6 @@ fn commit_f5_refreshes_status_and_bypasses_cache(cx: &mut TestAppContext) {
     let (root, mut window, _) = open_root(cx);
     add_project(&root, &mut window, PROJECT_A, &repository);
     open_commit(&root, &mut window, cx);
-    window.run_until_parked();
     draw_frame(&mut window);
     assert!(
         window.debug_bounds("commit-row-first.txt").is_some(),
@@ -1496,7 +1469,6 @@ fn commit_f5_refreshes_status_and_bypasses_cache(cx: &mut TestAppContext) {
     window.simulate_keystrokes("f5");
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
     loop {
-        window.run_until_parked();
         draw_frame(&mut window);
         if window.debug_bounds("commit-row-fresh.txt").is_some() {
             break;
@@ -1518,7 +1490,6 @@ fn commit_no_ready_root_offers_navigation_and_refresh(cx: &mut TestAppContext) {
     let (root, mut window, _) = open_root(cx);
     add_project(&root, &mut window, PROJECT_A, &project);
     open_commit(&root, &mut window, cx);
-    window.run_until_parked();
     draw_frame(&mut window);
 
     std::fs::remove_dir_all(&project).unwrap();
@@ -1527,7 +1498,6 @@ fn commit_no_ready_root_offers_navigation_and_refresh(cx: &mut TestAppContext) {
     });
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
     loop {
-        window.run_until_parked();
         draw_frame(&mut window);
         if window.debug_bounds("commit-no-ready-root").is_some() {
             break;
@@ -1560,9 +1530,7 @@ fn commit_copy_paths_use_native_absolute_and_repository_relative(cx: &mut TestAp
     let (root, mut window, _) = open_root(cx);
     add_project(&root, &mut window, PROJECT_A, &repository);
     open_commit(&root, &mut window, cx);
-    window.run_until_parked();
-    draw_frame(&mut window);
-    window.run_until_parked();
+    draw_and_park(&mut window);
 
     let row = window
         .debug_bounds("commit-row-first.txt")
@@ -1619,9 +1587,7 @@ fn commit_rows_and_group_headers_use_shared_visual_layout(cx: &mut TestAppContex
     let (root, mut window, _) = open_root(cx);
     add_project(&root, &mut window, PROJECT_A, &repository);
     open_commit(&root, &mut window, cx);
-    window.run_until_parked();
-    draw_frame(&mut window);
-    window.run_until_parked();
+    draw_and_park(&mut window);
 
     assert!(
         window.debug_bounds("commit-chevron-0").is_some(),

@@ -148,7 +148,6 @@ fn conflict_reload_deletes_crashed_draft_snapshot(cx: &mut TestAppContext) {
     root_update(&mut window, &root, |root, window, cx| {
         root.save_document_explicit(document, window, cx);
     });
-    window.run_until_parked();
     draw_frame(&mut window);
     assert!(root.read_with(cx, |root, _| root.save_conflict.is_some()));
 
@@ -727,15 +726,9 @@ fn restart_after_close_sets_request_only_on_completion(cx: &mut TestAppContext) 
         !crate::app_shell::restart::take(),
         "异步关闭未完成前不得暴露重启意图"
     );
-    let deadline = Instant::now() + Duration::from_secs(8);
-    loop {
-        window.run_until_parked();
-        if root.read_with(cx, |root, _| root.close_completed) {
-            break;
-        }
-        assert!(Instant::now() < deadline, "异步关闭未完成");
-        std::thread::sleep(Duration::from_millis(10));
-    }
+    wait_for_root(&root, &mut window, cx, "异步关闭未完成", |root| {
+        root.close_completed
+    });
     assert!(
         crate::app_shell::restart::take(),
         "正常关闭完成必须一次性消费重启意图"
@@ -768,8 +761,7 @@ fn deferred_restart_after_close_is_cleared_when_decision_cancelled(cx: &mut Test
         root.pending_document_relocations.remove(&fixture.document);
         root.resume_pending_application_close(cx);
     });
-    window.run_until_parked();
-    cx.run_until_parked();
+    park_both(&mut window, cx);
     assert!(
         fixture
             .root

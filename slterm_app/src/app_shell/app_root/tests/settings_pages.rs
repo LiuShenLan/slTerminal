@@ -369,8 +369,7 @@ fn settings_export_writes_versioned_envelope(cx: &mut TestAppContext) {
     let export = window.debug_bounds("settings-export").unwrap();
     window.simulate_click(export.center(), Modifiers::default());
     for _ in 0..6 {
-        window.run_until_parked();
-        cx.run_until_parked();
+        park_both(&mut window, cx);
     }
 
     let bytes = std::fs::read(&target).expect("导出目标必须写盘");
@@ -410,8 +409,7 @@ fn settings_import_without_changes_notifies(cx: &mut TestAppContext) {
     let import = window.debug_bounds("settings-import").unwrap();
     window.simulate_click(import.center(), Modifiers::default());
     for _ in 0..6 {
-        window.run_until_parked();
-        cx.run_until_parked();
+        park_both(&mut window, cx);
     }
     draw_frame(&mut window);
 
@@ -490,8 +488,7 @@ fn settings_import_previews_and_applies_after_write(cx: &mut TestAppContext) {
     let import = window.debug_bounds("settings-import").unwrap();
     window.simulate_click(import.center(), Modifiers::default());
     for _ in 0..6 {
-        window.run_until_parked();
-        cx.run_until_parked();
+        park_both(&mut window, cx);
     }
     draw_frame(&mut window);
     assert!(
@@ -509,8 +506,7 @@ fn settings_import_previews_and_applies_after_write(cx: &mut TestAppContext) {
     let confirm = window.debug_bounds("settings-import-confirm").unwrap();
     window.simulate_click(confirm.center(), Modifiers::default());
     for _ in 0..6 {
-        window.run_until_parked();
-        cx.run_until_parked();
+        park_both(&mut window, cx);
     }
     draw_frame(&mut window);
 
@@ -642,8 +638,7 @@ fn backup_export_rejects_short_passphrase_and_writes_archive(cx: &mut TestAppCon
     let export = window.debug_bounds("backup-export").unwrap();
     window.simulate_click(export.center(), Modifiers::default());
     for _ in 0..80 {
-        window.run_until_parked();
-        cx.run_until_parked();
+        park_both(&mut window, cx);
         if target.exists() {
             break;
         }
@@ -736,8 +731,7 @@ fn backup_restore_previews_and_stages_maintenance_request(cx: &mut TestAppContex
     let restore = window.debug_bounds("backup-restore").unwrap();
     window.simulate_click(restore.center(), Modifiers::default());
     for _ in 0..80 {
-        window.run_until_parked();
-        cx.run_until_parked();
+        park_both(&mut window, cx);
         if window.debug_bounds("backup-restore-confirm").is_some() {
             break;
         }
@@ -749,8 +743,7 @@ fn backup_restore_previews_and_stages_maintenance_request(cx: &mut TestAppContex
     let confirm = window.debug_bounds("backup-restore-confirm").unwrap();
     window.simulate_click(confirm.center(), Modifiers::default());
     for _ in 0..80 {
-        window.run_until_parked();
-        cx.run_until_parked();
+        park_both(&mut window, cx);
         if window.debug_bounds("backup-restore-preview").is_some() {
             break;
         }
@@ -769,8 +762,7 @@ fn backup_restore_previews_and_stages_maintenance_request(cx: &mut TestAppContex
     let confirm = window.debug_bounds("backup-restore-confirm").unwrap();
     window.simulate_click(confirm.center(), Modifiers::default());
     for _ in 0..80 {
-        window.run_until_parked();
-        cx.run_until_parked();
+        park_both(&mut window, cx);
         if window.debug_bounds("backup-restore-staged").is_some() {
             break;
         }
@@ -823,8 +815,7 @@ fn backup_restore_previews_and_stages_maintenance_request(cx: &mut TestAppContex
     window.simulate_click(discard.center(), Modifiers::default());
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
     loop {
-        window.run_until_parked();
-        cx.run_until_parked();
+        park_both(&mut window, cx);
         if window.debug_bounds("backup-restore-staged").is_none() {
             break;
         }
@@ -926,8 +917,7 @@ fn backup_undo_lists_applied_point_and_stages_request(cx: &mut TestAppContext) {
     let open = window.debug_bounds("settings-open-backup").unwrap();
     window.simulate_click(open.center(), Modifiers::default());
     for _ in 0..80 {
-        window.run_until_parked();
-        cx.run_until_parked();
+        park_both(&mut window, cx);
         if window.debug_bounds("backup-recovery-point-0").is_some() {
             break;
         }
@@ -939,8 +929,7 @@ fn backup_undo_lists_applied_point_and_stages_request(cx: &mut TestAppContext) {
         .expect("已应用恢复点必须可撤回");
     window.simulate_click(undo.center(), Modifiers::default());
     for _ in 0..80 {
-        window.run_until_parked();
-        cx.run_until_parked();
+        park_both(&mut window, cx);
         if window.debug_bounds("backup-undo-staged").is_some() {
             break;
         }
@@ -1071,8 +1060,7 @@ fn diagnostics_export_respects_full_path_selection(cx: &mut TestAppContext) {
     let export = window.debug_bounds("diagnostics-export").unwrap();
     window.simulate_click(export.center(), Modifiers::default());
     for _ in 0..80 {
-        window.run_until_parked();
-        cx.run_until_parked();
+        park_both(&mut window, cx);
         if plain.exists() {
             break;
         }
@@ -1109,8 +1097,7 @@ fn diagnostics_export_respects_full_path_selection(cx: &mut TestAppContext) {
     let export = window.debug_bounds("diagnostics-export").unwrap();
     window.simulate_click(export.center(), Modifiers::default());
     for _ in 0..80 {
-        window.run_until_parked();
-        cx.run_until_parked();
+        park_both(&mut window, cx);
         if full.exists() {
             break;
         }
@@ -1152,8 +1139,7 @@ fn cleanup_previews_and_removes_owned_candidates(cx: &mut TestAppContext) {
     let open = window.debug_bounds("settings-open-cleanup").unwrap();
     window.simulate_click(open.center(), Modifiers::default());
     for _ in 0..80 {
-        window.run_until_parked();
-        cx.run_until_parked();
+        park_both(&mut window, cx);
         if window.debug_bounds("cleanup-candidates").is_some() {
             break;
         }
@@ -1167,8 +1153,7 @@ fn cleanup_previews_and_removes_owned_candidates(cx: &mut TestAppContext) {
     let execute = window.debug_bounds("cleanup-execute").unwrap();
     window.simulate_click(execute.center(), Modifiers::default());
     for _ in 0..80 {
-        window.run_until_parked();
-        cx.run_until_parked();
+        park_both(&mut window, cx);
         if window.debug_bounds("cleanup-result").is_some() {
             break;
         }
@@ -1195,8 +1180,7 @@ fn settings_shell_hot_applies_to_future_terminals(cx: &mut TestAppContext) {
         });
     });
     for _ in 0..120 {
-        window.run_until_parked();
-        cx.run_until_parked();
+        park_both(&mut window, cx);
         if root.read_with(cx, |root, _| {
             root.resolved_shell_setting.as_deref() == Some(powershell.as_str())
         }) {
@@ -1287,8 +1271,7 @@ fn diagnostics_copy_reports_real_degradations(cx: &mut TestAppContext) {
     let copy = window.debug_bounds("diagnostics-copy").unwrap();
     window.simulate_click(copy.center(), Modifiers::default());
     for _ in 0..80 {
-        window.run_until_parked();
-        cx.run_until_parked();
+        park_both(&mut window, cx);
         std::thread::sleep(std::time::Duration::from_millis(25));
     }
     let text = cx
@@ -1379,8 +1362,7 @@ fn backup_restore_dirty_document_block_lists_files(cx: &mut TestAppContext) {
     let restore = window.debug_bounds("backup-restore").unwrap();
     window.simulate_click(restore.center(), Modifiers::default());
     for _ in 0..80 {
-        window.run_until_parked();
-        cx.run_until_parked();
+        park_both(&mut window, cx);
         if window.debug_bounds("backup-restore-confirm").is_some() {
             break;
         }
@@ -1392,8 +1374,7 @@ fn backup_restore_dirty_document_block_lists_files(cx: &mut TestAppContext) {
     let confirm = window.debug_bounds("backup-restore-confirm").unwrap();
     window.simulate_click(confirm.center(), Modifiers::default());
     for _ in 0..80 {
-        window.run_until_parked();
-        cx.run_until_parked();
+        park_both(&mut window, cx);
         if window.debug_bounds("backup-restore-preview").is_some() {
             break;
         }
@@ -1402,7 +1383,6 @@ fn backup_restore_dirty_document_block_lists_files(cx: &mut TestAppContext) {
     draw_frame(&mut window);
     let confirm = window.debug_bounds("backup-restore-confirm").unwrap();
     window.simulate_click(confirm.center(), Modifiers::default());
-    window.run_until_parked();
     draw_frame(&mut window);
 
     assert!(
@@ -1461,8 +1441,7 @@ fn settings_shell_hot_apply_coalesces_requests_to_latest_intent(cx: &mut TestApp
         });
     });
     for _ in 0..120 {
-        window.run_until_parked();
-        cx.run_until_parked();
+        park_both(&mut window, cx);
         if root.read_with(cx, |root, _| {
             root.resolved_shell_setting.as_deref() == Some(powershell.as_str())
         }) {
@@ -1486,8 +1465,7 @@ fn settings_shell_hot_apply_coalesces_requests_to_latest_intent(cx: &mut TestApp
         });
     });
     for _ in 0..120 {
-        window.run_until_parked();
-        cx.run_until_parked();
+        park_both(&mut window, cx);
         if root.read_with(cx, |root, _| {
             root.resolved_shell_setting.as_deref() == Some(cmd.as_str())
         }) {
@@ -1511,8 +1489,7 @@ fn settings_shell_hot_apply_coalesces_requests_to_latest_intent(cx: &mut TestApp
         });
     });
     for _ in 0..120 {
-        window.run_until_parked();
-        cx.run_until_parked();
+        park_both(&mut window, cx);
         if root.read_with(cx, |root, _| root.resolved_shell_setting.is_none()) {
             break;
         }

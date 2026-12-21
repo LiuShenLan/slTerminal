@@ -1,6 +1,7 @@
 //! 未完成关闭事实的决定面与结构化关窗结果测试。
 
 use super::close::flush_when_ready;
+use super::close::open_local_close_root;
 use super::project_close::remove_project;
 use super::*;
 use crate::app_shell::app_root::CloseRejectReason;
@@ -17,21 +18,19 @@ fn failed_project_cleanup_opens_close_failure_modal_and_postpone_suppresses_it(
     add_project(&root, &mut window, PROJECT_B, "D:/work/b");
     new_terminal(&root, &mut window, PROJECT_B, GROUP_B, TERMINAL_B);
     flush_when_ready(&runtime.client());
-    let fault = rusqlite::Connection::open(paths.workspace_db_path()).unwrap();
-    fault
-        .execute_batch(&format!(
+    let fault = workspace_sql(
+        paths.workspace_db_path(),
+        &format!(
             "CREATE TRIGGER reject_project_cleanup BEFORE DELETE ON projects \
              WHEN OLD.project_id = '{PROJECT_B}' \
              BEGIN SELECT RAISE(ABORT, 'injected project cleanup failure'); END;"
-        ))
-        .unwrap();
+        ),
+    );
 
     assert!(remove_project(&root, &mut window, PROJECT_B).is_ok());
     window.run_until_parked();
     flush_when_ready(&runtime.client());
-    root_update(&mut window, &root, |root, window, cx| {
-        root.poll_close_failure(window, cx)
-    });
+    poll_close_failure(&root, &mut window);
 
     draw_frame(&mut window);
     assert!(
@@ -52,9 +51,7 @@ fn failed_project_cleanup_opens_close_failure_modal_and_postpone_suppresses_it(
         .unwrap();
     draw_frame(&mut window);
     assert!(window.debug_bounds("close-failure-dialog").is_none());
-    root_update(&mut window, &root, |root, window, cx| {
-        root.poll_close_failure(window, cx)
-    });
+    poll_close_failure(&root, &mut window);
     draw_frame(&mut window);
     assert!(
         window.debug_bounds("close-failure-dialog").is_none(),
@@ -91,13 +88,7 @@ fn command_directory_freezes_while_close_progress_is_visible(cx: &mut TestAppCon
     );
 
     // 失败决定面优先于进度；其重试/稍后入口直接走方法，不受命令目录冻结影响。
-    window
-        .update(|window, cx| {
-            root.update(cx, |root, cx| {
-                root.open_close_failure(CloseFailureMode::Application, window, cx)
-            })
-        })
-        .unwrap();
+    open_close_failure_surface(&root, &mut window, CloseFailureMode::Application).unwrap();
     draw_frame(&mut window);
     assert!(window.debug_bounds("close-progress").is_none());
 }
@@ -112,13 +103,7 @@ fn close_progress_blocks_interaction_but_yields_to_the_failure_modal(cx: &mut Te
         "关闭在途时必须显示阻塞进度"
     );
 
-    window
-        .update(|window, cx| {
-            root.update(cx, |root, cx| {
-                root.open_close_failure(CloseFailureMode::Application, window, cx)
-            })
-        })
-        .unwrap();
+    open_close_failure_surface(&root, &mut window, CloseFailureMode::Application).unwrap();
     draw_frame(&mut window);
     assert!(
         window.debug_bounds("close-progress").is_none(),
@@ -156,13 +141,7 @@ fn force_exit_archives_workspace_clears_close_facts_and_keeps_unclean_run(cx: &m
     let (root, mut window, _state, runtime) = load_persistent_root(cx, &paths);
     add_project(&root, &mut window, PROJECT_A, "D:/work/a");
     flush_when_ready(&runtime.client());
-    window
-        .update(|window, cx| {
-            root.update(cx, |root, cx| {
-                root.open_close_failure(CloseFailureMode::Application, window, cx)
-            })
-        })
-        .unwrap();
+    open_close_failure_surface(&root, &mut window, CloseFailureMode::Application).unwrap();
     draw_frame(&mut window);
     assert!(
         root.read_with(cx, |root, _| root.project_writer.is_some()),
@@ -173,9 +152,7 @@ fn force_exit_archives_workspace_clears_close_facts_and_keeps_unclean_run(cx: &m
         window.debug_bounds("close-failure-force").is_some(),
         "应用关闭模式必须提供显式强制退出入口"
     );
-    root_update(&mut window, &root, |root, window, cx| {
-        root.request_force_exit(window, cx)
-    });
+    request_force_exit(&root, &mut window);
     assert_eq!(
         root.read_with(cx, |root, _| root.force_exit_prompt),
         ForceExitPrompt::Archiving,
@@ -212,22 +189,14 @@ fn application_close_with_unfinished_facts_returns_typed_rejection_and_applicati
     cx: &mut TestAppContext,
 ) {
     let (_temp, paths) = temp_paths();
-    let (root, mut window, _state, runtime) = load_persistent_root(cx, &paths);
-    add_project(&root, &mut window, PROJECT_A, "D:/work/a");
-    new_terminal(&root, &mut window, PROJECT_A, GROUP_A, TERMINAL_A);
-    flush_when_ready(&runtime.client());
-    let fault = rusqlite::Connection::open(paths.workspace_db_path()).unwrap();
-    fault
-        .execute_batch(
-            "CREATE TRIGGER reject_close_completed BEFORE UPDATE OF commit_status ON close_intents \
+    let (root, mut window, _state, runtime, _) = open_local_close_root(cx, &paths);
+    let fault = workspace_sql(
+        paths.workspace_db_path(),
+        "CREATE TRIGGER reject_close_completed BEFORE UPDATE OF commit_status ON close_intents \
              WHEN NEW.commit_status = 'completed' \
              BEGIN SELECT RAISE(ABORT, 'injected completion failure'); END;",
-        )
-        .unwrap();
-    let accepted = root_update(&mut window, &root, |root, window, cx| {
-        root.close_terminal(terminal_id(TERMINAL_A), window, cx)
-    });
-    assert!(accepted.is_ok());
+    );
+    close_terminal(&root, &mut window, TERMINAL_A).unwrap();
     window.run_until_parked();
 
     let result =
@@ -313,9 +282,7 @@ fn force_exit_runs_hook_uninstall_after_archive(cx: &mut TestAppContext) {
             })
         })
         .unwrap();
-    root_update(&mut window, &root, |root, window, cx| {
-        root.request_force_exit(window, cx)
-    });
+    request_force_exit(&root, &mut window);
     window.run_until_parked();
     assert_eq!(
         calls.load(Ordering::SeqCst),
@@ -332,13 +299,11 @@ fn application_close_commit_failure_stays_in_failure_surface_and_retries(cx: &mu
     let (root, mut window, _state, runtime) = load_persistent_root(cx, &paths);
     add_project(&root, &mut window, PROJECT_A, "D:/work/a");
     flush_when_ready(&runtime.client());
-    let fault = rusqlite::Connection::open(paths.workspace_db_path()).unwrap();
-    fault
-        .execute_batch(
-            "CREATE TRIGGER reject_close_insert BEFORE INSERT ON close_intents \
+    let fault = workspace_sql(
+        paths.workspace_db_path(),
+        "CREATE TRIGGER reject_close_insert BEFORE INSERT ON close_intents \
              BEGIN SELECT RAISE(ABORT, 'injected commit failure'); END;",
-        )
-        .unwrap();
+    );
 
     let closed =
         window.update(|window, cx| root.update(cx, |root, cx| root.request_close(window, cx)));
@@ -360,9 +325,7 @@ fn application_close_commit_failure_stays_in_failure_surface_and_retries(cx: &mu
         std::thread::sleep(std::time::Duration::from_millis(25));
     }
     assert!(!root.read_with(cx, |root, _| root.close_completed));
-    root_update(&mut window, &root, |root, window, cx| {
-        root.poll_close_failure(window, cx)
-    });
+    poll_close_failure(&root, &mut window);
     draw_frame(&mut window);
     assert!(
         window.debug_bounds("close-failure-dialog").is_some(),
@@ -521,9 +484,7 @@ fn force_exit_archive_failure_keeps_hooks_drafts_and_skips_uninstall(cx: &mut Te
             })
         })
         .unwrap();
-    root_update(&mut window, &root, |root, window, cx| {
-        root.request_force_exit(window, cx)
-    });
+    request_force_exit(&root, &mut window);
     root.read_with(cx, |root, _| {
         assert_eq!(root.force_exit_prompt, ForceExitPrompt::Normal);
         assert!(root.close_decision.is_some(), "脏 Hooks 草稿必须先取得决定");
@@ -565,13 +526,11 @@ fn postponed_application_close_failure_keeps_review_entry_and_settings_access(
     let (root, mut window, _state, runtime) = load_persistent_root(cx, &paths);
     add_project(&root, &mut window, PROJECT_A, "D:/work/a");
     flush_when_ready(&runtime.client());
-    let fault = rusqlite::Connection::open(paths.workspace_db_path()).unwrap();
-    fault
-        .execute_batch(
-            "CREATE TRIGGER reject_close_insert BEFORE INSERT ON close_intents \
+    let fault = workspace_sql(
+        paths.workspace_db_path(),
+        "CREATE TRIGGER reject_close_insert BEFORE INSERT ON close_intents \
              BEGIN SELECT RAISE(ABORT, 'injected commit failure'); END;",
-        )
-        .unwrap();
+    );
     let _ = window.update(|window, cx| root.update(cx, |root, cx| root.request_close(window, cx)));
     let deadline = Instant::now() + std::time::Duration::from_secs(8);
     loop {
@@ -582,12 +541,8 @@ fn postponed_application_close_failure_keeps_review_entry_and_settings_access(
         assert!(Instant::now() < deadline, "等待应用关闭失败事实超时");
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
-    root_update(&mut window, &root, |root, window, cx| {
-        root.poll_close_failure(window, cx)
-    });
-    let _ = root_update(&mut window, &root, |root, window, cx| {
-        root.postpone_close_failure(window, cx)
-    });
+    poll_close_failure(&root, &mut window);
+    let _ = postpone_close_failure(&root, &mut window);
     draw_frame(&mut window);
     assert!(
         window.debug_bounds("close-failure-dialog").is_none(),
@@ -632,42 +587,32 @@ fn close_failure_modal_retries_the_application_row(cx: &mut TestAppContext) {
     let (root, mut window, _state, runtime) = load_persistent_root(cx, &paths);
     add_project(&root, &mut window, PROJECT_A, "D:/work/a");
     flush_when_ready(&runtime.client());
-    let fault = rusqlite::Connection::open(paths.workspace_db_path()).unwrap();
-    fault
-        .execute_batch(
-            "CREATE TRIGGER reject_close_insert BEFORE INSERT ON close_intents \
+    let fault = workspace_sql(
+        paths.workspace_db_path(),
+        "CREATE TRIGGER reject_close_insert BEFORE INSERT ON close_intents \
              BEGIN SELECT RAISE(ABORT, 'injected commit failure'); END;",
-        )
-        .unwrap();
+    );
     let _ = window.update(|window, cx| root.update(cx, |root, cx| root.request_close(window, cx)));
-    let deadline = Instant::now() + std::time::Duration::from_secs(8);
-    loop {
-        window.run_until_parked();
-        if root.read_with(cx, |root, _| root.close_failure_key().is_some()) {
-            break;
-        }
-        assert!(Instant::now() < deadline, "等待应用关闭失败事实超时");
-        std::thread::sleep(std::time::Duration::from_millis(10));
-    }
-    root_update(&mut window, &root, |root, window, cx| {
-        root.poll_close_failure(window, cx)
-    });
+    wait_for_root(
+        &root,
+        &mut window,
+        cx,
+        "等待应用关闭失败事实超时",
+        |root| root.close_failure_key().is_some(),
+    );
+    poll_close_failure(&root, &mut window);
     draw_frame(&mut window);
     fault
         .execute_batch("DROP TRIGGER reject_close_insert")
         .unwrap();
-    root_update(&mut window, &root, |root, window, cx| {
-        root.retry_close_failures(window, cx)
-    });
-    let deadline = Instant::now() + std::time::Duration::from_secs(8);
-    loop {
-        window.run_until_parked();
-        if root.read_with(cx, |root, _| root.close_completed) {
-            break;
-        }
-        assert!(Instant::now() < deadline, "应用行重试必须完成关闭");
-        std::thread::sleep(std::time::Duration::from_millis(10));
-    }
+    retry_close_failures(&root, &mut window);
+    wait_for_root(
+        &root,
+        &mut window,
+        cx,
+        "应用行重试必须完成关闭",
+        |root| root.close_completed,
+    );
     let _ = runtime.shutdown(SingleInstanceCleanup::Succeeded);
 }
 
@@ -678,39 +623,29 @@ fn repeated_application_close_failure_reopens_the_decision_surface(cx: &mut Test
     let (root, mut window, _state, runtime) = load_persistent_root(cx, &paths);
     add_project(&root, &mut window, PROJECT_A, "D:/work/a");
     flush_when_ready(&runtime.client());
-    let fault = rusqlite::Connection::open(paths.workspace_db_path()).unwrap();
-    fault
-        .execute_batch(
-            "CREATE TRIGGER reject_close_insert BEFORE INSERT ON close_intents \
+    let fault = workspace_sql(
+        paths.workspace_db_path(),
+        "CREATE TRIGGER reject_close_insert BEFORE INSERT ON close_intents \
              BEGIN SELECT RAISE(ABORT, 'injected commit failure'); END;",
-        )
-        .unwrap();
+    );
     let _ = window.update(|window, cx| root.update(cx, |root, cx| root.request_close(window, cx)));
-    let deadline = Instant::now() + std::time::Duration::from_secs(8);
-    loop {
-        window.run_until_parked();
-        if root.read_with(cx, |root, _| root.close_failure_key().is_some()) {
-            break;
-        }
-        assert!(Instant::now() < deadline, "等待首次应用关闭失败超时");
-        std::thread::sleep(std::time::Duration::from_millis(10));
-    }
-    root_update(&mut window, &root, |root, window, cx| {
-        root.poll_close_failure(window, cx)
-    });
+    wait_for_root(
+        &root,
+        &mut window,
+        cx,
+        "等待首次应用关闭失败超时",
+        |root| root.close_failure_key().is_some(),
+    );
+    poll_close_failure(&root, &mut window);
     draw_frame(&mut window);
     assert!(window.debug_bounds("close-failure-dialog").is_some());
 
     // 决定面重试；故障仍在，同阶段再次失败后决定面必须重新出现。
-    root_update(&mut window, &root, |root, window, cx| {
-        root.retry_close_failures(window, cx)
-    });
+    retry_close_failures(&root, &mut window);
     let deadline = Instant::now() + std::time::Duration::from_secs(8);
     loop {
         window.run_until_parked();
-        root_update(&mut window, &root, |root, window, cx| {
-            root.poll_close_failure(window, cx)
-        });
+        poll_close_failure(&root, &mut window);
         if root.read_with(cx, |root, _| root.close_failure.is_some()) {
             break;
         }

@@ -28,7 +28,6 @@ persist_single_document_snapshot(&paths, &project_root, document, location);
     std::fs::write(&file, &changed).unwrap();
     let canonical = CanonicalPath::new(dunce::canonicalize(&file).unwrap()).unwrap();
     super::documents::open_document(&root, &mut window, PROJECT_A, GROUP_A, canonical);
-    window.run_until_parked();
     draw_frame(&mut window);
 
     assert!(window.debug_bounds("document-recovery-paged").is_none());
@@ -80,7 +79,6 @@ persist_single_document_snapshot(&paths, &project_root, document, location);
     std::fs::write(&file, "small\n").unwrap();
     let canonical = CanonicalPath::new(dunce::canonicalize(&file).unwrap()).unwrap();
     super::documents::open_document(&root, &mut window, PROJECT_A, GROUP_A, canonical);
-    window.run_until_parked();
     draw_frame(&mut window);
 
     assert!(window.debug_bounds("document-recovery-paged").is_none());

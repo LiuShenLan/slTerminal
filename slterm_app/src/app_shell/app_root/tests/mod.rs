@@ -1180,8 +1180,7 @@ fn rejected_project_snapshot_is_submitted_when_app_root_drops(cx: &mut TestAppCo
     let client = writer.client();
     let persistence = AppRootPersistence::load(&paths, Some(client.clone()));
     let (root, mut window, _) = open_root_with_persistence(cx, persistence);
-    let fault = rusqlite::Connection::open(paths.workspace_db_path()).unwrap();
-    fault.execute_batch("BEGIN EXCLUSIVE").unwrap();
+    let fault = workspace_sql(paths.workspace_db_path(), "BEGIN EXCLUSIVE");
     client
         .save_project_snapshot(&ProjectSnapshot::default())
         .unwrap();
@@ -1220,8 +1219,7 @@ fn accepted_project_snapshot_supersedes_rejected_final_state(cx: &mut TestAppCon
     let client = writer.client();
     let persistence = AppRootPersistence::load(&paths, Some(client.clone()));
     let (root, mut window, _) = open_root_with_persistence(cx, persistence);
-    let fault = rusqlite::Connection::open(paths.workspace_db_path()).unwrap();
-    fault.execute_batch("BEGIN EXCLUSIVE").unwrap();
+    let fault = workspace_sql(paths.workspace_db_path(), "BEGIN EXCLUSIVE");
     client
         .save_project_snapshot(&ProjectSnapshot::default())
         .unwrap();
@@ -1469,10 +1467,7 @@ fn exited_terminal_retains_panel_and_marks_run_intent(cx: &mut TestAppContext) {
         assert_eq!(root.panel_count(project_id(PROJECT_A), cx), 1);
     });
     assert!(weak.upgrade().is_some());
-    assert!(matches!(
-        state.borrow().sessions[&panel.sequence()].try_recv(),
-        Err(TryRecvError::Empty)
-    ));
+    assert_session_empty(&state, panel);
 }
 
 #[gpui::test]

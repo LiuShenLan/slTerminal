@@ -248,7 +248,6 @@ fn gitshow_initial_error_retries_the_same_fixed_version(cx: &mut TestAppContext)
     add_project(&root, &mut window, PROJECT_A, &repository);
     let panel = open(&root, &mut window, &binding, "first.txt");
     draw_frame(&mut window);
-    window.run_until_parked();
     draw_frame(&mut window);
     let retry = window
         .debug_bounds("gitshow-retry")
@@ -258,9 +257,7 @@ fn gitshow_initial_error_retries_the_same_fixed_version(cx: &mut TestAppContext)
 
     std::fs::rename(&preserved, &object).unwrap();
     window.simulate_click(retry.center(), Modifiers::default());
-    window.run_until_parked();
     draw_frame(&mut window);
-    window.run_until_parked();
     draw_frame(&mut window);
 
     view.read_with(cx, |view, _| {
@@ -284,7 +281,6 @@ fn gitshow_refresh_failure_keeps_loaded_content_and_retries(cx: &mut TestAppCont
     add_project(&root, &mut window, PROJECT_A, &repository);
     let panel = open(&root, &mut window, &binding, "first.txt");
     draw_frame(&mut window);
-    window.run_until_parked();
     draw_frame(&mut window);
     let view = view(&root, panel, cx);
     view.read_with(cx, |view, _| {
@@ -299,9 +295,7 @@ fn gitshow_refresh_failure_keeps_loaded_content_and_retries(cx: &mut TestAppCont
         .debug_bounds("gitshow-refresh")
         .expect("GitShow 必须提供手动刷新入口");
     window.simulate_click(refresh.center(), Modifiers::default());
-    window.run_until_parked();
     draw_frame(&mut window);
-    window.run_until_parked();
     draw_frame(&mut window);
     view.read_with(cx, |view, _| {
         assert_eq!(
@@ -321,9 +315,7 @@ fn gitshow_refresh_failure_keeps_loaded_content_and_retries(cx: &mut TestAppCont
         .debug_bounds("gitshow-retry")
         .expect("刷新失败横幅必须提供重试");
     window.simulate_click(retry.center(), Modifiers::default());
-    window.run_until_parked();
     draw_frame(&mut window);
-    window.run_until_parked();
     draw_frame(&mut window);
     assert!(
         window.debug_bounds("gitshow-error-banner").is_none(),
@@ -342,7 +334,6 @@ fn gitshow_refresh_reads_the_same_fixed_version(cx: &mut TestAppContext) {
     add_project(&root, &mut window, PROJECT_A, &repository);
     let panel = open(&root, &mut window, &binding, "first.txt");
     draw_frame(&mut window);
-    window.run_until_parked();
     draw_frame(&mut window);
     std::fs::write(repository.join("first.txt"), b"later head\n").unwrap();
     git(&repository, &["add", "--", "first.txt"]);
@@ -352,9 +343,7 @@ fn gitshow_refresh_reads_the_same_fixed_version(cx: &mut TestAppContext) {
         .debug_bounds("gitshow-refresh")
         .expect("GitShow 必须提供手动刷新入口");
     window.simulate_click(refresh.center(), Modifiers::default());
-    window.run_until_parked();
     draw_frame(&mut window);
-    window.run_until_parked();
     draw_frame(&mut window);
 
     view(&root, panel, cx).read_with(cx, |view, _| {

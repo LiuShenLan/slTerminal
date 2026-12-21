@@ -32,16 +32,10 @@ fn project_close_rejects_concurrent_removal_without_side_effects(cx: &mut TestAp
         );
         assert_eq!(root.project_closes.len(), 1);
     });
-    assert!(matches!(
-        state.borrow().sessions[&panel_b.sequence()].try_recv(),
-        Err(TryRecvError::Empty)
-    ));
+    assert_session_empty(&state, panel_b);
     window.run_until_parked();
     flush_when_ready(&runtime.client());
-    assert!(matches!(
-        state.borrow().sessions[&panel_b.sequence()].try_recv(),
-        Err(TryRecvError::Empty | TryRecvError::Disconnected)
-    ));
+    assert_session_finished(&state, panel_b);
     runtime.shutdown(SingleInstanceCleanup::Succeeded).unwrap();
 }
 
@@ -147,9 +141,7 @@ fn integration_project_remove_and_exit(cx: &mut TestAppContext) {
     assert!(!store.metadata().unwrap().unwrap().clean_shutdown);
     let raw = rusqlite::Connection::open(paths.workspace_db_path()).unwrap();
     assert_eq!(
-        raw.query_row("SELECT COUNT(*) FROM close_intents", [], |row| row
-            .get::<_, i64>(0))
-            .unwrap(),
+        close_intent_count(&raw),
         1,
         "局部项目移除只登记自己的关闭意图"
     );

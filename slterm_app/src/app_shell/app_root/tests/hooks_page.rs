@@ -189,7 +189,6 @@ fn hooks_page_json_and_form_share_draft_and_event_tree(cx: &mut TestAppContext) 
                 .into_boxed_str(),
         ),
     );
-    window.run_until_parked();
     draw_frame(&mut window);
     assert!(
         window
@@ -325,7 +324,6 @@ fn hooks_page_form_save_updates_json_and_file(cx: &mut TestAppContext) {
     );
 
     click_selector(&mut window, "settings-hooks-save");
-    window.run_until_parked();
     draw_frame(&mut window);
     let saved: serde_json::Value =
         serde_json::from_slice(&std::fs::read(claude_dir.join("settings.json")).unwrap()).unwrap();
@@ -344,7 +342,6 @@ fn hooks_page_form_save_updates_json_and_file(cx: &mut TestAppContext) {
     );
 
     click_selector(&mut window, "settings-hooks-mode-json");
-    window.run_until_parked();
     draw_frame(&mut window);
     let settings = root.read_with(cx, |root, cx| {
         let panel = root.projects[&project_id(PROJECT_A)]
@@ -770,7 +767,6 @@ fn hooks_page_loads_saves_external_guard_and_discards(cx: &mut TestAppContext) {
     let page = window.debug_bounds("settings-page-hooks").unwrap();
     window.simulate_click(page.center(), Modifiers::default());
     draw_frame(&mut window);
-    window.run_until_parked();
     draw_frame(&mut window);
 
     let panel = settings_panel(&root, cx, project_id(PROJECT_A)).expect("设置面板必须存在");
@@ -821,7 +817,6 @@ fn hooks_page_loads_saves_external_guard_and_discards(cx: &mut TestAppContext) {
     // 切到项目层后使用项目文件草稿。
     let project_layer = window.debug_bounds("settings-hooks-layer-project").unwrap();
     window.simulate_click(project_layer.center(), Modifiers::default());
-    window.run_until_parked();
     draw_frame(&mut window);
     assert!(
         window.debug_bounds("settings-hooks-user-warning").is_none(),
@@ -848,7 +843,6 @@ fn hooks_page_loads_saves_external_guard_and_discards(cx: &mut TestAppContext) {
     draw_frame(&mut window);
     let save = window.debug_bounds("settings-hooks-save").unwrap();
     window.simulate_click(save.center(), Modifiers::default());
-    window.run_until_parked();
     draw_frame(&mut window);
     let saved: serde_json::Value =
         serde_json::from_slice(&std::fs::read(&project_settings).unwrap()).unwrap();
@@ -880,7 +874,6 @@ fn hooks_page_loads_saves_external_guard_and_discards(cx: &mut TestAppContext) {
     root.update(cx, |root, cx| root.save_hooks_draft_for(key, cx));
     let newer = r#"{"Stop":[{"hooks":[{"type":"command","command":"echo newer"}]}]}"#;
     root.update(cx, |root, cx| root.update_hooks_draft_text(key, newer, cx));
-    window.run_until_parked();
     draw_frame(&mut window);
     root.read_with(cx, |root, _| {
         let draft = root.hook_drafts.get(key).unwrap();
@@ -904,7 +897,6 @@ fn hooks_page_loads_saves_external_guard_and_discards(cx: &mut TestAppContext) {
             .inject_file_event_for_test(project_settings.clone());
         root.poll_fs_watch(window, cx);
     });
-    window.run_until_parked();
     draw_frame(&mut window);
     root.read_with(cx, |root, _| {
         assert!(
@@ -963,7 +955,6 @@ fn hooks_page_loads_saves_external_guard_and_discards(cx: &mut TestAppContext) {
     draw_frame(&mut window);
     let confirm = window.debug_bounds("settings-hooks-confirm").unwrap();
     window.simulate_click(confirm.center(), Modifiers::default());
-    window.run_until_parked();
     draw_frame(&mut window);
     root.read_with(cx, |root, _| {
         let draft = root.hook_drafts.get(key).expect("丢弃后必须重新载入");
@@ -975,7 +966,6 @@ fn hooks_page_loads_saves_external_guard_and_discards(cx: &mut TestAppContext) {
     // 切 User 层：独立草稿来自注入的 Claude 配置目录。
     let user_layer = window.debug_bounds("settings-hooks-layer-user").unwrap();
     window.simulate_click(user_layer.center(), Modifiers::default());
-    window.run_until_parked();
     draw_frame(&mut window);
     root.read_with(cx, |root, _| {
         let draft = root.hook_drafts.get(user_key).expect("User 层草稿必须载入");
@@ -991,7 +981,6 @@ fn hooks_page_loads_saves_external_guard_and_discards(cx: &mut TestAppContext) {
         .debug_bounds("settings-hooks-layer-project")
         .expect("切到 User 后 Project 层 pill 必须仍然可用");
     window.simulate_click(project_layer.center(), Modifiers::default());
-    window.run_until_parked();
     draw_frame(&mut window);
     root.read_with(cx, |root, _| {
         let draft = root.hook_drafts.get(key).expect("项目层草稿必须仍可恢复");
@@ -1011,14 +1000,12 @@ fn hooks_page_loads_saves_external_guard_and_discards(cx: &mut TestAppContext) {
             .inject_file_event_for_test(project_settings.clone());
         root.poll_fs_watch(window, cx);
     });
-    window.run_until_parked();
     draw_frame(&mut window);
     root.read_with(cx, |root, _| {
         assert!(root.hooks_external_modified_for_test(key));
     });
     let reload = window.debug_bounds("settings-hooks-reload").unwrap();
     window.simulate_click(reload.center(), Modifiers::default());
-    window.run_until_parked();
     draw_frame(&mut window);
     root.read_with(cx, |root, _| {
         let draft = root.hook_drafts.get(key).expect("重新加载后必须重新载入");
@@ -1056,7 +1043,6 @@ fn closing_settings_panel_releases_hooks_drafts(cx: &mut TestAppContext) {
     let page = window.debug_bounds("settings-page-hooks").unwrap();
     window.simulate_click(page.center(), Modifiers::default());
     draw_frame(&mut window);
-    window.run_until_parked();
     draw_frame(&mut window);
 
     let panel = settings_panel(&root, cx, project_id(PROJECT_A)).expect("设置面板必须存在");
@@ -1350,7 +1336,6 @@ fn hooks_relocation_rebinds_documents_to_new_root_and_reloads(cx: &mut TestAppCo
     add_project(&root, &mut window, PROJECT_A, &old_root);
     open_hooks_page(&root, &mut window);
     click_selector(&mut window, "settings-hooks-layer-project");
-    window.run_until_parked();
     draw_frame(&mut window);
     let panel = settings_panel(&root, cx, project_id(PROJECT_A)).expect("设置面板必须存在");
     let key = HooksDraftKey {
@@ -1371,7 +1356,6 @@ fn hooks_relocation_rebinds_documents_to_new_root_and_reloads(cx: &mut TestAppCo
         root.relocate_project_from_request(project_id(PROJECT_A), relocated.clone(), true, cx)
             .unwrap();
     });
-    window.run_until_parked();
     draw_frame(&mut window);
     root.read_with(cx, |root, _| {
         let path = root
@@ -1412,7 +1396,6 @@ fn hooks_unavailable_root_clears_after_root_restored_and_reloaded(cx: &mut TestA
     };
     std::fs::remove_dir_all(&project_dir).unwrap();
     click_selector(&mut window, "settings-hooks-layer-project");
-    window.run_until_parked();
     draw_frame(&mut window);
     root.read_with(cx, |root, _| {
         assert!(
@@ -1423,7 +1406,6 @@ fn hooks_unavailable_root_clears_after_root_restored_and_reloaded(cx: &mut TestA
 
     std::fs::create_dir_all(&project_dir).unwrap();
     root.update(cx, |root, cx| root.request_hooks_draft(key, cx));
-    window.run_until_parked();
     draw_frame(&mut window);
     root.read_with(cx, |root, _| {
         assert!(
@@ -1478,7 +1460,6 @@ fn hooks_save_registration_failure_is_visible_and_saving_disables_button(cx: &mu
     // 保存中再次点击保存不得重新登记或覆盖状态。
     let save = window.debug_bounds("settings-hooks-save").unwrap();
     window.simulate_click(save.center(), Modifiers::default());
-    window.run_until_parked();
     draw_frame(&mut window);
     root.read_with(cx, |root, _| {
         assert!(root.hook_drafts.get(key).is_none(), "保存成功后草稿清除");
@@ -1569,8 +1550,7 @@ fn discard_all_hooks_drafts_cancels_inflight_and_blocks_late_resurrection(cx: &m
         assert!(root.hook_drafts.get(key).is_none());
     });
     for _ in 0..6 {
-        window.run_until_parked();
-        cx.run_until_parked();
+        park_both(&mut window, cx);
         draw_frame(&mut window);
     }
     root.read_with(cx, |root, _| {

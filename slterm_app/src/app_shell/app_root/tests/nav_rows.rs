@@ -204,8 +204,7 @@ fn history_rows_render_brand_logo_and_group_relative_detail(cx: &mut TestAppCont
     root.update(cx, |root, _| root.set_session_home_for_test(home.clone()));
     let view = open_agent_history(&root, &mut window, cx);
     for _ in 0..8 {
-        window.run_until_parked();
-        cx.run_until_parked();
+        park_both(&mut window, cx);
     }
     draw_frame(&mut window);
 

@@ -1,5 +1,6 @@
 //! 关闭链隐式不变量回归：快照引用、Hooks 丢弃时点、强制退出冻结与重试收敛。
 
+use super::close::open_local_close_root;
 use super::close::{application_markdown_fixture, flush_when_ready};
 use super::documents::open_document;
 use super::settings_overlay::{focus_workspace, open_settings};
@@ -25,8 +26,7 @@ fn wait_until(
 ) {
     let deadline = std::time::Instant::now() + Duration::from_secs(8);
     loop {
-        window.run_until_parked();
-        cx.run_until_parked();
+        park_both(window, cx);
         if done(window, cx) {
             return;
         }
@@ -356,10 +356,7 @@ fn cancelling_force_exit_during_archiving_aborts_side_effects(cx: &mut TestAppCo
     }
 
     let (_temp, paths) = temp_paths();
-    let (root, mut window, state, runtime) = load_persistent_root(cx, &paths);
-    add_project(&root, &mut window, PROJECT_A, "D:/work/a");
-    let panel = new_terminal(&root, &mut window, PROJECT_A, GROUP_A, TERMINAL_A);
-    flush_when_ready(&runtime.client());
+    let (root, mut window, state, runtime, panel) = open_local_close_root(cx, &paths);
     let calls = Arc::new(AtomicUsize::new(0));
     window
         .update(|window, cx| {
@@ -371,9 +368,7 @@ fn cancelling_force_exit_during_archiving_aborts_side_effects(cx: &mut TestAppCo
             })
         })
         .unwrap();
-    root_update(&mut window, &root, |root, window, cx| {
-        root.request_force_exit(window, cx)
-    });
+    request_force_exit(&root, &mut window);
     root.update(cx, |root, _| {
         assert_eq!(root.force_exit_prompt, ForceExitPrompt::Archiving);
         assert!(
@@ -385,8 +380,7 @@ fn cancelling_force_exit_during_archiving_aborts_side_effects(cx: &mut TestAppCo
         assert!(root.force_exit_window.is_none());
         assert!(!root.force_exit_after_hook_exit);
     });
-    window.run_until_parked();
-    cx.run_until_parked();
+    park_both(&mut window, cx);
     root.read_with(cx, |root, _| {
         assert_eq!(root.force_exit_prompt, ForceExitPrompt::Normal);
         assert!(
@@ -394,10 +388,7 @@ fn cancelling_force_exit_during_archiving_aborts_side_effects(cx: &mut TestAppCo
                 .tasks
                 .is_registered(crate::app_shell::app_root::task_service::TaskId::ForceExit)
         );
-        assert!(matches!(
-            state.borrow().sessions[&panel.sequence()].try_recv(),
-            Err(TryRecvError::Empty)
-        ));
+        assert_session_empty(&state, panel);
     });
     assert_eq!(calls.load(Ordering::SeqCst), 0, "取消后不得执行退出卸载");
 
@@ -407,10 +398,7 @@ fn cancelling_force_exit_during_archiving_aborts_side_effects(cx: &mut TestAppCo
     });
     root.read_with(cx, |root, _| {
         assert_eq!(root.force_exit_prompt, ForceExitPrompt::Archiving);
-        assert!(matches!(
-            state.borrow().sessions[&panel.sequence()].try_recv(),
-            Err(TryRecvError::Empty)
-        ));
+        assert_session_empty(&state, panel);
     });
     let _ = runtime.shutdown(SingleInstanceCleanup::Succeeded);
 }
@@ -419,13 +407,11 @@ fn cancelling_force_exit_during_archiving_aborts_side_effects(cx: &mut TestAppCo
 #[gpui::test]
 fn force_exit_save_starts_real_save_despite_failed_application_close(cx: &mut TestAppContext) {
     let mut fixture = application_markdown_fixture(cx, false);
-    let fault = rusqlite::Connection::open(fixture.paths.workspace_db_path()).unwrap();
-    fault
-        .execute_batch(
-            "CREATE TRIGGER reject_close_insert BEFORE INSERT ON close_intents \
+    let fault = workspace_sql(
+        fixture.paths.workspace_db_path(),
+        "CREATE TRIGGER reject_close_insert BEFORE INSERT ON close_intents \
              BEGIN SELECT RAISE(ABORT, 'injected commit failure'); END;",
-        )
-        .unwrap();
+    );
     assert!(!fixture.window.simulate_close());
     entity_update(&mut fixture.window, &fixture.root, |root, window, cx| {
         root.resolve_close_decision(CloseDecisionChoice::Discard, window, cx)
@@ -575,21 +561,19 @@ fn retrying_close_failures_resumes_exit_and_clears_taskbar(cx: &mut TestAppConte
     add_project(&root, &mut window, PROJECT_B, "D:/work/b");
     new_terminal(&root, &mut window, PROJECT_B, GROUP_B, TERMINAL_B);
     flush_when_ready(&runtime.client());
-    let fault = rusqlite::Connection::open(paths.workspace_db_path()).unwrap();
-    fault
-        .execute_batch(&format!(
+    let fault = workspace_sql(
+        paths.workspace_db_path(),
+        &format!(
             "CREATE TRIGGER reject_project_cleanup BEFORE DELETE ON projects \
              WHEN OLD.project_id = '{PROJECT_B}' \
              BEGIN SELECT RAISE(ABORT, 'injected project cleanup failure'); END;"
-        ))
-        .unwrap();
+        ),
+    );
     assert!(super::project_close::remove_project(&root, &mut window, PROJECT_B).is_ok());
     wait_until(&mut window, cx, |_, cx| {
         root.read_with(cx, |root, _| root.close_failure_key().is_some())
     });
-    root_update(&mut window, &root, |root, window, cx| {
-        root.poll_close_failure(window, cx)
-    });
+    poll_close_failure(&root, &mut window);
     let closed =
         window.update(|window, cx| root.update(cx, |root, cx| root.request_close(window, cx)));
     assert_eq!(
@@ -611,9 +595,7 @@ fn retrying_close_failures_resumes_exit_and_clears_taskbar(cx: &mut TestAppConte
     fault
         .execute_batch("DROP TRIGGER reject_project_cleanup")
         .unwrap();
-    root_update(&mut window, &root, |root, window, cx| {
-        root.retry_close_failures(window, cx)
-    });
+    retry_close_failures(&root, &mut window);
     wait_until(&mut window, cx, |win, cx| {
         if root.read_with(cx, |root, _| root.close_completed) {
             return true;
@@ -770,13 +752,11 @@ fn update_install_guard_is_cancelled_when_close_commit_fails(cx: &mut TestAppCon
         crate::app_shell::app_root::update_install::UpdateInstallStart::NeedsDecision
     );
     assert!(updates.join("install-pending.json").exists());
-    let fault = rusqlite::Connection::open(fixture.paths.workspace_db_path()).unwrap();
-    fault
-        .execute_batch(
-            "CREATE TRIGGER reject_close_insert BEFORE INSERT ON close_intents \
+    let fault = workspace_sql(
+        fixture.paths.workspace_db_path(),
+        "CREATE TRIGGER reject_close_insert BEFORE INSERT ON close_intents \
              BEGIN SELECT RAISE(ABORT, 'injected commit failure'); END;",
-        )
-        .unwrap();
+    );
     entity_update(&mut fixture.window, &fixture.root, |root, window, cx| {
         root.resolve_close_decision(CloseDecisionChoice::Discard, window, cx)
             .unwrap();
@@ -928,8 +908,5 @@ fn force_exit_terminal_stop_is_task_owned_and_observable(cx: &mut TestAppContext
                 && root.force_exit_terminals_stopped
         })
     });
-    assert!(matches!(
-        state.borrow().sessions[&panel.sequence()].try_recv(),
-        Ok(Msg::Shutdown)
-    ));
+    assert_session_shutdown(&state, panel);
 }

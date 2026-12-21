@@ -24,7 +24,6 @@ persist_single_document_snapshot(&paths, &project_root, document, location);
         .debug_bounds("document-recovery-reauthorize")
         .expect("授权占位必须提供可点击的重新授权按钮");
     window.simulate_click(button.center(), Modifiers::default());
-    window.run_until_parked();
     draw_frame(&mut window);
 
     root.read_with(cx, |root, cx| {
@@ -87,7 +86,6 @@ persist_single_document_snapshot(&paths, &project_root, document, location);
         .debug_bounds("document-recovery-reauthorize")
         .expect("授权占位必须提供可点击的重新授权按钮");
     window.simulate_click(button.center(), Modifiers::default());
-    window.run_until_parked();
     draw_frame(&mut window);
 
     assert!(root.read_with(cx, |root, _| root.documents.session(document).is_none()));
@@ -233,7 +231,6 @@ persist_single_document_snapshot(&paths, &project_root, document, location);
 
     let deadline = Instant::now() + Duration::from_secs(8);
     loop {
-        window.run_until_parked();
         draw_frame(&mut window);
         let revoked = root.read_with(cx, |root, _| {
             root.documents
@@ -331,7 +328,6 @@ persist_single_document_snapshot(&paths, &project_root, document, location);
 
     let deadline = Instant::now() + Duration::from_secs(8);
     loop {
-        window.run_until_parked();
         draw_frame(&mut window);
         if root.read_with(cx, |root, _| root.documents.session(document).is_some()) {
             break;
@@ -561,7 +557,6 @@ persist_single_document_snapshot(&paths, &project_root, document, location);
     });
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
     loop {
-        window.run_until_parked();
         draw_frame(&mut window);
         if !root.read_with(cx, |root, _| {
             root.tasks

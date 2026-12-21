@@ -113,10 +113,7 @@ fn live_child_processes_ask_for_confirmation_but_idle_shells_close_directly(
         );
     });
     window.run_until_parked();
-    assert!(matches!(
-        state.borrow().sessions[&second.sequence()].try_recv(),
-        Ok(Msg::Shutdown)
-    ));
+    assert_session_shutdown(&state, second);
 
     // 存在子进程：同一关闭入口先确认。
     root.update(cx, |root, _| {
@@ -133,19 +130,13 @@ fn live_child_processes_ask_for_confirmation_but_idle_shells_close_directly(
             super::super::terminal_close_confirm::TerminalBusyState::ChildProcesses
         );
     });
-    assert!(matches!(
-        state.borrow().sessions[&first.sequence()].try_recv(),
-        Err(TryRecvError::Empty)
-    ));
+    assert_session_empty(&state, first);
     root_update(&mut window, &root, |root, window, cx| {
         root.accept_terminal_close_confirm(window, cx)
     })
     .unwrap();
     window.run_until_parked();
-    assert!(matches!(
-        state.borrow().sessions[&first.sequence()].try_recv(),
-        Ok(Msg::Shutdown)
-    ));
+    assert_session_shutdown(&state, first);
 }
 
 #[gpui::test]
@@ -184,10 +175,7 @@ fn batch_close_aggregates_all_running_members_into_one_confirmation(cx: &mut Tes
         assert_eq!(root.panel_count(project_id(PROJECT_A), cx), 2);
     });
     for panel in [&first, &second] {
-        assert!(matches!(
-            state.borrow().sessions[&panel.sequence()].try_recv(),
-            Err(TryRecvError::Empty)
-        ));
+        assert_session_empty(&state, panel);
     }
 
     root_update(&mut window, &root, |root, window, cx| {
@@ -205,10 +193,7 @@ fn batch_close_aggregates_all_running_members_into_one_confirmation(cx: &mut Tes
     .unwrap();
     window.run_until_parked();
     for panel in [&first, &second] {
-        assert!(matches!(
-            state.borrow().sessions[&panel.sequence()].try_recv(),
-            Ok(Msg::Shutdown)
-        ));
+        assert_session_shutdown(&state, panel);
     }
     root.read_with(cx, |root, cx| {
         assert_eq!(root.panel_count(project_id(PROJECT_A), cx), 0);
@@ -238,19 +223,13 @@ fn focused_close_command_asks_for_confirmation_without_changing_command_semantic
     root.read_with(cx, |root, _| {
         assert!(root.terminal_close_confirm.is_some());
     });
-    assert!(matches!(
-        state.borrow().sessions[&panel.sequence()].try_recv(),
-        Err(TryRecvError::Empty)
-    ));
+    assert_session_empty(&state, panel);
     root_update(&mut window, &root, |root, window, cx| {
         root.accept_terminal_close_confirm(window, cx)
     })
     .unwrap();
     window.run_until_parked();
-    assert!(matches!(
-        state.borrow().sessions[&panel.sequence()].try_recv(),
-        Ok(Msg::Shutdown)
-    ));
+    assert_session_shutdown(&state, panel);
 }
 
 #[gpui::test]
@@ -281,10 +260,7 @@ fn project_removal_aggregates_running_members_after_the_removal_confirmation(
             .expect("项目内运行中终端必须聚合确认");
         assert_eq!(confirm.targets.len(), 1);
     });
-    assert!(matches!(
-        state.borrow().sessions[&panel.sequence()].try_recv(),
-        Err(TryRecvError::Empty)
-    ));
+    assert_session_empty(&state, panel);
     root_update(&mut window, &root, |root, window, cx| {
         root.cancel_terminal_close_confirm(window, cx)
     })
@@ -312,10 +288,7 @@ fn project_removal_aggregates_running_members_after_the_removal_confirmation(
     .unwrap();
     flush_when_ready(&runtime.client());
     window.run_until_parked();
-    assert!(matches!(
-        state.borrow().sessions[&panel.sequence()].try_recv(),
-        Ok(Msg::Shutdown)
-    ));
+    assert_session_shutdown(&state, panel);
     root.read_with(cx, |root, _| {
         assert!(
             root.snapshot()

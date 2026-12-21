@@ -187,7 +187,6 @@ fn explorer_multi_selection_invariants_and_keyboard_guards(cx: &mut TestAppConte
     // 禁用菜单项点击不得触发打开。
     let open = window.debug_bounds("explorer-menu-open").unwrap();
     window.simulate_click(open.center(), Modifiers::default());
-    window.run_until_parked();
     draw_frame(&mut window);
     assert_eq!(
         root.read_with(cx, |root, _| root.documents.len()),
@@ -201,7 +200,6 @@ fn explorer_multi_selection_invariants_and_keyboard_guards(cx: &mut TestAppConte
 
     clear_notices(&root, cx);
     window.simulate_keystrokes("enter");
-    window.run_until_parked();
     draw_frame(&mut window);
     assert_eq!(root.read_with(cx, |root, _| root.documents.len()), 0);
     poll_notices(&root, cx);

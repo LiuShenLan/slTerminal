@@ -318,7 +318,6 @@ fn paged_document_restart_has_explicit_placeholder(cx: &mut TestAppContext) {
     // 从文件树重新打开同一文件：占位必须被真实分页视图替换，而不是只还焦。
     let canonical = CanonicalPath::new(dunce::canonicalize(&file).unwrap()).unwrap();
     super::documents::open_document(&root, &mut window, PROJECT_A, GROUP_A, canonical);
-    window.run_until_parked();
     draw_frame(&mut window);
     assert!(
         window.debug_bounds("document-recovery-paged").is_none(),
@@ -1157,10 +1156,7 @@ fn large_file_paged_views_share_a_real_source_across_projects(cx: &mut TestAppCo
     }));
     for _ in 0..2 {
         window.refresh().unwrap();
-        window.update(|window, cx| {
-            window.draw(cx).clear(cx);
-        });
-        window.run_until_parked();
+        draw_and_park(&mut window);
     }
     let painted = paged_painted_lines(&root, cx, PROJECT_A, document);
     assert_eq!(painted.first(), Some(&(0, Some("paged-start".to_owned()))));
@@ -1171,10 +1167,7 @@ fn large_file_paged_views_share_a_real_source_across_projects(cx: &mut TestAppCo
     open_document(&root, &mut window, PROJECT_B, GROUP_B, file);
     for _ in 0..2 {
         window.refresh().unwrap();
-        window.update(|window, cx| {
-            window.draw(cx).clear(cx);
-        });
-        window.run_until_parked();
+        draw_and_park(&mut window);
     }
 
     let painted = paged_painted_lines(&root, cx, PROJECT_B, document);

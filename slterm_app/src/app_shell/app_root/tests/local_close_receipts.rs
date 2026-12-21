@@ -77,10 +77,7 @@ fn duplicate_commit_registration_preserves_original_task_and_write_barrier(
     let (root, mut window, _, _runtime) = load_persistent_root(cx, &paths);
     add_project(&root, &mut window, PROJECT_A, "D:/work/a");
     new_terminal(&root, &mut window, PROJECT_A, GROUP_A, TERMINAL_A);
-    let accepted = root_update(&mut window, &root, |root, window, cx| {
-        root.close_terminal(terminal_id(TERMINAL_A), window, cx)
-    });
-    assert!(accepted.is_ok());
+    close_terminal(&root, &mut window, TERMINAL_A).unwrap();
     let task_id = TaskId::TerminalClose(terminal_id(TERMINAL_A));
     let original = root.read_with(cx, |root, _| root.tasks.task_identity(task_id).unwrap());
     let candidate = root.read_with(cx, |root, _| {
@@ -122,26 +119,18 @@ fn duplicate_advance_registration_preserves_original_task_and_stage(cx: &mut Tes
     let (root, mut window, _, _runtime) = load_persistent_root(cx, &paths);
     add_project(&root, &mut window, PROJECT_A, "D:/work/a");
     new_terminal(&root, &mut window, PROJECT_A, GROUP_A, TERMINAL_A);
-    let fault = rusqlite::Connection::open(paths.workspace_db_path()).unwrap();
-    fault
-        .execute_batch(
-            "CREATE TRIGGER reject_pty_stopped BEFORE UPDATE OF commit_status ON close_intents \
+    let fault = workspace_sql(
+        paths.workspace_db_path(),
+        "CREATE TRIGGER reject_pty_stopped BEFORE UPDATE OF commit_status ON close_intents \
              WHEN NEW.commit_status = 'pty_stopped' \
              BEGIN SELECT RAISE(ABORT, 'injected pty status failure'); END;",
-        )
-        .unwrap();
-    let accepted = root_update(&mut window, &root, |root, window, cx| {
-        root.close_terminal(terminal_id(TERMINAL_A), window, cx)
-    });
-    assert!(accepted.is_ok());
+    );
+    close_terminal(&root, &mut window, TERMINAL_A).unwrap();
     window.run_until_parked();
     fault
         .execute_batch("DROP TRIGGER reject_pty_stopped")
         .unwrap();
-    let retry = root_update(&mut window, &root, |root, window, cx| {
-        root.close_terminal(terminal_id(TERMINAL_A), window, cx)
-    });
-    assert!(retry.is_ok());
+    close_terminal(&root, &mut window, TERMINAL_A).unwrap();
     let task_id = TaskId::TerminalClose(terminal_id(TERMINAL_A));
     let original = root.read_with(cx, |root, _| root.tasks.task_identity(task_id).unwrap());
 
@@ -173,10 +162,7 @@ fn commit_receipt_with_wrong_identity_or_status_is_ignored(cx: &mut TestAppConte
     let (root, mut window, _, _runtime) = load_persistent_root(cx, &paths);
     add_project(&root, &mut window, PROJECT_A, "D:/work/a");
     new_terminal(&root, &mut window, PROJECT_A, GROUP_A, TERMINAL_A);
-    let accepted = root_update(&mut window, &root, |root, window, cx| {
-        root.close_terminal(terminal_id(TERMINAL_A), window, cx)
-    });
-    assert!(accepted.is_ok());
+    close_terminal(&root, &mut window, TERMINAL_A).unwrap();
     let task_id = TaskId::TerminalClose(terminal_id(TERMINAL_A));
     let (original, attempt, registration) = root.read_with(cx, |root, _| {
         let close = &root.terminal_closes[&terminal_id(TERMINAL_A)];
@@ -224,10 +210,7 @@ fn commit_receipt_with_wrong_identity_or_status_is_ignored(cx: &mut TestAppConte
         });
     }
     window.run_until_parked();
-    root.read_with(cx, |root, cx| {
-        assert_eq!(root.panel_count(project_id(PROJECT_A), cx), 0);
-        assert!(root.terminal_closes.is_empty());
-    });
+    assert_terminal_closes_empty(&root, cx);
 }
 
 #[gpui::test]
@@ -236,26 +219,18 @@ fn advance_receipt_with_wrong_identity_next_or_status_is_ignored(cx: &mut TestAp
     let (root, mut window, _, _runtime) = load_persistent_root(cx, &paths);
     add_project(&root, &mut window, PROJECT_A, "D:/work/a");
     new_terminal(&root, &mut window, PROJECT_A, GROUP_A, TERMINAL_A);
-    let fault = rusqlite::Connection::open(paths.workspace_db_path()).unwrap();
-    fault
-        .execute_batch(
-            "CREATE TRIGGER reject_pty_stopped BEFORE UPDATE OF commit_status ON close_intents \
+    let fault = workspace_sql(
+        paths.workspace_db_path(),
+        "CREATE TRIGGER reject_pty_stopped BEFORE UPDATE OF commit_status ON close_intents \
              WHEN NEW.commit_status = 'pty_stopped' \
              BEGIN SELECT RAISE(ABORT, 'injected pty status failure'); END;",
-        )
-        .unwrap();
-    let accepted = root_update(&mut window, &root, |root, window, cx| {
-        root.close_terminal(terminal_id(TERMINAL_A), window, cx)
-    });
-    assert!(accepted.is_ok());
+    );
+    close_terminal(&root, &mut window, TERMINAL_A).unwrap();
     window.run_until_parked();
     fault
         .execute_batch("DROP TRIGGER reject_pty_stopped")
         .unwrap();
-    let retry = root_update(&mut window, &root, |root, window, cx| {
-        root.close_terminal(terminal_id(TERMINAL_A), window, cx)
-    });
-    assert!(retry.is_ok());
+    close_terminal(&root, &mut window, TERMINAL_A).unwrap();
     let task_id = TaskId::TerminalClose(terminal_id(TERMINAL_A));
     let (original, attempt, current) = root.read_with(cx, |root, _| {
         let close = &root.terminal_closes[&terminal_id(TERMINAL_A)];
@@ -317,10 +292,7 @@ fn advance_receipt_with_wrong_identity_next_or_status_is_ignored(cx: &mut TestAp
         });
     }
     window.run_until_parked();
-    root.read_with(cx, |root, cx| {
-        assert_eq!(root.panel_count(project_id(PROJECT_A), cx), 0);
-        assert!(root.terminal_closes.is_empty());
-    });
+    assert_terminal_closes_empty(&root, cx);
 }
 
 fn late_cleanup_receipt_preserves_current_task(
@@ -337,26 +309,20 @@ fn late_cleanup_receipt_preserves_current_task(
     let (root, mut window, _, _runtime) = load_persistent_root(cx, &paths);
     add_project(&root, &mut window, PROJECT_A, "D:/work/a");
     new_terminal(&root, &mut window, PROJECT_A, GROUP_A, TERMINAL_A);
-    let fault = rusqlite::Connection::open(paths.workspace_db_path()).unwrap();
-    fault
-        .execute_batch(&format!(
+    let fault = workspace_sql(
+        paths.workspace_db_path(),
+        &format!(
             "CREATE TRIGGER reject_cleanup_stage BEFORE UPDATE OF commit_status ON close_intents \
              WHEN NEW.commit_status = '{rejected}' \
              BEGIN SELECT RAISE(ABORT, 'injected cleanup failure'); END;"
-        ))
-        .unwrap();
-    let accepted = root_update(&mut window, &root, |root, window, cx| {
-        root.close_terminal(terminal_id(TERMINAL_A), window, cx)
-    });
-    assert!(accepted.is_ok());
+        ),
+    );
+    close_terminal(&root, &mut window, TERMINAL_A).unwrap();
     window.run_until_parked();
     fault
         .execute_batch("DROP TRIGGER reject_cleanup_stage")
         .unwrap();
-    let retry = root_update(&mut window, &root, |root, window, cx| {
-        root.close_terminal(terminal_id(TERMINAL_A), window, cx)
-    });
-    assert!(retry.is_ok());
+    close_terminal(&root, &mut window, TERMINAL_A).unwrap();
     let task_id = TaskId::TerminalClose(terminal_id(TERMINAL_A));
     let (identity, attempt, mut late_receipt) = root.read_with(cx, |root, _| {
         let close = &root.terminal_closes[&terminal_id(TERMINAL_A)];
@@ -387,10 +353,7 @@ fn late_cleanup_receipt_preserves_current_task(
         assert_eq!(root.panel_count(project_id(PROJECT_A), cx), 1);
     });
     window.run_until_parked();
-    root.read_with(cx, |root, cx| {
-        assert_eq!(root.panel_count(project_id(PROJECT_A), cx), 0);
-        assert!(root.terminal_closes.is_empty());
-    });
+    assert_terminal_closes_empty(&root, cx);
 }
 
 #[gpui::test]
@@ -422,26 +385,18 @@ fn disconnected_advance_receipt_is_fail_closed_without_reregistration(cx: &mut T
         root.activate_terminal(terminal_id(TERMINAL_A), window, cx)
     });
     assert!(activated.is_ok());
-    let fault = rusqlite::Connection::open(paths.workspace_db_path()).unwrap();
-    fault
-        .execute_batch(
-            "CREATE TRIGGER reject_pty_stopped BEFORE UPDATE OF commit_status ON close_intents \
+    let fault = workspace_sql(
+        paths.workspace_db_path(),
+        "CREATE TRIGGER reject_pty_stopped BEFORE UPDATE OF commit_status ON close_intents \
              WHEN NEW.commit_status = 'pty_stopped' \
              BEGIN SELECT RAISE(ABORT, 'injected pty status failure'); END;",
-        )
-        .unwrap();
-    let accepted = root_update(&mut window, &root, |root, window, cx| {
-        root.close_terminal(terminal_id(TERMINAL_A), window, cx)
-    });
-    assert!(accepted.is_ok());
+    );
+    close_terminal(&root, &mut window, TERMINAL_A).unwrap();
     window.run_until_parked();
     fault
         .execute_batch("DROP TRIGGER reject_pty_stopped")
         .unwrap();
-    let retry = root_update(&mut window, &root, |root, window, cx| {
-        root.close_terminal(terminal_id(TERMINAL_A), window, cx)
-    });
-    assert!(retry.is_ok());
+    close_terminal(&root, &mut window, TERMINAL_A).unwrap();
     let attempt = root.read_with(cx, |root, _| {
         root.terminal_closes[&terminal_id(TERMINAL_A)]
             .coordinator
@@ -495,19 +450,8 @@ fn disconnected_advance_receipt_is_fail_closed_without_reregistration(cx: &mut T
         );
         assert!(root.snapshot().terminal(terminal_id(TERMINAL_B)).is_some());
     });
-    assert!(matches!(
-        state.borrow().sessions[&second_panel.sequence()].try_recv(),
-        Err(TryRecvError::Empty)
-    ));
-    assert_eq!(
-        fault
-            .query_row("SELECT commit_status FROM close_intents", [], |row| row
-                .get::<_, String>(
-                0
-            ),)
-            .unwrap(),
-        "state_committed"
-    );
+    assert_session_empty(&state, second_panel);
+    assert_eq!(close_intent_status(&fault), "state_committed");
     assert!(
         !matches!(
             window.update(|window, cx| root.update(cx, |root, cx| root.request_close(window, cx))),
@@ -540,10 +484,7 @@ fn modal_opened_during_async_commit_retains_focus_scope(cx: &mut TestAppContext)
     add_project(&root, &mut window, PROJECT_A, "D:/work/a");
     new_terminal(&root, &mut window, PROJECT_A, GROUP_A, TERMINAL_A);
     let closing_panel = panel_entity(&root, cx, PROJECT_A, TERMINAL_A).0;
-    let accepted = root_update(&mut window, &root, |root, window, cx| {
-        root.close_terminal(terminal_id(TERMINAL_A), window, cx)
-    });
-    assert!(accepted.is_ok());
+    close_terminal(&root, &mut window, TERMINAL_A).unwrap();
     root_update(&mut window, &root, |root, window, cx| {
         root.open_side_button_menu(SideViewId::Nav, None, window, cx)
             .unwrap();
@@ -582,10 +523,7 @@ fn duplicate_stop_scheduling_waits_for_original_receipt(cx: &mut TestAppContext)
     let (root, mut window, _, _runtime) = load_persistent_root(cx, &paths);
     add_project(&root, &mut window, PROJECT_A, "D:/work/a");
     new_terminal(&root, &mut window, PROJECT_A, GROUP_A, TERMINAL_A);
-    let accepted = root_update(&mut window, &root, |root, window, cx| {
-        root.close_terminal(terminal_id(TERMINAL_A), window, cx)
-    });
-    assert!(accepted.is_ok());
+    close_terminal(&root, &mut window, TERMINAL_A).unwrap();
     let (close_id, commit_attempt) = root.read_with(cx, |root, _| {
         let close = &root.terminal_closes[&terminal_id(TERMINAL_A)];
         (
@@ -646,10 +584,7 @@ fn duplicate_stop_scheduling_waits_for_original_receipt(cx: &mut TestAppContext)
     });
     window.run_until_parked();
 
-    root.read_with(cx, |root, cx| {
-        assert_eq!(root.panel_count(project_id(PROJECT_A), cx), 0);
-        assert!(root.terminal_closes.is_empty());
-    });
+    assert_terminal_closes_empty(&root, cx);
     let raw = rusqlite::Connection::open(paths.workspace_db_path()).unwrap();
     assert_eq!(
         raw.query_row(

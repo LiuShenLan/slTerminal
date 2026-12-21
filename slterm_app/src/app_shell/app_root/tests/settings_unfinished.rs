@@ -31,14 +31,14 @@ fn settings_unfinished_lists_failed_project_close_and_retry_clears_it(cx: &mut T
     add_project(&root, &mut window, PROJECT_B, "D:/work/b");
     new_terminal(&root, &mut window, PROJECT_B, GROUP_B, TERMINAL_B);
     flush_when_ready(&runtime.client());
-    let fault = rusqlite::Connection::open(paths.workspace_db_path()).unwrap();
-    fault
-        .execute_batch(&format!(
+    let fault = workspace_sql(
+        paths.workspace_db_path(),
+        &format!(
             "CREATE TRIGGER reject_project_cleanup BEFORE DELETE ON projects \
              WHEN OLD.project_id = '{PROJECT_B}' \
              BEGIN SELECT RAISE(ABORT, 'injected project cleanup failure'); END;"
-        ))
-        .unwrap();
+        ),
+    );
     assert!(remove_project(&root, &mut window, PROJECT_B).is_ok());
     window.run_until_parked();
     flush_when_ready(&runtime.client());
@@ -126,7 +126,6 @@ fn settings_unfinished_damaged_side_view_reset_requires_confirmation_and_deletes
     );
     assert!(query_view_state_count(&paths) == 1);
     click(&mut window, "settings-unfinished-reset-confirm-nav");
-    window.run_until_parked();
     draw_frame(&mut window);
 
     assert!(query_view_state_count(&paths) == 0);

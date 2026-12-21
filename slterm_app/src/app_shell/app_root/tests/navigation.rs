@@ -80,10 +80,7 @@ fn ctrl_tab_cycles_all_project_panels_without_terminal_input(cx: &mut TestAppCon
 
     assert_eq!(state.borrow().attempts, 3, "循环不得重建 Panel 或 PTY");
     for panel in [first, second, neighbor] {
-        assert!(matches!(
-            state.borrow().sessions[&panel.sequence()].try_recv(),
-            Err(TryRecvError::Empty)
-        ));
+        assert_session_empty(&state, panel);
     }
 }
 

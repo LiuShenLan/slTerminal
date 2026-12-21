@@ -166,11 +166,9 @@ fn failed_install_shows_closed_category_and_retry_clears(cx: &mut TestAppContext
     // 默认设置值为启用：先关闭（成功），再启用（注入失败）。
     let toggle = window.debug_bounds("settings-agent-claude-toggle").unwrap();
     window.simulate_click(toggle.center(), Modifiers::default());
-    window.run_until_parked();
     draw_frame(&mut window);
     let toggle = window.debug_bounds("settings-agent-claude-toggle").unwrap();
     window.simulate_click(toggle.center(), Modifiers::default());
-    window.run_until_parked();
     draw_frame(&mut window);
 
     root.read_with(cx, |root, _| {
@@ -234,7 +232,6 @@ fn failed_install_shows_closed_category_and_retry_clears(cx: &mut TestAppContext
         .debug_bounds("settings-agent-hook-retry-claude")
         .unwrap();
     window.simulate_click(retry.center(), Modifiers::default());
-    window.run_until_parked();
     draw_frame(&mut window);
     root.read_with(cx, |root, _| {
         assert!(

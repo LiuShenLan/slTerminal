@@ -309,8 +309,7 @@ fn agent_roots_dialog_adds_root_and_rejects_duplicate(cx: &mut TestAppContext) {
     window.simulate_click(add.center(), Modifiers::default());
     let deadline = Instant::now() + Duration::from_secs(8);
     loop {
-        window.run_until_parked();
-        cx.run_until_parked();
+        park_both(&mut window, cx);
         if window.debug_bounds("agent-roots-error").is_some() {
             break;
         }
