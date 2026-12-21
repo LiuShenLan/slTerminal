@@ -657,38 +657,6 @@ mod tests {
     }
 
     #[test]
-    fn osc7_windows_drive() {
-        assert_eq!(
-            one(b"\x1b]7;file:///C:/Users/foo\x07").as_deref(),
-            Some("C:/Users/foo")
-        );
-    }
-
-    #[test]
-    fn osc7_unix_with_host_and_st() {
-        assert_eq!(
-            one(b"\x1b]7;file://host/home/user\x1b\\").as_deref(),
-            Some("/home/user")
-        );
-    }
-
-    #[test]
-    fn osc7_percent_encoded_space() {
-        assert_eq!(
-            one(b"\x1b]7;file:///C:/My%20Docs\x07").as_deref(),
-            Some("C:/My Docs")
-        );
-    }
-
-    #[test]
-    fn osc9_9_conemu_path() {
-        assert_eq!(
-            one(b"\x1b]9;9;C:\\Users\\foo\\\x07").as_deref(),
-            Some("C:\\Users\\foo")
-        );
-    }
-
-    #[test]
     fn split_across_chunks() {
         let mut s = CwdSniffer::default();
         assert!(s.feed(b"\x1b]7;file:///C:/Wor").is_empty());
@@ -704,88 +672,107 @@ mod tests {
     }
 
     #[test]
-    fn ignores_other_osc() {
+    fn cwd_and_ignored_osc_sequences_parse() {
+        let cwd_cases: [(&[u8], Option<&str>); 5] = [
+            (b"\x1b]7;file:///C:/Users/foo\x07", Some("C:/Users/foo")),
+            (b"\x1b]7;file://host/home/user\x1b\\", Some("/home/user")),
+            (b"\x1b]7;file:///C:/My%20Docs\x07", Some("C:/My Docs")),
+            (b"\x1b]9;9;C:\\Users\\foo\\\x07", Some("C:\\Users\\foo")),
+            (b"\x1b]9;9;C:\\w\x07", Some("C:\\w")),
+        ];
+        for (bytes, expected) in cwd_cases {
+            assert_eq!(one(bytes).as_deref(), expected);
+        }
         // OSC 0 title and an OSC 52 clipboard blob must not be mistaken for cwd.
         assert!(events(b"\x1b]0;my title\x07").is_empty());
         assert!(events(b"\x1b]52;c;QUJD\x07").is_empty());
-    }
-
-    #[test]
-    fn ignores_plain_text() {
         assert!(events(b"just some normal output\n").is_empty());
     }
 
     #[test]
-    fn osc133_prompt_mark_bel() {
-        // ESC ] 1 3 3 ; A BEL — 8 bytes; offset points just past the BEL.
-        assert_eq!(events(b"\x1b]133;A\x07"), vec![(8, OscEvent::PromptMark)]);
-    }
-
-    #[test]
-    fn osc133_prompt_mark_st() {
-        // ST terminator: ESC ] 1 3 3 ; A ESC \ — offset just past the '\'.
-        assert_eq!(events(b"\x1b]133;A\x1b\\"), vec![(9, OscEvent::PromptMark)]);
-    }
-
-    #[test]
-    fn osc133_mark_offset_mid_stream() {
-        // The mark's offset is the advance split point after surrounding text.
-        let ev = events(b"out\x1b]133;A\x07$ ");
-        assert_eq!(ev, vec![(11, OscEvent::PromptMark)]);
-    }
-
-    #[test]
-    fn osc133_with_params() {
-        // Extra parameters on A are still a prompt mark.
-        assert_eq!(
-            events(b"\x1b]133;A;cl=m\x07"),
-            vec![(13, OscEvent::PromptMark)]
-        );
-    }
-
-    #[test]
-    fn osc133_other_phases_ignored() {
-        // B (command line start) has no consumer; C/D became events.
-        assert_eq!(events(b"\x1b]133;B\x07"), vec![(8, OscEvent::PromptInput)]);
-        assert_eq!(events(b"\x1b]133;C\x07"), vec![(8, OscEvent::CommandStart)]);
-        assert_eq!(
-            events(b"\x1b]133;D;0\x07"),
-            vec![(10, OscEvent::CommandDone { exit_code: Some(0) })]
-        );
-    }
-
-    #[test]
-    fn osc133_done_exit_code_variants() {
-        // Bare D (third-party integrations): finished, code unknown.
-        assert_eq!(
-            events(b"\x1b]133;D\x07"),
-            vec![(8, OscEvent::CommandDone { exit_code: None })]
-        );
-        // Trailing params after the code (some terminals send `;aid=<pid>`).
-        assert_eq!(
-            events(b"\x1b]133;D;127;aid=4242\x07"),
-            vec![(
-                21,
-                OscEvent::CommandDone {
-                    exit_code: Some(127)
-                }
-            )]
-        );
-        // Windows STATUS_CONTROL_C_EXIT is negative in i32 — must round-trip.
-        assert_eq!(
-            events(b"\x1b]133;D;-1073741510\x07"),
-            vec![(
-                20,
-                OscEvent::CommandDone {
-                    exit_code: Some(-1073741510)
-                }
-            )]
-        );
-        // Junk parameter degrades to None, not a dropped event.
-        assert_eq!(
-            events(b"\x1b]133;D;abc\x07"),
-            vec![(12, OscEvent::CommandDone { exit_code: None })]
-        );
+    fn prompt_marks_done_codes_and_notifications_parse() {
+        let event_cases: [(&[u8], (usize, OscEvent)); 12] = [
+            (b"\x1b]133;A\x07", (8, OscEvent::PromptMark)),
+            (b"\x1b]133;A\x1b\\", (9, OscEvent::PromptMark)),
+            (b"out\x1b]133;A\x07$ ", (11, OscEvent::PromptMark)),
+            (b"\x1b]133;A;cl=m\x07", (13, OscEvent::PromptMark)),
+            (b"\x1b]133;B\x07", (8, OscEvent::PromptInput)),
+            (b"\x1b]133;C\x07", (8, OscEvent::CommandStart)),
+            (
+                b"\x1b]133;D;0\x07",
+                (10, OscEvent::CommandDone { exit_code: Some(0) }),
+            ),
+            (
+                b"\x1b]133;D\x07",
+                (8, OscEvent::CommandDone { exit_code: None }),
+            ),
+            (
+                b"\x1b]133;D;127;aid=4242\x07",
+                (
+                    21,
+                    OscEvent::CommandDone {
+                        exit_code: Some(127),
+                    },
+                ),
+            ),
+            (
+                b"\x1b]133;D;-1073741510\x07",
+                (
+                    20,
+                    OscEvent::CommandDone {
+                        exit_code: Some(-1073741510),
+                    },
+                ),
+            ),
+            (
+                b"\x1b]133;D;abc\x07",
+                (12, OscEvent::CommandDone { exit_code: None }),
+            ),
+            (
+                b"\x1b]9;build done\x07",
+                (15, OscEvent::Notify("build done".into())),
+            ),
+        ];
+        for (input, expected) in event_cases {
+            assert_eq!(events(input), vec![expected]);
+        }
+        let progress: [(&[u8], (usize, OscEvent)); 3] = [
+            (
+                b"\x1b]9;4;1;50\x07",
+                (
+                    11,
+                    OscEvent::Progress {
+                        state: 1,
+                        value: Some(50),
+                    },
+                ),
+            ),
+            (
+                b"\x1b]9;4;3\x07",
+                (
+                    8,
+                    OscEvent::Progress {
+                        state: 3,
+                        value: None,
+                    },
+                ),
+            ),
+            (
+                b"\x1b]9;4;5;0\x07",
+                (
+                    10,
+                    OscEvent::Progress {
+                        state: 5,
+                        value: Some(0),
+                    },
+                ),
+            ),
+        ];
+        for (input, expected) in progress {
+            assert_eq!(events(input), vec![expected]);
+        }
+        // 状态码读不出来就不是一条进度事件。
+        assert!(events(b"\x1b]9;4;x\x07").is_empty());
     }
 
     #[test]
@@ -808,55 +795,9 @@ mod tests {
         assert!(events(b"\x1b]1337;SetUserVar=bad name=QUJD\x07").is_empty());
     }
 
-    #[test]
-    fn osc9_text_notification() {
-        assert_eq!(
-            events(b"\x1b]9;build done\x07"),
-            vec![(15, OscEvent::Notify("build done".into()))]
-        );
-        // `9;9;` (cwd) must keep precedence over the free-text notification.
-        assert_eq!(one(b"\x1b]9;9;C:\\w\x07").as_deref(), Some("C:\\w"));
-    }
-
     /// OSC 9;4 是 ConEmu 的任务进度，不是文本通知。状态码原样带出去，规范外的
     /// 码也要带（部分 shell 集成会用 `9;4;5;0` 表示成功完成）：在解析层判非法
     /// 会让进度条永远停在最后一个状态上，语义收窄留给消费端。
-    #[test]
-    fn osc9_4_reports_conemu_progress() {
-        assert_eq!(
-            events(b"\x1b]9;4;1;50\x07"),
-            vec![(
-                11,
-                OscEvent::Progress {
-                    state: 1,
-                    value: Some(50)
-                }
-            )]
-        );
-        assert_eq!(
-            events(b"\x1b]9;4;3\x07"),
-            vec![(
-                8,
-                OscEvent::Progress {
-                    state: 3,
-                    value: None
-                }
-            )]
-        );
-        assert_eq!(
-            events(b"\x1b]9;4;5;0\x07"),
-            vec![(
-                10,
-                OscEvent::Progress {
-                    state: 5,
-                    value: Some(0)
-                }
-            )]
-        );
-        // 状态码读不出来就不是一条进度事件。
-        assert!(events(b"\x1b]9;4;x\x07").is_empty());
-    }
-
     #[test]
     fn cwd_and_mark_interleaved() {
         let ev = events(b"\x1b]7;file:///C:/w\x07\x1b]133;A\x07");

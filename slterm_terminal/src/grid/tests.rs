@@ -23,99 +23,70 @@ impl GridCell for usize {
 }
 
 // Scroll up moves lines upward.
+// Scroll down moves lines downward.
+fn assert_grid_column(grid: &Grid<usize>, expected: &[(usize, usize)]) {
+    for (line, (value, occ)) in expected.iter().enumerate() {
+        let row = Line(line as i32);
+        assert_eq!(grid[row][Column(0)], *value, "line {line}");
+        assert_eq!(grid[row].occ, *occ, "line {line} occ");
+    }
+}
+
+// Scroll up moves lines upward.
 #[test]
-fn scroll_up() {
+fn scroll_up_moves_lines_upward() {
     let mut grid = Grid::<usize>::new(10, 1, 0);
     for i in 0..10 {
         grid[Line(i as i32)][Column(0)] = i;
     }
 
     grid.scroll_up::<usize>(&(Line(0)..Line(10)), 2);
-
-    assert_eq!(grid[Line(0)][Column(0)], 2);
-    assert_eq!(grid[Line(0)].occ, 1);
-    assert_eq!(grid[Line(1)][Column(0)], 3);
-    assert_eq!(grid[Line(1)].occ, 1);
-    assert_eq!(grid[Line(2)][Column(0)], 4);
-    assert_eq!(grid[Line(2)].occ, 1);
-    assert_eq!(grid[Line(3)][Column(0)], 5);
-    assert_eq!(grid[Line(3)].occ, 1);
-    assert_eq!(grid[Line(4)][Column(0)], 6);
-    assert_eq!(grid[Line(4)].occ, 1);
-    assert_eq!(grid[Line(5)][Column(0)], 7);
-    assert_eq!(grid[Line(5)].occ, 1);
-    assert_eq!(grid[Line(6)][Column(0)], 8);
-    assert_eq!(grid[Line(6)].occ, 1);
-    assert_eq!(grid[Line(7)][Column(0)], 9);
-    assert_eq!(grid[Line(7)].occ, 1);
-    assert_eq!(grid[Line(8)][Column(0)], 0); // was 0.
-    assert_eq!(grid[Line(8)].occ, 0);
-    assert_eq!(grid[Line(9)][Column(0)], 0); // was 1.
-    assert_eq!(grid[Line(9)].occ, 0);
+    assert_grid_column(
+        &grid,
+        &[
+            (2, 1),
+            (3, 1),
+            (4, 1),
+            (5, 1),
+            (6, 1),
+            (7, 1),
+            (8, 1),
+            (9, 1),
+            (0, 0),
+            (0, 0),
+        ],
+    );
 }
 
 // Scroll down moves lines downward.
 #[test]
-fn scroll_down() {
-    let mut grid = Grid::<usize>::new(10, 1, 0);
-    for i in 0..10 {
-        grid[Line(i as i32)][Column(0)] = i;
+fn scroll_down_moves_lines_downward_with_or_without_history() {
+    for scrollback in 0..=1 {
+        let mut grid = Grid::<usize>::new(10, 1, scrollback);
+        if scrollback > 0 {
+            grid.increase_scroll_limit(1);
+        }
+        for i in 0..10 {
+            grid[Line(i as i32)][Column(0)] = i;
+        }
+
+        grid.scroll_down::<usize>(&(Line(0)..Line(10)), 2);
+        assert_grid_column(
+            &grid,
+            &[
+                (0, 0),
+                (0, 0),
+                (0, 1),
+                (1, 1),
+                (2, 1),
+                (3, 1),
+                (4, 1),
+                (5, 1),
+                (6, 1),
+                (7, 1),
+            ],
+        );
     }
-
-    grid.scroll_down::<usize>(&(Line(0)..Line(10)), 2);
-
-    assert_eq!(grid[Line(0)][Column(0)], 0); // was 8.
-    assert_eq!(grid[Line(0)].occ, 0);
-    assert_eq!(grid[Line(1)][Column(0)], 0); // was 9.
-    assert_eq!(grid[Line(1)].occ, 0);
-    assert_eq!(grid[Line(2)][Column(0)], 0);
-    assert_eq!(grid[Line(2)].occ, 1);
-    assert_eq!(grid[Line(3)][Column(0)], 1);
-    assert_eq!(grid[Line(3)].occ, 1);
-    assert_eq!(grid[Line(4)][Column(0)], 2);
-    assert_eq!(grid[Line(4)].occ, 1);
-    assert_eq!(grid[Line(5)][Column(0)], 3);
-    assert_eq!(grid[Line(5)].occ, 1);
-    assert_eq!(grid[Line(6)][Column(0)], 4);
-    assert_eq!(grid[Line(6)].occ, 1);
-    assert_eq!(grid[Line(7)][Column(0)], 5);
-    assert_eq!(grid[Line(7)].occ, 1);
-    assert_eq!(grid[Line(8)][Column(0)], 6);
-    assert_eq!(grid[Line(8)].occ, 1);
-    assert_eq!(grid[Line(9)][Column(0)], 7);
-    assert_eq!(grid[Line(9)].occ, 1);
-}
-
-#[test]
-fn scroll_down_with_history() {
-    let mut grid = Grid::<usize>::new(10, 1, 1);
-    grid.increase_scroll_limit(1);
-    for i in 0..10 {
-        grid[Line(i as i32)][Column(0)] = i;
-    }
-
-    grid.scroll_down::<usize>(&(Line(0)..Line(10)), 2);
-
-    assert_eq!(grid[Line(0)][Column(0)], 0); // was 8.
-    assert_eq!(grid[Line(0)].occ, 0);
-    assert_eq!(grid[Line(1)][Column(0)], 0); // was 9.
-    assert_eq!(grid[Line(1)].occ, 0);
-    assert_eq!(grid[Line(2)][Column(0)], 0);
-    assert_eq!(grid[Line(2)].occ, 1);
-    assert_eq!(grid[Line(3)][Column(0)], 1);
-    assert_eq!(grid[Line(3)].occ, 1);
-    assert_eq!(grid[Line(4)][Column(0)], 2);
-    assert_eq!(grid[Line(4)].occ, 1);
-    assert_eq!(grid[Line(5)][Column(0)], 3);
-    assert_eq!(grid[Line(5)].occ, 1);
-    assert_eq!(grid[Line(6)][Column(0)], 4);
-    assert_eq!(grid[Line(6)].occ, 1);
-    assert_eq!(grid[Line(7)][Column(0)], 5);
-    assert_eq!(grid[Line(7)].occ, 1);
-    assert_eq!(grid[Line(8)][Column(0)], 6);
-    assert_eq!(grid[Line(8)].occ, 1);
-    assert_eq!(grid[Line(9)][Column(0)], 7);
-    assert_eq!(grid[Line(9)].occ, 1);
 }
 
 // Test that GridIterator works.

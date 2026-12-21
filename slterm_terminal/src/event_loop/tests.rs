@@ -489,122 +489,78 @@ fn shell_semantic_events_track_the_active_prompt() {
 // ─── DA1/DSR 接管族（旧栈 reader_tests 语义迁移 + 状态机新增）───
 
 #[test]
-fn strip_osc_title_bel() {
-    assert_eq!(strip_conpty_startup(b"\x1b]0;pwsh\x07"), b"");
-}
-
-#[test]
-fn strip_clear_screen() {
-    assert_eq!(strip_conpty_startup(b"\x1b[2J"), b"");
-}
-
-#[test]
-fn strip_clear_screen_3j() {
-    // CSI 3J（清屏含滚动缓冲）与 2J 一并剥离。
-    assert_eq!(strip_conpty_startup(b"\x1b[3J"), b"");
-}
-
-#[test]
-fn strip_cursor_home() {
-    assert_eq!(strip_conpty_startup(b"\x1b[H"), b"");
-}
-
-#[test]
-fn strip_dsr() {
-    assert_eq!(strip_conpty_startup(b"\x1b[6n"), b"");
-}
-
-#[test]
-fn strip_cursor_visibility() {
-    assert_eq!(strip_conpty_startup(b"\x1b[?25h"), b"");
-    assert_eq!(strip_conpty_startup(b"\x1b[?25l"), b"");
-}
-
-#[test]
-fn strip_da1_query_in_startup() {
-    // DA1 全量接管：启动窗口内的 DA1 查询一并剥离，不透传。
-    assert_eq!(strip_conpty_startup(b"\x1b[c"), b"");
-    assert_eq!(strip_conpty_startup(b"\x1b[0c"), b"");
-}
-
-#[test]
-fn strip_preserves_da1_lookalikes() {
-    // DA2（ESC[>c）/ 带参变体（ESC[1c）不是 DA1 查询——不动。
-    assert_eq!(strip_conpty_startup(b"\x1b[>c"), b"\x1b[>c");
-    assert_eq!(strip_conpty_startup(b"\x1b[1c"), b"\x1b[1c");
-}
-
-#[test]
-fn preserve_normal_text() {
-    let input = b"PS C:\\Users\\test> ";
-    assert_eq!(strip_conpty_startup(input), input);
-}
-
-#[test]
-fn strip_startup_preserve_shell_output() {
-    let input = b"\x1b]0;pwsh\x07\x1b[2J\x1b[HPS C:\\> ";
-    assert_eq!(strip_conpty_startup(input), b"PS C:\\> ");
-}
-
-#[test]
-fn preserve_osc7_cwd() {
-    let input = b"\x1b]7;file:///C:/Users\x1b\\";
-    assert_eq!(strip_conpty_startup(input), input);
-}
-
-#[test]
-fn strip_preserves_non_title_osc() {
-    // OSC 1/3/4/9（非窗口标题类）不被剥离——剥离仅针对 OSC 0/2。
-    let cases: [&[u8]; 4] = [
-        b"\x1b]1;icon-title\x07",
-        b"\x1b]3;prop\x07",
-        b"\x1b]4;0;#000000\x07",
-        b"\x1b]9;notify\x07",
+fn strip_conpty_startup_removes_startup_sequences_and_preserves_rest() {
+    let cases: [(&str, &[u8], &[u8]); 18] = [
+        ("OSC title BEL", b"\x1b]0;pwsh\x07", b""),
+        ("clear screen", b"\x1b[2J", b""),
+        ("CSI 3J 清屏含滚动缓冲", b"\x1b[3J", b""),
+        ("cursor home", b"\x1b[H", b""),
+        ("DSR", b"\x1b[6n", b""),
+        ("cursor show", b"\x1b[?25h", b""),
+        ("cursor hide", b"\x1b[?25l", b""),
+        ("启动窗口 DA1 查询", b"\x1b[c", b""),
+        ("启动窗口 DA1 带零", b"\x1b[0c", b""),
+        ("DA2 非查询不动", b"\x1b[>c", b"\x1b[>c"),
+        ("带参 DA1 变体不动", b"\x1b[1c", b"\x1b[1c"),
+        (
+            "普通文本原样",
+            b"PS C:\\Users\\test> ",
+            b"PS C:\\Users\\test> ",
+        ),
+        (
+            "剥离启动前缀保留输出",
+            b"\x1b]0;pwsh\x07\x1b[2J\x1b[HPS C:\\> ",
+            b"PS C:\\> ",
+        ),
+        (
+            "OSC 7 目录不剥离",
+            b"\x1b]7;file:///C:/Users\x1b\\",
+            b"\x1b]7;file:///C:/Users\x1b\\",
+        ),
+        (
+            "非标题 OSC 不剥离",
+            b"\x1b]1;icon-title\x07",
+            b"\x1b]1;icon-title\x07",
+        ),
+        ("OSC 3 不动", b"\x1b]3;prop\x07", b"\x1b]3;prop\x07"),
+        (
+            "OSC 4 调色板不动",
+            b"\x1b]4;0;#000000\x07",
+            b"\x1b]4;0;#000000\x07",
+        ),
+        ("OSC 9 通知不动", b"\x1b]9;notify\x07", b"\x1b]9;notify\x07"),
     ];
-    for case in cases {
-        assert_eq!(strip_conpty_startup(case), case);
+    for (label, input, expected) in cases {
+        assert_eq!(strip_conpty_startup(input), expected, "{label}");
     }
+    let save = b"\x1b[s hello";
+    assert_eq!(strip_conpty_startup(save), save, "ESC[s 保存光标不剥离");
+    let restore = b"\x1b[u world";
+    assert_eq!(
+        strip_conpty_startup(restore),
+        restore,
+        "ESC[u 恢复光标不剥离"
+    );
 }
 
 #[test]
-fn strip_startup_with_large_payload() {
+fn strip_startup_preserves_large_and_boundary_payloads() {
     // >4KB 连续非启动数据完整保留（验证大数据块不被截断）。
     let payload = vec![b'X'; 10000];
-    let prefix = b"\x1b]0;pwsh\x07\x1b[2J\x1b[H";
-    let mut input = prefix.to_vec();
+    let mut input = b"\x1b]0;pwsh\x07\x1b[2J\x1b[H".to_vec();
     input.extend_from_slice(&payload);
     input.extend_from_slice(b"END_MARKER");
-
     let result = strip_conpty_startup(&input);
     assert_eq!(result.len(), payload.len() + 10);
     assert!(result.ends_with(b"END_MARKER"));
     assert!(!result.starts_with(b"\x1b]"));
-}
 
-#[test]
-fn strip_preserves_save_cursor() {
-    // ESC[s（标准 VT100 保存光标）不被剥离。
-    let input = b"\x1b[s hello";
-    assert_eq!(strip_conpty_startup(input), input);
-}
-
-#[test]
-fn strip_preserves_restore_cursor() {
-    // ESC[u（标准 VT100 恢复光标）不被剥离。
-    let input = b"\x1b[u world";
-    assert_eq!(strip_conpty_startup(input), input);
-}
-
-#[test]
-fn strip_startup_with_read_buffer_boundary() {
     // 读取块契约 64 KiB；接近缓冲上限的剥离不得截断。
     assert_eq!(READ_BUFFER_SIZE, 64 * 1024);
     let payload = vec![b'Y'; READ_BUFFER_SIZE];
-    let prefix = b"\x1b[2J\x1b[H";
-    let mut input = prefix.to_vec();
+    let mut input = b"\x1b[2J\x1b[H".to_vec();
     input.extend_from_slice(&payload);
     input.extend_from_slice(b"TAIL");
-
     let result = strip_conpty_startup(&input);
     assert_eq!(result.len(), READ_BUFFER_SIZE + 4);
     assert!(result.starts_with(b"Y"));
@@ -614,65 +570,45 @@ fn strip_startup_with_read_buffer_boundary() {
 // ─── count_da1_queries 纯函数族 ───
 
 #[test]
-fn da1_standard_query_detected() {
-    assert_eq!(count_da1_queries(b"\x1b[c"), 1);
-}
-
-#[test]
-fn da1_with_leading_zero_detected() {
-    assert_eq!(count_da1_queries(b"\x1b[0c"), 1);
-}
-
-#[test]
-fn da2_not_detected() {
-    assert_eq!(count_da1_queries(b"\x1b[>c"), 0);
-}
-
-#[test]
-fn plain_text_not_falsely_detected() {
-    assert_eq!(count_da1_queries(b"hello [c world"), 0);
-}
-
-#[test]
-fn xtversion_not_detected() {
-    assert_eq!(count_da1_queries(b"\x1b[>0q"), 0);
-}
-
-#[test]
-fn da1_embedded_in_output_detected() {
-    let input = b"prompt> \x1b[c\x1b[0c more output";
-    assert_eq!(count_da1_queries(input), 2);
+fn count_da1_queries_detects_only_da1_queries() {
+    let cases: [(&str, &[u8], usize); 6] = [
+        ("standard", b"\x1b[c", 1),
+        ("leading zero", b"\x1b[0c", 1),
+        ("DA2", b"\x1b[>c", 0),
+        ("plain text", b"hello [c world", 0),
+        ("XTVERSION", b"\x1b[>0q", 0),
+        ("embedded", b"prompt> \x1b[c\x1b[0c more output", 2),
+    ];
+    for (label, input, expected) in cases {
+        assert_eq!(count_da1_queries(input), expected, "{label}");
+    }
 }
 
 // ─── mirror_dsr_query / should_answer_dsr 纯函数族 ───
 
 #[test]
-fn dsr_standard_query_detected() {
-    // DSR 光标位置查询 ESC[6n（ConPTY VtIo 握手形态）。
-    assert!(mirror_dsr_query(b"\x1b[6n"));
+fn mirror_dsr_query_matches_only_complete_handshake_dsr() {
+    // DSR 光标位置查询 ESC[6n（ConPTY VtIo 握手形态）与内嵌形态命中。
+    assert!(mirror_dsr_query(b"\x1b[6n"), "DSR standard");
+    assert!(
+        mirror_dsr_query(b"\x1b]0;pwsh\x07\x1b[2J\x1b[6n"),
+        "启动突发内嵌 DSR"
+    );
+    // ESC[5n（设备状态）/ ESC[?6n（私有模式）/ ESC[65n 均非握手 DSR；
+    // 不完整前缀（跨块残片）由扣留层接管；普通文本不误触发。
+    for input in [
+        b"\x1b[5n".as_slice(),
+        b"\x1b[?6n",
+        b"\x1b[65n",
+        b"\x1b[6",
+        b"hello [6n world",
+    ] {
+        assert!(!mirror_dsr_query(input), "非握手 DSR: {input:?}");
+    }
 }
 
 #[test]
-fn dsr_embedded_in_startup_burst_detected() {
-    // 启动突发内嵌 DSR（OSC 标题 + 清屏 + DSR 同块）。
-    let input = b"\x1b]0;pwsh\x07\x1b[2J\x1b[6n";
-    assert!(mirror_dsr_query(input));
-}
-
-#[test]
-fn dsr_lookalikes_not_detected() {
-    // ESC[5n（设备状态）/ ESC[?6n（私有模式）/ ESC[65n 均非握手 DSR。
-    assert!(!mirror_dsr_query(b"\x1b[5n"));
-    assert!(!mirror_dsr_query(b"\x1b[?6n"));
-    assert!(!mirror_dsr_query(b"\x1b[65n"));
-    // 不完整前缀（跨块残片形态）不检测——由扣留层接管。
-    assert!(!mirror_dsr_query(b"\x1b[6"));
-    // 普通文本不误触发。
-    assert!(!mirror_dsr_query(b"hello [6n world"));
-}
-
-#[test]
-fn dsr_answered_only_in_startup_window() {
+fn should_answer_dsr_only_in_startup_window() {
     // 启动窗口内（drained=false）DSR → 代答 CPR。
     assert!(should_answer_dsr(false, b"\x1b[6n"));
     // 启动窗口外（drained=true）DSR → 不代答：Win11+ 透传 Term 实答；
@@ -685,248 +621,187 @@ fn dsr_answered_only_in_startup_window() {
 
 // ─── apply_output_strip 纯函数族 ───
 
-#[test]
-fn output_strip_drained_passthrough() {
-    // 非首轮：无 DA1 的输出原样返回。
-    let data = b"normal output";
-    let result = apply_output_strip(true, false, data);
-    assert_eq!(result, Some(data.to_vec()));
-}
+type OutputStripCase<'a> = (&'a str, bool, bool, &'a [u8], Option<&'a [u8]>);
 
 #[test]
-fn output_strip_drained_strips_da1() {
-    // 非首轮：DA1 查询剥离不透传（Ink 启动哨兵场景）。
-    assert_eq!(
-        apply_output_strip(true, false, b"prompt> \x1b[c more"),
-        Some(b"prompt>  more".to_vec())
-    );
-    assert_eq!(
-        apply_output_strip(true, false, b"\x1b[0c rest"),
-        Some(b" rest".to_vec())
-    );
-}
-
-#[test]
-fn output_strip_drained_all_da1_returns_none() {
-    // 非首轮：整块全是 DA1 → None 无内容可发。
-    assert_eq!(apply_output_strip(true, false, b"\x1b[c"), None);
-    assert_eq!(apply_output_strip(true, false, b"\x1b[0c"), None);
-}
-
-#[test]
-fn output_strip_drained_dsr_gated_stripped() {
-    // 毒链防复发回归（核心场景）：窗口外 DSR + 门控开启（Win10 家族）→
-    // 剥离不透传（旧代码透传 → Term 自答 ESC[1;1R 回灌 stdin →
-    // conhost 键事件解析为 F3 → PSReadLine CharacterSearch 吞键）。
-    assert_eq!(
-        apply_output_strip(true, true, b"prompt> \x1b[6nrest"),
-        Some(b"prompt> rest".to_vec())
-    );
-    // 整块全是 DSR → None 无内容可发。
-    assert_eq!(apply_output_strip(true, true, b"\x1b[6n"), None);
-    // DA1 与 DSR 同块 → 一并剥离。
-    assert_eq!(
-        apply_output_strip(true, true, b"\x1b[c\x1b[6nx"),
-        Some(b"x".to_vec())
-    );
-}
-
-#[test]
-fn output_strip_drained_dsr_ungated_passthrough() {
-    // 门控关闭（Win11+）→ 窗口外 DSR 维持透传（Term 实答真实光标位置，
-    // 零回归锁——Win11 主用例行为不变）。
-    assert_eq!(
-        apply_output_strip(true, false, b"prompt> \x1b[6nrest"),
-        Some(b"prompt> \x1b[6nrest".to_vec())
-    );
-}
-
-#[test]
-fn output_strip_first_round_unaffected_by_gate() {
-    // 窗口内剥离（strip_conpty_startup 恒含 DSR）在两门控值下行为一致。
-    let input = b"\x1b[2J\x1b[6nPS> ";
-    assert_eq!(
-        apply_output_strip(false, true, input),
-        Some(b"PS> ".to_vec())
-    );
-    assert_eq!(
-        apply_output_strip(false, false, input),
-        Some(b"PS> ".to_vec())
-    );
-}
-
-#[test]
-fn output_strip_first_round_all_stripped() {
-    // 首轮全部为启动序列 → 返回 None（跳过本轮）。
-    let result = apply_output_strip(false, false, b"\x1b]0;pwsh\x07\x1b[2J\x1b[H");
-    assert_eq!(result, None);
-}
-
-#[test]
-fn output_strip_first_round_startup_plus_da1_all_stripped() {
-    // 防复发回归：启动窗口内「启动序列 + DA1」整块 → 零字节（旧代码 DA1
-    // 不在剥离清单 → 透传触发自答回灌）。调用方须在剥离前的原始字节上
-    // 做 count_da1_queries 检测；除 bundled 首条宿主 DA1 外，None 分支
-    // 不漏答。
-    let result = apply_output_strip(false, false, b"\x1b[2J\x1b[c\x1b[H");
-    assert_eq!(result, None);
+fn apply_output_strip_handles_startup_da1_and_dsr_cases() {
+    let cases: [OutputStripCase<'_>; 14] = [
+        (
+            "非首轮原样透传",
+            true,
+            false,
+            b"normal output",
+            Some(b"normal output"),
+        ),
+        (
+            "非首轮剥离 DA1 保留正文",
+            true,
+            false,
+            b"prompt> \x1b[c more",
+            Some(b"prompt>  more"),
+        ),
+        (
+            "非首轮剥离 DA1 带零",
+            true,
+            false,
+            b"\x1b[0c rest",
+            Some(b" rest"),
+        ),
+        ("非首轮整块 DA1", true, false, b"\x1b[c", None),
+        ("非首轮整块 DA1 带零", true, false, b"\x1b[0c", None),
+        (
+            "毒链回归：门控剥离 DSR",
+            true,
+            true,
+            b"prompt> \x1b[6nrest",
+            Some(b"prompt> rest"),
+        ),
+        ("门控整块 DSR", true, true, b"\x1b[6n", None),
+        (
+            "DA1 与 DSR 同块一并剥离",
+            true,
+            true,
+            b"\x1b[c\x1b[6nx",
+            Some(b"x"),
+        ),
+        (
+            "门控关闭 DSR 透传",
+            true,
+            false,
+            b"prompt> \x1b[6nrest",
+            Some(b"prompt> \x1b[6nrest"),
+        ),
+        (
+            "首轮窗口内剥离",
+            false,
+            true,
+            b"\x1b[2J\x1b[6nPS> ",
+            Some(b"PS> "),
+        ),
+        (
+            "首轮窗口内无门控同形态",
+            false,
+            false,
+            b"\x1b[2J\x1b[6nPS> ",
+            Some(b"PS> "),
+        ),
+        (
+            "首轮整块启动序列跳过",
+            false,
+            false,
+            b"\x1b]0;pwsh\x07\x1b[2J\x1b[H",
+            None,
+        ),
+        (
+            "首轮启动序列加 DA1 全剥离",
+            false,
+            false,
+            b"\x1b[2J\x1b[c\x1b[H",
+            None,
+        ),
+        (
+            "首轮剥离前缀保留输出",
+            false,
+            false,
+            b"\x1b[2J\x1b[HPS C:\\> ",
+            Some(b"PS C:\\> "),
+        ),
+    ];
+    for (label, drained, strip_dsr, input, expected) in cases {
+        assert_eq!(
+            apply_output_strip(drained, strip_dsr, input),
+            expected.map(<[u8]>::to_vec),
+            "{label}"
+        );
+    }
+    // 首轮启动序列 + DA1 整块零字节；调用方在剥离前原始字节上计 DA1。
     assert_eq!(count_da1_queries(b"\x1b[2J\x1b[c\x1b[H"), 1);
+    // 首轮无启动序列（如 cmd.exe 场景）原样返回。
+    let data = b"Microsoft Windows [Version 10.0]\r\n";
+    assert_eq!(apply_output_strip(false, false, data), Some(data.to_vec()));
 }
 
 #[test]
-fn output_strip_first_round_partial_strip() {
-    // 首轮启动序列后跟正常输出 → 剥离前缀。
-    let result = apply_output_strip(false, false, b"\x1b[2J\x1b[HPS C:\\> ");
-    assert_eq!(result, Some(b"PS C:\\> ".to_vec()));
-}
-
-#[test]
-fn output_strip_across_buffer_boundary() {
-    // 跨缓冲区边界的启动序列剥离——第一轮全为启动序列（None）
-    // 不置 drained；第二轮仍有启动序列 + 真实输出，应继续剥离。
-    let r1 = apply_output_strip(false, false, b"\x1b]0;pwsh\x07");
-    assert_eq!(r1, None);
-    let r2 = apply_output_strip(false, false, b"\x1b[2J\x1b[HPS C:\\> ");
-    assert_eq!(r2, Some(b"PS C:\\> ".to_vec()));
-}
-
-#[test]
-fn output_strip_multi_round_all_startup_then_real() {
+fn output_strip_preserves_state_across_rounds() {
+    // 跨缓冲区边界：首轮全启动序列 None 不置 drained，第二轮继续剥离。
+    assert_eq!(apply_output_strip(false, false, b"\x1b]0;pwsh\x07"), None);
+    assert_eq!(
+        apply_output_strip(false, false, b"\x1b[2J\x1b[HPS C:\\> "),
+        Some(b"PS C:\\> ".to_vec())
+    );
     // 多轮纯启动序列后出现真实输出——drained 仅在 Some 时才置。
     assert_eq!(apply_output_strip(false, false, b"\x1b]0;pwsh\x07"), None);
     assert_eq!(apply_output_strip(false, false, b"\x1b[2J"), None);
-    let r3 = apply_output_strip(false, false, b"\x1b[?25h\x1b[HHello World");
-    assert_eq!(r3, Some(b"Hello World".to_vec()));
-}
-
-#[test]
-fn output_strip_first_round_no_startup_seq() {
-    // 首轮无启动序列（如 cmd.exe 场景）→ 原样返回。
-    let data = b"Microsoft Windows [Version 10.0]\r\n";
-    let result = apply_output_strip(false, false, data);
-    assert_eq!(result, Some(data.to_vec()));
+    assert_eq!(
+        apply_output_strip(false, false, b"\x1b[?25h\x1b[HHello World"),
+        Some(b"Hello World".to_vec())
+    );
 }
 
 // ─── strip_da1_queries 纯函数族 ───
 
 #[test]
-fn strip_da1_removes_both_forms() {
-    assert_eq!(strip_da1_queries(b"\x1b[c"), b"");
-    assert_eq!(strip_da1_queries(b"\x1b[0c"), b"");
-}
-
-#[test]
-fn strip_da1_preserves_surrounding_bytes() {
-    assert_eq!(strip_da1_queries(b"ab\x1b[ccd\x1b[0cef"), b"abcdef");
-}
-
-#[test]
-fn strip_da1_preserves_non_da1_sequences() {
-    // DA2 / XTVERSION / 带参变体 / 其它 CSI 均不动。
-    assert_eq!(strip_da1_queries(b"\x1b[>c"), b"\x1b[>c");
-    assert_eq!(strip_da1_queries(b"\x1b[>0q"), b"\x1b[>0q");
-    assert_eq!(strip_da1_queries(b"\x1b[1c"), b"\x1b[1c");
-    assert_eq!(strip_da1_queries(b"\x1b[2J"), b"\x1b[2J");
-}
-
-#[test]
-fn strip_da1_trailing_partial_forwarded_as_is() {
-    // 纯函数本身不扣留残片（扣留是 split_trailing_query_prefix 职责）
-    // ——尾部落单的 ESC/ESC[ 原样通过，记录两层的职责边界。
-    assert_eq!(strip_da1_queries(b"abc\x1b"), b"abc\x1b");
+fn strip_da1_queries_removes_only_da1() {
+    let cases: [(&str, &[u8], &[u8]); 8] = [
+        ("both forms", b"\x1b[c", b""),
+        ("leading zero", b"\x1b[0c", b""),
+        ("surrounding bytes", b"ab\x1b[ccd\x1b[0cef", b"abcdef"),
+        ("DA2", b"\x1b[>c", b"\x1b[>c"),
+        ("XTVERSION", b"\x1b[>0q", b"\x1b[>0q"),
+        ("带参变体", b"\x1b[1c", b"\x1b[1c"),
+        ("clear", b"\x1b[2J", b"\x1b[2J"),
+        ("trailing ESC", b"abc\x1b", b"abc\x1b"),
+    ];
+    for (label, input, expected) in cases {
+        assert_eq!(strip_da1_queries(input), expected, "{label}");
+    }
+    // 纯函数本身不扣留残片（split_trailing_query_prefix 职责）。
     assert_eq!(strip_da1_queries(b"abc\x1b["), b"abc\x1b[");
 }
 
 // ─── strip_dsr_queries 纯函数族（Win10 门控剥离）───
 
 #[test]
-fn strip_dsr_removes_exact_form() {
-    assert_eq!(strip_dsr_queries(b"\x1b[6n"), b"");
-}
-
-#[test]
-fn strip_dsr_preserves_surrounding_bytes() {
-    assert_eq!(strip_dsr_queries(b"ab\x1b[6ncd"), b"abcd");
-}
-
-#[test]
-fn strip_dsr_removes_multiple_occurrences() {
-    assert_eq!(strip_dsr_queries(b"\x1b[6nx\x1b[6ny"), b"xy");
-}
-
-#[test]
-fn strip_dsr_preserves_lookalikes() {
-    // ESC[5n（设备状态）/ ESC[?6n（私有模式）/ ESC[65n 同族不动——
-    // 判别集与 mirror_dsr_query 一致。
-    assert_eq!(strip_dsr_queries(b"\x1b[5n"), b"\x1b[5n");
-    assert_eq!(strip_dsr_queries(b"\x1b[?6n"), b"\x1b[?6n");
-    assert_eq!(strip_dsr_queries(b"\x1b[65n"), b"\x1b[65n");
-    assert_eq!(strip_dsr_queries(b"\x1b[2J"), b"\x1b[2J");
-}
-
-#[test]
-fn strip_dsr_trailing_partial_forwarded_as_is() {
-    // 纯函数本身不扣留残片——尾部落单 ESC/ESC[/ESC[6 原样通过。
-    assert_eq!(strip_dsr_queries(b"abc\x1b"), b"abc\x1b");
-    assert_eq!(strip_dsr_queries(b"abc\x1b[6"), b"abc\x1b[6");
+fn strip_dsr_queries_removes_only_exact_dsr() {
+    let cases: [(&str, &[u8], &[u8]); 9] = [
+        ("exact", b"\x1b[6n", b""),
+        ("surrounding", b"ab\x1b[6ncd", b"abcd"),
+        ("multiple", b"\x1b[6nx\x1b[6ny", b"xy"),
+        ("ESC[5n", b"\x1b[5n", b"\x1b[5n"),
+        ("ESC[?6n", b"\x1b[?6n", b"\x1b[?6n"),
+        ("ESC[65n", b"\x1b[65n", b"\x1b[65n"),
+        ("clear", b"\x1b[2J", b"\x1b[2J"),
+        ("trailing ESC", b"abc\x1b", b"abc\x1b"),
+        ("trailing ESC[6", b"abc\x1b[6", b"abc\x1b[6"),
+    ];
+    for (label, input, expected) in cases {
+        assert_eq!(strip_dsr_queries(input), expected, "{label}");
+    }
 }
 
 // ─── split_trailing_query_prefix 纯函数族 ───
 
-#[test]
-fn split_holds_trailing_esc() {
-    let (body, pending) = split_trailing_query_prefix(b"abc\x1b".to_vec());
-    assert_eq!(body, b"abc");
-    assert_eq!(pending, b"\x1b");
-}
+type SplitPrefixCase<'a> = (&'a str, &'a [u8], &'a [u8], &'a [u8]);
 
 #[test]
-fn split_holds_trailing_esc_bracket() {
-    let (body, pending) = split_trailing_query_prefix(b"abc\x1b[".to_vec());
-    assert_eq!(body, b"abc");
-    assert_eq!(pending, b"\x1b[");
-}
-
-#[test]
-fn split_holds_trailing_esc_bracket_zero() {
-    let (body, pending) = split_trailing_query_prefix(b"abc\x1b[0".to_vec());
-    assert_eq!(body, b"abc");
-    assert_eq!(pending, b"\x1b[0");
-}
-
-#[test]
-fn split_holds_trailing_esc_bracket_six() {
-    // ESC[6 是 DSR 握手查询前缀——扣留防跨块裂（扣留只延迟不丢字节，
-    // ESC[6;..H 等 CUP 前缀同形不误伤，随下块原样拼回）。
-    let (body, pending) = split_trailing_query_prefix(b"abc\x1b[6".to_vec());
-    assert_eq!(body, b"abc");
-    assert_eq!(pending, b"\x1b[6");
-}
-
-#[test]
-fn split_complete_da1_not_held() {
-    // 完整 DA1 查询不是前缀残片——不扣留（交检测/剥离处理）。
-    let (body, pending) = split_trailing_query_prefix(b"\x1b[c".to_vec());
-    assert_eq!(body, b"\x1b[c");
-    assert!(pending.is_empty());
-    let (body, pending) = split_trailing_query_prefix(b"\x1b[0c".to_vec());
-    assert_eq!(body, b"\x1b[0c");
-    assert!(pending.is_empty());
-}
-
-#[test]
-fn split_non_da1_prefix_not_held() {
-    // ESC[1 / ESC[? 等不是 DA1 前缀——不扣留（ESC[1c 非 DA1，不误伤）。
-    let (body, pending) = split_trailing_query_prefix(b"abc\x1b[1".to_vec());
-    assert_eq!(body, b"abc\x1b[1");
-    assert!(pending.is_empty());
-}
-
-#[test]
-fn split_plain_and_empty_input() {
-    let (body, pending) = split_trailing_query_prefix(b"plain".to_vec());
-    assert_eq!(body, b"plain");
-    assert!(pending.is_empty());
+fn split_trailing_query_prefix_holds_only_supported_prefixes() {
+    let held: [SplitPrefixCase<'_>; 5] = [
+        ("trailing ESC", b"abc\x1b", b"abc", b"\x1b"),
+        ("trailing ESC[", b"abc\x1b[", b"abc", b"\x1b["),
+        ("trailing ESC[0", b"abc\x1b[0", b"abc", b"\x1b[0"),
+        ("trailing ESC[6", b"abc\x1b[6", b"abc", b"\x1b[6"),
+        ("plain", b"plain", b"plain", b""),
+    ];
+    for (label, input, expected_body, expected_pending) in held {
+        let (body, pending) = split_trailing_query_prefix(input.to_vec());
+        assert_eq!(body, expected_body, "{label}");
+        assert_eq!(pending, expected_pending, "{label}");
+    }
+    for input in [b"\x1b[c".as_slice(), b"\x1b[0c", b"abc\x1b[1"] {
+        let (body, pending) = split_trailing_query_prefix(input.to_vec());
+        assert_eq!(body, input, "完整或不相关序列不得扣留");
+        assert!(pending.is_empty());
+    }
     let (body, pending) = split_trailing_query_prefix(Vec::new());
     assert!(body.is_empty());
     assert!(pending.is_empty());
