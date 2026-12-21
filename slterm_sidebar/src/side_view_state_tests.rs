@@ -26,6 +26,14 @@ fn create(view: SideViewId, value: Value) -> Result<ViewState, ViewStateError> {
     ViewState::new(&key(view), value, &registry())
 }
 
+fn assert_invalid(view: SideViewId, value: Value) {
+    assert_eq!(create(view, value), Err(ViewStateError::InvalidState));
+}
+
+fn assert_invalid_raw(view: SideViewId, value: &str) {
+    assert_eq!(restore_raw(view, value), Err(ViewStateError::InvalidState));
+}
+
 fn envelope_json(view: SideViewId, state: &str) -> String {
     let identity = key(view).to_canonical_json().unwrap();
     format!(r#"{{"key":{identity},"kind":"side_view","state":{state},"version":1}}"#)
@@ -315,22 +323,10 @@ fn side_view_schemas_reject_fake_cross_view_and_transient_states() {
         );
     }
 
-    assert_eq!(
-        create(SideViewId::Nav, explorer_state()),
-        Err(ViewStateError::InvalidState)
-    );
-    assert_eq!(
-        create(SideViewId::Explorer, commit_state()),
-        Err(ViewStateError::InvalidState)
-    );
-    assert_eq!(
-        create(SideViewId::Commit, agent_files_state()),
-        Err(ViewStateError::InvalidState)
-    );
-    assert_eq!(
-        create(SideViewId::AgentFiles, nav_state()),
-        Err(ViewStateError::InvalidState)
-    );
+    assert_invalid(SideViewId::Nav, explorer_state());
+    assert_invalid(SideViewId::Explorer, commit_state());
+    assert_invalid(SideViewId::Commit, agent_files_state());
+    assert_invalid(SideViewId::AgentFiles, nav_state());
 }
 
 /// 分区身份和路径集合不得因 map/set 去重而静默丢失记录。
@@ -338,75 +334,48 @@ fn side_view_schemas_reject_fake_cross_view_and_transient_states() {
 fn side_view_schemas_reject_duplicate_partitions_and_paths() {
     let mut duplicate_project = nav_state();
     duplicate_project["projects"][1] = duplicate_project["projects"][0].clone();
-    assert_eq!(
-        create(SideViewId::Nav, duplicate_project),
-        Err(ViewStateError::InvalidState)
-    );
+    assert_invalid(SideViewId::Nav, duplicate_project);
 
     let mut duplicate_explorer_project = explorer_state();
     duplicate_explorer_project["projects"] = json!([
         duplicate_explorer_project["projects"][0].clone(),
         duplicate_explorer_project["projects"][0].clone()
     ]);
-    assert_eq!(
-        create(SideViewId::Explorer, duplicate_explorer_project),
-        Err(ViewStateError::InvalidState)
-    );
+    assert_invalid(SideViewId::Explorer, duplicate_explorer_project);
 
     let mut duplicate_path = explorer_state();
     duplicate_path["projects"][0]["expanded"] = json!(["src", "src"]);
-    assert_eq!(
-        create(SideViewId::Explorer, duplicate_path),
-        Err(ViewStateError::InvalidState)
-    );
+    assert_invalid(SideViewId::Explorer, duplicate_path);
 
     let mut duplicate_root = agent_files_state();
     duplicate_root["roots"][1] = duplicate_root["roots"][0].clone();
-    assert_eq!(
-        create(SideViewId::AgentFiles, duplicate_root),
-        Err(ViewStateError::InvalidState)
-    );
+    assert_invalid(SideViewId::AgentFiles, duplicate_root);
 
     let mut duplicate_directory = agent_files_state();
     duplicate_directory["roots"][0]["directories"] = json!(["skills", "skills"]);
-    assert_eq!(
-        create(SideViewId::AgentFiles, duplicate_directory),
-        Err(ViewStateError::InvalidState)
-    );
+    assert_invalid(SideViewId::AgentFiles, duplicate_directory);
 
-    assert_eq!(
-        restore_raw(
-            SideViewId::Commit,
-            r#"{"changes_collapsed":false,"changes_collapsed":true,"unversioned_collapsed":false,"ignored_collapsed":false,"show_ignored":false,"scroll":0.0}"#,
-        ),
-        Err(ViewStateError::InvalidState)
+    assert_invalid_raw(
+        SideViewId::Commit,
+        r#"{"changes_collapsed":false,"changes_collapsed":true,"unversioned_collapsed":false,"ignored_collapsed":false,"show_ignored":false,"scroll":0.0}"#,
     );
-    assert_eq!(
-        restore_raw(
-            SideViewId::Nav,
-            &format!(
-                r#"{{"projects":[{{"project_id":"{PROJECT_A}","expanded":false,"expanded":true}}],"scroll":0.0}}"#
-            ),
+    assert_invalid_raw(
+        SideViewId::Nav,
+        &format!(
+            r#"{{"projects":[{{"project_id":"{PROJECT_A}","expanded":false,"expanded":true}}],"scroll":0.0}}"#
         ),
-        Err(ViewStateError::InvalidState)
     );
-    assert_eq!(
-        restore_raw(
-            SideViewId::AgentHistory,
-            &format!(
-                r#"{{"projects":[{{"project_id":"{PROJECT_A}","expanded":true,"expanded":false}}],"unassigned_expanded":false,"scroll":0.0}}"#
-            ),
+    assert_invalid_raw(
+        SideViewId::AgentHistory,
+        &format!(
+            r#"{{"projects":[{{"project_id":"{PROJECT_A}","expanded":true,"expanded":false}}],"unassigned_expanded":false,"scroll":0.0}}"#
         ),
-        Err(ViewStateError::InvalidState)
     );
-    assert_eq!(
-        restore_raw(
-            SideViewId::AgentFiles,
-            &format!(
-                r#"{{"version":2,"roots":[{{"agent_root_id":"{ROOT_A}","root_path":"C:/agents/a","expanded":true,"directories":[],"directories":[]}}],"current_row":null,"scroll":0.0}}"#
-            ),
+    assert_invalid_raw(
+        SideViewId::AgentFiles,
+        &format!(
+            r#"{{"version":2,"roots":[{{"agent_root_id":"{ROOT_A}","root_path":"C:/agents/a","expanded":true,"directories":[],"directories":[]}}],"current_row":null,"scroll":0.0}}"#
         ),
-        Err(ViewStateError::InvalidState)
     );
 }
 
@@ -512,12 +481,9 @@ fn side_view_schemas_validate_scroll_and_agent_current_row() {
             );
         }
     }
-    assert_eq!(
-        restore_raw(
-            SideViewId::Commit,
-            r#"{"changes_collapsed":false,"unversioned_collapsed":false,"ignored_collapsed":false,"show_ignored":false,"scroll":1e999}"#,
-        ),
-        Err(ViewStateError::InvalidState)
+    assert_invalid_raw(
+        SideViewId::Commit,
+        r#"{"changes_collapsed":false,"unversioned_collapsed":false,"ignored_collapsed":false,"show_ignored":false,"scroll":1e999}"#,
     );
 
     let mut root_row = agent_files_state();
@@ -538,10 +504,7 @@ fn side_view_schemas_validate_scroll_and_agent_current_row() {
         "root_path": ROOT_PATH_A,
         "path": null
     });
-    assert_eq!(
-        create(SideViewId::AgentFiles, unknown_root),
-        Err(ViewStateError::InvalidState)
-    );
+    assert_invalid(SideViewId::AgentFiles, unknown_root);
 }
 
 /// 负零滚动统一规范为正零，规范字节可稳定往返。
@@ -568,10 +531,7 @@ fn side_view_schemas_require_exact_field_sets() {
         json!({"projects": null, "unassigned_expanded": false, "scroll": 0.0}),
         json!({"projects": [], "unassigned_expanded": false}),
     ] {
-        assert_eq!(
-            create(SideViewId::Nav, state),
-            Err(ViewStateError::InvalidState)
-        );
+        assert_invalid(SideViewId::Nav, state);
     }
 
     let mut missing_current = explorer_state();
@@ -579,41 +539,26 @@ fn side_view_schemas_require_exact_field_sets() {
         .as_object_mut()
         .unwrap()
         .remove("current_row");
-    assert_eq!(
-        create(SideViewId::Explorer, missing_current),
-        Err(ViewStateError::InvalidState)
-    );
+    assert_invalid(SideViewId::Explorer, missing_current);
 
     let mut missing_agent_path = agent_files_state();
     missing_agent_path["current_row"]
         .as_object_mut()
         .unwrap()
         .remove("path");
-    assert_eq!(
-        create(SideViewId::AgentFiles, missing_agent_path),
-        Err(ViewStateError::InvalidState)
-    );
+    assert_invalid(SideViewId::AgentFiles, missing_agent_path);
 
     let mut extra_nested = explorer_state();
     extra_nested["projects"][0]["menu"] = json!(true);
-    assert_eq!(
-        create(SideViewId::Explorer, extra_nested),
-        Err(ViewStateError::InvalidState)
-    );
+    assert_invalid(SideViewId::Explorer, extra_nested);
 
     let mut extra_agent_row = agent_files_state();
     extra_agent_row["current_row"]["error"] = json!("transient");
-    assert_eq!(
-        create(SideViewId::AgentFiles, extra_agent_row),
-        Err(ViewStateError::InvalidState)
-    );
+    assert_invalid(SideViewId::AgentFiles, extra_agent_row);
 
     let mut extra = commit_state();
     extra["position"] = json!(7);
-    assert_eq!(
-        create(SideViewId::Commit, extra),
-        Err(ViewStateError::InvalidState)
-    );
+    assert_invalid(SideViewId::Commit, extra);
 }
 
 /// Explorer 持久分区可经强类型 API 读写，并按项目身份确定排序。
@@ -743,10 +688,7 @@ fn agent_files_state_version_is_classified_before_fields() {
         restore_raw(SideViewId::AgentFiles, &old.to_string()),
         Err(ViewStateError::OutdatedVersion)
     );
-    assert_eq!(
-        create(SideViewId::AgentFiles, old),
-        Err(ViewStateError::InvalidState)
-    );
+    assert_invalid(SideViewId::AgentFiles, old);
 
     let mut future = agent_files_state();
     future["version"] = json!(3);
@@ -760,10 +702,7 @@ fn agent_files_state_version_is_classified_before_fields() {
         .as_object_mut()
         .unwrap()
         .remove("root_path");
-    assert_eq!(
-        create(SideViewId::AgentFiles, broken_new),
-        Err(ViewStateError::InvalidState)
-    );
+    assert_invalid(SideViewId::AgentFiles, broken_new);
 }
 
 /// 同 id 不同路径是两个分区；按 id 删除全部身份并清空当前行。
@@ -1013,17 +952,11 @@ fn agent_history_state_rejects_duplicate_and_empty_path_groups() {
         {"path": "d:/work/alpha", "expanded": true},
         {"path": "d:/work/alpha", "expanded": false}
     ]);
-    assert_eq!(
-        create(SideViewId::AgentHistory, duplicate),
-        Err(ViewStateError::InvalidState)
-    );
+    assert_invalid(SideViewId::AgentHistory, duplicate);
 
     let mut empty = agent_history_state();
     empty["paths"] = json!([{"path": "  ", "expanded": true}]);
-    assert_eq!(
-        create(SideViewId::AgentHistory, empty),
-        Err(ViewStateError::InvalidState)
-    );
+    assert_invalid(SideViewId::AgentHistory, empty);
 }
 
 /// 新 schema 要求完整字段集与当前版本；缺失版本不得按默认值通过。
@@ -1031,17 +964,11 @@ fn agent_history_state_rejects_duplicate_and_empty_path_groups() {
 fn agent_history_state_requires_version_and_path_fields() {
     let mut missing_version = agent_history_state();
     missing_version.as_object_mut().unwrap().remove("version");
-    assert_eq!(
-        create(SideViewId::AgentHistory, missing_version),
-        Err(ViewStateError::InvalidState)
-    );
+    assert_invalid(SideViewId::AgentHistory, missing_version);
 
     let mut missing_paths = agent_history_state();
     missing_paths.as_object_mut().unwrap().remove("paths");
-    assert_eq!(
-        create(SideViewId::AgentHistory, missing_paths),
-        Err(ViewStateError::InvalidState)
-    );
+    assert_invalid(SideViewId::AgentHistory, missing_paths);
 }
 
 /// 严格信封损坏（含未知字段）、类型不匹配、未来版本与不可修复状态均不得修复。

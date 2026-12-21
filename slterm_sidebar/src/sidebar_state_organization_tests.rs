@@ -137,6 +137,11 @@ fn organization_placing_unopened_button_in_empty_visible_slot_opens_dual_pane() 
     );
     assert_eq!(state.open_view(SideSlot::Upper), Some(SideViewId::Nav));
     assert_eq!(state.open_view(SideSlot::Lower), Some(SideViewId::Explorer));
+    assert_eq!(
+        state.buttons(SideSlot::Lower),
+        [SideViewId::Explorer],
+        "拖入下半区的按钮必须落在下半区"
+    );
 }
 
 #[test]
@@ -180,14 +185,18 @@ fn organization_placing_unopened_button_into_occupied_slot_keeps_target_view() {
 
 #[test]
 fn organization_placing_open_view_into_empty_slot_migrates_view() {
-    let mut state = SidebarState::default();
-    let transition = state
-        .place_button(SideViewId::Nav, SideSlot::Lower, ButtonPlacement::End, true)
-        .unwrap();
+    for placement in [ButtonPlacement::Start, ButtonPlacement::End] {
+        let mut state = SidebarState::default();
+        let transition = state
+            .place_button(SideViewId::Nav, SideSlot::Lower, placement, true)
+            .unwrap();
 
-    assert_transition(&transition, &[], &[], None);
-    assert_eq!(state.open_view(SideSlot::Upper), None);
-    assert_eq!(state.open_view(SideSlot::Lower), Some(SideViewId::Nav));
+        assert_transition(&transition, &[], &[], None);
+        assert!(transition.was_visible && transition.is_visible);
+        assert_eq!(state.open_view(SideSlot::Upper), None);
+        assert_eq!(state.open_view(SideSlot::Lower), Some(SideViewId::Nav));
+        assert_eq!(state.open_slot(SideViewId::Nav), Some(SideSlot::Lower));
+    }
 }
 
 #[test]
