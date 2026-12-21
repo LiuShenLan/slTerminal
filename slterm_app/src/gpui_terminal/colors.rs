@@ -202,25 +202,18 @@ impl Palette {
                     .unwrap_or_else(|| self.indexed_default(index))
             }
             Color::Named(named) => {
-                let named = if bold && (named as usize) < 8 {
-                    // 0-7 与 8-15 一一对应。
-                    match named {
-                        NamedColor::Black => NamedColor::BrightBlack,
-                        NamedColor::Red => NamedColor::BrightRed,
-                        NamedColor::Green => NamedColor::BrightGreen,
-                        NamedColor::Yellow => NamedColor::BrightYellow,
-                        NamedColor::Blue => NamedColor::BrightBlue,
-                        NamedColor::Magenta => NamedColor::BrightMagenta,
-                        NamedColor::Cyan => NamedColor::BrightCyan,
-                        NamedColor::White => NamedColor::BrightWhite,
-                        other => other,
-                    }
+                let index = named as usize;
+                if index < 8 {
+                    // 0-7 与 8-15 一一对应;bold 提亮到对应亮色槽。
+                    let index = if bold { index + 8 } else { index };
+                    overrides[index]
+                        .map(from_ansi_rgb)
+                        .unwrap_or(self.ansi[index])
                 } else {
-                    named
-                };
-                overrides[named]
-                    .map(from_ansi_rgb)
-                    .unwrap_or_else(|| self.named_default(named))
+                    overrides[named]
+                        .map(from_ansi_rgb)
+                        .unwrap_or_else(|| self.named_default(named))
+                }
             }
         }
     }

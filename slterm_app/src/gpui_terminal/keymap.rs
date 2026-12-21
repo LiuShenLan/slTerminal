@@ -7,7 +7,7 @@ mod sequence;
 mod win32;
 
 use gpui::Keystroke;
-use sequence::{build_sequence, shift_enter_as_lf, use_win32_input_mode};
+use sequence::{shift_enter_as_lf, use_win32_input_mode};
 use slterm_terminal::term::TermMode;
 
 /// xterm 修饰参数:1 + shift(1) + alt(2) + ctrl(4)。
@@ -173,9 +173,7 @@ pub(super) fn trace_enter(ks: &Keystroke, mode: &TermMode, bytes: &[u8]) {
 }
 
 fn kitty_sequence(ks: &Keystroke, mode: &TermMode) -> Option<Vec<u8>> {
-    use sequence::{ElementState, Key, KeyInput, KeyLocation, ModifiersState, NamedKey};
-
-    let (logical_key, key_without_modifiers) = if ks.key == "enter" {
+    if ks.key == "enter" {
         // 只有编码全部按键时,裸 Enter 才改用 CSI u。其余增强键盘模式下
         // 保留 CR;带修饰的 Enter 复用共享编码器,覆盖 Shift/Ctrl/Alt。
         if !kitty_keyboard_active(mode)
@@ -184,53 +182,39 @@ fn kitty_sequence(ks: &Keystroke, mode: &TermMode) -> Option<Vec<u8>> {
         {
             return None;
         }
-        (Key::Named(NamedKey::Enter), Key::Named(NamedKey::Enter))
+        return Some(sequence::kitty_enter(ks));
+    }
+    if !mode.intersects(TermMode::DISAMBIGUATE_ESC_CODES | TermMode::REPORT_ALL_KEYS_AS_ESC)
+        || !(ks.modifiers.control || ks.modifiers.alt)
+    {
+        return None;
+    }
+    let base = if ks.key == "space" {
+        ' '
     } else {
-        if !mode.intersects(TermMode::DISAMBIGUATE_ESC_CODES | TermMode::REPORT_ALL_KEYS_AS_ESC)
-            || !(ks.modifiers.control || ks.modifiers.alt)
-        {
-            return None;
-        }
-        let base = if ks.key == "space" {
-            ' '
-        } else {
-            let mut characters = ks.key.chars();
-            match (characters.next(), characters.next()) {
-                (Some(character), None) if character.is_ascii_graphic() => {
-                    character.to_ascii_lowercase()
-                }
-                _ => return None,
+        let mut characters = ks.key.chars();
+        match (characters.next(), characters.next()) {
+            (Some(character), None) if character.is_ascii_graphic() => {
+                character.to_ascii_lowercase()
             }
-        };
-        let character = if ks.modifiers.shift {
-            ks.key_char
-                .as_deref()
-                .filter(|text| text.len() == 1 && text.as_bytes()[0].is_ascii_graphic())
-                .and_then(|text| text.chars().next())
-                .unwrap_or_else(|| base.to_ascii_uppercase())
-        } else {
-            base
-        };
-        (
-            Key::Character(character.to_string()),
-            Key::Character(base.to_string()),
-        )
+            _ => return None,
+        }
     };
-    let input = KeyInput {
-        logical_key,
-        state: ElementState::Pressed,
-        location: KeyLocation::Standard,
-        repeat: false,
-        key_without_modifiers,
-        // GPUI 无带修饰文本通道;associated-text 臂对 GPUI 键退化(C-4)。
-        text_with_all_modifiers: None,
+    let character = if ks.modifiers.shift {
+        ks.key_char
+            .as_deref()
+            .filter(|text| text.len() == 1 && text.as_bytes()[0].is_ascii_graphic())
+            .and_then(|text| text.chars().next())
+            .unwrap_or_else(|| base.to_ascii_uppercase())
+    } else {
+        base
     };
-    let mut modifiers = ModifiersState::empty();
-    modifiers.set(ModifiersState::SHIFT, ks.modifiers.shift);
-    modifiers.set(ModifiersState::ALT, ks.modifiers.alt);
-    modifiers.set(ModifiersState::CONTROL, ks.modifiers.control);
-    modifiers.set(ModifiersState::SUPER, ks.modifiers.platform);
-    Some(build_sequence(&input, modifiers, *mode))
+    Some(sequence::kitty_character(
+        ks,
+        character,
+        base,
+        mode.contains(TermMode::REPORT_ALTERNATE_KEYS),
+    ))
 }
 
 /// 这组 Windows 和弦必须到达 DefWindowProc,系统菜单与关窗默认处理才能跑
@@ -446,6 +430,91 @@ mod tests {
                 Some(expected),
                 "{combo}",
             );
+        }
+    }
+
+    #[test]
+    fn legacy_named_keys_match_xterm_tables() {
+        for (name, letter) in [
+            ("up", 'A'),
+            ("down", 'B'),
+            ("right", 'C'),
+            ("left", 'D'),
+            ("home", 'H'),
+            ("end", 'F'),
+        ] {
+            let key = keystroke(name);
+            assert_eq!(
+                encode(&key, &TermMode::empty()),
+                Some(format!("\x1b[{letter}").into_bytes()),
+                "{name}"
+            );
+            assert_eq!(
+                encode(&key, &TermMode::APP_CURSOR),
+                Some(format!("\x1bO{letter}").into_bytes()),
+                "{name} app cursor"
+            );
+            let mut modified = key;
+            modified.modifiers.shift = true;
+            assert_eq!(
+                encode(&modified, &TermMode::APP_CURSOR),
+                Some(format!("\x1b[1;2{letter}").into_bytes()),
+                "{name} shift"
+            );
+        }
+        for (name, code) in [("insert", 2), ("delete", 3), ("pageup", 5), ("pagedown", 6)] {
+            assert_eq!(
+                encode(&keystroke(name), &TermMode::empty()),
+                Some(format!("\x1b[{code}~").into_bytes()),
+                "{name}"
+            );
+            let mut modified = keystroke(name);
+            modified.modifiers.alt = true;
+            assert_eq!(
+                encode(&modified, &TermMode::empty()),
+                Some(format!("\x1b[{code};3~").into_bytes()),
+                "{name} alt"
+            );
+        }
+        for (name, letter) in [("f1", 'P'), ("f2", 'Q'), ("f3", 'R'), ("f4", 'S')] {
+            assert_eq!(
+                encode(&keystroke(name), &TermMode::empty()),
+                Some(format!("\x1bO{letter}").into_bytes()),
+                "{name}"
+            );
+            let mut modified = keystroke(name);
+            modified.modifiers.shift = true;
+            assert_eq!(
+                encode(&modified, &TermMode::empty()),
+                Some(format!("\x1b[1;2{letter}").into_bytes()),
+                "{name} shift"
+            );
+        }
+        for (name, code) in [
+            ("f5", 15),
+            ("f6", 17),
+            ("f7", 18),
+            ("f8", 19),
+            ("f9", 20),
+            ("f10", 21),
+            ("f11", 23),
+            ("f12", 24),
+        ] {
+            assert_eq!(
+                encode(&keystroke(name), &TermMode::empty()),
+                Some(format!("\x1b[{code}~").into_bytes()),
+                "{name}"
+            );
+            let mut modified = keystroke(name);
+            modified.modifiers.shift = true;
+            assert_eq!(
+                encode(&modified, &TermMode::empty()),
+                Some(format!("\x1b[{code};2~").into_bytes()),
+                "{name} shift"
+            );
+        }
+        for name in ["f0", "f13", "f24", "f25"] {
+            assert_eq!(encode(&keystroke(name), &TermMode::empty()), None, "{name}");
         }
     }
 
