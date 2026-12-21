@@ -3,9 +3,9 @@
 use crate::app_shell::ui_scale as ui;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, App, AppContext as _, Context, DismissEvent, Focusable as _,
-    InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Pixels, Point,
-    StatefulInteractiveElement as _, Styled as _, WeakEntity, Window, anchored, deferred, div,
+    AnyElement, App, AppContext as _, Context, Focusable as _, InteractiveElement as _,
+    IntoElement, MouseButton, ParentElement as _, Pixels, Point, StatefulInteractiveElement as _,
+    Styled as _, WeakEntity, Window, anchored, deferred, div,
 };
 use gpui_component::{
     ActiveTheme as _, IconName, Sizable as _,
@@ -394,24 +394,20 @@ impl AppRoot {
             MenuSurface::default().scrollable(),
             entries,
         );
-        let registration =
-            self.focus_manager
-                .register(&menu.focus_handle(cx), trigger, Some(project_id), true)?;
-        if let Err(error) =
-            self.focus_manager
-                .open_modal(trigger, trigger, registration.token(), window, cx)
-        {
-            let _ = self.focus_manager.unregister(registration.token());
-            return Err(error.into());
-        }
-        let root = cx.weak_entity();
-        let dismiss = window.subscribe(&menu, cx, move |_, _: &DismissEvent, window, cx| {
-            let _ = root.update(cx, |root, cx| {
-                if let Err(error) = root.close_tab_list_menu(window, cx) {
-                    log::warn!("完整页签列表收合失败: {error:?}");
-                }
-            });
-        });
+        let registration = self.focus_manager.register_modal(
+            &menu.focus_handle(cx),
+            trigger,
+            Some(project_id),
+            window,
+            cx,
+        )?;
+        let dismiss = super::events::subscribe_popup_dismiss(
+            &menu,
+            window,
+            cx,
+            |root, window, cx| root.close_tab_list_menu(window, cx),
+            "完整页签列表收合失败",
+        );
         self.tab_list_menu = Some(TabListMenu {
             group: group_id,
             position,
@@ -431,11 +427,7 @@ impl AppRoot {
         let Some(state) = self.tab_list_menu.take() else {
             return Ok(());
         };
-        let close = self.focus_manager.close_modal(window, cx);
-        let unregister = self.focus_manager.unregister(state.registration.token());
-        cx.notify();
-        close?;
-        unregister?;
+        self.close_modal_focus(&state.registration, window, cx)?;
         Ok(())
     }
 
@@ -550,24 +542,20 @@ impl AppRoot {
             MenuSurface::default(),
             entries,
         );
-        let registration =
-            self.focus_manager
-                .register(&menu.focus_handle(cx), trigger, Some(project_id), true)?;
-        if let Err(error) =
-            self.focus_manager
-                .open_modal(trigger, trigger, registration.token(), window, cx)
-        {
-            let _ = self.focus_manager.unregister(registration.token());
-            return Err(error.into());
-        }
-        let root = cx.weak_entity();
-        let dismiss = window.subscribe(&menu, cx, move |_, _: &DismissEvent, window, cx| {
-            let _ = root.update(cx, |root, cx| {
-                if let Err(error) = root.close_tab_context_menu(window, cx) {
-                    log::warn!("页签右键菜单收合失败: {error:?}");
-                }
-            });
-        });
+        let registration = self.focus_manager.register_modal(
+            &menu.focus_handle(cx),
+            trigger,
+            Some(project_id),
+            window,
+            cx,
+        )?;
+        let dismiss = super::events::subscribe_popup_dismiss(
+            &menu,
+            window,
+            cx,
+            |root, window, cx| root.close_tab_context_menu(window, cx),
+            "页签右键菜单收合失败",
+        );
         self.tab_context_menu = Some(super::TabContextMenu {
             view,
             group: group_id,
@@ -589,11 +577,7 @@ impl AppRoot {
         let Some(state) = self.tab_context_menu.take() else {
             return Ok(());
         };
-        let close = self.focus_manager.close_modal(window, cx);
-        let unregister = self.focus_manager.unregister(state.registration.token());
-        cx.notify();
-        close?;
-        unregister?;
+        self.close_modal_focus(&state.registration, window, cx)?;
         Ok(())
     }
 
@@ -679,22 +663,9 @@ impl AppRoot {
             }
         });
         let focus_handle = input.read(cx).focus_handle(cx);
-        let registration = self.focus_manager.register(
-            &focus_handle,
-            self.focus_manager.workspace_token(),
-            None,
-            true,
-        )?;
-        if let Err(error) = self.focus_manager.open_modal(
-            self.focus_manager.workspace_token(),
-            self.focus_manager.workspace_token(),
-            registration.token(),
-            window,
-            cx,
-        ) {
-            let _ = self.focus_manager.unregister(registration.token());
-            return Err(error.into());
-        }
+        let registration =
+            self.focus_manager
+                .register_workspace_modal(&focus_handle, window, cx)?;
         self.terminal_rename_dialog = Some(super::TerminalRenameDialog {
             terminal_id,
             input,
@@ -742,11 +713,7 @@ impl AppRoot {
         let Some(dialog) = self.terminal_rename_dialog.take() else {
             return Ok(());
         };
-        let close = self.focus_manager.close_modal(window, cx);
-        let unregister = self.focus_manager.unregister(dialog.registration.token());
-        cx.notify();
-        close?;
-        unregister?;
+        self.close_modal_focus(&dialog.registration, window, cx)?;
         Ok(())
     }
 
@@ -826,24 +793,7 @@ impl AppRoot {
                         ),
                 ),
         );
-        Some(
-            div()
-                .absolute()
-                .inset_0()
-                .occlude()
-                .bg(cx.theme().background.opacity(0.7))
-                .child(
-                    div()
-                        .absolute()
-                        .top(ui::px(120.0))
-                        .left_0()
-                        .right_0()
-                        .flex()
-                        .justify_center()
-                        .child(body),
-                )
-                .into_any_element(),
-        )
+        Some(super::render::modal_backdrop_top(cx, 120.0, body))
     }
 
     /// 页签显示标题：同名文件用项目相对路径消歧；终端页签不追加编号后缀。

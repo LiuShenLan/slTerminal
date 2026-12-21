@@ -5,8 +5,8 @@
 
 use crate::app_shell::ui_scale as ui;
 use gpui::{
-    AnyElement, Context, FocusHandle, InteractiveElement as _, IntoElement, MouseButton,
-    ParentElement as _, Styled as _, Window, div,
+    AnyElement, Context, FocusHandle, InteractiveElement as _, MouseButton, ParentElement as _,
+    Styled as _, Window, div,
 };
 use gpui_component::ActiveTheme as _;
 
@@ -38,22 +38,9 @@ impl AppRoot {
             return Ok(());
         }
         let focus_handle = cx.focus_handle();
-        let registration = self.focus_manager.register(
-            &focus_handle,
-            self.focus_manager.workspace_token(),
-            None,
-            true,
-        )?;
-        if let Err(error) = self.focus_manager.open_modal(
-            self.focus_manager.workspace_token(),
-            self.focus_manager.workspace_token(),
-            registration.token(),
-            window,
-            cx,
-        ) {
-            let _ = self.focus_manager.unregister(registration.token());
-            return Err(error.into());
-        }
+        let registration =
+            self.focus_manager
+                .register_workspace_modal(&focus_handle, window, cx)?;
         let generation = self.next_settings_dialog_generation();
         self.diagnostics_dialog = Some(DiagnosticsDialog {
             generation,
@@ -486,23 +473,6 @@ impl AppRoot {
             .border_color(cx.theme().border)
             .text_color(cx.theme().foreground)
             .child(body);
-        Some(
-            div()
-                .absolute()
-                .inset_0()
-                .occlude()
-                .bg(cx.theme().background.opacity(0.7))
-                .child(
-                    div()
-                        .absolute()
-                        .top(ui::px(110.0))
-                        .left_0()
-                        .right_0()
-                        .flex()
-                        .justify_center()
-                        .child(dialog_element),
-                )
-                .into_any_element(),
-        )
+        Some(super::render::modal_backdrop_top(cx, 110.0, dialog_element))
     }
 }

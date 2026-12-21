@@ -2,18 +2,37 @@
 
 use std::time::Duration;
 
-use gpui::{App, Context, Window};
+use gpui::{App, Context, DismissEvent, Entity, Subscription, Window};
 use slterm_path::CanonicalPath;
 
 use super::AppRoot;
 use super::commands::AppRootError;
-use super::focus_manager::FocusError;
+use super::focus_manager::{FocusError, FocusRegistration};
 use super::task_service::CancellationToken;
 use crate::app_shell::markdown::link::MarkdownLinkFailure;
 use crate::app_shell::{SltermShellEvent, documents::DocumentOpenError};
 use crate::single_instance::{HandoverFailure, HandoverIntent};
 
 type HandoverCompletion = std::sync::mpsc::SyncSender<Result<(), HandoverFailure>>;
+
+/// 弹层被 DismissEvent 关闭时回真实焦点所有者收合；日志只记收合失败。
+pub(super) fn subscribe_popup_dismiss(
+    menu: &Entity<gpui_component::menu::PopupMenu>,
+    window: &mut Window,
+    cx: &mut Context<'_, AppRoot>,
+    close: impl Fn(&mut AppRoot, &mut Window, &mut Context<'_, AppRoot>) -> Result<(), FocusError>
+    + 'static,
+    failure: &'static str,
+) -> Subscription {
+    let root = cx.weak_entity();
+    window.subscribe(menu, cx, move |_, _: &DismissEvent, window, cx| {
+        let _ = root.update(cx, |root, cx| {
+            if let Err(error) = close(root, window, cx) {
+                log::warn!("{failure}: {error:?}");
+            }
+        });
+    })
+}
 
 /// 窗口或实体先行销毁时，也必须为未结算 handover 返回 Closing。
 struct HandoverCompletionGuard {
@@ -337,6 +356,23 @@ fn open_project_handover_failure(error: AppRootError) -> HandoverFailure {
 
 fn closing_handover_failure() -> HandoverFailure {
     HandoverFailure::Closing
+}
+
+impl AppRoot {
+    /// 按既有顺序收合模态：先关闭并还焦，再注销实例，标脏后传播首个错误。
+    pub(super) fn close_modal_focus(
+        &mut self,
+        registration: &FocusRegistration,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) -> Result<(), FocusError> {
+        let close = self.focus_manager.close_modal(window, cx);
+        let unregister = self.focus_manager.unregister(registration.token());
+        cx.notify();
+        close?;
+        unregister?;
+        Ok(())
+    }
 }
 
 fn language(cx: &App) -> crate::i18n::UiLanguage {

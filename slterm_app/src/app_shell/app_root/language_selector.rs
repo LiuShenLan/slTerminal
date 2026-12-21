@@ -2,8 +2,8 @@
 
 use crate::app_shell::ui_scale as ui;
 use gpui::{
-    AnyElement, Context, DismissEvent, Entity, Focusable as _, InteractiveElement as _,
-    IntoElement, ParentElement as _, Pixels, Point, Subscription, Window, anchored, deferred, div,
+    AnyElement, Context, Entity, Focusable as _, InteractiveElement as _, IntoElement,
+    ParentElement as _, Pixels, Point, Subscription, Window, anchored, deferred, div,
 };
 use gpui_component::menu::PopupMenu;
 use slterm_document::LanguageId;
@@ -90,24 +90,20 @@ impl AppRoot {
             MenuSurface::default().scrollable(),
             entries,
         );
-        let registration =
-            self.focus_manager
-                .register(&menu.focus_handle(cx), trigger, Some(project_id), true)?;
-        if let Err(error) =
-            self.focus_manager
-                .open_modal(trigger, trigger, registration.token(), window, cx)
-        {
-            let _ = self.focus_manager.unregister(registration.token());
-            return Err(error.into());
-        }
-        let root = cx.weak_entity();
-        let dismiss = window.subscribe(&menu, cx, move |_, _: &DismissEvent, window, cx| {
-            let _ = root.update(cx, |root, cx| {
-                if let Err(error) = root.close_language_selector_menu(window, cx) {
-                    log::warn!("语言选择器收合失败: {error:?}");
-                }
-            });
-        });
+        let registration = self.focus_manager.register_modal(
+            &menu.focus_handle(cx),
+            trigger,
+            Some(project_id),
+            window,
+            cx,
+        )?;
+        let dismiss = super::events::subscribe_popup_dismiss(
+            &menu,
+            window,
+            cx,
+            |root, window, cx| root.close_language_selector_menu(window, cx),
+            "语言选择器收合失败",
+        );
         self.language_selector_menu = Some(LanguageSelectorMenu {
             view_key,
             position,
@@ -187,11 +183,7 @@ impl AppRoot {
         let Some(state) = self.language_selector_menu.take() else {
             return Ok(());
         };
-        let close = self.focus_manager.close_modal(window, cx);
-        let unregister = self.focus_manager.unregister(state.registration.token());
-        cx.notify();
-        close?;
-        unregister?;
+        self.close_modal_focus(&state.registration, window, cx)?;
         Ok(())
     }
 

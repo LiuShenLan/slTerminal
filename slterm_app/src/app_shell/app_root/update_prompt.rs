@@ -302,22 +302,9 @@ impl AppRoot {
             return Ok(());
         }
         let focus_handle = cx.focus_handle();
-        let registration = self.focus_manager.register(
-            &focus_handle,
-            self.focus_manager.workspace_token(),
-            None,
-            true,
-        )?;
-        if let Err(error) = self.focus_manager.open_modal(
-            self.focus_manager.workspace_token(),
-            self.focus_manager.workspace_token(),
-            registration.token(),
-            window,
-            cx,
-        ) {
-            let _ = self.focus_manager.unregister(registration.token());
-            return Err(error.into());
-        }
+        let registration =
+            self.focus_manager
+                .register_workspace_modal(&focus_handle, window, cx)?;
         self.last_update_result = Some(result.clone());
         self.update_prompt = Some(UpdatePrompt {
             result,
@@ -338,11 +325,7 @@ impl AppRoot {
         let Some(prompt) = self.update_prompt.take() else {
             return Ok(());
         };
-        let close = self.focus_manager.close_modal(window, cx);
-        let unregister = self.focus_manager.unregister(prompt.registration.token());
-        cx.notify();
-        close?;
-        unregister?;
+        self.close_modal_focus(&prompt.registration, window, cx)?;
         Ok(())
     }
 
@@ -768,24 +751,7 @@ impl AppRoot {
                     .child(body),
             )
             .child(buttons);
-        Some(
-            div()
-                .absolute()
-                .inset_0()
-                .occlude()
-                .bg(cx.theme().background.opacity(0.7))
-                .child(
-                    div()
-                        .absolute()
-                        .top(ui::px(110.0))
-                        .left_0()
-                        .right_0()
-                        .flex()
-                        .justify_center()
-                        .child(dialog),
-                )
-                .into_any_element(),
-        )
+        Some(super::render::modal_backdrop_top(cx, 110.0, dialog))
     }
 }
 

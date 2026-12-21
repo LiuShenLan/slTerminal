@@ -27,6 +27,51 @@ pub(super) fn indent_guide_left(level: usize) -> f32 {
     row_content_left(level) + TREE_CHEVRON_COLUMN_PX / 2.0
 }
 
+/// 树键盘移动目标：边界收敛到首末行；无选中时按方向落到首行或末行。
+pub(super) fn tree_move_index(paths_len: usize, current: Option<usize>, delta: isize) -> usize {
+    match current {
+        Some(current) => (current as isize + delta).clamp(0, paths_len as isize - 1) as usize,
+        None if delta >= 0 => 0,
+        None => paths_len - 1,
+    }
+}
+
+/// Home/End 目标行；空树没有目标。
+pub(super) fn tree_edge_index(paths_len: usize, end: bool) -> Option<usize> {
+    if end {
+        paths_len.checked_sub(1)
+    } else if paths_len == 0 {
+        None
+    } else {
+        Some(0)
+    }
+}
+
+/// 把目标行滚入视野；沿用同一行高与滚动句柄语义，失败不改选中。
+pub(super) fn scroll_tree_row_into_view(
+    scroll_handle: &gpui::ScrollHandle,
+    row_height: f32,
+    index: usize,
+) {
+    let viewport = f32::from(scroll_handle.bounds().size.height);
+    if viewport <= 0.0 {
+        return;
+    }
+    let offset = -f32::from(scroll_handle.offset().y);
+    let top = index as f32 * row_height;
+    let bottom = top + row_height;
+    let target = if top < offset {
+        top
+    } else if bottom > offset + viewport {
+        bottom - viewport
+    } else {
+        offset
+    };
+    if (target - offset).abs() > f32::EPSILON {
+        scroll_handle.set_offset(gpui::point(gpui::px(0.0), gpui::px(-target)));
+    }
+}
+
 /// 行语义色快照；渲染期只从当前主题读取一次，避免闭包借用上下文。
 #[derive(Clone, Copy)]
 pub(super) struct TreeRowPalette {
@@ -275,6 +320,19 @@ mod file_tree_row_tests {
         assert_eq!(row_surface(true, false), TreeRowSurface::Selected);
         assert_eq!(row_surface(false, true), TreeRowSurface::Multi);
         assert_eq!(row_surface(true, true), TreeRowSurface::Multi);
+    }
+
+    /// 树导航目标索引在首末行收敛，并保持无选中时的方向落点。
+    #[test]
+    fn tree_navigation_indices_clamp_and_preserve_edge_semantics() {
+        assert_eq!(tree_move_index(3, Some(0), -1), 0);
+        assert_eq!(tree_move_index(3, Some(2), 1), 2);
+        assert_eq!(tree_move_index(3, None, 1), 0);
+        assert_eq!(tree_move_index(3, None, -1), 2);
+        assert_eq!(tree_edge_index(3, false), Some(0));
+        assert_eq!(tree_edge_index(3, true), Some(2));
+        assert_eq!(tree_edge_index(0, false), None);
+        assert_eq!(tree_edge_index(0, true), None);
     }
 
     /// 忽略行使用次要色，普通行使用前景色，选中不改变该选择。

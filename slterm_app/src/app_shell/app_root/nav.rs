@@ -5,9 +5,9 @@
 
 use crate::app_shell::ui_scale as ui;
 use gpui::{
-    AnyElement, AppContext as _, Context, DismissEvent, FocusHandle, Focusable as _,
-    InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Styled as _,
-    Subscription, Window, anchored, deferred, div, point,
+    AnyElement, AppContext as _, Context, FocusHandle, Focusable as _, InteractiveElement as _,
+    IntoElement, MouseButton, ParentElement as _, Styled as _, Subscription, Window, anchored,
+    deferred, div, point,
 };
 use gpui_component::ActiveTheme as _;
 use gpui_component::input::{InputEvent, InputState};
@@ -810,22 +810,14 @@ impl AppRoot {
         );
         let registration =
             self.focus_manager
-                .register(&menu.focus_handle(cx), trigger, None, true)?;
-        if let Err(error) =
-            self.focus_manager
-                .open_modal(trigger, trigger, registration.token(), window, cx)
-        {
-            let _ = self.focus_manager.unregister(registration.token());
-            return Err(error.into());
-        }
-        let root = cx.weak_entity();
-        let dismiss = window.subscribe(&menu, cx, move |_, _: &DismissEvent, window, cx| {
-            let _ = root.update(cx, |this, cx| {
-                if let Err(error) = this.close_nav_project_menu(window, cx) {
-                    log::warn!("导航项目菜单关闭失败: {error:?}");
-                }
-            });
-        });
+                .register_modal(&menu.focus_handle(cx), trigger, None, window, cx)?;
+        let dismiss = super::events::subscribe_popup_dismiss(
+            &menu,
+            window,
+            cx,
+            |root, window, cx| root.close_nav_project_menu(window, cx),
+            "导航项目菜单关闭失败",
+        );
         self.nav_project_menu = Some(super::NavProjectMenu {
             position,
             menu,
@@ -844,11 +836,7 @@ impl AppRoot {
         let Some(state) = self.nav_project_menu.take() else {
             return Ok(());
         };
-        let close = self.focus_manager.close_modal(window, cx);
-        let unregister = self.focus_manager.unregister(state.registration.token());
-        cx.notify();
-        close?;
-        unregister?;
+        self.close_modal_focus(&state.registration, window, cx)?;
         Ok(())
     }
 
@@ -906,22 +894,14 @@ impl AppRoot {
         );
         let registration =
             self.focus_manager
-                .register(&menu.focus_handle(cx), trigger, None, true)?;
-        if let Err(error) =
-            self.focus_manager
-                .open_modal(trigger, trigger, registration.token(), window, cx)
-        {
-            let _ = self.focus_manager.unregister(registration.token());
-            return Err(error.into());
-        }
-        let root = cx.weak_entity();
-        let dismiss = window.subscribe(&menu, cx, move |_, _: &DismissEvent, window, cx| {
-            let _ = root.update(cx, |this, cx| {
-                if let Err(error) = this.close_nav_history_menu(window, cx) {
-                    log::warn!("导航历史菜单关闭失败: {error:?}");
-                }
-            });
-        });
+                .register_modal(&menu.focus_handle(cx), trigger, None, window, cx)?;
+        let dismiss = super::events::subscribe_popup_dismiss(
+            &menu,
+            window,
+            cx,
+            |root, window, cx| root.close_nav_history_menu(window, cx),
+            "导航历史菜单关闭失败",
+        );
         self.nav_history_menu = Some(super::NavHistoryMenu {
             position,
             menu,
@@ -940,11 +920,7 @@ impl AppRoot {
         let Some(state) = self.nav_history_menu.take() else {
             return Ok(());
         };
-        let close = self.focus_manager.close_modal(window, cx);
-        let unregister = self.focus_manager.unregister(state.registration.token());
-        cx.notify();
-        close?;
-        unregister?;
+        self.close_modal_focus(&state.registration, window, cx)?;
         Ok(())
     }
 
@@ -1318,22 +1294,9 @@ impl AppRoot {
             return Ok(());
         }
         let focus_handle = cx.focus_handle();
-        let registration = self.focus_manager.register(
-            &focus_handle,
-            self.focus_manager.workspace_token(),
-            None,
-            true,
-        )?;
-        if let Err(error) = self.focus_manager.open_modal(
-            self.focus_manager.workspace_token(),
-            self.focus_manager.workspace_token(),
-            registration.token(),
-            window,
-            cx,
-        ) {
-            let _ = self.focus_manager.unregister(registration.token());
-            return Err(error.into());
-        }
+        let registration =
+            self.focus_manager
+                .register_workspace_modal(&focus_handle, window, cx)?;
         self.nav_restore_confirm = Some(NavRestoreConfirm {
             row,
             project_root,
@@ -1354,11 +1317,7 @@ impl AppRoot {
         let Some(confirm) = self.nav_restore_confirm.take() else {
             return Ok(());
         };
-        let close = self.focus_manager.close_modal(window, cx);
-        let unregister = self.focus_manager.unregister(confirm.registration.token());
-        cx.notify();
-        close?;
-        unregister?;
+        self.close_modal_focus(&confirm.registration, window, cx)?;
         Ok(())
     }
 
@@ -1371,11 +1330,7 @@ impl AppRoot {
         let Some(confirm) = self.nav_restore_confirm.take() else {
             return Ok(());
         };
-        let close = self.focus_manager.close_modal(window, cx);
-        let unregister = self.focus_manager.unregister(confirm.registration.token());
-        cx.notify();
-        close?;
-        unregister?;
+        self.close_modal_focus(&confirm.registration, window, cx)?;
         let project_root = confirm.project_root;
         let target = confirm.session_cwd;
         let resume = confirm.resume;
@@ -1619,24 +1574,7 @@ impl AppRoot {
                             ),
                     ),
             );
-        Some(
-            div()
-                .absolute()
-                .inset_0()
-                .occlude()
-                .bg(cx.theme().background.opacity(0.7))
-                .child(
-                    div()
-                        .absolute()
-                        .top(ui::px(120.0))
-                        .left_0()
-                        .right_0()
-                        .flex()
-                        .justify_center()
-                        .child(dialog),
-                )
-                .into_any_element(),
-        )
+        Some(super::render::modal_backdrop_top(cx, 120.0, dialog))
     }
 
     fn finish_nav_history_restore(

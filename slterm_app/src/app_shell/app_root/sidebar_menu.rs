@@ -1,7 +1,7 @@
 //! 侧栏动作菜单：AppRoot 持有 PopupMenu、焦点模态与收合链，视图只提交共享条目模型。
 
 use gpui::{
-    AnyElement, DismissEvent, Entity, Focusable as _, InteractiveElement as _, IntoElement as _,
+    AnyElement, Entity, Focusable as _, InteractiveElement as _, IntoElement as _,
     ParentElement as _, Subscription, Window, anchored, deferred, div,
 };
 use slterm_workspace::SideViewId;
@@ -59,22 +59,14 @@ impl AppRoot {
         let menu = menu::build_popup_menu(window, cx, language, &keybinds, surface, entries);
         let registration =
             self.focus_manager
-                .register(&menu.focus_handle(cx), trigger, None, true)?;
-        if let Err(error) =
-            self.focus_manager
-                .open_modal(trigger, trigger, registration.token(), window, cx)
-        {
-            let _ = self.focus_manager.unregister(registration.token());
-            return Err(error.into());
-        }
-        let root = cx.weak_entity();
-        let dismiss = window.subscribe(&menu, cx, move |_, _: &DismissEvent, window, cx| {
-            let _ = root.update(cx, |root, cx| {
-                if let Err(error) = root.close_sidebar_menu(window, cx) {
-                    log::warn!("侧栏菜单收合失败: {error:?}");
-                }
-            });
-        });
+                .register_modal(&menu.focus_handle(cx), trigger, None, window, cx)?;
+        let dismiss = super::events::subscribe_popup_dismiss(
+            &menu,
+            window,
+            cx,
+            |root, window, cx| root.close_sidebar_menu(window, cx),
+            "侧栏菜单收合失败",
+        );
         self.sidebar_menu = Some(SidebarMenuState {
             view,
             position: position.unwrap_or_else(|| window.mouse_position()),
@@ -94,11 +86,7 @@ impl AppRoot {
         let Some(state) = self.sidebar_menu.take() else {
             return Ok(());
         };
-        let close = self.focus_manager.close_modal(window, cx);
-        let unregister = self.focus_manager.unregister(state.registration.token());
-        cx.notify();
-        close?;
-        unregister?;
+        self.close_modal_focus(&state.registration, window, cx)?;
         Ok(())
     }
 

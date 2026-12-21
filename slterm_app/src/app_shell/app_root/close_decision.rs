@@ -128,22 +128,9 @@ impl AppRoot {
         self.cancel_save_conflict(window, cx)?;
         self.cancel_encoding_prompt(window, cx)?;
         let focus_handle = cx.focus_handle();
-        let registration = self.focus_manager.register(
-            &focus_handle,
-            self.focus_manager.workspace_token(),
-            None,
-            true,
-        )?;
-        if let Err(error) = self.focus_manager.open_modal(
-            self.focus_manager.workspace_token(),
-            self.focus_manager.workspace_token(),
-            registration.token(),
-            window,
-            cx,
-        ) {
-            let _ = self.focus_manager.unregister(registration.token());
-            return Err(error.into());
-        }
+        let registration =
+            self.focus_manager
+                .register_workspace_modal(&focus_handle, window, cx)?;
         let dirty_revisions = dirty_documents
             .iter()
             .filter_map(|id| {
@@ -219,11 +206,7 @@ impl AppRoot {
         if self.force_exit_after_decisions {
             self.cancel_force_exit();
         }
-        let close = self.focus_manager.close_modal(window, cx);
-        let unregister = self.focus_manager.unregister(host.registration.token());
-        cx.notify();
-        close?;
-        unregister?;
+        self.close_modal_focus(&host.registration, window, cx)?;
         // 更新安装等待正文决定：取消必须撤销预约并恢复提示。
         self.cancel_update_install_and_reopen(window, cx)?;
         Ok(())
@@ -247,12 +230,8 @@ impl AppRoot {
         let Some(host) = self.close_decision.take() else {
             return Ok(());
         };
-        let close = self.focus_manager.close_modal(window, cx);
-        let unregister = self.focus_manager.unregister(host.registration.token());
-        cx.notify();
         // 决定面必须真正收合；失败时保留关闭事实不动，让用户重试。
-        close?;
-        unregister?;
+        self.close_modal_focus(&host.registration, window, cx)?;
 
         if choice == CloseDecisionChoice::Cancel {
             if self.force_exit_after_decisions {
@@ -629,18 +608,7 @@ impl AppRoot {
                 hooks_note.map(|note| div().text_xs().text_color(cx.theme().danger).child(note)),
             )
             .child(buttons);
-        Some(
-            div()
-                .absolute()
-                .inset_0()
-                .occlude()
-                .bg(cx.theme().background.opacity(0.7))
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(dialog)
-                .into_any_element(),
-        )
+        Some(super::render::modal_backdrop(cx, dialog))
     }
 }
 

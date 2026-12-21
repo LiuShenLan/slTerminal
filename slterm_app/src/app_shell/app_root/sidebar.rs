@@ -3,10 +3,9 @@
 use crate::app_shell::ui_scale as ui;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, Context, DismissEvent, Focusable as _, Hsla, InteractiveElement as _, IntoElement,
-    MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement as _, Point,
-    StatefulInteractiveElement as _, StyleRefinement, Styled as _, WeakEntity, Window, anchored,
-    deferred, div, point, px,
+    AnyElement, Context, Focusable as _, Hsla, InteractiveElement as _, IntoElement, MouseButton,
+    MouseDownEvent, MouseMoveEvent, ParentElement as _, Point, StatefulInteractiveElement as _,
+    StyleRefinement, Styled as _, WeakEntity, Window, anchored, deferred, div, point, px,
 };
 use gpui_component::{ActiveTheme as _, Icon, IconName};
 use slterm_sidebar::{ButtonMovement, ButtonPlacement, SideSlot, SidebarState, SidebarTransition};
@@ -490,22 +489,14 @@ impl AppRoot {
         );
         let registration =
             self.focus_manager
-                .register(&menu.focus_handle(cx), trigger, None, true)?;
-        if let Err(error) =
-            self.focus_manager
-                .open_modal(trigger, trigger, registration.token(), window, cx)
-        {
-            let _ = self.focus_manager.unregister(registration.token());
-            return Err(error.into());
-        }
-        let root = cx.weak_entity();
-        let dismiss = window.subscribe(&menu, cx, move |_, _: &DismissEvent, window, cx| {
-            let _ = root.update(cx, |this, cx| {
-                if let Err(error) = this.close_side_button_menu(window, cx) {
-                    log::warn!("按钮菜单关闭失败: {error:?}");
-                }
-            });
-        });
+                .register_modal(&menu.focus_handle(cx), trigger, None, window, cx)?;
+        let dismiss = super::events::subscribe_popup_dismiss(
+            &menu,
+            window,
+            cx,
+            |root, window, cx| root.close_side_button_menu(window, cx),
+            "按钮菜单关闭失败",
+        );
         self.side_button_menu = Some(SideButtonMenu {
             view,
             position,
@@ -525,11 +516,7 @@ impl AppRoot {
         let Some(state) = self.side_button_menu.take() else {
             return Ok(());
         };
-        let close = self.focus_manager.close_modal(window, cx);
-        let unregister = self.focus_manager.unregister(state.registration.token());
-        cx.notify();
-        close?;
-        unregister?;
+        self.close_modal_focus(&state.registration, window, cx)?;
         Ok(())
     }
 
@@ -601,22 +588,14 @@ impl AppRoot {
         );
         let registration =
             self.focus_manager
-                .register(&menu.focus_handle(cx), trigger, None, true)?;
-        if let Err(error) =
-            self.focus_manager
-                .open_modal(trigger, trigger, registration.token(), window, cx)
-        {
-            let _ = self.focus_manager.unregister(registration.token());
-            return Err(error.into());
-        }
-        let root = cx.weak_entity();
-        let dismiss = window.subscribe(&menu, cx, move |_, _: &DismissEvent, window, cx| {
-            let _ = root.update(cx, |this, cx| {
-                if let Err(error) = this.close_settings_button_menu(window, cx) {
-                    log::warn!("设置按钮菜单关闭失败: {error:?}");
-                }
-            });
-        });
+                .register_modal(&menu.focus_handle(cx), trigger, None, window, cx)?;
+        let dismiss = super::events::subscribe_popup_dismiss(
+            &menu,
+            window,
+            cx,
+            |root, window, cx| root.close_settings_button_menu(window, cx),
+            "设置按钮菜单关闭失败",
+        );
         self.settings_button_menu = Some(super::SettingsButtonMenu {
             position: Some(position),
             menu,
@@ -635,11 +614,7 @@ impl AppRoot {
         let Some(state) = self.settings_button_menu.take() else {
             return Ok(());
         };
-        let close = self.focus_manager.close_modal(window, cx);
-        let unregister = self.focus_manager.unregister(state.registration.token());
-        cx.notify();
-        close?;
-        unregister?;
+        self.close_modal_focus(&state.registration, window, cx)?;
         Ok(())
     }
 

@@ -1406,28 +1406,12 @@ impl AppRoot {
             .into_iter()
             .collect();
         let focus_handle = cx.focus_handle();
-        let Ok(registration) = self.focus_manager.register(
-            &focus_handle,
-            self.focus_manager.workspace_token(),
-            None,
-            true,
-        ) else {
+        let Ok(registration) =
+            self.focus_manager
+                .register_workspace_modal(&focus_handle, window, cx)
+        else {
             return;
         };
-        if self
-            .focus_manager
-            .open_modal(
-                self.focus_manager.workspace_token(),
-                self.focus_manager.workspace_token(),
-                registration.token(),
-                window,
-                cx,
-            )
-            .is_err()
-        {
-            let _ = self.focus_manager.unregister(registration.token());
-            return;
-        }
         self.commit_confirmation = Some(CommitConfirmation {
             action,
             dirty_documents,
@@ -1446,11 +1430,7 @@ impl AppRoot {
         let Some(host) = self.commit_confirmation.take() else {
             return Ok(());
         };
-        let close = self.focus_manager.close_modal(window, cx);
-        let unregister = self.focus_manager.unregister(host.registration.token());
-        cx.notify();
-        close?;
-        unregister?;
+        self.close_modal_focus(&host.registration, window, cx)?;
         Ok(())
     }
 
@@ -1464,11 +1444,7 @@ impl AppRoot {
         let Some(host) = self.commit_confirmation.take() else {
             return Ok(());
         };
-        let close = self.focus_manager.close_modal(window, cx);
-        let unregister = self.focus_manager.unregister(host.registration.token());
-        cx.notify();
-        close?;
-        unregister?;
+        self.close_modal_focus(&host.registration, window, cx)?;
         match choice {
             CommitConfirmChoice::Execute | CommitConfirmChoice::Discard => {
                 self.dispatch_commit_write(host.action, window, cx);

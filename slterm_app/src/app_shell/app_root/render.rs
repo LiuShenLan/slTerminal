@@ -25,6 +25,68 @@ use super::{
 };
 use crate::app_shell::theme::SidebarColors as _;
 
+/// 模态对话框统一遮罩：全窗拦截点击并居中承载内容。
+pub(super) fn modal_backdrop(cx: &Context<'_, AppRoot>, dialog: impl IntoElement) -> AnyElement {
+    div()
+        .absolute()
+        .inset_0()
+        .occlude()
+        .bg(cx.theme().background.opacity(0.7))
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(dialog)
+        .into_any_element()
+}
+
+/// 顶部锚定的模态遮罩：保留既有 top 偏置与居中横排。
+pub(super) fn modal_backdrop_top(
+    cx: &Context<'_, AppRoot>,
+    top: f32,
+    dialog: impl IntoElement,
+) -> AnyElement {
+    div()
+        .absolute()
+        .inset_0()
+        .occlude()
+        .bg(cx.theme().background.opacity(0.7))
+        .child(
+            div()
+                .absolute()
+                .top(ui::px(top))
+                .left_0()
+                .right_0()
+                .flex()
+                .justify_center()
+                .child(dialog),
+        )
+        .into_any_element()
+}
+
+/// 可点击文本原语：鼠标按下与 Enter/Space 共用一个激活闭包，焦点与 tab 序一致。
+pub(super) fn clickable_text<T: 'static>(
+    element: gpui::Stateful<gpui::Div>,
+    focus: &gpui::FocusHandle,
+    cx: &mut Context<'_, T>,
+    activate: impl Fn(&mut T, &mut Window, &mut Context<'_, T>) + Clone + 'static,
+) -> gpui::Stateful<gpui::Div> {
+    let key_activate = activate.clone();
+    element
+        .track_focus(focus)
+        .tab_stop(true)
+        .on_key_down(
+            cx.listener(move |this, event: &gpui::KeyDownEvent, window, cx| {
+                if matches!(event.keystroke.key.as_str(), "enter" | "space") {
+                    key_activate(this, window, cx);
+                }
+            }),
+        )
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |this, _, window, cx| activate(this, window, cx)),
+        )
+}
+
 impl AppRoot {
     /// 分屏空间校验只使用项目内容区，不把活动栏和侧栏宽度算给面板。
     pub(super) fn project_viewport(&self, window: &Window) -> LogicalSize {

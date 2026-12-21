@@ -3,8 +3,8 @@
 //! 页头只构造命令请求；恢复默认与更新检查的联网、结算都归 AppRoot。
 
 use gpui::{
-    AnyElement, Context, InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton,
-    ParentElement as _, SharedString, Styled as _, Window, div,
+    AnyElement, Context, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
+    Styled as _, Window, div,
 };
 use gpui_component::ActiveTheme as _;
 
@@ -20,11 +20,8 @@ fn header_action(
     activate: impl Fn(&mut SettingsView, &mut Window, &mut Context<'_, SettingsView>) + Clone + 'static,
 ) -> AnyElement {
     let focus = SettingsView::control_focus(window, cx, format!("header-{id}"));
-    let activate_key = activate.clone();
-    div()
+    let element = div()
         .id(id)
-        .track_focus(&focus)
-        .tab_stop(true)
         .focus_visible(|_| super::sidebar::side_button_focus_style(cx.theme().accent))
         .debug_selector(move || id.to_owned())
         .pb_1()
@@ -32,17 +29,8 @@ fn header_action(
         .text_xs()
         .cursor_pointer()
         .text_color(cx.theme().muted_foreground)
-        .on_key_down(cx.listener(move |view, event: &KeyDownEvent, window, cx| {
-            if matches!(event.keystroke.key.as_str(), "enter" | "space") {
-                activate_key(view, window, cx);
-            }
-        }))
-        .on_mouse_down(
-            MouseButton::Left,
-            cx.listener(move |view, _, window, cx| activate(view, window, cx)),
-        )
-        .child(label)
-        .into_any_element()
+        .child(label);
+    super::render::clickable_text(element, &focus, cx, activate).into_any_element()
 }
 
 impl SettingsView {

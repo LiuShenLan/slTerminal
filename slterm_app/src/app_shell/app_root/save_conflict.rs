@@ -81,16 +81,9 @@ impl AppRoot {
         // 决定面属于该 Document：收合后还焦仍停在原编辑器，而不是工作区。
         let (trigger, project) = self.save_conflict_trigger(document_id, cx);
         let focus_handle = cx.focus_handle();
-        let registration = self
-            .focus_manager
-            .register(&focus_handle, trigger, project, true)?;
-        if let Err(error) =
+        let registration =
             self.focus_manager
-                .open_modal(trigger, trigger, registration.token(), window, cx)
-        {
-            let _ = self.focus_manager.unregister(registration.token());
-            return Err(error.into());
-        }
+                .register_modal(&focus_handle, trigger, project, window, cx)?;
         self.save_conflict = Some(PendingSaveConflict {
             document_id,
             focus_handle,
@@ -148,11 +141,7 @@ impl AppRoot {
         // 快照任务随决定面收合取消，迟到回执不得回填已关闭的界面。
         self.tasks
             .cancel(TaskId::ConflictSnapshot(host.document_id));
-        let close = self.focus_manager.close_modal(window, cx);
-        let unregister = self.focus_manager.unregister(host.registration.token());
-        cx.notify();
-        close?;
-        unregister?;
+        self.close_modal_focus(&host.registration, window, cx)?;
         Ok(())
     }
 
@@ -166,11 +155,7 @@ impl AppRoot {
         };
         self.tasks
             .cancel(TaskId::ConflictSnapshot(host.document_id));
-        let close = self.focus_manager.close_modal(window, cx);
-        let unregister = self.focus_manager.unregister(host.registration.token());
-        cx.notify();
-        close?;
-        unregister?;
+        self.close_modal_focus(&host.registration, window, cx)?;
         Ok(Some(host.document_id))
     }
 
@@ -1002,18 +987,7 @@ impl AppRoot {
             );
         }
         let dialog = dialog.child(buttons);
-        Some(
-            div()
-                .absolute()
-                .inset_0()
-                .occlude()
-                .bg(cx.theme().background.opacity(0.7))
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(dialog)
-                .into_any_element(),
-        )
+        Some(super::render::modal_backdrop(cx, dialog))
     }
 
     /// 冲突重载：后台重读真实文件，前台强制替换本地草稿并广播新正文。

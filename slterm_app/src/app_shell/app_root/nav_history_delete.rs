@@ -5,8 +5,8 @@
 use std::path::PathBuf;
 
 use gpui::{
-    AnyElement, Context, FocusHandle, InteractiveElement as _, IntoElement, MouseButton,
-    ParentElement as _, Styled as _, Window, div,
+    AnyElement, Context, FocusHandle, InteractiveElement as _, MouseButton, ParentElement as _,
+    Styled as _, Window, div,
 };
 use gpui_component::ActiveTheme as _;
 use slterm_workspace::SideViewId;
@@ -44,22 +44,9 @@ impl AppRoot {
             return Err(AppRootError::MissingPanel);
         };
         let focus_handle = cx.focus_handle();
-        let registration = self.focus_manager.register(
-            &focus_handle,
-            self.focus_manager.workspace_token(),
-            None,
-            true,
-        )?;
-        if let Err(error) = self.focus_manager.open_modal(
-            self.focus_manager.workspace_token(),
-            self.focus_manager.workspace_token(),
-            registration.token(),
-            window,
-            cx,
-        ) {
-            let _ = self.focus_manager.unregister(registration.token());
-            return Err(error.into());
-        }
+        let registration =
+            self.focus_manager
+                .register_workspace_modal(&focus_handle, window, cx)?;
         let language = cx.global::<crate::app_shell::config::Settings>().language;
         let title = super::agent_history::row_title(&row, language);
         self.nav_history_delete_confirm = Some(NavHistoryDeleteConfirm {
@@ -80,11 +67,7 @@ impl AppRoot {
         let Some(confirm) = self.nav_history_delete_confirm.take() else {
             return Ok(());
         };
-        let close = self.focus_manager.close_modal(window, cx);
-        let unregister = self.focus_manager.unregister(confirm.registration.token());
-        cx.notify();
-        close?;
-        unregister?;
+        self.close_modal_focus(&confirm.registration, window, cx)?;
         Ok(())
     }
 
@@ -97,11 +80,7 @@ impl AppRoot {
         let Some(confirm) = self.nav_history_delete_confirm.take() else {
             return Ok(());
         };
-        let close = self.focus_manager.close_modal(window, cx);
-        let unregister = self.focus_manager.unregister(confirm.registration.token());
-        cx.notify();
-        close?;
-        unregister?;
+        self.close_modal_focus(&confirm.registration, window, cx)?;
         if self.ensure_not_closing().is_err() {
             return Ok(());
         }
@@ -261,23 +240,6 @@ impl AppRoot {
                             ),
                     ),
             );
-        Some(
-            div()
-                .absolute()
-                .inset_0()
-                .occlude()
-                .bg(cx.theme().background.opacity(0.7))
-                .child(
-                    div()
-                        .absolute()
-                        .top(ui::px(120.0))
-                        .left_0()
-                        .right_0()
-                        .flex()
-                        .justify_center()
-                        .child(dialog),
-                )
-                .into_any_element(),
-        )
+        Some(super::render::modal_backdrop_top(cx, 120.0, dialog))
     }
 }

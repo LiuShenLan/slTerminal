@@ -2,8 +2,8 @@
 
 use crate::app_shell::ui_scale as ui;
 use gpui::{
-    AnyElement, Context, Focusable as _, InteractiveElement as _, IntoElement, MouseButton,
-    ParentElement as _, Styled as _, Window, div,
+    AnyElement, Context, Focusable as _, InteractiveElement as _, MouseButton, ParentElement as _,
+    Styled as _, Window, div,
 };
 use gpui_component::ActiveTheme as _;
 use slterm_path::CanonicalPath;
@@ -232,11 +232,7 @@ impl AppRoot {
         let Some(confirm) = self.nav_remove_confirm.take() else {
             return Ok(());
         };
-        let close = self.focus_manager.close_modal(window, cx);
-        let unregister = self.focus_manager.unregister(confirm.registration.token());
-        cx.notify();
-        close?;
-        unregister?;
+        self.close_modal_focus(&confirm.registration, window, cx)?;
         Ok(())
     }
 
@@ -248,11 +244,7 @@ impl AppRoot {
         let Some(confirm) = self.nav_remove_confirm.take() else {
             return Ok(());
         };
-        let close = self.focus_manager.close_modal(window, cx);
-        let unregister = self.focus_manager.unregister(confirm.registration.token());
-        cx.notify();
-        close?;
-        unregister?;
+        self.close_modal_focus(&confirm.registration, window, cx)?;
         self.remove_project_confirmed(confirm.project_id, window, cx)
     }
 
@@ -342,24 +334,7 @@ impl AppRoot {
                             ),
                     ),
             );
-        Some(
-            div()
-                .absolute()
-                .inset_0()
-                .occlude()
-                .bg(cx.theme().background.opacity(0.7))
-                .child(
-                    div()
-                        .absolute()
-                        .top(ui::px(120.0))
-                        .left_0()
-                        .right_0()
-                        .flex()
-                        .justify_center()
-                        .child(dialog),
-                )
-                .into_any_element(),
-        )
+        Some(super::render::modal_backdrop_top(cx, 120.0, dialog))
     }
 }
 

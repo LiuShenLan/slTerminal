@@ -539,6 +539,34 @@ impl FocusManager {
         Ok(())
     }
 
+    /// 注册并以 `trigger` 为父/还焦基准打开模态；打开失败必须回滚注册。
+    pub fn register_modal(
+        &mut self,
+        handle: &FocusHandle,
+        trigger: FocusToken,
+        project: Option<ProjectId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Result<FocusRegistration, FocusError> {
+        let registration = self.register(handle, trigger, project, true)?;
+        if let Err(error) = self.open_modal(trigger, trigger, registration.token(), window, cx) {
+            let _ = self.unregister(registration.token());
+            return Err(error);
+        }
+        Ok(registration)
+    }
+
+    /// 工作区级模态：父节点与还焦基准均为工作区根。
+    pub fn register_workspace_modal(
+        &mut self,
+        handle: &FocusHandle,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Result<FocusRegistration, FocusError> {
+        let workspace = self.workspace;
+        self.register_modal(handle, workspace, None, window, cx)
+    }
+
     pub fn close_modal(
         &mut self,
         window: &mut Window,

@@ -3,6 +3,7 @@
 use gpui::Context;
 use slterm_path::CanonicalPath;
 
+use super::super::file_tree_row::{scroll_tree_row_into_view, tree_edge_index, tree_move_index};
 use super::super::side_view::SideView;
 use super::{EXPLORER_ROW_HEIGHT_PX, ExplorerRuntime};
 
@@ -27,24 +28,7 @@ impl SideView {
         runtime.multi_selection.clear();
         runtime.dirty = true;
         let row_height = crate::app_shell::ui_scale::px(EXPLORER_ROW_HEIGHT_PX).as_f32();
-        let viewport = f32::from(runtime.scroll_handle.bounds().size.height);
-        if viewport > 0.0 {
-            let offset = -f32::from(runtime.scroll_handle.offset().y);
-            let top = index as f32 * row_height;
-            let bottom = top + row_height;
-            let target = if top < offset {
-                top
-            } else if bottom > offset + viewport {
-                bottom - viewport
-            } else {
-                offset
-            };
-            if (target - offset).abs() > f32::EPSILON {
-                runtime
-                    .scroll_handle
-                    .set_offset(gpui::point(gpui::px(0.0), gpui::px(-target)));
-            }
-        }
+        scroll_tree_row_into_view(&runtime.scroll_handle, row_height, index);
         true
     }
 
@@ -65,11 +49,7 @@ impl SideView {
             .tree
             .selected()
             .and_then(|selected| paths.iter().position(|path| path == selected));
-        let index = match current {
-            Some(current) => (current as isize + delta).clamp(0, paths.len() as isize - 1) as usize,
-            None if delta >= 0 => 0,
-            None => paths.len() - 1,
-        };
+        let index = tree_move_index(paths.len(), current, delta);
         if Self::explorer_select_row(runtime, &paths, index) {
             cx.notify();
         }
@@ -84,13 +64,7 @@ impl SideView {
             return;
         };
         let paths = Self::explorer_navigation_paths(runtime);
-        let Some(index) = (if end {
-            paths.len().checked_sub(1)
-        } else if paths.is_empty() {
-            None
-        } else {
-            Some(0)
-        }) else {
+        let Some(index) = tree_edge_index(paths.len(), end) else {
             return;
         };
         if Self::explorer_select_row(runtime, &paths, index) {

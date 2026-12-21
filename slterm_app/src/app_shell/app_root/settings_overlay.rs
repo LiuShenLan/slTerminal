@@ -36,6 +36,17 @@ mod hooks;
 mod settings_runtime;
 mod shortcuts;
 
+/// 设置页可点击文本动作：统一焦点环、Enter/Space 与鼠标激活。
+fn settings_action(
+    id: &'static str,
+    focus: &FocusHandle,
+    cx: &mut Context<'_, SettingsView>,
+    activate: impl Fn(&mut SettingsView, &mut Window, &mut Context<'_, SettingsView>) + Clone + 'static,
+) -> gpui::Stateful<gpui::Div> {
+    let element = div().id(id).debug_selector(move || id.to_owned());
+    super::render::clickable_text(element, focus, cx, activate)
+}
+
 pub(super) struct SettingsView {
     pub(super) focus_handle: gpui::FocusHandle,
     selected_page: SettingsPageId,
@@ -1480,28 +1491,20 @@ impl Render for SettingsView {
                     )
                     .when(self.overlay, |element| {
                         element.child(
-                            div()
-                                .id("settings-back")
-                                .debug_selector(|| "settings-back".to_owned())
-                                .track_focus(&back_focus)
-                                .tab_stop(true)
-                                .focus_visible(|_| {
-                                    super::sidebar::side_button_focus_style(cx.theme().accent)
-                                })
-                                .text_color(cx.theme().accent)
-                                .cursor_pointer()
-                                .on_key_down(cx.listener(|_view, event: &KeyDownEvent, _, cx| {
-                                    if matches!(event.keystroke.key.as_str(), "enter" | "space") {
-                                        Self::request_close(cx);
-                                    }
-                                }))
-                                .on_mouse_down(
-                                    MouseButton::Left,
-                                    cx.listener(|_view, _event, _window, cx| {
-                                        Self::request_close(cx)
-                                    }),
-                                )
-                                .child(language.text(crate::i18n::Message::SettingsNavBack)),
+                            settings_action(
+                            "settings-back",
+                            &back_focus,
+                            cx,
+                            |_view: &mut SettingsView,
+                             _window: &mut Window,
+                             cx: &mut Context<'_, SettingsView>| Self::request_close(cx),
+                        )
+                        .focus_visible(|_| {
+                            super::sidebar::side_button_focus_style(cx.theme().accent)
+                        })
+                        .text_color(cx.theme().accent)
+                        .cursor_pointer()
+                        .child(language.text(crate::i18n::Message::SettingsNavBack)),
                         )
                     }),
             )
@@ -1622,136 +1625,94 @@ impl Render for SettingsView {
                             .child(page_list)
                             .child(div().flex_grow(1.0))
                             .child(
-                                div()
-                                    .id("settings-import")
-                                    .debug_selector(|| "settings-import".to_owned())
-                                    .track_focus(&import_focus)
-                                    .tab_stop(true)
-                                    .focus_visible(|_| {
-                                        super::sidebar::side_button_focus_style(cx.theme().accent)
-                                    })
-                                    .on_key_down(cx.listener(
-                                        |view, event: &KeyDownEvent, window, cx| {
-                                            if matches!(
-                                                event.keystroke.key.as_str(),
-                                                "enter" | "space"
-                                            ) {
-                                                let root = view.root.clone();
-                                                let _ = root.update(cx, |root, cx| {
-                                                    root.start_import_settings(window, cx);
-                                                });
-                                            }
-                                        },
-                                    ))
-                                    .mx_2()
-                                    .mb_1()
-                                    .px_2()
-                                    .py_1()
-                                    .text_xs()
-                                    .cursor_pointer()
-                                    .text_color(cx.theme().muted_foreground)
-                                    .on_mouse_down(
-                                        MouseButton::Left,
-                                        cx.listener(|view, _, window, cx| {
-                                            let root = view.root.clone();
-                                            let _ = root.update(cx, |root, cx| {
-                                                root.start_import_settings(window, cx);
-                                            });
-                                        }),
-                                    )
-                                    .child(
-                                        cx.global::<crate::app_shell::config::Settings>()
-                                            .language
-                                            .text(crate::i18n::Message::SettingsImport),
-                                    ),
+                                settings_action(
+                                    "settings-import",
+                                    &import_focus,
+                                    cx,
+                                    |view: &mut SettingsView,
+                                     window: &mut Window,
+                                     cx: &mut Context<'_, SettingsView>| {
+                                        let root = view.root.clone();
+                                        let _ = root.update(cx, |root, cx| {
+                                            root.start_import_settings(window, cx);
+                                        });
+                                    },
+                                )
+                                .focus_visible(|_| {
+                                    super::sidebar::side_button_focus_style(cx.theme().accent)
+                                })
+                                .mx_2()
+                                .mb_1()
+                                .px_2()
+                                .py_1()
+                                .text_xs()
+                                .cursor_pointer()
+                                .text_color(cx.theme().muted_foreground)
+                                .child(
+                                    cx.global::<crate::app_shell::config::Settings>()
+                                        .language
+                                        .text(crate::i18n::Message::SettingsImport),
+                                ),
                             )
                             .child(
-                                div()
-                                    .id("settings-export")
-                                    .debug_selector(|| "settings-export".to_owned())
-                                    .track_focus(&export_focus)
-                                    .tab_stop(true)
-                                    .focus_visible(|_| {
-                                        super::sidebar::side_button_focus_style(cx.theme().accent)
-                                    })
-                                    .on_key_down(cx.listener(
-                                        |view, event: &KeyDownEvent, window, cx| {
-                                            if matches!(
-                                                event.keystroke.key.as_str(),
-                                                "enter" | "space"
-                                            ) {
-                                                let root = view.root.clone();
-                                                let _ = root.update(cx, |root, cx| {
-                                                    root.start_export_settings(window, cx);
-                                                });
-                                            }
-                                        },
-                                    ))
-                                    .mx_2()
-                                    .mb_1()
-                                    .px_2()
-                                    .py_1()
-                                    .text_xs()
-                                    .cursor_pointer()
-                                    .text_color(cx.theme().muted_foreground)
-                                    .on_mouse_down(
-                                        MouseButton::Left,
-                                        cx.listener(|view, _, window, cx| {
-                                            let root = view.root.clone();
-                                            let _ = root.update(cx, |root, cx| {
-                                                root.start_export_settings(window, cx);
-                                            });
-                                        }),
-                                    )
-                                    .child(
-                                        cx.global::<crate::app_shell::config::Settings>()
-                                            .language
-                                            .text(crate::i18n::Message::SettingsExport),
-                                    ),
+                                settings_action(
+                                    "settings-export",
+                                    &export_focus,
+                                    cx,
+                                    |view: &mut SettingsView,
+                                     window: &mut Window,
+                                     cx: &mut Context<'_, SettingsView>| {
+                                        let root = view.root.clone();
+                                        let _ = root.update(cx, |root, cx| {
+                                            root.start_export_settings(window, cx);
+                                        });
+                                    },
+                                )
+                                .focus_visible(|_| {
+                                    super::sidebar::side_button_focus_style(cx.theme().accent)
+                                })
+                                .mx_2()
+                                .mb_1()
+                                .px_2()
+                                .py_1()
+                                .text_xs()
+                                .cursor_pointer()
+                                .text_color(cx.theme().muted_foreground)
+                                .child(
+                                    cx.global::<crate::app_shell::config::Settings>()
+                                        .language
+                                        .text(crate::i18n::Message::SettingsExport),
+                                ),
                             )
                             .child(
-                                div()
-                                    .id("settings-restore-all")
-                                    .debug_selector(|| "settings-restore-all".to_owned())
-                                    .track_focus(&restore_focus)
-                                    .tab_stop(true)
-                                    .focus_visible(|_| {
-                                        super::sidebar::side_button_focus_style(cx.theme().accent)
-                                    })
-                                    .on_key_down(cx.listener(
-                                        |view, event: &KeyDownEvent, _, cx| {
-                                            if matches!(
-                                                event.keystroke.key.as_str(),
-                                                "enter" | "space"
-                                            ) {
-                                                let root = view.root.clone();
-                                                let _ = root.update(cx, |root, cx| {
-                                                    root.restore_all_settings_defaults(cx);
-                                                });
-                                            }
-                                        },
-                                    ))
-                                    .mx_2()
-                                    .mb_1()
-                                    .px_2()
-                                    .py_1()
-                                    .text_xs()
-                                    .cursor_pointer()
-                                    .text_color(cx.theme().muted_foreground)
-                                    .on_mouse_down(
-                                        MouseButton::Left,
-                                        cx.listener(|_view, _, _, cx| {
-                                            let root = _view.root.clone();
-                                            let _ = root.update(cx, |root, cx| {
-                                                root.restore_all_settings_defaults(cx);
-                                            });
-                                        }),
-                                    )
-                                    .child(
-                                        cx.global::<crate::app_shell::config::Settings>()
-                                            .language
-                                            .text(crate::i18n::Message::SettingsRestoreAll),
-                                    ),
+                                settings_action(
+                                    "settings-restore-all",
+                                    &restore_focus,
+                                    cx,
+                                    |view: &mut SettingsView,
+                                     _window: &mut Window,
+                                     cx: &mut Context<'_, SettingsView>| {
+                                        let root = view.root.clone();
+                                        let _ = root.update(cx, |root, cx| {
+                                            root.restore_all_settings_defaults(cx);
+                                        });
+                                    },
+                                )
+                                .focus_visible(|_| {
+                                    super::sidebar::side_button_focus_style(cx.theme().accent)
+                                })
+                                .mx_2()
+                                .mb_1()
+                                .px_2()
+                                .py_1()
+                                .text_xs()
+                                .cursor_pointer()
+                                .text_color(cx.theme().muted_foreground)
+                                .child(
+                                    cx.global::<crate::app_shell::config::Settings>()
+                                        .language
+                                        .text(crate::i18n::Message::SettingsRestoreAll),
+                                ),
                             ),
                     )
                     .child(

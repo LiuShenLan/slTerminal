@@ -3,8 +3,8 @@
 use crate::app_shell::ui_scale as ui;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, Context, InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton,
-    ParentElement as _, Styled as _, Window, div,
+    AnyElement, Context, InteractiveElement as _, IntoElement, ParentElement as _, Styled as _,
+    Window, div,
 };
 use gpui_component::ActiveTheme as _;
 
@@ -176,7 +176,7 @@ impl AppRoot {
                                 .text_color(color)
                                 .child(notice.text.clone()),
                         )
-                        .when(notice.action.is_some(), |element| {
+                        .when(notice.action.is_some(), |_element| {
                             let action = notice.action.expect("动作分支必须存在");
                             let language =
                                 cx.global::<crate::app_shell::config::Settings>().language;
@@ -189,108 +189,56 @@ impl AppRoot {
                                     language.text(crate::i18n::Message::NotifyShowUpdate)
                                 }
                             };
-                            element.child(
-                                div()
-                                    .id(("in-app-notice-action", id))
-                                    .track_focus(&action_focus)
-                                    .tab_stop(true)
-                                    .focus_visible(|_| {
-                                        super::sidebar::side_button_focus_style(cx.theme().accent)
-                                    })
-                                    .cursor_pointer()
-                                    .text_xs()
-                                    .text_color(cx.theme().accent)
-                                    .debug_selector(|| "in-app-notice-action".to_owned())
-                                    .on_key_down(cx.listener(
-                                        move |root, event: &KeyDownEvent, window, cx| {
-                                            if !matches!(
-                                                event.keystroke.key.as_str(),
-                                                "enter" | "space"
-                                            ) {
-                                                return;
-                                            }
-                                            match action {
-                                                NoticeAction::OpenSettings
-                                                | NoticeAction::OpenSettingsAcknowledgeRepairs => {
-                                                    if let Err(error) =
-                                                        root.open_settings_from_request(window, cx)
-                                                    {
-                                                        log::warn!(
-                                                            "通知动作打开设置失败: {error:?}"
-                                                        );
-                                                    }
-                                                }
-                                                NoticeAction::ReopenUpdatePrompt => {
-                                                    if let Some(result) =
-                                                        root.last_update_result.clone()
-                                                    {
-                                                        root.on_update_available(
-                                                            result, window, cx,
-                                                        );
-                                                    }
-                                                }
-                                            }
-                                            root.dismiss_in_app_notice(id, cx);
-                                        },
-                                    ))
-                                    .on_mouse_down(
-                                        MouseButton::Left,
-                                        cx.listener(move |root, _, window, cx| {
-                                            match action {
-                                                NoticeAction::OpenSettings
-                                                | NoticeAction::OpenSettingsAcknowledgeRepairs => {
-                                                    if let Err(error) =
-                                                        root.open_settings_from_request(window, cx)
-                                                    {
-                                                        log::warn!(
-                                                            "通知动作打开设置失败: {error:?}"
-                                                        );
-                                                    }
-                                                }
-                                                NoticeAction::ReopenUpdatePrompt => {
-                                                    if let Some(result) =
-                                                        root.last_update_result.clone()
-                                                    {
-                                                        root.on_update_available(
-                                                            result, window, cx,
-                                                        );
-                                                    }
-                                                }
-                                            }
-                                            root.dismiss_in_app_notice(id, cx);
-                                        }),
-                                    )
-                                    .child(label),
-                            )
+                            let activate = move |root: &mut AppRoot,
+                                                  window: &mut Window,
+                                                  cx: &mut Context<'_, AppRoot>| {
+                                match action {
+                                    NoticeAction::OpenSettings
+                                    | NoticeAction::OpenSettingsAcknowledgeRepairs => {
+                                        if let Err(error) =
+                                            root.open_settings_from_request(window, cx)
+                                        {
+                                            log::warn!("通知动作打开设置失败: {error:?}");
+                                        }
+                                    }
+                                    NoticeAction::ReopenUpdatePrompt => {
+                                        if let Some(result) = root.last_update_result.clone() {
+                                            root.on_update_available(result, window, cx);
+                                        }
+                                    }
+                                }
+                                root.dismiss_in_app_notice(id, cx);
+                            };
+                            let element = div()
+                                .id(("in-app-notice-action", id))
+                                .focus_visible(|_| {
+                                    super::sidebar::side_button_focus_style(cx.theme().accent)
+                                })
+                                .cursor_pointer()
+                                .text_xs()
+                                .text_color(cx.theme().accent)
+                                .debug_selector(|| "in-app-notice-action".to_owned());
+                            super::render::clickable_text(element, &action_focus, cx, activate)
+                                .child(label)
                         })
-                        .child(
-                            div()
+                        .child({
+                            let element = div()
                                 .id(("in-app-notice-dismiss", id))
-                                .track_focus(&dismiss_focus)
-                                .tab_stop(true)
                                 .focus_visible(|_| {
                                     super::sidebar::side_button_focus_style(cx.theme().accent)
                                 })
                                 .cursor_pointer()
                                 .text_xs()
                                 .text_color(cx.theme().muted_foreground)
-                                .debug_selector(|| "in-app-notice-dismiss".to_owned())
-                                .on_key_down(cx.listener(
-                                    move |root, event: &KeyDownEvent, _, cx| {
-                                        if matches!(event.keystroke.key.as_str(), "enter" | "space")
-                                        {
-                                            root.dismiss_in_app_notice(id, cx);
-                                        }
-                                    },
-                                ))
-                                .on_mouse_down(
-                                    MouseButton::Left,
-                                    cx.listener(move |root, _, _, cx| {
-                                        root.dismiss_in_app_notice(id, cx)
-                                    }),
-                                )
-                                .child("×"),
-                        )
+                                .debug_selector(|| "in-app-notice-dismiss".to_owned());
+                            super::render::clickable_text(
+                                element,
+                                &dismiss_focus,
+                                cx,
+                                move |root, _, cx| root.dismiss_in_app_notice(id, cx),
+                            )
+                            .child("×")
+                        })
                 }))
                 .into_any_element(),
         )

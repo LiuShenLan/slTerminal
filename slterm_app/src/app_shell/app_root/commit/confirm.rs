@@ -131,18 +131,7 @@ pub(crate) fn render_commit_confirmation(
         )
         .children(note)
         .child(buttons);
-    Some(
-        div()
-            .absolute()
-            .inset_0()
-            .occlude()
-            .bg(cx.theme().background.opacity(0.7))
-            .flex()
-            .items_center()
-            .justify_center()
-            .child(dialog)
-            .into_any_element(),
-    )
+    Some(super::super::render::modal_backdrop(cx, dialog))
 }
 
 fn confirmation_button(

@@ -4,8 +4,8 @@ use crate::app_shell::ui_scale as ui;
 use std::path::Path;
 
 use gpui::{
-    AnyElement, Context, FocusHandle, InteractiveElement as _, IntoElement, MouseButton,
-    ParentElement as _, Styled as _, Window, div,
+    AnyElement, Context, FocusHandle, InteractiveElement as _, MouseButton, ParentElement as _,
+    Styled as _, Window, div,
 };
 use gpui_component::ActiveTheme as _;
 use slterm_path::CanonicalPath;
@@ -66,17 +66,9 @@ impl AppRoot {
             return Ok(());
         };
         let focus_handle = cx.focus_handle();
-        let parent = self.focus_manager.workspace_token();
-        let registration = self
-            .focus_manager
-            .register(&focus_handle, parent, None, true)?;
-        if let Err(error) =
+        let registration =
             self.focus_manager
-                .open_modal(parent, parent, registration.token(), window, cx)
-        {
-            let _ = self.focus_manager.unregister(registration.token());
-            return Err(error.into());
-        }
+                .register_workspace_modal(&focus_handle, window, cx)?;
         self.build_directory_notice = Some(BuildDirectoryNotice {
             project_id: project.id(),
             display_name: project.display_name().to_owned(),
@@ -96,11 +88,7 @@ impl AppRoot {
         let Some(notice) = self.build_directory_notice.take() else {
             return Ok(());
         };
-        let close = self.focus_manager.close_modal(window, cx);
-        let unregister = self.focus_manager.unregister(notice.registration.token());
-        cx.notify();
-        close?;
-        unregister?;
+        self.close_modal_focus(&notice.registration, window, cx)?;
         Ok(())
     }
 
@@ -113,11 +101,7 @@ impl AppRoot {
         let Some(notice) = self.build_directory_notice.take() else {
             return Ok(());
         };
-        let close = self.focus_manager.close_modal(window, cx);
-        let unregister = self.focus_manager.unregister(notice.registration.token());
-        cx.notify();
-        close?;
-        unregister?;
+        self.close_modal_focus(&notice.registration, window, cx)?;
         // 应用目录提示中的「移除」已包含二次确认语义。
         self.remove_project_confirmed(notice.project_id, window, cx)
     }
@@ -206,24 +190,7 @@ impl AppRoot {
                             ),
                     ),
             );
-        Some(
-            div()
-                .absolute()
-                .inset_0()
-                .occlude()
-                .bg(cx.theme().background.opacity(0.7))
-                .child(
-                    div()
-                        .absolute()
-                        .top(ui::px(120.0))
-                        .left_0()
-                        .right_0()
-                        .flex()
-                        .justify_center()
-                        .child(dialog),
-                )
-                .into_any_element(),
-        )
+        Some(super::render::modal_backdrop_top(cx, 120.0, dialog))
     }
 }
 

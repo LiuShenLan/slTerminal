@@ -1,7 +1,7 @@
 //! 终端内容右键菜单：复制、粘贴与搜索复用该终端的视图动作。
 
 use gpui::{
-    AnyElement, Context, DismissEvent, Focusable as _, InteractiveElement as _, IntoElement as _,
+    AnyElement, Context, Focusable as _, InteractiveElement as _, IntoElement as _,
     ParentElement as _, Pixels, Point, Window, anchored, deferred, div,
 };
 use slterm_workspace::TerminalId;
@@ -101,24 +101,20 @@ impl AppRoot {
             MenuSurface::default(),
             entries,
         );
-        let registration =
-            self.focus_manager
-                .register(&menu.focus_handle(cx), trigger, Some(project_id), true)?;
-        if let Err(error) =
-            self.focus_manager
-                .open_modal(trigger, trigger, registration.token(), window, cx)
-        {
-            let _ = self.focus_manager.unregister(registration.token());
-            return Err(error.into());
-        }
-        let root = cx.weak_entity();
-        let dismiss = window.subscribe(&menu, cx, move |_, _: &DismissEvent, window, cx| {
-            let _ = root.update(cx, |root, cx| {
-                if let Err(error) = root.close_terminal_context_menu(window, cx) {
-                    log::warn!("终端右键菜单收合失败: {error:?}");
-                }
-            });
-        });
+        let registration = self.focus_manager.register_modal(
+            &menu.focus_handle(cx),
+            trigger,
+            Some(project_id),
+            window,
+            cx,
+        )?;
+        let dismiss = super::events::subscribe_popup_dismiss(
+            &menu,
+            window,
+            cx,
+            |root, window, cx| root.close_terminal_context_menu(window, cx),
+            "终端右键菜单收合失败",
+        );
         self.terminal_context_menu = Some(super::TerminalContextMenu {
             terminal_id,
             position,
@@ -139,11 +135,7 @@ impl AppRoot {
         let Some(state) = self.terminal_context_menu.take() else {
             return Ok(());
         };
-        let close = self.focus_manager.close_modal(window, cx);
-        let unregister = self.focus_manager.unregister(state.registration.token());
-        cx.notify();
-        close?;
-        unregister?;
+        self.close_modal_focus(&state.registration, window, cx)?;
         Ok(())
     }
 

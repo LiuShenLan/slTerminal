@@ -97,22 +97,9 @@ impl AppRoot {
             return Ok(());
         }
         let focus_handle = cx.focus_handle();
-        let registration = self.focus_manager.register(
-            &focus_handle,
-            self.focus_manager.workspace_token(),
-            None,
-            true,
-        )?;
-        if let Err(error) = self.focus_manager.open_modal(
-            self.focus_manager.workspace_token(),
-            self.focus_manager.workspace_token(),
-            registration.token(),
-            window,
-            cx,
-        ) {
-            let _ = self.focus_manager.unregister(registration.token());
-            return Err(error.into());
-        }
+        let registration =
+            self.focus_manager
+                .register_workspace_modal(&focus_handle, window, cx)?;
         self.ensure_agent_files_config_loading(cx);
         let generation = self.next_settings_dialog_generation();
         let rename = cx.new(|cx| InputState::new(window, cx));
@@ -151,11 +138,7 @@ impl AppRoot {
         let Some(dialog) = self.agent_roots_dialog.take() else {
             return Ok(());
         };
-        let close = self.focus_manager.close_modal(window, cx);
-        let unregister = self.focus_manager.unregister(dialog.registration.token());
-        cx.notify();
-        close?;
-        unregister?;
+        self.close_modal_focus(&dialog.registration, window, cx)?;
         Ok(())
     }
 
@@ -1545,24 +1528,7 @@ impl AppRoot {
             .border_color(cx.theme().border)
             .text_color(cx.theme().foreground)
             .child(body);
-        Some(
-            div()
-                .absolute()
-                .inset_0()
-                .occlude()
-                .bg(cx.theme().background.opacity(0.7))
-                .child(
-                    div()
-                        .absolute()
-                        .top(ui::px(90.0))
-                        .left_0()
-                        .right_0()
-                        .flex()
-                        .justify_center()
-                        .child(dialog_element),
-                )
-                .into_any_element(),
-        )
+        Some(super::render::modal_backdrop_top(cx, 90.0, dialog_element))
     }
 }
 

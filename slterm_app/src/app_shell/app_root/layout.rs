@@ -2,9 +2,9 @@
 
 use crate::app_shell::ui_scale as ui;
 use gpui::{
-    AnyElement, App, Context, DismissEvent, Entity, Focusable as _, InteractiveElement as _,
-    IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement as _, Styled as _,
-    WeakEntity, Window, anchored, deferred, div,
+    AnyElement, App, Context, Entity, Focusable as _, InteractiveElement as _, IntoElement,
+    MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement as _, Styled as _, WeakEntity,
+    Window, anchored, deferred, div,
 };
 use gpui_component::menu::PopupMenu;
 use slterm_split::{DIVIDER_GAP, SplitDirection, SplitTree, commit_ratio, preview_ratio};
@@ -518,11 +518,7 @@ impl AppRoot {
         let Some(state) = self.layout_menu.take() else {
             return Ok(());
         };
-        let close = self.focus_manager.close_modal(window, cx);
-        let unregister = self.focus_manager.unregister(state.registration.token());
-        cx.notify();
-        close?;
-        unregister?;
+        self.close_modal_focus(&state.registration, window, cx)?;
         Ok(())
     }
 
@@ -558,24 +554,20 @@ impl AppRoot {
         let viewport = self.project_viewport(window);
         let root = cx.weak_entity();
         let menu = self.build_layout_menu(group, viewport, root, window, cx)?;
-        let registration =
-            self.focus_manager
-                .register(&menu.focus_handle(cx), trigger, Some(project_id), true)?;
-        if let Err(error) =
-            self.focus_manager
-                .open_modal(trigger, trigger, registration.token(), window, cx)
-        {
-            let _ = self.focus_manager.unregister(registration.token());
-            return Err(error.into());
-        }
-        let root = cx.weak_entity();
-        let dismiss = window.subscribe(&menu, cx, move |_, _: &DismissEvent, window, cx| {
-            let _ = root.update(cx, |this, cx| {
-                if let Err(error) = this.close_layout_menu(window, cx) {
-                    log::warn!("布局菜单关闭失败: {error:?}");
-                }
-            });
-        });
+        let registration = self.focus_manager.register_modal(
+            &menu.focus_handle(cx),
+            trigger,
+            Some(project_id),
+            window,
+            cx,
+        )?;
+        let dismiss = super::events::subscribe_popup_dismiss(
+            &menu,
+            window,
+            cx,
+            |root, window, cx| root.close_layout_menu(window, cx),
+            "布局菜单关闭失败",
+        );
         self.layout_menu = Some(LayoutMenu {
             group,
             menu,
