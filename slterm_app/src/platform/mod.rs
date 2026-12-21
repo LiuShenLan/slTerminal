@@ -53,3 +53,11 @@ pub(crate) mod window_min_size;
 pub(crate) mod windows_integration;
 // 安装器 handoff 的原生面:路径规范化/进程身份/helper 启动。
 pub(crate) mod update_installation;
+/// ASCII 大小写折叠单个 UTF-16 码元（保留孤立代理项原值）。
+pub(crate) fn ascii_lower_u16(unit: u16) -> u16 {
+    if (u16::from(b'A')..=u16::from(b'Z')).contains(&unit) {
+        unit + (u16::from(b'a') - u16::from(b'A'))
+    } else {
+        unit
+    }
+}

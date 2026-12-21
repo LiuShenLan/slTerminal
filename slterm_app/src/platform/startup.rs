@@ -18,6 +18,8 @@ use std::path::{Path, PathBuf};
 
 use slterm_settings::RuntimeSettings;
 
+use super::ascii_lower_u16;
+
 /// 便携版不在 PATH 时,非 PTY 子进程回退到本 exe 的环境变量(C 表
 /// `SLTERM_CLI`)。常量本体先在启动链落位;agent_env 模块迁入时归位,
 /// per-pane 环境组装是 `SLTERM_PANE_ID` 那条链的邻居。
@@ -201,14 +203,6 @@ fn utf16_paths_eq_ignore_ascii_case(left: &Path, right: &Path) -> bool {
             .iter()
             .zip(right.iter())
             .all(|(left, right)| ascii_lower_u16(*left) == ascii_lower_u16(*right))
-}
-
-fn ascii_lower_u16(unit: u16) -> u16 {
-    if (u16::from(b'A')..=u16::from(b'Z')).contains(&unit) {
-        unit + (u16::from(b'a') - u16::from(b'A'))
-    } else {
-        unit
-    }
 }
 
 /// 当前进程对应的快捷方式内容:目标 exe、home 工作目录、exe 自带图标。

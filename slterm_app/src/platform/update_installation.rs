@@ -16,6 +16,8 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Child;
 
+use super::ascii_lower_u16;
+
 /// 规范化路径并去掉 Windows 的 `\\?\` 扩展前缀(统一比较形态)。
 ///
 /// 前缀剥离基于原始 UTF-16 码元，不做有损 UTF-8 转换。
@@ -52,14 +54,6 @@ fn strip_verbatim_prefix(path: &Path) -> PathBuf {
         return PathBuf::from(OsString::from_wide(&output));
     }
     PathBuf::from(OsString::from_wide(rest))
-}
-
-fn ascii_lower_u16(unit: u16) -> u16 {
-    if (u16::from(b'A')..=u16::from(b'Z')).contains(&unit) {
-        unit + (u16::from(b'a') - u16::from(b'A'))
-    } else {
-        unit
-    }
 }
 
 /// 当前进程的原生创建时间(FILETIME 合并成 u64)。
