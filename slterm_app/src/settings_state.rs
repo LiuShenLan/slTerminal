@@ -479,15 +479,27 @@ impl SettingsStore {
         }
     }
 
+    fn stage_auto(&mut self, key: &'static str, value: Value, now: Instant) {
+        self.values = self.values.with_updates(&[(key, value.clone())]);
+        self.pending.insert(key.to_owned(), value);
+        self.last_edit = Some(now);
+        self.bump_field_revisions([key.to_owned()]);
+    }
+
+    fn stage_updates(&mut self, updates: &[(&str, Value)]) {
+        self.values = self.values.with_updates(updates);
+        for (key, value) in updates {
+            self.pending.insert((*key).to_owned(), value.clone());
+        }
+        self.bump_field_revisions(updates.iter().map(|(key, _)| (*key).to_owned()));
+    }
+
     /// 自动保存字段：立即生效并进入待写；未知键或非法值拒绝（控件只来自注册表）。
     pub(crate) fn set_auto(&mut self, key: &'static str, value: Value, now: Instant) -> bool {
         if !slterm_settings::update_is_valid(key, &value) {
             return false;
         }
-        self.values = self.values.with_updates(&[(key, value.clone())]);
-        self.pending.insert(key.to_owned(), value);
-        self.last_edit = Some(now);
-        self.bump_field_revisions([key.to_owned()]);
+        self.stage_auto(key, value, now);
         true
     }
 
@@ -496,10 +508,7 @@ impl SettingsStore {
         if keys::lookup(key).is_none() {
             return false;
         }
-        self.values = self.values.with_updates(&[(key, Value::Null)]);
-        self.pending.insert(key.to_owned(), Value::Null);
-        self.last_edit = Some(now);
-        self.bump_field_revisions([key.to_owned()]);
+        self.stage_auto(key, Value::Null, now);
         true
     }
 
@@ -518,11 +527,7 @@ impl SettingsStore {
                 ));
             }
         }
-        self.values = self.values.with_updates(updates);
-        for (key, value) in updates {
-            self.pending.insert((*key).to_owned(), value.clone());
-        }
-        self.bump_field_revisions(updates.iter().map(|(key, _)| (*key).to_owned()));
+        self.stage_updates(updates);
         self.flush(now, write)
     }
 
@@ -534,13 +539,9 @@ impl SettingsStore {
         {
             return false;
         }
-        self.values = self.values.with_updates(updates);
-        for (key, value) in updates {
-            self.pending.insert((*key).to_owned(), value.clone());
-        }
+        self.stage_updates(updates);
         // 立即到期等价于「满足去抖窗口」，仍由下一节拍的后台写盘接管。
         self.last_edit = Some(now.checked_sub(AUTO_SAVE_DELAY).unwrap_or(now));
-        self.bump_field_revisions(updates.iter().map(|(key, _)| (*key).to_owned()));
         true
     }
 

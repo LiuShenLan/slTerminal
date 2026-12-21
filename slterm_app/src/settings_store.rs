@@ -42,6 +42,16 @@ pub(crate) struct LoadResult {
     pub(crate) unsupported_version: Option<u64>,
 }
 
+impl LoadResult {
+    fn fallback(corrupted: bool, unsupported_version: Option<u64>) -> Self {
+        Self {
+            data: RawSettings::default(),
+            corrupted,
+            unsupported_version,
+        }
+    }
+}
+
 /// 保存锁:串行化「读-合并-写」全程,消除并发 persist 的 Windows 句柄
 /// 占用冲突(杀软实时扫描窗口为残余偶发源)。锁内 panic 后的毒化不扩大
 /// 为进程级故障——后续写入继续持锁执行。
@@ -150,11 +160,7 @@ fn load_settings_locked_at(path: &Path) -> io::Result<LoadResult> {
     let bytes = match std::fs::read(path) {
         Ok(bytes) => bytes,
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            return Ok(LoadResult {
-                data: RawSettings::default(),
-                corrupted: false,
-                unsupported_version: None,
-            });
+            return Ok(LoadResult::fallback(false, None));
         }
         Err(error) => {
             return Err(io::Error::new(
@@ -166,11 +172,7 @@ fn load_settings_locked_at(path: &Path) -> io::Result<LoadResult> {
     match json::parse(&bytes) {
         Ok(ref value @ Value::Object(_)) => match settings_version(value) {
             SettingsVersion::Valid(version) if version > CURRENT_SETTINGS_VERSION => {
-                Ok(LoadResult {
-                    data: RawSettings::default(),
-                    corrupted: false,
-                    unsupported_version: Some(version),
-                })
+                Ok(LoadResult::fallback(false, Some(version)))
             }
             SettingsVersion::Missing | SettingsVersion::Valid(_) => Ok(LoadResult {
                 data: RawSettings::from_json_bytes(&bytes),
@@ -436,28 +438,16 @@ fn read_existing(path: &Path) -> io::Result<Value> {
 fn recover_corrupted(path: &Path) -> LoadResult {
     if quarantine(path).is_none() {
         log::warn!("settings.json 损坏且隔离失败;保留原文件, 不做重建");
-        return LoadResult {
-            data: RawSettings::default(),
-            corrupted: true,
-            unsupported_version: None,
-        };
+        return LoadResult::fallback(true, None);
     }
     let Some(backup) = read_backup_tree(path) else {
-        return LoadResult {
-            data: RawSettings::default(),
-            corrupted: true,
-            unsupported_version: None,
-        };
+        return LoadResult::fallback(true, None);
     };
     // 备份数据重整为 pretty 形态重建主文件;损坏原件已在 quarantine 中保留。
     let text = json::to_string_pretty(&backup);
     if text.len() > MAX_PERSIST_BYTES {
         log::warn!("settings.json .bak 超过 1MB 上限, 拒绝重建");
-        return LoadResult {
-            data: RawSettings::default(),
-            corrupted: true,
-            unsupported_version: None,
-        };
+        return LoadResult::fallback(true, None);
     }
     // 损坏恢复重建同样经审计包装(唯一写路径)。
     if let Err(error) =
