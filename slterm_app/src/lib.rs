@@ -23,8 +23,8 @@ pub(crate) mod agent_host;
 // 失败策略;1 Hz 看门狗/托盘快照与更新检查/预取收编于此。
 #[allow(dead_code)] // 任务调度由后续各领域协调器接入。
 pub(crate) mod background_tasks;
-// 屏幕规则与身份面已由 agent_host 的看门狗消费;`parse_command` 等
-// OSC 133 匹配器消费归终端视图,设置/会话面归设置与会话域。
+// 屏幕规则与身份面已由 agent_host 的看门狗消费;OSC 133 匹配器消费归
+// 终端视图,设置/会话面归设置与会话域。
 #[allow(dead_code)]
 pub(crate) mod ai_agents;
 // 事件通道已接线;安装/检视面(settings.rs 等)的消费点归设置页

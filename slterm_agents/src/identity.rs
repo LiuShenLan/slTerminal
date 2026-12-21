@@ -192,40 +192,6 @@ impl AgentKind {
             .find(|agent| agent.aliases().contains(&normalized.as_str()))
     }
 
-    /// 从提交的 shell 命令解析 agent，含常见解释器与包运行器启动形态。
-    pub fn parse_command(command: &str) -> Option<Self> {
-        let mut tokens = command
-            .split_whitespace()
-            .map(|token| token.trim_matches(['"', '\'']))
-            .filter(|token| !token.is_empty());
-        let mut launcher = tokens.next()?;
-        if launcher == "&" {
-            launcher = tokens.next()?;
-        }
-        while is_env_assignment(launcher) {
-            launcher = tokens.next()?;
-        }
-
-        if launcher_stem(launcher) == "env" {
-            launcher = tokens
-                .by_ref()
-                .find(|token| !token.starts_with('-') && !is_env_assignment(token))?;
-        }
-        if let Some(agent) = Self::parse(launcher) {
-            return Some(agent);
-        }
-        if !is_agent_interpreter(launcher) {
-            return None;
-        }
-
-        tokens
-            .filter(|token| !token.starts_with('-'))
-            // 预热 helper 与 CLI 本体同驻 codebuddy-code 包；仅凭父目录名不能
-            // 把它认成在跑的 CLI。
-            .filter(|token| launcher_stem(token) != "cbc-prewarm")
-            .find_map(|token| token.split(['/', '\\']).find_map(Self::parse))
-    }
-
     /// shell 安全的 resume 命令。session id 是不可信的 hook/文件输入，形状不
     /// 合法时返回 `None` 而不是加引号硬拼。
     pub fn resume_command(self, session_id: &str) -> Option<String> {
@@ -287,52 +253,6 @@ pub(crate) fn valid_session_id(id: &str) -> Option<()> {
     .then_some(())
 }
 
-fn is_env_assignment(token: &str) -> bool {
-    let Some((name, _)) = token.split_once('=') else {
-        return false;
-    };
-    let mut bytes = name.bytes();
-    bytes
-        .next()
-        .is_some_and(|byte| byte.is_ascii_alphabetic() || byte == b'_')
-        && bytes.all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
-}
-
-fn launcher_stem(token: &str) -> String {
-    let basename = token
-        .trim_end_matches(['/', '\\'])
-        .rsplit(['/', '\\'])
-        .next()
-        .unwrap_or(token);
-    let lower = basename.to_ascii_lowercase();
-    [".exe", ".cmd", ".bat", ".ps1", ".com"]
-        .into_iter()
-        .find_map(|suffix| lower.strip_suffix(suffix).map(str::to_owned))
-        .unwrap_or(lower)
-}
-
-fn is_agent_interpreter(token: &str) -> bool {
-    matches!(
-        launcher_stem(token).as_str(),
-        "node"
-            | "nodejs"
-            | "bun"
-            | "deno"
-            | "npx"
-            | "npm"
-            | "pnpm"
-            | "pnpx"
-            | "yarn"
-            | "bunx"
-            | "python"
-            | "python3"
-            | "ruby"
-            | "pipx"
-            | "uv"
-            | "uvx"
-    )
-}
-
 #[cfg(test)]
 mod identity_tests {
     use super::*;
@@ -388,10 +308,6 @@ mod identity_tests {
         for command in ["trae-cli", r"C:\tools\TRAE-CLI.EXE", "/usr/bin/trae-cli"] {
             assert_eq!(AgentKind::parse(command), Some(AgentKind::Trae));
         }
-        assert_eq!(
-            AgentKind::parse_command("uv run trae-cli --help"),
-            Some(AgentKind::Trae)
-        );
         assert_eq!(AgentKind::parse("trae-cli-helper"), None);
         assert_eq!(AgentKind::Trae.resume_command("session-1"), None);
         assert_eq!(AgentKind::Trae.fork_command("session-1"), None);
@@ -413,57 +329,10 @@ mod identity_tests {
                 "{command}"
             );
         }
-        for command in [
-            "npx --yes @tencent-ai/codebuddy-code",
-            "node /opt/node_modules/@tencent-ai/codebuddy-code/dist/codebuddy.js",
-            "env DEBUG=1 codebuddy --help",
-        ] {
-            assert_eq!(
-                AgentKind::parse_command(command),
-                Some(AgentKind::CodeBuddy),
-                "{command}"
-            );
-        }
-        for command in [
-            "cbc-prewarm",
-            "codebuddy-helper",
-            "cat codebuddy.md",
-            "node /opt/node_modules/@tencent-ai/codebuddy-code/bin/cbc-prewarm",
-        ] {
-            assert_eq!(AgentKind::parse_command(command), None, "{command}");
-        }
+        assert_eq!(AgentKind::parse("cbc-prewarm"), None);
+        assert_eq!(AgentKind::parse("codebuddy-helper"), None);
         assert_eq!(AgentKind::CodeBuddy.resume_command("session-1"), None);
         assert_eq!(AgentKind::CodeBuddy.fork_command("session-1"), None);
-    }
-
-    #[test]
-    fn submitted_commands_resolve_agents_across_launch_forms() {
-        for agent in AgentKind::ALL {
-            assert_eq!(
-                AgentKind::parse_command(agent.slug()),
-                Some(agent),
-                "{}",
-                agent.slug()
-            );
-        }
-        assert_eq!(
-            AgentKind::parse_command("FOO=1 npx --yes @openai/codex --model o3"),
-            Some(AgentKind::Codex)
-        );
-        assert_eq!(
-            AgentKind::parse_command("env DEBUG=1 node /opt/@anthropic-ai/claude-code/cli.js"),
-            Some(AgentKind::Claude)
-        );
-        assert_eq!(
-            AgentKind::parse_command("npm exec @google/gemini-cli"),
-            Some(AgentKind::Gemini)
-        );
-        assert_eq!(
-            AgentKind::parse_command("uvx aider-chat"),
-            Some(AgentKind::Aider)
-        );
-        assert_eq!(AgentKind::parse_command("cat codex.md"), None);
-        assert_eq!(AgentKind::parse_command("node server.js"), None);
     }
 
     #[test]
