@@ -17,7 +17,7 @@ use slterm_path::AppPaths;
 use zeroize::Zeroizing;
 
 use super::recovery::{
-    OriginalFile, RestoreTarget, decode_point, read_original, write_originals, write_point,
+    OriginalFile, RestoreTarget, read_original, read_recovery_point, write_originals, write_point,
 };
 use super::workspace::{
     WORKSPACE_ENTRY_NAME, WorkspaceCapture, WorkspaceGeometryBackup, WorkspaceViewStateBackup,
@@ -57,6 +57,16 @@ const fn category_key(category: BackupCategory) -> &'static str {
 /// 恢复点行的对象键：类别前缀 + 根内相对名，禁止跨根同名混叠。
 pub(super) fn object_key(target: &RestoreTarget) -> String {
     format!("{}:{}", category_key(target.category), target.name)
+}
+
+/// 恢复点对象集合必须与登记行集合完全一致。
+pub(super) fn point_keys_match(originals: &[OriginalFile], rows: &[RecoveryPointRecord]) -> bool {
+    let expected: BTreeSet<String> = rows.iter().map(|row| row.object_key.clone()).collect();
+    let actual: BTreeSet<String> = originals
+        .iter()
+        .map(|original| object_key(&original.target))
+        .collect();
+    expected == actual
 }
 
 pub(super) fn point_relative(request_id: &str) -> String {
@@ -618,20 +628,11 @@ impl BackupRestoreRecoverer {
             return self.block(store, request, "恢复点登记指向外部位置");
         }
         let point = restore_path(self.paths.local_root(), &expected_point)?;
-        let packet = match crate::platform::file_operations::read_regular_file_no_follow(&point) {
-            Ok(packet) => packet,
-            Err(_) => return self.block(store, request, "恢复点材料缺失或不可读"),
+        let (_, originals) = match read_recovery_point(&point) {
+            Ok(point) => point,
+            Err(detail) => return self.block(store, request, detail),
         };
-        let originals = match decode_point(&packet) {
-            Ok(originals) => originals,
-            Err(_) => return self.block(store, request, "恢复点材料无法解密"),
-        };
-        let expected: BTreeSet<String> = rows.iter().map(|row| row.object_key.clone()).collect();
-        let actual: BTreeSet<String> = originals
-            .iter()
-            .map(|original| object_key(&original.target))
-            .collect();
-        if expected != actual {
+        if !point_keys_match(&originals, &rows) {
             return self.block(store, request, "恢复点集合与登记事实不一致");
         }
         if let Err(error) = self

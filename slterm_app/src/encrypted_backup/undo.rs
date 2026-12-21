@@ -12,7 +12,8 @@ use slterm_path::AppPaths;
 use slterm_workspace::ViewStateRegistry;
 
 use super::maintenance::capture_workspace_snapshot;
-use super::recovery::{OriginalFile, decode_point, write_originals};
+use super::maintenance::point_keys_match;
+use super::recovery::{OriginalFile, read_recovery_point, write_originals};
 use super::workspace::{decode_workspace, restore_workspace};
 use super::{BackupCategory, category_root, restore_path};
 use crate::persistence::maintenance_request::{
@@ -109,11 +110,7 @@ impl BackupUndoRecoverer {
         request: &MaintenanceRequest,
     ) -> Result<(), String> {
         let (point_id, point_path) = self.undo_point(request)?;
-        remove_file_if_present(&point_path)
-            .map_err(|error| format!("恢复点密文删除失败: {error}"))?;
-        store
-            .clear_recovery_points(&point_id)
-            .map_err(|error| format!("清理恢复点登记失败: {error}"))?;
+        clear_point(store, &point_id, &point_path)?;
         store
             .transition_maintenance_request(
                 &request.request_id,
@@ -166,25 +163,14 @@ impl BackupUndoRecoverer {
         {
             return self.block(store, request, "恢复点登记路径与请求不一致");
         }
-        let packet =
-            match crate::platform::file_operations::read_regular_file_no_follow(&point_path) {
-                Ok(packet) => packet,
-                Err(_) => return self.block(store, request, "恢复点材料缺失或不可读"),
-            };
+        let (packet, originals) = match read_recovery_point(&point_path) {
+            Ok(point) => point,
+            Err(detail) => return self.block(store, request, detail),
+        };
         if <[u8; 32]>::from(Sha256::digest(&packet)) != request.staged_fingerprint {
             return self.block(store, request, "恢复点密文指纹不符");
         }
-        let originals = match decode_point(&packet) {
-            Ok(originals) => originals,
-            Err(_) => return self.block(store, request, "恢复点材料无法解密"),
-        };
-        let expected: std::collections::BTreeSet<String> =
-            rows.iter().map(|row| row.object_key.clone()).collect();
-        let actual: std::collections::BTreeSet<String> = originals
-            .iter()
-            .map(|original| super::maintenance::object_key(&original.target))
-            .collect();
-        if expected != actual {
+        if !point_keys_match(&originals, &rows) {
             return self.block(store, request, "恢复点集合与登记事实不一致");
         }
         if request.status == MaintenanceRequestStatus::Prepared {
@@ -238,14 +224,7 @@ impl BackupUndoRecoverer {
             )
             .map_err(|error| format!("标记撤回终态失败: {error}"))?;
         if conflicts == 0 && failures == 0 {
-            let cleanup = (|| -> Result<(), String> {
-                remove_file_if_present(&point_path)
-                    .map_err(|error| format!("恢复点密文删除失败: {error}"))?;
-                store
-                    .clear_recovery_points(&point_id)
-                    .map_err(|error| format!("清理恢复点登记失败: {error}"))?;
-                Ok(())
-            })();
+            let cleanup = clear_point(store, &point_id, &point_path);
             if let Err(error) = cleanup {
                 let _ = store.transition_maintenance_request(
                     &request.request_id,
@@ -273,6 +252,18 @@ impl BackupUndoRecoverer {
         );
         Err(detail.to_owned())
     }
+}
+
+fn clear_point(
+    store: &mut WorkspaceDatabase,
+    point_id: &str,
+    point_path: &Path,
+) -> Result<(), String> {
+    remove_file_if_present(point_path).map_err(|error| format!("恢复点密文删除失败: {error}"))?;
+    store
+        .clear_recovery_points(point_id)
+        .map_err(|error| format!("清理恢复点登记失败: {error}"))?;
+    Ok(())
 }
 
 fn remove_file_if_present(path: &Path) -> std::io::Result<()> {

@@ -45,6 +45,23 @@ pub(super) fn decode_point(packet: &[u8]) -> Result<Vec<OriginalFile>, String> {
     serde_json::from_slice(&plaintext).map_err(|error| format!("恢复点内容无效: {error}"))
 }
 
+/// 读取并解密恢复点密文；错误分类供调用方转阻断事实。
+pub(super) fn read_recovery_point(
+    path: &Path,
+) -> Result<(Vec<u8>, Vec<OriginalFile>), &'static str> {
+    let packet = crate::platform::file_operations::read_regular_file_no_follow(path)
+        .map_err(|_| "恢复点材料缺失或不可读")?;
+    let originals = decode_point(&packet).map_err(|_| "恢复点材料无法解密")?;
+    Ok((packet, originals))
+}
+
+fn audit_recovery(operation: &'static str, path: &Path, result: crate::audit::AuditResult) {
+    crate::audit::record(
+        crate::audit::AuditEvent::new(operation, "encrypted_backup::recovery", result)
+            .with_path(path),
+    );
+}
+
 /// 维护期恢复点落盘：文件名由请求拥有，目录固定在本地根恢复点目录。
 pub(super) fn write_point(
     paths: &AppPaths,
@@ -67,17 +84,14 @@ pub(super) fn write_point(
     let packet = encode_point(originals)?;
     let result = crate::atomic_file::write_current_user(&path, &packet)
         .map_err(|error| format!("保存恢复点失败: {error}"));
-    crate::audit::record(
-        crate::audit::AuditEvent::new(
-            "backup_recovery_point",
-            "encrypted_backup::recovery",
-            if result.is_ok() {
-                crate::audit::AuditResult::Ok
-            } else {
-                crate::audit::AuditResult::Error
-            },
-        )
-        .with_path(&path),
+    audit_recovery(
+        "backup_recovery_point",
+        &path,
+        if result.is_ok() {
+            crate::audit::AuditResult::Ok
+        } else {
+            crate::audit::AuditResult::Error
+        },
     );
     result?;
     Ok(path)
@@ -102,7 +116,7 @@ pub(super) fn read_original(paths: &AppPaths, entry: &BackupEntry) -> Result<Ori
 }
 
 pub(super) fn write_originals(paths: &AppPaths, originals: &[OriginalFile]) -> Result<(), String> {
-    originals
+    let targets = originals
         .iter()
         .map(|file| {
             restore_path(
@@ -111,11 +125,7 @@ pub(super) fn write_originals(paths: &AppPaths, originals: &[OriginalFile]) -> R
             )
         })
         .collect::<Result<Vec<_>, _>>()?;
-    for original in originals {
-        let path = restore_path(
-            category_root(paths, original.target.category),
-            &original.target.name,
-        )?;
+    for (original, path) in originals.iter().zip(targets) {
         let result = (|| -> Result<(), String> {
             // 写入／删除前再次复核完整链路，防止预检后目标被替换为链接。
             let path = restore_path(
@@ -155,17 +165,14 @@ pub(super) fn write_originals(paths: &AppPaths, originals: &[OriginalFile]) -> R
             }
             Ok(())
         })();
-        crate::audit::record(
-            crate::audit::AuditEvent::new(
-                "backup_restore_rollback",
-                "encrypted_backup::recovery",
-                if result.is_ok() {
-                    crate::audit::AuditResult::Ok
-                } else {
-                    crate::audit::AuditResult::Error
-                },
-            )
-            .with_path(&path),
+        audit_recovery(
+            "backup_restore_rollback",
+            &path,
+            if result.is_ok() {
+                crate::audit::AuditResult::Ok
+            } else {
+                crate::audit::AuditResult::Error
+            },
         );
         result?;
     }
