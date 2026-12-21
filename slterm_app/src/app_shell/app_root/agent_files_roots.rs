@@ -13,7 +13,7 @@ use slterm_settings::{
 use slterm_workspace::SideViewId;
 
 use super::AppRoot;
-use super::task_service::{CancellationToken, TaskId};
+use super::task_service::TaskId;
 use crate::agent_dirs::AgentGlobalDir;
 use crate::agent_root_service::{AgentRootLoadError, AgentRootRegistry, AgentRootsScan};
 
@@ -456,9 +456,7 @@ impl AppRoot {
                 root.finish_agent_roots_scan(scan, cx);
             });
         });
-        let registration = self
-            .tasks
-            .register_with(task, CancellationToken::new(), move || scan_task);
+        let registration = self.tasks.register_with_new(task, move || scan_task);
         if registration.is_err() {
             self.agent_roots_scan_in_flight = false;
             if let Some(view) = self.side_views.instance(SideViewId::AgentFiles).cloned() {

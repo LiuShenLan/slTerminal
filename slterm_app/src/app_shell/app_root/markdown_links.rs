@@ -6,7 +6,7 @@ use slterm_document::{DocumentId, MarkdownLink};
 use super::AppRoot;
 use super::events::notify_markdown_link_failure;
 use super::panel_host::PanelContent;
-use super::task_service::{CancellationToken, TaskId};
+use super::task_service::TaskId;
 use crate::app_shell::markdown::link::{
     MarkdownLinkDispatcher, MarkdownLinkFailure, MarkdownLinkOutcome,
 };
@@ -54,53 +54,51 @@ impl AppRoot {
         let dispatcher = MarkdownLinkDispatcher::default();
         let executor = cx.background_executor().clone();
         let window_handle = window.window_handle();
-        let registration = self
-            .tasks
-            .register_with(task_id, CancellationToken::new(), move || {
-                let dispatch = executor.spawn(async move {
-                    dispatcher.dispatch(&location, &link, &grants, authorization_generation)
-                });
-                cx.spawn(async move |this, cx| {
-                    let outcome = dispatch.await;
-                    let _ = window_handle.update(cx, |_, window, cx| {
-                        let _ = this.update(cx, |root, cx| {
-                            root.tasks.complete(task_id);
-                            match outcome {
-                                Ok(MarkdownLinkOutcome::Anchor(target)) => {
-                                    root.scroll_markdown_anchor(document_id, target, revision, cx);
-                                }
-                                Ok(MarkdownLinkOutcome::Local {
-                                    document: resolved,
-                                    fragment,
-                                }) => {
-                                    root.open_markdown_resolved(
-                                        MarkdownLinkSource {
-                                            document_id,
-                                            project_id: source_project_id,
-                                            target_group,
-                                        },
-                                        resolved,
-                                        fragment,
-                                        window,
-                                        cx,
-                                    );
-                                }
-                                Ok(MarkdownLinkOutcome::System) => {}
-                                Ok(MarkdownLinkOutcome::Rejected(failure)) => {
-                                    notify_markdown_link_failure(failure, cx);
-                                }
-                                Err(error) => {
-                                    log::warn!("Markdown 链接分派失败: {error:?}");
-                                    notify_markdown_link_failure(
-                                        MarkdownLinkFailure::UnreadableTarget,
-                                        cx,
-                                    );
-                                }
-                            }
-                        });
-                    });
-                })
+        let registration = self.tasks.register_with_new(task_id, move || {
+            let dispatch = executor.spawn(async move {
+                dispatcher.dispatch(&location, &link, &grants, authorization_generation)
             });
+            cx.spawn(async move |this, cx| {
+                let outcome = dispatch.await;
+                let _ = window_handle.update(cx, |_, window, cx| {
+                    let _ = this.update(cx, |root, cx| {
+                        root.tasks.complete(task_id);
+                        match outcome {
+                            Ok(MarkdownLinkOutcome::Anchor(target)) => {
+                                root.scroll_markdown_anchor(document_id, target, revision, cx);
+                            }
+                            Ok(MarkdownLinkOutcome::Local {
+                                document: resolved,
+                                fragment,
+                            }) => {
+                                root.open_markdown_resolved(
+                                    MarkdownLinkSource {
+                                        document_id,
+                                        project_id: source_project_id,
+                                        target_group,
+                                    },
+                                    resolved,
+                                    fragment,
+                                    window,
+                                    cx,
+                                );
+                            }
+                            Ok(MarkdownLinkOutcome::System) => {}
+                            Ok(MarkdownLinkOutcome::Rejected(failure)) => {
+                                notify_markdown_link_failure(failure, cx);
+                            }
+                            Err(error) => {
+                                log::warn!("Markdown 链接分派失败: {error:?}");
+                                notify_markdown_link_failure(
+                                    MarkdownLinkFailure::UnreadableTarget,
+                                    cx,
+                                );
+                            }
+                        }
+                    });
+                });
+            })
+        });
         if let Err(error) = registration {
             log::warn!("Markdown 链接任务未登记: {error:?}");
         }

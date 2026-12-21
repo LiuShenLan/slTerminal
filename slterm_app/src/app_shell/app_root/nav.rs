@@ -22,7 +22,7 @@ use super::nav_agents::{NavAgentRow, NavProjectSync};
 use super::nav_header::NavFilterState;
 use super::navigation::{self, deepest_project_for_cwd};
 use super::side_view::SideView;
-use super::task_service::{CancellationToken, TaskId};
+use super::task_service::TaskId;
 use crate::i18n::Message;
 
 pub(super) struct NavProjectRow {
@@ -1014,10 +1014,9 @@ impl AppRoot {
         let executor = cx.background_executor().clone();
         #[cfg(all(test, feature = "gpui-test-support"))]
         let session_home = self.session_home_for_test.clone();
-        let registration = self.tasks.register_with(
-            TaskId::NavHistoryScan,
-            CancellationToken::new(),
-            move || {
+        let registration = self
+            .tasks
+            .register_with_new(TaskId::NavHistoryScan, move || {
                 let scanned = executor.spawn(async move {
                     #[cfg(all(test, feature = "gpui-test-support"))]
                     if let Some(home) = session_home {
@@ -1036,8 +1035,7 @@ impl AppRoot {
                         });
                     });
                 })
-            },
-        );
+            });
         if registration.is_err() {
             log::debug!("导航历史扫描任务未登记");
         }
@@ -1274,35 +1272,33 @@ impl AppRoot {
         let window_handle = window.window_handle();
         let resume = row.resume.clone();
         let authorization_generation = crate::app_shell::authorization::current_generation();
-        let registration = self
-            .tasks
-            .register_with(task, CancellationToken::new(), move || {
-                let saved_check = saved.clone();
-                let root_check = project_root.clone();
-                let checked = executor.spawn(async move {
-                    resolve_history_restore_cwd_checked(
-                        &resolver,
-                        &saved_check,
-                        &root_check,
-                        authorization_generation,
-                    )
-                });
-                cx.spawn(async move |this, cx| {
-                    let restore = checked.await;
-                    let _ = window_handle.update(cx, |_, window, cx| {
-                        let _ = this.update(cx, |root, cx| {
-                            root.finish_nav_history_restore(
-                                project_id,
-                                project_root,
-                                restore,
-                                resume,
-                                window,
-                                cx,
-                            );
-                        });
-                    });
-                })
+        let registration = self.tasks.register_with_new(task, move || {
+            let saved_check = saved.clone();
+            let root_check = project_root.clone();
+            let checked = executor.spawn(async move {
+                resolve_history_restore_cwd_checked(
+                    &resolver,
+                    &saved_check,
+                    &root_check,
+                    authorization_generation,
+                )
             });
+            cx.spawn(async move |this, cx| {
+                let restore = checked.await;
+                let _ = window_handle.update(cx, |_, window, cx| {
+                    let _ = this.update(cx, |root, cx| {
+                        root.finish_nav_history_restore(
+                            project_id,
+                            project_root,
+                            restore,
+                            resume,
+                            window,
+                            cx,
+                        );
+                    });
+                });
+            })
+        });
         if registration.is_err() {
             log::debug!("导航历史恢复任务未登记");
         }
@@ -1399,7 +1395,7 @@ impl AppRoot {
         let check_target = target.clone();
         let registration = self
             .tasks
-            .register_with(task, CancellationToken::new(), move || {
+            .register_with_new(task, move || {
                 let checked = executor.spawn(async move {
                     resolve_history_restore_cwd_checked(
                         &resolver,

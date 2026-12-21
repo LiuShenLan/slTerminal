@@ -12,7 +12,7 @@ use gpui_component::ActiveTheme as _;
 
 use super::AppRoot;
 use super::focus_manager::FocusRegistration;
-use super::task_service::{CancellationToken, TaskId};
+use super::task_service::TaskId;
 use crate::i18n::Message;
 use crate::update_check::{UpdateAsset, UpdateCheckResult};
 use crate::update_download::DownloadStatus;
@@ -124,15 +124,13 @@ impl AppRoot {
             return;
         }
         let executor = cx.background_executor().clone();
-        let registration = self
-            .tasks
-            .register_with(id, CancellationToken::new(), move || {
-                let work = executor.spawn(async move { work() });
-                cx.spawn(async move |this, cx| {
-                    work.await;
-                    let _ = this.update(cx, |root, _| root.tasks.complete(id));
-                })
-            });
+        let registration = self.tasks.register_with_new(id, move || {
+            let work = executor.spawn(async move { work() });
+            cx.spawn(async move |this, cx| {
+                work.await;
+                let _ = this.update(cx, |root, _| root.tasks.complete(id));
+            })
+        });
         if registration.is_err() {
             log::debug!("更新提示后台任务未登记: {id:?}");
         }
@@ -154,20 +152,18 @@ impl AppRoot {
         }
         let executor = cx.background_executor().clone();
         let window_handle = window.window_handle();
-        let registration = self
-            .tasks
-            .register_with(task, CancellationToken::new(), move || {
-                let checked = executor.spawn(async { crate::update_check::check_now() });
-                cx.spawn(async move |this, cx| {
-                    let result = checked.await;
-                    let _ = window_handle.update(cx, |_, window, cx| {
-                        let _ = this.update(cx, |root, cx| {
-                            root.tasks.complete(task);
-                            root.finish_manual_update_check(result, window, cx);
-                        });
+        let registration = self.tasks.register_with_new(task, move || {
+            let checked = executor.spawn(async { crate::update_check::check_now() });
+            cx.spawn(async move |this, cx| {
+                let result = checked.await;
+                let _ = window_handle.update(cx, |_, window, cx| {
+                    let _ = this.update(cx, |root, cx| {
+                        root.tasks.complete(task);
+                        root.finish_manual_update_check(result, window, cx);
                     });
-                })
-            });
+                });
+            })
+        });
         if registration.is_err() {
             log::debug!("手动检查更新任务未登记");
         }
@@ -397,22 +393,20 @@ impl AppRoot {
         }
         let executor = cx.background_executor().clone();
         let window_handle = window.window_handle();
-        let registration = self
-            .tasks
-            .register_with(task, CancellationToken::new(), move || {
-                let finished = executor.spawn(async move {
-                    crate::update_download::run(job);
-                });
-                cx.spawn(async move |this, cx| {
-                    finished.await;
-                    let _ = window_handle.update(cx, |_, _window, cx| {
-                        let _ = this.update(cx, |root, cx| {
-                            root.tasks.complete(task);
-                            root.finish_update_download(asset, cx);
-                        });
-                    });
-                })
+        let registration = self.tasks.register_with_new(task, move || {
+            let finished = executor.spawn(async move {
+                crate::update_download::run(job);
             });
+            cx.spawn(async move |this, cx| {
+                finished.await;
+                let _ = window_handle.update(cx, |_, _window, cx| {
+                    let _ = this.update(cx, |root, cx| {
+                        root.tasks.complete(task);
+                        root.finish_update_download(asset, cx);
+                    });
+                });
+            })
+        });
         if registration.is_err() {
             log::debug!("更新下载任务未登记");
         }

@@ -6,7 +6,7 @@
 use gpui::Context;
 
 use super::AppRoot;
-use super::task_service::{CancellationToken, TaskId};
+use super::task_service::TaskId;
 
 impl AppRoot {
     /// 默认 Shell 设置热应用：最新值驱动解析；在途期间只更新目标，完成后补投。
@@ -50,50 +50,48 @@ impl AppRoot {
         let requested_for_update = requested.clone();
         let executor = cx.background_executor().clone();
         let task = TaskId::ShellResolve;
-        let registration = self
-            .tasks
-            .register_with(task, CancellationToken::new(), move || {
-                cx.spawn(async move |this, cx| {
-                    let resolved = executor
-                        .spawn(async move {
-                            slterm_terminal::tty::resolve_shell(requested.as_deref())
-                                .map(|shell| shell.program().to_owned())
-                                .map_err(|error| error.to_string())
-                        })
-                        .await;
-                    let _ = this.update(cx, |root, cx| {
-                        root.tasks.complete(task);
-                        if generation != root.shell_resolve_generation {
-                            // 目标已被更新的设置取代：旧结果丢弃，只按最新意图补投。
-                            root.resume_shell_resolve_if_needed(cx);
-                            return;
-                        }
-                        let mut applied = false;
-                        match resolved {
-                            Ok(program) => {
-                                if let Ok(path) = slterm_path::CanonicalPath::new(
-                                    std::path::PathBuf::from(&program),
-                                ) {
-                                    root.shell = path;
-                                    root.resolved_shell_setting = requested_for_update;
-                                    root.shell_resolve_failed_generation = None;
-                                    applied = true;
-                                    cx.notify();
-                                } else {
-                                    log::warn!("设置中的 Shell 路径非法，保持原 Shell");
-                                }
-                            }
-                            Err(error) => {
-                                log::warn!("设置中的 Shell 不可用，保持原 Shell: {error}");
-                            }
-                        }
-                        if !applied {
-                            root.shell_resolve_failed_generation = Some(generation);
-                        }
+        let registration = self.tasks.register_with_new(task, move || {
+            cx.spawn(async move |this, cx| {
+                let resolved = executor
+                    .spawn(async move {
+                        slterm_terminal::tty::resolve_shell(requested.as_deref())
+                            .map(|shell| shell.program().to_owned())
+                            .map_err(|error| error.to_string())
+                    })
+                    .await;
+                let _ = this.update(cx, |root, cx| {
+                    root.tasks.complete(task);
+                    if generation != root.shell_resolve_generation {
+                        // 目标已被更新的设置取代：旧结果丢弃，只按最新意图补投。
                         root.resume_shell_resolve_if_needed(cx);
-                    });
-                })
-            });
+                        return;
+                    }
+                    let mut applied = false;
+                    match resolved {
+                        Ok(program) => {
+                            if let Ok(path) =
+                                slterm_path::CanonicalPath::new(std::path::PathBuf::from(&program))
+                            {
+                                root.shell = path;
+                                root.resolved_shell_setting = requested_for_update;
+                                root.shell_resolve_failed_generation = None;
+                                applied = true;
+                                cx.notify();
+                            } else {
+                                log::warn!("设置中的 Shell 路径非法，保持原 Shell");
+                            }
+                        }
+                        Err(error) => {
+                            log::warn!("设置中的 Shell 不可用，保持原 Shell: {error}");
+                        }
+                    }
+                    if !applied {
+                        root.shell_resolve_failed_generation = Some(generation);
+                    }
+                    root.resume_shell_resolve_if_needed(cx);
+                });
+            })
+        });
         if registration.is_err() {
             // 登记失败不吞掉当前意图：仅当没有别的在途任务时视为暂不可重试，
             // 下一次设置变更会推进代次重新尝试。

@@ -18,7 +18,7 @@ use crate::persistence::close::{
 
 use super::AppRoot;
 use super::commands::AppRootError;
-use super::task_service::{CancellationToken, TaskId};
+use super::task_service::TaskId;
 use super::terminal_close::{PtyStopObservation, close_fingerprint, same_close_fact};
 
 /// 组内关闭目标：模式与组身份共同决定关闭集合。
@@ -852,17 +852,15 @@ impl AppRoot {
         };
         let executor = cx.background_executor().clone();
         let task_id = TaskId::TerminalCloseBatch(batch_id);
-        let registration_result =
-            self.tasks
-                .register_with(task_id, CancellationToken::new(), move || {
-                    let commit = executor.spawn(async move { response.recv() });
-                    cx.spawn(async move |this, cx| {
-                        let result = commit.await;
-                        let _ = this.update(cx, |root, cx| {
-                            root.finish_batch_commit(batch_id, attempt, result, window, cx);
-                        });
-                    })
+        let registration_result = self.tasks.register_with_new(task_id, move || {
+            let commit = executor.spawn(async move { response.recv() });
+            cx.spawn(async move |this, cx| {
+                let result = commit.await;
+                let _ = this.update(cx, |root, cx| {
+                    root.finish_batch_commit(batch_id, attempt, result, window, cx);
                 });
+            })
+        });
         if registration_result.is_err() {
             self.fail_batch_close_outcome_unknown(batch_id, attempt);
         }
@@ -1044,22 +1042,20 @@ impl AppRoot {
             let window = self.terminal_close_batches[&batch_id].window;
             let target = cx.entity().downgrade();
             let task_cx = &mut *cx;
-            let registration = self.tasks.register_with(
-                TaskId::TerminalCloseBatch(batch_id),
-                CancellationToken::new(),
-                move || {
-                    task_cx.spawn(async move |_, cx| {
-                        let Some(target) = target.upgrade() else {
-                            return;
-                        };
-                        let _ = window.update(cx, |_, window, cx| {
-                            target.update(cx, |root, cx| {
-                                root.finish_pending_batch_commit(batch_id, window, cx);
+            let registration =
+                self.tasks
+                    .register_with_new(TaskId::TerminalCloseBatch(batch_id), move || {
+                        task_cx.spawn(async move |_, cx| {
+                            let Some(target) = target.upgrade() else {
+                                return;
+                            };
+                            let _ = window.update(cx, |_, window, cx| {
+                                target.update(cx, |root, cx| {
+                                    root.finish_pending_batch_commit(batch_id, window, cx);
+                                });
                             });
-                        });
-                    })
-                },
-            );
+                        })
+                    });
             if registration.is_err() {
                 log::warn!("保存后的批量关闭无法调度");
                 if let Some(attempt) = self
@@ -1229,24 +1225,22 @@ impl AppRoot {
             .map(|request| (request.document_id(), request.save_generation()))
             .collect::<Vec<_>>();
         let executor = cx.background_executor().clone();
-        let registration = self
-            .tasks
-            .register_with(task_id, CancellationToken::new(), move || {
-                let save = executor.spawn(async move {
-                    let writes = crate::app_shell::document_close::execute_document_save_writes(
-                        prepared.requests,
-                        &grants,
-                        crate::app_shell::authorization::current_generation(),
-                    );
-                    (prepared.failures, writes)
-                });
-                cx.spawn(async move |this, cx| {
-                    let (failures, writes) = save.await;
-                    let _ = this.update(cx, |root, cx| {
-                        root.finish_batch_save(batch_id, attempt, failures, writes, cx);
-                    });
-                })
+        let registration = self.tasks.register_with_new(task_id, move || {
+            let save = executor.spawn(async move {
+                let writes = crate::app_shell::document_close::execute_document_save_writes(
+                    prepared.requests,
+                    &grants,
+                    crate::app_shell::authorization::current_generation(),
+                );
+                (prepared.failures, writes)
             });
+            cx.spawn(async move |this, cx| {
+                let (failures, writes) = save.await;
+                let _ = this.update(cx, |root, cx| {
+                    root.finish_batch_save(batch_id, attempt, failures, writes, cx);
+                });
+            })
+        });
         if registration.is_err() {
             for (id, generation) in pending {
                 let _ = self.documents.fail_save(id, generation);
@@ -1524,37 +1518,36 @@ impl AppRoot {
         let terminals = close.members.keys().copied().collect::<Vec<_>>();
         let registry = std::rc::Rc::clone(&self.terminals);
         let executor = cx.background_executor().clone();
-        let registration = self.tasks.register_with(
-            TaskId::TerminalCloseBatch(batch_id),
-            CancellationToken::new(),
-            move || {
-                let sessions = terminals
-                    .into_iter()
-                    .map(|terminal_id| {
-                        let session = super::commands::take_terminal_worker(&registry, terminal_id);
-                        (terminal_id, session)
-                    })
-                    .collect::<Vec<_>>();
-                let stop = executor.spawn(async move {
-                    sessions
+        let registration =
+            self.tasks
+                .register_with_new(TaskId::TerminalCloseBatch(batch_id), move || {
+                    let sessions = terminals
                         .into_iter()
-                        .map(|(terminal_id, session)| {
-                            let result = match session {
-                                Some(session) => session.shutdown(),
-                                None => Ok(()),
-                            };
-                            (terminal_id, result)
+                        .map(|terminal_id| {
+                            let session =
+                                super::commands::take_terminal_worker(&registry, terminal_id);
+                            (terminal_id, session)
                         })
-                        .collect::<Vec<_>>()
-                });
-                cx.spawn(async move |this, cx| {
-                    let result = stop.await;
-                    let _ = this.update(cx, |root, cx| {
-                        root.finish_batch_stop(batch_id, attempt, result, cx);
+                        .collect::<Vec<_>>();
+                    let stop = executor.spawn(async move {
+                        sessions
+                            .into_iter()
+                            .map(|(terminal_id, session)| {
+                                let result = match session {
+                                    Some(session) => session.shutdown(),
+                                    None => Ok(()),
+                                };
+                                (terminal_id, result)
+                            })
+                            .collect::<Vec<_>>()
                     });
-                })
-            },
-        );
+                    cx.spawn(async move |this, cx| {
+                        let result = stop.await;
+                        let _ = this.update(cx, |root, cx| {
+                            root.finish_batch_stop(batch_id, attempt, result, cx);
+                        });
+                    })
+                });
         if registration.is_err() {
             log::debug!("batch terminal stop already scheduled");
         }
@@ -1666,19 +1659,17 @@ impl AppRoot {
             }
         };
         let executor = cx.background_executor().clone();
-        let registration = self.tasks.register_with(
-            TaskId::TerminalCloseBatch(batch_id),
-            CancellationToken::new(),
-            move || {
-                let advance = executor.spawn(async move { response.recv() });
-                cx.spawn(async move |this, cx| {
-                    let result = advance.await;
-                    let _ = this.update(cx, |root, cx| {
-                        root.finish_batch_advance(batch_id, attempt, next, result, cx);
-                    });
-                })
-            },
-        );
+        let registration =
+            self.tasks
+                .register_with_new(TaskId::TerminalCloseBatch(batch_id), move || {
+                    let advance = executor.spawn(async move { response.recv() });
+                    cx.spawn(async move |this, cx| {
+                        let result = advance.await;
+                        let _ = this.update(cx, |root, cx| {
+                            root.finish_batch_advance(batch_id, attempt, next, result, cx);
+                        });
+                    })
+                });
         if registration.is_err() {
             self.fail_batch_close_outcome_unknown(batch_id, attempt);
         }

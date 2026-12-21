@@ -1094,7 +1094,7 @@ fn agent_files_root_menu_disables_create_paste_rename_and_delete(cx: &mut TestAp
 /// 文件操作在途时菜单项禁用并显示忙碌原因；点击不再触发动作。
 #[gpui::test]
 fn agent_files_menu_disables_actions_while_a_file_operation_runs(cx: &mut TestAppContext) {
-    use crate::app_shell::app_root::task_service::{CancellationToken, TaskId};
+    use crate::app_shell::app_root::task_service::TaskId;
 
     let temp = tempfile::tempdir().unwrap();
     let agent_dir = temp.path().join("busy-root");
@@ -1109,11 +1109,7 @@ fn agent_files_menu_disables_actions_while_a_file_operation_runs(cx: &mut TestAp
     wait_for_bounds(&mut window, "agent-files-root-0");
     root.update(cx, |root, cx| {
         root.tasks
-            .register(
-                TaskId::AgentFilesOperation,
-                CancellationToken::new(),
-                cx.spawn(async move |_, _| {}),
-            )
+            .register_new(TaskId::AgentFilesOperation, cx.spawn(async move |_, _| {}))
             .unwrap();
     });
 
@@ -1825,7 +1821,7 @@ fn agent_files_read_only_keyboard_actions_notify_and_do_nothing(cx: &mut TestApp
 /// 忙碌时 Agent 键盘动作阻断并投递忙碌提示，零副作用。
 #[gpui::test]
 fn agent_files_busy_keyboard_actions_notify_and_do_nothing(cx: &mut TestAppContext) {
-    use crate::app_shell::app_root::task_service::{CancellationToken, TaskId};
+    use crate::app_shell::app_root::task_service::TaskId;
 
     let (_temp, root, mut window, view, _agent_dir) =
         agent_tree_fixture(cx, 35, &["a.txt"], &[], true, false);
@@ -1836,11 +1832,7 @@ fn agent_files_busy_keyboard_actions_notify_and_do_nothing(cx: &mut TestAppConte
     draw(&mut window);
     root.update(cx, |root, cx| {
         root.tasks
-            .register(
-                TaskId::AgentFilesOperation,
-                CancellationToken::new(),
-                cx.spawn(async move |_, _| {}),
-            )
+            .register_new(TaskId::AgentFilesOperation, cx.spawn(async move |_, _| {}))
             .unwrap();
     });
 

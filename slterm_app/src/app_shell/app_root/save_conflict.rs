@@ -25,7 +25,7 @@ use super::commands::AppRootError;
 use super::documents::DocumentSaveMode;
 use super::focus_manager::FocusRegistration;
 use super::modal_actions::{ActionFocus, ActionKey};
-use super::task_service::{CancellationToken, TaskId};
+use super::task_service::TaskId;
 use crate::app_shell::document_external::DocumentExternalService;
 use crate::app_shell::documents::ExistingTargetPolicy;
 use crate::app_shell::text_view::{DocumentSyntax, DocumentTextSnapshot, DocumentTextView};
@@ -274,64 +274,56 @@ impl AppRoot {
         let grants = self.document_read_grants(document_id);
         let executor = cx.background_executor().clone();
         let task_id = TaskId::ConflictSnapshot(document_id);
-        let registration =
-            self.tasks
-                .register_with(task_id, CancellationToken::new(), move || {
-                    let reading = executor.spawn(async move {
-                        let current = crate::app_shell::authorization::current_generation();
-                        DocumentExternalService::default()
-                            .refresh_request(request, &grants, current)
-                    });
-                    cx.spawn(async move |this, cx| {
-                        let result = reading.await;
-                        let _ =
-                            this.update(cx, |root, cx| {
-                                root.tasks.complete(task_id);
-                                let disk = match result {
-                            Ok(Some(crate::app_shell::document_external::DocumentExternalResult {
-                                change:
-                                    slterm_document::DocumentExternalChange::Reload {
-                                        disk_baseline,
-                                        ..
-                                    },
-                                ..
-                            })) => Some(disk_baseline),
-                            Ok(Some(crate::app_shell::document_external::DocumentExternalResult {
-                                change:
-                                    slterm_document::DocumentExternalChange::Conflict {
-                                        conflict,
-                                        ..
-                                    },
-                                ..
-                            })) => conflict.disk_baseline().cloned(),
-                            Ok(_) => root
-                                .documents
-                                .session(document_id)
-                                .map(|session| session.disk_baseline().clone()),
-                            Err(_) => None,
-                        };
-                                match disk {
-                                    Some(disk) => root.start_conflict_snapshot_diff(
-                                        document_id,
-                                        disk,
-                                        buffer,
-                                        text_state,
-                                        location,
-                                        cx,
-                                    ),
-                                    None => {
-                                        if let Some(host) = root.save_conflict.as_mut()
-                                            && host.document_id == document_id
-                                        {
-                                            host.snapshot_loading = false;
-                                            host.snapshot_failed = true;
-                                        }
-                                        cx.notify();
-                                    }
-                                }
-                            });
-                    })
+        let registration = self.tasks.register_with_new(task_id, move || {
+            let reading = executor.spawn(async move {
+                let current = crate::app_shell::authorization::current_generation();
+                DocumentExternalService::default().refresh_request(request, &grants, current)
+            });
+            cx.spawn(async move |this, cx| {
+                let result = reading.await;
+                let _ = this.update(cx, |root, cx| {
+                    root.tasks.complete(task_id);
+                    let disk = match result {
+                        Ok(Some(crate::app_shell::document_external::DocumentExternalResult {
+                            change:
+                                slterm_document::DocumentExternalChange::Reload {
+                                    disk_baseline, ..
+                                },
+                            ..
+                        })) => Some(disk_baseline),
+                        Ok(Some(crate::app_shell::document_external::DocumentExternalResult {
+                            change:
+                                slterm_document::DocumentExternalChange::Conflict { conflict, .. },
+                            ..
+                        })) => conflict.disk_baseline().cloned(),
+                        Ok(_) => root
+                            .documents
+                            .session(document_id)
+                            .map(|session| session.disk_baseline().clone()),
+                        Err(_) => None,
+                    };
+                    match disk {
+                        Some(disk) => root.start_conflict_snapshot_diff(
+                            document_id,
+                            disk,
+                            buffer,
+                            text_state,
+                            location,
+                            cx,
+                        ),
+                        None => {
+                            if let Some(host) = root.save_conflict.as_mut()
+                                && host.document_id == document_id
+                            {
+                                host.snapshot_loading = false;
+                                host.snapshot_failed = true;
+                            }
+                            cx.notify();
+                        }
+                    }
                 });
+            })
+        });
         if registration.is_err()
             && let Some(host) = self.save_conflict.as_mut()
         {
@@ -362,26 +354,24 @@ impl AppRoot {
             0,
         );
         let executor = cx.background_executor().clone();
-        let registration = self
-            .tasks
-            .register_with(task_id, CancellationToken::new(), move || {
-                let computing = executor.spawn(async move { compute_diff(&input) });
-                cx.spawn(async move |this, cx| {
-                    let result = computing.await;
-                    let _ = this.update(cx, |root, cx| {
-                        root.tasks.complete(task_id);
-                        root.finish_conflict_snapshot(
-                            document_id,
-                            disk,
-                            buffer,
-                            text_state,
-                            location,
-                            result,
-                            cx,
-                        );
-                    });
-                })
-            });
+        let registration = self.tasks.register_with_new(task_id, move || {
+            let computing = executor.spawn(async move { compute_diff(&input) });
+            cx.spawn(async move |this, cx| {
+                let result = computing.await;
+                let _ = this.update(cx, |root, cx| {
+                    root.tasks.complete(task_id);
+                    root.finish_conflict_snapshot(
+                        document_id,
+                        disk,
+                        buffer,
+                        text_state,
+                        location,
+                        result,
+                        cx,
+                    );
+                });
+            })
+        });
         if registration.is_err()
             && let Some(host) = self.save_conflict.as_mut()
             && host.document_id == document_id
@@ -560,37 +550,35 @@ impl AppRoot {
         let owner = crate::windowing::focus::window_hwnd(cx);
         let executor = cx.background_executor().clone();
         let window_handle = window.window_handle();
-        let registration =
-            self.tasks
-                .register_with(pick_task, CancellationToken::new(), move || {
-                    let picking =
-                        executor.spawn(async move { windows.pick_save_target(owner, &suggested) });
-                    cx.spawn(async move |this, cx| {
-                        let picked = picking.await;
-                        let _ = window_handle.update(cx, |_, window, cx| {
-                            let _ = this.update(cx, |root, cx| {
-                                root.tasks.complete(pick_task);
-                                match picked {
-                                    Ok(Some(target)) => match CanonicalPath::new(target) {
-                                        Ok(target) => root.start_save_document_as_write(
-                                            document_id,
-                                            target,
-                                            true,
-                                            window,
-                                            cx,
-                                        ),
-                                        Err(_) => {
-                                            log::warn!("另存为目标不是有效绝对路径");
-                                        }
-                                    },
-                                    Ok(None) => {}
-                                    Err(error) => log::warn!("保存目标选择失败: {error}"),
+        let registration = self.tasks.register_with_new(pick_task, move || {
+            let picking =
+                executor.spawn(async move { windows.pick_save_target(owner, &suggested) });
+            cx.spawn(async move |this, cx| {
+                let picked = picking.await;
+                let _ = window_handle.update(cx, |_, window, cx| {
+                    let _ = this.update(cx, |root, cx| {
+                        root.tasks.complete(pick_task);
+                        match picked {
+                            Ok(Some(target)) => match CanonicalPath::new(target) {
+                                Ok(target) => root.start_save_document_as_write(
+                                    document_id,
+                                    target,
+                                    true,
+                                    window,
+                                    cx,
+                                ),
+                                Err(_) => {
+                                    log::warn!("另存为目标不是有效绝对路径");
                                 }
-                                cx.notify();
-                            });
-                        });
-                    })
+                            },
+                            Ok(None) => {}
+                            Err(error) => log::warn!("保存目标选择失败: {error}"),
+                        }
+                        cx.notify();
+                    });
                 });
+            })
+        });
         if registration.is_err() {
             log::debug!("另存为目标选择任务未登记");
         }
@@ -643,120 +631,114 @@ impl AppRoot {
         let attempted_generation = request.mutation_generation();
         let executor = cx.background_executor().clone();
         let window_handle = window.window_handle();
-        let registration =
-            self.tasks
-                .register_with(save_task, CancellationToken::new(), move || {
-                    let resolving = executor.spawn(async move {
-                        let current = crate::app_shell::authorization::current_generation();
-                        let result = crate::app_shell::documents::DocumentSaveService::default()
-                            .resolve_save_as_target(&request, target, current);
-                        (request, result)
-                    });
-                    cx.spawn(async move |this, cx| {
-                        let (request, resolved) = resolving.await;
-                        let save_target = match resolved {
-                            Ok(target) => target,
-                            Err(error) => {
-                                finish_save_as_failure(
-                                    this,
-                                    cx,
-                                    document_id,
-                                    save_generation,
-                                    attempted_generation,
-                                    error,
-                                );
-                                return;
-                            }
-                        };
-                        // 前台复核 Registry 占用；写盘前服务会再次解析目标。
-                        let occupied = this
-                            .update(cx, |root, _| {
-                                root.documents.existing(save_target.resolved()).is_some()
-                            })
-                            .unwrap_or(true);
-                        if occupied {
-                            finish_save_as_failure(
-                                this,
-                                cx,
-                                document_id,
-                                save_generation,
-                                attempted_generation,
-                                crate::text_document::SaveError::TargetOpen,
-                            );
-                            return;
-                        }
-                        let policy = if overwrite_confirmed {
-                            ExistingTargetPolicy::OverwriteConfirmed
-                        } else {
-                            ExistingTargetPolicy::RequireConfirmation
-                        };
-                        let audit_path = save_target.resolved().canonical_path().clone();
-                        let writing = executor.spawn(async move {
-                            let current = crate::app_shell::authorization::current_generation();
-                            crate::app_shell::documents::DocumentSaveService::default().save_as(
-                                request,
-                                save_target,
-                                current,
-                                policy,
-                            )
-                        });
-                        let result = writing.await;
-                        let _ = window_handle.update(cx, |_, window, cx| {
-                            let _ = this.update(cx, |root, cx| {
-                                root.tasks.complete(save_task);
-                                match result {
-                                    Ok(receipt) => {
-                                        if let Err(error) = root.documents.complete_save_as(receipt)
-                                        {
-                                            root.audit_agent_root_document_save_at(
-                                                &audit_path,
-                                                crate::audit::AuditResult::Error,
-                                            );
-                                            log::warn!("另存为回执未采纳: {error}");
-                                            let _ = root
-                                                .documents
-                                                .fail_save(document_id, save_generation);
-                                            root.document_autosave.save_failed(
-                                                &root.documents,
-                                                document_id,
-                                                attempted_generation,
-                                            );
-                                            super::events::notify_document_save_state(error, cx);
-                                        } else {
-                                            root.audit_agent_root_document_save_at(
-                                                &audit_path,
-                                                crate::audit::AuditResult::Ok,
-                                            );
-                                            root.reconcile_saved_document(document_id);
-                                            root.finish_save_as_location(document_id, window, cx);
-                                        }
-                                    }
-                                    Err(error) => {
-                                        root.audit_agent_root_document_save_at(
-                                            &audit_path,
-                                            crate::audit::AuditResult::Error,
-                                        );
-                                        let _ =
-                                            root.documents.fail_save(document_id, save_generation);
-                                        root.document_autosave.save_failed(
-                                            &root.documents,
-                                            document_id,
-                                            attempted_generation,
-                                        );
-                                        log::warn!("另存为失败: {error}");
-                                        super::events::notify_document_save_error(&error, cx);
-                                    }
-                                }
-                                if root.pending_document_saves.remove(&document_id) {
-                                    root.save_document(document_id, cx);
-                                }
-                                root.resume_blocked_batch_saves(cx);
-                                root.resume_pending_application_close(cx);
-                                cx.notify();
-                            });
-                        });
+        let registration = self.tasks.register_with_new(save_task, move || {
+            let resolving = executor.spawn(async move {
+                let current = crate::app_shell::authorization::current_generation();
+                let result = crate::app_shell::documents::DocumentSaveService::default()
+                    .resolve_save_as_target(&request, target, current);
+                (request, result)
+            });
+            cx.spawn(async move |this, cx| {
+                let (request, resolved) = resolving.await;
+                let save_target = match resolved {
+                    Ok(target) => target,
+                    Err(error) => {
+                        finish_save_as_failure(
+                            this,
+                            cx,
+                            document_id,
+                            save_generation,
+                            attempted_generation,
+                            error,
+                        );
+                        return;
+                    }
+                };
+                // 前台复核 Registry 占用；写盘前服务会再次解析目标。
+                let occupied = this
+                    .update(cx, |root, _| {
+                        root.documents.existing(save_target.resolved()).is_some()
                     })
+                    .unwrap_or(true);
+                if occupied {
+                    finish_save_as_failure(
+                        this,
+                        cx,
+                        document_id,
+                        save_generation,
+                        attempted_generation,
+                        crate::text_document::SaveError::TargetOpen,
+                    );
+                    return;
+                }
+                let policy = if overwrite_confirmed {
+                    ExistingTargetPolicy::OverwriteConfirmed
+                } else {
+                    ExistingTargetPolicy::RequireConfirmation
+                };
+                let audit_path = save_target.resolved().canonical_path().clone();
+                let writing = executor.spawn(async move {
+                    let current = crate::app_shell::authorization::current_generation();
+                    crate::app_shell::documents::DocumentSaveService::default().save_as(
+                        request,
+                        save_target,
+                        current,
+                        policy,
+                    )
                 });
+                let result = writing.await;
+                let _ = window_handle.update(cx, |_, window, cx| {
+                    let _ = this.update(cx, |root, cx| {
+                        root.tasks.complete(save_task);
+                        match result {
+                            Ok(receipt) => {
+                                if let Err(error) = root.documents.complete_save_as(receipt) {
+                                    root.audit_agent_root_document_save_at(
+                                        &audit_path,
+                                        crate::audit::AuditResult::Error,
+                                    );
+                                    log::warn!("另存为回执未采纳: {error}");
+                                    let _ = root.documents.fail_save(document_id, save_generation);
+                                    root.document_autosave.save_failed(
+                                        &root.documents,
+                                        document_id,
+                                        attempted_generation,
+                                    );
+                                    super::events::notify_document_save_state(error, cx);
+                                } else {
+                                    root.audit_agent_root_document_save_at(
+                                        &audit_path,
+                                        crate::audit::AuditResult::Ok,
+                                    );
+                                    root.reconcile_saved_document(document_id);
+                                    root.finish_save_as_location(document_id, window, cx);
+                                }
+                            }
+                            Err(error) => {
+                                root.audit_agent_root_document_save_at(
+                                    &audit_path,
+                                    crate::audit::AuditResult::Error,
+                                );
+                                let _ = root.documents.fail_save(document_id, save_generation);
+                                root.document_autosave.save_failed(
+                                    &root.documents,
+                                    document_id,
+                                    attempted_generation,
+                                );
+                                log::warn!("另存为失败: {error}");
+                                super::events::notify_document_save_error(&error, cx);
+                            }
+                        }
+                        if root.pending_document_saves.remove(&document_id) {
+                            root.save_document(document_id, cx);
+                        }
+                        root.resume_blocked_batch_saves(cx);
+                        root.resume_pending_application_close(cx);
+                        cx.notify();
+                    });
+                });
+            })
+        });
         if registration.is_err() {
             let _ = self.documents.fail_save(document_id, save_generation);
             log::warn!("另存为写盘任务未登记");
@@ -1066,37 +1048,35 @@ impl AppRoot {
         let grants = self.document_read_grants(document_id);
         let executor = cx.background_executor().clone();
         let window_handle = window.window_handle();
-        let registration = self
-            .tasks
-            .register_with(task_id, CancellationToken::new(), move || {
-                let reading = executor.spawn(async move {
-                    let current = crate::app_shell::authorization::current_generation();
-                    DocumentExternalService::default().refresh_request(request, &grants, current)
-                });
-                cx.spawn(async move |this, cx| {
-                    let result = reading.await;
-                    let _ = window_handle.update(cx, |_, window, cx| {
-                        let _ = this.update(cx, |root, cx| {
-                            root.tasks.complete(task_id);
-                            match result {
-                                Ok(Some(result)) => root.apply_conflict_reload_result(
-                                    document_id,
-                                    target.clone(),
-                                    result,
-                                    window,
-                                    cx,
-                                ),
-                                Ok(None) => {
-                                    // 磁盘已回到基线；冲突事实不再成立，保留本地草稿。
-                                    let _ = root.documents.keep_local_after_conflict(document_id);
-                                }
-                                Err(error) => log::warn!("冲突重载失败: {error}"),
-                            }
-                            cx.notify();
-                        });
-                    });
-                })
+        let registration = self.tasks.register_with_new(task_id, move || {
+            let reading = executor.spawn(async move {
+                let current = crate::app_shell::authorization::current_generation();
+                DocumentExternalService::default().refresh_request(request, &grants, current)
             });
+            cx.spawn(async move |this, cx| {
+                let result = reading.await;
+                let _ = window_handle.update(cx, |_, window, cx| {
+                    let _ = this.update(cx, |root, cx| {
+                        root.tasks.complete(task_id);
+                        match result {
+                            Ok(Some(result)) => root.apply_conflict_reload_result(
+                                document_id,
+                                target.clone(),
+                                result,
+                                window,
+                                cx,
+                            ),
+                            Ok(None) => {
+                                // 磁盘已回到基线；冲突事实不再成立，保留本地草稿。
+                                let _ = root.documents.keep_local_after_conflict(document_id);
+                            }
+                            Err(error) => log::warn!("冲突重载失败: {error}"),
+                        }
+                        cx.notify();
+                    });
+                });
+            })
+        });
         if registration.is_err() {
             log::debug!("冲突重载任务未登记");
         }

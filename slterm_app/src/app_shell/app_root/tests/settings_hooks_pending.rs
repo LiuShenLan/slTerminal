@@ -310,7 +310,7 @@ fn reenabled_hook_through_confirmation_clears_uninstall_pending(cx: &mut TestApp
 /// 在册 AgentHookApply 任务与 applying 态同飞：重复启停意图不得覆盖在途任务。
 #[gpui::test]
 fn agent_hook_apply_conflict_keeps_applying_state_and_setting_intent(cx: &mut TestAppContext) {
-    use crate::app_shell::app_root::task_service::{CancellationToken, TaskId};
+    use crate::app_shell::app_root::task_service::TaskId;
 
     let (root, mut window, _state) = open_root(cx);
     root.update(cx, |root, _| {
@@ -328,11 +328,7 @@ fn agent_hook_apply_conflict_keeps_applying_state_and_setting_intent(cx: &mut Te
     let hook = slterm_settings::AgentHook::Claude;
     root.update(cx, |root, cx| {
         root.tasks
-            .register(
-                TaskId::AgentHookApply(hook),
-                CancellationToken::new(),
-                cx.spawn(async move |_, _| {}),
-            )
+            .register_new(TaskId::AgentHookApply(hook), cx.spawn(async move |_, _| {}))
             .unwrap();
     });
     let before = root.read_with(cx, |root, _| {

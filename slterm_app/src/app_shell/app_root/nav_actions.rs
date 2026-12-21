@@ -12,7 +12,7 @@ use slterm_workspace::ProjectId;
 use super::AppRoot;
 use super::nav::NavProjectMenuAction;
 use super::navigation;
-use super::task_service::{CancellationToken, TaskId};
+use super::task_service::TaskId;
 use crate::i18n::Message;
 
 impl AppRoot {
@@ -205,21 +205,19 @@ impl AppRoot {
         }
         let windows = self.windows.clone();
         let executor = cx.background_executor().clone();
-        let registration = self
-            .tasks
-            .register_with(task, CancellationToken::new(), move || {
-                let revealed = executor.spawn(async move { windows.reveal_in_explorer(&root) });
-                cx.spawn(async move |this, cx| {
-                    let revealed = revealed.await;
-                    let _ = this.update(cx, |root, cx| {
-                        root.tasks.complete(task);
-                        if let Err(error) = revealed {
-                            log::warn!("在资源管理器中定位项目根失败: {error}");
-                            root.notify_nav_show_failed(cx);
-                        }
-                    });
-                })
-            });
+        let registration = self.tasks.register_with_new(task, move || {
+            let revealed = executor.spawn(async move { windows.reveal_in_explorer(&root) });
+            cx.spawn(async move |this, cx| {
+                let revealed = revealed.await;
+                let _ = this.update(cx, |root, cx| {
+                    root.tasks.complete(task);
+                    if let Err(error) = revealed {
+                        log::warn!("在资源管理器中定位项目根失败: {error}");
+                        root.notify_nav_show_failed(cx);
+                    }
+                });
+            })
+        });
         if registration.is_err() {
             log::debug!("在资源管理器中显示任务未登记");
         }

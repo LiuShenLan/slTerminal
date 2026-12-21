@@ -134,7 +134,7 @@ use focus_manager::{FocusManager, FocusRegistration, FocusSubscriptions};
 use side_view::SideView;
 pub(crate) use side_view::{AppRootPersistence, DomainRecoveryFailure};
 use side_view_host::SideViewHost;
-use task_service::{CancellationToken, TaskId, TaskService};
+use task_service::{TaskId, TaskService};
 use terminal_close_confirm::{BusyTerminal, TerminalCloseResume};
 
 pub(crate) use commands::TerminalPanelLauncher;
@@ -999,9 +999,7 @@ impl AppRoot {
                     "update-check",
                 );
             })
-            && let Err(error) =
-                root.tasks
-                    .register(TaskId::StartupUpdateCheck, CancellationToken::new(), task)
+            && let Err(error) = root.tasks.register_new(TaskId::StartupUpdateCheck, task)
         {
             log::warn!("startup update check task registration failed: {error:?}");
         }

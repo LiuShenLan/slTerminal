@@ -14,7 +14,7 @@ use super::AppRoot;
 use super::commands::AppRootError;
 use super::documents::DocumentOpenRequest;
 use super::panel_host::PanelContent;
-use super::task_service::{CancellationToken, TaskId};
+use super::task_service::TaskId;
 use crate::app_shell::documents::OpenedDocument;
 
 /// 一次显式重授权的目标事实；回执只作用于同一记录位置与 Document。
@@ -51,7 +51,7 @@ impl AppRoot {
         let window_handle = window.window_handle();
         let grant_for_store = grant.clone();
         self.tasks
-            .register_with(task_id, CancellationToken::new(), move || {
+            .register_with_new(task_id, move || {
                 let reading = executor.spawn(async move {
                     crate::persistence::document_snapshot::recovery::read_reauthorized_document(
                         &location, grant,
@@ -181,7 +181,7 @@ impl AppRoot {
         let window_handle = window.window_handle();
         let grant_for_finish = grant.clone();
         self.tasks
-            .register_with(task_id, CancellationToken::new(), move || {
+            .register_with_new(task_id, move || {
                 let reading = executor.spawn(async move {
                     crate::persistence::document_snapshot::recovery::read_reauthorized_document(
                         &location, grant,

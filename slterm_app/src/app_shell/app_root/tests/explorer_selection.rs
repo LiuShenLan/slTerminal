@@ -404,7 +404,7 @@ fn explorer_multi_selection_invariants_and_keyboard_guards(cx: &mut TestAppConte
 /// 忙碌时 Explorer 键盘动作阻断并投递忙碌提示，不产生输入框、剪贴板或确认面。
 #[gpui::test]
 fn explorer_busy_keyboard_actions_notify_and_do_nothing(cx: &mut TestAppContext) {
-    use crate::app_shell::app_root::task_service::{CancellationToken, TaskId};
+    use crate::app_shell::app_root::task_service::TaskId;
 
     let temp = tempfile::tempdir().unwrap();
     let project_root = temp.path().join("project");
@@ -426,9 +426,8 @@ fn explorer_busy_keyboard_actions_notify_and_do_nothing(cx: &mut TestAppContext)
     draw_frame(&mut window);
     root.update(cx, |root, cx| {
         root.tasks
-            .register(
+            .register_new(
                 TaskId::ExplorerFileOperation,
-                CancellationToken::new(),
                 cx.spawn(async move |_, _| {}),
             )
             .unwrap();

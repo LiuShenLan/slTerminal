@@ -1315,7 +1315,7 @@ fn deferred_application_close_keeps_hooks_draft(cx: &mut TestAppContext) {
 /// 丢弃清理必须取消同键全部在途任务并清除加载/保存状态，随后可重新载入。
 #[gpui::test]
 fn hooks_forget_cancels_same_key_tasks_and_allows_reload(cx: &mut TestAppContext) {
-    use crate::app_shell::app_root::task_service::{CancellationToken, TaskId};
+    use crate::app_shell::app_root::task_service::TaskId;
 
     let temp = tempfile::tempdir().unwrap();
     let claude_dir = temp.path().join("claude");
@@ -1345,11 +1345,7 @@ fn hooks_forget_cancels_same_key_tasks_and_allows_reload(cx: &mut TestAppContext
             TaskId::HooksDraftExternalCheck(key),
         ] {
             root.tasks
-                .register(
-                    task,
-                    CancellationToken::new(),
-                    cx.spawn(async move |_, _| {}),
-                )
+                .register_new(task, cx.spawn(async move |_, _| {}))
                 .unwrap();
         }
         root.hook_drafts.discard(key);
@@ -1511,7 +1507,7 @@ fn hooks_unavailable_root_clears_after_root_restored_and_reloaded(cx: &mut TestA
 /// 保存任务登记失败必须可见且可重试；保存中按钮禁用并说明原因。
 #[gpui::test]
 fn hooks_save_registration_failure_is_visible_and_saving_disables_button(cx: &mut TestAppContext) {
-    use crate::app_shell::app_root::task_service::{CancellationToken, TaskId};
+    use crate::app_shell::app_root::task_service::TaskId;
 
     let temp = tempfile::tempdir().unwrap();
     let claude_dir = temp.path().join("claude");
@@ -1531,11 +1527,7 @@ fn hooks_save_registration_failure_is_visible_and_saving_disables_button(cx: &mu
 
     root.update(cx, |root, cx| {
         root.tasks
-            .register(
-                TaskId::HooksDraftSave(key),
-                CancellationToken::new(),
-                cx.spawn(async move |_, _| {}),
-            )
+            .register_new(TaskId::HooksDraftSave(key), cx.spawn(async move |_, _| {}))
             .unwrap();
         root.save_hooks_draft_for(key, cx);
         assert!(!root.hooks_editor_saving_for_test(key));

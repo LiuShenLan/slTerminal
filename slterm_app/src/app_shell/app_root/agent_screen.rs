@@ -10,7 +10,7 @@ use gpui::Context;
 use slterm_workspace::RunIntent;
 
 use super::AppRoot;
-use super::task_service::{CancellationToken, TaskId};
+use super::task_service::TaskId;
 use crate::gpui_terminal::PaneId;
 
 /// 单轮等待 worker 文本快照的上限；超时的 pane 下一拍重试。
@@ -51,10 +51,9 @@ impl AppRoot {
             return;
         }
         let executor = cx.background_executor().clone();
-        let registration = self.tasks.register_with(
-            TaskId::AgentScreenWatchdog,
-            CancellationToken::new(),
-            move || {
+        let registration = self
+            .tasks
+            .register_with_new(TaskId::AgentScreenWatchdog, move || {
                 let samples = executor.spawn(async move {
                     receivers
                         .into_iter()
@@ -72,8 +71,7 @@ impl AppRoot {
                         });
                     });
                 })
-            },
-        );
+            });
         if registration.is_err() {
             log::debug!("屏幕看门狗任务未登记");
         }

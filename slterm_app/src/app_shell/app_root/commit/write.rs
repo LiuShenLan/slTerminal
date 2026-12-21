@@ -81,7 +81,7 @@ impl AppRoot {
         };
         let authorization_generation = crate::app_shell::authorization::current_generation();
         self.tasks
-            .register_with(TaskId::CommitDelete, CancellationToken::new(), move || {
+            .register_with_new(TaskId::CommitDelete, move || {
                 let deleting = executor.spawn(async move {
                     // 唯一执行体：写前重检、取消暂存与回收站/永久删除都在同一处。
                     super::super::git_changes::delete_change(
@@ -219,34 +219,30 @@ impl AppRoot {
         };
         let authorization_generation = crate::app_shell::authorization::current_generation();
         self.tasks
-            .register_with(
-                TaskId::CommitRollback,
-                CancellationToken::new(),
-                move || {
-                    let rolling_back = executor.spawn(async move {
-                        // 唯一执行体：写前重检、镜像清理与写盘都在同一处。
-                        super::super::git_changes::rollback_unstaged(
-                            &crate::git::GitFacade::default(),
-                            &repo_root,
-                            &project_root,
-                            project_id,
-                            &service,
-                            &repo_relative,
-                            kind,
-                            "commit",
-                            authorization_generation,
-                        )
-                    });
-                    cx.spawn(async move |this, cx| {
-                        let result = rolling_back.await;
-                        let _ = window_handle.update(cx, |_, window, cx| {
-                            let _ = this.update(cx, |root, cx| {
-                                root.finish_commit_rollback(project_id, result, window, cx)
-                            });
+            .register_with_new(TaskId::CommitRollback, move || {
+                let rolling_back = executor.spawn(async move {
+                    // 唯一执行体：写前重检、镜像清理与写盘都在同一处。
+                    super::super::git_changes::rollback_unstaged(
+                        &crate::git::GitFacade::default(),
+                        &repo_root,
+                        &project_root,
+                        project_id,
+                        &service,
+                        &repo_relative,
+                        kind,
+                        "commit",
+                        authorization_generation,
+                    )
+                });
+                cx.spawn(async move |this, cx| {
+                    let result = rolling_back.await;
+                    let _ = window_handle.update(cx, |_, window, cx| {
+                        let _ = this.update(cx, |root, cx| {
+                            root.finish_commit_rollback(project_id, result, window, cx)
                         });
-                    })
-                },
-            )
+                    });
+                })
+            })
             .expect("CommitRollback 单任务登记必须唯一");
     }
 

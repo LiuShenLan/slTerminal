@@ -16,7 +16,7 @@ use super::AppRoot;
 use super::commands::AppRootError;
 use super::focus_manager::FocusToken;
 use super::panel_host::{EditorContent, MarkdownContent, PanelContent, PanelHost};
-use super::task_service::{CancellationToken, TaskId};
+use super::task_service::TaskId;
 use crate::app_shell::documents::{
     DocumentOpenError, OpenedDocument, OpenedDocumentBody, ResolvedDocument,
 };
@@ -267,7 +267,7 @@ impl AppRoot {
         let executor = cx.background_executor().clone();
         let window_handle = window.window_handle();
         self.tasks
-            .register_with(TaskId::DocumentOpen, CancellationToken::new(), move || {
+            .register_with_new(TaskId::DocumentOpen, move || {
                 let resolving = executor.spawn(async move {
                     let result = service.resolve_with_grants(
                         &request.project_root,
@@ -384,11 +384,7 @@ impl AppRoot {
         if self.test_document_read_hold.as_ref() == Some(resolved.location().canonical_path()) {
             self.held_document_read = Some((request, resolved));
             self.tasks
-                .register(
-                    TaskId::DocumentOpen,
-                    CancellationToken::new(),
-                    cx.spawn(async move |_, _| {}),
-                )
+                .register_new(TaskId::DocumentOpen, cx.spawn(async move |_, _| {}))
                 .expect("读取闸门前 DocumentOpen 回执已结算");
             return;
         }
@@ -397,7 +393,7 @@ impl AppRoot {
         let window_handle = window.window_handle();
         let requested_encoding = request.encoding;
         self.tasks
-            .register_with(TaskId::DocumentOpen, CancellationToken::new(), move || {
+            .register_with_new(TaskId::DocumentOpen, move || {
                 let reading = executor.spawn(async move {
                     let result = service.load(resolved, requested_encoding);
                     (request, result)
@@ -1492,15 +1488,13 @@ impl AppRoot {
         }
         let opener = self.system_open.clone();
         let executor = cx.background_executor().clone();
-        let registration = self
-            .tasks
-            .register_with(task_id, CancellationToken::new(), move || {
-                let open = executor.spawn(async move { opener(path) });
-                cx.spawn(async move |this, cx| {
-                    open.await;
-                    let _ = this.update(cx, |root, _| root.tasks.complete(task_id));
-                })
-            });
+        let registration = self.tasks.register_with_new(task_id, move || {
+            let open = executor.spawn(async move { opener(path) });
+            cx.spawn(async move |this, cx| {
+                open.await;
+                let _ = this.update(cx, |root, _| root.tasks.complete(task_id));
+            })
+        });
         if registration.is_err() {
             log::debug!("document system open already scheduled");
         }
@@ -1630,100 +1624,92 @@ impl AppRoot {
         let attempted_revision = request.mutation_generation();
         let executor = cx.background_executor().clone();
         let explicit = conflict_window.is_some();
-        if let Err(error) = self
-            .tasks
-            .register_with(task_id, CancellationToken::new(), move || {
-                let background = executor.spawn(async move {
-                    let current = crate::app_shell::authorization::current_generation();
-                    let service = crate::app_shell::documents::DocumentSaveService::default();
-                    match mode {
-                        DocumentSaveMode::Conditional => service.save(request, &grants, current),
-                        DocumentSaveMode::Overwrite => {
-                            service.save_overwrite(request, &grants, current)
-                        }
+        if let Err(error) = self.tasks.register_with_new(task_id, move || {
+            let background = executor.spawn(async move {
+                let current = crate::app_shell::authorization::current_generation();
+                let service = crate::app_shell::documents::DocumentSaveService::default();
+                match mode {
+                    DocumentSaveMode::Conditional => service.save(request, &grants, current),
+                    DocumentSaveMode::Overwrite => {
+                        service.save_overwrite(request, &grants, current)
                     }
-                });
-                cx.spawn(async move |this, cx| {
-                    let result = background.await;
-                    let mut conflict_required = false;
-                    let _ = this.update(cx, |root, cx| {
-                        root.tasks.complete(task_id);
-                        match result {
-                            Ok(receipt) => {
-                                if let Err(error) = root.documents.complete_save(receipt) {
-                                    root.audit_agent_root_document_save(
-                                        document_id,
-                                        crate::audit::AuditResult::Error,
-                                    );
-                                    log::warn!("Document 保存回执未采纳: {error}");
-                                    let _ = root.documents.fail_save(document_id, save_generation);
-                                    root.document_autosave.save_failed(
-                                        &root.documents,
-                                        document_id,
-                                        attempted_revision,
-                                    );
-                                    super::events::notify_document_save_state(error, cx);
-                                    root.continue_commit_write_after_save(document_id, false, cx);
-                                } else {
-                                    root.audit_agent_root_document_save(
-                                        document_id,
-                                        crate::audit::AuditResult::Ok,
-                                    );
-                                    // 保存清脏后冗余快照排入删除；失败路径保留现场。
-                                    root.reconcile_saved_document(document_id);
-                                    if !root.pending_document_saves.contains(&document_id) {
-                                        // 仍有排队保存时不提前回执，由后续保存尝试落定。
-                                        root.continue_commit_write_after_save(
-                                            document_id,
-                                            true,
-                                            cx,
-                                        );
-                                    }
-                                }
-                            }
-                            Err(error) => {
+                }
+            });
+            cx.spawn(async move |this, cx| {
+                let result = background.await;
+                let mut conflict_required = false;
+                let _ = this.update(cx, |root, cx| {
+                    root.tasks.complete(task_id);
+                    match result {
+                        Ok(receipt) => {
+                            if let Err(error) = root.documents.complete_save(receipt) {
                                 root.audit_agent_root_document_save(
                                     document_id,
                                     crate::audit::AuditResult::Error,
                                 );
-                                if let Err(error) =
-                                    root.documents.fail_save(document_id, save_generation)
-                                {
-                                    log::warn!("Document 保存失败闸门未释放: {error}");
-                                }
+                                log::warn!("Document 保存回执未采纳: {error}");
+                                let _ = root.documents.fail_save(document_id, save_generation);
                                 root.document_autosave.save_failed(
                                     &root.documents,
                                     document_id,
                                     attempted_revision,
                                 );
-                                log::warn!("Document 保存失败: {error}");
-                                super::events::notify_document_save_error(&error, cx);
-                                conflict_required = explicit
-                                    && mode == DocumentSaveMode::Conditional
-                                    && matches!(error, crate::text_document::SaveError::Changed);
+                                super::events::notify_document_save_state(error, cx);
                                 root.continue_commit_write_after_save(document_id, false, cx);
+                            } else {
+                                root.audit_agent_root_document_save(
+                                    document_id,
+                                    crate::audit::AuditResult::Ok,
+                                );
+                                // 保存清脏后冗余快照排入删除；失败路径保留现场。
+                                root.reconcile_saved_document(document_id);
+                                if !root.pending_document_saves.contains(&document_id) {
+                                    // 仍有排队保存时不提前回执，由后续保存尝试落定。
+                                    root.continue_commit_write_after_save(document_id, true, cx);
+                                }
                             }
                         }
-                        if root.pending_document_saves.remove(&document_id) {
-                            root.save_document_with_mode(document_id, mode, conflict_window, cx);
+                        Err(error) => {
+                            root.audit_agent_root_document_save(
+                                document_id,
+                                crate::audit::AuditResult::Error,
+                            );
+                            if let Err(error) =
+                                root.documents.fail_save(document_id, save_generation)
+                            {
+                                log::warn!("Document 保存失败闸门未释放: {error}");
+                            }
+                            root.document_autosave.save_failed(
+                                &root.documents,
+                                document_id,
+                                attempted_revision,
+                            );
+                            log::warn!("Document 保存失败: {error}");
+                            super::events::notify_document_save_error(&error, cx);
+                            conflict_required = explicit
+                                && mode == DocumentSaveMode::Conditional
+                                && matches!(error, crate::text_document::SaveError::Changed);
+                            root.continue_commit_write_after_save(document_id, false, cx);
                         }
-                        root.resume_blocked_batch_saves(cx);
-                        root.resume_pending_application_close(cx);
-                        cx.notify();
-                    });
-                    if conflict_required && let Some(window_handle) = conflict_window {
-                        let _ = window_handle.update(cx, |_, window, cx| {
-                            let _ = this.update(cx, |root, cx| {
-                                if let Err(error) = root.open_save_conflict(document_id, window, cx)
-                                {
-                                    log::warn!("保存冲突决定面打开失败: {error:?}");
-                                }
-                            });
-                        });
                     }
-                })
+                    if root.pending_document_saves.remove(&document_id) {
+                        root.save_document_with_mode(document_id, mode, conflict_window, cx);
+                    }
+                    root.resume_blocked_batch_saves(cx);
+                    root.resume_pending_application_close(cx);
+                    cx.notify();
+                });
+                if conflict_required && let Some(window_handle) = conflict_window {
+                    let _ = window_handle.update(cx, |_, window, cx| {
+                        let _ = this.update(cx, |root, cx| {
+                            if let Err(error) = root.open_save_conflict(document_id, window, cx) {
+                                log::warn!("保存冲突决定面打开失败: {error:?}");
+                            }
+                        });
+                    });
+                }
             })
-        {
+        }) {
             let _ = self.documents.fail_save(document_id, save_generation);
             self.document_autosave
                 .save_failed(&self.documents, document_id, attempted_revision);

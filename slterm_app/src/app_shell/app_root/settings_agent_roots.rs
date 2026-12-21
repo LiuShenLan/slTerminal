@@ -17,7 +17,7 @@ use slterm_settings::AgentRoot;
 use super::AppRoot;
 use super::commands::AppRootError;
 use super::focus_manager::FocusRegistration;
-use super::task_service::{CancellationToken, TaskId};
+use super::task_service::TaskId;
 use crate::i18n::Message;
 
 /// 测试注入的自定义根保存端口；生产走统一设置写通道。
@@ -193,40 +193,38 @@ impl AppRoot {
             dialog.error = None;
         }
         cx.notify();
-        let registration = self
-            .tasks
-            .register_with(task, CancellationToken::new(), move || {
-                let picked = executor.spawn(async move {
-                    let Some(path) = windows
-                        .pick_folder(owner, None)
-                        .map_err(|error| format!("选择 Agent 根目录失败: {error}"))?
-                    else {
-                        return Ok::<Option<String>, String>(None);
-                    };
-                    Ok(Some(path.to_string_lossy().into_owned()))
-                });
-                cx.spawn(async move |this, cx| {
-                    let result = picked.await;
-                    let _ = window_handle.update(cx, |_, window, cx| {
-                        let _ = this.update(cx, |root, cx| {
-                            if !root.agent_roots_dialog_is_current(generation) {
-                                return;
-                            }
-                            root.tasks.complete(task);
-                            match result {
-                                Ok(Some(path)) => {
-                                    root.apply_agent_root_pick(pick, path, window, cx);
-                                }
-                                Ok(None) => root.finish_agent_roots_cancel(cx),
-                                Err(error) => {
-                                    log::warn!("Agent 根目录选择失败: {error}");
-                                    root.finish_agent_roots_cancel(cx);
-                                }
-                            }
-                        });
-                    });
-                })
+        let registration = self.tasks.register_with_new(task, move || {
+            let picked = executor.spawn(async move {
+                let Some(path) = windows
+                    .pick_folder(owner, None)
+                    .map_err(|error| format!("选择 Agent 根目录失败: {error}"))?
+                else {
+                    return Ok::<Option<String>, String>(None);
+                };
+                Ok(Some(path.to_string_lossy().into_owned()))
             });
+            cx.spawn(async move |this, cx| {
+                let result = picked.await;
+                let _ = window_handle.update(cx, |_, window, cx| {
+                    let _ = this.update(cx, |root, cx| {
+                        if !root.agent_roots_dialog_is_current(generation) {
+                            return;
+                        }
+                        root.tasks.complete(task);
+                        match result {
+                            Ok(Some(path)) => {
+                                root.apply_agent_root_pick(pick, path, window, cx);
+                            }
+                            Ok(None) => root.finish_agent_roots_cancel(cx),
+                            Err(error) => {
+                                log::warn!("Agent 根目录选择失败: {error}");
+                                root.finish_agent_roots_cancel(cx);
+                            }
+                        }
+                    });
+                });
+            })
+        });
         if registration.is_err()
             && let Some(dialog) = self.agent_roots_dialog.as_mut()
         {
@@ -428,59 +426,57 @@ impl AppRoot {
         cx.notify();
         #[cfg(all(test, feature = "gpui-test-support"))]
         let save_override = self.builtin_agent_root_writes_save_for_test.clone();
-        let registration = self
-            .tasks
-            .register_with(task, CancellationToken::new(), move || {
-                let saved = executor.spawn(async move {
-                    let persisted = {
-                        #[cfg(all(test, feature = "gpui-test-support"))]
-                        {
-                            if let Some(save) = save_override {
-                                save(&writes)
-                            } else {
-                                crate::agent_root_service::save_builtin_agent_root_writes(&writes)
-                            }
-                        }
-                        #[cfg(not(all(test, feature = "gpui-test-support")))]
-                        {
+        let registration = self.tasks.register_with_new(task, move || {
+            let saved = executor.spawn(async move {
+                let persisted = {
+                    #[cfg(all(test, feature = "gpui-test-support"))]
+                    {
+                        if let Some(save) = save_override {
+                            save(&writes)
+                        } else {
                             crate::agent_root_service::save_builtin_agent_root_writes(&writes)
                         }
-                    };
-                    persisted.map_err(|error| {
-                        log::warn!("内置 Agent 根写能力保存失败: {error}");
-                        AgentRootsCommitError::Save
-                    })?;
-                    let (registry, unresolved, missing_roots) =
-                        crate::agent_root_service::build_agent_root_registry_with_capabilities(
-                            &dirs, &roots, &writes,
-                        );
-                    Ok((
-                        id,
-                        writes,
-                        dirs,
-                        roots,
-                        crate::agent_root_service::ValidatedAgentRoots {
-                            registry,
-                            missing_roots,
-                            unresolved_roots: unresolved,
-                        },
-                    ))
-                });
-                cx.spawn(async move |this, cx| {
-                    let result = saved.await;
-                    let _ = window_handle.update(cx, |_, _window, cx| {
-                        let _ = this.update(cx, |root, cx| {
-                            if generation.is_some_and(|generation| {
-                                !root.agent_roots_dialog_is_current(generation)
-                            }) {
-                                return;
-                            }
-                            root.tasks.complete(task);
-                            root.finish_builtin_agent_root_write(result, cx);
-                        });
-                    });
-                })
+                    }
+                    #[cfg(not(all(test, feature = "gpui-test-support")))]
+                    {
+                        crate::agent_root_service::save_builtin_agent_root_writes(&writes)
+                    }
+                };
+                persisted.map_err(|error| {
+                    log::warn!("内置 Agent 根写能力保存失败: {error}");
+                    AgentRootsCommitError::Save
+                })?;
+                let (registry, unresolved, missing_roots) =
+                    crate::agent_root_service::build_agent_root_registry_with_capabilities(
+                        &dirs, &roots, &writes,
+                    );
+                Ok((
+                    id,
+                    writes,
+                    dirs,
+                    roots,
+                    crate::agent_root_service::ValidatedAgentRoots {
+                        registry,
+                        missing_roots,
+                        unresolved_roots: unresolved,
+                    },
+                ))
             });
+            cx.spawn(async move |this, cx| {
+                let result = saved.await;
+                let _ = window_handle.update(cx, |_, _window, cx| {
+                    let _ = this.update(cx, |root, cx| {
+                        if generation.is_some_and(|generation| {
+                            !root.agent_roots_dialog_is_current(generation)
+                        }) {
+                            return;
+                        }
+                        root.tasks.complete(task);
+                        root.finish_builtin_agent_root_write(result, cx);
+                    });
+                });
+            })
+        });
         if registration.is_err()
             && let Some(dialog) = self.agent_roots_dialog.as_mut()
         {
@@ -770,67 +766,65 @@ impl AppRoot {
         cx.notify();
         #[cfg(all(test, feature = "gpui-test-support"))]
         let save_override = self.agent_roots_save_for_test.clone();
-        let registration = self
-            .tasks
-            .register_with(task, CancellationToken::new(), move || {
-                let saved = executor.spawn(async move {
-                    let dirs = known_dirs.unwrap_or_else(crate::agent_dirs::agent_global_dirs);
-                    let validated = crate::agent_root_service::validate_agent_roots_tolerant(
-                        &dirs,
-                        &roots,
-                        &preserved_missing,
-                        &preserved_unresolved,
-                    )
-                    .map_err(|error| match error {
-                        crate::agent_root_service::AgentRootsValidationError::Duplicate => {
-                            AgentRootsCommitError::Duplicate
-                        }
-                        crate::agent_root_service::AgentRootsValidationError::DuplicateBuiltin => {
-                            AgentRootsCommitError::DuplicateBuiltin
-                        }
-                        crate::agent_root_service::AgentRootsValidationError::Invalid => {
-                            AgentRootsCommitError::Invalid
-                        }
-                    })?;
-                    let persisted = {
-                        #[cfg(all(test, feature = "gpui-test-support"))]
-                        {
-                            if let Some(save) = save_override {
-                                save(&roots)
-                            } else {
-                                crate::agent_root_service::save_agent_roots_preserving(
-                                    &roots,
-                                    &preserved_raw,
-                                )
-                            }
-                        }
-                        #[cfg(not(all(test, feature = "gpui-test-support")))]
-                        {
+        let registration = self.tasks.register_with_new(task, move || {
+            let saved = executor.spawn(async move {
+                let dirs = known_dirs.unwrap_or_else(crate::agent_dirs::agent_global_dirs);
+                let validated = crate::agent_root_service::validate_agent_roots_tolerant(
+                    &dirs,
+                    &roots,
+                    &preserved_missing,
+                    &preserved_unresolved,
+                )
+                .map_err(|error| match error {
+                    crate::agent_root_service::AgentRootsValidationError::Duplicate => {
+                        AgentRootsCommitError::Duplicate
+                    }
+                    crate::agent_root_service::AgentRootsValidationError::DuplicateBuiltin => {
+                        AgentRootsCommitError::DuplicateBuiltin
+                    }
+                    crate::agent_root_service::AgentRootsValidationError::Invalid => {
+                        AgentRootsCommitError::Invalid
+                    }
+                })?;
+                let persisted = {
+                    #[cfg(all(test, feature = "gpui-test-support"))]
+                    {
+                        if let Some(save) = save_override {
+                            save(&roots)
+                        } else {
                             crate::agent_root_service::save_agent_roots_preserving(
                                 &roots,
                                 &preserved_raw,
                             )
                         }
-                    };
-                    persisted.map_err(|error| {
-                        log::warn!("Agent 根保存失败: {error}");
-                        AgentRootsCommitError::Save
-                    })?;
-                    Ok((dirs, roots, validated))
-                });
-                cx.spawn(async move |this, cx| {
-                    let result = saved.await;
-                    let _ = window_handle.update(cx, |_, _window, cx| {
-                        let _ = this.update(cx, |root, cx| {
-                            if !root.agent_roots_dialog_is_current(generation) {
-                                return;
-                            }
-                            root.tasks.complete(task);
-                            root.finish_agent_roots_commit(result, cx);
-                        });
-                    });
-                })
+                    }
+                    #[cfg(not(all(test, feature = "gpui-test-support")))]
+                    {
+                        crate::agent_root_service::save_agent_roots_preserving(
+                            &roots,
+                            &preserved_raw,
+                        )
+                    }
+                };
+                persisted.map_err(|error| {
+                    log::warn!("Agent 根保存失败: {error}");
+                    AgentRootsCommitError::Save
+                })?;
+                Ok((dirs, roots, validated))
             });
+            cx.spawn(async move |this, cx| {
+                let result = saved.await;
+                let _ = window_handle.update(cx, |_, _window, cx| {
+                    let _ = this.update(cx, |root, cx| {
+                        if !root.agent_roots_dialog_is_current(generation) {
+                            return;
+                        }
+                        root.tasks.complete(task);
+                        root.finish_agent_roots_commit(result, cx);
+                    });
+                });
+            })
+        });
         if registration.is_err()
             && let Some(dialog) = self.agent_roots_dialog.as_mut()
         {

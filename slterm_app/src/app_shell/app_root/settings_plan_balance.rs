@@ -205,7 +205,7 @@ impl AppRoot {
                 cx.notify();
             });
         });
-        if let Err(error) = self.tasks.register(task, CancellationToken::new(), spawned) {
+        if let Err(error) = self.tasks.register_new(task, spawned) {
             log::debug!("套餐凭据状态任务登记跳过: {error:?}");
         }
     }
@@ -249,7 +249,7 @@ impl AppRoot {
         let fetch_override: Option<PlanBalanceFetchHook> = None;
         let clock = runtime.clock.clone();
         let id = TaskId::PlanBalanceFetch(source);
-        let registration = self.tasks.register_with(id, CancellationToken::new(), || {
+        let registration = self.tasks.register_with_new(id, || {
             let fetched = cx.background_spawn(async move {
                 match fetch_override {
                     Some(fetch) => fetch(source),
@@ -484,7 +484,7 @@ impl AppRoot {
                 });
             })
         };
-        let registration = self.tasks.register(task, CancellationToken::new(), future);
+        let registration = self.tasks.register_new(task, future);
         if registration.is_err()
             && let Some(dialog) = self.plan_balance_dialog.as_mut()
         {
@@ -545,7 +545,7 @@ impl AppRoot {
                 });
             })
         };
-        let registration = self.tasks.register(task, CancellationToken::new(), future);
+        let registration = self.tasks.register_new(task, future);
         if registration.is_err()
             && let Some(dialog) = self.plan_balance_dialog.as_mut()
         {
@@ -595,7 +595,7 @@ impl AppRoot {
         let task = cx.spawn(async move |_, _| {
             std::future::pending::<()>().await;
         });
-        if let Err(error) = self.tasks.register(id, CancellationToken::new(), task) {
+        if let Err(error) = self.tasks.register_new(id, task) {
             log::debug!("测试在途查询任务未登记: {error:?}");
         }
     }

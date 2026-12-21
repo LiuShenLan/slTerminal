@@ -14,7 +14,7 @@ use slterm_settings::json::Value;
 use super::AppRoot;
 use super::commands::AppRootError;
 use super::focus_manager::FocusRegistration;
-use super::task_service::{CancellationToken, TaskId};
+use super::task_service::TaskId;
 use crate::i18n::{Message, UiLanguage};
 
 /// 导入文件上限：与设置文件单份持久上限一致。
@@ -84,7 +84,7 @@ impl AppRoot {
                 });
             })
         };
-        let registration = self.tasks.register(task, CancellationToken::new(), future);
+        let registration = self.tasks.register_new(task, future);
         if registration.is_err() {
             log::debug!("设置导入任务未登记");
         }
@@ -256,7 +256,7 @@ impl AppRoot {
                 });
             })
         };
-        let registration = self.tasks.register(task, CancellationToken::new(), future);
+        let registration = self.tasks.register_new(task, future);
         if registration.is_err() {
             log::warn!("设置导入写盘任务未登记");
             // 注册失败时运行值与磁盘均未改变：恢复预览面并显式提示。

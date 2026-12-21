@@ -10,7 +10,7 @@ use slterm_workspace::{
 use super::commands::AppRootError;
 use super::project_view::ProjectView;
 use super::side_view::workspace_view_state_registry;
-use super::task_service::{CancellationToken, TaskId};
+use super::task_service::TaskId;
 use super::terminal_close::{PtyStopObservation, close_fingerprint, same_close_fact};
 use super::{AppRoot, SideViewId};
 use crate::persistence::close::{
@@ -318,24 +318,22 @@ impl AppRoot {
             .map(|request| (request.document_id(), request.save_generation()))
             .collect::<Vec<_>>();
         let executor = cx.background_executor().clone();
-        let registration = self
-            .tasks
-            .register_with(task_id, CancellationToken::new(), move || {
-                let save = executor.spawn(async move {
-                    let writes = crate::app_shell::document_close::execute_document_save_writes(
-                        prepared.requests,
-                        &grants,
-                        crate::app_shell::authorization::current_generation(),
-                    );
-                    (prepared.failures, writes)
-                });
-                cx.spawn(async move |this, cx| {
-                    let (failures, writes) = save.await;
-                    let _ = this.update(cx, |root, cx| {
-                        root.finish_project_save(id, attempt, failures, writes, cx);
-                    });
-                })
+        let registration = self.tasks.register_with_new(task_id, move || {
+            let save = executor.spawn(async move {
+                let writes = crate::app_shell::document_close::execute_document_save_writes(
+                    prepared.requests,
+                    &grants,
+                    crate::app_shell::authorization::current_generation(),
+                );
+                (prepared.failures, writes)
             });
+            cx.spawn(async move |this, cx| {
+                let (failures, writes) = save.await;
+                let _ = this.update(cx, |root, cx| {
+                    root.finish_project_save(id, attempt, failures, writes, cx);
+                });
+            })
+        });
         if registration.is_err() {
             for (document_id, generation) in pending {
                 let _ = self.documents.fail_save(document_id, generation);
@@ -601,10 +599,9 @@ impl AppRoot {
             }
         };
         let executor = cx.background_executor().clone();
-        let registration = self.tasks.register_with(
-            TaskId::ProjectClose(id),
-            CancellationToken::new(),
-            move || {
+        let registration = self
+            .tasks
+            .register_with_new(TaskId::ProjectClose(id), move || {
                 let commit = executor.spawn(async move { response.recv() });
                 cx.spawn(async move |this, cx| {
                     let result = commit.await;
@@ -622,8 +619,7 @@ impl AppRoot {
                         });
                     }
                 })
-            },
-        );
+            });
         if registration.is_err() {
             self.fail_project_close_outcome_unknown(id, attempt);
         }
@@ -849,10 +845,9 @@ impl AppRoot {
         let project = close.project.clone();
         let registry = std::rc::Rc::clone(&self.terminals);
         let executor = cx.background_executor().clone();
-        let registration = self.tasks.register_with(
-            TaskId::ProjectClose(id),
-            CancellationToken::new(),
-            move || {
+        let registration = self
+            .tasks
+            .register_with_new(TaskId::ProjectClose(id), move || {
                 let terminal_ids = project.update(cx, |project, _| {
                     project
                         .panels
@@ -884,8 +879,7 @@ impl AppRoot {
                         root.finish_project_stop(id, attempt, observation, cx);
                     });
                 })
-            },
-        );
+            });
         if registration.is_err() {
             // 重复停止调度保留原任务与原回执，不消费另一份会话。
             log::debug!("project stop already scheduled");
@@ -954,10 +948,9 @@ impl AppRoot {
             }
         };
         let executor = cx.background_executor().clone();
-        let registration = self.tasks.register_with(
-            TaskId::ProjectClose(id),
-            CancellationToken::new(),
-            move || {
+        let registration = self
+            .tasks
+            .register_with_new(TaskId::ProjectClose(id), move || {
                 let advance = executor.spawn(async move { response.recv() });
                 cx.spawn(async move |this, cx| {
                     let result = advance.await;
@@ -965,8 +958,7 @@ impl AppRoot {
                         root.finish_project_advance(id, attempt, next, result, cx);
                     });
                 })
-            },
-        );
+            });
         if registration.is_err() {
             self.fail_project_close_outcome_unknown(id, attempt);
         }
@@ -1059,10 +1051,9 @@ impl AppRoot {
             }
         };
         let executor = cx.background_executor().clone();
-        let registration = self.tasks.register_with(
-            TaskId::ProjectClose(id),
-            CancellationToken::new(),
-            move || {
+        let registration = self
+            .tasks
+            .register_with_new(TaskId::ProjectClose(id), move || {
                 let cleanup = executor.spawn(async move { response.recv() });
                 cx.spawn(async move |this, cx| {
                     let result = cleanup.await;
@@ -1070,8 +1061,7 @@ impl AppRoot {
                         root.finish_project_cleanup(id, attempt, result, cx);
                     });
                 })
-            },
-        );
+            });
         if registration.is_err() {
             self.fail_project_close_outcome_unknown(id, attempt);
         }

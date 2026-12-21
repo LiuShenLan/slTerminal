@@ -549,7 +549,7 @@ impl AppRoot {
                 cx.notify();
             });
         });
-        if let Err(error) = self.tasks.register(task, CancellationToken::new(), spawned) {
+        if let Err(error) = self.tasks.register_new(task, spawned) {
             log::debug!("Agent hook 别名缓存任务登记跳过: {error:?}");
         }
     }
@@ -1132,45 +1132,41 @@ impl AppRoot {
         #[cfg(all(test, feature = "gpui-test-support"))]
         let load_override = self.agent_files_load_for_test.clone();
         self.tasks
-            .register_with(
-                TaskId::AgentFilesConfigLoad,
-                CancellationToken::new(),
-                move || {
-                    let loading = executor.spawn(async move {
-                        #[cfg(all(test, feature = "gpui-test-support"))]
-                        if let Some(load) = load_override {
-                            return load();
+            .register_with_new(TaskId::AgentFilesConfigLoad, move || {
+                let loading = executor.spawn(async move {
+                    #[cfg(all(test, feature = "gpui-test-support"))]
+                    if let Some(load) = load_override {
+                        return load();
+                    }
+                    load_agent_files_config()
+                });
+                cx.spawn(async move |this, cx| {
+                    let result = loading.await;
+                    let _ = this.update(cx, |root, cx| {
+                        root.tasks.complete(TaskId::AgentFilesConfigLoad);
+                        // 注入或更早完成的配置优先，迟到回投不得覆盖。
+                        if root.agent_files_config_loaded {
+                            return;
                         }
-                        load_agent_files_config()
+                        match result {
+                            Ok(config) => {
+                                apply_agent_file_aliases(&config);
+                                root.agent_files_config = config;
+                                root.agent_files_config_error = None;
+                                root.agent_files_config_loaded = true;
+                                root.sync_agent_files_roots_after_load(cx);
+                                root.flush_pending_agent_root_runtime_cleanup(cx);
+                            }
+                            Err(error) => {
+                                // 读取失败不得把默认快照标记为已加载，避免写回覆盖原段。
+                                root.agent_files_config_loaded = false;
+                                root.agent_files_config_error = Some(error);
+                            }
+                        }
+                        cx.notify();
                     });
-                    cx.spawn(async move |this, cx| {
-                        let result = loading.await;
-                        let _ = this.update(cx, |root, cx| {
-                            root.tasks.complete(TaskId::AgentFilesConfigLoad);
-                            // 注入或更早完成的配置优先，迟到回投不得覆盖。
-                            if root.agent_files_config_loaded {
-                                return;
-                            }
-                            match result {
-                                Ok(config) => {
-                                    apply_agent_file_aliases(&config);
-                                    root.agent_files_config = config;
-                                    root.agent_files_config_error = None;
-                                    root.agent_files_config_loaded = true;
-                                    root.sync_agent_files_roots_after_load(cx);
-                                    root.flush_pending_agent_root_runtime_cleanup(cx);
-                                }
-                                Err(error) => {
-                                    // 读取失败不得把默认快照标记为已加载，避免写回覆盖原段。
-                                    root.agent_files_config_loaded = false;
-                                    root.agent_files_config_error = Some(error);
-                                }
-                            }
-                            cx.notify();
-                        });
-                    })
-                },
-            )
+                })
+            })
             .expect("AgentFilesConfigLoad 单任务登记必须唯一");
     }
 
@@ -1269,10 +1265,7 @@ impl AppRoot {
                 root.finish_agent_files_config_commit(result, cx);
             });
         });
-        if let Err(error) =
-            self.tasks
-                .register(TaskId::AgentFilesConfigSave, CancellationToken::new(), task)
-        {
+        if let Err(error) = self.tasks.register_new(TaskId::AgentFilesConfigSave, task) {
             self.agent_files_config_saving = false;
             log::warn!("Agent 配置保存任务注册失败: {error:?}");
             return false;

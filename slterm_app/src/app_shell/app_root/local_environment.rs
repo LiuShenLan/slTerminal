@@ -6,7 +6,7 @@
 use gpui::Context;
 
 use super::AppRoot;
-use super::task_service::{CancellationToken, TaskId};
+use super::task_service::TaskId;
 
 impl AppRoot {
     /// 1 Hz 节拍：上一轮刷新仍在途时不重复启动。
@@ -15,22 +15,21 @@ impl AppRoot {
             return;
         }
         let executor = cx.background_executor().clone();
-        let registration = self.tasks.register_with(
-            TaskId::LocalEnvironmentRefresh,
-            CancellationToken::new(),
-            move || {
-                let snapshot = executor
-                    .spawn(async move { crate::platform::local_environment::read_for_refresh() });
-                cx.spawn(async move |this, cx| {
-                    let snapshot = snapshot.await;
-                    cx.update(|cx| {
-                        let _ = this.update(cx, |root, _| {
-                            root.finish_local_environment_refresh(snapshot);
-                        });
+        let registration =
+            self.tasks
+                .register_with_new(TaskId::LocalEnvironmentRefresh, move || {
+                    let snapshot = executor.spawn(async move {
+                        crate::platform::local_environment::read_for_refresh()
                     });
-                })
-            },
-        );
+                    cx.spawn(async move |this, cx| {
+                        let snapshot = snapshot.await;
+                        cx.update(|cx| {
+                            let _ = this.update(cx, |root, _| {
+                                root.finish_local_environment_refresh(snapshot);
+                            });
+                        });
+                    })
+                });
         if registration.is_err() {
             log::debug!("终端环境快照刷新任务未登记");
         }

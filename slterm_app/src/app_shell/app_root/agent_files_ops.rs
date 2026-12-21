@@ -20,7 +20,7 @@ use slterm_workspace::{NewTerminalSpec, PanelGroupId, SideViewId, TerminalId};
 
 use super::AppRoot;
 use super::agent_files::{AgentDeleteTarget, AgentFilesDeleteConfirm, AgentFilesIntent};
-use super::task_service::{CancellationToken, TaskId};
+use super::task_service::TaskId;
 use crate::app_shell::paste_service::{PasteConflictDecision, PasteService, PreparedPaste};
 use crate::i18n::Message;
 
@@ -216,10 +216,7 @@ impl AppRoot {
                 root.notify_agent_files(notice, refresh, cx);
             });
         });
-        if let Err(error) =
-            self.tasks
-                .register(TaskId::AgentFilesOperation, CancellationToken::new(), task)
-        {
+        if let Err(error) = self.tasks.register_new(TaskId::AgentFilesOperation, task) {
             log::warn!("Agent 文件操作任务注册失败: {error:?}");
         }
     }
@@ -282,10 +279,7 @@ impl AppRoot {
                 root.notify_agent_files(notice, refresh, cx);
             });
         });
-        if let Err(error) =
-            self.tasks
-                .register(TaskId::AgentFilesOperation, CancellationToken::new(), task)
-        {
+        if let Err(error) = self.tasks.register_new(TaskId::AgentFilesOperation, task) {
             log::warn!("Agent 文件操作任务注册失败: {error:?}");
         }
     }
@@ -383,10 +377,7 @@ impl AppRoot {
                 root.notify_agent_files(notice, refresh, cx);
             });
         });
-        if let Err(error) =
-            self.tasks
-                .register(TaskId::AgentFilesOperation, CancellationToken::new(), task)
-        {
+        if let Err(error) = self.tasks.register_new(TaskId::AgentFilesOperation, task) {
             log::warn!("Agent 文件操作任务注册失败: {error:?}");
         }
     }
@@ -473,11 +464,10 @@ impl AppRoot {
                 }
             });
         });
-        if let Err(error) = self.tasks.register(
-            TaskId::AgentFilesPastePrepare,
-            CancellationToken::new(),
-            task,
-        ) {
+        if let Err(error) = self
+            .tasks
+            .register_new(TaskId::AgentFilesPastePrepare, task)
+        {
             log::warn!("Agent 粘贴预检任务注册失败: {error:?}");
         }
     }
@@ -621,11 +611,10 @@ impl AppRoot {
                 root.notify_agent_files(notice, refresh, cx);
             });
         });
-        if let Err(error) = self.tasks.register(
-            TaskId::AgentFilesPasteExecute,
-            CancellationToken::new(),
-            task,
-        ) {
+        if let Err(error) = self
+            .tasks
+            .register_new(TaskId::AgentFilesPasteExecute, task)
+        {
             log::warn!("Agent 粘贴执行任务注册失败: {error:?}");
         }
     }
@@ -683,48 +672,45 @@ impl AppRoot {
         let resolver = Arc::clone(&self.path_resolver);
         let window_handle = window.window_handle();
         let verify_cwd = cwd.clone();
-        let registration = self.tasks.register_with(
-            TaskId::AgentFilesTerminalCwd,
-            CancellationToken::new(),
-            move || {
-                let verifying = cx.background_executor().spawn(async move {
-                    let resolved = resolver.resolve(&verify_cwd).map_err(|_| ())?;
-                    let request = PathRequest {
-                        operation: PathOperation::TerminalCwd,
-                        lexical_path: verify_cwd.as_path().to_path_buf(),
-                        root_hints: Vec::new(),
-                        session_grant: None,
-                        expected_authorization_generation: generation,
-                    };
-                    PathPolicy::authorize(
-                        &request,
-                        &resolved,
-                        &grants,
-                        crate::app_shell::authorization::current_generation(),
-                    )
-                    .map_err(|_| ())?;
-                    Ok::<CanonicalPath, ()>(resolved.canonical_path().clone())
-                });
-                cx.spawn(async move |this, cx| {
-                    let result = verifying.await;
-                    let _ = window_handle.update(cx, |_, window, cx| {
-                        let _ = this.update(cx, |root, cx| {
-                            root.tasks.complete(TaskId::AgentFilesTerminalCwd);
-                            match result {
-                                Ok(real) => {
-                                    root.finish_agent_files_terminal(grant_root, real, window, cx)
-                                }
-                                Err(()) => root.notify_agent_files(
-                                    Some(Message::SidebarAgentMenuTerminalDenied),
-                                    Vec::new(),
-                                    cx,
-                                ),
-                            }
-                        });
+        let registration =
+            self.tasks
+                .register_with_new(TaskId::AgentFilesTerminalCwd, move || {
+                    let verifying = cx.background_executor().spawn(async move {
+                        let resolved = resolver.resolve(&verify_cwd).map_err(|_| ())?;
+                        let request = PathRequest {
+                            operation: PathOperation::TerminalCwd,
+                            lexical_path: verify_cwd.as_path().to_path_buf(),
+                            root_hints: Vec::new(),
+                            session_grant: None,
+                            expected_authorization_generation: generation,
+                        };
+                        PathPolicy::authorize(
+                            &request,
+                            &resolved,
+                            &grants,
+                            crate::app_shell::authorization::current_generation(),
+                        )
+                        .map_err(|_| ())?;
+                        Ok::<CanonicalPath, ()>(resolved.canonical_path().clone())
                     });
-                })
-            },
-        );
+                    cx.spawn(async move |this, cx| {
+                        let result = verifying.await;
+                        let _ = window_handle.update(cx, |_, window, cx| {
+                            let _ = this.update(cx, |root, cx| {
+                                root.tasks.complete(TaskId::AgentFilesTerminalCwd);
+                                match result {
+                                    Ok(real) => root
+                                        .finish_agent_files_terminal(grant_root, real, window, cx),
+                                    Err(()) => root.notify_agent_files(
+                                        Some(Message::SidebarAgentMenuTerminalDenied),
+                                        Vec::new(),
+                                        cx,
+                                    ),
+                                }
+                            });
+                        });
+                    })
+                });
         if let Err(error) = registration {
             log::warn!("Agent 终端 cwd 任务注册失败: {error:?}");
         }

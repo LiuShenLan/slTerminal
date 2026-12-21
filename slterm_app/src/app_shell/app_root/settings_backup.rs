@@ -16,7 +16,7 @@ use gpui_component::input::{Input, InputState};
 use super::AppRoot;
 use super::commands::AppRootError;
 use super::focus_manager::FocusRegistration;
-use super::task_service::{CancellationToken, TaskId};
+use super::task_service::TaskId;
 use crate::encrypted_backup::workspace::{
     WorkspaceCapture, WorkspaceGeometryBackup, WorkspaceViewStateBackup, capture_workspace,
 };
@@ -198,7 +198,7 @@ impl AppRoot {
                 });
             })
         };
-        let registration = self.tasks.register(task, CancellationToken::new(), future);
+        let registration = self.tasks.register_new(task, future);
         if registration.is_err()
             && let Some(dialog) = self.backup_dialog.as_mut()
         {
@@ -275,7 +275,7 @@ impl AppRoot {
                 });
             })
         };
-        let registration = self.tasks.register(task, CancellationToken::new(), future);
+        let registration = self.tasks.register_new(task, future);
         if registration.is_err() {
             log::debug!("撤回任务未登记");
             if let Some(dialog) = self.backup_dialog.as_mut() {
@@ -477,7 +477,7 @@ impl AppRoot {
                 });
             })
         };
-        let registration = self.tasks.register(task, CancellationToken::new(), future);
+        let registration = self.tasks.register_new(task, future);
         if registration.is_err() {
             log::debug!("加密备份导出任务未登记");
             if let Some(dialog) = self.backup_dialog.as_mut() {
@@ -578,7 +578,7 @@ impl AppRoot {
                 });
             })
         };
-        let registration = self.tasks.register(task, CancellationToken::new(), future);
+        let registration = self.tasks.register_new(task, future);
         if registration.is_err() {
             log::debug!("备份恢复选择任务未登记");
             if let Some(dialog) = self.backup_dialog.as_mut() {
@@ -666,7 +666,7 @@ impl AppRoot {
                 });
             })
         };
-        let registration = self.tasks.register(task, CancellationToken::new(), future);
+        let registration = self.tasks.register_new(task, future);
         if registration.is_err() {
             log::debug!("备份恢复解密任务未登记");
             if let Some(dialog) = self.backup_dialog.as_mut() {
@@ -816,7 +816,7 @@ impl AppRoot {
                 });
             })
         };
-        let registration = self.tasks.register(task, CancellationToken::new(), future);
+        let registration = self.tasks.register_new(task, future);
         if registration.is_err() {
             log::debug!("备份恢复登记任务未登记");
             if let Some(dialog) = self.backup_dialog.as_mut() {
@@ -880,7 +880,7 @@ impl AppRoot {
                 });
             })
         };
-        let registration = self.tasks.register(task, CancellationToken::new(), future);
+        let registration = self.tasks.register_new(task, future);
         if registration.is_err() {
             log::debug!("撤销暂存恢复任务未登记");
             if let Some(dialog) = self.backup_dialog.as_mut() {

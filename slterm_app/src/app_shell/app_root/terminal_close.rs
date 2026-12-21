@@ -16,7 +16,7 @@ use crate::persistence::close::{
 
 use super::AppRoot;
 use super::commands::AppRootError;
-use super::task_service::{CancellationToken, TaskId};
+use super::task_service::TaskId;
 
 /// 已消费的 PTY 只能在显式重试时复用停止事实，不能再次 join。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -285,17 +285,15 @@ impl AppRoot {
         let window = window.window_handle();
         let executor = cx.background_executor().clone();
         let task_id = TaskId::TerminalClose(id);
-        let registration_result =
-            self.tasks
-                .register_with(task_id, CancellationToken::new(), move || {
-                    let commit = executor.spawn(async move { response.recv() });
-                    cx.spawn(async move |this, cx| {
-                        let result = commit.await;
-                        let _ = this.update(cx, |root, cx| {
-                            root.finish_terminal_commit(id, attempt, result, window, cx);
-                        });
-                    })
+        let registration_result = self.tasks.register_with_new(task_id, move || {
+            let commit = executor.spawn(async move { response.recv() });
+            cx.spawn(async move |this, cx| {
+                let result = commit.await;
+                let _ = this.update(cx, |root, cx| {
+                    root.finish_terminal_commit(id, attempt, result, window, cx);
                 });
+            })
+        });
         if registration_result.is_err() {
             self.fail_terminal_close_outcome_unknown(id, attempt);
         }
@@ -509,23 +507,21 @@ impl AppRoot {
         let registry = std::rc::Rc::clone(&self.terminals);
         let executor = cx.background_executor().clone();
         let task_id = TaskId::TerminalClose(id);
-        let registration = self
-            .tasks
-            .register_with(task_id, CancellationToken::new(), move || {
-                let session = super::commands::take_terminal_worker(&registry, id);
-                let stop = executor.spawn(async move {
-                    match session {
-                        Some(session) => session.shutdown(),
-                        None => Ok(()),
-                    }
-                });
-                cx.spawn(async move |this, cx| {
-                    let result = stop.await;
-                    let _ = this.update(cx, |root, cx| {
-                        root.finish_terminal_stop(id, attempt, result, cx);
-                    });
-                })
+        let registration = self.tasks.register_with_new(task_id, move || {
+            let session = super::commands::take_terminal_worker(&registry, id);
+            let stop = executor.spawn(async move {
+                match session {
+                    Some(session) => session.shutdown(),
+                    None => Ok(()),
+                }
             });
+            cx.spawn(async move |this, cx| {
+                let result = stop.await;
+                let _ = this.update(cx, |root, cx| {
+                    root.finish_terminal_stop(id, attempt, result, cx);
+                });
+            })
+        });
         if registration.is_err() {
             // StopPty 重复调度是幂等操作：保留原 attempt 与任务，等待原回执。
             log::debug!("terminal stop already scheduled");
@@ -608,10 +604,9 @@ impl AppRoot {
             }
         };
         let executor = cx.background_executor().clone();
-        let registration = self.tasks.register_with(
-            TaskId::TerminalClose(id),
-            CancellationToken::new(),
-            move || {
+        let registration = self
+            .tasks
+            .register_with_new(TaskId::TerminalClose(id), move || {
                 let advance = executor.spawn(async move { response.recv() });
                 cx.spawn(async move |this, cx| {
                     let result = advance.await;
@@ -619,8 +614,7 @@ impl AppRoot {
                         root.finish_terminal_advance(id, attempt, next, result, cx);
                     });
                 })
-            },
-        );
+            });
         if registration.is_err() {
             self.fail_terminal_close_outcome_unknown(id, attempt);
         }

@@ -26,7 +26,7 @@ use super::command_registry::{
 };
 use super::focus_manager::{FocusError, FocusToken};
 use super::panel_host::{PanelContent, PanelHost};
-use super::task_service::{CancellationToken, TaskId};
+use super::task_service::TaskId;
 use super::{AppRoot, ProjectView};
 
 pub(crate) struct ReconnectLaunch {
@@ -1264,7 +1264,7 @@ impl AppRoot {
             "已退休代次的回收任务不得重复"
         );
         self.tasks
-            .register_with(task_id, CancellationToken::new(), || {
+            .register_with_new(task_id, || {
                 let background = cx.background_executor().spawn(async move {
                     if worker.shutdown().is_err() {
                         log::warn!("终端 worker 回收线程异常终止");

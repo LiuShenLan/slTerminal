@@ -876,7 +876,7 @@ fn agent_files_stale_paste_pending_rejected_after_revocation(cx: &mut TestAppCon
 /// 终端 cwd 校验任务在途时重复请求投递 typed 忙碌提示且不建第二个终端。
 #[gpui::test]
 fn agent_files_terminal_duplicate_request_is_busy_and_visible(cx: &mut TestAppContext) {
-    use crate::app_shell::app_root::task_service::{CancellationToken, TaskId};
+    use crate::app_shell::app_root::task_service::TaskId;
 
     let temp = tempfile::tempdir().unwrap();
     let agent_dir = temp.path().join("terminal-busy");
@@ -894,9 +894,8 @@ fn agent_files_terminal_duplicate_request_is_busy_and_visible(cx: &mut TestAppCo
     let box_path = canonical(agent_dir.join("box"));
     root.update(cx, |root, cx| {
         root.tasks
-            .register(
+            .register_new(
                 TaskId::AgentFilesTerminalCwd,
-                CancellationToken::new(),
                 cx.spawn(async move |_, _| {}),
             )
             .unwrap();

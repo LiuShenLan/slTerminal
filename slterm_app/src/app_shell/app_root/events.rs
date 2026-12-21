@@ -339,23 +339,132 @@ fn closing_handover_failure() -> HandoverFailure {
     HandoverFailure::Closing
 }
 
-/// 面板回调 panic 被边界隔离后的 typed 应用内提示；不含 panic 正文。
-pub(crate) fn notify_panel_callback_failed(cx: &mut App) {
-    let language = cx.global::<crate::app_shell::config::Settings>().language;
+fn language(cx: &App) -> crate::i18n::UiLanguage {
+    cx.global::<crate::app_shell::config::Settings>().language
+}
+
+fn process_alert(cx: &mut App, text: String, severity: crate::notify::AlertSeverity) {
     crate::notify::deliver_process_alert(
-        &crate::notify::Notification::ProcessAlert {
-            text: language
-                .text(crate::i18n::Message::PanelCallbackFailed)
-                .to_owned(),
-            severity: crate::notify::AlertSeverity::Warning,
+        &crate::notify::Notification::ProcessAlert { text, severity },
+        cx,
+    );
+}
+
+fn message_alert(
+    cx: &mut App,
+    message: crate::i18n::Message,
+    severity: crate::notify::AlertSeverity,
+) {
+    let language = language(cx);
+    process_alert(cx, language.text(message).to_owned(), severity);
+}
+
+fn actionable_alert(
+    cx: &mut App,
+    text: String,
+    severity: crate::notify::AlertSeverity,
+    action: crate::notify::NoticeAction,
+) {
+    crate::notify::deliver_process_alert(
+        &crate::notify::Notification::ActionableAlert {
+            text,
+            severity,
+            action,
         },
         cx,
     );
 }
 
+fn message_actionable_alert(
+    cx: &mut App,
+    message: crate::i18n::Message,
+    severity: crate::notify::AlertSeverity,
+    action: crate::notify::NoticeAction,
+) {
+    let language = language(cx);
+    actionable_alert(cx, language.text(message).to_owned(), severity, action);
+}
+
+fn typed_message_alert(
+    cx: &mut App,
+    message: crate::i18n::Message,
+    severity: crate::notify::AlertSeverity,
+    source: crate::taskbar::ProcessErrorSource,
+) {
+    let language = language(cx);
+    crate::notify::deliver_process_alert(
+        &crate::notify::Notification::TypedProcessAlert {
+            text: language.text(message).to_owned(),
+            severity,
+            source,
+        },
+        cx,
+    );
+}
+
+fn startup_alert(cx: &mut App, text: String, severity: crate::notify::AlertSeverity) {
+    crate::notify::deliver_startup_summary(
+        &crate::notify::Notification::ProcessAlert { text, severity },
+        cx,
+    );
+}
+
+fn startup_message_alert(
+    cx: &mut App,
+    message: crate::i18n::Message,
+    severity: crate::notify::AlertSeverity,
+) {
+    let language = language(cx);
+    startup_alert(cx, language.text(message).to_owned(), severity);
+}
+
+fn startup_actionable_alert(
+    cx: &mut App,
+    text: String,
+    severity: crate::notify::AlertSeverity,
+    action: crate::notify::NoticeAction,
+) {
+    crate::notify::deliver_startup_summary(
+        &crate::notify::Notification::ActionableAlert {
+            text,
+            severity,
+            action,
+        },
+        cx,
+    );
+}
+
+fn startup_actionable_message(
+    cx: &mut App,
+    message: crate::i18n::Message,
+    severity: crate::notify::AlertSeverity,
+    action: crate::notify::NoticeAction,
+) {
+    let language = language(cx);
+    startup_actionable_alert(cx, language.text(message).to_owned(), severity, action);
+}
+
+/// 封闭任务栏错误来源的统一点亮/清除入口。
+fn set_process_error_taskbar(source: crate::taskbar::ProcessErrorSource, active: bool) {
+    let signal = if active {
+        crate::taskbar::TaskbarSignal::ProcessErrorRaised(source)
+    } else {
+        crate::taskbar::TaskbarSignal::ProcessErrorCleared(source)
+    };
+    crate::notify::apply_taskbar_signal(signal, crate::windowing::focus::published_hwnd());
+}
+
+/// 面板回调 panic 被边界隔离后的 typed 应用内提示；不含 panic 正文。
+pub(crate) fn notify_panel_callback_failed(cx: &mut App) {
+    message_alert(
+        cx,
+        crate::i18n::Message::PanelCallbackFailed,
+        crate::notify::AlertSeverity::Warning,
+    );
+}
+
 pub(crate) fn notify_markdown_link_failure(failure: MarkdownLinkFailure, cx: &mut App) {
     use crate::i18n::Message;
-    let language = cx.global::<crate::app_shell::config::Settings>().language;
     let message = match failure {
         MarkdownLinkFailure::UnsupportedTarget => Message::NotifyMarkdownLinkUnsupported,
         MarkdownLinkFailure::Unauthorized => Message::NotifyMarkdownLinkUnauthorized,
@@ -363,46 +472,25 @@ pub(crate) fn notify_markdown_link_failure(failure: MarkdownLinkFailure, cx: &mu
         MarkdownLinkFailure::UnreadableTarget => Message::NotifyMarkdownLinkUnreadable,
         MarkdownLinkFailure::SystemOpenFailed => Message::NotifyMarkdownLinkSystemFailed,
     };
-    crate::notify::deliver_process_alert(
-        &crate::notify::Notification::ProcessAlert {
-            text: language.text(message).to_owned(),
-            severity: crate::notify::AlertSeverity::Warning,
-        },
-        cx,
-    );
+    message_alert(cx, message, crate::notify::AlertSeverity::Warning);
 }
 
 /// 新建终端命令失败：入口已有用户操作，必须给出 typed 可见反馈。
 pub(crate) fn notify_new_terminal_failed(cx: &mut App) {
-    let language = cx.global::<crate::app_shell::config::Settings>().language;
-    crate::notify::deliver_process_alert(
-        &crate::notify::Notification::ProcessAlert {
-            text: language
-                .text(crate::i18n::Message::NotifyNewTerminalFailed)
-                .to_owned(),
-            severity: crate::notify::AlertSeverity::Warning,
-        },
+    message_alert(
         cx,
+        crate::i18n::Message::NotifyNewTerminalFailed,
+        crate::notify::AlertSeverity::Warning,
     );
 }
 
 /// 设置页停用失败：卸载待完成事实点亮任务栏错误，按同一来源键清除。
 pub(crate) fn raise_hook_uninstall_taskbar() {
-    crate::notify::apply_taskbar_signal(
-        crate::taskbar::TaskbarSignal::ProcessErrorRaised(
-            crate::taskbar::ProcessErrorSource::HookUninstall,
-        ),
-        crate::windowing::focus::published_hwnd(),
-    );
+    set_process_error_taskbar(crate::taskbar::ProcessErrorSource::HookUninstall, true);
 }
 
 pub(crate) fn clear_hook_uninstall_taskbar() {
-    crate::notify::apply_taskbar_signal(
-        crate::taskbar::TaskbarSignal::ProcessErrorCleared(
-            crate::taskbar::ProcessErrorSource::HookUninstall,
-        ),
-        crate::windowing::focus::published_hwnd(),
-    );
+    set_process_error_taskbar(crate::taskbar::ProcessErrorSource::HookUninstall, false);
 }
 
 /// 退出卸载回执：失败只本次通知并写审计，不阻断退出。
@@ -421,26 +509,19 @@ pub(crate) fn notify_hook_exit_report(report: &crate::ai_hook::HookExitReport, c
         return;
     }
     let language = cx.global::<crate::app_shell::config::Settings>().language;
-    crate::notify::deliver_process_alert(
-        &crate::notify::Notification::ProcessAlert {
-            text: hook_exit_report_text(report, language),
-            severity: crate::notify::AlertSeverity::Warning,
-        },
+    process_alert(
         cx,
+        hook_exit_report_text(report, language),
+        crate::notify::AlertSeverity::Warning,
     );
 }
 
 /// 决定面打开后正文发生变化：旧决定已失配，必须重新选择。
 pub(crate) fn notify_close_decision_stale(cx: &mut App) {
-    let language = cx.global::<crate::app_shell::config::Settings>().language;
-    crate::notify::deliver_process_alert(
-        &crate::notify::Notification::ProcessAlert {
-            text: language
-                .text(crate::i18n::Message::NotifyCloseDecisionStale)
-                .to_owned(),
-            severity: crate::notify::AlertSeverity::Warning,
-        },
+    message_alert(
         cx,
+        crate::i18n::Message::NotifyCloseDecisionStale,
+        crate::notify::AlertSeverity::Warning,
     );
 }
 
@@ -490,29 +571,19 @@ fn hook_exit_report_text(
 
 /// 打开文件前没有活跃项目：命令失败必须可见，不得静默 return。
 pub(crate) fn notify_open_file_no_project(cx: &mut App) {
-    let language = cx.global::<crate::app_shell::config::Settings>().language;
-    crate::notify::deliver_process_alert(
-        &crate::notify::Notification::ProcessAlert {
-            text: language
-                .text(crate::i18n::Message::NotifyOpenFileNoProject)
-                .to_owned(),
-            severity: crate::notify::AlertSeverity::Warning,
-        },
+    message_alert(
         cx,
+        crate::i18n::Message::NotifyOpenFileNoProject,
+        crate::notify::AlertSeverity::Warning,
     );
 }
 
 /// 打开文件准备或真实读取失败：给出封闭可见反馈。
 pub(crate) fn notify_open_file_failed(cx: &mut App) {
-    let language = cx.global::<crate::app_shell::config::Settings>().language;
-    crate::notify::deliver_process_alert(
-        &crate::notify::Notification::ProcessAlert {
-            text: language
-                .text(crate::i18n::Message::NotifyOpenFileFailed)
-                .to_owned(),
-            severity: crate::notify::AlertSeverity::Warning,
-        },
+    message_alert(
         cx,
+        crate::i18n::Message::NotifyOpenFileFailed,
+        crate::notify::AlertSeverity::Warning,
     );
 }
 
@@ -530,105 +601,61 @@ pub(crate) fn notify_open_file_failed_with(error: &AppRootError, cx: &mut App) {
         },
         _ => crate::i18n::Message::NotifyOpenFileFailed,
     };
-    let language = cx.global::<crate::app_shell::config::Settings>().language;
-    crate::notify::deliver_process_alert(
-        &crate::notify::Notification::ProcessAlert {
-            text: language.text(message).to_owned(),
-            severity: crate::notify::AlertSeverity::Warning,
-        },
-        cx,
-    );
+    message_alert(cx, message, crate::notify::AlertSeverity::Warning);
 }
 
 /// 重开撤销快照时真实读盘失败：保留撤销状态并给出 typed 可见反馈。
 pub(crate) fn notify_document_reauthorization_failed(cx: &mut App) {
-    let language = cx.global::<crate::app_shell::config::Settings>().language;
-    crate::notify::deliver_process_alert(
-        &crate::notify::Notification::ProcessAlert {
-            text: language
-                .text(crate::i18n::Message::EditorReauthorizationFailed)
-                .to_owned(),
-            severity: crate::notify::AlertSeverity::Warning,
-        },
+    message_alert(
         cx,
+        crate::i18n::Message::EditorReauthorizationFailed,
+        crate::notify::AlertSeverity::Warning,
     );
 }
 
 /// Commit 行无法打开 Diff：保留行并给出可重试的可见错误。
 pub(crate) fn notify_commit_diff_unavailable(cx: &mut App) {
-    let language = cx.global::<crate::app_shell::config::Settings>().language;
-    crate::notify::deliver_process_alert(
-        &crate::notify::Notification::ProcessAlert {
-            text: language
-                .text(crate::i18n::Message::CommitDiffUnavailable)
-                .to_owned(),
-            severity: crate::notify::AlertSeverity::Error,
-        },
+    message_alert(
         cx,
+        crate::i18n::Message::CommitDiffUnavailable,
+        crate::notify::AlertSeverity::Error,
     );
 }
 
 pub(crate) fn notify_workspace_write_failed(cx: &mut App) {
-    let language = cx.global::<crate::app_shell::config::Settings>().language;
-    crate::notify::deliver_process_alert(
-        &crate::notify::Notification::ProcessAlert {
-            text: language
-                .text(crate::i18n::Message::NotifyWorkspaceWriteFailed)
-                .to_owned(),
-            severity: crate::notify::AlertSeverity::Error,
-        },
+    message_alert(
         cx,
+        crate::i18n::Message::NotifyWorkspaceWriteFailed,
+        crate::notify::AlertSeverity::Error,
     );
 }
 
 pub(crate) fn notify_settings_write_failed(cx: &mut App) {
-    let language = cx.global::<crate::app_shell::config::Settings>().language;
-    crate::notify::deliver_process_alert(
-        &crate::notify::Notification::ProcessAlert {
-            text: language
-                .text(crate::i18n::Message::NotifySettingsWriteFailed)
-                .to_owned(),
-            severity: crate::notify::AlertSeverity::Error,
-        },
+    message_alert(
         cx,
+        crate::i18n::Message::NotifySettingsWriteFailed,
+        crate::notify::AlertSeverity::Error,
     );
 }
 
 pub(crate) fn notify_document_snapshot_write_failed(cx: &mut App) {
-    let language = cx.global::<crate::app_shell::config::Settings>().language;
-    crate::notify::deliver_process_alert(
-        &crate::notify::Notification::ProcessAlert {
-            text: language
-                .text(crate::i18n::Message::NotifyDocumentSnapshotFailed)
-                .to_owned(),
-            severity: crate::notify::AlertSeverity::Error,
-        },
+    message_alert(
         cx,
+        crate::i18n::Message::NotifyDocumentSnapshotFailed,
+        crate::notify::AlertSeverity::Error,
     );
 }
 
 pub(crate) fn notify_settings_imported(cx: &mut App) {
-    let language = cx.global::<crate::app_shell::config::Settings>().language;
-    crate::notify::deliver_process_alert(
-        &crate::notify::Notification::ProcessAlert {
-            text: language
-                .text(crate::i18n::Message::NotifySettingsImported)
-                .to_owned(),
-            severity: crate::notify::AlertSeverity::Info,
-        },
+    message_alert(
         cx,
+        crate::i18n::Message::NotifySettingsImported,
+        crate::notify::AlertSeverity::Info,
     );
 }
 
 fn notify_settings_transfer_alert(message: crate::i18n::Message, cx: &mut App) {
-    let language = cx.global::<crate::app_shell::config::Settings>().language;
-    crate::notify::deliver_process_alert(
-        &crate::notify::Notification::ProcessAlert {
-            text: language.text(message).to_owned(),
-            severity: crate::notify::AlertSeverity::Error,
-        },
-        cx,
-    );
+    message_alert(cx, message, crate::notify::AlertSeverity::Error);
 }
 
 /// 设置导入/导出的 I/O 失败分类；导入额外区分信封无效。
@@ -675,15 +702,10 @@ fn settings_transfer_failure_message(
 
 /// 文件操作重入被拒绝：明确告知，不静默丢弃请求。
 pub(crate) fn notify_file_operation_busy(cx: &mut App) {
-    let language = cx.global::<crate::app_shell::config::Settings>().language;
-    crate::notify::deliver_process_alert(
-        &crate::notify::Notification::ProcessAlert {
-            text: language
-                .text(crate::i18n::Message::SidebarFileOperationBusy)
-                .to_owned(),
-            severity: crate::notify::AlertSeverity::Info,
-        },
+    message_alert(
         cx,
+        crate::i18n::Message::SidebarFileOperationBusy,
+        crate::notify::AlertSeverity::Info,
     );
 }
 
@@ -693,41 +715,24 @@ pub(crate) fn notify_action_unavailable(reason: crate::i18n::Message, cx: &mut A
         notify_file_operation_busy(cx);
         return;
     }
-    let language = cx.global::<crate::app_shell::config::Settings>().language;
-    crate::notify::deliver_process_alert(
-        &crate::notify::Notification::ProcessAlert {
-            text: language.text(reason).to_owned(),
-            severity: crate::notify::AlertSeverity::Warning,
-        },
-        cx,
-    );
+    message_alert(cx, reason, crate::notify::AlertSeverity::Warning);
 }
 
 /// Commit 破坏性写执行失败：经 typed 应用内通知反馈，不只写日志。
 pub(crate) fn notify_commit_action_failed(cx: &mut App) {
-    let language = cx.global::<crate::app_shell::config::Settings>().language;
-    crate::notify::deliver_process_alert(
-        &crate::notify::Notification::ProcessAlert {
-            text: language
-                .text(crate::i18n::Message::CommitActionFailed)
-                .to_owned(),
-            severity: crate::notify::AlertSeverity::Error,
-        },
+    message_alert(
         cx,
+        crate::i18n::Message::CommitActionFailed,
+        crate::notify::AlertSeverity::Error,
     );
 }
 
 /// 导入文件没有任何可应用字段：明确告知，不静默返回。
 pub(crate) fn notify_settings_no_changes(cx: &mut App) {
-    let language = cx.global::<crate::app_shell::config::Settings>().language;
-    crate::notify::deliver_process_alert(
-        &crate::notify::Notification::ProcessAlert {
-            text: language
-                .text(crate::i18n::Message::NotifySettingsNoChanges)
-                .to_owned(),
-            severity: crate::notify::AlertSeverity::Info,
-        },
+    message_alert(
         cx,
+        crate::i18n::Message::NotifySettingsNoChanges,
+        crate::notify::AlertSeverity::Info,
     );
 }
 
@@ -740,15 +745,10 @@ pub(crate) fn notify_settings_import_failed_with(error: &std::io::Error, cx: &mu
 }
 
 pub(crate) fn notify_settings_exported(cx: &mut App) {
-    let language = cx.global::<crate::app_shell::config::Settings>().language;
-    crate::notify::deliver_process_alert(
-        &crate::notify::Notification::ProcessAlert {
-            text: language
-                .text(crate::i18n::Message::NotifySettingsExported)
-                .to_owned(),
-            severity: crate::notify::AlertSeverity::Info,
-        },
+    message_alert(
         cx,
+        crate::i18n::Message::NotifySettingsExported,
+        crate::notify::AlertSeverity::Info,
     );
 }
 
@@ -757,35 +757,24 @@ pub(crate) fn notify_settings_export_failed_with(error: &std::io::Error, cx: &mu
 }
 
 pub(crate) fn notify_update_up_to_date(cx: &mut App) {
-    let language = cx.global::<crate::app_shell::config::Settings>().language;
-    crate::notify::deliver_process_alert(
-        &crate::notify::Notification::ProcessAlert {
-            text: language
-                .text(crate::i18n::Message::UpdateUpToDate)
-                .to_owned(),
-            severity: crate::notify::AlertSeverity::Info,
-        },
+    message_alert(
         cx,
+        crate::i18n::Message::UpdateUpToDate,
+        crate::notify::AlertSeverity::Info,
     );
 }
 
 /// 手动检查失败只给封闭文案：底层错误不进通知。
 pub(crate) fn notify_update_check_failed(cx: &mut App) {
-    let language = cx.global::<crate::app_shell::config::Settings>().language;
-    crate::notify::deliver_process_alert(
-        &crate::notify::Notification::ProcessAlert {
-            text: language
-                .text(crate::i18n::Message::UpdateCheckFailed)
-                .to_owned(),
-            severity: crate::notify::AlertSeverity::Error,
-        },
+    message_alert(
         cx,
+        crate::i18n::Message::UpdateCheckFailed,
+        crate::notify::AlertSeverity::Error,
     );
 }
 
 /// 下载结算（提示面已关闭）：完成给出安装入口，失败给出重试入口。
 pub(crate) fn notify_update_download_settled(ready: bool, cx: &mut App) {
-    let language = cx.global::<crate::app_shell::config::Settings>().language;
     let (message, severity) = if ready {
         (
             crate::i18n::Message::NotifyUpdateDownloaded,
@@ -797,92 +786,60 @@ pub(crate) fn notify_update_download_settled(ready: bool, cx: &mut App) {
             crate::notify::AlertSeverity::Warning,
         )
     };
-    crate::notify::deliver_process_alert(
-        &crate::notify::Notification::ActionableAlert {
-            text: language.text(message).to_owned(),
-            severity,
-            action: crate::notify::NoticeAction::ReopenUpdatePrompt,
-        },
+    message_actionable_alert(
         cx,
+        message,
+        severity,
+        crate::notify::NoticeAction::ReopenUpdatePrompt,
     );
 }
 
 pub(crate) fn notify_diagnostics_copied(cx: &mut App) {
-    let language = cx.global::<crate::app_shell::config::Settings>().language;
-    crate::notify::deliver_process_alert(
-        &crate::notify::Notification::ProcessAlert {
-            text: language
-                .text(crate::i18n::Message::DiagnosticsCopied)
-                .to_owned(),
-            severity: crate::notify::AlertSeverity::Info,
-        },
+    message_alert(
         cx,
+        crate::i18n::Message::DiagnosticsCopied,
+        crate::notify::AlertSeverity::Info,
     );
 }
 
 pub(crate) fn notify_diagnostics_exported(cx: &mut App) {
-    let language = cx.global::<crate::app_shell::config::Settings>().language;
-    crate::notify::deliver_process_alert(
-        &crate::notify::Notification::ProcessAlert {
-            text: language
-                .text(crate::i18n::Message::DiagnosticsExported)
-                .to_owned(),
-            severity: crate::notify::AlertSeverity::Info,
-        },
+    message_alert(
         cx,
+        crate::i18n::Message::DiagnosticsExported,
+        crate::notify::AlertSeverity::Info,
     );
 }
 
 pub(crate) fn notify_backup_exported(cx: &mut App) {
-    let language = cx.global::<crate::app_shell::config::Settings>().language;
-    crate::notify::deliver_process_alert(
-        &crate::notify::Notification::ProcessAlert {
-            text: language
-                .text(crate::i18n::Message::BackupExported)
-                .to_owned(),
-            severity: crate::notify::AlertSeverity::Info,
-        },
+    message_alert(
         cx,
+        crate::i18n::Message::BackupExported,
+        crate::notify::AlertSeverity::Info,
     );
 }
 
 /// 历史删除失败：与项目重定位是不同动作，不得复用其文案。
 pub(crate) fn notify_nav_history_delete_failed(cx: &mut App) {
-    let language = cx.global::<crate::app_shell::config::Settings>().language;
-    crate::notify::deliver_process_alert(
-        &crate::notify::Notification::ProcessAlert {
-            text: language
-                .text(crate::i18n::Message::NavHistoryDeleteFailed)
-                .to_owned(),
-            severity: crate::notify::AlertSeverity::Error,
-        },
+    message_alert(
         cx,
+        crate::i18n::Message::NavHistoryDeleteFailed,
+        crate::notify::AlertSeverity::Error,
     );
 }
 
 pub(crate) fn notify_project_relocation_failed(cx: &mut App) {
-    let language = cx.global::<crate::app_shell::config::Settings>().language;
-    crate::notify::deliver_process_alert(
-        &crate::notify::Notification::ProcessAlert {
-            text: language
-                .text(crate::i18n::Message::NavRelocateFailed)
-                .to_owned(),
-            severity: crate::notify::AlertSeverity::Error,
-        },
+    message_alert(
         cx,
+        crate::i18n::Message::NavRelocateFailed,
+        crate::notify::AlertSeverity::Error,
     );
 }
 
 pub(crate) fn notify_terminal_cwd_fallback(cx: &mut App) {
-    let language = cx.global::<crate::app_shell::config::Settings>().language;
-    crate::notify::deliver_process_alert(
-        &crate::notify::Notification::ProcessAlert {
-            text: language
-                .text(crate::i18n::Message::NotifyTerminalCwdFallback)
-                .to_owned(),
-            severity: crate::notify::AlertSeverity::Warning,
-        },
+    message_alert(
         cx,
+        crate::i18n::Message::NotifyTerminalCwdFallback,
+        crate::notify::AlertSeverity::Warning,
     );
 }
 
@@ -895,15 +852,10 @@ fn workspace_repair_text(count: usize, language: crate::i18n::UiLanguage) -> Str
 
 /// 设置文件重置失败：原文件未改动，保留重试入口。
 pub(crate) fn notify_settings_reset_failed(cx: &mut App) {
-    let language = cx.global::<crate::app_shell::config::Settings>().language;
-    crate::notify::deliver_process_alert(
-        &crate::notify::Notification::ProcessAlert {
-            text: language
-                .text(crate::i18n::Message::NotifySettingsResetFailed)
-                .to_owned(),
-            severity: crate::notify::AlertSeverity::Error,
-        },
+    message_alert(
         cx,
+        crate::i18n::Message::NotifySettingsResetFailed,
+        crate::notify::AlertSeverity::Error,
     );
 }
 
@@ -926,13 +878,11 @@ pub(crate) fn notify_settings_degraded(
             language.text(Message::SettingsStatusReadFailed).to_owned()
         }
     };
-    crate::notify::deliver_startup_summary(
-        &crate::notify::Notification::ActionableAlert {
-            text,
-            severity: crate::notify::AlertSeverity::Warning,
-            action: crate::notify::NoticeAction::OpenSettings,
-        },
+    startup_actionable_alert(
         cx,
+        text,
+        crate::notify::AlertSeverity::Warning,
+        crate::notify::NoticeAction::OpenSettings,
     );
 }
 
@@ -943,26 +893,18 @@ pub(crate) fn notify_project_roots_unavailable(count: usize, cx: &mut App) {
         crate::i18n::Message::NotifyProjectRootsUnavailable,
         &[("count", &count.to_string())],
     );
-    crate::notify::deliver_startup_summary(
-        &crate::notify::Notification::ProcessAlert {
-            text,
-            severity: crate::notify::AlertSeverity::Warning,
-        },
-        cx,
-    );
+    startup_alert(cx, text, crate::notify::AlertSeverity::Warning);
 }
 
 /// 启动恢复跳过或修复条目后的聚合提示；不含路径或具体条目。
 pub(crate) fn notify_workspace_repairs(count: usize, cx: &mut App) {
     let language = cx.global::<crate::app_shell::config::Settings>().language;
     let text = workspace_repair_text(count, language);
-    crate::notify::deliver_startup_summary(
-        &crate::notify::Notification::ActionableAlert {
-            text,
-            severity: crate::notify::AlertSeverity::Warning,
-            action: crate::notify::NoticeAction::OpenSettings,
-        },
+    startup_actionable_alert(
         cx,
+        text,
+        crate::notify::AlertSeverity::Warning,
+        crate::notify::NoticeAction::OpenSettings,
     );
 }
 
@@ -1003,14 +945,11 @@ pub(crate) fn notify_close_rejected(reason: super::CloseRejectReason, cx: &mut A
         }
         super::CloseRejectReason::Internal => crate::i18n::Message::NotifyCloseRejectedInternal,
     };
-    let language = cx.global::<crate::app_shell::config::Settings>().language;
-    crate::notify::deliver_process_alert(
-        &crate::notify::Notification::TypedProcessAlert {
-            text: language.text(message).to_owned(),
-            severity: crate::notify::AlertSeverity::Error,
-            source: crate::taskbar::ProcessErrorSource::CloseFailure,
-        },
+    typed_message_alert(
         cx,
+        message,
+        crate::notify::AlertSeverity::Error,
+        crate::taskbar::ProcessErrorSource::CloseFailure,
     );
 }
 
@@ -1021,13 +960,7 @@ pub(crate) fn notify_startup_close_advanced(count: usize, cx: &mut App) {
         crate::i18n::Message::NotifyStartupCloseAdvanced,
         &[("count", &count.to_string())],
     );
-    crate::notify::deliver_startup_summary(
-        &crate::notify::Notification::ProcessAlert {
-            text,
-            severity: crate::notify::AlertSeverity::Info,
-        },
-        cx,
-    );
+    startup_alert(cx, text, crate::notify::AlertSeverity::Info);
 }
 
 /// 仍需用户处理的关闭事实数量；进入设置「未完成操作」的提示。
@@ -1037,13 +970,7 @@ pub(crate) fn notify_startup_close_pending(count: usize, cx: &mut App) {
         crate::i18n::Message::NotifyStartupClosePending,
         &[("count", &count.to_string())],
     );
-    crate::notify::deliver_startup_summary(
-        &crate::notify::Notification::ProcessAlert {
-            text,
-            severity: crate::notify::AlertSeverity::Warning,
-        },
-        cx,
-    );
+    startup_alert(cx, text, crate::notify::AlertSeverity::Warning);
 }
 
 /// 启动期成功按 schema 最小修复的侧栏状态；不携带视图内容。
@@ -1053,13 +980,11 @@ pub(crate) fn notify_side_view_states_repaired(count: usize, cx: &mut App) {
         crate::i18n::Message::NotifySideViewStateRepaired,
         &[("count", &count.to_string())],
     );
-    crate::notify::deliver_startup_summary(
-        &crate::notify::Notification::ActionableAlert {
-            text,
-            severity: crate::notify::AlertSeverity::Info,
-            action: crate::notify::NoticeAction::OpenSettingsAcknowledgeRepairs,
-        },
+    startup_actionable_alert(
         cx,
+        text,
+        crate::notify::AlertSeverity::Info,
+        crate::notify::NoticeAction::OpenSettingsAcknowledgeRepairs,
     );
 }
 
@@ -1070,91 +995,58 @@ pub(crate) fn notify_side_view_states_damaged(count: usize, cx: &mut App) {
         crate::i18n::Message::NotifySideViewStateDamaged,
         &[("count", &count.to_string())],
     );
-    crate::notify::deliver_startup_summary(
-        &crate::notify::Notification::ActionableAlert {
-            text,
-            severity: crate::notify::AlertSeverity::Warning,
-            action: crate::notify::NoticeAction::OpenSettingsAcknowledgeRepairs,
-        },
+    startup_actionable_alert(
         cx,
+        text,
+        crate::notify::AlertSeverity::Warning,
+        crate::notify::NoticeAction::OpenSettingsAcknowledgeRepairs,
     );
 }
 
 /// 关闭失败事实出现：按封闭来源键点亮任务栏错误，不合成 pane。
 pub(crate) fn raise_close_failure_taskbar() {
-    crate::notify::apply_taskbar_signal(
-        crate::taskbar::TaskbarSignal::ProcessErrorRaised(
-            crate::taskbar::ProcessErrorSource::CloseFailure,
-        ),
-        crate::windowing::focus::published_hwnd(),
-    );
+    set_process_error_taskbar(crate::taskbar::ProcessErrorSource::CloseFailure, true);
 }
 
 /// 失败关闭重试成功或用户关闭提示后，只清除该来源的错误态。
 pub(crate) fn clear_close_failure_taskbar() {
-    crate::notify::apply_taskbar_signal(
-        crate::taskbar::TaskbarSignal::ProcessErrorCleared(
-            crate::taskbar::ProcessErrorSource::CloseFailure,
-        ),
-        crate::windowing::focus::published_hwnd(),
-    );
+    set_process_error_taskbar(crate::taskbar::ProcessErrorSource::CloseFailure, false);
 }
 
 /// 强制退出的 Save 决定未能落盘：取消本次强制退出并保留失败事实。
 pub(crate) fn notify_force_exit_save_failed(cx: &mut App) {
-    let language = cx.global::<crate::app_shell::config::Settings>().language;
-    crate::notify::deliver_startup_summary(
-        &crate::notify::Notification::ProcessAlert {
-            text: language
-                .text(crate::i18n::Message::NotifyCloseFailureForceSaveFailed)
-                .to_owned(),
-            severity: crate::notify::AlertSeverity::Error,
-        },
+    startup_message_alert(
         cx,
+        crate::i18n::Message::NotifyCloseFailureForceSaveFailed,
+        crate::notify::AlertSeverity::Error,
     );
 }
 
 /// 损坏侧栏状态经设置区显式重置成功。
 pub(crate) fn notify_side_view_state_reset_succeeded(cx: &mut App) {
-    let language = cx.global::<crate::app_shell::config::Settings>().language;
-    crate::notify::deliver_startup_summary(
-        &crate::notify::Notification::ProcessAlert {
-            text: language
-                .text(crate::i18n::Message::SettingsUnfinishedResetSucceeded)
-                .to_owned(),
-            severity: crate::notify::AlertSeverity::Info,
-        },
+    startup_message_alert(
         cx,
+        crate::i18n::Message::SettingsUnfinishedResetSucceeded,
+        crate::notify::AlertSeverity::Info,
     );
 }
 
 /// 重置写请求失败：保留损坏记录与写屏障，允许用户再次重试。
 pub(crate) fn notify_side_view_state_reset_failed(cx: &mut App) {
-    let language = cx.global::<crate::app_shell::config::Settings>().language;
-    crate::notify::deliver_startup_summary(
-        &crate::notify::Notification::ProcessAlert {
-            text: language
-                .text(crate::i18n::Message::SettingsUnfinishedResetFailed)
-                .to_owned(),
-            severity: crate::notify::AlertSeverity::Error,
-        },
+    startup_message_alert(
         cx,
+        crate::i18n::Message::SettingsUnfinishedResetFailed,
+        crate::notify::AlertSeverity::Error,
     );
 }
 
 /// 旧版侧栏布局按无记录处理：独立类别提示，不计入损坏/修复计数。
 pub(crate) fn notify_sidebar_layout_reset(cx: &mut App) {
-    let language = cx.global::<crate::app_shell::config::Settings>().language;
-    let text = language
-        .text(crate::i18n::Message::NotifySidebarLayoutReset)
-        .to_owned();
-    crate::notify::deliver_startup_summary(
-        &crate::notify::Notification::ActionableAlert {
-            text,
-            severity: crate::notify::AlertSeverity::Info,
-            action: crate::notify::NoticeAction::OpenSettingsAcknowledgeRepairs,
-        },
+    startup_actionable_message(
         cx,
+        crate::i18n::Message::NotifySidebarLayoutReset,
+        crate::notify::AlertSeverity::Info,
+        crate::notify::NoticeAction::OpenSettingsAcknowledgeRepairs,
     );
 }
 
@@ -1193,13 +1085,7 @@ pub(crate) fn notify_agent_history_restore_failed(
 ) {
     let language = cx.global::<crate::app_shell::config::Settings>().language;
     let text = language.text(failure.message()).to_owned();
-    crate::notify::deliver_startup_summary(
-        &crate::notify::Notification::ProcessAlert {
-            text,
-            severity: crate::notify::AlertSeverity::Error,
-        },
-        cx,
-    );
+    startup_alert(cx, text, crate::notify::AlertSeverity::Error);
 }
 
 /// 成功判定为终端已创建且恢复命令已排队；随后立即提示。
@@ -1208,43 +1094,25 @@ pub(crate) fn notify_agent_history_restore_succeeded(cx: &mut App) {
     let text = language
         .text(crate::i18n::Message::NotifyAgentHistoryRestoreSucceeded)
         .to_owned();
-    crate::notify::deliver_startup_summary(
-        &crate::notify::Notification::ProcessAlert {
-            text,
-            severity: crate::notify::AlertSeverity::Info,
-        },
-        cx,
-    );
+    startup_alert(cx, text, crate::notify::AlertSeverity::Info);
 }
 
 /// 旧版 Agent 文件根身份按默认状态重置；独立提示，不与修复计数混淆。
 pub(crate) fn notify_agent_files_state_reset(cx: &mut App) {
-    let language = cx.global::<crate::app_shell::config::Settings>().language;
-    let text = language
-        .text(crate::i18n::Message::NotifyAgentFilesStateReset)
-        .to_owned();
-    crate::notify::deliver_startup_summary(
-        &crate::notify::Notification::ActionableAlert {
-            text,
-            severity: crate::notify::AlertSeverity::Info,
-            action: crate::notify::NoticeAction::OpenSettingsAcknowledgeRepairs,
-        },
+    startup_actionable_message(
         cx,
+        crate::i18n::Message::NotifyAgentFilesStateReset,
+        crate::notify::AlertSeverity::Info,
+        crate::notify::NoticeAction::OpenSettingsAcknowledgeRepairs,
     );
 }
 
 /// 设置页恢复命中当前宿主不可用页时的显式提示。
 pub(crate) fn notify_settings_page_fallback(cx: &mut App) {
-    let language = cx.global::<crate::app_shell::config::Settings>().language;
-    let text = language
-        .text(crate::i18n::Message::NotifySettingsPageFallback)
-        .to_owned();
-    crate::notify::deliver_startup_summary(
-        &crate::notify::Notification::ProcessAlert {
-            text,
-            severity: crate::notify::AlertSeverity::Warning,
-        },
+    startup_message_alert(
         cx,
+        crate::i18n::Message::NotifySettingsPageFallback,
+        crate::notify::AlertSeverity::Warning,
     );
 }
 
@@ -1252,7 +1120,6 @@ pub(crate) fn notify_workspace_recovered(
     notice: crate::persistence::startup::WorkspaceRecoveryNotice,
     cx: &mut App,
 ) {
-    let language = cx.global::<crate::app_shell::config::Settings>().language;
     let message = match notice {
         crate::persistence::startup::WorkspaceRecoveryNotice::RestoredFromBackup => {
             crate::i18n::Message::NotifyWorkspaceRestoredFromBackup
@@ -1261,13 +1128,7 @@ pub(crate) fn notify_workspace_recovered(
             crate::i18n::Message::NotifyWorkspaceIsolated
         }
     };
-    crate::notify::deliver_startup_summary(
-        &crate::notify::Notification::ProcessAlert {
-            text: language.text(message).to_owned(),
-            severity: crate::notify::AlertSeverity::Warning,
-        },
-        cx,
-    );
+    startup_message_alert(cx, message, crate::notify::AlertSeverity::Warning);
 }
 
 fn document_save_error_text(
@@ -1342,13 +1203,7 @@ fn ai_hook_alert_text(
 pub(crate) fn notify_ai_hook_failure(kind: crate::ai_hook::HookFailureKind, cx: &mut App) {
     let language = cx.global::<crate::app_shell::config::Settings>().language;
     let text = ai_hook_alert_text(kind, language);
-    crate::notify::deliver_process_alert(
-        &crate::notify::Notification::ProcessAlert {
-            text,
-            severity: crate::notify::AlertSeverity::Error,
-        },
-        cx,
-    );
+    process_alert(cx, text, crate::notify::AlertSeverity::Error);
 }
 
 pub(crate) fn notify_hooks_draft_close_pending(cx: &mut App) {
@@ -1356,37 +1211,19 @@ pub(crate) fn notify_hooks_draft_close_pending(cx: &mut App) {
     let text = language
         .text(crate::i18n::Message::SettingsAgentsHooksClosePending)
         .to_owned();
-    crate::notify::deliver_process_alert(
-        &crate::notify::Notification::ProcessAlert {
-            text,
-            severity: crate::notify::AlertSeverity::Warning,
-        },
-        cx,
-    );
+    process_alert(cx, text, crate::notify::AlertSeverity::Warning);
 }
 
 pub(crate) fn notify_application_close_decision_required(count: usize, cx: &mut App) {
     let language = cx.global::<crate::app_shell::config::Settings>().language;
     let text = application_close_decision_text(count, language);
-    crate::notify::deliver_process_alert(
-        &crate::notify::Notification::ProcessAlert {
-            text,
-            severity: crate::notify::AlertSeverity::Warning,
-        },
-        cx,
-    );
+    process_alert(cx, text, crate::notify::AlertSeverity::Warning);
 }
 
 pub(crate) fn notify_document_save_error(error: &crate::text_document::SaveError, cx: &mut App) {
     let language = cx.global::<crate::app_shell::config::Settings>().language;
     let text = document_save_error_text(error, language);
-    crate::notify::deliver_process_alert(
-        &crate::notify::Notification::ProcessAlert {
-            text,
-            severity: crate::notify::AlertSeverity::Error,
-        },
-        cx,
-    );
+    process_alert(cx, text, crate::notify::AlertSeverity::Error);
 }
 
 fn document_save_state_text(
@@ -1411,13 +1248,7 @@ pub(crate) fn notify_document_save_state(
 ) {
     let language = cx.global::<crate::app_shell::config::Settings>().language;
     let text = document_save_state_text(error, language);
-    crate::notify::deliver_process_alert(
-        &crate::notify::Notification::ProcessAlert {
-            text,
-            severity: crate::notify::AlertSeverity::Error,
-        },
-        cx,
-    );
+    process_alert(cx, text, crate::notify::AlertSeverity::Error);
 }
 
 #[cfg(test)]

@@ -6,7 +6,7 @@ use gpui::Context;
 use slterm_workspace::RunIntent;
 
 use super::AppRoot;
-use super::task_service::{CancellationToken, TaskId};
+use super::task_service::TaskId;
 use crate::gpui_terminal::PaneId;
 
 impl AppRoot {
@@ -46,10 +46,9 @@ impl AppRoot {
         }
 
         let executor = cx.background_executor().clone();
-        let registration = self.tasks.register_with(
-            TaskId::AgentIdentityScan,
-            CancellationToken::new(),
-            move || {
+        let registration = self
+            .tasks
+            .register_with_new(TaskId::AgentIdentityScan, move || {
                 let samples = executor.spawn(async move {
                     roots
                         .into_iter()
@@ -68,8 +67,7 @@ impl AppRoot {
                         });
                     });
                 })
-            },
-        );
+            });
         if registration.is_err() {
             log::debug!("进程身份扫描任务未登记");
         }

@@ -8,7 +8,7 @@ use slterm_workspace::{
 };
 
 use super::AppRoot;
-use super::task_service::{CancellationToken, TaskId};
+use super::task_service::TaskId;
 use super::terminal_close::{PtyStopObservation, close_fingerprint, same_close_fact};
 use crate::app_shell::FinalShutdownOutcome;
 use crate::app_shell::global_close::{GlobalCloseError, GlobalCloseRequestError};
@@ -675,17 +675,15 @@ impl AppRoot {
             }
         };
         let executor = cx.background_executor().clone();
-        let registration =
-            self.tasks
-                .register_with(TaskId::CloseFlush, CancellationToken::new(), move || {
-                    let commit = executor.spawn(async move { response.recv() });
-                    cx.spawn(async move |this, cx| {
-                        let result = commit.await;
-                        let _ = this.update(cx, |root, cx| {
-                            root.finish_application_commit(attempt, result, cx);
-                        });
-                    })
+        let registration = self.tasks.register_with_new(TaskId::CloseFlush, move || {
+            let commit = executor.spawn(async move { response.recv() });
+            cx.spawn(async move |this, cx| {
+                let result = commit.await;
+                let _ = this.update(cx, |root, cx| {
+                    root.finish_application_commit(attempt, result, cx);
                 });
+            })
+        });
         if registration.is_err() {
             self.fail_application_close_unknown(attempt);
         }
@@ -908,24 +906,22 @@ impl AppRoot {
             .map(|request| (request.document_id(), request.save_generation()))
             .collect::<Vec<_>>();
         let executor = cx.background_executor().clone();
-        let registration =
-            self.tasks
-                .register_with(TaskId::CloseFlush, CancellationToken::new(), move || {
-                    let save = executor.spawn(async move {
-                        let writes = crate::app_shell::document_close::execute_document_save_writes(
-                            prepared.requests,
-                            &grants,
-                            crate::app_shell::authorization::current_generation(),
-                        );
-                        (prepared.failures, writes)
-                    });
-                    cx.spawn(async move |this, cx| {
-                        let (failures, writes) = save.await;
-                        let _ = this.update(cx, |root, cx| {
-                            root.finish_application_save(attempt, failures, writes, cx);
-                        });
-                    })
+        let registration = self.tasks.register_with_new(TaskId::CloseFlush, move || {
+            let save = executor.spawn(async move {
+                let writes = crate::app_shell::document_close::execute_document_save_writes(
+                    prepared.requests,
+                    &grants,
+                    crate::app_shell::authorization::current_generation(),
+                );
+                (prepared.failures, writes)
+            });
+            cx.spawn(async move |this, cx| {
+                let (failures, writes) = save.await;
+                let _ = this.update(cx, |root, cx| {
+                    root.finish_application_save(attempt, failures, writes, cx);
                 });
+            })
+        });
         if registration.is_err() {
             for (id, generation) in pending {
                 let _ = self.documents.fail_save(id, generation);
@@ -1017,46 +1013,44 @@ impl AppRoot {
         let projects = self.projects.values().cloned().collect::<Vec<_>>();
         let registry = std::rc::Rc::clone(&self.terminals);
         let executor = cx.background_executor().clone();
-        let registration =
-            self.tasks
-                .register_with(TaskId::CloseFlush, CancellationToken::new(), move || {
-                    let terminal_ids = projects
-                        .into_iter()
-                        .flat_map(|project| {
-                            project.update(cx, |project, _| {
-                                project
-                                    .panels
-                                    .values()
-                                    .filter_map(|panel| match &panel.view_key {
-                                        slterm_workspace::ViewKey::Terminal {
-                                            terminal_id, ..
-                                        } => Some(*terminal_id),
-                                        _ => None,
-                                    })
-                                    .collect::<Vec<_>>()
+        let registration = self.tasks.register_with_new(TaskId::CloseFlush, move || {
+            let terminal_ids = projects
+                .into_iter()
+                .flat_map(|project| {
+                    project.update(cx, |project, _| {
+                        project
+                            .panels
+                            .values()
+                            .filter_map(|panel| match &panel.view_key {
+                                slterm_workspace::ViewKey::Terminal { terminal_id, .. } => {
+                                    Some(*terminal_id)
+                                }
+                                _ => None,
                             })
-                        })
-                        .collect::<Vec<_>>();
-                    let sessions = terminal_ids
-                        .into_iter()
-                        .filter_map(|id| super::commands::take_terminal_worker(&registry, id))
-                        .collect::<Vec<_>>();
-                    let stop = executor.spawn(async move {
-                        let mut observation = PtyStopObservation::Stopped;
-                        for session in sessions.into_iter() {
-                            if session.shutdown().is_err() {
-                                observation = PtyStopObservation::Panicked;
-                            }
-                        }
-                        observation
-                    });
-                    cx.spawn(async move |this, cx| {
-                        let observation = stop.await;
-                        let _ = this.update(cx, |root, cx| {
-                            root.finish_application_stop(attempt, observation, cx);
-                        });
+                            .collect::<Vec<_>>()
                     })
+                })
+                .collect::<Vec<_>>();
+            let sessions = terminal_ids
+                .into_iter()
+                .filter_map(|id| super::commands::take_terminal_worker(&registry, id))
+                .collect::<Vec<_>>();
+            let stop = executor.spawn(async move {
+                let mut observation = PtyStopObservation::Stopped;
+                for session in sessions.into_iter() {
+                    if session.shutdown().is_err() {
+                        observation = PtyStopObservation::Panicked;
+                    }
+                }
+                observation
+            });
+            cx.spawn(async move |this, cx| {
+                let observation = stop.await;
+                let _ = this.update(cx, |root, cx| {
+                    root.finish_application_stop(attempt, observation, cx);
                 });
+            })
+        });
         if registration.is_err() {
             log::debug!("application stop already scheduled");
         }
@@ -1148,17 +1142,15 @@ impl AppRoot {
             }
         };
         let executor = cx.background_executor().clone();
-        let registration =
-            self.tasks
-                .register_with(TaskId::CloseFlush, CancellationToken::new(), move || {
-                    let advance = executor.spawn(async move { response.recv() });
-                    cx.spawn(async move |this, cx| {
-                        let result = advance.await;
-                        let _ = this.update(cx, |root, cx| {
-                            root.finish_application_advance(attempt, next, result, cx);
-                        });
-                    })
+        let registration = self.tasks.register_with_new(TaskId::CloseFlush, move || {
+            let advance = executor.spawn(async move { response.recv() });
+            cx.spawn(async move |this, cx| {
+                let result = advance.await;
+                let _ = this.update(cx, |root, cx| {
+                    root.finish_application_advance(attempt, next, result, cx);
                 });
+            })
+        });
         if registration.is_err() {
             self.fail_application_close_unknown(attempt);
         }
@@ -1259,10 +1251,7 @@ impl AppRoot {
                 root.finish_hook_exit(report, force_generation, cx);
             });
         });
-        if let Err(error) =
-            self.tasks
-                .register(TaskId::HookExitUninstall, CancellationToken::new(), task)
-        {
+        if let Err(error) = self.tasks.register_new(TaskId::HookExitUninstall, task) {
             log::warn!("退出卸载任务注册失败: {error:?}");
             if force_generation.is_some_and(|generation| generation != self.force_exit_generation) {
                 return;
@@ -1332,17 +1321,15 @@ impl AppRoot {
             }
         };
         let executor = cx.background_executor().clone();
-        let registration =
-            self.tasks
-                .register_with(TaskId::CloseFlush, CancellationToken::new(), move || {
-                    let completion = executor.spawn(async move { response.recv() });
-                    cx.spawn(async move |this, cx| {
-                        let result = completion.await;
-                        let _ = this.update(cx, |root, cx| {
-                            root.finish_application_global(close_id, attempt, result, cx);
-                        });
-                    })
+        let registration = self.tasks.register_with_new(TaskId::CloseFlush, move || {
+            let completion = executor.spawn(async move { response.recv() });
+            cx.spawn(async move |this, cx| {
+                let result = completion.await;
+                let _ = this.update(cx, |root, cx| {
+                    root.finish_application_global(close_id, attempt, result, cx);
                 });
+            })
+        });
         if registration.is_err() {
             self.fail_application_close_unknown(attempt);
         }

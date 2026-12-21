@@ -16,7 +16,7 @@ use crate::i18n::Message;
 
 use super::AppRoot;
 use super::commands::AppRootError;
-use super::task_service::{CancellationToken, TaskId};
+use super::task_service::TaskId;
 
 /// 删除确认面：目标来源与标题来自扫描事实；取消零副作用。
 pub(super) struct NavHistoryDeleteConfirm {
@@ -114,23 +114,21 @@ impl AppRoot {
         let file_operations = std::sync::Arc::clone(&self.file_operations);
         let executor = cx.background_executor().clone();
         let window_handle = window.window_handle();
-        let registration = self
-            .tasks
-            .register_with(task, CancellationToken::new(), move || {
-                let work = executor.spawn(async move {
-                    let result = file_operations.recycle_history_source(&work_source);
-                    crate::audit::history_delete(&work_source, result.is_ok());
-                    result
-                });
-                cx.spawn(async move |this, cx| {
-                    let result = work.await;
-                    let _ = window_handle.update(cx, |_, _, cx| {
-                        let _ = this.update(cx, |root, cx| {
-                            root.finish_nav_history_delete(source, result, cx);
-                        });
-                    });
-                })
+        let registration = self.tasks.register_with_new(task, move || {
+            let work = executor.spawn(async move {
+                let result = file_operations.recycle_history_source(&work_source);
+                crate::audit::history_delete(&work_source, result.is_ok());
+                result
             });
+            cx.spawn(async move |this, cx| {
+                let result = work.await;
+                let _ = window_handle.update(cx, |_, _, cx| {
+                    let _ = this.update(cx, |root, cx| {
+                        root.finish_nav_history_delete(source, result, cx);
+                    });
+                });
+            })
+        });
         if registration.is_err() {
             log::debug!("导航历史删除任务未登记");
         }

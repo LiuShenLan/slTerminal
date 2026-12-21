@@ -14,7 +14,7 @@ use slterm_path::{CanonicalPath, ResolvedPath};
 use super::AppRoot;
 use super::diff::DiffView;
 use super::panel_host::PanelContent;
-use super::task_service::{CancellationToken, TaskId};
+use super::task_service::TaskId;
 use crate::app_shell::document_external::{DocumentExternalResult, DocumentExternalService};
 use crate::app_shell::watcher_service::WatchRoot;
 use slterm_sidebar::FileTreeRoot;
@@ -384,7 +384,7 @@ impl AppRoot {
         let executor = cx.background_executor().clone();
         let window_handle = window.window_handle();
         self.tasks
-            .register_with(task_id, CancellationToken::new(), move || {
+            .register_with_new(task_id, move || {
                 let reading = executor.spawn(async move {
                     // 后台读取使用最新授权代次；请求捕获后若代次推进，回执即失权。
                     let current = crate::app_shell::authorization::current_generation();

@@ -5,7 +5,7 @@ use slterm_path::{CanonicalPath, PathGrant};
 use slterm_workspace::{ProjectId, ProjectRootStatus, SideViewId};
 
 use super::super::AppRoot;
-use super::super::task_service::{CancellationToken, TaskId};
+use super::super::task_service::TaskId;
 use super::*;
 use crate::i18n::Message;
 
@@ -323,11 +323,7 @@ impl AppRoot {
                 root.notify_explorer(notice, refresh, cx);
             });
         });
-        if let Err(error) = self.tasks.register(
-            TaskId::ExplorerFileOperation,
-            CancellationToken::new(),
-            task,
-        ) {
+        if let Err(error) = self.tasks.register_new(TaskId::ExplorerFileOperation, task) {
             log::warn!("Explorer 新建任务注册失败: {error:?}");
         }
     }
@@ -406,11 +402,7 @@ impl AppRoot {
                 root.notify_explorer(notice, refresh, cx);
             });
         });
-        if let Err(error) = self.tasks.register(
-            TaskId::ExplorerFileOperation,
-            CancellationToken::new(),
-            task,
-        ) {
+        if let Err(error) = self.tasks.register_new(TaskId::ExplorerFileOperation, task) {
             log::warn!("Explorer 删除任务注册失败: {error:?}");
         }
         let _ = permanent;
@@ -490,10 +482,7 @@ impl AppRoot {
                 }
             });
         });
-        if let Err(error) =
-            self.tasks
-                .register(TaskId::ExplorerPastePrepare, CancellationToken::new(), task)
-        {
+        if let Err(error) = self.tasks.register_new(TaskId::ExplorerPastePrepare, task) {
             log::warn!("Explorer 粘贴预检任务注册失败: {error:?}");
         }
     }
@@ -577,10 +566,7 @@ impl AppRoot {
                 root.notify_explorer(notice, refresh, cx);
             });
         });
-        if let Err(error) =
-            self.tasks
-                .register(TaskId::ExplorerPasteExecute, CancellationToken::new(), task)
-        {
+        if let Err(error) = self.tasks.register_new(TaskId::ExplorerPasteExecute, task) {
             log::warn!("Explorer 粘贴执行任务注册失败: {error:?}");
         }
     }
@@ -724,33 +710,28 @@ impl AppRoot {
         let callback_root = root;
         let authorization_generation = crate::app_shell::authorization::current_generation();
         self.tasks
-            .register_with(
-                TaskId::ExplorerStatus,
-                CancellationToken::new(),
-                move || {
-                    let loading = executor.spawn(async move {
-                        let grants = status_grants(&project_root)?;
-                        let snapshot =
-                            git.status(&project_root, &grants, authorization_generation)?;
-                        Ok::<_, crate::git::GitError>(snapshot)
-                    });
-                    cx.spawn(async move |this, cx| {
-                        let result = loading.await;
-                        let _ = window_handle.update(cx, |_, window, cx| {
-                            let _ = this.update(cx, |root, cx| {
-                                root.finish_explorer_status(
-                                    project_id,
-                                    callback_root,
-                                    generation,
-                                    result,
-                                    window,
-                                    cx,
-                                );
-                            });
+            .register_with_new(TaskId::ExplorerStatus, move || {
+                let loading = executor.spawn(async move {
+                    let grants = status_grants(&project_root)?;
+                    let snapshot = git.status(&project_root, &grants, authorization_generation)?;
+                    Ok::<_, crate::git::GitError>(snapshot)
+                });
+                cx.spawn(async move |this, cx| {
+                    let result = loading.await;
+                    let _ = window_handle.update(cx, |_, window, cx| {
+                        let _ = this.update(cx, |root, cx| {
+                            root.finish_explorer_status(
+                                project_id,
+                                callback_root,
+                                generation,
+                                result,
+                                window,
+                                cx,
+                            );
                         });
-                    })
-                },
-            )
+                    });
+                })
+            })
             .expect("ExplorerStatus 单任务登记必须唯一");
     }
 
@@ -849,32 +830,26 @@ impl AppRoot {
         let task_from = from.clone();
         let task_to = to.clone();
         self.tasks
-            .register_with(
-                TaskId::ExplorerFileOperation,
-                CancellationToken::new(),
-                move || {
-                    let executing = executor.spawn(async move {
-                        let grants = [PathGrant::project_root(root.clone())];
-                        let plan = service.plan_rename(
-                            FileTreeRoot::Project(project_id),
-                            &task_from,
-                            &task_to,
-                            &grants,
-                        )?;
-                        service.execute(&plan, &grants)
-                    });
-                    cx.spawn(async move |this, cx| {
-                        let result = executing.await;
-                        let _ = window_handle.update(cx, |_, window, cx| {
-                            let _ = this.update(cx, |root, cx| {
-                                root.finish_explorer_rename(
-                                    project_id, from, to, result, window, cx,
-                                );
-                            });
+            .register_with_new(TaskId::ExplorerFileOperation, move || {
+                let executing = executor.spawn(async move {
+                    let grants = [PathGrant::project_root(root.clone())];
+                    let plan = service.plan_rename(
+                        FileTreeRoot::Project(project_id),
+                        &task_from,
+                        &task_to,
+                        &grants,
+                    )?;
+                    service.execute(&plan, &grants)
+                });
+                cx.spawn(async move |this, cx| {
+                    let result = executing.await;
+                    let _ = window_handle.update(cx, |_, window, cx| {
+                        let _ = this.update(cx, |root, cx| {
+                            root.finish_explorer_rename(project_id, from, to, result, window, cx);
                         });
-                    })
-                },
-            )
+                    });
+                })
+            })
             .expect("ExplorerFileOperation 单任务登记必须唯一");
     }
 
@@ -930,29 +905,25 @@ impl AppRoot {
         let verify_root = root.clone();
         let verify_cwd = cwd.clone();
         self.tasks
-            .register_with(
-                TaskId::ExplorerTerminalCwd,
-                CancellationToken::new(),
-                move || {
-                    let verifying = executor.spawn(async move {
-                        verify_terminal_cwd(&resolver, &verify_root, &verify_cwd)
-                    });
-                    cx.spawn(async move |this, cx| {
-                        let result = verifying.await;
-                        let _ = window_handle.update(cx, |_, window, cx| {
-                            let _ = this.update(cx, |root, cx| {
-                                root.finish_explorer_terminal_cwd(
-                                    project_id,
-                                    requested_root,
-                                    result,
-                                    window,
-                                    cx,
-                                );
-                            });
+            .register_with_new(TaskId::ExplorerTerminalCwd, move || {
+                let verifying = executor.spawn(async move {
+                    verify_terminal_cwd(&resolver, &verify_root, &verify_cwd)
+                });
+                cx.spawn(async move |this, cx| {
+                    let result = verifying.await;
+                    let _ = window_handle.update(cx, |_, window, cx| {
+                        let _ = this.update(cx, |root, cx| {
+                            root.finish_explorer_terminal_cwd(
+                                project_id,
+                                requested_root,
+                                result,
+                                window,
+                                cx,
+                            );
                         });
-                    })
-                },
-            )
+                    });
+                })
+            })
             .expect("ExplorerTerminalCwd 单任务登记必须唯一");
     }
 

@@ -7,7 +7,7 @@ use uuid::Uuid;
 
 use super::AppRoot;
 use super::commands::AppRootError;
-use super::task_service::{CancellationToken, TaskId};
+use super::task_service::TaskId;
 
 type ProjectOpenCompletion = Box<
     dyn FnOnce(
@@ -83,21 +83,17 @@ impl AppRoot {
         self.project_relocation_hooks_discard = hooks_decided;
         let task = TaskId::ProjectRelocation(project_id);
         let executor = cx.background_executor().clone();
-        let registration = self
-            .tasks
-            .register_with(task, CancellationToken::new(), move || {
-                let receipt = executor.spawn(async move { response.recv() });
-                cx.spawn(async move |this, cx| {
-                    let result = receipt.await;
-                    cx.update(|cx| {
-                        let _ = this.update(cx, |root, cx| {
-                            root.finish_project_relocation_commit(
-                                project_id, candidate, result, cx,
-                            );
-                        });
+        let registration = self.tasks.register_with_new(task, move || {
+            let receipt = executor.spawn(async move { response.recv() });
+            cx.spawn(async move |this, cx| {
+                let result = receipt.await;
+                cx.update(|cx| {
+                    let _ = this.update(cx, |root, cx| {
+                        root.finish_project_relocation_commit(project_id, candidate, result, cx);
                     });
-                })
-            });
+                });
+            })
+        });
         if registration.is_err() {
             self.project_relocation_in_flight = None;
             self.project_relocation_hooks_discard = false;
@@ -160,30 +156,27 @@ impl AppRoot {
         let owner = crate::windowing::focus::window_hwnd(cx);
         let executor = cx.background_executor().clone();
         let window_handle = window.window_handle();
-        let registration = self
-            .tasks
-            .register_with(task, CancellationToken::new(), move || {
-                let resolved = executor.spawn(async move {
-                    let Some(target) = windows.pick_folder(owner, Some(current_root.as_path()))?
-                    else {
-                        return Ok(None);
-                    };
-                    let lexical = CanonicalPath::new(target).map_err(|error| {
-                        std::io::Error::new(std::io::ErrorKind::InvalidInput, error)
-                    })?;
-                    let resolved = resolver.resolve(&lexical)?;
-                    Ok::<_, std::io::Error>(Some(resolved))
-                });
-                cx.spawn(async move |this, cx| {
-                    let resolved = resolved.await;
-                    let _ = window_handle.update(cx, |_, window, cx| {
-                        let _ = this.update(cx, |root, cx| {
-                            root.tasks.complete(task);
-                            root.finish_project_relocation_target(project_id, resolved, window, cx);
-                        });
-                    });
-                })
+        let registration = self.tasks.register_with_new(task, move || {
+            let resolved = executor.spawn(async move {
+                let Some(target) = windows.pick_folder(owner, Some(current_root.as_path()))? else {
+                    return Ok(None);
+                };
+                let lexical = CanonicalPath::new(target).map_err(|error| {
+                    std::io::Error::new(std::io::ErrorKind::InvalidInput, error)
+                })?;
+                let resolved = resolver.resolve(&lexical)?;
+                Ok::<_, std::io::Error>(Some(resolved))
             });
+            cx.spawn(async move |this, cx| {
+                let resolved = resolved.await;
+                let _ = window_handle.update(cx, |_, window, cx| {
+                    let _ = this.update(cx, |root, cx| {
+                        root.tasks.complete(task);
+                        root.finish_project_relocation_target(project_id, resolved, window, cx);
+                    });
+                });
+            })
+        });
         if registration.is_err() {
             log::debug!("项目根重定位选择任务未登记");
         }
@@ -331,39 +324,35 @@ impl AppRoot {
         let executor = cx.background_executor().clone();
         self.active_project_open = Some(request_id);
         self.tasks
-            .register_with(
-                TaskId::ProjectOpen(request_id),
-                CancellationToken::new(),
-                || {
-                    let resolved = executor.spawn(async move { resolver.resolve(&path) });
-                    cx.spawn(async move |root_entity, cx| {
-                        let resolved = resolved.await;
-                        cx.update(|cx| {
-                            let mut resolved = Some(resolved);
-                            let updated = window_handle.update(cx, |_, window, cx| {
-                                let _ = root_entity.update(cx, |root, cx| {
-                                    root.finish_project_open(
-                                        request_id,
-                                        resolved.take().expect("解析结果只能消费一次"),
-                                        Some(window),
-                                        cx,
-                                    );
-                                });
+            .register_with_new(TaskId::ProjectOpen(request_id), || {
+                let resolved = executor.spawn(async move { resolver.resolve(&path) });
+                cx.spawn(async move |root_entity, cx| {
+                    let resolved = resolved.await;
+                    cx.update(|cx| {
+                        let mut resolved = Some(resolved);
+                        let updated = window_handle.update(cx, |_, window, cx| {
+                            let _ = root_entity.update(cx, |root, cx| {
+                                root.finish_project_open(
+                                    request_id,
+                                    resolved.take().expect("解析结果只能消费一次"),
+                                    Some(window),
+                                    cx,
+                                );
                             });
-                            if updated.is_err() {
-                                let _ = root_entity.update(cx, |root, cx| {
-                                    root.finish_project_open(
-                                        request_id,
-                                        resolved.take().expect("失败窗口不得消费解析结果"),
-                                        None,
-                                        cx,
-                                    );
-                                });
-                            }
                         });
-                    })
-                },
-            )
+                        if updated.is_err() {
+                            let _ = root_entity.update(cx, |root, cx| {
+                                root.finish_project_open(
+                                    request_id,
+                                    resolved.take().expect("失败窗口不得消费解析结果"),
+                                    None,
+                                    cx,
+                                );
+                            });
+                        }
+                    });
+                })
+            })
             .expect("活动项目打开任务必须唯一");
     }
 
@@ -479,43 +468,41 @@ impl AppRoot {
         let owner = crate::windowing::focus::window_hwnd(cx);
         let executor = cx.background_executor().clone();
         let window_handle = window.window_handle();
-        let registration = self
-            .tasks
-            .register_with(task, CancellationToken::new(), move || {
-                let picked = executor.spawn(async move {
-                    let Some(target) = windows
-                        .pick_folder(owner, None)
-                        .map_err(AddProjectPickError::Pick)?
-                    else {
-                        return Ok(None);
-                    };
-                    let lexical = CanonicalPath::new(target).map_err(|error| {
-                        AddProjectPickError::Resolve(std::io::Error::new(
-                            std::io::ErrorKind::InvalidInput,
-                            error,
-                        ))
-                    })?;
-                    resolver
-                        .resolve(&lexical)
-                        .map(Some)
-                        .map_err(AddProjectPickError::Resolve)
-                });
-                cx.spawn(async move |this, cx| {
-                    let picked = picked.await;
-                    let updated = window_handle.update(cx, |_, window, cx| {
-                        let _ = this.update(cx, |root, cx| {
-                            root.finish_add_project(picked, window, cx);
-                        });
-                    });
-                    if updated.is_err() {
-                        let _ = this.update(cx, |root, cx| {
-                            root.tasks.complete(task);
-                            root.project_add_in_flight = false;
-                            root.sync_nav_add_state(cx);
-                        });
-                    }
-                })
+        let registration = self.tasks.register_with_new(task, move || {
+            let picked = executor.spawn(async move {
+                let Some(target) = windows
+                    .pick_folder(owner, None)
+                    .map_err(AddProjectPickError::Pick)?
+                else {
+                    return Ok(None);
+                };
+                let lexical = CanonicalPath::new(target).map_err(|error| {
+                    AddProjectPickError::Resolve(std::io::Error::new(
+                        std::io::ErrorKind::InvalidInput,
+                        error,
+                    ))
+                })?;
+                resolver
+                    .resolve(&lexical)
+                    .map(Some)
+                    .map_err(AddProjectPickError::Resolve)
             });
+            cx.spawn(async move |this, cx| {
+                let picked = picked.await;
+                let updated = window_handle.update(cx, |_, window, cx| {
+                    let _ = this.update(cx, |root, cx| {
+                        root.finish_add_project(picked, window, cx);
+                    });
+                });
+                if updated.is_err() {
+                    let _ = this.update(cx, |root, cx| {
+                        root.tasks.complete(task);
+                        root.project_add_in_flight = false;
+                        root.sync_nav_add_state(cx);
+                    });
+                }
+            })
+        });
         if registration.is_err() {
             self.project_add_in_flight = false;
             log::debug!("添加项目目录选择任务未登记");

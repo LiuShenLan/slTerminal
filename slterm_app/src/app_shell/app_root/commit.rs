@@ -18,7 +18,7 @@ use super::AppRoot;
 use super::commands::AppRootError;
 use super::focus_manager::FocusRegistration;
 use super::side_view::SideView;
-use super::task_service::{CancellationToken, TaskId};
+use super::task_service::TaskId;
 
 mod confirm;
 mod menu;
@@ -1140,7 +1140,7 @@ impl AppRoot {
         let match_root = root;
         let authorization_generation = crate::app_shell::authorization::current_generation();
         self.tasks
-            .register_with(TaskId::CommitStatus, CancellationToken::new(), move || {
+            .register_with_new(TaskId::CommitStatus, move || {
                 let loading = executor.spawn(async move {
                     let grants = super::explorer::status_grants(&project_root)?;
                     let snapshot = git.status(&project_root, &grants, authorization_generation)?;
@@ -1245,7 +1245,7 @@ impl AppRoot {
         let binding_root = root.clone();
         let authorization_generation = crate::app_shell::authorization::current_generation();
         self.tasks
-            .register_with(TaskId::CommitDiff, CancellationToken::new(), move || {
+            .register_with_new(TaskId::CommitDiff, move || {
                 let loading = executor.spawn(async move {
                     let grants = super::explorer::status_grants(&binding_root)?;
                     let binding =
@@ -1566,7 +1566,7 @@ impl AppRoot {
         let binding_root = root.clone();
         let authorization_generation = crate::app_shell::authorization::current_generation();
         self.tasks
-            .register_with(TaskId::CommitGitShow, CancellationToken::new(), move || {
+            .register_with_new(TaskId::CommitGitShow, move || {
                 let loading = executor.spawn(async move {
                     let grants = super::explorer::status_grants(&binding_root)?;
                     let binding =

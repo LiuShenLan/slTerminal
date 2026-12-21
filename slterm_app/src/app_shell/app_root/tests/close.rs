@@ -1,7 +1,7 @@
 //! 关闭协调与事件泵生命周期测试。
 
 use super::*;
-use crate::app_shell::app_root::task_service::{CancellationToken, TaskId};
+use crate::app_shell::app_root::task_service::TaskId;
 use crate::persistence::close::CloseCommitStatus;
 use crate::persistence::workspace_writer::{WorkspaceWriterClient, WorkspaceWriterError};
 use slterm_workspace::{ClosePhase, CloseScope, CloseStage};
@@ -460,9 +460,8 @@ fn application_close_waits_for_inflight_external_refresh(cx: &mut TestAppContext
         fixture.root.update(cx, |root, cx| {
             root.start_shell_event_pump(receiver, window.window_handle(), cx);
             root.tasks
-                .register(
+                .register_new(
                     TaskId::DocumentExternal(fixture.document),
-                    CancellationToken::new(),
                     cx.spawn(async move |_, _| std::future::pending::<()>().await),
                 )
                 .unwrap();

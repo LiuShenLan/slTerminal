@@ -279,6 +279,20 @@ impl TaskService {
         self.register_with(id, cancellation, || task)
     }
 
+    /// 一次性任务使用新取消令牌登记。
+    pub(crate) fn register_new(&mut self, id: TaskId, task: Task<()>) -> Result<(), TaskError> {
+        self.register(id, CancellationToken::new(), task)
+    }
+
+    /// 一次性工厂任务使用新取消令牌登记。
+    pub(crate) fn register_with_new(
+        &mut self,
+        id: TaskId,
+        task: impl FnOnce() -> Task<()>,
+    ) -> Result<(), TaskError> {
+        self.register_with(id, CancellationToken::new(), task)
+    }
+
     /// 只有身份可登记时才构造任务，避免重复注册丢弃已移交的资源所有权。
     pub(crate) fn register_with(
         &mut self,
@@ -447,7 +461,7 @@ mod tests {
                 std::future::pending::<()>().await
             });
             service
-                .register(TaskId::UpdateReleasePage, CancellationToken::new(), task)
+                .register_new(TaskId::UpdateReleasePage, task)
                 .unwrap();
             assert!(
                 service.is_registered(TaskId::UpdateReleasePage),
@@ -476,12 +490,10 @@ mod tests {
             let terminal = slterm_workspace::TerminalId::from_uuid(uuid::Uuid::now_v7()).unwrap();
             let id = TaskId::TerminalClose(terminal);
             let first = cx.spawn(async move |_| std::future::pending::<()>().await);
-            service
-                .register(id, CancellationToken::new(), first)
-                .unwrap();
+            service.register_new(id, first).unwrap();
             let constructed = Rc::new(Cell::new(false));
             let constructed_by_factory = Rc::clone(&constructed);
-            let duplicate = service.register_with(id, CancellationToken::new(), || {
+            let duplicate = service.register_with_new(id, || {
                 constructed_by_factory.set(true);
                 cx.spawn(async move |_| std::future::pending::<()>().await)
             });
@@ -516,9 +528,8 @@ mod tests {
             };
             for key in [user_key, project_key] {
                 service
-                    .register(
+                    .register_new(
                         TaskId::HooksDraftLoad(key),
-                        CancellationToken::new(),
                         cx.spawn(async move |_| std::future::pending::<()>().await),
                     )
                     .unwrap();

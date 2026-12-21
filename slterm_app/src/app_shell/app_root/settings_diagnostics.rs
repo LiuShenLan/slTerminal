@@ -13,7 +13,7 @@ use gpui_component::ActiveTheme as _;
 use super::AppRoot;
 use super::commands::AppRootError;
 use super::focus_manager::FocusRegistration;
-use super::task_service::{CancellationToken, TaskId};
+use super::task_service::TaskId;
 use crate::i18n::Message;
 
 pub(super) struct DiagnosticsDialog {
@@ -226,7 +226,7 @@ impl AppRoot {
                 });
             })
         };
-        let registration = self.tasks.register(task, CancellationToken::new(), future);
+        let registration = self.tasks.register_new(task, future);
         if registration.is_err() {
             log::debug!("诊断导出任务未登记");
             if let Some(dialog) = self.diagnostics_dialog.as_mut() {
@@ -301,7 +301,7 @@ impl AppRoot {
                 });
             })
         };
-        let registration = self.tasks.register(task, CancellationToken::new(), future);
+        let registration = self.tasks.register_new(task, future);
         if registration.is_err() {
             log::debug!("诊断复制任务未登记");
             if let Some(dialog) = self.diagnostics_dialog.as_mut() {
