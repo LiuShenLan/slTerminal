@@ -395,11 +395,7 @@ impl DocumentRegistry {
                 _ => return Err(ExternalChangeError::IdentityMismatch),
             }
         }
-        if let Some(identity) = location.file_identity()
-            && self
-                .identity_owner(identity)
-                .is_some_and(|owner| owner != id)
-        {
+        if self.conflicting_identity_owner(id, &location).is_some() {
             return Err(ExternalChangeError::TargetOccupied);
         }
         let session = self.sessions_mut(id)?;

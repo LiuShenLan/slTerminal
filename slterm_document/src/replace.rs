@@ -108,17 +108,7 @@ impl DocumentReplaceRequest {
                 edits: Vec::new(),
             });
         }
-        let mut source = if self.options.regex {
-            self.pattern.clone()
-        } else {
-            regex::escape(&self.pattern)
-        };
-        if self.options.whole_word {
-            source = format!(r"\b(?:{source})\b");
-        }
-        let regex = regex::RegexBuilder::new(&source)
-            .case_insensitive(!self.options.case_sensitive)
-            .build()
+        let regex = crate::search::compile_search_regex(&self.pattern, self.options)
             .map_err(|_| ReplacePlanError::InvalidRegex)?;
         let text = self.text.to_string();
         let mut edits = Vec::new();

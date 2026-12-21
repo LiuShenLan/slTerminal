@@ -159,18 +159,8 @@ impl DocumentTextRequest {
             return self.search_literal_streaming(pattern, chunks, cancellation);
         }
         let text = self.copy(chunks, cancellation)?;
-        let mut source = if options.regex {
-            pattern.to_owned()
-        } else {
-            regex::escape(pattern)
-        };
-        if options.whole_word {
-            source = format!(r"\b(?:{source})\b");
-        }
-        let regex = regex::RegexBuilder::new(&source)
-            .case_insensitive(!options.case_sensitive)
-            .build()
-            .map_err(|_| SearchError::InvalidPattern)?;
+        let regex =
+            compile_search_regex(pattern, options).map_err(|_| SearchError::InvalidPattern)?;
         let mut matches = Vec::new();
         for matched in regex.find_iter(&text) {
             check_cancelled(cancellation)?;
@@ -372,6 +362,24 @@ impl DocumentRegistry {
             body: session.body.clone(),
         })
     }
+}
+
+/// 查找与替换共用的正则构造：字面量先转义，整词外包边界，大小写按选项翻转。
+pub(crate) fn compile_search_regex(
+    pattern: &str,
+    options: SearchOptions,
+) -> Result<regex::Regex, regex::Error> {
+    let mut source = if options.regex {
+        pattern.to_owned()
+    } else {
+        regex::escape(pattern)
+    };
+    if options.whole_word {
+        source = format!(r"\b(?:{source})\b");
+    }
+    regex::RegexBuilder::new(&source)
+        .case_insensitive(!options.case_sensitive)
+        .build()
 }
 
 pub(crate) fn check_cancelled(cancellation: &Receiver<()>) -> Result<(), SearchError> {

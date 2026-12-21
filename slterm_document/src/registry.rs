@@ -9,6 +9,21 @@ use slterm_path::{CanonicalPath, FileIdentity, ResolvedPath};
 
 use crate::{DocumentBody, DocumentId, PagedSource, TextEncoding, TextStateId};
 
+/// 以新文件身份重建路径，保留原词法入口与链接来源；只替换身份事实。
+pub(crate) fn with_file_identity(
+    location: &ResolvedPath,
+    file_identity: Option<FileIdentity>,
+) -> ResolvedPath {
+    let mut updated = ResolvedPath::new(location.canonical_path().clone(), file_identity);
+    if let Some(lexical) = location.lexical_path() {
+        updated = updated.with_lexical(lexical.clone());
+    }
+    if let Some(link_origin) = location.link_origin() {
+        updated = updated.with_link_origin(link_origin.clone());
+    }
+    updated
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct DocumentMetadata {
     pub encoding: TextEncoding,
@@ -278,16 +293,7 @@ impl DocumentRegistry {
                 .get_mut(&existing)
                 .expect("索引必须指向存活 Document");
             if session.location.file_identity().is_none() {
-                let previous = session.location.clone();
-                let mut updated =
-                    ResolvedPath::new(previous.canonical_path().clone(), location.file_identity());
-                if let Some(lexical) = previous.lexical_path() {
-                    updated = updated.with_lexical(lexical.clone());
-                }
-                if let Some(origin) = previous.link_origin() {
-                    updated = updated.with_link_origin(origin.clone());
-                }
-                session.location = updated;
+                session.location = with_file_identity(&session.location, location.file_identity());
             }
             if let Some(identity) = location.file_identity() {
                 self.identities.entry(identity).or_insert(existing);
@@ -349,6 +355,18 @@ impl DocumentRegistry {
     /// 文件身份已归属的聚合；调用方在重绑前用它拒绝冲突目标。
     pub(crate) fn identity_owner(&self, identity: FileIdentity) -> Option<DocumentId> {
         self.identities.get(&identity).copied()
+    }
+
+    /// 目标文件身份若已归其他聚合所有，返回其所有者。
+    pub(crate) fn conflicting_identity_owner(
+        &self,
+        id: DocumentId,
+        location: &ResolvedPath,
+    ) -> Option<DocumentId> {
+        location
+            .file_identity()
+            .and_then(|identity| self.identity_owner(identity))
+            .filter(|owner| *owner != id)
     }
 
     pub(crate) fn refresh_identity(&mut self, id: DocumentId, identity: Option<FileIdentity>) {

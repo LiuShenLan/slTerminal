@@ -64,17 +64,7 @@ impl FromStr for RepoPath {
     type Err = InvalidRepoPath;
 
     fn from_str(text: &str) -> Result<Self, Self::Err> {
-        let bytes = text.as_bytes();
-        let drive_prefixed = bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':';
-        if text.is_empty()
-            || text.starts_with('/')
-            || text.ends_with('/')
-            || bytes.iter().any(|byte| matches!(byte, b'\\' | 0))
-            || drive_prefixed
-            || text
-                .split('/')
-                .any(|segment| matches!(segment, "" | "." | ".."))
-        {
+        if !slterm_path::is_canonical_relative_path(text) {
             return Err(InvalidRepoPath);
         }
         Ok(Self(text.to_owned()))

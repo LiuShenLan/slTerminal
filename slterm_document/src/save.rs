@@ -80,14 +80,7 @@ impl DocumentSaveReceipt {
         file_identity: Option<FileIdentity>,
     ) -> Self {
         // 覆盖保存仍绑定原词法入口与链接来源，后续保存继续经同一授权路径。
-        let mut location =
-            ResolvedPath::new(request.location.canonical_path().clone(), file_identity);
-        if let Some(lexical) = request.location.lexical_path() {
-            location = location.with_lexical(lexical.clone());
-        }
-        if let Some(link_origin) = request.location.link_origin() {
-            location = location.with_link_origin(link_origin.clone());
-        }
+        let location = crate::registry::with_file_identity(&request.location, file_identity);
         Self {
             request,
             disk_baseline,
@@ -239,10 +232,9 @@ impl DocumentRegistry {
         }
         // 普通保存替换文件后也可能取得另一聚合已占用的身份；提交前拒绝，
         // 不得改写身份唯一索引。
-        if let Some(identity) = receipt.location.file_identity()
-            && self
-                .identity_owner(identity)
-                .is_some_and(|owner| owner != id)
+        if self
+            .conflicting_identity_owner(id, &receipt.location)
+            .is_some()
         {
             return Err(SaveTransactionError::TargetOccupied);
         }
@@ -275,17 +267,10 @@ impl DocumentRegistry {
         } else {
             // 普通保存已核对当前位置未偏离，只更新替换后的文件身份；
             // 词法入口与链接来源保持不变，后续保存继续经同一授权路径。
-            let mut location = ResolvedPath::new(
-                session.location.canonical_path().clone(),
+            session.location = crate::registry::with_file_identity(
+                &session.location,
                 receipt.location.file_identity(),
             );
-            if let Some(lexical) = session.location.lexical_path() {
-                location = location.with_lexical(lexical.clone());
-            }
-            if let Some(link_origin) = session.location.link_origin() {
-                location = location.with_link_origin(link_origin.clone());
-            }
-            session.location = location;
         }
         session.active_save = None;
         session.history.barrier();

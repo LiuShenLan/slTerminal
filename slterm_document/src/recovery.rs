@@ -94,10 +94,7 @@ impl DocumentRegistry {
         {
             return Err(ReauthorizationError::LocationConflict(owner));
         }
-        if let Some(identity) = location.file_identity()
-            && let Some(owner) = self.identity_owner(identity)
-            && owner != id
-        {
+        if let Some(owner) = self.conflicting_identity_owner(id, &location) {
             return Err(ReauthorizationError::LocationConflict(owner));
         }
         let (read_revoked, external_generation) = {

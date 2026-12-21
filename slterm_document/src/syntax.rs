@@ -164,6 +164,33 @@ impl FoldRange {
     }
 }
 
+/// 语言注册表强制按单源查 grammar；纯文本没有语法运行时。
+fn language_grammar(language: LanguageId) -> Result<tree_sitter::Language, SyntaxWorkerError> {
+    LanguageRegistry::new()
+        .descriptor(language)
+        .grammar()
+        .ok_or(SyntaxWorkerError::MissingGrammar)
+}
+
+fn configured_parser(grammar: &tree_sitter::Language) -> Result<Parser, SyntaxWorkerError> {
+    let mut parser = Parser::new();
+    parser
+        .set_language(grammar)
+        .map_err(SyntaxWorkerError::Language)?;
+    Ok(parser)
+}
+
+/// 按节点字节范围向 tree-sitter 提供 Rope 文本块，避免整体复制源码。
+struct RopeText<'a>(&'a Rope);
+
+impl<'a> tree_sitter::TextProvider<&'a str> for RopeText<'a> {
+    type I = ropey::iter::Chunks<'a>;
+
+    fn text(&mut self, node: tree_sitter::Node) -> Self::I {
+        self.0.slice(node.byte_range()).chunks()
+    }
+}
+
 /// 每种语言共享同一编译查询；视图按可见范围请求非重叠 span 与折叠区间。
 pub struct SyntaxHighlighter {
     language: LanguageId,
@@ -201,14 +228,8 @@ impl SyntaxHighlighter {
         if language != self.language {
             return Err(SyntaxWorkerError::LanguageMismatch);
         }
-        let descriptor = LanguageRegistry::new().descriptor(language);
-        let grammar = descriptor
-            .grammar()
-            .ok_or(SyntaxWorkerError::MissingGrammar)?;
-        let mut parser = Parser::new();
-        parser
-            .set_language(&grammar)
-            .map_err(SyntaxWorkerError::Language)?;
+        let grammar = language_grammar(language)?;
+        let mut parser = configured_parser(&grammar)?;
         let tree = parser.parse(source, None).ok_or(SyntaxWorkerError::Parse)?;
         let text = Rope::from_str(source);
         self.highlight_range(&text, &tree, 0..text.len())
@@ -224,9 +245,7 @@ impl SyntaxHighlighter {
             return Ok(Vec::new());
         };
         let mut cursor = QueryCursor::new();
-        let provider =
-            |node: tree_sitter::Node| text.slice(node.byte_range()).chunks().map(str::as_bytes);
-        let mut captures = cursor.captures(query, tree.root_node(), provider);
+        let mut captures = cursor.captures(query, tree.root_node(), RopeText(text));
         let mut ranges = Vec::new();
         while let Some((matched, capture_index)) = captures.next() {
             let capture = matched.captures()[*capture_index];
@@ -265,9 +284,7 @@ impl SyntaxHighlighter {
         }
         let mut cursor = QueryCursor::new();
         cursor.set_byte_range(range.clone());
-        let provider =
-            |node: tree_sitter::Node| text.slice(node.byte_range()).chunks().map(str::as_bytes);
-        let mut captures = cursor.captures(&self.query, tree.root_node(), provider);
+        let mut captures = cursor.captures(&self.query, tree.root_node(), RopeText(text));
         let mut spans = Vec::new();
         while let Some((matched, capture_index)) = captures.next() {
             let capture = matched.captures()[*capture_index];
@@ -345,14 +362,8 @@ impl SyntaxWorker {
     where
         F: FnMut(WorkerObservation) + Send + 'static,
     {
-        let grammar = LanguageRegistry::new()
-            .descriptor(language)
-            .grammar()
-            .ok_or(SyntaxWorkerError::MissingGrammar)?;
-        let mut parser = Parser::new();
-        parser
-            .set_language(&grammar)
-            .map_err(SyntaxWorkerError::Language)?;
+        let grammar = language_grammar(language)?;
+        let parser = configured_parser(&grammar)?;
         let (commands, command_rx) = sync_channel(COMMAND_CAPACITY);
         let (results, result_rx) = sync_channel(RESULT_CAPACITY);
         let generation = Arc::new(AtomicU64::new(0));

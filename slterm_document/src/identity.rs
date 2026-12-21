@@ -20,14 +20,16 @@ pub enum StableIdError {
     ExpectedV7,
 }
 
-fn validate_uuid_v7(value: Uuid) -> Result<Uuid, StableIdError> {
+/// 校验 UUID 为 RFC 4122 变体的 v7（document/workspace 稳定身份共用）。
+pub fn validate_uuid_v7(value: Uuid) -> Result<Uuid, StableIdError> {
     if value.get_version() != Some(Version::SortRand) || value.get_variant() != Variant::RFC4122 {
         return Err(StableIdError::ExpectedV7);
     }
     Ok(value)
 }
 
-fn parse_uuid_v7(text: &str) -> Result<Uuid, StableIdError> {
+/// 解析规范小写连字符 UUID 文本并校验 v7（document/workspace 稳定身份共用）。
+pub fn parse_uuid_v7(text: &str) -> Result<Uuid, StableIdError> {
     let value = Uuid::parse_str(text).map_err(|_| StableIdError::InvalidFormat)?;
     if text != value.hyphenated().to_string() {
         return Err(StableIdError::InvalidFormat);

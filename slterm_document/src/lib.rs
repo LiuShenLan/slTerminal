@@ -47,7 +47,7 @@ pub use external::{
     DocumentConflict, DocumentExternalChange, DocumentExternalRequest, ExternalApplyOutcome,
     ExternalChangeError, ExternalConflictKind,
 };
-pub use identity::{DocumentId, StableIdError, TextStateId};
+pub use identity::{DocumentId, StableIdError, TextStateId, parse_uuid_v7, validate_uuid_v7};
 pub use language::{LanguageDescriptor, LanguageId, LanguageRegistry};
 pub use markdown::{
     BlockId, MarkdownAlertKind, MarkdownAlignment, MarkdownAnchor, MarkdownAnchorKind,
