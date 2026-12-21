@@ -412,24 +412,16 @@ fn mount_action(enabled: bool, added: bool) -> MountAction {
 fn placeholder_icon_pixels(size: u32) -> Vec<u8> {
     let mut pixels = vec![0u8; (size as usize) * (size as usize) * 4];
     let radius = size as f32 * 0.42;
-    let center = size as f32 / 2.0 - 0.5;
-    for y in 0..size {
-        for x in 0..size {
-            let dx = x as f32 - center;
-            let dy = y as f32 - center;
-            let distance = (dx * dx + dy * dy).sqrt();
-            // 1px 羽化边,免得小尺寸下是一颗锯齿方块。
-            let coverage = (radius - distance + 0.5).clamp(0.0, 1.0);
-            if coverage <= 0.0 {
-                continue;
-            }
-            let index = ((y * size + x) * 4) as usize;
-            pixels[index] = 96;
-            pixels[index + 1] = 96;
-            pixels[index + 2] = 96;
-            pixels[index + 3] = (255.0 * coverage) as u8;
-        }
-    }
+    for_each_covered_pixel(
+        &mut pixels,
+        size,
+        radius,
+        size as f32 / 2.0 - 0.5,
+        |pixel, coverage| {
+            pixel[..3].fill(96);
+            pixel[3] = (255.0 * coverage) as u8;
+        },
+    );
     pixels
 }
 
@@ -447,24 +439,36 @@ fn brand_icon_pixels(size: u32) -> Option<Vec<u8>> {
 fn draw_attention_dot(pixels: &mut [u8], size: u32) {
     let radius = size as f32 * 0.30;
     let center = size as f32 - radius - 0.5;
+    for_each_covered_pixel(pixels, size, radius, center, |pixel, coverage| {
+        let blend = |src: u8, dst: u8| -> u8 {
+            (src as f32 * coverage + dst as f32 * (1.0 - coverage)) as u8
+        };
+        pixel[0] = blend(255, pixel[0]);
+        pixel[1] = blend(140, pixel[1]);
+        pixel[2] = blend(0, pixel[2]);
+        pixel[3] = blend(255, pixel[3]);
+    });
+}
+
+fn for_each_covered_pixel(
+    pixels: &mut [u8],
+    size: u32,
+    radius: f32,
+    center: f32,
+    mut paint: impl FnMut(&mut [u8], f32),
+) {
     for y in 0..size {
         for x in 0..size {
             let dx = x as f32 - center;
             let dy = y as f32 - center;
             let distance = (dx * dx + dy * dy).sqrt();
+            // 1px 羽化边,免得小尺寸下是一颗锯齿方块。
             let coverage = (radius - distance + 0.5).clamp(0.0, 1.0);
             if coverage <= 0.0 {
                 continue;
             }
             let index = ((y * size + x) * 4) as usize;
-            let pixel = &mut pixels[index..index + 4];
-            let blend = |src: u8, dst: u8| -> u8 {
-                (src as f32 * coverage + dst as f32 * (1.0 - coverage)) as u8
-            };
-            pixel[0] = blend(255, pixel[0]);
-            pixel[1] = blend(140, pixel[1]);
-            pixel[2] = blend(0, pixel[2]);
-            pixel[3] = blend(255, pixel[3]);
+            paint(&mut pixels[index..index + 4], coverage);
         }
     }
 }

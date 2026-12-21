@@ -226,20 +226,12 @@ impl Notification {
     pub(crate) fn raw_toast_text(&self) -> (String, String) {
         let language = notification_language();
         match self {
-            Self::Bell { program } => match program {
-                Some(program) => (
-                    program.clone(),
-                    language.text(Message::NotifyBell).to_owned(),
-                ),
-                None => (
-                    crate::brand::NAME.to_owned(),
-                    language.text(Message::NotifyBell).to_owned(),
-                ),
-            },
+            Self::Bell { program } => (
+                program_or_brand(program),
+                language.text(Message::NotifyBell).to_owned(),
+            ),
             Self::CommandDone { duration, program } => (
-                program
-                    .clone()
-                    .unwrap_or_else(|| crate::brand::NAME.to_owned()),
+                program_or_brand(program),
                 language.format(
                     Message::NotifyCommandFinished,
                     &[("seconds", &duration.as_secs().to_string())],
@@ -250,9 +242,7 @@ impl Notification {
                 program,
                 exit_code,
             } => (
-                program
-                    .clone()
-                    .unwrap_or_else(|| crate::brand::NAME.to_owned()),
+                program_or_brand(program),
                 language.format(
                     Message::NotifyCommandFailed,
                     &[
@@ -261,10 +251,7 @@ impl Notification {
                     ],
                 ),
             ),
-            Self::Text { body, program } => match program {
-                Some(program) => (program.clone(), body.clone()),
-                None => (crate::brand::NAME.to_owned(), body.clone()),
-            },
+            Self::Text { body, program } => (program_or_brand(program), body.clone()),
             Self::RecoverySummary { text }
             | Self::ProcessAlert { text, .. }
             | Self::TypedProcessAlert { text, .. }
@@ -294,6 +281,12 @@ impl Notification {
             ),
         }
     }
+}
+
+fn program_or_brand(program: &Option<String>) -> String {
+    program
+        .clone()
+        .unwrap_or_else(|| crate::brand::NAME.to_owned())
 }
 
 /// 投递路径的当前文案语言：由壳快照热应用，不读磁盘，切换即时生效。
