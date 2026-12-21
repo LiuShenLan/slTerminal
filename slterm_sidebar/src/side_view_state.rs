@@ -857,24 +857,6 @@ impl AgentFilesState {
         });
     }
 
-    /// `None` 表示该身份没有持久记录（新根保持运行态默认展开）。
-    pub fn root_expanded(&self, identity: &AgentRootIdentity) -> Option<bool> {
-        self.roots
-            .iter()
-            .find(|root| root.identity() == *identity)
-            .map(|root| root.expanded)
-    }
-
-    pub fn root_directories<'a>(
-        &'a self,
-        identity: &'a AgentRootIdentity,
-    ) -> impl Iterator<Item = &'a SideViewPath> + 'a {
-        self.roots
-            .iter()
-            .filter(move |root| root.identity() == *identity)
-            .flat_map(|root| root.directories.iter())
-    }
-
     /// 全部分区快照；保留暂时缺失根的记录由调用方合并。
     pub fn partitions(&self) -> impl Iterator<Item = (AgentRootIdentity, bool, &[SideViewPath])> {
         self.roots

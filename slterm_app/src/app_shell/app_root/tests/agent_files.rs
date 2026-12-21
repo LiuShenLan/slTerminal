@@ -456,7 +456,12 @@ fn agent_root_path_change_resets_state_and_authorization(cx: &mut TestAppContext
             panic!("必须是 AgentFiles 状态");
         };
         assert_eq!(
-            state.root_expanded(&agent_identity(agent_root_id(), &root_a_dir)),
+            state
+                .partitions()
+                .find(|(identity, _, _)| {
+                    *identity == agent_identity(agent_root_id(), &root_a_dir)
+                })
+                .map(|(_, expanded, _)| expanded),
             Some(true),
             "撤销前旧根分区必须真实存在"
         );
@@ -487,7 +492,12 @@ fn agent_root_path_change_resets_state_and_authorization(cx: &mut TestAppContext
             panic!("必须是 AgentFiles 状态");
         };
         assert_eq!(
-            state.root_expanded(&agent_identity(agent_root_id(), &root_a_dir)),
+            state
+                .partitions()
+                .find(|(identity, _, _)| {
+                    *identity == agent_identity(agent_root_id(), &root_a_dir)
+                })
+                .map(|(_, expanded, _)| expanded),
             None,
             "改路径后旧根分区必须移除"
         );
@@ -589,7 +599,12 @@ fn agent_root_delete_preserves_document_and_pty(cx: &mut TestAppContext) {
             panic!("必须是 AgentFiles 状态");
         };
         assert_eq!(
-            state.root_expanded(&agent_identity(agent_root_id(), &agent_dir)),
+            state
+                .partitions()
+                .find(|(identity, _, _)| {
+                    *identity == agent_identity(agent_root_id(), &agent_dir)
+                })
+                .map(|(_, expanded, _)| expanded),
             None
         );
     });

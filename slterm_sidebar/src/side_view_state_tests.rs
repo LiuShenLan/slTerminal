@@ -712,12 +712,15 @@ fn agent_files_state_exposes_roots_and_current_row() {
     let skills = SideViewPath::new("skills".to_owned()).unwrap();
     let mut state = AgentFilesState::default();
     state.set_root(&root, true, vec![skills.clone()]);
-    assert_eq!(state.root_expanded(&root), Some(true));
-    assert_eq!(
-        state.root_directories(&root).collect::<Vec<_>>(),
-        vec![&skills]
+    let partitions: Vec<_> = state
+        .partitions()
+        .map(|(identity, expanded, directories)| (identity, expanded, directories.to_vec()))
+        .collect();
+    assert_eq!(partitions, vec![(root.clone(), true, vec![skills.clone()])]);
+    assert!(
+        state.partitions().all(|(identity, _, _)| identity != moved),
+        "路径不同即不同身份"
     );
-    assert_eq!(state.root_expanded(&moved), None, "路径不同即不同身份");
 
     state.set_current_row(&root, Some(skills.clone()));
     assert_eq!(state.current_row(), Some((root.clone(), Some(&skills))));

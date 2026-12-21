@@ -1121,7 +1121,10 @@ fn agent_files_unloaded_roots_snapshot_preserves_restored_partitions(cx: &mut Te
             panic!("必须是 AgentFiles 状态");
         };
         assert_eq!(
-            state.root_expanded(&identity),
+            state
+                .partitions()
+                .find(|(candidate, _, _)| *candidate == identity)
+                .map(|(_, expanded, _)| expanded),
             Some(true),
             "未加载快照不得删除已恢复根分区"
         );

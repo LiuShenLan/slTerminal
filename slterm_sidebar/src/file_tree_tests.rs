@@ -375,7 +375,26 @@ fn file_tree_preserves_link_kinds_expands_link_directories_and_counts_unreadable
         ],
         "目录链接与目录同组，文件/损坏链接与文件同组"
     );
-    assert_eq!(tree.unreadable_entries(&root), 3);
+    let plain_request = tree
+        .expand(&path("D:/work/project/plain"))
+        .unwrap()
+        .unwrap();
+    tree.apply_batch(
+        &plain_request,
+        vec![FileTreeEntry::new(
+            path("D:/work/project/plain/extra.txt"),
+            FileTreeEntryKind::File,
+        )],
+        true,
+        3,
+    )
+    .unwrap();
+    let plain_row = tree
+        .visible_rows()
+        .into_iter()
+        .find(|row| row.name == "plain")
+        .expect("plain 目录行");
+    assert_eq!(plain_row.unreadable, 3, "不可读条目数随目录行暴露");
     assert!(tree.is_expanded(&root));
     assert!(
         tree.expand(&path("D:/work/project/linked"))
@@ -428,7 +447,12 @@ fn file_tree_reclassifies_a_retained_entry_when_kind_or_link_target_changes() {
         tree.kind_of(&dir_path),
         Some(FileTreeEntryKind::LinkDirectory)
     );
-    assert_eq!(tree.link_target_of(&dir_path), Some("D:/outside"));
+    let dir_row = tree
+        .all_rows()
+        .into_iter()
+        .find(|row| row.path == dir_path)
+        .expect("目录行");
+    assert_eq!(dir_row.link_target.as_deref(), Some("D:/outside"));
     assert_eq!(tree.kind_of(&child), None, "重新分类必须丢弃旧后代");
 }
 

@@ -17,7 +17,6 @@ fn assert_transition(
     assert_eq!(transition.focus, focus);
     assert_eq!(transition.was_visible, was_visible);
     assert_eq!(transition.is_visible, is_visible);
-    assert_eq!(transition.visibility_changed(), was_visible != is_visible);
 }
 
 fn state_with_two_open_views() -> SidebarState {
@@ -444,12 +443,6 @@ fn sidebar_geometry_clamps_resets_and_rejects_non_finite_ratios() {
     assert_eq!(state.width(), SidebarState::MIN_WIDTH);
     state.set_width(1000);
     assert_eq!(state.width(), SidebarState::MAX_WIDTH);
-    state.adjust_width(-64);
-    assert_eq!(state.width(), 656);
-    state.adjust_width(i32::MAX);
-    assert_eq!(state.width(), SidebarState::MAX_WIDTH);
-    state.adjust_width(i32::MIN);
-    assert_eq!(state.width(), SidebarState::MIN_WIDTH);
     state.reset_width();
     assert_eq!(state.width(), SidebarState::DEFAULT_WIDTH);
 
@@ -457,13 +450,8 @@ fn sidebar_geometry_clamps_resets_and_rejects_non_finite_ratios() {
     assert_eq!(state.ratio(), SidebarState::MIN_RATIO);
     state.set_ratio(1.0).unwrap();
     assert_eq!(state.ratio(), SidebarState::MAX_RATIO);
-    state.adjust_ratio(-0.02).unwrap();
-    assert!((state.ratio() - 0.88).abs() < 0.000_001);
-    state.adjust_ratio(0.1).unwrap();
-    assert_eq!(state.ratio(), SidebarState::MAX_RATIO);
     for invalid in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
         assert_eq!(state.set_ratio(invalid), Err(SidebarError::InvalidRatio));
-        assert_eq!(state.adjust_ratio(invalid), Err(SidebarError::InvalidRatio));
         assert_eq!(state.ratio(), SidebarState::MAX_RATIO);
     }
     state.reset_ratio();

@@ -345,9 +345,18 @@ fn agent_files_missing_root_partition_survives_save_and_restores_on_discovery(
         let slterm_sidebar::SideViewState::AgentFiles(state) = &view.state else {
             panic!("必须是 AgentFiles 状态");
         };
-        assert_eq!(state.root_expanded(&identity_a), Some(false));
         assert_eq!(
-            state.root_expanded(&identity_b),
+            state
+                .partitions()
+                .find(|(candidate, _, _)| *candidate == identity_a)
+                .map(|(_, expanded, _)| expanded),
+            Some(false)
+        );
+        assert_eq!(
+            state
+                .partitions()
+                .find(|(candidate, _, _)| *candidate == identity_b)
+                .map(|(_, expanded, _)| expanded),
             Some(false),
             "暂时缺失根的分区必须保留"
         );
@@ -498,7 +507,10 @@ fn agent_files_settings_removal_cleans_partition_without_open_view(cx: &mut Test
             panic!("必须是 AgentFiles 状态");
         };
         assert_eq!(
-            state.root_expanded(&identity),
+            state
+                .partitions()
+                .find(|(candidate, _, _)| *candidate == identity)
+                .map(|(_, expanded, _)| expanded),
             None,
             "视图关闭时删除根也必须清理分区"
         );

@@ -85,12 +85,6 @@ pub struct SidebarTransition {
     pub is_visible: bool,
 }
 
-impl SidebarTransition {
-    pub fn visibility_changed(&self) -> bool {
-        self.was_visible != self.is_visible
-    }
-}
-
 /// 侧栏请求无法应用。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SidebarError {
@@ -560,11 +554,6 @@ impl SidebarState {
         self.width = width.clamp(u32::from(Self::MIN_WIDTH), u32::from(Self::MAX_WIDTH)) as u16;
     }
 
-    pub fn adjust_width(&mut self, delta: i32) {
-        let width = i64::from(self.width) + i64::from(delta);
-        self.width = width.clamp(i64::from(Self::MIN_WIDTH), i64::from(Self::MAX_WIDTH)) as u16;
-    }
-
     pub fn reset_width(&mut self) {
         self.width = Self::DEFAULT_WIDTH;
     }
@@ -575,10 +564,6 @@ impl SidebarState {
         }
         self.ratio = ratio.clamp(Self::MIN_RATIO, Self::MAX_RATIO);
         Ok(())
-    }
-
-    pub fn adjust_ratio(&mut self, delta: f32) -> Result<(), SidebarError> {
-        self.set_ratio(self.ratio + delta)
     }
 
     pub fn reset_ratio(&mut self) {

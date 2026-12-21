@@ -561,18 +561,6 @@ impl FileTreeModel {
         self.nodes.get(path).map(|node| node.kind)
     }
 
-    /// 链接目标展示文本；非链接或未加载路径返回 None。
-    pub fn link_target_of(&self, path: &CanonicalPath) -> Option<&str> {
-        self.nodes
-            .get(path)
-            .and_then(|node| node.link_target.as_deref())
-    }
-
-    /// 目录读取时被跳过的不可读条目数。
-    pub fn unreadable_entries(&self, directory: &CanonicalPath) -> usize {
-        self.nodes.get(directory).map_or(0, |node| node.unreadable)
-    }
-
     /// 目录的展开意图；未加载路径与非目录均为 false。
     pub fn is_expanded(&self, path: &CanonicalPath) -> bool {
         self.nodes
