@@ -116,22 +116,6 @@ pub(crate) fn review_statusline_command(raw: &str) -> InstallGate {
 
 // ─── claude hooks(~/.claude/settings.json)──────────────────────────────
 
-/// 幂等安装/自愈 claude 的 settings.json hook 条目,入口携带审查门。
-///
-/// `Suspended` 时 settings.json 零写盘,由设置页展示原文、用户确认后经
-/// confirm 路径(传恒 `Proceed` 的 gate)完成注入;启动自愈/重注入路径传
-/// `review_statusline_command`,命中由 settings::apply 降级为审计 + 跳过
-/// (无交互可用,不当错误上抛——继承旧「启动对账只补缺失、不覆盖」纪律)。
-pub fn ensure_claude_hooks(gate: impl Fn(&str) -> InstallGate) -> InstallOutcome {
-    let Some(dir) = claude_config_dir() else {
-        return InstallOutcome::Current;
-    };
-    let Some(command) = helper_command() else {
-        return InstallOutcome::Conflict;
-    };
-    ensure_claude_hooks_for_in(&dir, &command, gate)
-}
-
 /// 使用调用方已解析的 helper 命令安装 Claude；测试可通过显式 helper 注入。
 pub(super) fn ensure_claude_hooks_for(
     command: &str,
@@ -458,14 +442,6 @@ fn opencode_config_dir() -> Option<PathBuf> {
     )
 }
 
-/// 把事件转发插件投进 opencode 的全局插件目录。与 claude/codex 不同,
-/// opencode 从不改写自己插件目录下的文件,不需要自愈 watcher——启动时
-/// write-if-changed 即可(slTerminal 升级后顺手修好过期拷贝)。只在
-/// opencode 真装着时动手。
-pub fn ensure_opencode_plugin() -> bool {
-    matches!(install_opencode_plugin(), Ok(true))
-}
-
 /// 安装结果版本：目录缺失视为无需安装，冲突/写失败上抛以便自愈报告失败。
 pub(super) fn install_opencode_plugin() -> std::io::Result<bool> {
     // 只在 opencode 存在时动手——不为它 scaffold 配置树。
@@ -490,11 +466,6 @@ fn pi_agent_dir() -> Option<PathBuf> {
         return Some(PathBuf::from(directory));
     }
     Some(crate::platform::dirs::home_dir()?.join(".pi").join("agent"))
-}
-
-/// 只在 Pi 已有全局 agent 目录时安装;不能为不用 Pi 的用户造一个假足迹。
-pub fn ensure_pi_extension() -> bool {
-    matches!(install_pi_extension(), Ok(true))
 }
 
 /// 安装结果版本：目录缺失视为无需安装，冲突/写失败上抛以便自愈报告失败。
@@ -557,31 +528,6 @@ fn install_bridge_checked(path: &Path, bridge: Bridge) -> std::io::Result<bool> 
                 path.display()
             );
             Err(error)
-        }
-    }
-}
-
-fn report_bridge_install(path: &Path, result: std::io::Result<managed_files::Install>) -> bool {
-    match result {
-        Ok(managed_files::Install::Installed) => {
-            log::info!("ai_hook: installed bridge at {}", path.display());
-            announce();
-            true
-        }
-        Ok(managed_files::Install::Current) => false,
-        Ok(managed_files::Install::Conflict) => {
-            log::warn!(
-                "ai_hook: preserving edited or unmanaged bridge near {}",
-                path.display()
-            );
-            false
-        }
-        Err(error) => {
-            log::warn!(
-                "ai_hook: failed to install bridge at {}: {error}",
-                path.display()
-            );
-            false
         }
     }
 }

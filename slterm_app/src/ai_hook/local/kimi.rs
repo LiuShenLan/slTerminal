@@ -221,10 +221,6 @@ fn ensure_kimi_hooks_in_dir(dir: &Path, helper: &Path) -> bool {
 }
 
 /// 自愈/安装入口。返回是否写了文件。
-pub(super) fn ensure_kimi_hooks() -> bool {
-    matches!(ensure_kimi_hooks_result(), Ok(true))
-}
-
 /// 结果版本：区分未安装跳过与解析/锁/写失败，供自愈报告失败。
 pub(super) fn ensure_kimi_hooks_result() -> std::io::Result<bool> {
     let Some(dir) = kimi_config_dir() else {

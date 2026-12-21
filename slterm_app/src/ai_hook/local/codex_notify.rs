@@ -41,25 +41,11 @@ pub(super) fn ensure_codex_notify() -> std::io::Result<bool> {
         .parse::<toml_edit::DocumentMut>()
         .map_err(std::io::Error::other)?;
 
-    let current: Vec<String> = doc
-        .get("notify")
-        .and_then(|v| v.as_array())
-        .map(|a| {
-            a.iter()
-                .filter_map(|i| i.as_str().map(str::to_owned))
-                .collect()
-        })
-        .unwrap_or_default();
-
+    let current = notify_arguments(&doc);
     let Some(desired) = desired_codex_notify(&current, &helper) else {
         return Ok(false);
     };
-
-    let mut array = toml_edit::Array::new();
-    for arg in &desired {
-        array.push(arg.as_str());
-    }
-    doc["notify"] = toml_edit::value(array);
+    write_notify(&mut doc, &desired);
 
     // 首次改动留一份原始备份;已存在备份则不再覆盖(保留最早的真迹)。
     let bak = path.with_extension("toml.slterm-bak");
@@ -70,6 +56,26 @@ pub(super) fn ensure_codex_notify() -> std::io::Result<bool> {
     log::info!("ai_hook: codex notify wired in {}", path.display());
     announce();
     Ok(true)
+}
+
+fn notify_arguments(doc: &toml_edit::DocumentMut) -> Vec<String> {
+    doc.get("notify")
+        .and_then(|value| value.as_array())
+        .map(|array| {
+            array
+                .iter()
+                .filter_map(|item| item.as_str().map(str::to_owned))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn write_notify(doc: &mut toml_edit::DocumentMut, args: &[String]) {
+    let mut array = toml_edit::Array::new();
+    for arg in args {
+        array.push(arg.as_str());
+    }
+    doc["notify"] = toml_edit::value(array);
 }
 
 /// `ensure_codex_notify` 的逆操作:被包装的原 notifier 从 `--chain` 尾
@@ -91,26 +97,14 @@ pub(super) fn remove_codex_notify() -> std::io::Result<bool> {
     let mut doc = raw
         .parse::<toml_edit::DocumentMut>()
         .map_err(|e| std::io::Error::other(e.to_string()))?;
-    let current: Vec<String> = doc
-        .get("notify")
-        .and_then(|v| v.as_array())
-        .map(|a| {
-            a.iter()
-                .filter_map(|i| i.as_str().map(str::to_owned))
-                .collect()
-        })
-        .unwrap_or_default();
+    let current = notify_arguments(&doc);
     let Some(restored) = stripped_codex_notify(&current) else {
         return Ok(false);
     };
     if restored.is_empty() {
         doc.as_table_mut().remove("notify");
     } else {
-        let mut array = toml_edit::Array::new();
-        for arg in &restored {
-            array.push(arg.as_str());
-        }
-        doc["notify"] = toml_edit::value(array);
+        write_notify(&mut doc, &restored);
     }
     write_atomic(&path, &doc.to_string())?;
     Ok(true)

@@ -178,15 +178,12 @@ impl HookJournal {
         let Some(after) = after else {
             return Ok(());
         };
-        let response = self
-            .writer
-            .record_journal_step(&self.journal_id, key, *after)
-            .map_err(|error| error.to_string())?;
-        match response.recv_timeout(JOURNAL_TIMEOUT) {
-            Ok(Ok(_)) => Ok(()),
-            Ok(Err(error)) => Err(error.to_string()),
-            Err(_) => Err("hook journal step timed out".to_owned()),
-        }
+        await_journal(
+            self.writer
+                .record_journal_step(&self.journal_id, key, *after),
+            "hook journal step timed out",
+        )?;
+        Ok(())
     }
 
     /// 全部步骤落盘后提交，并清理已无恢复用途的备份。
@@ -200,54 +197,56 @@ impl HookJournal {
     }
 
     fn transition(&self, next: JournalStatus, after: Option<[u8; 32]>) -> Result<(), String> {
-        let response = self
-            .writer
-            .transition_journal(&self.journal_id, next, after)
-            .map_err(|error| error.to_string())?;
-        match response.recv_timeout(JOURNAL_TIMEOUT) {
-            Ok(Ok(_)) => Ok(()),
-            Ok(Err(error)) => Err(error.to_string()),
-            Err(_) => Err("hook journal transition timed out".to_owned()),
-        }
+        await_journal(
+            self.writer
+                .transition_journal(&self.journal_id, next, after),
+            "hook journal transition timed out",
+        )?;
+        Ok(())
     }
 
     /// 任一步失败时回滚已写文件；回滚失败保留 Journal 交启动恢复。
     pub(crate) fn rollback(self) -> Result<(), String> {
-        let response = self
-            .writer
-            .transition_journal(&self.journal_id, JournalStatus::RollingBack, None)
-            .map_err(|error| error.to_string())?;
-        match response.recv_timeout(JOURNAL_TIMEOUT) {
-            Ok(Ok(_)) => {}
-            Ok(Err(error)) => return Err(error.to_string()),
-            Err(_) => return Err("hook journal rollback timed out".to_owned()),
-        }
+        await_journal(
+            self.writer
+                .transition_journal(&self.journal_id, JournalStatus::RollingBack, None),
+            "hook journal rollback timed out",
+        )?;
         for step in self.steps.iter().rev() {
             restore(&step.path, step.before.as_deref()).map_err(|error| error.to_string())?;
         }
-        let response = self
-            .writer
-            .transition_journal(&self.journal_id, JournalStatus::RolledBack, None)
-            .map_err(|error| error.to_string())?;
-        match response.recv_timeout(JOURNAL_TIMEOUT) {
-            Ok(Ok(_)) => {}
-            Ok(Err(error)) => return Err(error.to_string()),
-            Err(_) => return Err("hook journal rollback timed out".to_owned()),
-        }
+        await_journal(
+            self.writer
+                .transition_journal(&self.journal_id, JournalStatus::RolledBack, None),
+            "hook journal rollback timed out",
+        )?;
         cleanup_backups(&self.root);
         Ok(())
     }
 }
 
 fn register(port: &HookJournalPort, registration: JournalRegistration) -> Result<(), String> {
-    let response = port
-        .writer
-        .register_journal(registration)
-        .map_err(|error| error.to_string())?;
-    match response.recv_timeout(JOURNAL_TIMEOUT) {
-        Ok(Ok(_)) => Ok(()),
+    await_journal(
+        port.writer.register_journal(registration),
+        "hook journal registration timed out",
+    )?;
+    Ok(())
+}
+
+fn await_journal<T>(
+    response: Result<
+        std::sync::mpsc::Receiver<Result<T, JournalError>>,
+        crate::persistence::workspace_writer::WorkspaceWriterError,
+    >,
+    timed_out: &str,
+) -> Result<T, String> {
+    match response
+        .map_err(|error| error.to_string())?
+        .recv_timeout(JOURNAL_TIMEOUT)
+    {
+        Ok(Ok(value)) => Ok(value),
         Ok(Err(error)) => Err(error.to_string()),
-        Err(_) => Err("hook journal registration timed out".to_owned()),
+        Err(_) => Err(timed_out.to_owned()),
     }
 }
 
