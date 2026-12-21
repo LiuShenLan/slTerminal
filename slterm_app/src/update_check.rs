@@ -319,12 +319,6 @@ pub(crate) fn should_prompt(version: &str) -> bool {
     should_prompt_at(&update_state_path(), version, now_secs())
 }
 
-/// 更新弹窗 UI 用例:断言状态文件落盘的唯一路径入口。
-#[cfg(all(test, feature = "gpui-test-support"))]
-pub(crate) fn update_state_path_for_test() -> PathBuf {
-    update_state_path()
-}
-
 /// 更新弹窗打开即记 prompted(消费者 = 更新提示步)。
 pub(crate) fn mark_prompted(version: &str) -> Result<(), String> {
     update_prompt_state_at(&update_state_path(), |state| state.mark_prompted(version))

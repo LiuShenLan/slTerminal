@@ -243,17 +243,6 @@ impl TaskbarState {
     }
 }
 
-/// 测试构建不触真实 COM:虚拟窗口没有原生 HWND,且任务栏是进程级外部状态,
-/// 不可重复。记录调用序列,供工作区清除路径断言;真实投递面照豁免
-/// 走构建产物人工 smoke。
-#[cfg(all(test, feature = "gpui-test-support"))]
-static APPLIED: std::sync::Mutex<Vec<(isize, TaskProgress)>> = std::sync::Mutex::new(Vec::new());
-
-#[cfg(all(test, feature = "gpui-test-support"))]
-pub(crate) fn take_applied_for_test() -> Vec<(isize, TaskProgress)> {
-    std::mem::take(&mut *APPLIED.lock().unwrap_or_else(|error| error.into_inner()))
-}
-
 /// 把进度画到这个窗口的任务栏按钮上。
 ///
 /// 失败一律静默:任务栏是纯装饰,`ITaskbarList3` 在旧系统、精简版系统或者
@@ -268,12 +257,6 @@ pub(crate) fn apply(hwnd: isize, progress: TaskProgress) {
         CoInitializeEx, CoUninitialize,
     };
     use windows_sys::core::{GUID, HRESULT};
-
-    #[cfg(all(test, feature = "gpui-test-support"))]
-    APPLIED
-        .lock()
-        .unwrap_or_else(|error| error.into_inner())
-        .push((hwnd, progress));
 
     const CLSID_TASKBAR_LIST: GUID = GUID::from_u128(0x56fdf344_fd6d_11d0_958a_006097c9a090);
     const IID_TASKBAR_LIST3: GUID = GUID::from_u128(0xea1afb91_9e28_4b86_90e9_9e9f8a5eefaf);
