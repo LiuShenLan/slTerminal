@@ -11,6 +11,47 @@
 
 use std::io;
 
+/// 设置枚举单源表：枚举、ALL/VALUES、from_settings（去空白+ASCII 小写归一）与
+/// settings_value 由同一份候选表生成；`|` 后为仅解析接受的旧值别名。
+macro_rules! settings_enum {
+    (
+        $(#[$meta:meta])*
+        $vis:vis enum $name:ident {
+            $(
+                $(#[$variant_meta:meta])*
+                $variant:ident => $value:literal $(| $alias:literal)*
+            ),+ $(,)?
+        }
+    ) => {
+        $(#[$meta])*
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        $vis enum $name {
+            $( $(#[$variant_meta])* $variant, )+
+        }
+
+        impl $name {
+            pub const ALL: [Self; [$(stringify!($variant)),+].len()] =
+                [ $( Self::$variant, )+ ];
+            pub const VALUES: [&'static str; [$(stringify!($variant)),+].len()] =
+                [ $( $value, )+ ];
+
+            pub fn from_settings(value: &str) -> Option<Self> {
+                match value.trim().to_ascii_lowercase().as_str() {
+                    $( $value => Some(Self::$variant), $( $alias => Some(Self::$variant), )* )+
+                    _ => None,
+                }
+            }
+
+            pub const fn settings_value(self) -> &'static str {
+                match self {
+                    $( Self::$variant => $value, )+
+                }
+            }
+        }
+    };
+}
+pub(crate) use settings_enum;
+
 mod agent_files;
 mod agent_hooks;
 mod agent_roots;
@@ -382,34 +423,35 @@ pub enum ThemeName {
     Linear,
 }
 
-impl ThemeName {
-    /// 严格匹配持久化名;未知值(含退休/亮主题名)返回 None,由调用方回默认。
-    pub fn from_prompt_name(name: &str) -> Option<Self> {
-        Some(match name {
-            "BreezeDark" => Self::BreezeDark,
-            "MintDark" => Self::MintDark,
-            "Nord" => Self::Nord,
-            "CatppuccinMocha" => Self::CatppuccinMocha,
-            "CatppuccinFrappe" => Self::CatppuccinFrappe,
-            "CatppuccinMacchiato" => Self::CatppuccinMacchiato,
-            "GlassDark" => Self::GlassDark,
-            "Linear" => Self::Linear,
-            _ => return None,
-        })
-    }
-
-    /// 持久化名 = 展示名。
-    pub const fn prompt_name(self) -> &'static str {
-        match self {
-            Self::BreezeDark => "BreezeDark",
-            Self::MintDark => "MintDark",
-            Self::Nord => "Nord",
-            Self::CatppuccinMocha => "CatppuccinMocha",
-            Self::CatppuccinFrappe => "CatppuccinFrappe",
-            Self::CatppuccinMacchiato => "CatppuccinMacchiato",
-            Self::GlassDark => "GlassDark",
-            Self::Linear => "Linear",
+macro_rules! theme_prompt_names {
+    ($($variant:ident => $name:literal),+ $(,)?) => {
+        /// 严格匹配持久化名;未知值(含退休/亮主题名)返回 None,由调用方回默认。
+        pub fn from_prompt_name(name: &str) -> Option<Self> {
+            match name {
+                $( $name => Some(Self::$variant), )+
+                _ => None,
+            }
         }
+
+        /// 持久化名 = 展示名。
+        pub const fn prompt_name(self) -> &'static str {
+            match self {
+                $( Self::$variant => $name, )+
+            }
+        }
+    };
+}
+
+impl ThemeName {
+    theme_prompt_names! {
+        BreezeDark => "BreezeDark",
+        MintDark => "MintDark",
+        Nord => "Nord",
+        CatppuccinMocha => "CatppuccinMocha",
+        CatppuccinFrappe => "CatppuccinFrappe",
+        CatppuccinMacchiato => "CatppuccinMacchiato",
+        GlassDark => "GlassDark",
+        Linear => "Linear",
     }
 
     /// 主题对终端色表的全部影响。`exact: None` = 主题只声明背景,调用方
@@ -506,212 +548,77 @@ pub struct TermTheme {
 // 值)/ 往返测试 / ALL+VALUES(GUI 枚举单源)。值域 = VALUES,别名不兼容——
 // 零迁移原则下无历史拼写需要承接,新设置键一律按此形态落地。
 
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub enum CursorShapeName {
-    Block,
-    Beam,
-    Underline,
-    Hollow,
-}
-
-impl CursorShapeName {
-    pub const ALL: [Self; 4] = [Self::Block, Self::Beam, Self::Underline, Self::Hollow];
-    pub const VALUES: [&'static str; 4] = ["block", "beam", "underline", "hollow"];
-
-    pub fn from_settings(value: &str) -> Option<Self> {
-        match value.trim().to_ascii_lowercase().as_str() {
-            "block" => Some(Self::Block),
-            "beam" => Some(Self::Beam),
-            "underline" => Some(Self::Underline),
-            "hollow" => Some(Self::Hollow),
-            _ => None,
-        }
-    }
-
-    pub fn settings_value(self) -> &'static str {
-        match self {
-            Self::Block => "block",
-            Self::Beam => "beam",
-            Self::Underline => "underline",
-            Self::Hollow => "hollow",
-        }
+settings_enum! {
+    pub enum CursorShapeName {
+        Block => "block",
+        Beam => "beam",
+        Underline => "underline",
+        Hollow => "hollow",
     }
 }
 
-#[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
-pub enum TabRevealName {
-    #[default]
-    Slide,
-    Instant,
-}
-
-impl TabRevealName {
-    pub const ALL: [Self; 2] = [Self::Slide, Self::Instant];
-    pub const VALUES: [&'static str; 2] = ["slide", "instant"];
-
-    pub fn from_settings(value: &str) -> Option<Self> {
-        match value.trim().to_ascii_lowercase().as_str() {
-            "slide" => Some(Self::Slide),
-            "instant" => Some(Self::Instant),
-            _ => None,
-        }
-    }
-
-    pub fn settings_value(self) -> &'static str {
-        match self {
-            Self::Slide => "slide",
-            Self::Instant => "instant",
-        }
+settings_enum! {
+    #[derive(Default)]
+    pub enum TabRevealName {
+        #[default]
+        Slide => "slide",
+        Instant => "instant",
     }
 }
 
-#[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
-pub enum DensityName {
-    Compact,
-    /// 规格默认档：紧凑、标准、宽松。
-    #[default]
-    Standard,
-    Loose,
-}
-
-impl DensityName {
-    pub const ALL: [Self; 3] = [Self::Compact, Self::Standard, Self::Loose];
-    pub const VALUES: [&'static str; 3] = ["compact", "standard", "loose"];
-
-    pub fn from_settings(value: &str) -> Option<Self> {
-        match value.trim().to_ascii_lowercase().as_str() {
-            "compact" => Some(Self::Compact),
-            "standard" => Some(Self::Standard),
-            "loose" => Some(Self::Loose),
-            _ => None,
-        }
-    }
-
-    pub fn settings_value(self) -> &'static str {
-        match self {
-            Self::Compact => "compact",
-            Self::Standard => "standard",
-            Self::Loose => "loose",
-        }
+settings_enum! {
+    #[derive(Default)]
+    pub enum DensityName {
+        Compact => "compact",
+        /// 规格默认档：紧凑、标准、宽松。
+        #[default]
+        Standard => "standard",
+        Loose => "loose",
     }
 }
 
-#[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
-pub enum NewTabPositionName {
-    #[default]
-    AfterCurrent,
-    End,
-}
-
-impl NewTabPositionName {
-    pub const ALL: [Self; 2] = [Self::AfterCurrent, Self::End];
-    pub const VALUES: [&'static str; 2] = ["after_current", "end"];
-
-    pub fn from_settings(value: &str) -> Option<Self> {
-        match value.trim().to_ascii_lowercase().as_str() {
-            "after_current" => Some(Self::AfterCurrent),
-            "end" => Some(Self::End),
-            _ => None,
-        }
-    }
-
-    pub fn settings_value(self) -> &'static str {
-        match self {
-            Self::AfterCurrent => "after_current",
-            Self::End => "end",
-        }
+settings_enum! {
+    #[derive(Default)]
+    pub enum NewTabPositionName {
+        #[default]
+        AfterCurrent => "after_current",
+        End => "end",
     }
 }
 
-#[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
-pub enum CellWidthModeName {
-    #[default]
-    Compact,
-    Relaxed,
-}
-
-impl CellWidthModeName {
-    pub const ALL: [Self; 2] = [Self::Compact, Self::Relaxed];
-    pub const VALUES: [&'static str; 2] = ["compact", "relaxed"];
-
-    pub fn from_settings(value: &str) -> Option<Self> {
-        match value.trim().to_ascii_lowercase().as_str() {
-            "compact" => Some(Self::Compact),
-            "relaxed" => Some(Self::Relaxed),
-            _ => None,
-        }
-    }
-
-    pub fn settings_value(self) -> &'static str {
-        match self {
-            Self::Compact => "compact",
-            Self::Relaxed => "relaxed",
-        }
+settings_enum! {
+    #[derive(Default)]
+    pub enum CellWidthModeName {
+        #[default]
+        Compact => "compact",
+        Relaxed => "relaxed",
     }
 }
 
-/// 侧栏版本控制视图的数据源:自动探测或只认 Git(SVN 档已裁)。
-#[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
-pub enum VcsDisplayName {
-    #[default]
-    Auto,
-    Git,
-}
-
-impl VcsDisplayName {
-    pub const ALL: [Self; 2] = [Self::Auto, Self::Git];
-    pub const VALUES: [&'static str; 2] = ["auto", "git"];
-
-    pub fn from_settings(value: &str) -> Option<Self> {
-        match value.trim().to_ascii_lowercase().as_str() {
-            "auto" => Some(Self::Auto),
-            "git" => Some(Self::Git),
-            _ => None,
-        }
-    }
-
-    pub fn settings_value(self) -> &'static str {
-        match self {
-            Self::Auto => "auto",
-            Self::Git => "git",
-        }
+settings_enum! {
+    /// 侧栏版本控制视图的数据源:自动探测或只认 Git(SVN 档已裁)。
+    #[derive(Default)]
+    pub enum VcsDisplayName {
+        #[default]
+        Auto => "auto",
+        Git => "git",
     }
 }
 
-/// 终端 BEL(`^G`)的通知方式:关 / 闪烁 / 声音 / 两者。缺省两者——
-/// AI CLI 回合结束的可听提示默认开。
-#[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
-pub enum BellModeName {
-    None,
-    Visual,
-    Audible,
-    #[default]
-    Both,
+settings_enum! {
+    /// 终端 BEL(`^G`)的通知方式:关 / 闪烁 / 声音 / 两者。缺省两者——
+    /// AI CLI 回合结束的可听提示默认开。
+    #[derive(Default)]
+    pub enum BellModeName {
+        None => "none",
+        Visual => "visual",
+        Audible => "audible",
+        #[default]
+        Both => "both",
+    }
 }
 
 impl BellModeName {
-    pub const ALL: [Self; 4] = [Self::None, Self::Visual, Self::Audible, Self::Both];
-    pub const VALUES: [&'static str; 4] = ["none", "visual", "audible", "both"];
-
-    pub fn from_settings(value: &str) -> Option<Self> {
-        match value.trim().to_ascii_lowercase().as_str() {
-            "none" => Some(Self::None),
-            "visual" => Some(Self::Visual),
-            "audible" => Some(Self::Audible),
-            "both" => Some(Self::Both),
-            _ => None,
-        }
-    }
-
-    pub fn settings_value(self) -> &'static str {
-        match self {
-            Self::None => "none",
-            Self::Visual => "visual",
-            Self::Audible => "audible",
-            Self::Both => "both",
-        }
-    }
-
     pub fn visual(self) -> bool {
         matches!(self, Self::Visual | Self::Both)
     }
@@ -1299,6 +1206,10 @@ mod enum_names_tests {
         assert_round_trip!(CellWidthModeName);
         assert_round_trip!(VcsDisplayName);
         assert_round_trip!(BellModeName);
+        assert_round_trip!(CursorMotion);
+        assert_round_trip!(Ligatures);
+        assert_round_trip!(NotificationDuration);
+        assert_round_trip!(AgentDisplayMode);
     }
 
     #[test]

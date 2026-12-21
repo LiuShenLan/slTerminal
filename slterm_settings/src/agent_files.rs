@@ -14,31 +14,13 @@ pub const AGENT_FILES_SEGMENT: &str = "agent_files";
 /// CLI 别名上限：字符数而非字节数，与用户可见规则一致。
 pub const MAX_ALIAS_CHARS: usize = 32;
 
-/// 根层展示模式：全部或只显示自定义名单。
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum AgentDisplayMode {
-    #[default]
-    All,
-    Custom,
-}
-
-impl AgentDisplayMode {
-    pub const ALL: [Self; 2] = [Self::All, Self::Custom];
-    pub const VALUES: [&'static str; 2] = ["all", "custom"];
-
-    pub fn from_settings(value: &str) -> Option<Self> {
-        match value.trim().to_ascii_lowercase().as_str() {
-            "all" => Some(Self::All),
-            "custom" => Some(Self::Custom),
-            _ => None,
-        }
-    }
-
-    pub const fn settings_value(self) -> &'static str {
-        match self {
-            Self::All => "all",
-            Self::Custom => "custom",
-        }
+crate::settings_enum! {
+    /// 根层展示模式：全部或只显示自定义名单。
+    #[derive(Default)]
+    pub enum AgentDisplayMode {
+        #[default]
+        All => "all",
+        Custom => "custom",
     }
 }
 

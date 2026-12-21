@@ -1,29 +1,11 @@
 //! 终端光标平滑移动:纯表现层动画,显式 opt-in(默认关),无效值回默认。
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum CursorMotion {
-    #[default]
-    Off,
-    Smooth,
-}
-
-impl CursorMotion {
-    pub const ALL: [Self; 2] = [Self::Off, Self::Smooth];
-    pub const VALUES: [&'static str; 2] = ["off", "smooth"];
-
-    pub fn from_settings(value: &str) -> Option<Self> {
-        match value.trim() {
-            value if value.eq_ignore_ascii_case("off") => Some(Self::Off),
-            value if value.eq_ignore_ascii_case("smooth") => Some(Self::Smooth),
-            _ => None,
-        }
-    }
-
-    pub fn settings_value(self) -> &'static str {
-        match self {
-            Self::Off => "off",
-            Self::Smooth => "smooth",
-        }
+crate::settings_enum! {
+    #[derive(Default)]
+    pub enum CursorMotion {
+        #[default]
+        Off => "off",
+        Smooth => "smooth",
     }
 }
 

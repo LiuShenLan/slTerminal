@@ -6,86 +6,62 @@
 
 use crate::RawSettings;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub enum AgentHook {
-    Claude,
-    Codex,
-    OpenCode,
-    Pi,
-    Copilot,
-    Grok,
-    OhMyPi,
-    Cursor,
-    Kimi,
+macro_rules! agent_hook_table {
+    ($($variant:ident => ($settings_key:literal, $slug:literal, $label:literal)),+ $(,)?) => {
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+        pub enum AgentHook {
+            $( $variant, )+
+        }
+
+        impl AgentHook {
+            pub const ALL: [Self; [$(stringify!($variant)),+].len()] = [ $( Self::$variant, )+ ];
+
+            const fn fields(self) -> (&'static str, &'static str, &'static str) {
+                match self {
+                    $( Self::$variant => ($settings_key, $slug, $label), )+
+                }
+            }
+
+            pub const fn settings_key(self) -> &'static str {
+                self.fields().0
+            }
+
+            /// 稳定 CLI slug（与 `AgentKind` 的持久 slug 同形）。
+            pub const fn slug(self) -> &'static str {
+                self.fields().1
+            }
+
+            /// 设置页短显示名；不得用作身份。
+            pub const fn label(self) -> &'static str {
+                self.fields().2
+            }
+
+            /// slug → 设置域 hook 身份；未知 slug 返回 None。
+            pub fn from_slug(slug: &str) -> Option<Self> {
+                Self::ALL.into_iter().find(|agent| agent.slug() == slug)
+            }
+        }
+    };
+}
+
+agent_hook_table! {
+    Claude => ("slterm_ai_hooks_claude", "claude", "Claude"),
+    Codex => ("slterm_ai_hooks_codex", "codex", "Codex"),
+    OpenCode => ("slterm_ai_hooks_opencode", "opencode", "OpenCode"),
+    Pi => ("slterm_ai_hooks_pi", "pi", "Pi"),
+    Copilot => ("slterm_ai_hooks_copilot", "copilot", "Copilot"),
+    Grok => ("slterm_ai_hooks_grok", "grok", "Grok"),
+    OhMyPi => ("slterm_ai_hooks_omp", "omp", "Oh My Pi"),
+    Cursor => ("slterm_ai_hooks_cursor", "cursor", "Cursor"),
+    Kimi => ("slterm_ai_hooks_kimi", "kimi", "Kimi"),
 }
 
 impl AgentHook {
     /// 默认仅开启。
     pub const DEFAULT: [Self; 2] = [Self::Claude, Self::Codex];
 
-    pub const ALL: [Self; 9] = [
-        Self::Claude,
-        Self::Codex,
-        Self::OpenCode,
-        Self::Pi,
-        Self::Copilot,
-        Self::Grok,
-        Self::OhMyPi,
-        Self::Cursor,
-        Self::Kimi,
-    ];
-
     /// 全局兜底键(历史全局开关语义,挂 agent_hooks 段内)。
     pub const GLOBAL_SETTINGS_KEY: &'static str = "slterm_ai_hooks";
-
-    pub const fn settings_key(self) -> &'static str {
-        match self {
-            Self::Claude => "slterm_ai_hooks_claude",
-            Self::Codex => "slterm_ai_hooks_codex",
-            Self::OpenCode => "slterm_ai_hooks_opencode",
-            Self::Pi => "slterm_ai_hooks_pi",
-            Self::Copilot => "slterm_ai_hooks_copilot",
-            Self::Grok => "slterm_ai_hooks_grok",
-            Self::OhMyPi => "slterm_ai_hooks_omp",
-            Self::Cursor => "slterm_ai_hooks_cursor",
-            Self::Kimi => "slterm_ai_hooks_kimi",
-        }
-    }
-
-    /// 稳定 CLI slug（与 `AgentKind` 的持久 slug 同形）。
-    pub const fn slug(self) -> &'static str {
-        match self {
-            Self::Claude => "claude",
-            Self::Codex => "codex",
-            Self::OpenCode => "opencode",
-            Self::Pi => "pi",
-            Self::Copilot => "copilot",
-            Self::Grok => "grok",
-            Self::OhMyPi => "omp",
-            Self::Cursor => "cursor",
-            Self::Kimi => "kimi",
-        }
-    }
-
-    /// 设置页短显示名；不得用作身份。
-    pub const fn label(self) -> &'static str {
-        match self {
-            Self::Claude => "Claude",
-            Self::Codex => "Codex",
-            Self::OpenCode => "OpenCode",
-            Self::Pi => "Pi",
-            Self::Copilot => "Copilot",
-            Self::Grok => "Grok",
-            Self::OhMyPi => "Oh My Pi",
-            Self::Cursor => "Cursor",
-            Self::Kimi => "Kimi",
-        }
-    }
-
-    /// slug → 设置域 hook 身份；未知 slug 返回 None。
-    pub fn from_slug(slug: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|agent| agent.slug() == slug)
-    }
 
     /// 每 agent 独立键 → 全局键兜底 → 默认。
     pub fn enabled(self, raw: &RawSettings) -> bool {
