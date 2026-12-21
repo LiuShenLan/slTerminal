@@ -73,13 +73,11 @@ impl GitFacade {
             "--git-common-dir",
             "HEAD",
         ]);
-        let output = run_repository(command)?;
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(super::classify_git_failure(&stderr).unwrap_or_else(|| {
+        let output = run_repository_checked(command, |stderr| {
+            super::classify_or(stderr, || {
                 GitError::NotRepository("路径不在可读取的 Git 仓库内".to_owned())
-            }));
-        }
+            })
+        })?;
         let stdout = String::from_utf8(output.stdout)
             .map_err(|_| GitError::Command("Git 仓库信息不是有效 UTF-8".to_owned()))?;
         let mut lines = stdout.lines();
@@ -192,12 +190,11 @@ fn capture_worktree_root(
 ) -> Result<ResolvedPath, GitError> {
     let mut command = repository_command(project_path.as_path());
     command.args(["rev-parse", "--path-format=absolute", "--show-toplevel"]);
-    let output = run_repository(command)?;
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err(super::classify_git_failure(&stderr)
-            .unwrap_or_else(|| GitError::NotRepository("路径不在可读取的 Git 仓库内".to_owned())));
-    }
+    let output = run_repository_checked(command, |stderr| {
+        super::classify_or(stderr, || {
+            GitError::NotRepository("路径不在可读取的 Git 仓库内".to_owned())
+        })
+    })?;
     let stdout = String::from_utf8(output.stdout)
         .map_err(|_| GitError::Command("Git 仓库根不是有效 UTF-8".to_owned()))?;
     let mut lines = stdout.lines();
@@ -220,6 +217,18 @@ pub(super) fn repository_command(path: &Path) -> Command {
 
 pub(super) fn run_repository(command: Command) -> Result<ProcessOutput, GitError> {
     run_repository_with_limit(command, REPOSITORY_OUTPUT_LIMIT)
+}
+
+/// 无界前缀命令的执行与失败分类收口；失败 stderr 交由调用方映射封闭错误。
+pub(super) fn run_repository_checked(
+    command: Command,
+    map_failure: impl FnOnce(&[u8]) -> GitError,
+) -> Result<ProcessOutput, GitError> {
+    let output = run_repository(command)?;
+    if !output.status.success() {
+        return Err(map_failure(&output.stderr));
+    }
+    Ok(output)
 }
 
 pub(super) fn run_repository_with_limit(

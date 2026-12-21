@@ -163,14 +163,9 @@ fn classify_repository_root_output(
 ) -> Result<PathBuf, GitError> {
     let root = String::from_utf8_lossy(&output.stdout).trim().to_owned();
     if !output.status.success() || root.is_empty() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        if let Some(error) = classify_git_failure(&stderr) {
-            return Err(error);
-        }
-        return Err(GitError::NotRepository(format!(
-            "不在 Git 仓库内: {}",
-            cwd.display()
-        )));
+        return Err(classify_or(&output.stderr, || {
+            GitError::NotRepository(format!("不在 Git 仓库内: {}", cwd.display()))
+        }));
     }
     Ok(PathBuf::from(root))
 }
@@ -271,9 +266,9 @@ fn head_file_with_root(
     precheck.args(["cat-file", "-e", &spec]);
     let precheck = repository::run_repository(precheck)?;
     if !precheck.status.success() {
-        let stderr = String::from_utf8_lossy(&precheck.stderr);
-        return Err(classify_git_failure(&stderr)
-            .unwrap_or_else(|| GitError::NotInHead(format!("文件在 HEAD 中不存在: {relative}"))));
+        return Err(classify_or(&precheck.stderr, || {
+            GitError::NotInHead(format!("文件在 HEAD 中不存在: {relative}"))
+        }));
     }
     // 有界前缀读取：超限即终止子进程并返回前 limit 字节，blob 再大也不以
     // OutputLimit 失败，也不把完整对象读入内存。
@@ -285,9 +280,9 @@ fn head_file_with_root(
     }
     if !output.status.is_some_and(|status| status.success()) {
         // 预检通过后 show 仍失败(如读取中途对象损坏):同一分类臂收口。
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err(classify_git_failure(&stderr)
-            .unwrap_or_else(|| GitError::NotInHead(format!("文件在 HEAD 中不存在: {relative}"))));
+        return Err(classify_or(&output.stderr, || {
+            GitError::NotInHead(format!("文件在 HEAD 中不存在: {relative}"))
+        }));
     }
     Ok((output.stdout, false))
 }
@@ -346,10 +341,9 @@ impl StatusEntry {
 pub(crate) fn index_bytes(root: &Path, repo_relative: &str) -> Result<Vec<u8>, GitError> {
     let mut command = repository::repository_command(root);
     command.arg("show").arg(format!(":{repo_relative}"));
-    let output = repository::run_repository(command)?;
-    if !output.status.success() {
-        return Err(command_failure(root, "show", &output.stderr));
-    }
+    let output = repository::run_repository_checked(command, |stderr| {
+        command_failure(root, "show", stderr)
+    })?;
     Ok(output.stdout)
 }
 
@@ -359,10 +353,7 @@ pub(crate) fn index_bytes(root: &Path, repo_relative: &str) -> Result<Vec<u8>, G
 pub(crate) fn unstage_path(root: &Path, repo_relative: &str) -> Result<(), GitError> {
     let mut command = repository::repository_command(root);
     command.args(["reset", "--quiet", "--"]).arg(repo_relative);
-    let output = repository::run_repository(command)?;
-    if !output.status.success() {
-        return Err(command_failure(root, "reset", &output.stderr));
-    }
+    repository::run_repository_checked(command, |stderr| command_failure(root, "reset", stderr))?;
     Ok(())
 }
 
@@ -376,10 +367,9 @@ pub(crate) fn restore_from_index(root: &Path, paths: &[&str]) -> Result<(), GitE
     let mut command = repository::repository_command(root);
     command.arg("checkout").arg("--");
     command.args(paths);
-    let output = repository::run_repository(command)?;
-    if !output.status.success() {
-        return Err(command_failure(root, "checkout", &output.stderr));
-    }
+    repository::run_repository_checked(command, |stderr| {
+        command_failure(root, "checkout", stderr)
+    })?;
     Ok(())
 }
 
@@ -397,10 +387,9 @@ pub(crate) fn status(root: &Path) -> Result<StatusSnapshot, GitError> {
         "--untracked-files=all",
         "--ignored=matching",
     ]);
-    let output = repository::run_repository(command)?;
-    if !output.status.success() {
-        return Err(command_failure(root, "status", &output.stderr));
-    }
+    let output = repository::run_repository_checked(command, |stderr| {
+        command_failure(root, "status", stderr)
+    })?;
     let raw = String::from_utf8(output.stdout)
         .map_err(|_| GitError::Command("status 输出不是有效 UTF-8".to_owned()))?;
     parse_status(&raw).map_err(|code| GitError::Command(format!("status 解析失败: {code}")))
@@ -540,6 +529,12 @@ pub(crate) fn classify_git_failure(stderr: &str) -> Option<GitError> {
         return Some(GitError::Corrupt(format!("git 对象/仓库损坏: {reason}")));
     }
     None
+}
+
+/// stderr 分类优先，无法识别时回退调用方封闭错误。
+fn classify_or(stderr: &[u8], fallback: impl FnOnce() -> GitError) -> GitError {
+    let stderr = String::from_utf8_lossy(stderr);
+    classify_git_failure(&stderr).unwrap_or_else(fallback)
 }
 
 /// 命令失败的统一错误:stderr 首行进消息,便于 i18n `{error}` 展示。

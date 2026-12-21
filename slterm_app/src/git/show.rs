@@ -11,7 +11,7 @@ use slterm_path::PathGrant;
 
 use super::{
     GitError, GitFacade,
-    repository::{repository_command, run_repository, run_repository_with_limit},
+    repository::{repository_command, run_repository_checked, run_repository_with_limit},
 };
 
 const SIZE_NOTICE_BYTES: usize = 1_000_000;
@@ -72,10 +72,7 @@ impl GitFacade {
             "--",
             path.as_str(),
         ]);
-        let output = run_repository(ls_tree)?;
-        if !output.status.success() {
-            return Err(object_failure(&output.stderr));
-        }
+        let output = run_repository_checked(ls_tree, object_failure)?;
         let output = String::from_utf8(output.stdout)
             .map_err(|_| GitError::Command("ls-tree 输出不是有效 UTF-8".to_owned()))?;
         let blob = parse_blob(&output, path)?;
