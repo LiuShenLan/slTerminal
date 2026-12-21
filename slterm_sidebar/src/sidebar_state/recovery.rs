@@ -3,10 +3,13 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
-use serde::de::{DeserializeOwned, MapAccess, SeqAccess, Visitor};
-use serde::{Deserialize, Deserializer, de};
+use serde::Deserialize;
+use serde::de::DeserializeOwned;
 use serde_json::value::RawValue;
 use slterm_workspace::SideViewId;
+use slterm_workspace::strict_json::{
+    deserialize_required_option, has_duplicate_json_keys, parse_envelope,
+};
 
 use super::dto::{SIDEBAR_STATE_KIND, SIDEBAR_STATE_VERSION};
 use super::{HiddenButtonAnchor, SideSlot, SidebarState};
@@ -76,21 +79,21 @@ pub struct SidebarRecovery {
 impl SidebarRecovery {
     /// 恢复当前版本输入；整体损坏与字段级非法分别分流。
     pub fn from_json(text: &str) -> Result<Self, SidebarRecoveryError> {
-        let envelope: RecoveryEnvelope =
-            serde_json::from_str(text).map_err(|_| SidebarRecoveryError::InvalidStructure)?;
-        if envelope.version < SIDEBAR_STATE_VERSION {
+        let (version, kind) = parse_envelope(text).ok_or(SidebarRecoveryError::InvalidStructure)?;
+        if version < SIDEBAR_STATE_VERSION {
             return Err(SidebarRecoveryError::OutdatedVersion);
         }
-        if envelope.version > SIDEBAR_STATE_VERSION {
+        if version > SIDEBAR_STATE_VERSION {
             return Err(SidebarRecoveryError::UnsupportedVersion);
         }
-        if envelope.kind != SIDEBAR_STATE_KIND {
+        if kind != SIDEBAR_STATE_KIND {
             return Err(SidebarRecoveryError::UnknownKind);
         }
 
         // 当前版本先拒绝任意层级重复字段，再执行字段级容错。
-        serde_json::from_str::<UniqueJson>(text)
-            .map_err(|_| SidebarRecoveryError::InvalidStructure)?;
+        if has_duplicate_json_keys(text) {
+            return Err(SidebarRecoveryError::InvalidStructure);
+        }
         let dto: RecoveryDto =
             serde_json::from_str(text).map_err(|_| SidebarRecoveryError::InvalidStructure)?;
         let defaults = SidebarState::default();
@@ -146,12 +149,6 @@ impl SidebarRecovery {
 }
 
 #[derive(Deserialize)]
-struct RecoveryEnvelope {
-    version: u64,
-    kind: String,
-}
-
-#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RecoveryDto {
     #[serde(rename = "version")]
@@ -180,14 +177,6 @@ struct RecoveryHiddenRecord {
     view: String,
     #[serde(deserialize_with = "deserialize_required_option")]
     after: Option<String>,
-}
-
-fn deserialize_required_option<'de, T, D>(deserializer: D) -> Result<Option<T>, D::Error>
-where
-    T: Deserialize<'de>,
-    D: Deserializer<'de>,
-{
-    Option::<T>::deserialize(deserializer)
 }
 
 fn recover_field<T>(
@@ -395,72 +384,4 @@ fn normalized_button_slot(
         .into_iter()
         .find(|slot| buttons[slot.index()].contains(&view))
         .unwrap_or_else(|| SidebarState::default_button_slot(view))
-}
-
-/// 只验证 JSON 结构与字段唯一性，不保留不可信内容。
-struct UniqueJson;
-
-impl<'de> Deserialize<'de> for UniqueJson {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        deserializer.deserialize_any(UniqueJsonVisitor)
-    }
-}
-
-struct UniqueJsonVisitor;
-
-impl<'de> Visitor<'de> for UniqueJsonVisitor {
-    type Value = UniqueJson;
-
-    fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str("字段唯一的 JSON")
-    }
-
-    fn visit_bool<E>(self, _value: bool) -> Result<Self::Value, E> {
-        Ok(UniqueJson)
-    }
-
-    fn visit_i64<E>(self, _value: i64) -> Result<Self::Value, E> {
-        Ok(UniqueJson)
-    }
-
-    fn visit_u64<E>(self, _value: u64) -> Result<Self::Value, E> {
-        Ok(UniqueJson)
-    }
-
-    fn visit_f64<E>(self, _value: f64) -> Result<Self::Value, E> {
-        Ok(UniqueJson)
-    }
-
-    fn visit_str<E>(self, _value: &str) -> Result<Self::Value, E> {
-        Ok(UniqueJson)
-    }
-
-    fn visit_unit<E>(self) -> Result<Self::Value, E> {
-        Ok(UniqueJson)
-    }
-
-    fn visit_seq<A>(self, mut sequence: A) -> Result<Self::Value, A::Error>
-    where
-        A: SeqAccess<'de>,
-    {
-        while sequence.next_element::<UniqueJson>()?.is_some() {}
-        Ok(UniqueJson)
-    }
-
-    fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
-    where
-        A: MapAccess<'de>,
-    {
-        let mut keys = BTreeSet::new();
-        while let Some(key) = map.next_key::<String>()? {
-            if !keys.insert(key) {
-                return Err(de::Error::custom("JSON 字段重复"));
-            }
-            map.next_value::<UniqueJson>()?;
-        }
-        Ok(UniqueJson)
-    }
 }

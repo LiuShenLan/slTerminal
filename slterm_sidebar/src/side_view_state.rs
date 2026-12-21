@@ -8,6 +8,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::{Map, Value, json};
 use slterm_settings::AgentRootId;
+use slterm_workspace::strict_json::deserialize_required_option;
 use slterm_workspace::{
     InvalidViewState, ProjectId, SideViewId, ViewKey, ViewKeyKind, ViewState, ViewStateDecodeError,
     ViewStateError, ViewStateRegistry, ViewStateSchema,
@@ -219,30 +220,47 @@ fn repair_agent_history(object: &Map<String, Value>) -> Result<Value, ViewStateD
     }))
 }
 
-fn repair_history_paths(object: &Map<String, Value>) -> Vec<Value> {
+/// 遍历修复数组字段：只保留对象条目、按首个身份去重，顺序保持原样。
+fn repair_unique_records<T: Ord>(
+    object: &Map<String, Value>,
+    field: &str,
+    mut convert: impl FnMut(&Map<String, Value>) -> Option<(T, Value)>,
+) -> Vec<Value> {
     let mut seen = BTreeSet::new();
-    let mut paths = Vec::new();
-    if let Some(Value::Array(items)) = object.get("paths") {
+    let mut records = Vec::new();
+    if let Some(Value::Array(items)) = object.get(field) {
         for item in items {
             let Some(entry) = item.as_object() else {
                 continue;
             };
-            let Some(path) = entry.get("path").and_then(Value::as_str) else {
+            let Some((key, value)) = convert(entry) else {
                 continue;
             };
-            let Ok(path) = normalize_history_path_key(path) else {
-                continue;
-            };
-            if !seen.insert(path.clone()) {
-                continue;
+            if seen.insert(key) {
+                records.push(value);
             }
-            let expanded = entry
-                .get("expanded")
-                .and_then(Value::as_bool)
-                .unwrap_or(true);
-            paths.push(json!({"path": path, "expanded": expanded}));
         }
     }
+    records
+}
+
+fn repair_project_id(entry: &Map<String, Value>) -> Option<ProjectId> {
+    entry
+        .get("project_id")
+        .and_then(Value::as_str)
+        .and_then(|text| ProjectId::from_str(text).ok())
+}
+
+fn repair_history_paths(object: &Map<String, Value>) -> Vec<Value> {
+    let mut paths = repair_unique_records(object, "paths", |entry| {
+        let path = entry.get("path").and_then(Value::as_str)?;
+        let path = normalize_history_path_key(path).ok()?;
+        let expanded = entry
+            .get("expanded")
+            .and_then(Value::as_bool)
+            .unwrap_or(true);
+        Some((path.clone(), json!({"path": path, "expanded": expanded})))
+    });
     paths.sort_by(|left, right| {
         left.get("path")
             .and_then(Value::as_str)
@@ -252,75 +270,48 @@ fn repair_history_paths(object: &Map<String, Value>) -> Vec<Value> {
 }
 
 fn repair_project_partitions(object: &Map<String, Value>) -> Vec<Value> {
-    let mut seen = BTreeSet::new();
-    let mut projects = Vec::new();
-    if let Some(Value::Array(items)) = object.get("projects") {
-        for item in items {
-            let Some(project) = item.as_object() else {
-                continue;
-            };
-            let Some(project_id) = project
-                .get("project_id")
-                .and_then(Value::as_str)
-                .and_then(|text| ProjectId::from_str(text).ok())
-            else {
-                continue;
-            };
-            if !seen.insert(project_id) {
-                continue;
-            }
-            projects.push(json!({
+    repair_unique_records(object, "projects", |project| {
+        let project_id = repair_project_id(project)?;
+        Some((
+            project_id,
+            json!({
                 "project_id": project_id.to_string(),
                 "expanded": repair_bool(project, "expanded"),
-            }));
-        }
-    }
-    projects
+            }),
+        ))
+    })
 }
 
 fn repair_explorer(object: &Map<String, Value>) -> Value {
-    let mut seen = BTreeSet::new();
-    let mut projects = Vec::new();
-    if let Some(Value::Array(items)) = object.get("projects") {
-        for item in items {
-            let Some(project) = item.as_object() else {
-                continue;
-            };
-            let Some(project_id) = project
-                .get("project_id")
-                .and_then(Value::as_str)
-                .and_then(|text| ProjectId::from_str(text).ok())
-            else {
-                continue;
-            };
-            if !seen.insert(project_id) {
-                continue;
-            }
-            let mut expanded = project
-                .get("expanded")
-                .and_then(Value::as_array)
-                .map(|items| {
-                    items
-                        .iter()
-                        .filter_map(Value::as_str)
-                        .filter_map(|text| SideViewPath::new(text.to_owned()).ok())
-                        .collect::<Vec<_>>()
-                })
-                .unwrap_or_default();
-            expanded.sort();
-            expanded.dedup();
-            let current_row = project
-                .get("current_row")
-                .and_then(Value::as_str)
-                .and_then(|text| SideViewPath::new(text.to_owned()).ok());
-            projects.push(json!({
+    let projects = repair_unique_records(object, "projects", |project| {
+        let project_id = repair_project_id(project)?;
+        let mut expanded = project
+            .get("expanded")
+            .and_then(Value::as_array)
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .filter_map(|text| SideViewPath::new(text.to_owned()).ok())
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        expanded.sort();
+        expanded.dedup();
+        let current_row = project
+            .get("current_row")
+            .and_then(Value::as_str)
+            .and_then(|text| SideViewPath::new(text.to_owned()).ok());
+        Some((
+            project_id,
+            json!({
                 "project_id": project_id.to_string(),
                 "expanded": expanded,
                 "current_row": current_row,
                 "scroll": repair_scroll(project),
-            }));
-        }
-    }
+            }),
+        ))
+    });
     json!({ "projects": projects })
 }
 
@@ -463,18 +454,12 @@ impl AgentHistoryState {
 
     /// 按需创建分组；插入后保持稳定身份排序。
     pub fn project_mut(&mut self, project_id: ProjectId) -> &mut AgentHistoryProjectState {
-        let index = match self
-            .projects
-            .binary_search_by_key(&project_id, |project| project.project_id)
-        {
-            Ok(index) => index,
-            Err(index) => {
-                self.projects
-                    .insert(index, AgentHistoryProjectState::new(project_id));
-                index
-            }
-        };
-        &mut self.projects[index]
+        sorted_entry_mut(
+            &mut self.projects,
+            project_id,
+            |project| project.project_id,
+            || AgentHistoryProjectState::new(project_id),
+        )
     }
 
     pub fn projects(&self) -> &[AgentHistoryProjectState] {
@@ -617,18 +602,12 @@ impl ExplorerState {
 
     /// 按需创建分区；插入后保持稳定身份排序，编码字节与恢复顺序一致。
     pub fn project_mut(&mut self, project_id: ProjectId) -> &mut ExplorerProjectState {
-        let index = match self
-            .projects
-            .binary_search_by_key(&project_id, |project| project.project_id)
-        {
-            Ok(index) => index,
-            Err(index) => {
-                self.projects
-                    .insert(index, ExplorerProjectState::new(project_id));
-                index
-            }
-        };
-        &mut self.projects[index]
+        sorted_entry_mut(
+            &mut self.projects,
+            project_id,
+            |project| project.project_id,
+            || ExplorerProjectState::new(project_id),
+        )
     }
 }
 
@@ -1021,17 +1000,7 @@ pub struct SideViewPath(String);
 
 impl SideViewPath {
     pub fn new(text: String) -> Result<Self, InvalidViewState> {
-        let bytes = text.as_bytes();
-        let drive_prefixed = bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':';
-        if text.is_empty()
-            || text.starts_with('/')
-            || text.ends_with('/')
-            || bytes.iter().any(|byte| matches!(byte, b'\\' | 0))
-            || drive_prefixed
-            || text
-                .split('/')
-                .any(|segment| matches!(segment, "" | "." | ".."))
-        {
+        if !slterm_path::is_canonical_relative_path(&text) {
             return Err(InvalidViewState);
         }
         Ok(Self(text))
@@ -1055,6 +1024,23 @@ impl<'de> Deserialize<'de> for SideViewPath {
     {
         Self::new(String::deserialize(deserializer)?).map_err(serde::de::Error::custom)
     }
+}
+
+/// 在按身份有序的分区列表中查找或插入；保持稳定排序。
+fn sorted_entry_mut<T, K: Ord>(
+    items: &mut Vec<T>,
+    key: K,
+    key_of: impl Fn(&T) -> K,
+    make: impl FnOnce() -> T,
+) -> &mut T {
+    let index = match items.binary_search_by_key(&key, key_of) {
+        Ok(index) => index,
+        Err(index) => {
+            items.insert(index, make());
+            index
+        }
+    };
+    &mut items[index]
 }
 
 fn canonical_unique_by<T, K: Ord>(
@@ -1120,13 +1106,4 @@ where
     D: Deserializer<'de>,
 {
     T::from_str(&String::deserialize(deserializer)?).map_err(serde::de::Error::custom)
-}
-
-/// 带自定义反序列化的 Option 默认关闭缺字段隐式 None，null 仍表示无当前行。
-fn deserialize_required_option<'de, T, D>(deserializer: D) -> Result<Option<T>, D::Error>
-where
-    T: Deserialize<'de>,
-    D: Deserializer<'de>,
-{
-    Option::<T>::deserialize(deserializer)
 }

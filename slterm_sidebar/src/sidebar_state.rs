@@ -310,15 +310,7 @@ impl SidebarState {
             let mut next_index: BTreeMap<(SideSlot, Option<SideViewId>), usize> = BTreeMap::new();
             for view in pending {
                 let anchor = self.hidden_buttons[&view];
-                let base = match anchor.after {
-                    None => Some((anchor.slot, 0)),
-                    Some(after) if after != view => self.buttons[anchor.slot.index()]
-                        .iter()
-                        .position(|candidate| *candidate == after)
-                        .map(|index| (anchor.slot, index + 1)),
-                    Some(_) => None,
-                };
-                match base {
+                match self.anchor_insertion(view, anchor) {
                     Some((slot, base_index)) => {
                         let key = (slot, anchor.after);
                         let index = next_index
@@ -625,19 +617,27 @@ impl SidebarState {
     }
 
     /// 单条恢复入口：按锚点插回；锚点不可解析时回退默认槽末位。
-    fn restore_button(&mut self, view: SideViewId) -> bool {
-        let Some(anchor) = self.hidden_buttons.remove(&view) else {
-            return false;
-        };
-        let insertion = match anchor.after {
+    /// 按锚点计算插入槽位与下标；锚点不在目标槽或自指时返回 None。
+    fn anchor_insertion(
+        &self,
+        view: SideViewId,
+        anchor: HiddenButtonAnchor,
+    ) -> Option<(SideSlot, usize)> {
+        match anchor.after {
             None => Some((anchor.slot, 0)),
             Some(after) if after != view => self.buttons[anchor.slot.index()]
                 .iter()
                 .position(|candidate| *candidate == after)
                 .map(|index| (anchor.slot, index + 1)),
             Some(_) => None,
+        }
+    }
+
+    fn restore_button(&mut self, view: SideViewId) -> bool {
+        let Some(anchor) = self.hidden_buttons.remove(&view) else {
+            return false;
         };
-        let (slot, index) = insertion.unwrap_or_else(|| {
+        let (slot, index) = self.anchor_insertion(view, anchor).unwrap_or_else(|| {
             let slot = Self::default_button_slot(view);
             (slot, self.buttons[slot.index()].len())
         });

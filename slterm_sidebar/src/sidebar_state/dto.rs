@@ -3,9 +3,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
-use serde::{Deserialize, Deserializer};
+use serde::Deserialize;
 use serde_json::Value;
 use slterm_workspace::SideViewId;
+use slterm_workspace::strict_json::{deserialize_required_option, object_value, parse_envelope};
 
 use super::{SideSlot, SidebarState};
 
@@ -47,12 +48,11 @@ impl std::error::Error for SidebarDtoError {}
 impl SidebarState {
     /// 从独立版本的规范 JSON 严格恢复侧栏组织状态。
     pub fn from_canonical_json(text: &str) -> Result<Self, SidebarDtoError> {
-        let envelope: SidebarStateEnvelope =
-            serde_json::from_str(text).map_err(|_| SidebarDtoError::InvalidStructure)?;
-        if envelope.version != SIDEBAR_STATE_VERSION {
+        let (version, kind) = parse_envelope(text).ok_or(SidebarDtoError::InvalidStructure)?;
+        if version != SIDEBAR_STATE_VERSION {
             return Err(SidebarDtoError::UnsupportedVersion);
         }
-        if envelope.kind != SIDEBAR_STATE_KIND {
+        if kind != SIDEBAR_STATE_KIND {
             return Err(SidebarDtoError::UnknownKind);
         }
         let dto: SidebarStateDto =
@@ -100,12 +100,6 @@ impl SidebarState {
         ]);
         serde_json::to_string(&object_value(object)).map_err(|_| SidebarDtoError::Encode)
     }
-}
-
-#[derive(Deserialize)]
-struct SidebarStateEnvelope {
-    version: u64,
-    kind: String,
 }
 
 #[derive(Deserialize)]
@@ -194,14 +188,6 @@ struct HiddenRecordDto {
     after: Option<String>,
 }
 
-fn deserialize_required_option<'de, T, D>(deserializer: D) -> Result<Option<T>, D::Error>
-where
-    T: Deserialize<'de>,
-    D: Deserializer<'de>,
-{
-    Option::<T>::deserialize(deserializer)
-}
-
 impl HiddenRecordDto {
     fn into_domain(self) -> Result<(SideSlot, SideViewId, Option<SideViewId>), SidebarDtoError> {
         let slot = SideSlot::from_id_str(&self.slot).ok_or(SidebarDtoError::InvalidStructure)?;
@@ -231,13 +217,4 @@ fn hidden_record_value(slot: SideSlot, view: SideViewId, after: Option<SideViewI
         ("slot", Value::String(slot.id_str().to_owned())),
         ("view", Value::String(view.id_str().to_owned())),
     ]))
-}
-
-fn object_value(object: BTreeMap<&'static str, Value>) -> Value {
-    Value::Object(
-        object
-            .into_iter()
-            .map(|(key, value)| (key.to_owned(), value))
-            .collect(),
-    )
 }
