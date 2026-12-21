@@ -42,184 +42,22 @@ pub struct AgentCatalogEntry {
 impl AgentKind {
     /// 目录条目：全表显式声明，slug 改动不会静默改变启动命令、适配能力或默认根。
     pub fn catalog(self) -> AgentCatalogEntry {
-        let (builtin_command, history_adapter, hooks_adapter, default_root) = match self {
-            Self::Claude => (
-                "claude",
-                Some(HistoryAdapter::Claude),
-                Some(HooksAdapter::Claude),
-                Some(".claude"),
-            ),
-            Self::Codex => (
-                "codex",
-                Some(HistoryAdapter::Codex),
-                Some(HooksAdapter::Codex),
-                Some(".codex"),
-            ),
-            Self::Gemini => ("gemini", None, None, Some(".gemini")),
-            Self::Aider => ("aider", None, None, Some(".aider")),
-            Self::Amp => ("amp", None, None, Some(".config/amp")),
-            Self::OpenCode => (
-                "opencode",
-                None,
-                Some(HooksAdapter::OpenCode),
-                Some(".config/opencode"),
-            ),
-            Self::Copilot => (
-                "copilot",
-                None,
-                Some(HooksAdapter::Copilot),
-                Some(".copilot"),
-            ),
-            Self::Cursor => ("agent", None, Some(HooksAdapter::Cursor), Some(".cursor")),
-            Self::Goose => (
-                "goose",
-                None,
-                None,
-                Some("AppData/Roaming/Block/goose/config"),
-            ),
-            Self::Droid => ("droid", None, None, Some(".factory")),
-            Self::Pi => ("pi", None, Some(HooksAdapter::Pi), Some(".pi/agent")),
-            Self::Auggie => ("auggie", None, None, Some(".augment")),
-            Self::Hermes => ("hermes", None, None, Some(".hermes")),
-            Self::Vibe => ("vibe", None, None, Some(".vibe")),
-            Self::Antigravity => ("agy", None, None, Some(".gemini/antigravity-cli")),
-            Self::Grok => ("grok", None, Some(HooksAdapter::Grok), Some(".grok")),
-            Self::Qwen => ("qwen", None, None, Some(".qwen")),
-            Self::OhMyPi => ("omp", None, Some(HooksAdapter::OhMyPi), Some(".omp")),
-            Self::Cline => ("cline", None, None, Some(".cline")),
-            Self::Devin => ("devin", None, None, Some("AppData/Roaming/devin")),
-            Self::Kimi => ("kimi", None, Some(HooksAdapter::Kimi), Some(".kimi-code")),
-            Self::Kiro => ("kiro", None, None, Some(".kiro")),
-            Self::Kilo => ("kilo", None, None, Some(".config/kilo")),
-            Self::Qoder => ("qodercli", None, None, Some(".qoder")),
-            Self::Maki => ("maki", None, None, Some("AppData/Roaming/maki")),
-            Self::Trae => ("trae-cli", None, None, Some(".trae")),
-            Self::CodeBuddy => ("codebuddy", None, None, Some(".codebuddy")),
-        };
+        let row = self.row();
         AgentCatalogEntry {
-            kind: self,
-            builtin_command,
-            history_adapter,
-            hooks_adapter,
-            default_root,
+            kind: row.kind,
+            builtin_command: row.builtin_command,
+            history_adapter: row.history_adapter,
+            hooks_adapter: row.hooks_adapter,
+            default_root: row.default_root,
         }
     }
-}
 
-impl AgentKind {
-    /// 内置 AgentRoot 的稳定身份；固定 UUIDv7 字节表，跨重启不变。
+    /// 内置 AgentRoot 的稳定身份；固定 UUIDv7 表，跨重启不变。
     pub fn builtin_root_id(self) -> AgentRootId {
-        let bytes = match self {
-            Self::Claude => [
-                0x01, 0x9b, 0x76, 0xda, 0xa8, 0x00, 0x70, 0x00, 0x80, 0x3c, 0x0f, 0x1e, 0x69, 0x78,
-                0x4b, 0x5a,
-            ],
-            Self::Codex => [
-                0x01, 0x9b, 0x76, 0xda, 0xa8, 0x01, 0x70, 0x07, 0x81, 0x1d, 0x6c, 0x7f, 0x4e, 0x59,
-                0xa8, 0xbb,
-            ],
-            Self::Gemini => [
-                0x01, 0x9b, 0x76, 0xda, 0xa8, 0x02, 0x70, 0x0e, 0x82, 0x72, 0x4d, 0x5c, 0xaf, 0xbe,
-                0x89, 0x98,
-            ],
-            Self::Aider => [
-                0x01, 0x9b, 0x76, 0xda, 0xa8, 0x03, 0x70, 0x15, 0x83, 0x53, 0xa2, 0xbd, 0x8c, 0x9f,
-                0xee, 0xf9,
-            ],
-            Self::Amp => [
-                0x01, 0x9b, 0x76, 0xda, 0xa8, 0x04, 0x70, 0x1c, 0x84, 0xb0, 0x83, 0x92, 0xed, 0xfc,
-                0xcf, 0xde,
-            ],
-            Self::OpenCode => [
-                0x01, 0x9b, 0x76, 0xda, 0xa8, 0x05, 0x70, 0x23, 0x85, 0x91, 0xe0, 0xf3, 0xc2, 0xdd,
-                0x2c, 0x3f,
-            ],
-            Self::Copilot => [
-                0x01, 0x9b, 0x76, 0xda, 0xa8, 0x06, 0x70, 0x2a, 0x86, 0xf6, 0xc1, 0xd0, 0x23, 0x32,
-                0x0d, 0x1c,
-            ],
-            Self::Cursor => [
-                0x01, 0x9b, 0x76, 0xda, 0xa8, 0x07, 0x70, 0x31, 0x87, 0xd7, 0x26, 0x31, 0x00, 0x13,
-                0x62, 0x7d,
-            ],
-            Self::Goose => [
-                0x01, 0x9b, 0x76, 0xda, 0xa8, 0x08, 0x70, 0x38, 0x88, 0x34, 0x07, 0x16, 0x61, 0x70,
-                0x43, 0x52,
-            ],
-            Self::Droid => [
-                0x01, 0x9b, 0x76, 0xda, 0xa8, 0x09, 0x70, 0x3f, 0x89, 0x15, 0x64, 0x77, 0x46, 0x51,
-                0xa0, 0xb3,
-            ],
-            Self::Pi => [
-                0x01, 0x9b, 0x76, 0xda, 0xa8, 0x0a, 0x70, 0x46, 0x8a, 0x6a, 0x45, 0x54, 0xa7, 0xb6,
-                0x81, 0x90,
-            ],
-            Self::Auggie => [
-                0x01, 0x9b, 0x76, 0xda, 0xa8, 0x0b, 0x70, 0x4d, 0x8b, 0x4b, 0x5a, 0xb5, 0x84, 0x97,
-                0xe6, 0xf1,
-            ],
-            Self::Hermes => [
-                0x01, 0x9b, 0x76, 0xda, 0xa8, 0x0c, 0x70, 0x54, 0x8c, 0xa8, 0xbb, 0x8a, 0xe5, 0xf4,
-                0xc7, 0xd6,
-            ],
-            Self::Vibe => [
-                0x01, 0x9b, 0x76, 0xda, 0xa8, 0x0d, 0x70, 0x5b, 0x8d, 0x89, 0x98, 0xeb, 0xfa, 0xd5,
-                0x24, 0x37,
-            ],
-            Self::Antigravity => [
-                0x01, 0x9b, 0x76, 0xda, 0xa8, 0x0e, 0x70, 0x62, 0x8e, 0xee, 0xf9, 0xc8, 0xdb, 0x2a,
-                0x05, 0x14,
-            ],
-            Self::Grok => [
-                0x01, 0x9b, 0x76, 0xda, 0xa8, 0x0f, 0x70, 0x69, 0x8f, 0xcf, 0xde, 0x29, 0x38, 0x0b,
-                0x1a, 0x75,
-            ],
-            Self::Qwen => [
-                0x01, 0x9b, 0x76, 0xda, 0xa8, 0x10, 0x70, 0x70, 0x90, 0x2c, 0x3f, 0x0e, 0x19, 0x68,
-                0x7b, 0x4a,
-            ],
-            Self::OhMyPi => [
-                0x01, 0x9b, 0x76, 0xda, 0xa8, 0x11, 0x70, 0x77, 0x91, 0x0d, 0x1c, 0x6f, 0x7e, 0x49,
-                0x58, 0xab,
-            ],
-            Self::Cline => [
-                0x01, 0x9b, 0x76, 0xda, 0xa8, 0x12, 0x70, 0x7e, 0x92, 0x62, 0x7d, 0x4c, 0x5f, 0xae,
-                0xb9, 0x88,
-            ],
-            Self::Devin => [
-                0x01, 0x9b, 0x76, 0xda, 0xa8, 0x13, 0x70, 0x85, 0x93, 0x43, 0x52, 0xad, 0xbc, 0x8f,
-                0x9e, 0xe9,
-            ],
-            Self::Kimi => [
-                0x01, 0x9b, 0x76, 0xda, 0xa8, 0x14, 0x70, 0x8c, 0x94, 0xa0, 0xb3, 0x82, 0x9d, 0xec,
-                0xff, 0xce,
-            ],
-            Self::Kiro => [
-                0x01, 0x9b, 0x76, 0xda, 0xa8, 0x15, 0x70, 0x93, 0x95, 0x81, 0x90, 0xe3, 0xf2, 0xcd,
-                0xdc, 0x2f,
-            ],
-            Self::Kilo => [
-                0x01, 0x9b, 0x76, 0xda, 0xa8, 0x16, 0x70, 0x9a, 0x96, 0xe6, 0xf1, 0xc0, 0xd3, 0x22,
-                0x3d, 0x0c,
-            ],
-            Self::Qoder => [
-                0x01, 0x9b, 0x76, 0xda, 0xa8, 0x17, 0x70, 0xa1, 0x97, 0xc7, 0xd6, 0x21, 0x30, 0x03,
-                0x12, 0x6d,
-            ],
-            Self::Maki => [
-                0x01, 0x9b, 0x76, 0xda, 0xa8, 0x18, 0x70, 0xa8, 0x98, 0x24, 0x37, 0x06, 0x11, 0x60,
-                0x73, 0x42,
-            ],
-            Self::Trae => [
-                0x01, 0x9b, 0x76, 0xda, 0xa8, 0x19, 0x70, 0xaf, 0x99, 0x05, 0x14, 0x67, 0x76, 0x41,
-                0x50, 0xa3,
-            ],
-            Self::CodeBuddy => [
-                0x01, 0x9b, 0x76, 0xda, 0xa8, 0x1a, 0x70, 0xb6, 0x9a, 0x1a, 0x75, 0x44, 0x57, 0xa6,
-                0xb1, 0x80,
-            ],
-        };
-        AgentRootId::from_bytes(bytes).expect("内置根身份必须是合法 UUIDv7")
+        self.row()
+            .root_id
+            .parse()
+            .expect("内置根身份必须是合法 UUIDv7")
     }
 }
 
@@ -387,5 +225,59 @@ mod tests {
                 ));
             }
         }
+    }
+
+    /// 全表身份快照：slug、显示名、别名、resume/fork 模板、目录与根身份逐字保真。
+    #[test]
+    fn identity_table_snapshot_is_pinned_for_every_agent() {
+        use std::fmt::Write as _;
+
+        let mut actual = String::new();
+        for kind in AgentKind::ALL {
+            let entry = kind.catalog();
+            writeln!(
+                actual,
+                "{}|{}|{}|{}|{}|{}|{:?}|{:?}|{:?}|{}",
+                kind.slug(),
+                kind.display_name(),
+                kind.aliases().join(","),
+                kind.resume_command("sid").unwrap_or_default(),
+                kind.fork_command("sid").unwrap_or_default(),
+                entry.builtin_command,
+                entry.history_adapter,
+                entry.hooks_adapter,
+                entry.default_root,
+                kind.builtin_root_id(),
+            )
+            .unwrap();
+        }
+        let expected = r#"claude|Claude Code|claude,claude-code|claude --resume sid|claude --resume sid --fork-session|claude|Some(Claude)|Some(Claude)|Some(".claude")|019b76da-a800-7000-803c-0f1e69784b5a
+codex|Codex|codex,codex-cli|codex resume sid|codex fork sid|codex|Some(Codex)|Some(Codex)|Some(".codex")|019b76da-a801-7007-811d-6c7f4e59a8bb
+gemini|Gemini|gemini,gemini-cli|gemini --resume sid||gemini|None|None|Some(".gemini")|019b76da-a802-700e-8272-4d5cafbe8998
+aider|Aider|aider,aider-chat|||aider|None|None|Some(".aider")|019b76da-a803-7015-8353-a2bd8c9feef9
+amp|Amp|amp,amp-local|amp threads continue sid||amp|None|None|Some(".config/amp")|019b76da-a804-701c-84b0-8392edfccfde
+opencode|OpenCode|opencode,open-code|opencode --session sid|opencode --session sid --fork|opencode|None|Some(OpenCode)|Some(".config/opencode")|019b76da-a805-7023-8591-e0f3c2dd2c3f
+copilot|GitHub Copilot|copilot,github-copilot,ghcs|copilot --resume sid||copilot|None|Some(Copilot)|Some(".copilot")|019b76da-a806-702a-86f6-c1d023320d1c
+cursor|Cursor Agent|agent,cursor,cursor-agent|agent --resume=sid||agent|None|Some(Cursor)|Some(".cursor")|019b76da-a807-7031-87d7-26310013627d
+goose|Goose|goose|||goose|None|None|Some("AppData/Roaming/Block/goose/config")|019b76da-a808-7038-8834-071661704352
+droid|Droid|droid|||droid|None|None|Some(".factory")|019b76da-a809-703f-8915-64774651a0b3
+pi|Pi|pi|pi --session sid|pi --fork sid|pi|None|Some(Pi)|Some(".pi/agent")|019b76da-a80a-7046-8a6a-4554a7b68190
+auggie|Auggie|auggie|||auggie|None|None|Some(".augment")|019b76da-a80b-704d-8b4b-5ab58497e6f1
+hermes|Hermes|hermes,hermes-agent|||hermes|None|None|Some(".hermes")|019b76da-a80c-7054-8ca8-bb8ae5f4c7d6
+vibe|Vibe|vibe,vibe-acp|||vibe|None|None|Some(".vibe")|019b76da-a80d-705b-8d89-98ebfad52437
+antigravity|Antigravity|agy,antigravity,antigravity-cli|||agy|None|None|Some(".gemini/antigravity-cli")|019b76da-a80e-7062-8eee-f9c8db2a0514
+grok|Grok|grok,grok-cli,grok-build|grok --resume sid|grok --resume sid --fork-session|grok|None|Some(Grok)|Some(".grok")|019b76da-a80f-7069-8fcf-de29380b1a75
+qwen|Qwen Code|qwen,qwen-code|||qwen|None|None|Some(".qwen")|019b76da-a810-7070-902c-3f0e19687b4a
+omp|Oh My Pi|omp,oh-my-pi|omp --resume sid|omp --fork sid|omp|None|Some(OhMyPi)|Some(".omp")|019b76da-a811-7077-910d-1c6f7e4958ab
+cline|Cline|cline|||cline|None|None|Some(".cline")|019b76da-a812-707e-9262-7d4c5faeb988
+devin|Devin|devin,devin-cli|||devin|None|None|Some("AppData/Roaming/devin")|019b76da-a813-7085-9343-52adbc8f9ee9
+kimi|Kimi Code|kimi,kimi-code|kimi --session sid|kimi --fork sid|kimi|None|Some(Kimi)|Some(".kimi-code")|019b76da-a814-708c-94a0-b3829decffce
+kiro|Kiro|kiro,kiro-cli|||kiro|None|None|Some(".kiro")|019b76da-a815-7093-9581-90e3f2cddc2f
+kilo|Kilo Code|kilo,kilo-code|||kilo|None|None|Some(".config/kilo")|019b76da-a816-709a-96e6-f1c0d3223d0c
+qodercli|Qoder|qodercli,qoderclicn,qoder,qodercn|||qodercli|None|None|Some(".qoder")|019b76da-a817-70a1-97c7-d6213003126d
+maki|Maki|maki|||maki|None|None|Some("AppData/Roaming/maki")|019b76da-a818-70a8-9824-370611607342
+trae-cli|Trae CLI|trae-cli|||trae-cli|None|None|Some(".trae")|019b76da-a819-70af-9905-1467764150a3
+codebuddy|CodeBuddy Code|codebuddy,cbc,codebuddy-code,codebuddy-lowmem|||codebuddy|None|None|Some(".codebuddy")|019b76da-a81a-70b6-9a1a-754457a6b180"#;
+        assert_eq!(actual.trim_end(), expected);
     }
 }
