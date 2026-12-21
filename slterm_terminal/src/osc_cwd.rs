@@ -99,12 +99,90 @@ fn is_c0_execute(byte: u8) -> bool {
 /// 图片不被截断。
 const MAX_OSC_BYTES: usize = 24 * 1024 * 1024;
 
+/// 共享的 OSC 四态状态机观察者：闸门与嗅探器只在字节处理上分叉。
+trait OscObserver {
+    /// 非 OSC 负载字节（普通流、ESC 过渡、终止符、OSC 内 C0）；闸门原样透传。
+    fn passthrough(&mut self, byte: u8);
+    /// `ESC ]` 打开新的 OSC 负载。
+    fn begin_osc(&mut self);
+    /// OSC 负载内的一个普通字节。
+    fn osc_payload(&mut self, byte: u8);
+    /// 终止符（BEL 或 ST）抵达，`offset` 为该块中终止符之后的字节偏移。
+    fn finish_osc(&mut self, offset: usize);
+}
+
+/// 共享扫描状态机；`filter` 与 `feed` 共用同一相位转移，避免两套终止规则漂移。
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+struct OscScanner {
+    phase: Phase,
+}
+
+impl OscScanner {
+    #[inline]
+    fn step<O: OscObserver>(&mut self, byte: u8, index: usize, observer: &mut O) {
+        match self.phase {
+            Phase::Ground => {
+                observer.passthrough(byte);
+                if byte == 0x1b {
+                    self.phase = Phase::Esc;
+                }
+            }
+            Phase::Esc => {
+                observer.passthrough(byte);
+                self.step_esc(byte, observer);
+            }
+            Phase::Osc => match byte {
+                0x07 => {
+                    observer.passthrough(byte);
+                    observer.finish_osc(index + 1);
+                    self.phase = Phase::Ground;
+                }
+                0x1b => {
+                    observer.passthrough(byte);
+                    self.phase = Phase::OscEsc;
+                }
+                0x18 | 0x1A => {
+                    observer.passthrough(byte);
+                    self.phase = Phase::Ground;
+                }
+                _ if is_c0_execute(byte) => observer.passthrough(byte),
+                _ => observer.osc_payload(byte),
+            },
+            Phase::OscEsc => {
+                observer.passthrough(byte);
+                if byte == b'\\' {
+                    observer.finish_osc(index + 1);
+                    self.phase = Phase::Ground;
+                } else {
+                    // vte ends OSC at ESC and processes this byte from the
+                    // Escape state (e.g. `ESC P` starts DCS).
+                    self.phase = Phase::Esc;
+                    self.step_esc(byte, observer);
+                }
+            }
+        }
+    }
+
+    fn step_esc<O: OscObserver>(&mut self, byte: u8, observer: &mut O) {
+        match byte {
+            b']' => {
+                self.phase = Phase::Osc;
+                observer.begin_osc();
+            }
+            0x1b => {}
+            _ if is_c0_execute(byte) => {}
+            _ => self.phase = Phase::Ground,
+        }
+    }
+}
+
 /// 送入 VT 解析器之前的 OSC 长度闸门；其余字节原样通过。
 pub(crate) struct OscGate {
-    phase: Phase,
+    scanner: OscScanner,
     limit: usize,
     payload: usize,
     oversize: bool,
+    output: Vec<u8>,
 }
 
 impl Default for OscGate {
@@ -116,85 +194,60 @@ impl Default for OscGate {
 impl OscGate {
     pub(crate) fn with_limit(limit: usize) -> Self {
         Self {
-            phase: Phase::Ground,
+            scanner: OscScanner::default(),
             limit,
             payload: 0,
             oversize: false,
+            output: Vec::new(),
         }
     }
 
     /// 过滤一块输出：超限 OSC 的负载被丢弃，终止符保留。
     pub(crate) fn filter(&mut self, bytes: &[u8]) -> Vec<u8> {
-        let mut output = Vec::with_capacity(bytes.len());
-        for &byte in bytes {
-            match self.phase {
-                Phase::Ground => {
-                    output.push(byte);
-                    if byte == 0x1b {
-                        self.phase = Phase::Esc;
-                    }
-                }
-                Phase::Esc => {
-                    output.push(byte);
-                    self.step_esc(byte);
-                }
-                Phase::Osc => match byte {
-                    0x07 => {
-                        output.push(byte);
-                        self.phase = Phase::Ground;
-                    }
-                    0x1b => {
-                        output.push(byte);
-                        self.phase = Phase::OscEsc;
-                    }
-                    0x18 | 0x1A => {
-                        output.push(byte);
-                        self.phase = Phase::Ground;
-                    }
-                    _ if is_c0_execute(byte) => output.push(byte),
-                    _ => self.push_payload(byte, &mut output),
-                },
-                Phase::OscEsc => {
-                    output.push(byte);
-                    if byte == b'\\' {
-                        // `ESC \` is the string terminator.
-                        self.phase = Phase::Ground;
-                    } else {
-                        // vte ends OSC at ESC; this byte is processed from
-                        // the Escape state (e.g. `ESC P` starts DCS).
-                        self.phase = Phase::Esc;
-                        self.step_esc(byte);
-                    }
-                }
-            }
+        self.output = Vec::with_capacity(bytes.len());
+        for (index, &byte) in bytes.iter().enumerate() {
+            let mut observer = GateObserver {
+                output: &mut self.output,
+                limit: self.limit,
+                payload: &mut self.payload,
+                oversize: &mut self.oversize,
+            };
+            self.scanner.step(byte, index, &mut observer);
         }
-        output
+        std::mem::take(&mut self.output)
+    }
+}
+
+struct GateObserver<'a> {
+    output: &'a mut Vec<u8>,
+    limit: usize,
+    payload: &'a mut usize,
+    oversize: &'a mut bool,
+}
+
+impl OscObserver for GateObserver<'_> {
+    fn passthrough(&mut self, byte: u8) {
+        self.output.push(byte);
     }
 
-    fn step_esc(&mut self, byte: u8) {
-        match byte {
-            b']' => {
-                self.phase = Phase::Osc;
-                self.payload = 0;
-                self.oversize = false;
-            }
-            0x1b => {}
-            _ if is_c0_execute(byte) => {}
-            _ => self.phase = Phase::Ground,
-        }
+    fn begin_osc(&mut self) {
+        *self.payload = 0;
+        *self.oversize = false;
     }
 
-    fn push_payload(&mut self, byte: u8, output: &mut Vec<u8>) {
-        if self.oversize {
+    fn osc_payload(&mut self, byte: u8) {
+        if *self.oversize {
             return;
         }
-        if self.payload >= self.limit {
-            self.oversize = true;
+        if *self.payload >= self.limit {
+            *self.oversize = true;
             return;
         }
-        self.payload += 1;
-        output.push(byte);
+        *self.payload += 1;
+        self.output.push(byte);
     }
+
+    fn finish_osc(&mut self, _offset: usize) {}
 }
 
 /// Streaming OSC 7 / 9;9 / 133;A sniffer. Feed it every PTY byte; it returns
@@ -202,7 +255,7 @@ impl OscGate {
 /// terminator (the `parser.advance` split point).
 #[derive(Default)]
 pub struct CwdSniffer {
-    phase: Phase,
+    scanner: OscScanner,
     payload: Vec<u8>,
     /// Cleared once the payload's prefix rules out all sequences we care
     /// about, so the rest of that (irrelevant) OSC is skipped unbuffered.
@@ -216,79 +269,30 @@ impl CwdSniffer {
     /// chunk in order, tagged with the byte offset just past each terminator.
     pub fn feed(&mut self, bytes: &[u8]) -> Vec<(usize, OscEvent)> {
         let mut events = Vec::new();
-        for (i, &b) in bytes.iter().enumerate() {
-            match self.phase {
-                Phase::Ground => {
-                    if b == 0x1b {
-                        self.phase = Phase::Esc;
-                    }
-                }
-                Phase::Esc => self.step_esc(b),
-                Phase::Osc => self.step_osc(b, i, &mut events),
-                Phase::OscEsc => {
-                    if b == b'\\' {
-                        // ST terminator (ESC \).
-                        if let Some(event) = self.parse() {
-                            events.push((i + 1, event));
-                        }
-                        self.reset_to_ground();
-                    } else {
-                        // vte ends OSC at ESC and processes this byte from the
-                        // Escape state; the abrupt termination emits no event.
-                        self.payload.clear();
-                        self.truncated = false;
-                        self.phase = Phase::Esc;
-                        self.step_esc(b);
-                    }
-                }
-            }
+        let mut observer = SnifferObserver {
+            payload: &mut self.payload,
+            interested: &mut self.interested,
+            truncated: &mut self.truncated,
+            events: &mut events,
+        };
+        for (index, &byte) in bytes.iter().enumerate() {
+            self.scanner.step(byte, index, &mut observer);
         }
         events
     }
+}
 
-    /// Process one byte from vte's Escape state; `]` starts a new OSC.
-    fn step_esc(&mut self, b: u8) {
-        match b {
-            b']' => {
-                self.phase = Phase::Osc;
-                self.payload.clear();
-                self.interested = true;
-                self.truncated = false;
-            }
-            0x1b => {}
-            _ if is_c0_execute(b) => {}
-            _ => self.phase = Phase::Ground,
-        }
-    }
+struct SnifferObserver<'a> {
+    payload: &'a mut Vec<u8>,
+    interested: &'a mut bool,
+    truncated: &'a mut bool,
+    events: &'a mut Vec<(usize, OscEvent)>,
+}
 
-    /// Handle one byte while inside an OSC payload. `i` is the byte's offset
-    /// in the fed chunk, used to tag completed events.
-    fn step_osc(&mut self, b: u8, i: usize, events: &mut Vec<(usize, OscEvent)>) {
-        match b {
-            0x07 => {
-                // BEL terminator.
-                if let Some(event) = self.parse() {
-                    events.push((i + 1, event));
-                }
-                self.reset_to_ground();
-            }
-            0x1b => self.phase = Phase::OscEsc,
-            0x18 | 0x1A => self.reset_to_ground(),
-            _ if is_c0_execute(b) => {}
-            _ => self.push(b),
-        }
-    }
-
-    fn reset_to_ground(&mut self) {
-        self.phase = Phase::Ground;
-        self.payload.clear();
-        self.interested = false;
-        self.truncated = false;
-    }
-
+impl SnifferObserver<'_> {
     /// Append a payload byte, giving up early once the prefix can't match.
     fn push(&mut self, b: u8) {
-        if !self.interested {
+        if !*self.interested {
             return;
         }
         // Inline images are the one legitimately huge OSC we buffer.
@@ -298,85 +302,107 @@ impl CwdSniffer {
             MAX_PAYLOAD
         };
         if self.payload.len() >= cap {
-            self.interested = false;
-            self.truncated = true;
+            *self.interested = false;
+            *self.truncated = true;
             return;
         }
         self.payload.push(b);
         // Decide as soon as we have enough bytes to compare against the
         // prefixes we care about ("7;", "9;9;", "133;" and "1337;").
-        if self.payload.len() <= 4 && !prefix_could_match(&self.payload) {
-            self.interested = false;
+        if self.payload.len() <= 4 && !prefix_could_match(self.payload) {
+            *self.interested = false;
         }
+    }
+}
+
+impl OscObserver for SnifferObserver<'_> {
+    fn passthrough(&mut self, _byte: u8) {}
+
+    fn begin_osc(&mut self) {
+        self.payload.clear();
+        *self.interested = true;
+        *self.truncated = false;
     }
 
-    /// Parse a completed payload into an event.
-    fn parse(&self) -> Option<OscEvent> {
-        if self.truncated {
-            return None;
-        }
-        if let Some(rest) = self.payload.strip_prefix(b"7;") {
-            return parse_osc7_uri(rest).map(OscEvent::Cwd);
-        }
-        if let Some(rest) = self.payload.strip_prefix(b"9;9;") {
-            let s = std::str::from_utf8(rest).ok()?.trim();
-            if s.is_empty() {
-                return None;
-            }
-            return Some(OscEvent::Cwd(trim_trailing_separators(s).to_string()));
-        }
-        if let Some(rest) = self.payload.strip_prefix(b"1337;") {
-            if let Some(var) = rest.strip_prefix(b"SetUserVar=") {
-                return parse_user_var(var);
-            }
-            return parse_osc1337_image(rest);
-        }
-        if let Some(rest) = self.payload.strip_prefix(b"133;") {
-            // Semantic prompt zones. `A` may carry optional
-            // `;key=value` params — accept those too.
-            let phased = |ch: u8| rest.first() == Some(&ch) && (rest.len() == 1 || rest[1] == b';');
-            if phased(b'A') {
-                return Some(OscEvent::PromptMark);
-            }
-            if phased(b'B') {
-                return Some(OscEvent::PromptInput);
-            }
-            if phased(b'C') {
-                return Some(OscEvent::CommandStart);
-            }
-            if phased(b'D') {
-                // `D;<code>[;aid=…]` — take the first parameter when it is a
-                // plain integer; a bare `D` or junk parameter reports None.
-                let exit_code = rest
-                    .get(2..)
-                    .map(|params| params.split(|&b| b == b';').next().unwrap_or(params))
-                    .and_then(|first| std::str::from_utf8(first).ok())
-                    .and_then(|first| first.trim().parse::<i32>().ok());
-                return Some(OscEvent::CommandDone { exit_code });
-            }
-            return None;
-        }
-        if let Some(rest) = self.payload.strip_prefix(b"9;") {
-            // OSC 9 family. `9;9;` (cwd) matched above; `9;4;` reports
-            // progress; anything else is a free-text notification.
-            if let Some(progress) = rest.strip_prefix(b"4;") {
-                let mut fields = progress.split(|&b| b == b';');
-                let state = fields
-                    .next()
-                    .and_then(|field| std::str::from_utf8(field).ok())
-                    .and_then(|field| field.trim().parse::<u8>().ok())?;
-                let value = fields
-                    .next()
-                    .and_then(|field| std::str::from_utf8(field).ok())
-                    .and_then(|field| field.trim().parse::<u8>().ok())
-                    .map(|percent| percent.min(100));
-                return Some(OscEvent::Progress { state, value });
-            }
-            let text = String::from_utf8_lossy(rest).trim().to_owned();
-            return (!text.is_empty()).then_some(OscEvent::Notify(text));
-        }
-        None
+    fn osc_payload(&mut self, byte: u8) {
+        self.push(byte);
     }
+
+    fn finish_osc(&mut self, offset: usize) {
+        if !*self.truncated
+            && let Some(event) = parse_osc(self.payload)
+        {
+            self.events.push((offset, event));
+        }
+        self.payload.clear();
+        *self.interested = false;
+        *self.truncated = false;
+    }
+}
+
+/// Parse a completed payload into an event.
+fn parse_osc(payload: &[u8]) -> Option<OscEvent> {
+    if let Some(rest) = payload.strip_prefix(b"7;") {
+        return parse_osc7_uri(rest).map(OscEvent::Cwd);
+    }
+    if let Some(rest) = payload.strip_prefix(b"9;9;") {
+        let s = std::str::from_utf8(rest).ok()?.trim();
+        if s.is_empty() {
+            return None;
+        }
+        return Some(OscEvent::Cwd(trim_trailing_separators(s).to_string()));
+    }
+    if let Some(rest) = payload.strip_prefix(b"1337;") {
+        if let Some(var) = rest.strip_prefix(b"SetUserVar=") {
+            return parse_user_var(var);
+        }
+        return parse_osc1337_image(rest);
+    }
+    if let Some(rest) = payload.strip_prefix(b"133;") {
+        // Semantic prompt zones. `A` may carry optional
+        // `;key=value` params — accept those too.
+        let phased = |ch: u8| rest.first() == Some(&ch) && (rest.len() == 1 || rest[1] == b';');
+        if phased(b'A') {
+            return Some(OscEvent::PromptMark);
+        }
+        if phased(b'B') {
+            return Some(OscEvent::PromptInput);
+        }
+        if phased(b'C') {
+            return Some(OscEvent::CommandStart);
+        }
+        if phased(b'D') {
+            // `D;<code>[;aid=…]` — take the first parameter when it is a
+            // plain integer; a bare `D` or junk parameter reports None.
+            let exit_code = rest
+                .get(2..)
+                .map(|params| params.split(|&b| b == b';').next().unwrap_or(params))
+                .and_then(|first| std::str::from_utf8(first).ok())
+                .and_then(|first| first.trim().parse::<i32>().ok());
+            return Some(OscEvent::CommandDone { exit_code });
+        }
+        return None;
+    }
+    if let Some(rest) = payload.strip_prefix(b"9;") {
+        // OSC 9 family. `9;9;` (cwd) matched above; `9;4;` reports
+        // progress; anything else is a free-text notification.
+        if let Some(progress) = rest.strip_prefix(b"4;") {
+            let mut fields = progress.split(|&b| b == b';');
+            let state = fields
+                .next()
+                .and_then(|field| std::str::from_utf8(field).ok())
+                .and_then(|field| field.trim().parse::<u8>().ok())?;
+            let value = fields
+                .next()
+                .and_then(|field| std::str::from_utf8(field).ok())
+                .and_then(|field| field.trim().parse::<u8>().ok())
+                .map(|percent| percent.min(100));
+            return Some(OscEvent::Progress { state, value });
+        }
+        let text = String::from_utf8_lossy(rest).trim().to_owned();
+        return (!text.is_empty()).then_some(OscEvent::Notify(text));
+    }
+    None
 }
 
 /// Whether `payload` is a prefix of, or prefixed by, one of our OSC numbers.
@@ -984,6 +1010,31 @@ mod tests {
             output.extend(gate.filter(chunk));
         }
         assert_eq!(output, b"\x1b]7;xy\x1b\\ok");
+    }
+
+    /// 共享状态机在任意控制字节与分块边界下保持等价：嗅探器逐字节喂与整块喂产生同一
+    /// 事件序列，闸门逐字节透传结果与整块一致。
+    #[test]
+    fn shared_scanner_is_chunk_boundary_invariant() {
+        let stream = b"pre\x1b]7;file:///C:/a b\x1b\\mid\x1b]133;A\x07\x1b]133;D;1\x1bPx\x1b]1337;SetUserVar=x=QUJD\x07\x1b]9;4;1;50\x07\x1b]9;hi\x07\x18\x1b]133;C\x07post\x1b]0;skip\x07end";
+        let whole = events(stream);
+        let mut sniffer = CwdSniffer::default();
+        let mut per_byte = Vec::new();
+        for (index, &byte) in stream.iter().enumerate() {
+            for (end, event) in sniffer.feed(&[byte]) {
+                per_byte.push((index + end, event));
+            }
+        }
+        assert_eq!(whole, per_byte);
+
+        let mut whole_gate = OscGate::with_limit(8);
+        let expected = whole_gate.filter(stream);
+        let mut byte_gate = OscGate::with_limit(8);
+        let mut actual = Vec::new();
+        for &byte in stream {
+            actual.extend(byte_gate.filter(&[byte]));
+        }
+        assert_eq!(actual, expected);
     }
 
     #[test]
