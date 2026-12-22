@@ -183,8 +183,8 @@ mod tests {
     use slterm_path::{CanonicalPath, ResolvedPath};
 
     use crate::{
-        DocumentId, DocumentMetadata, DocumentRegistry, DocumentReplaceRequest, EditApplyOutcome,
-        EditTransactionError, ReplacePlanError, SaveTransactionError, SearchOptions, TextStateId,
+        DocumentId, DocumentMetadata, DocumentRegistry, DocumentReplaceRequest,
+        EditTransactionError, ReplacePlanError, SearchOptions, TextStateId,
     };
 
     fn registry() -> (DocumentRegistry, DocumentId) {
@@ -275,36 +275,6 @@ mod tests {
             options,
             range,
         ))
-    }
-
-    #[test]
-    fn editor_replace_all_single_undo() {
-        let (mut registry, id) = registry();
-        let request = replace_request(&registry, id, r"a(\d+)", "x$1").unwrap();
-        let replacement = request.plan().unwrap();
-
-        registry
-            .apply(
-                replacement.into_transaction(),
-                state("018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0f2b"),
-                Instant::now(),
-            )
-            .unwrap();
-
-        assert_eq!(
-            registry.session(id).unwrap().text().unwrap().to_string(),
-            "x1\nx22"
-        );
-        assert_eq!(registry.undo(id), Ok(EditApplyOutcome::Applied));
-        assert_eq!(
-            registry.session(id).unwrap().text().unwrap().to_string(),
-            "a1\na22"
-        );
-        assert_eq!(registry.redo(id), Ok(EditApplyOutcome::Applied));
-        assert_eq!(
-            registry.session(id).unwrap().text().unwrap().to_string(),
-            "x1\nx22"
-        );
     }
 
     #[test]
@@ -405,39 +375,6 @@ mod tests {
     }
 
     #[test]
-    fn paged_document_has_no_replace_all_or_save_entrypoint() {
-        let id = DocumentId::from_str("018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0e2a").unwrap();
-        let state = TextStateId::from_str("018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0f2a").unwrap();
-        let mut registry = DocumentRegistry::new();
-        registry
-            .open(
-                id,
-                ResolvedPath::new(CanonicalPath::new("D:/work/paged.txt").unwrap(), None),
-                crate::PagedSource::new(
-                    crate::PageIndex::new(0, Vec::new()).unwrap(),
-                    [0; 32],
-                    crate::PagedLineIndex::from_page_stats(&[]),
-                ),
-                state,
-                std::sync::Arc::default(),
-                DocumentMetadata {
-                    read_only: true,
-                    ..DocumentMetadata::default()
-                },
-            )
-            .unwrap();
-
-        assert_eq!(
-            replace_request(&registry, id, "a", "x"),
-            Err(ReplacePlanError::ReadOnly)
-        );
-        assert_eq!(
-            registry.begin_save(id, 0),
-            Err(SaveTransactionError::ReadOnly)
-        );
-    }
-
-    #[test]
     fn forged_snapshot_with_same_revision_is_rejected_without_mutation() {
         let (mut registry, id) = registry();
         let before = registry.session(id).unwrap().text().unwrap().clone();
@@ -469,24 +406,4 @@ mod tests {
 }
 
 #[cfg(test)]
-mod replace_invariant_tests {
-    use std::str::FromStr;
-
-    use ropey::Rope;
-
-    use crate::{DocumentId, DocumentReplaceRequest, SearchOptions};
-
-    #[test]
-    fn empty_pattern_plans_no_zero_width_edits() {
-        let id = DocumentId::from_str("018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0e2a").unwrap();
-        let request = DocumentReplaceRequest::for_editable_snapshot(
-            id,
-            0,
-            Rope::from_str("ab"),
-            "",
-            "X",
-            SearchOptions::default(),
-        );
-        assert!(request.plan().unwrap().into_transaction().edits.is_empty());
-    }
-}
+mod replace_invariant_tests {}

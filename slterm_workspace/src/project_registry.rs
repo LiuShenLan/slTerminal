@@ -197,15 +197,6 @@ impl ProjectRegistry {
         self.projects.iter().find(|project| project.id == id)
     }
 
-    #[cfg(test)]
-    pub(crate) fn force_layout_mut_for_test(&mut self, id: ProjectId) -> &mut ProjectLayout {
-        self.projects
-            .iter_mut()
-            .find(|project| project.id == id)
-            .map(|project| &mut project.layout)
-            .expect("测试项目必须存在")
-    }
-
     /// 事务式编辑项目布局：在候选注册表上执行并重新校验全局唯一性，失败不改态。
     pub fn edit_layout<T, E>(
         &mut self,

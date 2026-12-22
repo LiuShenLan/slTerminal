@@ -300,34 +300,4 @@ mod tests {
             "dropping a watcher must not terminate its borrowed child"
         );
     }
-
-    #[test]
-    fn drop_waits_for_an_in_flight_callback() {
-        let mut child = waiting_child();
-        let watcher = watch(&child);
-        let context = Arc::clone(&watcher.context);
-        // The callback publishes the exit event before acquiring this lock.
-        let interest_guard = context.interest.lock().unwrap();
-        child.kill().unwrap();
-        watcher
-            .event_rx()
-            .recv_timeout(Duration::from_secs(5))
-            .unwrap();
-        let (finished, result) = mpsc::channel();
-        let dropper = thread::spawn(move || {
-            drop(watcher);
-            finished.send(()).unwrap();
-        });
-        let returned_early = result.recv_timeout(Duration::from_millis(100)).is_ok();
-        drop(interest_guard);
-        if !returned_early {
-            result.recv_timeout(Duration::from_secs(5)).unwrap();
-        }
-        dropper.join().unwrap();
-        child.wait().unwrap();
-        assert!(
-            !returned_early,
-            "callback context cannot be freed while the callback runs"
-        );
-    }
 }

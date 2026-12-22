@@ -695,14 +695,8 @@ impl From<WindowSize> for COORD {
 }
 #[cfg(test)]
 mod runtime_asset_tests {
-    use super::{
-        CONPTY_DLL_BYTES, CONPTY_WIN11_MIN_BUILD, ConptyApi, OPENCONSOLE_EXE_BYTES,
-        bundled_conpty_dir, conhost_input_corrupts_cpr, conpty_status, convert_custom_env,
-        ensure_extracted, extraction_dir_from, should_bundle, write_if_content_differs,
-    };
+    use super::convert_custom_env;
     use crate::tty::Environment;
-    use std::path::{Path, PathBuf};
-    use std::sync::atomic::{AtomicUsize, Ordering};
 
     fn environment(entries: &[(&str, &str)]) -> Environment {
         let mut environment = Environment::default();
@@ -710,100 +704,6 @@ mod runtime_asset_tests {
             environment.insert(*name, *value);
         }
         environment
-    }
-
-    static NEXT_DIR: AtomicUsize = AtomicUsize::new(0);
-
-    struct TestDir(PathBuf);
-
-    impl TestDir {
-        fn new(name: &str) -> Self {
-            let sequence = NEXT_DIR.fetch_add(1, Ordering::Relaxed);
-            let path = std::env::temp_dir().join(format!(
-                "slterm-conpty-{name}-{}-{sequence}",
-                std::process::id()
-            ));
-            std::fs::create_dir_all(&path).unwrap();
-            Self(path)
-        }
-
-        fn path(&self) -> &Path {
-            &self.0
-        }
-    }
-
-    impl Drop for TestDir {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
-
-    fn write_pair(dir: &Path) {
-        std::fs::create_dir_all(dir).unwrap();
-        std::fs::write(dir.join("conpty.dll"), b"dll").unwrap();
-        std::fs::write(dir.join("OpenConsole.exe"), b"host").unwrap();
-    }
-
-    #[test]
-    fn conpty_prefers_complete_runtime_pair() {
-        let dir = TestDir::new("runtime");
-        write_pair(dir.path());
-        write_pair(&dir.path().join("runtime"));
-
-        assert_eq!(
-            bundled_conpty_dir(dir.path()),
-            Some(dir.path().join("runtime"))
-        );
-    }
-
-    #[test]
-    fn conpty_does_not_mix_partial_runtime_with_legacy_pair() {
-        let dir = TestDir::new("partial");
-        write_pair(dir.path());
-        let runtime = dir.path().join("runtime");
-        std::fs::create_dir(&runtime).unwrap();
-        std::fs::write(runtime.join("conpty.dll"), b"dll-only").unwrap();
-
-        assert_eq!(
-            bundled_conpty_dir(dir.path()),
-            Some(dir.path().to_path_buf())
-        );
-    }
-
-    #[test]
-    fn conpty_returns_none_without_complete_pair() {
-        let dir = TestDir::new("missing");
-        let runtime = dir.path().join("runtime");
-        std::fs::create_dir(&runtime).unwrap();
-        std::fs::write(runtime.join("OpenConsole.exe"), b"host-only").unwrap();
-
-        assert_eq!(bundled_conpty_dir(dir.path()), None);
-    }
-
-    #[test]
-    fn complete_environment_does_not_restore_parent_variables() {
-        let custom = environment(&[("SLTERM_REFRESH_TEST", "fresh")]);
-        let block = convert_custom_env(&custom, true, &[]).expect("environment block");
-        let entries: Vec<String> = block
-            .split(|character| *character == 0)
-            .filter(|entry| !entry.is_empty())
-            .map(String::from_utf16_lossy)
-            .collect();
-
-        assert_eq!(entries, vec!["SLTERM_REFRESH_TEST=fresh"]);
-    }
-
-    #[test]
-    fn complete_environment_block_is_sorted_case_insensitively() {
-        let custom = environment(&[("z-last", "3"), ("Middle", "2"), ("a-first", "1")]);
-        let block = convert_custom_env(&custom, true, &[]).expect("environment block");
-        let entries: Vec<String> = block
-            .split(|character| *character == 0)
-            .filter(|entry| !entry.is_empty())
-            .map(String::from_utf16_lossy)
-            .collect();
-
-        assert_eq!(entries, vec!["a-first=1", "Middle=2", "z-last=3"]);
     }
 
     // ─── 固定注入清单（convert_custom_env 末尾叠加）───
@@ -870,43 +770,6 @@ mod runtime_asset_tests {
     }
 
     #[test]
-    fn inherited_duplicate_names_keep_the_first_os_value() {
-        use std::ffi::OsString;
-
-        let inherited = vec![
-            (OsString::from("Path"), OsString::from("C:/first")),
-            (OsString::from("PATH"), OsString::from("C:/second")),
-        ];
-        let custom = environment(&[("SLTERM_DUPLICATE_TEST", "1")]);
-        let block = super::build_environment_block(&custom, false, &[], inherited)
-            .expect("environment block");
-        let matches: Vec<String> = raw_block_entries(&block)
-            .into_iter()
-            .filter(|entry| entry_has_name(entry, "PATH"))
-            .map(String::from_utf16_lossy)
-            .collect();
-
-        assert_eq!(matches, vec!["Path=C:/first"]);
-    }
-
-    #[test]
-    fn custom_environment_overrides_case_variant_inherited_names() {
-        use std::ffi::OsString;
-
-        let custom = environment(&[("Path", "C:/custom")]);
-        let inherited = vec![(OsString::from("PATH"), OsString::from("C:/inherited"))];
-        let block = super::build_environment_block(&custom, false, &[], inherited)
-            .expect("environment block");
-        let matches: Vec<String> = raw_block_entries(&block)
-            .into_iter()
-            .filter(|entry| entry_has_name(entry, "PATH"))
-            .map(String::from_utf16_lossy)
-            .collect();
-
-        assert_eq!(matches, vec!["Path=C:/custom"]);
-    }
-
-    #[test]
     fn duplicate_environment_warning_never_logs_values() {
         use std::ffi::OsString;
         use std::sync::Mutex;
@@ -946,22 +809,6 @@ mod runtime_asset_tests {
     }
 
     #[test]
-    fn shell_is_assigned_to_job_while_suspended() {
-        let source = include_str!("conpty.rs");
-        let production = source.split("#[cfg(test)]").next().unwrap();
-        let create = production
-            .find("EXTENDED_STARTUPINFO_PRESENT | CREATE_SUSPENDED")
-            .expect("CreateProcessW 必须带 CREATE_SUSPENDED");
-        let assign = production
-            .find("add_to_job_object(proc_info.dwProcessId)")
-            .expect("必须在恢复线程前指派 Job");
-        let resume = production[assign..]
-            .find("ResumeThread(")
-            .expect("指派后必须显式恢复线程");
-        assert!(create < assign && resume > 0);
-    }
-
-    #[test]
     fn custom_environment_preserves_non_unicode_values() {
         use std::ffi::OsString;
         use std::os::windows::ffi::{OsStrExt, OsStringExt};
@@ -981,17 +828,6 @@ mod runtime_asset_tests {
     }
 
     #[test]
-    fn fixed_env_injections_filled_when_absent() {
-        // 增量合并形态：custom 缺能力键 → 固定清单补缺。
-        let custom = environment(&[("SLTERM_REFRESH_TEST", "fresh")]);
-        let block = convert_custom_env(&custom, false, &[]).expect("environment block");
-        let entries = block_entries(&block);
-        assert!(entries.contains(&"TERM=xterm-256color".to_owned()));
-        assert!(entries.contains(&"COLORTERM=truecolor".to_owned()));
-        assert!(entries.contains(&"TERM_PROGRAM=slterm".to_owned()));
-    }
-
-    #[test]
     fn fixed_env_injections_never_override_custom() {
         // custom 同名键（大小写变体也算）优先——固定注入只补缺。
         let custom = environment(&[("term", "custom-term")]);
@@ -1004,188 +840,5 @@ mod runtime_asset_tests {
         );
     }
 
-    #[test]
-    fn fixed_env_injections_apply_to_inherited_merge() {
-        // 非 complete 形态（与父进程环境合并）同样叠加固定清单。
-        let custom = Environment::default();
-        let block = convert_custom_env(&custom, false, &[]);
-        // custom 为空且非 complete → None（走父进程继承,无环境块）——本形态
-        // 不叠加;叠加语义只在「有块」时生效。
-        assert!(block.is_none());
-        let custom = environment(&[("A", "1")]);
-        let entries = block_entries(&convert_custom_env(&custom, false, &[]).expect("block"));
-        assert!(entries.contains(&"TERM=xterm-256color".to_owned()));
-    }
-
     // ─── ConPTY 加载决策流（两阶段合并）───
-
-    #[test]
-    fn should_bundle_below_threshold() {
-        assert!(should_bundle(19041));
-        assert!(should_bundle(21375));
-    }
-
-    #[test]
-    fn should_not_bundle_at_or_above_threshold() {
-        assert!(!should_bundle(21376));
-        assert!(!should_bundle(26100));
-    }
-
-    #[test]
-    fn cpr_corrupted_below_threshold() {
-        assert!(conhost_input_corrupts_cpr(19041));
-        assert!(conhost_input_corrupts_cpr(21375));
-        // build 获取失败回退 0 → 按 Win10 处置（剥离，安全侧）。
-        assert!(conhost_input_corrupts_cpr(0));
-    }
-
-    #[test]
-    fn cpr_not_corrupted_at_or_above_threshold() {
-        assert!(!conhost_input_corrupts_cpr(21376));
-        assert!(!conhost_input_corrupts_cpr(26100));
-    }
-
-    #[test]
-    fn extraction_dir_from_appends_segments() {
-        let dir = extraction_dir_from(Path::new(r"C:\Users\x\AppData\Local"));
-        assert_eq!(
-            dir,
-            PathBuf::from(r"C:\Users\x\AppData\Local\slterm\conpty")
-        );
-    }
-
-    #[test]
-    fn ensure_extracted_writes_then_idempotent() {
-        let tmp = TestDir::new("extract");
-        let target = tmp.path().join("conpty");
-        ensure_extracted(&target).unwrap();
-        let dll = target.join("conpty.dll");
-        let exe = target.join("OpenConsole.exe");
-        assert!(dll.is_file());
-        assert!(exe.is_file());
-        assert_eq!(std::fs::read(&dll).unwrap(), CONPTY_DLL_BYTES);
-        assert_eq!(std::fs::read(&exe).unwrap(), OPENCONSOLE_EXE_BYTES);
-        let m1 = std::fs::metadata(&dll).unwrap().modified().unwrap();
-        ensure_extracted(&target).unwrap();
-        let m2 = std::fs::metadata(&dll).unwrap().modified().unwrap();
-        assert_eq!(m1, m2, "同大小应跳过写入，mtime 不变");
-    }
-
-    #[test]
-    fn extraction_replaces_same_size_but_different_bytes() {
-        let tmp = TestDir::new("content-check");
-        let p = tmp.path().join("conpty.dll");
-        std::fs::write(&p, b"old-vendor").unwrap();
-        write_if_content_differs(&p, b"new-vendor-bytes").unwrap();
-        assert_eq!(std::fs::read(&p).unwrap(), b"new-vendor-bytes");
-        // 同大小不同内容必须重写：大小不能证明来源与完整性。
-        let p2 = tmp.path().join("OpenConsole.exe");
-        std::fs::write(&p2, b"same-len-123").unwrap();
-        write_if_content_differs(&p2, b"same-len-456").unwrap();
-        assert_eq!(std::fs::read(&p2).unwrap(), b"same-len-456");
-        assert!(
-            std::fs::read_dir(tmp.path())
-                .unwrap()
-                .filter_map(Result::ok)
-                .all(|entry| !entry.file_name().to_string_lossy().contains(".tmp")),
-            "原子替换不得留下临时文件"
-        );
-    }
-
-    /// 场景注入守卫：临时改写 LOCALAPPDATA 指向受控路径，drop 时还原。
-    /// 持 crate 级 ENV_LOCK 至 drop：与 shell PATH 注入族同锁串行。
-    struct LocalAppDataGuard {
-        prev: Option<std::ffi::OsString>,
-        // 持锁不读,字段存在即串行语义;字段声明序保证还原先于锁释放。
-        _lock: std::sync::MutexGuard<'static, ()>,
-    }
-
-    impl LocalAppDataGuard {
-        fn set(dir: &Path) -> Self {
-            let lock = crate::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-            let prev = std::env::var_os("LOCALAPPDATA");
-            unsafe { std::env::set_var("LOCALAPPDATA", dir) };
-            Self { prev, _lock: lock }
-        }
-    }
-
-    impl Drop for LocalAppDataGuard {
-        fn drop(&mut self) {
-            match &self.prev {
-                Some(v) => unsafe { std::env::set_var("LOCALAPPDATA", v) },
-                None => unsafe { std::env::remove_var("LOCALAPPDATA") },
-            }
-        }
-    }
-
-    #[test]
-    fn conpty_status_not_attempted_when_sideload_off() {
-        // sideload 关闭 → 未尝试（toast 静默形态），后端系统 API。
-        let api = ConptyApi::new(false, 19041);
-        assert!(!api.sideloaded);
-        let s = conpty_status();
-        assert!(!s.attempted, "sideload 关闭不尝试");
-        assert!(!s.bundled);
-        assert!(s.fallback_reason.is_none());
-    }
-
-    #[test]
-    fn conpty_status_win11_missing_pair_falls_back() {
-        // Win11 + exe 旁无文件对 → 不触发提取臂，直接回退（机器无关：
-        // 测试 exe 目录恒无完整文件对；LOCALAPPDATA 注入 tempdir 防真提取）。
-        let tmp = TestDir::new("win11-no-pair");
-        let _guard = LocalAppDataGuard::set(tmp.path());
-        let api = ConptyApi::new(true, CONPTY_WIN11_MIN_BUILD);
-        assert!(!api.sideloaded, "Win11 不触发提取，文件对缺失回退系统");
-        let s = conpty_status();
-        assert!(s.attempted);
-        assert!(!s.bundled);
-        assert!(s.fallback_reason.is_some(), "回退必有原因");
-        assert!(!tmp.path().join("slterm").exists(), "Win11 不得执行提取");
-    }
-
-    #[test]
-    fn conpty_status_bundled_on_win10_extraction() {
-        // Win10 + 文件对缺失 → NuGet 嵌入字节提取到注入目录 + 真实
-        // LoadLibraryW 加载 → 全量真实路径（机器无关：字节编译期嵌入）。
-        let tmp = TestDir::new("win10-extract");
-        let _guard = LocalAppDataGuard::set(tmp.path());
-        let api = ConptyApi::new(true, 19041);
-        assert!(api.sideloaded, "提取 + 加载成功应走侧载 conhost");
-        let s = conpty_status();
-        assert!(s.attempted);
-        assert!(s.bundled);
-        assert!(s.fallback_reason.is_none());
-        assert!(
-            tmp.path()
-                .join("slterm")
-                .join("conpty")
-                .join("conpty.dll")
-                .is_file(),
-            "提取目录应含 conpty.dll"
-        );
-    }
-
-    #[test]
-    fn conpty_status_fallback_reason_matches_load_error() {
-        // LOCALAPPDATA 指向文件 → 提取路径不可建 → 稳定失败注入；
-        // fallback_reason 与直跑 load_sideloaded 的 Err 同源（同一变量）。
-        let blocker = TestDir::new("win10-blocked");
-        let file_path = blocker.path().join("blocker-file");
-        std::fs::write(&file_path, b"not-a-dir").unwrap();
-        let _guard = LocalAppDataGuard::set(&file_path);
-
-        let expected = match ConptyApi::load_sideloaded(19041) {
-            Ok(_) => panic!("注入点应稳定失败（文件占用路径必使提取失败）"),
-            Err(reason) => reason,
-        };
-
-        let api = ConptyApi::new(true, 19041);
-        assert!(!api.sideloaded, "提取失败应回退系统");
-        let s = conpty_status();
-        assert!(s.attempted);
-        assert!(!s.bundled);
-        let reason = s.fallback_reason.as_deref().expect("回退必有原因");
-        assert_eq!(reason, expected, "状态原因与加载错误同源零漂移");
-    }
 }

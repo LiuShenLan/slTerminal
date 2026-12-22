@@ -118,7 +118,7 @@ enum Command {
 
 #[cfg_attr(not(test), allow(dead_code))]
 enum WorkerObservation {
-    ParseStart { revision: u64, has_old_tree: bool },
+    ParseStart,
     Progress,
     Publish { revision: u64 },
     Hidden,
@@ -675,10 +675,7 @@ fn parse_current<F>(
 where
     F: FnMut(WorkerObservation),
 {
-    observer(WorkerObservation::ParseStart {
-        revision,
-        has_old_tree: tree.is_some(),
-    });
+    observer(WorkerObservation::ParseStart);
     let mut progress = |_: &tree_sitter::ParseState| {
         observer(WorkerObservation::Progress);
         if current_generation.load(Ordering::Acquire) == generation {

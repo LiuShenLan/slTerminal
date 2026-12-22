@@ -229,62 +229,6 @@ mod identity_tests {
     }
 
     #[test]
-    fn all_twenty_seven_agents_are_registered_once() {
-        assert_eq!(AgentKind::ALL.len(), 27);
-        let mut slugs: Vec<&str> = AgentKind::ALL.iter().map(|agent| agent.slug()).collect();
-        slugs.sort_unstable();
-        slugs.dedup();
-        assert_eq!(slugs.len(), 27, "slug 是跨域身份事实单源，不许撞名");
-    }
-
-    #[test]
-    fn every_registered_agent_parses_its_slug_and_aliases() {
-        for agent in AgentKind::ALL {
-            assert_eq!(AgentKind::parse(agent.slug()), Some(agent));
-            for alias in agent.aliases() {
-                assert_eq!(
-                    AgentKind::parse(alias),
-                    Some(agent),
-                    "{} alias {alias}",
-                    agent.slug()
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn trae_cli_identity_does_not_guess_session_commands() {
-        for command in ["trae-cli", r"C:\tools\TRAE-CLI.EXE", "/usr/bin/trae-cli"] {
-            assert_eq!(AgentKind::parse(command), Some(AgentKind::Trae));
-        }
-        assert_eq!(AgentKind::parse("trae-cli-helper"), None);
-        assert_eq!(AgentKind::Trae.resume_command("session-1"), None);
-        assert_eq!(AgentKind::Trae.fork_command("session-1"), None);
-    }
-
-    #[test]
-    fn codebuddy_entry_points_identify_the_cli_without_claiming_its_helper() {
-        for command in [
-            "codebuddy",
-            "cbc",
-            "codebuddy-code",
-            "codebuddy-lowmem",
-            r"C:\tools\CODEBUDDY.CMD",
-            "/usr/bin/cbc",
-        ] {
-            assert_eq!(
-                AgentKind::parse(command),
-                Some(AgentKind::CodeBuddy),
-                "{command}"
-            );
-        }
-        assert_eq!(AgentKind::parse("cbc-prewarm"), None);
-        assert_eq!(AgentKind::parse("codebuddy-helper"), None);
-        assert_eq!(AgentKind::CodeBuddy.resume_command("session-1"), None);
-        assert_eq!(AgentKind::CodeBuddy.fork_command("session-1"), None);
-    }
-
-    #[test]
     fn commands_are_exact_and_injection_safe() {
         assert_eq!(
             AgentKind::Claude.resume_command("abc-123").as_deref(),

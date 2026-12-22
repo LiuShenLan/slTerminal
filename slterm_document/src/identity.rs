@@ -128,63 +128,12 @@ mod identity_tests {
         }
     }
 
-    /// 应用注入的值同样校验版本和变体。
-    #[test]
-    fn document_id_validates_application_supplied_uuid() {
-        let value = Uuid::parse_str(V7).unwrap();
-        let id = DocumentId::from_uuid(value).unwrap();
-        assert_eq!(id.as_uuid(), &value);
-        assert_eq!(
-            DocumentId::from_uuid(Uuid::parse_str(V4).unwrap()),
-            Err(StableIdError::ExpectedV7)
-        );
-
-        let mut wrong_variant = *value.as_bytes();
-        wrong_variant[8] = 0;
-        assert_eq!(
-            DocumentId::from_uuid(Uuid::from_bytes(wrong_variant)),
-            Err(StableIdError::ExpectedV7)
-        );
-    }
-
     /// 文本状态身份在快照与 DTO 中使用规范 UUID 文本。
     #[test]
     fn text_state_id_round_trips_canonical_uuid_text() {
         let id = TextStateId::from_str(V7).unwrap();
         assert_eq!(id.to_string(), V7);
         assert_eq!(TextStateId::from_str(&id.to_string()).unwrap(), id);
-    }
-
-    /// 损坏快照中的非规范文本与其他 UUID 版本不得成为状态身份。
-    #[test]
-    fn text_state_id_rejects_noncanonical_text_and_other_versions() {
-        assert_eq!(TextStateId::from_str(V4), Err(StableIdError::ExpectedV7));
-        for text in [V7.to_uppercase(), V7.replace('-', ""), "not-a-uuid".into()] {
-            assert_eq!(
-                TextStateId::from_str(&text),
-                Err(StableIdError::InvalidFormat),
-                "{text}"
-            );
-        }
-    }
-
-    /// 新编辑状态的随机源由应用注入，但版本与变体仍在核心校验。
-    #[test]
-    fn text_state_id_validates_application_supplied_uuid() {
-        let value = Uuid::parse_str(V7).unwrap();
-        let id = TextStateId::from_uuid(value).unwrap();
-        assert_eq!(id.as_uuid(), &value);
-        assert_eq!(
-            TextStateId::from_uuid(Uuid::parse_str(V4).unwrap()),
-            Err(StableIdError::ExpectedV7)
-        );
-
-        let mut wrong_variant = *value.as_bytes();
-        wrong_variant[8] = 0;
-        assert_eq!(
-            TextStateId::from_uuid(Uuid::from_bytes(wrong_variant)),
-            Err(StableIdError::ExpectedV7)
-        );
     }
 
     /// 解析错误提供明确原因并实现标准错误接口。

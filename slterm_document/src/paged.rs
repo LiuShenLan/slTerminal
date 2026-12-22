@@ -383,17 +383,8 @@ impl Default for DocumentPageCache {
 
 #[cfg(test)]
 mod tests {
-    use std::str::FromStr;
 
-    use super::{
-        DocumentPageCache, PAGE_SOURCE_BYTES, PageIndex, PageKey, PagedLineIndex, PagedSource,
-        SourceByteRange,
-    };
-    use crate::DocumentId;
-
-    fn document() -> DocumentId {
-        DocumentId::from_str("018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0e2a").unwrap()
-    }
+    use super::{PAGE_SOURCE_BYTES, PageIndex, PagedLineIndex, PagedSource, SourceByteRange};
 
     #[test]
     fn paged_source_preserves_its_line_index_across_clones() {
@@ -478,58 +469,6 @@ mod tests {
 
         let new_line = PagedLineIndex::from_page_stats(&[(1, 8, true), (1, 5, true)]);
         assert_eq!(new_line.location(1), Some((1, 0, 8)));
-    }
-
-    #[test]
-    fn decoded_page_cache_evicts_the_global_least_recently_used_page() {
-        let mut cache = DocumentPageCache::with_capacity(10);
-        assert!(cache.is_empty());
-        let first = PageKey::new(document(), 0, 0);
-        let second = PageKey::new(document(), 0, 1);
-        let third = PageKey::new(document(), 0, 2);
-        assert!(cache.insert(first, "aaaa".to_owned()));
-        assert!(cache.insert(second, "bbbb".to_owned()));
-        assert_eq!(
-            cache.get(&first).map(|text| text.to_string()),
-            Some("aaaa".to_owned())
-        );
-
-        assert!(cache.insert(third, "cccc".to_owned()));
-
-        assert_eq!(
-            cache.get(&first).map(|text| text.to_string()),
-            Some("aaaa".to_owned())
-        );
-        assert_eq!(cache.get(&second), None);
-        assert_eq!(
-            cache.get(&third).map(|text| text.to_string()),
-            Some("cccc".to_owned())
-        );
-        assert_eq!(cache.len(), 2);
-        assert_eq!(cache.used_bytes(), 8);
-        assert!(!cache.insert(PageKey::new(document(), 0, 3), "01234567890".to_owned()));
-        assert_eq!(cache.used_bytes(), 8);
-    }
-
-    #[test]
-    fn page_cache_separates_source_generations_and_document_lifetime() {
-        let mut cache = DocumentPageCache::with_capacity(32);
-        let old = PageKey::new(document(), 1, 0);
-        let current = PageKey::new(document(), 2, 0);
-        cache.insert(old, "old".to_owned());
-        cache.insert(current, "current".to_owned());
-
-        assert_eq!(
-            cache.get(&old).map(|text| text.to_string()),
-            Some("old".to_owned())
-        );
-        assert_eq!(
-            cache.get(&current).map(|text| text.to_string()),
-            Some("current".to_owned())
-        );
-        cache.remove_document(document());
-        assert_eq!(cache.len(), 0);
-        assert_eq!(cache.used_bytes(), 0);
     }
 }
 

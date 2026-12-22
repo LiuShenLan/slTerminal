@@ -770,28 +770,6 @@ impl ProjectSnapshot {
         Ok(())
     }
 
-    /// 仅用于构造非法输入快照验证命令拒绝；不暴露给生产调用方。
-    #[cfg(test)]
-    pub(crate) fn force_remove_view_for_test(&mut self, project_id: ProjectId, view: &ViewKey) {
-        self.registry
-            .force_layout_mut_for_test(project_id)
-            .close_view(view)
-            .expect("测试视图必须存在于布局");
-    }
-
-    #[cfg(test)]
-    pub(crate) fn force_insert_view_for_test(
-        &mut self,
-        project_id: ProjectId,
-        group_id: PanelGroupId,
-        view: ViewKey,
-    ) {
-        self.registry
-            .force_layout_mut_for_test(project_id)
-            .insert_view(group_id, view)
-            .expect("测试视图必须可插入");
-    }
-
     pub const fn registry(&self) -> &ProjectRegistry {
         &self.registry
     }

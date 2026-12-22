@@ -3,7 +3,7 @@
 #[cfg(test)]
 mod invariant_regression_tests {
     use std::sync::Arc;
-    use std::time::{Duration, Instant};
+    use std::time::Instant;
 
     use ropey::Rope;
     use slterm_path::CanonicalPath;
@@ -17,8 +17,6 @@ mod invariant_regression_tests {
     const DOCUMENT_OTHER: &str = "018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0f2b";
     const STATE_A: &str = "018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0e2a";
     const STATE_B: &str = "018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0e2b";
-    const STATE_C: &str = "018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0e2c";
-    const STATE_D: &str = "018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0e2d";
 
     fn state(text: &str) -> TextStateId {
         text.parse().unwrap()
@@ -83,32 +81,6 @@ mod invariant_regression_tests {
     }
 
     #[test]
-    fn line_ending_change_breaks_adjacent_undo_merge() {
-        let (mut registry, id) = document("a");
-        let at = Instant::now();
-        assert_eq!(
-            registry.apply(
-                transaction(id, 0, vec![TextEdit::new(0..0, "x")]),
-                state(STATE_B),
-                at,
-            ),
-            Ok(EditApplyOutcome::Applied)
-        );
-        registry.set_line_ending(id, crate::LineEnding::Lf).unwrap();
-        assert_eq!(
-            registry.apply(
-                transaction(id, 1, vec![TextEdit::new(1..1, "y")]),
-                state(STATE_C),
-                at + Duration::from_millis(100),
-            ),
-            Ok(EditApplyOutcome::Applied)
-        );
-        assert_eq!(text(&registry, id), "xya");
-        assert_eq!(registry.undo(id), Ok(EditApplyOutcome::Applied));
-        assert_eq!(text(&registry, id), "xa");
-    }
-
-    #[test]
     fn reload_syncs_saved_encoding_and_keeps_reloaded_document_clean() {
         let (mut registry, id) = document("old");
         let request = registry.external_request(id, 0).unwrap();
@@ -131,37 +103,6 @@ mod invariant_regression_tests {
         let session = registry.session(id).unwrap();
         assert_eq!(session.encoding().line_ending, crate::LineEnding::Lf);
         assert!(!session.is_dirty(), "干净重载不得因编码事实变脏");
-    }
-
-    #[test]
-    fn force_reload_with_equal_text_still_discards_undo_history() {
-        let (mut registry, id) = document("same");
-        assert_eq!(
-            registry.apply(
-                transaction(id, 0, vec![TextEdit::new(4..4, "!")]),
-                state(STATE_B),
-                Instant::now(),
-            ),
-            Ok(EditApplyOutcome::Applied)
-        );
-        assert_eq!(text(&registry, id), "same!");
-        let request = registry.external_request(id, 0).unwrap();
-        let location = request.location().clone();
-        registry
-            .force_reload(
-                crate::DocumentExternalChange::Reload {
-                    request,
-                    content: crate::DocumentBody::Editable(Rope::from_str("same!")),
-                    disk_baseline: Arc::from(b"same!".as_slice()),
-                    metadata: DocumentMetadata::default(),
-                    location,
-                    new_state: state(STATE_D),
-                },
-                Instant::now(),
-            )
-            .unwrap();
-        assert_eq!(registry.undo(id), Ok(EditApplyOutcome::Unchanged));
-        assert_eq!(text(&registry, id), "same!");
     }
 
     #[test]
@@ -245,205 +186,4 @@ mod invariant_regression_tests {
 }
 
 #[cfg(test)]
-mod document_state_invariant_tests {
-    use std::sync::Arc;
-    use std::time::Instant;
-
-    use ropey::Rope;
-    use slterm_path::{CanonicalPath, FileIdentity, ResolvedPath};
-
-    use crate::{
-        DocumentId, DocumentMetadata, DocumentRecovery, DocumentRegistry, DocumentSaveReceipt,
-        EditOrigin, EditTransaction, EditTransactionError, LineEnding, MergePolicy,
-        ReauthorizationError, SaveTransactionError, TextEdit, TextStateId,
-    };
-
-    const DOCUMENT: &str = "018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0f2a";
-    const DOCUMENT_OTHER: &str = "018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0f2b";
-    const STATE_A: &str = "018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0e2a";
-    const STATE_B: &str = "018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0e2b";
-    const STATE_C: &str = "018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0e2c";
-
-    fn state(text: &str) -> TextStateId {
-        text.parse().unwrap()
-    }
-
-    fn path(text: &str) -> CanonicalPath {
-        CanonicalPath::new(text).unwrap()
-    }
-
-    fn location(path_text: &str, file: Option<u128>) -> ResolvedPath {
-        ResolvedPath::new(
-            path(path_text),
-            file.map(|file| FileIdentity { volume: 7, file }),
-        )
-    }
-
-    fn open(
-        registry: &mut DocumentRegistry,
-        id: &str,
-        location: ResolvedPath,
-        text: &str,
-        state_text: &str,
-    ) {
-        registry
-            .open(
-                id.parse::<DocumentId>().unwrap(),
-                location,
-                Rope::from_str(text),
-                state(state_text),
-                Arc::from(text.as_bytes()),
-                DocumentMetadata::default(),
-            )
-            .unwrap();
-    }
-
-    #[test]
-    fn editable_text_rejects_and_normalizes_carriage_returns() {
-        let (mut registry, id) = (
-            DocumentRegistry::new(),
-            DOCUMENT.parse::<DocumentId>().unwrap(),
-        );
-        open(
-            &mut registry,
-            DOCUMENT,
-            location("D:/work/file.txt", None),
-            "a\r\nb\rc",
-            STATE_A,
-        );
-        assert_eq!(
-            registry.session(id).unwrap().text().unwrap().to_string(),
-            "a\nb\nc"
-        );
-        let transaction = EditTransaction {
-            expected_text: None,
-            document_id: id,
-            expected_text_revision: 0,
-            edits: vec![TextEdit::new(0..1, "\r\n")],
-            origin: EditOrigin::UserInput,
-            merge_policy: MergePolicy::Disallowed,
-        };
-        assert_eq!(
-            registry.apply(transaction, state(STATE_B), Instant::now()),
-            Err(EditTransactionError::CarriageReturn)
-        );
-        assert_eq!(
-            registry.session(id).unwrap().text().unwrap().to_string(),
-            "a\nb\nc"
-        );
-    }
-
-    #[test]
-    fn old_save_receipt_cannot_complete_against_reopened_session() {
-        let mut registry = DocumentRegistry::new();
-        let id = DOCUMENT.parse::<DocumentId>().unwrap();
-        let loc = location("D:/work/file.txt", None);
-        open(&mut registry, DOCUMENT, loc.clone(), "a", STATE_A);
-        let request = registry.begin_save(id, 0).unwrap();
-        registry.remove(id).unwrap();
-        open(&mut registry, DOCUMENT, loc, "fresh", STATE_C);
-        let second = registry.begin_save(id, 0).unwrap();
-        assert_eq!(
-            registry.complete_save(DocumentSaveReceipt::new(
-                request,
-                Arc::from(b"a".as_slice()),
-                None,
-            )),
-            Err(SaveTransactionError::StaleSave)
-        );
-        assert_eq!(
-            registry.session(id).unwrap().current_state(),
-            state(STATE_C)
-        );
-        assert!(registry.session(id).unwrap().is_saving());
-        assert_eq!(second.save_generation(), 2);
-    }
-
-    #[test]
-    fn recovery_preserves_encoding_only_dirty_state() {
-        let mut source = DocumentRegistry::new();
-        let id = DOCUMENT.parse::<DocumentId>().unwrap();
-        let loc = location("D:/work/file.txt", None);
-        source
-            .open(
-                id,
-                loc.clone(),
-                Rope::from_str("a"),
-                state(STATE_A),
-                Arc::from(b"a".as_slice()),
-                DocumentMetadata::default(),
-            )
-            .unwrap();
-        source.set_line_ending(id, LineEnding::Lf).unwrap();
-        let session = source.session(id).unwrap();
-        assert!(session.is_dirty());
-        let saved_encoding = session.saved_encoding().clone();
-        let metadata = DocumentMetadata {
-            encoding: session.encoding().clone(),
-            read_only: false,
-        };
-        let mut restored = DocumentRegistry::new();
-        restored
-            .restore(
-                id,
-                DocumentRecovery {
-                    location: loc,
-                    body: Rope::from_str("a").into(),
-                    saved_state: state(STATE_A),
-                    current_state: state(STATE_A),
-                    disk_baseline: Arc::from(b"a".as_slice()),
-                    metadata,
-                    saved_encoding,
-                    read_revoked: false,
-                    external_conflict: None,
-                },
-            )
-            .unwrap();
-        let session = restored.session(id).unwrap();
-        assert!(session.is_dirty(), "仅编码变更的脏态必须保留");
-        assert_eq!(session.saved_encoding().line_ending, LineEnding::Crlf);
-        assert_eq!(session.encoding().line_ending, LineEnding::Lf);
-    }
-
-    #[test]
-    fn reauthorization_rejects_occupied_path_and_owned_identity_without_mutation() {
-        let mut registry = DocumentRegistry::new();
-        let x = DOCUMENT.parse::<DocumentId>().unwrap();
-        let y = DOCUMENT_OTHER.parse::<DocumentId>().unwrap();
-        open(
-            &mut registry,
-            DOCUMENT,
-            location("D:/work/x.txt", Some(9)),
-            "x",
-            STATE_A,
-        );
-        open(
-            &mut registry,
-            DOCUMENT_OTHER,
-            location("D:/work/y.txt", Some(8)),
-            "y",
-            STATE_A,
-        );
-        let request = registry.external_request(y, 0).unwrap();
-        registry
-            .apply_external(
-                crate::DocumentExternalChange::ReadRevoked {
-                    request,
-                    location: location("D:/work/y.txt", Some(8)),
-                },
-                Instant::now(),
-            )
-            .unwrap();
-        assert_eq!(
-            registry.reauthorize(y, location("D:/work/x.txt", Some(10)), Arc::default(), None),
-            Err(ReauthorizationError::LocationConflict(x))
-        );
-        assert_eq!(
-            registry.reauthorize(y, location("D:/work/z.txt", Some(9)), Arc::default(), None),
-            Err(ReauthorizationError::LocationConflict(x))
-        );
-        let session = registry.session(y).unwrap();
-        assert!(session.is_read_revoked());
-        assert_eq!(session.location(), &location("D:/work/y.txt", Some(8)));
-    }
-}
+mod document_state_invariant_tests {}

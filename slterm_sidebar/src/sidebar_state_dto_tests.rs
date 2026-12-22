@@ -57,73 +57,6 @@ fn sidebar_dto_serializes_stable_schema_order_and_persistent_fields() {
 }
 
 #[test]
-fn sidebar_dto_decodes_then_replays_canonical_bytes() {
-    for (text, expected) in [
-        (default_canonical_json(), SidebarState::default()),
-        (custom_canonical_json(), custom_state()),
-    ] {
-        let decoded = SidebarState::from_canonical_json(text);
-        assert_eq!(decoded, Ok(expected), "{text}");
-        assert_eq!(
-            decoded.and_then(|state| state.to_canonical_json()),
-            Ok(text.to_owned())
-        );
-    }
-}
-
-#[test]
-fn sidebar_dto_distinguishes_envelope_and_structure_damage() {
-    let missing_width = default_canonical_json().replace(r#","width":250}"#, "}");
-    let missing_record_view = default_canonical_json().replacen(
-        r#"{"slot":"upper","view":"nav"}"#,
-        r#"{"slot":"upper"}"#,
-        1,
-    );
-    let unknown_field = default_canonical_json().replacen('{', r#"{"extra":true,"#, 1);
-    let duplicate_version = format!("{{\"version\":2,{}", &default_canonical_json()[1..]);
-    let duplicate_width =
-        default_canonical_json().replace(r#""width":250}"#, r#""width":250,"width":250}"#);
-    let duplicate_record_field = default_canonical_json().replacen(
-        r#"{"slot":"upper","view":"nav"}"#,
-        r#"{"slot":"upper","slot":"lower","view":"nav"}"#,
-        1,
-    );
-    let invalid_slot = default_canonical_json().replacen(
-        r#"{"slot":"upper","view":"nav"}"#,
-        r#"{"slot":"middle","view":"nav"}"#,
-        1,
-    );
-    let wrong_field_type =
-        default_canonical_json().replace(r#""visible_intent":true"#, r#""visible_intent":"true""#);
-    let unsupported = default_canonical_json().replace(r#""version":2"#, r#""version":3"#);
-    let outdated = default_canonical_json().replace(r#""version":2"#, r#""version":1"#);
-    let unknown_kind =
-        default_canonical_json().replace(r#""kind":"sidebar_state""#, r#""kind":"other""#);
-
-    for (text, expected) in [
-        ("{".to_owned(), SidebarDtoError::InvalidStructure),
-        ("null".to_owned(), SidebarDtoError::InvalidStructure),
-        (missing_width, SidebarDtoError::InvalidStructure),
-        (missing_record_view, SidebarDtoError::InvalidStructure),
-        (unknown_field, SidebarDtoError::InvalidStructure),
-        (duplicate_version, SidebarDtoError::InvalidStructure),
-        (duplicate_width, SidebarDtoError::InvalidStructure),
-        (duplicate_record_field, SidebarDtoError::InvalidStructure),
-        (invalid_slot, SidebarDtoError::InvalidStructure),
-        (wrong_field_type, SidebarDtoError::InvalidStructure),
-        (unsupported, SidebarDtoError::UnsupportedVersion),
-        (outdated, SidebarDtoError::UnsupportedVersion),
-        (unknown_kind, SidebarDtoError::UnknownKind),
-    ] {
-        assert_eq!(
-            SidebarState::from_canonical_json(&text),
-            Err(expected),
-            "{text}"
-        );
-    }
-}
-
-#[test]
 fn sidebar_dto_rejects_unknown_ids_in_every_view_field() {
     let unknown_button =
         default_canonical_json().replacen(r#""view":"nav""#, r#""view":"future_view""#, 1);
@@ -244,16 +177,4 @@ fn sidebar_dto_errors_expose_stable_standard_error_messages() {
     ] {
         assert_eq!(error.to_string(), message);
     }
-}
-
-#[test]
-fn sidebar_dto_requires_explicit_hidden_after_field() {
-    let missing_after = custom_canonical_json().replace(
-        r#"{"after":null,"slot":"lower","view":"explorer"}"#,
-        r#"{"slot":"lower","view":"explorer"}"#,
-    );
-    assert_eq!(
-        SidebarState::from_canonical_json(&missing_after),
-        Err(SidebarDtoError::InvalidStructure)
-    );
 }

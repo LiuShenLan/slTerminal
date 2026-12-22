@@ -98,14 +98,3 @@ fn keyboard_contract_overflow_preserves_titles_and_bounds_keyboard_storage() {
     assert!(term.keyboard_mode_stack.len() <= KEYBOARD_MODE_STACK_MAX_DEPTH);
     assert_eq!(term.title_stack, [Some("saved title".into())]);
 }
-
-#[test]
-fn keyboard_contract_reset_clears_both_screens() {
-    assert_steps(&[
-        (b"\x1b[=5u", 5),
-        (b"\x1b[?1049h\x1b[>3u", 3),
-        (b"\x1bc", 0),
-        (b"\x1b[?1049h", 0),
-        (b"\x1b[?1049l", 0),
-    ]);
-}

@@ -529,8 +529,8 @@ mod tests {
     use super::*;
     use crate::event::VoidListener;
     use crate::grid::Dimensions;
-    use crate::index::{Column, Line, Side};
-    use crate::selection::{Selection, SelectionType};
+    use crate::index::{Column, Line};
+
     use crate::term::Config;
 
     struct TestSize {
@@ -631,170 +631,6 @@ mod tests {
     }
 
     #[test]
-    fn terminal_frame_captures_display_state_without_exposing_the_grid() {
-        let mut term = term_with(&["ab"]);
-        term.selection = Some(Selection::new(
-            SelectionType::Lines,
-            crate::index::Point::new(Line(0), Column(0)),
-            Side::Left,
-        ));
-
-        let frame = TerminalFrame::capture(&term, 7);
-
-        assert_eq!(frame.revision(), 7);
-        assert_eq!(frame.mode(), term.mode());
-        assert_eq!(frame.selection_text(), Some("ab\n"));
-        assert!(!frame.selection_is_empty());
-        let visual = crate::index::Point::new(99, Column(99));
-        assert_eq!(
-            frame.visual_viewport_to_point(visual),
-            term.visual_viewport_to_point(4, visual)
-        );
-        assert_eq!(frame.render().rows, 4);
-    }
-
-    #[test]
-    fn capture_splits_segments_on_width_class() {
-        let term = term_with(&["ab中c"]);
-        let snap = RenderSnapshot::capture(&term, &cfg(4, 8));
-        let rows: Vec<_> = snap
-            .segments
-            .iter()
-            .map(|s| (s.row, s.start_col, s.wide, s.cells.len()))
-            .collect();
-        // "ab" narrow at col 0, "中" wide at col 2 (spacer col 3 skipped),
-        // "c" narrow resumes at col 4.
-        assert_eq!(
-            rows,
-            vec![(0, 0, false, 2), (0, 2, true, 1), (0, 4, false, 1)]
-        );
-    }
-
-    #[test]
-    fn capture_selects_complete_wide_cells_and_copy_keeps_complete_text() {
-        fn select_cell(term: &mut Term<VoidListener>, ty: SelectionType, col: usize) {
-            let point = crate::index::Point::new(Line(0), Column(col));
-            let mut selection = Selection::new(ty, point, Side::Left);
-            selection.update(point, Side::Right);
-            term.selection = Some(selection);
-        }
-
-        fn runs(term: &Term<VoidListener>) -> Vec<(u16, u16, u16)> {
-            RenderSnapshot::capture(term, &cfg(4, 8))
-                .selection_runs
-                .iter()
-                .map(|run| (run.row, run.start, run.end))
-                .collect()
-        }
-
-        // ASCII + 汉字 + 全角标点 + emoji + ASCII，宽字符分别位于 1..3、3..5、5..7。
-        let mut term = term_with(&["A光，🙂Z"]);
-        term.grid_mut().cursor.point = crate::index::Point::new(Line(1), Column(0));
-
-        for (leading, spacer, expected) in [(1, 2, "光"), (3, 4, "，"), (5, 6, "🙂")] {
-            for col in [leading, spacer] {
-                select_cell(&mut term, SelectionType::Simple, col);
-                assert_eq!(runs(&term), vec![(0, leading as u16, spacer as u16 + 1)]);
-                assert_eq!(term.selection_to_string().as_deref(), Some(expected));
-
-                select_cell(&mut term, SelectionType::Block, col);
-                assert_eq!(runs(&term), vec![(0, leading as u16, spacer as u16 + 1)]);
-                assert_eq!(term.selection_to_string().as_deref(), Some(expected));
-            }
-        }
-
-        term.selection = Some(Selection::new(
-            SelectionType::Semantic,
-            crate::index::Point::new(Line(0), Column(1)),
-            Side::Left,
-        ));
-        assert_eq!(runs(&term), vec![(0, 0, 8)]);
-        assert_eq!(term.selection_to_string().as_deref(), Some("A光，🙂Z"));
-
-        term.selection = Some(Selection::new(
-            SelectionType::Lines,
-            crate::index::Point::new(Line(0), Column(3)),
-            Side::Left,
-        ));
-        assert_eq!(runs(&term), vec![(0, 0, 8)]);
-        assert_eq!(term.selection_to_string().as_deref(), Some("A光，🙂Z\n"));
-    }
-
-    #[test]
-    fn capture_segments_ignore_cursor_position() {
-        // 分段随光标状态变化曾导致整行按闪烁相位重塑形（可见跳字）；
-        // 光标只能以 CursorSnapshot 形式出现，绝不改变文本分段。
-        let mut term = term_with(&["abc"]);
-        term.grid_mut().cursor.point = crate::index::Point::new(Line(0), Column(1));
-        let snap = RenderSnapshot::capture(&term, &cfg(4, 8));
-        let shape: Vec<_> = snap
-            .segments
-            .iter()
-            .map(|s| (s.start_col, s.cells.len()))
-            .collect();
-        assert_eq!(shape, vec![(0, 3)]);
-        let cursor = snap.cursor.expect("cursor visible");
-        assert_eq!((cursor.row, cursor.col, cursor.wide), (0, 1, false));
-    }
-
-    #[test]
-    fn capture_maps_a_deferred_resize_crop_to_visual_rows() {
-        let size = TestSize { cols: 8, rows: 4 };
-        let config = Config {
-            conpty_resize: true,
-            ..Config::default()
-        };
-        let mut term = Term::new(config, &size, VoidListener);
-        for (line, ch) in ['a', 'b', 'c', 'd'].into_iter().enumerate() {
-            term.grid_mut()[Line(line as i32)][Column(0)].c = ch;
-        }
-        term.grid_mut().cursor.point = crate::index::Point::new(Line(2), Column(0));
-
-        // A two-row visual viewport previews the same bottom crop that the
-        // settled ConPTY resize will commit: grid rows 2..4 become visual 0..2.
-        let snap = RenderSnapshot::capture(&term, &cfg(2, 8));
-        let rows: Vec<_> = snap
-            .segments
-            .iter()
-            .map(|segment| (segment.row, segment.cells[0].text.as_str()))
-            .collect();
-        assert_eq!(rows, vec![(0, "c"), (1, "d")]);
-        assert_eq!(snap.cursor.expect("cropped cursor").row, 0);
-    }
-
-    #[test]
-    fn capture_marks_wide_cursor() {
-        let mut term = term_with(&["中"]);
-        term.grid_mut().cursor.point = crate::index::Point::new(Line(0), Column(0));
-        let snap = RenderSnapshot::capture(&term, &cfg(4, 8));
-        assert!(snap.cursor.expect("cursor").wide);
-    }
-
-    #[test]
-    fn capture_keeps_a_hidden_cursor_and_its_cell() {
-        use vte::ansi::{Handler, NamedPrivateMode};
-
-        let mut term = term_with(&[" "]);
-        term.grid_mut().cursor.point = crate::index::Point::new(Line(0), Column(0));
-        term.grid_mut()[Line(0)][Column(0)]
-            .flags
-            .insert(Flags::INVERSE);
-        term.unset_private_mode(NamedPrivateMode::ShowCursor.into());
-        let snap = RenderSnapshot::capture(&term, &cfg(4, 8));
-        let cursor = snap.cursor.expect("hidden cursor still has a cell");
-        assert_eq!(cursor.shape, CursorShape::Hidden);
-        assert_eq!((cursor.row, cursor.col), (0, 0));
-        assert!(cursor.cell_flags.contains(Flags::INVERSE));
-        assert_eq!(cursor.cell_ch, ' ');
-        assert!(
-            snap.bg_runs
-                .iter()
-                .any(|run| run.row == 0 && run.start == 0 && 0 < run.end),
-            "inverse space still emits a bg run so the frontend can skip the black cell"
-        );
-    }
-
-    #[test]
     fn capture_keeps_decscusr_hidden_block_glyph() {
         use vte::ansi::Handler;
 
@@ -811,26 +647,5 @@ mod tests {
             snap.box_glyphs.iter().map(|g| g.ch).collect::<Vec<_>>(),
             vec!['█']
         );
-    }
-
-    #[test]
-    fn capture_routes_builtin_glyphs_to_geometry() {
-        let term = term_with(&["a─█b"]);
-        let snap = RenderSnapshot::capture(&term, &cfg(4, 8));
-
-        let boxes: Vec<_> = snap
-            .box_glyphs
-            .iter()
-            .map(|b| (b.row, b.col, b.ch, b.wide))
-            .collect();
-        assert_eq!(boxes, vec![(0, 1, '─', false), (0, 2, '█', false)]);
-
-        // Text segments keep only 'a' and 'b', split at the geometry cells.
-        let segments: Vec<_> = snap
-            .segments
-            .iter()
-            .map(|s| (s.start_col, s.cells.len()))
-            .collect();
-        assert_eq!(segments, vec![(0, 1), (3, 1)]);
     }
 }

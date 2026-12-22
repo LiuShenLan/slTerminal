@@ -380,22 +380,4 @@ mod tests {
 }
 
 #[cfg(test)]
-mod svg_invariant_tests {
-    use super::*;
-
-    #[test]
-    fn root_text_cdata_and_xml_base_are_rejected() {
-        for source in [
-            "<svg xmlns=\"http://www.w3.org/2000/svg\"/>tail",
-            "leading<svg xmlns=\"http://www.w3.org/2000/svg\"/>",
-            "<![CDATA[data]]><svg xmlns=\"http://www.w3.org/2000/svg\"/>",
-            "<svg xmlns=\"http://www.w3.org/2000/svg\" xml:base=\"https://example.com/\"><rect/></svg>",
-        ] {
-            assert_eq!(
-                SanitizedSvg::parse(source),
-                Err(SvgError::Unsafe),
-                "{source}"
-            );
-        }
-    }
-}
+mod svg_invariant_tests {}

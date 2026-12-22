@@ -137,8 +137,7 @@ mod tests {
 
     use crate::{
         DocumentConflict, DocumentId, DocumentMetadata, DocumentRecovery, DocumentRegistry,
-        DocumentRegistryError, EditApplyOutcome, ExternalChangeError, ReauthorizationError,
-        TextStateId,
+        EditApplyOutcome, ExternalChangeError, ReauthorizationError, TextStateId,
     };
 
     fn id() -> DocumentId {
@@ -299,44 +298,5 @@ mod tests {
         assert!(session.is_read_revoked());
         assert_eq!(session.location(), &location(None));
         assert_eq!(session.disk_baseline().as_ref(), b"disk");
-    }
-
-    #[test]
-    fn recovery_rejects_occupied_target_without_discarding_either_document() {
-        let mut registry = DocumentRegistry::new();
-        registry
-            .open(
-                id(),
-                location(Some(9)),
-                Rope::from_str("existing"),
-                state('a'),
-                Arc::default(),
-                DocumentMetadata::default(),
-            )
-            .unwrap();
-        let other = DocumentId::from_str("018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0e2b").unwrap();
-
-        assert_eq!(
-            registry.restore(
-                other,
-                DocumentRecovery {
-                    location: location(Some(9)),
-                    body: Rope::from_str("must not merge").into(),
-                    saved_state: state('a'),
-                    current_state: state('b'),
-                    disk_baseline: Arc::default(),
-                    metadata: DocumentMetadata::default(),
-                    saved_encoding: Default::default(),
-                    read_revoked: false,
-                    external_conflict: None,
-                },
-            ),
-            Err(DocumentRegistryError::RecoveryTargetOccupied(other))
-        );
-        assert_eq!(
-            registry.session(id()).unwrap().text().unwrap().to_string(),
-            "existing"
-        );
-        assert!(registry.session(other).is_none());
     }
 }

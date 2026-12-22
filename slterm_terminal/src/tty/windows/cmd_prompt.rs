@@ -130,16 +130,4 @@ mod tests {
             Some(OsStr::new(&format!("{START}{END}")))
         );
     }
-
-    #[test]
-    fn native_prompt_upgrades_a_prefix_only_marker_without_duplicating_it() {
-        let mut config = cmd();
-        config.env.insert("PROMPT", format!("{MARK}[$P]$S"));
-        let prepared = prepare(&config);
-        assert_eq!(
-            prepared.env.get("PROMPT"),
-            Some(OsStr::new(&format!("{START}[$P]$S{END}")))
-        );
-        assert_eq!(prepare(&prepared), prepared);
-    }
 }

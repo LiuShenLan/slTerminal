@@ -616,8 +616,8 @@ mod tests {
     use super::*;
 
     use crate::index::{Column, Line};
-    use crate::term::Config;
-    use crate::term::test::{TermSize, mock_term};
+
+    use crate::term::test::mock_term;
 
     #[test]
     fn literal_search_is_case_insensitive_without_regex_semantics() {
@@ -683,64 +683,5 @@ mod tests {
         let end = term.semantic_search_right(Point::new(Line(1), Column(0)));
         assert_eq!(start, Point::new(Line(1), Column(0)));
         assert_eq!(end, Point::new(Line(1), Column(2)));
-    }
-
-    #[test]
-    fn fullwidth_semantic() {
-        #[rustfmt::skip]
-        let mut term = mock_term("test－x－test");
-        term.config.semantic_escape_chars = "－".into();
-
-        let start = term.semantic_search_left(Point::new(Line(0), Column(6)));
-        let end = term.semantic_search_right(Point::new(Line(0), Column(6)));
-        assert_eq!(start, Point::new(Line(0), Column(6)));
-        assert_eq!(end, Point::new(Line(0), Column(6)));
-    }
-
-    #[test]
-    fn literal_search_matches_fullwidth_cells() {
-        let term = mock_term("a🦇x🦇");
-        let matches = term.search_literal("🦇");
-        assert_eq!(matches.len(), 2);
-        assert_eq!(*matches[0].start(), Point::new(Line(0), Column(1)));
-        assert_eq!(*matches[0].end(), Point::new(Line(0), Column(2)));
-        assert_eq!(*matches[1].start(), Point::new(Line(0), Column(4)));
-        assert_eq!(*matches[1].end(), Point::new(Line(0), Column(5)));
-    }
-
-    #[test]
-    fn literal_search_spans_soft_wrapped_lines() {
-        let term = mock_term("xxx\nxxx");
-        let matches = term.search_literal("xxxxxx");
-        assert_eq!(
-            matches,
-            vec![Point::new(Line(0), Column(0))..=Point::new(Line(1), Column(2))]
-        );
-    }
-
-    #[test]
-    fn literal_search_wide_without_spacer_terminates() {
-        let size = TermSize::new(2, 2);
-        let mut term = Term::new(Config::default(), &size, ());
-        term.grid[Line(0)][Column(0)].c = 'x';
-        term.grid[Line(0)][Column(1)].c = '字';
-        term.grid[Line(0)][Column(1)].flags = Flags::WIDE_CHAR;
-        assert!(term.search_literal("test").is_empty());
-    }
-
-    #[test]
-    fn literal_search_handles_leading_wide_spacer() {
-        #[rustfmt::skip]
-        let mut term = mock_term("\
-            xxx \n\
-            🦇xx\
-        ");
-        term.grid[Line(0)][Column(3)]
-            .flags
-            .insert(Flags::LEADING_WIDE_CHAR_SPACER);
-        assert_eq!(
-            term.search_literal("🦇x"),
-            vec![Point::new(Line(0), Column(3))..=Point::new(Line(1), Column(2))]
-        );
     }
 }

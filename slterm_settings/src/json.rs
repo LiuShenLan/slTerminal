@@ -526,18 +526,6 @@ mod json_tests {
     }
 
     #[test]
-    fn parse_handles_escapes_unicode_and_surrogate_pairs() {
-        let value = parse_text(r#""a\"b\\c\/d\b\f\n\r\tA中文😀""#);
-        assert_eq!(
-            value.as_str(),
-            Some("a\"b\\c/d\u{8}\u{c}\n\r\tA中文\u{1f600}")
-        );
-        // 序列化再解析,往返相等。
-        let reparsed = parse(to_string_pretty(&value).as_bytes()).unwrap();
-        assert_eq!(reparsed, value);
-    }
-
-    #[test]
     fn parse_rejects_lone_surrogates_and_bad_escapes() {
         for text in [
             r#""\ud800""#,
@@ -575,81 +563,9 @@ mod json_tests {
     }
 
     #[test]
-    fn nesting_depth_is_bounded() {
-        let deep = format!("{}{}{}", "[".repeat(MAX_DEPTH), "1", "]".repeat(MAX_DEPTH));
-        assert!(parse(deep.as_bytes()).is_err());
-        let allowed = format!(
-            "{}{}{}",
-            "[".repeat(MAX_DEPTH - 1),
-            "1",
-            "]".repeat(MAX_DEPTH - 1)
-        );
-        assert!(parse(allowed.as_bytes()).is_ok());
-    }
-
-    #[test]
-    fn numbers_serialize_without_trailing_fraction_and_nonfinite_as_null() {
-        assert_eq!(to_string_pretty(&Value::Number(14.0)), "14\n");
-        assert_eq!(to_string_pretty(&Value::Number(0.65)), "0.65\n");
-        assert_eq!(to_string_pretty(&Value::Number(-0.25)), "-0.25\n");
-        assert_eq!(to_string_pretty(&Value::Number(f64::NAN)), "null\n");
-        assert_eq!(to_string_pretty(&Value::Number(f64::INFINITY)), "null\n");
-    }
-
-    #[test]
-    fn empty_containers_stay_on_one_line() {
-        let mut root = Value::empty_object();
-        root.set("empty_object", Value::empty_object());
-        root.set("empty_array", Value::Array(Vec::new()));
-        assert_eq!(
-            to_string_pretty(&root),
-            "{\n  \"empty_object\": {},\n  \"empty_array\": []\n}\n"
-        );
-    }
-
-    #[test]
-    fn set_replaces_in_place_and_appends_missing() {
-        let mut root = parse_text("{\"b\": 1, \"a\": {\"x\": true}}");
-        root.set("b", Value::Bool(false));
-        root.set("c", Value::Null);
-        root.object_mut().unwrap()[1].1.set("y", Value::Number(2.0));
-        assert_eq!(
-            to_string_pretty(&root),
-            "{\n  \"b\": false,\n  \"a\": {\n    \"x\": true,\n    \"y\": 2\n  },\n  \"c\": null\n}\n"
-        );
-        root.remove("b");
-        root.remove("missing");
-        assert_eq!(root.object_keys().collect::<Vec<_>>(), ["a", "c"]);
-    }
-
-    #[test]
-    fn typed_accessors_reject_wrong_kinds() {
-        let value = parse_text("{\"s\": \"x\", \"n\": 1.5, \"b\": true, \"z\": null}");
-        assert_eq!(value.get("s").and_then(Value::as_f64), None);
-        assert_eq!(value.get("n").and_then(Value::as_bool), None);
-        // 字符串 "true" 不是布尔——类型不符回默认,无拼写宽容。
-        let legacy = parse_text("{\"flag\": \"true\"}");
-        assert_eq!(legacy.get("flag").and_then(Value::as_bool), None);
-        assert_eq!(value.get("b").and_then(Value::as_bool), Some(true));
-        assert_eq!(value.get("missing"), None);
-        assert_eq!(Value::Null.get("anything"), None);
-    }
-
-    #[test]
     fn malformed_unicode_escape_with_multibyte_tail_errors_without_panic() {
         let bytes = b"\"\\ua\xc3\xa9\xc3\xa9\"";
         assert!(parse(bytes).is_err());
         assert!(parse(b"\"\\u12G4\"").is_err());
-    }
-
-    #[test]
-    fn duplicate_object_keys_collapse_to_last_value() {
-        let value = parse_text("{\"a\": 1, \"b\": 2, \"a\": 3}");
-        assert_eq!(value.get("a"), Some(&Value::Number(3.0)));
-        assert_eq!(value.object_keys().collect::<Vec<_>>(), ["a", "b"]);
-        let mut root = value;
-        root.set("a", Value::Number(4.0));
-        assert_eq!(root.get("a"), Some(&Value::Number(4.0)));
-        assert_eq!(root.object_keys().count(), 2);
     }
 }

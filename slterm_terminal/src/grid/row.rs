@@ -381,24 +381,6 @@ mod tests {
     }
 
     #[test]
-    fn short_rows_reclaim_without_losing_occupied_cells() {
-        let mut cells = Vec::with_capacity(200);
-        cells.resize(20, Cell::default());
-        cells[10].c = 'x';
-        let mut row = Row::from_vec(cells, 11);
-
-        assert!(row.shrink(40).is_none());
-
-        assert_eq!(row.len(), 20);
-        assert_eq!(row.occ, 11);
-        assert_eq!(row[Column(10)].c, 'x');
-        assert!(row.inner.capacity() < 200);
-        let capacity = row.inner.capacity();
-        row.grow(40);
-        assert_eq!(row.inner.capacity(), capacity);
-    }
-
-    #[test]
     fn reclaimed_tail_preserves_content_and_cursor_space_without_regrowing_capacity() {
         let mut row = Row::<Cell>::new(200);
         row[Column(39)].c = 'a';

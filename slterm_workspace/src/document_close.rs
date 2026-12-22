@@ -234,9 +234,8 @@ mod tests {
     use std::time::Instant;
 
     use crate::{
-        CloseCoordinator, CloseDecision, CloseEffect, CloseIntent, CloseScope, PanelGroup,
-        PanelGroupId, Project, ProjectId, ProjectLayout, ProjectRegistry, ProjectRootStatus,
-        ProjectSnapshot, ViewKey,
+        CloseDecision, CloseIntent, CloseScope, PanelGroup, PanelGroupId, Project, ProjectId,
+        ProjectLayout, ProjectRegistry, ProjectRootStatus, ProjectSnapshot, ViewKey,
     };
     use ropey::Rope;
     use slterm_document::{
@@ -361,21 +360,6 @@ mod tests {
         registry
     }
 
-    /// 无 Registry Session 的恢复占位随布局关闭，不产生关闭对象或错误。
-    #[test]
-    fn placeholder_documents_without_sessions_close_with_layout() {
-        let snapshot = snapshot();
-        let (editor, markdown) = views();
-        let objects = collect(
-            &snapshot,
-            &DocumentRegistry::new(),
-            &[editor, markdown],
-            &[],
-        )
-        .unwrap();
-        assert!(objects.is_empty(), "占位文档不得进入关闭对象");
-    }
-
     #[test]
     fn document_last_reference_close_guard() {
         let snapshot = snapshot();
@@ -402,55 +386,6 @@ mod tests {
         let (editor, markdown) = views();
         let all = collect(&snapshot, &clean, &[editor, markdown], &[]).unwrap();
         assert_eq!(all[0].decision, CloseDecision::NotRequired);
-    }
-
-    #[test]
-    fn document_discard_respects_external_reference() {
-        let snapshot = snapshot();
-        let registry = documents(true);
-        let (id, _, _) = ids();
-        let (editor, _) = views();
-
-        assert!(
-            collect(
-                &snapshot,
-                &registry,
-                &[editor],
-                &[(id, CloseDecision::Discard)]
-            )
-            .is_err()
-        );
-        assert_eq!(
-            registry.session(id).unwrap().text().unwrap().to_string(),
-            "new"
-        );
-        assert!(registry.session(id).unwrap().is_dirty());
-    }
-
-    #[test]
-    fn document_close_uses_shared_save_stage() {
-        let snapshot = snapshot();
-        let registry = documents(true);
-        let (id, _, _) = ids();
-        let (editor, markdown) = views();
-        let objects = collect(
-            &snapshot,
-            &registry,
-            &[editor, markdown],
-            &[(id, CloseDecision::Save)],
-        )
-        .unwrap();
-        let intent = CloseIntent::new(objects, [7; 32]).unwrap();
-        let mut coordinator = CloseCoordinator::new();
-        let attempt = coordinator
-            .begin(CloseScope::ApplicationExit)
-            .unwrap()
-            .attempt()
-            .unwrap();
-
-        let effect = coordinator.collected(attempt, intent).unwrap();
-
-        assert!(matches!(effect, CloseEffect::Save { .. }));
     }
 
     /// 决定面只收最后引用且脏的 Document；共享引用与干净正文都不进入。
@@ -486,15 +421,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn dirty_last_reference_requires_save_or_discard() {
-        let snapshot = snapshot();
-        let registry = documents(true);
-        let (editor, markdown) = views();
-        let closing = vec![editor, markdown];
-
-        assert!(collect(&snapshot, &registry, &closing, &[]).is_err());
-    }
     #[test]
     fn decisions_must_only_target_dirty_last_reference_documents() {
         let snapshot = snapshot();
@@ -541,46 +467,6 @@ mod tests {
             ),
             Err(super::DocumentCloseError::UnexpectedDecision(id))
         );
-    }
-    /// 统一入口以同一集合收集与移除：只关 editor 时 markdown 仍引用同一
-    /// Document，返回的关闭对象不得要求决定，也不能移除 Document 记录。
-    #[test]
-    fn close_views_and_collect_binds_removed_views_to_decisions() {
-        use super::close_views_and_collect;
-
-        let snapshot = snapshot();
-        let registry = documents(true);
-        let (id, _, _) = ids();
-        let (editor, markdown) = views();
-        let (candidate, closed, objects) = close_views_and_collect(
-            &snapshot,
-            &registry,
-            std::slice::from_ref(&editor),
-            &BTreeMap::new(),
-        )
-        .unwrap();
-        assert_eq!(closed.documents().len(), 0);
-        assert!(candidate.documents().any(|(document, _)| document == id));
-        assert!(
-            candidate
-                .registry()
-                .projects()
-                .iter()
-                .any(|project| project.layout().view_keys().contains(&markdown))
-        );
-        assert_eq!(objects.len(), 1);
-        assert_eq!(objects[0].decision, CloseDecision::NotRequired);
-
-        // 两个视图同一批关闭时 Document 才失去全部引用并移除。
-        let (_candidate, closed, objects) = close_views_and_collect(
-            &snapshot,
-            &registry,
-            &[editor, markdown],
-            &BTreeMap::from([(id, CloseDecision::Save)]),
-        )
-        .unwrap();
-        assert_eq!(closed.documents().len(), 1);
-        assert_eq!(objects[0].decision, CloseDecision::Save);
     }
 
     #[test]

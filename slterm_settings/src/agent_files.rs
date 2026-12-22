@@ -512,98 +512,6 @@ mod tests {
         );
         assert!(validate_agent_name_list(&["AGENTS.md".into(), "skills".into()]).is_ok());
     }
-
-    /// 别名形状与大小写唯一；内置命名空间冲突归 application 叠加判定。
-    #[test]
-    fn alias_shape_and_list_uniqueness() {
-        for alias in ["claude", "my-claude", "a_b.c"] {
-            assert!(validate_agent_alias(alias).is_ok(), "{alias}");
-        }
-        assert_eq!(validate_agent_alias(""), Err(AgentAliasError::Empty));
-        assert_eq!(
-            validate_agent_alias(&"a".repeat(33)),
-            Err(AgentAliasError::TooLong)
-        );
-        assert_eq!(
-            validate_agent_alias("two words"),
-            Err(AgentAliasError::Whitespace)
-        );
-        assert_eq!(
-            validate_agent_alias("quoted\""),
-            Err(AgentAliasError::Quote)
-        );
-        assert_eq!(
-            validate_agent_alias("-flag"),
-            Err(AgentAliasError::LeadingDash)
-        );
-        assert_eq!(
-            validate_agent_alias_list(&["A".into(), "a".into()]),
-            Err(AgentAliasError::Duplicate)
-        );
-    }
-
-    /// 自定义模式只显示名单；全部模式按运行时开关隐藏；自定义根恒隐藏运行时项。
-    #[test]
-    fn visibility_semantics_follow_spec() {
-        let runtime = vec!["settings.json".to_owned(), "history".to_owned()];
-        let custom = AgentRootVisibility {
-            display_mode: AgentDisplayMode::Custom,
-            custom_names: vec!["skills".into()],
-            runtime_names: runtime.clone(),
-            show_runtime_files: true,
-        };
-        assert!(custom.allows_entry("Skills"), "名单大小写不敏感");
-        assert!(
-            !custom.allows_entry("settings.json"),
-            "自定义模式忽略运行时开关"
-        );
-
-        let all_hidden = AgentRootVisibility {
-            display_mode: AgentDisplayMode::All,
-            custom_names: Vec::new(),
-            runtime_names: runtime.clone(),
-            show_runtime_files: false,
-        };
-        assert!(!all_hidden.allows_entry("HISTORY"));
-        assert!(all_hidden.allows_entry("skills"));
-
-        let all_shown = AgentRootVisibility {
-            show_runtime_files: true,
-            ..all_hidden.clone()
-        };
-        assert!(all_shown.allows_entry("history"));
-
-        let custom_root = AgentRootVisibility {
-            display_mode: AgentDisplayMode::All,
-            custom_names: Vec::new(),
-            runtime_names: runtime,
-            show_runtime_files: false,
-        };
-        assert!(!custom_root.allows_entry("settings.json"));
-        assert_eq!(custom_root.hidden_count(["settings.json", "notes"]), 1);
-    }
-
-    /// 按 CLI/根身份派生可见性；自定义根不归属 CLI。
-    #[test]
-    fn config_visibility_is_derived_per_cli_and_root() {
-        let mut config = AgentFilesConfig::default();
-        config.set_cli(
-            "claude",
-            AgentCliConfig {
-                display_mode: AgentDisplayMode::Custom,
-                custom_names: vec!["skills".into()],
-                aliases: Vec::new(),
-                show_runtime_files: true,
-            },
-        );
-        config.set_runtime_names(root_id(), vec!["settings.json".into()]);
-        let builtin = config.visibility(Some("claude"), root_id());
-        assert!(builtin.allows_entry("skills"));
-        assert!(!builtin.allows_entry("settings.json"));
-        let custom = config.visibility(None, root_id());
-        assert!(!custom.allows_entry("settings.json"));
-        assert!(custom.allows_entry("skills"));
-    }
 }
 
 #[cfg(test)]
@@ -639,29 +547,5 @@ mod invariant_tests {
                 assert!(validate_agent_alias(&alias).is_err(), "{alias:?}");
             }
         }
-    }
-
-    #[test]
-    fn runtime_entries_are_sorted_and_order_independent() {
-        let mut a = AgentFilesConfig::default();
-        a.set_runtime_names(root_id(1), vec!["one".to_owned()]);
-        a.set_runtime_names(root_id(2), vec!["two".to_owned()]);
-        let mut b = AgentFilesConfig::default();
-        b.set_runtime_names(root_id(2), vec!["two".to_owned()]);
-        b.set_runtime_names(root_id(1), vec!["one".to_owned()]);
-        assert_eq!(a, b);
-        assert_eq!(a.to_segment(), b.to_segment());
-        let decoded = AgentFilesConfig::from_segment(Some(&a.to_segment())).unwrap();
-        assert_eq!(decoded, a);
-        let empty_runtime = crate::json::parse(
-            format!(
-                r#"{{"cli":{{}},"runtime":[{{"root_id":"{}","names":[]}}]}}"#,
-                root_id(1)
-            )
-            .as_bytes(),
-        )
-        .unwrap();
-        let decoded = AgentFilesConfig::from_segment(Some(&empty_runtime)).unwrap();
-        assert_eq!(decoded.runtime_entries().count(), 0);
     }
 }

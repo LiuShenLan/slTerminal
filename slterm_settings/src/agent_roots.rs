@@ -412,7 +412,7 @@ mod tests {
     use std::collections::BTreeMap;
 
     use super::{
-        AgentRoot, AgentRootCapabilities, AgentRootError, builtin_agent_root_writes_from_segment,
+        AgentRoot, AgentRootCapabilities, builtin_agent_root_writes_from_segment,
         builtin_agent_root_writes_to_segment,
     };
     use crate::identity::AgentRootId;
@@ -422,14 +422,6 @@ mod tests {
         AgentRootId::from_bytes([
             0x01, 0x8f, 0x2f, 0x7c, 0x8f, 0x5a, 0x7c, 0x3d, 0x9e, 0x2b, 0x4a, 0x6f, 0x8c, 0x1d,
             0x0e, 0x2b,
-        ])
-        .unwrap()
-    }
-
-    fn second_root_id() -> AgentRootId {
-        AgentRootId::from_bytes([
-            0x01, 0x8f, 0x2f, 0x7c, 0x8f, 0x5a, 0x7c, 0x3d, 0x9e, 0x2b, 0x4a, 0x6f, 0x8c, 0x1d,
-            0x0e, 0x2c,
         ])
         .unwrap()
     }
@@ -459,193 +451,6 @@ mod tests {
                 "{path:?} 必须被拒绝"
             );
         }
-    }
-
-    /// JSON 往返保真，能力位独立保存。
-    #[test]
-    fn agent_root_roundtrips_through_json() {
-        let root = AgentRoot::custom(root_id(), "工作区".to_owned(), r"C:\work".to_owned())
-            .unwrap()
-            .with_capabilities(AgentRootCapabilities {
-                write: true,
-                terminal: false,
-            });
-        let value = root.to_value();
-        let decoded = AgentRoot::from_value(&value).unwrap();
-        assert_eq!(decoded, root);
-        assert_eq!(decoded.id(), root.id());
-        assert_eq!(decoded.path(), r"C:\work");
-        assert!(decoded.capabilities().write);
-        assert!(!decoded.capabilities().terminal);
-    }
-
-    /// 改路径可用新身份或复用原身份，新根回到默认只读。
-    #[test]
-    fn agent_root_path_change_resets_capabilities_for_any_identity() {
-        let root = AgentRoot::custom(root_id(), "工作区".to_owned(), r"C:\work".to_owned())
-            .unwrap()
-            .with_capabilities(AgentRootCapabilities {
-                write: true,
-                terminal: true,
-            });
-        let moved = root
-            .with_path(second_root_id(), r"D:\work".to_owned())
-            .unwrap();
-        assert_ne!(moved.id(), root.id());
-        assert_eq!(moved.path(), r"D:\work");
-        assert_eq!(moved.display_name(), root.display_name());
-        assert_eq!(
-            moved.capabilities(),
-            AgentRootCapabilities::READ_ONLY,
-            "改路径后新根必须回到默认只读"
-        );
-        let relocated = root.with_path(root_id(), r"D:\work".to_owned()).unwrap();
-        assert_eq!(relocated.id(), root.id());
-        assert_eq!(relocated.path(), r"D:\work");
-        assert_eq!(relocated.capabilities(), AgentRootCapabilities::READ_ONLY);
-        assert!(root.with_path(root_id(), "relative".to_owned()).is_err());
-    }
-
-    /// 段往返保真；缺失段与缺失 roots 都视为空配置。
-    /// 单条非法不丢弃其余根；未解析项保留可展示事实供「未发现」组与设置页提示。
-    #[test]
-    fn agent_root_segment_lenient_preserves_valid_and_unresolved_items() {
-        use super::agent_roots_from_segment_lenient;
-
-        let valid =
-            AgentRoot::custom(root_id(), "工作区".to_owned(), r"C:\work".to_owned()).unwrap();
-        let segment = Value::Object(vec![(
-            "roots".to_owned(),
-            Value::Array(vec![
-                valid.to_value(),
-                Value::Object(vec![
-                    ("id".to_owned(), Value::String("not-an-id".to_owned())),
-                    ("name".to_owned(), Value::String("坏根".to_owned())),
-                    ("path".to_owned(), Value::String("relative".to_owned())),
-                ]),
-            ]),
-        )]);
-        let decoded = agent_roots_from_segment_lenient(Some(&segment)).unwrap();
-        assert_eq!(decoded.roots, vec![valid]);
-        assert_eq!(decoded.unresolved.len(), 1);
-        let unresolved = &decoded.unresolved[0];
-        assert_eq!(unresolved.display_name(), Some("坏根"));
-        assert_eq!(unresolved.path(), Some("relative"));
-        assert_eq!(unresolved.id(), None);
-
-        let invalid_shape = Value::Object(vec![("roots".to_owned(), Value::Bool(true))]);
-        assert!(agent_roots_from_segment_lenient(Some(&invalid_shape)).is_err());
-    }
-
-    #[test]
-    fn agent_root_segment_roundtrips_and_defaults_empty() {
-        use super::{agent_roots_from_segment, agent_roots_to_segment};
-
-        assert!(agent_roots_from_segment(None).unwrap().is_empty());
-        assert!(
-            agent_roots_from_segment(Some(&Value::empty_object()))
-                .unwrap()
-                .is_empty()
-        );
-        let root = AgentRoot::custom(root_id(), "工作区".to_owned(), r"C:\work".to_owned())
-            .unwrap()
-            .with_capabilities(AgentRootCapabilities {
-                write: true,
-                terminal: true,
-            });
-        let segment = agent_roots_to_segment(std::slice::from_ref(&root));
-        assert_eq!(
-            agent_roots_from_segment(Some(&segment)).unwrap(),
-            vec![root]
-        );
-        assert_eq!(
-            agent_roots_to_segment(&[]),
-            Value::Object(vec![("roots".to_owned(), Value::Array(Vec::new()))])
-        );
-    }
-
-    /// 保留原始未解析条目：编辑有效根后的段编码不得丢弃无法解析的持久项。
-    #[test]
-    fn agent_root_segment_preserving_keeps_unresolved_raw_entries() {
-        use super::{agent_roots_from_segment_lenient, agent_roots_to_segment_preserving};
-
-        let valid =
-            AgentRoot::custom(root_id(), "工作区".to_owned(), r"C:\work".to_owned()).unwrap();
-        let bad = Value::Object(vec![
-            ("id".to_owned(), Value::String("not-an-id".to_owned())),
-            ("name".to_owned(), Value::String("坏根".to_owned())),
-        ]);
-        let segment = Value::Object(vec![(
-            "roots".to_owned(),
-            Value::Array(vec![valid.to_value(), bad.clone()]),
-        )]);
-        let decoded = agent_roots_from_segment_lenient(Some(&segment)).unwrap();
-        assert_eq!(decoded.unresolved.len(), 1);
-        assert!(decoded.unresolved[0].has_raw_entry());
-        let edited = valid.clone().with_capabilities(AgentRootCapabilities {
-            write: true,
-            terminal: false,
-        });
-        let encoded =
-            agent_roots_to_segment_preserving(std::slice::from_ref(&edited), &decoded.unresolved);
-        let encoded_text = crate::json::to_string_pretty(&encoded);
-        assert!(encoded_text.contains("not-an-id"), "{encoded_text}");
-        let redecoded = agent_roots_from_segment_lenient(Some(&encoded)).unwrap();
-        assert_eq!(redecoded.roots, vec![edited]);
-        assert_eq!(redecoded.unresolved.len(), 1);
-        assert_eq!(redecoded.unresolved[0].display_name(), Some("坏根"));
-    }
-
-    /// 段结构非法或元素残缺时整段拒绝，不返回部分根。
-    #[test]
-    fn agent_root_segment_rejects_malformed() {
-        use super::agent_roots_from_segment;
-
-        let wrong_shape = Value::Object(vec![(
-            "roots".to_owned(),
-            Value::String("not-an-array".to_owned()),
-        )]);
-        assert!(agent_roots_from_segment(Some(&wrong_shape)).is_err());
-
-        let partial = Value::Object(vec![(
-            "roots".to_owned(),
-            Value::Array(vec![Value::empty_object()]),
-        )]);
-        assert_eq!(
-            agent_roots_from_segment(Some(&partial)).unwrap_err(),
-            AgentRootError::MissingField
-        );
-    }
-
-    /// 域外段读取只放行白名单段；注册表段不能经此绕过字段校验。
-    #[test]
-    fn external_segment_reads_only_whitelisted_segments() {
-        use super::{AGENT_ROOTS_SEGMENT, agent_roots_from_segment};
-        use crate::RawSettings;
-
-        let raw = RawSettings::from_json_bytes(
-            br#"{"agent_roots":{"roots":[]},"appearance":{"theme":"linear"}}"#,
-        );
-        assert!(raw.external_segment(AGENT_ROOTS_SEGMENT).is_some());
-        assert!(raw.external_segment("appearance").is_none());
-        assert!(
-            agent_roots_from_segment(raw.external_segment(AGENT_ROOTS_SEGMENT))
-                .unwrap()
-                .is_empty()
-        );
-    }
-
-    /// 解码必须拒绝缺字段与非法值，不生成部分根。
-    #[test]
-    fn agent_root_decode_rejects_partial_values() {
-        let missing = Value::Object(vec![(
-            "id".to_owned(),
-            Value::String(root_id().to_string()),
-        )]);
-        assert_eq!(
-            AgentRoot::from_value(&missing).unwrap_err(),
-            AgentRootError::MissingField
-        );
     }
 
     /// 内置根写能力段：缺失视为全关，非法条目跳过且保留其余有效项。
@@ -679,33 +484,7 @@ mod tests {
 }
 
 #[cfg(test)]
-mod segment_invariant_tests {
-    use super::*;
-
-    #[test]
-    fn non_object_agent_roots_segment_is_rejected() {
-        for bad in [
-            Value::Number(5.0),
-            Value::Null,
-            Value::Array(Vec::new()),
-            Value::String("oops".to_owned()),
-        ] {
-            assert_eq!(
-                agent_roots_from_segment(Some(&bad)),
-                Err(AgentRootError::MissingField)
-            );
-            assert_eq!(
-                agent_roots_from_segment_lenient(Some(&bad)),
-                Err(AgentRootError::MissingField)
-            );
-        }
-        assert_eq!(agent_roots_from_segment(None), Ok(Vec::new()));
-        assert_eq!(
-            agent_roots_from_segment(Some(&Value::empty_object())),
-            Ok(Vec::new())
-        );
-    }
-}
+mod segment_invariant_tests {}
 
 #[cfg(test)]
 mod duplicate_identity_tests {

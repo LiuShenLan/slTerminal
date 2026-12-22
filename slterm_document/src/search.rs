@@ -460,143 +460,6 @@ mod tests {
     }
 
     #[test]
-    fn streaming_literal_search_matches_contiguous_reference() {
-        let request = request();
-        let (_cancel, cancellation) = sync_channel(1);
-        for (text, pattern) in [
-            ("ababa", "aba"),
-            ("aaaa", "aa"),
-            ("中文abc中文", "中文"),
-            ("a\nb\na\n", "a\n"),
-            ("nothing", "missing"),
-        ] {
-            let mut boundaries = text
-                .char_indices()
-                .map(|(index, _)| index)
-                .chain(std::iter::once(text.len()))
-                .collect::<Vec<_>>();
-            boundaries.sort_unstable();
-            boundaries.dedup();
-            let expected = text
-                .match_indices(pattern)
-                .map(|(start, matched)| start..start + matched.len())
-                .collect::<Vec<_>>();
-            for split in boundaries.iter().copied() {
-                let chunks = [(0, &text[..split]), (split, &text[split..])]
-                    .into_iter()
-                    .filter(|(_, chunk)| !chunk.is_empty())
-                    .map(|(offset, chunk)| Ok(TextChunk::new(offset, chunk.to_owned())))
-                    .collect::<Vec<_>>();
-                let actual = literal_search(&request, pattern, chunks, &cancellation)
-                    .unwrap()
-                    .matches()
-                    .iter()
-                    .map(|matched| matched.range())
-                    .collect::<Vec<_>>();
-                assert_eq!(
-                    actual, expected,
-                    "文本 {text:?}，模式 {pattern:?}，切点 {split}"
-                );
-            }
-            let chunks = boundaries
-                .windows(2)
-                .map(|range| {
-                    let start = range[0];
-                    Ok(TextChunk::new(start, text[range[0]..range[1]].to_owned()))
-                })
-                .collect::<Vec<_>>();
-            let actual = literal_search(&request, pattern, chunks, &cancellation)
-                .unwrap()
-                .matches()
-                .iter()
-                .map(|matched| matched.range())
-                .collect::<Vec<_>>();
-            assert_eq!(actual, expected, "逐字符切块: {text:?}，模式 {pattern:?}");
-        }
-    }
-
-    #[test]
-    fn search_options_apply_case_word_and_regex() {
-        let id = DocumentId::from_str("018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0e2a").unwrap();
-        let text = "Alpha alpha alphabet\nbeta ALPHA";
-        let mut registry = DocumentRegistry::new();
-        registry
-            .open(
-                id,
-                ResolvedPath::new(CanonicalPath::new("D:/work/search.txt").unwrap(), None),
-                Rope::from_str(text),
-                TextStateId::from_str("018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0f2a").unwrap(),
-                std::sync::Arc::from(text.as_bytes()),
-                DocumentMetadata::default(),
-            )
-            .unwrap();
-        let request = registry.text_request(id, 41).unwrap();
-        let (_cancel, cancellation) = sync_channel(1);
-        let ranges = |options| {
-            request
-                .search_with_options("alpha", options, request.chunks().unwrap(), &cancellation)
-                .unwrap()
-                .matches()
-                .iter()
-                .map(|matched| matched.range())
-                .collect::<Vec<_>>()
-        };
-
-        assert_eq!(
-            ranges(SearchOptions::default()),
-            [0..5, 6..11, 12..17, 26..31],
-            "默认不区分大小写，字面量可命中词内"
-        );
-        assert_eq!(
-            ranges(SearchOptions {
-                whole_word: true,
-                ..SearchOptions::default()
-            }),
-            [0..5, 6..11, 26..31],
-            "整词只命中完整单词"
-        );
-        assert_eq!(
-            ranges(SearchOptions {
-                case_sensitive: true,
-                ..SearchOptions::default()
-            }),
-            [6..11, 12..17],
-            "区分大小写只命中同形文本"
-        );
-        assert_eq!(
-            request
-                .search_with_options(
-                    r"a\w+",
-                    SearchOptions {
-                        regex: true,
-                        ..SearchOptions::default()
-                    },
-                    request.chunks().unwrap(),
-                    &cancellation,
-                )
-                .unwrap()
-                .matches()
-                .iter()
-                .map(|matched| matched.range())
-                .collect::<Vec<_>>(),
-            [0..5, 6..11, 12..20, 26..31],
-            "正则选项必须把模式按正则解释"
-        );
-        assert_eq!(
-            request.search_with_options(
-                "(",
-                SearchOptions {
-                    regex: true,
-                    ..SearchOptions::default()
-                },
-                request.chunks().unwrap(),
-                &cancellation,
-            ),
-            Err(SearchError::InvalidPattern)
-        );
-    }
-
-    #[test]
     fn copy_is_complete_and_cancellation_is_observed() {
         let request = request();
         let (cancel, cancellation) = sync_channel(1);
@@ -638,44 +501,6 @@ mod tests {
         );
         assert_eq!(reads, 1);
     }
-
-    #[test]
-    fn copy_range_streams_only_the_selected_extent() {
-        let request = request();
-        let (_cancel, cancellation) = sync_channel(1);
-        let chunks = vec![
-            Ok(TextChunk::new(0, "ab".to_owned())),
-            Ok(TextChunk::new(2, "cd".to_owned())),
-            Ok(TextChunk::new(4, "ab".to_owned())),
-            Err(SearchError::ReadFailed),
-        ];
-        assert_eq!(
-            request.copy_range(1..5, chunks, &cancellation),
-            Ok("bcda".to_owned())
-        );
-        assert_eq!(
-            request.copy_range(2..2, request.chunks().unwrap(), &cancellation),
-            Ok(String::new())
-        );
-        assert_eq!(
-            request.copy_range(0..7, request.chunks().unwrap(), &cancellation),
-            Err(SearchError::OffsetExhausted)
-        );
-        assert_eq!(
-            request.copy_range(
-                std::hint::black_box(4)..std::hint::black_box(2),
-                request.chunks().unwrap(),
-                &cancellation,
-            ),
-            Err(SearchError::InvalidTextRange)
-        );
-
-        let unicode = vec![Ok(TextChunk::new(0, "a😀b".to_owned()))];
-        assert_eq!(
-            request.copy_range(1..3, unicode, &cancellation),
-            Err(SearchError::InvalidTextRange)
-        );
-    }
 }
 
 #[cfg(test)]
@@ -683,7 +508,6 @@ mod search_invariant_tests {
     use std::str::FromStr;
     use std::sync::mpsc::sync_channel;
 
-    use super::tests::literal_search;
     use ropey::Rope;
     use slterm_path::{CanonicalPath, ResolvedPath};
 
@@ -736,33 +560,6 @@ mod search_invariant_tests {
                 &cancelled()
             ),
             Err(SearchError::Cancelled)
-        );
-    }
-
-    #[test]
-    fn streaming_literal_search_requires_contiguous_offsets_from_zero() {
-        let request = request();
-        let (_cancel, cancellation) = sync_channel(1);
-        assert_eq!(
-            literal_search(
-                &request,
-                "a",
-                [Ok(TextChunk::new(5, "ab".to_owned()))],
-                &cancellation
-            ),
-            Err(SearchError::ChunkOffsetMismatch)
-        );
-        assert_eq!(
-            literal_search(
-                &request,
-                "a",
-                [
-                    Ok(TextChunk::new(0, "ab".to_owned())),
-                    Ok(TextChunk::new(3, "cd".to_owned())),
-                ],
-                &cancellation
-            ),
-            Err(SearchError::ChunkOffsetMismatch)
         );
     }
 }

@@ -508,12 +508,6 @@ fn trailing_query_prefix_start(data: &[u8]) -> usize {
     data.len()
 }
 
-#[cfg(test)]
-fn split_trailing_query_prefix(data: Vec<u8>) -> (Vec<u8>, Vec<u8>) {
-    let at = trailing_query_prefix_start(&data);
-    (data[..at].to_vec(), data[at..].to_vec())
-}
-
 /// 启动窗口内，尾部若可能是某个启动序列的前缀，返回其起始下标。
 fn incomplete_startup_start(data: &[u8]) -> Option<usize> {
     const CSI_SEQUENCES: [&[u8]; 8] = [
