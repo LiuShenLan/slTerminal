@@ -121,16 +121,6 @@ impl AgentActivity {
         self.input_sent();
     }
 
-    pub fn submitted_text(&mut self, program: &str, text: &str) {
-        // codex /plan 只切换交互模式,不触发任务 hook;若先制造 Running,
-        // 对话输入会一直等一个不存在的完成事件。普通任务仍保留提交屏障。
-        if program == "codex" && text.trim() == "/plan" {
-            self.input_sent();
-        } else {
-            self.submitted();
-        }
-    }
-
     /// 仅按下物理 Enter 也可以消掉一个菜单。它只准许观察一个新回合;本身
     /// 不是一次成功提交,也不是一次完成。
     pub fn input_sent(&mut self) {
@@ -357,21 +347,6 @@ impl AgentActivity {
         self.source = AgentStatusSource::Screen;
         self.rule = Some(detection.rule_id);
         true
-    }
-}
-
-/// 通知策略是一条边,不是轮询采样的次数。
-pub(crate) fn screen_notification(
-    previous: AgentStatus,
-    next: AgentStatus,
-    hooks: bool,
-) -> Option<bool> {
-    match next {
-        AgentStatus::Blocked if previous != AgentStatus::Blocked => Some(true),
-        AgentStatus::Done if matches!(previous, AgentStatus::Working | AgentStatus::Blocked) => {
-            (!hooks).then_some(false)
-        }
-        _ => None,
     }
 }
 

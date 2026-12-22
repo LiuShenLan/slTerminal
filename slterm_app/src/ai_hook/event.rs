@@ -167,12 +167,6 @@ impl AiPermissionMode {
             _ => None,
         }
     }
-
-    /// 这一档会不会产生权限请求。用来判断一个没有明确类型的通知该不该被
-    /// 解释成「等你批准」。
-    pub fn can_ask_for_permission(self) -> bool {
-        !matches!(self, Self::BypassPermissions)
-    }
 }
 
 /// claude `Stop` 会携带本回合的后台 task 列表。主回合停止不等于后台

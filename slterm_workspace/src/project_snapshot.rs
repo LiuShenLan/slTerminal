@@ -468,17 +468,6 @@ impl ProjectSnapshot {
         Ok((candidate, closed.terminals))
     }
 
-    /// 生成激活逻辑终端的候选快照，只改变布局激活关系。
-    pub fn with_active_terminal(&self, id: TerminalId) -> Result<Self, ProjectCommandError> {
-        let record = self
-            .terminal(id)
-            .ok_or(ProjectSnapshotError::MissingTerminal(id))?;
-        self.with_active_view(&ViewKey::Terminal {
-            project_id: record.project_id(),
-            terminal_id: id,
-        })
-    }
-
     /// 生成激活既有逻辑视图的候选快照，只改变其所属组的激活关系。
     pub fn with_active_view(&self, view: &ViewKey) -> Result<Self, ProjectCommandError> {
         self.validate()?;

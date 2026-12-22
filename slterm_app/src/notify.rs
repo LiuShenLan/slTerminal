@@ -551,25 +551,6 @@ impl Funnel {
         )
     }
 
-    /// 启动期一次性汇总豁免①前台门控(其余节流层不变)。
-    pub(crate) fn plan_startup(
-        &mut self,
-        notification: &Notification,
-        pane_id: PaneId,
-        focused: bool,
-        request: Option<u64>,
-        now: Instant,
-    ) -> DeliveryPlan {
-        self.plan_startup_with_switches(
-            notification,
-            pane_id,
-            focused,
-            request,
-            DeliverySwitches::default(),
-            now,
-        )
-    }
-
     fn plan_with(
         &mut self,
         notification: &Notification,

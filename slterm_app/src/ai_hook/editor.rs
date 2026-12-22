@@ -422,19 +422,6 @@ impl HooksDocument {
             .unwrap_or(0)
     }
 
-    /// 认领组按事件汇总(只读展示;顺序随 JSON map)。
-    pub(crate) fn owned_events(&self) -> Vec<(String, usize)> {
-        self.owned
-            .as_object()
-            .map(|events| {
-                events
-                    .iter()
-                    .filter_map(|(event, groups)| Some((event.clone(), groups.as_array()?.len())))
-                    .collect()
-            })
-            .unwrap_or_default()
-    }
-
     /// 提交编辑:解析 → 校验 → 锁内重读并比较基线指纹 → 与磁盘现状合并
     /// (认领组原样保留) → 授权复核 → 原子写。任何失败零写盘，草稿由调用方保留。
     /// `authorized_root` 是本层唯一允许写入的真实根

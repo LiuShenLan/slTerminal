@@ -236,11 +236,6 @@ impl HooksDraftHost {
         cleared
     }
 
-    /// 面板销毁时释放该面板的全部层级草稿，避免键指向已销毁的 PanelId。
-    pub(crate) fn clear_panel(&mut self, panel: PanelId) -> Vec<HooksDraftKey> {
-        self.clear_owner(HooksDraftOwner::Panel(panel))
-    }
-
     /// 项目专属草稿随项目移除清理；User 草稿保留，不因项目存亡丢失。
     pub(crate) fn clear_project(&mut self, project: ProjectId) -> Vec<HooksDraftKey> {
         let mut cleared = Vec::new();

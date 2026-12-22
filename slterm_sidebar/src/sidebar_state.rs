@@ -526,22 +526,6 @@ impl SidebarState {
         }
     }
 
-    /// 恢复按钮默认值；打开视图按注册顺序只保留一个，其余走关闭效果。
-    pub fn restore_default_buttons(&mut self) -> SidebarTransition {
-        let was_visible = self.is_visible();
-        let keep = SideViewId::ALL
-            .into_iter()
-            .find(|view| self.open_slot(*view).is_some());
-        let closed = SideViewId::ALL
-            .into_iter()
-            .filter(|view| Some(*view) != keep && self.open_slot(*view).is_some())
-            .collect();
-        self.buttons = Self::default_buttons();
-        self.hidden_buttons.clear();
-        self.open_views = [keep, None];
-        self.transition_with(was_visible, Vec::new(), closed, None)
-    }
-
     pub fn set_width(&mut self, width: u32) {
         self.width = width.clamp(u32::from(Self::MIN_WIDTH), u32::from(Self::MAX_WIDTH)) as u16;
     }

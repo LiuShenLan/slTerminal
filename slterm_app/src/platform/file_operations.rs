@@ -397,16 +397,6 @@ pub(crate) fn open_regular_file_no_follow(path: &Path) -> io::Result<std::fs::Fi
     Ok(file)
 }
 
-/// 读取普通文件且不跟随最终 reparse 点；链接、目录或其他类型一律拒绝。
-pub(crate) fn read_regular_file_no_follow(path: &Path) -> io::Result<Vec<u8>> {
-    use std::io::Read as _;
-
-    let mut file = open_regular_file_no_follow(path)?;
-    let mut bytes = Vec::new();
-    file.read_to_end(&mut bytes)?;
-    Ok(bytes)
-}
-
 fn copy_file_atomically(from: &Path, to: &Path) -> io::Result<()> {
     use std::os::windows::fs::OpenOptionsExt as _;
     use windows_sys::Win32::Storage::FileSystem::{

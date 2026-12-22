@@ -239,23 +239,6 @@ pub(crate) fn check_now() -> Result<UpdateCheckResult, String> {
     })
 }
 
-/// 假 release 服务器演练/单元测试入口:显式 URL,永不回落公网。
-/// 消费点 = 全链演练用例;feature 构建下由人工彩排脚本调用。
-#[allow(dead_code)]
-#[cfg(any(test, feature = "update-test-source"))]
-pub(crate) fn check_from(agent: &ureq::Agent, url: &str) -> Result<UpdateCheckResult, String> {
-    let release = fetch_release_with_agent(agent, url)?;
-    let current = env!("CARGO_PKG_VERSION").to_owned();
-    let update_available = can_install_version(&release.version)?;
-    Ok(UpdateCheckResult {
-        update_available,
-        manual_reinstall: requires_manual_reinstall(&current),
-        current,
-        latest: release.version,
-        asset: release.asset,
-    })
-}
-
 fn update_state_path() -> PathBuf {
     update_state_path_at(crate::platform::dirs::local_dir())
 }
