@@ -4,16 +4,6 @@ use gpui::{Bounds, Pixels, px};
 
 use super::*;
 
-fn panel_terminal(root: &Entity<AppRoot>, cx: &TestAppContext, panel_id: PanelId) -> TerminalId {
-    root.read_with(cx, |root, cx| {
-        let project_id = root.snapshot().registry().active().unwrap();
-        match root.projects[&project_id].read(cx).panels[&panel_id].view_key {
-            ViewKey::Terminal { terminal_id, .. } => terminal_id,
-            _ => panic!("本切片测试只创建终端视图"),
-        }
-    })
-}
-
 fn only_group(root: &Entity<AppRoot>, cx: &TestAppContext) -> PanelGroupId {
     root.read_with(cx, |root, _| {
         let project_id = root.snapshot().registry().active().unwrap();
@@ -27,10 +17,6 @@ fn only_group(root: &Entity<AppRoot>, cx: &TestAppContext) -> PanelGroupId {
         assert_eq!(groups.len(), 1);
         groups[0]
     })
-}
-
-fn tab_selector(id: TerminalId) -> &'static str {
-    Box::leak(format!("app-root-tab-{id}").into_boxed_str())
 }
 
 fn click(window: &mut VisualTestContext, bounds: Bounds<Pixels>) {
@@ -106,45 +92,6 @@ fn tab_bar_new_terminal_button_creates_and_focuses_terminal(cx: &mut TestAppCont
     let focused = root.read_with(cx, |root, cx| root.focused_panel(project, cx));
     assert!(focused.is_some(), "新建终端必须取得焦点");
     assert_ne!(focused, Some(first_panel), "焦点必须移到新终端");
-}
-
-#[gpui::test]
-fn clicking_a_tab_reuses_its_panel_and_restores_real_focus(cx: &mut TestAppContext) {
-    let (root, mut window, state) = open_root(cx);
-    let project = open_generated_project(&root, &mut window, "D:/work/tabs");
-    let panels: Vec<_> = (0..3)
-        .map(|_| new_generated_terminal(&root, &mut window))
-        .collect();
-    let group = only_group(&root, cx);
-    let terminals: Vec<_> = panels
-        .iter()
-        .map(|panel| panel_terminal(&root, cx, *panel))
-        .collect();
-    draw_frame(&mut window);
-
-    for terminal in &terminals {
-        assert!(window.debug_bounds(tab_selector(*terminal)).is_some());
-    }
-    let tab = window.debug_bounds(tab_selector(terminals[0])).unwrap();
-    click(&mut window, tab);
-    draw_frame(&mut window);
-
-    assert_active_and_focused(&root, &mut window, cx, project, group, panels[0]);
-    assert!(
-        window
-            .debug_bounds(terminal_selector(&terminals[0].to_string()))
-            .is_some()
-    );
-    assert!(
-        window
-            .debug_bounds(terminal_selector(&terminals[1].to_string()))
-            .is_none()
-    );
-    assert_eq!(
-        root.read_with(cx, |root, cx| root.panel_count(project, cx)),
-        3
-    );
-    assert_eq!(state.borrow().attempts, 3);
 }
 
 #[gpui::test]

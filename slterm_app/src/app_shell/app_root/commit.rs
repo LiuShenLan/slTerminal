@@ -627,14 +627,6 @@ impl SideView {
         cx.notify();
     }
 
-    #[cfg(all(test, feature = "gpui-test-support"))]
-    pub(super) fn commit_visible_row_count_for_test(&self) -> usize {
-        self.commit
-            .as_ref()
-            .map(|runtime| runtime.visible_rows().len())
-            .unwrap_or_default()
-    }
-
     pub(super) fn commit_generation_for_refresh(&self) -> Option<u64> {
         self.commit.as_ref().map(|runtime| runtime.generation)
     }

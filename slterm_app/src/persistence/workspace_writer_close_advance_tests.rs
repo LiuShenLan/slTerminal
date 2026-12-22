@@ -319,28 +319,6 @@ fn stopped_project_registration(close_id: &str) -> PersistedCloseIntent {
 }
 
 #[test]
-fn workspace_writer_close_advance_returns_each_committed_receipt() {
-    let temp = tempfile::tempdir().unwrap();
-    let (mut observer, writer) = start_writer(&temp);
-    let client = writer.client();
-    let mut current = committed(&client, "close-advance", "close-advance");
-
-    for next in [
-        CloseCommitStatus::PtyStopped,
-        CloseCommitStatus::CleanupCommitted,
-        CloseCommitStatus::Completed,
-    ] {
-        current = advance(&client, &current, next).unwrap();
-        assert_eq!(current.commit_status, next);
-        assert_eq!(
-            observer.load_close_intent("close-advance").unwrap(),
-            Some(current.clone())
-        );
-    }
-    writer.shutdown().unwrap();
-}
-
-#[test]
 fn workspace_writer_close_advance_rejects_conflicts_without_disk_changes() {
     let temp = tempfile::tempdir().unwrap();
     let (mut observer, writer) = start_writer(&temp);

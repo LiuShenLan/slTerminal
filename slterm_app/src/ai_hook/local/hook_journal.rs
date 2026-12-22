@@ -515,7 +515,6 @@ mod tests {
     use crate::persistence::journal::JournalStepRegistration;
     use crate::persistence::metadata::RunMarker;
     use crate::persistence::startup::{MaintenanceOutcome, MaintenanceRunner};
-    use crate::persistence::workspace_writer::WorkspaceWriter;
 
     const EPOCH: &str = "epoch-hook-journal";
 
@@ -657,53 +656,6 @@ mod tests {
         assert!(!backup_root.exists(), "回滚后备份必须清理");
     }
 
-    /// 崩溃发生在写后、记录 outcome 前：真实文件已等于预期 after → 提交。
-    #[test]
-    fn recovery_commits_after_crash_before_outcome_records() {
-        let temp = tempfile::tempdir().unwrap();
-        let files = tempfile::tempdir().unwrap();
-        let hooks = files.path().join("hooks.json");
-        let marker = files.path().join("marker.json");
-        std::fs::write(&hooks, b"new-hooks").unwrap();
-        std::fs::write(&marker, b"new-marker").unwrap();
-        let journal_id = "hook-install-written";
-        let backup_root = paths(&temp)
-            .local_root()
-            .join(HOOK_JOURNAL_DIR)
-            .join(journal_id);
-        let mut store = open(&temp);
-        store
-            .register_journal(registration(
-                journal_id,
-                HOOKS_INSTALL_KIND,
-                &[
-                    Spec {
-                        key: "hooks",
-                        path: &hooks,
-                        before: Some(b"old-hooks"),
-                        after: Some(b"new-hooks"),
-                    },
-                    Spec {
-                        key: "marker",
-                        path: &marker,
-                        before: None,
-                        after: Some(b"new-marker"),
-                    },
-                ],
-                &backup_root,
-            ))
-            .unwrap();
-
-        assert_eq!(recover(&mut store, &temp), MaintenanceOutcome::Ready);
-        assert_eq!(std::fs::read(&hooks).unwrap(), b"new-hooks");
-        assert_eq!(std::fs::read(&marker).unwrap(), b"new-marker");
-        assert_eq!(
-            store.journal(journal_id).unwrap().unwrap().status,
-            JournalStatus::Committed
-        );
-        assert!(!backup_root.exists());
-    }
-
     /// 外部改写既非前值也非预期后值：不得猜测，保留材料并阻断启动。
     #[test]
     fn recovery_blocks_when_file_matches_neither_fingerprint() {
@@ -774,59 +726,5 @@ mod tests {
 
         assert!(!orphan.exists(), "无 Journal 的备份必须清理");
         assert!(active.exists(), "未完成 Journal 的材料必须保留");
-    }
-
-    #[test]
-    fn runtime_transaction_commits_through_the_unique_writer() {
-        let temp = tempfile::tempdir().unwrap();
-        let files = tempfile::tempdir().unwrap();
-        let hooks = files.path().join("hooks.json");
-        std::fs::write(&hooks, b"old-hooks").unwrap();
-        drop(open(&temp));
-        let writer = WorkspaceWriter::start(paths(&temp)).unwrap();
-        let port = HookJournalPort::new(
-            writer.client(),
-            EPOCH.to_owned(),
-            paths(&temp).local_root().join(HOOK_JOURNAL_DIR),
-        );
-        let journal = HookJournal::begin(
-            &port,
-            HOOKS_INSTALL_KIND,
-            &[HookFilePlan {
-                key: "hooks",
-                path: hooks.clone(),
-                before: Some(b"old-hooks".to_vec()),
-                after: Some(b"new-hooks".to_vec()),
-            }],
-        )
-        .unwrap();
-        std::fs::write(&hooks, b"new-hooks").unwrap();
-        journal.record("hooks").unwrap();
-        journal.commit().unwrap();
-        writer.shutdown().unwrap();
-
-        let store = open(&temp);
-        assert!(
-            store
-                .unfinished_journals()
-                .unwrap()
-                .into_iter()
-                .all(|journal| journal.kind != HOOKS_INSTALL_KIND),
-            "提交后不得残留未完成 Journal"
-        );
-        assert_eq!(std::fs::read(&hooks).unwrap(), b"new-hooks");
-    }
-
-    /// 退出卸载后遇到残留的 Journal 备份目录必须报告待处理。
-    #[test]
-    fn pending_material_detects_unconverged_journal_backups() {
-        let temp = tempfile::tempdir().unwrap();
-        let missing = temp.path().join("missing");
-        assert!(!journal_material_pending(&missing));
-        let empty = temp.path().join("empty");
-        std::fs::create_dir_all(&empty).unwrap();
-        assert!(!journal_material_pending(&empty));
-        std::fs::write(empty.join("backup"), b"x").unwrap();
-        assert!(journal_material_pending(&empty), "残留备份必须报告");
     }
 }

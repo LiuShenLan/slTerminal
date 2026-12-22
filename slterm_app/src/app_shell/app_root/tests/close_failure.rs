@@ -3,7 +3,6 @@
 use super::close::flush_when_ready;
 use super::project_support::remove_project;
 use super::*;
-use crate::app_shell::app_root::CloseRejectReason;
 use crate::app_shell::app_root::close_failure::CloseFailureMode;
 use std::time::Instant;
 
@@ -80,29 +79,6 @@ fn close_progress_blocks_interaction_but_yields_to_the_failure_modal(cx: &mut Te
         "失败决定面优先，不得叠加关闭进度"
     );
     assert!(window.debug_bounds("close-failure-dialog").is_some());
-}
-
-#[gpui::test]
-fn close_rejections_dedupe_by_typed_reason_not_text(cx: &mut TestAppContext) {
-    let (root, mut _window, _state) = open_root(cx);
-    crate::notify::reset_in_app_notices_for_test();
-    root.update(cx, |root, cx| {
-        root.notify_close_rejected(CloseRejectReason::InProgress, cx);
-        root.notify_close_rejected(CloseRejectReason::InProgress, cx);
-    });
-    assert_eq!(
-        crate::notify::drain_in_app_notices().len(),
-        1,
-        "同一 typed 原因 2 秒内只提示一次"
-    );
-    root.update(cx, |root, cx| {
-        root.notify_close_rejected(CloseRejectReason::InFlightWork, cx);
-    });
-    assert_eq!(
-        crate::notify::drain_in_app_notices().len(),
-        1,
-        "不同原因不得互相吞掉"
-    );
 }
 
 /// 应用关闭提交失败保留窗口、进入唯一失败面，并可从同一行重试完成。

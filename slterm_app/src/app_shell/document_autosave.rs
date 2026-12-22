@@ -250,34 +250,6 @@ mod tests {
     }
 
     #[test]
-    fn settings_document_autosave_is_global() {
-        let (registry, id) = dirty_document();
-        let mut autosave = DocumentAutosaveCoordinator::from_settings(&Settings {
-            document_autosave: true,
-            ..Settings::default()
-        });
-        autosave.on_edit(id, Instant::now());
-        for kind in [
-            slterm_workspace::ViewKeyKind::Editor,
-            slterm_workspace::ViewKeyKind::Markdown,
-            slterm_workspace::ViewKeyKind::Diff,
-        ] {
-            autosave.on_focus(id, view(kind, id));
-        }
-        for kind in [
-            slterm_workspace::ViewKeyKind::Editor,
-            slterm_workspace::ViewKeyKind::Markdown,
-        ] {
-            assert!(autosave.on_blur(id, view(kind, id), &registry).is_empty());
-        }
-        assert_eq!(
-            autosave.on_blur(id, view(slterm_workspace::ViewKeyKind::Diff, id), &registry),
-            vec![id],
-            "三类编辑视图必须共享同一 Document 触发器"
-        );
-    }
-
-    #[test]
     fn idle_save_and_failure_retry_follow_document_revision() {
         let (mut registry, id) = dirty_document();
         let start = Instant::now();

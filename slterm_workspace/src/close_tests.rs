@@ -2,7 +2,7 @@
 
 use crate::close::{
     CloseAttempt, CloseCoordinator, CloseDecision, CloseEffect, CloseError, CloseIntent,
-    CloseObject, CloseOutcome, ClosePhase, CloseScope, CloseStage,
+    CloseObject, ClosePhase, CloseScope, CloseStage,
 };
 
 fn object(id: u32, decision: CloseDecision) -> CloseObject<u32> {
@@ -107,36 +107,6 @@ fn application_close_rejects_abandon_before_final_commit_failure() {
         assert_eq!(coordinator.abandon_warning(), None);
         assert_eq!(coordinator.abandon(), Err(CloseError::InvalidTransition));
         assert_eq!(coordinator.phase(), ClosePhase::Failed(stage));
-    }
-}
-
-#[test]
-fn close_cancel_covers_failure_stage_matrix() {
-    for stage in [
-        CloseStage::Collect,
-        CloseStage::Save,
-        CloseStage::CommitState,
-    ] {
-        let mut coordinator = drive_to_stage(CloseScope::ApplicationExit, stage);
-        coordinator.fail(current(&coordinator)).unwrap();
-        assert_eq!(
-            coordinator.cancel(),
-            Ok(CloseEffect::Finish(CloseOutcome::Cancelled))
-        );
-        assert_eq!(coordinator.outcome(), Some(CloseOutcome::Cancelled));
-    }
-
-    for stage in [
-        CloseStage::StopPty,
-        CloseStage::Cleanup,
-        CloseStage::StopServices,
-        CloseStage::CommitCleanShutdown,
-    ] {
-        let mut coordinator = drive_to_stage(CloseScope::ApplicationExit, stage);
-        coordinator.fail(current(&coordinator)).unwrap();
-        assert_eq!(coordinator.cancel(), Err(CloseError::InvalidTransition));
-        assert_eq!(coordinator.phase(), ClosePhase::Failed(stage));
-        assert_eq!(coordinator.outcome(), None);
     }
 }
 

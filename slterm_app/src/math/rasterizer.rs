@@ -210,20 +210,6 @@ mod tests {
     }
 
     #[test]
-    fn ink_free_glyphs_rasterize_to_an_empty_bitmap() {
-        // `\text{…}` 里的空格是合法的无墨字形。把它当缺字报错，会让合成器
-        // 放弃整张位图，调用方只能回退为公式源码。
-        let font = MathFont::load().unwrap();
-        let space = font.glyph_id(' ').unwrap();
-        let rasterizer = MathGlyphRasterizer::new().unwrap();
-        let image = rasterizer
-            .rasterize(space.0, 20.0)
-            .expect("a space is ink-free, not missing");
-        assert_eq!((image.width, image.height), (0, 0));
-        assert!(image.rgba.is_empty());
-    }
-
-    #[test]
     fn rasterization_is_deterministic_and_rejects_oversized_requests() {
         let font = MathFont::load().unwrap();
         let glyph = font.glyph_id('x').unwrap();

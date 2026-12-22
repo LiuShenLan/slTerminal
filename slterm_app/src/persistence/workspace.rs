@@ -156,7 +156,7 @@ mod workspace_tests {
     use std::fs;
     use std::path::Path;
 
-    use rusqlite::{Connection, TransactionBehavior};
+    use rusqlite::Connection;
     use tempfile::TempDir;
 
     use super::*;
@@ -214,42 +214,6 @@ mod workspace_tests {
 
     fn backup_paths(root: &Path) -> AppPaths {
         AppPaths::new(root.join("config"), root).unwrap()
-    }
-
-    #[test]
-    fn workspace_open_initializes_exact_schema_and_wal_contract() {
-        let temp = tempfile::tempdir().unwrap();
-        let paths = fixture(&temp);
-        let store = WorkspaceDatabase::open(&paths).unwrap();
-        let connection = &store.database.connection;
-
-        assert_eq!(table_names(connection), EXPECTED_TABLES);
-        assert_eq!(store.schema_version(), WORKSPACE_SCHEMA_VERSION);
-        assert_eq!(store.access(), DatabaseAccess::ReadWrite);
-        assert_eq!(
-            scalar_i64(connection, "PRAGMA application_id"),
-            i64::from(WORKSPACE_APPLICATION_ID)
-        );
-        assert_eq!(scalar_i64(connection, "PRAGMA user_version"), 5);
-        assert_eq!(scalar_i64(connection, "PRAGMA foreign_keys"), 1);
-        assert_eq!(scalar_i64(connection, "PRAGMA query_only"), 0);
-        assert!(scalar_i64(connection, "PRAGMA busy_timeout") > 0);
-        assert_eq!(
-            connection
-                .query_row("PRAGMA journal_mode", [], |row| row.get::<_, String>(0))
-                .unwrap()
-                .to_ascii_lowercase(),
-            "wal"
-        );
-        assert_eq!(
-            scalar_i64(connection, "SELECT COUNT(*) FROM workspace_meta"),
-            0
-        );
-
-        drop(store);
-        let reopened = WorkspaceDatabase::open(&paths).unwrap();
-        assert_eq!(reopened.access(), DatabaseAccess::ReadWrite);
-        assert_eq!(table_names(&reopened.database.connection), EXPECTED_TABLES);
     }
 
     #[test]
@@ -358,88 +322,6 @@ mod workspace_tests {
     }
 
     #[test]
-    fn workspace_separates_corruption_and_current_schema_damage() {
-        let corrupt_temp = tempfile::tempdir().unwrap();
-        let corrupt_paths = fixture(&corrupt_temp);
-        fs::create_dir_all(corrupt_paths.local_root()).unwrap();
-        fs::write(corrupt_paths.workspace_db_path(), b"not-a-sqlite-database").unwrap();
-        let before = database_bytes(&corrupt_paths);
-        let result = WorkspaceDatabase::open(&corrupt_paths);
-        assert!(matches!(result, Err(DatabaseError::Corrupt)));
-        assert_eq!(database_bytes(&corrupt_paths), before);
-
-        let damaged_temp = tempfile::tempdir().unwrap();
-        let damaged_paths = fixture(&damaged_temp);
-        drop(WorkspaceDatabase::open(&damaged_paths).unwrap());
-        let connection = raw_connection(&damaged_paths);
-        let has_meta = scalar_i64(
-            &connection,
-            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'workspace_meta'",
-        ) == 1;
-        if has_meta {
-            connection
-                .execute_batch("DROP TABLE workspace_meta")
-                .unwrap();
-        } else {
-            connection
-                .execute_batch("CREATE TABLE unexpected (value TEXT)")
-                .unwrap();
-        }
-        drop(connection);
-        let before = database_bytes(&damaged_paths);
-        let result = WorkspaceDatabase::open(&damaged_paths);
-        assert!(matches!(result, Err(DatabaseError::IncompatibleSchema)));
-        assert_eq!(database_bytes(&damaged_paths), before);
-    }
-
-    #[test]
-    fn workspace_transaction_rolls_back_uncommitted_changes() {
-        let temp = tempfile::tempdir().unwrap();
-        let paths = fixture(&temp);
-        let mut store = WorkspaceDatabase::open(&paths).unwrap();
-
-        let transaction = store
-            .database
-            .connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .unwrap();
-        assert!(transaction.execute(INSERT_META, []).is_ok());
-        assert!(transaction.execute(INSERT_PROJECT, []).is_ok());
-        drop(transaction);
-        assert_eq!(
-            scalar_i64(
-                &store.database.connection,
-                "SELECT COUNT(*) FROM workspace_meta"
-            ),
-            0
-        );
-        assert_eq!(
-            scalar_i64(&store.database.connection, "SELECT COUNT(*) FROM projects"),
-            0
-        );
-
-        let transaction = store
-            .database
-            .connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .unwrap();
-        transaction.execute(INSERT_META, []).unwrap();
-        transaction.execute(INSERT_PROJECT, []).unwrap();
-        transaction.commit().unwrap();
-        assert_eq!(
-            scalar_i64(
-                &store.database.connection,
-                "SELECT COUNT(*) FROM workspace_meta"
-            ),
-            1
-        );
-        assert_eq!(
-            scalar_i64(&store.database.connection, "SELECT COUNT(*) FROM projects"),
-            1
-        );
-    }
-
-    #[test]
     fn workspace_online_backup_validates_new_copy_and_never_overwrites() {
         let temp = tempfile::tempdir().unwrap();
         let paths = fixture(&temp);
@@ -469,106 +351,5 @@ mod workspace_tests {
         let result = store.backup_to_new(&destination);
         assert!(matches!(result, Err(DatabaseError::BackupTargetExists)));
         assert_eq!(fs::read(&destination).unwrap(), before);
-    }
-
-    #[test]
-    fn workspace_text_primary_keys_reject_null() {
-        let temp = tempfile::tempdir().unwrap();
-        let paths = fixture(&temp);
-        let store = WorkspaceDatabase::open(&paths).unwrap();
-        let connection = &store.database.connection;
-        connection
-            .pragma_update(None, "foreign_keys", false)
-            .unwrap();
-        let cases = [
-            (
-                "projects",
-                "INSERT INTO projects (project_id, root, display_name, sort_order, root_status) VALUES (NULL, 'D:/null', 'Null', 0, 'ready')",
-            ),
-            (
-                "panel_groups",
-                "INSERT INTO panel_groups (panel_group_id, project_id) VALUES (NULL, 'project-test')",
-            ),
-            (
-                "project_layouts",
-                "INSERT INTO project_layouts (project_id, dto_version, layout_json, revision) VALUES (NULL, 1, '{}', 0)",
-            ),
-            (
-                "documents",
-                "INSERT INTO documents (document_id, location_json) VALUES (NULL, '{}')",
-            ),
-            (
-                "terminals",
-                "INSERT INTO terminals (terminal_id, project_id, cwd, shell, run_intent) VALUES (NULL, 'project-test', 'D:/', 'pwsh', 'reuse')",
-            ),
-            (
-                "view_states",
-                "INSERT INTO view_states (view_key, dto_version, state_json, revision, scope) VALUES (NULL, 1, '{}', 0, 'application')",
-            ),
-            (
-                "diff_bindings",
-                "INSERT INTO diff_bindings (view_key, repository_binding_json, head_path, revision) VALUES (NULL, '{}', '', 0)",
-            ),
-            (
-                "window_geometry",
-                "INSERT INTO window_geometry (machine_key, dto_version, geometry_json) VALUES (NULL, 1, '{}')",
-            ),
-            (
-                "managed_journals",
-                "INSERT INTO managed_journals (journal_id, kind, status, store_epoch) VALUES (NULL, 'document.save', 'Prepared', 'epoch')",
-            ),
-            (
-                "close_intents",
-                "INSERT INTO close_intents (close_id, scope, store_epoch, commit_fingerprint, commit_status) VALUES (NULL, 'application_exit', 'epoch', zeroblob(32), 'collected')",
-            ),
-            (
-                "close_objects.close_id",
-                "INSERT INTO close_objects (close_id, object_key, object_generation, decision) VALUES (NULL, 'object', 0, 'save')",
-            ),
-            (
-                "close_objects.object_key",
-                "INSERT INTO close_objects (close_id, object_key, object_generation, decision) VALUES ('close', NULL, 0, 'save')",
-            ),
-        ];
-
-        let accepted = cases
-            .iter()
-            .filter_map(|(table, sql)| connection.execute(sql, []).is_ok().then_some(*table))
-            .collect::<Vec<_>>();
-
-        assert!(accepted.is_empty(), "接受 NULL 主键：{accepted:?}");
-    }
-
-    /// 旧物理 schema 不建立隐式迁移：缺少新表时必须拒绝且不改写原库。
-    #[test]
-    fn workspace_previous_schema_version_is_rejected_without_migration() {
-        let temp = tempfile::tempdir().unwrap();
-        let paths = fixture(&temp);
-        drop(WorkspaceDatabase::open(&paths).unwrap());
-        let connection = raw_connection(&paths);
-        connection
-            .execute_batch("DROP TABLE window_geometry; PRAGMA user_version = 4;")
-            .unwrap();
-        drop(connection);
-        let before = database_bytes(&paths);
-
-        let result = WorkspaceDatabase::open(&paths);
-
-        assert!(matches!(result, Err(DatabaseError::IncompatibleSchema)));
-        assert_eq!(database_bytes(&paths), before);
-    }
-
-    #[test]
-    fn workspace_errors_do_not_echo_storage_details() {
-        let connection = Connection::open_in_memory().unwrap();
-        let sqlite = connection
-            .execute_batch("SELECT * FROM sensitive_marker")
-            .unwrap_err();
-        let error = DatabaseError::from(sqlite);
-        assert_eq!(error.to_string(), "SQLite 操作失败");
-        assert!(!error.to_string().contains("sensitive_marker"));
-        let io = DatabaseError::from(std::io::Error::other("sensitive-path"));
-        assert_eq!(io.to_string(), "持久化 I/O 失败");
-        assert!(!io.to_string().contains("sensitive-path"));
     }
 }

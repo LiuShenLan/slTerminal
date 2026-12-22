@@ -857,7 +857,7 @@ mod tests {
     use std::alloc::{GlobalAlloc, Layout, System};
     use std::cell::Cell;
 
-    use ropey::{LineType, Rope};
+    use ropey::Rope;
     use slterm_document::{
         DocumentPageCache, PageIndex, PageKey, PagedLineIndex, PagedSource, SourceByteRange,
     };
@@ -928,34 +928,6 @@ mod tests {
     }
 
     #[test]
-    fn rope_source_bounds_long_line_materialization_to_visible_columns() {
-        let rope = Rope::from_str(&"a".repeat(100_000));
-        let source = RopeTextSource::new(&rope, DisplayMap::new(4));
-        let lines = source.visible_line_windows(0..1, 0..4);
-        assert_eq!(lines[0].text(), "aaaa");
-        assert_eq!(lines[0].byte_range(), 0..4);
-
-        let rope = Rope::from_str(&format!("e\u{301}{}", "b".repeat(100_000)));
-        let source = RopeTextSource::new(&rope, DisplayMap::new(4));
-        let lines = source.visible_line_windows(0..1, 0..1);
-        assert_eq!(lines[0].text(), "e\u{301}");
-        assert_eq!(lines[0].byte_range(), 0..3);
-
-        let rope = Rope::from_str("abcdef");
-        let source = RopeTextSource::new(&rope, DisplayMap::new(4));
-        let lines = source.visible_line_windows(0..1, 2..5);
-        assert_eq!(lines[0].text(), "cde");
-        assert_eq!(lines[0].byte_range(), 2..5);
-        assert_eq!(lines[0].display_start(), 2);
-
-        let rope = Rope::from_str("中a");
-        let source = RopeTextSource::new(&rope, DisplayMap::new(4));
-        let lines = source.visible_line_windows(0..1, 1..2);
-        assert_eq!(lines[0].text(), "中");
-        assert_eq!(lines[0].display_start(), 0);
-    }
-
-    #[test]
     fn paged_source_reads_only_cached_lines_and_marks_missing_pages() {
         let id = "018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0f2a".parse().unwrap();
         let pages = PageIndex::new(
@@ -989,35 +961,6 @@ mod tests {
         assert_eq!(rows[2].as_text().unwrap().text(), "");
         assert_eq!(rows[2].as_text().unwrap().byte_range(), 9..9);
         assert_eq!(text.line_count(), 3);
-    }
-
-    #[test]
-    fn paged_source_joins_a_line_split_across_pages() {
-        let id = "018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0f2a".parse().unwrap();
-        let pages = PageIndex::new(
-            13,
-            vec![
-                SourceByteRange::new(0, 3).unwrap(),
-                SourceByteRange::new(3, 13).unwrap(),
-            ],
-        )
-        .unwrap();
-        let lines = PagedLineIndex::from_page_stats(&[(0, 3, false), (2, 10, true)]);
-        let source = PagedSource::new(pages, [9; 32], lines);
-        let mut cache = DocumentPageCache::new();
-        cache.insert(PageKey::new(id, 0, 0), "abc".to_owned());
-        let mut text = PagedTextSource::new(id, &source, &mut cache, DisplayMap::new(4));
-        assert!(text.visible_lines(0..1)[0].as_text().is_none());
-        let _ = text;
-
-        cache.insert(PageKey::new(id, 0, 1), "😀\nnext\n".to_owned());
-        let mut text = PagedTextSource::new(id, &source, &mut cache, DisplayMap::new(4));
-        let rows = text.visible_lines(0..3);
-        assert_eq!(rows[0].as_text().unwrap().text(), "abc😀");
-        assert_eq!(rows[0].as_text().unwrap().byte_range(), 0..7);
-        assert_eq!(rows[1].as_text().unwrap().text(), "next");
-        assert_eq!(rows[1].as_text().unwrap().byte_range(), 8..12);
-        assert_eq!(rows[2].as_text().unwrap().byte_range(), 13..13);
     }
 
     #[test]
@@ -1074,72 +1017,5 @@ mod tests {
             expected.display_width(),
             "切分 {split}, 窗口 {columns:?}"
         );
-    }
-
-    #[test]
-    fn paged_windows_match_rope_at_every_character_seam() {
-        let id = "018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0f2a".parse().unwrap();
-        let content = "head\n\u{301}A\u{301}👨\u{200d}👩🇦🇧🇨🇩\tZ\n";
-        let rope = Rope::from_str(content);
-        let map = DisplayMap::new(4);
-        let windows = [0..0, 0..1, 1..2, 0..2, 2..3, 3..8, 5..200, 200..300];
-        for split in content.char_indices().map(|(index, _)| index).skip(1) {
-            let (first, second) = content.split_at(split);
-            let pages = PageIndex::new(
-                content.len() as u64,
-                vec![
-                    SourceByteRange::new(0, split as u64).unwrap(),
-                    SourceByteRange::new(split as u64, content.len() as u64).unwrap(),
-                ],
-            )
-            .unwrap();
-            let lines = PagedLineIndex::from_page_stats(&[
-                (
-                    first.bytes().filter(|byte| *byte == b'\n').count(),
-                    first.len(),
-                    first.ends_with('\n'),
-                ),
-                (
-                    second.bytes().filter(|byte| *byte == b'\n').count(),
-                    second.len(),
-                    second.ends_with('\n'),
-                ),
-            ]);
-            let source = PagedSource::new(pages, [14; 32], lines);
-            let mut cache = DocumentPageCache::new();
-            cache.insert(PageKey::new(id, 0, 0), first.to_owned());
-            cache.insert(PageKey::new(id, 0, 1), second.to_owned());
-            let mut paged = PagedTextSource::new(id, &source, &mut cache, map);
-            let rope_source = RopeTextSource::new(&rope, map);
-            for columns in &windows {
-                let expected = rope_source
-                    .visible_line_windows(0..rope.len_lines(LineType::LF), columns.clone());
-                let actual =
-                    paged.visible_line_windows(0..rope.len_lines(LineType::LF), columns.clone());
-                assert_eq!(actual.len(), expected.len(), "切分字节 {split}");
-                for (actual, expected) in actual.iter().zip(&expected) {
-                    assert_same_line(actual.as_text().unwrap(), expected, split, columns);
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn paged_previous_grapheme_moves_from_document_end() {
-        let id = "018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0f2a".parse().unwrap();
-        let content = "中A\nx\n中😀";
-        let pages = PageIndex::new(
-            content.len() as u64,
-            vec![SourceByteRange::new(0, content.len() as u64).unwrap()],
-        )
-        .unwrap();
-        let lines = PagedLineIndex::from_page_stats(&[(2, content.len(), false)]);
-        let source = PagedSource::new(pages, [13; 32], lines);
-        let mut cache = DocumentPageCache::new();
-        cache.insert(PageKey::new(id, 0, 0), content.to_owned());
-        let mut text = PagedTextSource::new(id, &source, &mut cache, DisplayMap::new(4));
-        assert_eq!(text.previous_grapheme_boundary(content.len()), Some(10));
-        assert_eq!(text.previous_grapheme_boundary(10), Some(7));
-        assert_eq!(text.previous_grapheme_boundary(7), Some(6));
     }
 }

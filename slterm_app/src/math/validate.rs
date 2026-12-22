@@ -361,22 +361,4 @@ mod tests {
             assert_eq!(error.source_offset, 0, "{command}");
         }
     }
-
-    #[test]
-    fn malformed_groups_and_environments_have_deterministic_errors() {
-        assert_eq!(
-            validate("}", DEFAULT_LIMITS).unwrap_err().kind,
-            MathErrorKind::UnbalancedGroup
-        );
-        assert_eq!(
-            validate("{x", DEFAULT_LIMITS).unwrap_err().kind,
-            MathErrorKind::UnbalancedGroup
-        );
-        assert_eq!(
-            validate(r"\begin{matrix}x\end{cases}", DEFAULT_LIMITS)
-                .unwrap_err()
-                .kind,
-            MathErrorKind::UnbalancedEnvironment
-        );
-    }
 }

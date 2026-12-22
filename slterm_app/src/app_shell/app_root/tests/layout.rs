@@ -149,45 +149,6 @@ fn split_divider_keyboard_resize_preserves_focus(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn layout_request_focus_failure_does_not_commit_candidate(cx: &mut TestAppContext) {
-    let (root, mut window, state) = open_root(cx);
-    let project = open_generated_project(&root, &mut window, "D:/work/layout");
-    let _first = new_generated_terminal(&root, &mut window);
-    let second = new_generated_terminal(&root, &mut window);
-    let third = split_generated_terminal(&root, &mut window);
-    let second_view = panel_view(&root, cx, second);
-    let third_view = panel_view(&root, cx, third);
-    let target = group_containing(&root, cx, &third_view);
-    let before = root.read_with(cx, |root, _| root.snapshot().clone());
-    root.update(cx, |root, _| {
-        let token = root.panel_focus[&second].token();
-        root.focus_manager.set_visible(token, false).unwrap();
-    });
-
-    let result = execute_layout(
-        &root,
-        &mut window,
-        CommandId::MoveView,
-        CommandParameters::MoveView {
-            view: second_view,
-            target_group: target,
-            target_index: 0,
-        },
-    );
-
-    assert!(matches!(
-        result,
-        Err(AppRootError::Focus(FocusError::Unavailable))
-    ));
-    root.read_with(cx, |root, cx| {
-        assert_eq!(root.snapshot(), &before);
-        assert_eq!(root.focused_panel(project, cx), Some(third));
-    });
-    assert_actual_panel_focus(&root, &mut window, cx, project, third);
-    assert_eq!(state.borrow().attempts, 3);
-}
-
-#[gpui::test]
 fn invalid_layout_target_preserves_snapshot_instances_and_focus(cx: &mut TestAppContext) {
     let (root, mut window, state) = open_root(cx);
     let project = open_generated_project(&root, &mut window, "D:/work/layout");

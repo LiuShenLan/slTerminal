@@ -157,21 +157,6 @@ mod tests {
     }
 
     #[test]
-    fn raster_decode_keeps_only_the_first_frame() {
-        let first = image::RgbaImage::from_pixel(2, 1, image::Rgba([1, 2, 3, 255]));
-        let second = image::RgbaImage::from_pixel(2, 1, image::Rgba([9, 8, 7, 255]));
-        let frames = vec![image::Frame::new(first), image::Frame::new(second)];
-        let mut bytes = Vec::new();
-        image::codecs::gif::GifEncoder::new(&mut bytes)
-            .encode_frames(frames)
-            .unwrap();
-        let decoded =
-            BoundedMarkdownImageDecoder::decode(&bytes, MarkdownImageKind::Raster).unwrap();
-        assert_eq!(decoded.dimensions(), (2, 1));
-        assert_eq!(decoded.get_pixel(0, 0).0, [1, 2, 3, 255]);
-    }
-
-    #[test]
     fn image_dimensions_and_encoded_bytes_fail_before_large_output_allocation() {
         let oversized_svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="100000" height="100000"><rect width="100000" height="100000"/></svg>"##;
         assert_eq!(

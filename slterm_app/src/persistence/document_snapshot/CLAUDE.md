@@ -15,6 +15,6 @@
 
 - 命令见 `.claude/docs/operations/commands.md`；本模块定向统计使用 `persistence::document_snapshot` 过滤。
 - 真实临时文件覆盖信封损坏、UTF-8 与状态元数据、打开脏保护、配额重试、保存／撤销清脏、关闭提交证明、写失败重试与断连冲刷。
-- `snapshot_delete_commit_boundary_crash` 以真实子进程在 SQLite 提交后的删除前后分别崩溃并重开核验。
+- 崩溃边界以真实子进程在提交前后分别崩溃并重开核验。
 - 真实布局与虚拟窗口覆盖有主正文恢复、重复恢复不复制 Panel、根外授权占位、根外零读盘、无主保留、冗余清脏、磁盘冲突与显式会话重授权。
 

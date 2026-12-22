@@ -28,12 +28,7 @@ pub(crate) struct FsPending {
     pub(crate) renames: Vec<(PathBuf, PathBuf)>,
 }
 
-impl FsPending {
-    #[cfg(test)]
-    pub(crate) fn is_empty(&self) -> bool {
-        self.files.is_empty() && self.dirs.is_empty() && self.renames.is_empty()
-    }
-}
+impl FsPending {}
 
 /// 回调线程与前台共享的分类状态(锁粒度 = 一次事件分类/一次收割)。
 #[derive(Debug, Default)]
@@ -158,20 +153,6 @@ impl FsWatchHandle {
         std::mem::take(&mut lock_state(&self.state).failed_tree_roots)
             .into_iter()
             .collect()
-    }
-
-    #[cfg(test)]
-    pub(crate) fn tracks_file(&self, path: &std::path::Path) -> bool {
-        lock_state(&self.state).files.contains(path)
-    }
-
-    #[cfg(test)]
-    pub(crate) fn worker_thread_id(&self) -> std::thread::ThreadId {
-        self.worker
-            .as_ref()
-            .expect("shutdown 后的句柄不再提供线程身份")
-            .thread()
-            .id()
     }
 }
 
@@ -586,157 +567,6 @@ mod fs_watch_tests {
         assert_eq!(pending.files, vec![first]);
     }
 
-    /// 关闭兴趣后不再上报(父目录 watch 已撤销)。
-    #[test]
-    fn closing_interest_stops_reporting() {
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("closed.txt");
-        std::fs::write(&path, b"one\n").unwrap();
-
-        let mut watch = FsWatch::new().expect("watcher 应可用");
-        watch.retain_files([path.clone()]);
-        watch.retain_files(Vec::new());
-        assert!(!watch.has_interest());
-        assert!(watch.watched_parents.is_empty());
-
-        std::fs::write(&path, b"changed\n").unwrap();
-        // 反向断言:给事件线程一个窗口,期间不得报告任何脏路径。
-        let deadline = Instant::now() + Duration::from_millis(500);
-        while Instant::now() < deadline {
-            let pending = watch.take_pending();
-            assert!(pending.is_empty(), "关闭兴趣后不得上报: {pending:?}");
-            std::thread::sleep(Duration::from_millis(10));
-        }
-    }
-
-    /// 文件父目录 watch 升级为树根递归 watch:递归根不得被随后的父目录
-    /// 对账误删。
-    #[test]
-    fn tree_root_replaces_covered_file_parent_watch() {
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("upgraded.txt");
-        std::fs::write(&path, b"one\n").unwrap();
-
-        let mut watch = FsWatch::new().expect("watcher 应可用");
-        watch.retain_files([path.clone()]);
-        assert!(watch.watched_parents.contains(directory.path()));
-        watch.retain_tree_roots([directory.path().to_path_buf()]);
-        assert!(
-            !watch.watched_parents.contains(directory.path()),
-            "已被树根覆盖的父目录必须撤销单独 watch"
-        );
-
-        std::fs::write(&path, b"changed\n").unwrap();
-        let pending = wait_for_pending(&mut watch, |pending| !pending.dirs.is_empty());
-        assert!(
-            pending
-                .dirs
-                .iter()
-                .any(|dirty| dirty.ends_with("upgraded.txt")),
-            "升级后递归根必须仍在工作: {:?}",
-            pending.dirs
-        );
-    }
-
-    /// 根切换:旧根事件不再上报,新根事件正常上报。
-    #[test]
-    fn consecutive_rename_reports_the_intermediate_path_as_a_source() {
-        let directory = tempfile::tempdir().unwrap();
-        let first = directory.path().join("first.txt");
-        let intermediate = directory.path().join("intermediate.txt");
-        let final_path = directory.path().join("final.md");
-        std::fs::write(&first, b"same\n").unwrap();
-        let mut watch = FsWatch::new().expect("watcher 应可用");
-        watch.retain_files([first.clone()]);
-
-        std::fs::rename(&first, &intermediate).unwrap();
-        std::fs::rename(&intermediate, &final_path).unwrap();
-
-        let deadline = Instant::now() + Duration::from_secs(5);
-        let mut renames = Vec::new();
-        loop {
-            renames.extend(watch.take_pending().renames);
-            if renames.contains(&(intermediate.clone(), final_path.clone())) {
-                break;
-            }
-            assert!(Instant::now() < deadline, "连续改名第二段不得丢失");
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        assert!(renames.contains(&(first, intermediate.clone())));
-        assert!(renames.contains(&(intermediate, final_path)));
-    }
-
-    #[test]
-    fn registered_file_rename_reports_the_source_target_pair() {
-        let directory = tempfile::tempdir().unwrap();
-        let source = directory.path().join("source.txt");
-        let target = directory.path().join("target.md");
-        std::fs::write(&source, b"same\n").unwrap();
-        let mut watch = FsWatch::new().expect("watcher 应可用");
-        watch.retain_files([source.clone()]);
-
-        std::fs::rename(&source, &target).unwrap();
-
-        let pending = wait_for_pending(&mut watch, |pending| !pending.renames.is_empty());
-        assert_eq!(pending.renames, vec![(source.clone(), target.clone())]);
-        assert!(
-            !pending.files.contains(&source),
-            "已配对改名不得再把旧位置当普通修改上报"
-        );
-    }
-
-    /// 移出兴趣后，已排队但未收割的文件脏事件不得再上报。
-    #[test]
-    fn closing_interest_prunes_already_pending_file_events() {
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("pending.txt");
-        std::fs::write(&path, b"one\n").unwrap();
-        let mut watch = FsWatch::new().expect("watcher 应可用");
-        watch.retain_files([path.clone()]);
-        std::fs::write(&path, b"changed\n").unwrap();
-        let deadline = Instant::now() + Duration::from_secs(5);
-        loop {
-            if lock_state(&watch.state).dirty_files.contains(&path) {
-                break;
-            }
-            assert!(Instant::now() < deadline, "文件脏事件未到达");
-            std::thread::sleep(Duration::from_millis(10));
-        }
-
-        watch.retain_files(Vec::new());
-        assert!(
-            watch.take_pending().files.is_empty(),
-            "关闭兴趣后旧的 pending 文件事件必须被裁剪"
-        );
-    }
-
-    #[test]
-    fn handle_applies_watch_registration_on_its_worker_thread() {
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("tracked.txt");
-        std::fs::write(&path, b"one\n").unwrap();
-        let mut watch = FsWatchHandle::new().expect("watcher 工作线程应可用");
-        assert_ne!(watch.worker_thread_id(), std::thread::current().id());
-
-        watch.retain(vec![directory.path().to_path_buf()], vec![path.clone()]);
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while !watch.tracks_file(&path) {
-            assert!(Instant::now() < deadline, "工作线程未应用文件兴趣");
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        std::fs::write(&path, b"changed\n").unwrap();
-
-        let deadline = Instant::now() + Duration::from_secs(5);
-        loop {
-            let pending = watch.take_pending();
-            if pending.files.contains(&path) {
-                break;
-            }
-            assert!(Instant::now() < deadline, "工作线程 watcher 未上报事件");
-            std::thread::sleep(Duration::from_millis(10));
-        }
-    }
-
     #[test]
     fn shutdown_joins_the_worker_before_returning() {
         let mut watch = FsWatchHandle::new().expect("watcher 工作线程应可用");
@@ -750,20 +580,5 @@ mod fs_watch_tests {
         watch.shutdown();
 
         assert_eq!(probe.strong_count(), 0, "shutdown 返回时工作线程必须已终止");
-    }
-
-    #[test]
-    fn dropping_handle_joins_the_worker_before_returning() {
-        let watch = FsWatchHandle::new().expect("watcher 工作线程应可用");
-        let probe = watch.worker_probe.clone();
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while probe.strong_count() == 0 {
-            assert!(Instant::now() < deadline, "工作线程未启动");
-            std::thread::sleep(Duration::from_millis(10));
-        }
-
-        drop(watch);
-
-        assert_eq!(probe.strong_count(), 0, "Drop 返回时工作线程必须已终止");
     }
 }

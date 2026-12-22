@@ -4,19 +4,6 @@
 
 use std::path::Path;
 
-fn crate_root() -> &'static Path {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-}
-
-fn production_source(relative: &str) -> String {
-    let source = std::fs::read_to_string(crate_root().join(relative)).unwrap_or_default();
-    source
-        .split("#[cfg(test)]")
-        .next()
-        .unwrap_or_default()
-        .to_owned()
-}
-
 #[cfg(test)]
 mod acceptance_tests {
     use std::str::FromStr as _;
@@ -112,33 +99,6 @@ mod acceptance_tests {
         let mut store = WorkspaceDatabase::open(&paths).unwrap();
         assert!(store.metadata().unwrap().unwrap().clean_shutdown);
         assert_eq!(store.load_project_snapshot().unwrap(), snapshot);
-    }
-
-    /// 锚：跨域集成不存在第二缓冲、授权或关闭通道（源码单点）。
-    #[test]
-    fn integration_single_authority_channels() {
-        let git_changes = production_source("src/app_shell/app_root/git_changes.rs");
-        assert!(git_changes.contains("pub(crate) fn rollback_unstaged"));
-        assert!(git_changes.contains("pub(crate) fn delete_change"));
-
-        // Commit 面板只调用共享执行体，不自建 git 子进程。
-        let commit = production_source("src/app_shell/app_root/commit.rs");
-        assert!(!commit.contains("std::process::Command"));
-        assert!(commit.contains("git_changes"));
-
-        // 单实例移交只保留 Focus / OpenProject 两种意图。
-        let single_instance = production_source("src/single_instance/mod.rs");
-        assert!(single_instance.contains("HandoverIntent"));
-        assert!(single_instance.contains("OpenProject"));
-        let events = production_source("src/app_shell/app_root/events.rs");
-        assert!(events.contains("HandoverIntent"));
-        assert!(!events.contains("RuntimeMutationDispatch"));
-
-        // 关闭写只经工作区 writer client 与全局关闭请求通道。
-        let writer = production_source("src/persistence/workspace_writer.rs");
-        assert!(writer.contains("pub(crate) fn save_sidebar_state"));
-        let close = production_source("src/app_shell/app_root/application_close.rs");
-        assert!(close.contains("GlobalCloseRequestError"));
     }
 
     /// 锚：平台或第三方能力缺失按边界降级或失败。

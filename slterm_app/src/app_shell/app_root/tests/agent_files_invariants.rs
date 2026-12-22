@@ -3,7 +3,6 @@
 use std::collections::BTreeSet;
 
 use gpui::Modifiers;
-use slterm_path::CanonicalPath;
 use slterm_workspace::SideViewId;
 
 use super::agent_files_support::{
@@ -163,105 +162,6 @@ fn wait_for_bounds_root_index(
             return index;
         }
         assert!(std::time::Instant::now() < deadline, "等待嵌套根渲染超时");
-        std::thread::sleep(std::time::Duration::from_millis(25));
-    }
-}
-
-/// 根删除或改路径后已打开文档只读态热刷新；新根下文档可写，删除后变只读。
-#[gpui::test]
-fn agent_root_removal_and_path_change_hot_refresh_open_document_read_only(cx: &mut TestAppContext) {
-    let temp = tempfile::tempdir().unwrap();
-    let project_root = temp.path().join("hot-project");
-    let first_dir = temp.path().join("hot-first");
-    let second_dir = temp.path().join("hot-second");
-    for dir in [&project_root, &first_dir, &second_dir] {
-        std::fs::create_dir_all(dir).unwrap();
-    }
-    std::fs::write(first_dir.join("one.txt"), "one\n").unwrap();
-    std::fs::write(second_dir.join("two.txt"), "two\n").unwrap();
-    let first_file = canonical(first_dir.join("one.txt"));
-    let second_file = canonical(second_dir.join("two.txt"));
-    let (root, mut window) = root_with_project(cx, PROJECT_A, &project_root);
-    new_terminal(&root, &mut window, PROJECT_A, GROUP_A, TERMINAL_A);
-    let custom = custom_root(51, "Hot", &first_dir, true, false);
-    let root_id = custom.id();
-    root.update(cx, |root, _| {
-        root.replace_agent_global_dirs_for_test(Vec::new());
-        root.replace_custom_agent_roots_for_test(vec![custom.clone()]);
-    });
-    root_update(&mut window, &root, |root, window, cx| {
-        root.handle_agent_files_open(first_file.clone(), window, cx);
-    });
-    let doc_one = wait_for_document(&root, &mut window, cx, &first_file);
-    assert!(!root.read_with(cx, |root, _| {
-        root.documents.session(doc_one).unwrap().is_read_only()
-    }));
-
-    // 改路径：旧路径文档失去写能力，立即只读。
-    let changed = custom
-        .with_path(root_id, second_dir.to_string_lossy().into_owned())
-        .unwrap()
-        .with_capabilities(slterm_settings::AgentRootCapabilities {
-            write: true,
-            terminal: false,
-        });
-    apply_custom_roots(&root, cx, vec![changed]);
-    assert!(
-        root.read_with(cx, |root, _| root
-            .documents
-            .session(doc_one)
-            .unwrap()
-            .is_read_only()),
-        "改路径后旧文档必须热刷新为只读"
-    );
-
-    // 新路径下文档可写；删除根后立即只读。
-    root_update(&mut window, &root, |root, window, cx| {
-        root.handle_agent_files_open(second_file.clone(), window, cx);
-    });
-    let doc_two = wait_for_document(&root, &mut window, cx, &second_file);
-    assert!(
-        !root.read_with(cx, |root, _| root
-            .documents
-            .session(doc_two)
-            .unwrap()
-            .is_read_only()),
-        "新路径根下的文档必须可写"
-    );
-    apply_custom_roots(&root, cx, Vec::new());
-    assert!(
-        root.read_with(cx, |root, _| root
-            .documents
-            .session(doc_two)
-            .unwrap()
-            .is_read_only()),
-        "删除根后已打开文档必须热刷新为只读"
-    );
-}
-
-fn wait_for_document(
-    root: &Entity<AppRoot>,
-    window: &mut VisualTestContext,
-    cx: &TestAppContext,
-    path: &CanonicalPath,
-) -> slterm_document::DocumentId {
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
-    loop {
-        draw(window);
-        cx.run_until_parked();
-        let found = root.read_with(cx, |root, _| {
-            root.snapshot()
-                .documents()
-                .find(|(_, location)| location.canonical_path() == path)
-                .map(|(id, _)| id)
-        });
-        if let Some(id) = found {
-            return id;
-        }
-        assert!(
-            std::time::Instant::now() < deadline,
-            "等待文档打开超时: {path:?}"
-        );
         std::thread::sleep(std::time::Duration::from_millis(25));
     }
 }

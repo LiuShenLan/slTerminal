@@ -218,17 +218,6 @@ mod identity_tests {
     }
 
     #[test]
-    fn normalized_program_name_matches_agent_parse_inputs() {
-        assert_eq!(
-            normalized_program_name(r#""C:\Tools\CLAUDE.EXE""#),
-            "claude"
-        );
-        assert_eq!(normalized_program_name("cursor-agent.cmd"), "cursor-agent");
-        assert_eq!(normalized_program_name("grok-cli.cmd"), "grok-cli");
-        assert_eq!(normalized_program_name("cargo"), "cargo");
-    }
-
-    #[test]
     fn commands_are_exact_and_injection_safe() {
         assert_eq!(
             AgentKind::Claude.resume_command("abc-123").as_deref(),

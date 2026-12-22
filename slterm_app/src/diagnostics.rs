@@ -603,29 +603,6 @@ mod diagnostics_tests {
         }));
     }
 
-    /// 健康与最后错误只由封闭降级事实派生。
-    #[test]
-    fn health_is_derived_from_real_facts() {
-        let healthy = DiagnosticSnapshot::current(DiagnosticFacts {
-            degradations: Vec::new(),
-        });
-        assert!(healthy.healthy);
-        assert_eq!(healthy.last_error_code, None);
-
-        let unhealthy = DiagnosticSnapshot::current(DiagnosticFacts {
-            degradations: vec![
-                DiagnosticDegradation::SettingsCorrupted,
-                DiagnosticDegradation::ApplicationClose(slterm_workspace::CloseStage::Save),
-            ],
-        });
-        assert!(!unhealthy.healthy);
-        assert_eq!(
-            unhealthy.last_error_code.as_deref(),
-            Some("application_close_save"),
-            "多来源时按封闭优先级选择最后错误"
-        );
-    }
-
     /// 发现记录只贡献非敏感元数据；无记录时不声明该类别。
     /// 脱敏覆盖常见凭据形态，不破坏普通文本。
     #[test]

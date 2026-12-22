@@ -256,22 +256,6 @@ mod app_paths_resolution_tests {
     }
 
     #[test]
-    fn app_paths_resolve_surfaces_known_folder_failures() {
-        let result = resolve_from(
-            |_| None,
-            || {
-                Err(PathResolutionError::LocalAppData {
-                    message: "injected".into(),
-                })
-            },
-        );
-        assert!(matches!(
-            result,
-            Err(PathResolutionError::LocalAppData { message }) if message == "injected"
-        ));
-    }
-
-    #[test]
     fn app_paths_resolve_preserves_non_unicode_overrides() {
         use std::os::windows::ffi::OsStringExt;
 

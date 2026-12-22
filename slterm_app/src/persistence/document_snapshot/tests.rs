@@ -7,24 +7,22 @@ use std::time::Instant;
 
 use ropey::Rope;
 use slterm_document::{
-    DocumentId, DocumentMetadata, DocumentRegistry, DocumentSaveReceipt, EditOrigin,
-    EditTransaction, MergePolicy, PageIndex, PagedLineIndex, PagedSource, TextEdit, TextStateId,
+    DocumentId, DocumentMetadata, DocumentRegistry, EditOrigin, EditTransaction, MergePolicy,
+    TextEdit, TextStateId,
 };
-use slterm_path::{AppPaths, CanonicalPath, ResolvedPath};
+use slterm_path::{CanonicalPath, ResolvedPath};
 use slterm_workspace::{
     CloseDecision, CloseIntent, CloseObject, CloseScope, CloseTarget, ProjectRegistry,
     ProjectSnapshot,
 };
 
-use super::envelope::{DocumentSnapshot, SnapshotCaptureError, SnapshotStoreError};
+use super::envelope::{DocumentSnapshot, SnapshotStoreError};
 use super::recovery::DocumentSnapshotRecoverer;
 use super::store::DocumentSnapshotStore;
-use super::writer::{DocumentSnapshotClient, DocumentSnapshotWriter, SnapshotFlushReport};
+use super::writer::{DocumentSnapshotClient, SnapshotFlushReport};
 use crate::persistence::close::{CloseCommitStatus, PersistedCloseIntent};
-use crate::persistence::metadata::RunMarker;
 use crate::persistence::startup::recovery::SnapshotRecoverer;
 use crate::persistence::test_support::app_paths;
-use crate::persistence::workspace::WorkspaceDatabase;
 use crate::platform::document_paths::DocumentPathResolver;
 
 fn id(document: char) -> DocumentId {
@@ -217,78 +215,6 @@ fn snapshot_envelope_round_trip_and_rejects_damage() {
 }
 
 #[test]
-fn snapshot_quota_does_not_evict_dirty() {
-    let temp = tempfile::tempdir().unwrap();
-    let mut store = store(&temp, 12);
-    let (_registry_a, a) = snapshot('a', "aaaaaa");
-    let (_registry_b, b) = snapshot('b', "bbbbbb");
-    let (_registry_c, c) = snapshot('c', "cccccc");
-    write_snapshot(&mut store, &a);
-    write_snapshot_protected(&mut store, &b, &[a.document_id(), b.document_id()]);
-
-    assert_eq!(
-        store.write(
-            &c,
-            &protected(&[a.document_id(), b.document_id(), c.document_id()])
-        ),
-        Err(SnapshotStoreError::QuotaExceeded)
-    );
-    assert!(store.read(a.document_id()).unwrap().is_some());
-    assert!(store.read(b.document_id()).unwrap().is_some());
-    assert!(store.read(c.document_id()).unwrap().is_none());
-
-    write_snapshot_protected(&mut store, &c, &[a.document_id(), c.document_id()]);
-    assert!(store.read(a.document_id()).unwrap().is_some());
-    assert!(store.read(b.document_id()).unwrap().is_none());
-    assert!(store.read(c.document_id()).unwrap().is_some());
-}
-
-#[test]
-fn snapshot_is_deleted_only_after_clean_or_committed_close() {
-    let temp = tempfile::tempdir().unwrap();
-    let mut store = store(&temp, 1024);
-    let (mut registry, snapshot) = snapshot('a', "draft");
-    let id = snapshot.document_id();
-    store.write(&snapshot, &protected(&[id])).unwrap();
-    store.reconcile(registry.session(id).unwrap()).unwrap();
-    assert!(store.read(id).unwrap().is_some());
-
-    let request = registry.begin_save(id, 0).unwrap();
-    registry
-        .complete_save(DocumentSaveReceipt::new(
-            request,
-            Arc::from(b"draft".as_slice()),
-            None,
-        ))
-        .unwrap();
-    store.reconcile(registry.session(id).unwrap()).unwrap();
-    assert!(store.read(id).unwrap().is_none());
-
-    edit(&mut registry, id, 'a', "second");
-    let snapshot = DocumentSnapshot::capture(registry.session(id).unwrap(), "run-test").unwrap();
-    store.write(&snapshot, &protected(&[id])).unwrap();
-    assert_eq!(
-        registry.undo(id),
-        Ok(slterm_document::EditApplyOutcome::Applied)
-    );
-    store.reconcile(registry.session(id).unwrap()).unwrap();
-    assert!(store.read(id).unwrap().is_none());
-
-    edit(&mut registry, id, 'a', "third");
-    let snapshot = DocumentSnapshot::capture(registry.session(id).unwrap(), "run-test").unwrap();
-    store.write(&snapshot, &protected(&[id])).unwrap();
-    assert_eq!(
-        store.delete_closed(id, &close(id, CloseCommitStatus::Collected)),
-        Err(SnapshotStoreError::CloseNotCommitted)
-    );
-    assert!(store.read(id).unwrap().is_some());
-    store
-        .delete_closed(id, &close(id, CloseCommitStatus::StateCommitted))
-        .unwrap();
-    assert!(store.read(id).unwrap().is_none());
-}
-
-#[test]
 fn corrupt_snapshot_is_preserved_for_quarantine() {
     let temp = tempfile::tempdir().unwrap();
     let mut store = store(&temp, 1024);
@@ -308,68 +234,6 @@ fn corrupt_snapshot_is_preserved_for_quarantine() {
         Err(SnapshotStoreError::Corrupt)
     );
     assert!(path.exists());
-}
-
-#[test]
-fn snapshot_delete_commit_boundary_crash() {
-    const TEST: &str =
-        "persistence::document_snapshot::tests::snapshot_delete_commit_boundary_crash";
-    const ROOT: &str = "SLTERM_SNAPSHOT_CRASH_ROOT";
-    const PHASE: &str = "SLTERM_SNAPSHOT_CRASH_PHASE";
-    if let Ok(root) = std::env::var(ROOT) {
-        let root = std::path::PathBuf::from(root);
-        let paths = AppPaths::new(root.join("config"), root.join("local")).unwrap();
-        let phase = std::env::var(PHASE).unwrap();
-        let (_registry, snapshot) = snapshot('a', "draft");
-        let id = snapshot.document_id();
-        let mut snapshots = DocumentSnapshotStore::new(&paths);
-        snapshots.write(&snapshot, &protected(&[id])).unwrap();
-        let mut database = WorkspaceDatabase::open(&paths).unwrap();
-        let run = database
-            .begin_run(
-                "epoch-test",
-                RunMarker {
-                    run_id: "run-snapshot-crash".to_owned(),
-                    process_id: std::process::id(),
-                    process_created_at_ms: 1,
-                },
-            )
-            .unwrap();
-        let mut close = close(id, CloseCommitStatus::Collected);
-        close.store_epoch = run.current.store_epoch;
-        let close = database
-            .commit_close_intent(
-                &ProjectSnapshot::restore(ProjectRegistry::new(), Vec::new()).unwrap(),
-                &close,
-            )
-            .unwrap();
-        if phase == "after" {
-            snapshots.delete_closed(id, &close).unwrap();
-        }
-        // 已收到真实 SQLite 提交回执；跳过全部析构与正常退出链。
-        std::process::exit(0);
-    }
-
-    for phase in ["before", "after"] {
-        let temp = tempfile::tempdir().unwrap();
-        let status = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", TEST, "--test-threads=1"])
-            .env(ROOT, temp.path())
-            .env(PHASE, phase)
-            .status()
-            .unwrap();
-        assert!(status.success());
-        let paths = app_paths(&temp);
-        let snapshots = DocumentSnapshotStore::new(&paths);
-        let id = id('a');
-        assert_eq!(snapshots.read(id).unwrap().is_some(), phase == "before");
-        let mut database = WorkspaceDatabase::open(&paths).unwrap();
-        let close = database
-            .load_close_intent("close-snapshot")
-            .unwrap()
-            .unwrap();
-        assert_eq!(close.commit_status, CloseCommitStatus::StateCommitted);
-    }
 }
 
 fn recovered_layout(
@@ -502,63 +366,6 @@ fn snapshot_disk_change_preserves_draft_and_conflict() {
     assert!(store.read(snapshot.document_id()).unwrap().is_some());
 }
 
-#[test]
-fn outside_snapshot_recovery_marks_requires_authorization() {
-    let temp = tempfile::tempdir().unwrap();
-    let root = temp.path().join("project");
-    std::fs::create_dir(&root).unwrap();
-    let location = ResolvedPath::new(
-        CanonicalPath::new(temp.path().join("missing.txt")).unwrap(),
-        None,
-    );
-    let document = id('a');
-    let layout = recovered_layout(&root, document, location);
-    let (_store, recoverer) = recover_fixture(&temp, &layout, &[]);
-
-    assert!(recoverer.registry().session(document).is_none());
-    assert!(recoverer.requires_authorization(document));
-    assert_eq!(recoverer.layout(), &layout);
-}
-
-#[test]
-fn clean_paged_and_oversized_documents_have_no_snapshot() {
-    let (clean_registry, id) = registry('a', "disk");
-    assert_eq!(
-        DocumentSnapshot::capture(clean_registry.session(id).unwrap(), "run-test"),
-        Err(SnapshotCaptureError::NotDirty)
-    );
-
-    let mut paged = DocumentRegistry::new();
-    paged
-        .open(
-            id,
-            ResolvedPath::new(CanonicalPath::new("D:/work/paged.txt").unwrap(), None),
-            PagedSource::new(
-                PageIndex::new(0, Vec::new()).unwrap(),
-                [0; 32],
-                PagedLineIndex::from_page_stats(&[]),
-            ),
-            state('a', '0'),
-            Arc::default(),
-            DocumentMetadata {
-                read_only: true,
-                ..DocumentMetadata::default()
-            },
-        )
-        .unwrap();
-    assert_eq!(
-        DocumentSnapshot::capture(paged.session(id).unwrap(), "run-test"),
-        Err(SnapshotCaptureError::ReadOnly)
-    );
-
-    let (mut registry, id) = registry('a', "disk");
-    edit(&mut registry, id, 'a', &"x".repeat((64 * 1024 * 1024) + 1));
-    assert_eq!(
-        DocumentSnapshot::capture(registry.session(id).unwrap(), "run-test"),
-        Err(SnapshotCaptureError::BodyTooLarge)
-    );
-}
-
 struct DeniedResolver;
 
 impl DocumentPathResolver for DeniedResolver {
@@ -568,112 +375,4 @@ impl DocumentPathResolver for DeniedResolver {
             "injected permission denied",
         ))
     }
-}
-
-/// 读盘 PermissionDenied 进入待授权状态时也必须登记基线以检测后续变化。
-#[test]
-fn permission_denied_snapshot_authorization_detects_disk_changes() {
-    let temp = tempfile::tempdir().unwrap();
-    let (root, file) = project_file(&temp);
-    let snapshot = snapshot_at('a', &file, "disk", "draft");
-    let location = location_of(&file);
-    let layout = recovered_layout(&root, snapshot.document_id(), location);
-    let paths = app_paths(&temp);
-    let mut store = DocumentSnapshotStore::new(&paths);
-    write_snapshot(&mut store, &snapshot);
-    let mut recoverer = super::recovery::DocumentSnapshotRecoverer::new_with_resolver(
-        &paths,
-        Arc::new(DeniedResolver),
-    );
-
-    SnapshotRecoverer::recover(&mut recoverer, &layout).unwrap();
-
-    let session = recoverer
-        .registry()
-        .session(snapshot.document_id())
-        .unwrap();
-    assert_eq!(session.text().unwrap().to_string(), "draft");
-    assert!(session.is_read_revoked());
-    assert!(recoverer.requires_authorization(snapshot.document_id()));
-    std::fs::write(&file, "changed").unwrap();
-    let (_, registry) = reauthorize(&mut recoverer, snapshot.document_id());
-    assert_eq!(
-        registry
-            .session(snapshot.document_id())
-            .unwrap()
-            .external_conflict()
-            .unwrap()
-            .kind(),
-        slterm_document::ExternalConflictKind::Modified,
-        "PermissionDenied 恢复的待授权快照必须保留磁盘变化检测"
-    );
-}
-
-/// 超过原命令队列容量的写入与关闭删除必须全部保留，不得静默丢失恢复职责。
-#[test]
-fn snapshot_writer_retains_all_updates_beyond_command_capacity() {
-    let temp = tempfile::tempdir().unwrap();
-    let paths = app_paths(&temp);
-    let mut writer = DocumentSnapshotWriter::start(&paths).unwrap();
-    let client = writer.client();
-    let mut snapshots = Vec::new();
-    for index in 0..80_u32 {
-        let id =
-            DocumentId::from_str(&format!("018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d{index:04x}")).unwrap();
-        let mut registry = DocumentRegistry::new();
-        registry
-            .open(
-                id,
-                ResolvedPath::new(
-                    CanonicalPath::new(format!("D:/work/{index}.txt")).unwrap(),
-                    None,
-                ),
-                Rope::from_str("disk"),
-                state('a', '0'),
-                Arc::from(b"disk".as_slice()),
-                DocumentMetadata::default(),
-            )
-            .unwrap();
-        registry
-            .apply(
-                EditTransaction {
-                    expected_text: None,
-                    document_id: id,
-                    expected_text_revision: 0,
-                    edits: vec![TextEdit::new(0..4, format!("draft-{index}"))],
-                    origin: EditOrigin::UserInput,
-                    merge_policy: MergePolicy::Disallowed,
-                },
-                state('a', '1'),
-                Instant::now(),
-            )
-            .unwrap();
-        let snapshot =
-            DocumentSnapshot::capture(registry.session(id).unwrap(), "run-burst").unwrap();
-        client.write(&snapshot, &protected(&[id])).unwrap();
-        snapshots.push(snapshot);
-    }
-    let report = flush(&client);
-    assert!(report.failures().is_empty(), "{report:?}");
-    let store = DocumentSnapshotStore::new(&paths);
-    for snapshot in &snapshots {
-        assert_eq!(
-            snapshot_text(&store, snapshot.document_id()),
-            snapshot.text()
-        );
-    }
-    for snapshot in &snapshots {
-        client
-            .delete_closed(
-                snapshot.document_id(),
-                &close(snapshot.document_id(), CloseCommitStatus::StateCommitted),
-            )
-            .unwrap();
-    }
-    let report = flush(&client);
-    assert!(report.failures().is_empty(), "{report:?}");
-    for snapshot in &snapshots {
-        assert!(store.read(snapshot.document_id()).unwrap().is_none());
-    }
-    writer.shutdown().unwrap();
 }

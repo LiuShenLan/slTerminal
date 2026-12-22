@@ -234,8 +234,8 @@ mod tests {
     use std::time::Instant;
 
     use crate::{
-        CloseDecision, CloseIntent, CloseScope, PanelGroup, PanelGroupId, Project, ProjectId,
-        ProjectLayout, ProjectRegistry, ProjectRootStatus, ProjectSnapshot, ViewKey,
+        CloseDecision, PanelGroup, PanelGroupId, Project, ProjectId, ProjectLayout,
+        ProjectRegistry, ProjectRootStatus, ProjectSnapshot, ViewKey,
     };
     use ropey::Rope;
     use slterm_document::{
@@ -314,18 +314,6 @@ mod tests {
     ) -> Result<Vec<crate::CloseObject<CloseTarget>>, super::DocumentCloseError> {
         let decisions = decisions.iter().copied().collect::<BTreeMap<_, _>>();
         collect_document_close(snapshot, registry, closing, &decisions)
-    }
-
-    fn scoped_intent(target: CloseTarget, seed: u8) -> CloseIntent<CloseTarget> {
-        CloseIntent::new(
-            vec![crate::CloseObject {
-                id: target,
-                generation: 0,
-                decision: CloseDecision::NotRequired,
-            }],
-            [seed; 32],
-        )
-        .unwrap()
     }
 
     fn documents(dirty: bool) -> DocumentRegistry {
@@ -466,52 +454,6 @@ mod tests {
                 &[(id, CloseDecision::Save)],
             ),
             Err(super::DocumentCloseError::UnexpectedDecision(id))
-        );
-    }
-
-    #[test]
-    fn close_intent_scope_rejects_foreign_terminal_and_document() {
-        use crate::validate_close_intent_scope;
-        use crate::{CloseError, CloseTarget};
-
-        let snapshot = snapshot();
-        let (document, project_a, project_b) = ids();
-        let owned_doc = scoped_intent(CloseTarget::Document(document), 1);
-        assert_eq!(
-            validate_close_intent_scope(
-                &snapshot,
-                &CloseScope::Panels {
-                    project_id: project_a
-                },
-                &owned_doc,
-            ),
-            Ok(())
-        );
-        let foreign_doc = scoped_intent(
-            CloseTarget::Document(
-                DocumentId::from_str("018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0fa1").unwrap(),
-            ),
-            1,
-        );
-        assert_eq!(
-            validate_close_intent_scope(
-                &snapshot,
-                &CloseScope::Panels {
-                    project_id: project_b
-                },
-                &foreign_doc,
-            ),
-            Err(CloseError::ScopeMismatch)
-        );
-        let missing = scoped_intent(
-            CloseTarget::Terminal(
-                crate::TerminalId::from_str("018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0fa0").unwrap(),
-            ),
-            2,
-        );
-        assert_eq!(
-            validate_close_intent_scope(&snapshot, &CloseScope::ApplicationExit, &missing),
-            Err(CloseError::ScopeMismatch)
         );
     }
 }

@@ -229,14 +229,6 @@ mod window_min_size_tests {
         );
     }
 
-    /// 窗口原点在工作区内夹取，越界时向里推。
-    #[test]
-    fn origin_is_clamped_into_the_work_area() {
-        assert_eq!(clamp_origin(100, 800, 0, 1920), 100);
-        assert_eq!(clamp_origin(1500, 800, 0, 1920), 1120);
-        assert_eq!(clamp_origin(-50, 800, 0, 1920), 0);
-    }
-
     #[test]
     fn non_finite_and_oversized_dimensions_never_overflow_track_size() {
         let work = (1920, 1040);

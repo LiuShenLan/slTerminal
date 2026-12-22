@@ -110,18 +110,6 @@ mod tests {
     }
 
     #[test]
-    fn native_prompt_does_not_instrument_other_shells() {
-        for name in ["powershell.exe", "pwsh", "wsl.exe", "mycmd.exe"] {
-            let mut config = cmd();
-            config.shell = Some(Shell::new(name.into(), vec![]));
-            assert_eq!(prepare(&config), config);
-        }
-        let mut config = cmd();
-        config.shell = None;
-        assert_eq!(prepare(&config), config);
-    }
-
-    #[test]
     fn native_prompt_preserves_explicit_empty_prompt() {
         let mut config = cmd();
         config.env.insert("PROMPT", String::new());

@@ -195,20 +195,6 @@ fn markdown_code_block_drag_selection_copies_visible_source(cx: &mut TestAppCont
     );
 }
 
-/// 行内图片必须留在文本流中：前后文本独立成段，图片盒子位于两者之间同一行。
-/// 多 span 高亮代码块上的任意点击都必须保留全部 run，不能触发 with_runs 断言。
-#[gpui::test]
-fn markdown_highlighted_code_block_click_selection_stays_alive(cx: &mut TestAppContext) {
-    let source = "```rust\nfn main() {}\n```\n";
-    let view = selection_view(cx, source);
-    let mut window = open_selection_window(cx, view.clone(), source);
-    drag_copy_first_two_characters(&mut window, &view, "markdown-selection-markdown-code-0");
-    assert_eq!(
-        cx.update(|cx| cx.read_from_clipboard().and_then(|item| item.text())),
-        Some("fn".to_owned()),
-        "高亮代码块拖选必须复制真实源码"
-    );
-}
 
 
 

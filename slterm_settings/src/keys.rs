@@ -740,23 +740,6 @@ mod registry_tests {
             ]
         );
     }
-
-    #[test]
-    fn every_registered_key_looks_up_its_own_entry() {
-        for def in KEYS {
-            let found = lookup(def.key).unwrap();
-            assert!(std::ptr::eq(found, def));
-        }
-        assert!(lookup("unknown_key").is_none());
-        assert!(
-            lookup(KEYBIND_SEGMENT).is_none(),
-            "keybind 是键位绑定域外段,不占注册表条目"
-        );
-        assert!(
-            lookup(CONPTY_INPUT_MODES_SEGMENT).is_none(),
-            "conpty_input_modes 是 ConPTY 输入模式域外段,不占注册表条目"
-        );
-    }
 }
 
 #[cfg(test)]

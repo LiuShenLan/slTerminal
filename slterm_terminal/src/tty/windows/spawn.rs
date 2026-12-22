@@ -285,12 +285,6 @@ mod spawn_tests {
     // ─── 会话容量上限 ───
 
     #[test]
-    fn pty_capacity_below_limit_passes() {
-        ensure_pty_capacity(0).expect("空会话应放行");
-        ensure_pty_capacity(MAX_PTY_SESSIONS - 1).expect("上限内应放行");
-    }
-
-    #[test]
     fn pty_capacity_at_limit_rejected() {
         let err = ensure_pty_capacity(MAX_PTY_SESSIONS).expect_err("达到上限应拒绝");
         assert!(

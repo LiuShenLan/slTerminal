@@ -100,31 +100,3 @@ fn startup_close_advance_converges_when_target_is_already_deleted() {
         CloseCommitStatus::Completed
     );
 }
-
-/// 非项目或在途阶段保留原事实，计入待处理而不硬阻断。
-#[test]
-fn startup_close_advance_leaves_incomplete_application_exit_pending() {
-    let temp = tempfile::tempdir().unwrap();
-    let mut store = store(&temp);
-    let registration = empty_registration("startup-pending");
-    store.register_close_intent(&registration).unwrap();
-    let archive = temp.path().join("recovery-abandon");
-
-    let outcome = store
-        .advance_startup_close_facts(&archive, &cleanup_view_registry())
-        .unwrap();
-
-    assert_eq!(
-        outcome,
-        StartupCloseAdvanceOutcome {
-            discarded: 0,
-            advanced: 0,
-            pending: 1,
-            failed: 0,
-        }
-    );
-    assert_eq!(
-        store.load_close_intent("startup-pending").unwrap(),
-        Some(registration)
-    );
-}

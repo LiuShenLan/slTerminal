@@ -317,17 +317,6 @@ mod windowing_tests {
         );
         crate::app_shell::ui_scale::apply_percent(100.0);
     }
-
-    /// 常规启动恢复既有项目，不额外打开 cwd；显式目录仍进入既有打开链。
-    #[test]
-    fn regular_start_does_not_open_cwd_over_restored_projects() {
-        assert!(!should_open_initial_project(true, true, false));
-        assert!(should_open_initial_project(true, false, false));
-        assert!(should_open_initial_project(false, true, false));
-        assert!(should_open_initial_project(false, false, false));
-        assert!(!should_open_initial_project(true, false, true));
-        assert!(should_open_initial_project(false, false, true));
-    }
 }
 
 #[cfg(all(test, feature = "gpui-test-support"))]

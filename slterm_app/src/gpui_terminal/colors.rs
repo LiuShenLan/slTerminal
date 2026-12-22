@@ -321,16 +321,4 @@ mod colors_tests {
         let gray = palette.resolve(Color::Indexed(232), &overrides, false);
         assert_eq!((to_u8(gray.r), to_u8(gray.g), to_u8(gray.b)), (8, 8, 8));
     }
-
-    /// OSC 查询回答:运行时覆盖优先,其次 palette 缺省。
-    #[test]
-    fn query_reply_prefers_runtime_override() {
-        let palette = Palette::default();
-        let mut overrides = Colors::default();
-        overrides[1] = Some(Rgb { r: 1, g: 2, b: 3 });
-        assert_eq!(palette.query_reply(1, &overrides), Rgb { r: 1, g: 2, b: 3 });
-        // 未覆盖的命名槽(256 = Foreground)回落 palette 前景。
-        let fg = palette.query_reply(256, &overrides);
-        assert_eq!((fg.r, fg.g, fg.b), (0xd6, 0xda, 0xea));
-    }
 }

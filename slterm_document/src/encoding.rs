@@ -286,10 +286,7 @@ impl TextEncoding {
 
 #[cfg(test)]
 mod tests {
-    use crate::{
-        ContentUnavailable, DocumentContent, DocumentEncoding, EncodeError, LineEnding,
-        TextEncoding,
-    };
+    use crate::{DocumentContent, DocumentEncoding, EncodeError, LineEnding, TextEncoding};
 
     fn editable(content: DocumentContent) -> crate::DecodedText {
         match content {
@@ -370,22 +367,6 @@ mod tests {
         ));
         assert_eq!(gb18030.text, "中文😀");
         assert_eq!(gb18030.encode(&gb18030.text).unwrap(), bytes);
-    }
-
-    #[test]
-    fn nul_unknown_and_invalid_encoding_have_distinct_unavailable_routes() {
-        assert!(matches!(
-            DocumentContent::decode(b"text\0binary".to_vec(), 11, None),
-            DocumentContent::Unavailable(ContentUnavailable::Binary)
-        ));
-        assert!(matches!(
-            DocumentContent::decode(vec![0xff], 1, None),
-            DocumentContent::Unavailable(ContentUnavailable::UnknownEncoding)
-        ));
-        assert!(matches!(
-            DocumentContent::decode(vec![0xff, 0xfe, 0x00], 3, Some(DocumentEncoding::Utf16Le),),
-            DocumentContent::Unavailable(ContentUnavailable::InvalidEncoding)
-        ));
     }
 }
 

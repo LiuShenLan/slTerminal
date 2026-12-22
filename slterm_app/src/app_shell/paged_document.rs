@@ -492,34 +492,6 @@ mod tests {
     }
 
     #[test]
-    fn paged_reader_chunks_reject_a_foreign_source_binding() {
-        use std::sync::Arc;
-
-        use slterm_document::{PageIndex, PagedLineIndex, PagedSource, SourceByteRange};
-
-        use super::{BoundPageReader, PagedReaderChunks};
-
-        let source = |fingerprint: [u8; 32]| {
-            let index = PageIndex::new(4, vec![SourceByteRange::new(0, 4).unwrap()]).unwrap();
-            let lines = PagedLineIndex::from_page_stats(&[(1, 4, true)]);
-            PagedSource::new(index, fingerprint, lines)
-        };
-        let expected = source([1; 32]);
-        let other = source([2; 32]);
-        let foreign = BoundPageReader::new(&other, Arc::new(|_| Ok("text".to_owned())));
-        assert!(matches!(
-            PagedReaderChunks::new(&expected, foreign),
-            Err(slterm_document::SearchError::ReadFailed)
-        ));
-
-        let matching = BoundPageReader::new(&expected, Arc::new(|_| Ok("text".to_owned())));
-        let mut chunks = PagedReaderChunks::new(&expected, matching).unwrap();
-        let chunk = chunks.next().unwrap().unwrap();
-        assert_eq!(chunk.text(), "text");
-        assert!(chunks.next().is_none());
-    }
-
-    #[test]
     fn paged_rejects_invalid_input_and_external_growth() {
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("source.txt");

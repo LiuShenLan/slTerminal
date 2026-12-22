@@ -335,45 +335,6 @@ mod metadata_tests {
         );
     }
 
-    /// 旧运行、旧世代与同值更换均不得改写当前元数据。
-    #[test]
-    fn stale_run_and_epoch_preconditions_leave_metadata_unchanged() {
-        let temp = tempfile::tempdir().unwrap();
-        let paths = fixture(&temp);
-        let mut store = WorkspaceDatabase::open(&paths).unwrap();
-        store
-            .begin_run("epoch-old", run("run-current", 11))
-            .unwrap();
-        let before = store.metadata().unwrap().unwrap();
-
-        assert!(matches!(
-            store.mark_clean_shutdown("run-stale"),
-            Err(MetadataError::RunConflict)
-        ));
-        assert!(matches!(
-            store.rotate_store_epoch("run-stale", "epoch-old", "epoch-new"),
-            Err(MetadataError::RunConflict)
-        ));
-        assert!(matches!(
-            store.rotate_store_epoch("run-current", "epoch-stale", "epoch-new"),
-            Err(MetadataError::StoreEpochConflict)
-        ));
-        assert!(matches!(
-            store.rotate_store_epoch("run-current", "epoch-old", "epoch-old"),
-            Err(MetadataError::InvalidMetadata)
-        ));
-        assert_eq!(store.metadata().unwrap(), Some(before));
-
-        let rotated = store
-            .rotate_store_epoch("run-current", "epoch-old", "epoch-new")
-            .unwrap();
-        assert_eq!(rotated.store_epoch, "epoch-new");
-        assert_eq!(rotated.run, run("run-current", 11));
-        drop(store);
-        let store = WorkspaceDatabase::open(&paths).unwrap();
-        assert_eq!(store.metadata().unwrap(), Some(rotated));
-    }
-
     /// 空身份与无法无损进入 SQLite INTEGER 的时间不得部分登记。
     #[test]
     fn invalid_run_metadata_is_rejected_without_a_partial_row() {

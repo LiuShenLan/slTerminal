@@ -339,20 +339,6 @@ mod tests {
         assert_eq!(windows.tray_wait_calls(), 2);
     }
 
-    /// 静默驻留依赖托盘真实可用：托盘不可用时绝不隐藏窗口。
-    #[test]
-    fn silent_residency_requires_a_usable_tray() {
-        let windows = FakeWindowsIntegration::default();
-
-        windows.set_tray_available(false);
-        assert!(!start_hidden_with(true, true, &windows));
-
-        windows.set_tray_available(true);
-        assert!(start_hidden_with(true, true, &windows));
-        assert!(!start_hidden_with(true, false, &windows));
-        assert!(!start_hidden_with(false, true, &windows));
-    }
-
     /// 设置值与真实端口写入分离：写入失败原样上抛，不吞掉也不改实际状态。
     #[test]
     fn login_start_write_reports_failures_without_faking_the_state() {

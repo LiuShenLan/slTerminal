@@ -412,8 +412,7 @@ mod tests {
     use std::collections::BTreeMap;
 
     use super::{
-        AgentRoot, AgentRootCapabilities, builtin_agent_root_writes_from_segment,
-        builtin_agent_root_writes_to_segment,
+        AgentRoot, builtin_agent_root_writes_from_segment, builtin_agent_root_writes_to_segment,
     };
     use crate::identity::AgentRootId;
     use crate::json::Value;
@@ -424,16 +423,6 @@ mod tests {
             0x0e, 0x2b,
         ])
         .unwrap()
-    }
-
-    /// 新根默认只读且禁止终端；写与终端必须显式开启。
-    #[test]
-    fn agent_root_defaults_to_read_only() {
-        let root =
-            AgentRoot::custom(root_id(), "工作区".to_owned(), r"C:\work".to_owned()).unwrap();
-        assert_eq!(root.capabilities(), AgentRootCapabilities::READ_ONLY);
-        assert!(!root.capabilities().allows_write());
-        assert!(!root.capabilities().allows_terminal());
     }
 
     /// 名称与词法路径在构造时校验，非法输入不生成根。

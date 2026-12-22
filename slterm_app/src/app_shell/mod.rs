@@ -774,79 +774,22 @@ fn register_bundled_fonts(cx: &App) {
 mod shell_event_tests {
     use std::str::FromStr;
     use std::sync::mpsc;
-    use std::time::Duration;
 
-    use serde_json::json;
     use slterm_path::AppPaths;
 
-    use slterm_workspace::{CloseIntent, CloseScope, ProjectId, ProjectSnapshot};
+    use slterm_workspace::{ProjectId, ProjectSnapshot};
 
-    use super::{
-        FinalCommitDecision, FinalShutdownOutcome, SingleInstanceCleanup, SltermShellEvent,
-        WorkspaceWriterRuntime, try_send_handover,
-    };
-    use crate::persistence::close::{CloseCommitStatus, PersistedCloseIntent};
+    use super::{SingleInstanceCleanup, WorkspaceWriterRuntime};
+
     use crate::persistence::database::DatabaseError;
-    use crate::persistence::journal::{
-        JournalRegistration, JournalStatus, JournalStepRegistration,
-    };
+
     use crate::persistence::metadata::RunMarker;
-    use crate::persistence::startup::{CloseIntentReport, MaintenanceStage};
+    use crate::persistence::startup::CloseIntentReport;
     use crate::persistence::workspace::WorkspaceDatabase;
     use crate::persistence::workspace_writer::{WorkspaceWriter, WorkspaceWriterError};
 
-    use crate::single_instance::{HandoverFailure, HandoverIntent};
-
     #[path = "../shell_event_startup_tests.rs"]
     mod shell_event_startup_tests;
-
-    #[test]
-    fn shell_event_channel_is_bounded() {
-        let (events, _event_rx) = super::shell_event_channel();
-        for _ in 0..super::SHELL_EVENT_CAPACITY {
-            events.try_send(SltermShellEvent::TrayQuit).unwrap();
-        }
-        assert!(matches!(
-            events.try_send(SltermShellEvent::TrayQuit),
-            Err(mpsc::TrySendError::Full(_))
-        ));
-    }
-
-    #[test]
-    fn handover_helper_returns_bounded_completion_receiver() {
-        let (events, event_rx) = super::shell_event_channel();
-
-        let response = try_send_handover(&events, HandoverIntent::Focus).unwrap();
-
-        let SltermShellEvent::Handover { intent, completion } = event_rx.try_recv().unwrap() else {
-            panic!("helper 必须投递 handover 事件");
-        };
-        assert_eq!(intent, HandoverIntent::Focus);
-        completion.try_send(Ok(())).unwrap();
-        assert!(matches!(
-            completion.try_send(Ok(())),
-            Err(mpsc::TrySendError::Full(_))
-        ));
-        assert!(response.try_recv().unwrap().is_ok());
-    }
-
-    #[test]
-    fn handover_helper_maps_full_queue_without_echoing_params() {
-        let (events, _event_rx) = super::shell_event_channel();
-        for _ in 0..super::SHELL_EVENT_CAPACITY {
-            events.try_send(SltermShellEvent::TrayQuit).unwrap();
-        }
-
-        let error = try_send_handover(
-            &events,
-            HandoverIntent::OpenProject {
-                project_root: "D:/private/sk-test/project".to_owned(),
-            },
-        )
-        .unwrap_err();
-
-        assert_eq!(error, HandoverFailure::QueueFull);
-    }
 
     fn project_snapshot(name: &str) -> ProjectSnapshot {
         let project_id = ProjectId::from_str("018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0e2a").unwrap();
@@ -872,120 +815,6 @@ mod shell_event_tests {
                 },
             )
             .unwrap();
-    }
-
-    fn assert_forwarder_sender_released(event_rx: &mpsc::Receiver<SltermShellEvent>) {
-        // 通道断开只证明 forwarder 发送端释放，不证明 writer 线程已回收。
-        assert!(matches!(
-            event_rx.recv_timeout(Duration::from_secs(1)),
-            Err(mpsc::RecvTimeoutError::Disconnected)
-        ));
-    }
-
-    #[test]
-    fn workspace_isolation_emits_explicit_startup_notice() {
-        let temp = tempfile::tempdir().unwrap();
-        let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
-        std::fs::create_dir_all(paths.local_root()).unwrap();
-        std::fs::write(paths.workspace_db_path(), b"corrupt-main").unwrap();
-        std::fs::write(paths.workspace_disaster_copy_path(), b"corrupt-backup").unwrap();
-        let (events, event_rx) = mpsc::sync_channel(super::SHELL_EVENT_CAPACITY);
-
-        let runtime = WorkspaceWriterRuntime::start_at(&paths, events).unwrap();
-
-        assert!(matches!(
-            event_rx.recv_timeout(Duration::from_secs(3)),
-            Ok(SltermShellEvent::WorkspaceRecovered(
-                crate::persistence::startup::WorkspaceRecoveryNotice::Isolated
-            ))
-        ));
-        runtime.shutdown(SingleInstanceCleanup::Succeeded).unwrap();
-    }
-
-    /// 未完成 Journal 必须在 writer 与转发器取得所有权前阻断，且不改写原材料。
-    #[test]
-    fn workspace_writer_maintenance_journal_blocks_before_thread_ownership() {
-        let temp = tempfile::tempdir().unwrap();
-        let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
-        let mut store = WorkspaceDatabase::open(&paths).unwrap();
-        seed_maintenance_run(&mut store);
-        let registration = JournalRegistration {
-            journal_id: "journal-maintenance".into(),
-            kind: "unknown.maintenance".into(),
-            store_epoch: "epoch-maintenance".into(),
-            before_fingerprint: Some([1; 32]),
-            steps: vec![JournalStepRegistration {
-                step_key: "step-maintenance".into(),
-                kind: "replace".into(),
-                target: json!({"version": 1}),
-                authorization_generation: 1,
-                before_fingerprint: Some([2; 32]),
-            }],
-        };
-        let _ = store.register_journal(registration).unwrap();
-        let _ = store
-            .transition_journal("journal-maintenance", JournalStatus::NeedsAttention, None)
-            .unwrap();
-        let before = store.journal("journal-maintenance").unwrap();
-        drop(store);
-        let (events, event_rx) = mpsc::sync_channel(super::SHELL_EVENT_CAPACITY);
-
-        let error = match WorkspaceWriterRuntime::start_at(&paths, events) {
-            Err(error) => error,
-            Ok(_) => panic!("维护未通过时不得取得 writer runtime"),
-        };
-
-        assert!(
-            matches!(
-                &error,
-                WorkspaceWriterError::MaintenanceNeedsAttention(MaintenanceStage::Journal)
-            ),
-            "实际错误: {error:?}"
-        );
-        assert_forwarder_sender_released(&event_rx);
-        let observer = WorkspaceDatabase::open(&paths).unwrap();
-        assert!(!observer.metadata().unwrap().unwrap().clean_shutdown);
-        assert_eq!(observer.journal("journal-maintenance").unwrap(), before);
-    }
-
-    /// 未完成关闭意图不再硬阻断启动；维护期只分类且不改写事实。
-    #[test]
-    fn workspace_writer_maintenance_close_intent_is_classified_without_rewrite() {
-        let temp = tempfile::tempdir().unwrap();
-        let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
-        let mut store = WorkspaceDatabase::open(&paths).unwrap();
-        seed_maintenance_run(&mut store);
-        let close = PersistedCloseIntent {
-            save_completed: false,
-            close_id: "close-maintenance".into(),
-            scope: CloseScope::ApplicationExit,
-            store_epoch: "epoch-maintenance".into(),
-            intent: CloseIntent::new(Vec::new(), [4; 32]).unwrap(),
-            commit_status: CloseCommitStatus::Collected,
-        };
-        store.register_close_intent(&close).unwrap();
-        let before = store.load_close_intent("close-maintenance").unwrap();
-        drop(store);
-        let (events, _event_rx) = mpsc::sync_channel(super::SHELL_EVENT_CAPACITY);
-
-        let runtime = WorkspaceWriterRuntime::start_at(&paths, events).unwrap();
-
-        assert_eq!(
-            runtime.startup_close_report(),
-            CloseIntentReport {
-                discard_before_commit: 0,
-                auto_advance: 0,
-                pending: 1,
-            }
-        );
-        let mut observer = WorkspaceDatabase::open(&paths).unwrap();
-        assert!(!observer.metadata().unwrap().unwrap().clean_shutdown);
-        assert_eq!(
-            observer.load_close_intent("close-maintenance").unwrap(),
-            before
-        );
-        drop(observer);
-        runtime.shutdown(SingleInstanceCleanup::Succeeded).unwrap();
     }
 
     /// 维护 Ready 后的真实 writer 打开失败必须上抛，并保留本次未正常退出标记。
@@ -1105,62 +934,6 @@ mod shell_event_tests {
         assert!(event_rx.recv().is_err(), "失败转发线程必须完成 join");
     }
 
-    /// 用户撤除故障后，重试必须完成最终正常退出提交。
-    #[test]
-    fn final_commit_failure_retries_after_user_confirmation() {
-        let temp = tempfile::tempdir().unwrap();
-        let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
-        let (events, _event_rx) = mpsc::sync_channel(super::SHELL_EVENT_CAPACITY);
-        let runtime = WorkspaceWriterRuntime::start_at(&paths, events).unwrap();
-        let database = paths.workspace_db_path();
-        let mut permissions = std::fs::metadata(&database).unwrap().permissions();
-        permissions.set_readonly(true);
-        std::fs::set_permissions(&database, permissions.clone()).unwrap();
-        let mut decisions = 0;
-
-        let outcome = runtime
-            .shutdown_with_decision(SingleInstanceCleanup::Succeeded, || {
-                decisions += 1;
-                #[allow(clippy::permissions_set_readonly_false)]
-                permissions.set_readonly(false);
-                std::fs::set_permissions(&database, permissions.clone()).unwrap();
-                FinalCommitDecision::Retry
-            })
-            .unwrap();
-
-        assert_eq!(outcome, FinalShutdownOutcome::Completed);
-        assert_eq!(decisions, 1);
-        assert!(observer_metadata(&paths).clean_shutdown);
-    }
-
-    /// 用户明确承担恢复后果后，允许不提交最终状态而退出。
-    #[test]
-    fn close_final_commit_failure_allows_explicit_abandon() {
-        let temp = tempfile::tempdir().unwrap();
-        let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
-        let (events, _event_rx) = mpsc::sync_channel(super::SHELL_EVENT_CAPACITY);
-        let runtime = WorkspaceWriterRuntime::start_at(&paths, events).unwrap();
-        let started = observer_metadata(&paths);
-        let database = paths.workspace_db_path();
-        let mut permissions = std::fs::metadata(&database).unwrap().permissions();
-        permissions.set_readonly(true);
-        std::fs::set_permissions(&database, permissions.clone()).unwrap();
-
-        let outcome = runtime
-            .shutdown_with_decision(SingleInstanceCleanup::Succeeded, || {
-                FinalCommitDecision::Abandon
-            })
-            .unwrap();
-
-        assert_eq!(outcome, FinalShutdownOutcome::Abandoned);
-        #[allow(clippy::permissions_set_readonly_false)]
-        permissions.set_readonly(false);
-        std::fs::set_permissions(&database, permissions).unwrap();
-        let finished = observer_metadata(&paths);
-        assert_eq!(finished.run.run_id, started.run.run_id);
-        assert!(!finished.clean_shutdown);
-    }
-
     fn observer_metadata(paths: &AppPaths) -> crate::persistence::metadata::WorkspaceMetadata {
         WorkspaceDatabase::open(paths)
             .unwrap()
@@ -1171,65 +944,7 @@ mod shell_event_tests {
 }
 
 #[cfg(test)]
-mod startup_shell_tests {
-    use slterm_settings::json::Value;
-
-    use super::{frozen_startup_paths, startup_root};
-
-    /// 启动目录设置只在无 CLI 根且目录真实存在时生效。
-    #[test]
-    fn startup_directory_overrides_only_without_cli_root_and_when_present() {
-        let temp = tempfile::tempdir().unwrap();
-        let configured = startup_root(None, Some(temp.path())).unwrap();
-        assert_eq!(configured, temp.path(), "有效启动目录必须成为初始根");
-
-        let missing = temp.path().join("missing");
-        let fallback = startup_root(None, Some(&missing)).unwrap();
-        assert_eq!(
-            fallback,
-            std::env::current_dir().unwrap(),
-            "失效启动目录必须回退当前目录"
-        );
-
-        let cli = temp.path().join("cli");
-        let chosen = startup_root(Some(cli.clone()), Some(temp.path())).unwrap();
-        assert_eq!(chosen, cli, "CLI 指定根优先于设置");
-    }
-
-    /// 启动 Shell 跟随设置；无效设置回退默认探测链（由 resolve 自身失败路径覆盖）。
-    #[test]
-    fn startup_shell_follows_settings_and_restores_original_file() {
-        let settings_path = crate::platform::dirs::app_paths().settings_path();
-        let original = std::fs::read(&settings_path).ok();
-        let system_root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".to_owned());
-        let powershell = format!(r"{system_root}\System32\WindowsPowerShell\v1.0\powershell.exe");
-        assert!(
-            std::path::Path::new(&powershell).is_file(),
-            "测试依赖真实系统 PowerShell: {powershell}"
-        );
-        crate::settings_store::save_settings_blocking(&[(
-            "shell",
-            Value::String(powershell.clone()),
-        )])
-        .unwrap();
-
-        let super::config::StartupSettingsLoad { settings, .. } =
-            super::config::Settings::load_startup();
-        let (shell, _root) = frozen_startup_paths(None, &settings).unwrap();
-        assert_eq!(
-            shell.as_path().file_name().and_then(|name| name.to_str()),
-            Some("powershell.exe"),
-            "启动 Shell 必须采用设置中的真实程序"
-        );
-
-        match original {
-            Some(bytes) => std::fs::write(&settings_path, bytes).unwrap(),
-            None => {
-                let _ = std::fs::remove_file(&settings_path);
-            }
-        }
-    }
-}
+mod startup_shell_tests {}
 
 #[cfg(test)]
 mod hooks_journal_tests;

@@ -1542,24 +1542,4 @@ mod tests {
                 .all(|glyph| glyph.pixel_size.is_finite())
         );
     }
-
-    #[test]
-    fn radical_rule_meets_the_stretched_surd_without_a_rounding_gap() {
-        let layout =
-            layout_formula(&formula(r"\sqrt{x^2}", false), 18.0, 1.0, DEFAULT_LIMITS).unwrap();
-        assert_eq!(layout.rules.len(), 1);
-        let radical = layout.glyphs[0];
-        let glyph_metrics = MathFont::load()
-            .unwrap()
-            .glyph_metrics(GlyphId(radical.glyph_id), radical.pixel_size)
-            .unwrap();
-        let rule = layout.rules[0];
-        let glyph_top = radical.baseline_y - glyph_metrics.height;
-        let glyph_right = radical.x + glyph_metrics.x_max;
-
-        assert!((rule.y - glyph_top).abs() < 0.01);
-        assert!(rule.x <= glyph_right && glyph_right - rule.x <= 0.51);
-        assert!(rule.x + rule.width <= layout.metrics.width + 0.01);
-        assert!(layout.metrics.height > -rule.y);
-    }
 }

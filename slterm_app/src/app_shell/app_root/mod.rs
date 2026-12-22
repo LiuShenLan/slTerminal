@@ -726,14 +726,6 @@ impl AppRoot {
         self.file_operations = std::sync::Arc::new(service);
     }
 
-    /// 测试注入 Windows 集成端口；覆盖启动项外部变化与托盘不可用。
-    pub(crate) fn replace_windows_for_test(
-        &mut self,
-        windows: std::sync::Arc<dyn crate::platform::windows_integration::WindowsIntegration>,
-    ) {
-        self.windows = windows;
-    }
-
     /// 测试注入 Agent 全局目录快照；避免触碰真实用户 home。
     pub(crate) fn replace_agent_global_dirs_for_test(
         &mut self,

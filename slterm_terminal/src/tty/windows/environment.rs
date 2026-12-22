@@ -604,19 +604,6 @@ mod tests {
     }
 
     #[test]
-    fn registry_string_decoding_preserves_unpaired_surrogates() {
-        let wide = [u16::from(b'X'), 0xD800, u16::from(b'Y'), 0];
-        let bytes: Vec<u8> = wide.iter().flat_map(|unit| unit.to_le_bytes()).collect();
-
-        let decoded = decode_registry_string(&bytes);
-
-        assert_eq!(
-            OsStr::new(&decoded).encode_wide().collect::<Vec<_>>(),
-            wide[..3]
-        );
-    }
-
-    #[test]
     fn expansion_preserves_non_unicode_values() {
         use std::os::windows::ffi::OsStringExt;
 

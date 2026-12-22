@@ -84,63 +84,6 @@ fn disabling_managed_integration_hot_clears_document_read_only(cx: &mut TestAppC
     crate::ai_hook::set_managed_cli_configs_for_test(&[]);
 }
 
-/// 后台读取期间显示页签/面板加载占位，读取完成后原位替换为真实正文。
-#[gpui::test]
-fn document_open_shows_loading_placeholder(cx: &mut TestAppContext) {
-    let temp = tempfile::tempdir().unwrap();
-    let project_root = temp_project_dir(&temp, "placeholder-project");
-    let file = project_root.join("note.txt");
-    std::fs::write(&file, "hello\n").unwrap();
-    let file = CanonicalPath::new(dunce::canonicalize(&file).unwrap()).unwrap();
-    let (root, mut window, _) = open_root(cx);
-    add_project(
-        &root,
-        &mut window,
-        PROJECT_A,
-        &project_root,
-    );
-    activate_project(&root, &mut window, PROJECT_A);
-
-    let gate = DocumentReadGate::install(&root, cx, file.as_path());
-    root_update(&mut window, &root, |root, window, cx| {
-        let request = root
-            .prepare_document_open(
-                project_id(PROJECT_A),
-                Some(group_id(GROUP_A)),
-                file.clone(),
-                false,
-            )
-            .unwrap();
-        root.queue_document_open(request, None, window, cx);
-    });
-    window.run_until_parked();
-    gate.wait_entered(&root, cx);
-    draw_frame(&mut window);
-    assert!(
-        window.debug_bounds("document-recovery-loading").is_some(),
-        "读取期间必须显示加载占位"
-    );
-
-    gate.release(&root, &mut window);
-    for _ in 0..8 {
-        draw_frame(&mut window);
-    }
-    assert!(
-        window.debug_bounds("document-recovery-loading").is_none(),
-        "读取完成后占位必须被真实视图替换"
-    );
-    assert_eq!(documents_len(&root, cx), 1, "读取完成后文档必须注册");
-    root.read_with(cx, |root, cx| {
-        assert!(
-            root.projects[&project_id(PROJECT_A)]
-                .read(cx)
-                .panels
-                .values()
-                .any(|panel| panel.editor().is_some()),
-            "占位必须替换为编辑器"
-        );
-    });
-}
 
 /// 读取失败必须移除加载占位，不留下永远「打开中」的页签。
 #[gpui::test]

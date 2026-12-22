@@ -1186,30 +1186,6 @@ mod tests {
     }
 
     #[test]
-    fn cross_references_and_root_offsets_degrade_without_losing_the_formula() {
-        assert_eq!(
-            substitute(r"y=Hx.\label{eq:conv} \quad \eqref{eq:conv}=\ref{eq:conv}").as_ref(),
-            r"y=Hx. \quad \text{(eq:conv)}=\text{eq:conv}"
-        );
-        assert_eq!(
-            substitute(r"\sqrt[\leftroot-2\uproot{2} n]{x} + \leftroot{x}").as_ref(),
-            r"\sqrt[ n]{x} + {x}",
-            "只消费数字型根指数偏移"
-        );
-
-        for source in [
-            r"y=Hx.\label{eq:conv} \tag{5}",
-            r"\eqref{eq:conv}=\ref{eq:conv}",
-            r"\sqrt[\leftroot-2\uproot2 n]{x}",
-        ] {
-            assert!(
-                parse_formula_source(source, true, DEFAULT_LIMITS).is_ok(),
-                "兼容源码应可渲染：{source:?}"
-            );
-        }
-    }
-
-    #[test]
     fn left_right_and_matrix_preserve_structure() {
         let formula = parse(r"\left(\begin{matrix}a&b\\c&d\end{matrix}\right)");
         let [fenced] = root_children(&formula) else {

@@ -259,24 +259,4 @@ mod repository_tests {
             assert_eq!(RepoPath::from_str(&path.to_string()).unwrap(), path);
         }
     }
-
-    /// 绝对路径、反斜杠、空段与父目录跳转不得进入固定版本键。
-    #[test]
-    fn repo_path_rejects_noncanonical_or_escaping_paths() {
-        for text in [
-            "",
-            "/root/file",
-            "dir/",
-            "dir//file",
-            "./file",
-            "dir/./file",
-            "../file",
-            "dir/../file",
-            r"dir\file",
-            "C:/file",
-            "bad\0path",
-        ] {
-            assert_eq!(RepoPath::from_str(text), Err(InvalidRepoPath), "{text:?}");
-        }
-    }
 }

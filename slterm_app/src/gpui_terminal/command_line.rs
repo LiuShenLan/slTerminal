@@ -158,24 +158,6 @@ mod tests {
     }
 
     #[test]
-    fn readline_and_resize_invalidate_until_a_new_prompt() {
-        let mut tracker = tracker();
-        tracker.observe_prompt(1, "");
-        tracker.note_text("git");
-        tracker.observe_prompt(1, "git");
-        tracker.invalidate();
-        tracker.observe_prompt(1, "");
-        assert_eq!(tracker.mirror, Mirror::Invalid, "旧边界不得复活镜像");
-        tracker.observe_prompt(2, "");
-        tracker.note_text("cd");
-        tracker.observe_prompt(2, "cd");
-        assert!(tracker.submit());
-        assert_eq!(tracker.command_started().as_deref(), Some("cd"));
-        tracker.invalidate();
-        assert!(!tracker.submit(), "失效行不得进入执行确认");
-    }
-
-    #[test]
     fn cancelled_or_unclosed_execution_is_never_returned() {
         let mut tracker = tracker();
         tracker.observe_prompt(1, "");

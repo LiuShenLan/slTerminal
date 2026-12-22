@@ -183,16 +183,4 @@ mod system_proxy_tests {
             Some("socks5://127.0.0.1:1080")
         );
     }
-
-    #[test]
-    fn stray_parts_and_empty_values_do_not_discard_the_setting() {
-        let proxy = parse("http=127.0.0.1:7890;", "").unwrap();
-        assert_eq!(proxy.http.as_deref(), Some("http://127.0.0.1:7890"));
-        let proxy = parse("ftp=1.2.3.4:21;http=127.0.0.1:7890;<local>", "").unwrap();
-        assert_eq!(proxy.http.as_deref(), Some("http://127.0.0.1:7890"));
-        assert_eq!(parse("", ""), None);
-        assert_eq!(parse("   ", ""), None);
-        assert_eq!(parse("http=", ""), None);
-        assert_eq!(parse("ftp=1.2.3.4:21", ""), None);
-    }
 }

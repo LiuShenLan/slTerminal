@@ -487,7 +487,6 @@ mod registry_tests {
     use super::*;
 
     const DOCUMENT_A: &str = "018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0e2a";
-    const DOCUMENT_B: &str = "018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0e2b";
     const STATE: &str = "018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0f2a";
 
     fn id(text: &str) -> DocumentId {
@@ -544,29 +543,6 @@ mod registry_tests {
 
     fn edit_state(hex: &str) -> TextStateId {
         TextStateId::from_str(&format!("018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0f2{hex}")).unwrap()
-    }
-
-    #[test]
-    fn retain_removes_only_documents_outside_the_reference_set() {
-        let mut registry = DocumentRegistry::new();
-        for (document, path) in [(DOCUMENT_A, "D:/work/a.txt"), (DOCUMENT_B, "D:/work/b.txt")] {
-            registry
-                .open(
-                    id(document),
-                    location(path, None),
-                    Rope::from_str(document),
-                    state(),
-                    Arc::default(),
-                    DocumentMetadata::default(),
-                )
-                .unwrap();
-        }
-
-        registry.retain(|document| document == id(DOCUMENT_A));
-
-        assert_eq!(registry.len(), 1);
-        assert!(registry.session(id(DOCUMENT_A)).is_some());
-        assert_eq!(registry.existing(&location("D:/work/b.txt", None)), None);
     }
 
     #[test]

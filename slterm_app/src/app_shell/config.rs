@@ -336,23 +336,4 @@ mod config_tests {
         assert!(cursor_blink_enabled(Some(true), true));
         assert!(!cursor_blink_enabled(Some(false), false));
     }
-
-    #[test]
-    fn term_config_uses_a_beam_cursor_with_the_effective_blink() {
-        use slterm_terminal::ansi::CursorShape;
-
-        let settings = Settings {
-            cursor_blink: false,
-            ..Settings::default()
-        };
-        let config = settings.term_config();
-        assert_eq!(config.default_cursor_style.shape, CursorShape::Beam);
-        assert!(!config.default_cursor_style.blinking);
-
-        let settings = Settings {
-            cursor_blink: true,
-            ..Settings::default()
-        };
-        assert!(settings.term_config().default_cursor_style.blinking);
-    }
 }

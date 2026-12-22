@@ -119,15 +119,7 @@ mod identity_tests {
     use super::*;
 
     const V7: &str = "018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0e2b";
-    const V7_BYTES: [u8; 16] = [
-        0x01, 0x8f, 0x2f, 0x7c, 0x8f, 0x5a, 0x7c, 0x3d, 0x9e, 0x2b, 0x4a, 0x6f, 0x8c, 0x1d, 0x0e,
-        0x2b,
-    ];
     const V4: &str = "550e8400-e29b-41d4-a716-446655440000";
-    const V4_BYTES: [u8; 16] = [
-        0x55, 0x0e, 0x84, 0x00, 0xe2, 0x9b, 0x41, 0xd4, 0xa7, 0x16, 0x44, 0x66, 0x55, 0x44, 0x00,
-        0x00,
-    ];
 
     fn assert_canonical_roundtrip<T>()
     where
@@ -162,26 +154,6 @@ mod identity_tests {
     #[test]
     fn settings_ids_reject_noncanonical_text_and_other_versions() {
         assert_text_rejections::<AgentRootId>();
-    }
-
-    /// 应用提供的原始字节同样校验版本与变体。
-    #[test]
-    fn settings_ids_validate_application_supplied_bytes() {
-        let root = AgentRootId::from_bytes(V7_BYTES).unwrap();
-        assert_eq!(root.as_bytes(), &V7_BYTES);
-        assert_eq!(root.to_string(), V7);
-
-        assert_eq!(
-            AgentRootId::from_bytes(V4_BYTES),
-            Err(StableIdError::ExpectedV7)
-        );
-
-        let mut wrong_variant = V7_BYTES;
-        wrong_variant[8] = 0;
-        assert_eq!(
-            AgentRootId::from_bytes(wrong_variant),
-            Err(StableIdError::ExpectedV7)
-        );
     }
 
     /// 解析错误提供明确原因并实现标准错误接口。

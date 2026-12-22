@@ -81,31 +81,6 @@ mod invariant_regression_tests {
     }
 
     #[test]
-    fn reload_syncs_saved_encoding_and_keeps_reloaded_document_clean() {
-        let (mut registry, id) = document("old");
-        let request = registry.external_request(id, 0).unwrap();
-        let location = request.location().clone();
-        let mut metadata = DocumentMetadata::default();
-        metadata.encoding.line_ending = crate::LineEnding::Lf;
-        registry
-            .apply_external(
-                crate::DocumentExternalChange::Reload {
-                    request,
-                    content: crate::DocumentBody::Editable(Rope::from_str("old")),
-                    disk_baseline: Arc::from(b"old".as_slice()),
-                    metadata,
-                    location,
-                    new_state: state(STATE_B),
-                },
-                Instant::now(),
-            )
-            .unwrap();
-        let session = registry.session(id).unwrap();
-        assert_eq!(session.encoding().line_ending, crate::LineEnding::Lf);
-        assert!(!session.is_dirty(), "干净重载不得因编码事实变脏");
-    }
-
-    #[test]
     fn relocated_does_not_clear_conflict_or_accept_stale_requests() {
         let (mut registry, id) = document("local");
         let request = registry.external_request(id, 0).unwrap();

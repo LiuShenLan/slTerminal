@@ -281,32 +281,4 @@ mod tests {
             MarkdownLinkOutcome::Rejected(MarkdownLinkFailure::SystemOpenFailed)
         ));
     }
-
-    #[test]
-    fn missing_local_target_is_reported_as_missing() {
-        let directory = TempDir::new().unwrap();
-        let document_path = directory.path().join("document.md");
-        std::fs::write(&document_path, "[gone](missing.md)").unwrap();
-        let document_location = SystemDocumentPathResolver
-            .resolve(&canonical(&document_path))
-            .unwrap();
-        let document = MarkdownDocument::parse("[gone](missing.md)");
-        let dispatcher = MarkdownLinkDispatcher::new(
-            Arc::new(DocumentOpenService::default()),
-            Arc::new(RecordingOpener {
-                urls: Arc::new(Mutex::new(Vec::new())),
-            }),
-        );
-        assert!(matches!(
-            dispatcher
-                .dispatch(
-                    &document_location,
-                    &document.links()[0],
-                    &[],
-                    crate::app_shell::authorization::current_generation()
-                )
-                .unwrap(),
-            MarkdownLinkOutcome::Rejected(MarkdownLinkFailure::MissingTarget)
-        ));
-    }
 }

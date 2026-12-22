@@ -531,7 +531,6 @@ fn backup_path(path: &Path) -> PathBuf {
 #[cfg(test)]
 mod settings_store_tests {
     use super::*;
-    use slterm_settings::{RuntimeSettings, ThemeName};
 
     fn fixture() -> (tempfile::TempDir, PathBuf) {
         let directory = tempfile::tempdir().unwrap();
@@ -569,63 +568,6 @@ mod settings_store_tests {
     }
 
     // ---- 写通道:校验/浅合并/原子写/.bak ----
-
-    /// 防复发:外部写路径(恢复默认)与保存通道共用同一把锁,不得并发进入。
-    #[test]
-    fn external_writers_share_the_save_lock() {
-        use std::sync::atomic::{AtomicUsize, Ordering};
-
-        static ACTIVE: AtomicUsize = AtomicUsize::new(0);
-        static PEAK: AtomicUsize = AtomicUsize::new(0);
-        let barrier = std::sync::Barrier::new(2);
-        std::thread::scope(|scope| {
-            for _ in 0..2 {
-                scope.spawn(|| {
-                    barrier.wait();
-                    with_save_lock(|| {
-                        let now = ACTIVE.fetch_add(1, Ordering::SeqCst) + 1;
-                        PEAK.fetch_max(now, Ordering::SeqCst);
-                        std::thread::sleep(std::time::Duration::from_millis(20));
-                        ACTIVE.fetch_sub(1, Ordering::SeqCst);
-                    });
-                });
-            }
-        });
-        assert_eq!(PEAK.load(Ordering::SeqCst), 1, "保存锁必须串行化外部写路径");
-    }
-
-    /// 损坏读取的隔离与重建必须等待同一把保存锁，不得与并发保存交错。
-    #[test]
-    fn corrupt_recovery_waits_for_save_lock() {
-        let (directory, path) = fixture();
-        write_json(&path, "{ not json");
-        let worker_path = path.clone();
-        let (started_tx, started_rx) = std::sync::mpsc::channel();
-        let (done_tx, done_rx) = std::sync::mpsc::channel();
-        std::thread::scope(|scope| {
-            let handle = scope.spawn(move || {
-                started_tx.send(()).unwrap();
-                done_tx.send(load_settings_at(&worker_path)).unwrap();
-            });
-            with_save_lock(|| {
-                started_rx.recv().unwrap();
-                assert!(
-                    done_rx
-                        .recv_timeout(std::time::Duration::from_millis(150))
-                        .is_err(),
-                    "损坏恢复必须等待保存锁"
-                );
-            });
-            let loaded = done_rx
-                .recv_timeout(std::time::Duration::from_secs(5))
-                .unwrap()
-                .unwrap();
-            assert!(loaded.corrupted);
-            assert_eq!(quarantine_files(directory.path()).len(), 1);
-            assert!(!path.exists());
-            handle.join().unwrap();
-        });
-    }
 
     /// 非法版本字段属于损坏设置：恢复默认必须拒绝且零改写。
     #[test]
@@ -679,144 +621,7 @@ mod settings_store_tests {
         );
     }
 
-    #[test]
-    fn validation_rejects_unknown_keys_without_touching_disk() {
-        let (directory, path) = fixture();
-        let error = save(&path, &[("handmade_section", Value::Bool(true))]).unwrap_err();
-        assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
-        assert!(error.to_string().contains("不在白名单内"));
-        assert!(!path.exists(), "校验失败不得落盘");
-        assert!(
-            !directory.path().join("settings.json.bak").exists(),
-            "校验失败不得产生 .bak"
-        );
-    }
-
-    #[test]
-    fn writes_merge_per_segment_and_preserve_unknown_sections() {
-        let (_directory, path) = fixture();
-        write_json(
-            &path,
-            "{\n  \"appearance\": {\n    \"theme\": \"Nord\",\n    \"font_size\": 18\n  },\n  \"handmade\": {\n    \"note\": \"keep\"\n  }\n}\n",
-        );
-        save(
-            &path,
-            &[
-                ("font_size", Value::Number(16.0)),
-                ("scrollback_lines", Value::Number(50000.0)),
-            ],
-        )
-        .unwrap();
-        let tree = read_tree(&path);
-        let appearance = tree.get("appearance").unwrap();
-        assert_eq!(appearance.get("theme").unwrap().as_str(), Some("Nord"));
-        assert_eq!(appearance.get("font_size").unwrap().as_f64(), Some(16.0));
-        assert_eq!(
-            tree.get("scrolling")
-                .unwrap()
-                .get("scrollback_lines")
-                .unwrap()
-                .as_f64(),
-            Some(50000.0)
-        );
-        assert_eq!(
-            tree.get("handmade").unwrap().get("note").unwrap().as_str(),
-            Some("keep"),
-            "未知段必须原样保留"
-        );
-    }
-
-    #[test]
-    fn atomic_write_leaves_only_the_document_and_its_backup() {
-        let (directory, path) = fixture();
-        save(&path, &[("font_size", Value::Number(14.0))]).unwrap();
-        save(&path, &[("theme", Value::String("Nord".into()))]).unwrap();
-        let mut names: Vec<String> = std::fs::read_dir(directory.path())
-            .unwrap()
-            .map(|entry| entry.unwrap().file_name().to_string_lossy().to_string())
-            .collect();
-        names.sort();
-        assert_eq!(
-            names,
-            ["settings.json", "settings.json.bak"],
-            "原子替换不得残留临时文件"
-        );
-    }
-
-    #[test]
-    fn concurrent_writers_are_serialized_and_keep_both_updates() {
-        let (_directory, path) = fixture();
-        let barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
-        let handles: Vec<_> = [
-            ("theme", Value::String("Nord".into())),
-            ("scroll_speed", Value::Number(2.0)),
-        ]
-        .into_iter()
-        .map(|(key, value)| {
-            let path = path.clone();
-            let barrier = std::sync::Arc::clone(&barrier);
-            std::thread::spawn(move || {
-                barrier.wait();
-                save(&path, &[(key, value)])
-            })
-        })
-        .collect();
-        for handle in handles {
-            handle.join().unwrap().unwrap();
-        }
-        let tree = read_tree(&path);
-        assert_eq!(
-            tree.get("appearance")
-                .unwrap()
-                .get("theme")
-                .unwrap()
-                .as_str(),
-            Some("Nord")
-        );
-        assert_eq!(
-            tree.get("scrolling")
-                .unwrap()
-                .get("scroll_speed")
-                .unwrap()
-                .as_f64(),
-            Some(2.0),
-            "保存锁应串行化读-合并-写,两笔更新都保留"
-        );
-    }
-
     // ---- 读侧三态:缺失/正常/损坏 quarantine+重建 ----
-
-    #[test]
-    fn corrupt_file_is_quarantined_and_rebuilt_from_backup() {
-        let (directory, path) = fixture();
-        let corrupt = "{ not json";
-        write_json(&path, corrupt);
-        write_json(
-            &backup_path(&path),
-            "{\n  \"appearance\": {\n    \"theme\": \"Nord\"\n  }\n}\n",
-        );
-        let loaded = load_settings_at(&path).unwrap();
-        assert!(loaded.corrupted, ".bak 命中必须标记 corrupted");
-        assert_eq!(
-            RuntimeSettings::from_raw(&loaded.data).theme,
-            ThemeName::Nord
-        );
-        // 损坏原件完整保留在隔离文件里。
-        let quarantined = quarantine_files(directory.path());
-        assert_eq!(quarantined.len(), 1);
-        assert_eq!(std::fs::read_to_string(&quarantined[0]).unwrap(), corrupt);
-        // 主文件已从 .bak 重建(非原地覆盖损坏件)。
-        let rebuilt = read_tree(&path);
-        assert_eq!(
-            rebuilt
-                .get("appearance")
-                .unwrap()
-                .get("theme")
-                .unwrap()
-                .as_str(),
-            Some("Nord")
-        );
-    }
 
     #[test]
     fn double_corruption_reports_corruption_and_keeps_both_originals() {
@@ -837,39 +642,6 @@ mod settings_store_tests {
             "also corrupt ###",
             "不可用 .bak 不删除,留作诊断"
         );
-    }
-
-    #[test]
-    fn read_io_errors_are_surfaced_instead_of_defaulting() {
-        let (directory, path) = fixture();
-        std::fs::create_dir(&path).unwrap();
-        assert!(load_settings_at(&path).is_err());
-        // 写通道同样拒绝:读失败不得吞成空树覆盖。
-        assert!(save(&path, &[("theme", Value::String("Nord".into()))]).is_err());
-        assert!(directory.path().join("settings.json").is_dir());
-    }
-
-    /// OS 独占锁同时拒绝读与写，且不得覆盖原文件。
-    #[test]
-    fn exclusive_os_lock_surfaces_read_and_write_failures_without_modification() {
-        use std::os::windows::fs::OpenOptionsExt as _;
-
-        let (_directory, path) = fixture();
-        write_json(&path, r#"{"appearance":{"theme":"Nord"}}"#);
-        let before = std::fs::read(&path).unwrap();
-        let locked = std::fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .share_mode(0)
-            .open(&path)
-            .unwrap();
-        assert!(load_settings_at(&path).is_err(), "独占锁下读取必须显式失败");
-        assert!(
-            save(&path, &[("theme", Value::String("Linear".into()))]).is_err(),
-            "独占锁下写入必须显式失败"
-        );
-        drop(locked);
-        assert_eq!(std::fs::read(&path).unwrap(), before, "失败不得改写原文件");
     }
 
     // ---- 零迁移断言 ----

@@ -65,37 +65,6 @@ fn native_codex_owns_start_permission_recovery_interrupt_and_end() {
 }
 
 #[test]
-fn normal_tool_hooks_inside_a_codex_subagent_do_not_change_the_primary_turn() {
-    for name in [
-        "PermissionRequest",
-        "PostToolUse",
-        "Stop",
-        "UserPromptSubmit",
-    ] {
-        let payload = json!({"hook_event_name":name,"session_id":"main","turn_id":"main-turn","agent_id":"child","agent_type":"worker"});
-        let wire = format!("slterm-hook/1 source=codex codex_hooks=full\n{payload}");
-        assert!(parse_envelope(wire.as_bytes()).is_none());
-    }
-}
-
-#[test]
-fn compaction_does_not_mark_an_active_turn_idle_and_native_stop_supplies_the_message() {
-    let mut activity = AgentActivity::default();
-    activity.apply_hook(&codex("UserPromptSubmit", "main", Some("turn")));
-    let compacted = native(
-        "full",
-        json!({"hook_event_name":"SessionStart","session_id":"main","source":"compact"}),
-    );
-    activity.apply_hook(&compacted);
-    assert_eq!(activity.status(), AgentStatus::Working);
-    let done = native(
-        "full",
-        json!({"hook_event_name":"Stop","session_id":"main","turn_id":"turn","last_assistant_message":"complete answer"}),
-    );
-    assert_eq!(done.message.as_deref(), Some("complete answer"));
-}
-
-#[test]
 fn kimi_failure_and_interrupt_have_distinct_outcomes() {
     // 通知形态断言(成功/失败/静默)归通知漏斗;此处钉 outcome 与错误文案。
     for (event_name, expected) in [

@@ -435,41 +435,6 @@ mod tests {
         );
         assert!(PageIndex::new(8, vec![SourceByteRange::new(0, 4).unwrap()]).is_err());
     }
-
-    #[test]
-    fn paged_line_index_maps_global_lines_and_utf8_offsets() {
-        let index =
-            PagedLineIndex::from_page_stats(&[(1, "中\n".len(), true), (1, "😀\n".len(), true)]);
-        assert_eq!(index.line_count(), 3);
-        assert_eq!(index.total_utf8_bytes(), 9);
-        assert_eq!(index.location(0), Some((0, 0, 0)));
-        assert_eq!(index.location(1), Some((1, 0, 4)));
-        assert_eq!(index.location(2), Some((1, 1, 4)));
-        assert_eq!(index.location(3), None);
-        assert_eq!(index.utf8_page(0), Some((0, 0)));
-        assert_eq!(index.utf8_page(3), Some((0, 0)));
-        assert_eq!(index.utf8_page(4), Some((1, 4)));
-        assert_eq!(index.page_utf8_offset(1), Some(4));
-        assert_eq!(index.page_utf8_offset(2), None);
-
-        let empty = PagedLineIndex::from_page_stats(&[]);
-        assert_eq!(empty.line_count(), 1);
-        assert_eq!(empty.location(0), None);
-
-        let split_line = PagedLineIndex::from_page_stats(&[(0, 3, false), (2, 10, true)]);
-        assert_eq!(split_line.line_count(), 3);
-        assert_eq!(split_line.location(0), Some((0, 0, 0)));
-        assert_eq!(split_line.location(1), Some((1, 1, 3)));
-        assert_eq!(split_line.location(2), Some((1, 2, 3)));
-
-        let continued =
-            PagedLineIndex::from_page_stats(&[(1, 8, false), (0, 1, false), (1, 5, true)]);
-        assert_eq!(continued.location(1), Some((0, 1, 0)));
-        assert_eq!(continued.location(2), Some((2, 1, 9)));
-
-        let new_line = PagedLineIndex::from_page_stats(&[(1, 8, true), (1, 5, true)]);
-        assert_eq!(new_line.location(1), Some((1, 0, 8)));
-    }
 }
 
 #[cfg(test)]

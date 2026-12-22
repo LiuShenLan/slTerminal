@@ -139,12 +139,4 @@ impl DocumentTextView {
 }
 
 #[cfg(all(test, feature = "gpui-test-support"))]
-impl DocumentTextView {
-    pub(super) fn goto_message_for_test(&self) -> Option<String> {
-        self.goto.as_ref().and_then(|goto| goto.message.clone())
-    }
-
-    pub(super) fn goto_input_for_test(&self) -> Option<Entity<InputState>> {
-        self.goto.as_ref().map(|goto| goto.input.clone())
-    }
-}
+impl DocumentTextView {}

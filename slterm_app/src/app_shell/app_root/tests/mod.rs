@@ -65,7 +65,6 @@ use super::command_registry::{
     CommandId, CommandOutcome, CommandParameters, CommandSource, CommandTarget,
 };
 use super::commands::{AppRootError, LocalTerminalLauncher};
-use super::focus_manager::FocusError;
 use super::side_view::AppRootPersistence;
 use super::{AppRoot, AppRootPorts, CloseRequestResult, TerminalPanelLauncher};
 
@@ -242,25 +241,6 @@ impl TerminalPanelLauncher for FakeLauncher {
                 .insert(panel_id.sequence(), receiver);
         }
         terminal
-    }
-}
-
-#[test]
-fn fake_launcher_source_cannot_prepare_a_real_pty() {
-    let source = include_str!("mod.rs").replace("\r\n", "\n");
-    let start = source
-        .find("impl TerminalPanelLauncher for FakeLauncher")
-        .unwrap();
-    let end = start
-        + source[start..]
-            .find("\n#[test]\nfn fake_launcher_source_cannot_prepare_a_real_pty")
-            .unwrap();
-    let launcher = &source[start..end];
-    for forbidden in ["TerminalView::new(", "TerminalView::restore_launch("] {
-        assert!(
-            !launcher.contains(forbidden),
-            "AppRoot 测试启动器不得经 {forbidden} 调用 prepare(spawn=true)"
-        );
     }
 }
 

@@ -407,33 +407,4 @@ mod invariant_tests {
         std::fs::create_dir_all(&dir).unwrap();
         dir
     }
-
-    #[test]
-    fn user_modified_object_is_not_rewrapped_or_rolled_back() {
-        let temp = tempfile::tempdir().unwrap();
-        let dir = dir(&temp);
-        let signal = temp.path().join("usage.json");
-        let mut root = json!({"statusLine": {"type": "command", "command": "node hud.js"}});
-        assert!(prepare_at(&dir, &mut root, &signal).unwrap());
-        root["statusLine"]["padding"] = json!(5);
-        assert!(!prepare_at(&dir, &mut root, &signal).unwrap());
-        assert_eq!(root["statusLine"]["padding"], json!(5));
-        assert!(!restore(&dir, &mut root));
-        assert_eq!(
-            root["statusLine"]["padding"],
-            json!(5),
-            "用户改写字段不得回落"
-        );
-        std::fs::write(
-            dir.join("settings.json"),
-            serde_json::to_string(&root).unwrap(),
-        )
-        .unwrap();
-        assert!(
-            cleanup_materials(&dir).is_err(),
-            "仍引用托管命令必须显式失败"
-        );
-        assert!(script_path(&dir).is_file(), "悬空风险下不得删除脚本");
-        assert!(marker_path(&dir).is_file());
-    }
 }

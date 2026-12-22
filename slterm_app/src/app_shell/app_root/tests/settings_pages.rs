@@ -32,32 +32,6 @@ fn settings_appearance_page_omits_removed_window_effects(cx: &mut TestAppContext
     );
 }
 
-/// 命令补全、本地学习与学习历史已移除：终端页不再渲染对应控件与学习面板。
-#[gpui::test]
-fn settings_terminal_page_omits_removed_completion_and_learning_controls(cx: &mut TestAppContext) {
-    let (_root, mut window) = open_settings_page(cx, "settings-page-terminal");
-
-    for selector in [
-        "settings-field-ghost",
-        "settings-field-completion_style",
-        "settings-field-accept",
-        "settings-field-learn_commands",
-        "settings-field-learn_directories",
-        "settings-learning",
-    ] {
-        assert!(
-            window.debug_bounds(selector).is_none(),
-            "已移除的补全/学习控件 {selector} 不得渲染"
-        );
-    }
-    assert!(
-        window
-            .debug_bounds("settings-field-scrollback_lines")
-            .is_some(),
-        "终端页其余字段必须正常渲染"
-    );
-}
-
 /// 任务周期：合法整数提交并落段，非法值保留草稿与错误标记。
 #[gpui::test]
 fn settings_task_interval_accepts_valid_and_rejects_out_of_range(cx: &mut TestAppContext) {

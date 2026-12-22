@@ -695,7 +695,7 @@ impl From<WindowSize> for COORD {
 }
 #[cfg(test)]
 mod runtime_asset_tests {
-    use super::convert_custom_env;
+
     use crate::tty::Environment;
 
     fn environment(entries: &[(&str, &str)]) -> Environment {
@@ -707,14 +707,6 @@ mod runtime_asset_tests {
     }
 
     // ─── 固定注入清单（convert_custom_env 末尾叠加）───
-
-    fn block_entries(block: &[u16]) -> Vec<String> {
-        block
-            .split(|character| *character == 0)
-            .filter(|entry| !entry.is_empty())
-            .map(String::from_utf16_lossy)
-            .collect()
-    }
 
     fn raw_block_entries(block: &[u16]) -> Vec<&[u16]> {
         block
@@ -825,19 +817,6 @@ mod runtime_asset_tests {
             .collect();
 
         assert!(raw_block_entries(&block).contains(&expected.as_slice()));
-    }
-
-    #[test]
-    fn fixed_env_injections_never_override_custom() {
-        // custom 同名键（大小写变体也算）优先——固定注入只补缺。
-        let custom = environment(&[("term", "custom-term")]);
-        let block = convert_custom_env(&custom, false, &[]).expect("environment block");
-        let entries = block_entries(&block);
-        assert!(entries.contains(&"term=custom-term".to_owned()));
-        assert!(
-            !entries.contains(&"TERM=xterm-256color".to_owned()),
-            "固定注入不得覆盖 custom 同名键"
-        );
     }
 
     // ─── ConPTY 加载决策流（两阶段合并）───

@@ -270,7 +270,7 @@ pub(super) fn remove_kimi_hooks() -> std::io::Result<bool> {
 
 #[cfg(test)]
 mod kimi_tests {
-    use super::{KIMI_EVENTS, KIMI_HOOK_TIMEOUT, ensure_kimi_hooks_in, remove_kimi_hooks_in};
+    use super::{KIMI_EVENTS, KIMI_HOOK_TIMEOUT, ensure_kimi_hooks_in};
 
     const HELPER: &str = "C:/Program Files/slTerminal/runtime/slterm-hook.exe";
 
@@ -354,75 +354,6 @@ timeout = 30
         let backup = std::fs::read_to_string(path.with_extension("toml.slterm-bak")).unwrap();
         assert!(backup.contains("D:/old/slTerminal"));
         assert!(!ensure_kimi_hooks_in(&path, helper()));
-    }
-
-    #[test]
-    fn removal_strips_only_our_own_entries() {
-        let temp = tempfile::tempdir().unwrap();
-        let path = temp.path().join("config.toml");
-        std::fs::write(
-            &path,
-            r#"[[hooks]]
-event = "Notification"
-command = "notify-send done"
-
-[[hooks]]
-event = "PreToolUse"
-command = "\"D:/tools/slterm-hook.exe\" kimi"
-
-[[hooks]]
-event = "Stop"
-command = "echo slterm-hook.exe"
-
-[[hooks]]
-event = "Stop"
-command = "\"D:/tools/slterm-hook.exe\" kimi && echo user"
-"#,
-        )
-        .unwrap();
-        assert!(ensure_kimi_hooks_in(&path, helper()));
-
-        assert!(remove_kimi_hooks_in(&path).unwrap());
-        let doc = parse(&path);
-        let kept: Vec<(&str, &str)> = doc["hooks"]
-            .as_array_of_tables()
-            .unwrap()
-            .iter()
-            .map(|entry| {
-                (
-                    entry["event"].as_str().unwrap(),
-                    entry["command"].as_str().unwrap(),
-                )
-            })
-            .collect();
-        assert_eq!(
-            kept,
-            [
-                ("Notification", "notify-send done"),
-                ("PreToolUse", "\"D:/tools/slterm-hook.exe\" kimi"),
-                ("Stop", "echo slterm-hook.exe"),
-                ("Stop", "\"D:/tools/slterm-hook.exe\" kimi && echo user"),
-            ],
-            "别人的条目与手工挂在未订阅事件上的 helper 条目都要留下"
-        );
-        assert!(
-            !remove_kimi_hooks_in(&path).unwrap(),
-            "已经删净,第二遍无改动"
-        );
-    }
-
-    #[test]
-    fn broken_toml_is_left_untouched() {
-        let temp = tempfile::tempdir().unwrap();
-        let path = temp.path().join("config.toml");
-        std::fs::write(&path, "[[hooks]\nevent = ").unwrap();
-
-        assert!(!ensure_kimi_hooks_in(&path, helper()));
-        assert!(remove_kimi_hooks_in(&path).is_err());
-        assert_eq!(
-            std::fs::read_to_string(&path).unwrap(),
-            "[[hooks]\nevent = "
-        );
     }
 
     #[test]

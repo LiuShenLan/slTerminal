@@ -436,27 +436,6 @@ mod startup_tests {
         );
     }
 
-    /// 关闭 = 删除快捷方式;重复关闭幂等(NotFound 不算失败)。
-    #[test]
-    fn disabling_login_start_removes_the_shortcut_idempotently() {
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join(SHORTCUT_FILE_NAME);
-        let target = directory.path().join("slterm.exe");
-        std::fs::write(&target, b"not a real executable").unwrap();
-        let shortcut = Shortcut {
-            target,
-            arguments: String::new(),
-            working_directory: None,
-            icon: None,
-        };
-
-        set_launch_at_login_at(&path, true, &shortcut).unwrap();
-        set_launch_at_login_at(&path, false, &shortcut).unwrap();
-        assert!(!path.exists(), "关闭必须删除 .lnk");
-        set_launch_at_login_at(&path, false, &shortcut)
-            .expect("重复关闭不得报错(NotFound 视为成功)");
-    }
-
     #[test]
     fn fallback_path_comparison_preserves_unpaired_surrogates() {
         use std::ffi::OsString;

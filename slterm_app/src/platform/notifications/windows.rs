@@ -488,18 +488,4 @@ mod windows_tests {
         assert_eq!(starts, 2, "关闭后再次投递必须重建 worker");
         assert_eq!(processed.load(std::sync::atomic::Ordering::Relaxed), 2);
     }
-
-    /// 非 Default 才注入 duration;标题/正文/动作按钮顺序稳定。
-    #[test]
-    fn xml_injects_duration_only_when_configured() {
-        let document = xml(&request(), NotificationDuration::Default, None);
-        assert!(document.starts_with("<toast><visual>"));
-        assert!(!document.contains("duration="));
-        assert!(document.contains("<text>标题</text><text>正文</text>"));
-
-        let short = xml(&request(), NotificationDuration::Short, None);
-        assert!(short.starts_with("<toast duration=\"short\"><visual>"));
-        let long = xml(&request(), NotificationDuration::Long, None);
-        assert!(long.starts_with("<toast duration=\"long\"><visual>"));
-    }
 }

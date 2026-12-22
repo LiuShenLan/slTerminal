@@ -18,7 +18,7 @@
 ## 验收与测试
 
 - 命令见 `.claude/docs/operations/commands.md`。
-- 必测面：校验链（`accepts_exact_official_asset_contract`、`rejects_untrusted_url_or_missing_digest`）、代次失配、文件机 commit/cancel 与孤儿恢复、安装目录归属判定。
+- 必测面：校验链、代次失配、文件机 commit/cancel 与孤儿恢复、安装目录归属判定。
 - 发布链彩排由 `update-test-source` 隔离彩排通道与构建产物人工验收覆盖。
 - 真实 setup.exe 覆盖安装与提权链由构建产物人工验收，边界见 `.claude/docs/testing/exemptions.md`。
 

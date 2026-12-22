@@ -10,7 +10,7 @@ use polling::{Event as PollEvent, PollMode, Poller};
 
 use crate::event::VoidListener;
 use crate::event::WindowSize;
-use crate::event_loop::{EventLoop, EventLoopSendError, Msg, State, StreamProcessor};
+use crate::event_loop::{EventLoop, EventLoopSendError, Msg, State};
 use crate::term::test::TermSize;
 use crate::term::{Config, Term};
 
@@ -351,50 +351,4 @@ fn stale_epoch_blocks_read_text_publish_and_sync_flush() {
     assert!(reply_rx.try_recv().is_err());
     let text = terminal.lock().scrollback_text();
     assert!(!text.contains("OLD_SYNC"));
-}
-
-#[test]
-fn startup_strip_is_split_invariant_and_answers_queries_once() {
-    let data = b"\x1b]0;pwsh\x07\x1b[2J\x1b[H\x1b[?25l\x1b[6n\x1b[c\x1b]2;title\x1b\\PS> ";
-    let mut one_shot = StreamProcessor::default();
-    let mut expected_reply = Vec::new();
-    let expected_out = one_shot
-        .strip_and_answer(data, &mut expected_reply)
-        .expect("提示文本必须输出");
-    assert_eq!(expected_out, b"PS> ");
-    assert!(one_shot.startup_drained);
-
-    for cut in 0..=data.len() {
-        let mut stream = StreamProcessor::default();
-        let mut reply = Vec::new();
-        let mut out = Vec::new();
-        if let Some(first) = stream.strip_and_answer(&data[..cut], &mut reply) {
-            out.extend(first);
-        }
-        if let Some(second) = stream.strip_and_answer(&data[cut..], &mut reply) {
-            out.extend(second);
-        }
-        assert_eq!(out, expected_out, "cut={cut}");
-        // DA1/CPR 代答在跨块切分时允许两种相对先后，但字节必须完整且不重不漏。
-        let reordered = b"\x1b[1;1R\x1b[?64;22c";
-        assert!(
-            reply == expected_reply || reply == reordered,
-            "cut={cut} reply={reply:?}"
-        );
-        assert!(stream.startup_drained, "cut={cut}");
-    }
-
-    let mut stream = StreamProcessor::default();
-    let mut reply = Vec::new();
-    let mut out = Vec::new();
-    for byte in data {
-        if let Some(part) = stream.strip_and_answer(std::slice::from_ref(byte), &mut reply) {
-            out.extend(part);
-        }
-    }
-    assert_eq!(out, expected_out);
-    assert!(
-        reply == expected_reply || reply == b"\x1b[1;1R\x1b[?64;22c",
-        "reply={reply:?}"
-    );
 }

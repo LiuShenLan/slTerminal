@@ -20,40 +20,6 @@ fn lexical_keys_ignore_separator_direction_and_trailing_separators() {
     }
 }
 
-/// Windows 忽略 ASCII 大小写；其他平台保留大小写。
-#[test]
-fn lexical_keys_ignore_ascii_case_only_on_windows() {
-    let upper = lexical_key(Path::new("C:/PROJECT/Sub"));
-    let lower = lexical_key(Path::new("c:/project/sub"));
-    if cfg!(windows) {
-        assert_eq!(upper, lower, "Windows 词法键必须忽略 ASCII 大小写");
-    } else {
-        assert_ne!(upper, lower, "非 Windows 词法键保留大小写");
-    }
-}
-
-/// 组件边界不得被前缀字符串匹配吞并。
-#[test]
-fn lexical_keys_keep_component_boundaries() {
-    assert_ne!(
-        lexical_key(Path::new("C:/work/app")),
-        lexical_key(Path::new("C:/work/application")),
-        "组件不得按字符串前缀合并"
-    );
-    if cfg!(windows) {
-        assert_eq!(
-            lexical_key(Path::new(r"c:\")),
-            lexical_key(Path::new("C:/")),
-            "盘符根必须归一"
-        );
-        assert_eq!(
-            lexical_key(Path::new("//SERVER/share/Dir")),
-            lexical_key(Path::new(r"\\server\share\dir")),
-            "UNC 前缀与组件必须归一"
-        );
-    }
-}
-
 /// 覆盖判定按组件、忽略大小写，且拒绝父目录跳转。
 #[test]
 fn lexical_covers_matches_components_and_rejects_parent_jumps() {

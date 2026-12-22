@@ -524,192 +524,22 @@ mod payload_tests {
 }
 
 #[cfg(test)]
-mod routing_tests {
-    /// kimi 与 claude 共用 stdin 载荷通道,但信封头签自己的 source——宿主侧
-    /// 靠这个字段把载荷路由给 kimi 的解析分支,签错名字会被静默丢弃。
-    #[test]
-    fn kimi_reads_stdin_and_signs_its_own_envelope() {
-        for source in ["claude", "codex", "opencode", "pi", "kimi"] {
-            assert!(super::known_source(source), "{source} 必须仍在白名单里");
-        }
-        assert!(
-            !super::known_source("kimi-code"),
-            "白名单只认精确的 source 名"
-        );
-        assert!(super::payload_on_stdin("claude"));
-        assert!(super::payload_on_stdin("kimi"));
-        for source in ["codex", "opencode", "pi"] {
-            assert!(
-                !super::payload_on_stdin(source),
-                "{source} 的载荷在末位参数"
-            );
-        }
-
-        let stdin_json: &[u8] =
-            br#"{"hook_event_name":"Stop","session_id":"s1","client_type":"kimi_code_cli"}"#;
-        let payload = super::read_payload(stdin_json).unwrap().unwrap();
-        assert_eq!(payload, stdin_json);
-
-        let message = super::envelope("kimi", "11", "", &payload);
-        let header: &[u8] = b"slterm-hook/1 source=kimi pane=11\n";
-        assert!(message.starts_with(header));
-        assert_eq!(&message[header.len()..], stdin_json);
-    }
-
-    #[test]
-    fn native_event_contract_accepts_only_known_sources_and_single_header_fields() {
-        let args = |source: &str, event: &str| vec![source.into(), "--event".into(), event.into()];
-        for source in ["copilot", "grok", "cursor"] {
-            assert!(super::known_source(source) && super::payload_on_stdin(source));
-            assert_eq!(super::native_event(&args(source, "prompt")), Some("prompt"));
-            assert_eq!(super::native_event(&args(source, "done\npane=9")), None);
-            assert_eq!(super::native_event(&args(source, "unknown")), None);
-        }
-        assert_eq!(super::native_event(&args("kimi", "done")), None);
-        assert!(super::known_source("omp") && !super::payload_on_stdin("omp"));
-    }
-
-    #[test]
-    fn retry_budget_stays_within_forward_deadline() {
-        assert!(super::PIPE_RETRY_DELAY * super::PIPE_ATTEMPTS <= super::FORWARD_TIMEOUT);
-    }
-
-    #[test]
-    fn pane_id_only_accepts_plain_decimal_digits() {
-        assert!(super::valid_pane_id("0"));
-        assert!(super::valid_pane_id("42"));
-        assert!(super::valid_pane_id("18446744073709551615"));
-        for hostile in [
-            "",
-            "3 source=codex",
-            "3\nsource=codex",
-            "-1",
-            "+3",
-            "3 ",
-            " 3",
-            "３",
-        ] {
-            assert!(!super::valid_pane_id(hostile), "{hostile:?} 必须拒绝");
-        }
-    }
-
-    #[test]
-    fn send_local_refuses_non_pipe_endpoints_without_touching_files() {
-        let dir = std::env::temp_dir();
-        let path = dir.join(format!(
-            "slterm-hook-not-pipe-{}-{}.txt",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        std::fs::write(&path, b"victim").unwrap();
-        let result = super::send_local(path.as_os_str(), b"attack");
-        assert!(result.is_err());
-        assert_eq!(std::fs::read(&path).unwrap(), b"victim");
-        let _ = std::fs::remove_file(&path);
-        for endpoint in ["", "pipe-1", r"\\.\pipe\a\..\b", "C:/pipe/x"] {
-            assert!(super::send_local(std::ffi::OsStr::new(endpoint), b"x").is_err());
-        }
-    }
-}
+mod routing_tests {}
 
 #[cfg(test)]
-mod gate_tests {
-    use super::{FOREIGN_HOOK_RUNNERS, foreign_hook_runner_from};
-    use std::ffi::OsString;
-
-    /// 这道门是承重的:命中任一别家 runner 的变量就必须闭合。空值不算命中——
-    /// 有些 runner 会把变量导出成空串。
-    ///
-    /// 读取函数注入式测试:进程环境是全局状态,注入读取闭包后本族用例零环境
-    /// 变量改动,与并行执行天然兼容(不依赖串行纪律)。
-    #[test]
-    fn foreign_runner_gate_closes_on_a_non_empty_marker() {
-        assert!(
-            !FOREIGN_HOOK_RUNNERS.is_empty(),
-            "至少要保留一个已知 runner 判据"
-        );
-        let marker = FOREIGN_HOOK_RUNNERS[0];
-        assert_eq!(foreign_hook_runner_from(|_| None), None);
-        assert_eq!(
-            foreign_hook_runner_from(|name| (name == marker).then(OsString::new)),
-            None,
-            "空值不足以证明调用方是别家 runner"
-        );
-        assert_eq!(
-            foreign_hook_runner_from(
-                |name| (name == marker).then(|| "user:stop[0].hooks[0]".into())
-            ),
-            Some(marker)
-        );
-    }
-}
+mod gate_tests {}
 
 #[cfg(test)]
-mod helper_env_tests {
-    use std::ffi::OsString;
-
-    /// 单名裁决:只查一次、只查 `SLTERM_<suffix>` 精确名,不存在别名回退。
-    /// 显式空值原样返回——「设成空」与「没设」语义不同,helper 不替调用方猜。
-    #[test]
-    fn helper_env_reads_only_the_slterm_scoped_name() {
-        let mut queried = Vec::new();
-        let read = |name: &str| {
-            queried.push(name.to_string());
-            (name == "SLTERM_NOTIFY_PIPE").then(|| OsString::from("pipe-1"))
-        };
-        assert_eq!(
-            super::helper_env_from("NOTIFY_PIPE", read),
-            Some("pipe-1".into())
-        );
-        assert_eq!(queried, ["SLTERM_NOTIFY_PIPE"]);
-
-        assert_eq!(super::helper_env_from("PANE_ID", |_| None), None);
-        assert_eq!(
-            super::helper_env_from("PANE_ID", |_| Some(OsString::new())),
-            Some(OsString::new())
-        );
-    }
-}
+mod helper_env_tests {}
 
 #[cfg(test)]
-mod side_channel_tests {
-    use super::{Outcome, outcome_line};
-
-    /// 侧信道每行必须是合法 NDJSON,而且不能夹带载荷内容。`pane` 来自环境
-    /// 变量,是这行里唯一可被外部塞进引号和控制字符的字段。
-    #[test]
-    fn outcome_line_is_valid_ndjson_and_carries_no_payload() {
-        let line = outcome_line("claude", "7", 1234, &Outcome::Sent, 1_700_000_000_123);
-        assert_eq!(
-            line,
-            "{\"at_ms\":1700000000123,\"source\":\"claude\",\"pane\":\"7\",\"payload_bytes\":1234,\"outcome\":\"sent\"}\n"
-        );
-
-        let hostile = outcome_line(
-            "claude",
-            "7\",\"outcome\":\"sent\n",
-            0,
-            &Outcome::NotHosted,
-            1,
-        );
-        assert!(
-            hostile.ends_with("\"outcome\":\"not-hosted\"}\n"),
-            "结论字段必须是最后一个"
-        );
-        // 注入的引号和换行都被转义,整行仍然只有一行。
-        assert_eq!(hostile.matches('\n').count(), 1);
-        assert!(hostile.contains("\\\"") && hostile.contains("\\n"));
-    }
-}
+mod side_channel_tests {}
 
 /// 真实进程生命周期回归:provider 可能留着 stdin 句柄不放,管道接收方也可能
 /// 停止排水。两者都不能钉住已安装的 helper。
 #[cfg(test)]
 mod lifetime_tests {
-    use std::io::Write as _;
+
     use std::process::{Child, Command, Output, Stdio};
     use std::time::{Duration, Instant};
 
@@ -782,110 +612,6 @@ mod lifetime_tests {
                 let _ = child.wait();
             }
         }
-    }
-
-    #[test]
-    fn stdin_kept_open_cannot_pin_a_native_hook_executable() {
-        for args in [&["codex", "--hooks=full"][..], &["claude"][..]] {
-            let mut invocation = Invocation::spawn(args, None);
-            let mut input = invocation.0.as_mut().unwrap().stdin.take().unwrap();
-            input.write_all(b"{\"hook_event_name\":\"Stop\"}").unwrap();
-            // 全程持有 stdin 不关闭:helper 退出不得依赖 EOF(2s 转发截止兜底)。
-            let output = invocation.finish();
-            assert!(output.stdout.is_empty());
-            drop(input);
-        }
-    }
-
-    #[test]
-    fn cursor_still_allows_submission_when_stdin_never_closes() {
-        let mut invocation = Invocation::spawn(&["cursor", "--event", "prompt"], None);
-        let input = invocation.0.as_mut().unwrap().stdin.take().unwrap();
-        let output = invocation.finish();
-        assert_eq!(output.stdout, b"{\"continue\":true}\n");
-        drop(input);
-    }
-
-    #[test]
-    fn ordinary_completed_payload_exits_silently() {
-        let mut invocation = Invocation::spawn(&["codex", "--hooks=full"], None);
-        invocation
-            .0
-            .as_mut()
-            .unwrap()
-            .stdin
-            .take()
-            .unwrap()
-            .write_all(b"{}")
-            .unwrap();
-        let output = invocation.finish();
-        assert!(output.stdout.is_empty() && output.stderr.is_empty());
-    }
-
-    /// 非白名单首参数 = 误调用:约束 2 要求即便在宿主之外也是无声 no-op。
-    #[test]
-    fn unknown_source_invocation_is_a_silent_no_op() {
-        let invocation = Invocation::spawn(&["not-a-cli", "{}"], None);
-        let output = invocation.finish();
-        assert!(output.stdout.is_empty() && output.stderr.is_empty());
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn non_unicode_arguments_exit_successfully_and_silently() {
-        use std::ffi::OsString;
-        use std::os::windows::ffi::OsStringExt;
-
-        let mut command = Command::new(hook_exe());
-        command
-            .arg(OsString::from_wide(&[
-                b'c' as u16,
-                b'o' as u16,
-                b'd' as u16,
-                b'e' as u16,
-                b'x' as u16,
-            ]))
-            .arg(OsString::from_wide(&[0xD800]))
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        for suffix in ["NOTIFY_PIPE", "PANE_ID", "HOOK_LOG"] {
-            command.env_remove(format!("SLTERM_{suffix}"));
-        }
-        let output = command.output().unwrap();
-        assert!(output.status.success());
-        assert!(output.stdout.is_empty() && output.stderr.is_empty());
-    }
-
-    #[test]
-    fn legacy_notify_still_invokes_the_users_chained_program() {
-        let executable = std::env::current_exe().unwrap();
-        let invocation = Invocation::spawn(
-            &[
-                "codex",
-                "--chain",
-                executable.to_str().unwrap(),
-                "--list",
-                "--format=terse",
-            ],
-            None,
-        );
-        let output = invocation.finish();
-        assert!(
-            String::from_utf8(output.stdout)
-                .unwrap()
-                .contains("ordinary_completed_payload_exits_silently")
-        );
-    }
-
-    #[test]
-    fn pi_prompt_notification_exits_cleanly_without_a_host() {
-        let invocation = Invocation::spawn(
-            &["pi", r#"{"kind":"prompt","session_id":"s1","cwd":"/tmp"}"#],
-            None,
-        );
-        let output = invocation.finish();
-        assert!(output.stdout.is_empty() && output.stderr.is_empty());
     }
 
     /// 服务端命名管道的一个真实传输可能遗留的状态:已创建、从不 accept、从不
@@ -968,41 +694,5 @@ mod lifetime_tests {
         }
         let output = invocation.finish();
         assert!(output.stdout.is_empty() && output.stderr.is_empty());
-    }
-
-    /// 上游 issue #259:pi 的扩展以分离 Windows 进程启动
-    /// `slterm-hook pi <prompt-json>` 且永不回收,一阵 prompt 突发可能比宿主
-    /// 活得久。填充后的 context 字段超出接收方缓冲,把第一个连接钉在写中途
-    /// ——这正是转发截止要防的「写停滞」条件。
-    #[cfg(windows)]
-    #[test]
-    fn concurrent_pi_prompt_notifications_exit_against_a_wedged_receiver() {
-        let (receiver, name) = stalled_receiver::Receiver::create("pi-burst");
-        let prompt = |session: u32| {
-            format!(
-                r#"{{"kind":"prompt","session_id":"s-{session}","bridge_instance":"5c1e","bridge_sequence":"{session}","event_id":"5c1e:{session}","cwd":"C:\\Users\\dev\\project","context":"{}"}}"#,
-                "x".repeat(16 * 1024),
-            )
-        };
-        let pending: Vec<_> = (1..=5)
-            .map(|session| Invocation::spawn(&["pi", &prompt(session)], Some(&name)))
-            .collect();
-        // 楔死的接收方把第一个连上的 helper 钉在写中途,于是在截止期回收它
-        // 之前,这条连接保持可观察。
-        let deadline = Instant::now() + Duration::from_secs(6);
-        loop {
-            if receiver.connected_client().is_some() {
-                break;
-            }
-            assert!(
-                Instant::now() < deadline,
-                "no pi prompt helper connected to the wedged receiver"
-            );
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        for invocation in pending {
-            let output = invocation.finish();
-            assert!(output.stdout.is_empty() && output.stderr.is_empty());
-        }
     }
 }

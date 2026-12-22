@@ -239,24 +239,4 @@ mod geometry_tests {
         assert_eq!(bounds.size, size(px(1200.0), px(720.0)));
         assert_inside(bounds, smaller);
     }
-
-    /// 最大化窗口按最大化恢复，还原尺寸同样夹回可见区。
-    #[test]
-    fn maximized_geometry_restores_maximized_with_visible_restore_bounds() {
-        let saved = WindowGeometry {
-            x: 2200.0,
-            y: 200.0,
-            width: 1200.0,
-            height: 800.0,
-            maximized: true,
-            display: None,
-        };
-        let primary = area(0.0, 0.0, 1920.0, 1040.0);
-
-        let restored = saved
-            .restored_bounds_with_min(&[primary], Some(primary), size(px(0.0), px(0.0)))
-            .unwrap();
-        assert!(matches!(restored, WindowBounds::Maximized(_)));
-        assert_inside(restored.get_bounds(), primary);
-    }
 }

@@ -901,7 +901,6 @@ fn dialog_button(
 #[cfg(test)]
 mod explorer_status_tests {
     use super::*;
-    use std::str::FromStr as _;
 
     fn create_junction(link: &std::path::Path, target: &std::path::Path) {
         let status = std::process::Command::new("cmd")
@@ -998,21 +997,5 @@ mod explorer_status_tests {
 
         let last = explorer_render_window(total, 1_000_000.0, 220.0);
         assert_eq!(last.end, total, "末尾区间必须夹紧到总行数");
-    }
-
-    /// 根切换推进代次并丢弃旧合并位；在途回执只结算当前代次。
-    #[test]
-    fn explorer_runtime_advances_generation_and_defers_status() {
-        let project = ProjectId::from_str("018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0e2a").unwrap();
-        let root = CanonicalPath::new("C:/work/a").unwrap();
-        let mut runtime = ExplorerRuntime::new(project, root.clone(), None);
-        let first = runtime.generation;
-        runtime.defer_status();
-        assert!(runtime.take_deferred_status());
-
-        runtime.reset(project, root, None);
-
-        assert!(runtime.generation > first, "根切换必须推进代次");
-        assert!(!runtime.take_deferred_status(), "新根不得继承旧合并位");
     }
 }

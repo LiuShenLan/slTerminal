@@ -317,10 +317,6 @@ pub(super) fn open_agent_history(
     })
 }
 
-pub(super) fn terminal_selector(id: &str) -> &'static str {
-    Box::leak(format!("app-root-terminal-{id}").into_boxed_str())
-}
-
 pub(super) fn temp_project_dir(temp: &tempfile::TempDir, name: &str) -> std::path::PathBuf {
     let path = temp.path().join(name);
     std::fs::create_dir_all(&path).unwrap();

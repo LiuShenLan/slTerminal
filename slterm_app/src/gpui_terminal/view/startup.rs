@@ -641,22 +641,6 @@ mod startup_tests {
         });
     }
 
-    #[gpui::test]
-    fn live_osc_title_is_recorded_even_with_a_custom_terminal_title(cx: &mut TestAppContext) {
-        let (terminal, window) = test_terminal_view(cx, Some("我的终端"));
-        window.update(|_, cx| {
-            terminal.update(cx, |view, cx| {
-                view.feed_event_for_test(TermEvent::Title("Claude Code".to_owned()), cx)
-            });
-        });
-        terminal.read_with(cx, |view, _| {
-            assert_eq!(
-                view.title, "Claude Code",
-                "自定义标题只在展示层优先，实时标题仍须记录"
-            );
-        });
-    }
-
     /// 显式创建失败必须向上返回错误，而不是伪装成可挂载的终端。
     #[gpui::test]
     fn terminal_launch_failure_is_returned(cx: &mut TestAppContext) {

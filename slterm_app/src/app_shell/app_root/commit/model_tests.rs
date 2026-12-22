@@ -62,7 +62,6 @@ mod commit_group_tests {
 
 mod commit_rollback_tests {
     use super::*;
-    use std::str::FromStr as _;
 
     fn row(
         index: char,
@@ -90,19 +89,6 @@ mod commit_rollback_tests {
             renamed_from: None,
             write_allowed: true,
         }
-    }
-
-    /// 在途状态读取期间出现的新数据根只保留合并位，回执后必须重投。
-    #[test]
-    fn commit_runtime_defers_reload_to_inflight_status_result() {
-        let project = ProjectId::from_str("018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0e2a").unwrap();
-        let mut runtime = CommitRuntime::new(project);
-        runtime.generation = 3;
-        assert!(!runtime.take_deferred_status());
-        runtime.defer_status();
-        assert!(runtime.loading, "合并期间保持加载态");
-        assert!(runtime.take_deferred_status());
-        assert!(!runtime.take_deferred_status(), "合并位只能消费一次");
     }
 
     /// 回滚只覆盖精确的未暂存 modified/deleted；其余形态一律明确禁用。

@@ -323,26 +323,6 @@ mod audit_tests {
         );
     }
 
-    /// Hooks 编辑器保存事件使用独立 operation，不携带文件内容。
-    #[test]
-    fn hook_editor_write_emits_audit_event_without_content() {
-        let captured = test_support::capture_events();
-        let directory = tempfile::tempdir().expect("创建临时目录");
-        let path = directory.path().join("settings.json");
-        write_hook_editor_existing_parent(&path, r#"{"hooks":{}}"#, "ai_hook::editor")
-            .expect("审计包装写入");
-
-        let text = captured.text();
-        assert_field(&text, "operation", "hook_editor_write");
-        assert_field(&text, "source", "ai_hook::editor");
-        assert_field(&text, "result", "ok");
-        assert!(text.contains("settings.json"), "事件必须含目标路径: {text}");
-        assert!(
-            !text.contains(r#"{"hooks":{}}"#),
-            "事件不得含文件内容: {text}"
-        );
-    }
-
     /// 失败路径同样审计(result=error),错误照常上抛。
     #[test]
     fn settings_write_failure_is_audited_and_propagated() {

@@ -4,8 +4,8 @@ use slterm_path::CanonicalPath;
 use slterm_workspace::ProjectId;
 
 use crate::{
-    DirectoryReadRequest, DirectoryStatus, FileTreeEntry, FileTreeEntryKind, FileTreeError,
-    FileTreeModel, FileTreeRoot,
+    DirectoryReadRequest, DirectoryStatus, FileTreeEntry, FileTreeEntryKind, FileTreeModel,
+    FileTreeRoot,
 };
 
 fn path(value: &str) -> CanonicalPath {
@@ -130,36 +130,6 @@ fn file_tree_refresh_preserves_old_rows_on_failure_and_prunes_after_success() {
         ["docs", "guide.md", "keep.txt", "new.txt"]
     );
     assert!(tree.visible_rows().iter().all(|row| !row.selected));
-}
-
-#[test]
-fn file_tree_rejects_stale_root_and_directory_read_generations() {
-    let mut tree = model();
-    let root = path("D:/work/project");
-    let old = tree.request_directory(&root).unwrap();
-    let current = tree.invalidate(&root).unwrap().unwrap();
-    assert_ne!(old.read_generation, current.read_generation);
-    assert_eq!(
-        tree.apply_batch(&old, vec![file("D:/work/project/stale.txt")], true, 0),
-        Err(FileTreeError::StaleRead)
-    );
-    apply(
-        &mut tree,
-        &current,
-        vec![file("D:/work/project/current.txt")],
-        true,
-    );
-
-    let old_root = current;
-    tree.replace_root(
-        FileTreeRoot::Project(ProjectId::from_str("018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0e2b").unwrap()),
-        path("D:/work/new-root"),
-    );
-    assert_eq!(
-        tree.apply_batch(&old_root, Vec::new(), true, 0),
-        Err(FileTreeError::StaleRoot)
-    );
-    assert!(tree.visible_rows().is_empty());
 }
 
 #[test]

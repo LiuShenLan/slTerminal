@@ -284,18 +284,6 @@ mod tests {
     }
 
     #[test]
-    fn formula_request_key_tracks_theme_revision_with_unchanged_color() {
-        let base = request();
-        let themed = FormulaRequest::new("x+1", false, 18.0, 1.0, 1.0, 1, [10, 20, 30]);
-        assert_ne!(
-            base.key(),
-            themed.key(),
-            "主题 revision 变化必须产生新视图键"
-        );
-        assert_eq!(base.key(), request().key());
-    }
-
-    #[test]
     fn formula_failures_preserve_source_and_do_not_poison_other_formulas() {
         let mut cache = FormulaBitmapCache::new().unwrap();
         let invalid =

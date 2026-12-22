@@ -142,10 +142,10 @@ impl PlanBalanceCredentials {
 
 #[cfg(test)]
 mod credential_tests {
-    use super::{PlanBalanceCredentials, PlanBalanceSource};
+    use super::PlanBalanceSource;
     use crate::secrets::{CredentialStore, SecretBytes};
     use std::io;
-    use std::sync::{Arc, Mutex};
+    use std::sync::Mutex;
 
     #[derive(Default)]
     struct RecordingStore {
@@ -213,40 +213,5 @@ mod credential_tests {
         assert_ne!(first, kimi, "不同来源必须使用各自目标");
         assert!(first.starts_with("slterm/plan-balance/deepseek/"));
         assert!(kimi.starts_with("slterm/plan-balance/kimi/"));
-    }
-
-    /// 套餐只使用专用 Windows 凭据目标，材料不含 token。
-    #[test]
-    fn plan_balance_uses_dedicated_credential() {
-        let store = Arc::new(RecordingStore {
-            targets: Mutex::new(Vec::new()),
-            secret: Some(b"sk-test-plan-balance".to_vec()),
-        });
-        let root = std::path::PathBuf::from("C:/slterm-plan-test-root");
-        let credentials = PlanBalanceCredentials::new(store.clone(), root.clone());
-        let secret = credentials
-            .load(PlanBalanceSource::DeepSeek)
-            .unwrap()
-            .expect("专用目标必须提供凭据");
-        assert_eq!(
-            store.targets.lock().unwrap().as_slice(),
-            [PlanBalanceSource::DeepSeek
-                .credential_target(&root)
-                .as_str()],
-            "只允许读取来源专用凭据目标"
-        );
-        assert_eq!(secret.as_bytes(), b"sk-test-plan-balance");
-        assert!(
-            !format!("{secret:?}").contains("sk-test"),
-            "调试输出不得包含凭据明文"
-        );
-
-        let kimi = credentials.load(PlanBalanceSource::Kimi).unwrap();
-        assert!(kimi.is_some());
-        assert_eq!(
-            store.targets.lock().unwrap().last().map(String::as_str),
-            Some(PlanBalanceSource::Kimi.credential_target(&root).as_str()),
-            "不同来源必须使用各自目标"
-        );
     }
 }

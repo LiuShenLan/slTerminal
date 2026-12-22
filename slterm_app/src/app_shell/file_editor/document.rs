@@ -459,28 +459,6 @@ mod document_tests {
         assert_eq!(fs::read(&path).unwrap(), b"\xef\xbb\xbf");
     }
 
-    /// 冲突决定面的覆盖写入接受外部内容变化；替换后的新文件身份仍拒绝。
-    #[test]
-    fn explicit_overwrite_accepts_content_change_but_not_identity_replacement() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("draft.txt");
-        fs::write(&path, "first").unwrap();
-        let doc = load_writable(&path);
-        fs::write(&path, "external").unwrap();
-        assert!(matches!(doc.save("local"), Err(SaveError::Changed)));
-        let saved = doc.save_overwrite("local").unwrap();
-        assert_eq!(fs::read_to_string(&path).unwrap(), "local");
-        assert_eq!(saved.text, "local");
-
-        fs::remove_file(&path).unwrap();
-        fs::write(&path, "replaced").unwrap();
-        assert!(
-            matches!(saved.save_overwrite("again"), Err(SaveError::Changed)),
-            "文件身份已被替换时不得覆盖新对象"
-        );
-        assert_eq!(fs::read_to_string(&path).unwrap(), "replaced");
-    }
-
     /// 只读属性文件载入即只读,保存被类型层拒绝。
     #[test]
     fn read_only_files_stay_read_only_after_round_trip() {

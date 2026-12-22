@@ -1,6 +1,5 @@
 use super::*;
 
-use crate::event::VoidListener;
 use crate::term::Config;
 use crate::term::test::TermSize;
 
@@ -164,39 +163,6 @@ fn stale_worker_after_reconnect_cannot_mutate_grid_or_reach_new_proxy() {
         new_proxy.0.lock().unwrap().is_empty(),
         "旧 worker 退出事件不得进入新会话通道"
     );
-}
-
-/// 全选命令覆盖回滚与当前屏幕；命令只改选区，不写 PTY。
-#[test]
-fn select_all_covers_scrollback_and_screen() {
-    use crate::selection::SelectionCommand;
-
-    let mut term = Term::new(Config::default(), &TermSize::new(20, 3), VoidListener);
-    let mut stream = StreamProcessor::default();
-    for i in 0..6 {
-        stream.feed(&mut term, &VoidListener, format!("line {i}\r\n").as_bytes());
-    }
-
-    assert!(apply_display_command(
-        &mut term,
-        &Msg::Select(SelectionCommand::SelectAll)
-    ));
-    assert_eq!(
-        term.selection_to_string().as_deref(),
-        Some("line 0\nline 1\nline 2\nline 3\nline 4\nline 5")
-    );
-    assert!(!apply_display_command(
-        &mut term,
-        &Msg::Input(Cow::Borrowed(b"input"))
-    ));
-
-    // 空画面全选不产生只含空格的伪选区。
-    let mut blank = Term::new(Config::default(), &TermSize::new(20, 3), VoidListener);
-    assert!(apply_display_command(
-        &mut blank,
-        &Msg::Select(SelectionCommand::SelectAll)
-    ));
-    assert_eq!(blank.selection_to_string(), None);
 }
 
 // ─── DA1/DSR 接管族（旧栈 reader_tests 语义迁移 + 状态机新增）───

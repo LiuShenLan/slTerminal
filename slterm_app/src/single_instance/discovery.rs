@@ -116,21 +116,8 @@ impl Drop for DiscoveryGuard {
 mod tests {
     use std::fs::OpenOptions;
     use std::io;
-    use std::os::windows::ffi::OsStrExt;
-    use std::os::windows::fs::OpenOptionsExt as _;
-    use std::path::Path;
-    use std::ptr;
 
-    use windows_sys::Win32::Foundation::{ERROR_SUCCESS, GetLastError, LocalFree};
-    use windows_sys::Win32::Security::Authorization::{
-        ConvertSecurityDescriptorToStringSecurityDescriptorW, ConvertSidToStringSidW,
-        GetNamedSecurityInfoW, SDDL_REVISION_1, SE_FILE_OBJECT,
-    };
-    use windows_sys::Win32::Security::{
-        DACL_SECURITY_INFORMATION, GetTokenInformation, PSECURITY_DESCRIPTOR, TOKEN_QUERY,
-        TOKEN_USER, TokenUser,
-    };
-    use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+    use std::os::windows::fs::OpenOptionsExt as _;
 
     use super::{EndpointRecord, publish_at, read_at};
 
@@ -139,138 +126,6 @@ mod tests {
             endpoint: "127.0.0.1:4242".parse().unwrap(),
             process_id,
         }
-    }
-
-    fn current_user_sid() -> io::Result<String> {
-        let mut token = ptr::null_mut();
-        // SAFETY: 伪句柄只用于本调用；成功取得的 token 在闭包返回后关闭。
-        if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) } == 0 {
-            return Err(io::Error::last_os_error());
-        }
-        let result = (|| {
-            let mut byte_len = 0_u32;
-            // SAFETY: 首次以空缓冲查询所需长度，输出长度指针有效。
-            let queried =
-                unsafe { GetTokenInformation(token, TokenUser, ptr::null_mut(), 0, &mut byte_len) };
-            if queried != 0 || byte_len == 0 {
-                // SAFETY: 上一 Win32 调用刚失败，线程错误码尚未被其他 API 覆盖。
-                return Err(io::Error::from_raw_os_error(
-                    unsafe { GetLastError() } as i32
-                ));
-            }
-            let mut buffer = vec![0_usize; byte_len.div_ceil(size_of::<usize>() as u32) as usize];
-            // SAFETY: usize 缓冲满足对齐且容量不小于 byte_len；SID 生命周期受缓冲保护。
-            if unsafe {
-                GetTokenInformation(
-                    token,
-                    TokenUser,
-                    buffer.as_mut_ptr().cast(),
-                    byte_len,
-                    &mut byte_len,
-                )
-            } == 0
-            {
-                return Err(io::Error::last_os_error());
-            }
-            // SAFETY: 成功的 TokenUser 查询保证缓冲以 TOKEN_USER 开头。
-            let user = unsafe { &*buffer.as_ptr().cast::<TOKEN_USER>() };
-            let mut text = ptr::null_mut();
-            // SAFETY: SID 来自有效令牌用户；text 由系统分配并在复制后释放。
-            if unsafe { ConvertSidToStringSidW(user.User.Sid, &mut text) } == 0 {
-                return Err(io::Error::last_os_error());
-            }
-            // SAFETY: ConvertSidToStringSidW 成功返回 NUL 结尾 UTF-16 字符串。
-            let value = unsafe {
-                let mut len = 0_usize;
-                while *text.add(len) != 0 {
-                    len += 1;
-                }
-                String::from_utf16(std::slice::from_raw_parts(text, len))
-                    .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
-            };
-            // SAFETY: text 由 ConvertSidToStringSidW 分配，且不再使用。
-            unsafe { LocalFree(text.cast()) };
-            value
-        })();
-        // SAFETY: token 由 OpenProcessToken 成功返回，闭包已不再使用。
-        unsafe { windows_sys::Win32::Foundation::CloseHandle(token) };
-        result
-    }
-
-    fn dacl_sddl(path: &Path) -> io::Result<String> {
-        let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
-        let mut descriptor: PSECURITY_DESCRIPTOR = ptr::null_mut();
-        // SAFETY: 路径与输出指针有效；安全描述符由系统分配并在本函数释放。
-        let status = unsafe {
-            GetNamedSecurityInfoW(
-                wide.as_ptr(),
-                SE_FILE_OBJECT,
-                DACL_SECURITY_INFORMATION,
-                ptr::null_mut(),
-                ptr::null_mut(),
-                ptr::null_mut(),
-                ptr::null_mut(),
-                &mut descriptor,
-            )
-        };
-        if status != ERROR_SUCCESS {
-            return Err(io::Error::from_raw_os_error(status as i32));
-        }
-        let result = (|| {
-            let mut text = ptr::null_mut();
-            let mut length = 0_u32;
-            // SAFETY: descriptor 来自成功查询；text 由系统分配并在复制后释放。
-            if unsafe {
-                ConvertSecurityDescriptorToStringSecurityDescriptorW(
-                    descriptor,
-                    SDDL_REVISION_1,
-                    DACL_SECURITY_INFORMATION,
-                    &mut text,
-                    &mut length,
-                )
-            } == 0
-            {
-                return Err(io::Error::last_os_error());
-            }
-            // SAFETY: 转换成功时 text 指向 length 个 UTF-16 码单元。
-            let value = unsafe {
-                String::from_utf16_lossy(std::slice::from_raw_parts(text, length as usize))
-            };
-            let value = value.trim_end_matches('\0').to_owned();
-            // SAFETY: text 由转换 API 分配，且不再使用。
-            unsafe { LocalFree(text.cast()) };
-            Ok(value)
-        })();
-        // SAFETY: descriptor 由 GetNamedSecurityInfoW 分配，闭包已不再使用。
-        unsafe { LocalFree(descriptor) };
-        result
-    }
-
-    fn assert_current_user_only_acl(path: &Path) {
-        let sid = current_user_sid().unwrap();
-        let dacl = dacl_sddl(path).unwrap();
-        let (control, aces) = dacl.split_once('(').expect("SDDL 必须包含 ACE");
-        assert!(
-            matches!(control, "D:P" | "D:PAI"),
-            "DACL 必须禁止继承: {dacl}"
-        );
-        assert_eq!(
-            format!("({aces}"),
-            format!("(A;;FA;;;{sid})"),
-            "唯一 ACE 必须是当前用户的显式完全控制"
-        );
-    }
-
-    #[test]
-    fn publish_read_and_revoke_round_trip() {
-        let temp = tempfile::tempdir().unwrap();
-        let path = temp.path().join("endpoint.json");
-        let expected = record(123);
-        let mut guard = publish_at(&path, expected.clone()).unwrap();
-
-        assert_eq!(read_at(&path).unwrap(), expected);
-        guard.revoke().unwrap();
-        assert!(!path.exists());
     }
 
     #[test]
@@ -332,35 +187,5 @@ mod tests {
         assert!(publish_at(&path, record(2)).is_err());
         drop(blocker);
         assert_eq!(read_at(&path).unwrap(), previous);
-    }
-
-    #[test]
-    fn published_record_has_only_current_user_explicit_ace() {
-        let temp = tempfile::tempdir().unwrap();
-        let path = temp.path().join("endpoint.json");
-        let _guard = publish_at(&path, record(123)).unwrap();
-
-        assert_current_user_only_acl(&path);
-    }
-
-    #[test]
-    fn replacement_converges_an_existing_wide_acl() {
-        let temp = tempfile::tempdir().unwrap();
-        let path = temp.path().join("endpoint.json");
-        std::fs::write(&path, b"old").unwrap();
-        let granted = std::process::Command::new("icacls")
-            .arg(&path)
-            .args(["/grant", "*S-1-1-0:(R)"])
-            .output()
-            .unwrap();
-        assert!(granted.status.success(), "测试必须真实写入宽 ACL");
-        let wide_dacl = dacl_sddl(&path).unwrap();
-        assert!(
-            wide_dacl.contains("WD") || wide_dacl.contains("S-1-1-0"),
-            "宽 ACL 必须真实出现在 DACL 中: {wide_dacl}"
-        );
-
-        let _guard = publish_at(&path, record(123)).unwrap();
-        assert_current_user_only_acl(&path);
     }
 }

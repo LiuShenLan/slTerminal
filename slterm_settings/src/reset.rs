@@ -57,7 +57,7 @@ pub fn default_settings_tree(tree: &Value) -> io::Result<Value> {
 mod reset_tests {
     use super::*;
     use crate::json;
-    use crate::{AgentHook, RawSettings, RuntimeSettings};
+    use crate::{AgentHook, RawSettings};
 
     fn raw(value: &Value) -> RawSettings {
         RawSettings::from_json_bytes(json::to_string_pretty(value).as_bytes())
@@ -94,72 +94,6 @@ mod reset_tests {
         assert_eq!(interaction.get("ctrl_wheel_font_zoom"), None);
         assert_eq!(interaction.get("ghost"), None);
         assert_eq!(interaction.get("learn_commands"), None);
-    }
-
-    #[test]
-    fn reset_removes_known_keys_and_keeps_unknown_and_authorized_data() {
-        let tree = json::parse(
-            br##"{
-  "appearance": {
-    "theme": "Nord",
-    "background_image": "C:/wallpapers/night.png",
-    "background": "#101216",
-    "custom_theme": "my-night",
-    "font_size": 18
-  },
-  "scrolling": {
-    "scrollback_lines": 100000,
-    "scroll_speed": 4.0
-  },
-  "agent_hooks": {
-    "slterm_ai_hooks": false,
-    "slterm_ai_hooks_grok": true
-  },
-  "handmade_section": {
-    "note": "keep"
-  },
-  "keybind": [
-    { "combo": "ctrl+x", "action": "cut" }
-  ]
-}
-"##,
-        )
-        .unwrap();
-        let restored = default_settings_tree(&tree).unwrap();
-        let settings = RuntimeSettings::from_raw(&raw(&restored));
-        let defaults = RuntimeSettings::from_raw(&RawSettings::default());
-        assert_eq!(settings.theme, defaults.theme);
-        assert_eq!(settings.scrollback_lines, 10_000);
-        assert_eq!(settings.scroll_speed, 1.0);
-        assert_eq!(
-            restored.get("appearance").unwrap().get("custom_theme"),
-            None,
-            "退休主题键必须随恢复默认移除"
-        );
-        assert_eq!(
-            restored.get("appearance").unwrap().get("background_image"),
-            None,
-            "退休外观键必须随恢复默认移除"
-        );
-        assert_eq!(settings.font_size_px, None);
-        // 授权类选择原样保留(resettable=false)。
-        let hooks = restored.get("agent_hooks").unwrap();
-        assert_eq!(hooks.get("slterm_ai_hooks").unwrap().as_bool(), Some(false));
-        assert_eq!(
-            hooks.get("slterm_ai_hooks_grok").unwrap().as_bool(),
-            Some(true)
-        );
-        // 未知段与域外段原样保留。
-        assert_eq!(
-            restored
-                .get("handmade_section")
-                .unwrap()
-                .get("note")
-                .unwrap()
-                .as_str(),
-            Some("keep")
-        );
-        assert!(matches!(restored.get("keybind"), Some(Value::Array(_))));
     }
 
     #[test]

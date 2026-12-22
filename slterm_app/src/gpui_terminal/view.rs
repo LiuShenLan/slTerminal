@@ -682,11 +682,6 @@ impl TerminalView {
     }
 
     #[cfg(all(test, feature = "gpui-test-support"))]
-    pub(crate) fn notice_for_test(&self) -> Option<&str> {
-        self.notice.as_deref()
-    }
-
-    #[cfg(all(test, feature = "gpui-test-support"))]
     pub(crate) fn install_test_worker(
         &mut self,
         registry: &Rc<RefCell<super::registry::TerminalRegistry>>,
@@ -761,15 +756,6 @@ impl TerminalView {
         if changed {
             self.refresh_test_frame();
         }
-    }
-
-    /// 应用测试已显式取出的 worker 命令；用于先断言命令集再结算显示状态。
-    #[cfg(all(test, feature = "gpui-test-support"))]
-    pub(crate) fn apply_test_worker_command(&mut self, command: &Msg) {
-        if let Some(binding) = &self.binding {
-            binding.apply_test_command(command).unwrap();
-        }
-        self.refresh_test_frame();
     }
 
     #[cfg(all(test, feature = "gpui-test-support"))]

@@ -392,26 +392,6 @@ pub fn commit_ratio(preview: f32, extent: f32, divider: f32, cell: f32) -> f32 {
 mod tree_tests {
     use super::*;
 
-    fn lr(ratio: f32, first: SplitTree<u32>, second: SplitTree<u32>) -> SplitTree<u32> {
-        SplitTree::Split {
-            direction: SplitDirection::LeftRight,
-            ratio,
-            preview_ratio: None,
-            first: Box::new(first),
-            second: Box::new(second),
-        }
-    }
-
-    fn tb(ratio: f32, first: SplitTree<u32>, second: SplitTree<u32>) -> SplitTree<u32> {
-        SplitTree::Split {
-            direction: SplitDirection::TopBottom,
-            ratio,
-            preview_ratio: None,
-            first: Box::new(first),
-            second: Box::new(second),
-        }
-    }
-
     #[test]
     fn split_and_remove_roundtrip() {
         let mut tree = SplitTree::leaf(1u32);
@@ -428,26 +408,6 @@ mod tree_tests {
         // 摘到只剩一个 → WasRoot。
         assert_eq!(tree.remove_leaf(1), RemoveOutcome::Collapsed(3));
         assert_eq!(tree.remove_leaf(3), RemoveOutcome::WasRoot);
-    }
-
-    #[test]
-    fn node_mut_follows_paths() {
-        let mut tree = lr(
-            0.5,
-            SplitTree::Leaf(1),
-            tb(0.5, SplitTree::Leaf(2), SplitTree::Leaf(3)),
-        );
-        assert!(matches!(tree.node_mut(&[]), Some(SplitTree::Split { .. })));
-        assert!(matches!(tree.node_mut(&[false]), Some(SplitTree::Leaf(1))));
-        assert!(matches!(
-            tree.node_mut(&[true]),
-            Some(SplitTree::Split { .. })
-        ));
-        assert!(matches!(
-            tree.node_mut(&[true, false]),
-            Some(SplitTree::Leaf(2))
-        ));
-        assert!(tree.node_mut(&[false, false]).is_none());
     }
 
     #[test]

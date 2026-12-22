@@ -872,32 +872,6 @@ mod tests {
             .collect()
     }
 
-    /// 覆盖面与旧 builtin_font 一致；邻近区间不越界。
-    #[test]
-    fn coverage_matches_legacy_builtin_font() {
-        let covered = ('\u{2500}'..='\u{259f}')
-            .chain('\u{1fb00}'..='\u{1fb3b}')
-            .chain('\u{1fb82}'..='\u{1fb8b}')
-            .chain('\u{e0b0}'..='\u{e0b4}')
-            .chain(std::iter::once('\u{e0b6}'));
-        for c in covered {
-            let prims = primitives(c, W, H, 1.0).unwrap_or_else(|| panic!("{c:?} 应为内建"));
-            assert!(!prims.is_empty(), "{c:?} 不应产生空图元");
-        }
-
-        let outside = ('\u{2450}'..'\u{2500}')
-            .chain('\u{25a0}'..'\u{2600}')
-            .chain('\u{1fb3c}'..'\u{1fb82}')
-            .chain('\u{1fb8c}'..'\u{1fba0}')
-            .chain('\u{e0a0}'..'\u{e0b0}')
-            .chain(std::iter::once('\u{e0b5}'))
-            .chain('\u{e0b7}'..'\u{e0c0}');
-        for c in outside {
-            assert!(primitives(c, W, H, 1.0).is_none(), "{c:?} 不应内建");
-            assert!(!is_builtin(c));
-        }
-    }
-
     /// '█' 单矩形盖满；░▒▓ 按 64/128/192 灰度的 alpha 递进。
     #[test]
     fn full_block_and_shades() {

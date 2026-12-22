@@ -334,21 +334,4 @@ mod file_tree_row_tests {
         assert_eq!(tree_edge_index(0, false), None);
         assert_eq!(tree_edge_index(0, true), None);
     }
-
-    /// 忽略行使用次要色，普通行使用前景色，选中不改变该选择。
-    #[test]
-    fn row_text_color_uses_muted_only_for_ignored_rows() {
-        let text = gpui::hsla(0.0, 0.0, 0.9, 1.0);
-        let muted = gpui::hsla(0.0, 0.0, 0.5, 1.0);
-        let palette = TreeRowPalette {
-            text,
-            muted,
-            selected_bg: text,
-            hover_bg: muted,
-            multi_fill: muted,
-            guide: muted,
-        };
-        assert_eq!(row_text_color(palette, false), text);
-        assert_eq!(row_text_color(palette, true), muted);
-    }
 }

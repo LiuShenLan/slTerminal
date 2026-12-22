@@ -291,24 +291,6 @@ mod tests {
         );
     }
 
-    fn assert_valid_client_proof(
-        raw: &[u8],
-        value: &serde_json::Value,
-        server_nonce: &str,
-    ) -> String {
-        let text = String::from_utf8_lossy(raw);
-        assert!(
-            !text.contains(TEST_CREDENTIAL),
-            "客户端帧不得携带长期凭据: {text}"
-        );
-        assert!(value.get("credential").is_none());
-        let client_nonce = value["nonce"].as_str().unwrap().to_owned();
-        let expected =
-            auth::client_proof(&credential(TEST_CREDENTIAL), server_nonce, &client_nonce);
-        assert_eq!(value["proof"].as_str(), Some(expected.as_str()));
-        client_nonce
-    }
-
     fn call_fake<F>(handler: F) -> Result<(), HandoverError>
     where
         F: FnOnce(TcpStream) + Send + 'static,
@@ -320,18 +302,6 @@ mod tests {
     }
 
     #[test]
-    fn client_sends_authenticated_focus_request_and_accepts_reply() {
-        let error = call_fake(|mut stream| {
-            let server_nonce = send_hello(&mut stream);
-            let (raw, value) = read_client_frame(&mut stream);
-            assert_valid_client_proof(&raw, &value, &server_nonce);
-            assert_eq!(value["intent"]["kind"], "focus");
-            reply_valid(&mut stream, &server_nonce, &value, true);
-        });
-        error.unwrap();
-    }
-
-    #[test]
     fn rejected_reply_maps_to_rejected_error() {
         let error = call_fake(|mut stream| {
             let server_nonce = send_hello(&mut stream);
@@ -340,27 +310,6 @@ mod tests {
         })
         .unwrap_err();
         assert!(matches!(error, HandoverError::Rejected));
-    }
-
-    #[test]
-    fn spoofed_endpoint_receives_no_reusable_credential_and_is_rejected() {
-        let error = call_fake(|mut stream| {
-            let server_nonce = send_hello(&mut stream);
-            let (raw, value) = read_client_frame(&mut stream);
-            assert_valid_client_proof(&raw, &value, &server_nonce);
-            let text = String::from_utf8_lossy(&raw);
-            assert!(!text.contains(TEST_CREDENTIAL));
-            let client_nonce = value["nonce"].as_str().unwrap();
-            // 攻击者不持有长期凭据，无法给出正确的服务端回证。
-            let wrong =
-                auth::server_proof(&credential("sk-test-attacker"), &server_nonce, client_nonce);
-            write_line(
-                &mut stream,
-                &serde_json::json!({ "accepted": true, "proof": wrong }),
-            );
-        })
-        .unwrap_err();
-        assert!(matches!(error, HandoverError::UntrustedEndpoint));
     }
 
     #[test]

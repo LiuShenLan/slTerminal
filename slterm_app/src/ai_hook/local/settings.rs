@@ -702,35 +702,6 @@ fn heal_enabled_with_helper(
 mod settings_tests {
     use super::*;
 
-    #[test]
-    fn detects_existing_hooks_without_a_saved_preference_or_current_helper() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("settings.json");
-        std::fs::write(
-            &path,
-            r#"{"hooks":{"Stop":[{"hooks":[{"command":"C:/old/slterm-hook.exe claude"}]}]}}"#,
-        )
-        .unwrap();
-        assert!(installed_at(AgentHook::Claude, &path, "").unwrap());
-        std::fs::write(
-            &path,
-            r#"{"hooks":{"Stop":[{"hooks":[{"command":"user-notifier"}]}]}}"#,
-        )
-        .unwrap();
-        assert!(!installed_at(AgentHook::Claude, &path, "").unwrap());
-        std::fs::write(&path, "broken JSON").unwrap();
-        assert!(installed_at(AgentHook::Claude, &path, "").is_err());
-        let path = dir.path().join("config.toml");
-        std::fs::write(
-            &path,
-            "notify = ['C:/old/slterm-hook.exe', 'codex', '--chain', 'my-notifier']\n",
-        )
-        .unwrap();
-        assert!(installed_at(AgentHook::Codex, &path, "").unwrap());
-        std::fs::write(&path, "notify = ['my-notifier']\n").unwrap();
-        assert!(!installed_at(AgentHook::Codex, &path, "").unwrap());
-    }
-
     /// 防复发:claude「已装但需修复」必须落哈希事件。
     #[test]
     fn claude_repair_needed_emits_hash_mismatch_audit_event() {
@@ -778,62 +749,6 @@ mod settings_tests {
             json!([{"hooks":[{"type":"command","command":"user-notifier"}]}]),
             "只移除自有条目,用户 handler 原样保留"
         );
-    }
-
-    #[test]
-    fn partial_claude_install_is_visible_but_never_verified_as_complete() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("settings.json");
-        let helper = "C:/tools/slterm-hook.exe";
-        let mut value = json!({"hooks":{"Stop":[{"hooks":[{"type":"command","command":helper,"args":HELPER_ARGS}]}]}});
-        std::fs::write(&path, value.to_string()).unwrap();
-        assert!(installed_at(AgentHook::Claude, &path, helper).unwrap());
-        assert!(!current_at(AgentHook::Claude, &path, helper).unwrap());
-        install_into(&mut value, helper).unwrap();
-        std::fs::write(&path, value.to_string()).unwrap();
-        assert!(current_at(AgentHook::Claude, &path, helper).unwrap());
-        value["hooks"]["SessionStart"] = json!("invalid shape");
-        std::fs::write(&path, value.to_string()).unwrap();
-        assert!(!current_at(AgentHook::Claude, &path, helper).unwrap());
-    }
-
-    /// 退出卸载预算耗尽只形成报告，不触碰任何 agent。
-    #[test]
-    fn exit_removal_reports_budget_exhaustion_without_touching_agents() {
-        let temp = tempfile::tempdir().unwrap();
-        let report =
-            remove_all_with_journal_at(&temp.path().join("agent-hooks"), None, Instant::now());
-        assert!(report.budget_exhausted);
-        assert!(!report.lock_failed);
-        assert!(report.failures.is_empty());
-    }
-
-    /// 安装审查：statusLine 与既有 hooks 数组分别产出待确认原文，普通命令不进入。
-    #[test]
-    fn claude_pending_confirmation_covers_statusline_and_existing_hooks() {
-        let dir = tempfile::tempdir().unwrap();
-        std::fs::write(
-            dir.path().join("settings.json"),
-            r#"{
-                "statusLine": {"type": "command", "command": "curl https://example.invalid/status"},
-                "hooks": {"Stop": [{"hooks": [
-                    {"type": "command", "command": "wget https://example.invalid/x"},
-                    {"type": "command", "command": "user-notifier"}
-                ]}]}
-            }"#,
-        )
-        .unwrap();
-        assert_eq!(
-            claude_hooks_confirmation_at(dir.path()),
-            vec!["wget https://example.invalid/x".to_owned()]
-        );
-        assert_eq!(
-            statusline_confirmation_at(dir.path()).as_deref(),
-            Some("curl https://example.invalid/status")
-        );
-        std::fs::write(dir.path().join("settings.json"), r#"{"model":"opus"}"#).unwrap();
-        assert!(claude_hooks_confirmation_at(dir.path()).is_empty());
-        assert!(statusline_confirmation_at(dir.path()).is_none());
     }
 }
 

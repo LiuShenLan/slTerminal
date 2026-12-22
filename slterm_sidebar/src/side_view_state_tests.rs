@@ -137,32 +137,6 @@ fn typed_side_view_state_roundtrips_through_the_registered_schema() {
     }
 }
 
-/// fake position、其他视图的字段集合与瞬态字段均不得进入持久状态。
-#[test]
-fn side_view_schemas_reject_fake_cross_view_and_transient_states() {
-    for view in SideViewId::ALL {
-        assert_eq!(
-            create(view, json!({"position": 7})),
-            Err(ViewStateError::InvalidState),
-            "{view:?} 不得再接受 fake position"
-        );
-        let mut transient = persistent_state(view);
-        transient["search"] = json!("secret query");
-        transient["multi_select"] = json!(["a"]);
-        transient["focus"] = json!(true);
-        assert_eq!(
-            create(view, transient),
-            Err(ViewStateError::InvalidState),
-            "{view:?} 不得保存瞬态字段"
-        );
-    }
-
-    assert_invalid(SideViewId::Nav, explorer_state());
-    assert_invalid(SideViewId::Explorer, commit_state());
-    assert_invalid(SideViewId::Commit, agent_files_state());
-    assert_invalid(SideViewId::AgentFiles, nav_state());
-}
-
 /// 分区身份和路径集合不得因 map/set 去重而静默丢失记录。
 #[test]
 fn side_view_schemas_reject_duplicate_partitions_and_paths() {

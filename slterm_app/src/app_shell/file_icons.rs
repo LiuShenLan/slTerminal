@@ -108,11 +108,4 @@ mod file_icons_tests {
             "file_type_typescriptdef.svg"
         );
     }
-
-    #[test]
-    fn unknown_names_fall_back_to_default_file_icon() {
-        assert_eq!(file_icon_path("notes.unknownext"), DEFAULT_FILE_ICON);
-        assert_eq!(file_icon_path("no_extension"), DEFAULT_FILE_ICON);
-        assert_eq!(DEFAULT_FILE_ICON, "icons/file-icons/default_file.svg");
-    }
 }

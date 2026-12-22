@@ -50,16 +50,6 @@ impl WorkspaceWriterRuntime {
         }
     }
 
-    #[cfg(test)]
-    /// 最终提交失败由生产调用方决定重试或承担旧状态恢复后果。
-    pub(super) fn shutdown_with_decision(
-        self,
-        single_instance_cleanup: SingleInstanceCleanup,
-        mut decide: impl FnMut() -> FinalCommitDecision,
-    ) -> Result<FinalShutdownOutcome, WorkspaceWriterError> {
-        self.shutdown_with_fallible_decision(single_instance_cleanup, move || Ok(decide()))
-    }
-
     /// 确认失败不是用户放弃；显式上抛并保持未正常退出。
     pub(super) fn shutdown_with_fallible_decision(
         self,

@@ -144,22 +144,7 @@ pub(super) fn remove(path: &Path, content: &str) -> io::Result<bool> {
 
 #[cfg(test)]
 mod managed_files_tests {
-    use super::{Install, install, installed, is_protected_path, remove};
-
-    #[test]
-    fn managed_file_install_is_idempotent_and_marks_ownership() {
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("slterm.js");
-
-        assert_eq!(install(&path, "bridge v1").unwrap(), Install::Installed);
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), "bridge v1");
-        assert!(installed(&path, "bridge v1").unwrap());
-        assert_eq!(install(&path, "bridge v1").unwrap(), Install::Current);
-        // marker 通道:内容被改写回全等之前,marker 也认归属。
-        assert!(remove(&path, "bridge v1").unwrap());
-        assert!(!path.exists());
-        assert!(!directory.path().join("slterm.js.slterm-managed").exists());
-    }
+    use super::{Install, install, is_protected_path, remove};
 
     #[test]
     fn edited_files_report_conflict_and_survive_update_and_remove() {

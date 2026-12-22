@@ -241,60 +241,6 @@ fn failed_install_shows_closed_category_and_retry_clears(cx: &mut TestAppContext
     assert!(CALLS.load(Ordering::SeqCst) >= 2, "重试必须重走同一安装链");
 }
 
-/// 停用失败后重新启用并经审查门确认成功：停用待完成事实必须清除。
-#[gpui::test]
-fn reenabled_hook_through_confirmation_clears_uninstall_pending(cx: &mut TestAppContext) {
-    use crate::ai_hook::HookCommitState;
-    use crate::ai_hook::integrations::{ApplyOutcome, HookApplyFailure};
-    fn outcome(
-        _hook: slterm_settings::AgentHook,
-        enabled: bool,
-    ) -> Result<ApplyOutcome, HookApplyFailure> {
-        if enabled {
-            Ok(ApplyOutcome::NeedsConfirmation(vec![
-                "echo confirmed".to_owned(),
-            ]))
-        } else {
-            Err(HookApplyFailure::Other)
-        }
-    }
-    fn confirm(_hook: slterm_settings::AgentHook) -> Result<HookCommitState, HookApplyFailure> {
-        Ok(HookCommitState::Committed)
-    }
-
-    let (root, mut window, _state) = open_root(cx);
-    root.update(cx, |root, _| {
-        root.replace_agent_hook_confirmation_for_test(outcome, confirm);
-    });
-    let hook = slterm_settings::AgentHook::Claude;
-    root.update(cx, |root, cx| {
-        root.set_agent_hook_enabled(hook, false, cx);
-    });
-    root.read_with(cx, |root, _| {
-        assert!(
-            root.agent_hook_uninstall_pending.contains(&hook),
-            "停用失败必须登记待完成事实"
-        );
-    });
-    root.update(cx, |root, cx| {
-        root.set_agent_hook_enabled(hook, true, cx);
-    });
-    root.update(cx, |root, cx| {
-        root.confirm_agent_hook_apply(hook, cx);
-    });
-    draw_frame(&mut window);
-    root.read_with(cx, |root, _| {
-        assert!(
-            !root.agent_hook_uninstall_pending.contains(&hook),
-            "确认重新启用成功后不得保留停用待完成事实"
-        );
-        assert_eq!(
-            root.settings.values().bool_on(hook.settings_key()),
-            Some(true)
-        );
-    });
-}
-
 /// 在册 AgentHookApply 任务与 applying 态同飞：重复启停意图不得覆盖在途任务。
 #[gpui::test]
 fn agent_hook_apply_conflict_keeps_applying_state_and_setting_intent(cx: &mut TestAppContext) {

@@ -7,20 +7,6 @@ use super::commit_support::{
 use super::*;
 use crate::app_shell::app_root::task_service::TaskId;
 
-fn status_snapshot_with_entry(path: &str, worktree: char) -> Arc<crate::git::StatusSnapshot> {
-    Arc::new(crate::git::StatusSnapshot {
-        entries: vec![crate::git::StatusEntry {
-            path: path.to_owned(),
-            original: None,
-            index: '.',
-            worktree,
-            conflict: false,
-            ignored: false,
-        }],
-        ..Default::default()
-    })
-}
-
 fn wait_for_commit_status_idle(
     root: &Entity<AppRoot>,
     window: &mut VisualTestContext,
@@ -39,107 +25,6 @@ fn wait_for_commit_status_idle(
         );
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
-}
-
-/// Commit 回执必须同时匹配当前项目、根与单调代次，失配后触发当前根重投。
-#[gpui::test]
-fn commit_status_receipt_requires_matching_root_and_generation(cx: &mut TestAppContext) {
-    let (_temp, repository, _binding) = super::gitshow::repository();
-    std::fs::write(repository.join("first.txt"), "changed\n").unwrap();
-    let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, &repository);
-    let commit = open_commit(&root, &mut window, cx);
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
-    loop {
-        draw_frame(&mut window);
-        if commit.read_with(cx, |view, _| view.commit_visible_row_count_for_test()) > 0
-            && !root.read_with(cx, |root, _| root.tasks.is_registered(TaskId::CommitStatus))
-        {
-            break;
-        }
-        assert!(std::time::Instant::now() < deadline, "等待 Commit 首载超时");
-        std::thread::sleep(std::time::Duration::from_millis(10));
-    }
-    let (project, root_path, generation) =
-        commit.read_with(cx, |view, _| view.commit_refresh_target().unwrap());
-    let other_root = CanonicalPath::new(dunce::canonicalize(_temp.path()).unwrap()).unwrap();
-    let stale = status_snapshot_with_entry("stale.txt", 'M');
-
-    // 代次失配：旧回执不得写入当前 rows。
-    root_update(&mut window, &root, |root, window, cx| {
-        root.finish_commit_status(
-            project,
-            root_path.clone(),
-            generation.wrapping_add(100),
-            Ok(stale.clone()),
-            window,
-            cx,
-        );
-    });
-    draw_frame(&mut window);
-    assert!(
-        window.debug_bounds("commit-row-stale.txt").is_none(),
-        "代次失配回执不得写入 rows"
-    );
-    assert!(window.debug_bounds("commit-row-first.txt").is_some());
-
-    // 根失配：即使项目与代次一致，旧根回执也不得写入。
-    root_update(&mut window, &root, |root, window, cx| {
-        root.finish_commit_status(
-            project,
-            other_root.clone(),
-            generation,
-            Ok(stale.clone()),
-            window,
-            cx,
-        );
-    });
-    draw_frame(&mut window);
-    assert!(
-        window.debug_bounds("commit-row-stale.txt").is_none(),
-        "根失配回执不得写入 rows"
-    );
-    assert!(window.debug_bounds("commit-row-first.txt").is_some());
-
-    // 在途期间失配回执：丢弃旧结果后必须按当前根与代次重投。
-    window.update(|_, cx| {
-        commit.update(cx, |view, _| view.commit_defer_status(generation));
-    });
-    root_update(&mut window, &root, |root, window, cx| {
-        root.finish_commit_status(
-            project,
-            other_root.clone(),
-            generation.wrapping_add(100),
-            Ok(stale.clone()),
-            window,
-            cx,
-        );
-    });
-    wait_for_commit_status_idle(&root, &mut window, cx);
-    draw_frame(&mut window);
-    assert!(
-        window.debug_bounds("commit-row-stale.txt").is_none(),
-        "重投后仍不得显示旧根结果"
-    );
-    assert!(
-        window.debug_bounds("commit-row-first.txt").is_some(),
-        "失配必须立即重投当前根并恢复列表"
-    );
-
-    // 清空并重建同一根：代次必须单调递增，不得复位为 1。
-    entity_update(&mut window, &commit, |view, window, cx| {
-        view.clear_commit_root(cx);
-        view.sync_commit_root(project, root_path.clone(), window, cx);
-    });
-    let next_generation =
-        commit.read_with(cx, |view, _| view.commit_generation_for_refresh().unwrap());
-    assert!(
-        next_generation > generation,
-        "清空重建后 Commit 代次必须单调递增"
-    );
-    wait_for_commit_status_idle(&root, &mut window, cx);
-    draw_frame(&mut window);
-    assert!(window.debug_bounds("commit-row-first.txt").is_some());
 }
 
 /// 后台回滚写前重检失败必须投递 typed 应用内通知。

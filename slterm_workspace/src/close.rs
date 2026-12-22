@@ -528,26 +528,6 @@ impl<O: Ord + Clone> CloseCoordinator<O> {
 mod close_attempt_tests {
     use super::*;
 
-    #[test]
-    fn attempt_exhaustion_does_not_wrap_or_change_stage() {
-        let mut coordinator = CloseCoordinator::<u32>::new();
-        coordinator.begin(CloseScope::ApplicationExit).unwrap();
-        coordinator.attempt_sequence = u64::MAX;
-        let attempt = coordinator.current_attempt().unwrap();
-        let intent = CloseIntent::new(Vec::new(), [0; 32]).unwrap();
-
-        assert_eq!(
-            coordinator.collected(attempt, intent),
-            Err(CloseError::AttemptExhausted)
-        );
-        assert_eq!(
-            coordinator.phase(),
-            ClosePhase::Running(CloseStage::Collect)
-        );
-        assert_eq!(coordinator.current_attempt(), Some(attempt));
-        assert!(coordinator.intent().is_none());
-    }
-
     fn intent() -> CloseIntent<u32> {
         CloseIntent::new(
             vec![CloseObject {

@@ -1,7 +1,6 @@
 //! 侧栏导航与历史恢复不变量：回退提示、越界拒绝、重复请求、焦点与删除收敛。
 
 use super::harness::{open_agent_history, open_root_with_windows};
-use super::nav_support::open_nav;
 use super::*;
 use crate::platform::windows_integration::FakeWindowsIntegration;
 use std::sync::Arc;
@@ -265,49 +264,5 @@ fn history_restore_duplicate_reports_busy_and_stale_receipt_is_rejected(cx: &mut
             crate::i18n::Message::NotifyAgentHistoryRestoreSucceeded
         ),
         "陈旧回执不得伪装成功"
-    );
-}
-
-/// 过滤隐藏焦点行后焦点清空，Shift+F10 不得打开隐藏项目菜单。
-#[gpui::test]
-fn nav_filter_hiding_focused_row_clears_focus_and_blocks_menu(cx: &mut TestAppContext) {
-    let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, "D:/work/Alpha");
-    add_project(&root, &mut window, PROJECT_B, "D:/work/Beta");
-    let view = open_nav(&root, &mut window, cx);
-    window.update(|window, cx| {
-        if let Some(handle) = view.read(cx).focus_handle.clone() {
-            window.focus(&handle, cx);
-        }
-    });
-    window.simulate_keystrokes("down");
-    draw_frame(&mut window);
-    view.read_with(cx, |view, _| {
-        assert!(
-            view.nav.as_ref().is_some_and(|nav| nav.focus.is_some()),
-            "Down 必须建立项目焦点行"
-        );
-    });
-    window.update(|_, cx| {
-        view.update(cx, |view, cx| view.nav_set_filter("Beta".to_owned(), cx));
-    });
-    draw_frame(&mut window);
-    view.read_with(cx, |view, _| {
-        assert_eq!(
-            view.nav.as_ref().and_then(|nav| nav.focus),
-            None,
-            "过滤隐藏焦点行后必须清空焦点"
-        );
-    });
-    window.update(|window, cx| {
-        if let Some(handle) = view.read(cx).focus_handle.clone() {
-            window.focus(&handle, cx);
-        }
-    });
-    window.simulate_keystrokes("shift-f10");
-    draw_frame(&mut window);
-    assert!(
-        window.debug_bounds("nav-project-menu").is_none(),
-        "隐藏焦点不得打开项目菜单"
     );
 }

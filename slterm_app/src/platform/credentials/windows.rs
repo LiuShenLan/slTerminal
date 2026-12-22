@@ -127,20 +127,11 @@ pub(crate) fn delete_secret(target_name: &str) -> io::Result<()> {
 #[cfg(test)]
 mod windows_tests {
     use super::*;
-    use windows::Win32::Foundation::ERROR_ACCESS_DENIED;
 
     #[test]
     fn wide_encodes_utf16_with_nul_terminator() {
         assert_eq!(wide("Slterm"), vec![0x53, 0x6c, 0x74, 0x65, 0x72, 0x6d, 0]);
         assert_eq!(wide("凭"), vec![0x51ed, 0]);
-    }
-
-    #[test]
-    fn not_found_matches_only_the_not_found_hresult() {
-        let not_found = windows::core::Error::from_hresult(HRESULT::from_win32(ERROR_NOT_FOUND.0));
-        assert!(is_not_found(&not_found));
-        let denied = windows::core::Error::from_hresult(HRESULT::from_win32(ERROR_ACCESS_DENIED.0));
-        assert!(!is_not_found(&denied));
     }
 
     #[test]

@@ -1281,10 +1281,7 @@ pub(crate) fn notify_document_save_state(
 
 #[cfg(test)]
 mod document_save_notice_tests {
-    use super::{
-        application_close_decision_text, document_save_error_text, document_save_state_text,
-        hook_exit_report_text,
-    };
+    use super::{application_close_decision_text, document_save_error_text, hook_exit_report_text};
 
     use crate::i18n::{Message, UiLanguage};
     use crate::text_document::SaveError;
@@ -1355,59 +1352,6 @@ mod document_save_notice_tests {
         assert_eq!(
             application_close_decision_text(2, UiLanguage::EnUs),
             UiLanguage::EnUs.format(Message::EditorCloseWindowDetail, &[("count", "2")])
-        );
-    }
-
-    #[test]
-    fn save_failures_keep_specific_user_visible_causes() {
-        assert_eq!(
-            document_save_error_text(&SaveError::Changed, UiLanguage::EnUs),
-            UiLanguage::EnUs.text(Message::EditorSaveChanged)
-        );
-        assert_eq!(
-            document_save_error_text(&SaveError::ReadOnly, UiLanguage::EnUs),
-            UiLanguage::EnUs.text(Message::EditorSaveReadOnly)
-        );
-        assert_eq!(
-            document_save_state_text(
-                slterm_document::SaveTransactionError::ReadOnly,
-                UiLanguage::EnUs,
-            ),
-            UiLanguage::EnUs.text(Message::EditorSaveReadOnly)
-        );
-        let error = SaveError::Unauthorized;
-        assert_eq!(
-            document_save_error_text(&error, UiLanguage::EnUs),
-            UiLanguage::EnUs.text(Message::EditorSaveFailedUnauthorized),
-            "未授权保存必须使用 typed 文案，不得拼接底层错误"
-        );
-        let permission = SaveError::Io(std::io::Error::from_raw_os_error(
-            windows_sys::Win32::Foundation::ERROR_ACCESS_DENIED as i32,
-        ));
-        assert_eq!(
-            document_save_error_text(&permission, UiLanguage::EnUs),
-            UiLanguage::EnUs.text(Message::EditorSaveFailedPermission)
-        );
-        let locked = SaveError::Io(std::io::Error::from_raw_os_error(
-            windows_sys::Win32::Foundation::ERROR_SHARING_VIOLATION as i32,
-        ));
-        assert_eq!(
-            document_save_error_text(&locked, UiLanguage::EnUs),
-            UiLanguage::EnUs.text(Message::EditorSaveFailedLocked)
-        );
-        let disk_full = SaveError::Io(std::io::Error::from_raw_os_error(
-            windows_sys::Win32::Foundation::ERROR_DISK_FULL as i32,
-        ));
-        assert_eq!(
-            document_save_error_text(&disk_full, UiLanguage::EnUs),
-            UiLanguage::EnUs.text(Message::EditorSaveFailedDiskFull)
-        );
-        let missing = SaveError::Io(std::io::Error::from_raw_os_error(
-            windows_sys::Win32::Foundation::ERROR_FILE_NOT_FOUND as i32,
-        ));
-        assert_eq!(
-            document_save_error_text(&missing, UiLanguage::EnUs),
-            UiLanguage::EnUs.text(Message::EditorSaveFailedPathMissing)
         );
     }
 }

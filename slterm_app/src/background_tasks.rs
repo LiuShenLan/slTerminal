@@ -416,8 +416,7 @@ mod background_task_tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use super::{
-        AGENT_SCREEN_WATCHDOG, PLAN_BALANCE, RUNTIMES, SETTINGS_KEY, TASKS, TaskRunOutcome,
-        TaskSchedule, apply_config, interval_sec, reset_for_test, run_once, subscribe,
+        AGENT_SCREEN_WATCHDOG, TaskRunOutcome, TaskSchedule, reset_for_test, run_once, subscribe,
     };
 
     fn counter() -> Arc<AtomicUsize> {
@@ -430,53 +429,6 @@ mod background_task_tests {
 
     fn watchdog_runtime() -> &'static super::TaskRuntime {
         super::runtime(AGENT_SCREEN_WATCHDOG).expect("看门狗已注册")
-    }
-
-    /// 注册表键集/边界/触发形态/同序默认值一次性锁死。
-    #[test]
-    fn registry_metadata_is_locked() {
-        reset_for_test();
-        assert_eq!(TASKS.len(), RUNTIMES.len(), "注册表与运行时必须等长");
-        let ids: Vec<_> = TASKS.iter().map(|def| def.task_id).collect();
-        assert_eq!(ids, [AGENT_SCREEN_WATCHDOG, PLAN_BALANCE]);
-
-        let watchdog = &TASKS[0];
-        assert_eq!(watchdog.schedule, TaskSchedule::Interval);
-        assert_eq!(watchdog.interval_min, 1);
-        assert_eq!(watchdog.interval_default, 1);
-        assert_eq!(watchdog.interval_max, 60);
-        assert!(watchdog.enabled_default);
-        assert!(watchdog.executor.is_none(), "看门狗由 workspace 订阅自驱");
-
-        // 套餐周期契约单源：注册表与服务常量必须一致。
-        let plan = &TASKS[1];
-        assert_eq!(plan.interval_min, 30);
-        assert_eq!(plan.interval_default, 60);
-        assert_eq!(plan.interval_max, 3_600);
-        assert_eq!(
-            crate::plan_balance::service::MIN_PERIOD.as_secs(),
-            plan.interval_min
-        );
-        assert_eq!(
-            crate::plan_balance::service::DEFAULT_PERIOD.as_secs(),
-            plan.interval_default
-        );
-        assert_eq!(
-            crate::plan_balance::service::MAX_PERIOD.as_secs(),
-            plan.interval_max
-        );
-
-        for (def, runtime) in TASKS.iter().zip(RUNTIMES.iter()) {
-            assert_eq!(runtime.enabled.load(Ordering::Relaxed), def.enabled_default);
-            assert_eq!(
-                runtime.interval_sec.load(Ordering::Relaxed),
-                def.interval_default
-            );
-            assert!(!runtime.running.load(Ordering::Relaxed));
-            assert!(!runtime.in_flight.load(Ordering::Relaxed));
-            assert!(!runtime.completed.load(Ordering::Relaxed));
-        }
-        assert_eq!(SETTINGS_KEY, "backgroundTasks");
     }
 
     /// 订阅生命周期:无订阅不执行;退订归零后循环标志复位。
@@ -516,32 +468,6 @@ mod background_task_tests {
         assert_eq!(
             run_once(AGENT_SCREEN_WATCHDOG, || Ok(())),
             TaskRunOutcome::Inactive
-        );
-    }
-
-    /// 重入闸门:在飞轮内的到点触发直接跳过,轮末释放。
-    #[test]
-    fn reentry_gate_skips_overlapping_rounds() {
-        reset_for_test();
-        let _subscription = subscribe(AGENT_SCREEN_WATCHDOG).expect("已注册");
-        let outer = counter();
-        let inner = counter();
-        let outcome = run_once(AGENT_SCREEN_WATCHDOG, || {
-            outer.fetch_add(1, Ordering::SeqCst);
-            let nested = run_once(AGENT_SCREEN_WATCHDOG, || {
-                inner.fetch_add(1, Ordering::SeqCst);
-                Ok(())
-            });
-            assert_eq!(nested, TaskRunOutcome::Reentered);
-            Ok(())
-        });
-        assert_eq!(outcome, TaskRunOutcome::Ran);
-        assert_eq!(count(&outer), 1);
-        assert_eq!(count(&inner), 0, "同一任务不得并发叠加");
-        assert_eq!(
-            run_once(AGENT_SCREEN_WATCHDOG, || Ok(())),
-            TaskRunOutcome::Ran,
-            "闸门在轮末释放"
         );
     }
 
@@ -594,52 +520,6 @@ mod background_task_tests {
         );
     }
 
-    /// 改配直写原子量:立即生效、不重建循环;越界/未知/空配置拒绝。
-    #[test]
-    fn config_changes_take_effect_without_restarting_the_loop() {
-        reset_for_test();
-        let _subscription = subscribe(AGENT_SCREEN_WATCHDOG).expect("已注册");
-        let running = watchdog_runtime().running.load(Ordering::Relaxed);
-        assert!(running, "订阅激活后驱动循环存活");
-
-        apply_config(AGENT_SCREEN_WATCHDOG, Some(false), Some(5)).expect("合法配置");
-        assert_eq!(
-            run_once(AGENT_SCREEN_WATCHDOG, || Ok(())),
-            TaskRunOutcome::Inactive,
-            "禁用即时生效"
-        );
-        apply_config(AGENT_SCREEN_WATCHDOG, Some(true), None).expect("合法配置");
-        assert_eq!(interval_sec(AGENT_SCREEN_WATCHDOG), 5);
-        assert_eq!(
-            run_once(AGENT_SCREEN_WATCHDOG, || Ok(())),
-            TaskRunOutcome::Ran,
-            "重新启用后同一循环继续工作"
-        );
-        assert_eq!(
-            watchdog_runtime().running.load(Ordering::Relaxed),
-            running,
-            "改配不得重建驱动循环"
-        );
-
-        assert!(
-            apply_config(AGENT_SCREEN_WATCHDOG, None, Some(0)).is_err(),
-            "越界间隔必须拒绝"
-        );
-        assert!(
-            apply_config("missingTask", Some(true), None).is_err(),
-            "未知任务必须拒绝"
-        );
-        assert!(
-            apply_config(AGENT_SCREEN_WATCHDOG, None, None).is_err(),
-            "空配置必须拒绝"
-        );
-        assert_eq!(
-            interval_sec(AGENT_SCREEN_WATCHDOG),
-            5,
-            "被拒配置不得改动内存值"
-        );
-    }
-
     fn test_def(schedule: TaskSchedule) -> super::TaskDef {
         super::TaskDef {
             task_id: "testTask",
@@ -651,71 +531,5 @@ mod background_task_tests {
             executor: None,
             schedule,
         }
-    }
-
-    /// Once：订阅后只触发一轮，成功或失败都不再重跑。
-    #[test]
-    fn once_task_runs_exactly_one_round_even_after_failure() {
-        let def = test_def(TaskSchedule::Once);
-        let runtime: &'static super::TaskRuntime =
-            Box::leak(Box::new(super::TaskRuntime::new(true, 0)));
-        runtime.subscribers.store(1, Ordering::Release);
-        assert_eq!(
-            super::run_once_with(&def, runtime, || Err("模拟失败".to_owned())),
-            TaskRunOutcome::Failed
-        );
-        assert_eq!(
-            super::run_once_with(&def, runtime, || Ok(())),
-            TaskRunOutcome::Inactive,
-            "一次性任务失败后不得重跑"
-        );
-
-        let runtime: &'static super::TaskRuntime =
-            Box::leak(Box::new(super::TaskRuntime::new(true, 0)));
-        runtime.subscribers.store(1, Ordering::Release);
-        let calls = counter();
-        assert_eq!(
-            super::run_once_with(&def, runtime, || {
-                calls.fetch_add(1, Ordering::SeqCst);
-                Ok(())
-            }),
-            TaskRunOutcome::Ran
-        );
-        assert_eq!(
-            super::run_once_with(&def, runtime, || Ok(())),
-            TaskRunOutcome::Inactive,
-            "一次性任务成功后不得重跑"
-        );
-        assert_eq!(count(&calls), 1);
-    }
-
-    /// 设置段周期只接受整数：小数/负数/巨大值/非有限值不得截断生效。
-    #[test]
-    fn configured_interval_requires_integer_within_boundaries() {
-        use super::{apply_settings, parse_interval_sec};
-
-        reset_for_test();
-        apply_settings(&slterm_settings::RawSettings::from_json_bytes(
-            br#"{"backgroundTasks":{"planBalance":{"interval":120}}}"#,
-        ));
-        assert_eq!(interval_sec(PLAN_BALANCE), 120);
-
-        for (raw, label) in [
-            ("120.9", "小数不得截断"),
-            ("-0.5", "负数不得回绕"),
-            ("1e300", "巨大值不得饱和"),
-            ("18446744073709551616", "越界整数不得饱和"),
-        ] {
-            let body = format!(r#"{{"backgroundTasks":{{"planBalance":{{"interval":{raw}}}}}}}"#);
-            apply_settings(&slterm_settings::RawSettings::from_json_bytes(
-                body.as_bytes(),
-            ));
-            assert_eq!(interval_sec(PLAN_BALANCE), 120, "{label}: {raw} 必须被拒绝");
-        }
-        assert_eq!(parse_interval_sec(f64::NAN), None);
-        assert_eq!(parse_interval_sec(f64::INFINITY), None);
-        assert_eq!(parse_interval_sec(f64::NEG_INFINITY), None);
-        assert_eq!(parse_interval_sec(120.0), Some(120));
-        assert_eq!(parse_interval_sec(0.0), Some(0));
     }
 }

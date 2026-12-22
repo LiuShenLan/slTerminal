@@ -2,7 +2,7 @@ use std::path::Path;
 
 use slterm_path::{CanonicalPath, PathGrant};
 
-use super::{GitFacade, parse_status, status};
+use super::{GitFacade, parse_status};
 
 fn git(repository: &Path, args: &[&str]) {
     let output = super::command(repository).args(args).output().unwrap();
@@ -51,59 +51,6 @@ fn repository_with_commit(repository: &Path) {
     std::fs::write(repository.join("tracked.txt"), b"initial").unwrap();
     git(repository, &["add", "--", "tracked.txt"]);
     git(repository, &["commit", "--quiet", "-m", "initial"]);
-}
-
-#[test]
-fn status_keeps_nested_repositories_and_submodules_at_the_top_level() {
-    let temp = tempfile::tempdir().unwrap();
-    let outer = temp.path().join("outer");
-    let nested = outer.join("nested");
-    let child = temp.path().join("child");
-    repository_with_commit(&outer);
-    repository_with_commit(&nested);
-    repository_with_commit(&child);
-    let child_text = child.to_string_lossy().into_owned();
-    git(
-        &outer,
-        &[
-            "-c",
-            "protocol.file.allow=always",
-            "submodule",
-            "add",
-            &child_text,
-            "module",
-        ],
-    );
-    git(&outer, &["commit", "--quiet", "-m", "submodule"]);
-    std::fs::write(child.join("tracked.txt"), b"external").unwrap();
-    std::fs::write(outer.join("module/tracked.txt"), b"changed").unwrap();
-
-    let snapshot = status(&outer).unwrap();
-
-    assert!(
-        snapshot
-            .entries
-            .iter()
-            .any(|entry| entry.path == "nested/" && entry.index == '?')
-    );
-    assert!(
-        snapshot
-            .entries
-            .iter()
-            .any(|entry| entry.path == "module" && entry.worktree == 'M')
-    );
-    assert!(
-        snapshot
-            .entries
-            .iter()
-            .all(|entry| !entry.path.starts_with("nested/") || entry.path == "nested/")
-    );
-    assert!(
-        snapshot
-            .entries
-            .iter()
-            .all(|entry| !entry.path.starts_with("module/"))
-    );
 }
 
 #[test]

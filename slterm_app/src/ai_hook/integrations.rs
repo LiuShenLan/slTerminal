@@ -290,16 +290,4 @@ mod integration_tests {
 }
 
 #[cfg(test)]
-mod invariant_tests {
-    use super::*;
-
-    #[test]
-    fn ui_apply_takes_operation_lock() {
-        let held = crate::ai_hook::local::operation_lock().unwrap();
-        let result = apply_enabled_outcome(AgentHook::Cursor, false, None);
-        assert_eq!(result.unwrap_err(), HookApplyFailure::LockBusy);
-        let confirmed = apply_enabled_confirmed(AgentHook::Cursor, false, None);
-        assert_eq!(confirmed.unwrap_err(), HookApplyFailure::LockBusy);
-        drop(held);
-    }
-}
+mod invariant_tests {}

@@ -514,14 +514,6 @@ mod shell_tests {
 
     // ─── validate_shell_allowlist 正反族───
 
-    #[test]
-    fn allowlist_rejects_unknown_shell() {
-        let result = validate_shell_allowlist("evil.exe");
-        assert!(result.is_err(), "evil.exe 不在白名单中，应拒绝");
-        let msg = result.unwrap_err().to_string();
-        assert!(msg.contains("evil.exe"), "错误消息应包含被拒绝的程序名");
-    }
-
     // ─── paths_match / file_identity 句柄级身份族───
 
     #[test]

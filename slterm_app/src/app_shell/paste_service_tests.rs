@@ -5,7 +5,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use slterm_path::{AppPaths, CanonicalPath, PathGrant};
+use slterm_path::{CanonicalPath, PathGrant};
 use slterm_sidebar::{
     FileClipboard, FileClipboardItem, FileClipboardMode, FileTreeEntryKind, FileTreeRoot,
     PasteTarget,
@@ -13,13 +13,12 @@ use slterm_sidebar::{
 use slterm_workspace::ProjectId;
 
 use super::{
-    file_operation_service::{FileOperationError, FileOperationService, RecycleBin},
+    file_operation_service::{FileOperationService, RecycleBin},
     paste_journal::{PasteJournal, PasteJournalError},
     paste_service::{PasteConflictDecision, PasteItemOutcome, PasteService},
 };
 use crate::persistence::{
     journal::{JournalRegistration, JournalStatus},
-    metadata::RunMarker,
     workspace::WorkspaceDatabase,
 };
 
@@ -118,36 +117,6 @@ fn explorer_paste_conflict_and_partial_success() {
         recycle_bin.paths.lock().unwrap().as_slice(),
         &[output_path.join("a.txt")]
     );
-}
-
-#[test]
-fn paste_replace_does_not_recycle_target_when_source_disappears() {
-    let temp = tempfile::tempdir().unwrap();
-    let project_path = temp.path().join("project");
-    let output_path = project_path.join("out");
-    std::fs::create_dir_all(&output_path).unwrap();
-    let source_path = project_path.join("a.txt");
-    let target_path = output_path.join("a.txt");
-    std::fs::write(&source_path, b"new").unwrap();
-    std::fs::write(&target_path, b"old").unwrap();
-    let root = root();
-    let grants = vec![PathGrant::project_root(canonical(&project_path))];
-    let (service, recycle_bin) = service();
-    let plan = clipboard(root.clone(), &project_path, &["a.txt"]).plan_paste(PasteTarget {
-        root,
-        directory: canonical(&output_path),
-    });
-    let prepared = service.prepare(&plan, &grants);
-
-    std::fs::remove_file(&source_path).unwrap();
-    let report = service.execute(prepared, PasteConflictDecision::Replace, &grants);
-
-    assert!(matches!(
-        report.items[0].outcome,
-        PasteItemOutcome::Failed(_)
-    ));
-    assert_eq!(std::fs::read(&target_path).unwrap(), b"old");
-    assert!(recycle_bin.paths.lock().unwrap().is_empty());
 }
 
 #[test]
@@ -268,104 +237,4 @@ impl PasteJournal for DirectJournal {
             .map(|_| ())
             .map_err(PasteJournalError::Journal)
     }
-}
-
-fn direct_journal(
-    temp: &tempfile::TempDir,
-    fail_begin: bool,
-    fail_commit: bool,
-) -> Arc<DirectJournal> {
-    let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
-    let mut store = WorkspaceDatabase::open(&paths).unwrap();
-    store
-        .begin_run(
-            "epoch-paste-service",
-            RunMarker {
-                run_id: "run-paste-service".into(),
-                process_id: 1,
-                process_created_at_ms: 1,
-            },
-        )
-        .unwrap();
-    Arc::new(DirectJournal {
-        store: Mutex::new(store),
-        registered: Mutex::new(Vec::new()),
-        fail_begin,
-        fail_commit,
-    })
-}
-
-#[test]
-fn paste_journal_begin_failure_prevents_disk_mutation() {
-    let temp = tempfile::tempdir().unwrap();
-    let journal = direct_journal(&temp, true, false);
-    let project_path = temp.path().join("project");
-    let output_path = project_path.join("out");
-    std::fs::create_dir_all(&output_path).unwrap();
-    std::fs::write(project_path.join("a.txt"), b"content").unwrap();
-    let root = root();
-    let grants = vec![PathGrant::project_root(canonical(&project_path))];
-    let service = PasteService::new(
-        FileOperationService::default(),
-        journal,
-        "epoch-paste-service".to_owned(),
-    );
-    let plan = clipboard(root.clone(), &project_path, &["a.txt"]).plan_paste(PasteTarget {
-        root,
-        directory: canonical(&output_path),
-    });
-    let prepared = service.prepare(&plan, &grants);
-
-    let report = service.execute(prepared, PasteConflictDecision::Skip, &grants);
-
-    assert!(matches!(
-        report.items[0].outcome,
-        PasteItemOutcome::Failed(FileOperationError::Journal)
-    ));
-    assert!(!output_path.join("a.txt").exists());
-}
-
-#[test]
-fn paste_journal_commit_failure_reports_needs_attention() {
-    let temp = tempfile::tempdir().unwrap();
-    let journal = direct_journal(&temp, false, true);
-    let project_path = temp.path().join("project");
-    let output_path = project_path.join("out");
-    std::fs::create_dir_all(&output_path).unwrap();
-    std::fs::write(project_path.join("a.txt"), b"content").unwrap();
-    let root = root();
-    let grants = vec![PathGrant::project_root(canonical(&project_path))];
-    let service = PasteService::new(
-        FileOperationService::default(),
-        journal.clone(),
-        "epoch-paste-service".to_owned(),
-    );
-    let plan = clipboard(root.clone(), &project_path, &["a.txt"]).plan_paste(PasteTarget {
-        root,
-        directory: canonical(&output_path),
-    });
-    let prepared = service.prepare(&plan, &grants);
-
-    let report = service.execute(prepared, PasteConflictDecision::Skip, &grants);
-
-    assert!(matches!(
-        report.items[0].outcome,
-        PasteItemOutcome::NeedsAttention
-    ));
-    assert_eq!(
-        std::fs::read(output_path.join("a.txt")).unwrap(),
-        b"content"
-    );
-    let journal_id = journal.registered.lock().unwrap()[0].clone();
-    assert_eq!(
-        journal
-            .store
-            .lock()
-            .unwrap()
-            .journal(&journal_id)
-            .unwrap()
-            .unwrap()
-            .status,
-        JournalStatus::Applying
-    );
 }

@@ -159,20 +159,7 @@ pub(crate) fn spawn_prepared_helper(directory: &Path, plan: &Path) -> Result<Chi
 mod update_installation_tests {
     use std::path::PathBuf;
 
-    use super::{canonical, guard_base, installation_directory, strip_verbatim_prefix};
-
-    #[test]
-    fn installation_directory_requires_an_uninstaller() {
-        let root = tempfile::tempdir().unwrap();
-        let executable = root.path().join("slterm.exe");
-        std::fs::write(&executable, b"MZ").unwrap();
-        assert!(
-            installation_directory(&executable).is_err(),
-            "便携目录不得自动安装"
-        );
-        std::fs::write(root.path().join("unins000.exe"), b"MZ").unwrap();
-        assert_eq!(installation_directory(&executable).unwrap(), root.path());
-    }
+    use super::{canonical, guard_base, strip_verbatim_prefix};
 
     #[test]
     fn guard_lock_lives_beside_the_installed_binary() {

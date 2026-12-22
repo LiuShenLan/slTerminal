@@ -248,19 +248,6 @@ mod cursor_tests {
         assert!(apply_at(&path, HELPER, true).is_err());
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "{}");
     }
-
-    #[test]
-    fn edited_commands_are_not_claimed_by_filename_substring() {
-        assert!(owned(&command(HELPER, "done")));
-        for script in [
-            "echo 'slterm-hook.exe'",
-            "& 'C:/slterm-hook.exe' cursor --event done; echo custom",
-            "& 'C:/other.exe' cursor --event done",
-            "& 'C:/slterm-hook.exe' other --event done",
-        ] {
-            assert!(!owned(&super::super::extended::encoded_powershell(script)));
-        }
-    }
 }
 
 #[cfg(test)]

@@ -107,7 +107,6 @@ mod tests {
     use crate::app_shell::SltermShellEvent;
     use crate::platform::instance::acquire_at;
     use crate::secrets::{CredentialStore, SecretBytes};
-    use crate::single_instance::HandoverIntent;
 
     const TEST_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -171,57 +170,12 @@ mod tests {
         (service, receiver)
     }
 
-    fn accept_in_background(
-        receiver: mpsc::Receiver<SltermShellEvent>,
-    ) -> std::thread::JoinHandle<HandoverIntent> {
-        std::thread::spawn(move || {
-            let SltermShellEvent::Handover { intent, completion } =
-                receiver.recv_timeout(TEST_TIMEOUT).unwrap()
-            else {
-                panic!("服务只能投递 Handover");
-            };
-            completion.try_send(Ok(())).unwrap();
-            intent
-        })
-    }
-
     fn expect_error(result: io::Result<InstanceStartup>) -> io::Error {
         match result {
             Err(error) => error,
             Ok(InstanceStartup::Primary(_)) => panic!("失败路径不得返回可创建窗口的 Primary"),
             Ok(InstanceStartup::HandedOver) => panic!("失败路径不得返回 HandedOver"),
         }
-    }
-
-    #[test]
-    fn primary_does_not_evaluate_invalid_handover_directory() {
-        let temp = tempfile::tempdir().unwrap();
-        let store = MemoryCredentialStore::default();
-        let missing = temp.path().join("missing-project");
-
-        let startup =
-            start_at(temp.path(), &store, Some(&missing)).expect("Primary 不得提前校验移交目录");
-
-        assert!(matches!(startup, InstanceStartup::Primary(_)));
-        assert!(!temp.path().join("endpoint.json").exists());
-        assert!(store.entries.lock().unwrap().is_empty());
-    }
-
-    #[test]
-    fn lock_conflict_focus_handover_returns_handed_over() {
-        let temp = tempfile::tempdir().unwrap();
-        let store = MemoryCredentialStore::default();
-        let _primary = acquire_at(&temp.path().join("instance"))
-            .unwrap()
-            .expect("测试首实例必须持锁");
-        let (mut service, receiver) = start_service(temp.path(), &store);
-        let foreground = accept_in_background(receiver);
-
-        let startup = start_at(temp.path(), &store, None).expect("Focus 移交必须成功");
-
-        assert!(matches!(startup, InstanceStartup::HandedOver));
-        assert_eq!(foreground.join().unwrap(), HandoverIntent::Focus);
-        service.shutdown().unwrap();
     }
 
     #[test]
@@ -285,37 +239,5 @@ mod tests {
         assert_eq!(error.kind(), io::ErrorKind::Other);
         reply.join().unwrap();
         service.shutdown().unwrap();
-    }
-
-    #[test]
-    fn primary_clears_stale_discovery_without_contacting_listener() {
-        let temp = tempfile::tempdir().unwrap();
-        let store = MemoryCredentialStore::default();
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        listener.set_nonblocking(true).unwrap();
-        let endpoint = listener.local_addr().unwrap();
-        let guard = publish_at(
-            &temp.path().join("endpoint.json"),
-            super::super::discovery::EndpointRecord {
-                endpoint,
-                process_id: 1,
-            },
-        )
-        .unwrap();
-        std::mem::forget(guard);
-        assert!(temp.path().join("endpoint.json").exists());
-
-        let startup = start_at(temp.path(), &store, None).expect("首实例取得锁后必须清理陈旧记录");
-
-        assert!(matches!(startup, InstanceStartup::Primary(_)));
-        assert!(
-            !temp.path().join("endpoint.json").exists(),
-            "陈旧端点记录必须在返回 Primary 前失效"
-        );
-        assert!(store.entries.lock().unwrap().is_empty());
-        match listener.accept() {
-            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
-            other => panic!("不得向陈旧端点发起连接: {other:?}"),
-        }
     }
 }

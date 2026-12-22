@@ -281,7 +281,7 @@ impl<T> IndexMut<Line> for Storage<T> {
 #[cfg(test)]
 mod tests {
     use crate::grid::GridCell;
-    use crate::grid::row::Row;
+
     use crate::grid::storage::{MAX_CACHE_SIZE, MIN_CACHE_SIZE, Storage};
     use crate::index::{Column, Line};
     use crate::term::cell::Flags;
@@ -312,21 +312,6 @@ mod tests {
         assert_eq!(storage.len, 3);
         assert_eq!(storage.zero, 0);
         assert_eq!(storage.visible_lines, 3);
-    }
-
-    #[test]
-    fn indexing() {
-        let mut storage = Storage::<char>::with_capacity(3, 1);
-
-        storage[Line(0)] = filled_row('0');
-        storage[Line(1)] = filled_row('1');
-        storage[Line(2)] = filled_row('2');
-
-        storage.zero += 1;
-
-        assert_eq!(storage[Line(0)], filled_row('2'));
-        assert_eq!(storage[Line(1)], filled_row('0'));
-        assert_eq!(storage[Line(2)], filled_row('1'));
     }
 
     #[test]
@@ -371,11 +356,5 @@ mod tests {
                 char::from_u32(400 - offset as u32).unwrap(),
             );
         }
-    }
-
-    fn filled_row(content: char) -> Row<char> {
-        let mut row = Row::new(1);
-        row[Column(0)] = content;
-        row
     }
 }

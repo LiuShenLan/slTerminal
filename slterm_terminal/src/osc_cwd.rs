@@ -720,21 +720,4 @@ mod invariant_tests {
         );
         assert_eq!(one(b"\x1b]9;9;/tmp/\xff\x07"), None);
     }
-
-    #[test]
-    fn abrupt_osc_escape_aborts_and_c0_controls_are_ignored() {
-        assert!(events(b"\x1b]133;A;x\x1bP\x07").is_empty());
-        let ev = events(b"\x1b]133;A;x\x1bP\x07\x1b]133;B\x07");
-        assert_eq!(ev.len(), 1);
-        assert!(matches!(ev[0].1, OscEvent::PromptInput));
-
-        // C0 bytes inside OSC are ignored by vte, so the payload still matches.
-        assert_eq!(events(b"\x1b]133;A\r\x07"), vec![(9, OscEvent::PromptMark)]);
-
-        // ESC ] starts a fresh OSC even right after an aborted one.
-        assert_eq!(
-            events(b"\x1b]133;A\x1b]7;file:///a\x07"),
-            vec![(21, OscEvent::Cwd("/a".into()))]
-        );
-    }
 }

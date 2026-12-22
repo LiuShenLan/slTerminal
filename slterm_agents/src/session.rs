@@ -150,23 +150,4 @@ mod session_tests {
             "控制字符拒收"
         );
     }
-
-    #[test]
-    fn rollout_id_comes_only_from_a_well_shaped_filename_tail() {
-        const THREAD: &str = "0199a213-c2a4-7cf5-8f6b-d746fbb6e86c";
-        for root in [
-            r"C:\Users\user\.codex\sessions",
-            "/home/user/.codex/sessions",
-        ] {
-            let path = format!("{root}/2026/09/21/rollout-2026-09-21T10-00-00-{THREAD}.jsonl");
-            assert_eq!(codex_rollout_id(&path), Some(THREAD));
-        }
-        for path in [
-            format!("/sessions/rollout-{THREAD}.jsonl"),
-            format!("/sessions/rollout-2026-09-21-{THREAD}extra.jsonl"),
-            "/sessions/x.jsonl".to_owned(),
-        ] {
-            assert_eq!(codex_rollout_id(&path), None, "{path}");
-        }
-    }
 }

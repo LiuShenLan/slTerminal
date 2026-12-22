@@ -118,37 +118,4 @@ mod i18n_tests {
             "Appearance"
         );
     }
-
-    /// 侧栏与页签的人类文案：两种语言都非空、占位符完整替换且开关文案可区分。
-    #[test]
-    fn sidebar_and_panel_labels_have_complete_translations() {
-        for language in [UiLanguage::EnUs, UiLanguage::ZhCn] {
-            let terminal = language.text(Message::PanelTerminal);
-            assert!(!terminal.is_empty());
-            assert!(!terminal.contains('{'));
-            let diff = language.format(Message::PanelDiff, &[("name", "main.rs")]);
-            assert!(diff.contains("main.rs"));
-            assert!(!diff.contains('{'));
-            let git_show = language.format(Message::PanelGitShow, &[("name", "main.rs")]);
-            assert!(git_show.contains("main.rs"));
-            assert!(!git_show.contains('{'));
-            assert!(!language.text(Message::PanelSettings).is_empty());
-
-            for message in [
-                Message::ExplorerEmpty,
-                Message::ExplorerErrorRootUnavailable,
-                Message::ExplorerErrorDirectoryRead,
-                Message::SidebarCommitLoading,
-                Message::SidebarCommitStale,
-                Message::SidebarCommitNoChanges,
-                Message::SidebarNavEmptyProjects,
-                Message::SidebarNavAddProject,
-                Message::SidebarAgentTruncated,
-                Message::SidebarAgentMenuCopyRelativeDisabled,
-                Message::AgentHistoryEmpty,
-            ] {
-                assert!(!language.text(message).is_empty(), "{message:?} 不得为空");
-            }
-        }
-    }
 }

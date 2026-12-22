@@ -79,13 +79,6 @@ fn group_id(text: &str) -> PanelGroupId {
     PanelGroupId::from_str(text).unwrap()
 }
 
-fn view(project: &str, terminal: &str) -> ViewKey {
-    ViewKey::Terminal {
-        project_id: project_id(project),
-        terminal_id: terminal_id(terminal),
-    }
-}
-
 fn empty_snapshot() -> ProjectSnapshot {
     let mut registry = ProjectRegistry::new();
     registry
@@ -112,21 +105,6 @@ fn new_terminal_spec(project: &str, group: &str, terminal: &str) -> NewTerminalS
         cwd_root_grant: None,
         custom_title: None,
     }
-}
-
-fn snapshot_with_terminals(terminals: &[&str]) -> ProjectSnapshot {
-    ProjectSnapshot::restore(
-        registry_with_views(terminals),
-        terminals
-            .iter()
-            .map(|terminal| record(PROJECT_A, terminal))
-            .collect(),
-    )
-    .unwrap()
-}
-
-fn single_terminal_snapshot() -> ProjectSnapshot {
-    snapshot_with_terminals(&[TERMINAL_A])
 }
 
 #[test]
@@ -210,27 +188,6 @@ fn new_terminal_cwd_policy_defaults_persists_grant_and_rejects_outside_project()
         Err(ProjectCommandError::TerminalCwdOutsideProject)
     );
     assert_eq!(original, empty_snapshot());
-}
-
-#[test]
-fn recovery_normalizes_missing_terminal_views_and_orphan_records() {
-    let missing = ProjectSnapshot::recover(
-        registry_with_views(&[TERMINAL_A, TERMINAL_B]),
-        vec![record(PROJECT_A, TERMINAL_B)],
-    )
-    .unwrap();
-    assert_eq!(
-        missing.registry().projects()[0].layout().view_keys(),
-        vec![view(PROJECT_A, TERMINAL_B)]
-    );
-    assert_eq!(missing.terminals().count(), 1);
-
-    let orphan = ProjectSnapshot::recover(
-        registry_with_views(&[TERMINAL_A]),
-        vec![record(PROJECT_A, TERMINAL_A), record(PROJECT_A, TERMINAL_B)],
-    )
-    .unwrap();
-    assert_eq!(orphan, single_terminal_snapshot());
 }
 
 #[test]

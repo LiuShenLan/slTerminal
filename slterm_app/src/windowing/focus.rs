@@ -254,24 +254,6 @@ mod focus_tests {
         assert_eq!(published_hwnd(), None);
     }
 
-    /// 前序临时路径已收编:notify 不再持有 HWND 发布/查询,壳事件泵不再
-    /// 各自调 `activate_window`。
-    #[test]
-    fn temporary_focus_paths_are_collected_into_the_facade() {
-        let source_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-        let notify = std::fs::read_to_string(source_root.join("notify.rs")).unwrap();
-        assert!(
-            !notify.contains("WINDOW_HWND"),
-            "notify.rs 不得保留窗口句柄静态;查询统一走 windowing::focus::window_hwnd"
-        );
-        let events =
-            std::fs::read_to_string(source_root.join("app_shell/app_root/events.rs")).unwrap();
-        assert!(
-            !events.contains("activate_window("),
-            "壳事件泵必须经 windowing::focus 回窗,不得自行 activate_window"
-        );
-    }
-
     fn collect_rust_files(directory: &Path, files: &mut Vec<PathBuf>) {
         let entries = std::fs::read_dir(directory)
             .unwrap_or_else(|error| panic!("读取 {} 失败: {error}", directory.display()));

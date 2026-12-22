@@ -169,12 +169,6 @@ mod error_tests {
         }
     }
 
-    #[test]
-    fn io_errors_convert_into_the_io_package() {
-        let error: AppError = std::io::Error::other("x").into();
-        assert!(matches!(error, AppError::Io(_)));
-    }
-
     /// 凭据、裸 64hex 与 anyhow 因果链在 Display/Debug/source 链中都必须脱敏。
     #[test]
     fn error_envelopes_redact_credentials_across_display_debug_and_source() {

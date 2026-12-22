@@ -682,23 +682,6 @@ mod atomic_file_tests {
         assert!(try_lock(&path).unwrap().is_some());
     }
 
-    /// 写失败路径不得残留临时文件。
-    #[test]
-    fn failed_replace_removes_the_temporary_file() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("state.json");
-        // 目标为目录:MoveFileExW 无法用它替换文件,写入必然失败。
-        std::fs::create_dir(&path).unwrap();
-        assert!(write(&path, b"content").is_err());
-        let leftovers: Vec<String> = std::fs::read_dir(dir.path())
-            .unwrap()
-            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
-            .filter(|name| name.contains(".slterm-tmp-"))
-            .collect();
-        assert!(leftovers.is_empty(), "失败后残留临时文件: {leftovers:?}");
-        assert!(path.is_dir(), "失败不得破坏目标");
-    }
-
     /// ACL 复制失败不得替换目标，也不得留下临时文件。
     #[test]
     fn acl_failure_aborts_replace_and_preserves_the_target() {

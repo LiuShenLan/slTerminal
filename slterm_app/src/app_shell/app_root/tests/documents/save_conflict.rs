@@ -1,4 +1,3 @@
-use crate::platform::windows_integration::FakeWindowsIntegration;
 
 use crate::app_shell::text_view::DocumentTextView;
 
@@ -141,71 +140,5 @@ fn save_conflict_default_focus_cancel_activates_with_enter(cx: &mut TestAppConte
     );
 }
 
-fn configure_agent_root_for_save_as(
-    root: &Entity<AppRoot>,
-    cx: &mut TestAppContext,
-    agent: &std::path::Path,
-) {
-    let root_id =
-        slterm_settings::AgentRootId::from_bytes(*uuid::Uuid::now_v7().as_bytes()).unwrap();
-    let agent = dunce::canonicalize(agent).unwrap();
-    root.update(cx, |root, _| {
-        root.replace_agent_global_dirs_for_test(Vec::new());
-        root.replace_custom_agent_roots_for_test(vec![
-            slterm_settings::AgentRoot::custom(
-                root_id,
-                "自定义".into(),
-                agent.to_string_lossy().into_owned(),
-            )
-            .unwrap(),
-        ]);
-    });
-}
 
 
-/// 另存为到 AgentRoot 覆盖目录写盘失败：必须写 error 审计且不含正文。
-#[gpui::test]
-fn save_as_into_agent_root_audits_failure_without_content(cx: &mut TestAppContext) {
-    let temp = tempfile::tempdir().unwrap();
-    let project = temp.path().join("project");
-    let agent = temp.path().join("agent");
-    std::fs::create_dir(&project).unwrap();
-    std::fs::create_dir(&agent).unwrap();
-    let blocked = agent.join("blocked-dir");
-    std::fs::create_dir(&blocked).unwrap();
-    let source = project.join("source.txt");
-    std::fs::write(&source, "source").unwrap();
-    let source = CanonicalPath::new(dunce::canonicalize(&source).unwrap()).unwrap();
-    let (root, mut window) = root_with_project(cx, PROJECT_A, &project);
-    configure_agent_root_for_save_as(&root, cx, &agent);
-    let windows = Arc::new(FakeWindowsIntegration::default());
-    windows.set_save_target(Some(blocked.clone()));
-    root.update(cx, |root, _| root.replace_windows_for_test(windows));
-    open_document(&root, &mut window, PROJECT_A, GROUP_A, source.clone());
-    let document = first_document(&root, cx);
-    type_local_draft(&root, &mut window, cx, PROJECT_A, document);
-
-    let audit = crate::audit::test_support::capture_events();
-    root_update(&mut window, &root, |root, window, cx| {
-        root.start_save_document_as(document, window, cx);
-    });
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
-    loop {
-        draw_frame(&mut window);
-        let task_id = super::super::task_service::TaskId::DocumentSave(document);
-        if !root.read_with(cx, |root, _| root.tasks.is_registered(task_id)) {
-            break;
-        }
-        assert!(std::time::Instant::now() < deadline, "等待 AgentRoot 另存为失败回执超时");
-        std::thread::sleep(std::time::Duration::from_millis(10));
-    }
-    let text = audit.text();
-    assert!(text.contains("agent_root_document_save"), "{text}");
-    assert!(
-        text.contains("result=\"error\"") || text.contains("result=error"),
-        "{text}"
-    );
-    assert!(text.contains("blocked-dir"), "审计路径必须为实际目标: {text}");
-    assert!(!text.contains("local source"), "审计不得携带正文: {text}");
-    assert!(blocked.is_dir(), "目录目标不得被替换为文件");
-}

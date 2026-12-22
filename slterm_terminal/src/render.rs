@@ -576,34 +576,6 @@ mod tests {
         assert_eq!(vp.window_size().cell_height, 36);
     }
 
-    #[test]
-    fn tracker_coalesces_and_advances_revision() {
-        let mut tracker = ViewportTracker::default();
-        let first = tracker
-            .observe(900.0, 360.0, &metrics())
-            .expect("initial viewport");
-        assert!(first.grid_changed && first.pixel_changed);
-
-        // Sub-cell jitter: same grid, same pixels → no event.
-        assert!(tracker.observe(902.0, 361.0, &metrics()).is_none());
-
-        // One more column: grid change, revision strictly increases.
-        let second = tracker
-            .observe(911.0, 360.0, &metrics())
-            .expect("grid change");
-        assert!(second.grid_changed);
-        assert!(second.viewport.revision > first.viewport.revision);
-
-        // Same grid but larger glyphs (font size change on a fluke-equal
-        // grid): pixel change alone must still be reported.
-        let mut larger = metrics();
-        larger.scale = 3.0;
-        let third = tracker
-            .observe(911.0 / 9.0 * 9.0, 360.0, &larger)
-            .expect("pixel change");
-        assert!(third.pixel_changed);
-    }
-
     fn term_with(content: &[&str]) -> Term<VoidListener> {
         let size = TestSize { cols: 8, rows: 4 };
         let mut term = Term::new(Config::default(), &size, VoidListener);

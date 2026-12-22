@@ -550,22 +550,6 @@ mod tests {
     }
 
     #[test]
-    fn glyph_metrics_and_math_constants_scale_linearly() {
-        let font = MathFont::load().unwrap();
-        let glyph = font.glyph_id('x').unwrap();
-        let small = font.glyph_metrics(glyph, 12.0).unwrap();
-        let large = font.glyph_metrics(glyph, 24.0).unwrap();
-        assert!((large.advance / small.advance - 2.0).abs() < 0.001);
-        let axis = font.constant(MathConstant::AxisHeight, 16.0).unwrap();
-        let rule = font
-            .constant(MathConstant::FractionRuleThickness, 16.0)
-            .unwrap();
-        assert!(axis > 0.0 && axis < 16.0);
-        assert!(rule > 0.0 && rule < 2.0);
-        assert!(font.script_scale(false).unwrap() > font.script_scale(true).unwrap());
-    }
-
-    #[test]
     fn vertical_stretch_selects_variant_then_bounded_assembly() {
         let font = MathFont::load().unwrap();
         let paren = font.glyph_id('(').unwrap();

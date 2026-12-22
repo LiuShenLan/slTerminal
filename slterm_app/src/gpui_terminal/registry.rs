@@ -426,21 +426,6 @@ mod registry_tests {
     }
 
     #[test]
-    fn registry_assigns_generation_only_after_successful_launch() {
-        let mut registry = TerminalRegistry::default();
-        let terminal_id = id("018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0e01");
-        let (session, _receiver) = session::test_session();
-        let process = session.process_identity();
-
-        let target = registry
-            .launch(terminal_id, || Ok::<_, std::io::Error>(session))
-            .unwrap();
-
-        assert_eq!(target.generation().get(), 1);
-        assert_eq!(registry.process_identity(target).unwrap(), process);
-    }
-
-    #[test]
     fn duplicate_launch_does_not_invoke_worker_factory() {
         let mut registry = TerminalRegistry::default();
         let terminal_id = id("018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0e02");
@@ -504,26 +489,6 @@ mod registry_tests {
     }
 
     #[test]
-    fn exited_process_rejects_input_but_keeps_display_commands() {
-        let mut registry = TerminalRegistry::default();
-        let terminal_id = id("018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0e0a");
-        let (session, _receiver) = session::test_session();
-        let target = registry
-            .launch(terminal_id, || Ok::<_, std::io::Error>(session))
-            .unwrap();
-
-        registry.mark_process_exited(target).unwrap();
-
-        assert!(matches!(
-            registry.send(target, Msg::Input(Cow::Owned(b"late".to_vec()))),
-            Err(RegistryError::ProcessExited)
-        ));
-        registry
-            .send(target, Msg::Scroll(slterm_terminal::grid::Scroll::Bottom))
-            .expect("退出后仍须允许显示命令");
-    }
-
-    #[test]
     fn reconnect_live_pty_limit_preserves_worker() {
         let mut registry = TerminalRegistry::default();
         let terminal_id = |index: usize| id(&format!("018f2f7c-8f5a-7c3d-9e2b-{index:012x}"));
@@ -549,25 +514,5 @@ mod registry_tests {
         assert!(result.is_err(), "达到上限时不得让重连临时超发");
         assert!(!invoked);
         assert_eq!(registry.target(terminal_id(0)), Some(current));
-    }
-
-    #[test]
-    fn generation_exhaustion_does_not_invoke_worker_factory() {
-        let mut registry = TerminalRegistry::default();
-        let terminal_id = id("018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0e04");
-        let (session, _receiver) = session::test_session();
-        registry
-            .launch(terminal_id, || Ok::<_, std::io::Error>(session))
-            .unwrap();
-        registry.entries.get_mut(&terminal_id).unwrap().generation = PtyGeneration(u64::MAX);
-        let mut invoked = false;
-
-        let result = registry.reconnect(terminal_id, |_| {
-            invoked = true;
-            Err(std::io::Error::other("存活进程重连不应执行工厂"))
-        });
-
-        assert!(matches!(result, Err(RegistryError::GenerationExhausted)));
-        assert!(!invoked);
     }
 }

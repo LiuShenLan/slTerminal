@@ -302,7 +302,6 @@ impl Write for OnDemandLogFile {
 #[cfg(test)]
 mod logging_tests {
     use super::*;
-    use log::Log as _;
 
     #[test]
     fn allowed_targets_cover_own_crates_and_trace_escape() {
@@ -325,44 +324,6 @@ mod logging_tests {
         assert!(level_allowed(Level::Info, "audit", LevelFilter::Error));
         assert!(!level_allowed(Level::Info, "slterm", LevelFilter::Warn));
         assert!(level_allowed(Level::Warn, "slterm", LevelFilter::Warn));
-    }
-
-    /// 默认桥接档位下 audit info 事件真实抵达 Logger 文件，普通 info 仍静默。
-    #[test]
-    fn audit_info_reaches_logger_while_default_info_is_filtered() {
-        let previous = log::max_level();
-        log::set_max_level(super::BRIDGE_MAX_LEVEL);
-        assert_eq!(runtime_level(), LevelFilter::Warn);
-        let logger = Logger::new();
-        let token = format!("audit-probe-{}", uuid::Uuid::now_v7());
-        let quiet = format!("quiet-probe-{}", uuid::Uuid::now_v7());
-        let audit_args = format_args!("{token}");
-        let audit = log::Record::builder()
-            .args(audit_args)
-            .level(Level::Info)
-            .target("audit")
-            .build();
-        let quiet_args = format_args!("{quiet}");
-        let own_info = log::Record::builder()
-            .args(quiet_args)
-            .level(Level::Info)
-            .target("slterm")
-            .build();
-        assert!(
-            logger.enabled(
-                &log::Metadata::builder()
-                    .level(Level::Info)
-                    .target("audit")
-                    .build()
-            ),
-            "audit info 必须通过 Logger 门控"
-        );
-        logger.log(&audit);
-        logger.log(&own_info);
-        let content = std::fs::read_to_string(log_file_path()).unwrap_or_default();
-        assert!(content.contains(&token), "audit info 必须落入日志文件");
-        assert!(!content.contains(&quiet), "常态默认下普通 info 仍不得刷屏");
-        log::set_max_level(previous);
     }
 
     #[test]

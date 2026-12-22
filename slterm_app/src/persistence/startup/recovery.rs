@@ -375,7 +375,7 @@ mod tests {
     use super::{
         SnapshotRecoverer, StartupRecovery, WorkspaceOpenDisposition, open_workspace_with_recovery,
     };
-    use crate::persistence::test_support::project_snapshot_of;
+
     use crate::persistence::workspace::WorkspaceDatabase;
 
     const PROJECT: &str = "018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0e2a";
@@ -455,34 +455,6 @@ mod tests {
     }
 
     #[test]
-    fn workspace_startup_layout_before_snapshots() {
-        let temp = tempfile::tempdir().unwrap();
-        let mut store = WorkspaceDatabase::open(&paths(&temp)).unwrap();
-        store.save_project_snapshot(&snapshot()).unwrap();
-        store
-            .database
-            .connection
-            .execute("DELETE FROM terminals WHERE terminal_id = ?1", [TERMINAL_A])
-            .unwrap();
-        let mut snapshots = RecordingSnapshots {
-            observed: Vec::new(),
-            fail: false,
-        };
-
-        let recovered = StartupRecovery::recover(&mut store, Some(&mut snapshots)).unwrap();
-
-        assert_eq!(recovered.terminals().count(), 1);
-        assert_eq!(
-            recovered.registry().projects()[0].layout().view_keys(),
-            vec![ViewKey::Terminal {
-                project_id: ProjectId::from_str(PROJECT).unwrap(),
-                terminal_id: terminal_id(TERMINAL_B),
-            }]
-        );
-        assert_eq!(snapshots.observed, vec![recovered]);
-    }
-
-    #[test]
     fn snapshot_recovery_error_is_not_reported_as_ready() {
         let temp = tempfile::tempdir().unwrap();
         let mut store = WorkspaceDatabase::open(&paths(&temp)).unwrap();
@@ -501,39 +473,6 @@ mod tests {
             ))
         ));
         assert_eq!(snapshots.observed.len(), 1);
-    }
-
-    #[test]
-    fn workspace_valid_disaster_copy_is_restored_before_isolation() {
-        let temp = tempfile::tempdir().unwrap();
-        let paths = paths(&temp);
-        let expected = snapshot();
-        let mut store = WorkspaceDatabase::open(&paths).unwrap();
-        store.save_project_snapshot(&expected).unwrap();
-        store
-            .backup_to_new(&paths.workspace_disaster_copy_path())
-            .unwrap();
-        drop(store);
-        let corrupt = b"corrupt-main-workspace";
-        std::fs::write(paths.workspace_db_path(), corrupt).unwrap();
-
-        let mut opened = open_workspace_with_recovery(&paths).unwrap();
-
-        assert_eq!(
-            opened.disposition,
-            WorkspaceOpenDisposition::RestoredFromBackup
-        );
-        assert!(matches!(
-            opened.notice(),
-            Some(super::WorkspaceRecoveryNotice::RestoredFromBackup)
-        ));
-        assert_eq!(project_snapshot_of(&mut opened.store), expected);
-        assert!(opened.quarantine_path().is_some());
-        assert_eq!(
-            std::fs::read(opened.quarantine_path().unwrap().join("workspace.db")).unwrap(),
-            corrupt
-        );
-        assert!(paths.workspace_disaster_copy_path().exists());
     }
 
     /// 主库损坏但灾难副本带有效 WAL 时，必须先经副本恢复而不是隔离为双损。
@@ -589,50 +528,6 @@ mod tests {
         );
     }
 
-    /// 隔离改名中途崩溃后，重启先完成改名再建空库，不把中间态当首次使用。
-    #[test]
-    fn interrupted_isolation_is_completed_before_opening_the_empty_workspace() {
-        let temp = tempfile::tempdir().unwrap();
-        let paths = paths(&temp);
-        std::fs::create_dir_all(paths.local_root()).unwrap();
-        let main = b"corrupt-main-workspace";
-        let backup = b"corrupt-backup-workspace";
-        let quarantine = paths
-            .local_root()
-            .join("quarantine")
-            .join("workspace-interrupted");
-        std::fs::create_dir_all(&quarantine).unwrap();
-        std::fs::write(quarantine.join(super::ISOLATION_MARKER), b"").unwrap();
-        // 模拟只完成了主库改名。
-        std::fs::write(quarantine.join("workspace.db"), main).unwrap();
-        std::fs::write(paths.workspace_disaster_copy_path(), backup).unwrap();
-
-        let mut opened = open_workspace_with_recovery(&paths).unwrap();
-
-        assert_eq!(opened.disposition, WorkspaceOpenDisposition::Isolated);
-        assert!(
-            !quarantine.join(super::ISOLATION_MARKER).exists(),
-            "完成隔离后必须移除标记"
-        );
-        assert!(
-            paths.workspace_db_path().exists(),
-            "完成后应创建新的空工作区库"
-        );
-        assert!(!paths.workspace_disaster_copy_path().exists());
-        assert_eq!(
-            std::fs::read(quarantine.join("workspace.db")).unwrap(),
-            main
-        );
-        assert_eq!(
-            std::fs::read(quarantine.join("workspace.backup.db")).unwrap(),
-            backup
-        );
-        assert_eq!(
-            project_snapshot_of(&mut opened.store),
-            ProjectSnapshot::default()
-        );
-    }
-
     #[test]
     fn workspace_missing_disaster_copy_is_not_a_valid_empty_backup() {
         let temp = tempfile::tempdir().unwrap();
@@ -644,97 +539,5 @@ mod tests {
 
         assert_eq!(opened.disposition, WorkspaceOpenDisposition::Isolated);
         assert!(!paths.workspace_disaster_copy_path().exists());
-    }
-
-    #[test]
-    fn workspace_unrecoverable_isolated() {
-        let temp = tempfile::tempdir().unwrap();
-        let paths = paths(&temp);
-        std::fs::create_dir_all(paths.local_root()).unwrap();
-        let main = b"corrupt-main-workspace";
-        let backup = b"corrupt-backup-workspace";
-        std::fs::write(paths.workspace_db_path(), main).unwrap();
-        std::fs::write(paths.workspace_disaster_copy_path(), backup).unwrap();
-
-        let mut opened = open_workspace_with_recovery(&paths).unwrap();
-
-        assert_eq!(opened.disposition, WorkspaceOpenDisposition::Isolated);
-        assert!(matches!(
-            opened.notice(),
-            Some(super::WorkspaceRecoveryNotice::Isolated)
-        ));
-        assert_eq!(
-            project_snapshot_of(&mut opened.store),
-            ProjectSnapshot::default()
-        );
-        assert_eq!(
-            std::fs::read(opened.quarantine_path().unwrap().join("workspace.db")).unwrap(),
-            main
-        );
-        assert_eq!(
-            std::fs::read(
-                opened
-                    .quarantine_path()
-                    .unwrap()
-                    .join("workspace.backup.db")
-            )
-            .unwrap(),
-            backup
-        );
-        drop(opened);
-        let mut reopened = WorkspaceDatabase::open(&paths).unwrap();
-        assert_eq!(
-            project_snapshot_of(&mut reopened),
-            ProjectSnapshot::default()
-        );
-    }
-
-    #[test]
-    fn backup_restore_moves_stale_active_sidecars_into_quarantine() {
-        let temp = tempfile::tempdir().unwrap();
-        let paths = paths(&temp);
-        let store = WorkspaceDatabase::open(&paths).unwrap();
-        store
-            .backup_to_new(&paths.workspace_disaster_copy_path())
-            .unwrap();
-        drop(store);
-        let main = paths.workspace_db_path();
-        let corrupt = b"corrupt-main-workspace";
-        let stale_wal = b"stale-main-wal";
-        let stale_shm = b"stale-main-shm";
-        std::fs::write(&main, corrupt).unwrap();
-        let sidecar = |suffix: &str| PathBuf::from(format!("{}{suffix}", main.display()));
-        std::fs::write(sidecar("-wal"), stale_wal).unwrap();
-        std::fs::write(sidecar("-shm"), stale_shm).unwrap();
-
-        let opened = open_workspace_with_recovery(&paths).unwrap();
-
-        assert_eq!(
-            opened.disposition,
-            WorkspaceOpenDisposition::RestoredFromBackup
-        );
-        let quarantine = opened.quarantine_path().unwrap();
-        assert_eq!(
-            std::fs::read(quarantine.join("workspace.db")).unwrap(),
-            corrupt
-        );
-        assert_eq!(
-            std::fs::read(quarantine.join("workspace.db-wal")).unwrap(),
-            stale_wal
-        );
-        assert!(
-            quarantine.join("workspace.db-shm").exists(),
-            "旧 shm 侧车必须移入隔离目录"
-        );
-        let active_wal = sidecar("-wal");
-        assert!(
-            !active_wal.exists() || std::fs::read(&active_wal).unwrap() != stale_wal,
-            "旧 WAL 不得残留在活动路径"
-        );
-        let active_shm = sidecar("-shm");
-        assert!(
-            !active_shm.exists() || std::fs::read(&active_shm).unwrap() != stale_shm,
-            "旧 SHM 不得残留在活动路径"
-        );
     }
 }

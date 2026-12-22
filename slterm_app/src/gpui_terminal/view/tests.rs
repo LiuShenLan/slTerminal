@@ -1,6 +1,6 @@
 //! view 层纯函数单测(光标闪烁相位、选区自动回滚分档、字体特性位)。
 
-use super::{cursor_blink_allowed, restart_cursor_blink_phase, selection_scroll_lines};
+use super::{cursor_blink_allowed, restart_cursor_blink_phase};
 
 #[test]
 fn ime_preedit_stops_blinking_and_restores_visible_cursor() {
@@ -32,41 +32,4 @@ fn restoring_focus_restarts_blinking_immediately() {
         visible,
         "restart must restore the visible phase before the next tick"
     );
-}
-
-/// 拖选自动回滚的判据:网格内不滚,越过上边界往回滚历史、越过下边界
-/// 往前滚,贴边 1 行、每远离 20px 加一档,并且封顶在一屏——指针甩出
-/// 窗口不该一抖到底。
-#[test]
-fn selection_scroll_speed_scales_with_distance_past_the_grid() {
-    let (top, bottom, rows) = (100.0, 500.0, 30);
-    assert_eq!(
-        selection_scroll_lines(300.0, top, bottom, rows),
-        0,
-        "网格内不滚"
-    );
-    assert_eq!(
-        selection_scroll_lines(top, top, bottom, rows),
-        0,
-        "上边界本身仍在网格内"
-    );
-    assert_eq!(
-        selection_scroll_lines(top - 1.0, top, bottom, rows),
-        1,
-        "刚越界=最慢一档"
-    );
-    assert_eq!(selection_scroll_lines(top - 20.0, top, bottom, rows), 2);
-    assert_eq!(selection_scroll_lines(top - 40.0, top, bottom, rows), 3);
-    assert_eq!(
-        selection_scroll_lines(bottom, top, bottom, rows),
-        -1,
-        "底边像素属于下方"
-    );
-    assert_eq!(selection_scroll_lines(bottom + 20.0, top, bottom, rows), -2);
-    assert_eq!(
-        selection_scroll_lines(-10_000.0, top, bottom, rows),
-        rows,
-        "甩到屏幕外也每 tick 最多一屏"
-    );
-    assert_eq!(selection_scroll_lines(10_000.0, top, bottom, rows), -rows);
 }

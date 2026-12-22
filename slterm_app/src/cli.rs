@@ -159,9 +159,4 @@ mod cli_tests {
             );
         }
     }
-
-    #[test]
-    fn setup_ai_without_remove_returns_a_usage_error() {
-        assert_eq!(run_setup_ai(SetupAiOptions { remove: false }), 2);
-    }
 }

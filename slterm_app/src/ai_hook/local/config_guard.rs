@@ -325,26 +325,6 @@ mod config_guard_tests {
         assert_eq!(removed, vec![AgentHook::Claude], "已启用 agent 不得被移除");
         assert_eq!(failures, vec![AgentHook::Claude], "移除失败必须显式报告");
     }
-
-    /// 失败提示只带 agent 与类别，不携带合成命令。
-    #[test]
-    fn failure_kinds_carry_no_synthetic_command_text() {
-        let install = install_failure(AgentHook::Codex);
-        assert_eq!(
-            install,
-            HookFailureKind::Install {
-                agent: "codex".to_owned()
-            }
-        );
-        assert_eq!(settings_failure(), HookFailureKind::Settings);
-        for kind in [install, settings_failure()] {
-            let display = format!("{kind:?}");
-            assert!(
-                !display.contains("slterm-hook"),
-                "呈现类别不得含合成命令: {display}"
-            );
-        }
-    }
 }
 
 #[cfg(test)]

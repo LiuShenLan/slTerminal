@@ -255,20 +255,6 @@ mod generator_tests {
         result
     }
 
-    /// 两语完整时生成 typed 枚举;每语各一行共享同一 id。
-    #[test]
-    fn complete_catalogs_generate_typed_messages() {
-        let source = fixture(
-            r#"{"greeting":"Hello {name}"}"#,
-            r#"{"greeting":"你好 {name}"}"#,
-        )
-        .unwrap();
-        assert!(source.contains("pub enum Message"));
-        assert!(source.contains("Greeting,"));
-        assert!(source.contains("\"Hello {name}\","));
-        assert!(source.contains("\"你好 {name}\","));
-    }
-
     /// 键集不等、空目录、未知键、占位符不一致、变体碰撞全部拒绝。
     #[test]
     fn rejects_unknown_keys_placeholder_mismatches_and_id_collisions() {

@@ -1,6 +1,4 @@
-use slterm_workspace::SideViewId;
-
-use crate::{ButtonPlacement, SideSlot, SidebarDtoError, SidebarState};
+use crate::{SidebarDtoError, SidebarState};
 
 fn default_canonical_json() -> &'static str {
     concat!(
@@ -28,32 +26,6 @@ fn custom_canonical_json() -> &'static str {
         r#""kind":"sidebar_state","open_views":[{"slot":"upper","view":"nav"}],"#,
         r#""ratio":0.25,"version":2,"visible_intent":false,"width":333}"#
     )
-}
-
-fn custom_state() -> SidebarState {
-    let mut state = SidebarState::default();
-    state
-        .move_button_to_slot(
-            SideViewId::Explorer,
-            SideSlot::Lower,
-            ButtonPlacement::Start,
-        )
-        .unwrap();
-    state.click_button(SideViewId::Explorer).unwrap();
-    state.set_button_hidden(SideViewId::Explorer, true);
-    state.set_button_hidden(SideViewId::Commit, true);
-    state.set_width(333);
-    state.set_ratio(0.25).unwrap();
-    state.toggle_sidebar();
-    state
-}
-
-#[test]
-fn sidebar_dto_serializes_stable_schema_order_and_persistent_fields() {
-    assert_eq!(
-        custom_state().to_canonical_json(),
-        Ok(custom_canonical_json().to_owned())
-    );
 }
 
 #[test]

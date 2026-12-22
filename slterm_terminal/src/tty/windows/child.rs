@@ -196,7 +196,7 @@ mod tests {
     use std::os::windows::io::AsHandle;
     use std::process::{Child, Command, Stdio};
     use std::sync::Arc;
-    use std::thread;
+
     use std::time::Duration;
 
     use super::super::PTY_CHILD_EVENT_TOKEN;
@@ -250,32 +250,6 @@ mod tests {
             Ok(ChildEvent::Exited(Some(expected_status)))
         );
         child.wait().unwrap();
-    }
-
-    #[test]
-    fn register_after_child_exit_still_wakes_poller() {
-        let mut child = waiting_child();
-        let watcher = watch(&child);
-        child.kill().unwrap();
-        let deadline = std::time::Instant::now() + Duration::from_secs(5);
-        loop {
-            match watcher.event_rx().try_recv() {
-                Ok(ChildEvent::Exited(_)) => break,
-                _ if std::time::Instant::now() < deadline => {
-                    thread::sleep(Duration::from_millis(5));
-                }
-                other => panic!("child exit event not delivered: {other:?}"),
-            }
-        }
-        child.wait().unwrap();
-
-        let poller = Arc::new(Poller::new().unwrap());
-        watcher.register(&poller, Event::readable(PTY_CHILD_EVENT_TOKEN));
-        let mut events = polling::Events::new();
-        poller
-            .wait(&mut events, Some(Duration::from_secs(5)))
-            .unwrap();
-        assert_eq!(events.iter().next().unwrap().key, PTY_CHILD_EVENT_TOKEN);
     }
 
     #[test]

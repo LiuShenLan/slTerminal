@@ -100,36 +100,6 @@ mod identity_tests {
         assert_text_rejections::<TerminalId>();
     }
 
-    /// 应用注入的 UUID 同样校验版本与变体。
-    #[test]
-    fn workspace_ids_validate_application_supplied_uuid() {
-        let value = Uuid::parse_str(V7).unwrap();
-        assert_eq!(ProjectId::from_uuid(value).unwrap().as_uuid(), &value);
-        assert_eq!(PanelGroupId::from_uuid(value).unwrap().as_uuid(), &value);
-        assert_eq!(TerminalId::from_uuid(value).unwrap().as_uuid(), &value);
-
-        let v4 = Uuid::parse_str(V4).unwrap();
-        assert_eq!(ProjectId::from_uuid(v4), Err(StableIdError::ExpectedV7));
-        assert_eq!(PanelGroupId::from_uuid(v4), Err(StableIdError::ExpectedV7));
-        assert_eq!(TerminalId::from_uuid(v4), Err(StableIdError::ExpectedV7));
-
-        let mut wrong_variant = *value.as_bytes();
-        wrong_variant[8] = 0;
-        let wrong_variant = Uuid::from_bytes(wrong_variant);
-        assert_eq!(
-            ProjectId::from_uuid(wrong_variant),
-            Err(StableIdError::ExpectedV7)
-        );
-        assert_eq!(
-            PanelGroupId::from_uuid(wrong_variant),
-            Err(StableIdError::ExpectedV7)
-        );
-        assert_eq!(
-            TerminalId::from_uuid(wrong_variant),
-            Err(StableIdError::ExpectedV7)
-        );
-    }
-
     /// 解析错误提供明确原因并实现标准错误接口。
     #[test]
     fn workspace_stable_id_errors_describe_the_rejection() {

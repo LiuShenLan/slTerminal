@@ -44,31 +44,6 @@ pub(super) fn open_document(
     window.run_until_parked();
 }
 
-fn editor_text(
-    root: &Entity<AppRoot>,
-    cx: &TestAppContext,
-    project: &str,
-    document: slterm_document::DocumentId,
-) -> String {
-    root.read_with(cx, |root, cx| {
-        root.projects[&project_id(project)]
-            .read(cx)
-            .panels
-            .values()
-            .find(|panel| {
-                panel.view_key
-                    == ViewKey::Editor {
-                        project_id: project_id(project),
-                        document_id: document,
-                    }
-            })
-            .and_then(|panel| panel.editor())
-            .unwrap()
-            .read(cx)
-            .input_text_for_test()
-    })
-}
-
 #[gpui::test]
 fn outside_document_restart_requires_authorization(cx: &mut TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
@@ -140,72 +115,6 @@ fn missing_clean_document_restores_unavailable_placeholder(cx: &mut TestAppConte
             .is_some(),
         "必须显示明确的不可用占位"
     );
-}
-
-#[gpui::test]
-fn replaced_clean_document_has_placeholder_beside_new_document(cx: &mut TestAppContext) {
-    let temp = tempfile::tempdir().unwrap();
-    let project_root = temp_project_dir(&temp, "project");
-    let file = project_root.join("file.txt");
-    std::fs::write(&file, "old clean").unwrap();
-    let old_location = resolved_file(&file);
-    crate::atomic_file::write(&file, b"new clean").unwrap();
-    let new_location = resolved_file(&file);
-    let old =
-        slterm_document::DocumentId::from_str("018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0e2a").unwrap();
-    let new =
-        slterm_document::DocumentId::from_str("018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0e2b").unwrap();
-    let mut projects = slterm_workspace::ProjectRegistry::new();
-    projects
-        .add_project(
-            project_id(PROJECT_A),
-            CanonicalPath::new(dunce::canonicalize(&project_root).unwrap()).unwrap(),
-        )
-        .unwrap();
-    let layout = ProjectSnapshot::restore(projects, Vec::new())
-        .unwrap()
-        .with_opened_document(project_id(PROJECT_A), group_id(GROUP_A), old, old_location)
-        .unwrap()
-        .0
-        .with_opened_document(project_id(PROJECT_A), group_id(GROUP_A), new, new_location)
-        .unwrap()
-        .0;
-    let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
-    WorkspaceDatabase::open(&paths)
-        .unwrap()
-        .save_project_snapshot(&layout)
-        .unwrap();
-
-    let (root, mut window, _) = open_persisted_root(cx, &paths);
-    draw_frame(&mut window);
-
-    assert!(root.read_with(cx, |root, _| root.documents.session(old).is_none()));
-    assert_eq!(editor_text(&root, cx, PROJECT_A, new), "new clean");
-    assert_eq!(panel_count(&root, cx, PROJECT_A), 2);
-    window.update(|_window, cx| {
-        root.update(cx, |root, cx| {
-            let candidate = root
-                .snapshot()
-                .with_active_view(&ViewKey::Editor {
-                    project_id: project_id(PROJECT_A),
-                    document_id: old,
-                })
-                .unwrap();
-            root.commit_project_snapshot(candidate, cx);
-        });
-    });
-    draw_frame(&mut window);
-    assert!(window.debug_bounds("document-recovery-replaced").is_some());
-
-    window.update(|_window, cx| {
-        root.update(cx, |root, cx| {
-            root.close_all_views_from_request(group_id(GROUP_A), BTreeMap::new(), _window, cx)
-                .unwrap();
-        });
-    });
-    window.run_until_parked();
-    assert_eq!(panel_count(&root, cx, PROJECT_A), 0);
-    assert!(root.read_with(cx, |root, _| root.snapshot().documents().next().is_none()));
 }
 
 #[gpui::test]

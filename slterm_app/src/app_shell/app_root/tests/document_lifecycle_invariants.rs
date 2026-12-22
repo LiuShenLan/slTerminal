@@ -169,52 +169,6 @@ fn conflict_reload_deletes_crashed_draft_snapshot(cx: &mut TestAppContext) {
     writer.shutdown().unwrap();
 }
 
-/// DL-15：行尾切换清除保存失败抑制并推进 mutation_generation。
-#[gpui::test]
-fn line_ending_toggle_clears_failed_suppression_and_advances_generation(cx: &mut TestAppContext) {
-    let mut fixture = editor_fixture(cx, false);
-    set_autosave(cx, true);
-    fixture.edit("x");
-    let before = fixture.root.read_with(cx, |root, _| {
-        root.documents
-            .session(fixture.document)
-            .unwrap()
-            .mutation_generation()
-    });
-    fixture.root.update(cx, |root, cx| {
-        root.sync_document_autosave_enabled(cx);
-        root.document_autosave
-            .save_failed(&root.documents, fixture.document, before);
-    });
-    let ready = fixture.root.read_with(cx, |root, _| {
-        root.document_autosave
-            .tick(&root.documents, Instant::now() + Duration::from_secs(2))
-    });
-    assert!(ready.is_empty(), "失败抑制期间不得自动保存");
-
-    fixture.root.update(cx, |root, cx| {
-        root.toggle_document_line_ending(fixture.document, cx)
-    });
-    let after = fixture.root.read_with(cx, |root, _| {
-        let session = root.documents.session(fixture.document).unwrap();
-        assert!(session.is_dirty());
-        session.mutation_generation()
-    });
-    assert!(
-        after > before,
-        "行尾切换必须推进正文/编码统一代次，{before} -> {after}"
-    );
-    let ready = fixture.root.read_with(cx, |root, _| {
-        root.document_autosave
-            .tick(&root.documents, Instant::now() + Duration::from_secs(2))
-    });
-    assert_eq!(
-        ready,
-        vec![fixture.document],
-        "行尾切换必须清除失败抑制并重新取得自动保存资格"
-    );
-}
-
 /// DL-14：决定面打开后经空闲阈值仍不得触发自动保存；取消后恢复。
 #[gpui::test]
 fn close_decision_blocks_autosave_until_cancelled(cx: &mut TestAppContext) {

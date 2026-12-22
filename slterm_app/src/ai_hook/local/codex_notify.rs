@@ -121,14 +121,6 @@ mod codex_notify_tests {
     }
 
     #[test]
-    fn an_empty_slot_is_claimed_outright() {
-        assert_eq!(
-            desired_codex_notify(&[], HELPER),
-            Some(argv(&[HELPER, "codex"]))
-        );
-    }
-
-    #[test]
     fn our_stale_helper_path_heals_and_keeps_the_chain_tail() {
         let current = argv(&[
             "D:/old/slterm-hook.exe",

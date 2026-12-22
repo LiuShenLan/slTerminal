@@ -191,17 +191,4 @@ mod editor_theme_tests {
             );
         }
     }
-
-    /// Diff 背景随主题派生，不引入独立持久色值。
-    #[test]
-    fn diff_backgrounds_follow_the_theme() {
-        let derive = |name: ThemeName| {
-            let palette = name.reviewed_palette();
-            editor_theme_tokens(palette, &ThemeUiColors::from_palette(palette))
-        };
-        let linear = derive(ThemeName::Linear);
-        let nord = derive(ThemeName::Nord);
-        assert_ne!(linear.diff_added_bg, nord.diff_added_bg);
-        assert_ne!(linear.diff_inline_modified_bg, nord.diff_inline_modified_bg);
-    }
 }

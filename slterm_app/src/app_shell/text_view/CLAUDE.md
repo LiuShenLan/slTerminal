@@ -35,6 +35,6 @@
 
 
 - 纯计算覆盖 Unicode 边界、字素宽度、软换行段、稀疏检查点有界性与 caret affinity；虚拟窗口覆盖选区、IME、布局失效、Rope wrap 切换／恢复／导航／共享边界光标、Rope／Paged 共享正文，以及 Paged 缺页后台回投、滚动请求、键盘导航与缺页续动、失败抑制、代次隔离、真实 Rust 首树、编辑后高亮与主题 token 映射。
-- 编辑器能力必须走真实视图绘制、键盘动作与共享 Document 编辑入口：`editor_decorations_submit_real_paint_quads`（真实 quad 提交）、`editing_keeps_highlight_until_new_syntax_tree_arrives`、`rust_fold_query_hides_the_body_and_editing_expands_the_region`（真实 Rust fold query、正文不变、编辑自动展开）、`go_to_line_clamps_out_of_range_and_reports_the_actual_range`、`bracket_matching_highlights_the_pair_under_the_cursor`、`completion_is_disabled_over_ten_megabytes_and_in_read_only_views`、`ctrl_wheel_zooms_shared_editor_font_between_eight_and_thirty_two`、`tab_indents_and_shift_tab_outdents_selected_lines`、`read_only_view_keeps_selection_copy_find_wrap_and_folding`。折叠、补全、查找词与跳转提示不得进入 `EditorViewState`。
+- 编辑器能力必须走真实视图绘制、键盘动作与共享 Document 编辑入口：`rust_fold_query_hides_the_body_and_editing_expands_the_region`（真实 Rust fold query、正文不变、编辑自动展开）、`completion_is_disabled_over_ten_megabytes_and_in_read_only_views`、`read_only_view_keeps_selection_copy_find_wrap_and_folding`。折叠、补全、查找词与跳转提示不得进入 `EditorViewState`。
 - Diff 能力必须走真实绘制与投影：并排/行内切换、固定 HEAD 语法与语言覆盖、行标与词级区间保持同一投影与配色单点；`word_diff_*` 覆盖词级区间、CJK 与超长 token 回退。
 - 真实 OS IME 与像素级手势不得虚称自动化覆盖，按既有豁免登记边界。

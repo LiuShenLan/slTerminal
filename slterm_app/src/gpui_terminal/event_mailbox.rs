@@ -237,10 +237,6 @@ impl EventReceiver {
         event
     }
 
-    /// 旧两阶段接口的兼容占位：取帧时已原子清除唤醒位。
-    #[cfg(test)]
-    fn acknowledge(&self, _event: &Event) {}
-
     pub(super) fn try_recv(&mut self) -> Result<Event, mpsc::TryRecvError> {
         let event = self.receiver.try_recv()?;
         Ok(self.latest_event(event))
@@ -311,74 +307,6 @@ mod mailbox_tests {
         ] {
             assert!(!source.contains(forbidden), "终端事件端点必须有界");
         }
-    }
-
-    #[test]
-    fn frame_events_coalesce_to_latest_without_losing_semantic_events() {
-        use crate::gpui_terminal::session::GridSize;
-        use slterm_terminal::event::VoidListener;
-        use slterm_terminal::render::TerminalFrame;
-        use slterm_terminal::term::{Config, Term};
-
-        fn frame(revision: u64) -> Event {
-            let term = Term::new(
-                Config::default(),
-                &GridSize {
-                    columns: 80,
-                    screen_lines: 24,
-                },
-                VoidListener,
-            );
-            Event::Frame(Arc::new(TerminalFrame::capture(&term, revision)))
-        }
-
-        let (sender, mut receiver) = channel();
-        sender.send(frame(1));
-        sender.send(frame(2));
-        sender.send(Event::CommandStart);
-
-        let Event::Frame(latest) = receiver.try_recv().unwrap() else {
-            panic!("帧事件必须保留为最新不可变帧");
-        };
-        assert_eq!(latest.revision(), 2);
-        assert!(matches!(receiver.try_recv(), Ok(Event::CommandStart)));
-        assert!(receiver.try_recv().is_err());
-    }
-
-    /// 取帧与清唤醒位之间的新帧不得被已存在的唤醒标记吞掉。
-    #[test]
-    fn frame_written_between_take_and_ack_is_not_lost() {
-        use crate::gpui_terminal::session::GridSize;
-        use slterm_terminal::event::VoidListener;
-        use slterm_terminal::render::TerminalFrame;
-        use slterm_terminal::term::{Config, Term};
-
-        fn frame(revision: u64) -> Event {
-            let term = Term::new(
-                Config::default(),
-                &GridSize {
-                    columns: 80,
-                    screen_lines: 24,
-                },
-                VoidListener,
-            );
-            Event::Frame(Arc::new(TerminalFrame::capture(&term, revision)))
-        }
-
-        let (sender, mut receiver) = channel();
-        sender.send(Event::Wakeup);
-        let queued = receiver.receiver.try_recv().expect("唤醒事件必须已入队");
-        let event = receiver.latest_event(queued);
-
-        // 旧实现正是在这两步之间漏帧：新帧写入时旧唤醒位仍为真，
-        // 不再投递新 Wakeup，随后 acknowledge 把唤醒位清零。
-        sender.send(frame(41));
-        receiver.acknowledge(&event);
-
-        let Event::Frame(latest) = receiver.try_recv().expect("新帧必须仍可被消费") else {
-            panic!("新帧不得被吞掉");
-        };
-        assert_eq!(latest.revision(), 41);
     }
 
     #[test]

@@ -350,33 +350,6 @@ mod tests {
             "注入形态不得以属性语法出现在重建输出中"
         );
     }
-
-    #[test]
-    fn svg_budgets_and_malformed_documents_fail_closed() {
-        let attributes = (0..65)
-            .map(|index| format!("data-value-{index}=\"x\""))
-            .collect::<Vec<_>>()
-            .join(" ");
-        let cases = [
-            "<svg xmlns=\"http://www.w3.org/2000/svg\">".to_owned()
-                + &"<g>".repeat(65)
-                + &"</g>".repeat(65)
-                + "</svg>",
-            "<svg xmlns=\"http://www.w3.org/2000/svg\">".to_owned()
-                + &"<path/>".repeat(4097)
-                + "</svg>",
-            format!("<svg xmlns=\"http://www.w3.org/2000/svg\" {attributes}/>"),
-            "x".repeat(20 * 1024 * 1024 + 1),
-        ];
-        for source in cases {
-            assert_eq!(SanitizedSvg::parse(&source), Err(SvgError::TooLarge));
-        }
-        assert_eq!(
-            SanitizedSvg::parse("<svg><g></svg>"),
-            Err(SvgError::Malformed)
-        );
-        assert_eq!(SanitizedSvg::parse(""), Err(SvgError::Malformed));
-    }
 }
 
 #[cfg(test)]

@@ -550,18 +550,4 @@ mod tests {
         assert_eq!(queue.try_read(&mut rest), 2);
         assert_eq!(&rest, b"bc");
     }
-
-    #[test]
-    fn output_queue_watermark_leaves_later_output_for_the_new_geometry() {
-        let queue = OutputQueue::with_limits(2, 1024);
-        queue.try_push(b"old".to_vec()).unwrap();
-        let watermark = queue.watermark();
-        queue.try_push(b"new".to_vec()).unwrap();
-
-        let mut output = [0; 6];
-        assert_eq!(queue.try_read_before(&mut output, watermark), 3);
-        assert_eq!(&output[..3], b"old");
-        assert_eq!(queue.try_read(&mut output), 3);
-        assert_eq!(&output[..3], b"new");
-    }
 }

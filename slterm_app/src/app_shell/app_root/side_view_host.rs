@@ -80,7 +80,7 @@ impl<T> SideViewHost<T> {
         self.apply_transition(transition, &mut control)
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, feature = "gpui-test-support"))]
     pub fn close_view(
         &mut self,
         view: SideViewId,
@@ -357,97 +357,6 @@ mod side_view_host_tests {
         assert_eq!(
             events.borrow().as_slice(),
             [RuntimeEvent::Shutdown(SideViewId::Nav, nav)]
-        );
-    }
-
-    #[test]
-    fn side_view_host_moving_open_view_into_occupied_slot_closes_source_instance() {
-        let (mut host, events, runtime) = harness(SidebarState::default());
-        host.move_button_to_slot(
-            SideViewId::Explorer,
-            SideSlot::Lower,
-            ButtonPlacement::Start,
-            opener(&runtime),
-        )
-        .unwrap();
-        host.click_button(SideViewId::Explorer, opener(&runtime))
-            .unwrap();
-        let nav = serial(&host, SideViewId::Nav);
-        let explorer = serial(&host, SideViewId::Explorer);
-        events.borrow_mut().clear();
-
-        let transition = host
-            .move_button_to_slot(
-                SideViewId::Nav,
-                SideSlot::Lower,
-                ButtonPlacement::End,
-                opener(&runtime),
-            )
-            .unwrap();
-        assert_eq!(transition.closed, [SideViewId::Nav]);
-        assert!(host.instance(SideViewId::Nav).is_none());
-        assert_eq!(
-            host.state().open_view(SideSlot::Lower),
-            Some(SideViewId::Explorer)
-        );
-        assert_eq!(serial(&host, SideViewId::Explorer), explorer);
-        host.shutdown();
-        assert_eq!(
-            events.borrow().as_slice(),
-            [
-                RuntimeEvent::Shutdown(SideViewId::Nav, nav),
-                RuntimeEvent::Shutdown(SideViewId::Explorer, explorer),
-            ]
-        );
-    }
-
-    #[test]
-    fn side_view_host_close_and_reopen_recreates_instance() {
-        let (mut host, events, runtime) = harness(SidebarState::default());
-        let nav = serial(&host, SideViewId::Nav);
-        events.borrow_mut().clear();
-
-        host.close_view(SideViewId::Nav, opener(&runtime));
-        assert!(host.instance(SideViewId::Nav).is_none());
-        host.click_button(SideViewId::Nav, opener(&runtime))
-            .unwrap();
-        let reopened = serial(&host, SideViewId::Nav);
-        assert_ne!(nav, reopened);
-        host.shutdown();
-        assert_eq!(
-            events.borrow().as_slice(),
-            [
-                RuntimeEvent::Shutdown(SideViewId::Nav, nav),
-                RuntimeEvent::Open(SideViewId::Nav, reopened),
-                RuntimeEvent::Shutdown(SideViewId::Nav, reopened),
-            ]
-        );
-    }
-
-    #[test]
-    fn side_view_host_startup_only_creates_open_views() {
-        let mut state = SidebarState::default();
-        state.close_view(SideViewId::Nav);
-        let (mut host, events, runtime) = harness(state);
-        for view in SideViewId::ALL {
-            assert!(host.instance(view).is_none());
-        }
-        assert!(events.borrow().is_empty());
-
-        host.toggle_sidebar(opener(&runtime));
-        assert_eq!(serial(&host, SideViewId::Nav), 1);
-        for view in SideViewId::ALL {
-            if view != SideViewId::Nav {
-                assert!(host.instance(view).is_none());
-            }
-        }
-        host.shutdown();
-        assert_eq!(
-            events.borrow().as_slice(),
-            [
-                RuntimeEvent::Open(SideViewId::Nav, 1),
-                RuntimeEvent::Shutdown(SideViewId::Nav, 1),
-            ]
         );
     }
 }

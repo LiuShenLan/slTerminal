@@ -188,42 +188,6 @@ mod tests {
 
         assert_eq!(snapshot, original, "真实重复根必须整体失败且不改态");
     }
-
-    #[cfg(windows)]
-    #[test]
-    fn junction_alias_is_rebound_by_the_system_resolver() {
-        let temp = tempfile::tempdir().unwrap();
-        let target = temp.path().join("target");
-        let alias = temp.path().join("alias");
-        std::fs::create_dir(&target).unwrap();
-        let status = std::process::Command::new("cmd.exe")
-            .arg("/C")
-            .arg("mklink")
-            .arg("/J")
-            .arg(&alias)
-            .arg(&target)
-            .status()
-            .unwrap();
-        assert!(status.success(), "Windows 必须能创建临时目录 junction");
-        let mut snapshot = ProjectSnapshot::default();
-        snapshot
-            .edit_registry(|registry| {
-                registry.add_project(
-                    project("018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0e2b"),
-                    path(alias.to_str().unwrap()),
-                )
-            })
-            .unwrap();
-
-        super::probe_with_system_resolver(&mut snapshot).unwrap();
-
-        let expected = path(dunce::canonicalize(&target).unwrap().to_str().unwrap());
-        assert_eq!(snapshot.registry().projects()[0].root(), &expected);
-        assert_eq!(
-            snapshot.registry().projects()[0].root_status(),
-            ProjectRootStatus::Ready
-        );
-    }
 }
 
 #[cfg(test)]

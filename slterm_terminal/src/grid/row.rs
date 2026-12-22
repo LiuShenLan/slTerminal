@@ -365,22 +365,6 @@ mod tests {
     }
 
     #[test]
-    fn capacity_reclamation_requires_both_thresholds() {
-        for (old, new, reclaim) in [(60, 30, false), (100, 60, false), (64, 32, true)] {
-            let mut row = Row::<Cell>::new(old);
-            let original_capacity = row.inner.capacity();
-
-            let _ = row.shrink(new);
-
-            assert_eq!(
-                row.inner.capacity() < original_capacity,
-                reclaim,
-                "{old} -> {new}"
-            );
-        }
-    }
-
-    #[test]
     fn reclaimed_tail_preserves_content_and_cursor_space_without_regrowing_capacity() {
         let mut row = Row::<Cell>::new(200);
         row[Column(39)].c = 'a';

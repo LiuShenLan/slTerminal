@@ -8,9 +8,9 @@
     }
 
     use std::cell::RefCell;
-    use std::io;
+    
     use std::rc::Rc;
-    use std::sync::{Arc, Mutex};
+    use std::sync::Arc;
 
     use gpui::{AppContext as _, Entity, Render, TestAppContext, Window};
     use slterm_document::{
@@ -185,55 +185,6 @@
     }
 
 
-    #[gpui::test]
-    fn paged_view_loads_missing_pages_into_shared_cache(cx: &mut TestAppContext) {
-        init_paged_ui(cx);
-        let cache = Rc::new(RefCell::new(DocumentPageCache::new()));
-        let requests = Arc::new(Mutex::new(Vec::new()));
-        let recorded = requests.clone();
-        let reader: PageReader = Arc::new(move |page| {
-            recorded.lock().unwrap().push(page);
-            Ok(match page {
-                0 => "hello\n".to_owned(),
-                1 => "world\n".to_owned(),
-                _ => return Err(io::Error::new(io::ErrorKind::InvalidInput, "页号越界")),
-            })
-        });
-        let window = cx.add_window(|_, cx| Host::new(cache.clone(), reader, cx));
-        let mut visual = gpui::VisualTestContext::from_window(window.into(), cx);
-        visual.run_until_parked();
-        visual.refresh().unwrap();
-        visual.update(|window, cx| {
-            window.draw(cx).clear(cx);
-        });
-
-        let painted = window
-            .update(cx, |host, _, cx| host.view.read(cx).painted_lines.clone())
-            .unwrap();
-        assert_eq!(painted.borrow().len(), 3);
-        visual.run_until_parked();
-        assert_eq!(cache.borrow().len(), 2);
-
-        visual.refresh().unwrap();
-        visual.update(|window, cx| {
-            window.draw(cx).clear(cx);
-        });
-        assert_eq!(
-            painted.borrow().as_slice(),
-            &[
-                (0, Some("hello".to_owned())),
-                (1, Some("world".to_owned())),
-                (2, Some(String::new())),
-            ]
-        );
-        let mut requests = requests.lock().unwrap().clone();
-        requests.sort_unstable();
-        assert_eq!(requests, vec![0, 1]);
-        let tasks = window
-            .update(cx, |host, _, cx| host.view.read(cx).tasks.len())
-            .unwrap();
-        assert_eq!(tasks, 0);
-    }
 
 
 

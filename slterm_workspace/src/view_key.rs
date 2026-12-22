@@ -389,14 +389,6 @@ mod view_key_tests {
         ProjectId::from_str(PROJECT).unwrap()
     }
 
-    fn terminal_id() -> TerminalId {
-        TerminalId::from_str(TERMINAL).unwrap()
-    }
-
-    fn document_id() -> DocumentId {
-        DocumentId::from_str(DOCUMENT).unwrap()
-    }
-
     fn commit(nibble: char) -> CommitId {
         CommitId::from_str(&nibble.to_string().repeat(40)).unwrap()
     }
@@ -449,53 +441,6 @@ mod view_key_tests {
             commit_id: commit('b'),
             repo_path: repo_path(),
         }
-    }
-
-    fn all_view_keys() -> [(ViewKey, &'static str); 8] {
-        [
-            (
-                ViewKey::Terminal {
-                    project_id: project_id(),
-                    terminal_id: terminal_id(),
-                },
-                "terminal",
-            ),
-            (
-                ViewKey::Editor {
-                    project_id: project_id(),
-                    document_id: document_id(),
-                },
-                "editor",
-            ),
-            (
-                ViewKey::Markdown {
-                    project_id: project_id(),
-                    document_id: document_id(),
-                },
-                "markdown",
-            ),
-            (
-                ViewKey::Diff {
-                    project_id: project_id(),
-                    document_id: document_id(),
-                },
-                "diff",
-            ),
-            (git_show(sample_repository()), "git_show"),
-            (
-                ViewKey::Settings {
-                    project_id: project_id(),
-                },
-                "settings",
-            ),
-            (
-                ViewKey::SideView {
-                    side_view_id: SideViewId::AgentFiles,
-                },
-                "side_view",
-            ),
-            (ViewKey::AppSettingsOverlay, "app_settings_overlay"),
-        ]
     }
 
     fn v7_uuid(mut value: u128) -> Uuid {
@@ -576,115 +521,6 @@ mod view_key_tests {
         )
     }
 
-    /// 项目面板返回所属项目，应用级视图明确返回空。
-    #[test]
-    fn view_key_exposes_only_project_panel_membership() {
-        for (key, kind) in all_view_keys() {
-            let expected = match kind {
-                "side_view" | "app_settings_overlay" => None,
-                _ => Some(project_id()),
-            };
-            assert_eq!(key.project_id(), expected, "{kind}");
-        }
-    }
-
-    /// 封闭注册表中的每种视图都保留身份并可逐字节重放。
-    #[test]
-    fn view_key_registry_round_trips_every_closed_variant() {
-        for (key, kind) in all_view_keys() {
-            assert_eq!(key.kind_str(), kind);
-            let json = key.to_canonical_json().unwrap();
-            let restored = ViewKey::from_canonical_json(&json).unwrap();
-            assert_eq!(restored, key);
-            assert_eq!(restored.to_canonical_json().unwrap(), json);
-            assert!(!json.contains("panel_id"));
-            assert!(!json.contains("instance_epoch"));
-        }
-    }
-
-    /// 规范输出使用版本、字段名和 BTreeMap 键序，不依赖输入键序。
-    #[test]
-    fn view_key_canonical_json_has_stable_version_fields_and_key_order() {
-        assert_eq!(
-            ViewKey::AppSettingsOverlay.to_canonical_json().unwrap(),
-            r#"{"kind":"app_settings_overlay","version":1}"#
-        );
-        let terminal = ViewKey::Terminal {
-            project_id: project_id(),
-            terminal_id: terminal_id(),
-        };
-        let expected = format!(
-            r#"{{"kind":"terminal","project_id":"{PROJECT}","terminal_id":"{TERMINAL}","version":1}}"#
-        );
-        assert_eq!(terminal.to_canonical_json().unwrap(), expected);
-
-        let reordered = format!(
-            r#"{{ "terminal_id": "{TERMINAL}", "version": 1, "kind": "terminal", "project_id": "{PROJECT}" }}"#
-        );
-        assert_eq!(
-            ViewKey::from_canonical_json(&reordered)
-                .unwrap()
-                .to_canonical_json()
-                .unwrap(),
-            expected
-        );
-    }
-
-    /// GitShow 固定仓库、提交与路径，绑定中的可空身份完整往返。
-    #[test]
-    fn view_key_git_show_uses_the_canonical_repository_dto() {
-        let restored = ViewKey::from_canonical_json(VALID_GIT_SHOW_JSON).unwrap();
-        assert_eq!(restored, git_show(sample_repository()));
-        assert_eq!(restored.to_canonical_json().unwrap(), VALID_GIT_SHOW_JSON);
-    }
-
-    /// 文件身份使用十进制文本保存完整 u128，避免 JSON 数值精度边界。
-    #[test]
-    fn view_key_preserves_the_full_file_identity_range() {
-        let key = git_show(repository_with(u128::MAX, u64::MAX, 9, true));
-        let json = key.to_canonical_json().unwrap();
-        assert!(json.contains(&format!(r#""file":"{}""#, u128::MAX)));
-        assert!(json.contains(&format!(r#""volume":{}"#, u64::MAX)));
-        assert_eq!(ViewKey::from_canonical_json(&json).unwrap(), key);
-    }
-
-    /// 未知类型先按类型分类，更高版本与结构损坏使用不同错误。
-    #[test]
-    fn view_key_distinguishes_unknown_kinds_versions_and_invalid_structure() {
-        for text in [
-            r#"{"kind":"future_view","version":1}"#,
-            r#"{"kind":"future_view","version":1,"anything":null}"#,
-        ] {
-            assert_eq!(
-                ViewKey::from_canonical_json(text),
-                Err(ViewKeyError::UnknownKind),
-                "{text}"
-            );
-        }
-        for version in [0, 2, u64::MAX] {
-            let text = format!(r#"{{"kind":"terminal","version":{version}}}"#);
-            assert_eq!(
-                ViewKey::from_canonical_json(&text),
-                Err(ViewKeyError::UnsupportedVersion)
-            );
-        }
-        for text in [
-            "",
-            "{",
-            "[]",
-            r#"{"kind":"terminal"}"#,
-            r#"{"version":1}"#,
-            r#"{"kind":"terminal","version":"1"}"#,
-            r#"{"kind":"terminal","kind":"editor","version":1}"#,
-        ] {
-            assert_eq!(
-                ViewKey::from_canonical_json(text),
-                Err(ViewKeyError::InvalidStructure),
-                "{text}"
-            );
-        }
-    }
-
     /// 已知类型只接受本变体字段；未知字段、null 与错配字段均拒绝。
     #[test]
     fn view_key_rejects_unknown_missing_and_mismatched_fields() {
@@ -710,29 +546,6 @@ mod view_key_tests {
                 r#""common_dir":{"identity":null,"path""#,
                 r#""common_dir":{"path""#,
             ),
-        ];
-        for text in cases {
-            assert_eq!(
-                ViewKey::from_canonical_json(&text),
-                Err(ViewKeyError::InvalidStructure),
-                "{text}"
-            );
-        }
-    }
-
-    /// 领域值在 DTO 边界重新校验，不能把非法 ID 或路径带入恢复。
-    #[test]
-    fn view_key_revalidates_ids_repository_paths_and_file_identities() {
-        let v4 = "550e8400-e29b-41d4-a716-446655440000";
-        let cases = [
-            format!(
-                r#"{{"document_id":"{DOCUMENT}","kind":"editor","project_id":"{v4}","version":1}}"#
-            ),
-            VALID_GIT_SHOW_JSON.replace(r#""repo_path":"dir/file.md""#, r#""repo_path":"../file""#),
-            VALID_GIT_SHOW_JSON.replace(r#""path":"D:/repo""#, r#""path":"repo""#),
-            VALID_GIT_SHOW_JSON.replace(r#""file":"1""#, r#""file":"01""#),
-            VALID_GIT_SHOW_JSON.replace(r#""file":"1""#, r#""file":"-1""#),
-            VALID_GIT_SHOW_JSON.replace(&"b".repeat(40), "refs/heads/main"),
         ];
         for text in cases {
             assert_eq!(

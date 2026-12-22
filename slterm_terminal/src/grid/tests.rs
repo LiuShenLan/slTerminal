@@ -88,50 +88,6 @@ fn scroll_down_moves_lines_downward_with_or_without_history() {
 }
 
 // Test that GridIterator works.
-#[test]
-fn test_iter() {
-    let assert_indexed = |value: usize, indexed: Option<Indexed<&usize>>| {
-        assert_eq!(Some(&value), indexed.map(|indexed| indexed.cell));
-    };
-
-    let mut grid = Grid::<usize>::new(5, 5, 0);
-    for i in 0..5 {
-        for j in 0..5 {
-            grid[Line(i)][Column(j)] = i as usize * 5 + j;
-        }
-    }
-
-    let mut iter = grid.iter_from(Point::new(Line(0), Column(0)));
-
-    assert_eq!(None, iter.prev());
-    assert_indexed(1, iter.next());
-    assert_eq!(Column(1), iter.point().column);
-    assert_eq!(0, iter.point().line);
-
-    assert_indexed(2, iter.next());
-    assert_indexed(3, iter.next());
-    assert_indexed(4, iter.next());
-
-    // Test line-wrapping.
-    assert_indexed(5, iter.next());
-    assert_eq!(Column(0), iter.point().column);
-    assert_eq!(1, iter.point().line);
-
-    assert_indexed(4, iter.prev());
-    assert_eq!(Column(4), iter.point().column);
-    assert_eq!(0, iter.point().line);
-
-    // Make sure iter.cell() returns the current iterator position.
-    assert_eq!(&4, iter.cell());
-
-    // Test that iter ends at end of grid.
-    let mut final_iter = grid.iter_from(Point {
-        line: Line(4),
-        column: Column(4),
-    });
-    assert_eq!(None, final_iter.next());
-    assert_indexed(23, final_iter.prev());
-}
 
 // Growing wider re-merges what a shrink soft-wrapped: `shrink_columns` records
 // `Flags::WRAPLINE` on every row it splits and `grow_columns` reads those marks

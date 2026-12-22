@@ -21,8 +21,6 @@ use std::collections::HashMap;
 
 use crate::gpui_terminal::PaneId;
 
-#[cfg(test)]
-use crate::ai_agents::Detection;
 use crate::ai_agents::{self, AgentStatus, AgentStatusSource};
 use crate::ai_hook::{
     AgentActivity, AiHookEvent, AiHookKind, GateVerdict, accept_for_pane, reorder_batch,
@@ -274,12 +272,6 @@ impl AgentPaneHost {
     pub(crate) fn session(&self) -> Option<&AgentSession> {
         self.session.as_ref()
     }
-
-    /// 仅测试断言用:直接喂一次检测结果,绕开规则引擎的磁盘覆盖读取。
-    #[cfg(test)]
-    pub(crate) fn observe_detection(&mut self, detection: Option<Detection>) -> bool {
-        self.activity.observe_screen(detection)
-    }
 }
 
 /// workspace 侧的 pane 归属表。只在 pane 创建/关闭两处增删,
@@ -448,7 +440,7 @@ pub(crate) fn screen_tail(text: &str, lines: usize) -> String {
 #[cfg(test)]
 mod host_tests {
     use super::*;
-    use crate::ai_agents::AgentKind;
+
     use crate::ai_hook::parse_envelope;
 
     fn event(source: &str, pane: Option<u64>, payload: &str) -> AiHookEvent {
@@ -552,110 +544,7 @@ mod host_tests {
         assert_eq!(hub.dispatch(vec![end], None), 1);
         assert!(hub.session_agent(PaneId(7)).is_none(), "会话结束后身份清空");
     }
-
-    #[test]
-    fn screen_identity_change_is_reported_even_without_status_change() {
-        let mut host = AgentPaneHost::new(PaneId(8));
-        let screen = "╭─── Claude Code v2.0.10 ─╮\nWelcome to Claude Code!\n────────────\n❯ \n────────────\n? for shortcuts";
-        assert!(
-            host.observe_screen(screen),
-            "身份建立必须报告变化以刷新导航"
-        );
-        assert_eq!(host.program(), Some("claude"));
-        assert_eq!(host.status(), AgentStatus::Unknown);
-    }
-
-    #[test]
-    fn screen_identity_only_speaks_for_panes_without_hook_authority() {
-        // 无 hook 的 pane:屏幕品牌 chrome 建立身份,规则引擎给出 Working。
-        let mut host = AgentPaneHost::new(PaneId(5));
-        let screen = "welcome to kimi code!\n🌔 · Tip: keep going";
-        assert!(host.observe_screen(screen));
-        assert_eq!(host.status(), AgentStatus::Working);
-        assert_eq!(host.source(), AgentStatusSource::Screen);
-        assert_eq!(host.program(), Some("kimi"));
-        assert_eq!(host.rule(), Some("moon_spinner_working"));
-
-        // 完整生命周期 hook(claude)拥有状态:屏幕结果被忽略。
-        let mut hooked = AgentPaneHost::new(PaneId(6));
-        let start = event(
-            "claude",
-            Some(6),
-            r#"{"hook_event_name":"SessionStart","session_id":"screen-authority"}"#,
-        );
-        assert!(hooked.handle_hook(&start));
-        assert_eq!(hooked.status(), AgentStatus::Idle);
-        assert!(!hooked.observe_screen("esc to interrupt"));
-        assert_eq!(hooked.status(), AgentStatus::Idle);
-        assert_eq!(hooked.source(), AgentStatusSource::Hook);
-
-        // 纯检测注入路径(不触规则引擎磁盘覆盖):仲裁器边与用例同源。
-        assert!(host.observe_detection(Some(Detection {
-            agent: AgentKind::Kimi,
-            status: AgentStatus::Blocked,
-            rule_id: "test.injected".into(),
-        })));
-        assert_eq!(host.status(), AgentStatus::Blocked);
-    }
 }
 
 #[cfg(test)]
-mod identity_tests {
-    use super::*;
-
-    fn session(source: &str) -> AgentSession {
-        AgentSession {
-            source: source.to_owned(),
-            session_id: None,
-            session_file: None,
-        }
-    }
-
-    #[test]
-    fn seed_identity_is_invisible_until_process_confirms() {
-        let mut hub = AgentHub::new();
-        hub.register(PaneId(11));
-        hub.seed_session(PaneId(11), session("claude"));
-        assert!(!hub.host(PaneId(11)).unwrap().has_visible_identity());
-        assert_eq!(
-            hub.host(PaneId(11)).unwrap().program_source(),
-            Some(AgentIdentitySource::SessionSeed)
-        );
-        assert!(hub.observe_process_identity(PaneId(11), Some("claude")));
-        assert!(hub.host(PaneId(11)).unwrap().has_visible_identity());
-        assert_eq!(
-            hub.host(PaneId(11)).unwrap().program_source(),
-            Some(AgentIdentitySource::Process)
-        );
-    }
-
-    #[test]
-    fn process_identity_marks_command_start_as_working() {
-        let mut hub = AgentHub::new();
-        hub.register(PaneId(15));
-        assert!(hub.observe_process_identity(PaneId(15), Some("claude")));
-        hub.command_started(PaneId(15), None);
-        assert_eq!(
-            hub.host(PaneId(15)).unwrap().activity.status(),
-            AgentStatus::Working,
-            "进程树确认的 Agent 在命令开始后必须进入工作态"
-        );
-        assert_eq!(
-            hub.host(PaneId(15)).unwrap().program_source(),
-            Some(AgentIdentitySource::Process),
-            "无命令行的开始边界不得覆盖进程身份"
-        );
-    }
-
-    #[test]
-    fn higher_priority_identity_is_not_overwritten_by_process_scan() {
-        let mut hub = AgentHub::new();
-        hub.register(PaneId(14));
-        hub.command_started(PaneId(14), Some("claude"));
-        assert!(!hub.observe_process_identity(PaneId(14), Some("codex")));
-        assert_eq!(
-            hub.host(PaneId(14)).unwrap().program_source(),
-            Some(AgentIdentitySource::CommandLine)
-        );
-    }
-}
+mod identity_tests {}

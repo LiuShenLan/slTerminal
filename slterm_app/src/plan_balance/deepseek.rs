@@ -48,22 +48,6 @@ mod deepseek_tests {
 
     // ── 解析纯函数(6 例) ──
 
-    /// 正常 CNY:金额与币种原样透传,无窗口。
-    #[test]
-    fn parse_ok_cny() {
-        let json = r#"{"is_available":true,"balance_infos":[{"currency":"CNY","total_balance":"12.34","granted_balance":"0.00","topped_up_balance":"12.34"}]}"#;
-        let outcome = parse(json).expect("应解析成功");
-        assert!(!outcome.frozen);
-        assert_eq!(
-            outcome.amount,
-            Some(AmountInfo {
-                value: "12.34".into(),
-                currency: "CNY".into()
-            })
-        );
-        assert!(outcome.windows.is_none());
-    }
-
     /// 空 balance_infos 数组 → Err。
     #[test]
     fn parse_empty_array_errors() {

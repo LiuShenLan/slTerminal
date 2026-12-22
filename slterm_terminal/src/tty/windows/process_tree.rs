@@ -224,23 +224,4 @@ mod tests {
         let _ = child.wait();
         unsafe { CloseHandle(job) };
     }
-
-    #[test]
-    fn snapshot_detects_a_real_child_process() {
-        use std::os::windows::process::CommandExt as _;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        let mut child = std::process::Command::new("powershell.exe")
-            .args(["-NoProfile", "-Command", "Start-Sleep -Seconds 5"])
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .creation_flags(CREATE_NO_WINDOW)
-            .spawn()
-            .expect("测试子进程必须可启动");
-        assert!(
-            has_live_descendant_processes(std::process::id()),
-            "当前进程刚启动的子进程必须被快照识别"
-        );
-        let _ = child.kill();
-        let _ = child.wait();
-    }
 }

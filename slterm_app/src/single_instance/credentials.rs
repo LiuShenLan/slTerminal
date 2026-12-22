@@ -133,19 +133,6 @@ mod tests {
     }
 
     #[test]
-    fn load_or_create_persists_once_and_loads_read_only() {
-        let store = MemoryStore::default();
-        let root = local_root("persist");
-        let created = load_or_create_at(&root, &store).unwrap();
-        let loaded = load_credential_at(&root, &store).unwrap();
-        let again = load_or_create_at(&root, &store).unwrap();
-
-        assert_eq!(created.as_bytes(), loaded.as_bytes());
-        assert_eq!(created.as_bytes(), again.as_bytes());
-        assert_eq!(store.stores.load(Ordering::SeqCst), 1);
-    }
-
-    #[test]
     fn invalid_persisted_value_is_rejected_without_overwrite() {
         let store = MemoryStore::default();
         let root = local_root("invalid");

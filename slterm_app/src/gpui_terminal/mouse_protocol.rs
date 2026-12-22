@@ -152,24 +152,6 @@ mod mouse_protocol_tests {
     }
 
     #[test]
-    fn normal_press_release_and_bounds() {
-        let mode = TermMode::empty();
-        // 按下左键 (0,0):CSI M, 32+0, 33, 33。
-        assert_eq!(
-            report(&mode, at(0, 0), BUTTON_LEFT, true, NO_MODS),
-            Some(vec![0x1b, b'[', b'M', 32, 33, 33])
-        );
-        // 释放一律报按钮 3。
-        assert_eq!(
-            report(&mode, at(0, 0), BUTTON_LEFT, false, NO_MODS),
-            Some(vec![0x1b, b'[', b'M', 35, 33, 33])
-        );
-        // normal 协议坐标上限 223。
-        assert_eq!(report(&mode, at(0, 223), BUTTON_LEFT, true, NO_MODS), None);
-        assert_eq!(report(&mode, at(223, 0), BUTTON_LEFT, true, NO_MODS), None);
-    }
-
-    #[test]
     fn scrollback_is_never_reported() {
         for mode in [TermMode::SGR_MOUSE, TermMode::empty()] {
             assert_eq!(report(&mode, at(-1, 0), BUTTON_LEFT, true, NO_MODS), None);

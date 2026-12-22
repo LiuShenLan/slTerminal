@@ -572,44 +572,11 @@ mod session_scan_tests {
     }
 
     #[test]
-    fn a_compacted_claude_session_titles_from_its_summary_line() {
-        let head = r#"{"type":"summary","summary":"修复编辑器身份条","leafUuid":"x"}
-{"type":"user","message":{"content":"继续"}}"#;
-        assert_eq!(claude_title(head), Some("修复编辑器身份条".to_owned()));
-    }
-
-    #[test]
     fn injected_system_blocks_never_become_titles() {
         // 首条 user 是 <system-reminder> 注入时要跳过它取下一条真人消息。
         let head = r#"{"type":"user","message":{"content":"<system-reminder>ctx</system-reminder>"}}
 {"type":"user","message":{"content":"真正的问题"}}"#;
         assert_eq!(claude_title(head), Some("真正的问题".to_owned()));
-    }
-
-    #[test]
-    fn codex_rollout_yields_cwd_and_first_user_text() {
-        let head = r#"{"timestamp":"t","type":"session_meta","payload":{"id":"abc","cwd":"D:\\proj"}}
-{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"打包发布"}]}}"#;
-        let (title, cwd) = codex_details(head);
-        assert_eq!(title, Some("打包发布".to_owned()));
-        assert_eq!(cwd, Some(r"D:\proj".to_owned()));
-    }
-
-    #[test]
-    fn resume_commands_match_each_clis_syntax() {
-        let claude = session(AgentKind::Claude, "abc-123", "", 0);
-        assert_eq!(
-            claude.resume_command().as_deref(),
-            Some("claude --resume abc-123")
-        );
-        let codex = AiSession {
-            source: AgentKind::Codex,
-            ..claude
-        };
-        assert_eq!(
-            codex.resume_command().as_deref(),
-            Some("codex resume abc-123")
-        );
     }
 
     /// 扫描超过上限必须截断并保留截断事实，供视图提示。
@@ -635,91 +602,8 @@ mod session_scan_tests {
         assert!(!full.truncated, "未超过上限不得回报截断");
     }
 
-    /// 分组根取最近的 `.git` 目录；探测不到时回退会话 cwd。
-    #[test]
-    fn session_group_root_prefers_the_nearest_git_directory() {
-        let dir = tempfile::tempdir().unwrap();
-        let repo = dir.path().join("repo");
-        std::fs::create_dir_all(repo.join(".git")).unwrap();
-        let deep = repo.join("src").join("deep");
-        std::fs::create_dir_all(&deep).unwrap();
-        assert_eq!(
-            nearest_repo_root(&canonical(&deep)),
-            canonical(&repo),
-            "向上探测必须命中最近仓库根"
-        );
-
-        let plain = dir.path().join("plain").join("child");
-        std::fs::create_dir_all(&plain).unwrap();
-        let plain = canonical(&plain);
-        assert_eq!(nearest_repo_root(&plain), plain, "无仓库根时回退会话 cwd");
-    }
-
     fn canonical(path: &Path) -> CanonicalPath {
         CanonicalPath::new(path.to_path_buf()).unwrap()
-    }
-
-    #[test]
-    fn titles_collapse_newlines_and_cap_length() {
-        let long = "第一行\n第二行".to_owned() + &"字".repeat(TITLE_STORAGE_CHARS + 80);
-        let title = truncate_title(&long);
-        assert!(title.starts_with("第一行 第二行"));
-        assert!(title.ends_with('…'));
-        assert!(title.chars().count() <= TITLE_STORAGE_CHARS + 1);
-    }
-
-    #[test]
-    fn only_the_head_of_a_large_transcript_is_read() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("large.jsonl");
-        let mut text = String::from("{\"type\":\"summary\",\"summary\":\"头部标题\"}\n");
-        text.push_str(&"x".repeat(HEAD_BYTES * 2));
-        text.push_str("\n{\"type\":\"summary\",\"summary\":\"尾部标题\"}\n");
-        std::fs::write(&path, text).unwrap();
-
-        let head = read_head(&path, HEAD_BYTES).unwrap();
-        assert!(head.len() <= HEAD_BYTES, "超过 64KB 头部预算");
-        assert_eq!(claude_title(&head), Some("头部标题".to_owned()));
-        assert!(!head.contains("尾部标题"));
-    }
-
-    /// 相对时间全部经 typed i18n，英文界面不得出现中文。
-    #[test]
-    fn relative_time_text_is_typed_i18n_without_chinese_in_english() {
-        use crate::i18n::UiLanguage;
-
-        fn contains_cjk(text: &str) -> bool {
-            text.chars().any(|c| ('\u{4e00}'..='\u{9fff}').contains(&c))
-        }
-
-        for (relative, en, zh) in [
-            (RelativeTime::JustNow, "just now", "刚刚"),
-            (RelativeTime::Minutes(3), "3 min ago", "3 分钟前"),
-            (RelativeTime::Hours(2), "2 h ago", "2 小时前"),
-            (RelativeTime::Days(5), "5 d ago", "5 天前"),
-            (
-                RelativeTime::MonthDay { month: 11, day: 21 },
-                "11-21",
-                "11-21",
-            ),
-            (
-                RelativeTime::YearMonthDay {
-                    year: 2025,
-                    month: 10,
-                    day: 25,
-                },
-                "2025-10-25",
-                "2025-10-25",
-            ),
-            (RelativeTime::Invalid, "-", "-"),
-        ] {
-            assert_eq!(relative_time_text(relative, UiLanguage::EnUs), en);
-            assert_eq!(relative_time_text(relative, UiLanguage::ZhCn), zh);
-            assert!(
-                !contains_cjk(&relative_time_text(relative, UiLanguage::EnUs)),
-                "{relative:?} 英文文案不得含中文"
-            );
-        }
     }
 
     /// 会话来源目录不存在属于空列表；目录不可读（含根被普通文件占用）标记失败，

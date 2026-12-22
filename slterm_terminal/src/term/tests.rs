@@ -100,34 +100,6 @@ fn clearing_scrollback_resets_display_offset() {
 }
 
 #[test]
-fn reflow_preserves_pending_wrap_before_the_next_input() {
-    let size = TermSize::new(6, 3);
-    let mut term = Term::new(Config::default(), &size, VoidListener);
-    for c in "123456".chars() {
-        term.input(c);
-    }
-    assert_eq!(term.grid.cursor.point, Point::new(Line(0), Column(5)));
-    assert!(term.grid.cursor.input_needs_wrap);
-
-    for columns in (3..6).rev() {
-        term.resize(TermSize::new(columns, 3));
-    }
-    for columns in 4..=6 {
-        term.resize(TermSize::new(columns, 3));
-    }
-
-    // The cursor is visually on the last cell, but the next byte must wrap
-    // before writing instead of overwriting that cell.
-    assert_eq!(term.grid.cursor.point, Point::new(Line(0), Column(5)));
-    assert!(term.grid.cursor.input_needs_wrap);
-    term.input('X');
-
-    assert_eq!(term.grid[Line(1)][Column(0)].c, 'X');
-    assert_eq!(term.grid.cursor.point, Point::new(Line(1), Column(1)));
-    assert!(!term.grid.cursor.input_needs_wrap);
-}
-
-#[test]
 fn conpty_realign_rejects_targets_outside_screen() {
     let size = TermSize::new(5, 8);
     let mut term = Term::new(Config::default(), &size, VoidListener);

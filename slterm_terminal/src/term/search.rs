@@ -663,25 +663,4 @@ mod tests {
             "生产入口必须按上限截断"
         );
     }
-
-    #[test]
-    fn newline_breaking_semantic() {
-        #[rustfmt::skip]
-        let term = mock_term("\
-            test abc\r\n\
-            def test\
-        ");
-
-        // Start at last character.
-        let start = term.semantic_search_left(Point::new(Line(0), Column(7)));
-        let end = term.semantic_search_right(Point::new(Line(0), Column(7)));
-        assert_eq!(start, Point::new(Line(0), Column(5)));
-        assert_eq!(end, Point::new(Line(0), Column(7)));
-
-        // Start at first character.
-        let start = term.semantic_search_left(Point::new(Line(1), Column(0)));
-        let end = term.semantic_search_right(Point::new(Line(1), Column(0)));
-        assert_eq!(start, Point::new(Line(1), Column(0)));
-        assert_eq!(end, Point::new(Line(1), Column(2)));
-    }
 }

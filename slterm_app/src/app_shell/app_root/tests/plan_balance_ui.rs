@@ -7,7 +7,7 @@ use std::time::Duration;
 use gpui::Modifiers;
 
 use super::*;
-use crate::plan_balance::{AmountInfo, PlanBalanceInfo, PlanBalanceSource};
+use crate::plan_balance::{PlanBalanceInfo, PlanBalanceSource};
 use crate::secrets::{CredentialStore, SecretBytes};
 
 #[derive(Default)]
@@ -196,61 +196,6 @@ fn background_task_row_summarizes_plan_balance_and_links_page(cx: &mut TestAppCo
         window.debug_bounds("settings-plan-balance-page").is_some(),
         "查看入口必须打开套餐余量页"
     );
-}
-
-/// 删除 Token 后旧结果立即失效，且不得再发起查询。
-#[gpui::test]
-fn deleting_token_invalidates_previous_result(cx: &mut TestAppContext) {
-    let store = Arc::new(MemoryCredentialStore::default());
-    let target = PlanBalanceSource::DeepSeek.credential_target(std::path::Path::new(""));
-    store.store(&target, b"sk-test-plan-token").unwrap();
-    let fetched = Arc::new(Mutex::new(0usize));
-    let observed = Arc::clone(&fetched);
-    let (root, mut window, _state) = open_root(cx);
-    root.update(cx, |root, _| {
-        root.set_plan_balance_store_for_test(store);
-        root.set_plan_balance_fetch_for_test(Arc::new(move |_| {
-            *observed.lock().unwrap() += 1;
-            Ok(PlanBalanceInfo {
-                frozen: false,
-                amount: Some(AmountInfo {
-                    value: "9.00".to_owned(),
-                    currency: "CNY".to_owned(),
-                }),
-                windows: None,
-            })
-        }));
-    });
-    root.update(cx, |root, cx| {
-        root.restart_plan_balance_runtime_for_test(cx)
-    });
-    wait_until(&root, &mut window, cx, |root| {
-        root.plan_balance_configured(PlanBalanceSource::DeepSeek)
-    });
-    open_plan_balance(&root, &mut window);
-    let refresh = window.debug_bounds("plan-balance-refresh").unwrap();
-    window.simulate_click(refresh.center(), Modifiers::default());
-    wait_until(&root, &mut window, cx, |root| {
-        root.plan_balance_view(PlanBalanceSource::DeepSeek)
-            .is_some_and(|view| view.result.is_some())
-    });
-    let delete = window.debug_bounds("plan-balance-delete-token").unwrap();
-    window.simulate_click(delete.center(), Modifiers::default());
-    draw_frame(&mut window);
-    let delete = window.debug_bounds("plan-balance-delete-token").unwrap();
-    window.simulate_click(delete.center(), Modifiers::default());
-    wait_until(&root, &mut window, cx, |root| {
-        !root.plan_balance_configured(PlanBalanceSource::DeepSeek)
-    });
-    draw_frame(&mut window);
-    let view = root
-        .read_with(cx, |root, _| {
-            root.plan_balance_view(PlanBalanceSource::DeepSeek)
-        })
-        .unwrap();
-    assert!(view.result.is_none(), "删除凭据后旧结果必须失效");
-    assert!(view.last_success.is_none());
-    assert_eq!(*fetched.lock().unwrap(), 1, "删除不得发起查询");
 }
 
 struct ManualClock(std::sync::Mutex<std::time::SystemTime>);

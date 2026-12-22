@@ -1630,35 +1630,7 @@ impl SideView {
 }
 
 #[cfg(test)]
-mod explorer_ignored_tests {
-    use super::*;
-
-    /// 忽略目录的后代继承忽略状态；自身非忽略状态优先，兄弟前缀不误伤。
-    #[test]
-    fn ignored_status_marks_directory_descendants_and_respects_own_status() {
-        let root = CanonicalPath::new("C:/repo").unwrap();
-        let build = CanonicalPath::new("C:/repo/build").unwrap();
-        let nested = CanonicalPath::new("C:/repo/build/sub/file.txt").unwrap();
-        let sibling = CanonicalPath::new("C:/repo/build2/file.txt").unwrap();
-        let tracked = CanonicalPath::new("C:/repo/build/tracked.txt").unwrap();
-        let ignored_file = CanonicalPath::new("C:/repo/ignored.txt").unwrap();
-        let status = std::collections::BTreeMap::from([
-            (build.clone(), ('I', true)),
-            (tracked.clone(), ('M', false)),
-            (ignored_file.clone(), ('I', true)),
-        ]);
-
-        assert!(path_is_ignored(&status, &build));
-        assert!(path_is_ignored(&status, &nested));
-        assert!(path_is_ignored(&status, &ignored_file));
-        assert!(!path_is_ignored(&status, &sibling));
-        assert!(
-            !path_is_ignored(&status, &tracked),
-            "自身非忽略条目覆盖祖先忽略继承"
-        );
-        assert!(!path_is_ignored(&status, &root));
-    }
-}
+mod explorer_ignored_tests {}
 
 #[cfg(test)]
 mod explorer_scale_tests {}

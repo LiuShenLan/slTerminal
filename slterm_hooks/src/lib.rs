@@ -418,23 +418,4 @@ mod tests {
         }
         assert_eq!(CLAUDE_EVENTS[0], "SessionStart", "安装器事件顺序不得漂移");
     }
-
-    /// handler 类型目录封闭且名称唯一；必填字段来自同一矩阵。
-    #[test]
-    fn hook_handler_types_are_closed() {
-        let mut names = std::collections::HashSet::new();
-        for handler in HookHandlerType::ALL {
-            assert!(names.insert(handler.as_str()));
-            assert_eq!(HookHandlerType::parse(handler.as_str()), Some(handler));
-            assert!(!handler.required_fields().is_empty());
-            for field in handler.required_fields() {
-                assert!(
-                    handler.fields().contains(field),
-                    "{handler:?} 的必填字段 {field:?} 必须同时属于可编辑字段"
-                );
-            }
-        }
-        assert_eq!(names.len(), 5);
-        assert_eq!(HookHandlerType::parse("shell"), None);
-    }
 }

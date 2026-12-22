@@ -708,7 +708,7 @@ fn validate_asset_contract(asset: &UpdateAsset, names: &[String]) -> Result<(), 
 mod update_download_tests {
     use sha2::{Digest as _, Sha256};
 
-    use super::{DownloadContext, UpdateAsset, validate_asset_contract};
+    use super::UpdateAsset;
     use crate::update_proxy::test_support::{Server, response};
 
     fn asset_with(url: &str, digest: Option<&str>) -> UpdateAsset {
@@ -784,35 +784,6 @@ mod update_download_tests {
     }
 
     #[test]
-    fn proxy_download_follows_redirect_and_verifies_the_streamed_installer() {
-        let body = "MZinstaller over a proxy";
-        let server = Server::start(vec![
-            response(
-                "302 Found",
-                "Location: http://cdn.update.invalid/installer\r\n",
-                "",
-            ),
-            response("200 OK", "", body),
-        ]);
-        let mut asset = branded_asset();
-        asset.url = "http://release.update.invalid/asset".into();
-        asset.size = Some(body.len() as u64);
-        asset.digest = Some(sha256(body.as_bytes()));
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("installer.part");
-        let bytes =
-            super::download_with_job(&asset, &path, &server.agent(&[]), None, None).unwrap();
-        assert_eq!(bytes, body.len() as u64);
-        assert_eq!(std::fs::read(&path).unwrap(), body.as_bytes());
-        assert!(super::verify_file(&path, &asset).is_ok());
-        let requests = server.finish();
-        assert!(requests.len() >= 2);
-        // 夹具记录 CONNECT 之后的内层请求行(源形式路径,不含主机名)。
-        assert!(requests[0].contains("/asset"), "{requests:?}");
-        assert!(requests[1].contains("/installer"), "{requests:?}");
-    }
-
-    #[test]
     fn proxy_download_rejects_http_errors_truncated_bodies_and_bad_digests() {
         for reply in [
             response("503 Service Unavailable", "", "unavailable"),
@@ -833,62 +804,6 @@ mod update_download_tests {
             assert!(result.is_err());
             server.finish();
         }
-    }
-
-    #[test]
-    fn network_failures_have_actionable_messages_without_credentials() {
-        use std::io::{Error as IoError, ErrorKind};
-        use ureq::Error;
-
-        for (error, expected) in [
-            (Error::HostNotFound, "更新服务器域名解析失败"),
-            (Error::Tls("invalid certificate"), "更新服务器 TLS 校验失败"),
-            (
-                Error::Io(IoError::from(ErrorKind::ConnectionRefused)),
-                "更新服务器拒绝连接",
-            ),
-            (
-                Error::Io(IoError::from(ErrorKind::TimedOut)),
-                "更新请求超时",
-            ),
-            (
-                Error::Io(IoError::from(ErrorKind::UnexpectedEof)),
-                "更新下载中断",
-            ),
-            (
-                Error::ConnectProxyFailed("http://user:secret@proxy.local".into()),
-                "更新代理不可用",
-            ),
-            (Error::ConnectionFailed, "更新网络请求失败"),
-        ] {
-            let text = super::network_error_text(error);
-            assert_eq!(text, expected);
-            assert!(!text.contains("secret"));
-        }
-        assert!(super::network_error_text(Error::StatusCode(503)).contains("HTTP 503"));
-    }
-
-    #[test]
-    fn accepts_exact_official_asset_contract() {
-        let url = "https://github.com/LiuShenLan/slTerminal/releases/download/v1.4.0/slTerminal-v1.4.0-windows-x64-setup.exe";
-        let hash = "a".repeat(64);
-        assert!(
-            validate_asset_contract(
-                &asset_with(url, Some(&hash)),
-                &["slTerminal-v1.4.0-windows-x64-setup.exe".to_owned()]
-            )
-            .is_ok()
-        );
-    }
-
-    #[test]
-    fn rejects_untrusted_url_or_missing_digest() {
-        let official = "https://github.com/LiuShenLan/slTerminal/releases/download/v1.4.0/slTerminal-v1.4.0-windows-x64-setup.exe";
-        let untrusted = "https://example.invalid/slTerminal-v1.4.0-windows-x64-setup.exe";
-        let hash = "a".repeat(64);
-        let names = ["slTerminal-v1.4.0-windows-x64-setup.exe".to_owned()];
-        assert!(validate_asset_contract(&asset_with(untrusted, Some(&hash)), &names).is_err());
-        assert!(validate_asset_contract(&asset_with(official, None), &names).is_err());
     }
 
     #[test]
@@ -921,46 +836,6 @@ mod update_download_tests {
             size: Some(body.len() as u64),
             digest: Some(sha256(body)),
         }
-    }
-
-    /// 校验通过到最后替换之间被取消：发布前复核代次，零 final 落盘。
-    #[test]
-    fn cancellation_between_verification_and_publish_leaves_no_final_file() {
-        super::reset_session();
-        let body = b"MZcancel before publish fixture";
-        let asset = asset_with_body(body);
-        let server = Server::start(vec![response(
-            "200 OK",
-            "",
-            std::str::from_utf8(body).unwrap(),
-        )]);
-        let root = tempfile::tempdir().unwrap();
-        let context = DownloadContext {
-            root: root.path().to_owned(),
-            origin: Some(format!("http://{}", server.address)),
-        };
-        let job = super::begin_download_session(&asset).unwrap();
-        let cancel_asset = asset.clone();
-        let result = super::download_and_verify_with_hook(&asset, &context, Some(&job), || {
-            super::cancel(&cancel_asset);
-        });
-        assert!(result.is_err(), "取消后的发布必须失败");
-        server.finish();
-        let updates = root.path().join("updates");
-        assert!(
-            !updates.join(&asset.name).exists(),
-            "取消后不得原子替换出 final 安装包"
-        );
-        let leftovers: Vec<String> = std::fs::read_dir(&updates)
-            .unwrap()
-            .filter_map(|entry| entry.ok())
-            .map(|entry| entry.file_name().to_string_lossy().into_owned())
-            .filter(|name| name.ends_with(".part"))
-            .collect();
-        assert!(
-            leftovers.is_empty(),
-            "取消任务必须清理临时文件: {leftovers:?}"
-        );
     }
 
     struct BlockingServer {

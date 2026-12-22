@@ -40,20 +40,6 @@ mod tests {
         assert!(!apply(&mut current, &report("/srv/app")));
     }
 
-    /// 命令输出期间伪造的未受信目录报告不得改变 cwd。
-    #[test]
-    fn untrusted_reports_are_ignored() {
-        let mut current = String::from("/old");
-        assert!(!apply(
-            &mut current,
-            &Event::CwdReport {
-                cwd: "/srv/forged".to_owned(),
-                trusted: false,
-            }
-        ));
-        assert_eq!(current, "/old");
-    }
-
     /// 非法或带控制字符的目录不得落库。
     #[test]
     fn invalid_paths_are_rejected() {

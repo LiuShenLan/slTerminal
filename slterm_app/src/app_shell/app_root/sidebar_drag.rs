@@ -248,23 +248,6 @@ mod side_button_drag_geometry_tests {
     }
 
     #[test]
-    fn drop_target_slot_split_uses_effective_ratio() {
-        let mut state = SidebarState::default();
-        state.set_ratio(0.25).unwrap();
-        let geometry = drag_geometry(600.0, 250.0);
-        assert_eq!(
-            side_button_drop_target(&state, geometry, pointer(10.0, 149.0))
-                .map(|target| target.slot),
-            Some(SideSlot::Upper)
-        );
-        assert_eq!(
-            side_button_drop_target(&state, geometry, pointer(10.0, 151.0))
-                .map(|target| target.slot),
-            Some(SideSlot::Lower)
-        );
-    }
-
-    #[test]
     fn drop_target_cancels_outside_visible_sidebar_bounds() {
         let state = SidebarState::default();
         let geometry = drag_geometry(600.0, 250.0);

@@ -97,11 +97,6 @@ impl DocumentSyntax {
             .map(|tree| (tree.revision(), tree.generation()))
     }
 
-    #[cfg(all(test, feature = "gpui-test-support"))]
-    pub(crate) fn revision_for_test(&self) -> u64 {
-        self.revision
-    }
-
     /// 当前 revision 已有树，或 worker 已关闭时停止轮询。
     pub(crate) fn is_resolved(&self) -> bool {
         self.closed

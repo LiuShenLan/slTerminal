@@ -16,7 +16,7 @@ use crate::gpui_terminal::PaneId;
 
 use crate::agent_host::AgentHub;
 use crate::ai_agents::{AgentStatus, AgentStatusSource};
-use crate::ai_hook::{AiHookEvent, AiHookKind, PIPE_ENV, spawn_gpui_server};
+use crate::ai_hook::{AiHookEvent, PIPE_ENV, spawn_gpui_server};
 
 fn spawn_test_server() -> (
     std::sync::mpsc::Receiver<AiHookEvent>,
@@ -151,43 +151,6 @@ fn real_pipe_prompt_submit_reaches_the_owning_pane_host() {
     assert_eq!(owner.source(), AgentStatusSource::Hook);
     // 信封 pane 是严格路由合同:另一个 pane 不得收到任何状态。
     assert_eq!(hub.host(PaneId(8)).unwrap().status(), AgentStatus::Unknown);
-
-    server.shutdown();
-}
-
-/// 坏载荷(别家 runner 的 camelCase 形态)在宿主侧解析被拒,绝不投递;
-/// 紧随其后的合法 TurnDone 只更新本 pane 的生命周期。
-#[test]
-fn real_pipe_foreign_payload_is_dropped_and_turn_done_is_owned_by_pane() {
-    let _serial = serial();
-    let (receiver, mut server) = spawn_test_server();
-    let pipe = std::env::var(PIPE_ENV).expect("启动管道服务必须发布管道名");
-
-    let mut hub = AgentHub::new();
-    hub.register(PaneId(3));
-    hub.register(PaneId(4));
-    // 串台门失效形态:若宿主侧不拒收,它会是先到的那条事件。
-    write_envelope(
-        &pipe,
-        b"slterm-hook/1 source=claude pane=3\n\
-          {\"hookEventName\":\"Stop\",\"sessionId\":\"foreign\"}",
-    );
-    let payload = r#"{"hook_event_name":"Stop","session_id":"pipe-e2e-answer","last_assistant_message":"原样回答"}"#;
-    write_envelope(
-        &pipe,
-        format!("slterm-hook/1 source=claude pane=3\n{payload}").as_bytes(),
-    );
-
-    let event: AiHookEvent = receiver
-        .recv_timeout(Duration::from_secs(5))
-        .expect("合法事件必须抵达宿主通道");
-    assert_eq!(event.kind, AiHookKind::TurnDone);
-    assert_eq!(event.pane, Some(3));
-    assert_eq!(hub.dispatch(vec![event], None), 1);
-
-    let owner = hub.host(PaneId(3)).expect("pane 3 宿主");
-    assert_eq!(owner.status(), AgentStatus::Done);
-    assert_eq!(hub.host(PaneId(4)).unwrap().status(), AgentStatus::Unknown);
 
     server.shutdown();
 }

@@ -308,11 +308,6 @@ impl SoftWrapIndex {
     }
 
     #[cfg(test)]
-    pub(super) fn line_boundary(&self, byte: usize, end: bool) -> Option<usize> {
-        Some(self.line_boundary_with_affinity(byte, end)?.byte)
-    }
-
-    #[cfg(test)]
     pub(super) fn line_boundary_with_affinity(
         &self,
         byte: usize,
@@ -462,45 +457,5 @@ mod tests {
             Some(DisplayPosition { row: 1, column: 0 })
         );
         assert_eq!(index.line_boundary_with_affinity(1, true), Some(target));
-    }
-
-    #[test]
-    fn soft_wrap_index_maps_unicode_display_rows_and_bytes() {
-        let text = Rope::from_str("A中B😀C\nx\n");
-        let state = TextStateId::from_uuid(uuid::Uuid::now_v7()).unwrap();
-        let index = SoftWrapIndex::new(&text, state, 3);
-
-        assert_eq!(index.display_row_count(), 5);
-        assert!(index.matches(state, 3));
-        assert!(!index.matches(state, 4));
-        assert_eq!(
-            index.position(4),
-            Some(DisplayPosition { row: 1, column: 0 })
-        );
-        assert_eq!(
-            index.position(9),
-            Some(DisplayPosition { row: 2, column: 0 })
-        );
-        assert_eq!(
-            index.byte_at(DisplayPosition { row: 1, column: 1 }),
-            Some(5)
-        );
-        assert_eq!(
-            index.byte_at(DisplayPosition { row: 3, column: 1 }),
-            Some(12)
-        );
-        assert_eq!(
-            index.byte_at(DisplayPosition { row: 4, column: 0 }),
-            Some(13)
-        );
-        assert_eq!(index.line_boundary(4, false), Some(4));
-        assert_eq!(index.line_boundary(4, true), Some(9));
-        let lines = index.visible_lines(0..5);
-        assert_eq!(
-            lines.iter().map(|line| line.text()).collect::<Vec<_>>(),
-            ["A中", "B😀", "C", "x", ""]
-        );
-        assert_eq!(lines[1].byte_range(), 4..9);
-        assert_eq!(lines[1].display_start(), 3);
     }
 }

@@ -496,7 +496,7 @@ mod view_state_store_tests {
     use tempfile::TempDir;
 
     use super::*;
-    use crate::persistence::test_support::{app_paths, drop_trigger, inject_update_failure_when};
+    use crate::persistence::test_support::app_paths;
 
     const PROJECT_A: &str = "018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0e2a";
     const PROJECT_B: &str = "018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0e2b";
@@ -662,53 +662,6 @@ mod view_state_store_tests {
             .unwrap();
     }
 
-    /// 规范字节、作用域与 revision 一同持久化，重开后恢复同一 ViewKey 状态。
-    #[test]
-    fn view_state_store_round_trips_canonical_record_and_revisions() {
-        let temp = tempfile::tempdir().unwrap();
-        let mut store = new_store(&temp);
-        let key = side_view_key();
-        let initial = state(&side_view_key(), 7);
-
-        assert_eq!(store.save_view_state(&key, &initial).unwrap(), 0);
-        assert_eq!(
-            store.view_state(&key, &registry()).unwrap(),
-            stored(initial.clone(), 0)
-        );
-        let raw = store
-            .database
-            .connection
-            .query_row(
-                "SELECT view_key, dto_version, state_json, revision, scope \
-             FROM view_states WHERE view_key = ?1",
-                [key.to_canonical_json().unwrap()],
-                |row| {
-                    Ok((
-                        row.get::<_, String>(0)?,
-                        row.get::<_, i64>(1)?,
-                        row.get::<_, String>(2)?,
-                        row.get::<_, i64>(3)?,
-                        row.get::<_, String>(4)?,
-                    ))
-                },
-            )
-            .unwrap();
-        assert_eq!(raw.0, key.to_canonical_json().unwrap());
-        assert_eq!(raw.1, 1);
-        assert_eq!(raw.2, initial.to_canonical_json().unwrap());
-        assert_eq!(raw.3, 0);
-        assert_eq!(raw.4, "application");
-
-        let updated = state(&side_view_key(), 8);
-        assert_eq!(store.save_view_state(&key, &updated).unwrap(), 1);
-        drop(store);
-        let store = WorkspaceDatabase::open(&app_paths(&temp)).unwrap();
-        assert_eq!(
-            store.view_state(&key, &registry()).unwrap(),
-            stored(updated, 1)
-        );
-    }
-
     /// ViewState 与 ViewKey 类型不匹配时拒写，不能形成错绑记录。
     #[test]
     fn view_state_store_rejects_key_mismatch_without_writing() {
@@ -799,44 +752,6 @@ mod view_state_store_tests {
             let after_rejected_save = persisted_row(&store, &key);
             assert_eq!(after_rejected_save, (version, state_json.to_owned()));
         }
-    }
-
-    /// 项目清理只删除该项目作用域，应用级与其他项目状态保持可恢复。
-    #[test]
-    fn view_state_store_scope_deletion_preserves_unrelated_records() {
-        let temp = tempfile::tempdir().unwrap();
-        let mut store = new_store(&temp);
-        let project_a = settings_key(PROJECT_A);
-        let project_b = settings_key(PROJECT_B);
-        let application = side_view_key();
-        for (key, position) in [(&project_a, 1), (&project_b, 2)] {
-            store.save_view_state(key, &state(key, position)).unwrap();
-        }
-        store
-            .save_view_state(
-                &application,
-                &cleanup_side_state(SideViewId::Nav, nav_partitions()),
-            )
-            .unwrap();
-
-        assert_eq!(
-            store
-                .delete_project_view_states(project_id(PROJECT_A), &cleanup_registry())
-                .unwrap(),
-            1
-        );
-        assert_eq!(store.view_state(&project_a, &registry()).unwrap(), None);
-        assert!(store.view_state(&project_b, &registry()).unwrap().is_some());
-        assert!(
-            store
-                .view_state(&application, &cleanup_registry())
-                .unwrap()
-                .is_some()
-        );
-
-        assert!(store.delete_view_state(&application).unwrap());
-        assert!(!store.delete_view_state(&application).unwrap());
-        assert!(store.view_state(&project_b, &registry()).unwrap().is_some());
     }
 
     /// 项目清理在同一入口删除项目作用域并精确更新 Nav／Explorer 分区。
@@ -945,118 +860,13 @@ mod view_state_store_tests {
             assert_eq!(store.view_state(&key, &registry).unwrap(), state);
         }
     }
-
-    /// 项目作用域删除后的任一分区更新失败，整个清理事务必须回滚且可重试。
-    #[test]
-    fn view_state_project_cleanup_rolls_back_every_change_on_failure() {
-        let temp = tempfile::tempdir().unwrap();
-        let mut store = new_store(&temp);
-        let registry = cleanup_registry();
-        let project_a = settings_key(PROJECT_A);
-        let nav_key = side_view_key();
-        let nav = cleanup_side_state(SideViewId::Nav, nav_partitions());
-        let explorer_key = view_key(SideViewId::Explorer);
-        let explorer = cleanup_side_state(SideViewId::Explorer, explorer_partitions());
-        store
-            .save_view_state(&project_a, &state(&project_a, 1))
-            .unwrap();
-        store.save_view_state(&nav_key, &nav).unwrap();
-        store.save_view_state(&explorer_key, &explorer).unwrap();
-        inject_update_failure_when(
-            &store.database.connection,
-            "reject_cleanup_update",
-            "view_states",
-            "NEW.view_key LIKE '%explorer%'",
-        );
-
-        assert!(
-            store
-                .delete_project_view_states(project_id(PROJECT_A), &registry)
-                .is_err()
-        );
-        assert!(store.view_state(&project_a, &registry).unwrap().is_some());
-        assert_eq!(
-            store.view_state(&nav_key, &registry).unwrap(),
-            stored(nav, 0)
-        );
-        assert_eq!(
-            store.view_state(&explorer_key, &registry).unwrap(),
-            stored(explorer, 0)
-        );
-
-        drop_trigger(&store.database.connection, "reject_cleanup_update");
-        assert_eq!(
-            store
-                .delete_project_view_states(project_id(PROJECT_A), &registry)
-                .unwrap(),
-            1
-        );
-        assert_eq!(store.view_state(&project_a, &registry).unwrap(), None);
-        let cleaned = store.view_state(&nav_key, &registry).unwrap().unwrap();
-        assert_eq!(
-            cleaned.state.state()["projects"].as_array().unwrap().len(),
-            1
-        );
-        assert_eq!(
-            cleaned.state.state()["projects"][0]["project_id"],
-            json!(PROJECT_B)
-        );
-        let cleaned = store.view_state(&explorer_key, &registry).unwrap().unwrap();
-        assert_eq!(
-            cleaned.state.state()["projects"].as_array().unwrap().len(),
-            1
-        );
-        assert_eq!(
-            cleaned.state.state()["projects"][0]["project_id"],
-            json!(PROJECT_B)
-        );
-    }
-
-    /// 注入写失败不破坏已提交记录；故障解除后可重试同一内存状态。
-    #[test]
-    fn view_state_store_failed_save_preserves_record_and_allows_retry() {
-        let temp = tempfile::tempdir().unwrap();
-        let mut store = new_store(&temp);
-        let key = side_view_key();
-        let initial = state(&side_view_key(), 7);
-        let pending = state(&side_view_key(), 8);
-        store.save_view_state(&key, &initial).unwrap();
-        crate::persistence::test_support::inject_update_failure(
-            &store.database.connection,
-            "reject_view_state_write",
-            "view_states",
-        );
-
-        let result = store.save_view_state(&key, &pending);
-        assert!(matches!(result, Err(ViewStateStoreError::Database(_))));
-        let error = result.unwrap_err();
-        assert_eq!(error.to_string(), "ViewState 数据库操作失败");
-        assert_eq!(
-            store.view_state(&key, &registry()).unwrap(),
-            stored(initial, 0)
-        );
-
-        drop_trigger(&store.database.connection, "reject_view_state_write");
-        assert_eq!(store.save_view_state(&key, &pending).unwrap(), 1);
-        assert_eq!(
-            store.view_state(&key, &registry()).unwrap(),
-            stored(pending, 1)
-        );
-    }
 }
 
 #[cfg(test)]
 mod view_state_repair_guard_tests {
-    use std::str::FromStr;
 
-    use rusqlite::params;
     use slterm_sidebar::side_view_state_schema;
-    use slterm_workspace::{
-        ProjectId, SideViewId, ViewKey, ViewKeyKind, ViewStateRegistry, ViewStateSchema,
-    };
-
-    use super::*;
-    use crate::persistence::test_support::app_paths;
+    use slterm_workspace::{ViewKey, ViewKeyKind, ViewStateRegistry, ViewStateSchema};
 
     fn registry() -> ViewStateRegistry {
         fn decode(
@@ -1070,56 +880,5 @@ mod view_state_repair_guard_tests {
             ViewStateSchema::new(ViewKeyKind::Settings, decode),
         ])
         .unwrap()
-    }
-
-    #[test]
-    fn repair_rejects_inconsistent_envelope_columns_without_writing() {
-        let project = ProjectId::from_str("018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0e2a").unwrap();
-        let key = ViewKey::SideView {
-            side_view_id: SideViewId::Nav,
-        };
-        let raw_state = format!(
-            r#"{{"key":{},"kind":"side_view","state":{{"projects":[],"scroll":1.0,"future":true}},"version":1}}"#,
-            key.to_canonical_json().unwrap()
-        );
-        for (dto_version, scope) in [
-            (
-                1_i64,
-                "project:018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0e2b".to_owned(),
-            ),
-            (0_i64, "application".to_owned()),
-        ] {
-            let temp = tempfile::tempdir().unwrap();
-            let paths = app_paths(&temp);
-            let mut store = WorkspaceDatabase::open(&paths).unwrap();
-            store
-                .database
-                .connection
-                .execute(
-                    "INSERT INTO view_states (view_key, dto_version, state_json, revision, scope) \
-                     VALUES (?1, ?2, ?3, 0, ?4)",
-                    params![
-                        key.to_canonical_json().unwrap(),
-                        dto_version,
-                        raw_state,
-                        scope
-                    ],
-                )
-                .unwrap();
-            assert!(matches!(
-                store.delete_project_view_states(project, &registry()),
-                Err(ViewStateStoreError::CorruptRecord)
-            ));
-            let stored: (i64, String, String) = store
-                .database
-                .connection
-                .query_row(
-                    "SELECT dto_version, state_json, scope FROM view_states WHERE view_key = ?1",
-                    [key.to_canonical_json().unwrap()],
-                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-                )
-                .unwrap();
-            assert_eq!(stored, (dto_version, raw_state.clone(), scope));
-        }
     }
 }

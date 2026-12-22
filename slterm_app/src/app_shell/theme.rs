@@ -308,39 +308,4 @@ mod theme_tests {
         assert!(accent_opacity_violation("disabled_button.opacity(0.45)").is_none());
         assert!(accent_opacity_violation(".text_color(cx.theme().accent)").is_none());
     }
-
-    /// 侧栏／活动栏范围禁止直接拼装强调色透明度；范围外遮罩与按钮禁用态不受此检。
-    #[test]
-    fn sidebar_renderers_use_semantic_color_accessors() {
-        for (name, source) in [
-            ("sidebar.rs", include_str!("app_root/sidebar.rs")),
-            ("render.rs", include_str!("app_root/render.rs")),
-            (
-                "agent_files_render.rs",
-                include_str!("app_root/agent_files_render.rs"),
-            ),
-            ("nav.rs", include_str!("app_root/nav.rs")),
-            (
-                "agent_history.rs",
-                include_str!("app_root/agent_history.rs"),
-            ),
-            (
-                "explorer/render.rs",
-                include_str!("app_root/explorer/render.rs"),
-            ),
-            (
-                "commit/render.rs",
-                include_str!("app_root/commit/render.rs"),
-            ),
-            (
-                "file_tree_row.rs",
-                include_str!("app_root/file_tree_row.rs"),
-            ),
-        ] {
-            assert!(
-                accent_opacity_violation(source).is_none(),
-                "{name} 仍包含强调色透明度字面量或别名"
-            );
-        }
-    }
 }

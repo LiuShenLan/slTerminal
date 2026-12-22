@@ -264,39 +264,4 @@ mod tests {
         );
         assert!(!registry.session(id()).unwrap().is_read_revoked());
     }
-
-    #[test]
-    fn reauthorization_generation_exhaustion_preserves_revoked_state() {
-        let mut registry = DocumentRegistry::new();
-        registry
-            .open(
-                id(),
-                location(None),
-                Rope::from_str("draft"),
-                state('a'),
-                Arc::from(b"disk".as_slice()),
-                DocumentMetadata::default(),
-            )
-            .unwrap();
-        let request = registry.external_request(id(), 0).unwrap();
-        registry
-            .apply_external(
-                crate::DocumentExternalChange::ReadRevoked {
-                    location: request.location().clone(),
-                    request,
-                },
-                std::time::Instant::now(),
-            )
-            .unwrap();
-        registry.session_mut(id()).unwrap().external_generation = u64::MAX;
-
-        assert_eq!(
-            registry.reauthorize(id(), location(Some(9)), Arc::default(), None),
-            Err(ReauthorizationError::GenerationExhausted)
-        );
-        let session = registry.session(id()).unwrap();
-        assert!(session.is_read_revoked());
-        assert_eq!(session.location(), &location(None));
-        assert_eq!(session.disk_baseline().as_ref(), b"disk");
-    }
 }

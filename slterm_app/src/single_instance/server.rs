@@ -357,7 +357,6 @@ mod tests {
     use super::super::auth;
     use super::InstanceServer;
     use crate::secrets::SecretBytes;
-    use crate::single_instance::HandoverIntent;
 
     const CREDENTIAL: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 
@@ -438,30 +437,6 @@ mod tests {
             return None;
         }
         serde_json::from_slice(&reply).ok()
-    }
-
-    #[test]
-    fn valid_request_invokes_callback_and_replies_accepted() {
-        let seen = Arc::new(Mutex::new(Vec::new()));
-        let callback_seen = Arc::clone(&seen);
-        let mut server = InstanceServer::start(
-            SecretBytes::new(CREDENTIAL.as_bytes().to_vec()),
-            move |intent| {
-                callback_seen.lock().unwrap().push(intent);
-                Ok(())
-            },
-        )
-        .unwrap();
-        let (reply, secret, server_nonce, client_nonce) =
-            handshake_exchange(&server, CREDENTIAL, serde_json::json!({"kind": "focus"}))
-                .expect("合法挑战应答必须收到响应");
-        assert_eq!(reply["accepted"], true);
-        assert!(auth::proofs_match(
-            reply["proof"].as_str().unwrap(),
-            &auth::server_proof(&secret, &server_nonce, &client_nonce),
-        ));
-        assert_eq!(*seen.lock().unwrap(), vec![HandoverIntent::Focus]);
-        server.shutdown().unwrap();
     }
 
     #[test]

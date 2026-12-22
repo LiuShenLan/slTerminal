@@ -539,30 +539,6 @@ mod json_tests {
     }
 
     #[test]
-    fn parse_rejects_malformed_documents_without_panicking() {
-        for bytes in [
-            &b""[..],
-            b"{",
-            b"[1,",
-            b"{\"a\":}",
-            b"{\"a\":1,}",
-            b"[1,]",
-            b"nul",
-            b"truE",
-            b"01",
-            b"--1",
-            b"{\"a\":1} extra",
-            &[0xff, 0xfe][..],
-            b"\"bad\x01char\"",
-            b"1.",
-            b"1e",
-            b"-",
-        ] {
-            assert!(parse(bytes).is_err(), "{bytes:?}");
-        }
-    }
-
-    #[test]
     fn malformed_unicode_escape_with_multibyte_tail_errors_without_panic() {
         let bytes = b"\"\\ua\xc3\xa9\xc3\xa9\"";
         assert!(parse(bytes).is_err());

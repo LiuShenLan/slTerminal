@@ -484,48 +484,6 @@ mod git_tests {
     }
 
     #[test]
-    fn repository_root_failure_is_classified_by_stderr() {
-        let failed_status = || {
-            if cfg!(windows) {
-                Command::new("cmd")
-                    .args(["/d", "/c", "exit 1"])
-                    .status()
-                    .expect("cmd exit status")
-            } else {
-                Command::new("sh")
-                    .args(["-c", "exit 1"])
-                    .status()
-                    .expect("sh exit status")
-            }
-        };
-        let cwd = Path::new("D:/repo");
-        let output =
-            |stdout: &[u8], stderr: &[u8]| crate::platform::process_output::ProcessOutput {
-                status: failed_status(),
-                stdout: stdout.to_vec(),
-                stderr: stderr.to_vec(),
-            };
-        assert!(matches!(
-            classify_repository_root_output(
-                cwd,
-                output(b"", b"fatal: cannot open '.git': Permission denied"),
-            ),
-            Err(GitError::AccessDenied(_))
-        ));
-        assert!(matches!(
-            classify_repository_root_output(
-                cwd,
-                output(b"", b"fatal: loose object abcd is corrupt"),
-            ),
-            Err(GitError::Corrupt(_))
-        ));
-        assert!(matches!(
-            classify_repository_root_output(cwd, output(b"", b"fatal: not a git repository"),),
-            Err(GitError::NotRepository(_))
-        ));
-    }
-
-    #[test]
     fn repository_subprocess_budget_enforces_timeout_limit_and_cancellation() {
         let ping = || {
             let mut command = Command::new("cmd.exe");

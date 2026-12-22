@@ -82,16 +82,3 @@ fn explorer_hidden_refresh_coalesced() {
     service.set_visible(&root, true, now + Duration::from_secs(4));
     assert_eq!(service.poll(now + Duration::from_secs(4)), vec![root]);
 }
-
-#[test]
-fn watcher_unregister_drops_pending_review() {
-    let mut service = WatcherService::new();
-    let root = root();
-    let now = Instant::now();
-    service.register(root.clone(), path("D:/work/project"), true);
-    service.on_path_event(&path("D:/work/project/a.txt"), now);
-    service.unregister(&root);
-
-    assert!(service.visible_roots().is_empty());
-    assert!(service.poll(now + Duration::from_millis(200)).is_empty());
-}

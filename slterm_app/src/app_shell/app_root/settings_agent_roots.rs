@@ -873,20 +873,6 @@ impl AppRoot {
         cx.notify();
     }
 
-    #[cfg(all(test, feature = "gpui-test-support"))]
-    pub(crate) fn set_agent_roots_dialog_busy_for_test(&mut self, busy: bool) {
-        if let Some(dialog) = self.agent_roots_dialog.as_mut() {
-            dialog.busy = busy;
-        }
-    }
-
-    #[cfg(all(test, feature = "gpui-test-support"))]
-    pub(crate) fn agent_roots_dialog_generation_for_test(&self) -> Option<u64> {
-        self.agent_roots_dialog
-            .as_ref()
-            .map(|dialog| dialog.generation)
-    }
-
     pub(super) fn render_agent_roots_dialog(&self, cx: &Context<'_, Self>) -> Option<AnyElement> {
         let dialog = self.agent_roots_dialog.as_ref()?;
         let locked = dialog.busy;

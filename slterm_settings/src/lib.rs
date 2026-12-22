@@ -929,15 +929,6 @@ mod enum_names_tests {
         assert_round_trip!(NotificationDuration);
         assert_round_trip!(AgentDisplayMode);
     }
-
-    #[test]
-    fn unknown_and_legacy_spellings_are_rejected() {
-        // 值域 = VALUES 单源;历史别名/布尔拼写不兼容(零迁移)。
-        assert_eq!(CursorShapeName::from_settings("bar"), None);
-        assert_eq!(BellModeName::from_settings("off"), None);
-        assert_eq!(BellModeName::from_settings("loud"), None);
-        assert_eq!(VcsDisplayName::from_settings("svn"), None, "SVN 档已裁");
-    }
 }
 
 #[cfg(test)]

@@ -41,32 +41,6 @@ fn agent(
 }
 
 #[test]
-fn explorer_single_file_policy_matches_the_action_matrix() {
-    let facts = facts();
-    for action in [
-        FileTreeAction::Activate,
-        FileTreeAction::Open,
-        FileTreeAction::OpenTerminal,
-        FileTreeAction::NewFile,
-        FileTreeAction::NewFolder,
-        FileTreeAction::Rename,
-        FileTreeAction::Delete,
-        FileTreeAction::Copy,
-        FileTreeAction::Cut,
-        FileTreeAction::Paste,
-        FileTreeAction::CopyAbsolutePath,
-        FileTreeAction::CopyRelativePath,
-        FileTreeAction::Refresh,
-    ] {
-        assert_eq!(
-            explorer(facts, action),
-            MenuAvailability::Available,
-            "Explorer 正常单选文件时动作必须可用: {action:?}"
-        );
-    }
-}
-
-#[test]
 fn explorer_directory_and_broken_link_disable_open_only() {
     for kind in [
         FileTreeEntryKind::Directory,

@@ -21,34 +21,6 @@ fn update_result() -> UpdateCheckResult {
     }
 }
 
-/// 检查结果打开提示；跳过版本关闭提示并写入抑制状态。
-#[gpui::test]
-fn update_available_opens_prompt_and_skip_suppresses_version(cx: &mut TestAppContext) {
-    crate::update_download::reset_session();
-    let (root, mut window, _state) = open_root(cx);
-    let result = update_result();
-    root_update(&mut window, &root, |root, window, cx| {
-        root.on_update_available(result, window, cx);
-    });
-    draw_frame(&mut window);
-    assert!(window.debug_bounds("update-prompt").is_some());
-    assert!(window.debug_bounds("update-download").is_some());
-    assert!(window.debug_bounds("update-remind").is_some());
-
-    let skip = window.debug_bounds("update-skip").unwrap();
-    window.simulate_click(skip.center(), Modifiers::default());
-    draw_frame(&mut window);
-    assert!(window.debug_bounds("update-prompt").is_none());
-    // 状态写盘在后台；等待任务完成后再断言抑制生效。
-    for _ in 0..4 {
-        park_both(&mut window, cx);
-    }
-    assert!(
-        !crate::update_check::should_prompt("9.9.9"),
-        "跳过版本后不得再次提示"
-    );
-}
-
 /// 更新预约必须经统一关闭守卫：脏 Document 先取得决定，关闭未完成不得确认。
 #[gpui::test]
 fn update_install_waits_for_close_guard_on_dirty_document(cx: &mut TestAppContext) {

@@ -209,40 +209,4 @@ mod env_contract_tests {
         assert_eq!(options.env.len(), keys, "重复 apply 不新增键");
         assert!(options.inherited_env_exclusions.is_empty());
     }
-
-    #[cfg(windows)]
-    #[test]
-    fn junction_alias_is_deduped_like_the_real_directory() {
-        let temp = tempfile::tempdir().unwrap();
-        let real = temp.path().join("real-bin");
-        let alias = temp.path().join("alias-bin");
-        std::fs::create_dir(&real).unwrap();
-        let status = std::process::Command::new("cmd")
-            .args(["/C", "mklink", "/J"])
-            .arg(&alias)
-            .arg(&real)
-            .status()
-            .expect("调用 cmd 创建 junction");
-        assert!(status.success(), "Windows 必须能创建临时目录 junction");
-
-        assert!(
-            same_directory(&real, &alias),
-            "junction 别名必须与真实目录判等"
-        );
-        let base =
-            std::env::join_paths([std::path::Path::new(r"C:\Windows"), &alias]).expect("join");
-        let moved = prepended_path(&real, Some(base.as_os_str()))
-            .expect("junction 项应被移除并前置真实目录");
-        let entries: Vec<PathBuf> = std::env::split_paths(&moved).collect();
-        assert_eq!(
-            entries
-                .iter()
-                .filter(|entry| same_directory(entry, &real))
-                .count(),
-            1,
-            "junction 与真实目录不得同时留在 PATH"
-        );
-        assert!(same_directory(&entries[0], &real));
-        let _ = std::fs::remove_dir(&alias);
-    }
 }

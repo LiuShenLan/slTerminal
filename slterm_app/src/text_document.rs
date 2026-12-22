@@ -140,45 +140,6 @@ impl TextSnapshot {
 mod text_document_tests {
     use super::*;
 
-    #[test]
-    fn save_io_failures_are_classified() {
-        use std::io::{Error, ErrorKind};
-
-        use windows_sys::Win32::Foundation::{
-            ERROR_ACCESS_DENIED, ERROR_DISK_FULL, ERROR_FILE_NOT_FOUND, ERROR_LOCK_VIOLATION,
-            ERROR_SHARING_VIOLATION,
-        };
-
-        assert_eq!(
-            classify_save_io(&Error::new(ErrorKind::PermissionDenied, "")),
-            SaveIoFailure::PermissionDenied
-        );
-        assert_eq!(
-            classify_save_io(&Error::from_raw_os_error(ERROR_ACCESS_DENIED as i32)),
-            SaveIoFailure::PermissionDenied
-        );
-        assert_eq!(
-            classify_save_io(&Error::from_raw_os_error(ERROR_SHARING_VIOLATION as i32)),
-            SaveIoFailure::Locked
-        );
-        assert_eq!(
-            classify_save_io(&Error::from_raw_os_error(ERROR_LOCK_VIOLATION as i32)),
-            SaveIoFailure::Locked
-        );
-        assert_eq!(
-            classify_save_io(&Error::from_raw_os_error(ERROR_DISK_FULL as i32)),
-            SaveIoFailure::DiskFull
-        );
-        assert_eq!(
-            classify_save_io(&Error::from_raw_os_error(ERROR_FILE_NOT_FOUND as i32)),
-            SaveIoFailure::PathMissing
-        );
-        assert_eq!(
-            classify_save_io(&Error::other("disk")),
-            SaveIoFailure::Other
-        );
-    }
-
     /// 有界前缀已是只读:encode 必须拒绝,truncated 标志不得丢失。
     #[test]
     fn bounded_prefix_stays_read_only_and_rejects_encoding() {

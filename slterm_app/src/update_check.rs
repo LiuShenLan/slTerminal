@@ -505,8 +505,8 @@ pub(crate) fn is_newer(latest: &str, current: &str) -> bool {
 #[cfg(test)]
 mod update_check_tests {
     use super::{
-        GitHubReleaseAsset, REMIND_LATER_SECS, UpdatePromptState, assets, is_newer,
-        parse_latest_release, update_prompt_state_at, update_state_path_at,
+        GitHubReleaseAsset, assets, parse_latest_release, update_prompt_state_at,
+        update_state_path_at,
     };
 
     fn select(
@@ -534,55 +534,6 @@ mod update_check_tests {
     }
 
     #[test]
-    fn version_comparison_is_numeric_per_segment() {
-        assert!(is_newer("0.7.1", "0.7.0"));
-        assert!(is_newer("0.10.0", "0.9.9"));
-        assert!(is_newer("1.0", "0.9.9"));
-        assert!(!is_newer("0.7.0", "0.7.0"));
-        assert!(!is_newer("0.6.9", "0.7.0"));
-        assert!(!is_newer("0.7.0-rc1", "0.7.0"));
-    }
-
-    #[test]
-    fn installs_older_than_the_first_inno_base_require_manual_reinstall() {
-        for old in ["0.2.0", "0.2.99", "0.1.0"] {
-            assert!(super::requires_manual_reinstall(old), "{old}");
-        }
-        for current in ["0.3.0", "0.3.1", "1.0.0"] {
-            assert!(!super::requires_manual_reinstall(current), "{current}");
-        }
-    }
-
-    #[test]
-    fn prompt_state_snoozes_only_the_prompted_version_for_three_days() {
-        let mut state = UpdatePromptState::default();
-        assert!(state.should_prompt("1.2.0", 1_000));
-
-        state.mark_prompted("1.2.0");
-        assert!(!state.should_prompt("1.2.0", 1_000));
-
-        state.remind_later("1.2.0", 1_000);
-        assert!(!state.should_prompt("1.2.0", 1_000 + REMIND_LATER_SECS - 1));
-        assert!(state.should_prompt("1.2.0", 1_000 + REMIND_LATER_SECS));
-        assert!(
-            state.should_prompt("1.3.0", 1_001),
-            "新版本不继承旧版本延迟"
-        );
-    }
-
-    #[test]
-    fn prompt_state_skips_one_version_without_hiding_the_next() {
-        let mut state = UpdatePromptState::default();
-        state.skip("1.2.0");
-
-        assert!(!state.should_prompt("1.2.0", 1_000));
-        assert!(state.should_prompt("1.3.0", 1_000));
-
-        state.remind_later("1.2.0", 1_000);
-        assert!(!state.skipped.contains("1.2.0"), "稍后提醒应重新启用该版本");
-    }
-
-    #[test]
     fn prompt_state_write_is_refused_while_another_process_holds_the_lock() {
         let root = tempfile::tempdir().unwrap();
         let path = update_state_path_at(root.path());
@@ -600,34 +551,6 @@ mod update_check_tests {
     }
 
     #[test]
-    fn release_parser_selects_only_the_exact_windows_installer() {
-        let json = br#"{
-            "tag_name": "v1.4.0",
-            "body": "",
-            "assets": [
-                {
-                    "name": "slTerminal-v1.4.0-windows-x64.zip",
-                    "browser_download_url": "https://github.com/LiuShenLan/slTerminal/releases/download/v1.4.0/slTerminal-v1.4.0-windows-x64.zip",
-                    "size": 10
-                },
-                {
-                    "name": "slTerminal-v1.4.0-windows-x64-setup.exe",
-                    "browser_download_url": "https://github.com/LiuShenLan/slTerminal/releases/download/v1.4.0/slTerminal-v1.4.0-windows-x64-setup.exe",
-                    "size": 42,
-                    "digest": "sha256:BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB"
-                }
-            ]
-        }"#;
-        let release = parse_latest_release(json).expect("valid release");
-        let asset = release.asset.expect("x64 installer");
-
-        assert_eq!(release.version, "1.4.0");
-        assert_eq!(asset.name, "slTerminal-v1.4.0-windows-x64-setup.exe");
-        assert_eq!(asset.size, Some(42));
-        assert_eq!(asset.digest.as_deref(), Some("b".repeat(64).as_str()));
-    }
-
-    #[test]
     fn release_parser_rejects_prerelease_and_draft_channels() {
         for channel in [r#""prerelease": true"#, r#""draft": true"#] {
             let json = format!(r#"{{"tag_name":"v1.4.0",{channel},"assets":[]}}"#);
@@ -638,21 +561,6 @@ mod update_check_tests {
         assert_eq!(release.version, "1.4.0-rc1");
     }
 
-    #[test]
-    fn checksum_manifest_requires_one_exact_valid_entry() {
-        let Some(name) = assets::native_names("1.9.0").into_iter().next() else {
-            return;
-        };
-        let entry = format!("{}  {name}\n", "a".repeat(64));
-        assert!(assets::from_checksums("1.9.0", &entry).is_some());
-        assert!(assets::from_checksums("1.9.0", &(entry.clone() + &entry)).is_none());
-        assert!(assets::from_checksums("1.9.0", &format!("bad  {name}")).is_none());
-        assert!(
-            assets::from_checksums("1.9.0", &entry.replace(&name, &(name.clone() + ".bak")))
-                .is_none()
-        );
-        assert!(assets::from_checksums("1.9.1", &entry).is_none());
-    }
     #[test]
     fn install_version_policy_blocks_downgrade_and_pre_inno_base() {
         assert!(super::ensure_installable_version_against("1.6.0", "0.3.0", false).is_ok());

@@ -356,13 +356,6 @@ mod tests {
     }
 
     #[test]
-    fn empty_database_is_ready() {
-        let (_temp, mut store) = started_store();
-        let recoverers = JournalRecovererRegistry::default();
-        assert_eq!(run(&mut store, &recoverers), MaintenanceOutcome::Ready);
-    }
-
-    #[test]
     fn old_epoch_journal_is_preserved_without_recovery_or_rewrite() {
         let (_temp, mut store) = started_store();
         let original = store

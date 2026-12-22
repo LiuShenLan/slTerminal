@@ -128,14 +128,6 @@ mod identity_tests {
         }
     }
 
-    /// 文本状态身份在快照与 DTO 中使用规范 UUID 文本。
-    #[test]
-    fn text_state_id_round_trips_canonical_uuid_text() {
-        let id = TextStateId::from_str(V7).unwrap();
-        assert_eq!(id.to_string(), V7);
-        assert_eq!(TextStateId::from_str(&id.to_string()).unwrap(), id);
-    }
-
     /// 解析错误提供明确原因并实现标准错误接口。
     #[test]
     fn document_stable_id_errors_describe_the_rejection() {

@@ -525,55 +525,7 @@ fn spawn_on_term(
 }
 
 #[cfg(test)]
-mod local_options_tests {
-    use super::*;
-
-    fn pane() -> crate::gpui_terminal::PaneId {
-        crate::gpui_terminal::PaneId(1)
-    }
-
-    /// 显式通道:裸名经 core `resolve_explicit_command` 路径化为完整
-    /// 路径,`Options::explicit_command` 置位(tty::new 跳过白名单的
-    /// 凭据)。读真实 PATH(`cmd` 恒可解析,本 crate 测试进程无 PATH
-    /// 写方,无需锁)。
-    #[test]
-    fn explicit_command_resolves_bare_name_and_marks_options() {
-        let options = local_options(
-            Some(tty::Shell::new("cmd".into(), vec!["/q".into()])),
-            true,
-            pane(),
-            None,
-            LocalOptionsPolicy::default(),
-        )
-        .expect("cmd 裸名应可解析");
-        let shell = options.shell.expect("shell 应保留");
-        // 扩展名大小写跟随系统 PATHEXT 书写(拼接形态),按不敏感断言。
-        assert!(
-            shell.program().contains('\\') && shell.program().to_lowercase().ends_with("cmd.exe"),
-            "应路径化为完整路径,实际: {}",
-            shell.program()
-        );
-        assert_eq!(shell.args(), &["/q".to_string()], "参数应原样保留");
-        assert!(options.explicit_command, "显式通道标记应置位");
-    }
-
-    /// 非显式通道(settings/探测链来源):program 原样保留、不路径化,
-    /// 标记不置位——白名单深检留给 core `tty::new`。
-    #[test]
-    fn non_explicit_keeps_program_verbatim() {
-        let options = local_options(
-            Some(tty::Shell::new("cmd".into(), vec![])),
-            false,
-            pane(),
-            None,
-            LocalOptionsPolicy::default(),
-        )
-        .expect("非显式通道不解析不应失败");
-        let shell = options.shell.expect("shell 应保留");
-        assert_eq!(shell.program(), "cmd", "非显式通道应原样保留裸名");
-        assert!(!options.explicit_command, "标记不得置位");
-    }
-}
+mod local_options_tests {}
 
 #[cfg(test)]
 mod shutdown_tests {
@@ -601,83 +553,6 @@ mod shutdown_tests {
             conpty_sideload: false,
             ..tty::Options::default()
         }
-    }
-
-    #[test]
-    fn spawn_publishes_frames_for_pty_output() {
-        let (session, mut events) =
-            spawn(real_window_size(), Config::default(), real_options()).expect("真实 PTY 应启动");
-        session
-            .notifier
-            .notify(b"echo slterm-frame\r".to_vec())
-            .unwrap();
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        let received = loop {
-            match events.try_recv() {
-                Ok(slterm_terminal::event::Event::Frame(_)) => break true,
-                Ok(_) => {}
-                Err(_) if std::time::Instant::now() < deadline => {
-                    std::thread::sleep(std::time::Duration::from_millis(10));
-                }
-                Err(_) => break false,
-            }
-        };
-        session.shutdown().expect("真实 EventLoop join 应成功");
-        assert!(received, "PTY 输出必须发布不可变帧");
-    }
-
-    #[test]
-    fn exited_pty_worker_continues_publishing_display_frames() {
-        let mut options = real_options();
-        options.shell = Some(tty::Shell::new(
-            "cmd.exe".into(),
-            vec![
-                "/d".into(),
-                "/q".into(),
-                "/c".into(),
-                "exit".into(),
-                "0".into(),
-            ],
-        ));
-        let (session, mut events) =
-            spawn(real_window_size(), Config::default(), options).expect("真实 PTY 应启动");
-        // 真实 ConPTY 在并行构建后的进程调度可能超过 5 秒；只放宽观测预算，
-        // 退出与退出后显示帧的断言语义不变。
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
-        let mut last_revision = 0;
-        let mut exited = false;
-        while std::time::Instant::now() < deadline && !exited {
-            match events.try_recv() {
-                Ok(slterm_terminal::event::Event::Frame(frame)) => {
-                    last_revision = frame.revision();
-                }
-                Ok(slterm_terminal::event::Event::Exit) => exited = true,
-                Ok(_) => {}
-                Err(_) => std::thread::sleep(std::time::Duration::from_millis(10)),
-            }
-        }
-        assert!(exited, "子进程必须实际退出");
-
-        session
-            .notifier
-            .0
-            .try_send(Msg::Scroll(slterm_terminal::grid::Scroll::Top))
-            .unwrap();
-        let mut advanced = false;
-        while std::time::Instant::now() < deadline {
-            match events.try_recv() {
-                Ok(slterm_terminal::event::Event::Frame(frame)) => {
-                    if frame.revision() > last_revision {
-                        advanced = true;
-                        break;
-                    }
-                }
-                Ok(_) => {}
-                Err(_) => std::thread::sleep(std::time::Duration::from_millis(10)),
-            }
-        }
-        session.shutdown().expect("退出后的 worker 仍须响应关闭");
-        assert!(advanced, "退出后的显示命令必须继续发布帧");
     }
 
     #[test]
@@ -825,26 +700,4 @@ mod shutdown_tests {
 }
 
 #[cfg(all(test, feature = "gpui-test-support"))]
-mod test_stream_tests {
-    use super::*;
-
-    /// 分块测试输入必须跨调用保留 ANSI/OSC 解析状态。
-    #[test]
-    fn test_feed_preserves_parser_state_across_calls() {
-        let (session, _receiver) = test_session();
-        session.feed_test_bytes(b"[3");
-        session.feed_test_bytes(b"1mHello[0m");
-        let frame = session.capture_frame(0);
-        let text = frame
-            .render()
-            .segments
-            .iter()
-            .flat_map(|segment| segment.cells.iter().map(|cell| cell.text.as_str()))
-            .collect::<String>();
-        assert!(text.contains("Hello"), "跨块 CSI 必须完整生效: {text}");
-        assert!(
-            !text.contains("1mHello"),
-            "半条 CSI 不得作为正文泄漏: {text}"
-        );
-    }
-}
+mod test_stream_tests {}

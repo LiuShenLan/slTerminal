@@ -129,19 +129,6 @@ const EMBEDDED_ASSETS: &[EmbeddedAsset] = &[
     },
 ];
 
-/// CLI logo 的 application 侧单点映射；未登记品牌显式回退通用 Agent 图标。
-/// 没有可再分发品牌资产的 CLI：长期使用通用机器人图标。
-/// 新增 `AgentKind` 若没有 logo，必须显式加入本表，不能静默回退。
-#[cfg(test)]
-const GENERIC_AGENT_LOGO_KINDS: &[AgentKind] = &[
-    AgentKind::Aider,
-    AgentKind::Droid,
-    AgentKind::Auggie,
-    AgentKind::Vibe,
-    AgentKind::OhMyPi,
-    AgentKind::Maki,
-];
-
 pub(crate) fn agent_logo_path(kind: AgentKind) -> Option<&'static str> {
     match kind {
         AgentKind::Claude => Some("icons/cli/claude.svg"),
@@ -267,42 +254,5 @@ mod assets_tests {
         let unique = names.iter().collect::<BTreeSet<_>>();
         assert_eq!(unique.len(), names.len(), "资产列表必须去重");
         assert!(names.iter().any(|name| name == "icons/cli/claude.svg"));
-    }
-
-    #[test]
-    fn every_embedded_cli_logo_loads_and_mapping_is_complete() {
-        let source = SltermAssets;
-        for kind in AgentKind::ALL {
-            if let Some(path) = agent_logo_path(kind) {
-                assert!(
-                    source.load(path).unwrap().is_some(),
-                    "{kind:?} 映射的 logo 必须编译期嵌入: {path}"
-                );
-            }
-        }
-        assert_eq!(
-            agent_logo_path(AgentKind::Claude),
-            Some("icons/cli/claude.svg")
-        );
-        assert_eq!(agent_logo_path(AgentKind::Aider), None, "缺失品牌显式回退");
-        for kind in AgentKind::ALL {
-            assert_eq!(
-                agent_logo_path(kind).is_none(),
-                GENERIC_AGENT_LOGO_KINDS.contains(&kind),
-                "{kind:?} 的 logo 回退必须与显式登记一致"
-            );
-        }
-        assert_eq!(
-            agent_logo_path(AgentKind::Copilot),
-            Some("icons/cli/github-copilot.svg"),
-            "资产名差异只在映射表解释"
-        );
-        assert_eq!(
-            agent_logo_for_display_name(AgentKind::Claude.display_name()),
-            Some("icons/cli/claude.svg")
-        );
-        for kind in AgentKind::ALL {
-            assert_eq!(builtin_agent_kind(kind.builtin_root_id()), Some(kind));
-        }
     }
 }

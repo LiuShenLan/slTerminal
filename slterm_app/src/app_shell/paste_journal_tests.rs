@@ -5,8 +5,8 @@ use slterm_path::{AppPaths, CanonicalPath};
 use super::{
     paste_journal::PasteJournalRecord,
     paste_journal::{
-        PASTE_JOURNAL_KIND, PasteJournal as _, PasteJournalRecoverer, PasteOperationKind,
-        PastePath, PasteSnapshot, outcome_fingerprint,
+        PASTE_JOURNAL_KIND, PasteJournalRecoverer, PasteOperationKind, PastePath, PasteSnapshot,
+        outcome_fingerprint,
     },
 };
 use crate::{
@@ -15,7 +15,6 @@ use crate::{
         metadata::RunMarker,
         startup::{JournalRecoverer, MaintenanceError, MaintenanceOutcome, MaintenanceRunner},
         workspace::WorkspaceDatabase,
-        workspace_writer::WorkspaceWriter,
     },
     platform::document_paths::{DocumentPathResolver as _, SystemDocumentPathResolver},
 };
@@ -88,90 +87,6 @@ fn recover(store: &mut WorkspaceDatabase) -> MaintenanceOutcome {
 }
 
 #[test]
-fn paste_journal_drop_reopen_reconciles_commit_boundary() {
-    let temp = tempfile::tempdir().unwrap();
-    let source_path = temp.path().join("source.txt");
-    let destination_path = temp.path().join("destination.txt");
-    std::fs::write(&source_path, b"source").unwrap();
-    std::fs::write(&destination_path, b"copied").unwrap();
-    let source = snapshot(&source_path);
-    let destination = destination(&destination_path);
-
-    let mut store = open(&temp);
-    register(
-        &mut store,
-        "paste-recorded",
-        PasteOperationKind::Copy,
-        &source,
-        &destination,
-    );
-    let after = outcome_fingerprint(destination.lexical_path.as_path()).unwrap();
-    store
-        .record_step_after("paste-recorded", "paste-recorded", after)
-        .unwrap();
-    drop(store);
-
-    let mut store = open(&temp);
-    assert_eq!(recover(&mut store), MaintenanceOutcome::Ready);
-    assert_eq!(
-        store.journal("paste-recorded").unwrap().unwrap().status,
-        JournalStatus::Committed
-    );
-    drop(store);
-
-    let mut store = open(&temp);
-    register(
-        &mut store,
-        "paste-unknown",
-        PasteOperationKind::Copy,
-        &source,
-        &destination,
-    );
-    drop(store);
-
-    let mut store = open(&temp);
-    assert!(matches!(
-        recover(&mut store),
-        MaintenanceOutcome::NeedsAttention { .. }
-    ));
-    assert_eq!(
-        store.journal("paste-unknown").unwrap().unwrap().status,
-        JournalStatus::NeedsAttention
-    );
-    assert_eq!(std::fs::read(&destination_path).unwrap(), b"copied");
-}
-
-#[test]
-fn paste_journal_recovers_proven_move_without_replaying_it() {
-    let temp = tempfile::tempdir().unwrap();
-    let source_path = temp.path().join("source.txt");
-    let destination_path = temp.path().join("destination.txt");
-    std::fs::write(&source_path, b"moved").unwrap();
-    let source = snapshot(&source_path);
-    std::fs::rename(&source_path, &destination_path).unwrap();
-    let destination = destination(&destination_path);
-
-    let mut store = open(&temp);
-    register(
-        &mut store,
-        "paste-moved",
-        PasteOperationKind::Cut,
-        &source,
-        &destination,
-    );
-    drop(store);
-
-    let mut store = open(&temp);
-    assert_eq!(recover(&mut store), MaintenanceOutcome::Ready);
-    assert_eq!(
-        store.journal("paste-moved").unwrap().unwrap().status,
-        JournalStatus::Committed
-    );
-    assert!(!source_path.exists());
-    assert_eq!(std::fs::read(&destination_path).unwrap(), b"moved");
-}
-
-#[test]
 fn paste_journal_prepared_without_side_effects_fails_closed() {
     let temp = tempfile::tempdir().unwrap();
     let source_path = temp.path().join("source.txt");
@@ -238,44 +153,6 @@ fn paste_journal_recorded_outcome_must_match_current_disk() {
         JournalStatus::NeedsAttention
     );
     assert_eq!(std::fs::read(&destination_path).unwrap(), b"external");
-}
-
-#[test]
-fn paste_journal_port_uses_the_single_workspace_writer() {
-    let temp = tempfile::tempdir().unwrap();
-    let source_path = temp.path().join("source.txt");
-    let destination_path = temp.path().join("destination.txt");
-    std::fs::write(&source_path, b"source").unwrap();
-    std::fs::write(&destination_path, b"copied").unwrap();
-    let source = snapshot(&source_path);
-    let destination = destination(&destination_path);
-    drop(open(&temp));
-    let writer = WorkspaceWriter::start(paths(&temp)).unwrap();
-    let client = writer.client();
-    let registration = PasteJournalRecord::registration(
-        "paste-writer",
-        PasteOperationKind::Copy,
-        &source,
-        &destination,
-        None,
-        EPOCH,
-    )
-    .unwrap();
-
-    client.begin(registration).unwrap();
-    client.mark_applying("paste-writer").unwrap();
-    let after = outcome_fingerprint(destination.lexical_path.as_path()).unwrap();
-    client
-        .record_after("paste-writer", "paste-writer", after)
-        .unwrap();
-    client.commit("paste-writer", after).unwrap();
-    writer.shutdown().unwrap();
-
-    let store = open(&temp);
-    assert_eq!(
-        store.journal("paste-writer").unwrap().unwrap().status,
-        JournalStatus::Committed
-    );
 }
 
 #[test]

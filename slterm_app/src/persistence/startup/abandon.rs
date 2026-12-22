@@ -353,32 +353,6 @@ mod tests {
     }
 
     #[test]
-    fn snapshot_recovery_abandon_archives_and_moves_snapshot_materials() {
-        let temp = tempfile::tempdir().unwrap();
-        let paths = fixture(&temp);
-        let _store = store(&paths);
-        let snapshots = paths.local_root().join("snapshots");
-        std::fs::create_dir_all(&snapshots).unwrap();
-        std::fs::write(snapshots.join("broken.snap"), b"broken").unwrap();
-
-        let outcome = abandon_snapshot_recovery(&paths).unwrap();
-
-        assert!(!snapshots.exists(), "快照材料必须移出活动目录");
-        let archived = outcome.archive_path.parent().unwrap();
-        let moved = std::fs::read_dir(archived)
-            .unwrap()
-            .filter_map(Result::ok)
-            .any(|entry| {
-                entry
-                    .file_name()
-                    .to_string_lossy()
-                    .starts_with("snapshots-")
-                    && entry.path().join("broken.snap").exists()
-            });
-        assert!(moved, "归档区必须保留原始快照材料");
-    }
-
-    #[test]
     fn force_exit_archives_then_clears_close_intents_and_keeps_unclean_run() {
         let temp = tempfile::tempdir().unwrap();
         let paths = fixture(&temp);

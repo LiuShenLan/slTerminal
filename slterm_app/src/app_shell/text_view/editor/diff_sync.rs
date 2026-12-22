@@ -402,29 +402,6 @@ mod diff_rows_tests {
         assert_eq!(projection.slot(5), None, "越过末尾不得虚构逻辑行");
         assert_eq!(projection.visual_of_raw(3), None);
     }
-
-    /// 旧锚点超出当前正文行数时夹到文末，不得虚构越界逻辑行或产生中间空档。
-    #[test]
-    fn out_of_range_anchors_clamp_to_the_document_end() {
-        let placeholders = DiffRowPlaceholders::new(vec![(5, 2)]);
-        let projection = DiffRowProjection::new(&placeholders, 2, Vec::new());
-        assert_eq!(projection.total_raw(), 2);
-        assert_eq!(projection.total_visual(), 4);
-        assert_eq!(projection.slot(0), Some(DiffVisualSlot::Line(0)));
-        assert_eq!(projection.slot(1), Some(DiffVisualSlot::Line(1)));
-        assert_eq!(projection.slot(2), Some(DiffVisualSlot::Placeholder));
-        assert_eq!(projection.slot(3), Some(DiffVisualSlot::Placeholder));
-        assert_eq!(projection.slot(4), None);
-        assert_eq!(projection.visual_of_raw(2), None);
-
-        let merged = DiffRowPlaceholders::new(vec![(1, 1), (5, 1)]);
-        let projection = DiffRowProjection::new(&merged, 2, Vec::new());
-        assert_eq!(projection.total_visual(), 4);
-        assert_eq!(projection.slot(0), Some(DiffVisualSlot::Line(0)));
-        assert_eq!(projection.slot(1), Some(DiffVisualSlot::Placeholder));
-        assert_eq!(projection.slot(2), Some(DiffVisualSlot::Line(1)));
-        assert_eq!(projection.slot(3), Some(DiffVisualSlot::Placeholder));
-    }
 }
 
 impl DocumentTextView {

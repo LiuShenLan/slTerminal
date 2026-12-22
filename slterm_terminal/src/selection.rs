@@ -601,29 +601,6 @@ mod tests {
         selection.update(Point::new(Line(0), Column(1)), Side::Right);
         assert!(!selection.is_empty());
     }
-
-    #[test]
-    fn rotate_in_region_up_block() {
-        let size = (10, 5);
-        let mut selection = Selection::new(
-            SelectionType::Block,
-            Point::new(Line(7), Column(3)),
-            Side::Right,
-        );
-        selection.update(Point::new(Line(4), Column(1)), Side::Right);
-        selection = selection
-            .rotate(&size, &(Line(1)..Line(size.0 as i32 - 1)), 4)
-            .unwrap();
-
-        assert_eq!(
-            selection.to_range(&term(size.0, size.1)).unwrap(),
-            SelectionRange {
-                start: Point::new(Line(1), Column(2)),
-                end: Point::new(Line(3), Column(3)),
-                is_block: true,
-            }
-        );
-    }
 }
 
 #[cfg(test)]

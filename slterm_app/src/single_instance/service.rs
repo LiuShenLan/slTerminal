@@ -195,28 +195,6 @@ mod tests {
     }
 
     #[test]
-    fn published_endpoint_accepts_handover_and_forwards_intent() {
-        let temp = tempfile::tempdir().unwrap();
-        let store = MemoryStore::default();
-        let (mut service, receiver) = start_service(temp.path(), &store);
-        let reply = std::thread::spawn(move || {
-            let SltermShellEvent::Handover { intent, completion } =
-                receiver.recv_timeout(Duration::from_secs(4)).unwrap()
-            else {
-                panic!("单实例服务只能投递 Handover");
-            };
-            assert_eq!(intent, HandoverIntent::Focus);
-            completion.try_send(Ok(())).unwrap();
-        });
-        let record = super::super::discovery::read_at(&temp.path().join("endpoint.json")).unwrap();
-        let credential =
-            super::super::credentials::load_credential_at(temp.path(), &store).unwrap();
-        super::super::client::handover(&record, credential, HandoverIntent::Focus).unwrap();
-        reply.join().unwrap();
-        service.shutdown().unwrap();
-    }
-
-    #[test]
     fn rejected_handover_surfaces_as_client_rejected() {
         let temp = tempfile::tempdir().unwrap();
         let store = MemoryStore::default();

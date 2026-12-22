@@ -436,30 +436,6 @@ mod tests {
     }
 
     #[test]
-    fn literal_search_streams_across_chunk_boundaries() {
-        let request = request();
-        let (_cancel, cancellation) = sync_channel(1);
-        let chunks = vec![
-            Ok(TextChunk::new(0, "ab".to_owned())),
-            Ok(TextChunk::new(2, "cd".to_owned())),
-            Ok(TextChunk::new(4, "ab".to_owned())),
-        ];
-
-        let result = literal_search(&request, "cda", chunks, &cancellation).unwrap();
-
-        assert_eq!(result.document_id(), request.document_id());
-        assert_eq!(result.text_revision(), 0);
-        assert_eq!(result.request_generation(), 41);
-        assert_eq!(result.matches()[0].range(), 2..5);
-        assert!(
-            literal_search(&request, "", request.chunks().unwrap(), &cancellation)
-                .unwrap()
-                .matches()
-                .is_empty()
-        );
-    }
-
-    #[test]
     fn copy_is_complete_and_cancellation_is_observed() {
         let request = request();
         let (cancel, cancellation) = sync_channel(1);

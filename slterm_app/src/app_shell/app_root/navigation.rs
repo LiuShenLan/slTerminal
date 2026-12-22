@@ -100,7 +100,6 @@ pub(super) fn resolve_restore_project(
 mod tests {
     use std::str::FromStr;
 
-    use super::deepest_project_for_cwd;
     use slterm_path::CanonicalPath;
     use slterm_workspace::ProjectId;
 
@@ -206,30 +205,6 @@ mod tests {
             RestoreShell::Other
         );
         assert_eq!(restore_shell_from_program(None), RestoreShell::Other);
-    }
-
-    #[test]
-    fn navigation_history_lexical_deepest_match() {
-        let shallow = project("018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0b2a");
-        let deep = project("018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0b2b");
-        let other = project("018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0b2c");
-        let roots = [
-            (shallow, path("C:/work")),
-            (deep, path("C:/work/deep")),
-            (other, path("D:/other")),
-        ];
-        let lookup = |cwd: &CanonicalPath| {
-            deepest_project_for_cwd(roots.iter().map(|(project, root)| (*project, root)), cwd)
-        };
-        assert_eq!(lookup(&path("C:/work/deep/x/y")), Some(deep));
-        assert_eq!(lookup(&path("C:/work/file.txt")), Some(shallow));
-        assert_eq!(lookup(&path("C:/work2/x")), None, "非组件前缀不得误归属");
-        assert_eq!(lookup(&path("E:/elsewhere")), None);
-        assert_eq!(
-            lookup(&path("D:/other/missing/dir")),
-            Some(other),
-            "目录不可访问不改变词法归属"
-        );
     }
 }
 

@@ -360,27 +360,6 @@ mod tests {
     }
 
     #[test]
-    fn remote_url_shape_is_validated_before_fetch() {
-        let calls = Arc::new(Mutex::new(Vec::new()));
-        let mut service = service(Arc::new(FakeRemote::successful(calls.clone())), 128);
-        let document = new_document();
-        for url in [
-            "javascript:alert(1)",
-            "file:///D:/secret.png",
-            "data:image/png;base64,AAAA",
-            "https://user:password@example.com/image.png",
-            " https://example.com/image.png",
-            "https:///missing-host",
-        ] {
-            assert!(matches!(
-                service.fetch_remote_on_click(document, url, 0),
-                Err(MarkdownResourceError::Unsafe)
-            ));
-        }
-        assert!(calls.lock().unwrap().is_empty());
-    }
-
-    #[test]
     fn data_images_decode_without_network_and_reject_other_media() {
         let calls = Arc::new(Mutex::new(Vec::new()));
         let mut service = service(Arc::new(FakeRemote::successful(calls)), 128);

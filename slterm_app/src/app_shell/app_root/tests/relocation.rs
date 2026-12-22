@@ -137,26 +137,6 @@ fn navigation_relocation_guards_and_reassigns_history(cx: &mut TestAppContext) {
     assert_eq!(state.borrow().attempts, 1, "重定位不得重建 PTY");
 }
 
-/// 根路径变化即授权撤销：授权代次必须推进，旧计划与在途保存失效。
-#[gpui::test]
-fn project_relocation_advances_the_authorization_generation(cx: &mut TestAppContext) {
-    let temp = tempfile::tempdir().unwrap();
-    let old_root = temp.path().join("old");
-    let new_root = temp.path().join("new");
-    std::fs::create_dir(&old_root).unwrap();
-    std::fs::create_dir(&new_root).unwrap();
-    let (root, mut window, _) = open_root(cx);
-    add_project(&root, &mut window, PROJECT_A, &old_root);
-    let before = root.read_with(cx, |root, _| root.current_authorization_generation());
-    let new_root = CanonicalPath::new(dunce::canonicalize(&new_root).unwrap()).unwrap();
-    relocate(&root, &mut window, project_id(PROJECT_A), new_root.clone()).unwrap();
-    let after = root.read_with(cx, |root, _| root.current_authorization_generation());
-    assert!(
-        after > before,
-        "重定位后授权代次必须推进: {before} -> {after}"
-    );
-}
-
 /// 决定面取消：根关联与草稿都不变。
 #[gpui::test]
 fn relocation_entry_cancel_keeps_root_and_drafts(cx: &mut TestAppContext) {

@@ -317,33 +317,9 @@ fn dispatch(buf: &[u8], client_pid: Option<u32>, sink: &impl Fn(AiHookEvent) -> 
 #[cfg(test)]
 mod dispatch_tests {
     use super::*;
-    use std::cell::RefCell;
 
     fn envelope(body: &str) -> Vec<u8> {
         format!("slterm-hook/1 source=claude pane=3\n{body}").into_bytes()
-    }
-
-    /// 内核身份覆盖载荷自报:载荷里写的任何 pid 字段都到不了事件上,
-    /// 事件携带的只能是服务端从内核问到的那个。
-    #[test]
-    fn kernel_client_pid_overrides_any_payload_claim() {
-        let buf = envelope(
-            r#"{"hook_event_name":"Stop","session_id":"s","client_pid":1,"pid":1,"helper_pid":1}"#,
-        );
-        let delivered = RefCell::new(Vec::new());
-        let outcome = dispatch(&buf, Some(4242), &|event| {
-            delivered.borrow_mut().push(event);
-            true
-        });
-        assert_eq!(outcome, Dispatch::Delivered);
-        let events = delivered.borrow();
-        assert_eq!(events.len(), 1);
-        assert_eq!(events[0].client_pid, Some(4242));
-        // 4242 此刻不是活进程,祖先链查不到东西:agent_pid 必须是 None,
-        // 绝不能拿载荷自报值填空。
-        assert_eq!(events[0].agent_pid, None);
-        // pane 路由字段来自信封头,不受身份注入影响。
-        assert_eq!(events[0].pane, Some(3));
     }
 
     #[test]

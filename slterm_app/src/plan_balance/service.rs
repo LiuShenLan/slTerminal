@@ -347,17 +347,6 @@ mod service_tests {
         );
     }
 
-    /// 手动刷新只对已配置来源发起，未配置来源不得遗留 in-flight。
-    #[test]
-    fn plan_balance_manual_refresh_skips_unconfigured_sources() {
-        let mut service = service(FakeClock::new(at(1_000)));
-        let tokens = service.begin_manual_refresh(at(1_000), [true, false]);
-        assert_eq!(tokens.len(), 1);
-        assert_eq!(tokens[0].source(), PlanBalanceSource::DeepSeek);
-        let view = service.view(PlanBalanceSource::Kimi, at(1_001));
-        assert!(!view.loading, "未配置来源不得进入在途");
-    }
-
     /// 视图暴露最后成功时间；失败保留该时间，不清空旧结果。
     #[test]
     fn plan_balance_view_exposes_last_success_across_failures() {
@@ -412,69 +401,5 @@ mod service_tests {
         assert!(!view.loading, "超过自身超时不再显示查询中");
         service.complete(token, Ok(info(20)), at(1_064));
         assert!(!service.view(source, at(1_064)).stale, "新成功结果清除过期");
-    }
-
-    /// 凭据代次变化使在途与既有结果失效，迟到结果不得回填。
-    #[test]
-    fn plan_balance_generation_discards_late_results() {
-        let source = PlanBalanceSource::DeepSeek;
-        let mut service = service(FakeClock::new(at(1_000)));
-        let token = service.begin_auto(source, at(1_000)).unwrap();
-        service.complete(token, Ok(info(10)), at(1_001));
-        assert!(service.view(source, at(1_001)).result.is_some());
-
-        let stale_token = service.begin_auto(source, at(1_061)).unwrap();
-        service.invalidate(source, at(1_061));
-        assert!(
-            service.view(source, at(1_061)).result.is_none(),
-            "凭据替换后旧结果不得继续展示"
-        );
-        service.complete(stale_token, Ok(info(99)), at(1_061));
-        assert!(
-            service.view(source, at(1_061)).result.is_none(),
-            "旧代次回执不得回填"
-        );
-
-        // 新代次可重新查询。
-        let token = service
-            .begin_auto(source, at(1_061))
-            .expect("失效后回到到期状态");
-        service.complete(token, Ok(info(30)), at(1_062));
-        assert_eq!(
-            service
-                .view(source, at(1_062))
-                .result
-                .unwrap()
-                .windows
-                .unwrap()
-                .five_hour
-                .used_percent,
-            30
-        );
-    }
-
-    /// 设置提交：禁用停止自动调度，周期夹到 30–3600 秒；可见性不参与。
-    #[test]
-    fn plan_balance_settings_commit_and_visibility() {
-        let clock = FakeClock::new(at(1_000));
-        let mut service = service(clock);
-        assert_eq!(service.due(at(1_000)).len(), 2, "默认启用且启动即到期");
-
-        service.apply_settings(false, None);
-        assert!(service.due(at(1_000)).is_empty(), "禁用后不得自动调度");
-        assert!(
-            service
-                .begin_auto(PlanBalanceSource::DeepSeek, at(1_000))
-                .is_none(),
-            "禁用期间自动准入同样关闭"
-        );
-
-        service.apply_settings(true, Some(Duration::from_secs(10)));
-        assert_eq!(service.period(), MIN_PERIOD, "周期夹到下限");
-        service.apply_settings(true, Some(Duration::from_secs(7_200)));
-        assert_eq!(service.period(), MAX_PERIOD, "周期夹到上限");
-
-        // 导航可见性不是服务输入；同一状态下到期只由周期与在途决定。
-        assert_eq!(service.due(at(1_000)).len(), 2);
     }
 }

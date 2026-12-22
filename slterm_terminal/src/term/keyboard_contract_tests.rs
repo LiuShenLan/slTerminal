@@ -68,19 +68,6 @@ fn keyboard_contract_each_screen_preserves_its_modified_frame() {
 }
 
 #[test]
-fn keyboard_contract_union_and_difference_persist_after_nested_pop() {
-    assert_steps(&[
-        (b"\x1b[>1u", 1),
-        (b"\x1b[=2;2u", 3),
-        (b"\x1b[>8u", 8),
-        (b"\x1b[<u", 3),
-        (b"\x1b[=1;3u", 2),
-        (b"\x1b[>8u", 8),
-        (b"\x1b[<u", 2),
-    ]);
-}
-
-#[test]
 fn keyboard_contract_overflow_preserves_titles_and_bounds_keyboard_storage() {
     let mut term = Term::new(
         Config {

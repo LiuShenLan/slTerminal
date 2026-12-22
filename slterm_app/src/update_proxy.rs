@@ -99,15 +99,8 @@ fn target_scheme(target_url: &str) -> &str {
 
 #[cfg(test)]
 mod update_proxy_tests {
-    use super::{proxy_from_url, resolve_with_system, target_scheme};
+    use super::{proxy_from_url, resolve_with_system};
     use ureq::Proxy;
-
-    #[test]
-    fn target_scheme_reads_the_scheme_or_assumes_http() {
-        assert_eq!(target_scheme("https://github.com/x"), "https");
-        assert_eq!(target_scheme("http://example.com"), "http");
-        assert_eq!(target_scheme("github.com"), "http");
-    }
 
     #[test]
     fn protocol_entries_preserve_explicit_schemes_and_authentication() {

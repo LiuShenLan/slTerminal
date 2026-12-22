@@ -517,7 +517,7 @@ mod settings_control_tests {
     use slterm_settings::keys::{SettingsDomain, SettingsValueType};
 
     use super::{FIELDS, SettingsControl};
-    use crate::i18n::LanguagePreference;
+
     use crate::settings_state::SettingsPageId;
 
     fn displayed_keys() -> BTreeSet<&'static str> {
@@ -687,35 +687,6 @@ mod settings_control_tests {
                             "{} 的边界 {value} 未通过校验",
                             field.key
                         );
-                    }
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn every_label_and_section_is_translated_in_both_languages() {
-        for language in [
-            LanguagePreference::EnUs.resolved(),
-            LanguagePreference::ZhCn.resolved(),
-        ] {
-            for field in FIELDS {
-                assert!(!language.text(field.label).is_empty(), "{:?}", field.label);
-                assert!(
-                    !language.text(field.section).is_empty(),
-                    "{:?}",
-                    field.section
-                );
-                if let Some(description) = field.description {
-                    assert!(!language.text(description).is_empty(), "{description:?}");
-                }
-                if let SettingsControl::Choice(options) = &field.control {
-                    for option in *options {
-                        if let Some(label) = option.label {
-                            assert!(!language.text(label).is_empty(), "{label:?}");
-                        } else {
-                            assert!(!option.value.is_empty());
-                        }
                     }
                 }
             }

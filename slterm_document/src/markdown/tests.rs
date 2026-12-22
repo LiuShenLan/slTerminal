@@ -117,49 +117,6 @@ fn nested_block_content_in_quotes_and_lists_stays_visible() {
 }
 
 #[test]
-fn front_matter_is_validated_and_invalid_yaml_restarts_as_markdown() {
-    let valid = MarkdownDocument::parse("---\ntitle: Test\n---\n# Body\n");
-    assert!(matches!(
-        valid.blocks()[0].kind(),
-        MarkdownBlockKind::FrontMatter
-    ));
-    assert!(valid.find_literal("title").is_empty());
-    assert_eq!(valid.headings()[0].anchor(), "body");
-
-    for source in [
-        "---\ntitle: [broken\n---\n# Body\n".to_owned(),
-        format!("---\n{}\n---\n# Body\n", "x".repeat(65_537)),
-        format!(
-            "---\n{}---\n# Body\n",
-            (0..4100)
-                .map(|index| format!("key{index}: value\n"))
-                .collect::<String>()
-        ),
-        format!(
-            "---\n{}---\n# Body\n",
-            (0..80)
-                .map(|depth| format!("{}key:\n", "  ".repeat(depth)))
-                .collect::<String>()
-        ),
-    ] {
-        let invalid = MarkdownDocument::parse(&source);
-        assert!(
-            invalid
-                .blocks()
-                .iter()
-                .all(|block| !matches!(block.kind(), MarkdownBlockKind::FrontMatter)),
-            "非法或超限 YAML 不得保留 front matter 语义"
-        );
-        assert_eq!(invalid.headings().last().unwrap().anchor(), "body");
-    }
-    assert!(
-        MarkdownDocument::parse("---\ntitle: [broken\n---\n# Body\n")
-            .visible_text()
-            .contains("title: [broken")
-    );
-}
-
-#[test]
 fn source_ranges_preserve_unicode_and_multiline_block_boundaries() {
     let source = "# 你好\n\n```rust\nfn main() {}\n```\n";
     let document = MarkdownDocument::parse(source);

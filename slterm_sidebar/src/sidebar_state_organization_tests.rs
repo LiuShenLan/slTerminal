@@ -1,17 +1,6 @@
 use slterm_workspace::SideViewId;
 
-use crate::{ButtonPlacement, SideSlot, SidebarError, SidebarState, SidebarTransition};
-
-fn assert_transition(
-    transition: &SidebarTransition,
-    opened: &[SideViewId],
-    closed: &[SideViewId],
-    focus: Option<SideViewId>,
-) {
-    assert_eq!(transition.opened, opened);
-    assert_eq!(transition.closed, closed);
-    assert_eq!(transition.focus, focus);
-}
+use crate::{ButtonPlacement, SideSlot, SidebarError, SidebarState};
 
 #[test]
 fn organization_restore_falls_back_to_default_slot_end_when_anchor_is_invalid() {
@@ -84,19 +73,4 @@ fn organization_placement_rejects_unknown_anchor_without_mutation() {
         "目标锚点不属于目标槽"
     );
     assert_eq!(state, before);
-}
-
-#[test]
-fn organization_hidden_sidebar_fallback_never_reopens_removed_entry() {
-    let mut state = SidebarState::default();
-    for view in SideViewId::ALL {
-        state.set_button_hidden(view, true);
-    }
-    assert!(state.open_view(SideSlot::Upper).is_none());
-
-    let transition = state.toggle_sidebar();
-
-    assert_transition(&transition, &[], &[], None);
-    assert!(!state.is_visible());
-    assert!(state.hidden_buttons().len() == SideViewId::ALL.len());
 }

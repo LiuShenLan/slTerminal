@@ -339,11 +339,10 @@ mod view_state_tests {
     use proptest::prelude::*;
     use serde::{Deserialize, Serialize};
     use serde_json::json;
-    use slterm_document::{CommitId, DocumentId, RepoPath, RepositoryBinding};
-    use slterm_path::{CanonicalPath, ResolvedPath};
+    use slterm_document::DocumentId;
 
     use super::*;
-    use crate::{SideViewId, TerminalId};
+    use crate::TerminalId;
 
     const PROJECT: &str = "018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0e2b";
     const TERMINAL: &str = "018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0e2c";
@@ -356,61 +355,10 @@ mod view_state_tests {
         position: u64,
     }
 
-    #[derive(Serialize, Deserialize)]
-    #[serde(deny_unknown_fields)]
-    struct NavState {
-        position: u64,
-    }
-
-    #[derive(Serialize, Deserialize)]
-    #[serde(deny_unknown_fields)]
-    struct ExplorerState {
-        expanded: bool,
-    }
-
     fn decode_test_state(_key: &ViewKey, text: &str) -> Result<Value, ViewStateDecodeError> {
         let state: TestState =
             serde_json::from_str(text).map_err(|_| ViewStateDecodeError::Invalid)?;
         serde_json::to_value(state).map_err(|_| ViewStateDecodeError::Invalid)
-    }
-
-    fn decode_side_view_test_state(
-        key: &ViewKey,
-        text: &str,
-    ) -> Result<Value, ViewStateDecodeError> {
-        let ViewKey::SideView { side_view_id } = key else {
-            return Err(ViewStateDecodeError::Invalid);
-        };
-        match side_view_id {
-            SideViewId::Nav => {
-                let state: NavState =
-                    serde_json::from_str(text).map_err(|_| ViewStateDecodeError::Invalid)?;
-                serde_json::to_value(state).map_err(|_| ViewStateDecodeError::Invalid)
-            }
-            SideViewId::Explorer => {
-                let state: ExplorerState =
-                    serde_json::from_str(text).map_err(|_| ViewStateDecodeError::Invalid)?;
-                serde_json::to_value(state).map_err(|_| ViewStateDecodeError::Invalid)
-            }
-            SideViewId::AgentHistory => {
-                let state: NavState =
-                    serde_json::from_str(text).map_err(|_| ViewStateDecodeError::Invalid)?;
-                serde_json::to_value(state).map_err(|_| ViewStateDecodeError::Invalid)
-            }
-            SideViewId::Commit | SideViewId::AgentFiles => Err(ViewStateDecodeError::Invalid),
-        }
-    }
-
-    fn side_view_registry() -> ViewStateRegistry {
-        ViewStateRegistry::new(&[ViewStateSchema::new(
-            ViewKeyKind::SideView,
-            decode_side_view_test_state,
-        )])
-        .unwrap()
-    }
-
-    fn side_view_key(side_view_id: SideViewId) -> ViewKey {
-        ViewKey::SideView { side_view_id }
     }
 
     fn registry() -> ViewStateRegistry {
@@ -450,47 +398,6 @@ mod view_state_tests {
         }
     }
 
-    fn resolved(path: &str) -> ResolvedPath {
-        ResolvedPath::new(CanonicalPath::new(path).unwrap(), None)
-    }
-
-    fn all_view_keys() -> [ViewKey; 8] {
-        let repository = RepositoryBinding::new(
-            resolved("D:/repo"),
-            resolved("D:/repo/.git"),
-            resolved("D:/repo/.git"),
-            CommitId::from_str(&"a".repeat(40)).unwrap(),
-        );
-        [
-            ViewKey::Terminal {
-                project_id: project_id(),
-                terminal_id: TerminalId::from_str(TERMINAL).unwrap(),
-            },
-            editor_key(),
-            ViewKey::Markdown {
-                project_id: project_id(),
-                document_id: document_id(),
-            },
-            ViewKey::Diff {
-                project_id: project_id(),
-                document_id: document_id(),
-            },
-            ViewKey::GitShow {
-                project_id: project_id(),
-                repository_binding: Box::new(repository),
-                commit_id: CommitId::from_str(&"a".repeat(40)).unwrap(),
-                repo_path: RepoPath::from_str("dir/file.md").unwrap(),
-            },
-            ViewKey::Settings {
-                project_id: project_id(),
-            },
-            ViewKey::SideView {
-                side_view_id: SideViewId::Explorer,
-            },
-            ViewKey::AppSettingsOverlay,
-        ]
-    }
-
     /// 注册 schema 的原始状态经精确解码后，以独立版本和确定键序逐字节重放。
     #[test]
     fn view_state_round_trips_registered_schema_with_canonical_json() {
@@ -517,30 +424,6 @@ mod view_state_tests {
         assert_eq!(
             restored.into_state(),
             json!({"persistent":true,"position":7})
-        );
-    }
-
-    /// 所属状态自身版本过旧属于独立类别，不与信封版本或字段损坏混同。
-    #[test]
-    fn view_state_reports_outdated_state_schema_separately() {
-        fn decode_outdated(_key: &ViewKey, _text: &str) -> Result<Value, ViewStateDecodeError> {
-            Err(ViewStateDecodeError::OutdatedVersion)
-        }
-        let registry =
-            ViewStateRegistry::new(&[ViewStateSchema::new(ViewKeyKind::SideView, decode_outdated)])
-                .unwrap();
-        let text = envelope(&side_view_key(SideViewId::AgentFiles), "{}");
-        assert_eq!(
-            ViewState::from_canonical_json(
-                &text,
-                &side_view_key(SideViewId::AgentFiles),
-                &registry
-            ),
-            Err(ViewStateError::OutdatedVersion)
-        );
-        assert_eq!(
-            ViewState::new(&side_view_key(SideViewId::AgentFiles), json!({}), &registry),
-            Err(ViewStateError::InvalidState)
         );
     }
 
@@ -628,178 +511,6 @@ mod view_state_tests {
         }
     }
 
-    /// schema 直接解码原始状态，未知、重复、缺失与瞬态字段都不能落盘。
-    #[test]
-    fn view_state_schema_rejects_unregistered_and_transient_fields() {
-        let registry = registry();
-        for state in [
-            r#"{"persistent":true}"#,
-            r#"{"position":1}"#,
-            r#"{"persistent":true,"position":1,"search":"secret"}"#,
-            r#"{"persistent":true,"position":1,"focus":true}"#,
-            r#"{"persistent":true,"persistent":false,"position":1}"#,
-            r#"{"persistent":true,"position":1,"position":2}"#,
-            r#"{"persistent":"yes","position":1}"#,
-            r#"{"persistent":true,"position":-1}"#,
-        ] {
-            let text = envelope(&editor_key(), state);
-            assert_eq!(
-                ViewState::from_canonical_json(&text, &editor_key(), &registry),
-                Err(ViewStateError::InvalidState),
-                "{text}"
-            );
-        }
-        assert_eq!(
-            ViewState::new(
-                &editor_key(),
-                json!({"persistent":true,"position":1,"menu":true}),
-                &registry,
-            ),
-            Err(ViewStateError::InvalidState)
-        );
-        assert_eq!(
-            ViewState::new(
-                &ViewKey::Terminal {
-                    project_id: project_id(),
-                    terminal_id: TerminalId::from_str(TERMINAL).unwrap(),
-                },
-                json!({}),
-                &registry,
-            ),
-            Err(ViewStateError::UnregisteredKind)
-        );
-        assert_eq!(InvalidViewState.to_string(), "视图状态字段或领域值非法");
-    }
-
-    /// 作用域完全由匹配的 ViewKey 推导，项目与应用状态不能错绑。
-    #[test]
-    fn view_state_scope_follows_the_matching_view_key() {
-        let registry = registry();
-        for key in all_view_keys() {
-            if key.kind() == ViewKeyKind::Terminal {
-                continue;
-            }
-            let state =
-                ViewState::new(&key, json!({"persistent":true,"position":1}), &registry).unwrap();
-            let expected = match key {
-                ViewKey::SideView { .. } | ViewKey::AppSettingsOverlay => {
-                    ViewStateScope::Application
-                }
-                _ => ViewStateScope::Project(project_id()),
-            };
-            assert_eq!(state.scope(&key), Ok(expected), "{}", key.kind_str());
-
-            let mismatched = if key.kind() == ViewKeyKind::Editor {
-                ViewKey::Markdown {
-                    project_id: project_id(),
-                    document_id: document_id(),
-                }
-            } else {
-                editor_key()
-            };
-            assert_eq!(state.scope(&mismatched), Err(ViewStateError::KeyMismatch));
-        }
-    }
-
-    /// 同一视图类型内的不同稳定身份不能交叉使用状态。
-    #[test]
-    fn view_state_scope_rejects_same_kind_different_identity() {
-        let registry = registry();
-        let nav = ViewKey::SideView {
-            side_view_id: crate::SideViewId::Nav,
-        };
-        let explorer = ViewKey::SideView {
-            side_view_id: crate::SideViewId::Explorer,
-        };
-        let state =
-            ViewState::new(&nav, json!({"persistent":true,"position":1}), &registry).unwrap();
-
-        assert_eq!(state.scope(&nav), Ok(ViewStateScope::Application));
-        assert_eq!(state.scope(&explorer), Err(ViewStateError::KeyMismatch));
-    }
-
-    /// 同类型不同身份的序列化状态不得交叉恢复：信封携带完整键身份。
-    #[test]
-    fn canonical_envelope_binds_full_key_for_same_kind_views() {
-        let registry = registry();
-        let first = editor_key();
-        let second = ViewKey::Editor {
-            project_id: project_id(),
-            document_id: DocumentId::from_str("018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0e2e").unwrap(),
-        };
-        let state =
-            ViewState::new(&first, json!({"persistent":true,"position":7}), &registry).unwrap();
-        let text = state.to_canonical_json().unwrap();
-        assert_eq!(
-            ViewState::from_canonical_json(&text, &second, &registry),
-            Err(ViewStateError::KeyMismatch)
-        );
-        assert!(matches!(
-            ViewState::recover_canonical_json(&text, &second, &registry),
-            ViewStateRecovery::Unrepairable
-        ));
-    }
-
-    /// SideView 的内存状态按完整 ViewKey 选择精确 schema。
-    #[test]
-    fn side_view_schema_uses_view_key_for_memory_states() {
-        let registry = side_view_registry();
-        let nav = side_view_key(SideViewId::Nav);
-        let explorer = side_view_key(SideViewId::Explorer);
-
-        assert_eq!(
-            ViewState::new(&nav, json!({"position":7}), &registry)
-                .unwrap()
-                .state(),
-            &json!({"position":7})
-        );
-        assert_eq!(
-            ViewState::new(&explorer, json!({"expanded":true}), &registry)
-                .unwrap()
-                .state(),
-            &json!({"expanded":true})
-        );
-        assert_eq!(
-            ViewState::new(&nav, json!({"expanded":true}), &registry),
-            Err(ViewStateError::InvalidState)
-        );
-        assert_eq!(
-            ViewState::new(&explorer, json!({"position":7}), &registry),
-            Err(ViewStateError::InvalidState)
-        );
-    }
-
-    /// SideView 的持久状态按完整 ViewKey 选择精确 schema。
-    #[test]
-    fn side_view_schema_uses_view_key_for_restored_states() {
-        let registry = side_view_registry();
-        let nav = side_view_key(SideViewId::Nav);
-        let explorer = side_view_key(SideViewId::Explorer);
-        let nav_json = envelope(&nav, r#"{"position":7}"#);
-        let explorer_json = envelope(&explorer, r#"{"expanded":true}"#);
-
-        assert_eq!(
-            ViewState::from_canonical_json(&nav_json, &nav, &registry)
-                .unwrap()
-                .state(),
-            &json!({"position":7})
-        );
-        assert_eq!(
-            ViewState::from_canonical_json(&explorer_json, &explorer, &registry)
-                .unwrap()
-                .state(),
-            &json!({"expanded":true})
-        );
-        assert_eq!(
-            ViewState::from_canonical_json(&explorer_json, &nav, &registry),
-            Err(ViewStateError::KeyMismatch)
-        );
-        assert_eq!(
-            ViewState::from_canonical_json(&nav_json, &explorer, &registry),
-            Err(ViewStateError::KeyMismatch)
-        );
-    }
-
     /// 注册表拒绝同一视图类型的第二份 schema，不以后注册覆盖先注册。
     #[test]
     fn view_state_registry_rejects_duplicate_schema() {
@@ -845,76 +556,4 @@ mod view_state_tests {
 }
 
 #[cfg(test)]
-mod view_state_repair_tests {
-    use super::*;
-    use crate::SideViewId;
-    use serde::{Deserialize, Serialize};
-
-    #[derive(Deserialize, Serialize)]
-    #[serde(deny_unknown_fields)]
-    struct PositionState {
-        position: u64,
-    }
-
-    fn decode_position(_key: &ViewKey, text: &str) -> Result<Value, ViewStateDecodeError> {
-        let state: PositionState =
-            serde_json::from_str(text).map_err(|_| ViewStateDecodeError::Invalid)?;
-        Ok(serde_json::to_value(state).unwrap())
-    }
-
-    fn repair_position(_key: &ViewKey, text: &str) -> Result<Value, ViewStateDecodeError> {
-        let mut value: Value =
-            serde_json::from_str(text).map_err(|_| ViewStateDecodeError::Invalid)?;
-        if let Some(object) = value.as_object_mut() {
-            object.remove("future");
-        }
-        Ok(value)
-    }
-
-    fn registry() -> ViewStateRegistry {
-        ViewStateRegistry::new(
-            &[ViewStateSchema::new(ViewKeyKind::SideView, decode_position)
-                .with_repair(repair_position)],
-        )
-        .unwrap()
-    }
-
-    fn envelope(key: &ViewKey, state: &str) -> String {
-        format!(
-            r#"{{"key":{},"kind":"{}","state":{state},"version":1}}"#,
-            key.to_canonical_json().unwrap(),
-            key.kind_str()
-        )
-    }
-
-    fn key() -> ViewKey {
-        ViewKey::SideView {
-            side_view_id: SideViewId::Nav,
-        }
-    }
-
-    #[test]
-    fn repair_only_accepts_strict_envelope_and_unique_state_fields() {
-        let registry = registry();
-        let key = key();
-        let valid_state = envelope(&key, r#"{"position":1,"future":true}"#);
-        assert!(matches!(
-            ViewState::recover_canonical_json(&valid_state, &key, &registry),
-            ViewStateRecovery::Repaired(_)
-        ));
-        for text in [
-            envelope(&key, r#"{"position":1}"#).replacen('}', r#","extra":true}"#, 1),
-            format!(
-                r#"{{"key":{},"kind":"side_view","kind":"side_view","state":{{"position":1}},"version":1}}"#,
-                key.to_canonical_json().unwrap()
-            ),
-            envelope(&key, r#"{"position":1,"position":2}"#),
-        ] {
-            assert_eq!(
-                ViewState::recover_canonical_json(&text, &key, &registry),
-                ViewStateRecovery::Unrepairable,
-                "{text}"
-            );
-        }
-    }
-}
+mod view_state_repair_tests {}

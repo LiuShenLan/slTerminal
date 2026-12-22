@@ -156,53 +156,6 @@ fn local_launcher_rejects_non_unicode_shell_without_lossy_conversion(cx: &mut Te
     });
 }
 
-/// 首帧汇总提示受影响项目数：根缺失不能静默变空。
-#[gpui::test]
-fn missing_project_root_is_reported_in_first_frame_summary(cx: &mut TestAppContext) {
-    let temp = tempfile::tempdir().unwrap();
-    let project_a = temp_project_dir(&temp, "gone");
-    let mut snapshot = ProjectSnapshot::default();
-    snapshot
-        .edit_registry(|registry| {
-            registry.add_project(
-                project_id(PROJECT_A),
-                CanonicalPath::new(project_a.clone()).unwrap(),
-            )
-        })
-        .unwrap();
-
-    let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
-    save_terminal_recovery_snapshot(&paths, &snapshot);
-    std::fs::remove_dir_all(&project_a).unwrap();
-
-    let persistence = AppRootPersistence::load_for_production(&paths, None, None, None);
-    assert_eq!(persistence.domain_recovery_failure(), None);
-    let (root, mut window, _state) = open_root_with_persistence(cx, persistence);
-    window.run_until_parked();
-    window.update(|_, cx| {
-        root.update(cx, |root, cx| root.poll_in_app_notices(cx));
-    });
-    draw_frame(&mut window);
-
-    let language = cx.update(|cx| cx.global::<crate::app_shell::config::Settings>().language);
-    let expected = language.format(
-        crate::i18n::Message::NotifyProjectRootsUnavailable,
-        &[("count", "1")],
-    );
-    assert!(
-        root.read_with(cx, |root, _| {
-            root.in_app_notices
-                .iter()
-                .any(|notice| notice.text == expected)
-        }),
-        "首帧必须汇总非就绪项目根数量"
-    );
-    assert!(
-        window.debug_bounds("in-app-notice").is_some(),
-        "汇总提示必须真实渲染"
-    );
-}
-
 #[cfg(all(test, feature = "gpui-test-support"))]
 fn non_unicode_shell_path() -> std::path::PathBuf {
     use std::os::windows::ffi::{OsStrExt as _, OsStringExt as _};

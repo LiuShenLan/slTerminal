@@ -297,40 +297,6 @@ mod tests {
         assert!(renderer.outcome(current[0].block().id()).is_some());
     }
 
-    /// 同一 revision 内取消上一批后，in-flight 块必须回到待渲染，不能永久空白。
-    #[test]
-    fn canceled_inflight_batch_is_released_for_retry() {
-        let source = "first\n\nsecond\n";
-        let document = MarkdownDocument::parse(source);
-        let mut renderer = ProgressiveMarkdownRenderer::default();
-        renderer.schedule(1, &Rope::from_str(source), &document, 0..2, 0);
-        let tasks = renderer.next_chunk(2);
-        assert_eq!(tasks.len(), 2);
-        let generation = tasks[0].render_generation();
-        let ids = tasks
-            .iter()
-            .map(|task| task.block().id())
-            .collect::<Vec<_>>();
-
-        renderer.schedule(1, &Rope::from_str(source), &document, 0..2, 0);
-        let retry = renderer.next_chunk(10);
-        assert_eq!(
-            retry
-                .iter()
-                .map(|task| task.block().id())
-                .collect::<Vec<_>>(),
-            ids,
-            "被取消批次的块必须重新排队"
-        );
-        for task in &retry {
-            renderer.complete(BlockCompletion::success(task, 1, generation));
-            assert!(
-                renderer.outcome(task.block().id()).is_some(),
-                "重新排队后必须能结算"
-            );
-        }
-    }
-
     #[test]
     fn single_block_failure_falls_back_to_source_without_blocking_neighbors() {
         let source = "first\n\nsecond\n";

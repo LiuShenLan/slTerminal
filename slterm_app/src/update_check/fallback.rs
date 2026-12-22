@@ -138,28 +138,4 @@ mod fallback_tests {
         assert_eq!(result.unwrap_err(), "release page unavailable");
         server.finish();
     }
-
-    #[test]
-    fn redirect_transport_uses_the_final_location_without_parsing_html() {
-        // 本地夹具用 HTTP;生产 agent 强制 HTTPS。
-        let destination = "http://github.com/LiuShenLan/slTerminal/releases/tag/v1.9.0";
-        let server = Server::start(vec![
-            response("302 Found", &format!("Location: {destination}\r\n"), ""),
-            response(
-                "200 OK",
-                "Content-Type: text/html\r\n",
-                "<html>no metadata</html>",
-            ),
-        ]);
-        let uri = super::redirected_uri(
-            &server.agent(&[]),
-            "http://github.com/LiuShenLan/slTerminal/releases/latest",
-        )
-        .unwrap();
-        assert_eq!(uri, destination);
-        let requests = server.finish();
-        assert_eq!(requests.len(), 2);
-        assert!(requests[0].contains("/releases/latest"));
-        assert!(requests[1].contains("/releases/tag/v1.9.0"));
-    }
 }

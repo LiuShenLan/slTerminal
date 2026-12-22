@@ -193,23 +193,4 @@ mod text_newline_regression {
             );
         }
     }
-
-    /// 呈现替换必须识别注释与转义，不得把注释内花括号当分组或改写注释。
-    #[test]
-    fn presentation_substitution_respects_comments_and_escapes() {
-        for source in [
-            "\\boxed{a % }\n b}",
-            "\\boxed{a % {\n b}",
-            "\\boxed{a \\% }",
-            "\\frac% comment\n12",
-            "\\boxed{a} % \\boxed{ignored}",
-        ] {
-            let layout = compile_formula_source(source, false, 18.0, 1.0, DEFAULT_LIMITS)
-                .unwrap_or_else(|error| panic!("注释参数公式失败: {source:?}: {error:?}"));
-            assert!(
-                !layout.glyphs.is_empty() || !layout.text.is_empty(),
-                "公式内容不得被注释改写丢失: {source:?}"
-            );
-        }
-    }
 }

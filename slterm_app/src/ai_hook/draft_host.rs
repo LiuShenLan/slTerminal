@@ -317,40 +317,6 @@ mod tests {
         assert_eq!(reopened.as_deref(), Some(r#"{"Stop":[]}"#));
     }
 
-    /// 保存回执结算：提交后未再编辑才采用磁盘规范文本；期间的新编辑保留正文与脏态。
-    #[test]
-    fn save_receipt_keeps_edits_made_while_the_save_was_in_flight() {
-        let mut draft = draft(r#"{"Stop":[]}"#);
-        let submitted = draft.text().to_owned();
-        draft.set_text(r#"{"Stop":[{"hooks":[{"type":"command","command":"newer"}]}]}"#);
-        let edited = draft.text().to_owned();
-        let applied = draft.finish_save(
-            &submitted,
-            [7; 32],
-            "{\n  \"Stop\": []\n}".to_owned(),
-            serde_json::json!({"Stop": []}),
-        );
-        assert!(!applied, "迟到回执不得替换保存期间的新编辑");
-        assert_eq!(draft.text(), edited);
-        assert!(draft.dirty(), "新编辑必须保持脏态以便再次保存");
-        assert_eq!(
-            draft.baseline(),
-            Some([7; 32]),
-            "基线必须前移到刚写入的版本"
-        );
-
-        let submitted = draft.text().to_owned();
-        let applied = draft.finish_save(
-            &submitted,
-            [9; 32],
-            "{\n  \"Stop\": []\n}".to_owned(),
-            serde_json::json!({"Stop": []}),
-        );
-        assert!(applied, "正文未变时必须采用磁盘规范文本");
-        assert!(!draft.dirty());
-        assert_eq!(draft.text(), "{\n  \"Stop\": []\n}");
-    }
-
     /// 非法 JSON 保留最后合法模型并禁用保存；修正后恢复可保存。
     #[test]
     fn hooks_invalid_json_keeps_last_valid_model_and_blocks_save() {

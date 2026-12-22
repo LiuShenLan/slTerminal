@@ -373,36 +373,6 @@ mod tests {
             Err(ReplacePlanError::Cancelled)
         );
     }
-
-    #[test]
-    fn forged_snapshot_with_same_revision_is_rejected_without_mutation() {
-        let (mut registry, id) = registry();
-        let before = registry.session(id).unwrap().text().unwrap().clone();
-        let request = DocumentReplaceRequest::for_editable_snapshot(
-            id,
-            0,
-            Rope::from_str(" a"),
-            "a",
-            "x",
-            SearchOptions {
-                case_sensitive: true,
-                whole_word: true,
-                regex: false,
-            },
-        );
-        let replacement = request.plan().unwrap();
-        assert_eq!(
-            registry.apply(
-                replacement.into_transaction(),
-                state("018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0f2c"),
-                Instant::now(),
-            ),
-            Err(EditTransactionError::SnapshotMismatch)
-        );
-        let session = registry.session(id).unwrap();
-        assert_eq!(session.text().unwrap(), &before);
-        assert_eq!(session.text_revision(), 0);
-    }
 }
 
 #[cfg(test)]

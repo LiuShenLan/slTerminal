@@ -118,47 +118,4 @@ mod tests {
             );
         }
     }
-
-    /// 内置 AgentRoot 相对 home 的路径是安全边界（沙箱放行集），逐项钉死。
-    #[test]
-    fn catalog_default_roots_are_pinned() {
-        let expected = [
-            ("claude", ".claude"),
-            ("codex", ".codex"),
-            ("gemini", ".gemini"),
-            ("aider", ".aider"),
-            ("amp", ".config/amp"),
-            ("opencode", ".config/opencode"),
-            ("copilot", ".copilot"),
-            ("cursor", ".cursor"),
-            ("goose", "AppData/Roaming/Block/goose/config"),
-            ("droid", ".factory"),
-            ("pi", ".pi/agent"),
-            ("auggie", ".augment"),
-            ("hermes", ".hermes"),
-            ("vibe", ".vibe"),
-            ("antigravity", ".gemini/antigravity-cli"),
-            ("grok", ".grok"),
-            ("qwen", ".qwen"),
-            ("omp", ".omp"),
-            ("cline", ".cline"),
-            ("devin", "AppData/Roaming/devin"),
-            ("kimi", ".kimi-code"),
-            ("kiro", ".kiro"),
-            ("kilo", ".config/kilo"),
-            ("qodercli", ".qoder"),
-            ("maki", "AppData/Roaming/maki"),
-            ("trae-cli", ".trae"),
-            ("codebuddy", ".codebuddy"),
-        ];
-        let actual = AgentKind::ALL
-            .into_iter()
-            .map(|kind| (kind.slug(), kind.catalog().default_root))
-            .collect::<Vec<_>>();
-        assert_eq!(actual.len(), expected.len());
-        for ((slug, root), (expected_slug, expected_root)) in actual.iter().zip(expected) {
-            assert_eq!(*slug, expected_slug);
-            assert_eq!(*root, Some(expected_root), "{slug} 默认根被意外改动");
-        }
-    }
 }

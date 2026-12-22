@@ -84,11 +84,6 @@ pub(crate) fn set_editor_font_size_px(size: f32) -> f32 {
     size
 }
 
-#[cfg(all(test, feature = "gpui-test-support"))]
-pub(crate) fn reset_editor_font_size_for_test() {
-    set_editor_font_size_px(DEFAULT_EDITOR_FONT_SIZE_PX);
-}
-
 /// 有效编辑器字号 = 基准 × 界面缩放；布局、命中与 Paged 共用。
 pub(crate) fn effective_editor_font_size_px() -> f32 {
     editor_font_size_px() * crate::app_shell::ui_scale::ui_scale()

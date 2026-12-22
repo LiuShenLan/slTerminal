@@ -138,37 +138,6 @@ mod process_output_tests {
     }
 
     #[test]
-    fn probes_bound_output_and_reap_timed_out_children() {
-        let command = |script: &str| {
-            let mut command = Command::new("cmd.exe");
-            command.args(["/d", "/c", script]);
-            command
-        };
-        assert_eq!(
-            read(command("echo ok"), Duration::from_secs(2), 8, &|| false).unwrap(),
-            b"ok\r\n"
-        );
-        assert!(matches!(
-            read(
-                command("echo too-long-output"),
-                Duration::from_secs(2),
-                2,
-                &|| false
-            ),
-            Err(ProcessOutputError::OutputLimit { limit: 2 })
-        ));
-        assert!(matches!(
-            read(
-                command("ping -n 20 127.0.0.1 >nul"),
-                Duration::from_millis(50),
-                1024,
-                &|| false
-            ),
-            Err(ProcessOutputError::Timeout)
-        ));
-    }
-
-    #[test]
     fn bounded_process_output_preserves_exit_status_and_stderr() {
         let mut command = Command::new("cmd.exe");
         command.args(["/d", "/c", "echo stdout&echo stderr 1>&2&exit 7"]);

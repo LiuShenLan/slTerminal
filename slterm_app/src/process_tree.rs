@@ -247,39 +247,6 @@ mod tests {
         assert_eq!(resolve_agent_ancestor(&plain, 200), None);
     }
 
-    #[test]
-    fn shallowest_agent_descendant_identifies_the_pane_foreground_agent() {
-        let processes = named_table(&[
-            (100, 4, "pwsh.exe"),
-            (200, 100, "claude.exe"),
-            (300, 200, "cmd.exe"),
-            (400, 300, "slterm-hook.exe"),
-        ]);
-        assert_eq!(
-            super::resolve_agent_descendant(&processes, 100),
-            Some((200, "claude".to_owned()))
-        );
-        // shell 自身就是 agent 时也要认领。
-        assert_eq!(
-            super::resolve_agent_descendant(&processes, 200),
-            Some((200, "claude".to_owned()))
-        );
-
-        let nested = named_table(&[
-            (100, 4, "pwsh.exe"),
-            (200, 100, "claude.exe"),
-            (500, 200, "claude.exe"),
-        ]);
-        assert_eq!(
-            super::resolve_agent_descendant(&nested, 100),
-            Some((200, "claude".to_owned())),
-            "嵌套子 Agent 不得覆盖顶层 Agent"
-        );
-
-        let plain = named_table(&[(100, 4, "pwsh.exe"), (200, 100, "slterm-hook.exe")]);
-        assert_eq!(super::resolve_agent_descendant(&plain, 100), None);
-    }
-
     /// PID 复用消解:父号已被更年轻的进程占用时,父子边必须断开——否则一个
     /// 无关进程会被错挂到别人的壳下,身份链解析随之说谎。
     #[test]

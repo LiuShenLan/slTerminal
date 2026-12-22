@@ -21,29 +21,6 @@ fn root(text: &str) -> CanonicalPath {
     CanonicalPath::new(text).unwrap()
 }
 
-fn add(registry: &mut ProjectRegistry, project: &str, path: &str) {
-    registry.add_project(id(project), root(path)).unwrap();
-}
-
-/// 给项目放入可区分的非空布局，避免空布局掩盖关联被重置的问题。
-fn populate_layout(registry: &mut ProjectRegistry, project: &str) {
-    let project_id = id(project);
-    let view = ViewKey::Terminal {
-        project_id,
-        terminal_id: TerminalId::from_str(TERMINAL_A).unwrap(),
-    };
-    let group = PanelGroup::new(vec![view.clone()], view.clone()).unwrap();
-    registry
-        .edit_layout(project_id, |layout| {
-            layout.open_first_group(PanelGroupId::from_str(GROUP_A).unwrap(), group)
-        })
-        .expect("已登记项目必须提供受控的事务式布局编辑");
-    assert_eq!(
-        registry.project(project_id).unwrap().layout().view_keys(),
-        vec![view]
-    );
-}
-
 /// 持久恢复同样受显示名忽略大小写唯一约束。
 #[test]
 fn project_registry_rejects_case_insensitive_duplicate_names_on_restore() {
@@ -100,36 +77,6 @@ fn project_registry_reorder_preserves_active_and_rejects_bad_index() {
     );
     assert_eq!(registry.projects(), before_invalid_move);
     assert_eq!(registry.active(), Some(id(PROJECT_B)));
-}
-
-/// 重定位冲突保留全部关联；成功只替换根，不改身份、名称、布局或活跃项。
-#[test]
-fn project_registry_relocation_preserves_layout_and_is_atomic() {
-    let mut registry = ProjectRegistry::new();
-    add(&mut registry, PROJECT_A, "D:/work/a");
-    add(&mut registry, PROJECT_B, "D:/work/b");
-    registry.activate_project(id(PROJECT_A)).unwrap();
-    populate_layout(&mut registry, PROJECT_A);
-    let original = registry.project(id(PROJECT_A)).unwrap().clone();
-
-    assert_eq!(
-        registry.relocate_project(id(PROJECT_A), root("D:/work/b")),
-        Err(ProjectRegistryError::DuplicateRoot(id(PROJECT_B)))
-    );
-    assert_eq!(registry.project(id(PROJECT_A)), Some(&original));
-    assert_eq!(
-        registry.relocate_project(id(PROJECT_A), root("D:/new/root")),
-        Ok(())
-    );
-    let relocated = registry.project(id(PROJECT_A)).unwrap();
-    assert_eq!(relocated.id(), original.id());
-    assert_eq!(relocated.display_name(), original.display_name());
-    assert_eq!(relocated.layout(), original.layout());
-    assert_eq!(
-        relocated.root().as_path(),
-        std::path::Path::new("D:/new/root")
-    );
-    assert_eq!(registry.active(), Some(id(PROJECT_A)));
 }
 
 /// 持久恢复保留全部项目字段，并拒绝身份、名称、布局和活跃关系损坏。

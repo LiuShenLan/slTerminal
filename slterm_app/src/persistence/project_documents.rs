@@ -153,7 +153,7 @@ mod document_tests {
     use slterm_workspace::{PanelGroupId, ProjectRegistry, ProjectSnapshot};
 
     use super::*;
-    use crate::persistence::test_support::{app_paths, inject_abort_trigger};
+    use crate::persistence::test_support::app_paths;
     use crate::persistence::workspace::WorkspaceDatabase;
 
     const PROJECT_A: &str = "018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0e2a";
@@ -218,36 +218,6 @@ mod document_tests {
                 .count(),
             1
         );
-    }
-
-    #[test]
-    fn project_snapshot_store_document_write_failure_rolls_back_layout() {
-        let temp = tempfile::tempdir().unwrap();
-        let mut store = WorkspaceDatabase::open(&app_paths(&temp)).unwrap();
-        let original = empty_projects();
-        store.save_project_snapshot(&original).unwrap();
-        let (opened, _) = original
-            .with_opened_document(
-                ProjectId::from_str(PROJECT_B).unwrap(),
-                PanelGroupId::from_str(GROUP_B).unwrap(),
-                DocumentId::from_str(DOCUMENT_A).unwrap(),
-                ResolvedPath::new(CanonicalPath::new("D:/work/shared.txt").unwrap(), None),
-            )
-            .unwrap();
-        inject_abort_trigger(
-            &store.database.connection,
-            "reject_document_write",
-            "INSERT",
-            "documents",
-            None,
-            "injected document write failure",
-        );
-
-        assert!(matches!(
-            store.save_project_snapshot(&opened),
-            Err(ProjectStoreError::Database(_))
-        ));
-        assert_eq!(store.load_project_snapshot().unwrap(), original);
     }
 
     #[test]

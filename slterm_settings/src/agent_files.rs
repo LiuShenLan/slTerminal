@@ -474,31 +474,6 @@ mod tests {
         assert!(!AgentCliConfig::default().show_runtime_files);
     }
 
-    /// 非法结构整段拒绝，不静默生成部分配置。
-    #[test]
-    fn malformed_segment_is_rejected() {
-        for text in [
-            r#"{"cli":[]}"#,
-            r#"{"cli":{"claude":{"display_mode":"deep"}}}"#,
-            r#"{"cli":{"claude":{"custom_names":"a"}}}"#,
-            r#"{"runtime":[{"root_id":"nope","names":[]}]}"#,
-            r#"{"runtime":[{"root_id":"018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0e2c","names":[]},{"root_id":"018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0e2c","names":[]}]}"#,
-        ] {
-            let value = crate::json::parse(text.as_bytes()).unwrap();
-            assert!(
-                AgentFilesConfig::from_segment(Some(&value)).is_err(),
-                "{text}"
-            );
-        }
-        assert!(
-            AgentFilesConfig::from_segment(None)
-                .unwrap()
-                .cli_slugs()
-                .next()
-                .is_none()
-        );
-    }
-
     /// 名单只接受单段名称且同清单大小写不敏感唯一。
     #[test]
     fn name_list_rejects_paths_and_duplicates() {

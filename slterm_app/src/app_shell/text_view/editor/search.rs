@@ -903,18 +903,8 @@ impl DocumentTextView {
             .map(|search| search.matches.as_ref().clone())
     }
 
-    pub(super) fn search_active_for_test(&self) -> Option<usize> {
-        self.search.as_ref().and_then(|search| search.active)
-    }
-
     pub(super) fn search_error_for_test(&self) -> Option<bool> {
         self.search.as_ref().map(|search| search.error.is_some())
-    }
-
-    pub(super) fn search_confirm_for_test(&self) -> bool {
-        self.search
-            .as_ref()
-            .is_some_and(|search| search.confirm_replace_all)
     }
 
     pub(super) fn search_generation_for_test(&self) -> Option<u64> {

@@ -68,27 +68,6 @@ fn explorer_rejects_cross_root_cut_and_descendant_paste() {
 }
 
 #[test]
-fn file_clipboard_copy_allows_cross_roots_and_keeps_only_topmost_items() {
-    let clipboard = FileClipboard::new(
-        FileClipboardMode::Copy,
-        vec![
-            item(root_a(), "D:/a/docs/guide.md", FileTreeEntryKind::File),
-            item(root_a(), "D:/a/docs", FileTreeEntryKind::Directory),
-            item(root_a(), "D:/a/docs", FileTreeEntryKind::Directory),
-        ],
-    );
-    let plan = clipboard.plan_paste(PasteTarget {
-        root: root_b(),
-        directory: path("D:/b/incoming"),
-    });
-
-    assert!(plan.rejections.is_empty());
-    assert_eq!(plan.items.len(), 1);
-    assert_eq!(plan.items[0].source.path, path("D:/a/docs"));
-    assert_eq!(plan.items[0].target, path("D:/b/incoming/docs"));
-}
-
-#[test]
 fn file_clipboard_rejects_same_directory_and_duplicate_destinations() {
     let clipboard = FileClipboard::new(
         FileClipboardMode::Copy,

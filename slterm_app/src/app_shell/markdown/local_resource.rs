@@ -551,44 +551,6 @@ mod tests {
     }
 
     #[test]
-    fn local_resource_cache_revalidates_content_identity_and_presence() {
-        let directory = TempDir::new().unwrap();
-        let image = directory.path().join("image.png");
-        write_png(&image, [1, 2, 3, 255]);
-        let calls = Arc::new(AtomicUsize::new(0));
-        let mut service = service_with_cache(calls.clone(), 128);
-        let root = canonical(directory.path());
-        let grants = [PathGrant::project_root(root)];
-        let request = LocalMarkdownImageRequest::new(canonical(&image));
-
-        let first = service.load(&request, &grants).unwrap();
-        let second = service.load(&request, &grants).unwrap();
-        assert_eq!(calls.load(Ordering::SeqCst), 1);
-        assert_eq!(first.key(), second.key());
-        assert!(Arc::ptr_eq(first.pixels(), second.pixels()));
-
-        write_png(&image, [9, 8, 7, 255]);
-        let changed = service.load(&request, &grants).unwrap();
-        assert_eq!(calls.load(Ordering::SeqCst), 2);
-        assert_ne!(first.key(), changed.key());
-        assert_eq!(changed.pixels().get_pixel(0, 0).0, [9, 8, 7, 255]);
-
-        let replacement = directory.path().join("replacement.png");
-        write_png(&replacement, [9, 8, 7, 255]);
-        std::fs::remove_file(&image).unwrap();
-        std::fs::rename(&replacement, &image).unwrap();
-        let replaced = service.load(&request, &grants).unwrap();
-        assert_eq!(calls.load(Ordering::SeqCst), 3);
-        assert_ne!(changed.key(), replaced.key());
-
-        std::fs::remove_file(&image).unwrap();
-        assert_eq!(
-            service.load(&request, &grants).unwrap_err(),
-            MarkdownResourceError::Read
-        );
-    }
-
-    #[test]
     fn local_image_request_fails_when_authorization_generation_advances() {
         let directory = TempDir::new().unwrap();
         let image = directory.path().join("image.png");

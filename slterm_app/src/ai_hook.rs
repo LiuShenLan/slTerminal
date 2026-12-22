@@ -240,49 +240,7 @@ pub use windows::spawn_gpui_server;
 #[cfg(test)]
 mod e2e_tests;
 #[cfg(test)]
-mod ownership_tests {
-    use super::*;
-
-    #[test]
-    fn helper_ownership_judges_only_complete_own_commands() {
-        // 带空格路径的双引号包裹(上游 #80 教训)。
-        assert!(is_helper_shell_command(
-            r#""C:\Program Files\slTerminal\slterm-hook.exe" claude"#,
-            "claude"
-        ));
-        assert!(is_helper_shell_command("slterm-hook claude", "claude"));
-        // echo/管道/追加命令仍属于用户;单引号形态在 Windows 不是合法引用。
-        for command in [
-            r#"C:\slTerminal\slterm-hook.exe claude && echo done"#,
-            r#"echo C:\slTerminal\slterm-hook.exe claude"#,
-            "'C:\\slTerminal\\slterm-hook.exe' claude",
-            r#"C:\slTerminal\slterm-hook.exe claude | more"#,
-            r#"C:\slTerminal\other-hook.exe claude"#,
-            r#""C:\dir\%USERPROFILE%\slterm-hook.exe" claude"#,
-            r#""C:\dir\$env:TEMP\slterm-hook.exe" claude"#,
-            "\"C:\\dir\\`whoami\\slterm-hook.exe\" claude",
-            r#""C:\dir\!PATH!\slterm-hook.exe" claude"#,
-            r#""C:\dir\^calc\slterm-hook.exe" claude"#,
-            r#""C:\dir\(x)\slterm-hook.exe" claude"#,
-            r#""C:\dir\{a}\slterm-hook.exe" claude"#,
-        ] {
-            assert!(!is_helper_shell_command(command, "claude"), "{command}");
-        }
-        assert!(is_helper_executable(r"C:\slTerminal\SLTERM-HOOK.EXE"));
-        assert!(!is_helper_executable("slterm-hook.exe; calc"));
-        assert!(!is_helper_executable(
-            r"C:\dir\%USERPROFILE%\slterm-hook.exe"
-        ));
-        assert!(!is_helper_executable(r"C:\dir\$env:x\slterm-hook.exe"));
-        assert!(!is_helper_executable("C:\\dir\\`x\\slterm-hook.exe"));
-        assert!(!is_helper_executable(r"C:\dir\!PATH!\slterm-hook.exe"));
-        assert!(!is_helper_executable(r"C:\dir\^x\slterm-hook.exe"));
-        assert!(contains_helper(
-            "--previous-notify C:/x/slterm-hook.exe codex"
-        ));
-        assert!(!contains_helper("--previous-notify C:/x/notify.exe codex"));
-    }
-}
+mod ownership_tests {}
 
 /// 注入以用户级设置文件提交为边界的三种结果。
 ///

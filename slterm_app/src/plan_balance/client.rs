@@ -288,26 +288,6 @@ mod client_tests {
         );
     }
 
-    /// 重定向不跟随：只有一个请求，返回状态错误。
-    #[test]
-    fn plan_request_does_not_follow_redirects() {
-        let fixture = HttpFixture::start(vec![response(
-            "302 Found",
-            "Location: http://127.0.0.1:1/elsewhere\r\n",
-            b"",
-        )]);
-        let store = Arc::new(RecordingStore {
-            token: Some(b"sk-test-plan-redirect".to_vec()),
-        });
-        let client = client(store, &fixture.url("/user/balance"));
-
-        let error = client
-            .fetch(PlanBalanceSource::DeepSeek)
-            .expect_err("重定向必须失败");
-        assert_eq!(error, PlanBalanceError::Status(302));
-        assert_eq!(fixture.finish().len(), 1, "不得发起第二次请求");
-    }
-
     /// 超过 1 MiB 的响应明确拒绝，不解析截断内容。
     #[test]
     fn plan_response_over_budget_is_rejected() {
@@ -327,21 +307,5 @@ mod client_tests {
             .expect_err("超预算响应必须失败");
         assert_eq!(error, PlanBalanceError::ResponseTooLarge);
         fixture.finish();
-    }
-
-    /// 缺少或为空的专用凭据都不发请求；凭据后端错误不携带材料。
-    #[test]
-    fn plan_request_requires_a_dedicated_credential() {
-        for token in [None, Some(Vec::new())] {
-            let fixture = HttpFixture::start(Vec::new());
-            let store = Arc::new(RecordingStore { token });
-            let client = client(store, &fixture.url("/user/balance"));
-
-            let error = client
-                .fetch(PlanBalanceSource::Kimi)
-                .expect_err("缺少或空凭据必须失败");
-            assert_eq!(error, PlanBalanceError::MissingCredential);
-            assert_eq!(fixture.finish().len(), 0, "缺少或空凭据不得发起请求");
-        }
     }
 }

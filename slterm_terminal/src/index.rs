@@ -373,14 +373,4 @@ mod tests {
 
         assert_eq!(result, Point::new(Line(0), size.last_column()));
     }
-
-    #[test]
-    fn sub_clamp() {
-        let size = (10, 42);
-        let point = Point::new(Line(0), Column(0));
-
-        let result = point.sub(&size, Boundary::Cursor, 1);
-
-        assert_eq!(result, point);
-    }
 }

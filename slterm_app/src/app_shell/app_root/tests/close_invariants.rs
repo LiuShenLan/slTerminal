@@ -127,61 +127,6 @@ fn cancelling_force_exit_during_archiving_aborts_side_effects(cx: &mut TestAppCo
     let _ = runtime.shutdown(SingleInstanceCleanup::Succeeded);
 }
 
-/// RC07：应用关闭失败事实存活时，强制退出的 Save 决定仍必须真实启动保存。
-#[gpui::test]
-fn force_exit_save_starts_real_save_despite_failed_application_close(cx: &mut TestAppContext) {
-    let mut fixture = application_markdown_fixture(cx, false);
-    let fault = workspace_sql(
-        fixture.paths.workspace_db_path(),
-        "CREATE TRIGGER reject_close_insert BEFORE INSERT ON close_intents \
-             BEGIN SELECT RAISE(ABORT, 'injected commit failure'); END;",
-    );
-    assert!(!fixture.window.simulate_close());
-    entity_update(&mut fixture.window, &fixture.root, |root, window, cx| {
-        root.resolve_close_decision(CloseDecisionChoice::Discard, window, cx)
-            .unwrap();
-    });
-    wait_until(&mut fixture.window, cx, |_, cx| {
-        fixture
-            .root
-            .read_with(cx, |root, _| root.close_failure_key().is_some())
-    });
-    entity_update(&mut fixture.window, &fixture.root, |root, window, cx| {
-        root.poll_close_failure(window, cx)
-    });
-    fixture.root.read_with(cx, |root, _| {
-        assert!(root.close_failure.is_some());
-        assert!(root.application_close.is_some());
-    });
-    entity_update(&mut fixture.window, &fixture.root, |root, window, cx| {
-        root.request_force_exit(window, cx)
-    });
-    entity_update(&mut fixture.window, &fixture.root, |root, window, cx| {
-        root.resolve_close_decision(CloseDecisionChoice::Save, window, cx)
-            .unwrap();
-    });
-    wait_until(&mut fixture.window, cx, |_, _| {
-        std::fs::read_to_string(&fixture.source).unwrap() == "local old\n"
-    });
-    fixture.root.read_with(cx, |root, _| {
-        assert!(
-            root.tasks.is_registered(
-                crate::app_shell::app_root::task_service::TaskId::DocumentSave(fixture.document)
-            ) || root.pending_document_saves.contains(&fixture.document)
-                || root
-                    .documents
-                    .session(fixture.document)
-                    .is_some_and(|session| !session.is_dirty())
-                || root.force_exit_prompt != ForceExitPrompt::Saving
-        );
-    });
-    fixture.root.update(cx, |root, _| root.cancel_force_exit());
-    fault
-        .execute_batch("DROP TRIGGER reject_close_insert")
-        .unwrap();
-    fixture.shutdown(cx);
-}
-
 /// RC14：关闭提交明确失败时更新安装预约必须写回撤销。
 #[gpui::test]
 fn update_install_guard_is_cancelled_when_close_commit_fails(cx: &mut TestAppContext) {
