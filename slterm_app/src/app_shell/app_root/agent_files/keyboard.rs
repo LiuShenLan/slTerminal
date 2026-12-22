@@ -2,12 +2,14 @@
 //!
 //! 可见行顺序与渲染一致；与 Explorer 的键盘语义对齐。
 
-use std::collections::BTreeSet;
-
 use gpui::{Context, Focusable as _, Window};
 use slterm_path::CanonicalPath;
 
-use super::super::file_tree_row::{scroll_tree_row_into_view, tree_edge_index, tree_move_index};
+use super::super::file_tree_actions::{FileTreeAction, select_all_visible};
+use super::super::file_tree_row::{
+    scroll_tree_row_index_into_view, tree_edge_target, tree_first_child_row_index,
+    tree_move_target, tree_parent_row_index,
+};
 use super::super::side_view::SideView;
 use super::{AgentFilesInputKind, AgentFilesRuntime};
 
@@ -30,9 +32,20 @@ impl SideView {
         runtime.multi_selection.clear();
         runtime.retained_current_row = None;
         runtime.dirty = true;
-        let row_height = crate::app_shell::ui_scale::px(22.0).as_f32();
-        scroll_tree_row_into_view(&runtime.scroll_handle, row_height, index);
+        scroll_tree_row_index_into_view(&runtime.scroll_handle, index);
         true
+    }
+
+    /// 无选中行时落到可见首行；与既有通知语义保持一致。
+    fn agent_files_select_first(
+        runtime: &mut AgentFilesRuntime,
+        paths: &[CanonicalPath],
+        cx: &mut Context<'_, Self>,
+    ) {
+        if !paths.is_empty() {
+            Self::agent_files_select_row(runtime, paths, 0);
+            cx.notify();
+        }
     }
 
     /// 在当前可见行内上下移动；Home/End 到首末行。
@@ -41,14 +54,10 @@ impl SideView {
             return;
         };
         let paths = Self::agent_files_navigation_paths(runtime);
-        if paths.is_empty() {
+        let selected = runtime.selected.clone();
+        let Some(index) = tree_move_target(&paths, selected.as_ref(), delta) else {
             return;
-        }
-        let current = runtime
-            .selected
-            .as_ref()
-            .and_then(|selected| paths.iter().position(|path| path == selected));
-        let index = tree_move_index(paths.len(), current, delta);
+        };
         if Self::agent_files_select_row(runtime, &paths, index) {
             cx.notify();
         }
@@ -59,7 +68,7 @@ impl SideView {
             return;
         };
         let paths = Self::agent_files_navigation_paths(runtime);
-        let Some(index) = tree_edge_index(paths.len(), end) else {
+        let Some(index) = tree_edge_target(&paths, end) else {
             return;
         };
         if Self::agent_files_select_row(runtime, &paths, index) {
@@ -76,33 +85,13 @@ impl SideView {
         let Some(context) = self.agent_files_action_context(cx) else {
             return;
         };
-        if let Some(reason) = Self::agent_files_action_unavailable_reason(
-            &context,
-            super::super::file_tree_actions::FileTreeAction::Activate,
-        ) {
-            self.notify_action_unavailable(reason, cx);
+        if !self.ensure_tree_action(context.scope(), FileTreeAction::Activate, context.facts, cx) {
             return;
         }
         if context.kind.is_directory() {
             self.agent_files_activate_path(&context.path, cx);
         } else {
             self.agent_files_open_at(&context.path, window, cx);
-        }
-    }
-
-    fn agent_files_action_unavailable_reason(
-        context: &super::AgentFilesActionContext,
-        action: super::super::file_tree_actions::FileTreeAction,
-    ) -> Option<crate::i18n::Message> {
-        use super::super::file_tree_actions::{FileTreeScope, action_availability};
-        use super::super::menu::MenuAvailability;
-        let scope = FileTreeScope::Agent {
-            write_allowed: context.write_allowed,
-            terminal_allowed: context.terminal_allowed,
-        };
-        match action_availability(scope, action, context.facts) {
-            MenuAvailability::Available => None,
-            MenuAvailability::Unavailable(reason) => Some(reason),
         }
     }
 
@@ -113,10 +102,7 @@ impl SideView {
         };
         let paths = Self::agent_files_navigation_paths(runtime);
         let Some(selected) = runtime.selected.clone() else {
-            if !paths.is_empty() {
-                Self::agent_files_select_row(runtime, &paths, 0);
-                cx.notify();
-            }
+            Self::agent_files_select_first(runtime, &paths, cx);
             return;
         };
         let selected_is_root = runtime
@@ -145,12 +131,10 @@ impl SideView {
             }
             return;
         }
-        let Some(parent) = selected.as_path().parent() else {
+        let Some(index) = tree_parent_row_index(&paths, &selected) else {
             return;
         };
-        if let Some(index) = paths.iter().position(|path| path.as_path() == parent)
-            && Self::agent_files_select_row(runtime, &paths, index)
-        {
+        if Self::agent_files_select_row(runtime, &paths, index) {
             cx.notify();
         }
     }
@@ -164,10 +148,7 @@ impl SideView {
             };
             let paths = Self::agent_files_navigation_paths(runtime);
             let Some(selected) = runtime.selected.clone() else {
-                if !paths.is_empty() {
-                    Self::agent_files_select_row(runtime, &paths, 0);
-                    cx.notify();
-                }
+                Self::agent_files_select_first(runtime, &paths, cx);
                 return;
             };
             if runtime
@@ -189,11 +170,9 @@ impl SideView {
                     && root.tree.is_expanded(&selected)
             });
             if expanded_directory {
-                if let Some(position) = paths.iter().position(|path| path == &selected)
-                    && let Some(next) = paths.get(position + 1)
-                    && next.as_path().parent() == Some(selected.as_path())
+                if let Some(index) = tree_first_child_row_index(&paths, &selected)
+                    && Self::agent_files_select_row(runtime, &paths, index)
                 {
-                    Self::agent_files_select_row(runtime, &paths, position + 1);
                     cx.notify();
                 }
                 return;
@@ -218,11 +197,7 @@ impl SideView {
         let Some(context) = self.agent_files_action_context(cx) else {
             return;
         };
-        if let Some(reason) = Self::agent_files_action_unavailable_reason(
-            &context,
-            super::super::file_tree_actions::FileTreeAction::Delete,
-        ) {
-            self.notify_action_unavailable(reason, cx);
+        if !self.ensure_tree_action(context.scope(), FileTreeAction::Delete, context.facts, cx) {
             return;
         }
         self.agent_files_request_delete(context.targets, cx);
@@ -237,11 +212,7 @@ impl SideView {
         let Some(context) = self.agent_files_action_context(cx) else {
             return;
         };
-        if let Some(reason) = Self::agent_files_action_unavailable_reason(
-            &context,
-            super::super::file_tree_actions::FileTreeAction::Rename,
-        ) {
-            self.notify_action_unavailable(reason, cx);
+        if !self.ensure_tree_action(context.scope(), FileTreeAction::Rename, context.facts, cx) {
             return;
         }
         let Some(parent) = context
@@ -401,12 +372,11 @@ impl SideView {
             return;
         };
         let action = if cut {
-            super::super::file_tree_actions::FileTreeAction::Cut
+            FileTreeAction::Cut
         } else {
-            super::super::file_tree_actions::FileTreeAction::Copy
+            FileTreeAction::Copy
         };
-        if let Some(reason) = Self::agent_files_action_unavailable_reason(&context, action) {
-            self.notify_action_unavailable(reason, cx);
+        if !self.ensure_tree_action(context.scope(), action, context.facts, cx) {
             return;
         }
         self.agent_files_copy_targets(context.targets, cut, cx);
@@ -421,11 +391,7 @@ impl SideView {
         let Some(context) = self.agent_files_action_context(cx) else {
             return;
         };
-        if let Some(reason) = Self::agent_files_action_unavailable_reason(
-            &context,
-            super::super::file_tree_actions::FileTreeAction::Paste,
-        ) {
-            self.notify_action_unavailable(reason, cx);
+        if !self.ensure_tree_action(context.scope(), FileTreeAction::Paste, context.facts, cx) {
             return;
         }
         let Some(directory) = context.directory else {
@@ -440,18 +406,8 @@ impl SideView {
             return;
         };
         let visible = runtime.visible_paths();
-        let selection = visible.iter().cloned().collect::<BTreeSet<_>>();
-        let current = runtime
-            .selected
-            .as_ref()
-            .filter(|selected| selection.contains(*selected))
-            .cloned()
-            .or_else(|| {
-                visible
-                    .iter()
-                    .find(|path| selection.contains(*path))
-                    .cloned()
-            });
+        let selected = runtime.selected.clone();
+        let (selection, current) = select_all_visible(&visible, selected.as_ref());
         runtime.multi_selection = selection;
         if let Some(current) = current {
             runtime.selected = Some(current);

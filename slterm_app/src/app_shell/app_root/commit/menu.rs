@@ -3,7 +3,8 @@
 use gpui::{Context, Window};
 use slterm_path::CanonicalPath;
 
-use super::super::menu;
+use super::super::explorer::weak_menu_entry;
+use super::super::menu::MenuAvailability;
 use super::super::side_view::SideView;
 use super::*;
 
@@ -46,58 +47,47 @@ impl SideView {
         let weak = cx.entity().downgrade();
         let mut entries = Vec::new();
         {
-            let weak = weak.clone();
             let target = path.clone();
-            entries.push(menu::MenuEntry::with_availability(
+            entries.push(weak_menu_entry(
+                &weak,
                 commit_row_action_availability(&row, CommitRowAction::Open),
                 crate::i18n::Message::CommitMenuOpen,
                 "commit-menu-open",
-                move |window, cx| {
-                    let _ =
-                        weak.update(cx, |view, cx| view.commit_activate_row(&target, window, cx));
-                },
+                move |view, window, cx| view.commit_activate_row(&target, window, cx),
             ));
         }
         if matches!(open_kind, Some(CommitOpenKind::GitShow)) {
-            let weak = weak.clone();
             let target = path.clone();
-            entries.push(menu::MenuEntry::new(
+            entries.push(weak_menu_entry(
+                &weak,
+                MenuAvailability::Available,
                 crate::i18n::Message::CommitMenuOpenDeleted,
                 "commit-menu-open-deleted",
-                move |window, cx| {
-                    let _ =
-                        weak.update(cx, |view, cx| view.commit_activate_row(&target, window, cx));
-                },
+                move |view, window, cx| view.commit_activate_row(&target, window, cx),
             ));
         }
         {
-            let weak = weak.clone();
             let target = path.clone();
             entries.push(
-                menu::MenuEntry::with_availability(
+                weak_menu_entry(
+                    &weak,
                     commit_row_action_availability(&row, CommitRowAction::Rollback),
                     crate::i18n::Message::CommitMenuRollback,
                     "commit-menu-rollback",
-                    move |window, cx| {
-                        let _ =
-                            weak.update(cx, |view, cx| view.commit_rollback(&target, window, cx));
-                    },
+                    move |view, window, cx| view.commit_rollback(&target, window, cx),
                 )
                 .danger(),
             );
         }
         {
-            let weak = weak.clone();
             let target = path.clone();
             entries.push(
-                menu::MenuEntry::with_availability(
+                weak_menu_entry(
+                    &weak,
                     commit_row_action_availability(&row, CommitRowAction::Delete),
                     crate::i18n::Message::CommitMenuDelete,
                     "commit-menu-delete",
-                    move |window, cx| {
-                        let _ =
-                            weak.update(cx, |view, cx| view.commit_delete_row(&target, window, cx));
-                    },
+                    move |view, window, cx| view.commit_delete_row(&target, window, cx),
                 )
                 .danger(),
             );
@@ -114,53 +104,44 @@ impl SideView {
                 false,
             ),
         ] {
-            let weak = weak.clone();
             let target = path.clone();
             let relative = relative.clone();
-            entries.push(menu::MenuEntry::new(label, debug, move |_, cx| {
-                let _ = weak.update(cx, |view, cx| {
+            entries.push(weak_menu_entry(
+                &weak,
+                MenuAvailability::Available,
+                label,
+                debug,
+                move |view, _, cx| {
                     if absolute {
                         view.copy_absolute_path_targets(std::slice::from_ref(&target), cx);
                     } else {
                         view.copy_relative_path_values(std::slice::from_ref(&relative), cx);
                     }
-                });
-            }));
-        }
-        {
-            let weak = weak.clone();
-            entries.push(menu::MenuEntry::new(
-                crate::i18n::Message::CommitMenuRefresh,
-                "commit-menu-refresh",
-                move |window, cx| {
-                    let _ = weak.update(cx, |view, cx| {
-                        let Some(root) = view.root_handle.as_ref().and_then(|root| root.upgrade())
-                        else {
-                            return;
-                        };
-                        root.update(cx, |root, cx| {
-                            root.refresh_commit_view_for_project(project_id, window, cx);
-                        });
-                    });
                 },
             ));
         }
-        let view_focus = self.focus_handle.clone();
-        let Some(root) = self.root_handle.as_ref().and_then(|root| root.upgrade()) else {
-            return;
-        };
-        if let Err(error) = root.update(cx, |root, cx| {
-            root.open_sidebar_menu(
-                slterm_workspace::SideViewId::Commit,
-                Some(position),
-                entries,
-                view_focus,
-                window,
-                cx,
-            )
-        }) {
-            log::warn!("Commit 菜单打开失败: {error}");
-        }
+        entries.push(weak_menu_entry(
+            &weak,
+            MenuAvailability::Available,
+            crate::i18n::Message::CommitMenuRefresh,
+            "commit-menu-refresh",
+            move |view, window, cx| {
+                let Some(root) = view.root_handle.as_ref().and_then(|root| root.upgrade()) else {
+                    return;
+                };
+                root.update(cx, |root, cx| {
+                    root.refresh_commit_view_for_project(project_id, window, cx);
+                });
+            },
+        ));
+        self.open_sidebar_menu_entries(
+            slterm_workspace::SideViewId::Commit,
+            "Commit 菜单打开失败",
+            entries,
+            Some(position),
+            window,
+            cx,
+        );
         cx.notify();
     }
 }

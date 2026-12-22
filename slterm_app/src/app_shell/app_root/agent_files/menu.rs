@@ -5,10 +5,10 @@ use slterm_path::CanonicalPath;
 use slterm_settings::AgentRootId;
 use slterm_sidebar::FileTreeEntryKind;
 
+use super::super::explorer::weak_menu_entry;
 use super::super::file_tree_actions::{
-    FileTreeAction, FileTreeScope, action_availability, is_multi_selection,
+    FileTreeAction, is_openable_file, retain_multi_selection_on_target,
 };
-use super::super::menu;
 use super::super::side_view::SideView;
 use super::AgentFilesInputKind;
 
@@ -66,55 +66,36 @@ impl SideView {
         }
         runtime.selected = Some(path.clone());
         runtime.retained_current_row = None;
-        let keep_multi =
-            is_multi_selection(&runtime.multi_selection) && runtime.multi_selection.contains(&path);
-        if !keep_multi {
-            runtime.multi_selection.clear();
-        }
+        retain_multi_selection_on_target(&mut runtime.multi_selection, &path);
         let Some(target) = self.agent_files_action_context_for(root_id, path.clone(), cx) else {
             return;
         };
         debug_assert_eq!(target.kind, kind, "菜单目标种类必须与树模型一致");
         let multi = target.multi;
         let targets = target.targets.clone();
-        let is_file = matches!(
-            target.kind,
-            FileTreeEntryKind::File | FileTreeEntryKind::LinkFile
-        );
-        let write_allowed = target.write_allowed;
-        let terminal_allowed = target.terminal_allowed;
+        let is_file = is_openable_file(target.kind);
         let directory = target.directory.clone();
-        let facts = target.facts;
-        let scope = FileTreeScope::Agent {
-            write_allowed,
-            terminal_allowed,
-        };
-        let availability = |action| action_availability(scope, action, facts);
+        let availability = target.facts.availability(target.scope());
         let weak = cx.entity().downgrade();
         let mut entries = Vec::new();
         if is_file && !multi {
-            let weak = weak.clone();
             let target = path.clone();
-            entries.push(menu::MenuEntry::with_availability(
+            entries.push(weak_menu_entry(
+                &weak,
                 availability(FileTreeAction::Open),
                 crate::i18n::Message::SidebarAgentMenuOpen,
                 "agent-files-menu-open",
-                move |window, cx| {
-                    let _ =
-                        weak.update(cx, |view, cx| view.agent_files_open_at(&target, window, cx));
-                },
+                move |view, window, cx| view.agent_files_open_at(&target, window, cx),
             ));
         }
         if let Some(cwd) = directory.clone().filter(|_| !multi) {
-            let weak = weak.clone();
-            entries.push(menu::MenuEntry::with_availability(
+            entries.push(weak_menu_entry(
+                &weak,
                 availability(FileTreeAction::OpenTerminal),
                 crate::i18n::Message::SidebarAgentMenuOpenTerminal,
                 "agent-files-menu-open-terminal",
-                move |window, cx| {
-                    let _ = weak.update(cx, |view, cx| {
-                        view.agent_files_open_terminal(root_id, cwd.clone(), window, cx)
-                    });
+                move |view, window, cx| {
+                    view.agent_files_open_terminal(root_id, cwd.clone(), window, cx)
                 },
             ));
         }
@@ -133,66 +114,58 @@ impl SideView {
                     FileTreeAction::NewFolder,
                 ),
             ] {
-                let weak = weak.clone();
                 let directory = directory.clone();
-                entries.push(menu::MenuEntry::with_availability(
+                entries.push(weak_menu_entry(
+                    &weak,
                     availability(action),
                     label,
                     debug,
-                    move |window, cx| {
-                        let _ = weak.update(cx, |view, cx| {
-                            view.agent_files_begin_inline_input(
-                                kind,
-                                root_id,
-                                directory.clone(),
-                                None,
-                                window,
-                                cx,
-                            )
-                        });
+                    move |view, window, cx| {
+                        view.agent_files_begin_inline_input(
+                            kind,
+                            root_id,
+                            directory.clone(),
+                            None,
+                            window,
+                            cx,
+                        )
                     },
                 ));
             }
         }
         {
-            let weak = weak.clone();
             let target = path.clone();
             let directory = target
                 .as_path()
                 .parent()
                 .and_then(|parent| CanonicalPath::new(parent.to_path_buf()).ok())
                 .unwrap_or_else(|| target.clone());
-            entries.push(menu::MenuEntry::with_availability(
+            entries.push(weak_menu_entry(
+                &weak,
                 availability(FileTreeAction::Rename),
                 crate::i18n::Message::SidebarAgentMenuRename,
                 "agent-files-menu-rename",
-                move |window, cx| {
-                    let _ = weak.update(cx, |view, cx| {
-                        view.agent_files_begin_inline_input(
-                            AgentFilesInputKind::Rename,
-                            root_id,
-                            directory.clone(),
-                            Some(target.clone()),
-                            window,
-                            cx,
-                        )
-                    });
+                move |view, window, cx| {
+                    view.agent_files_begin_inline_input(
+                        AgentFilesInputKind::Rename,
+                        root_id,
+                        directory.clone(),
+                        Some(target.clone()),
+                        window,
+                        cx,
+                    )
                 },
             ));
         }
         {
-            let weak = weak.clone();
             let targets = targets.clone();
             entries.push(
-                menu::MenuEntry::with_availability(
+                weak_menu_entry(
+                    &weak,
                     availability(FileTreeAction::Delete),
                     crate::i18n::Message::SidebarAgentMenuDelete,
                     "agent-files-menu-delete",
-                    move |_, cx| {
-                        let _ = weak.update(cx, |view, cx| {
-                            view.agent_files_request_delete(targets.clone(), cx)
-                        });
-                    },
+                    move |view, _, cx| view.agent_files_request_delete(targets.clone(), cx),
                 )
                 .danger(),
             );
@@ -211,85 +184,61 @@ impl SideView {
                 FileTreeAction::Cut,
             ),
         ] {
-            let weak = weak.clone();
             let targets = targets.clone();
-            entries.push(menu::MenuEntry::with_availability(
+            entries.push(weak_menu_entry(
+                &weak,
                 availability(action),
                 label,
                 debug,
-                move |_, cx| {
-                    let _ = weak.update(cx, |view, cx| {
-                        view.agent_files_copy_targets(targets.clone(), cut, cx)
-                    });
-                },
+                move |view, _, cx| view.agent_files_copy_targets(targets.clone(), cut, cx),
             ));
         }
         if let Some(directory) = directory.clone() {
-            let weak = weak.clone();
-            entries.push(menu::MenuEntry::with_availability(
+            entries.push(weak_menu_entry(
+                &weak,
                 availability(FileTreeAction::Paste),
                 crate::i18n::Message::SidebarAgentMenuPaste,
                 "agent-files-menu-paste",
-                move |window, cx| {
-                    let _ = weak.update(cx, |view, cx| {
-                        view.agent_files_paste(root_id, directory.clone(), window, cx)
-                    });
+                move |view, window, cx| {
+                    view.agent_files_paste(root_id, directory.clone(), window, cx)
                 },
             ));
         }
         {
-            let weak = weak.clone();
             let target = path.clone();
-            entries.push(menu::MenuEntry::with_availability(
+            entries.push(weak_menu_entry(
+                &weak,
                 availability(FileTreeAction::CopyAbsolutePath),
                 crate::i18n::Message::SidebarAgentMenuCopyPath,
                 "agent-files-menu-copy-path",
-                move |_, cx| {
-                    let _ = weak.update(cx, |view, cx| view.agent_files_copy_path(&target, cx));
-                },
+                move |view, _, cx| view.agent_files_copy_path(&target, cx),
             ));
         }
         {
-            let weak = weak.clone();
             let target = path.clone();
-            entries.push(menu::MenuEntry::with_availability(
+            entries.push(weak_menu_entry(
+                &weak,
                 availability(FileTreeAction::CopyRelativePath),
                 crate::i18n::Message::SidebarAgentMenuCopyRelativePath,
                 "agent-files-menu-copy-relative-path",
-                move |_, cx| {
-                    let _ = weak.update(cx, |view, cx| {
-                        view.agent_files_copy_relative_path(&target, cx)
-                    });
-                },
+                move |view, _, cx| view.agent_files_copy_relative_path(&target, cx),
             ));
         }
-        {
-            let weak = weak.clone();
-            entries.push(menu::MenuEntry::with_availability(
-                availability(FileTreeAction::Refresh),
-                crate::i18n::Message::SidebarAgentMenuRefresh,
-                "agent-files-menu-refresh",
-                move |_, cx| {
-                    let _ = weak.update(cx, |view, cx| view.agent_files_rescan(cx));
-                },
-            ));
-        }
-        let view_focus = self.focus_handle.clone();
-        let Some(root) = self.root_handle.as_ref().and_then(|root| root.upgrade()) else {
-            return;
-        };
-        if let Err(error) = root.update(cx, |root, cx| {
-            root.open_sidebar_menu(
-                slterm_workspace::SideViewId::AgentFiles,
-                Some(position),
-                entries,
-                view_focus,
-                window,
-                cx,
-            )
-        }) {
-            log::warn!("Agent 文件菜单打开失败: {error}");
-        }
+        entries.push(weak_menu_entry(
+            &weak,
+            availability(FileTreeAction::Refresh),
+            crate::i18n::Message::SidebarAgentMenuRefresh,
+            "agent-files-menu-refresh",
+            move |view, _, cx| view.agent_files_rescan(cx),
+        ));
+        self.open_sidebar_menu_entries(
+            slterm_workspace::SideViewId::AgentFiles,
+            "Agent 文件菜单打开失败",
+            entries,
+            Some(position),
+            window,
+            cx,
+        );
         cx.notify();
     }
 }

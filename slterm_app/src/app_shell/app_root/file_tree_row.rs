@@ -5,7 +5,10 @@ use gpui::{
     Styled as _, div,
 };
 use gpui_component::{Icon, IconName, Theme};
+use slterm_path::CanonicalPath;
+use slterm_sidebar::FileTreeEntryKind;
 
+use crate::app_shell::file_icons::{file_icon_path, folder_icon_path};
 use crate::app_shell::theme::SidebarColors as _;
 use crate::app_shell::ui_scale as ui;
 
@@ -45,6 +48,53 @@ pub(super) fn tree_edge_index(paths_len: usize, end: bool) -> Option<usize> {
     } else {
         Some(0)
     }
+}
+
+/// 行高按界面缩放后的逻辑像素值；滚动、渲染窗口与分页共用同一来源。
+pub(super) fn tree_row_height_px() -> f32 {
+    ui::px(TREE_ROW_HEIGHT_PX).as_f32()
+}
+
+/// 把指定索引行滚入视野；沿用同一行高与滚动句柄语义，失败不改选中。
+pub(super) fn scroll_tree_row_index_into_view(scroll_handle: &gpui::ScrollHandle, index: usize) {
+    scroll_tree_row_into_view(scroll_handle, tree_row_height_px(), index);
+}
+
+/// 在可见路径序列中定位当前行并按方向计算目标索引。
+pub(super) fn tree_move_target(
+    paths: &[CanonicalPath],
+    current: Option<&CanonicalPath>,
+    delta: isize,
+) -> Option<usize> {
+    if paths.is_empty() {
+        return None;
+    }
+    let current = current.and_then(|selected| paths.iter().position(|path| path == selected));
+    Some(tree_move_index(paths.len(), current, delta))
+}
+
+/// Home/End 目标索引；空路径序列没有目标。
+pub(super) fn tree_edge_target(paths: &[CanonicalPath], end: bool) -> Option<usize> {
+    tree_edge_index(paths.len(), end)
+}
+
+/// 可见父级行索引；根路径或父级不可见返回 None。
+pub(super) fn tree_parent_row_index(
+    paths: &[CanonicalPath],
+    selected: &CanonicalPath,
+) -> Option<usize> {
+    let parent = selected.as_path().parent()?;
+    paths.iter().position(|path| path.as_path() == parent)
+}
+
+/// 已展开目录后的首个可见子行索引。
+pub(super) fn tree_first_child_row_index(
+    paths: &[CanonicalPath],
+    selected: &CanonicalPath,
+) -> Option<usize> {
+    let position = paths.iter().position(|path| path == selected)?;
+    let next = paths.get(position + 1)?;
+    (next.as_path().parent() == Some(selected.as_path())).then_some(position + 1)
 }
 
 /// 把目标行滚入视野；沿用同一行高与滚动句柄语义，失败不改选中。
@@ -245,6 +295,146 @@ pub(super) fn tree_label(selector: String, text: String, tooltip: Option<String>
         .into_any_element()
 }
 
+/// 行尾链接/循环标记：循环优先，其次链接方向，普通条目为空。
+pub(super) fn tree_entry_marker(kind: FileTreeEntryKind, cyclic: bool) -> &'static str {
+    if cyclic {
+        "↻"
+    } else {
+        match kind {
+            FileTreeEntryKind::LinkDirectory | FileTreeEntryKind::LinkFile => "↗",
+            FileTreeEntryKind::BrokenLink => "⊘",
+            FileTreeEntryKind::Directory | FileTreeEntryKind::File => "",
+        }
+    }
+}
+
+/// 条目类型图标：损坏链接回退默认文件图标，目录按展开态取文件夹图标。
+pub(super) fn tree_entry_icon_path(
+    kind: FileTreeEntryKind,
+    name: &str,
+    expanded: bool,
+) -> &'static str {
+    if kind == FileTreeEntryKind::BrokenLink {
+        file_icon_path("")
+    } else if kind.is_directory() {
+        folder_icon_path(name, expanded)
+    } else {
+        file_icon_path(name)
+    }
+}
+
+/// 树行 tooltip：规范路径 + 链接目标 + 循环说明。
+pub(super) fn tree_row_tooltip(
+    path: &CanonicalPath,
+    link_target: Option<&str>,
+    cyclic: bool,
+    cycle_hint: &str,
+) -> String {
+    let mut tooltip = path.as_path().to_string_lossy().replace('\\', "/");
+    if let Some(target) = link_target {
+        tooltip.push_str(&format!("  →  {target}"));
+    }
+    if cyclic {
+        tooltip.push_str("  ·  ");
+        tooltip.push_str(cycle_hint);
+    }
+    tooltip
+}
+
+/// 行尾链接/循环标记元素；空标记不渲染。
+pub(super) fn tree_row_marker(marker: &'static str, color: Hsla) -> Option<AnyElement> {
+    (!marker.is_empty()).then(|| {
+        div()
+            .flex_none()
+            .pl(ui::px(2.0))
+            .text_color(color)
+            .child(marker)
+            .into_any_element()
+    })
+}
+
+/// 行尾次要状态文字（不可读计数、加载中）；可选调试选择器。
+pub(super) fn tree_row_note(
+    text: impl Into<String>,
+    color: Hsla,
+    selector: Option<String>,
+) -> AnyElement {
+    let mut note = div()
+        .flex_none()
+        .px_1()
+        .text_xs()
+        .text_color(color)
+        .child(text.into());
+    if let Some(selector) = selector {
+        note = note.debug_selector(move || selector);
+    }
+    note.into_any_element()
+}
+
+/// 行内新建输入行：与共享树行同高，按目标目录子项层级缩进。
+pub(super) fn tree_inline_input_row(
+    palette: TreeRowPalette,
+    depth: usize,
+    guide_selector_base: &str,
+    content_selector: &'static str,
+    folder: bool,
+    input: &gpui::Entity<gpui_component::input::InputState>,
+) -> AnyElement {
+    let icon_path = if folder {
+        folder_icon_path("", false)
+    } else {
+        file_icon_path("")
+    };
+    tree_inline_create_row(
+        depth,
+        guide_selector_base,
+        content_selector,
+        icon_path,
+        palette,
+        gpui_component::input::Input::new(input).into_any_element(),
+    )
+}
+
+/// Commit 与 Explorer 行尾状态字母共用的语义档位。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum GitStatusTone {
+    Danger,
+    Success,
+    Warning,
+    Muted,
+}
+
+impl GitStatusTone {
+    pub(super) fn color(self, theme: &Theme) -> Hsla {
+        match self {
+            Self::Danger => theme.danger,
+            Self::Success => theme.success,
+            Self::Warning => theme.warning,
+            Self::Muted => theme.muted_foreground,
+        }
+    }
+}
+
+/// 状态字母语义档位：冲突/未跟踪/删除危险，新增成功，修改/重命名警告。
+pub(super) fn git_status_tone(status_label: &str, conflict: bool) -> GitStatusTone {
+    if conflict || status_label.contains(['U', 'D', '?']) {
+        GitStatusTone::Danger
+    } else if status_label.contains('A') {
+        GitStatusTone::Success
+    } else if status_label.contains(['M', 'R']) {
+        GitStatusTone::Warning
+    } else {
+        GitStatusTone::Muted
+    }
+}
+
+/// 单字符状态字母的语义档位。
+pub(super) fn git_status_tone_char(label: char, conflict: bool) -> GitStatusTone {
+    let mut buffer = [0_u8; 4];
+    let text: &str = label.encode_utf8(&mut buffer);
+    git_status_tone(text, conflict)
+}
+
 /// 行内新建输入行：按目标目录子项层级缩进，空 chevron 占位 + 类型图标 + 输入框。
 pub(super) fn tree_inline_create_row(
     depth: usize,
@@ -333,5 +523,58 @@ mod file_tree_row_tests {
         assert_eq!(tree_edge_index(3, true), Some(2));
         assert_eq!(tree_edge_index(0, false), None);
         assert_eq!(tree_edge_index(0, true), None);
+    }
+
+    fn path(text: &str) -> CanonicalPath {
+        CanonicalPath::new(text.to_owned()).unwrap()
+    }
+
+    /// 路径序列导航辅助与共享行高：移动、首末、父级与首个子行索引一致。
+    #[test]
+    fn tree_path_navigation_helpers_match_visible_order() {
+        assert_eq!(tree_row_height_px(), ui::px(TREE_ROW_HEIGHT_PX).as_f32());
+        let root = path("C:/tree/root");
+        let dir = path("C:/tree/root/dir");
+        let child = path("C:/tree/root/dir/child");
+        let sibling = path("C:/tree/root/sibling");
+        let paths = vec![dir.clone(), child.clone(), sibling.clone()];
+        assert_eq!(tree_move_target(&[], None, 1), None);
+        assert_eq!(tree_move_target(&paths, Some(&dir), 1), Some(1));
+        assert_eq!(tree_move_target(&paths, None, -1), Some(2));
+        assert_eq!(tree_edge_target(&paths, false), Some(0));
+        assert_eq!(tree_edge_target(&paths, true), Some(2));
+        assert_eq!(tree_edge_target(&[], true), None);
+        assert_eq!(tree_parent_row_index(&paths, &child), Some(0));
+        assert_eq!(tree_parent_row_index(&paths, &dir), None);
+        assert_eq!(tree_first_child_row_index(&paths, &dir), Some(1));
+        assert_eq!(tree_first_child_row_index(&paths, &child), None);
+        assert_eq!(tree_first_child_row_index(&paths, &root), None);
+    }
+
+    /// 行尾标记、链接 tooltip 与状态语义档位保持既有映射。
+    #[test]
+    fn tree_row_marker_tooltip_and_tone_helpers_preserve_semantics() {
+        assert_eq!(tree_entry_marker(FileTreeEntryKind::Directory, true), "↻");
+        assert_eq!(
+            tree_entry_marker(FileTreeEntryKind::LinkDirectory, false),
+            "↗"
+        );
+        assert_eq!(tree_entry_marker(FileTreeEntryKind::LinkFile, false), "↗");
+        assert_eq!(tree_entry_marker(FileTreeEntryKind::BrokenLink, false), "⊘");
+        assert_eq!(tree_entry_marker(FileTreeEntryKind::File, false), "");
+
+        let target = path("C:/tree/link");
+        let plain = tree_row_tooltip(&target, None, false, "循环");
+        assert!(plain.contains("tree/link"), "tooltip 使用正斜杠: {plain}");
+        let linked = tree_row_tooltip(&target, Some("C:/real"), false, "循环");
+        assert!(linked.contains("  →  C:/real"));
+        let cyclic = tree_row_tooltip(&target, None, true, "循环链接");
+        assert!(cyclic.contains("  ·  循环链接"));
+
+        assert_eq!(git_status_tone_char('U', false), GitStatusTone::Danger);
+        assert_eq!(git_status_tone("UU", true), GitStatusTone::Danger);
+        assert_eq!(git_status_tone_char('A', false), GitStatusTone::Success);
+        assert_eq!(git_status_tone_char('M', false), GitStatusTone::Warning);
+        assert_eq!(git_status_tone_char('!', false), GitStatusTone::Muted);
     }
 }

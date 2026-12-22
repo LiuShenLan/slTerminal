@@ -46,11 +46,7 @@ impl SideView {
             .commit
             .as_ref()
             .and_then(|runtime| runtime.filter_input.clone());
-        if let Some(input) = input {
-            input.update(cx, |state, cx| {
-                state.set_value(String::new(), window, cx);
-            });
-        }
+        super::super::explorer::reset_side_view_filter_input(input.as_ref(), window, cx);
         self.commit_set_filter("", cx);
     }
 }

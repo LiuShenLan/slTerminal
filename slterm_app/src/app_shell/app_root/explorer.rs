@@ -26,11 +26,32 @@ mod keyboard;
 mod menu;
 mod ops;
 mod render;
+mod shared;
+
+pub(super) use shared::*;
 
 pub(crate) use render::{
     no_ready_root_element, render_explorer, render_explorer_delete_confirm,
     render_explorer_paste_dialog,
 };
+
+/// Agent 粘贴冲突决定面复用 Explorer 定义的决定面及动作链。
+pub(super) fn render_agent_files_paste_dialog(
+    root: &AppRoot,
+    window: &mut Window,
+    cx: &mut Context<'_, AppRoot>,
+) -> Option<gpui::AnyElement> {
+    render::render_paste_dialog(root, window, cx, FileTreeDomain::AgentFiles)
+}
+
+/// Agent 删除确认面复用 Explorer 定义的删除确认面与焦点/取消语义。
+pub(super) fn render_agent_files_delete_dialog(
+    root: &AppRoot,
+    window: &mut Window,
+    cx: &mut Context<'_, AppRoot>,
+) -> Option<gpui::AnyElement> {
+    render::render_delete_dialog(root, window, cx, FileTreeDomain::AgentFiles)
+}
 
 gpui::actions!(
     slterm_explorer,
@@ -114,19 +135,6 @@ pub(super) enum ExplorerInputKind {
     NewFile,
     NewFolder,
     Rename,
-}
-
-/// 已预检、等待冲突决定的 Explorer 粘贴；取消时零修改。
-pub(super) struct ExplorerPastePending {
-    prepared: crate::app_shell::paste_service::PreparedPaste,
-    grants: Vec<PathGrant>,
-    authorization_generation: u64,
-    mode: slterm_sidebar::FileClipboardMode,
-    target_dir: CanonicalPath,
-    source_dirs: Vec<CanonicalPath>,
-    rejections: usize,
-    focus_handle: gpui::FocusHandle,
-    action_focus: super::modal_actions::ActionFocus,
 }
 
 /// 未确认的行内输入只存在于运行态；视图销毁即丢弃，不产生文件副作用。
@@ -562,20 +570,12 @@ impl SideView {
     /// AppRoot 在实例创建后注入弱引用；迟到的根变化由 defer 串行执行。
     /// 根不可用空态：打开导航以重定位/检查项目根。
     pub(super) fn open_nav_view(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
-        let Some(root_handle) = self.root_handle.clone() else {
-            return;
-        };
-        let window_handle = window.window_handle();
-        cx.defer(move |cx| {
-            let _ = window_handle.update(cx, |_, window, cx| {
-                let _ = root_handle.update(cx, |root, cx| {
-                    if let Err(error) =
-                        root.activate_side_view(slterm_workspace::SideViewId::Nav, window, cx)
-                    {
-                        log::warn!("打开导航侧栏失败: {error:?}");
-                    }
-                });
-            });
+        self.defer_root_action(window, cx, |root, window, cx| {
+            if let Err(error) =
+                root.activate_side_view(slterm_workspace::SideViewId::Nav, window, cx)
+            {
+                log::warn!("打开导航侧栏失败: {error:?}");
+            }
         });
     }
 
@@ -585,16 +585,8 @@ impl SideView {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        let Some(root_handle) = self.root_handle.clone() else {
-            return;
-        };
-        let window_handle = window.window_handle();
-        cx.defer(move |cx| {
-            let _ = window_handle.update(cx, |_, window, cx| {
-                let _ = root_handle.update(cx, |root, cx| {
-                    root.refresh_navigation_runtime(window, cx);
-                });
-            });
+        self.defer_root_action(window, cx, |root, window, cx| {
+            root.refresh_navigation_runtime(window, cx);
         });
     }
 
@@ -639,15 +631,11 @@ impl SideView {
                 self.explorer = Some(ExplorerRuntime::new(project, root, restored.as_ref()));
             }
         }
-        if let Some(input) = self
+        let input = self
             .explorer
             .as_ref()
-            .and_then(|runtime| runtime.filter_input.clone())
-        {
-            input.update(cx, |state, cx| {
-                state.set_value(String::new(), window, cx);
-            });
-        }
+            .and_then(|runtime| runtime.filter_input.clone());
+        reset_side_view_filter_input(input.as_ref(), window, cx);
         self.request_explorer_root(cx);
         let generation = self
             .explorer
@@ -933,10 +921,8 @@ impl SideView {
         if runtime.tree.kind_of(path).is_none() {
             return;
         }
-        let removed = runtime.multi_selection.remove(path);
-        if !removed {
-            runtime.multi_selection.insert(path.clone());
-        }
+        let removed =
+            super::file_tree_actions::toggle_multi_member(&mut runtime.multi_selection, path);
         let next_current = if !removed || runtime.multi_selection.is_empty() {
             path.clone()
         } else {
@@ -958,27 +944,18 @@ impl SideView {
         if runtime.multi_selection.is_empty() {
             return;
         }
-        let visible = runtime.ui_rows();
-        let visible_set = visible
-            .iter()
-            .map(|row| row.path.clone())
-            .collect::<BTreeSet<_>>();
-        runtime
-            .multi_selection
-            .retain(|path| visible_set.contains(path));
-        if runtime.multi_selection.is_empty() {
-            return;
-        }
-        let current_member = runtime
-            .tree
-            .selected()
-            .is_some_and(|selected| runtime.multi_selection.contains(selected));
-        if !current_member
-            && let Some(next) = visible
-                .into_iter()
-                .find(|row| runtime.multi_selection.contains(&row.path))
-        {
-            let _ = runtime.tree.select(&next.path);
+        let visible = runtime
+            .ui_rows()
+            .into_iter()
+            .map(|row| row.path)
+            .collect::<Vec<_>>();
+        let selected = runtime.tree.selected().cloned();
+        if let Some(next) = super::file_tree_actions::reconcile_multi_selection(
+            &mut runtime.multi_selection,
+            &visible,
+            selected.as_ref(),
+        ) {
+            let _ = runtime.tree.select(&next);
             runtime.dirty = true;
         }
     }
@@ -1004,19 +981,34 @@ impl SideView {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
+        self.dispatch_explorer_status_load(true, window, cx);
+    }
+
+    /// 状态读取意图分发：刷新绕过短 TTL 缓存，重试走同一读取链。
+    fn dispatch_explorer_status_load(
+        &mut self,
+        refresh: bool,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
         let Some((project, root, generation)) = self.explorer_status_target() else {
             return;
         };
         self.explorer_set_status_error(false, cx);
-        self.dispatch_explorer_intent(
+        let intent = if refresh {
             ExplorerIntent::RefreshStatus {
                 project_id: project,
                 root,
                 generation,
-            },
-            window,
-            cx,
-        );
+            }
+        } else {
+            ExplorerIntent::LoadStatus {
+                project_id: project,
+                root,
+                generation,
+            }
+        };
+        self.dispatch_explorer_intent(intent, window, cx);
     }
 
     /// 标记状态需要后台刷新；由 1 Hz 节拍或 watcher 事件消费。
@@ -1038,19 +1030,7 @@ impl SideView {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        let Some((project, root, generation)) = self.explorer_status_target() else {
-            return;
-        };
-        self.explorer_set_status_error(false, cx);
-        self.dispatch_explorer_intent(
-            ExplorerIntent::LoadStatus {
-                project_id: project,
-                root,
-                generation,
-            },
-            window,
-            cx,
-        );
+        self.dispatch_explorer_status_load(false, window, cx);
     }
 
     pub(super) fn explorer_set_status(
@@ -1271,14 +1251,12 @@ impl SideView {
         let Some(context) = self.explorer_action_context(cx) else {
             return;
         };
-        if let super::menu::MenuAvailability::Unavailable(reason) =
-            super::file_tree_actions::action_availability(
-                super::file_tree_actions::FileTreeScope::Explorer,
-                super::file_tree_actions::FileTreeAction::Activate,
-                context.facts,
-            )
-        {
-            self.notify_action_unavailable(reason, cx);
+        if !self.ensure_tree_action(
+            super::file_tree_actions::FileTreeScope::Explorer,
+            super::file_tree_actions::FileTreeAction::Activate,
+            context.facts,
+            cx,
+        ) {
             return;
         }
         self.explorer_activate_at(&context.path, window, cx);
@@ -1313,22 +1291,20 @@ impl SideView {
             }
             slterm_sidebar::FileClipboardMode::Cut => super::file_tree_actions::FileTreeAction::Cut,
         };
-        if let super::menu::MenuAvailability::Unavailable(reason) =
-            super::file_tree_actions::action_availability(
-                super::file_tree_actions::FileTreeScope::Explorer,
-                action,
-                context.facts,
-            )
-        {
-            self.notify_action_unavailable(reason, cx);
+        if !self.ensure_tree_action(
+            super::file_tree_actions::FileTreeScope::Explorer,
+            action,
+            context.facts,
+            cx,
+        ) {
             return;
         }
         let Some(runtime) = &self.explorer else {
             return;
         };
         let root_id = slterm_sidebar::FileTreeRoot::Project(runtime.project);
-        let items = self
-            .explorer_selection_targets()
+        let items = context
+            .targets
             .into_iter()
             .filter_map(|path| {
                 let kind = runtime.tree.kind_of(&path)?;
@@ -1359,14 +1335,12 @@ impl SideView {
         let Some(context) = self.explorer_action_context(cx) else {
             return;
         };
-        if let super::menu::MenuAvailability::Unavailable(reason) =
-            super::file_tree_actions::action_availability(
-                super::file_tree_actions::FileTreeScope::Explorer,
-                super::file_tree_actions::FileTreeAction::Paste,
-                context.facts,
-            )
-        {
-            self.notify_action_unavailable(reason, cx);
+        if !self.ensure_tree_action(
+            super::file_tree_actions::FileTreeScope::Explorer,
+            super::file_tree_actions::FileTreeAction::Paste,
+            context.facts,
+            cx,
+        ) {
             return;
         }
         let Some(directory) = context.directory else {
@@ -1388,22 +1362,14 @@ impl SideView {
         let Some(runtime) = &mut self.explorer else {
             return;
         };
-        let visible = runtime.ui_rows();
-        let selection = visible
-            .iter()
-            .map(|row| row.path.clone())
-            .collect::<BTreeSet<_>>();
-        let current = runtime
-            .tree
-            .selected()
-            .filter(|selected| selection.contains(*selected))
-            .cloned()
-            .or_else(|| {
-                visible
-                    .iter()
-                    .find(|row| selection.contains(&row.path))
-                    .map(|row| row.path.clone())
-            });
+        let visible = runtime
+            .ui_rows()
+            .into_iter()
+            .map(|row| row.path)
+            .collect::<Vec<_>>();
+        let selected = runtime.tree.selected().cloned();
+        let (selection, current) =
+            super::file_tree_actions::select_all_visible(&visible, selected.as_ref());
         runtime.multi_selection = selection;
         if let Some(current) = current
             && runtime.tree.select(&current).is_ok()
@@ -1460,14 +1426,12 @@ impl SideView {
         let Some(context) = self.explorer_action_context(cx) else {
             return;
         };
-        if let super::menu::MenuAvailability::Unavailable(reason) =
-            super::file_tree_actions::action_availability(
-                super::file_tree_actions::FileTreeScope::Explorer,
-                super::file_tree_actions::FileTreeAction::Rename,
-                context.facts,
-            )
-        {
-            self.notify_action_unavailable(reason, cx);
+        if !self.ensure_tree_action(
+            super::file_tree_actions::FileTreeScope::Explorer,
+            super::file_tree_actions::FileTreeAction::Rename,
+            context.facts,
+            cx,
+        ) {
             return;
         }
         self.explorer_begin_inline_edit(&context.path, window, cx);
@@ -1615,16 +1579,8 @@ impl SideView {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        let Some(root) = self.root_handle.clone() else {
-            return;
-        };
-        let window_handle = window.window_handle();
-        cx.defer(move |cx| {
-            let _ = window_handle.update(cx, |_, window, cx| {
-                let _ = root.update(cx, |root, cx| {
-                    root.handle_explorer_intent(intent, window, cx);
-                });
-            });
+        self.defer_root_action(window, cx, move |root, window, cx| {
+            root.handle_explorer_intent(intent, window, cx);
         });
     }
 }

@@ -1,6 +1,6 @@
 //! Agent 基础配置页与 Agent 文件树操作：从真实页面/树菜单进入生产链。
 
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use gpui::{Modifiers, MouseButton};
 use slterm_settings::AgentRoot;
@@ -33,7 +33,7 @@ pub(super) fn custom_root(
 
 #[derive(Default)]
 struct TestRecycleBin {
-    deleted: Mutex<Vec<std::path::PathBuf>>,
+    deleted: Arc<Mutex<Vec<std::path::PathBuf>>>,
 }
 
 impl RecycleBin for TestRecycleBin {
@@ -45,6 +45,22 @@ impl RecycleBin for TestRecycleBin {
             std::fs::remove_file(path)
         }
     }
+}
+
+pub(super) fn replace_recycle_bin_for_test(
+    root: &Entity<AppRoot>,
+    cx: &mut TestAppContext,
+) -> Arc<Mutex<Vec<std::path::PathBuf>>> {
+    let deleted = Arc::new(Mutex::new(Vec::new()));
+    let recorder = Arc::clone(&deleted);
+    root.update(cx, |root, _| {
+        root.replace_file_operations_for_test(
+            crate::app_shell::file_operation_service::FileOperationService::with_recycle_bin_for_test(
+                Arc::new(TestRecycleBin { deleted: recorder }),
+            ),
+        );
+    });
+    deleted
 }
 
 pub(super) fn draw(window: &mut VisualTestContext) {

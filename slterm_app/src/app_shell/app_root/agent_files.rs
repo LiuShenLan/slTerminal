@@ -16,8 +16,14 @@ use slterm_sidebar::{
 };
 
 use super::agent_files_roots::{AgentMissingRootView, AgentRootsSnapshot};
-use super::explorer::{join_relative, persistent_path, read_directory};
-use super::file_tree_actions::{FileTreeActionFacts, is_multi_selection};
+use super::explorer::{
+    create_side_view_filter_input, join_relative, persistent_path, read_directory,
+    reset_side_view_filter_input,
+};
+use super::file_tree_actions::{
+    FileTreeActionFacts, FileTreeScope, is_multi_selection, is_openable_file, selection_targets,
+    target_directory, toggle_multi_member,
+};
 use super::side_view::SideView;
 use crate::i18n::Message;
 
@@ -179,6 +185,15 @@ pub(super) struct AgentFilesActionContext {
     pub(super) write_allowed: bool,
     pub(super) terminal_allowed: bool,
     pub(super) facts: FileTreeActionFacts,
+}
+
+impl AgentFilesActionContext {
+    pub(super) fn scope(&self) -> FileTreeScope {
+        FileTreeScope::Agent {
+            write_allowed: self.write_allowed,
+            terminal_allowed: self.terminal_allowed,
+        }
+    }
 }
 
 /// Agent 树触发的跨域意图；只承载已解析的树行事实，由 AppRoot 统一执行。
@@ -546,21 +561,12 @@ impl AgentFilesRuntime {
             return;
         }
         let visible = self.visible_paths();
-        let visible_set = visible.iter().cloned().collect::<BTreeSet<_>>();
-        self.multi_selection
-            .retain(|path| visible_set.contains(path));
-        if self.multi_selection.is_empty() {
-            return;
-        }
-        let current_member = self
-            .selected
-            .as_ref()
-            .is_some_and(|selected| self.multi_selection.contains(selected));
-        if !current_member
-            && let Some(next) = visible
-                .into_iter()
-                .find(|path| self.multi_selection.contains(path))
-        {
+        let current = self.selected.clone();
+        if let Some(next) = super::file_tree_actions::reconcile_multi_selection(
+            &mut self.multi_selection,
+            &visible,
+            current.as_ref(),
+        ) {
             self.selected = Some(next);
             self.retained_current_row = None;
             self.dirty = true;
@@ -709,13 +715,7 @@ impl AgentFilesRuntime {
 
     /// 操作目标：多选态使用整个多选集，单选态只用目标行。
     pub(super) fn action_targets(&self, target: &CanonicalPath) -> Vec<CanonicalPath> {
-        if is_multi_selection(&self.multi_selection) {
-            let mut targets = self.multi_selection.iter().cloned().collect::<Vec<_>>();
-            targets.sort();
-            targets
-        } else {
-            vec![target.clone()]
-        }
+        selection_targets(&self.multi_selection, Some(target))
     }
 
     pub(super) fn toggle_root(&mut self, root_id: AgentRootId) {
@@ -735,10 +735,7 @@ impl AgentFilesRuntime {
         if !self.roots[index].path_visible(path) {
             return;
         }
-        let removed = self.multi_selection.remove(path);
-        if !removed {
-            self.multi_selection.insert(path.clone());
-        }
+        let removed = toggle_multi_member(&mut self.multi_selection, path);
         self.selected = if !removed || self.multi_selection.is_empty() {
             Some(path.clone())
         } else {
@@ -1162,14 +1159,6 @@ impl SideView {
         cx.notify();
     }
 
-    fn agent_files_operations_busy(&self, cx: &gpui::App) -> bool {
-        self.root_handle
-            .as_ref()
-            .and_then(|root| root.upgrade())
-            .is_some_and(|root| root.read(cx).file_operations_busy())
-    }
-
-    /// 具体路径的真实能力（含嵌套根并集与历史目录只读）；无注册表时回退根投影。
     fn agent_files_path_capabilities(
         &self,
         root_id: AgentRootId,
@@ -1194,13 +1183,6 @@ impl SideView {
             .unwrap_or(AgentRootCapabilities::READ_ONLY)
     }
 
-    fn agent_files_clipboard_ready(&self, cx: &gpui::App) -> bool {
-        self.root_handle
-            .as_ref()
-            .and_then(|root| root.upgrade())
-            .is_some_and(|root| root.read(cx).file_clipboard.is_some())
-    }
-
     /// 当前选中行的策略输入；右键菜单可指定根身份。
     fn agent_files_action_context_from(
         &self,
@@ -1222,22 +1204,16 @@ impl SideView {
         let is_root = path == root.path;
         let multi = is_multi_selection(&runtime.multi_selection);
         let targets = runtime.action_targets(&path);
-        let directory = if kind.is_directory() {
-            Some(path.clone())
-        } else {
-            path.as_path()
-                .parent()
-                .and_then(|parent| CanonicalPath::new(parent.to_path_buf()).ok())
-        };
-        let facts = FileTreeActionFacts {
+        let directory = target_directory(&path, kind);
+        let facts = FileTreeActionFacts::for_target(
             kind,
             is_root,
             multi,
-            directory_available: directory.is_some(),
-            targets_empty: targets.is_empty(),
-            clipboard_ready: self.agent_files_clipboard_ready(cx),
-            busy: self.agent_files_operations_busy(cx),
-        };
+            &targets,
+            directory.as_ref(),
+            self.sidebar_clipboard_ready(cx),
+            self.sidebar_file_operations_busy(cx),
+        );
         Some(AgentFilesActionContext {
             root_id,
             path,
@@ -1622,16 +1598,8 @@ impl SideView {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        let Some(root) = self.root_handle.clone() else {
-            return;
-        };
-        let window_handle = window.window_handle();
-        cx.defer(move |cx| {
-            let _ = window_handle.update(cx, |_, window, cx| {
-                let _ = root.update(cx, |root, cx| {
-                    root.handle_agent_files_intent(intent, window, cx);
-                });
-            });
+        self.defer_root_action(window, cx, move |root, window, cx| {
+            root.handle_agent_files_intent(intent, window, cx);
         });
     }
 
@@ -1658,20 +1626,12 @@ impl SideView {
             cx.notify();
             return;
         }
-        if !matches!(kind, FileTreeEntryKind::File | FileTreeEntryKind::LinkFile) {
+        if !is_openable_file(kind) {
             return;
         }
-        let Some(root_handle) = self.root_handle.clone() else {
-            return;
-        };
         let path = path.clone();
-        let window_handle = window.window_handle();
-        cx.defer(move |cx| {
-            let _ = window_handle.update(cx, |_, window, cx| {
-                let _ = root_handle.update(cx, |root, cx| {
-                    root.handle_agent_files_open(path, window, cx);
-                });
-            });
+        self.defer_root_action(window, cx, move |root, window, cx| {
+            root.handle_agent_files_open(path, window, cx);
         });
     }
 
@@ -1763,14 +1723,14 @@ impl SideView {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
+        let input = self
+            .agent_files
+            .as_ref()
+            .and_then(|runtime| runtime.filter_input.clone());
+        reset_side_view_filter_input(input.as_ref(), window, cx);
         let Some(runtime) = &mut self.agent_files else {
             return;
         };
-        if let Some(input) = runtime.filter_input.clone() {
-            input.update(cx, |state, cx| {
-                state.set_value(String::new(), window, cx);
-            });
-        }
         runtime.set_filter("");
         runtime.reconcile_selection();
         runtime.prune_pending_queues();
@@ -1802,20 +1762,11 @@ impl SideView {
         let placeholder = cx
             .global::<crate::app_shell::config::Settings>()
             .language
-            .text(Message::SidebarAgentFilterPlaceholder)
-            .to_owned();
-        let input = cx
-            .new(|cx| gpui_component::input::InputState::new(window, cx).placeholder(placeholder));
-        let change = cx.subscribe_in(
-            &input,
-            window,
-            |view, input, event: &gpui_component::input::InputEvent, _, cx| {
-                if matches!(event, gpui_component::input::InputEvent::Change) {
-                    let text = input.read(cx).value().to_string();
-                    view.agent_files_set_filter(&text, cx);
-                }
-            },
-        );
+            .text(Message::SidebarAgentFilterPlaceholder);
+        let (input, change) =
+            create_side_view_filter_input(window, cx, Some(placeholder), |view, text, cx| {
+                view.agent_files_set_filter(text, cx)
+            });
         if let Some(runtime) = &mut self.agent_files {
             runtime.filter_input = Some(input);
             runtime._filter_change = Some(change);

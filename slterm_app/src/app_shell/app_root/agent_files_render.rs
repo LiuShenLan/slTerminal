@@ -1,10 +1,9 @@
 //! Agent 文件树渲染：根行、可见行、「未发现」组与重扫按钮。
 
 use crate::app_shell::ui_scale as ui;
-use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    Context, Focusable as _, InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton,
-    ParentElement as _, StatefulInteractiveElement as _, Styled as _, div,
+    Context, Focusable as _, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _,
+    StatefulInteractiveElement as _, Styled as _, div,
 };
 use gpui_component::ActiveTheme as _;
 use gpui_component::input::Input;
@@ -13,10 +12,10 @@ use slterm_sidebar::{DirectoryStatus, FileTreeEntryKind};
 use super::agent_files::AgentFilesInputKind;
 use super::file_tree_row::{
     TREE_ROW_HEIGHT_PX, TreeRowPalette, indent_guide, label_area, row_content_left, tree_chevron,
-    tree_icon, tree_inline_create_row, tree_label, tree_logo_slot, tree_row,
+    tree_entry_icon_path, tree_entry_marker, tree_icon, tree_inline_input_row, tree_label,
+    tree_logo_slot, tree_row, tree_row_marker, tree_row_note, tree_row_tooltip,
 };
 use super::side_view::SideView;
-use crate::app_shell::file_icons::{file_icon_path, folder_icon_path};
 use crate::app_shell::theme::SidebarColors as _;
 use crate::i18n::Message;
 
@@ -430,7 +429,14 @@ pub(super) fn render_agent_files(
             && *create_root == root_id
             && *directory == root_path
         {
-            list = list.child(agent_files_inline_row(input, *folder, 1, cx));
+            list = list.child(tree_inline_input_row(
+                palette,
+                1,
+                "agent-files-inline",
+                "agent-files-menu-input",
+                *folder,
+                input,
+            ));
         }
         if rows.is_empty() && scanning {
             // 根扫描中显示行内占位，不留无说明空白，也不冒充空目录。
@@ -473,23 +479,13 @@ pub(super) fn render_agent_files(
             let kind = row.kind;
             let is_directory = kind.is_directory();
             let cyclic = row.directory_status == Some(DirectoryStatus::Cycle);
-            let marker = if cyclic {
-                "↻"
-            } else {
-                match kind {
-                    FileTreeEntryKind::LinkDirectory | FileTreeEntryKind::LinkFile => "↗",
-                    FileTreeEntryKind::BrokenLink => "⊘",
-                    FileTreeEntryKind::Directory | FileTreeEntryKind::File => "",
-                }
-            };
-            let mut tooltip = path.as_path().to_string_lossy().replace('\\', "/");
-            if let Some(target) = &row.link_target {
-                tooltip.push_str(&format!("  →  {target}"));
-            }
-            if cyclic {
-                tooltip.push_str("  ·  ");
-                tooltip.push_str(language.text(Message::SidebarExplorerLinkCycle));
-            }
+            let marker = tree_entry_marker(kind, cyclic);
+            let tooltip = tree_row_tooltip(
+                &path,
+                row.link_target.as_deref(),
+                cyclic,
+                language.text(Message::SidebarExplorerLinkCycle),
+            );
             let unreadable = (is_directory && row.unreadable > 0).then(|| {
                 language.format(
                     Message::SidebarExplorerUnreadable,
@@ -516,13 +512,7 @@ pub(super) fn render_agent_files(
                     format!("agent-files-chevron-{root_index}-{row_index}"),
                 ))
                 .into_any_element();
-            let icon_path = if kind == FileTreeEntryKind::BrokenLink {
-                file_icon_path("")
-            } else if is_directory {
-                folder_icon_path(&row.name, is_expanded)
-            } else {
-                file_icon_path(&row.name)
-            };
+            let icon_path = tree_entry_icon_path(kind, &row.name, is_expanded);
             let icon = tree_icon(
                 icon_path,
                 format!("agent-files-icon-{root_index}-{row_index}"),
@@ -541,32 +531,15 @@ pub(super) fn render_agent_files(
                     Some(tooltip),
                 ),
             };
-            let marker_element = (!marker.is_empty()).then(|| {
-                div()
-                    .flex_none()
-                    .pl(ui::px(2.0))
-                    .text_color(palette.muted)
-                    .child(marker)
-                    .into_any_element()
-            });
-            let unreadable_element = unreadable.map(|text| {
-                div()
-                    .flex_none()
-                    .px_1()
-                    .text_xs()
-                    .text_color(cx.theme().warning)
-                    .child(text)
-                    .into_any_element()
-            });
+            let marker_element = tree_row_marker(marker, palette.muted);
+            let unreadable_element =
+                unreadable.map(|text| tree_row_note(text, cx.theme().warning, None));
             let loading_element = row_loading_text.map(|text| {
-                div()
-                    .flex_none()
-                    .px_1()
-                    .text_xs()
-                    .text_color(cx.theme().muted_foreground)
-                    .debug_selector(move || format!("agent-files-loading-{root_index}-{row_index}"))
-                    .child(text)
-                    .into_any_element()
+                tree_row_note(
+                    text,
+                    cx.theme().muted_foreground,
+                    Some(format!("agent-files-loading-{root_index}-{row_index}")),
+                )
             });
             let row_name = row.name.clone();
             let row_element = tree_row(
@@ -626,7 +599,14 @@ pub(super) fn render_agent_files(
                 && *create_root == root_id
                 && *directory == create_path
             {
-                list = list.child(agent_files_inline_row(input, *folder, row_depth + 1, cx));
+                list = list.child(tree_inline_input_row(
+                    palette,
+                    row_depth + 1,
+                    "agent-files-inline",
+                    "agent-files-menu-input",
+                    *folder,
+                    input,
+                ));
             }
         }
     }
@@ -786,179 +766,11 @@ pub(super) fn render_agent_files(
     panel.into_any_element()
 }
 
-/// 行内新建输入行：与树行同高，按目标目录子项层级缩进。
-fn agent_files_inline_row(
-    input: &gpui::Entity<gpui_component::input::InputState>,
-    folder: bool,
-    depth: usize,
-    cx: &Context<'_, SideView>,
-) -> gpui::AnyElement {
-    let palette = TreeRowPalette::from_theme(cx.theme());
-    let icon_path = if folder {
-        folder_icon_path("", false)
-    } else {
-        file_icon_path("")
-    };
-    tree_inline_create_row(
-        depth,
-        "agent-files-inline",
-        "agent-files-menu-input",
-        icon_path,
-        palette,
-        Input::new(input).into_any_element(),
-    )
-}
-
-/// Agent 文件删除确认面：逐项列出根名、名称、目录与目录回收站提示。
+/// Agent 文件删除确认面：复用 Explorer 共享删除确认面与状态链。
 pub(crate) fn render_agent_files_delete_confirm(
     root: &super::AppRoot,
     window: &mut gpui::Window,
     cx: &mut Context<'_, super::AppRoot>,
 ) -> Option<gpui::AnyElement> {
-    let confirm = root.agent_files_delete_confirm.as_ref()?;
-    let language = cx.global::<crate::app_shell::config::Settings>().language;
-    let danger = cx.theme().danger;
-    let focus = confirm.focus_handle.clone();
-    if !focus.is_focused(window) {
-        window.focus(&focus, cx);
-    }
-    let count = confirm.targets.len().to_string();
-    Some(
-        div()
-            .absolute()
-            .inset_0()
-            .occlude()
-            .track_focus(&focus)
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_key_down(cx.listener(|root, event: &KeyDownEvent, _window, cx| {
-                if event.keystroke.key == "escape" {
-                    root.agent_files_delete_confirm_cancel(cx);
-                }
-            }))
-            .bg(cx.theme().background.opacity(0.7))
-            .debug_selector(|| "agent-files-delete-dialog".to_owned())
-            .child(
-                div()
-                    .absolute()
-                    .top(ui::px(90.0))
-                    .left_0()
-                    .right_0()
-                    .flex()
-                    .justify_center()
-                    .child(
-                        div()
-                            .w(ui::px(520.0))
-                            .p_4()
-                            .flex()
-                            .flex_col()
-                            .gap_2()
-                            .bg(cx.theme().background)
-                            .border_1()
-                            .border_color(cx.theme().border)
-                            .text_color(cx.theme().foreground)
-                            .child(
-                                div()
-                                    .text_sm()
-                                    .child(language.text(Message::SidebarAgentConfirmDeleteTitle)),
-                            )
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(cx.theme().muted_foreground)
-                                    .child(language.text(Message::SidebarAgentConfirmDeleteBody)),
-                            )
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(cx.theme().muted_foreground)
-                                    .child(count),
-                            )
-                            .children(confirm.targets.iter().enumerate().map(|(index, target)| {
-                                let name = target
-                                    .path
-                                    .as_path()
-                                    .file_name()
-                                    .map(|name| name.to_string_lossy().into_owned())
-                                    .unwrap_or_else(|| target.path.as_path().display().to_string());
-                                let dir = target
-                                    .path
-                                    .as_path()
-                                    .parent()
-                                    .map(|dir| dir.display().to_string())
-                                    .unwrap_or_default();
-                                let label = language.format(
-                                    Message::SidebarAgentConfirmDeleteTarget,
-                                    &[("name", &name), ("dir", &dir)],
-                                );
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .gap_1()
-                                    .child(
-                                        div()
-                                            .debug_selector(move || {
-                                                format!("agent-files-menu-delete-target-{index}")
-                                            })
-                                            .text_xs()
-                                            .text_color(cx.theme().muted_foreground)
-                                            .child(format!("{} · {}", target.root_name, label)),
-                                    )
-                                    .when(target.is_dir, |element| {
-                                        element.child(
-                                            div()
-                                                .debug_selector(move || {
-                                                    format!("agent-files-menu-delete-dir-{index}")
-                                                })
-                                                .text_xs()
-                                                .text_color(danger)
-                                                .child(language.text(
-                                                    Message::SidebarAgentConfirmDeleteDirectory,
-                                                )),
-                                        )
-                                    })
-                            }))
-                            .child(
-                                div()
-                                    .flex()
-                                    .justify_end()
-                                    .gap_3()
-                                    .child(
-                                        div()
-                                            .id("agent-files-menu-cancel")
-                                            .debug_selector(|| "agent-files-menu-cancel".to_owned())
-                                            .text_xs()
-                                            .cursor_pointer()
-                                            .text_color(cx.theme().foreground)
-                                            .child(language.text(Message::SidebarAgentCancel))
-                                            .on_mouse_down(
-                                                MouseButton::Left,
-                                                cx.listener(|root, _, _, cx| {
-                                                    root.agent_files_delete_confirm_cancel(cx);
-                                                }),
-                                            ),
-                                    )
-                                    .child(
-                                        div()
-                                            .id("agent-files-menu-confirm")
-                                            .debug_selector(|| {
-                                                "agent-files-menu-confirm".to_owned()
-                                            })
-                                            .text_xs()
-                                            .cursor_pointer()
-                                            .text_color(danger)
-                                            .child(language.text(Message::SidebarAgentConfirm))
-                                            .on_mouse_down(
-                                                MouseButton::Left,
-                                                cx.listener(|root, _, window, cx| {
-                                                    root.agent_files_delete_confirm_decision(
-                                                        window, cx,
-                                                    );
-                                                }),
-                                            ),
-                                    ),
-                            ),
-                    ),
-            )
-            .into_any_element(),
-    )
+    super::explorer::render_agent_files_delete_dialog(root, window, cx)
 }

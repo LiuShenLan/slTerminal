@@ -9,26 +9,6 @@ use super::super::task_service::TaskId;
 use super::*;
 use crate::i18n::Message;
 
-/// 文件操作失败类别到用户文案；不展示底层错误文本。
-fn operation_failure_message(
-    failure: crate::app_shell::file_operation_service::FileOperationFailure,
-) -> Message {
-    use crate::app_shell::file_operation_service::FileOperationFailure;
-    match failure {
-        FileOperationFailure::Unauthorized | FileOperationFailure::PermissionDenied => {
-            Message::ExplorerOpFailedPermission
-        }
-        FileOperationFailure::Changed => Message::ExplorerOpFailedChanged,
-        FileOperationFailure::Journal => Message::ExplorerOpFailedJournal,
-        FileOperationFailure::Unsupported => Message::ExplorerOpFailedUnsupported,
-        FileOperationFailure::RecycleBin => Message::ExplorerOpFailedRecycleBin,
-        FileOperationFailure::Locked => Message::ExplorerOpFailedLocked,
-        FileOperationFailure::DiskFull => Message::ExplorerOpFailedDiskFull,
-        FileOperationFailure::PathMissing => Message::ExplorerOpFailedNotFound,
-        FileOperationFailure::Other => Message::ExplorerOpFailed,
-    }
-}
-
 impl AppRoot {
     /// 任一侧栏文件操作在途：菜单项禁用与重复请求提示共用同一事实。
     pub(in crate::app_shell::app_root) fn file_operations_busy(&self) -> bool {
@@ -61,8 +41,7 @@ impl AppRoot {
         if targets.is_empty() {
             return;
         }
-        if self.file_operations_busy() {
-            super::super::events::notify_file_operation_busy(cx);
+        if !self.ensure_file_operations_idle(cx) {
             return;
         }
         let permanent = self
@@ -77,34 +56,6 @@ impl AppRoot {
             focus_handle: cx.focus_handle(),
         });
         cx.notify();
-    }
-
-    pub(super) fn explorer_delete_confirm_decision(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<'_, Self>,
-    ) {
-        let Some(confirm) = self.explorer_delete_confirm.take() else {
-            return;
-        };
-        self.explorer_pending_permanent_delete = None;
-        self.handle_explorer_intent(
-            ExplorerIntent::DeleteEntries {
-                project_id: confirm.project_id,
-                root: confirm.root,
-                items: confirm.targets,
-                permanent: confirm.permanent,
-            },
-            window,
-            cx,
-        );
-        cx.notify();
-    }
-
-    pub(super) fn explorer_delete_confirm_cancel(&mut self, cx: &mut Context<'_, Self>) {
-        if self.explorer_delete_confirm.take().is_some() {
-            cx.notify();
-        }
     }
 
     /// 实例生命周期或活跃项目根变化后同步 Explorer 根；根未变时零副作用。
@@ -233,7 +184,7 @@ impl AppRoot {
     }
 
     /// 统一回投：刷新受影响目录并显示封闭提示。
-    fn notify_explorer(
+    pub(super) fn notify_explorer(
         &mut self,
         notice: Option<Message>,
         refresh: Vec<CanonicalPath>,
@@ -277,8 +228,7 @@ impl AppRoot {
         directory_entry: bool,
         cx: &mut Context<'_, Self>,
     ) {
-        if self.file_operations_busy() {
-            super::super::events::notify_file_operation_busy(cx);
+        if !self.ensure_file_operations_idle(cx) {
             return;
         }
         let Ok(target) = CanonicalPath::new(directory.as_path().join(&name)) else {
@@ -287,7 +237,11 @@ impl AppRoot {
         };
         let grants = self.explorer_write_grants(project_id);
         if grants.is_empty() {
-            self.notify_explorer(Some(Message::ExplorerOpFailed), Vec::new(), cx);
+            self.notify_explorer(
+                Some(FileTreeDomain::Explorer.op_failed_message()),
+                Vec::new(),
+                cx,
+            );
             return;
         }
         let service = std::sync::Arc::clone(&self.file_operations);
@@ -318,6 +272,7 @@ impl AppRoot {
                 let notice = result.err().map(|error| {
                     operation_failure_message(
                         crate::app_shell::file_operation_service::classify_operation_error(&error),
+                        FileTreeDomain::Explorer,
                     )
                 });
                 root.notify_explorer(notice, refresh, cx);
@@ -337,23 +292,21 @@ impl AppRoot {
         permanent: bool,
         cx: &mut Context<'_, Self>,
     ) {
-        if self.file_operations_busy() {
-            super::super::events::notify_file_operation_busy(cx);
+        if !self.ensure_file_operations_idle(cx) {
             return;
         }
         let grants = self.explorer_write_grants(project_id);
         if grants.is_empty() {
-            self.notify_explorer(Some(Message::ExplorerOpFailed), Vec::new(), cx);
+            self.notify_explorer(
+                Some(FileTreeDomain::Explorer.op_failed_message()),
+                Vec::new(),
+                cx,
+            );
             return;
         }
         let mut refresh = Vec::new();
         for path in &items {
-            if let Some(parent) = path.as_path().parent()
-                && let Ok(parent) = CanonicalPath::new(parent.to_path_buf())
-                && !refresh.contains(&parent)
-            {
-                refresh.push(parent);
-            }
+            push_parent_directory(&mut refresh, path);
         }
         let service = std::sync::Arc::clone(&self.file_operations);
         let items_for_pending = items.clone();
@@ -398,7 +351,7 @@ impl AppRoot {
                 if recycle_unavailable && !permanent {
                     root.explorer_pending_permanent_delete = Some(items_for_pending.clone());
                 }
-                let notice = (failures > 0).then_some(Message::ExplorerOpPartial);
+                let notice = (failures > 0).then_some(FileTreeDomain::Explorer.partial_message());
                 root.notify_explorer(notice, refresh, cx);
             });
         });
@@ -416,12 +369,15 @@ impl AppRoot {
         directory: CanonicalPath,
         cx: &mut Context<'_, Self>,
     ) {
-        if self.file_operations_busy() {
-            super::super::events::notify_file_operation_busy(cx);
+        if !self.ensure_file_operations_idle(cx) {
             return;
         }
         let Some(clipboard) = self.file_clipboard.clone() else {
-            self.notify_explorer(Some(Message::ExplorerClipboardEmpty), Vec::new(), cx);
+            self.notify_explorer(
+                Some(FileTreeDomain::Explorer.clipboard_empty_message()),
+                Vec::new(),
+                cx,
+            );
             return;
         };
         let target = slterm_sidebar::PasteTarget {
@@ -430,168 +386,33 @@ impl AppRoot {
         };
         let plan = clipboard.plan_paste(target);
         if plan.items.is_empty() {
-            self.notify_explorer(Some(Message::ExplorerOpFailed), Vec::new(), cx);
+            self.notify_explorer(
+                Some(FileTreeDomain::Explorer.op_failed_message()),
+                Vec::new(),
+                cx,
+            );
             return;
         }
         let mut source_dirs = Vec::new();
         let mut grants = self.explorer_write_grants(project_id);
         for item in &plan.items {
             grants.extend(self.agent_root_grants_for_path(&item.source.path));
-            if let Some(parent) = item.source.path.as_path().parent()
-                && let Ok(parent) = CanonicalPath::new(parent.to_path_buf())
-                && !source_dirs.contains(&parent)
-            {
-                source_dirs.push(parent);
-            }
+            push_parent_directory(&mut source_dirs, &item.source.path);
         }
-        let mode = plan.mode;
-        let rejections = plan.rejections.len();
-        let Some(service) = self.file_paste_service() else {
-            self.notify_explorer(Some(Message::ExplorerOpFailed), Vec::new(), cx);
-            return;
-        };
-        let generation = crate::app_shell::authorization::current_generation();
-        let prepare_grants = grants.clone();
-        let task = cx.spawn(async move |this, cx| {
-            let prepared = cx
-                .background_executor()
-                .spawn(async move { service.prepare(&plan, &prepare_grants) })
-                .await;
-            let _ = this.update(cx, |root, cx| {
-                root.tasks.complete(TaskId::ExplorerPastePrepare);
-                let pending = ExplorerPastePending {
-                    prepared,
-                    grants,
-                    authorization_generation: generation,
-                    mode,
-                    target_dir: directory,
-                    source_dirs,
-                    rejections,
-                    focus_handle: cx.focus_handle(),
-                    action_focus: crate::app_shell::app_root::modal_actions::ActionFocus::new(3, 0),
-                };
-                if pending.prepared.conflicts().is_empty() {
-                    root.start_explorer_paste_execute(
-                        pending,
-                        crate::app_shell::paste_service::PasteConflictDecision::Skip,
-                        cx,
-                    );
-                } else {
-                    root.explorer_paste = Some(pending);
-                    cx.notify();
-                }
-            });
-        });
-        if let Err(error) = self.tasks.register_new(TaskId::ExplorerPastePrepare, task) {
-            log::warn!("Explorer 粘贴预检任务注册失败: {error:?}");
-        }
-    }
-
-    fn start_explorer_paste_execute(
-        &mut self,
-        pending: ExplorerPastePending,
-        decision: crate::app_shell::paste_service::PasteConflictDecision,
-        cx: &mut Context<'_, Self>,
-    ) {
-        if self.file_operations_busy() {
-            super::super::events::notify_file_operation_busy(cx);
-            return;
-        }
-        let Some(service) = self.file_paste_service() else {
-            self.notify_explorer(Some(Message::ExplorerOpFailed), Vec::new(), cx);
-            return;
-        };
-        let current_generation = crate::app_shell::authorization::current_generation();
-        if current_generation != pending.authorization_generation {
-            self.notify_explorer(Some(Message::ExplorerOpFailedPermission), Vec::new(), cx);
-            return;
-        }
-        let ExplorerPastePending {
-            prepared,
+        self.start_paste_prepare(
+            FileTreeDomain::Explorer,
+            plan,
             grants,
-            mode,
-            target_dir,
             source_dirs,
-            rejections,
-            ..
-        } = pending;
-        let mut refresh = source_dirs;
-        if !refresh.contains(&target_dir) {
-            refresh.push(target_dir);
-        }
-        let task = cx.spawn(async move |this, cx| {
-            let report = cx
-                .background_executor()
-                .spawn(async move { service.execute(prepared, decision, &grants) })
-                .await;
-            let _ = this.update(cx, |root, cx| {
-                root.tasks.complete(TaskId::ExplorerPasteExecute);
-                if report.cancelled {
-                    return;
-                }
-                let mut failures = rejections;
-                let mut remaining = Vec::new();
-                for item in &report.items {
-                    match &item.outcome {
-                        crate::app_shell::paste_service::PasteItemOutcome::Failed(_)
-                        | crate::app_shell::paste_service::PasteItemOutcome::NeedsAttention => {
-                            failures += 1;
-                        }
-                        _ => {}
-                    }
-                    if !matches!(
-                        item.outcome,
-                        crate::app_shell::paste_service::PasteItemOutcome::Moved
-                    ) {
-                        remaining.push(item.item.source.clone());
-                    }
-                }
-                remaining.extend(
-                    report
-                        .rejections
-                        .iter()
-                        .map(|rejection| rejection.source.clone()),
-                );
-                if mode == slterm_sidebar::FileClipboardMode::Cut {
-                    root.file_clipboard = if remaining.is_empty() {
-                        None
-                    } else {
-                        Some(slterm_sidebar::FileClipboard::new(
-                            slterm_sidebar::FileClipboardMode::Cut,
-                            remaining,
-                        ))
-                    };
-                }
-                let notice = (failures > 0).then_some(Message::ExplorerOpPartial);
-                root.notify_explorer(notice, refresh, cx);
-            });
-        });
-        if let Err(error) = self.tasks.register_new(TaskId::ExplorerPasteExecute, task) {
-            log::warn!("Explorer 粘贴执行任务注册失败: {error:?}");
-        }
+            directory,
+            cx,
+        );
     }
 
-    pub(super) fn explorer_paste_decide(
+    /// 状态刷新统一入口：可选项目过滤、失效短 TTL 缓存后经同一读取链刷新。
+    fn refresh_explorer_status_target(
         &mut self,
-        decision: crate::app_shell::paste_service::PasteConflictDecision,
-        cx: &mut Context<'_, Self>,
-    ) {
-        let Some(pending) = self.explorer_paste.take() else {
-            return;
-        };
-        self.start_explorer_paste_execute(pending, decision, cx);
-        cx.notify();
-    }
-
-    pub(super) fn explorer_paste_cancel(&mut self, cx: &mut Context<'_, Self>) {
-        self.explorer_paste = None;
-        cx.notify();
-    }
-
-    /// watcher 与文件操作后的同一状态刷新入口；隐藏视图也保持投影正确。
-    pub(in crate::app_shell::app_root) fn refresh_explorer_status_for_project(
-        &mut self,
-        project_id: ProjectId,
+        project_filter: Option<ProjectId>,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
@@ -603,12 +424,24 @@ impl AppRoot {
         let Some((project, root, generation)) = target else {
             return;
         };
-        if project != project_id || self.snapshot.registry().project(project).is_none() {
+        if project_filter.is_some_and(|expected| expected != project)
+            || self.snapshot.registry().project(project).is_none()
+        {
             return;
         }
-        // watcher 事件来自磁盘外部变化，短 TTL 缓存必须失效后才能看到新状态。
+        // 外部 watcher 或文件操作已改变工作树；短 TTL 缓存必须失效后才能看到新状态。
         self.git.invalidate();
         self.start_explorer_status(project, root, generation, window, cx);
+    }
+
+    /// watcher 与文件操作后的同一状态刷新入口；隐藏视图也保持投影正确。
+    pub(in crate::app_shell::app_root) fn refresh_explorer_status_for_project(
+        &mut self,
+        project_id: ProjectId,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        self.refresh_explorer_status_target(Some(project_id), window, cx);
     }
 
     /// 1 Hz 节拍：合并文件操作后的状态刷新，避免每次回投单独起任务。
@@ -625,20 +458,7 @@ impl AppRoot {
         if !stale {
             return;
         }
-        let target = self
-            .side_views
-            .instance(slterm_workspace::SideViewId::Explorer)
-            .cloned()
-            .and_then(|view| view.read(cx).explorer_status_target());
-        let Some((project, root, generation)) = target else {
-            return;
-        };
-        if self.snapshot.registry().project(project).is_none() {
-            return;
-        }
-        // 文件操作已改变工作树；短 TTL 缓存必须失效后才能看到新状态。
-        self.git.invalidate();
-        self.start_explorer_status(project, root, generation, window, cx);
+        self.refresh_explorer_status_target(None, window, cx);
     }
 
     /// 状态读取先发现父仓库根，再以 ProjectRoot 与只读 RepoRoot 并集授权。
@@ -777,8 +597,7 @@ impl AppRoot {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        if self.file_operations_busy() {
-            super::super::events::notify_file_operation_busy(cx);
+        if !self.ensure_file_operations_idle(cx) {
             return;
         }
         let service = std::sync::Arc::clone(&self.file_operations);
@@ -836,6 +655,7 @@ impl AppRoot {
         let notice = result.err().map(|error| {
             operation_failure_message(
                 crate::app_shell::file_operation_service::classify_operation_error(&error),
+                FileTreeDomain::Explorer,
             )
         });
         self.notify_explorer(notice, vec![parent], cx);
@@ -851,8 +671,7 @@ impl AppRoot {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        if self.file_operations_busy() {
-            super::super::events::notify_file_operation_busy(cx);
+        if !self.ensure_file_operations_idle(cx) {
             return;
         }
         let resolver = std::sync::Arc::clone(&self.path_resolver);

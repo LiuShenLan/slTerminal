@@ -6,8 +6,8 @@
 use std::collections::BTreeSet;
 
 use gpui::{
-    AppContext as _, Context, FocusHandle, InteractiveElement as _, KeyDownEvent, Styled as _,
-    Task, WeakEntity, Window, div,
+    Context, FocusHandle, InteractiveElement as _, KeyDownEvent, Styled as _, Task, WeakEntity,
+    Window, div,
 };
 use slterm_document::DocumentId;
 use slterm_path::CanonicalPath;
@@ -16,6 +16,7 @@ use slterm_workspace::{ProjectId, ProjectRegistryError};
 
 use super::AppRoot;
 use super::commands::AppRootError;
+use super::file_tree_row::{scroll_tree_row_index_into_view, tree_move_target, tree_row_height_px};
 use super::focus_manager::FocusRegistration;
 use super::side_view::SideView;
 use super::task_service::TaskId;
@@ -514,17 +515,10 @@ impl SideView {
         if runtime.filter_input.is_some() {
             return;
         }
-        let input = cx.new(|cx| gpui_component::input::InputState::new(window, cx));
-        let change = cx.subscribe_in(
-            &input,
-            window,
-            |view, input, event: &gpui_component::input::InputEvent, _, cx| {
-                if matches!(event, gpui_component::input::InputEvent::Change) {
-                    let text = input.read(cx).value().to_string();
-                    view.commit_set_filter(&text, cx);
-                }
-            },
-        );
+        let (input, change) =
+            super::explorer::create_side_view_filter_input(window, cx, None, |view, text, cx| {
+                view.commit_set_filter(text, cx)
+            });
         if let Some(runtime) = &mut self.commit {
             runtime.filter_input = Some(input);
             runtime._filter_change = Some(change);
@@ -737,40 +731,12 @@ impl SideView {
             .into_iter()
             .map(|row| row.path.clone())
             .collect::<Vec<_>>();
-        if paths.is_empty() {
+        let selected = runtime.selected.clone();
+        let Some(index) = tree_move_target(&paths, selected.as_ref(), delta) else {
             return;
-        }
-        let current = runtime
-            .selected
-            .as_ref()
-            .and_then(|selected| paths.iter().position(|path| path == selected));
-        let index = match current {
-            Some(current) => (current as isize)
-                .saturating_add(delta)
-                .clamp(0, paths.len() as isize - 1) as usize,
-            None if delta >= 0 => 0,
-            None => paths.len() - 1,
         };
         runtime.selected = Some(paths[index].clone());
-        let row_height = crate::app_shell::ui_scale::px(22.0).as_f32();
-        let viewport = f32::from(runtime.scroll_handle.bounds().size.height);
-        if viewport > 0.0 {
-            let offset = -f32::from(runtime.scroll_handle.offset().y);
-            let top = index as f32 * row_height;
-            let bottom = top + row_height;
-            let target = if top < offset {
-                top
-            } else if bottom > offset + viewport {
-                bottom - viewport
-            } else {
-                offset
-            };
-            if (target - offset).abs() > f32::EPSILON {
-                runtime
-                    .scroll_handle
-                    .set_offset(gpui::point(gpui::px(0.0), gpui::px(-target)));
-            }
-        }
+        scroll_tree_row_index_into_view(&runtime.scroll_handle, index);
         cx.notify();
     }
 
@@ -779,7 +745,7 @@ impl SideView {
         let Some(runtime) = &self.commit else {
             return;
         };
-        let row_height = crate::app_shell::ui_scale::px(22.0).as_f32();
+        let row_height = tree_row_height_px();
         let viewport = f32::from(runtime.scroll_handle.bounds().size.height);
         let page = (viewport / row_height).floor().max(1.0) as isize;
         self.commit_move_selection(if down { page } else { -page }, cx);
@@ -957,16 +923,8 @@ impl SideView {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        let Some(root) = self.root_handle.clone() else {
-            return;
-        };
-        let window_handle = window.window_handle();
-        cx.defer(move |cx| {
-            let _ = window_handle.update(cx, |_, window, cx| {
-                let _ = root.update(cx, |root, cx| {
-                    root.handle_commit_intent(intent, window, cx);
-                });
-            });
+        self.defer_root_action(window, cx, move |root, window, cx| {
+            root.handle_commit_intent(intent, window, cx);
         });
     }
 }

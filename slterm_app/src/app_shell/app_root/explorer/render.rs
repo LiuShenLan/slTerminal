@@ -1,17 +1,18 @@
 // Explorer 侧栏、右键菜单与粘贴冲突决定面的 GPUI 渲染。
 
 use crate::app_shell::ui_scale as ui;
-use gpui::prelude::FluentBuilder as _;
 use gpui::{AnyElement, Context, IntoElement as _, MouseButton, ParentElement as _, Window};
 use gpui_component::ActiveTheme as _;
 
 use super::super::file_tree_row::{
-    TreeRowPalette, label_area, tree_chevron, tree_icon, tree_inline_create_row, tree_label,
-    tree_row,
+    TreeRowPalette, git_status_tone_char, label_area, tree_chevron, tree_entry_icon_path,
+    tree_entry_marker, tree_icon, tree_inline_input_row, tree_label, tree_row, tree_row_marker,
+    tree_row_note, tree_row_tooltip,
 };
+use super::super::modal_actions::ActionKey;
 use super::super::side_view::SideView;
 use super::*;
-use crate::app_shell::file_icons::{file_icon_path, folder_icon_path};
+use crate::app_shell::paste_service::PasteConflictDecision;
 use crate::app_shell::theme::SidebarColors as _;
 use crate::i18n::Message;
 
@@ -226,11 +227,13 @@ pub(crate) fn render_explorer(
     if create_index == Some(0)
         && let Some(input) = inline_input.as_ref()
     {
-        list = list.child(explorer_inline_row(
-            input,
-            create_is_folder,
+        list = list.child(tree_inline_input_row(
+            TreeRowPalette::from_theme(cx.theme()),
             create_depth,
-            cx,
+            "explorer-inline-create",
+            "explorer-inline-create",
+            create_is_folder,
+            input,
         ));
     }
     let palette = TreeRowPalette::from_theme(cx.theme());
@@ -241,15 +244,7 @@ pub(crate) fn render_explorer(
         let open = expanded.contains(&row.path);
         let relative = relative_text(&root, &row.path).unwrap_or_default();
         let cyclic = row.directory_status == Some(DirectoryStatus::Cycle);
-        let marker = if cyclic {
-            "↻"
-        } else {
-            match row.kind {
-                FileTreeEntryKind::LinkDirectory | FileTreeEntryKind::LinkFile => "↗",
-                FileTreeEntryKind::BrokenLink => "⊘",
-                FileTreeEntryKind::Directory | FileTreeEntryKind::File => "",
-            }
-        };
+        let marker = tree_entry_marker(row.kind, cyclic);
         let ignored = path_is_ignored(&status, &row.path);
         let status_char = status
             .get(&row.path)
@@ -261,15 +256,8 @@ pub(crate) fn render_explorer(
             && super::super::file_tree_actions::row_is_multi(&multi_selection, &row.path);
         let path = row.path.clone();
         let menu_path = path.clone();
-        let tooltip_path = path.as_path().to_string_lossy().replace('\\', "/");
         let editing_input = editing.then(|| inline_input.clone()).flatten();
-        let icon_path = if row.kind == FileTreeEntryKind::BrokenLink {
-            file_icon_path("")
-        } else if is_directory {
-            folder_icon_path(&row.name, open)
-        } else {
-            file_icon_path(&row.name)
-        };
+        let icon_path = tree_entry_icon_path(row.kind, &row.name, open);
         let chevron = tree_chevron(
             is_directory,
             open,
@@ -283,14 +271,12 @@ pub(crate) fn render_explorer(
                 .child(gpui_component::input::Input::new(&input))
                 .into_any_element(),
             None => {
-                let mut tooltip = tooltip_path.clone();
-                if let Some(target) = &row.link_target {
-                    tooltip.push_str(&format!("  →  {target}"));
-                }
-                if cyclic {
-                    tooltip.push_str("  ·  ");
-                    tooltip.push_str(language.text(Message::SidebarExplorerLinkCycle));
-                }
+                let tooltip = tree_row_tooltip(
+                    &path,
+                    row.link_target.as_deref(),
+                    cyclic,
+                    language.text(Message::SidebarExplorerLinkCycle),
+                );
                 tree_label(
                     format!("explorer-label-{relative}"),
                     row.name.clone(),
@@ -298,67 +284,38 @@ pub(crate) fn render_explorer(
                 )
             }
         };
-        let marker_element = (!marker.is_empty()).then(|| {
-            div()
-                .flex_none()
-                .pl(ui::px(2.0))
-                .text_color(palette.muted)
-                .child(marker)
-                .into_any_element()
-        });
+        let marker_element = tree_row_marker(marker, palette.muted);
         let unreadable_element = (row.kind.is_directory() && row.unreadable > 0).then(|| {
             let text = language.format(
                 Message::SidebarExplorerUnreadable,
                 &[("count", &row.unreadable.to_string())],
             );
-            let unreadable_relative = relative.clone();
-            div()
-                .flex_none()
-                .px_1()
-                .text_xs()
-                .text_color(cx.theme().warning)
-                .debug_selector(move || format!("explorer-unreadable-{unreadable_relative}"))
-                .child(text)
-                .into_any_element()
+            tree_row_note(
+                text,
+                cx.theme().warning,
+                Some(format!("explorer-unreadable-{relative}")),
+            )
         });
         let loading_element = (row.kind.is_directory()
             && row.directory_status.is_none()
             && runtime.tree.directory_status(&row.path) == DirectoryStatus::Loading)
             .then(|| {
-                let loading_relative = relative.clone();
-                div()
-                    .flex_none()
-                    .px_1()
-                    .text_xs()
-                    .text_color(cx.theme().muted_foreground)
-                    .debug_selector(move || format!("explorer-loading-{loading_relative}"))
-                    .child(language.text(Message::SidebarLoading))
-                    .into_any_element()
+                tree_row_note(
+                    language.text(Message::SidebarLoading).to_owned(),
+                    cx.theme().muted_foreground,
+                    Some(format!("explorer-loading-{relative}")),
+                )
             });
         let status_element = status_char.map(|label| {
-            let (color, message) = match label {
-                'U' => (
-                    cx.theme().danger,
-                    Some(Message::SidebarExplorerStatusUntracked),
-                ),
-                'D' => (
-                    cx.theme().danger,
-                    Some(Message::SidebarExplorerStatusDeleted),
-                ),
-                'A' => (
-                    cx.theme().success,
-                    Some(Message::SidebarExplorerStatusAdded),
-                ),
-                'M' => (
-                    cx.theme().warning,
-                    Some(Message::SidebarExplorerStatusModified),
-                ),
-                'R' => (
-                    cx.theme().warning,
-                    Some(Message::SidebarExplorerStatusRenamed),
-                ),
-                _ => (cx.theme().muted_foreground, None),
+            let message = match label {
+                'U' => Some(Message::SidebarExplorerStatusUntracked),
+                'D' => Some(Message::SidebarExplorerStatusDeleted),
+                'A' => Some(Message::SidebarExplorerStatusAdded),
+                'M' => Some(Message::SidebarExplorerStatusModified),
+                'R' => Some(Message::SidebarExplorerStatusRenamed),
+                _ => None,
             };
+            let color = git_status_tone_char(label, false).color(cx.theme());
             let status_text = message.map(|message| language.text(message).to_owned());
             let mut badge = div()
                 .id(("explorer-status", index))
@@ -433,11 +390,13 @@ pub(crate) fn render_explorer(
         if create_index == Some(index + 1)
             && let Some(input) = inline_input.as_ref()
         {
-            list = list.child(explorer_inline_row(
-                input,
-                create_is_folder,
+            list = list.child(tree_inline_input_row(
+                palette,
                 create_depth,
-                cx,
+                "explorer-inline-create",
+                "explorer-inline-create",
+                create_is_folder,
+                input,
             ));
         }
     }
@@ -617,27 +576,450 @@ pub(crate) fn no_ready_root_element(
         .into_any_element()
 }
 
-/// 新建输入行：与树行同高，按目标目录子项层级缩进。
-fn explorer_inline_row(
-    input: &gpui::Entity<gpui_component::input::InputState>,
-    folder: bool,
-    depth: usize,
-    cx: &Context<'_, SideView>,
+/// 树模态对话框统一外框：遮罩、聚焦、Escape 处理与顶部居中面板。
+fn tree_modal_frame(
+    debug_selector: &'static str,
+    focus: &gpui::FocusHandle,
+    window: &mut Window,
+    cx: &mut Context<'_, AppRoot>,
+    stop_mouse: bool,
+    on_key_down: impl Fn(&gpui::KeyDownEvent, &mut Window, &mut gpui::App) + 'static,
+    panel: gpui::Div,
 ) -> AnyElement {
-    let palette = TreeRowPalette::from_theme(cx.theme());
-    let icon_path = if folder {
-        folder_icon_path("", false)
-    } else {
-        file_icon_path("")
+    if !focus.is_focused(window) {
+        window.focus(focus, cx);
+    }
+    let mut overlay = div()
+        .absolute()
+        .inset_0()
+        .occlude()
+        .track_focus(focus)
+        .on_key_down(on_key_down);
+    if stop_mouse {
+        overlay = overlay.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
+    }
+    overlay
+        .bg(cx.theme().background.opacity(0.7))
+        .debug_selector(move || debug_selector.to_owned())
+        .child(
+            div()
+                .absolute()
+                .top(ui::px(90.0))
+                .left_0()
+                .right_0()
+                .flex()
+                .justify_center()
+                .child(panel),
+        )
+        .into_any_element()
+}
+
+/// 树决定面共享面板外框：宽度、内边距、间距与主题语义色单点。
+fn tree_dialog_panel(cx: &Context<'_, AppRoot>) -> gpui::Div {
+    div()
+        .w(ui::px(520.0))
+        .p_4()
+        .flex()
+        .flex_col()
+        .gap_2()
+        .bg(cx.theme().background)
+        .border_1()
+        .border_color(cx.theme().border)
+        .text_color(cx.theme().foreground)
+}
+
+/// 树决定面按钮：id、调试锚点、焦点配色与点击挂接统一构造。
+struct TreeDialogButton {
+    debug_id: &'static str,
+    label: &'static str,
+    color: gpui::Hsla,
+    highlight: gpui::Hsla,
+    focus_bg: Option<gpui::Hsla>,
+    focused: bool,
+    pad_x: bool,
+}
+
+impl TreeDialogButton {
+    fn new(debug_id: &'static str, label: &'static str, color: gpui::Hsla) -> Self {
+        Self {
+            debug_id,
+            label,
+            color,
+            highlight: color,
+            focus_bg: None,
+            focused: false,
+            pad_x: false,
+        }
+    }
+
+    fn highlight(mut self, color: gpui::Hsla) -> Self {
+        self.highlight = color;
+        self
+    }
+
+    fn focus_bg(mut self, color: gpui::Hsla) -> Self {
+        self.focus_bg = Some(color);
+        self
+    }
+
+    fn focused(mut self, focused: bool) -> Self {
+        self.focused = focused;
+        self
+    }
+
+    fn padded(mut self) -> Self {
+        self.pad_x = true;
+        self
+    }
+
+    fn render(
+        self,
+        on_click: impl Fn(&gpui::MouseDownEvent, &mut gpui::Window, &mut gpui::App) + 'static,
+    ) -> AnyElement {
+        let Self {
+            debug_id,
+            label,
+            color,
+            highlight,
+            focus_bg,
+            focused,
+            pad_x,
+        } = self;
+        let mut button = div()
+            .id(debug_id)
+            .debug_selector(move || debug_id.to_owned())
+            .text_xs()
+            .cursor_pointer()
+            .text_color(if focused { highlight } else { color });
+        if pad_x {
+            button = button.px_1();
+        }
+        if focused && let Some(focus_bg) = focus_bg {
+            button = button.bg(focus_bg);
+        }
+        button
+            .on_mouse_down(MouseButton::Left, on_click)
+            .child(label)
+            .into_any_element()
+    }
+}
+
+/// 粘贴冲突逐项目标标签：真实文件名与所在目录，只用于确认面。
+fn paste_conflict_labels(pending: &PastePending, language: crate::i18n::UiLanguage) -> Vec<String> {
+    pending
+        .prepared
+        .conflicts()
+        .into_iter()
+        .map(|target| {
+            let name = target
+                .as_path()
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_else(|| target.as_path().display().to_string());
+            let dir = target
+                .as_path()
+                .parent()
+                .map(|dir| dir.display().to_string())
+                .unwrap_or_default();
+            language.format(
+                Message::SidebarAgentPasteConflictItem,
+                &[("name", &name), ("dir", &dir)],
+            )
+        })
+        .collect()
+}
+
+/// 粘贴冲突决定面：Explorer 与 Agent Files 共用同一布局与键盘/指针动作链。
+pub(super) fn render_paste_dialog(
+    root: &AppRoot,
+    window: &mut Window,
+    cx: &mut Context<'_, AppRoot>,
+    domain: FileTreeDomain,
+) -> Option<AnyElement> {
+    let pending = root.paste_pending(domain)?;
+    let language = cx.global::<crate::app_shell::config::Settings>().language;
+    let conflicts = pending.prepared.conflicts().len().to_string();
+    let focus = pending.focus_handle.clone();
+    let action_index = pending.action_focus.index();
+    let (title, body, cancel_label, skip_label, replace_label, debug_id) = match domain {
+        FileTreeDomain::Explorer => (
+            Message::ExplorerPasteConflictTitle,
+            Message::ExplorerPasteConflictBody,
+            Message::ExplorerPasteCancel,
+            Message::ExplorerPasteSkip,
+            Message::ExplorerPasteReplace,
+            "explorer-paste-dialog",
+        ),
+        FileTreeDomain::AgentFiles => (
+            Message::SidebarAgentPasteConflictTitle,
+            Message::SidebarAgentPasteConflictBody,
+            Message::SidebarAgentPasteCancel,
+            Message::SidebarAgentPasteSkip,
+            Message::SidebarAgentPasteReplace,
+            "agent-files-paste-dialog",
+        ),
     };
-    tree_inline_create_row(
-        depth,
-        "explorer-inline-create",
-        "explorer-inline-create",
-        icon_path,
-        palette,
-        gpui_component::input::Input::new(input).into_any_element(),
-    )
+    let labels =
+        (domain == FileTreeDomain::AgentFiles).then(|| paste_conflict_labels(pending, language));
+    let muted = cx.theme().muted_foreground;
+    let foreground = cx.theme().foreground;
+    let accent = cx.theme().accent;
+    let danger = cx.theme().danger;
+    let focus_bg = match domain {
+        FileTreeDomain::Explorer => cx.theme().sidebar_focus_fill(),
+        FileTreeDomain::AgentFiles => accent.opacity(0.15),
+    };
+    let mut panel = tree_dialog_panel(cx)
+        .child(div().text_sm().child(language.text(title)))
+        .child(div().text_xs().text_color(muted).child(language.text(body)))
+        .child(div().text_xs().text_color(muted).child(conflicts));
+    if let Some(labels) = labels {
+        panel = panel.child(
+            div()
+                .id("agent-files-paste-conflict-list")
+                .flex()
+                .flex_col()
+                .gap_1()
+                .max_h(ui::px(220.0))
+                .overflow_y_scroll()
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(muted)
+                        .child(language.text(Message::SidebarAgentPasteConflictTargets)),
+                )
+                .children(labels.into_iter().enumerate().map(|(index, label)| {
+                    div()
+                        .debug_selector(move || format!("agent-files-paste-conflict-{index}"))
+                        .text_xs()
+                        .text_color(foreground)
+                        .child(label)
+                })),
+        );
+    }
+    let (cancel_id, skip_id, replace_id) = match domain {
+        FileTreeDomain::Explorer => (
+            "explorer-paste-cancel",
+            "explorer-paste-skip",
+            "explorer-paste-replace",
+        ),
+        FileTreeDomain::AgentFiles => (
+            "agent-files-paste-cancel",
+            "agent-files-paste-skip",
+            "agent-files-paste-replace",
+        ),
+    };
+    let cancel = TreeDialogButton::new(cancel_id, language.text(cancel_label), foreground)
+        .highlight(accent)
+        .focus_bg(focus_bg)
+        .focused(action_index == 0)
+        .padded()
+        .render(cx.listener(move |root, _, _, cx| {
+            root.file_tree_paste_cancel(domain, cx);
+        }));
+    let skip = TreeDialogButton::new(skip_id, language.text(skip_label), accent)
+        .highlight(accent)
+        .focus_bg(focus_bg)
+        .focused(action_index == 1)
+        .padded()
+        .render(cx.listener(move |root, _, _, cx| {
+            root.file_tree_paste_decide(domain, PasteConflictDecision::Skip, cx);
+        }));
+    let replace = TreeDialogButton::new(replace_id, language.text(replace_label), danger)
+        .highlight(accent)
+        .focus_bg(focus_bg)
+        .focused(action_index == 2)
+        .padded()
+        .render(cx.listener(move |root, _, _, cx| {
+            root.file_tree_paste_decide(domain, PasteConflictDecision::Replace, cx);
+        }));
+    panel = panel.child(
+        div()
+            .flex()
+            .justify_end()
+            .gap_3()
+            .child(cancel)
+            .child(skip)
+            .child(replace),
+    );
+    let on_key = cx.listener(move |root, event: &gpui::KeyDownEvent, _window, cx| {
+        if event.keystroke.key == "escape" {
+            root.file_tree_paste_cancel(domain, cx);
+            return;
+        }
+        let key = root
+            .paste_pending_mut(domain)
+            .map(|pending| pending.action_focus.handle_key(event));
+        match key {
+            Some(ActionKey::Moved) => {
+                cx.stop_propagation();
+                cx.notify();
+            }
+            Some(ActionKey::Activate(0)) => root.file_tree_paste_cancel(domain, cx),
+            Some(ActionKey::Activate(1)) => {
+                root.file_tree_paste_decide(domain, PasteConflictDecision::Skip, cx);
+            }
+            Some(ActionKey::Activate(2)) => {
+                root.file_tree_paste_decide(domain, PasteConflictDecision::Replace, cx);
+            }
+            _ => {}
+        }
+    });
+    Some(tree_modal_frame(
+        debug_id, &focus, window, cx, false, on_key, panel,
+    ))
+}
+
+/// 删除确认面：Explorer 与 Agent Files 共用模态外框、面板与 Escape 取消语义。
+pub(super) fn render_delete_dialog(
+    root: &AppRoot,
+    window: &mut Window,
+    cx: &mut Context<'_, AppRoot>,
+    domain: FileTreeDomain,
+) -> Option<AnyElement> {
+    let language = cx.global::<crate::app_shell::config::Settings>().language;
+    let muted = cx.theme().muted_foreground;
+    let foreground = cx.theme().foreground;
+    let accent = cx.theme().accent;
+    let danger = cx.theme().danger;
+    let (debug_id, focus, panel) = match domain {
+        FileTreeDomain::Explorer => {
+            let confirm = root.explorer_delete_confirm.as_ref()?;
+            let focus = confirm.focus_handle.clone();
+            let body_color = if confirm.permanent { danger } else { muted };
+            let focus_bg = cx.theme().sidebar_focus_fill();
+            let cancel = TreeDialogButton::new(
+                "explorer-delete-cancel",
+                language.text(Message::ExplorerMenuCancel),
+                foreground,
+            )
+            .highlight(accent)
+            .focus_bg(focus_bg)
+            .padded()
+            .render(cx.listener(move |root, _, _, cx| {
+                root.file_tree_delete_cancel(domain, cx);
+            }));
+            let confirm_button = TreeDialogButton::new(
+                "explorer-delete-confirm",
+                language.text(Message::ExplorerConfirm),
+                danger,
+            )
+            .highlight(danger)
+            .focus_bg(focus_bg)
+            .focused(true)
+            .padded()
+            .render(cx.listener(move |root, _, window, cx| {
+                root.file_tree_delete_decide(domain, window, cx);
+            }));
+            let panel = tree_dialog_panel(cx)
+                .child(
+                    div()
+                        .text_sm()
+                        .child(language.text(Message::ExplorerConfirmDeleteTitle)),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(body_color)
+                        .child(language.text(Message::ExplorerConfirmDeleteBody)),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .justify_end()
+                        .gap_3()
+                        .child(cancel)
+                        .child(confirm_button),
+                );
+            ("explorer-delete-dialog", focus, panel)
+        }
+        FileTreeDomain::AgentFiles => {
+            let confirm = root.agent_files_delete_confirm.as_ref()?;
+            let focus = confirm.focus_handle.clone();
+            let count = confirm.targets.len().to_string();
+            let mut panel = tree_dialog_panel(cx)
+                .child(
+                    div()
+                        .text_sm()
+                        .child(language.text(Message::SidebarAgentConfirmDeleteTitle)),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(muted)
+                        .child(language.text(Message::SidebarAgentConfirmDeleteBody)),
+                )
+                .child(div().text_xs().text_color(muted).child(count));
+            for (index, target) in confirm.targets.iter().enumerate() {
+                let name = target
+                    .path
+                    .as_path()
+                    .file_name()
+                    .map(|name| name.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| target.path.as_path().display().to_string());
+                let dir = target
+                    .path
+                    .as_path()
+                    .parent()
+                    .map(|dir| dir.display().to_string())
+                    .unwrap_or_default();
+                let label = language.format(
+                    Message::SidebarAgentConfirmDeleteTarget,
+                    &[("name", &name), ("dir", &dir)],
+                );
+                let mut entry = div().flex().flex_col().gap_1().child(
+                    div()
+                        .debug_selector(move || format!("agent-files-menu-delete-target-{index}"))
+                        .text_xs()
+                        .text_color(muted)
+                        .child(format!("{} · {}", target.root_name, label)),
+                );
+                if target.is_dir {
+                    entry = entry.child(
+                        div()
+                            .debug_selector(move || format!("agent-files-menu-delete-dir-{index}"))
+                            .text_xs()
+                            .text_color(danger)
+                            .child(language.text(Message::SidebarAgentConfirmDeleteDirectory)),
+                    );
+                }
+                panel = panel.child(entry);
+            }
+            let cancel = TreeDialogButton::new(
+                "agent-files-menu-cancel",
+                language.text(Message::SidebarAgentCancel),
+                foreground,
+            )
+            .render(cx.listener(move |root, _, _, cx| {
+                root.file_tree_delete_cancel(domain, cx);
+            }));
+            let confirm_button = TreeDialogButton::new(
+                "agent-files-menu-confirm",
+                language.text(Message::SidebarAgentConfirm),
+                danger,
+            )
+            .render(cx.listener(move |root, _, window, cx| {
+                root.file_tree_delete_decide(domain, window, cx);
+            }));
+            panel = panel.child(
+                div()
+                    .flex()
+                    .justify_end()
+                    .gap_3()
+                    .child(cancel)
+                    .child(confirm_button),
+            );
+            ("agent-files-delete-dialog", focus, panel)
+        }
+    };
+    let on_key = cx.listener(move |root, event: &gpui::KeyDownEvent, _window, cx| {
+        if event.keystroke.key == "escape" {
+            root.file_tree_delete_cancel(domain, cx);
+        }
+    });
+    Some(tree_modal_frame(
+        debug_id, &focus, window, cx, true, on_key, panel,
+    ))
 }
 
 /// Explorer 删除确认面：目标集合、永久标记与焦点都来自 AppRoot 唯一状态。
@@ -646,95 +1028,7 @@ pub(crate) fn render_explorer_delete_confirm(
     window: &mut Window,
     cx: &mut Context<'_, AppRoot>,
 ) -> Option<AnyElement> {
-    let confirm = root.explorer_delete_confirm.as_ref()?;
-    let language = cx.global::<crate::app_shell::config::Settings>().language;
-    let danger = cx.theme().danger;
-    let focus = confirm.focus_handle.clone();
-    if !focus.is_focused(window) {
-        window.focus(&focus, cx);
-    }
-    Some(
-        div()
-            .absolute()
-            .inset_0()
-            .occlude()
-            .track_focus(&focus)
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_key_down(
-                cx.listener(|root, event: &gpui::KeyDownEvent, _window, cx| {
-                    if event.keystroke.key == "escape" {
-                        root.explorer_delete_confirm_cancel(cx);
-                    }
-                }),
-            )
-            .bg(cx.theme().background.opacity(0.7))
-            .debug_selector(|| "explorer-delete-dialog".to_owned())
-            .child(
-                div()
-                    .absolute()
-                    .top(ui::px(90.0))
-                    .left_0()
-                    .right_0()
-                    .flex()
-                    .justify_center()
-                    .child(
-                        div()
-                            .w(ui::px(520.0))
-                            .p_4()
-                            .flex()
-                            .flex_col()
-                            .gap_2()
-                            .bg(cx.theme().background)
-                            .border_1()
-                            .border_color(cx.theme().border)
-                            .text_color(cx.theme().foreground)
-                            .child(
-                                div()
-                                    .text_sm()
-                                    .child(language.text(Message::ExplorerConfirmDeleteTitle)),
-                            )
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(if confirm.permanent {
-                                        danger
-                                    } else {
-                                        cx.theme().muted_foreground
-                                    })
-                                    .child(language.text(Message::ExplorerConfirmDeleteBody)),
-                            )
-                            .child(
-                                div()
-                                    .flex()
-                                    .justify_end()
-                                    .gap_3()
-                                    .child(dialog_button(
-                                        "explorer-delete-cancel",
-                                        language.text(Message::ExplorerMenuCancel),
-                                        cx.theme().foreground,
-                                        cx.theme().accent,
-                                        cx.theme().sidebar_focus_fill(),
-                                        false,
-                                        cx.listener(|root, _, _, cx| {
-                                            root.explorer_delete_confirm_cancel(cx);
-                                        }),
-                                    ))
-                                    .child(dialog_button(
-                                        "explorer-delete-confirm",
-                                        language.text(Message::ExplorerConfirm),
-                                        danger,
-                                        danger,
-                                        cx.theme().sidebar_focus_fill(),
-                                        true,
-                                        cx.listener(|root, _, window, cx| {
-                                            root.explorer_delete_confirm_decision(window, cx);
-                                        }),
-                                    )),
-                            ),
-                    ),
-            )
-            .into_any_element(),
-    )
+    render_delete_dialog(root, window, cx, FileTreeDomain::Explorer)
 }
 
 /// Explorer 粘贴冲突决定面；只有存在冲突预检结果时出现。
@@ -743,159 +1037,7 @@ pub(crate) fn render_explorer_paste_dialog(
     window: &mut gpui::Window,
     cx: &mut Context<'_, AppRoot>,
 ) -> Option<AnyElement> {
-    let pending = root.explorer_paste.as_ref()?;
-    let language = cx.global::<crate::app_shell::config::Settings>().language;
-    let conflicts = pending.prepared.conflicts().len().to_string();
-    if !pending.focus_handle.is_focused(window) {
-        window.focus(&pending.focus_handle, cx);
-    }
-    Some(
-        div()
-            .absolute()
-            .inset_0()
-            .occlude()
-            .track_focus(&pending.focus_handle)
-            .on_key_down(cx.listener(|root, event: &gpui::KeyDownEvent, _window, cx| {
-                if event.keystroke.key == "escape" {
-                    root.explorer_paste_cancel(cx);
-                    return;
-                }
-                let key = root
-                    .explorer_paste
-                    .as_mut()
-                    .map(|pending| pending.action_focus.handle_key(event));
-                match key {
-                    Some(crate::app_shell::app_root::modal_actions::ActionKey::Moved) => {
-                        cx.stop_propagation();
-                        cx.notify();
-                    }
-                    Some(crate::app_shell::app_root::modal_actions::ActionKey::Activate(0)) => {
-                        root.explorer_paste_cancel(cx);
-                    }
-                    Some(crate::app_shell::app_root::modal_actions::ActionKey::Activate(1)) => {
-                        root.explorer_paste_decide(
-                            crate::app_shell::paste_service::PasteConflictDecision::Skip,
-                            cx,
-                        );
-                    }
-                    Some(crate::app_shell::app_root::modal_actions::ActionKey::Activate(2)) => {
-                        root.explorer_paste_decide(
-                            crate::app_shell::paste_service::PasteConflictDecision::Replace,
-                            cx,
-                        );
-                    }
-                    _ => {}
-                }
-            }))
-            .bg(cx.theme().background.opacity(0.7))
-            .debug_selector(|| "explorer-paste-dialog".to_owned())
-            .child(
-                div()
-                    .absolute()
-                    .top(ui::px(90.0))
-                    .left_0()
-                    .right_0()
-                    .flex()
-                    .justify_center()
-                    .child(
-                        div()
-                            .w(ui::px(520.0))
-                            .p_4()
-                            .flex()
-                            .flex_col()
-                            .gap_2()
-                            .bg(cx.theme().background)
-                            .border_1()
-                            .border_color(cx.theme().border)
-                            .text_color(cx.theme().foreground)
-                            .child(
-                                div()
-                                    .text_sm()
-                                    .child(language.text(Message::ExplorerPasteConflictTitle)),
-                            )
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(cx.theme().muted_foreground)
-                                    .child(language.text(Message::ExplorerPasteConflictBody)),
-                            )
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(cx.theme().muted_foreground)
-                                    .child(conflicts),
-                            )
-                            .child(
-                                div()
-                                    .flex()
-                                    .justify_end()
-                                    .gap_3()
-                                    .child(dialog_button(
-                                        "explorer-paste-cancel",
-                                        language.text(Message::ExplorerPasteCancel),
-                                        cx.theme().foreground,
-                                        cx.theme().accent,
-                                        cx.theme().sidebar_focus_fill(),
-                                        pending.action_focus.index() == 0,
-                                        cx.listener(|root, _, _, cx| {
-                                            root.explorer_paste_cancel(cx);
-                                        }),
-                                    ))
-                                    .child(dialog_button(
-                                        "explorer-paste-skip",
-                                        language.text(Message::ExplorerPasteSkip),
-                                        cx.theme().accent,
-                                        cx.theme().accent,
-                                        cx.theme().sidebar_focus_fill(),
-                                        pending.action_focus.index() == 1,
-                                        cx.listener(|root, _, _, cx| {
-                                            root.explorer_paste_decide(
-                                                crate::app_shell::paste_service::PasteConflictDecision::Skip,
-                                                cx,
-                                            );
-                                        }),
-                                    ))
-                                    .child(dialog_button(
-                                        "explorer-paste-replace",
-                                        language.text(Message::ExplorerPasteReplace),
-                                        cx.theme().danger,
-                                        cx.theme().accent,
-                                        cx.theme().sidebar_focus_fill(),
-                                        pending.action_focus.index() == 2,
-                                        cx.listener(|root, _, _, cx| {
-                                            root.explorer_paste_decide(
-                                                crate::app_shell::paste_service::PasteConflictDecision::Replace,
-                                                cx,
-                                            );
-                                        }),
-                                    )),
-                            ),
-                    ),
-            )
-            .into_any_element(),
-    )
-}
-
-fn dialog_button(
-    debug_id: &'static str,
-    label: &'static str,
-    color: gpui::Hsla,
-    highlight: gpui::Hsla,
-    focus_bg: gpui::Hsla,
-    focused: bool,
-    on_click: impl Fn(&gpui::MouseDownEvent, &mut gpui::Window, &mut gpui::App) + 'static,
-) -> AnyElement {
-    div()
-        .id(debug_id)
-        .debug_selector(move || debug_id.to_owned())
-        .px_1()
-        .text_xs()
-        .cursor_pointer()
-        .text_color(if focused { highlight } else { color })
-        .when(focused, |element| element.bg(focus_bg))
-        .on_mouse_down(MouseButton::Left, on_click)
-        .child(label)
-        .into_any_element()
+    render_paste_dialog(root, window, cx, FileTreeDomain::Explorer)
 }
 
 #[cfg(test)]

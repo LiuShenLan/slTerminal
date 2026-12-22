@@ -6,8 +6,8 @@
 use std::collections::BTreeSet;
 
 use gpui::{
-    AppContext as _, Context, InteractiveElement as _, IntoElement as _, MouseButton,
-    ParentElement as _, StatefulInteractiveElement as _, Styled as _, Window, div,
+    Context, InteractiveElement as _, IntoElement as _, MouseButton, ParentElement as _,
+    StatefulInteractiveElement as _, Styled as _, Window, div,
 };
 use gpui_component::ActiveTheme as _;
 use slterm_path::CanonicalPath;
@@ -121,19 +121,12 @@ impl super::super::side_view::SideView {
         let placeholder = cx
             .global::<crate::app_shell::config::Settings>()
             .language
-            .text(Message::ExplorerFilterPlaceholder)
-            .to_owned();
-        let input = cx
-            .new(|cx| gpui_component::input::InputState::new(window, cx).placeholder(placeholder));
-        let change = cx.subscribe_in(
-            &input,
+            .text(Message::ExplorerFilterPlaceholder);
+        let (input, change) = super::create_side_view_filter_input(
             window,
-            |view, input, event: &gpui_component::input::InputEvent, _, cx| {
-                if matches!(event, gpui_component::input::InputEvent::Change) {
-                    let text = input.read(cx).value().to_string();
-                    view.explorer_set_filter(&text, cx);
-                }
-            },
+            cx,
+            Some(placeholder),
+            |view, text, cx| view.explorer_set_filter(text, cx),
         );
         if let Some(runtime) = &mut self.explorer {
             runtime.filter_input = Some(input);
@@ -185,11 +178,7 @@ impl super::super::side_view::SideView {
         cx: &mut Context<'_, Self>,
     ) {
         let input = self.explorer_filter_input_for_key();
-        if let Some(input) = input {
-            input.update(cx, |state, cx| {
-                state.set_value(String::new(), window, cx);
-            });
-        }
+        super::reset_side_view_filter_input(input.as_ref(), window, cx);
         self.explorer_set_filter("", cx);
     }
 

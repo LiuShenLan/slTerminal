@@ -7,7 +7,8 @@ use slterm_workspace::SideViewId;
 
 use super::agent_files_support::{
     click, custom_root, draw, open_agent_files_root, open_agent_files_root_view,
-    open_agent_files_view, right_click, selector, wait_for_bounds, wait_for_row,
+    open_agent_files_view, replace_recycle_bin_for_test, right_click, selector, wait_for_bounds,
+    wait_for_row,
 };
 use super::*;
 
@@ -236,5 +237,82 @@ fn agent_files_stale_paste_pending_rejected_after_revocation(cx: &mut TestAppCon
         std::fs::read_to_string(target_dir.join("inbox/one.txt")).unwrap(),
         "old\n",
         "撤权后的粘贴不得覆盖目标"
+    );
+}
+
+/// Agent 删除确认面：取消零副作用，确认后经共享删除链移入回收站并关闭确认面。
+#[gpui::test]
+fn agent_files_delete_confirm_cancels_then_deletes_via_shared_surface(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let root_dir = temp.path().join("delete-root");
+    let folder = root_dir.join("folder");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("inside.txt"), "x").unwrap();
+    let custom = custom_root(57, "DeleteRoot", &root_dir, true, false);
+    let (root, mut window, _view) = open_agent_files_root_view(cx, vec![custom]);
+    let row = wait_for_row(&mut window, 0, "folder");
+    let deleted = replace_recycle_bin_for_test(&root, cx);
+    let row_selector = selector(format!("agent-files-row-0-{row}-folder"));
+
+    right_click(&mut window, row_selector);
+    click(&mut window, "agent-files-menu-delete");
+    wait_for_bounds(&mut window, "agent-files-delete-dialog");
+    assert!(
+        window
+            .debug_bounds("agent-files-menu-delete-target-0")
+            .is_some(),
+        "确认面必须逐项列出目标"
+    );
+    assert!(
+        window
+            .debug_bounds("agent-files-menu-delete-dir-0")
+            .is_some(),
+        "目录目标必须标出目录回收站提示"
+    );
+    click(&mut window, "agent-files-menu-cancel");
+    draw(&mut window);
+    assert!(window.debug_bounds("agent-files-delete-dialog").is_none());
+    assert!(folder.exists(), "取消删除必须零副作用");
+    assert!(deleted.lock().unwrap().is_empty());
+
+    right_click(&mut window, row_selector);
+    click(&mut window, "agent-files-menu-delete");
+    wait_for_bounds(&mut window, "agent-files-delete-dialog");
+    click(&mut window, "agent-files-menu-confirm");
+    wait_for(&root, &mut window, cx, "agent delete settles", |_, _, _| {
+        !folder.exists() && !deleted.lock().unwrap().is_empty()
+    });
+    assert_eq!(deleted.lock().unwrap().len(), 1);
+    assert!(window.debug_bounds("agent-files-delete-dialog").is_none());
+}
+
+/// Explorer 删除确认面复用共享模态外框、危险提示与取消动作。
+#[gpui::test]
+fn explorer_delete_confirm_cancel_uses_shared_dialog(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let directory = canonical(temp.path());
+    let (root, mut window, _) = open_root(cx);
+    root.update(cx, |root, cx| {
+        root.explorer_delete_confirm = Some(super::super::explorer::ExplorerDeleteConfirm {
+            project_id: project_id(PROJECT_A),
+            root: directory.clone(),
+            targets: vec![directory.clone()],
+            permanent: true,
+            focus_handle: cx.focus_handle(),
+        });
+        cx.notify();
+    });
+    draw_frame(&mut window);
+    window.run_until_parked();
+    assert!(window.debug_bounds("explorer-delete-dialog").is_some());
+    assert!(window.debug_bounds("explorer-delete-confirm").is_some());
+    let bounds = window.debug_bounds("explorer-delete-cancel").unwrap();
+    window.simulate_click(bounds.center(), Modifiers::default());
+    draw_frame(&mut window);
+    window.run_until_parked();
+    assert!(window.debug_bounds("explorer-delete-dialog").is_none());
+    assert!(
+        root.read_with(cx, |root, _| root.explorer_delete_confirm.is_none()),
+        "取消后必须清除待确认事实"
     );
 }

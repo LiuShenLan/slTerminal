@@ -3,9 +3,12 @@
 use gpui::Context;
 use slterm_path::CanonicalPath;
 
-use super::super::file_tree_row::{scroll_tree_row_into_view, tree_edge_index, tree_move_index};
+use super::super::file_tree_row::{
+    scroll_tree_row_index_into_view, tree_edge_target, tree_first_child_row_index,
+    tree_move_target, tree_parent_row_index,
+};
 use super::super::side_view::SideView;
-use super::{EXPLORER_ROW_HEIGHT_PX, ExplorerRuntime};
+use super::ExplorerRuntime;
 
 impl SideView {
     /// 可见行按渲染过滤后的稳定顺序；键盘导航与画面一致。
@@ -27,9 +30,20 @@ impl SideView {
         }
         runtime.multi_selection.clear();
         runtime.dirty = true;
-        let row_height = crate::app_shell::ui_scale::px(EXPLORER_ROW_HEIGHT_PX).as_f32();
-        scroll_tree_row_into_view(&runtime.scroll_handle, row_height, index);
+        scroll_tree_row_index_into_view(&runtime.scroll_handle, index);
         true
+    }
+
+    /// 无选中行时落到可见首行；仍通知重绘以匹配既有导航语义。
+    fn explorer_select_first(
+        runtime: &mut ExplorerRuntime,
+        paths: &[CanonicalPath],
+        cx: &mut Context<'_, Self>,
+    ) {
+        if !paths.is_empty() {
+            Self::explorer_select_row(runtime, paths, 0);
+            cx.notify();
+        }
     }
 
     /// 在当前可见行内上下移动；Home/End 到首末行。
@@ -42,14 +56,10 @@ impl SideView {
             return;
         };
         let paths = Self::explorer_navigation_paths(runtime);
-        if paths.is_empty() {
+        let selected = runtime.tree.selected().cloned();
+        let Some(index) = tree_move_target(&paths, selected.as_ref(), delta) else {
             return;
-        }
-        let current = runtime
-            .tree
-            .selected()
-            .and_then(|selected| paths.iter().position(|path| path == selected));
-        let index = tree_move_index(paths.len(), current, delta);
+        };
         if Self::explorer_select_row(runtime, &paths, index) {
             cx.notify();
         }
@@ -64,7 +74,7 @@ impl SideView {
             return;
         };
         let paths = Self::explorer_navigation_paths(runtime);
-        let Some(index) = tree_edge_index(paths.len(), end) else {
+        let Some(index) = tree_edge_target(&paths, end) else {
             return;
         };
         if Self::explorer_select_row(runtime, &paths, index) {
@@ -82,10 +92,7 @@ impl SideView {
         };
         let paths = Self::explorer_navigation_paths(runtime);
         let Some(selected) = runtime.tree.selected().cloned() else {
-            if !paths.is_empty() {
-                Self::explorer_select_row(runtime, &paths, 0);
-                cx.notify();
-            }
+            Self::explorer_select_first(runtime, &paths, cx);
             return;
         };
         if runtime.tree.is_expanded(&selected) {
@@ -94,12 +101,10 @@ impl SideView {
             cx.notify();
             return;
         }
-        let Some(parent) = selected.as_path().parent() else {
+        let Some(index) = tree_parent_row_index(&paths, &selected) else {
             return;
         };
-        if let Some(index) = paths.iter().position(|path| path.as_path() == parent)
-            && Self::explorer_select_row(runtime, &paths, index)
-        {
+        if Self::explorer_select_row(runtime, &paths, index) {
             cx.notify();
         }
     }
@@ -115,10 +120,7 @@ impl SideView {
             };
             let paths = Self::explorer_navigation_paths(runtime);
             let Some(selected) = runtime.tree.selected().cloned() else {
-                if !paths.is_empty() {
-                    Self::explorer_select_row(runtime, &paths, 0);
-                    cx.notify();
-                }
+                Self::explorer_select_first(runtime, &paths, cx);
                 return;
             };
             if !runtime
@@ -129,11 +131,8 @@ impl SideView {
                 return;
             }
             if runtime.tree.is_expanded(&selected) {
-                let position = paths.iter().position(|path| path == &selected);
-                if let Some(index) = position
-                    && let Some(next) = paths.get(index + 1)
-                    && next.as_path().parent() == Some(selected.as_path())
-                    && Self::explorer_select_row(runtime, &paths, index + 1)
+                if let Some(index) = tree_first_child_row_index(&paths, &selected)
+                    && Self::explorer_select_row(runtime, &paths, index)
                 {
                     cx.notify();
                 }
