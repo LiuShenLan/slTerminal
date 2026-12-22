@@ -108,8 +108,14 @@ impl MarkdownHtmlFragment {
 
     pub(crate) fn visible_text(&self) -> String {
         let mut text = String::new();
-        for node in &self.nodes {
-            visible_node_text(node, &mut text);
+        for node in html_nodes(&self.nodes) {
+            if let MarkdownHtmlNode::Text(content) = node {
+                text.push_str(content);
+            } else if let MarkdownHtmlNode::Element(element) = node
+                && matches!(element.tag, MarkdownHtmlTag::Br | MarkdownHtmlTag::Hr)
+            {
+                text.push('\n');
+            }
         }
         text
     }
@@ -134,9 +140,7 @@ pub(crate) fn project(source: &str) -> MarkdownHtmlFragment {
     };
     let nodes = sanitize_children(&parsed.document, 0, &mut state);
     let mut links = Vec::new();
-    for node in &nodes {
-        collect_node_links(node, &mut links);
-    }
+    collect_node_links(&nodes, &mut links);
     MarkdownHtmlFragment {
         nodes,
         degraded: state.degraded,
@@ -661,28 +665,28 @@ fn safe_url(value: &str, image: bool) -> Option<String> {
     Some(value.to_owned())
 }
 
-fn visible_node_text(node: &MarkdownHtmlNode, output: &mut String) {
-    match node {
-        MarkdownHtmlNode::Text(text) => output.push_str(text),
-        MarkdownHtmlNode::Placeholder => {}
-        MarkdownHtmlNode::Element(element) => {
-            if matches!(element.tag, MarkdownHtmlTag::Br | MarkdownHtmlTag::Hr) {
-                output.push('\n');
-            }
-            if element.tag != MarkdownHtmlTag::Img {
-                for child in &element.children {
-                    visible_node_text(child, output);
-                }
-            }
+/// 只读 HTML 节点前序遍历；图片是 void 叶子，不进入其子节点。
+fn html_nodes(nodes: &[MarkdownHtmlNode]) -> impl Iterator<Item = &MarkdownHtmlNode> {
+    let mut stack: Vec<&MarkdownHtmlNode> = nodes.iter().rev().collect();
+    std::iter::from_fn(move || {
+        let node = stack.pop()?;
+        if let MarkdownHtmlNode::Element(element) = node
+            && element.tag != MarkdownHtmlTag::Img
+        {
+            stack.extend(element.children.iter().rev());
         }
-    }
+        Some(node)
+    })
 }
 
-fn collect_node_links(node: &MarkdownHtmlNode, links: &mut Vec<String>) {
-    let MarkdownHtmlNode::Element(element) = node else {
-        return;
-    };
-    if element.tag == MarkdownHtmlTag::A {
+fn collect_node_links(nodes: &[MarkdownHtmlNode], links: &mut Vec<String>) {
+    for node in html_nodes(nodes) {
+        let MarkdownHtmlNode::Element(element) = node else {
+            continue;
+        };
+        if element.tag != MarkdownHtmlTag::A {
+            continue;
+        }
         links.extend(
             element
                 .attributes
@@ -692,9 +696,6 @@ fn collect_node_links(node: &MarkdownHtmlNode, links: &mut Vec<String>) {
                     _ => None,
                 }),
         );
-    }
-    for child in &element.children {
-        collect_node_links(child, links);
     }
 }
 
@@ -715,18 +716,10 @@ mod tests {
         nodes: &[MarkdownHtmlNode],
         tag: MarkdownHtmlTag,
     ) -> Option<&MarkdownHtmlElement> {
-        for node in nodes {
-            let MarkdownHtmlNode::Element(element) = node else {
-                continue;
-            };
-            if element.tag == tag {
-                return Some(element);
-            }
-            if let Some(found) = find_element(element.children(), tag) {
-                return Some(found);
-            }
-        }
-        None
+        html_nodes(nodes).find_map(|node| match node {
+            MarkdownHtmlNode::Element(element) if element.tag == tag => Some(element),
+            _ => None,
+        })
     }
 
     #[test]

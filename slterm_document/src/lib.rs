@@ -53,8 +53,8 @@ pub use markdown::{
     BlockId, MarkdownAlertKind, MarkdownAlignment, MarkdownAnchor, MarkdownAnchorKind,
     MarkdownBlock, MarkdownBlockKind, MarkdownCodeBlock, MarkdownDocument, MarkdownHeading,
     MarkdownInline, MarkdownInlineKind, MarkdownLink, MarkdownList, MarkdownListItem,
-    MarkdownNestedBlock, MarkdownSearchMatch, MarkdownStructure, MarkdownStyle, MarkdownTable,
-    MarkdownTableCell, MarkdownTableRow,
+    MarkdownNestedBlock, MarkdownNestedBlocks, MarkdownSearchMatch, MarkdownStructure,
+    MarkdownStyle, MarkdownTable, MarkdownTableCell, MarkdownTableRow,
 };
 pub use markdown_html::{
     MarkdownHtmlAttribute, MarkdownHtmlCandidate, MarkdownHtmlElement, MarkdownHtmlFragment,

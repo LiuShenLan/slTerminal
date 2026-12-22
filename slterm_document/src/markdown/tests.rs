@@ -133,12 +133,43 @@ fn source_ranges_preserve_unicode_and_multiline_block_boundaries() {
 
 #[test]
 fn nested_html_fragment_links_are_collected_for_the_top_level_block() {
-    let document = MarkdownDocument::parse("> <div><a href=\"https://example.com\">x</a></div>\n");
-    assert!(
-        document
-            .links()
-            .iter()
-            .any(|link| link.url() == "https://example.com"),
-        "嵌套 HTML 块内的安全链接必须进入 links()"
-    );
+    for (source, expected) in [
+        (
+            "> <div><a href=\"https://example.com\">x</a></div>\n",
+            "https://example.com",
+        ),
+        (
+            "- parent\n\n  - child\n\n    > <div><a href=\"https://example.com/deep\">x</a></div>\n",
+            "https://example.com/deep",
+        ),
+    ] {
+        let document = MarkdownDocument::parse(source);
+        assert!(
+            document.links().iter().any(|link| link.url() == expected),
+            "嵌套 HTML 块内的安全链接必须进入 links(): {expected}"
+        );
+    }
+}
+
+#[test]
+fn nested_block_iterator_walks_quotes_lists_and_children_in_order() {
+    let source = "> quote item\n>\n> - nested in quote\n>   - child in quote\n>\n>   ```js\n>   quote_code();\n>   ```\n\n- parent\n\n  > nested quote\n\n  - child\n\n    ```rust\n    child_code();\n    ```\n";
+    let document = MarkdownDocument::parse(source);
+    let mut code_sources = Vec::new();
+    let (mut saw_quote, mut saw_list) = (false, false);
+    for nested in document
+        .blocks()
+        .iter()
+        .filter_map(MarkdownBlock::structure)
+        .flat_map(MarkdownStructure::nested_blocks)
+    {
+        match nested {
+            MarkdownNestedBlock::Quote(_) => saw_quote = true,
+            MarkdownNestedBlock::List(_) => saw_list = true,
+            MarkdownNestedBlock::Code(code) => code_sources.push(code.source().to_owned()),
+            _ => {}
+        }
+    }
+    assert!(saw_quote && saw_list, "迭代器必须包含引用与嵌套列表块");
+    assert_eq!(code_sources, ["quote_code();\n", "child_code();\n"]);
 }

@@ -1,14 +1,32 @@
 //! 可见图片与公式的后台任务；所有结果按请求序号和 revision 对账。
 
+use std::future::Future;
 use std::sync::Arc;
 
 use super::super::formula::FormulaRequest;
-use gpui::{App, RenderImage, WeakEntity};
+use gpui::{App, Context, RenderImage, Task, WeakEntity};
 use image::Frame;
 
 use super::super::local_resource::LocalMarkdownImageRequest;
 use super::super::{MarkdownResourceError, MarkdownView};
 use crate::app_shell::text_view::MarkdownMode;
+
+fn spawn_resource_completion<T: 'static>(
+    owner: &WeakEntity<MarkdownView>,
+    cx: &mut App,
+    background: impl Future<Output = T> + 'static,
+    complete: impl FnOnce(&mut MarkdownView, T, &mut Context<'_, MarkdownView>) + 'static,
+) -> Task<()> {
+    let target = owner.clone();
+    App::spawn(cx, async move |cx| {
+        let result = background.await;
+        let _ = target.update(cx, |view, cx| complete(view, result, cx));
+    })
+}
+
+fn request_is_current(entry: Option<&(u64, Task<()>)>, request_id: u64) -> bool {
+    entry.is_some_and(|(current, _)| *current == request_id)
+}
 
 impl MarkdownView {
     /// 授权代次推进后旧资源授权与已解码位图立即失效，下一次可见请求重新读取当前 grants。
@@ -181,13 +199,9 @@ impl MarkdownView {
                 Arc::new(RenderImage::new([Frame::new(pixels)]))
             })
         });
-        let target = owner.clone();
         let completed_url = url.clone();
-        let task = App::spawn(cx, async move |cx| {
-            let result = background.await;
-            let _ = target.update(cx, |view, cx| {
-                view.complete_image(&completed_url, request_id, revision, result, cx);
-            });
+        let task = spawn_resource_completion(&owner, cx, background, move |view, result, cx| {
+            view.complete_image(&completed_url, request_id, revision, result, cx);
         });
         self.image_tasks.insert(url, (request_id, task));
     }
@@ -200,11 +214,7 @@ impl MarkdownView {
         result: Result<Arc<RenderImage>, MarkdownResourceError>,
         cx: &mut gpui::Context<'_, MarkdownView>,
     ) {
-        let is_current = self
-            .image_tasks
-            .get(url)
-            .is_some_and(|(current, _)| *current == request_id);
-        if !is_current || self.revision != revision {
+        if !request_is_current(self.image_tasks.get(url), request_id) || self.revision != revision {
             return;
         }
         self.image_tasks.remove(url);
@@ -274,12 +284,8 @@ impl MarkdownView {
                     Ok(Arc::new(RenderImage::new([Frame::new(image)])))
                 })
         });
-        let target = owner.clone();
-        let task = App::spawn(cx, async move |cx| {
-            let result = background.await;
-            let _ = target.update(cx, |view, cx| {
-                view.complete_formula(key, request_id, revision, result, cx);
-            });
+        let task = spawn_resource_completion(owner, cx, background, move |view, result, cx| {
+            view.complete_formula(key, request_id, revision, result, cx);
         });
         self.formula_tasks.insert(key, (request_id, task));
         key
@@ -293,11 +299,9 @@ impl MarkdownView {
         result: Result<Arc<RenderImage>, ()>,
         cx: &mut gpui::Context<'_, MarkdownView>,
     ) {
-        let is_current = self
-            .formula_tasks
-            .get(&key)
-            .is_some_and(|(current, _)| *current == request_id);
-        if !is_current || self.revision != revision {
+        if !request_is_current(self.formula_tasks.get(&key), request_id)
+            || self.revision != revision
+        {
             return;
         }
         self.formula_tasks.remove(&key);

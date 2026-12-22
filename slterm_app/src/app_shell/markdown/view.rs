@@ -560,13 +560,17 @@ impl MarkdownView {
         cx.notify();
     }
 
-    fn set_zoom(&mut self, zoom: u16, cx: &mut Context<'_, Self>) {
-        self.zoom = MarkdownViewState::default().with_zoom(zoom).zoom();
+    fn clear_formula_runtime(&mut self) {
         self.formula_tasks.clear();
         self.formula_images.clear();
         self.formula_blocks.clear();
         self.formula_failures.clear();
         self.formula_attempts.clear();
+    }
+
+    fn set_zoom(&mut self, zoom: u16, cx: &mut Context<'_, Self>) {
+        self.zoom = MarkdownViewState::default().with_zoom(zoom).zoom();
+        self.clear_formula_runtime();
         self.persist_state();
         cx.notify();
     }
@@ -827,14 +831,10 @@ impl MarkdownView {
                 self.parse_in_flight = None;
                 self.render_task = None;
                 self.image_tasks.clear();
-                self.formula_tasks.clear();
                 self.images.clear();
                 self.image_blocks.clear();
                 self.image_failures.clear();
-                self.formula_images.clear();
-                self.formula_blocks.clear();
-                self.formula_failures.clear();
-                self.formula_attempts.clear();
+                self.clear_formula_runtime();
                 self.renderer.cancel();
                 let focus = self.source.read(cx).focus_handle(cx);
                 focus.focus(window, cx);
@@ -985,11 +985,7 @@ impl Render for MarkdownView {
         let scale_bits = crate::app_shell::ui_scale::ui_scale_bits();
         if self.formula_scale_bits != scale_bits {
             self.formula_scale_bits = scale_bits;
-            self.formula_tasks.clear();
-            self.formula_images.clear();
-            self.formula_blocks.clear();
-            self.formula_failures.clear();
-            self.formula_attempts.clear();
+            self.clear_formula_runtime();
         }
         let theme = cx.theme();
         let formula_color = cx
@@ -1012,11 +1008,7 @@ impl Render for MarkdownView {
                 .theme_revision
                 .checked_add(1)
                 .expect("Markdown 主题 revision 不得耗尽");
-            self.formula_tasks.clear();
-            self.formula_images.clear();
-            self.formula_blocks.clear();
-            self.formula_failures.clear();
-            self.formula_attempts.clear();
+            self.clear_formula_runtime();
         }
         self.sync_resource_authorization(cx);
         render::render_markdown(self, window, cx)

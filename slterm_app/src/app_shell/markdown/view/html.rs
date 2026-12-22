@@ -4,8 +4,7 @@ use std::collections::HashMap;
 
 use gpui::{
     AnyElement, App, InteractiveElement as _, InteractiveText, IntoElement, ParentElement as _,
-    SharedString, StatefulInteractiveElement as _, Styled as _, StyledImage as _, StyledText,
-    WeakEntity, Window, div, px,
+    SharedString, Styled as _, StyledText, WeakEntity, Window, div, px,
 };
 use gpui_component::{ActiveTheme as _, h_flex, v_flex};
 use slterm_document::{
@@ -13,8 +12,10 @@ use slterm_document::{
     MarkdownHtmlFragment, MarkdownHtmlNode, MarkdownHtmlTag,
 };
 
+use super::render::{InlineRunStyle, inline_run, render_image_box};
 use super::{MarkdownView, MarkdownViewEvent};
 use crate::app_shell::config::Settings;
+use crate::app_shell::ui_scale::{px as scaled_px, ui_scale};
 use crate::i18n::Message;
 
 /// 安全 HTML 的样式继承：链接、上下标与 kbd 沿子树向下传递。
@@ -69,6 +70,13 @@ fn html_attribute(
         .find(|attribute| select(attribute))
 }
 
+fn html_attribute_value<T>(
+    element: &MarkdownHtmlElement,
+    select: impl Fn(&MarkdownHtmlAttribute) -> Option<T>,
+) -> Option<T> {
+    element.attributes().iter().find_map(select)
+}
+
 fn html_image_url(element: &MarkdownHtmlElement) -> Option<String> {
     // srcset 优先；只消费选中的候选，其他候选保持未授权
     if let Some(MarkdownHtmlAttribute::SrcSet(candidates)) = html_attribute(element, |attribute| {
@@ -94,84 +102,28 @@ fn html_image_element(
     cx: &mut App,
 ) -> Option<AnyElement> {
     let url = html_image_url(element)?;
-    let alt = html_attribute(element, |attribute| {
-        matches!(attribute, MarkdownHtmlAttribute::Alt(_))
-    })
-    .map(|attribute| match attribute {
-        MarkdownHtmlAttribute::Alt(value) => value.clone(),
-        _ => String::new(),
+    let alt = html_attribute_value(element, |attribute| match attribute {
+        MarkdownHtmlAttribute::Alt(value) => Some(value.clone()),
+        _ => None,
     })
     .unwrap_or_default();
-    let width = html_attribute(element, |attribute| {
-        matches!(attribute, MarkdownHtmlAttribute::Width(_))
-    })
-    .map(|attribute| match attribute {
-        MarkdownHtmlAttribute::Width(value) => *value,
-        _ => 0,
+    let width = html_attribute_value(element, |attribute| match attribute {
+        MarkdownHtmlAttribute::Width(value) => Some(*value),
+        _ => None,
     });
-    let height = html_attribute(element, |attribute| {
-        matches!(attribute, MarkdownHtmlAttribute::Height(_))
-    })
-    .map(|attribute| match attribute {
-        MarkdownHtmlAttribute::Height(value) => *value,
-        _ => 0,
+    let height = html_attribute_value(element, |attribute| match attribute {
+        MarkdownHtmlAttribute::Height(value) => Some(*value),
+        _ => None,
     });
-    let image = owner
-        .update(cx, |view, cx| {
-            view.ensure_image(block.id().index(), &url, owner, cx);
-            view.image(&url)
-        })
-        .ok()
-        .flatten();
-    let mut placeholder = div()
-        .p_1()
-        .rounded(crate::app_shell::ui_scale::px(4.0))
-        .border_1()
-        .border_color(cx.theme().border)
-        .text_xs()
-        .text_color(cx.theme().muted_foreground)
-        .child(if alt.is_empty() {
-            url.clone()
-        } else {
-            alt.clone()
-        });
-    if let Some(width) = width {
-        placeholder = placeholder.w(px(width as f32));
-    }
-    if let Some(height) = height {
-        placeholder = placeholder.h(px(height as f32));
-    }
-    let image_owner = owner.clone();
-    let image_url = url.clone();
-    let selector = format!("markdown-html-image-{index}");
-    Some(
-        div()
-            .id(SharedString::from(selector.clone()))
-            .debug_selector(move || selector.clone())
-            .flex_shrink_0()
-            .cursor_pointer()
-            .on_click(move |_, _, cx| {
-                let _ = image_owner.update(cx, |view, cx| {
-                    view.load_image_on_click(&image_url, &image_owner, cx);
-                });
-            })
-            .child(if let Some(image) = image {
-                let mut element = gpui::img(image)
-                    .max_h(crate::app_shell::ui_scale::px(160.0))
-                    .max_w_full()
-                    .object_fit(gpui::ObjectFit::Contain);
-                if let Some(width) = width {
-                    element = element.w(px(width as f32));
-                }
-                if let Some(height) = height {
-                    element = element.h(px(height as f32));
-                }
-                element.into_any_element()
-            } else {
-                placeholder.into_any_element()
-            })
-            .into_any_element(),
-    )
+    Some(render_image_box(
+        &url,
+        &alt,
+        format!("markdown-html-image-{index}"),
+        (width, height),
+        block,
+        owner,
+        cx,
+    ))
 }
 
 fn html_picture_element(
@@ -221,29 +173,27 @@ fn html_flow_text(
     if text.is_empty() {
         return None;
     }
-    let mut run = window.text_style().to_run(text.len());
-    run.color = cx.theme().foreground;
-    if style.bold {
-        run.font.weight = gpui::FontWeight::SEMIBOLD;
-    }
-    if style.kbd {
-        run.font.family = cx.theme().mono_font_family.clone();
-        run.background_color = Some(cx.theme().muted);
-    }
-    let mut link = None;
-    if let Some(url) = style.link.as_deref() {
-        run.color = cx.theme().link;
-        run.underline = Some(gpui::UnderlineStyle {
-            thickness: crate::app_shell::ui_scale::px(1.0),
-            color: Some(cx.theme().link),
-            wavy: false,
-        });
-        link = document
-            .links()
-            .iter()
-            .find(|link| link.block() == block.id() && link.url() == url)
-            .cloned();
-    }
+    let run = inline_run(
+        window,
+        text.len(),
+        cx.theme(),
+        InlineRunStyle {
+            strong: style.bold,
+            code: style.kbd,
+            link: style.link.is_some(),
+            ..InlineRunStyle::default()
+        },
+    );
+    let link = style
+        .link
+        .as_deref()
+        .and_then(|url| {
+            document
+                .links()
+                .iter()
+                .find(|link| link.block() == block.id() && link.url() == url)
+        })
+        .cloned();
     let styled = StyledText::new(SharedString::from(text.clone())).with_runs(vec![run]);
     let link_selector = link.as_ref().and_then(|link| {
         document
@@ -286,17 +236,13 @@ fn html_flow_text(
         // 位图文本运行不支持基线偏移，用相对定位与较小字号近似上下标。
         wrapper = wrapper
             .relative()
-            .top(crate::app_shell::ui_scale::px(3.0))
-            .text_size(px(12.0
-                * style.zoom
-                * crate::app_shell::ui_scale::ui_scale()));
+            .top(scaled_px(3.0))
+            .text_size(px(12.0 * style.zoom * ui_scale()));
     } else if style.sup {
         wrapper = wrapper
             .relative()
-            .top(crate::app_shell::ui_scale::px(-5.0))
-            .text_size(px(12.0
-                * style.zoom
-                * crate::app_shell::ui_scale::ui_scale()));
+            .top(scaled_px(-5.0))
+            .text_size(px(12.0 * style.zoom * ui_scale()));
     }
     if let Some(selector) = link_selector {
         wrapper = wrapper.debug_selector(move || selector.clone());
@@ -336,7 +282,7 @@ fn collect_html_flow(
                 MarkdownHtmlTag::Hr => output.push(HtmlFlowItem::Block(
                     div()
                         .my_2()
-                        .h(crate::app_shell::ui_scale::px(1.0))
+                        .h(scaled_px(1.0))
                         .w_full()
                         .bg(cx.theme().border)
                         .into_any_element(),
@@ -498,7 +444,7 @@ fn html_details_element(
     let selector = format!("{prefix}-details");
     div()
         .debug_selector(move || selector.clone())
-        .rounded(crate::app_shell::ui_scale::px(5.0))
+        .rounded(scaled_px(5.0))
         .border_1()
         .border_color(cx.theme().border)
         .p_2()
@@ -546,7 +492,7 @@ fn html_flow_element(
                 inline.push(
                     div()
                         .w_full()
-                        .h(crate::app_shell::ui_scale::px(0.0))
+                        .h(scaled_px(0.0))
                         .flex_shrink_0()
                         .into_any_element(),
                 );

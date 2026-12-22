@@ -5,8 +5,8 @@ use gpui::{
 };
 use gpui_component::ActiveTheme as _;
 use slterm_document::{
-    MarkdownBlock, MarkdownDocument, MarkdownInline, MarkdownInlineKind, MarkdownListItem,
-    MarkdownNestedBlock, MarkdownStructure,
+    MarkdownBlock, MarkdownDocument, MarkdownInline, MarkdownInlineKind, MarkdownNestedBlock,
+    MarkdownStructure, MarkdownTable,
 };
 
 /// 可见文本范围必须落在字符边界内；渲染前的最后一道安全闸。
@@ -28,33 +28,34 @@ fn inline_visible_range_valid(block_visible: &str, inline: &MarkdownInline) -> b
     &block_visible[range] == inline.text()
 }
 
-fn list_items_ranges_valid(block_visible: &str, items: &[MarkdownListItem]) -> bool {
-    items.iter().all(|item| {
-        nested_ranges_valid(block_visible, item.blocks())
-            && list_items_ranges_valid(block_visible, item.children())
+fn inlines_ranges_valid(block_visible: &str, inlines: &[MarkdownInline]) -> bool {
+    inlines
+        .iter()
+        .all(|inline| inline_visible_range_valid(block_visible, inline))
+}
+
+fn table_ranges_valid(block_visible: &str, table: &MarkdownTable) -> bool {
+    table.rows().iter().all(|row| {
+        row.cells()
+            .iter()
+            .all(|cell| inlines_ranges_valid(block_visible, cell.inlines()))
     })
 }
 
-fn nested_ranges_valid(block_visible: &str, blocks: &[MarkdownNestedBlock]) -> bool {
-    blocks.iter().all(|block| match block {
+fn nested_block_ranges_valid(block_visible: &str, block: &MarkdownNestedBlock) -> bool {
+    match block {
         MarkdownNestedBlock::Paragraph { inlines }
-        | MarkdownNestedBlock::Heading { inlines, .. } => inlines
-            .iter()
-            .all(|inline| inline_visible_range_valid(block_visible, inline)),
-        MarkdownNestedBlock::Table(table) => table.rows().iter().all(|row| {
-            row.cells().iter().all(|cell| {
-                cell.inlines()
-                    .iter()
-                    .all(|inline| inline_visible_range_valid(block_visible, inline))
-            })
-        }),
-        MarkdownNestedBlock::List(list) => list_items_ranges_valid(block_visible, list.items()),
-        MarkdownNestedBlock::Quote(blocks) => nested_ranges_valid(block_visible, blocks),
+        | MarkdownNestedBlock::Heading { inlines, .. } => {
+            inlines_ranges_valid(block_visible, inlines)
+        }
+        MarkdownNestedBlock::Table(table) => table_ranges_valid(block_visible, table),
         MarkdownNestedBlock::Code(_)
         | MarkdownNestedBlock::Html(_)
         | MarkdownNestedBlock::Math { .. }
+        | MarkdownNestedBlock::List(_)
+        | MarkdownNestedBlock::Quote(_)
         | MarkdownNestedBlock::ThematicBreak => true,
-    })
+    }
 }
 
 /// 块投影是否可用于渲染；任一范围失配都必须回退源码而不是继续映射。
@@ -62,23 +63,14 @@ pub(super) fn block_projection_valid(document: &MarkdownDocument, block: &Markdo
     let Some(block_visible) = document.visible_text().get(block.visible_range()) else {
         return false;
     };
-    if !block
-        .inlines()
-        .iter()
-        .all(|inline| inline_visible_range_valid(block_visible, inline))
-    {
+    if !inlines_ranges_valid(block_visible, block.inlines()) {
         return false;
     }
     match block.structure() {
-        Some(MarkdownStructure::List(list)) => list_items_ranges_valid(block_visible, list.items()),
-        Some(MarkdownStructure::Table(table)) => table.rows().iter().all(|row| {
-            row.cells().iter().all(|cell| {
-                cell.inlines()
-                    .iter()
-                    .all(|inline| inline_visible_range_valid(block_visible, inline))
-            })
-        }),
-        Some(MarkdownStructure::Quote(blocks)) => nested_ranges_valid(block_visible, blocks),
+        Some(MarkdownStructure::Table(table)) => table_ranges_valid(block_visible, table),
+        Some(structure) => structure
+            .nested_blocks()
+            .all(|nested| nested_block_ranges_valid(block_visible, nested)),
         None => true,
     }
 }

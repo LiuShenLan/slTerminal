@@ -190,6 +190,69 @@ impl MarkdownListItem {
     }
 }
 
+enum NestedEntry<'a> {
+    Block(&'a MarkdownNestedBlock),
+    Item(&'a MarkdownListItem),
+}
+
+/// 嵌套块前序只读迭代器；引用与列表项内容及子列表按文档顺序展开。
+pub struct MarkdownNestedBlocks<'a> {
+    stack: Vec<NestedEntry<'a>>,
+}
+
+impl<'a> MarkdownNestedBlocks<'a> {
+    pub fn new(blocks: &'a [MarkdownNestedBlock]) -> Self {
+        Self {
+            stack: blocks.iter().rev().map(NestedEntry::Block).collect(),
+        }
+    }
+}
+
+impl<'a> Iterator for MarkdownNestedBlocks<'a> {
+    type Item = &'a MarkdownNestedBlock;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        loop {
+            match self.stack.pop()? {
+                NestedEntry::Item(item) => {
+                    self.stack
+                        .extend(item.children().iter().rev().map(NestedEntry::Item));
+                    self.stack
+                        .extend(item.blocks().iter().rev().map(NestedEntry::Block));
+                }
+                NestedEntry::Block(block) => {
+                    match block {
+                        MarkdownNestedBlock::Quote(blocks) => self
+                            .stack
+                            .extend(blocks.iter().rev().map(NestedEntry::Block)),
+                        MarkdownNestedBlock::List(list) => self
+                            .stack
+                            .extend(list.items().iter().rev().map(NestedEntry::Item)),
+                        _ => {}
+                    }
+                    return Some(block);
+                }
+            }
+        }
+    }
+}
+
+impl MarkdownStructure {
+    /// 结构内全部嵌套块的前序只读遍历；表格没有嵌套块。
+    pub fn nested_blocks(&self) -> MarkdownNestedBlocks<'_> {
+        let stack = match self {
+            MarkdownStructure::List(list) => {
+                list.items().iter().rev().map(NestedEntry::Item).collect()
+            }
+            MarkdownStructure::Quote(blocks) => {
+                blocks.iter().rev().map(NestedEntry::Block).collect()
+            }
+            MarkdownStructure::Table(_) => Vec::new(),
+        };
+        MarkdownNestedBlocks { stack }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MarkdownAlignment {
     None,
@@ -1005,14 +1068,9 @@ fn project_inline_node<'a>(
             }
             return;
         }
-        NodeValue::Paragraph | NodeValue::Heading(_) => {
-            push_block_separator(visible, inlines, true);
-            for child in node.children() {
-                project_inline_node(source, child, state, visible, inlines);
-            }
-            return;
-        }
-        NodeValue::BlockQuote
+        NodeValue::Paragraph
+        | NodeValue::Heading(_)
+        | NodeValue::BlockQuote
         | NodeValue::MultilineBlockQuote(_)
         | NodeValue::List(_)
         | NodeValue::Item(_)
@@ -1093,14 +1151,9 @@ fn build_nested_child<'a>(
             MarkdownNestedBlock::Quote(build_nested_blocks(source, child, visible))
         }
         NodeValue::ThematicBreak => MarkdownNestedBlock::ThematicBreak,
-        _ => {
-            let mut inlines = Vec::new();
-            let mut state = RenderInlineState::default();
-            for grandchild in child.children() {
-                project_inline_node(source, grandchild, &mut state, visible, &mut inlines);
-            }
-            MarkdownNestedBlock::Paragraph { inlines }
-        }
+        _ => MarkdownNestedBlock::Paragraph {
+            inlines: project_paragraph_inlines(source, child, visible),
+        },
     }
 }
 
@@ -1331,44 +1384,10 @@ fn collect_structure_links(
     structure: &MarkdownStructure,
     links: &mut Vec<MarkdownLink>,
 ) {
-    match structure {
-        MarkdownStructure::List(list) => collect_list_links(block, list, links),
-        MarkdownStructure::Quote(blocks) => {
-            for nested in blocks {
-                collect_nested_links(block, nested, links);
-            }
+    for nested in structure.nested_blocks() {
+        if let MarkdownNestedBlock::Html(fragment) = nested {
+            push_fragment_links(block, fragment, links);
         }
-        MarkdownStructure::Table(_) => {}
-    }
-}
-
-fn collect_list_links(block: BlockId, list: &MarkdownList, links: &mut Vec<MarkdownLink>) {
-    for item in list.items() {
-        for nested in item.blocks() {
-            collect_nested_links(block, nested, links);
-        }
-        for child in item.children() {
-            for nested in child.blocks() {
-                collect_nested_links(block, nested, links);
-            }
-        }
-    }
-}
-
-fn collect_nested_links(
-    block: BlockId,
-    nested: &MarkdownNestedBlock,
-    links: &mut Vec<MarkdownLink>,
-) {
-    match nested {
-        MarkdownNestedBlock::Html(fragment) => push_fragment_links(block, fragment, links),
-        MarkdownNestedBlock::List(list) => collect_list_links(block, list, links),
-        MarkdownNestedBlock::Quote(blocks) => {
-            for child in blocks {
-                collect_nested_links(block, child, links);
-            }
-        }
-        _ => {}
     }
 }
 

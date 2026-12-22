@@ -1,6 +1,6 @@
 //! Comrak 投影的只读 GPUI 呈现；不重新解析 Markdown 或 HTML。
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 
 use gpui::prelude::FluentBuilder as _;
@@ -13,8 +13,9 @@ use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::Input;
 use gpui_component::{ActiveTheme as _, IconName, StyledExt as _, h_flex, v_flex};
 use slterm_document::{
-    MarkdownAnchorKind, MarkdownBlock, MarkdownBlockKind, MarkdownDocument, MarkdownInline,
-    MarkdownInlineKind, MarkdownListItem, MarkdownNestedBlock, MarkdownStructure, MarkdownTable,
+    MarkdownAlignment, MarkdownAnchorKind, MarkdownBlock, MarkdownBlockKind, MarkdownCodeBlock,
+    MarkdownDocument, MarkdownHtmlFragment, MarkdownInline, MarkdownInlineKind, MarkdownList,
+    MarkdownListItem, MarkdownNestedBlock, MarkdownStructure, MarkdownTable,
 };
 
 use super::super::formula::logical_formula_size;
@@ -33,6 +34,7 @@ use super::selection::{LayoutSegment, highlight_selected_runs};
 use super::{KeyboardScroll, MarkdownView, MarkdownViewEvent};
 use crate::app_shell::config::Settings;
 use crate::app_shell::text_view::{MarkdownMode, capture_color};
+use crate::app_shell::ui_scale::{px as scaled_px, ui_scale};
 use crate::i18n::Message;
 
 #[cfg(all(test, feature = "gpui-test-support"))]
@@ -200,12 +202,12 @@ fn render_search(view: &MarkdownView, cx: &mut Context<'_, MarkdownView>) -> Opt
                 div()
                     .id("markdown-search-input")
                     .debug_selector(|| "markdown-search-input".to_string())
-                    .w(crate::app_shell::ui_scale::px(220.0))
+                    .w(scaled_px(220.0))
                     .child(Input::new(&input)),
             )
             .child(
                 div()
-                    .min_w(crate::app_shell::ui_scale::px(40.0))
+                    .min_w(scaled_px(40.0))
                     .text_center()
                     .text_xs()
                     .text_color(cx.theme().muted_foreground)
@@ -246,7 +248,7 @@ fn render_toolbar(
     };
     h_flex()
         .id("markdown-toolbar")
-        .h(crate::app_shell::ui_scale::px(36.0))
+        .h(scaled_px(36.0))
         .flex_shrink_0()
         .px_2()
         .gap_1()
@@ -281,7 +283,7 @@ fn render_toolbar(
             div()
                 .id("markdown-zoom-reset")
                 .debug_selector(|| "markdown-zoom-reset".to_owned())
-                .min_w(crate::app_shell::ui_scale::px(48.0))
+                .min_w(scaled_px(48.0))
                 .text_center()
                 .text_xs()
                 .cursor_pointer()
@@ -347,8 +349,8 @@ fn render_document(view: &MarkdownView, cx: &mut Context<'_, MarkdownView>) -> A
             .child(language.text(Message::EditorMarkdownLoading))
             .child(
                 div()
-                    .h(crate::app_shell::ui_scale::px(2.0))
-                    .w(crate::app_shell::ui_scale::px(120.0))
+                    .h(scaled_px(2.0))
+                    .w(scaled_px(120.0))
                     .rounded_full()
                     .bg(cx.theme().accent.opacity(0.35)),
             )
@@ -388,9 +390,7 @@ fn render_document(view: &MarkdownView, cx: &mut Context<'_, MarkdownView>) -> A
         .size_full()
         .px_4()
         // 大纲浮层不参与行宽分配，但正文内容必须预留等宽安全区避免被遮挡。
-        .when(view.outline, |element| {
-            element.pr(crate::app_shell::ui_scale::px(240.0))
-        })
+        .when(view.outline, |element| element.pr(scaled_px(240.0)))
         .flex()
         .flex_col()
         .min_h_0()
@@ -420,7 +420,7 @@ fn render_document(view: &MarkdownView, cx: &mut Context<'_, MarkdownView>) -> A
                         .into_any_element(),
                     None => div()
                         .id(("markdown-block-pending", index))
-                        .min_h(px(24.0 * zoom * crate::app_shell::ui_scale::ui_scale()))
+                        .min_h(px(24.0 * zoom * ui_scale()))
                         .into_any_element(),
                 }
             })
@@ -428,6 +428,118 @@ fn render_document(view: &MarkdownView, cx: &mut Context<'_, MarkdownView>) -> A
             .min_h_0(),
         )
         .into_any_element()
+}
+
+/// 顶层块与嵌套块统一的只读视图；渲染递归只消费该视图。
+enum BlockView<'a> {
+    Paragraph(&'a [MarkdownInline]),
+    Heading(u8, &'a [MarkdownInline]),
+    Code(&'a MarkdownCodeBlock, usize),
+    Html(&'a MarkdownHtmlFragment),
+    Table(&'a MarkdownTable),
+    Math(&'a str),
+    List(&'a MarkdownList),
+    Quote(&'a [MarkdownNestedBlock]),
+    ThematicBreak,
+    FrontMatter,
+}
+
+impl<'a> BlockView<'a> {
+    fn top_level(block: &'a MarkdownBlock, document: &'a MarkdownDocument) -> Self {
+        match block.kind() {
+            MarkdownBlockKind::FrontMatter => Self::FrontMatter,
+            MarkdownBlockKind::ThematicBreak => Self::ThematicBreak,
+            MarkdownBlockKind::Code(code) => Self::Code(code, 0),
+            MarkdownBlockKind::Math => Self::Math(
+                document
+                    .visible_text()
+                    .get(block.visible_range())
+                    .unwrap_or_default(),
+            ),
+            MarkdownBlockKind::Html(fragment) => Self::Html(fragment),
+            _ => match block.structure() {
+                Some(MarkdownStructure::List(list)) => Self::List(list),
+                Some(MarkdownStructure::Table(table)) => Self::Table(table),
+                Some(MarkdownStructure::Quote(blocks)) => Self::Quote(blocks),
+                None => match block.kind() {
+                    MarkdownBlockKind::Heading(depth) => Self::Heading(*depth, block.inlines()),
+                    _ => Self::Paragraph(block.inlines()),
+                },
+            },
+        }
+    }
+
+    fn nested(nested: &'a MarkdownNestedBlock, next_local: &Cell<usize>) -> Self {
+        match nested {
+            MarkdownNestedBlock::Paragraph { inlines } => Self::Paragraph(inlines),
+            MarkdownNestedBlock::Heading { depth, inlines } => Self::Heading(*depth, inlines),
+            MarkdownNestedBlock::Code(code) => {
+                let local = next_local.replace(next_local.get() + 1);
+                Self::Code(code, local)
+            }
+            MarkdownNestedBlock::Html(fragment) => Self::Html(fragment),
+            MarkdownNestedBlock::Table(table) => Self::Table(table),
+            MarkdownNestedBlock::Math { source } => Self::Math(source),
+            MarkdownNestedBlock::List(list) => Self::List(list),
+            MarkdownNestedBlock::Quote(blocks) => Self::Quote(blocks),
+            MarkdownNestedBlock::ThematicBreak => Self::ThematicBreak,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct RenderPlacement<'a> {
+    top_index: Option<usize>,
+    prefix: &'a str,
+    scrolls: Option<&'a RefCell<HashMap<usize, ScrollHandle>>>,
+}
+
+impl<'a> RenderPlacement<'a> {
+    fn top(index: usize, scrolls: &'a RefCell<HashMap<usize, ScrollHandle>>) -> Self {
+        Self {
+            top_index: Some(index),
+            prefix: "",
+            scrolls: Some(scrolls),
+        }
+    }
+
+    fn nested(prefix: &'a str) -> Self {
+        Self {
+            top_index: None,
+            prefix,
+            scrolls: None,
+        }
+    }
+
+    fn top_index(self) -> Option<(usize, &'a RefCell<HashMap<usize, ScrollHandle>>)> {
+        Some((self.top_index?, self.scrolls?))
+    }
+
+    fn is_nested(self) -> bool {
+        self.top_index.is_none()
+    }
+
+    fn prefixed(self, top_prefix: &str) -> String {
+        match self.top_index {
+            Some(index) => format!("{top_prefix}-{index}"),
+            None => self.prefix.to_owned(),
+        }
+    }
+
+    fn block_index(self, block: &MarkdownBlock) -> usize {
+        self.top_index.unwrap_or_else(|| block.id().index())
+    }
+}
+
+struct BlockRenderContext<'a, 'w> {
+    block: &'a MarkdownBlock,
+    document: &'a MarkdownDocument,
+    zoom: f32,
+    code_highlights: &'a CodeHighlights,
+    owner: &'a WeakEntity<MarkdownView>,
+    next_nested_code: Cell<usize>,
+    window: &'w mut Window,
+    cx: &'w mut App,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -445,274 +557,321 @@ fn render_block(
     if !block_projection_valid(document, block) {
         return block_source_fallback(block, document, index, cx);
     }
+    if matches!(block.kind(), MarkdownBlockKind::FrontMatter) {
+        return div().into_any_element();
+    }
     let theme = cx.theme().clone();
-    let mut next_nested_code = 0usize;
+    let font_size = match block.kind() {
+        MarkdownBlockKind::Heading(depth) => 28.0 - (*depth as f32 - 1.0).min(5.0) * 2.0,
+        _ => 16.0,
+    };
     let block_selector = format!("markdown-block-{index}");
     let base = div()
         .id(("markdown-block", index))
         .debug_selector(move || block_selector.clone())
         .w_full()
-        .max_w(px(900.0 * zoom * crate::app_shell::ui_scale::ui_scale()))
+        .max_w(px(900.0 * zoom * ui_scale()))
         .mx_auto()
-        .py(px(6.0 * zoom * crate::app_shell::ui_scale::ui_scale()))
-        .text_size(px(16.0 * zoom * super::super::super::ui_scale::ui_scale()))
+        .py(px(6.0 * zoom * ui_scale()))
+        .text_size(px(16.0 * zoom * ui_scale()))
         .line_height(relative(1.55))
-        .text_color(theme.foreground);
-    match block.kind() {
-        MarkdownBlockKind::FrontMatter => div().into_any_element(),
-        MarkdownBlockKind::ThematicBreak => base
-            .child(
-                div()
-                    .h(crate::app_shell::ui_scale::px(1.0))
-                    .w_full()
-                    .bg(theme.border),
-            )
-            .into_any_element(),
-        MarkdownBlockKind::Code(code) => {
-            let scroll = scrolls.borrow_mut().entry(index).or_default().clone();
+        .text_color(theme.foreground)
+        .when(
+            matches!(
+                block.kind(),
+                MarkdownBlockKind::Quote | MarkdownBlockKind::Alert(_)
+            ),
+            |base| base.border_l_2().border_color(theme.border).pl_3(),
+        );
+    // 脚注定义块带名称标记，与正文中的上标引用共享同一锚点。
+    let footnote = matches!(block.kind(), MarkdownBlockKind::Footnote)
+        .then(|| {
+            document
+                .anchors()
+                .iter()
+                .find(|anchor| {
+                    anchor.block() == block.id() && anchor.kind() == MarkdownAnchorKind::Footnote
+                })
+                .map(|anchor| {
+                    format!(
+                        "[^{}]",
+                        anchor.id().strip_prefix("fn-").unwrap_or(anchor.id())
+                    )
+                })
+        })
+        .flatten();
+    let content = BlockRenderContext {
+        block,
+        document,
+        zoom,
+        code_highlights,
+        owner,
+        next_nested_code: Cell::new(0),
+        window,
+        cx,
+    }
+    .render_block_view(
+        BlockView::top_level(block, document),
+        RenderPlacement::top(index, scrolls),
+    );
+    base.when_some(footnote, |element, marker| {
+        element.child(
+            div()
+                .debug_selector({
+                    let selector = format!("markdown-footnote-marker-{index}");
+                    move || selector.clone()
+                })
+                .text_size(px(font_size * 0.75 * zoom * ui_scale()))
+                .text_color(theme.muted_foreground)
+                .child(marker),
+        )
+    })
+    .text_size(px(font_size * zoom * ui_scale()))
+    .when(
+        matches!(block.kind(), MarkdownBlockKind::Heading(_)),
+        |block| block.font_semibold(),
+    )
+    .child(content)
+    .into_any_element()
+}
+
+impl<'a, 'w> BlockRenderContext<'a, 'w> {
+    fn render_block_view(
+        &mut self,
+        view: BlockView<'_>,
+        placement: RenderPlacement<'_>,
+    ) -> AnyElement {
+        let theme = self.cx.theme().clone();
+        match view {
+            BlockView::FrontMatter => div().into_any_element(),
+            BlockView::ThematicBreak => {
+                let line = div().h(scaled_px(1.0)).w_full().bg(theme.border);
+                if placement.is_nested() {
+                    line.my_1().into_any_element()
+                } else {
+                    line.into_any_element()
+                }
+            }
+            BlockView::Paragraph(inlines) => self.rich_text(
+                SharedString::from(placement.prefixed("markdown-inline")),
+                inlines,
+            ),
+            BlockView::Heading(depth, inlines) => {
+                let content = self.rich_text(
+                    SharedString::from(placement.prefixed("markdown-inline")),
+                    inlines,
+                );
+                if placement.is_nested() {
+                    div()
+                        .font_semibold()
+                        .text_size(px((24.0 - f32::from(depth.saturating_sub(1).min(4)) * 2.0)
+                            * self.zoom
+                            * ui_scale()))
+                        .child(content)
+                        .into_any_element()
+                } else {
+                    content
+                }
+            }
+            BlockView::Code(code, local) => self.code_block(code, local, placement),
+            BlockView::Html(fragment) => render_html_fragment(
+                fragment,
+                self.block,
+                self.document,
+                self.zoom,
+                &placement.prefixed("markdown-html"),
+                self.owner,
+                self.window,
+                self.cx,
+            ),
+            BlockView::Table(table) => self.table(table, placement),
+            BlockView::Math(source) => self.block_formula(source, placement),
+            BlockView::List(list) => self.list(list, placement),
+            BlockView::Quote(blocks) => {
+                let prefix = placement.prefixed("markdown-quote");
+                let content = self.nested_blocks(blocks, &prefix);
+                if placement.is_nested() {
+                    div()
+                        .w_full()
+                        .border_l_2()
+                        .border_color(theme.border)
+                        .pl_3()
+                        .child(content)
+                        .into_any_element()
+                } else {
+                    content
+                }
+            }
+        }
+    }
+
+    fn code_block(
+        &mut self,
+        code: &MarkdownCodeBlock,
+        local: usize,
+        placement: RenderPlacement<'_>,
+    ) -> AnyElement {
+        let theme = self.cx.theme().clone();
+        let source = code.source().to_owned();
+        let font = gpui::Font {
+            family: theme.mono_font_family.clone(),
+            ..gpui::Font::default()
+        };
+        let key = (placement.block_index(self.block), local);
+        let spans = self.code_highlights.get(&key).cloned().unwrap_or_default();
+        let runs = code_block_runs(
+            &source,
+            &spans,
+            &font,
+            theme.foreground,
+            &self.cx.theme().colors,
+        );
+        let (content, selector) = if let Some((index, scrolls)) = placement.top_index() {
+            let owner = self.owner;
             let id = SharedString::from(format!("markdown-code-{index}"));
-            let source = code.source().to_owned();
             let segments = vec![LayoutSegment {
                 local: 0..source.len(),
-                visible: block.visible_range(),
+                visible: self.block.visible_range(),
             }];
-            let selection = owner.update(cx, |view, _| view.selection).ok().flatten();
-            let font = gpui::Font {
-                family: theme.mono_font_family.clone(),
-                ..gpui::Font::default()
-            };
-            let spans = code_highlights
-                .get(&(index, 0))
-                .cloned()
-                .unwrap_or_default();
-            let runs =
-                code_block_runs(&source, &spans, &font, theme.foreground, &cx.theme().colors);
+            let selection = owner
+                .update(self.cx, |view, _| view.selection)
+                .ok()
+                .flatten();
             let runs = highlight_selected_runs(runs, &segments, selection, theme.selection);
             let styled = StyledText::new(SharedString::from(source)).with_runs(runs);
-            let _ = owner.update(cx, |view, _| {
+            let _ = owner.update(self.cx, |view, _| {
                 view.register_text_layout(id.to_string(), styled.layout().clone(), segments);
             });
-            let content = div()
+            let scroll = scrolls.borrow_mut().entry(index).or_default().clone();
+            let scroll_area = div()
                 .id(("markdown-code-scroll", index))
                 .overflow_x_scroll()
                 .track_scroll(&scroll)
                 .child(div().whitespace_nowrap().child(styled))
                 .into_any_element();
-            let content = selection_container(id, content, owner);
-            base.child(
-                div()
-                    .w_full()
-                    .rounded(crate::app_shell::ui_scale::px(5.0))
-                    .bg(theme.muted)
-                    .p_3()
-                    .font_family(theme.mono_font_family.clone())
-                    .child(content),
+            (selection_container(id, scroll_area, owner), None)
+        } else {
+            let styled = StyledText::new(SharedString::from(source)).with_runs(runs);
+            (
+                styled.into_any_element(),
+                Some(format!("{}-code", placement.prefix)),
             )
-            .into_any_element()
-        }
-        MarkdownBlockKind::Math => {
-            let source = document
-                .visible_text()
-                .get(block.visible_range())
-                .unwrap_or_default()
-                .to_owned();
-            let settings = cx.global::<Settings>();
-            let color = settings.editor_theme.foreground;
-            let scale = window.scale_factor();
-            let image = owner
-                .update(cx, |view, cx| {
-                    let key = view.ensure_formula(
-                        index,
-                        &source,
-                        true,
-                        18.0 * crate::app_shell::ui_scale::ui_scale(),
-                        scale,
-                        color,
-                        owner,
-                        cx,
-                    );
-                    view.formula(key)
-                })
-                .ok()
-                .flatten();
-            base.child(if let Some(image) = image {
-                // 位图按设备像素生成，显示宽度除回窗口 scale，避免高 DPI 放大。
-                let pixels = image.size(0);
-                let (width, _) = logical_formula_size(
-                    i32::from(pixels.width) as f32,
-                    i32::from(pixels.height) as f32,
+        };
+        let wrapper = div()
+            .w_full()
+            .rounded(scaled_px(5.0))
+            .bg(theme.muted)
+            .font_family(theme.mono_font_family.clone());
+        let wrapper = if let Some(selector) = selector {
+            wrapper
+                .debug_selector(move || selector.clone())
+                .p_2()
+                .text_color(theme.foreground)
+        } else {
+            wrapper.p_3()
+        };
+        wrapper.child(content).into_any_element()
+    }
+
+    fn block_formula(&mut self, source: &str, placement: RenderPlacement<'_>) -> AnyElement {
+        let color = self.cx.global::<Settings>().editor_theme.foreground;
+        let scale = self.window.scale_factor();
+        let block_index = placement.block_index(self.block);
+        let owner = self.owner;
+        let image = owner
+            .update(self.cx, |view, cx| {
+                let key = view.ensure_formula(
+                    block_index,
+                    source,
+                    true,
+                    18.0 * ui_scale(),
                     scale,
+                    color,
+                    owner,
+                    cx,
                 );
-                gpui::img(image)
-                    .w(px(width))
-                    .max_w_full()
-                    .object_fit(gpui::ObjectFit::Contain)
-                    .into_any_element()
-            } else {
-                div()
-                    .font_family(theme.mono_font_family.clone())
-                    .child(source)
-                    .into_any_element()
+                view.formula(key)
             })
-            .into_any_element()
-        }
-        MarkdownBlockKind::Html(fragment) => {
-            let content = render_html_fragment(
-                fragment,
-                block,
-                document,
-                zoom,
-                &format!("markdown-html-{index}"),
-                owner,
-                window,
-                cx,
-            );
-            base.child(content).into_any_element()
-        }
-        _ => {
-            let font_size = match block.kind() {
-                MarkdownBlockKind::Heading(depth) => 28.0 - (*depth as f32 - 1.0).min(5.0) * 2.0,
-                _ => 16.0,
-            };
-            let content = match block.structure() {
-                Some(MarkdownStructure::List(list)) => {
-                    let mut rows = v_flex().w_full().gap_1();
-                    let prefix = format!("markdown-list-item-{}", block.id().index());
-                    for (item_index, item) in list.items().iter().enumerate() {
-                        rows = rows.child(render_list_item(
-                            item,
-                            item_index,
-                            &format!("{prefix}-{}", item.depth()),
-                            block,
-                            document,
-                            zoom,
-                            code_highlights,
-                            owner,
-                            window,
-                            cx,
-                            &mut next_nested_code,
-                        ));
-                    }
-                    rows.into_any_element()
-                }
-                Some(MarkdownStructure::Table(table)) => {
-                    let scroll = scrolls.borrow_mut().entry(index).or_default().clone();
-                    let mut rows = v_flex();
-                    for (row_index, row) in table.rows().iter().enumerate() {
-                        let mut cells = h_flex();
-                        for (column, cell) in row.cells().iter().enumerate() {
-                            let alignment = table.alignments().get(column).copied();
-                            cells = cells.child(
-                                div()
-                                    .w(px(160.0 * zoom * crate::app_shell::ui_scale::ui_scale()))
-                                    .flex_shrink_0()
-                                    .p_2()
-                                    .border_1()
-                                    .border_color(theme.border)
-                                    .text_align(match alignment {
-                                        Some(slterm_document::MarkdownAlignment::Right) => {
-                                            gpui::TextAlign::Right
-                                        }
-                                        Some(slterm_document::MarkdownAlignment::Center) => {
-                                            gpui::TextAlign::Center
-                                        }
-                                        _ => gpui::TextAlign::Left,
-                                    })
-                                    .when(row.header(), |cell| cell.font_semibold().bg(theme.muted))
-                                    .child(rich_text(
-                                        SharedString::from(format!(
-                                            "markdown-table-cell-{index}-{row_index}-{column}"
-                                        )),
-                                        cell.inlines(),
-                                        block,
-                                        document,
-                                        owner,
-                                        window,
-                                        cx,
-                                    )),
-                            );
-                        }
-                        rows = rows.child(cells);
-                    }
-                    div()
-                        .id(("markdown-table-scroll", index))
-                        .overflow_x_scroll()
-                        .track_scroll(&scroll)
-                        .child(rows)
-                        .into_any_element()
-                }
-                Some(MarkdownStructure::Quote(nested)) => render_nested_blocks(
-                    nested,
-                    &format!("markdown-quote-{index}"),
-                    block,
-                    document,
-                    zoom,
-                    code_highlights,
-                    owner,
-                    window,
-                    cx,
-                    &mut next_nested_code,
-                ),
-                None => rich_text(
-                    SharedString::from(format!("markdown-inline-{index}")),
-                    block.inlines(),
-                    block,
-                    document,
-                    owner,
-                    window,
-                    cx,
-                ),
-            };
-            let framed = match block.kind() {
-                MarkdownBlockKind::Quote | MarkdownBlockKind::Alert(_) => {
-                    base.border_l_2().border_color(theme.border).pl_3()
-                }
-                _ => base,
-            };
-            // 脚注定义块带名称标记，与正文中的上标引用共享同一锚点。
-            let footnote = if matches!(block.kind(), MarkdownBlockKind::Footnote) {
-                document
-                    .anchors()
-                    .iter()
-                    .find(|anchor| {
-                        anchor.block() == block.id()
-                            && anchor.kind() == MarkdownAnchorKind::Footnote
-                    })
-                    .map(|anchor| {
-                        format!(
-                            "[^{}]",
-                            anchor.id().strip_prefix("fn-").unwrap_or(anchor.id())
-                        )
-                    })
-            } else {
-                None
-            };
-            framed
-                .when_some(footnote, |element, marker| {
-                    element.child(
-                        div()
-                            .debug_selector({
-                                let selector = format!("markdown-footnote-marker-{index}");
-                                move || selector.clone()
-                            })
-                            .text_size(px(font_size
-                                * 0.75
-                                * zoom
-                                * crate::app_shell::ui_scale::ui_scale()))
-                            .text_color(theme.muted_foreground)
-                            .child(marker),
-                    )
-                })
-                .text_size(px(font_size
-                    * zoom
-                    * crate::app_shell::ui_scale::ui_scale()))
-                .when(
-                    matches!(block.kind(), MarkdownBlockKind::Heading(_)),
-                    |block| block.font_semibold(),
-                )
-                .child(content)
+            .ok()
+            .flatten();
+        if let Some(image) = image {
+            let width = formula_display_width(&image, scale);
+            gpui::img(image)
+                .w(px(width))
+                .max_w_full()
+                .object_fit(gpui::ObjectFit::Contain)
+                .into_any_element()
+        } else {
+            div()
+                .font_family(self.cx.theme().mono_font_family.clone())
+                .child(source.to_owned())
                 .into_any_element()
         }
+    }
+
+    fn table(&mut self, table: &MarkdownTable, placement: RenderPlacement<'_>) -> AnyElement {
+        let theme = self.cx.theme().clone();
+        let nested = placement.is_nested();
+        let (prefix, width) = if nested {
+            (format!("{}-table", placement.prefix), scaled_px(140.0))
+        } else {
+            (
+                format!("markdown-table-cell-{}", placement.block_index(self.block)),
+                px(160.0 * self.zoom * ui_scale()),
+            )
+        };
+        let mut rows = v_flex();
+        for (row_index, row) in table.rows().iter().enumerate() {
+            let mut cells = h_flex();
+            for (column, cell) in row.cells().iter().enumerate() {
+                let alignment = table.alignments().get(column).copied();
+                let cell_element = div()
+                    .w(width)
+                    .flex_shrink_0()
+                    .border_1()
+                    .border_color(theme.border)
+                    .text_align(match alignment {
+                        Some(MarkdownAlignment::Right) => gpui::TextAlign::Right,
+                        Some(MarkdownAlignment::Center) => gpui::TextAlign::Center,
+                        _ => gpui::TextAlign::Left,
+                    })
+                    .when(nested, |cell| cell.p_1())
+                    .when(!nested, |cell| cell.p_2())
+                    .when(row.header(), |cell| cell.font_semibold().bg(theme.muted));
+                let cell_id = SharedString::from(format!("{prefix}-{row_index}-{column}"));
+                let text = self.rich_text(cell_id, cell.inlines());
+                cells = cells.child(cell_element.child(text));
+            }
+            rows = rows.child(cells);
+        }
+        if let Some((index, scrolls)) = placement.top_index() {
+            let scroll = scrolls.borrow_mut().entry(index).or_default().clone();
+            div()
+                .id(("markdown-table-scroll", index))
+                .overflow_x_scroll()
+                .track_scroll(&scroll)
+                .child(rows)
+                .into_any_element()
+        } else {
+            rows.into_any_element()
+        }
+    }
+
+    fn list(&mut self, list: &MarkdownList, placement: RenderPlacement<'_>) -> AnyElement {
+        let mut rows = v_flex().w_full().gap_1();
+        for (item_index, item) in list.items().iter().enumerate() {
+            let item_prefix = if placement.is_nested() {
+                placement.prefix.to_owned()
+            } else {
+                format!(
+                    "markdown-list-item-{}-{}",
+                    self.block.id().index(),
+                    item.depth()
+                )
+            };
+            rows = rows.child(self.list_item(item, item_index, &item_prefix));
+        }
+        rows.into_any_element()
     }
 }
 
@@ -765,314 +924,57 @@ fn code_block_runs(
     runs
 }
 
-/// 引用与列表项内的块按真实类型渲染；行内文本仍共享同一块选区映射。
-#[allow(clippy::too_many_arguments)]
-fn render_nested_blocks(
-    blocks: &[MarkdownNestedBlock],
-    id_prefix: &str,
-    block: &MarkdownBlock,
-    document: &MarkdownDocument,
-    zoom: f32,
-    code_highlights: &CodeHighlights,
-    owner: &WeakEntity<MarkdownView>,
-    window: &mut Window,
-    cx: &mut App,
-    next_nested_code: &mut usize,
-) -> AnyElement {
-    let mut container = v_flex().w_full().gap_1();
-    for (index, nested) in blocks.iter().enumerate() {
-        let selector = format!("{id_prefix}-{index}");
-        container = container.child(
-            div()
-                .debug_selector({
-                    let selector = selector.clone();
-                    move || selector.clone()
-                })
-                .child(render_nested_block(
-                    nested,
-                    &selector,
-                    block,
-                    document,
-                    zoom,
-                    code_highlights,
-                    owner,
-                    window,
-                    cx,
-                    next_nested_code,
-                )),
-        );
-    }
-    container.into_any_element()
-}
-
-#[allow(clippy::too_many_arguments)]
-fn render_nested_block(
-    nested: &MarkdownNestedBlock,
-    id_prefix: &str,
-    block: &MarkdownBlock,
-    document: &MarkdownDocument,
-    zoom: f32,
-    code_highlights: &CodeHighlights,
-    owner: &WeakEntity<MarkdownView>,
-    window: &mut Window,
-    cx: &mut App,
-    next_nested_code: &mut usize,
-) -> AnyElement {
-    let theme = cx.theme().clone();
-    match nested {
-        MarkdownNestedBlock::Paragraph { inlines } => rich_text(
-            SharedString::from(id_prefix.to_owned()),
-            inlines,
-            block,
-            document,
-            owner,
-            window,
-            cx,
-        ),
-        MarkdownNestedBlock::Heading { inlines, depth } => {
-            let content = rich_text(
-                SharedString::from(id_prefix.to_owned()),
-                inlines,
-                block,
-                document,
-                owner,
-                window,
-                cx,
-            );
-            div()
-                .font_semibold()
-                .text_size(px((24.0
-                    - f32::from((*depth).saturating_sub(1).min(4)) * 2.0)
-                    * zoom
-                    * crate::app_shell::ui_scale::ui_scale()))
-                .child(content)
-                .into_any_element()
-        }
-        MarkdownNestedBlock::Code(code) => {
-            let local = *next_nested_code;
-            *next_nested_code += 1;
-            let selector = format!("{id_prefix}-code");
-            let source = code.source().to_owned();
-            let font = gpui::Font {
-                family: theme.mono_font_family.clone(),
-                ..gpui::Font::default()
-            };
-            let spans = code_highlights
-                .get(&(block.id().index(), local))
-                .cloned()
-                .unwrap_or_default();
-            let runs =
-                code_block_runs(&source, &spans, &font, theme.foreground, &cx.theme().colors);
-            let styled = StyledText::new(SharedString::from(source)).with_runs(runs);
-            div()
-                .debug_selector(move || selector.clone())
-                .w_full()
-                .rounded(crate::app_shell::ui_scale::px(5.0))
-                .bg(theme.muted)
-                .p_2()
-                .font_family(theme.mono_font_family.clone())
-                .text_color(theme.foreground)
-                .child(styled)
-                .into_any_element()
-        }
-        MarkdownNestedBlock::Html(fragment) => render_html_fragment(
-            fragment, block, document, zoom, id_prefix, owner, window, cx,
-        ),
-        MarkdownNestedBlock::Table(table) => {
-            render_nested_table(table, id_prefix, block, document, owner, window, cx)
-        }
-        MarkdownNestedBlock::Math { source } => {
-            let settings = cx.global::<Settings>();
-            let color = settings.editor_theme.foreground;
-            let scale = window.scale_factor();
-            let image = owner
-                .update(cx, |view, cx| {
-                    let key = view.ensure_formula(
-                        block.id().index(),
-                        source,
-                        true,
-                        18.0 * crate::app_shell::ui_scale::ui_scale(),
-                        scale,
-                        color,
-                        owner,
-                        cx,
-                    );
-                    view.formula(key)
-                })
-                .ok()
-                .flatten();
-            if let Some(image) = image {
-                let pixels = image.size(0);
-                let (width, _) = logical_formula_size(
-                    i32::from(pixels.width) as f32,
-                    i32::from(pixels.height) as f32,
-                    scale,
-                );
-                gpui::img(image)
-                    .w(px(width))
-                    .max_w_full()
-                    .object_fit(gpui::ObjectFit::Contain)
-                    .into_any_element()
-            } else {
+impl BlockRenderContext<'_, '_> {
+    /// 引用与列表项内的块走同一渲染路径；行内文本仍共享同一块选区映射。
+    fn nested_blocks(&mut self, blocks: &[MarkdownNestedBlock], id_prefix: &str) -> AnyElement {
+        let mut container = v_flex().w_full().gap_1();
+        for (index, nested) in blocks.iter().enumerate() {
+            let selector = format!("{id_prefix}-{index}");
+            let view = BlockView::nested(nested, &self.next_nested_code);
+            container = container.child(
                 div()
-                    .font_family(theme.mono_font_family.clone())
-                    .child(source.clone())
-                    .into_any_element()
-            }
-        }
-        MarkdownNestedBlock::List(list) => {
-            let mut rows = v_flex().w_full().gap_1();
-            for (index, item) in list.items().iter().enumerate() {
-                rows = rows.child(render_list_item(
-                    item,
-                    index,
-                    id_prefix,
-                    block,
-                    document,
-                    zoom,
-                    code_highlights,
-                    owner,
-                    window,
-                    cx,
-                    next_nested_code,
-                ));
-            }
-            rows.into_any_element()
-        }
-        MarkdownNestedBlock::Quote(blocks) => div()
-            .w_full()
-            .border_l_2()
-            .border_color(theme.border)
-            .pl_3()
-            .child(render_nested_blocks(
-                blocks,
-                id_prefix,
-                block,
-                document,
-                zoom,
-                code_highlights,
-                owner,
-                window,
-                cx,
-                next_nested_code,
-            ))
-            .into_any_element(),
-        MarkdownNestedBlock::ThematicBreak => div()
-            .my_1()
-            .h(crate::app_shell::ui_scale::px(1.0))
-            .w_full()
-            .bg(theme.border)
-            .into_any_element(),
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn render_nested_table(
-    table: &MarkdownTable,
-    id_prefix: &str,
-    block: &MarkdownBlock,
-    document: &MarkdownDocument,
-    owner: &WeakEntity<MarkdownView>,
-    window: &mut Window,
-    cx: &mut App,
-) -> AnyElement {
-    let theme = cx.theme().clone();
-    let mut rows = v_flex();
-    for (row_index, row) in table.rows().iter().enumerate() {
-        let mut cells = h_flex();
-        for (column, cell) in row.cells().iter().enumerate() {
-            let alignment = table.alignments().get(column).copied();
-            cells = cells.child(
-                div()
-                    .w(crate::app_shell::ui_scale::px(140.0))
-                    .flex_shrink_0()
-                    .p_1()
-                    .border_1()
-                    .border_color(theme.border)
-                    .text_align(match alignment {
-                        Some(slterm_document::MarkdownAlignment::Right) => gpui::TextAlign::Right,
-                        Some(slterm_document::MarkdownAlignment::Center) => gpui::TextAlign::Center,
-                        _ => gpui::TextAlign::Left,
+                    .debug_selector({
+                        let selector = selector.clone();
+                        move || selector.clone()
                     })
-                    .when(row.header(), |cell| cell.font_semibold().bg(theme.muted))
-                    .child(rich_text(
-                        SharedString::from(format!("{id_prefix}-table-{row_index}-{column}")),
-                        cell.inlines(),
-                        block,
-                        document,
-                        owner,
-                        window,
-                        cx,
-                    )),
+                    .child(self.render_block_view(view, RenderPlacement::nested(&selector))),
             );
         }
-        rows = rows.child(cells);
+        container.into_any_element()
     }
-    rows.into_any_element()
-}
 
-#[allow(clippy::too_many_arguments)]
-fn render_list_item(
-    item: &MarkdownListItem,
-    item_index: usize,
-    id_prefix: &str,
-    block: &MarkdownBlock,
-    document: &MarkdownDocument,
-    zoom: f32,
-    code_highlights: &CodeHighlights,
-    owner: &WeakEntity<MarkdownView>,
-    window: &mut Window,
-    cx: &mut App,
-    next_nested_code: &mut usize,
-) -> AnyElement {
-    let item_prefix = format!("{id_prefix}-{item_index}");
-    let marker = match (item.checked(), item.ordinal()) {
-        (Some(true), _) => "[x]".to_owned(),
-        (Some(false), _) => "[ ]".to_owned(),
-        (None, Some(ordinal)) => format!("{ordinal}."),
-        (None, None) => "•".to_owned(),
-    };
-    let mut children = v_flex().flex_1().min_w_0();
-    if !item.blocks().is_empty() {
-        children = children.child(render_nested_blocks(
-            item.blocks(),
-            &item_prefix,
-            block,
-            document,
-            zoom,
-            code_highlights,
-            owner,
-            window,
-            cx,
-            next_nested_code,
-        ));
+    fn list_item(
+        &mut self,
+        item: &MarkdownListItem,
+        item_index: usize,
+        id_prefix: &str,
+    ) -> AnyElement {
+        let item_prefix = format!("{id_prefix}-{item_index}");
+        let marker = match (item.checked(), item.ordinal()) {
+            (Some(true), _) => "[x]".to_owned(),
+            (Some(false), _) => "[ ]".to_owned(),
+            (None, Some(ordinal)) => format!("{ordinal}."),
+            (None, None) => "•".to_owned(),
+        };
+        let mut children = v_flex().flex_1().min_w_0();
+        if !item.blocks().is_empty() {
+            children = children.child(self.nested_blocks(item.blocks(), &item_prefix));
+        }
+        for (child_index, child) in item.children().iter().enumerate() {
+            children = children.child(div().pl_4().child(self.list_item(
+                child,
+                child_index,
+                &format!("{item_prefix}-child"),
+            )));
+        }
+        h_flex()
+            .w_full()
+            .items_start()
+            .gap_2()
+            .child(div().min_w(scaled_px(28.0)).child(marker))
+            .child(children)
+            .into_any_element()
     }
-    for (child_index, child) in item.children().iter().enumerate() {
-        children = children.child(div().pl_4().child(render_list_item(
-            child,
-            child_index,
-            &format!("{item_prefix}-child"),
-            block,
-            document,
-            zoom,
-            code_highlights,
-            owner,
-            window,
-            cx,
-            next_nested_code,
-        )));
-    }
-    h_flex()
-        .w_full()
-        .items_start()
-        .gap_2()
-        .child(
-            div()
-                .min_w(crate::app_shell::ui_scale::px(28.0))
-                .child(marker),
-        )
-        .child(children)
-        .into_any_element()
 }
 
 fn selection_container(
@@ -1183,24 +1085,27 @@ fn flush_inline_piece(
     }
 }
 
-/// 行内图片只占原位盒子：未加载时显示替代文本，点击才请求资源。
-fn inline_image_element(
-    alt: &str,
+/// 图片只占原位盒子：未加载时显示替代文本，点击才请求资源。
+pub(super) fn render_image_box(
     url: &str,
+    alt: &str,
+    selector: String,
+    dimensions: (Option<u32>, Option<u32>),
     block: &MarkdownBlock,
     owner: &WeakEntity<MarkdownView>,
     cx: &mut App,
 ) -> AnyElement {
-    let image = owner
+    let (width, height) = dimensions;
+    let loaded = owner
         .update(cx, |view, cx| {
             view.ensure_image(block.id().index(), url, owner, cx);
             view.image(url)
         })
         .ok()
         .flatten();
-    let placeholder = div()
+    let mut placeholder = div()
         .p_1()
-        .rounded(crate::app_shell::ui_scale::px(4.0))
+        .rounded(scaled_px(4.0))
         .border_1()
         .border_color(cx.theme().border)
         .text_xs()
@@ -1210,9 +1115,14 @@ fn inline_image_element(
         } else {
             alt.to_owned()
         });
+    if let Some(width) = width {
+        placeholder = placeholder.w(px(width as f32));
+    }
+    if let Some(height) = height {
+        placeholder = placeholder.h(px(height as f32));
+    }
     let image_owner = owner.clone();
     let image_url = url.to_owned();
-    let selector = format!("markdown-image-{url}");
     div()
         .id(SharedString::from(selector.clone()))
         .debug_selector(move || selector.clone())
@@ -1223,16 +1133,33 @@ fn inline_image_element(
                 view.load_image_on_click(&image_url, &image_owner, cx);
             });
         })
-        .child(if let Some(image) = image {
-            gpui::img(image)
-                .max_h(crate::app_shell::ui_scale::px(160.0))
+        .child(if let Some(loaded) = loaded {
+            let mut element = gpui::img(loaded)
+                .max_h(scaled_px(160.0))
                 .max_w_full()
-                .object_fit(gpui::ObjectFit::Contain)
-                .into_any_element()
+                .object_fit(gpui::ObjectFit::Contain);
+            if let Some(width) = width {
+                element = element.w(px(width as f32));
+            }
+            if let Some(height) = height {
+                element = element.h(px(height as f32));
+            }
+            element.into_any_element()
         } else {
             placeholder.into_any_element()
         })
         .into_any_element()
+}
+
+/// 位图按设备像素生成，显示宽度除回窗口 scale，避免高 DPI 放大。
+fn formula_display_width(image: &gpui::RenderImage, scale_factor: f32) -> f32 {
+    let pixels = image.size(0);
+    logical_formula_size(
+        i32::from(pixels.width) as f32,
+        i32::from(pixels.height) as f32,
+        scale_factor,
+    )
+    .0
 }
 
 /// 行内公式盒子与文字同序排布，宽度按窗口 scale 校正。
@@ -1240,16 +1167,11 @@ fn inline_formula_element(
     image: std::sync::Arc<gpui::RenderImage>,
     scale_factor: f32,
 ) -> AnyElement {
-    let pixels = image.size(0);
-    let (width, _) = logical_formula_size(
-        i32::from(pixels.width) as f32,
-        i32::from(pixels.height) as f32,
-        scale_factor,
-    );
+    let width = formula_display_width(&image, scale_factor);
     div()
         .debug_selector(|| "markdown-inline-formula".to_owned())
         .flex_shrink_0()
-        .mb(crate::app_shell::ui_scale::px(2.0))
+        .mb(scaled_px(2.0))
         .child(
             gpui::img(image)
                 .w(px(width))
@@ -1258,130 +1180,166 @@ fn inline_formula_element(
         .into_any_element()
 }
 
-#[allow(clippy::too_many_arguments)]
-fn rich_text(
-    id: SharedString,
-    inlines: &[MarkdownInline],
-    block: &MarkdownBlock,
-    document: &MarkdownDocument,
-    owner: &WeakEntity<MarkdownView>,
-    window: &mut Window,
-    cx: &mut App,
-) -> AnyElement {
-    // 行内可见范围在投影阶段已统一为块可见文本坐标，渲染只加块起点。
-    let sequence_base = block.visible_range().start;
-    let math_color = cx.global::<Settings>().editor_theme.foreground;
-    let focused_link = owner
-        .update(cx, |view, _| view.focused_link.clone())
-        .ok()
-        .flatten();
-    let scale_factor = window.scale_factor();
-    let base_id = id.to_string();
-    let mut parts: Vec<AnyElement> = Vec::new();
-    let mut piece = InlineTextPiece::new(id.clone());
-    for inline in inlines {
-        if inline.kind() == MarkdownInlineKind::Image {
-            flush_inline_piece(&mut parts, &mut piece, &base_id, owner, cx);
-            parts.push(inline_image_element(
-                inline.text(),
-                inline.url().unwrap_or_default(),
-                block,
-                owner,
-                cx,
-            ));
-            continue;
+#[derive(Clone, Copy, Default)]
+pub(super) struct InlineRunStyle {
+    pub(super) strong: bool,
+    pub(super) italic: bool,
+    pub(super) strikethrough: bool,
+    pub(super) code: bool,
+    pub(super) link: bool,
+    pub(super) focused_link: bool,
+}
+
+pub(super) fn inline_run(
+    window: &Window,
+    len: usize,
+    theme: &gpui_component::Theme,
+    style: InlineRunStyle,
+) -> gpui::TextRun {
+    let mut run = window.text_style().to_run(len);
+    // 显式颜色：GPUI 默认 run 颜色为黑色，不能依赖 ambient 文本样式。
+    run.color = theme.foreground;
+    if style.strong {
+        run.font.weight = gpui::FontWeight::SEMIBOLD;
+    }
+    if style.italic {
+        run.font.style = gpui::FontStyle::Italic;
+    }
+    if style.strikethrough {
+        run.strikethrough = Some(gpui::StrikethroughStyle {
+            thickness: scaled_px(1.0),
+            color: None,
+        });
+    }
+    if style.code {
+        run.font.family = theme.mono_font_family.clone();
+        run.background_color = Some(theme.muted);
+    }
+    if style.link {
+        run.color = theme.link;
+        run.underline = Some(gpui::UnderlineStyle {
+            thickness: scaled_px(1.0),
+            color: Some(theme.link),
+            wavy: false,
+        });
+        if style.focused_link {
+            run.background_color = Some(theme.selection);
         }
-        if inline.kind() == MarkdownInlineKind::Math {
-            let image = owner
-                .update(cx, |view, cx| {
-                    let key = view.ensure_formula(
-                        block.id().index(),
-                        inline.text(),
-                        false,
-                        16.0 * crate::app_shell::ui_scale::ui_scale(),
-                        scale_factor,
-                        math_color,
-                        owner,
-                        cx,
-                    );
-                    view.formula(key)
-                })
-                .ok()
-                .flatten();
-            if let Some(image) = image {
+    }
+    run
+}
+
+impl BlockRenderContext<'_, '_> {
+    fn rich_text(&mut self, id: SharedString, inlines: &[MarkdownInline]) -> AnyElement {
+        let block = self.block;
+        let owner = self.owner;
+        let document = self.document;
+        let window = &*self.window;
+        let cx = &mut *self.cx;
+        // 行内可见范围在投影阶段已统一为块可见文本坐标，渲染只加块起点。
+        let sequence_base = block.visible_range().start;
+        let math_color = cx.global::<Settings>().editor_theme.foreground;
+        let focused_link = owner
+            .update(cx, |view, _| view.focused_link.clone())
+            .ok()
+            .flatten();
+        let scale_factor = window.scale_factor();
+        let base_id = id.to_string();
+        let mut parts: Vec<AnyElement> = Vec::new();
+        let mut piece = InlineTextPiece::new(id.clone());
+        for inline in inlines {
+            if inline.kind() == MarkdownInlineKind::Image {
                 flush_inline_piece(&mut parts, &mut piece, &base_id, owner, cx);
-                parts.push(inline_formula_element(image, scale_factor));
+                let url = inline.url().unwrap_or_default();
+                parts.push(render_image_box(
+                    url,
+                    inline.text(),
+                    format!("markdown-image-{url}"),
+                    (None, None),
+                    block,
+                    owner,
+                    cx,
+                ));
                 continue;
             }
-        }
-        let value = inline.text();
-        if value.is_empty() {
-            continue;
-        }
-        let start = piece.text.len();
-        piece.text.push_str(value);
-        let mut run = window.text_style().to_run(value.len());
-        // 显式颜色：GPUI 默认 run 颜色为黑色，不能依赖 ambient 文本样式。
-        run.color = cx.theme().foreground;
-        let style = inline.style();
-        if style.strong {
-            run.font.weight = gpui::FontWeight::SEMIBOLD;
-        }
-        if style.emphasis {
-            run.font.style = gpui::FontStyle::Italic;
-        }
-        if style.strikethrough {
-            run.strikethrough = Some(gpui::StrikethroughStyle {
-                thickness: crate::app_shell::ui_scale::px(1.0),
-                color: None,
-            });
-        }
-        if inline.kind() == MarkdownInlineKind::Code || style.kbd {
-            run.font.family = cx.theme().mono_font_family.clone();
-            run.background_color = Some(cx.theme().muted);
-        }
-        if let Some(url) = inline.url() {
-            run.color = cx.theme().link;
-            run.underline = Some(gpui::UnderlineStyle {
-                thickness: crate::app_shell::ui_scale::px(1.0),
-                color: Some(cx.theme().link),
-                wavy: false,
-            });
-            if let Some(link) = document
-                .links()
-                .iter()
-                .find(|link| link.block() == block.id() && link.url() == url)
-            {
-                if focused_link.as_ref() == Some(link) {
-                    run.background_color = Some(cx.theme().selection);
+            if inline.kind() == MarkdownInlineKind::Math {
+                let image = owner
+                    .update(cx, |view, cx| {
+                        let key = view.ensure_formula(
+                            block.id().index(),
+                            inline.text(),
+                            false,
+                            16.0 * ui_scale(),
+                            scale_factor,
+                            math_color,
+                            owner,
+                            cx,
+                        );
+                        view.formula(key)
+                    })
+                    .ok()
+                    .flatten();
+                if let Some(image) = image {
+                    flush_inline_piece(&mut parts, &mut piece, &base_id, owner, cx);
+                    parts.push(inline_formula_element(image, scale_factor));
+                    continue;
                 }
+            }
+            let value = inline.text();
+            if value.is_empty() {
+                continue;
+            }
+            let start = piece.text.len();
+            piece.text.push_str(value);
+            let style = inline.style();
+            let mut focused = false;
+            if let Some(url) = inline.url()
+                && let Some(link) = document
+                    .links()
+                    .iter()
+                    .find(|link| link.block() == block.id() && link.url() == url)
+            {
+                focused = focused_link.as_ref() == Some(link);
                 piece.link_ranges.push(start..piece.text.len());
                 piece.links.push(link.clone());
             }
+            let run = inline_run(
+                window,
+                value.len(),
+                cx.theme(),
+                InlineRunStyle {
+                    strong: style.strong,
+                    italic: style.emphasis,
+                    strikethrough: style.strikethrough,
+                    code: inline.kind() == MarkdownInlineKind::Code || style.kbd,
+                    link: inline.url().is_some(),
+                    focused_link: focused,
+                },
+            );
+            piece.segments.push(LayoutSegment {
+                local: start..piece.text.len(),
+                visible: sequence_base + inline.visible_range().start
+                    ..sequence_base + inline.visible_range().end,
+            });
+            #[cfg(all(test, feature = "gpui-test-support"))]
+            PAINTED_RUNS.with(|runs| runs.borrow_mut().push((value.to_owned(), run.color)));
+            piece.runs.push(run);
         }
-        piece.segments.push(LayoutSegment {
-            local: start..piece.text.len(),
-            visible: sequence_base + inline.visible_range().start
-                ..sequence_base + inline.visible_range().end,
-        });
-        #[cfg(all(test, feature = "gpui-test-support"))]
-        PAINTED_RUNS.with(|runs| runs.borrow_mut().push((value.to_owned(), run.color)));
-        piece.runs.push(run);
+        if parts.is_empty() {
+            return piece.into_element(owner, cx);
+        }
+        flush_inline_piece(&mut parts, &mut piece, &base_id, owner, cx);
+        if parts.len() == 1 {
+            return parts.pop().expect("已有片段");
+        }
+        // 行内盒子与相邻文本同序排布，允许在盒子边界换行。
+        h_flex()
+            .w_full()
+            .flex_wrap()
+            .items_center()
+            .children(parts)
+            .into_any_element()
     }
-    if parts.is_empty() {
-        return piece.into_element(owner, cx);
-    }
-    flush_inline_piece(&mut parts, &mut piece, &base_id, owner, cx);
-    if parts.len() == 1 {
-        return parts.pop().expect("已有片段");
-    }
-    // 行内盒子与相邻文本同序排布，允许在盒子边界换行。
-    h_flex()
-        .w_full()
-        .flex_wrap()
-        .items_center()
-        .children(parts)
-        .into_any_element()
 }
 
 fn render_outline(view: &MarkdownView, cx: &mut Context<'_, MarkdownView>) -> AnyElement {
@@ -1408,7 +1366,7 @@ fn render_outline(view: &MarkdownView, cx: &mut Context<'_, MarkdownView>) -> An
         // 按标题深度缩进，让大纲保留文档层级。
         let indent = f32::from(heading.depth().saturating_sub(1)) * 12.0;
         headings = headings.child(
-            div().pl(crate::app_shell::ui_scale::px(indent)).child(
+            div().pl(scaled_px(indent)).child(
                 Button::new(("markdown-heading", index))
                     .debug_selector(move || format!("markdown-heading-{index}"))
                     .label(heading.text().to_owned())
@@ -1424,17 +1382,17 @@ fn render_outline(view: &MarkdownView, cx: &mut Context<'_, MarkdownView>) -> An
         .id("markdown-outline")
         .debug_selector(|| "markdown-outline".to_owned())
         .absolute()
-        .top(crate::app_shell::ui_scale::px(0.0))
-        .right(crate::app_shell::ui_scale::px(0.0))
-        .bottom(crate::app_shell::ui_scale::px(0.0))
-        .w(crate::app_shell::ui_scale::px(240.0))
+        .top(scaled_px(0.0))
+        .right(scaled_px(0.0))
+        .bottom(scaled_px(0.0))
+        .w(scaled_px(240.0))
         .flex_shrink_0()
         .bg(cx.theme().background)
         .border_l_1()
         .border_color(cx.theme().border)
         .child(
             div()
-                .h(crate::app_shell::ui_scale::px(32.0))
+                .h(scaled_px(32.0))
                 .px_3()
                 .flex()
                 .items_center()
